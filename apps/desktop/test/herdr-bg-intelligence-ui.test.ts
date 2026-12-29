@@ -7,7 +7,7 @@ import { StepSummaryContext } from '../src/renderer/components/step-summary-cont
 import { resolveSettledStepSummaryLabel } from '../src/renderer/components/tool-summary.ts'
 import { HerdrSuggestionChip } from '../src/renderer/herdr/herdr-suggestion-chip.tsx'
 import { applyLocalePreference } from '../src/renderer/i18n.tsx'
-import { UtilityModelSection } from '../src/renderer/settings/utility-model-section.tsx'
+import { UtilityModelRow } from '../src/renderer/settings/utility-model-section.tsx'
 import type {
   DesktopBridge,
   Message,
@@ -173,7 +173,7 @@ describe('Slice 4 Desktop UI components (static SSR)', () => {
     expect(fallbackHtml).toContain('1 command')
   })
 
-  test('UtilityModelSection renders default, off, and authenticated ~/.vela models only', () => {
+  test('UtilityModelRow renders default, off, and authenticated ~/.vela models only', () => {
     const settings: SettingsState = {
       ...initialSettings,
       utilityModel: 'deepseek/deepseek-flash',
@@ -192,7 +192,7 @@ describe('Slice 4 Desktop UI components (static SSR)', () => {
       ],
     }
     const html = renderToStaticMarkup(
-      createElement(UtilityModelSection, {
+      createElement(UtilityModelRow, {
         settings,
         saving: false,
         onSelect: () => {},
@@ -734,9 +734,11 @@ describe('Slice 4 full-window Electron renderer flows', () => {
       .first()
       .waitFor({ state: 'detached' })
 
-    // Open Settings › Models and verify UtilityModelSection persists selection.
+    // Open Settings › Agents & Models and verify UtilityModelRow persists selection.
     await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
-    await page.getByRole('button', { name: 'Models', exact: true }).click()
+    await page
+      .getByRole('button', { name: 'Agents & Models', exact: true })
+      .click()
     await page
       .locator('[data-utility-model-section="true"]')
       .waitFor({ state: 'visible' })

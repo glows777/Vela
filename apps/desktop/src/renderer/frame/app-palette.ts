@@ -525,37 +525,33 @@ export function buildAppPaletteItems({
     ...(
       [
         [
-          'models',
-          'nav.palette.cmd.settingsModels',
-          'nav.palette.cmd.settingsModelsKeywords',
+          'appearance',
+          'nav.palette.cmd.settingsAppearance',
+          'nav.palette.cmd.settingsAppearanceKeywords',
+          'theme',
+        ],
+        [
+          'notifications',
+          'nav.palette.cmd.settingsNotifications',
+          'nav.palette.cmd.settingsNotificationsKeywords',
           'settings',
         ],
-        ...(herdrSnapshot && herdrSnapshot.connection !== 'disabled'
-          ? [
-              [
-                'herdr',
-                'nav.palette.cmd.settingsHerdr',
-                'nav.palette.cmd.settingsHerdrKeywords',
-                'agent',
-              ] as const,
-            ]
-          : []),
         [
-          'artifacts',
-          'nav.palette.cmd.settingsArtifacts',
-          'nav.palette.cmd.settingsArtifactsKeywords',
+          'agents',
+          'nav.palette.cmd.settingsAgents',
+          'nav.palette.cmd.settingsAgentsKeywords',
+          'agent',
+        ],
+        [
+          'devices',
+          'nav.palette.cmd.settingsDevices',
+          'nav.palette.cmd.settingsDevicesKeywords',
           'settings',
         ],
         [
           'integrations',
           'nav.palette.cmd.settingsIntegrations',
           'nav.palette.cmd.settingsIntegrationsKeywords',
-          'settings',
-        ],
-        [
-          'logs',
-          'nav.palette.cmd.settingsLogs',
-          'nav.palette.cmd.settingsLogsKeywords',
           'settings',
         ],
         [

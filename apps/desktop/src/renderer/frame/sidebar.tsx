@@ -180,6 +180,7 @@ export function Sidebar({
   onRoutines,
   onMemory,
   onSettings,
+  onOpenAppearanceSettings,
   newSessionShortcut,
   paletteShortcut,
   settingsShortcut,
@@ -211,6 +212,7 @@ export function Sidebar({
   onRoutines: () => void
   onMemory: () => void
   onSettings: () => void
+  onOpenAppearanceSettings?: () => void
   newSessionShortcut: string
   paletteShortcut: string
   settingsShortcut: string
@@ -469,7 +471,7 @@ export function Sidebar({
                 paletteShortcut={paletteShortcut}
                 onUpdate={onUpdateAppearance}
                 onUpdateLocale={onUpdateLocale}
-                onOpenSettings={onSettings}
+                onOpenSettings={onOpenAppearanceSettings ?? onSettings}
                 onOpenPalette={onOpenPalette}
                 onCheckUpdates={onCheckUpdates}
               />

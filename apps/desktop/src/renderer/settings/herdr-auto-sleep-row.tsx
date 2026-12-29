@@ -5,13 +5,15 @@ import { styles } from './settings-page-styles.ts'
 
 const PRESET_MINUTES = [0, 15, 30, 60, 120, 240] as const
 
-/** Idle auto-sleep selector row in `Settings › Herdr` (`0` disables auto-sleep). */
+/** Idle auto-sleep selector row in `Settings › Agents & Models` (`0` disables auto-sleep). */
 export function HerdrAutoSleepRow({
   value,
   onChange,
+  highlighted = false,
 }: {
   value: number | undefined
   onChange: (minutes: number) => void
+  highlighted?: boolean
 }) {
   const { t } = useI18n()
   const current =
@@ -39,7 +41,12 @@ export function HerdrAutoSleepRow({
   }, [current, t])
 
   return (
-    <div className={styles.cardRow} data-settings-herdr-auto-sleep="true">
+    <div
+      id="row-auto-sleep"
+      data-settings-herdr-auto-sleep="true"
+      data-search-hit={highlighted ? 'true' : undefined}
+      className={styles.cardRow}
+    >
       <div className={styles.cardMain}>
         <label className={styles.cardTitle} htmlFor="herdr-auto-sleep">
           {t('settings.herdr.autoSleepLabel')}

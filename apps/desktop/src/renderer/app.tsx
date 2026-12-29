@@ -346,10 +346,11 @@ export function App({ resume }: { resume?: Resume }) {
     void saveAppearance(patch).catch(() => {})
   }
   const checkUpdates = useCallback(() => {
+    settingsNav.openAbout()
     void vela
       ?.update?.('check')
       ?.catch((cause) => reportPageError(errorViewFor(view), cause))
-  }, [view])
+  }, [settingsNav.openAbout, view])
 
   const paletteItems = !paletteOpen
     ? EMPTY_PALETTE_ITEMS
@@ -438,6 +439,7 @@ export function App({ resume }: { resume?: Resume }) {
           onRoutines={() => navigate({ name: 'routines' })}
           onMemory={() => navigate({ name: 'memory' })}
           onSettings={settingsNav.openGeneral}
+          onOpenAppearanceSettings={settingsNav.openAppearance}
           newSessionShortcut={`${mod}N`}
           paletteShortcut={`${mod}K`}
           settingsShortcut={`${mod},`}
@@ -459,7 +461,7 @@ export function App({ resume }: { resume?: Resume }) {
             />
           }
           footerExtra={
-            <SidebarHerdrFooter onOpenSettings={settingsNav.openHerdr} />
+            <SidebarHerdrFooter onOpenSettings={settingsNav.openAgents} />
           }
           appearance={snapshot.settings}
           localePreference={snapshot.settings.locale ?? 'system'}

@@ -124,7 +124,10 @@ async function surfaces(run: LiveRun) {
     .first()
     .waitFor()
   await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
-  await page.getByRole('button', { name: 'Models', exact: true }).click()
+  await page
+    .getByRole('navigation', { name: 'Settings sections' })
+    .getByRole('button', { name: 'Agents & Models', exact: true })
+    .click()
   await snapshot('settings-models')
 
   if (core) {

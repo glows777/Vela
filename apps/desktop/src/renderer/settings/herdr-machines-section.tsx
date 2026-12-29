@@ -14,6 +14,7 @@ import { RenameFieldDialog } from '../herdr/rename-field-dialog.tsx'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
@@ -115,6 +116,7 @@ export function HerdrMachinesSection({
   copiedId,
   onCopy,
   onError,
+  highlighted = false,
 }: {
   snapshot: HerdrSnapshot | null
   connected: boolean
@@ -123,6 +125,7 @@ export function HerdrMachinesSection({
   copiedId: string | null
   onCopy: (id: string, text: string) => void
   onError: (message: string | null) => void
+  highlighted?: boolean
 }) {
   const { t } = useI18n()
   const [connectingMachine, setConnectingMachine] = useState<string | null>(
@@ -235,7 +238,7 @@ export function HerdrMachinesSection({
     <>
       <div className="flex items-center justify-between gap-2 mt-[14px] mb-[-2px]">
         <p className={cn(styles.groupLabel, 'mt-0 mb-0')}>
-          {t('settings.herdr.machines.group')}
+          {t('settings.devices.machinesGroup')}
         </p>
         {connected && !adding ? (
           <Button
@@ -253,7 +256,14 @@ export function HerdrMachinesSection({
         ) : null}
       </div>
 
-      <div className={styles.card}>
+      <div
+        id="row-machines"
+        data-search-hit={highlighted ? 'true' : undefined}
+        className={cn(
+          styles.card,
+          'transition-colors duration-[180ms] ease-calm data-[search-hit=true]:bg-live-soft',
+        )}
+      >
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <div className={styles.cardTitle}>
@@ -430,11 +440,11 @@ export function HerdrMachinesSection({
           )
         })}
 
-        {adding ? (
+        <Collapsible open={adding}>
           <form
             className={cn(
               styles.cardForm,
-              'border-t-[0.5px] border-t-hairline flex flex-col gap-3',
+              'border-t-[0.5px] border-t-hairline bg-surface-subtle flex flex-col gap-3',
             )}
             data-herdr-machine-add-form="true"
             onSubmit={(event) => void handleAddSubmit(event)}
@@ -557,7 +567,9 @@ export function HerdrMachinesSection({
               </Button>
             </div>
           </form>
-        ) : (
+        </Collapsible>
+
+        {!adding ? (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
               {renderRichText(
@@ -580,7 +592,7 @@ export function HerdrMachinesSection({
               )}
             </span>
           </div>
-        )}
+        ) : null}
       </div>
 
       <RenameMachineDialog

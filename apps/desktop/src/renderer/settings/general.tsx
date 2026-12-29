@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type {
-  ChatTextSize,
   DesktopPreferences,
-  NotificationStyle,
   SettingsState,
+  ThemePreference,
 } from '../../shared/bridge.ts'
 import {
   LOCALE_COVERAGE,
@@ -17,27 +16,31 @@ import {
   LanguageReel,
   resolveBrowserSystemLocale,
 } from '../ui/language-reel.tsx'
-import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
-import { AppearanceControls } from './appearance-controls.tsx'
-import { Row } from './row.tsx'
 import { styles } from './settings-page-styles.ts'
-import type { SettingsSection } from './settings-section.ts'
-import { Terminal } from './terminal.tsx'
+import { SettingsPaneHeader } from './settings-shared.tsx'
 
 export { buildLanguageOptions }
 
-/** General paths, language, appearance, and desktop lifecycle preferences. */
+type BaseThemeMode = Exclude<ThemePreference, 'high-contrast'>
+
+/** General language, power/wake, and accessibility preferences. */
 export function General({
   settings,
-  onNavigate,
+  highlightRowId,
 }: {
   settings: SettingsState
-  onNavigate?: (section: SettingsSection) => void
+  highlightRowId?: string | null
 }) {
   const { locale, t } = useI18n()
   const [error, setError] = useState('')
+  const lastBaseThemeRef = useRef<BaseThemeMode>(
+    settings.theme === 'high-contrast' ? 'system' : settings.theme,
+  )
+  if (settings.theme !== 'high-contrast') {
+    lastBaseThemeRef.current = settings.theme
+  }
 
   const updatePref = (
     patch: Partial<
@@ -45,18 +48,9 @@ export function General({
         DesktopPreferences,
         | 'locale'
         | 'theme'
-        | 'themePreset'
-        | 'themeAccent'
-        | 'themeSurfaceTint'
-        | 'chatTextSize'
         | 'reducedMotion'
-        | 'defaultTerminal'
-        | 'terminalAppearance'
-        | 'terminalFontSize'
-        | 'terminalWidthMode'
-        | 'notificationsMuted'
-        | 'notificationStyle'
         | 'keepAwakeWhileAgentsWork'
+        | 'keepAwakeForMobile'
       >
     >,
   ) => {
@@ -68,82 +62,29 @@ export function General({
 
   const languageOptions = useMemo(() => buildLanguageOptions(t), [t])
   const systemResolvedLocale = resolveBrowserSystemLocale()
-  const chatSizeOptions = useMemo<{ value: ChatTextSize; label: string }[]>(
-    () => [
-      {
-        value: 'small',
-        label: t('settings.general.appearance.chatSize.small'),
-      },
-      {
-        value: 'default',
-        label: t('settings.general.appearance.chatSize.default'),
-      },
-      {
-        value: 'large',
-        label: t('settings.general.appearance.chatSize.large'),
-      },
-      { value: 'xl', label: t('settings.general.appearance.chatSize.xl') },
-    ],
-    [t],
-  )
-  const notificationStyleOptions = useMemo<
-    { value: NotificationStyle; label: string }[]
-  >(
-    () => [
-      {
-        value: 'hud',
-        label: t('settings.general.notifications.styleOption.hud'),
-      },
-      {
-        value: 'native',
-        label: t('settings.general.notifications.styleOption.native'),
-      },
-      {
-        value: 'off',
-        label: t('settings.general.notifications.styleOption.off'),
-      },
-    ],
-    [t],
-  )
-
   const localePreference: LocalePreference = settings.locale ?? 'system'
   const activeCoverage = LOCALE_COVERAGE[locale]
+  const isHighContrast = settings.theme === 'high-contrast'
 
   return (
     <>
-      <div className={styles.panelHead}>
-        <div className={styles.heading}>
-          <h2 className={styles.title2}>
-            <TurningText text={t('settings.general.title')} delayMs={25} />
-          </h2>
-          <p className={styles.note}>{t('settings.general.note')}</p>
-        </div>
-      </div>
-      {error ? (
-        <p className={styles.error} role="alert">
-          {error}
-        </p>
-      ) : null}
+      <SettingsPaneHeader
+        title={t('settings.general.title')}
+        note={t('settings.general.note')}
+        error={error}
+      />
+
       <p className={styles.groupLabel}>
-        <TurningText text={t('settings.general.files.group')} delayMs={40} />
-      </p>
-      <dl className={styles.rows}>
-        <Row
-          label={t('settings.general.files.velaFolder')}
-          value={settings.folder}
-          file="VELA_DIR"
-        />
-        <Row
-          label={t('settings.general.files.configFile')}
-          value={settings.files.config}
-          file="config.json"
-        />
-      </dl>
-      <p className={styles.groupLabel}>
-        <TurningText text={t('settings.general.language.group')} delayMs={65} />
+        <TurningText text={t('settings.general.language.group')} delayMs={40} />
       </p>
       <div className={cn(styles.card, 'relative overflow-visible')}>
-        <div className={styles.cardRow}>
+        <div
+          id="row-language"
+          data-search-hit={
+            highlightRowId === 'row-language' ? 'true' : undefined
+          }
+          className={styles.cardRow}
+        >
           <div className={styles.cardMain}>
             <label className={styles.cardTitle} htmlFor="general-language">
               <TurningText
@@ -174,102 +115,18 @@ export function General({
           />
         </div>
       </div>
+
       <p className={styles.groupLabel}>
-        <TurningText
-          text={t('settings.general.appearance.group')}
-          delayMs={90}
-        />
+        <TurningText text={t('settings.general.power.group')} delayMs={65} />
       </p>
       <div className={styles.card}>
-        <AppearanceControls settings={settings} onUpdate={updatePref} />
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <label className={styles.cardTitle} htmlFor="general-chat-size">
-              {t('settings.general.appearance.chatTextSize')}
-            </label>
-            <span className={styles.cardSub}>
-              {t('settings.general.appearance.chatTextSizeSub')}
-            </span>
-          </div>
-          <Select
-            id="general-chat-size"
-            label={t('settings.general.appearance.chatTextSize')}
-            value={settings.chatTextSize}
-            options={chatSizeOptions}
-            hideDot
-            className={styles.rowControl}
-            onChange={(chatTextSize) => updatePref({ chatTextSize })}
-          />
-        </div>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <Switch
-              className={styles.rowSwitch}
-              label={t('settings.general.appearance.reducedMotion')}
-              checked={settings.reducedMotion === true}
-              onCheckedChange={(reducedMotion) => updatePref({ reducedMotion })}
-            />
-            <span className={styles.cardSub}>
-              {t('settings.general.appearance.reducedMotionSub')}
-            </span>
-          </div>
-        </div>
-      </div>
-      <Terminal
-        settings={settings}
-        onUpdate={updatePref}
-        onNavigate={onNavigate}
-      />
-      <p className={styles.groupLabel}>
-        <TurningText
-          text={t('settings.general.notifications.group')}
-          delayMs={115}
-        />
-      </p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <label
-              className={styles.cardTitle}
-              htmlFor="general-notification-style"
-            >
-              {t('settings.general.notifications.style')}
-            </label>
-            <span className={styles.cardSub}>
-              {t('settings.general.notifications.styleSub')}
-            </span>
-          </div>
-          <Select
-            id="general-notification-style"
-            label={t('settings.general.notifications.style')}
-            value={settings.notificationStyle ?? 'hud'}
-            options={notificationStyleOptions}
-            hideDot
-            className={styles.rowControl}
-            onChange={(notificationStyle) => updatePref({ notificationStyle })}
-          />
-        </div>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <Switch
-              className={styles.rowSwitch}
-              label={t('settings.general.notifications.mute')}
-              checked={settings.notificationsMuted === true}
-              onCheckedChange={(notificationsMuted) =>
-                updatePref({ notificationsMuted })
-              }
-            />
-            <span className={styles.cardSub}>
-              {t('settings.general.notifications.muteSub')}
-            </span>
-          </div>
-        </div>
-      </div>
-      <p className={styles.groupLabel}>
-        <TurningText text={t('settings.general.power.group')} delayMs={135} />
-      </p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
+        <div
+          id="row-awake-agents"
+          data-search-hit={
+            highlightRowId === 'row-awake-agents' ? 'true' : undefined
+          }
+          className={styles.cardRow}
+        >
           <div className={styles.cardMain}>
             <Switch
               className={styles.rowSwitch}
@@ -282,6 +139,78 @@ export function General({
             />
             <span className={styles.cardSub}>
               {t('settings.general.power.keepAwakeWhileAgentsWorkSub')}
+            </span>
+          </div>
+        </div>
+        <div
+          id="row-awake-mobile"
+          data-search-hit={
+            highlightRowId === 'row-awake-mobile' ? 'true' : undefined
+          }
+          className={styles.cardRow}
+        >
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              data-keep-awake-mobile-switch="true"
+              label={t('settings.mobile.keepAwakeForMobile')}
+              checked={settings.keepAwakeForMobile === true}
+              onCheckedChange={(keepAwakeForMobile) =>
+                updatePref({ keepAwakeForMobile })
+              }
+            />
+            <span className={styles.cardSub}>
+              {t('settings.mobile.keepAwakeForMobileSub')}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <p className={styles.groupLabel}>
+        <TurningText text={t('settings.general.a11y.group')} delayMs={90} />
+      </p>
+      <div className={styles.card}>
+        <div
+          id="row-reduced-motion"
+          data-search-hit={
+            highlightRowId === 'row-reduced-motion' ? 'true' : undefined
+          }
+          className={styles.cardRow}
+        >
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              data-reduced-motion-switch="true"
+              label={t('settings.general.appearance.reducedMotion')}
+              checked={settings.reducedMotion === true}
+              onCheckedChange={(reducedMotion) => updatePref({ reducedMotion })}
+            />
+            <span className={styles.cardSub}>
+              {t('settings.general.appearance.reducedMotionSub')}
+            </span>
+          </div>
+        </div>
+        <div
+          id="row-high-contrast"
+          data-search-hit={
+            highlightRowId === 'row-high-contrast' ? 'true' : undefined
+          }
+          className={styles.cardRow}
+        >
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              data-high-contrast-switch="true"
+              label={t('settings.general.a11y.highContrast')}
+              checked={isHighContrast}
+              onCheckedChange={(enabled) =>
+                updatePref({
+                  theme: enabled ? 'high-contrast' : lastBaseThemeRef.current,
+                })
+              }
+            />
+            <span className={styles.cardSub}>
+              {t('settings.general.a11y.highContrastSub')}
             </span>
           </div>
         </div>

@@ -8,8 +8,8 @@ import {
   getIntegrationsAttentionCount,
   syncIntegrationsBadge,
 } from '../src/renderer/settings/integrations-badge-store.ts'
-import { SettingsArtifacts } from '../src/renderer/settings/settings-artifacts.tsx'
-import { SettingsHerdr } from '../src/renderer/settings/settings-herdr.tsx'
+import { IntegrationsRuntimeSupplement } from '../src/renderer/settings/integrations-runtime-supplement.tsx'
+import { SettingsAgents } from '../src/renderer/settings/settings-agents.tsx'
 import {
   CliLauncherSection,
   HostHooksSection,
@@ -70,11 +70,7 @@ const SAMPLE_SETTINGS: SettingsState = {
   chatTextSize: 'default',
   stopDaemonOnQuit: false,
   lark: { enabled: false, configured: false, chats: [] },
-  model: {
-    provider: 'anthropic',
-    model: 'claude-sonnet-4-5',
-    hasKey: true,
-  },
+  model: 'anthropic/claude-sonnet-4-5',
   providers: [],
 }
 
@@ -401,27 +397,29 @@ describe('Settings › Integrations UI & badge store', () => {
     }
   })
 
-  test('renders Integrations jump rows on Herdr, Artifacts, and General Terminal settings', () => {
-    const herdrHtml = renderToStaticMarkup(
+  test('removes cross-tab redirect stubs from Agents & Models and Terminal while hosting runtime capabilities in Integrations', () => {
+    const agentsHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
         null,
-        createElement(SettingsHerdr, { onNavigate: noop }),
+        createElement(SettingsAgents, { settings: SAMPLE_SETTINGS }),
       ),
     )
-    expect(herdrHtml).toContain('data-herdr-integrations-link="true"')
-    expect(herdrHtml).not.toContain('data-settings-agy-host-hook')
-    expect(herdrHtml).not.toContain('hooks.json')
+    expect(agentsHtml).toContain('data-settings-agents="true"')
+    expect(agentsHtml).not.toContain('data-herdr-integrations-link')
+    expect(agentsHtml).not.toContain('data-settings-agy-host-hook')
+    expect(agentsHtml).not.toContain('data-engine-id=')
 
-    const artifactsHtml = renderToStaticMarkup(
+    const supplementHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
         null,
-        createElement(SettingsArtifacts, { onNavigate: noop }),
+        createElement(IntegrationsRuntimeSupplement, null),
       ),
     )
-    expect(artifactsHtml).toContain('data-artifacts-integrations-link="true"')
-    expect(artifactsHtml).not.toContain('data-settings-artifacts-agents')
+    expect(supplementHtml).toContain('data-settings-artifacts="true"')
+    expect(supplementHtml).toContain('data-settings-herdr-host-context="true"')
+    expect(supplementHtml).not.toContain('data-artifacts-integrations-link')
 
     const terminalHtml = renderToStaticMarkup(
       createElement(
@@ -430,11 +428,33 @@ describe('Settings › Integrations UI & badge store', () => {
         createElement(Terminal, {
           settings: SAMPLE_SETTINGS,
           onUpdate: noop,
-          onNavigate: noop,
         }),
       ),
     )
-    expect(terminalHtml).toContain('data-general-cli-integrations-link="true"')
+    expect(terminalHtml).not.toContain('data-general-cli-integrations-link')
+  })
+
+  test('routes legacy SettingsSection aliases cleanly to canonical 7-tab panes', () => {
+    const aliasChecks: Array<[SettingsSection, string]> = [
+      ['herdr', 'data-settings-agents="true"'],
+      ['models', 'data-settings-agents="true"'],
+      ['mobile', 'data-settings-devices="true"'],
+      ['artifacts', 'data-settings-integrations="true"'],
+      ['logs', 'data-settings-about="true"'],
+    ]
+    for (const [legacySection, marker] of aliasChecks) {
+      const html = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(SettingsPage, {
+            settings: SAMPLE_SETTINGS,
+            requestedSection: { section: legacySection, seq: 1 },
+          }),
+        ),
+      )
+      expect(html).toContain(marker)
+    }
   })
 
   test('exposes cmd:settings-integrations in Command Palette across en and zh-Hans', () => {

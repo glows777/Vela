@@ -560,8 +560,10 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
     const agents = sidebar.locator('section[aria-label="Agents"]')
     await agents.getByRole('button', { name: /Audit auth flow/ }).waitFor()
 
-    // 1. Settings > Herdr: remote machine add / rename / remove + linger & needs_login hints + turn-complete toggle.
+    // 1. Settings > Devices & Mobile: remote machine add / rename / remove + linger & needs_login hints,
+    // plus Settings > Notifications: turn-complete toggle.
     await sidebar.getByRole('button', { name: /Herdr/ }).click()
+    await page.locator('[data-settings-tab="devices"]').click()
     await page.getByText('gpu-box', { exact: true }).waitFor()
     await page.getByText('sudo loginctl enable-linger -- dev').waitFor()
     await page.getByText('hc machine login buildbox').waitFor()
@@ -607,6 +609,7 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
     await rmDlg.waitFor({ state: 'hidden' })
     expect(await page.getByText('edge-prod', { exact: true }).count()).toBe(0)
 
+    await page.locator('[data-settings-tab="notifications"]').click()
     const turnSwitch = page.getByRole('switch', {
       name: 'Notify when an agent finishes a turn',
     })
@@ -747,8 +750,9 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
       .locator('[aria-label="vela-app notifications muted"]')
       .waitFor()
 
-    // Muted space syncs immediately into Settings > Herdr and can be unmuted cleanly.
+    // Muted space syncs immediately into Settings > Notifications and can be unmuted cleanly.
     await sidebar.getByRole('button', { name: /Herdr/ }).click()
+    await page.locator('[data-settings-tab="notifications"]').click()
     const mutedSection = page.locator('[data-herdr-muted-list]')
     await mutedSection.waitFor()
     await mutedSection.getByText('Muted spaces & agents (1)').waitFor()

@@ -1,10 +1,12 @@
-import { Copy, FolderOpen } from 'lucide-react'
+import { FolderOpen } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DatabaseStorageInfo, SettingsState } from '../../shared/bridge.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
+import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './settings-page-styles.ts'
 
@@ -31,17 +33,25 @@ function formatDatabaseHint(
     : `vela.db · ${size}`
 }
 
-/** Local data directory, database storage size, and reveal/copy diagnostic actions. */
-export function LogsData({ settings }: { settings: SettingsState }) {
+/** Merged local data directory, config/auth paths, and database storage card inside `Settings › About & Data`. */
+export function LocalStorageSection({
+  settings,
+  highlighted = false,
+  onError,
+}: {
+  settings: SettingsState
+  highlighted?: boolean
+  onError?: (message: string) => void
+}) {
   const { t } = useI18n()
   const [copiedKey, setCopiedKey] = useState('')
-  const [error, setError] = useState('')
   const [dbInfo, setDbInfo] = useState<DatabaseStorageInfo>()
   const [dbError, setDbError] = useState('')
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const dbReqRef = useRef(0)
 
   const refreshDatabaseSize = useCallback(async () => {
+    if (typeof vela?.databaseSize !== 'function') return
     const seq = ++dbReqRef.current
     setDbError('')
     try {
@@ -65,23 +75,23 @@ export function LogsData({ settings }: { settings: SettingsState }) {
   }, [])
 
   const copyPath = async (key: string, value: string) => {
-    setError('')
+    onError?.('')
     try {
       await vela.copyMessageCode(value)
       setCopiedKey(key)
       if (timerRef.current) clearTimeout(timerRef.current)
       timerRef.current = setTimeout(() => setCopiedKey(''), 1600)
     } catch (cause) {
-      setError(errorMessage(cause))
+      onError?.(errorMessage(cause))
     }
   }
 
   const reveal = async (path: string) => {
-    setError('')
+    onError?.('')
     try {
       await vela.revealPath(path)
     } catch (cause) {
-      setError(errorMessage(cause))
+      onError?.(errorMessage(cause))
     }
   }
 
@@ -90,20 +100,14 @@ export function LogsData({ settings }: { settings: SettingsState }) {
 
   const entries = [
     {
-      key: 'database',
-      label: t('settings.logs.databaseLabel'),
-      value: dbPath,
-      hint: dbHint,
-    },
-    {
       key: 'folder',
-      label: t('settings.general.files.velaFolder'),
+      label: t('settings.about.dataDirLabel'),
       value: settings.folder,
       hint: t('settings.logs.velaFolderHint'),
     },
     {
       key: 'config',
-      label: t('settings.general.files.configFile'),
+      label: t('settings.about.configFileLabel'),
       value: settings.files.config,
       hint: 'config.json',
     },
@@ -113,33 +117,38 @@ export function LogsData({ settings }: { settings: SettingsState }) {
       value: settings.files.auth,
       hint: t('settings.logs.authHint'),
     },
+    {
+      key: 'database',
+      label: t('settings.logs.databaseLabel'),
+      value: dbPath,
+      hint: dbHint,
+    },
   ]
 
   return (
     <>
-      <div className={styles.panelHead}>
-        <div className={styles.heading}>
-          <h2 className={styles.title2}>{t('settings.logs.title')}</h2>
-          <p className={styles.note}>{t('settings.logs.note')}</p>
-        </div>
-      </div>
-
-      {error ? (
-        <p className={styles.error} role="alert">
-          {error}
-        </p>
-      ) : null}
-
-      <p className={styles.groupLabel}>{t('settings.logs.diagnosticsGroup')}</p>
-      <div className={styles.card}>
+      <p className={styles.groupLabel}>{t('settings.about.storageGroup')}</p>
+      <div
+        id="row-storage"
+        data-about-storage="true"
+        data-search-hit={highlighted ? 'true' : undefined}
+        className={cn(
+          styles.card,
+          'transition-colors duration-[180ms] ease-calm data-[search-hit=true]:bg-live-soft',
+        )}
+      >
         {entries.map((entry) => (
           <div key={entry.key} className={styles.cardRow}>
             <div className={styles.cardMain}>
-              <div className={styles.cardTitle}>{entry.label}</div>
-              <div className={`${styles.monoPath} selectable`}>
-                {entry.value}
+              <div className={styles.cardTitle}>
+                <span>{entry.label}</span>
+                <span className={cn(styles.badge, 'font-mono text-[10.5px]')}>
+                  {entry.hint}
+                </span>
               </div>
-              <div className={styles.cardSub}>{entry.hint}</div>
+              <code className={cn(styles.monoPath, 'text-subtle selectable')}>
+                {entry.value}
+              </code>
             </div>
             <div className={styles.rowActions}>
               <Button
@@ -149,7 +158,7 @@ export function LogsData({ settings }: { settings: SettingsState }) {
                 onClick={() => void reveal(entry.value)}
               >
                 <FolderOpen size={13} aria-hidden="true" />
-                {t('settings.logs.reveal')}
+                <span>{t('settings.logs.reveal')}</span>
               </Button>
               <Button
                 type="button"
@@ -157,10 +166,12 @@ export function LogsData({ settings }: { settings: SettingsState }) {
                 size="sm"
                 onClick={() => void copyPath(entry.key, entry.value)}
               >
-                <Copy size={13} aria-hidden="true" />
-                {copiedKey === entry.key
-                  ? t('settings.logs.copiedBadge')
-                  : t('common.action.copy')}
+                <CopyIcon copied={copiedKey === entry.key} size={12.5} />
+                <span>
+                  {copiedKey === entry.key
+                    ? t('settings.logs.copiedBadge')
+                    : t('common.action.copy')}
+                </span>
               </Button>
             </div>
           </div>

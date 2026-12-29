@@ -384,30 +384,23 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
     1,
   )
 
-  // Settings › Artifacts -> jump to Settings › Integrations for agent plugins
+  // Settings › Integrations hosts both Shared Artifacts service and optional Agent plugins
   await sidebar.getByRole('button', { name: 'Settings' }).click()
   await page
     .getByRole('navigation', { name: 'Settings sections' })
-    .getByRole('button', { name: 'Artifacts' })
+    .getByRole('button', { name: 'Integrations' })
     .click()
+  await page.locator('[data-settings-integrations="true"]').waitFor()
   await page.locator('[data-settings-artifacts="true"]').waitFor()
   const settingsText = await page
     .locator('[data-settings-artifacts="true"]')
     .innerText()
   expect(settingsText).toContain('Connected · v0.4.2')
   expect(settingsText).toContain('1 shared artifact available.')
-  expect(settingsText).toContain('Agent integrations (optional)')
-  expect(settingsText).toContain('Nothing is installed automatically.')
   for (const forbidden of FINAL_PLUMBING_DENYLIST) {
     expect(settingsText).not.toContain(forbidden)
   }
 
-  // Jump from Settings › Artifacts to Settings › Integrations
-  await page
-    .locator('[data-artifacts-integrations-link="true"]')
-    .getByRole('button', { name: 'Manage in Integrations' })
-    .click()
-  await page.locator('[data-settings-integrations="true"]').waitFor()
   const integrationsText = await page
     .locator('[data-settings-integrations="true"]')
     .innerText()
@@ -439,11 +432,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
     { id: 'vela', action: 'uninstall' },
   ])
 
-  // Return to Settings › Artifacts to verify service hydration and reconnect controls
-  await page
-    .getByRole('navigation', { name: 'Settings sections' })
-    .getByRole('button', { name: 'Artifacts' })
-    .click()
+  // Verify Shared Artifacts service hydration and reconnect controls right inside Integrations
   await page.locator('[data-settings-artifacts="true"]').waitFor()
 
   // Hydration error while connected surfaces cleanly, and clicking Reconnect refreshes cards

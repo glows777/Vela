@@ -17,9 +17,7 @@ import {
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Select, type SelectOption } from '../ui/select.tsx'
-import { IntegrationsLinkRow } from './integrations-link-row.tsx'
 import { styles } from './settings-page-styles.ts'
-import type { SettingsSection } from './settings-section.ts'
 
 type TerminalPreferencePatch = Partial<{
   defaultTerminal: TerminalAppId
@@ -40,10 +38,11 @@ const CHAT_TEXT_PX_BY_SIZE = {
   xl: 18,
 } as const
 
+/** Embedded and external terminal appearance rows inside Settings › Appearance. */
 export function Terminal({
   settings,
   onUpdate,
-  onNavigate,
+  highlightRowId,
 }: {
   settings?: Pick<
     SettingsState,
@@ -54,7 +53,7 @@ export function Terminal({
     | 'chatTextSize'
   >
   onUpdate?: (patch: TerminalPreferencePatch) => void
-  onNavigate?: (section: SettingsSection) => void
+  highlightRowId?: string | null
 }) {
   const { t } = useI18n()
   const configuredApp: TerminalAppId = settings?.defaultTerminal ?? 'auto'
@@ -155,150 +154,147 @@ export function Terminal({
     ? formatTerminalProfileSummary(profileSnapshot, appearanceMode)
     : undefined
 
+  if (!onUpdate) return null
+
   return (
     <>
-      {onUpdate ? (
-        <>
-          <p className={styles.groupLabel}>{t('settings.terminal.group')}</p>
-          <div className={styles.card}>
-            <div className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <label
-                  className={styles.cardTitle}
-                  htmlFor="general-default-terminal"
-                >
-                  {t('settings.terminal.defaultApp')}
-                </label>
-                <span className={styles.cardSub}>
-                  {t('settings.terminal.defaultAppSub')}
-                </span>
-              </div>
-              <Select
-                id="general-default-terminal"
-                label={t('settings.terminal.defaultApp')}
-                value={configuredApp}
-                options={appOptions}
-                hideDot
-                className={styles.rowControl}
-                onChange={(defaultTerminal) => onUpdate({ defaultTerminal })}
-              />
-            </div>
-            <div className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <label
-                  className={styles.cardTitle}
-                  htmlFor="general-terminal-appearance"
-                >
-                  {t('settings.terminal.appearance')}
-                </label>
-                <span className={styles.cardSub}>
-                  {t('settings.terminal.appearanceSub')}
-                </span>
-                {summaryText ? (
-                  <span
-                    className={cn(styles.cardSub, 'font-mono text-[11px]')}
-                    data-terminal-profile-summary="true"
-                  >
-                    {summaryText}
-                  </span>
-                ) : null}
-              </div>
-              <Select
-                id="general-terminal-appearance"
-                label={t('settings.terminal.appearance')}
-                value={appearanceMode}
-                options={appearanceOptions}
-                hideDot
-                className={styles.rowControl}
-                onChange={(terminalAppearance) =>
-                  onUpdate({ terminalAppearance })
-                }
-              />
-            </div>
-            <div className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <label
-                  className={styles.cardTitle}
-                  htmlFor="general-terminal-font-size"
-                >
-                  {t('settings.terminal.fontSize')}
-                </label>
-                <span className={styles.cardSub}>
-                  {t('settings.terminal.fontSizeSub')}
-                </span>
-              </div>
-              <Select
-                id="general-terminal-font-size"
-                label={t('settings.terminal.fontSize')}
-                value={
-                  configuredFontSize !== undefined
-                    ? String(configuredFontSize)
-                    : 'auto'
-                }
-                options={fontSizeOptions}
-                hideDot
-                className={styles.rowControl}
-                onChange={(nextValue) =>
-                  onUpdate({
-                    terminalFontSize:
-                      nextValue === 'auto' ? null : Number(nextValue),
-                  })
-                }
-              />
-            </div>
-            <div className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <label
-                  className={styles.cardTitle}
-                  htmlFor="general-terminal-width-mode"
-                >
-                  {t('settings.terminal.widthMode')}
-                </label>
-                <span className={styles.cardSub}>
-                  {t('settings.terminal.widthModeSub')}
-                </span>
-              </div>
-              <Select
-                id="general-terminal-width-mode"
-                label={t('settings.terminal.widthMode')}
-                value={widthMode}
-                options={widthModeOptions}
-                hideDot
-                className={styles.rowControl}
-                onChange={(terminalWidthMode) =>
-                  onUpdate({ terminalWidthMode })
-                }
-              />
-            </div>
-            {profileError ? (
-              <div className={styles.cardRow}>
-                <span className={styles.error} role="alert">
-                  {profileError}
-                </span>
-                <Button
-                  variant="secondary"
-                  onClick={() => void refreshProfile()}
-                >
-                  {t('common.action.retry')}
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        </>
-      ) : null}
-
-      {onNavigate ? (
-        <>
-          <p className={styles.groupLabel}>{t('settings.terminal.cliGroup')}</p>
-          <div className={styles.card}>
-            <IntegrationsLinkRow
-              dataAttr="data-general-cli-integrations-link"
-              title={t('settings.terminal.launcher')}
-              description={t('settings.terminal.cliMovedSub')}
-              onNavigate={onNavigate}
-            />
-          </div>
-        </>
+      <div
+        id="row-terminal-app"
+        data-search-hit={
+          highlightRowId === 'row-terminal-app' ? 'true' : undefined
+        }
+        className={styles.cardRow}
+      >
+        <div className={styles.cardMain}>
+          <label
+            className={styles.cardTitle}
+            htmlFor="general-default-terminal"
+          >
+            {t('settings.terminal.defaultApp')}
+          </label>
+          <span className={styles.cardSub}>
+            {t('settings.terminal.defaultAppSub')}
+          </span>
+        </div>
+        <Select
+          id="general-default-terminal"
+          label={t('settings.terminal.defaultApp')}
+          value={configuredApp}
+          options={appOptions}
+          hideDot
+          className={styles.rowControl}
+          onChange={(defaultTerminal) => onUpdate({ defaultTerminal })}
+        />
+      </div>
+      <div
+        id="row-terminal-style"
+        data-search-hit={
+          highlightRowId === 'row-terminal-style' ? 'true' : undefined
+        }
+        className={styles.cardRow}
+      >
+        <div className={styles.cardMain}>
+          <label
+            className={styles.cardTitle}
+            htmlFor="general-terminal-appearance"
+          >
+            {t('settings.terminal.appearance')}
+          </label>
+          <span className={styles.cardSub}>
+            {t('settings.terminal.appearanceSub')}
+          </span>
+          {summaryText ? (
+            <span
+              className={cn(styles.cardSub, 'font-mono text-[11px]')}
+              data-terminal-profile-summary="true"
+            >
+              {summaryText}
+            </span>
+          ) : null}
+        </div>
+        <Select
+          id="general-terminal-appearance"
+          label={t('settings.terminal.appearance')}
+          value={appearanceMode}
+          options={appearanceOptions}
+          hideDot
+          className={styles.rowControl}
+          onChange={(terminalAppearance) => onUpdate({ terminalAppearance })}
+        />
+      </div>
+      <div
+        id="row-terminal-font"
+        data-search-hit={
+          highlightRowId === 'row-terminal-font' ? 'true' : undefined
+        }
+        className={styles.cardRow}
+      >
+        <div className={styles.cardMain}>
+          <label
+            className={styles.cardTitle}
+            htmlFor="general-terminal-font-size"
+          >
+            {t('settings.terminal.fontSize')}
+          </label>
+          <span className={styles.cardSub}>
+            {t('settings.terminal.fontSizeSub')}
+          </span>
+        </div>
+        <Select
+          id="general-terminal-font-size"
+          label={t('settings.terminal.fontSize')}
+          value={
+            configuredFontSize !== undefined
+              ? String(configuredFontSize)
+              : 'auto'
+          }
+          options={fontSizeOptions}
+          hideDot
+          className={styles.rowControl}
+          onChange={(nextValue) =>
+            onUpdate({
+              terminalFontSize: nextValue === 'auto' ? null : Number(nextValue),
+            })
+          }
+        />
+      </div>
+      <div
+        id="row-terminal-width"
+        data-search-hit={
+          highlightRowId === 'row-terminal-width' ? 'true' : undefined
+        }
+        className={styles.cardRow}
+      >
+        <div className={styles.cardMain}>
+          <label
+            className={styles.cardTitle}
+            htmlFor="general-terminal-width-mode"
+          >
+            {t('settings.terminal.widthMode')}
+          </label>
+          <span className={styles.cardSub}>
+            {t('settings.terminal.widthModeSub')}
+          </span>
+        </div>
+        <Select
+          id="general-terminal-width-mode"
+          label={t('settings.terminal.widthMode')}
+          value={widthMode}
+          options={widthModeOptions}
+          hideDot
+          className={styles.rowControl}
+          onChange={(terminalWidthMode) => onUpdate({ terminalWidthMode })}
+        />
+      </div>
+      {profileError ? (
+        <div className={styles.cardRow}>
+          <span className={styles.error} role="alert">
+            {profileError}
+          </span>
+          <Button variant="secondary" onClick={() => void refreshProfile()}>
+            {t('common.action.retry')}
+          </Button>
+        </div>
       ) : null}
     </>
   )
