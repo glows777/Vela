@@ -294,7 +294,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     })
     const main = await runtime.launchMain(proj.slug)
     expect(main.terminal.cwd).toBe(
-      runtime.store.layoutFor(proj.slug).projectDir,
+      runtime.store.layoutFor(proj.slug).workspaceDir,
     )
 
     const worker = await runtime.launchWorkerThread(proj.slug, {
@@ -744,7 +744,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     const liveMain = await client.get(main.terminal.address)
     expect(liveMain.keep).toBe(true)
     expect(physicalPath(liveMain.cwd)).toBe(
-      physicalPath(rt1.store.layoutFor(proj.slug).projectDir),
+      physicalPath(rt1.store.layoutFor(proj.slug).workspaceDir),
     )
     expect(liveMain.argv).toContain('--append-system-prompt')
     expect(liveMain.argv).toContain(VELA_PROJECT_MAIN_CONTEXT)

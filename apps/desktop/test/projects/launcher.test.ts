@@ -370,7 +370,8 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
     const layout = store.layoutFor(proj.slug)
 
     expect(herdrAppInvoked).toBe(false)
-    expect(launched.terminal.cwd).toBe(layout.projectDir)
+    expect(launched.terminal.cwd).toBe(layout.workspaceDir)
+    expect(launched.terminal.cwd).not.toBe(layout.projectDir)
     expect(launched.terminal.cwd).not.toBe(localRepo)
     expect(launched.terminal.keep).toBe(true)
     expect(launched.terminal.labels[PROJECT_LABEL_KEY]).toBe(proj.slug)
@@ -391,11 +392,18 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       VELA_PROJECT_TOKEN: 'tok_main',
     })
 
-    // Only existing local repo + live linked folder mounted via --add-dir; broken linked skipped; remote repo in bootstrapContext
+    // Only existing local repo + live linked folder + libraryDir mounted via --add-dir; projectDir/memoryDir never mounted; broken linked skipped; remote repo in bootstrapContext
     expect(launched.bootstrapContext.nativeMountedDirs).toEqual([
       physicalPath(localRepo),
       physicalPath(linkedDir),
+      physicalPath(layout.libraryDir),
     ])
+    expect(launched.bootstrapContext.nativeMountedDirs).not.toContain(
+      physicalPath(layout.projectDir),
+    )
+    expect(launched.bootstrapContext.nativeMountedDirs).not.toContain(
+      physicalPath(layout.memoryDir),
+    )
     expect(launched.bootstrapContext.bootstrapContextDirs.repos).toEqual([
       {
         id: 'repo-mbp',
@@ -553,8 +561,14 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       localWorker.worktree.branchName,
     )
     expect(localWorker.bootstrapContext.nativeMountedDirs).toEqual([
-      physicalPath(layout.projectDir),
+      physicalPath(layout.libraryDir),
     ])
+    expect(localWorker.bootstrapContext.nativeMountedDirs).not.toContain(
+      physicalPath(layout.projectDir),
+    )
+    expect(localWorker.bootstrapContext.nativeMountedDirs).not.toContain(
+      physicalPath(layout.memoryDir),
+    )
     expect(localWorker.env.VELA_PROJECT_ROLE).toBe('thread')
     expect(localWorker.env.VELA_THREAD_ID).toBe(localWorker.thread.id)
 
