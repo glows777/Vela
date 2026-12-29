@@ -75,6 +75,7 @@ public struct ArchivedChatsSheetView: View {
     @State private var selectedChat: HerdrArchivedChat?
     @State private var reopeningIds: Set<String> = []
     @State private var pendingRemovalIds: Set<String> = []
+    @State private var removedUpToLoadSeq: [String: UInt64] = [:]
     @State private var loadSeq: UInt64 = 0
 
     public init(
@@ -104,6 +105,20 @@ public struct ArchivedChatsSheetView: View {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedEngine != nil
     }
 
+    private var isAwaitingInitialLoad: Bool {
+        !hasLoadedOnce && loadErrorMessage == nil && initialChat == nil
+    }
+
+    private var inFlightMutationIds: Set<String> {
+        pendingRemovalIds.union(reopeningIds)
+    }
+
+    private func hideSwipeTint(colors: VelaMonoColors) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.275, green: 0.275, blue: 0.306)
+            : colors.inkSecondary
+    }
+
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
@@ -114,11 +129,14 @@ public struct ArchivedChatsSheetView: View {
                         chat: chat,
                         session: session,
                         onReopened: { terminal in
+                            recordConfirmedRemoval(chat.id)
                             chats.removeAll { $0.id == chat.id }
+                            reconcileSelectedEngine()
                             dismiss()
                             onReopened(terminal)
                         },
                         onRemoved: { removedId in
+                            recordConfirmedRemoval(removedId)
                             chats.removeAll { $0.id == removedId }
                             reconcileSelectedEngine()
                             if initialChat != nil {
@@ -167,7 +185,7 @@ public struct ArchivedChatsSheetView: View {
 
     @ViewBuilder
     private func archiveListBody(colors: VelaMonoColors) -> some View {
-        if (isLoading || !reopeningIds.isEmpty) && chats.isEmpty {
+        if (isLoading || isAwaitingInitialLoad || !reopeningIds.isEmpty) && chats.isEmpty {
             ProgressView(VelaL10n.r("Loading past & archived sessions…", locale: locale))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(colors.canvas.ignoresSafeArea())
@@ -314,6 +332,7 @@ public struct ArchivedChatsSheetView: View {
             HStack(spacing: 5) {
                 if let engine {
                     EngineIcon(engine: engine, size: 13, monochrome: isSelected)
+                        .accessibilityHidden(true)
                 }
                 Text(verbatim: title)
                     .font(.caption.weight(.semibold))
@@ -329,6 +348,7 @@ public struct ArchivedChatsSheetView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func inlineErrorBanner(
@@ -458,7 +478,7 @@ public struct ArchivedChatsSheetView: View {
                 } label: {
                     Label(removalTitle, systemImage: removalIcon)
                 }
-                .tint(colors.inkSecondary)
+                .tint(hideSwipeTint(colors: colors))
             } else {
                 Button(role: .destructive) {
                     Task { await removeChatOptimistically(chat) }
@@ -509,7 +529,12 @@ public struct ArchivedChatsSheetView: View {
         isLoading = true
         loadErrorMessage = nil
         if !isRefresh && chats.isEmpty && !session.archivedChats.isEmpty {
-            chats = session.archivedChats.filter { !pendingRemovalIds.contains($0.id) }
+            chats = HerdrArchivedChatsQuery.reconcileFetched(
+                session.archivedChats,
+                pendingIds: inFlightMutationIds,
+                removedUpToSeq: removedUpToLoadSeq,
+                fetchSeq: seq
+            )
         }
         defer {
             if seq == loadSeq {
@@ -519,7 +544,13 @@ public struct ArchivedChatsSheetView: View {
         do {
             let fetched = try await session.listArchivedChats()
             guard seq == loadSeq else { return }
-            chats = fetched.filter { !pendingRemovalIds.contains($0.id) }
+            chats = HerdrArchivedChatsQuery.reconcileFetched(
+                fetched,
+                pendingIds: inFlightMutationIds,
+                removedUpToSeq: removedUpToLoadSeq,
+                fetchSeq: seq
+            )
+            removedUpToLoadSeq = removedUpToLoadSeq.filter { $0.value >= seq }
             hasLoadedOnce = true
             reconcileSelectedEngine()
         } catch is CancellationError {
@@ -543,6 +574,7 @@ public struct ArchivedChatsSheetView: View {
         do {
             let ok = try await session.forgetArchivedChat(archiveId: chat.id)
             if ok {
+                recordConfirmedRemoval(chat.id)
                 reconcileSelectedEngine()
             } else {
                 chats = HerdrArchivedChatsQuery.rollbackRemoval(
@@ -584,6 +616,7 @@ public struct ArchivedChatsSheetView: View {
         actionErrorMessage = nil
         pendingRemovalIds.insert(chat.id)
         chats = mutation.updated
+        reconcileSelectedEngine()
         reopeningIds.insert(chat.id)
         defer {
             reopeningIds.remove(chat.id)
@@ -594,6 +627,7 @@ public struct ArchivedChatsSheetView: View {
             let result = try await session.reopenArchivedChat(archiveId: chat.id)
             switch result {
             case .true(let terminal, _):
+                recordConfirmedRemoval(chat.id)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 dismiss()
                 onReopened(terminal)
@@ -630,10 +664,12 @@ public struct ArchivedChatsSheetView: View {
         }
     }
 
+    private func recordConfirmedRemoval(_ id: String) {
+        removedUpToLoadSeq[id] = max(removedUpToLoadSeq[id] ?? 0, loadSeq)
+    }
+
     private func reconcileSelectedEngine() {
-        if let selectedEngine, !availableEngines.contains(selectedEngine) {
-            self.selectedEngine = nil
-        }
+        selectedEngine = HerdrArchivedChatsQuery.reconciledSelectedEngine(selectedEngine, for: chats)
     }
 }
 #endif

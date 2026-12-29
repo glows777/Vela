@@ -297,6 +297,87 @@ struct PastAndArchivedChatsTests {
         #expect(clamped.map(\.id) == ["a", "c"])
     }
 
+    @Test("reconcileFetched blocks stale-load resurrection while allowing strictly newer fetches to reflect live host truth")
+    func staleLoadResurrectionPrevention() {
+        let a = makeChat(id: "arch-a", title: "Alpha", engine: "claude", archivedAt: 300, source: .archived)
+        let b = makeChat(id: "past:codex:b", title: "Beta", engine: "codex", archivedAt: 200, source: .past)
+        let c = makeChat(id: "past:agy:c", title: "Gamma", engine: "agy", archivedAt: 100, source: .past)
+        let payload = [a, b, c]
+
+        // Load seq 2 started before/during confirmation of `b` at seq 2 and while `c` is still in-flight:
+        // both `b` and `c` must be filtered out and never resurrected.
+        let sameSeq = HerdrArchivedChatsQuery.reconcileFetched(
+            payload,
+            pendingIds: ["past:agy:c"],
+            removedUpToSeq: ["past:codex:b": 2],
+            fetchSeq: 2
+        )
+        #expect(sameSeq.map(\.id) == ["arch-a"])
+
+        // Even older load (seq 1 < removed seq 2) also drops `b`.
+        let olderSeq = HerdrArchivedChatsQuery.reconcileFetched(
+            payload,
+            pendingIds: [],
+            removedUpToSeq: ["past:codex:b": 2],
+            fetchSeq: 1
+        )
+        #expect(olderSeq.map(\.id) == ["arch-a", "past:agy:c"])
+
+        // Strictly newer load (seq 3 > removed seq 2) with empty pendingIds reflects live host truth.
+        let newerSeq = HerdrArchivedChatsQuery.reconcileFetched(
+            payload,
+            pendingIds: [],
+            removedUpToSeq: ["past:codex:b": 2],
+            fetchSeq: 3
+        )
+        #expect(newerSeq.map(\.id) == ["arch-a", "past:codex:b", "past:agy:c"])
+    }
+
+    @Test("reconciledSelectedEngine clears orphaned engine filter when last item of that engine is reopened or removed")
+    func engineFilterReconciliationOnReopenOrRemove() {
+        let claude = makeChat(id: "arch-1", title: "Claude Chat", engine: "claude", archivedAt: 200, source: .archived)
+        let codex = makeChat(id: "past:codex:1", title: "Codex Chat", engine: "codex", archivedAt: 300, source: .past)
+
+        // Removing/reopening the only codex item clears selectedEngine "codex" -> nil
+        let afterReopen = HerdrArchivedChatsQuery.optimisticallyRemove(id: codex.id, from: [codex, claude])
+        #expect(HerdrArchivedChatsQuery.reconciledSelectedEngine("codex", for: afterReopen.updated) == nil)
+        #expect(HerdrArchivedChatsQuery.reconciledSelectedEngine("claude", for: afterReopen.updated) == "claude")
+        #expect(HerdrArchivedChatsQuery.reconciledSelectedEngine(nil, for: afterReopen.updated) == nil)
+    }
+
+    @Test("workspaceGroupKey strips machine prefix before detecting folder: synthetic spaceIds")
+    func workspaceGroupKeyStripsMachinePrefixBeforeFolderCheck() {
+        let withPrefixedFolderSpace = makeChat(
+            id: "past:codex:1",
+            title: "Remote A",
+            engine: "codex",
+            machine: "linux-box",
+            cwd: "/srv/code/vela",
+            spaceId: "linux-box/folder:/srv/code/vela",
+            spaceName: "vela",
+            archivedAt: 200,
+            source: .past
+        )
+        let withoutSpaceId = makeChat(
+            id: "past:claude:2",
+            title: "Remote B",
+            engine: "claude",
+            machine: "linux-box",
+            cwd: "/srv/code/vela/",
+            spaceId: nil,
+            spaceName: "vela",
+            archivedAt: 300,
+            source: .past
+        )
+
+        #expect(withPrefixedFolderSpace.workspaceGroupKey == "folder::linux-box::/srv/code/vela")
+        #expect(withPrefixedFolderSpace.workspaceGroupKey == withoutSpaceId.workspaceGroupKey)
+
+        let groups = HerdrArchivedChatsQuery.groupByWorkspace([withPrefixedFolderSpace, withoutSpaceId])
+        #expect(groups.count == 1)
+        #expect(groups[0].chats.map(\.id) == ["past:claude:2", "past:codex:1"])
+    }
+
     // MARK: - Hard Exit Gate: Every non-generated Swift file <= 800 lines
 
     @Test("All non-generated Swift source files in VelaMobile stay strictly <= 800 lines")

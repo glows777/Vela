@@ -44,11 +44,12 @@ public extension HerdrArchivedChat {
     var workspaceGroupKey: String {
         let machineKey = machine?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if let rawSpaceId = spaceId?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !rawSpaceId.isEmpty,
-            !rawSpaceId.hasPrefix("folder:")
+            !rawSpaceId.isEmpty
         {
             let localId = HerdrPathHelpers.stripMachinePrefix(rawSpaceId, machine: machine)
-            return "space::\(machineKey)::\(localId)"
+            if !localId.isEmpty && !localId.hasPrefix("folder:") {
+                return "space::\(machineKey)::\(localId)"
+            }
         }
         let normFolder = HerdrPathHelpers.normalizeFolder(cwd)
         if !normFolder.isEmpty {
@@ -274,5 +275,36 @@ public enum HerdrArchivedChatsQuery {
         let targetIndex = min(max(0, originalIndex), next.count)
         next.insert(chat, at: targetIndex)
         return next
+    }
+
+    /// Reconciles a `listArchivedChats` response fetched at `fetchSeq` against in-flight mutations
+    /// (`pendingIds`) and removals confirmed up to a load sequence (`removedUpToSeq`), preventing
+    /// stale in-flight fetches from resurrecting hidden, forgotten, or reopened items while letting
+    /// strictly newer fetches (`fetchSeq > removedSeq`) reflect live host truth.
+    public static func reconcileFetched(
+        _ fetched: [HerdrArchivedChat],
+        pendingIds: Set<String>,
+        removedUpToSeq: [String: UInt64],
+        fetchSeq: UInt64
+    ) -> [HerdrArchivedChat] {
+        fetched.filter { chat in
+            if pendingIds.contains(chat.id) {
+                return false
+            }
+            if let removedSeq = removedUpToSeq[chat.id], removedSeq >= fetchSeq {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Clears `selectedEngine` when no remaining chat matches it so hiding, forgetting, reopening,
+    /// or refreshing the last item of a filtered engine never leaves an empty filter stranded.
+    public static func reconciledSelectedEngine(
+        _ selectedEngine: String?,
+        for chats: [HerdrArchivedChat]
+    ) -> String? {
+        guard let selectedEngine else { return nil }
+        return availableEngines(in: chats).contains(selectedEngine) ? selectedEngine : nil
     }
 }
