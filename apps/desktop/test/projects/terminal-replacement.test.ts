@@ -22,12 +22,14 @@ import {
   type DesktopProjectsWiring,
 } from '../../src/main/projects/desktop-wiring.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
+import { createSupersededTerminalDetacher } from '../../src/main/projects/rpc-auth-reconcile.ts'
 import type { ProjectRuntimeEvent } from '../../src/main/projects/runtime.ts'
 import type {
   HerdrReconnectDisconnectedResult,
   HerdrResumeTerminalResult,
   HerdrRewindResult,
   HerdrSetPermissionModeResult,
+  HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
 import {
@@ -180,6 +182,8 @@ function createFakeReplacementFixture() {
   const runEnvsByAddress = new Map<string, Record<string, string>>()
   let failNextRunMessage: string | null = null
   const failedRunEnvs: Record<string, string>[] = []
+  let failLabelRemaining = 0
+  let failLabelMessage = 'simulated label failure'
   let core!: FakeHerdrCore
 
   const syncSnapshot = () => {
@@ -223,6 +227,10 @@ function createFakeReplacementFixture() {
         const addr = String(call.params.terminal ?? '')
         const cur = core.terminals.get(addr)
         if (!cur) throw new Error(`terminal not found: ${addr}`)
+        if (failLabelRemaining > 0) {
+          failLabelRemaining--
+          throw new Error(failLabelMessage)
+        }
         const nextLabels = { ...cur.labels }
         for (const [k, v] of Object.entries(
           (call.params.labels ?? {}) as Record<string, string>,
@@ -320,6 +328,10 @@ function createFakeReplacementFixture() {
     failedRunEnvs,
     failNextRun: (message: string) => {
       failNextRunMessage = message
+    },
+    failNextLabels: (count: number, message: string) => {
+      failLabelRemaining = count
+      failLabelMessage = message
     },
   }
 }
@@ -1143,6 +1155,305 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     ).rejects.toThrow(/superseded or detached/)
     // Zero phantom standalone terminals spawned!
     expect(fx.core.terminals.size).toBe(terminalCountBefore)
+
+    // -------------------------------------------------------------------------
+    // 4. Failed superseded-terminal label detachment during disconnected Worker
+    //    relaunch reports `reconcile_error` loudly, masks pending detachment so
+    //    `reconcileNow()` creates 0 phantom duplicate threads, and retries until
+    //    `terminal.label` succeeds.
+    // -------------------------------------------------------------------------
+    const reportedErrors: string[] = []
+    const unsubErrors = stack.wiring.runtime.subscribe((ev) => {
+      if (ev.type === 'reconcile_error') {
+        reportedErrors.push(ev.error.message)
+      }
+    })
+    const activeWorkerAddr = okRewind.terminal.address
+    const activeWorkerSid = okRewind.terminal.labels['vela.session']!.slice(
+      'claude:id:'.length,
+    )
+    const activeWorkerRec = fx.core.terminals.get(activeWorkerAddr)!
+    fx.putTerminal({
+      ...activeWorkerRec,
+      pid: 9900,
+      argv: ['pwsh'],
+      foreground: {
+        name: 'pwsh',
+        argv: ['pwsh'],
+        cwd: activeWorkerRec.cwd,
+        pid: 9900,
+      },
+      status: null,
+      screen: `Session disconnected.\nResume this session with: claude --resume ${activeWorkerSid}\nPS /Users/test> `,
+    })
+    await waitFor(
+      () =>
+        stack.herdrRuntime.client.getSnapshot().disconnected?.[activeWorkerAddr]
+          ?.sessionId === activeWorkerSid,
+    )
+
+    // Fail `terminal.label` twice (once during `reconnectDisconnected`, once during first `reconcileNow()`).
+    fx.failNextLabels(2, 'transient ssh label timeout')
+    const relaunchedOnFlakyLabel = (await stack.herdrRuntime.handleRequest(
+      sender,
+      {
+        method: 'reconnectDisconnected',
+        terminal: activeWorkerAddr,
+      },
+    )) as HerdrReconnectDisconnectedResult
+    expect(relaunchedOnFlakyLabel.reconnected).toBe(true)
+    if (!relaunchedOnFlakyLabel.reconnected) {
+      throw new Error(relaunchedOnFlakyLabel.reason)
+    }
+    expect(relaunchedOnFlakyLabel.mode).toBe('relaunch')
+    expect(
+      reportedErrors.some((msg) => msg.includes('transient ssh label timeout')),
+    ).toBe(true)
+    // Old bare shell still has its label in `hc` because the RPC failed...
+    expect(
+      fx.core.terminals.get(activeWorkerAddr)?.labels[PROJECT_LABEL_KEY],
+    ).toBe('gamma')
+
+    // First `reconcileNow()` hits the second transient failure, reports loudly again,
+    // AND masks `activeWorkerAddr` so 0 phantom duplicate threads are created!
+    reportedErrors.length = 0
+    await stack.wiring.runtime.reconcileNow()
+    expect(
+      reportedErrors.some((msg) => msg.includes('transient ssh label timeout')),
+    ).toBe(true)
+    expect((await stack.wiring.runtime.listThreads('gamma')).length).toBe(1)
+
+    // A disconnected snapshot during reconnect backoff MUST NOT drop `pendingDetach`!
+    const disconnectedSnap = {
+      ...stack.herdrRuntime.client.getSnapshot(),
+      connection: 'disconnected' as const,
+      terminals: [],
+    }
+    await stack.wiring.runtime.reconcileNow({ snapshot: disconnectedSnap })
+
+    // Second connected `reconcileNow()` still remembers `activeWorkerAddr`, retries
+    // `terminal.label` cleanly, clears labels in `hc`, emits 0 errors, and keeps thread count = 1!
+    reportedErrors.length = 0
+    await stack.wiring.runtime.reconcileNow()
+    expect(reportedErrors).toEqual([])
+    expect(
+      fx.core.terminals.get(activeWorkerAddr)?.labels[PROJECT_LABEL_KEY],
+    ).toBeUndefined()
+    const gammaThreadsFinal = await stack.wiring.runtime.listThreads('gamma')
+    expect(gammaThreadsFinal.length).toBe(1)
+    expect(gammaThreadsFinal[0]!.terminalAddress).toBe(
+      relaunchedOnFlakyLabel.terminal.address,
+    )
+
+    // -------------------------------------------------------------------------
+    // 5. Pending superseded Main fails closed even if replacement Main finishes,
+    //    AND a recycled `hc` address (`created_ms` / `identity` mismatch) after
+    //    daemon restart is never stripped or removed by stale `pendingDetach`!
+    // -------------------------------------------------------------------------
+    const main3 = codexMain2.terminal
+    const main3Sid = '01960000-0000-7000-8000-000000000099'
+    await stack.herdrRuntime.client.label(main3.address, {
+      'vela.session': `codex:id:${main3Sid}`,
+    })
+    fx.putTerminal({
+      ...fx.core.terminals.get(main3.address)!,
+      state: 'finished',
+      exit_code: 0,
+      reason: 'exited',
+      finished_ms: Date.now(),
+    })
+    await waitFor(
+      () =>
+        stack.herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === main3.address)?.state ===
+        'finished',
+    )
+    // Fail label cleanup across both initial detach and the reconcile pass triggered
+    // when `resumedMain4` finishes so `main3` genuinely stays stuck in `pendingDetach`.
+    fx.failNextLabels(5, 'hc crashed mid-detach')
+    const resumedMain4 = (await stack.herdrRuntime.handleRequest(sender, {
+      method: 'resumeTerminal',
+      terminal: main3.address,
+    })) as HerdrResumeTerminalResult
+    expect(resumedMain4.resumed).toBe(true)
+    if (!resumedMain4.resumed) throw new Error(resumedMain4.reason)
+
+    // Even if `resumedMain4` finishes while `main3` still retains `vela.project=gamma`
+    // in `pendingDetach`, `resumeTerminal(main3)` MUST fail closed!
+    fx.putTerminal({
+      ...fx.core.terminals.get(resumedMain4.terminal.address)!,
+      state: 'finished',
+      exit_code: 0,
+      reason: 'exited',
+      finished_ms: Date.now(),
+    })
+    await waitFor(
+      () =>
+        stack.herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === resumedMain4.terminal.address)
+          ?.state === 'finished',
+    )
+    expect(
+      fx.core.terminals.get(main3.address)?.labels[PROJECT_LABEL_KEY],
+    ).toBe('gamma')
+    await expect(
+      stack.herdrRuntime.handleRequest(sender, {
+        method: 'resumeTerminal',
+        terminal: main3.address,
+      }),
+    ).rejects.toThrow(/superseded or detached/)
+
+    // Now allow label/rm RPCs to succeed and simulate a fresh `hc` daemon restart reusing
+    // `main3.address` for a brand-new live terminal with a newer `created_ms` and distinct
+    // `identity` — `reconcileNow()` MUST NOT strip or `rm` it!
+    fx.failNextLabels(0, '')
+    fx.putTerminal(
+      makeTerminalRecord(main3.address, {
+        argv: ['claude'],
+        cwd: fx.repoDir,
+        state: 'live',
+        created_ms: main3.created_ms + 99_999,
+        identity: 'fresh-restarted-hc-identity',
+        labels: { 'herdr.title': 'Fresh standalone after hc restart' },
+      }),
+    )
+    await waitFor(
+      () =>
+        stack.herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === main3.address)?.identity ===
+        'fresh-restarted-hc-identity',
+    )
+    reportedErrors.length = 0
+    await stack.wiring.runtime.reconcileNow()
+    expect(reportedErrors).toEqual([])
+    const recycled = fx.core.terminals.get(main3.address)
+    expect(recycled).toBeDefined()
+    expect(recycled?.state).toBe('live')
+    expect(recycled?.labels['herdr.title']).toBe(
+      'Fresh standalone after hc restart',
+    )
+    unsubErrors()
+  })
+
+  test('remote superseded terminal stays masked during pre-machine.list hc reconnect window and retries once remote machine reports connected', async () => {
+    const labelCalls: Array<{
+      address: string
+      labels: Record<string, string>
+    }> = []
+    let failFirstLabel = true
+    const errors: string[] = []
+    const detacher = createSupersededTerminalDetacher({
+      herdr: {
+        client: {
+          label: async (address, labels) => {
+            labelCalls.push({ address, labels })
+            if (failFirstLabel) {
+              failFirstLabel = false
+              throw new Error('ssh transport dropped')
+            }
+          },
+        },
+      } as never,
+      sleepPolicy: {
+        forgetSleepingTerminal: () => {},
+      } as never,
+      reportBackgroundError: (cause) => {
+        errors.push(cause instanceof Error ? cause.message : String(cause))
+      },
+    })
+
+    const remoteOld = makeTerminalRecord('box/t1', {
+      machine: 'box',
+      state: 'live',
+      created_ms: 1_700_000_000_000,
+      identity: 'remote-box-t1',
+      labels: {
+        [PROJECT_LABEL_KEY]: 'gamma',
+        [PROJECT_ROLE_LABEL_KEY]: 'thread',
+        [PROJECT_THREAD_LABEL_KEY]: 'thr_remote',
+      },
+    })
+
+    await detacher.detach(remoteOld, 'box/t2')
+    expect(labelCalls.length).toBe(1)
+    expect(errors.length).toBe(1)
+
+    const baseSnap = {
+      connection: 'connected' as const,
+      socketPath: '/tmp/hc.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [] as HerdrTerminal[],
+      machines: [] as HerdrSnapshot['machines'],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    } as HerdrSnapshot
+
+    // 1. Remote machine offline (`terminals: []`) MUST NOT drop `pending`!
+    await detacher.prepareReconcileSnapshot({
+      ...baseSnap,
+      machines: [
+        {
+          name: 'box',
+          target: 'ssh://box',
+          id: 'm1',
+          host: 'box',
+          version: '0.1.23',
+          state: 'disconnected',
+          session: null,
+          temporary: false,
+          via: false,
+          since_ms: null,
+          why: null,
+        },
+      ],
+    })
+    expect(detacher.isPendingSuperseded(remoteOld)).toBe(true)
+
+    // 2. Reconnect pre-`machine.list` window (`machines: []`, `box/t1` already in `terminals`):
+    //    MUST mask `vela.project*` labels off `box/t1` without issuing premature RPC!
+    const preMachineList = await detacher.prepareReconcileSnapshot({
+      ...baseSnap,
+      terminals: [remoteOld],
+      machines: [],
+    })
+    expect(
+      preMachineList.terminals[0]!.labels[PROJECT_LABEL_KEY],
+    ).toBeUndefined()
+    expect(labelCalls.length).toBe(1)
+    expect(detacher.isPendingSuperseded(remoteOld)).toBe(true)
+
+    // 3. Once `machine.list` marks `box` connected: retries `label()` cleanly and clears `pending`!
+    const postMachineList = await detacher.prepareReconcileSnapshot({
+      ...baseSnap,
+      terminals: [remoteOld],
+      machines: [
+        {
+          name: 'box',
+          target: 'ssh://box',
+          id: 'm1',
+          host: 'box',
+          version: '0.1.23',
+          state: 'connected',
+          session: null,
+          temporary: false,
+          via: false,
+          since_ms: null,
+          why: null,
+        },
+      ],
+    })
+    expect(
+      postMachineList.terminals[0]!.labels[PROJECT_LABEL_KEY],
+    ).toBeUndefined()
+    expect(labelCalls.length).toBe(2)
+    expect(detacher.isPendingSuperseded(remoteOld)).toBe(false)
   })
 
   test('live real isolated herdr-core (hc) + real vela project CLI subprocess: finished Main resume + Desktop controller restart preserves working VELA_PROJECT_TOKEN inside live PTY (leaks=0)', async () => {

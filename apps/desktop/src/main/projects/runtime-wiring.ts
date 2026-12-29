@@ -74,6 +74,8 @@ export type ProjectRuntimeSubsystems = {
     address: string,
   ) => Promise<HerdrWakeTerminalResult | null>
   terminalReplacer: HerdrProjectTerminalReplacer
+  prepareReconcileSnapshot: (snapshot: HerdrSnapshot) => Promise<HerdrSnapshot>
+  clearPendingDetach: () => void
   tokenTracker: ProjectThreadTokenTracker
   setRemoteApiProvider: (provider: ProjectRemoteApiProvider | null) => void
   setRemoteApiBaseUrl: (url: string | null) => void
@@ -328,7 +330,7 @@ export function createProjectRuntimeSubsystems(input: {
       wakeRouter.rememberMainTerminal(slug, addr),
   })
 
-  const terminalReplacer = createProjectTerminalReplacer({
+  const replacementCtrl = createProjectTerminalReplacer({
     isDisposed: input.isDisposed,
     runSerializedWithAuthFlush: serializeMainWake,
     store,
@@ -346,6 +348,7 @@ export function createProjectRuntimeSubsystems(input: {
     onMainTerminalChanged: (slug, addr) =>
       wakeRouter.rememberMainTerminal(slug, addr),
     emit,
+    reportBackgroundError,
   })
 
   return {
@@ -364,7 +367,9 @@ export function createProjectRuntimeSubsystems(input: {
     routines,
     p2pGateway,
     sleepWakeDelegate,
-    terminalReplacer,
+    terminalReplacer: replacementCtrl.replacer,
+    prepareReconcileSnapshot: replacementCtrl.prepareReconcileSnapshot,
+    clearPendingDetach: replacementCtrl.clearPendingDetach,
     tokenTracker,
     setRemoteApiProvider: (provider) => {
       customRemoteApiProvider = provider
@@ -706,6 +711,7 @@ export async function killProjectThread(input: {
 
 export async function executeRuntimeReconcilePass(ctx: {
   snapshot: HerdrSnapshot
+  prepareReconcileSnapshot?: (snapshot: HerdrSnapshot) => Promise<HerdrSnapshot>
   options?: ReconcileProjectsOptions
   throwOnProjectErrors: boolean
   isDisposed: () => boolean
@@ -723,10 +729,14 @@ export async function executeRuntimeReconcilePass(ctx: {
   reportBackgroundError: (cause: unknown) => void
 }): Promise<ReconcileResult | null> {
   if (ctx.isDisposed()) return null
+  const snapshot = ctx.prepareReconcileSnapshot
+    ? await ctx.prepareReconcileSnapshot(ctx.snapshot)
+    : ctx.snapshot
+  if (ctx.isDisposed()) return null
   const resolveActiveBinding = ctx.herdr.transcriptService?.resolveActiveBinding
     ? (addr: string) => ctx.herdr.transcriptService!.resolveActiveBinding!(addr)
     : undefined
-  const result = await reconcileProjects(ctx.store, ctx.snapshot, {
+  const result = await reconcileProjects(ctx.store, snapshot, {
     now: ctx.now,
     resolveActiveBinding,
     resolveSessionIdentity: ctx.resolveSessionIdentity ?? undefined,
@@ -746,19 +756,19 @@ export async function executeRuntimeReconcilePass(ctx: {
 
   const waitingHumanFailureWakes = await collectWaitingHumanFailureWakes({
     result,
-    snapshot: ctx.snapshot,
+    snapshot,
     store: ctx.store,
     activeWakeKeyByThread: ctx.activeWakeKeyByThread,
     now: ctx.now(),
   })
   const { changedSlugs, freshWakes } = filterFreshReconcileWakes(
     result,
-    ctx.snapshot,
+    snapshot,
     ctx.activeWakeKeyByThread,
     waitingHumanFailureWakes,
   )
   await reconcileRpcTokensAfterPass({
-    snapshot: ctx.snapshot,
+    snapshot,
     result,
     options: ctx.options,
     store: ctx.store,
@@ -770,12 +780,12 @@ export async function executeRuntimeReconcilePass(ctx: {
   }
   if (freshWakes.length > 0) {
     ctx.emit({ type: 'wake_events', events: freshWakes })
-    await ctx.wakeRouter.handleReconcileWakeEvents(freshWakes, ctx.snapshot)
+    await ctx.wakeRouter.handleReconcileWakeEvents(freshWakes, snapshot)
   }
   if (ctx.options?.catchUpAttention === true) {
     await ctx.wakeRouter.catchUpProposalBarriers(
       result.projects.map((p) => p.projectSlug),
-      ctx.snapshot,
+      snapshot,
     )
   }
   if (result.errors.length > 0) {

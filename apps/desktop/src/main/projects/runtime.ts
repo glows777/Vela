@@ -113,6 +113,8 @@ export class ProjectRuntime {
   private readonly remoteApiCtrl: Pick<
     ProjectRuntimeSubsystems,
     | 'tokenTracker'
+    | 'prepareReconcileSnapshot'
+    | 'clearPendingDetach'
     | 'setRemoteApiProvider'
     | 'setRemoteApiBaseUrl'
     | 'getRemoteApiBaseUrl'
@@ -300,6 +302,7 @@ export class ProjectRuntime {
     this.emit({ type: 'disposed' })
     this.listeners.clear()
     this.todoTracker.clear()
+    this.remoteApiCtrl.clearPendingDetach()
     this.activeWakeKeyByThread.clear()
     this.persistedSessionLabels.clear()
   }
@@ -402,6 +405,7 @@ export class ProjectRuntime {
         // Always read the freshest live snapshot when queued behind launches so a stale
         // mid-launch snapshot can never falsely flag a just-spawned thread as disappeared.
         snapshot: explicitSnapshot ?? this.herdr.client.getSnapshot(),
+        prepareReconcileSnapshot: this.remoteApiCtrl.prepareReconcileSnapshot,
         options,
         throwOnProjectErrors,
         isDisposed: () => this.disposed,

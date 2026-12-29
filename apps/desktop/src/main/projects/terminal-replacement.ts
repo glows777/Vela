@@ -10,7 +10,11 @@
  * spawn phantom duplicate threads during reconciliation.
  */
 
-import { HERDR_TITLE_LABEL, type HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  HERDR_TITLE_LABEL,
+  type HerdrSnapshot,
+  type HerdrTerminal,
+} from '../../shared/herdr.ts'
 import {
   buildResumedEngineArgv,
   extractAllowedLaunchFlags,
@@ -46,6 +50,7 @@ import {
 import type { ProjectLibraryService } from './library-service.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import {
+  createSupersededTerminalDetacher,
   type ProjectThreadTokenTracker,
   resolveProjectWakeTarget,
 } from './rpc-auth-reconcile.ts'
@@ -67,14 +72,6 @@ import {
 
 const PERMISSION_MODE_LABEL = 'vela.permission_mode'
 const VELA_SESSION_LABEL = 'vela.session'
-
-const PROJECT_IDENTITY_LABELS_CLEAR: Readonly<Record<string, string>> = {
-  [PROJECT_LABEL_KEY]: '',
-  [PROJECT_ROLE_LABEL_KEY]: '',
-  [PROJECT_THREAD_LABEL_KEY]: '',
-  [PROJECT_ID_LABEL_KEY]: '',
-  [PROJECT_READONLY_LABEL_KEY]: '',
-}
 
 function isReadonlyArchivedMain(
   terminal: HerdrTerminal,
@@ -254,20 +251,12 @@ function buildSanitizedCallerLabels(
   return out
 }
 
-async function detachSupersededProjectTerminal(
-  herdr: ProjectRuntimeHerdrHost,
-  sleepPolicy: ProjectSleepPolicy,
-  sourceTerminal: HerdrTerminal,
-  spawnedAddress: string,
-): Promise<void> {
-  sleepPolicy.forgetSleepingTerminal(sourceTerminal.address)
-  if (spawnedAddress === sourceTerminal.address) return
-  await herdr.client
-    .label(sourceTerminal.address, { ...PROJECT_IDENTITY_LABELS_CLEAR })
-    .catch(() => {})
-  if (sourceTerminal.state !== 'live') {
-    await herdr.client.rm?.(sourceTerminal.address).catch(() => {})
-  }
+export type ProjectTerminalReplacementController = {
+  readonly replacer: HerdrProjectTerminalReplacer
+  readonly prepareReconcileSnapshot: (
+    snapshot: HerdrSnapshot,
+  ) => Promise<HerdrSnapshot>
+  readonly clearPendingDetach: () => void
 }
 
 export function createProjectTerminalReplacer(deps: {
@@ -287,8 +276,15 @@ export function createProjectTerminalReplacer(deps: {
   now: () => number
   onMainTerminalChanged: (slug: string, address: string) => void
   emit: (event: ProjectRuntimeEvent) => void
-}): HerdrProjectTerminalReplacer {
-  return async (
+  reportBackgroundError: (cause: unknown) => void
+}): ProjectTerminalReplacementController {
+  const detacher = createSupersededTerminalDetacher({
+    herdr: deps.herdr,
+    sleepPolicy: deps.sleepPolicy,
+    reportBackgroundError: deps.reportBackgroundError,
+  })
+
+  const replacer: HerdrProjectTerminalReplacer = async (
     input: HerdrProjectTerminalReplacementInput,
   ): Promise<HerdrTerminal | null> => {
     const { sourceTerminal } = input
@@ -319,6 +315,11 @@ export function createProjectTerminalReplacer(deps: {
       if (deps.isDisposed()) {
         throw new Error(
           `Project runtime is shutting down; cannot replace Project terminal "${sourceTerminal.address}".`,
+        )
+      }
+      if (detacher.isPendingSuperseded(sourceTerminal)) {
+        throw new Error(
+          `Project terminal "${sourceTerminal.address}" has already been superseded or detached; switch to the active Project session instead.`,
         )
       }
       const snapshot = deps.herdr.client.getSnapshot()
@@ -490,12 +491,8 @@ export function createProjectTerminalReplacer(deps: {
           nextMainThreadId,
         )
         deps.onMainTerminalChanged(project.slug, spawned.address)
-        await detachSupersededProjectTerminal(
-          deps.herdr,
-          deps.sleepPolicy,
-          sourceTerminal,
-          spawned.address,
-        )
+        detacher.forgetAddress(spawned.address)
+        await detacher.detach(sourceTerminal, spawned.address)
         deps.sleepPolicy.touchActivity(spawned.address)
         deps.emit({ type: 'project_updated', project: updatedProject })
         return spawned
@@ -669,12 +666,8 @@ export function createProjectTerminalReplacer(deps: {
         },
       )
 
-      await detachSupersededProjectTerminal(
-        deps.herdr,
-        deps.sleepPolicy,
-        sourceTerminal,
-        spawned.address,
-      )
+      detacher.forgetAddress(spawned.address)
+      await detacher.detach(sourceTerminal, spawned.address)
       deps.sleepPolicy.touchActivity(spawned.address, timestamp)
       await deps.handoff.syncActiveWork(project.slug).catch(() => {})
       deps.emit({
@@ -684,5 +677,12 @@ export function createProjectTerminalReplacer(deps: {
       })
       return spawned
     })
+  }
+
+  return {
+    replacer,
+    prepareReconcileSnapshot: (snapshot) =>
+      detacher.prepareReconcileSnapshot(snapshot),
+    clearPendingDetach: () => detacher.clear(),
   }
 }
