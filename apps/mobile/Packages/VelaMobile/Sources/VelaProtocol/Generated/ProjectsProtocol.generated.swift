@@ -1242,6 +1242,7 @@ public extension GeneratedProtocol {
         case orphanIndex = "orphan_index"
         case missingIndex = "missing_index"
         case oversizedIndex = "oversized_index"
+        case oversizedNote = "oversized_note"
         case malformedFrontmatter = "malformed_frontmatter"
     }
 
@@ -2405,6 +2406,7 @@ public extension GeneratedProtocol {
     struct ProjectThreadRef: Codable, Sendable, Equatable {
         public var id: String
         public var title: String
+        public var rootMessageId: String?
         public var terminalAddress: String
         public var machine: String?
         public var engine: ProjectEngineId
@@ -2427,6 +2429,7 @@ public extension GeneratedProtocol {
         public init(
             id: String,
             title: String,
+            rootMessageId: String? = nil,
             terminalAddress: String,
             machine: String? = nil,
             engine: ProjectEngineId,
@@ -2448,6 +2451,7 @@ public extension GeneratedProtocol {
         ) {
             self.id = id
             self.title = title
+            self.rootMessageId = rootMessageId
             self.terminalAddress = terminalAddress
             self.machine = machine
             self.engine = engine
@@ -2471,6 +2475,7 @@ public extension GeneratedProtocol {
         enum CodingKeys: String, CodingKey {
             case id
             case title
+            case rootMessageId
             case terminalAddress
             case machine
             case engine
@@ -2495,6 +2500,7 @@ public extension GeneratedProtocol {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(id, forKey: .id)
             try container.encode(title, forKey: .title)
+            try container.encodeIfPresent(rootMessageId, forKey: .rootMessageId)
             try container.encode(terminalAddress, forKey: .terminalAddress)
             try container.encode(machine, forKey: .machine)
             try container.encode(engine, forKey: .engine)

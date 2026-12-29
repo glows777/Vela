@@ -54,16 +54,24 @@ export type ProjectLayout = {
   agentDir: string
   projectsRoot: string
   projectDir: string
+  workspaceDir: string
+  channelDir: string
+  channelMessagesFile: string
+  threadsMessagesDir: string
   projectLockFile: string
   memoryLockFile: string
   libraryLockFile: string
+  channelLockFile: string
+  subscriptionsLockFile: string
   projectFile: string
   instructionsFile: string
   activeWorkFile: string
   threadsFile: string
   proposalsFile: string
   routinesFile: string
+  subscriptionsFile: string
   memoryDir: string
+  managedMemoryDir: string
   memoryIndexFile: string
   libraryDir: string
   artifactsDir: string
@@ -531,13 +539,21 @@ export function resolveProjectLayout(
   const layout = 'projectsRoot' in root ? root : resolveProjectsRootLayout(root)
   const safeSlug = assertValidProjectSlug(slug)
   const projectDir = resolveContainedPath(layout.projectsRoot, safeSlug)
+  const workspaceDir = resolveContainedPath(projectDir, 'workspace')
+  const channelDir = resolveContainedPath(projectDir, 'channel')
+  const threadsMessagesDir = resolveContainedPath(projectDir, 'threads')
   const memoryDir = resolveContainedPath(projectDir, 'memory')
+  const managedMemoryDir = resolveContainedPath(memoryDir, 'managed')
   const libraryDir = resolveContainedPath(projectDir, 'library')
   return {
     slug: safeSlug,
     agentDir: layout.agentDir,
     projectsRoot: layout.projectsRoot,
     projectDir,
+    workspaceDir,
+    channelDir,
+    channelMessagesFile: resolveContainedPath(channelDir, 'messages.jsonl'),
+    threadsMessagesDir,
     projectLockFile: resolveContainedPath(
       layout.projectsRoot,
       `.project-${safeSlug}.lock`,
@@ -550,13 +566,23 @@ export function resolveProjectLayout(
       layout.projectsRoot,
       `.library-${safeSlug}.lock`,
     ),
+    channelLockFile: resolveContainedPath(
+      layout.projectsRoot,
+      `.channel-${safeSlug}.lock`,
+    ),
+    subscriptionsLockFile: resolveContainedPath(
+      layout.projectsRoot,
+      `.subscriptions-${safeSlug}.lock`,
+    ),
     projectFile: resolveContainedPath(projectDir, 'project.json'),
     instructionsFile: resolveContainedPath(projectDir, 'instructions.md'),
     activeWorkFile: resolveContainedPath(projectDir, 'active-work.md'),
     threadsFile: resolveContainedPath(projectDir, 'threads.json'),
     proposalsFile: resolveContainedPath(projectDir, 'proposals.json'),
     routinesFile: resolveContainedPath(projectDir, 'routines.json'),
+    subscriptionsFile: resolveContainedPath(projectDir, 'subscriptions.json'),
     memoryDir,
+    managedMemoryDir,
     memoryIndexFile: resolveContainedPath(memoryDir, PROJECT_MEMORY_INDEX_FILE),
     libraryDir,
     artifactsDir: resolveContainedPath(libraryDir, 'Artifacts'),

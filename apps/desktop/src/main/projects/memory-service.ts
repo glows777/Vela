@@ -10,9 +10,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { access, lstat, unlink } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { lstat, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   PROJECT_MEMORY_INDEX_FILE,
   PROJECT_MEMORY_MAX_NOTE_CHARS,
@@ -20,6 +19,7 @@ import {
   type ProjectMemoryFileDetail,
   type ProjectMemoryFileSummary,
   type ProjectMemoryLintReport,
+  type ProjectMemoryReadResult,
   type ProjectMemorySearchHit,
   type ProjectMemoryType,
 } from '../../shared/projects.ts'
@@ -35,9 +35,11 @@ import {
   bm25SearchMemories,
   buildMemoryIndexContent,
   buildMemoryLintReports,
+  computeMemoryVersion,
   MAX_MEMORY_INDEX_ENTRIES,
   memorySlug,
   parseMemoryFrontmatter,
+  patchMemoryFrontmatterReadAt,
   serializeMemoryEntry,
   sortMemoryEntries,
   truncateMemoryIndex,
@@ -46,6 +48,8 @@ import {
 import {
   ensureMemoryIndexLocked,
   ensureMemoryLayerDirs,
+  listMemoryLayerFileSummaries,
+  localPathExists,
   MEMORY_MAX_READ_BYTES,
   type MemoryLayerLocation,
   resolveMemoryFilenameForSave,
@@ -53,6 +57,24 @@ import {
   scanMemoryLayerTopicFiles,
   writeMemoryEntryAndRebuildIndex,
 } from './memory-layer-fs.ts'
+import {
+  MemoryVersionConflictError,
+  PROJECT_MEMORY_TRUST_NOTICE,
+  type VirtualMemoryAppendInput,
+  type VirtualMemoryDeleteInput,
+  type VirtualMemoryDeleteResult,
+  type VirtualMemoryHostContext,
+  type VirtualMemoryListOptions,
+  type VirtualMemoryListResult,
+  type VirtualMemoryStrReplaceInput,
+  type VirtualMemoryWriteInput,
+  virtualAppendMemory,
+  virtualDeleteMemory,
+  virtualListMemory,
+  virtualReadMemory,
+  virtualStrReplaceMemory,
+  virtualWriteMemory,
+} from './memory-virtual.ts'
 import {
   assertContainedPath,
   type ProjectPathsOptions,
@@ -64,10 +86,21 @@ export {
   assertSafeMemoryFilename,
   bm25SearchMemories,
   buildMemoryIndexContent,
+  computeMemoryVersion,
+  localPathExists,
   MAX_MEMORY_INDEX_ENTRIES,
+  MemoryVersionConflictError,
   memorySlug,
+  PROJECT_MEMORY_TRUST_NOTICE,
   parseMemoryFrontmatter,
   serializeMemoryEntry,
+  type VirtualMemoryAppendInput,
+  type VirtualMemoryDeleteInput,
+  type VirtualMemoryDeleteResult,
+  type VirtualMemoryListOptions,
+  type VirtualMemoryListResult,
+  type VirtualMemoryStrReplaceInput,
+  type VirtualMemoryWriteInput,
 }
 
 export type ProjectMemoryTarget =
@@ -110,34 +143,7 @@ export type ProjectMemoryServiceOptions = ProjectPathsOptions & {
 
 const DEFAULT_INDEX_MAX_CHARS = 4_000
 
-function expandHomePath(candidate: string, homeDir?: string): string {
-  if (
-    candidate === '~' ||
-    candidate.startsWith('~/') ||
-    candidate.startsWith('~\\')
-  ) {
-    const home = homeDir?.trim() || homedir()
-    return candidate === '~' ? home : join(home, candidate.slice(2))
-  }
-  return candidate
-}
-
-export async function localPathExists(
-  candidate: string,
-  baseDir: string,
-  homeDir?: string,
-): Promise<boolean> {
-  const expanded = expandHomePath(candidate, homeDir)
-  const abs = isAbsolute(expanded) ? expanded : join(baseDir, expanded)
-  try {
-    await access(abs)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** Clean-slate concurrent-safe memory service for Vela Projects v2. */
+/** Clean-slate concurrent-safe memory service for Vela Projects v2/v3. */
 export class ProjectMemoryService {
   readonly root: VelaProjectsRootLayout
   readonly store: ProjectStore
@@ -406,27 +412,22 @@ export class ProjectMemoryService {
         maxBytes: MEMORY_MAX_READ_BYTES,
       })
       if (currentRaw === null) return null
-      const parsed = parseMemoryFrontmatter(currentRaw)
+      const defaultType: ProjectMemoryType =
+        loc.layer === 'account' ? 'user' : 'project'
+      const parsed = parseMemoryFrontmatter(currentRaw, { defaultType })
       if (!parsed.ok) {
         throw new Error(`Malformed memory file ${filePath}: ${parsed.error}`)
       }
       const now = Math.max(Date.now(), (parsed.entry.lastReadAt ?? 0) + 1)
-      const updatedRaw = serializeMemoryEntry({
-        name: parsed.entry.name,
-        description: parsed.entry.description,
-        type: parsed.entry.type,
-        content: parsed.entry.content,
-        lastWriteAt: parsed.entry.lastWriteAt ?? now,
-        lastReadAt: now,
-        sourceThreadId: parsed.entry.sourceThreadId,
-        sources: parsed.entry.sources,
-      })
-      await writeFileAtomic(filePath, updatedRaw, {
-        rootBoundary: loc.memoryDir,
-        mode: PRIVATE_FILE_MODE,
-      })
+      const patched = patchMemoryFrontmatterReadAt(currentRaw, now)
+      if (patched.modified) {
+        await writeFileAtomic(filePath, patched.updatedRaw, {
+          rootBoundary: loc.memoryDir,
+          mode: PRIVATE_FILE_MODE,
+        })
+      }
       return {
-        rawContent: updatedRaw,
+        rawContent: patched.updatedRaw,
         entry: {
           ...parsed.entry,
           lastReadAt: now,
@@ -463,7 +464,9 @@ export class ProjectMemoryService {
       maxBytes: MEMORY_MAX_READ_BYTES,
     })
     if (raw === null) return null
-    const parsed = parseMemoryFrontmatter(raw)
+    const parsed = parseMemoryFrontmatter(raw, {
+      defaultType: loc.layer === 'account' ? 'user' : 'project',
+    })
     if (!parsed.ok) {
       throw new Error(`Malformed memory file ${filePath}: ${parsed.error}`)
     }
@@ -509,53 +512,7 @@ export class ProjectMemoryService {
   async listLayerFiles(
     target: ProjectMemoryTarget,
   ): Promise<ProjectMemoryFileSummary[]> {
-    const loc = this.resolveLayerLocation(target)
-    const { entries } = await scanMemoryLayerTopicFiles(loc)
-    const summaries: ProjectMemoryFileSummary[] = []
-
-    const indexStat = await lstat(loc.indexFile).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-      throw error
-    })
-    if (indexStat) {
-      if (indexStat.isSymbolicLink() || !indexStat.isFile()) {
-        throw new Error(
-          `Refusing non-regular memory index at ${loc.indexFile}.`,
-        )
-      }
-      summaries.push({
-        filename: PROJECT_MEMORY_INDEX_FILE,
-        layer: loc.layer,
-        kind: 'index',
-        name: PROJECT_MEMORY_INDEX_FILE,
-        description: 'Memory index read by every thread',
-        entryCount: entries.length,
-        sizeBytes: indexStat.size,
-        updatedAt: Math.round(indexStat.mtimeMs),
-      })
-    }
-
-    for (const entry of sortMemoryEntries(entries)) {
-      const info = await lstat(entry.filePath).catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-        throw error
-      })
-      if (!info) continue
-      summaries.push({
-        filename: entry.filename,
-        layer: loc.layer,
-        kind: 'topic',
-        name: entry.name,
-        description: entry.description,
-        type: entry.type,
-        sizeBytes: info.size,
-        updatedAt: entry.lastWriteAt ?? Math.round(info.mtimeMs),
-        ...(entry.sourceThreadId
-          ? { sourceThreadId: entry.sourceThreadId }
-          : {}),
-      })
-    }
-    return summaries
+    return await listMemoryLayerFileSummaries(this.resolveLayerLocation(target))
   }
 
   /** Lists project memory files (and optionally account files when `useAccountMemory` is true). */
@@ -614,7 +571,9 @@ export class ProjectMemoryService {
       }
     }
 
-    const parsed = parseMemoryFrontmatter(rawContent)
+    const parsed = parseMemoryFrontmatter(rawContent, {
+      defaultType: loc.layer === 'account' ? 'user' : 'project',
+    })
     if (!parsed.ok) {
       return {
         filename: safeFilename,
@@ -720,7 +679,8 @@ export class ProjectMemoryService {
     const checkPath =
       options?.pathExists ??
       ((candidate: string) => localPathExists(candidate, baseDir, homeDir))
-    const { entries, malformed } = await scanMemoryLayerTopicFiles(loc)
+    const { entries, malformed, sizeBytesByFilename } =
+      await scanMemoryLayerTopicFiles(loc)
     const indexRaw = await readFileNoFollow(loc.indexFile, {
       rootBoundary: loc.memoryDir,
       maxBytes: MEMORY_MAX_READ_BYTES,
@@ -731,6 +691,7 @@ export class ProjectMemoryService {
       malformed,
       indexRaw,
       checkPath,
+      sizeBytesByFilename,
     })
   }
 
@@ -758,4 +719,57 @@ export class ProjectMemoryService {
       ...(await this.lintLayer({ layer: 'account' }, options)),
     ]
   }
+
+  // --- Virtual-path OCC Memory 2.0 API ---
+
+  private virtualHostContext(): VirtualMemoryHostContext {
+    return {
+      root: this.root,
+      requireProject: async (slug: string) => {
+        const project = await this.store.getProject(slug)
+        if (!project) throw new Error(`Project "${slug}" does not exist.`)
+        return project
+      },
+      withProjectLayerLock: <T>(
+        slug: string,
+        fn: (loc: MemoryLayerLocation) => Promise<T>,
+      ) => this.withLayerLock({ layer: 'project', slug }, fn),
+    }
+  }
+
+  vList = (
+    slug: string,
+    options?: VirtualMemoryListOptions,
+  ): Promise<VirtualMemoryListResult> =>
+    virtualListMemory(this.virtualHostContext(), slug, options)
+
+  vRead = (
+    slug: string,
+    virtualPath: string,
+  ): Promise<ProjectMemoryReadResult | null> =>
+    virtualReadMemory(this.virtualHostContext(), slug, virtualPath)
+
+  vWrite = (
+    slug: string,
+    input: VirtualMemoryWriteInput,
+  ): Promise<ProjectMemoryReadResult> =>
+    virtualWriteMemory(this.virtualHostContext(), slug, input)
+
+  vAppend = (
+    slug: string,
+    input: VirtualMemoryAppendInput,
+  ): Promise<ProjectMemoryReadResult> =>
+    virtualAppendMemory(this.virtualHostContext(), slug, input)
+
+  vStrReplace = (
+    slug: string,
+    input: VirtualMemoryStrReplaceInput,
+  ): Promise<ProjectMemoryReadResult> =>
+    virtualStrReplaceMemory(this.virtualHostContext(), slug, input)
+
+  vDelete = (
+    slug: string,
+    input: VirtualMemoryDeleteInput,
+  ): Promise<VirtualMemoryDeleteResult> =>
+    virtualDeleteMemory(this.virtualHostContext(), slug, input)
 }
