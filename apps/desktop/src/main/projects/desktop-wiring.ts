@@ -24,6 +24,7 @@ import type {
   ProjectRecord,
 } from '../../shared/projects.ts'
 import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
+import { LOCAL_PROJECT_HOST_ID } from '../../shared/remote-hosts.ts'
 import {
   getHerdrApproval,
   resolveHerdrApproval,
@@ -91,7 +92,8 @@ export type ProjectHudAlertPayload = {
   state: NotificationHudState
   stateLabel: string
   silent: boolean
-  navigation: { projectSlug: string; threadId?: string }
+  dedupeKey: string
+  navigation: { projectSlug: string; threadId?: string; hostId?: string }
 }
 
 /**
@@ -121,7 +123,12 @@ export function shouldPresentProjectHudAlert(input: {
  */
 export function buildProjectHudAlertInput(
   notification: ProjectNotificationEvent,
-  options?: { locale?: SupportedLocale; silent?: boolean },
+  options?: {
+    locale?: SupportedLocale
+    silent?: boolean
+    hostId?: string
+    hostName?: string
+  },
 ): ProjectHudAlertPayload {
   const locale = options?.locale ?? DEFAULT_LOCALE
   const state: NotificationHudState =
@@ -139,18 +146,29 @@ export function buildProjectHudAlertInput(
   )
   const singleThreadId =
     uniqueThreadIds.size === 1 ? [...uniqueThreadIds][0] : undefined
+  const effectiveHostId =
+    options?.hostId && options.hostId !== LOCAL_PROJECT_HOST_ID
+      ? options.hostId
+      : LOCAL_PROJECT_HOST_ID
+  const isRemote = effectiveHostId !== LOCAL_PROJECT_HOST_ID
+  const subtitle =
+    isRemote && options?.hostName?.trim()
+      ? `${notification.projectName} · ${options.hostName.trim()}`
+      : notification.projectName
   return {
     engine,
     title: notification.title,
     nativeTitle: notification.title,
     body: notification.body,
-    subtitle: notification.projectName,
+    subtitle,
     state,
     stateLabel: defaultHudStateLabel(state, locale),
     silent: options?.silent === true,
+    dedupeKey: `project:${effectiveHostId}:${notification.projectSlug}:${singleThreadId ?? 'main'}`,
     navigation: {
       projectSlug: notification.projectSlug,
       ...(singleThreadId ? { threadId: singleThreadId } : {}),
+      ...(isRemote ? { hostId: effectiveHostId } : {}),
     },
   }
 }

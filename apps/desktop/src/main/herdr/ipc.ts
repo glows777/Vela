@@ -39,6 +39,7 @@ import {
   type HostServiceRouter,
   registerHerdrDomain,
 } from '../protocol-router/index.ts'
+import type { RemoteHerdrProxy } from '../remote-hosts/herdr-proxy.ts'
 import { dispatchHerdrHostContextHookRequest } from './adapters/agy/host-context-hook.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
@@ -89,8 +90,10 @@ export function setupHerdrIpc(
     getLocale?: () => SupportedLocale
     presentAlert?: DesktopAlertPresenter
     router?: HostServiceRouter
+    remoteProxy?: RemoteHerdrProxy
   },
 ): HerdrIpcController {
+  const remoteProxy = extras?.remoteProxy
   const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
   const sendNavigateTerminal = (address: string) => {
     const win = extras?.onShowWindow?.()
@@ -197,6 +200,7 @@ export function setupHerdrIpc(
     const id = contents.id
     const cleanup = () => {
       snapshotSenders.delete(id)
+      remoteProxy?.closeSender(id)
       runtime.disconnectClient(id)
     }
     contents.once('destroyed', () => {
@@ -214,10 +218,13 @@ export function setupHerdrIpc(
 
   const broadcast = (snapshot: HerdrSnapshot) => {
     if (disposed) return
+    const overlaid = remoteProxy
+      ? remoteProxy.overlaySnapshot(snapshot)
+      : snapshot
     for (const window of getMainWindows()) {
       if (window.isVisible()) {
         hookSender(window.webContents)
-        getWindowDeltaSender(window.webContents).push(snapshot)
+        getWindowDeltaSender(window.webContents).push(overlaid)
       }
     }
   }
@@ -268,6 +275,18 @@ export function setupHerdrIpc(
   const unsubscribeStepSummary =
     runtime.subscribeStepSummary(broadcastStepSummary)
 
+  const unsubscribeRemoteOverlay = remoteProxy?.subscribeOverlayChanged(() => {
+    broadcast(runtime.client.getSnapshot())
+  })
+  const unsubscribeRemoteTranscript =
+    remoteProxy?.subscribeTranscript(broadcastTranscript)
+  const unsubscribeRemoteLivePreview =
+    remoteProxy?.subscribeLivePreview(broadcastLivePreview)
+  const unsubscribeRemoteReplySuggestions =
+    remoteProxy?.subscribeReplySuggestions(broadcastReplySuggestions)
+  const unsubscribeRemoteStepSummary =
+    remoteProxy?.subscribeStepSummary(broadcastStepSummary)
+
   const router = extras?.router ?? createHostServiceRouter()
   const herdrDomain = registerHerdrDomain(router, runtime)
 
@@ -283,10 +302,15 @@ export function setupHerdrIpc(
       ) {
         snapshotSenders.get(sender.id)?.reset()
       }
-      return router.dispatch('herdr', request, {
-        caller: 'local-electron-only',
-        sender: wrapSender(sender),
-      })
+      const wrapped = wrapSender(sender)
+      const dispatchLocal = (req: unknown) =>
+        router.dispatch('herdr', req, {
+          caller: 'local-electron-only',
+          sender: wrapped,
+        })
+      return remoteProxy
+        ? remoteProxy.interceptHerdrRequest(wrapped, request, dispatchLocal)
+        : dispatchLocal(request)
     },
   })
 
@@ -304,6 +328,7 @@ export function setupHerdrIpc(
   const onControl = (event: IpcMainEvent, payload: unknown) => {
     if (!isAuthorizedMainFrameSender(event.sender, event.senderFrame)) return
     try {
+      if (remoteProxy?.handleAttachControl(event.sender.id, payload)) return
       runtime.handleAttachControl(event.sender.id, payload)
     } catch (error) {
       console.error('Ignored invalid Herdr attach control payload:', error)
@@ -342,6 +367,11 @@ export function setupHerdrIpc(
       unsubscribeLivePreview()
       unsubscribeReplySuggestions()
       unsubscribeStepSummary()
+      unsubscribeRemoteOverlay?.()
+      unsubscribeRemoteTranscript?.()
+      unsubscribeRemoteLivePreview?.()
+      unsubscribeRemoteReplySuggestions?.()
+      unsubscribeRemoteStepSummary?.()
       requestHandler.dispose()
       herdrDomain.dispose()
       hostContextHookHandler.dispose()

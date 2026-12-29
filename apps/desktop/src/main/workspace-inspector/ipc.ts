@@ -12,6 +12,7 @@ import {
   registerWorkspaceDomain,
   type WorkspaceResolverSource,
 } from '../protocol-router/index.ts'
+import type { RemoteHerdrProxy } from '../remote-hosts/herdr-proxy.ts'
 
 export type WorkspaceInspectorIpcController = {
   dispose(): void
@@ -20,7 +21,10 @@ export type WorkspaceInspectorIpcController = {
 /** Registers the Electron `ipcMain` handler for Workspace Inspector requests. */
 export function setupWorkspaceInspectorIpc(
   deps: WorkspaceResolverSource,
-  options?: { router?: HostServiceRouter },
+  options?: {
+    router?: HostServiceRouter
+    remoteProxy?: Pick<RemoteHerdrProxy, 'interceptWorkspaceRequest'>
+  },
 ): WorkspaceInspectorIpcController {
   const router = options?.router ?? createHostServiceRouter()
   const domain = registerWorkspaceDomain(router, deps)
@@ -28,10 +32,15 @@ export function setupWorkspaceInspectorIpc(
     channel: WORKSPACE_INSPECTOR_REQUEST,
     unauthorizedMessage:
       'Rejected Workspace Inspector IPC request from unauthorized frame',
-    onRequest: (_sender, request) =>
-      router.dispatch('workspace', request, {
-        caller: 'local-electron-only',
-      }),
+    onRequest: (_sender, request) => {
+      const dispatchLocal = (req: unknown) =>
+        router.dispatch('workspace', req, {
+          caller: 'local-electron-only',
+        })
+      return options?.remoteProxy
+        ? options.remoteProxy.interceptWorkspaceRequest(request, dispatchLocal)
+        : dispatchLocal(request)
+    },
   })
   return {
     dispose() {

@@ -87,6 +87,10 @@ export type ProjectRecord = {
   archived: boolean
   mainTerminalAddress: string | null
   previousMainSessions?: ProjectMainSessionRecord[]
+  /** Owning host ID (`'local'` or remote host ID); omitted on legacy single-host responses. */
+  hostId?: string
+  /** Display name of the owning remote host when aggregated across hosts. */
+  hostName?: string
   createdAt: number
   updatedAt: number
 }
