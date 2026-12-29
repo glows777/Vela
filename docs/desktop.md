@@ -191,6 +191,13 @@ Vela preserves validated SEP-1865 `_meta.ui` metadata on MCP tool results (`ui:/
 - **Server-authoritative sandbox & CSP:** Desktop fetches `ui://` HTML resources (`text/html;profile=mcp-app` or `text/html`, capped at 4 MiB) lazily through `McpPool` (enforcing read-only project trust checks before reading `.vela/config.json`) and serves them under an isolated `vela-artifact://<token>/index.html` origin with no Vela bridge script injection. CSP origins come exclusively from authoritative MCP server metadata (`https:` non-loopback origins only by default; wildcards, insecure schemes, and `script-src` widening are rejected; `setNetwork` overrides and pop-out cloning are refused on MCP App tokens).
 - **Fail-closed `AppBridge` & tool confirmation:** `<McpAppFrame />` mounts `<iframe sandbox="allow-scripts allow-same-origin allow-forms">` (no `allow-downloads`) wired to `ext-apps` `AppBridge` + `PostMessageTransport` with strict `eventSource` verification, live Light/Dark theme sync, `ui/message` chat forwarding, and `ui/open-link` URL filtering. Server `tools/call` requests from an MCP App auto-allow only tools advertising `readOnlyHint: true`, reject `visibility: ["model"]` tools, and require explicit host/user confirmation (`approved: true`) for all other tools.
 
+## Usage & Live Quotas
+
+Open **Usage** from the sidebar (with an idle-fetched today-token readout) or `⌘K` → **Open Usage** to inspect cross-engine token, cache, turn, and cost metrics across local and remote SSH `herdr-core` machines (`claude`, `codex`, `agy`, `pi`, `vela`, and auxiliary utility-model `aux` calls):
+
+- **Chunked newest-first remote SSH sync & honest host status:** Opening **Usage** triggers one non-blocking cooldown-respecting remote sync (`60s` per-host cooldown, bypassed on manual **Refresh** or after a host reconnects). Each connected SSH host runs a single argv-only `python3` incremental scanner (`15s` RPC timeout, `3s` per-batch remote time budget, `2,000` events and `4 MiB` per-file delta caps) sorted newest-`mtime`-first so `Today` and `7D` populate on the very first batch; large histories continue automatically via a bounded background catch-up pump without blocking the UI. The header status pill distinguishes `Synced`, `Syncing…`, `Timed out`, `Offline`, `No python3`, and `Sync error` honestly (never labeling a timed-out connected host as `offline`) and opens an anchored per-host status popover with last-sync times, exact errors, and one-click **Retry**.
+- **Hourly `Today` view, Live Quotas, Heatmap, & Plan pricing:** Switch periods with the segmented control or scoped `⌘⇧1–5` (`Today`, `7D`, `30D`, `Year`, `All`): `Today` renders a 24-hour local-timezone stacked bar chart (`byHour`), `7D` / `30D` render daily drillable bars opening an inline `<Collapsible>` Day Inspector, and `Year` / `All` roll up monthly. Live Quotas (Antigravity CLI, Codex transcripts, and Claude OAuth) reveal smoothly inside `<Collapsible>`, while **Plan pricing** lets you mark flat-rate subscription engines as `Included` across Desktop and iOS 26. All transitions follow Vela's `velaMotion` cadence and collapse cleanly under `prefers-reduced-motion`.
+
 ## Appearance, themes, and scaling
 
 Click the **Appearance** button beside **Settings** in the sidebar footer (or open **Settings → General → Appearance**):
@@ -222,6 +229,7 @@ Click the **Appearance** button beside **Settings** in the sidebar footer (or op
 | `⇧Tab` | Empty Herdr composer | Cycle live execution Mode |
 | `⇧⌘N` / `Ctrl+Shift+N` | Herdr chats | Open **New agent** prefilled with the active machine, space, and folder |
 | `⇧⌘L` / `Ctrl+Shift+L` | Global (outside terminal) | Switch back to the previous live Git worktree session |
+| `⌘⇧1`–`⌘⇧5` / `Ctrl+Shift+1`–`5` | Usage view | Switch Usage period (`Today`, `7D`, `30D`, `Year`, `All`) |
 | `⌘=` / `⌘-` / `⌘0` · `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Global | Zoom in, zoom out, or reset zoom |
 
 ## Security and isolation

@@ -354,7 +354,9 @@ struct UsageFeatureTests {
           "velaAddedEvents": 18,
           "remoteHosts": [
             { "host": "gpu-box", "status": "ok", "syncedAtMs": 1798448449000 },
-            { "host": "dev-linux", "status": "offline", "syncedAtMs": null, "error": "SSH timeout" }
+            { "host": "dev-linux", "status": "offline", "syncedAtMs": null, "error": "SSH timeout" },
+            { "host": "mac-studio", "status": "syncing", "syncedAtMs": 1798448449500 },
+            { "host": "slow-host", "status": "timeout", "syncedAtMs": null, "error": "Timed out after 15s" }
           ],
           "durationMs": 412
         }
@@ -365,6 +367,8 @@ struct UsageFeatureTests {
         #expect(refresh.remoteHosts[0].status == .ok)
         #expect(refresh.remoteHosts[1].status == .offline)
         #expect(refresh.remoteHosts[1].syncedAtMs == nil)
+        #expect(refresh.remoteHosts[2].status == .syncing)
+        #expect(refresh.remoteHosts[3].status == .timeout)
         let refreshRoundTrip = try JSONDecoder().decode(
             UsageRefreshResult.self,
             from: try JSONEncoder().encode(refresh)

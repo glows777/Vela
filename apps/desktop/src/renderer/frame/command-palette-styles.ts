@@ -14,10 +14,9 @@ export const styles = {
     'pointer-events-none absolute top-0 right-0 left-0 z-0 rounded-[var(--vela-radius-md)] bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   groupLabel:
     'relative z-[1] mt-2 mx-[10px] mb-[3px] text-subtle text-[11px] font-semibold',
-  item: 'group/palette relative z-[1] flex items-center justify-between gap-[10px] w-full min-h-[32px] py-[5px] px-[10px] border-0 rounded-[var(--vela-radius-md)] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:color_80ms_var(--vela-ease-standard)] hover:bg-fill-quiet',
-  /* The keyboard selection takes the mint selection used across the app (painted by the gliding highlight). */
-  active:
-    'vela-palette-active bg-transparent hover:bg-transparent text-on-nav-selected',
+  item: 'group/palette relative z-[1] flex items-center justify-between gap-[10px] w-full min-h-[32px] py-[5px] px-[10px] border-0 rounded-[var(--vela-radius-md)] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:color_80ms_var(--vela-ease-standard)]',
+  /* The selection takes the app nav-selected fill (painted exclusively by the gliding highlight). */
+  active: 'vela-palette-active text-on-nav-selected',
   itemLeft: 'flex items-center gap-[9px] min-w-0 flex-1',
   itemBody: 'flex flex-col min-w-0 flex-1 gap-[1px]',
   itemTopRow: 'flex items-center gap-[7px] min-w-0',
@@ -38,10 +37,9 @@ export const styles = {
   shortcut:
     'text-subtle text-[12px] tracking-[0.04em] group-[.vela-palette-active]/palette:text-inherit group-[.vela-palette-active]/palette:opacity-85',
   itemWrap: 'group/palette-wrap relative min-w-0',
-  itemHasSecondary:
-    'group-hover/palette-wrap:pr-[104px] group-data-[active=true]/palette-wrap:pr-[104px]',
+  itemHasSecondary: 'group-data-[active=true]/palette-wrap:pr-[104px]',
   secondaryBtn:
-    'absolute right-[8px] top-1/2 z-[2] -translate-y-1/2 inline-flex flex-none items-center gap-1 h-[20px] px-2 border border-hairline rounded-[var(--vela-radius-pill)] bg-paper text-ink text-[11px] font-medium cursor-default opacity-0 pointer-events-none group-hover/palette-wrap:opacity-100 group-hover/palette-wrap:pointer-events-auto group-data-[active=true]/palette-wrap:opacity-100 group-data-[active=true]/palette-wrap:pointer-events-auto group-data-[active=true]/palette-wrap:border-transparent group-data-[active=true]/palette-wrap:bg-paper/20 group-data-[active=true]/palette-wrap:text-on-nav-selected hover:bg-canvas group-data-[active=true]/palette-wrap:hover:bg-paper/30 [transition:opacity_100ms_var(--vela-ease-standard),background-color_100ms_var(--vela-ease-standard)]',
+    'absolute right-[8px] top-1/2 z-[2] -translate-y-1/2 inline-flex flex-none items-center gap-1 h-[20px] px-2 border border-transparent rounded-[var(--vela-radius-pill)] bg-paper/20 text-on-nav-selected text-[11px] font-medium cursor-default opacity-0 pointer-events-none group-data-[active=true]/palette-wrap:opacity-100 group-data-[active=true]/palette-wrap:pointer-events-auto hover:bg-paper/30 [transition:opacity_100ms_var(--vela-ease-standard),background-color_100ms_var(--vela-ease-standard)]',
   inlineBadge:
     'inline-flex items-center h-[20px] px-2 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11px] font-medium tabular-nums group-[.vela-palette-active]/palette:bg-paper/20 group-[.vela-palette-active]/palette:text-inherit',
   inlineSwitch:

@@ -107,6 +107,8 @@ public extension VelaL10n {
     ) -> String {
         switch status {
         case .ok: tr("Online", locale: locale, bundle: bundle)
+        case .syncing: tr("Syncing", locale: locale, bundle: bundle)
+        case .timeout: tr("Timed out", locale: locale, bundle: bundle)
         case .offline: tr("Offline", locale: locale, bundle: bundle)
         case .noPython: tr("No Python", locale: locale, bundle: bundle)
         case .error: tr("Error", locale: locale, bundle: bundle)

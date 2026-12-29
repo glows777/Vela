@@ -245,6 +245,12 @@ public enum HerdrSidebarQueries {
         snapshot?.archivedChats ?? []
     }
 
+    public static func totalPastAndArchivedCount(in snapshot: HerdrSnapshot?) -> Int {
+        let archivedCount = snapshot?.archivedChats?.count ?? 0
+        let pastCount = max(0, snapshot?.pastChatsCount ?? 0)
+        return archivedCount + pastCount
+    }
+
     public static func needsYou(
         from snapshot: HerdrSnapshot,
         excludingProjectTerminals: Bool = false

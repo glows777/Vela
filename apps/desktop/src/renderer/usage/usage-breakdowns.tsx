@@ -1,3 +1,4 @@
+import { motion, useReducedMotion } from 'motion/react'
 import { type ReactNode, useState } from 'react'
 import type {
   UsageEngine,
@@ -8,6 +9,7 @@ import type {
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
+import { velaMotion } from '../ui/motion.ts'
 import { TurningText } from '../ui/turning-text.tsx'
 import {
   engineColorVar,
@@ -17,6 +19,7 @@ import {
   formatMachineLabel,
   formatPercent,
   formatProjectLabel,
+  formatRemoteStatusLabel,
 } from './usage-format.ts'
 import { styles } from './usage-styles.ts'
 
@@ -29,6 +32,7 @@ function BreakdownBarRow({
   share,
   widthPct,
   fillColor,
+  reduced,
   onPointerEnter,
   onPointerLeave,
 }: {
@@ -38,11 +42,14 @@ function BreakdownBarRow({
   share: number
   widthPct: number
   fillColor: string
+  reduced: boolean
   onPointerEnter?: () => void
   onPointerLeave?: () => void
 }) {
   return (
-    <div
+    <motion.div
+      layout={reduced ? false : 'position'}
+      transition={reduced ? velaMotion.instant : velaMotion.spring.smooth}
       className={styles.barItem}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
@@ -66,7 +73,7 @@ function BreakdownBarRow({
           }}
         />
       </div>
-    </div>
+    </motion.div>
   )
 }
 
@@ -83,6 +90,7 @@ export function UsageBreakdowns({
   onHoverEngine: (engine: UsageEngine | null) => void
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
   const [scopeTab, setScopeTab] = useState<ScopeTab>('projects')
 
   const maxEngineTokens = Math.max(
@@ -116,11 +124,9 @@ export function UsageBreakdowns({
           ),
           share: item.share,
           badge:
-            item.remoteStatus === 'offline' || item.remoteStatus === 'error'
-              ? t('nav.usage.remoteOffline')
-              : item.remoteStatus === 'no_python'
-                ? t('nav.usage.remoteNoPython')
-                : undefined,
+            item.remoteStatus && item.remoteStatus !== 'ok'
+              ? formatRemoteStatusLabel(item.remoteStatus, t)
+              : undefined,
         }))
   const maxScopeTokens = Math.max(1, ...scopeRows.map((row) => row.tokens))
 
@@ -175,6 +181,7 @@ export function UsageBreakdowns({
                       (item.totalTokens / maxEngineTokens) * 100,
                     )}
                     fillColor={`var(${engineColorVar(item.engine)})`}
+                    reduced={reduced}
                     onPointerEnter={() => onHoverEngine(item.engine)}
                     onPointerLeave={() => onHoverEngine(null)}
                   />
@@ -204,32 +211,49 @@ export function UsageBreakdowns({
           />
         </div>
         <div className={styles.cardBody}>
-          {scopeRows.length === 0 ? (
-            <p className="m-0 py-[10px] text-[12px] text-subtle">
-              {t('nav.usage.noActivity')}
-            </p>
-          ) : (
-            <div className={styles.barList}>
-              {scopeRows.map((item) => (
-                <BreakdownBarRow
-                  key={item.key}
-                  leading={
-                    <>
-                      <span className="truncate">{item.label}</span>
-                      {item.badge ? (
-                        <span className={styles.microBadge}>{item.badge}</span>
-                      ) : null}
-                    </>
+          <motion.div
+            key={scopeTab}
+            initial={reduced ? false : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={
+              reduced
+                ? velaMotion.instant
+                : {
+                    duration: velaMotion.duration.fast,
+                    ease: [...velaMotion.ease.standard],
                   }
-                  secondary={item.costLabel}
-                  tokens={item.tokens}
-                  share={item.share}
-                  widthPct={Math.max(2, (item.tokens / maxScopeTokens) * 100)}
-                  fillColor="var(--vela-ink)"
-                />
-              ))}
-            </div>
-          )}
+            }
+          >
+            {scopeRows.length === 0 ? (
+              <p className="m-0 py-[10px] text-[12px] text-subtle">
+                {t('nav.usage.noActivity')}
+              </p>
+            ) : (
+              <div className={styles.barList}>
+                {scopeRows.map((item) => (
+                  <BreakdownBarRow
+                    key={item.key}
+                    leading={
+                      <>
+                        <span className="truncate">{item.label}</span>
+                        {item.badge ? (
+                          <span className={styles.microBadge}>
+                            {item.badge}
+                          </span>
+                        ) : null}
+                      </>
+                    }
+                    secondary={item.costLabel}
+                    tokens={item.tokens}
+                    share={item.share}
+                    widthPct={Math.max(2, (item.tokens / maxScopeTokens) * 100)}
+                    fillColor="var(--vela-ink)"
+                    reduced={reduced}
+                  />
+                ))}
+              </div>
+            )}
+          </motion.div>
         </div>
       </div>
     </section>

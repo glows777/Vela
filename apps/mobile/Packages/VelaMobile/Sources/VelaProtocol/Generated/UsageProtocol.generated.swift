@@ -191,6 +191,58 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct UsageHourlyBucket: Codable, Sendable, Equatable {
+        public var hour: Int
+        public var inputTokens: Int
+        public var outputTokens: Int
+        public var cacheReadTokens: Int
+        public var cacheWriteTokens: Int
+        public var reasoningTokens: Int
+        public var totalTokens: Int
+        public var cacheHitRate: Double
+        public var turns: Int
+        public var costUsd: Double
+        public var pricedTurns: Int
+        public var includedTurns: Int
+        public var unknownTurns: Int
+        public var costStatus: UsageCostStatus
+        public var byEngine: [String: UsageDailyEngineSlice]
+
+        public init(
+            hour: Int,
+            inputTokens: Int,
+            outputTokens: Int,
+            cacheReadTokens: Int,
+            cacheWriteTokens: Int,
+            reasoningTokens: Int,
+            totalTokens: Int,
+            cacheHitRate: Double,
+            turns: Int,
+            costUsd: Double,
+            pricedTurns: Int,
+            includedTurns: Int,
+            unknownTurns: Int,
+            costStatus: UsageCostStatus,
+            byEngine: [String: UsageDailyEngineSlice]
+        ) {
+            self.hour = hour
+            self.inputTokens = inputTokens
+            self.outputTokens = outputTokens
+            self.cacheReadTokens = cacheReadTokens
+            self.cacheWriteTokens = cacheWriteTokens
+            self.reasoningTokens = reasoningTokens
+            self.totalTokens = totalTokens
+            self.cacheHitRate = cacheHitRate
+            self.turns = turns
+            self.costUsd = costUsd
+            self.pricedTurns = pricedTurns
+            self.includedTurns = includedTurns
+            self.unknownTurns = unknownTurns
+            self.costStatus = costStatus
+            self.byEngine = byEngine
+        }
+    }
+
     struct UsageMachineBreakdown: Codable, Sendable, Equatable {
         public var host: String
         public var share: Double
@@ -510,6 +562,8 @@ public extension GeneratedProtocol {
 
     enum UsageRemoteSyncStatus: String, Codable, Sendable, Equatable {
         case ok
+        case syncing
+        case timeout
         case offline
         case noPython = "no_python"
         case error
@@ -522,6 +576,7 @@ public extension GeneratedProtocol {
         public var selectedDate: String?
         public var summary: UsageSummary
         public var byDate: [UsageDailyBucket]
+        public var byHour: [UsageHourlyBucket]?
         public var activityData: [UsageActivityDay]
         public var byEngine: [UsageEngineBreakdown]
         public var byProject: [UsageProjectBreakdown]
@@ -537,6 +592,7 @@ public extension GeneratedProtocol {
             selectedDate: String? = nil,
             summary: UsageSummary,
             byDate: [UsageDailyBucket],
+            byHour: [UsageHourlyBucket]? = nil,
             activityData: [UsageActivityDay],
             byEngine: [UsageEngineBreakdown],
             byProject: [UsageProjectBreakdown],
@@ -551,6 +607,7 @@ public extension GeneratedProtocol {
             self.selectedDate = selectedDate
             self.summary = summary
             self.byDate = byDate
+            self.byHour = byHour
             self.activityData = activityData
             self.byEngine = byEngine
             self.byProject = byProject
@@ -567,6 +624,7 @@ public extension GeneratedProtocol {
             case selectedDate
             case summary
             case byDate
+            case byHour
             case activityData
             case byEngine
             case byProject
@@ -584,6 +642,7 @@ public extension GeneratedProtocol {
             try container.encode(selectedDate, forKey: .selectedDate)
             try container.encode(summary, forKey: .summary)
             try container.encode(byDate, forKey: .byDate)
+            try container.encodeIfPresent(byHour, forKey: .byHour)
             try container.encode(activityData, forKey: .activityData)
             try container.encode(byEngine, forKey: .byEngine)
             try container.encode(byProject, forKey: .byProject)

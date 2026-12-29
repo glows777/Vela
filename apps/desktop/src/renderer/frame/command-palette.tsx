@@ -146,7 +146,8 @@ export function CommandPalette({
   const reduced = useReducedMotion() ?? false
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
-  const contentRef = useRef<HTMLDivElement>(null)
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null)
+  const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null)
   const composingRef = useRef(false)
   const wasOpenRef = useRef(false)
   const openedAtRef = useRef(0)
@@ -155,7 +156,17 @@ export function CommandPalette({
   const hasHeightRef = useRef(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [trackedOpen, setTrackedOpen] = useState(open)
   const frameHeight = useMotionValue<number | string>('auto')
+
+  if (trackedOpen !== open) {
+    setTrackedOpen(open)
+    if (open) {
+      composingRef.current = false
+      setQuery('')
+      setActiveIndex(0)
+    }
+  }
 
   if (open && !wasOpenRef.current) {
     openedAtRef.current = performance.now()
@@ -200,6 +211,12 @@ export function CommandPalette({
   const safeActiveIndex =
     flatItems.length === 0 ? 0 : Math.min(activeIndex, flatItems.length - 1)
   const activeEntry = flatItems[safeActiveIndex]
+  useLayoutEffect(() => {
+    if (open && listEl) {
+      listEl.scrollTop = 0
+    }
+  }, [open, listEl])
+
   const {
     highlightY,
     highlightH,
@@ -209,7 +226,8 @@ export function CommandPalette({
   } = useListboxHighlight({
     open,
     reduced,
-    containerRef: contentRef,
+    container: contentEl,
+    scrollContainer: listEl,
     activeKey: activeEntry
       ? `${safeActiveIndex}:${activeEntry.item.id}:${flatItems.length}`
       : null,
@@ -233,17 +251,12 @@ export function CommandPalette({
     if (!open) {
       hasHeightRef.current = false
       restorePreviousFocus()
-      return
     }
-    composingRef.current = false
-    setQuery('')
-    setActiveIndex(0)
   }, [open, restorePreviousFocus])
 
   useLayoutEffect(() => {
-    if (!open) return
-    const container = contentRef.current
-    if (!container) return
+    if (!open || !contentEl) return
+    const container = contentEl
     let heightAnim: ReturnType<typeof animate> | undefined
     const applyHeight = (raw: number, immediate: boolean) => {
       const target = Math.min(
@@ -277,7 +290,7 @@ export function CommandPalette({
       heightAnim?.stop()
       observer.disconnect()
     }
-  }, [open, reduced, frameHeight])
+  }, [open, contentEl, reduced, frameHeight])
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange])
 
@@ -453,12 +466,13 @@ export function CommandPalette({
               style={{ height: frameHeight }}
             >
               <div
+                ref={setListEl}
                 id={listId}
                 role="listbox"
                 className={styles.list}
                 onScroll={markScrolling}
               >
-                <div ref={contentRef} className="relative">
+                <div ref={setContentEl} className="relative">
                   <motion.div
                     aria-hidden="true"
                     className={styles.highlight}

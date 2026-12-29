@@ -16,7 +16,6 @@ public struct AgentsTabView: View {
     @State private var collapsedSpaces: Set<String> = []
     @State private var showTranscriptSearch = false
     @State private var showArchivedSheet = false
-    @State private var selectedArchivedChat: HerdrArchivedChat?
     @State private var actions = TerminalActionState()
 
     public init(
@@ -98,36 +97,11 @@ public struct AgentsTabView: View {
                         )
                     }
 
-                    if !session.archivedChats.isEmpty {
+                    if session.totalPastAndArchivedCount > 0 {
                         ArchivedChatsShelfCard(
-                            archivedChats: session.archivedChats,
-                            onPreview: { chat in
-                                selectedArchivedChat = chat
+                            count: session.totalPastAndArchivedCount,
+                            onOpen: {
                                 showArchivedSheet = true
-                            },
-                            onReopen: { chat in
-                                Task {
-                                    do {
-                                        let result = try await session.reopenArchivedChat(archiveId: chat.id)
-                                        switch result {
-                                        case .true(let terminal, _):
-                                            path.append(TerminalNavRoute(address: terminal.address))
-                                        case .false(let reason):
-                                            actions.actionError = reason
-                                        }
-                                    } catch {
-                                        actions.actionError = error.localizedDescription
-                                    }
-                                }
-                            },
-                            onForget: { chat in
-                                Task {
-                                    do {
-                                        _ = try await session.forgetArchivedChat(archiveId: chat.id)
-                                    } catch {
-                                        actions.actionError = error.localizedDescription
-                                    }
-                                }
                             }
                         )
                     }
@@ -178,13 +152,12 @@ public struct AgentsTabView: View {
                     .accessibilityIdentifier("agentsSearchTranscripts")
 
                     Button {
-                        selectedArchivedChat = nil
                         showArchivedSheet = true
                     } label: {
                         Image(systemName: "archivebox")
                             .fontWeight(.semibold)
                     }
-                    .accessibilityLabel(VelaL10n.r("Archived chats"))
+                    .accessibilityLabel(VelaL10n.r("Past & Archived"))
                     .accessibilityIdentifier("agentsArchivedChats")
 
                     Button {
@@ -211,10 +184,9 @@ public struct AgentsTabView: View {
                 path.append(TerminalNavRoute(address: terminalAddress, initialSearchQuery: query))
             }
         }
-        .sheet(isPresented: $showArchivedSheet, onDismiss: { selectedArchivedChat = nil }) {
+        .sheet(isPresented: $showArchivedSheet) {
             ArchivedChatsSheetView(
                 session: session,
-                initialChat: selectedArchivedChat,
                 onReopened: { terminal in
                     path.append(TerminalNavRoute(address: terminal.address))
                 }

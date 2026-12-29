@@ -29,6 +29,10 @@ extension BridgeSessionModel {
         HerdrSidebarQueries.archivedChats(in: snapshot)
     }
 
+    public var totalPastAndArchivedCount: Int {
+        HerdrSidebarQueries.totalPastAndArchivedCount(in: snapshot)
+    }
+
     public func snoozeState(for address: String) -> HerdrSnoozeState? {
         HerdrSidebarQueries.snoozeState(for: address, in: snapshot)
     }

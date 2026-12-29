@@ -416,6 +416,7 @@ export function validateThreadRef(
     raw[key] === undefined
       ? undefined
       : assertNonEmptyString(raw[key], `${prefix}.${key}`, filePath)
+  const rootMessageId = opt('rootMessageId')
   const sessionLabel = opt('sessionLabel')
   const repoId = opt('repoId')
   const worktreePath = opt('worktreePath')
@@ -456,6 +457,7 @@ export function validateThreadRef(
   return {
     id,
     title,
+    ...(rootMessageId !== undefined ? { rootMessageId } : {}),
     terminalAddress,
     machine,
     engine: raw.engine as ProjectEngineId,

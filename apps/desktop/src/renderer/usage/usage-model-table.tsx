@@ -1,3 +1,4 @@
+import { ArrowDown } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/index.ts'
 import type { UsageModelBreakdown } from '../../shared/usage.ts'
@@ -71,7 +72,6 @@ export function UsageModelTable({
             <tr>
               {COLUMNS.map((col) => {
                 const active = sortKey === col.key
-                const arrow = active ? (sortDir === 'desc' ? '↓' : '↑') : ''
                 return (
                   <th
                     key={col.key}
@@ -92,7 +92,15 @@ export function UsageModelTable({
                       onClick={() => toggleSort(col.key)}
                     >
                       <span>{t(col.labelKey)}</span>
-                      {arrow ? <span aria-hidden="true">{arrow}</span> : null}
+                      {active ? (
+                        <span
+                          className="vela-usage-sort-arrow"
+                          data-dir={sortDir}
+                          aria-hidden="true"
+                        >
+                          <ArrowDown size={11} />
+                        </span>
+                      ) : null}
                     </button>
                   </th>
                 )
