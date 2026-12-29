@@ -10,10 +10,12 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parse } from 'yaml'
 import core from '../../../packages/vela/package.json'
 import { DAEMON_PROTOCOL_VERSION } from '../../../packages/vela/src/daemon/protocol.ts'
 import desktop from '../package.json'
 import { updateFeed } from '../scripts/update-feed.ts'
+import { verifyMacosArchive } from '../scripts/verify-macos-archive.ts'
 import {
   checkDesktopFeed,
   createDesktopFeed,
@@ -288,9 +290,171 @@ test('a partial draft stays hidden, retry verifies the downloads and a published
     expect(await readFile(join(dir, 'public.log'), 'utf8')).toBe(
       'view\ndownload\n',
     )
+
+    // Hybrid 2A mode: macOS assets are already in the Draft Release, so publish uploads only Linux + manifest.
+    const hybrid = Bun.spawnSync(
+      [
+        '/bin/bash',
+        '-c',
+        `
+        gh() {
+          echo "$2" >> "hybrid.log"
+          case "$2" in
+            view) echo "true:$RC" ;;
+            upload)
+              shift 3
+              args=()
+              for arg in "$@"; do
+                [[ "$arg" == --clobber ]] || args+=("$arg")
+              done
+              printf '%s\n' "\${args[@]}" > hybrid-uploaded.txt
+              cp "\${args[@]}" remote/ ;;
+            download) cp remote/* "$5/" ;;
+            edit) [[ "$4" == --draft=false ]] ;;
+            *) return 1 ;;
+          esac
+        }
+        source apps/desktop/scripts/publish-desktop.sh
+      `,
+      ],
+      {
+        cwd: dir,
+        env: {
+          PATH: dir,
+          HOME: dir,
+          RUNNER_TEMP: dir,
+          TAG: env.TAG,
+          VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
+          VELA_DESKTOP_MACOS_IN_DRAFT: '1',
+          RC: String(desktop.version.includes('-rc.')),
+        },
+      },
+    )
+    expect(hybrid.exitCode).toBe(0)
+    const uploaded = (await readFile(join(dir, 'hybrid-uploaded.txt'), 'utf8'))
+      .trim()
+      .split('\n')
+    expect(uploaded).toEqual([
+      `assets/Vela-${desktop.version}-linux-x64.tar.gz`,
+      'assets/desktop-update.json',
+    ])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('verifyMacosArchive checks version, release bundle ID, pinned key, and non-empty DMG before signing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verify-macos-archive-'))
+  try {
+    const version = '0.16.2'
+    const tag = `desktop-v${version}`
+    const assetsDir = join(dir, 'assets')
+    await mkdir(assetsDir, { recursive: true })
+    await writeFile(join(assetsDir, `Vela-${version}-macos-arm64.dmg`), 'dmg')
+
+    const packArchive = async (opts: {
+      plistVersion?: string
+      bundleId?: string
+      asarBody?: string
+    }) => {
+      const stage = join(dir, 'stage')
+      await rm(stage, { recursive: true, force: true })
+      await mkdir(join(stage, 'Vela.app/Contents/Resources'), {
+        recursive: true,
+      })
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleShortVersionString</key><string>${opts.plistVersion ?? version}</string>
+  <key>CFBundleIdentifier</key><string>${opts.bundleId ?? 'dev.vela.desktop'}</string>
+</dict></plist>`
+      await writeFile(join(stage, 'Vela.app/Contents/Info.plist'), plist)
+      await writeFile(
+        join(stage, 'Vela.app/Contents/Resources/app.asar'),
+        opts.asarBody ?? `header-${pin}-trailer`,
+      )
+      const tar = Bun.spawnSync(
+        [
+          'tar',
+          '-czf',
+          join(assetsDir, `Vela-${version}-macos-arm64.tar.gz`),
+          '-C',
+          stage,
+          'Vela.app',
+        ],
+        { stderr: 'pipe' },
+      )
+      expect(tar.exitCode).toBe(0)
+    }
+
+    await packArchive({})
+    const ok = await verifyMacosArchive({ assetsDir, tag, publicKey: pin })
+    expect(ok.version).toBe(version)
+    expect(ok.bundleId).toBe('dev.vela.desktop')
+
+    await packArchive({ plistVersion: '0.16.1' })
+    await expect(
+      verifyMacosArchive({ assetsDir, tag, publicKey: pin }),
+    ).rejects.toThrow('CFBundleShortVersionString')
+
+    await packArchive({ bundleId: 'dev.vela.desktop.dev' })
+    await expect(
+      verifyMacosArchive({ assetsDir, tag, publicKey: pin }),
+    ).rejects.toThrow('CFBundleIdentifier')
+
+    await packArchive({ asarBody: 'missing-key' })
+    await expect(
+      verifyMacosArchive({ assetsDir, tag, publicKey: pin }),
+    ).rejects.toThrow('VELA_DESKTOP_UPDATE_PUBLIC_KEY')
+
+    await packArchive({})
+    await writeFile(join(assetsDir, `Vela-${version}-macos-arm64.dmg`), '')
+    await expect(
+      verifyMacosArchive({ assetsDir, tag, publicKey: pin }),
+    ).rejects.toThrow('Empty macOS DMG')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('release-desktop.yml skips redundant desktop:check, gates only github-release on desktop-release env, and verifies macOS archives before signing', async () => {
+  const workflow = parse(
+    await Bun.file(
+      new URL(
+        '../../../.github/workflows/release-desktop.yml',
+        import.meta.url,
+      ),
+    ).text(),
+  )
+  const linux = workflow.jobs['package-linux']
+  const macFallback = workflow.jobs['package-macos-hosted']
+  const publish = workflow.jobs['github-release']
+
+  expect(linux['runs-on']).toBe('ubuntu-24.04')
+  expect(linux.environment).toBeUndefined()
+  const linuxRuns = linux.steps
+    .map((s: { run?: string }) => s.run)
+    .filter(Boolean)
+    .join('\n')
+  expect(linuxRuns).not.toContain('desktop:check')
+
+  expect(macFallback['runs-on']).toBe('macos-15')
+  expect(macFallback.if).toContain('inputs.build_macos == true')
+  const macRuns = macFallback.steps
+    .map((s: { run?: string }) => s.run)
+    .filter(Boolean)
+    .join('\n')
+  expect(macRuns).not.toContain('desktop:check')
+
+  expect(publish.environment).toBe('desktop-release')
+  const publishSteps: Array<{ run?: string }> = publish.steps
+  const verifyIdx = publishSteps.findIndex((s) =>
+    s.run?.includes('verify-macos-archive.ts'),
+  )
+  const signIdx = publishSteps.findIndex((s) =>
+    s.run?.includes('update-feed.ts sign'),
+  )
+  expect(verifyIdx).toBeGreaterThan(0)
+  expect(signIdx).toBeGreaterThan(verifyIdx)
 })
 
 test('missing macOS production inputs stop packaging before any keychain command', () => {

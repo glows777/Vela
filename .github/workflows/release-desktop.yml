@@ -9,6 +9,11 @@ on:
         description: 'Select the same existing Desktop tag as the workflow ref'
         required: true
         type: string
+      build_macos:
+        description: 'Fallback: build macOS arm64 on hosted macos-15 instead of using Draft Release assets'
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -21,21 +26,12 @@ env:
   VELA_DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.VELA_DESKTOP_UPDATE_PUBLIC_KEY }}
 
 jobs:
-  package:
+  package-linux:
+    name: Package linux-x64
     env:
       VELA_DESKTOP_RELEASE: '1'
-    environment: desktop-release
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            platform: macos-arm64
-          - runner: ubuntu-24.04
-            platform: linux-x64
-    name: Package ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -54,34 +50,12 @@ jobs:
           : "${VELA_DESKTOP_UPDATE_PUBLIC_KEY:?Missing Desktop update key}"
           mkdir assets
           bun scripts/release.ts --notes desktop > "$RUNNER_TEMP/desktop-notes.md"
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: ./.github/actions/setup
         with:
-          node-version: 22.18.0
-          package-manager-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-
-      - run: bun install --frozen-lockfile
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/electron
-          key: electron-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package.json', 'bun.lock') }}
-      - run: electron_config_cache="$HOME/.cache/electron" node apps/desktop/node_modules/electron/install.js
-      - run: bun run desktop:check
-      - name: Seal and verify the personal macOS release
-        if: runner.os == 'macOS'
-        env:
-          VELA_DESKTOP_MAC_SIGNING: personal
-        run: bash apps/desktop/scripts/package-macos.sh
+          electron: 'true'
       - run: bun run desktop:package
-        if: runner.os == 'Linux'
       - uses: ./.github/actions/verify-linux-desktop
-        if: runner.os == 'Linux'
       - name: Archive the verified Linux bundle
-        if: runner.os == 'Linux'
         run: |
           bundle=Vela-linux-x64
           grep -aFq "$VELA_DESKTOP_UPDATE_PUBLIC_KEY" "apps/desktop/out/$bundle/resources/app.asar"
@@ -89,16 +63,57 @@ jobs:
           tar -tzf "assets/Vela-${TAG#desktop-v}-linux-x64.tar.gz" "$bundle/Vela"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-${{ matrix.platform }}
+          name: desktop-linux-x64
+          path: assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  package-macos-hosted:
+    name: Package macos-arm64 (hosted fallback)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos == true
+    env:
+      VELA_DESKTOP_RELEASE: '1'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Validate the Desktop tag and read its release notes
+        run: |
+          [[ "$TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$GITHUB_REPOSITORY" == glows777/Vela ]]
+          : "${VELA_DESKTOP_UPDATE_PUBLIC_KEY:?Missing Desktop update key}"
+          mkdir assets
+          bun scripts/release.ts --notes desktop > "$RUNNER_TEMP/desktop-notes.md"
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
+      - name: Seal and verify the personal macOS release
+        env:
+          VELA_DESKTOP_MAC_SIGNING: personal
+        run: bash apps/desktop/scripts/package-macos.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-macos-arm64
           path: assets/
           if-no-files-found: error
           compression-level: 0
           overwrite: true
 
   github-release:
-    needs: package
+    needs: [package-linux, package-macos-hosted]
+    if: ${{ !cancelled() && needs.package-linux.result == 'success' && (needs.package-macos-hosted.result == 'success' || needs.package-macos-hosted.result == 'skipped') }}
     environment: desktop-release
-    timeout-minutes: 30
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -113,12 +128,59 @@ jobs:
           bun-version: 1.5.0
       - run: bun scripts/release.ts --notes desktop > "$RUNNER_TEMP/desktop-notes.md"
       - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check whether this Desktop tag is already published
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=${TAG#desktop-v}
+          prerelease=false
+          if [[ "$version" == *-rc.* ]]; then prerelease=true; fi
+          published=false
+          if rel=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft):\(.isPrerelease)"' 2>/dev/null); then
+            if [[ "$rel" == "false:$prerelease" ]]; then
+              published=true
+            elif [[ "$rel" != "true:$prerelease" ]]; then
+              echo "Unexpected Desktop release state or channel for $TAG: $rel" >&2
+              exit 1
+            fi
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.state.outputs.published != 'true'
         with:
           pattern: desktop-*
           merge-multiple: true
           path: assets
+      - name: Download locally built macOS assets from Draft Release
+        if: steps.state.outputs.published != 'true' && needs.package-macos-hosted.result == 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=${TAG#desktop-v}
+          dmg="Vela-$version-macos-arm64.dmg"
+          tarball="Vela-$version-macos-arm64.tar.gz"
+          # Wait up to 6 minutes for parallel local Apple Silicon packaging & upload to complete.
+          for attempt in $(seq 1 36); do
+            names=$(gh release view "$TAG" --json isDraft,assets --jq 'if .isDraft then (.assets | map(.name) | join("\n")) else "" end' 2>/dev/null || true)
+            if grep -Fxq "$dmg" <<< "$names" && grep -Fxq "$tarball" <<< "$names"; then
+              gh release download "$TAG" --dir assets --pattern "$dmg" --pattern "$tarball" --clobber
+              exit 0
+            fi
+            echo "Waiting for macOS assets ($dmg, $tarball) on Draft Release $TAG (attempt $attempt/36)..."
+            sleep 10
+          done
+          echo "Timed out waiting for macOS assets on Draft Release $TAG. Run 'TAG=$TAG bash apps/desktop/scripts/release-macos-local.sh' locally or re-run with build_macos=true." >&2
+          exit 1
+      - name: Verify macOS archive metadata and pinned update key
+        if: steps.state.outputs.published != 'true'
+        run: bun apps/desktop/scripts/verify-macos-archive.ts assets
       - name: Sign the complete Desktop release
+        if: steps.state.outputs.published != 'true'
         env:
           VELA_DESKTOP_UPDATE_PRIVATE_KEY: ${{ secrets.VELA_DESKTOP_UPDATE_PRIVATE_KEY }}
         run: bun apps/desktop/scripts/update-feed.ts sign assets
@@ -126,4 +188,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VELA_DESKTOP_MACOS_IN_DRAFT: ${{ needs.package-macos-hosted.result == 'skipped' && '1' || '0' }}
         run: bash apps/desktop/scripts/publish-desktop.sh

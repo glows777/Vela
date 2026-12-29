@@ -68,6 +68,12 @@ async function main() {
       console.log(releaseNotes(notes, version, tag, changelog))
       return
     }
+    if (command === '--upload-macos') {
+      if (component !== 'desktop')
+        fail('--upload-macos is only supported for desktop')
+      await $`env TAG=${tag} bash apps/desktop/scripts/release-macos-local.sh`
+      return
+    }
     if (!sdk) fail('Desktop artifacts are built by Electron Forge')
     if (command === '--status') {
       const record = await registryVersion(sdk.name, version)
@@ -143,5 +149,18 @@ async function main() {
   await $`git tag -a ${tag} -m ${tag}`
   await $`git push --atomic origin main ${tag}`
   console.log(`Pushed ${tag}`)
+  if (
+    component === 'desktop' &&
+    process.platform === 'darwin' &&
+    process.arch === 'arm64' &&
+    process.env.VELA_RELEASE_SKIP_MACOS_UPLOAD !== '1'
+  ) {
+    const remoteUrl = (
+      await $`git remote get-url origin`.quiet().nothrow().text()
+    ).trim()
+    if (/github\.com[:/]/.test(remoteUrl)) {
+      await $`env TAG=${tag} bash apps/desktop/scripts/release-macos-local.sh`
+    }
+  }
 }
 if (import.meta.main) await main()
