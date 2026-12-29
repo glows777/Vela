@@ -248,8 +248,16 @@ export class ProjectStore {
           rootBoundary: this.root.projectsRoot,
           mode: PRIVATE_DIR_MODE,
         })
+        await ensurePrivateDir(layout.workspaceDir, {
+          rootBoundary: layout.projectDir,
+          mode: PRIVATE_DIR_MODE,
+        })
         await ensurePrivateDir(layout.memoryDir, {
           rootBoundary: layout.projectDir,
+          mode: PRIVATE_DIR_MODE,
+        })
+        await ensurePrivateDir(layout.managedMemoryDir, {
+          rootBoundary: layout.memoryDir,
           mode: PRIVATE_DIR_MODE,
         })
         await ensurePrivateDir(layout.libraryDir, {
@@ -445,8 +453,9 @@ export class ProjectStore {
     if (!(await this.pathExistsNoFollow(layout.projectDir))) {
       return false
     }
-    // Acquire locks in strict DAG order (.projects -> .project-<slug> -> .memory-<slug> -> .library-<slug>)
-    // so pending store, memory, or library mutations finish before removal and never resurrect the dir.
+    // Acquire locks in strict DAG order (.projects -> .project-<slug> -> .memory-<slug> -> .library-<slug> -> .channel-<slug>)
+    // so pending store, memory, library, or channel mutations finish before removal and never resurrect the dir.
+    const lockOpts = { rootBoundary: this.root.projectsRoot }
     const existed = await withFileLock(
       this.projectsLockFile,
       () =>
@@ -458,40 +467,46 @@ export class ProjectStore {
               () =>
                 withFileLock(
                   layout.libraryLockFile,
-                  async () => {
-                    const info = await lstat(layout.projectDir).catch(
-                      (error: unknown) => {
-                        if (
-                          (error as NodeJS.ErrnoException)?.code === 'ENOENT'
-                        ) {
-                          return null
+                  () =>
+                    withFileLock(
+                      layout.channelLockFile,
+                      async () => {
+                        const info = await lstat(layout.projectDir).catch(
+                          (error: unknown) => {
+                            if (
+                              (error as NodeJS.ErrnoException)?.code ===
+                              'ENOENT'
+                            ) {
+                              return null
+                            }
+                            throw error
+                          },
+                        )
+                        if (!info) return false
+                        if (info.isSymbolicLink() || !info.isDirectory()) {
+                          throw new Error(
+                            `Refusing to delete non-directory project path ${layout.projectDir}.`,
+                          )
                         }
-                        throw error
+                        assertContainedPath(
+                          this.root.projectsRoot,
+                          layout.projectDir,
+                        )
+                        await rm(layout.projectDir, {
+                          recursive: true,
+                          force: false,
+                        })
+                        return true
                       },
-                    )
-                    if (!info) return false
-                    if (info.isSymbolicLink() || !info.isDirectory()) {
-                      throw new Error(
-                        `Refusing to delete non-directory project path ${layout.projectDir}.`,
-                      )
-                    }
-                    assertContainedPath(
-                      this.root.projectsRoot,
-                      layout.projectDir,
-                    )
-                    await rm(layout.projectDir, {
-                      recursive: true,
-                      force: false,
-                    })
-                    return true
-                  },
-                  { rootBoundary: this.root.projectsRoot },
+                      lockOpts,
+                    ),
+                  lockOpts,
                 ),
-              { rootBoundary: this.root.projectsRoot },
+              lockOpts,
             ),
-          { rootBoundary: this.root.projectsRoot },
+          lockOpts,
         ),
-      { rootBoundary: this.root.projectsRoot },
+      lockOpts,
     )
     if (existed) {
       await this.revokeAllP2PGrantsFor(layout.slug)

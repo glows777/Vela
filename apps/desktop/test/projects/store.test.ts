@@ -76,7 +76,9 @@ describe('ProjectStore atomic CRUD', () => {
     // Verify private permissions on dirs & files
     const layout = store.layoutFor(alpha.slug)
     expect(statSync(layout.projectDir).mode & 0o777).toBe(0o700)
+    expect(statSync(layout.workspaceDir).mode & 0o777).toBe(0o700)
     expect(statSync(layout.memoryDir).mode & 0o777).toBe(0o700)
+    expect(statSync(layout.managedMemoryDir).mode & 0o777).toBe(0o700)
     expect(statSync(layout.libraryDir).mode & 0o777).toBe(0o700)
     expect(statSync(layout.artifactsDir).mode & 0o777).toBe(0o700)
     expect(statSync(layout.projectFile).mode & 0o777).toBe(0o600)
@@ -168,6 +170,7 @@ describe('ProjectStore atomic CRUD', () => {
     const thread: ProjectThreadRef = {
       id: 'thr_1',
       title: 'Implement atomic storage',
+      rootMessageId: 'msg_root01',
       terminalAddress: 'mbp/t42',
       machine: 'mbp',
       engine: 'codex',
@@ -188,6 +191,7 @@ describe('ProjectStore atomic CRUD', () => {
     const threads = await store.listThreads(proj.slug)
     expect(threads).toHaveLength(1)
     expect(threads[0]!.status).toBe('ready_for_review')
+    expect(threads[0]!.rootMessageId).toBe('msg_root01')
     expect(await store.removeThread(proj.slug, 'thr_1')).toBe(true)
     expect(await store.removeThread(proj.slug, 'thr_1')).toBe(false)
 

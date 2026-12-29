@@ -179,7 +179,12 @@ for (let i = 0; i < appendCount; i++) {
 
     for (const filename of diskFiles) {
       const fullPath = join(memoryDir, filename)
-      expect(statSync(fullPath).mode & 0o777).toBe(0o600)
+      const stat = statSync(fullPath)
+      if (filename === 'managed' && stat.isDirectory()) {
+        expect(stat.mode & 0o777).toBe(0o700)
+        continue
+      }
+      expect(stat.mode & 0o777).toBe(0o600)
       if (filename !== PROJECT_MEMORY_INDEX_FILE) {
         const detail = await memory.readFile(
           { layer: 'project', slug: proj.slug },

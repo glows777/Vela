@@ -23,6 +23,14 @@ import {
   resolveVelaDataRoot,
   slugifyProjectName,
 } from '../../src/main/projects/paths.ts'
+import {
+  buildZeroPtyWakeLaunchSpec,
+  resolveProjectThreadWakeTrustPolicy,
+} from '../../src/main/projects/thread-status.ts'
+import type {
+  ProjectRecord,
+  ProjectThreadRef,
+} from '../../src/shared/projects.ts'
 
 const scratchDirs: string[] = []
 
@@ -276,6 +284,30 @@ describe('projects paths and isolation', () => {
     expect(projectLayout.libraryLockFile).toBe(
       join(rootLayout.projectsRoot, '.library-demo-proj.lock'),
     )
+    expect(projectLayout.workspaceDir).toBe(
+      join(rootLayout.projectsRoot, 'demo-proj', 'workspace'),
+    )
+    expect(projectLayout.channelDir).toBe(
+      join(rootLayout.projectsRoot, 'demo-proj', 'channel'),
+    )
+    expect(projectLayout.channelMessagesFile).toBe(
+      join(rootLayout.projectsRoot, 'demo-proj', 'channel', 'messages.jsonl'),
+    )
+    expect(projectLayout.threadsMessagesDir).toBe(
+      join(rootLayout.projectsRoot, 'demo-proj', 'threads'),
+    )
+    expect(projectLayout.managedMemoryDir).toBe(
+      join(rootLayout.projectsRoot, 'demo-proj', 'memory', 'managed'),
+    )
+    expect(projectLayout.subscriptionsFile).toBe(
+      join(rootLayout.projectsRoot, 'demo-proj', 'subscriptions.json'),
+    )
+    expect(projectLayout.channelLockFile).toBe(
+      join(rootLayout.projectsRoot, '.channel-demo-proj.lock'),
+    )
+    expect(projectLayout.subscriptionsLockFile).toBe(
+      join(rootLayout.projectsRoot, '.subscriptions-demo-proj.lock'),
+    )
 
     // Detects Linux /proc/self/fd "(deleted)" realpath segments without false positives on real folders
     expect(
@@ -309,5 +341,129 @@ describe('projects paths and isolation', () => {
     expect(resolveContainedPath(root, 'archive (deleted)', 'doc.md')).toBe(
       physicalPath(join(literalDeletedDir, 'doc.md')),
     )
+  })
+
+  test('resolveProjectThreadWakeTrustPolicy accepts both legacy projectDir and isolated workspaceDir while rejecting memoryDir', () => {
+    const base = makeTempDir('vela-trust-policy-')
+    const rootLayout = resolveProjectsRootLayout({ agentDir: base, env: {} })
+    const layout = resolveProjectLayout(rootLayout, 'trust-demo')
+
+    // Legacy Main cwd = projectDir -> vela_owned_project_dir
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        wakeCwd: layout.projectDir,
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toEqual({
+      kind: 'vela_owned_project_dir',
+      projectsRoot: layout.projectsRoot,
+    })
+
+    // Isolated Main cwd = workspaceDir -> vela_owned_project_dir (both explicit and default-derived)
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        wakeCwd: layout.workspaceDir,
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toEqual({
+      kind: 'vela_owned_project_dir',
+      projectsRoot: layout.projectsRoot,
+    })
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        wakeCwd: layout.workspaceDir,
+        projectDir: layout.projectDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toEqual({
+      kind: 'vela_owned_project_dir',
+      projectsRoot: layout.projectsRoot,
+    })
+
+    // Worktree inherits trust from parent repo
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        worktreePath: '/tmp/wt/demo',
+        matchedRepoPath: '/Users/dev/repo',
+        wakeCwd: '/tmp/wt/demo',
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toEqual({ kind: 'inherit', parentRepoPath: '/Users/dev/repo' })
+
+    // memoryDir and unrelated paths never receive vela_owned_project_dir trust
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        wakeCwd: layout.memoryDir,
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toBeUndefined()
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        wakeCwd: '/tmp/unrelated',
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toBeUndefined()
+
+    // buildZeroPtyWakeLaunchSpec propagates workspaceDir trust when resuming a thread with cwd=workspaceDir
+    const project: ProjectRecord = {
+      schemaVersion: 1,
+      id: 'proj_1',
+      slug: 'trust-demo',
+      name: 'Trust Demo',
+      goal: '',
+      repos: [],
+      engineDefaults: {
+        coordinator: { engine: 'claude' },
+        defaultThread: { engine: 'claude' },
+      },
+      useAccountMemory: true,
+      p2pEnabled: false,
+      autoSleepIdleThreads: true,
+      worktreeSetupScript: '',
+      pinned: false,
+      archived: false,
+      mainTerminalAddress: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const thread: ProjectThreadRef = {
+      id: 'thr_ws',
+      title: 'Workspace session',
+      terminalAddress: 't1',
+      machine: null,
+      engine: 'claude',
+      cwd: layout.workspaceDir,
+      status: 'ready_for_review',
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const spec = buildZeroPtyWakeLaunchSpec({
+      project,
+      thread,
+      identity: { engine: 'claude', sessionId: 'sess-123' },
+      currentTerm: null,
+      matchedRepoPath: null,
+      projectDir: layout.projectDir,
+      workspaceDir: layout.workspaceDir,
+      projectsRoot: layout.projectsRoot,
+      env: {},
+      defaultBypassPermissions: false,
+    })
+    expect(spec.runInput.cwd).toBe(layout.workspaceDir)
+    expect(spec.managedTrustPolicy).toEqual({
+      kind: 'vela_owned_project_dir',
+      projectsRoot: layout.projectsRoot,
+    })
   })
 })

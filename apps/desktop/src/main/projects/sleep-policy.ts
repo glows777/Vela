@@ -699,6 +699,7 @@ export class ProjectSleepPolicy {
         currentTerm,
         matchedRepoPath,
         projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
         projectsRoot: this.store.root.projectsRoot,
         env,
         defaultBypassPermissions: this.opts.getDefaultBypassPermissions?.(),
