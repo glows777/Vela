@@ -353,12 +353,6 @@ export class ProjectLauncher {
     explicitRemoteApi?: ProjectRemoteApiCredentials | null
     explicitMcpSession?: ProjectMcpSessionCredentials | null
   }) {
-    const remoteApi = await this.resolveRemoteApi(input.explicitRemoteApi, {
-      project: input.project,
-      threadId: input.threadId,
-      role: input.role,
-      machine: input.machine,
-    })
     return await prepareProjectSessionLaunch({
       agentDir: this.store.root.agentDir,
       projectsSockFile: this.store.root.projectsSockFile,
@@ -371,7 +365,14 @@ export class ProjectLauncher {
       initialPrompt: input.initialPrompt,
       bypassPermissions: input.bypassPermissions,
       injectHostContext: input.injectHostContext,
-      remoteApi,
+      explicitRemoteApi: input.explicitRemoteApi,
+      resolveRemoteApi: () =>
+        this.resolveRemoteApi(undefined, {
+          project: input.project,
+          threadId: input.threadId,
+          role: input.role,
+          machine: input.machine,
+        }),
       explicitMcpSession: input.explicitMcpSession,
       mcpSessionProvider: this.mcpSessionProvider,
       now: this.now,

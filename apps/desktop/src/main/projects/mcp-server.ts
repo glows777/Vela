@@ -54,11 +54,12 @@ const MCP_SERVER_INFO = { name: 'vela-project', version: '3.0.0' } as const
 
 type JsonRpcId = string | number | null
 
-function sendJson(
+export function sendHttpJson(
   res: ServerResponse,
   status: number,
   payload: unknown,
   extraHeaders?: Record<string, string>,
+  onEnd?: () => void,
 ): void {
   const body = JSON.stringify(payload)
   res.writeHead(status, {
@@ -67,7 +68,7 @@ function sendJson(
     'Content-Length': Buffer.byteLength(body, 'utf8'),
     ...extraHeaders,
   })
-  res.end(body)
+  res.end(body, onEnd)
 }
 
 function sendJsonRpcError(
@@ -77,16 +78,24 @@ function sendJsonRpcError(
   code: number,
   message: string,
   data?: unknown,
+  extraHeaders?: Record<string, string>,
+  onEnd?: () => void,
 ): void {
-  sendJson(res, httpStatus, {
-    jsonrpc: '2.0',
-    id,
-    error: {
-      code,
-      message,
-      ...(data !== undefined ? { data } : {}),
+  sendHttpJson(
+    res,
+    httpStatus,
+    {
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code,
+        message,
+        ...(data !== undefined ? { data } : {}),
+      },
     },
-  })
+    extraHeaders,
+    onEnd,
+  )
 }
 
 export function readBoundedHttpBody(
@@ -115,7 +124,7 @@ export function readBoundedHttpBody(
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
       total += buf.byteLength
       if (total > maxBytes) {
-        req.destroy()
+        req.pause()
         const err = new Error(
           `${label} exceeds ${maxBytes}-byte limit.`,
         ) as Error & { statusCode?: number }
@@ -209,6 +218,11 @@ export async function handleProjectMcpHttpRequest(params: {
 }): Promise<void> {
   const { req, res, rpcAuth, ports } = params
 
+  if (req.headers.origin) {
+    sendHttpJson(res, 403, { error: 'Browser Origin requests are not allowed' })
+    return
+  }
+
   if (req.method !== 'POST') {
     res.writeHead(405, {
       Allow: 'POST',
@@ -238,12 +252,20 @@ export async function handleProjectMcpHttpRequest(params: {
     )
   } catch (error) {
     const err = error as Error & { statusCode?: number }
+    const isOversized = err.statusCode === 413
     sendJsonRpcError(
       res,
       err.statusCode ?? 400,
       null,
       -32600,
       err.message || 'Invalid request body.',
+      undefined,
+      isOversized ? { Connection: 'close' } : undefined,
+      isOversized
+        ? () => {
+            req.socket?.destroy()
+          }
+        : undefined,
     )
     return
   }
@@ -330,7 +352,7 @@ export async function handleProjectMcpHttpRequest(params: {
   }
 
   if (method === 'initialize') {
-    sendJson(res, 200, {
+    sendHttpJson(res, 200, {
       jsonrpc: '2.0',
       id,
       result: {
@@ -344,12 +366,12 @@ export async function handleProjectMcpHttpRequest(params: {
   }
 
   if (method === 'ping') {
-    sendJson(res, 200, { jsonrpc: '2.0', id, result: {} })
+    sendHttpJson(res, 200, { jsonrpc: '2.0', id, result: {} })
     return
   }
 
   if (method === 'tools/list') {
-    sendJson(res, 200, {
+    sendHttpJson(res, 200, {
       jsonrpc: '2.0',
       id,
       result: { tools: listMcpToolsForRole(auth.claims.role) },
@@ -382,7 +404,7 @@ export async function handleProjectMcpHttpRequest(params: {
         rawArgs: callParams?.arguments,
         useAccountMemory: auth.useAccountMemory,
       })
-      sendJson(res, 200, { jsonrpc: '2.0', id, result })
+      sendHttpJson(res, 200, { jsonrpc: '2.0', id, result })
     } catch (error) {
       if (error instanceof ProjectRpcAuthError) {
         if (error.statusCode === 401) {
@@ -400,7 +422,7 @@ export async function handleProjectMcpHttpRequest(params: {
         return
       }
       const message = error instanceof Error ? error.message : String(error)
-      sendJson(res, 200, {
+      sendHttpJson(res, 200, {
         jsonrpc: '2.0',
         id,
         result: {
@@ -449,16 +471,12 @@ export async function startProjectMcpServer(
   const server: Server = createServer((req, res) => {
     const hostHeader = req.headers.host?.trim()
     if (hostHeader && !LOOPBACK_HOST_RE.test(hostHeader)) {
-      sendJson(res, 403, { error: 'Forbidden host header' })
-      return
-    }
-    if (req.headers.origin) {
-      sendJson(res, 403, { error: 'Browser Origin requests are not allowed' })
+      sendHttpJson(res, 403, { error: 'Forbidden host header' })
       return
     }
     const pathname = (req.url ?? '/').split('?', 1)[0]
     if (pathname !== '/mcp') {
-      sendJson(res, 404, { error: 'Not Found' })
+      sendHttpJson(res, 404, { error: 'Not Found' })
       return
     }
     void handleProjectMcpHttpRequest({

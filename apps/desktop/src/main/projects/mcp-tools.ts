@@ -3,19 +3,23 @@
  * allowlists for all 18 `vela-project-mcp` (Hearthbot) tools (Projects v3).
  */
 
+import { basename, dirname } from 'node:path'
 import { z } from 'zod'
 import type {
   ProjectAttachedOutput,
   ProjectEngineId,
   ProjectMessage,
+  ProjectRepo,
   ProjectRole,
 } from '../../shared/projects.ts'
 import {
   PRIVATE_FILE_MODE,
   readJsonStrict,
+  withFileLock,
   writeJsonAtomic,
 } from './atomic-fs.ts'
 import { PR_ACTIVITY_EVENT_KINDS } from './event-watcher.ts'
+import { assertContainedPath, resolveContainedPath } from './paths.ts'
 import {
   VELA_PROJECT_TOOL_DESCRIPTIONS,
   VELA_PROJECT_TOOL_NAMES,
@@ -197,7 +201,12 @@ export const MCP_TOOL_SCHEMAS = {
     .strict(),
   subscribe_pr_activity: z
     .object({
-      repo: z.string().trim().min(1).max(200),
+      repo: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .describe('GitHub "owner/repo" or configured project repo_id'),
       pr_number: z.number().int().positive(),
       events: z.array(PR_EVENT_ENUM).min(1).max(6).optional(),
     })
@@ -392,6 +401,64 @@ export async function writeProjectTurnState(
     rootBoundary,
     mode: PRIVATE_FILE_MODE,
   })
+}
+
+/**
+ * Serializes read-modify-write on per-session `turn-state.json` under a
+ * contained `.turn-state.lock` file and fails loudly on symlink/corrupt files.
+ */
+export async function mutateProjectTurnState(
+  filePath: string,
+  rootBoundary: string,
+  transform: (
+    existing: ProjectSessionTurnState | null,
+  ) => ProjectSessionTurnState | null,
+): Promise<void> {
+  const safeFile = assertContainedPath(rootBoundary, filePath)
+  const lockFile = assertContainedPath(
+    rootBoundary,
+    resolveContainedPath(dirname(safeFile), `.${basename(safeFile)}.lock`),
+  )
+  await withFileLock(
+    lockFile,
+    async () => {
+      const existing = await readProjectTurnState(safeFile, rootBoundary)
+      const next = transform(existing)
+      if (next !== null) {
+        await writeProjectTurnState(safeFile, rootBoundary, next)
+      }
+    },
+    { rootBoundary },
+  )
+}
+
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+
+/**
+ * Resolves `subscribe_pr_activity`'s `repo` parameter (`"owner/repo"` or
+ * configured project `repo_id`) into a GitHub `"owner/repo"` slug.
+ */
+export async function resolveSubscribePrRepo(params: {
+  projectSlug: string
+  repoOrId: string
+  projectRepos?: readonly ProjectRepo[]
+  resolvePrRepo?: (projectSlug: string, repoOrId: string) => Promise<string>
+}): Promise<string> {
+  const trimmed = params.repoOrId.trim()
+  if (GITHUB_REPO_RE.test(trimmed)) return trimmed
+  if (params.resolvePrRepo) {
+    return await params.resolvePrRepo(params.projectSlug, trimmed)
+  }
+  const matched = params.projectRepos?.find((r) => r.id === trimmed)
+  if (matched?.label && GITHUB_REPO_RE.test(matched.label.trim())) {
+    return matched.label.trim()
+  }
+  if (matched) {
+    throw new Error(
+      `Repository id "${trimmed}" in project "${params.projectSlug}" has no GitHub "owner/repo" mapping; pass "owner/repo" explicitly.`,
+    )
+  }
+  return trimmed
 }
 
 export function toAttachedOutputs(

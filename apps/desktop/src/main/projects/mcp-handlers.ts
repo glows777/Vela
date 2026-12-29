@@ -12,10 +12,12 @@ import {
   type McpProposeThreadsRequest,
   type McpResolveThreadRequest,
   type McpToolCallResult,
+  mutateProjectTurnState,
   type ProjectMcpTurnCloseEvent,
   type ProjectSessionTurnState,
   parseMcpToolArgs,
   readProjectTurnState,
+  resolveSubscribePrRepo,
   toAttachedOutputs,
   writeProjectTurnState,
 } from './mcp-tools.ts'
@@ -45,6 +47,7 @@ export type ProjectMcpRuntimePorts = {
     filePath: string
     rootBoundary: string
   } | null
+  resolvePrRepo?: (projectSlug: string, repoOrId: string) => Promise<string>
   createThread?: (input: McpCreateThreadRequest) => Promise<unknown>
   proposeThreads?: (input: McpProposeThreadsRequest) => Promise<unknown>
   resolveThread?: (input: McpResolveThreadRequest) => Promise<unknown>
@@ -60,21 +63,33 @@ export type ProjectMcpRuntimePorts = {
 async function updateTurnStateForTool(
   ports: ProjectMcpRuntimePorts,
   claims: ProjectScopedTokenClaims,
-  update: { closed: boolean; terminated: boolean; reason: string | null },
+  update: { mode: 'close'; reason: string } | { mode: 'interim' },
   timestamp: number,
 ): Promise<void> {
   const loc = ports.resolveTurnStateFile?.(claims)
   if (!loc) return
-  const existing = await readProjectTurnState(
-    loc.filePath,
-    loc.rootBoundary,
-  ).catch(() => null)
-  await writeProjectTurnState(loc.filePath, loc.rootBoundary, {
-    wakeId: existing?.wakeId ?? null,
-    closed: update.closed,
-    terminated: update.terminated,
-    reason: update.reason,
-    updatedAt: timestamp,
+  await mutateProjectTurnState(loc.filePath, loc.rootBoundary, (existing) => {
+    if (update.mode === 'close') {
+      return {
+        wakeId: existing?.wakeId ?? null,
+        closed: true,
+        terminated: true,
+        reason: update.reason,
+        updatedAt: timestamp,
+      }
+    }
+    // Never reopen an already-closed turn under concurrent tool calls; only clear
+    // a stale `terminated: true` if the turn is still open.
+    if (!existing || existing.closed || !existing.terminated) {
+      return null
+    }
+    return {
+      wakeId: existing.wakeId,
+      closed: false,
+      terminated: false,
+      reason: null,
+      updatedAt: timestamp,
+    }
   })
 }
 
@@ -230,10 +245,19 @@ async function handleEventWatcherToolCall(
   }
   if (toolName === 'subscribe_pr_activity') {
     const args = parseMcpToolArgs('subscribe_pr_activity', rawArgs)
+    const project = ports.resolvePrRepo
+      ? null
+      : await ports.store.getProject(claims.projectSlug)
+    const repo = await resolveSubscribePrRepo({
+      projectSlug: claims.projectSlug,
+      repoOrId: args.repo,
+      projectRepos: project?.repos,
+      resolvePrRepo: ports.resolvePrRepo,
+    })
     const res = await ports.eventWatcher.subscribePrActivity({
       projectSlug: claims.projectSlug,
       threadId: claims.threadId,
-      repo: args.repo,
+      repo,
       prNumber: args.pr_number,
       events: args.events,
     })
@@ -356,9 +380,6 @@ async function handleCoordinatorLifecycleToolCall(
   }
 
   const args = parseMcpToolArgs('resolve_thread', rawArgs)
-  const clearedSubscriptions = ports.eventWatcher
-    ? await ports.eventWatcher.clearThreadSubscriptions(slug, args.thread_id)
-    : 0
   if (!ports.resolveThread) {
     throw new Error(
       `Thread resolution handler is not wired for project "${slug}".`,
@@ -369,6 +390,9 @@ async function handleCoordinatorLifecycleToolCall(
     threadId: args.thread_id,
     summary: args.summary,
   })
+  const clearedSubscriptions = ports.eventWatcher
+    ? await ports.eventWatcher.clearThreadSubscriptions(slug, args.thread_id)
+    : 0
   return okResult({
     ok: true,
     thread: resolved,
@@ -432,16 +456,11 @@ async function handleCommunicationAndReadToolCall(
       await updateTurnStateForTool(
         ports,
         claims,
-        { closed: true, terminated: true, reason: 'post_message' },
+        { mode: 'close', reason: 'post_message' },
         ts,
       )
     } else {
-      await updateTurnStateForTool(
-        ports,
-        claims,
-        { closed: false, terminated: false, reason: null },
-        ts,
-      )
+      await updateTurnStateForTool(ports, claims, { mode: 'interim' }, ts)
     }
     await ports.onMessagePosted?.({ claims, message, lastMessage })
     if (lastMessage) {
@@ -474,7 +493,7 @@ async function handleCommunicationAndReadToolCall(
     await updateTurnStateForTool(
       ports,
       claims,
-      { closed: true, terminated: true, reason: args.reason },
+      { mode: 'close', reason: args.reason },
       ts,
     )
     await ports.onTurnClosed?.({

@@ -79,7 +79,7 @@ export type MaterializedProjectSessionBundle = {
   readonly rolePromptText: string
   readonly turnStateFile: string
   readonly mcpUrl: string
-  readonly mcpConfigFile: string
+  readonly mcpConfigFile?: string
   readonly claudeMcpConfigFile?: string
   readonly claudeSettingsFile?: string
   readonly agyPluginDir?: string
@@ -175,20 +175,7 @@ export async function materializeProjectSessionBundle(
     },
   )
 
-  const mcpConfigFile = resolveContainedPath(sessionDir, 'mcp-config.json')
-  await writeJsonAtomic(
-    mcpConfigFile,
-    {
-      url: mcpUrl,
-      token,
-      projectSlug: input.projectSlug,
-      threadId: input.threadId,
-      role: input.role,
-      tools: listMcpToolsForRole(input.role),
-    },
-    { rootBoundary: sessionDir, mode: PRIVATE_FILE_MODE },
-  )
-
+  let mcpConfigFile: string | undefined
   let claudeMcpConfigFile: string | undefined
   let claudeSettingsFile: string | undefined
   let agyPluginDir: string | undefined
@@ -370,6 +357,19 @@ export async function materializeProjectSessionBundle(
       { rootBoundary: sessionDir, mode: SCRIPT_FILE_MODE },
     )
   } else if (input.engine === 'pi' || input.engine === 'vela') {
+    mcpConfigFile = resolveContainedPath(sessionDir, 'mcp-config.json')
+    await writeJsonAtomic(
+      mcpConfigFile,
+      {
+        url: mcpUrl,
+        token,
+        projectSlug: input.projectSlug,
+        threadId: input.threadId,
+        role: input.role,
+        tools: listMcpToolsForRole(input.role),
+      },
+      { rootBoundary: sessionDir, mode: PRIVATE_FILE_MODE },
+    )
     // Exact basename MUST be `mcp.ts` so Vela's ExtensionRunner does not double-prefix `mcp__vela_project__*`
     mcpExtensionFile = resolveContainedPath(sessionDir, 'mcp.ts')
     await writeFileAtomic(
@@ -389,7 +389,7 @@ export async function materializeProjectSessionBundle(
     rolePromptText,
     turnStateFile,
     mcpUrl,
-    mcpConfigFile,
+    ...(mcpConfigFile ? { mcpConfigFile } : {}),
     ...(claudeMcpConfigFile ? { claudeMcpConfigFile } : {}),
     ...(claudeSettingsFile ? { claudeSettingsFile } : {}),
     ...(agyPluginDir ? { agyPluginDir } : {}),

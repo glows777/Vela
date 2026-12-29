@@ -107,7 +107,11 @@ export async function prepareProjectSessionLaunch(input: {
   initialPrompt?: string
   bypassPermissions?: boolean
   injectHostContext?: boolean
-  remoteApi: ProjectRemoteApiCredentials | null
+  explicitRemoteApi?: ProjectRemoteApiCredentials | null
+  resolveRemoteApi?: () =>
+    | Promise<ProjectRemoteApiCredentials | null>
+    | ProjectRemoteApiCredentials
+    | null
   explicitMcpSession?: ProjectMcpSessionCredentials | null
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   now?: () => number
@@ -158,12 +162,25 @@ export async function prepareProjectSessionLaunch(input: {
       bypassPermissions: input.bypassPermissions,
       sessionBundle,
     })
-    // Only Codex reads Bearer token from shell env (`bearer_token_env_var`);
-    // other engines read the token exclusively from 0600 session bundle files.
-    const effectiveRemoteApi: ProjectRemoteApiCredentials | null =
-      sessionBundle && input.target.engine === 'codex' && mcpToken
-        ? { ...(input.remoteApi ?? {}), token: mcpToken }
-        : input.remoteApi
+    // When a local sessionBundle supplies MCP auth, never invoke remoteApiProvider
+    // (avoids minting an orphaned token) and strip any explicit token from non-Codex env.
+    const remoteApi = sessionBundle
+      ? (input.explicitRemoteApi ?? null)
+      : input.explicitRemoteApi !== undefined
+        ? input.explicitRemoteApi
+        : input.resolveRemoteApi
+          ? await input.resolveRemoteApi()
+          : null
+    let effectiveRemoteApi: ProjectRemoteApiCredentials | null = remoteApi
+    if (sessionBundle) {
+      const baseApiUrl = remoteApi?.apiUrl
+      effectiveRemoteApi =
+        input.target.engine === 'codex' && mcpToken
+          ? { ...(baseApiUrl ? { apiUrl: baseApiUrl } : {}), token: mcpToken }
+          : baseApiUrl
+            ? { apiUrl: baseApiUrl }
+            : null
+    }
     const env = buildProjectEnv({
       project: input.project,
       threadId: input.threadId,

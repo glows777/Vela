@@ -15,6 +15,7 @@ import {
   handleProjectMcpHttpRequest,
   type ProjectMcpRuntimePorts,
   readBoundedHttpBody,
+  sendHttpJson,
 } from './mcp-server.ts'
 import { ProjectP2PError } from './p2p-gateway.ts'
 
@@ -135,20 +136,6 @@ export async function dispatchScopedProjectTokenRpc(params: {
   })
 }
 
-function sendHttpJson(
-  res: ServerResponse,
-  status: number,
-  bodyObj: unknown,
-): void {
-  const body = JSON.stringify(bodyObj)
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Content-Length': Buffer.byteLength(body, 'utf8'),
-  })
-  res.end(body)
-}
-
 function sendHttpError(res: ServerResponse, error: unknown): void {
   const mapped = mapProjectsRpcError(error)
   sendHttpJson(res, mapped.status, { ok: false, error: mapped.error })
@@ -203,12 +190,19 @@ export async function handleProjectsRpcHttpRequest(params: {
     rawBody = await readBoundedHttpBody(req, BRIDGE_MAX_JSON_BYTES)
   } catch (error) {
     const err = error as Error & { statusCode?: number }
-    sendHttpError(
-      res,
-      err.statusCode === 413
-        ? new BridgeRpcError('invalid_request', err.message)
-        : error,
-    )
+    if (err.statusCode === 413) {
+      sendHttpJson(
+        res,
+        413,
+        { ok: false, error: { code: 'invalid_request', message: err.message } },
+        { Connection: 'close' },
+        () => {
+          req.socket?.destroy()
+        },
+      )
+      return
+    }
+    sendHttpError(res, error)
     return
   }
 

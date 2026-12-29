@@ -92,6 +92,8 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
     expect(statSync(bundle.sessionDir).mode & 0o777).toBe(0o700)
     expect(statSync(bundle.claudeMcpConfigFile!).mode & 0o777).toBe(0o600)
     expect(statSync(bundle.claudeSettingsFile!).mode & 0o777).toBe(0o600)
+    expect(bundle.mcpConfigFile).toBeUndefined()
+    expect(existsSync(join(bundle.sessionDir, 'mcp-config.json'))).toBe(false)
 
     const mcpJson = JSON.parse(
       readFileSync(bundle.claudeMcpConfigFile!, 'utf8'),
@@ -241,6 +243,8 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
     expect(built.argv).toContain('--add-dir')
     expect(built.argv).toContain(bundle.sessionDir)
     expect(built.argv).not.toContain('--settings')
+    expect(bundle.mcpConfigFile).toBeUndefined()
+    expect(existsSync(join(bundle.sessionDir, 'mcp-config.json'))).toBe(false)
 
     const pluginDir = bundle.agyPluginDir!
     const mcpCfg = JSON.parse(
@@ -341,6 +345,10 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
       mcpUrl: server.url,
       token: tok.token,
     })
+    expect(codexBundle.mcpConfigFile).toBeUndefined()
+    expect(existsSync(join(codexBundle.sessionDir, 'mcp-config.json'))).toBe(
+      false,
+    )
     const codexArgv = buildProjectEngineArgv({
       target: { engine: 'codex' },
       mountDirs: [],
@@ -370,6 +378,8 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
         token: tok.token,
       })
       expect(basename(b.mcpExtensionFile!)).toBe('mcp.ts')
+      expect(b.mcpConfigFile).toBeDefined()
+      expect(statSync(b.mcpConfigFile!).mode & 0o777).toBe(0o600)
       const extArgv = buildProjectEngineArgv({
         target: { engine },
         mountDirs: [],
@@ -498,39 +508,92 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
     }
 
     const proj = await store.createProject({ name: 'Iso Project' })
+    let remoteApiProviderCalls = 0
     const launcher = new ProjectLauncher({
       store,
       libraryService,
       worktreeService,
       herdrClient,
       launchOptions: { home: fakeHome, env: {} },
+      remoteApiProvider: () => {
+        remoteApiProviderCalls += 1
+        return {
+          apiUrl: 'http://127.0.0.1:49999/v1/projects/rpc',
+          token: 'vpt_orphaned_rpc_token',
+        }
+      },
       mcpSessionProvider: ({ threadId }) => ({
         url: 'http://127.0.0.1:45555/mcp',
         token: `vpt_tok_${threadId}`,
       }),
     })
 
-    // Pi Main: cwd=workspaceDir, NO VELA_PROJECT_TOKEN in shell env, mcp.ts mounted
-    const piMain = await launcher.launchMain(proj.slug, {
-      engineOverride: { engine: 'pi' },
-    })
-    const layout = store.layoutFor(proj.slug)
-    expect(piMain.terminal.cwd).toBe(layout.workspaceDir)
-    expect(piMain.env.VELA_PROJECT_TOKEN).toBeUndefined()
-    expect(basename(piMain.sessionBundle!.mcpExtensionFile!)).toBe('mcp.ts')
+    // Non-Codex engines: cwd=workspaceDir, NO VELA_PROJECT_TOKEN in shell env, remoteApiProvider NEVER called
+    for (const engine of ['claude', 'agy', 'pi', 'vela'] as const) {
+      const launched = await launcher.launchMain(proj.slug, {
+        engineOverride: { engine },
+      })
+      const layout = store.layoutFor(proj.slug)
+      expect(launched.terminal.cwd, engine).toBe(layout.workspaceDir)
+      expect(launched.env.VELA_PROJECT_TOKEN, engine).toBeUndefined()
+      expect(launched.env.VELA_PROJECT_API, engine).toBeUndefined()
+      if (engine === 'pi' || engine === 'vela') {
+        expect(basename(launched.sessionBundle!.mcpExtensionFile!)).toBe(
+          'mcp.ts',
+        )
+      }
+    }
+    expect(remoteApiProviderCalls).toBe(0)
 
-    // Codex Main: gets VELA_PROJECT_TOKEN in env for bearer_token_env_var
+    // Explicit remoteApi keeps apiUrl while stripping token for non-Codex when sessionBundle is active
+    const explicitClaude = await launcher.launchMain(proj.slug, {
+      engineOverride: { engine: 'claude' },
+      remoteApi: {
+        apiUrl: 'http://remote.example:49999/v1/projects/rpc',
+        token: 'vpt_explicit_should_strip',
+      },
+    })
+    expect(explicitClaude.env.VELA_PROJECT_TOKEN).toBeUndefined()
+    expect(explicitClaude.env.VELA_PROJECT_API).toBe(
+      'http://remote.example:49999/v1/projects/rpc',
+    )
+    expect(remoteApiProviderCalls).toBe(0)
+
+    // Codex Main: gets ONLY mcpSessionProvider token in env, still zero remoteApiProvider calls
+    const layout = store.layoutFor(proj.slug)
     const codexMain = await launcher.launchMain(proj.slug, {
       engineOverride: { engine: 'codex' },
     })
     expect(codexMain.env.VELA_PROJECT_TOKEN).toBe(
       `vpt_tok_${codexMain.threadId}`,
     )
+    expect(remoteApiProviderCalls).toBe(0)
     expect(codexMain.bootstrapContext.nativeMountedDirs).toContain(
       physicalPath(layout.libraryDir),
     )
 
-    // Redaction strips sessionBundle & VELA_PROJECT_TOKEN
+    // Legacy fallback without mcpSessionProvider still invokes remoteApiProvider
+    const legacyLauncher = new ProjectLauncher({
+      store,
+      libraryService,
+      worktreeService,
+      herdrClient,
+      launchOptions: { home: fakeHome, env: {} },
+      remoteApiProvider: () => {
+        remoteApiProviderCalls += 1
+        return {
+          apiUrl: 'http://127.0.0.1:49999/v1/projects/rpc',
+          token: 'vpt_legacy_rpc_token',
+        }
+      },
+    })
+    const legacyMain = await legacyLauncher.launchMain(proj.slug, {
+      engineOverride: { engine: 'claude' },
+    })
+    expect(remoteApiProviderCalls).toBe(1)
+    expect(legacyMain.env.VELA_PROJECT_TOKEN).toBe('vpt_legacy_rpc_token')
+
+    // Redaction strips sessionBundle & VELA_PROJECT_TOKEN (including null-prototype objects)
     const redacted = redactProjectRpcSecrets(codexMain) as Record<
       string,
       unknown
@@ -539,6 +602,30 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
     expect(
       (redacted.env as Record<string, unknown>).VELA_PROJECT_TOKEN,
     ).toBeUndefined()
+
+    const nullProtoNested = Object.assign(Object.create(null), {
+      mcpToken: 'vpt_nested_secret',
+      keepNested: 'ok',
+    })
+    const nullProtoInput = Object.assign(Object.create(null), {
+      VELA_PROJECT_TOKEN: 'vpt_top_secret',
+      sessionBundle: { token: 'vpt_bundle_secret' },
+      nested: nullProtoNested,
+      keep: 42,
+    }) as Record<string, unknown>
+    const redactedNullProto = redactProjectRpcSecrets(nullProtoInput) as Record<
+      string,
+      unknown
+    >
+    expect(redactedNullProto.VELA_PROJECT_TOKEN).toBeUndefined()
+    expect(redactedNullProto.sessionBundle).toBeUndefined()
+    expect(redactedNullProto.keep).toBe(42)
+    expect(
+      (redactedNullProto.nested as Record<string, unknown>).mcpToken,
+    ).toBeUndefined()
+    expect(
+      (redactedNullProto.nested as Record<string, unknown>).keepNested,
+    ).toBe('ok')
 
     // Rollback cleans up materialized session bundle directory
     failNextRun = true
