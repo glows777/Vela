@@ -415,11 +415,8 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   const nav = page.getByRole('navigation', { name: 'Settings sections' })
   await nav.locator('[data-integrations-nav-badge="2"]').waitFor()
 
-  // 3. General -> Manage in Integrations jump works.
-  await page
-    .locator('[data-general-cli-integrations-link="true"]')
-    .getByRole('button', { name: 'Manage in Integrations' })
-    .click()
+  // 3. Open Settings › Integrations directly via the 7-tab left nav.
+  await nav.getByRole('button', { name: /Integrations/ }).click()
   const panel = page.locator('[data-settings-integrations="true"]')
   await panel.waitFor()
 
@@ -433,16 +430,13 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     expect(initialText).not.toContain(forbidden)
   }
 
-  // 4. Jump to Herdr via Open Herdr -> verify no inline agy hook -> jump back via Manage in Integrations.
+  // 4. Legacy 'herdr' route alias from Open Herdr routes cleanly to Agents & Models, then return to Integrations.
   await panel.getByRole('button', { name: 'Open Herdr' }).click()
-  await page.locator('[data-herdr-integrations-link="true"]').waitFor()
+  await page.locator('[data-settings-agents="true"]').waitFor()
   expect(
     await page.locator('[data-settings-agy-host-hook="true"]').count(),
   ).toBe(0)
-  await page
-    .locator('[data-herdr-integrations-link="true"]')
-    .getByRole('button', { name: 'Manage in Integrations' })
-    .click()
+  await nav.getByRole('button', { name: /Integrations/ }).click()
   await panel.waitFor()
 
   // 5. External Claude hook: Preview diff -> Install -> Remove against real ~/.claude/settings.json.

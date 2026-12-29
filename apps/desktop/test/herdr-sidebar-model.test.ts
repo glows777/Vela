@@ -1820,7 +1820,7 @@ test('buildAppPaletteItems includes Agents group (live + recent finished) and He
   expect(agents[1]!.detail).toContain('Finished')
   expect(items.some((i) => i.id === 'cmd:new-agent')).toBe(true)
   expect(items.some((i) => i.id === 'cmd:open-in-herdr')).toBe(true)
-  expect(items.some((i) => i.id === 'cmd:settings-herdr')).toBe(true)
+  expect(items.some((i) => i.id === 'cmd:settings-agents')).toBe(true)
 })
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(

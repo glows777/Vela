@@ -757,7 +757,7 @@ test('Slice A5b end-to-end in Electron: Tab ghost suggestion, Cmd/Ctrl+Alt+Up/Do
       '/fixture/.vela/projects/demo-proj/library/brief.md',
     ])
 
-    // --- Item 1 Settings UI: General + Mobile keep-awake toggles ---
+    // --- Item 1 Settings UI: unified General › Power & Wake keep-awake toggles ---
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const agentsSwitch = page.locator('[data-keep-awake-agents-switch="true"]')
     await agentsSwitch.waitFor({ state: 'visible' })
@@ -770,7 +770,6 @@ test('Slice A5b end-to-end in Electron: Tab ghost suggestion, Cmd/Ctrl+Alt+Up/Do
         ) === true,
     )
 
-    await page.getByRole('button', { name: 'Mobile', exact: true }).click()
     const mobileSwitch = page.locator('[data-keep-awake-mobile-switch="true"]')
     await mobileSwitch.waitFor({ state: 'visible' })
     expect(await mobileSwitch.getAttribute('aria-checked')).toBe('false')

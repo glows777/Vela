@@ -175,9 +175,9 @@ export async function verifyMobileBridgeSettingsUi(
   try {
     await openRenderer()
     await page.getByRole('button', { name: 'Settings' }).click()
-    await page
-      .locator('nav[aria-label="Settings sections"]')
-      .getByRole('button', { name: 'Mobile', exact: true })
+    const nav = page.locator('nav[aria-label="Settings sections"]')
+    await nav
+      .getByRole('button', { name: 'Devices & Mobile', exact: true })
       .click()
 
     await page.getByRole('img', { name: 'Pairing QR code' }).waitFor()
@@ -212,8 +212,14 @@ export async function verifyMobileBridgeSettingsUi(
     }
     expect(stepperGeometry.darkDone).toBe('rgb(17, 17, 19)')
 
-    // 1. Pasting Bark URL and flipping Enable switch ON before Save must NOT wipe the unsaved URL.
+    // 1. Bark & Lark webhooks now live collapsed under Settings › Notifications;
+    //    pasting Bark URL and flipping Enable switch ON before Save must NOT wipe the unsaved URL.
+    await nav
+      .getByRole('button', { name: 'Notifications', exact: true })
+      .click()
+    await page.getByLabel('Toggle Bark configuration').click()
     const barkInput = page.getByLabel('Bark push URL')
+    await barkInput.waitFor({ state: 'visible' })
     await barkInput.fill('https://api.day.app/unsaved-bark-key')
     await page.getByLabel('Enable Bark push notifications').click()
     await page.getByText('Enabled Bark push notifications.').waitFor()
@@ -222,8 +228,10 @@ export async function verifyMobileBridgeSettingsUi(
     )
 
     // 2. Pasting Lark URL + signing secret and flipping Enable switch ON before Save preserves both drafts.
+    await page.getByLabel('Toggle Lark configuration').click()
     const larkUrlInput = page.getByLabel('Lark webhook URL')
     const larkSecretInput = page.getByLabel('Lark webhook signing secret')
+    await larkUrlInput.waitFor({ state: 'visible' })
     await larkUrlInput.fill('https://open.feishu.cn/open-apis/bot/v2/hook/abc')
     await larkSecretInput.fill('unsaved-lark-secret')
     await page.getByLabel('Enable Lark bot webhook notifications').click()
@@ -240,7 +248,7 @@ export async function verifyMobileBridgeSettingsUi(
     expect(await larkSecretInput.inputValue()).toBe('')
     await page.getByText('Secret saved').waitFor()
 
-    // 4. Returning from macOS menu bar (visibilitychange -> visible) refreshes client count without wiping unsaved Bark URL.
+    // 4. Returning from macOS menu bar (visibilitychange -> visible) refreshes without wiping unsaved Bark URL.
     const callsBefore = await page.evaluate(
       () => window.__mobileBridgeTest?.getStateCalls() ?? 0,
     )
@@ -248,17 +256,21 @@ export async function verifyMobileBridgeSettingsUi(
       window.__mobileBridgeTest?.setConnectedClients(1)
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await page.getByText('Running · 1 iPhone connected').waitFor()
-    expect(
-      await page.evaluate(
-        () => window.__mobileBridgeTest?.getStateCalls() ?? 0,
-      ),
-    ).toBeGreaterThan(callsBefore)
+    await page.waitForFunction(
+      (prev) => (window.__mobileBridgeTest?.getStateCalls() ?? 0) > prev,
+      callsBefore,
+    )
     expect(await barkInput.inputValue()).toBe(
       'https://api.day.app/unsaved-bark-key',
     )
 
-    // 5. Externally managed Tailscale listener (:443, canDisable: false) hides Disable button and shows guidance.
+    // 5. Returning to Devices & Mobile with 1 connected iPhone switches to the calm paired summary,
+    //    and externally managed Tailscale (:443, canDisable: false) hides Disable and shows guidance.
+    await nav
+      .getByRole('button', { name: 'Devices & Mobile', exact: true })
+      .click()
+    await page.locator('[data-mobile-paired-summary="true"]').waitFor()
+    await page.getByText('Running · 1 iPhone connected').waitFor()
     expect(
       await page.getByRole('button', { name: 'Disable', exact: true }).count(),
     ).toBe(1)

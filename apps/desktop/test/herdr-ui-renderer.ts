@@ -1996,55 +1996,22 @@ export async function verifyHerdrUi(
       ),
     ).toBe(2)
 
-    // 4. Clicking footer Herdr row opens Settings > Herdr with independent, concurrency-safe switches.
+    // 4. Clicking footer Herdr row opens Settings > Agents & Models with concurrency-safe switches.
+    const sw = (name: string) => page.getByRole('switch', { name, exact: true })
     await sidebar.getByRole('button', { name: /Herdr.*2 hosts · 7/ }).click()
     await page
-      .getByText('Connected · herdr-core 0.1.23 (default)', { exact: true })
+      .getByText(/Connected · herdr-core 0\.1\.23 \(default\)/)
       .waitFor()
-    const bypassDefaultSwitch = page.getByRole('switch', {
-      name: 'Bypass permissions by default',
-      exact: true,
-    })
-    const dedupSwitch = page.getByRole('switch', {
-      name: 'Suppress Herdr alerts while Herdr.app is active',
-      exact: true,
-    })
+    const bypassDefaultSwitch = sw('Bypass permissions by default')
     await bypassDefaultSwitch.waitFor()
     expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('true')
-    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('true')
-
-    // Concurrent toggles: toggle dedup off, then toggle bypass off before the first save resolves.
-    // Resolving the first (stale-snapshot) save must NOT overwrite the second switch!
-    await page.evaluate(() => window.__herdrUiTest?.setDeferSaveSettings(true))
-    await dedupSwitch.click()
     await bypassDefaultSwitch.click()
-    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('false')
     expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
-    await page.evaluate(() => window.__herdrUiTest?.resolveNextSaveSettings())
-    await settleFrames(page)
-    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('false')
-    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
-    await page.evaluate(() => {
-      window.__herdrUiTest?.resolveNextSaveSettings()
-      window.__herdrUiTest?.setDeferSaveSettings(false)
-    })
-    await settleFrames(page)
-    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('false')
-    expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
-    expect(
-      await page.evaluate(() => window.__herdrUiTest?.getHerdrSettings()),
-    ).toEqual({
-      suppressWhenHerdrFrontmost: false,
-      bypassPermissionsByDefault: false,
-      notifyOnTurnComplete: true,
-      mutedTerminals: [],
-      mutedSpaces: [],
-    })
 
-    // Rapid double-toggle when both writes fail must roll back to last persisted state (`false`), never unconfirmed optimistic `true`.
+    // Rapid double-toggle failure rollback + stale rejection guard on Agents & Models.
     await page.evaluate(() => window.__herdrUiTest?.setDeferSaveSettings(true))
-    await bypassDefaultSwitch.click() // false -> true (seq 1)
-    await bypassDefaultSwitch.click() // true -> false (seq 2)
+    await bypassDefaultSwitch.click()
+    await bypassDefaultSwitch.click()
     expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
     await page.evaluate(() => {
       window.__herdrUiTest?.rejectNextSaveSettings('EACCES seq 1')
@@ -2053,13 +2020,9 @@ export async function verifyHerdrUi(
     await settleFrames(page)
     expect(await bypassDefaultSwitch.getAttribute('aria-checked')).toBe('false')
     await page.getByRole('alert').filter({ hasText: 'EACCES seq 2' }).waitFor()
-
-    // Stale rejection from an earlier toggle (seq 1) arriving AFTER a newer toggle (seq 2) succeeded must NOT roll back or flash an error.
-    await bypassDefaultSwitch.click() // false -> true (seq 1, will reject)
-    await bypassDefaultSwitch.click() // true -> false (seq 2, will succeed)
-    await page.evaluate(() => {
-      window.__herdrUiTest?.resolveSaveSettingsAt(1)
-    })
+    await bypassDefaultSwitch.click()
+    await bypassDefaultSwitch.click()
+    await page.evaluate(() => window.__herdrUiTest?.resolveSaveSettingsAt(1))
     await settleFrames(page)
     await page.evaluate(() => {
       window.__herdrUiTest?.rejectNextSaveSettings('stale seq 1 error')
@@ -2073,6 +2036,36 @@ export async function verifyHerdrUi(
         .filter({ hasText: 'stale seq 1 error' })
         .count(),
     ).toBe(0)
+
+    // Concurrent two-switch toggles on Settings > Notifications stay independent.
+    await page
+      .getByRole('navigation', { name: 'Settings sections' })
+      .getByRole('button', { name: 'Notifications', exact: true })
+      .click()
+    const dedupSwitch = sw('Suppress Herdr alerts while Herdr.app is active')
+    const turnSwitch = sw('Notify when an agent finishes a turn')
+    await dedupSwitch.waitFor()
+    await page.evaluate(() => window.__herdrUiTest?.setDeferSaveSettings(true))
+    await dedupSwitch.click()
+    await turnSwitch.click()
+    await page.evaluate(() => window.__herdrUiTest?.resolveNextSaveSettings())
+    await settleFrames(page)
+    expect(await dedupSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(await turnSwitch.getAttribute('aria-checked')).toBe('false')
+    await page.evaluate(() => {
+      window.__herdrUiTest?.resolveNextSaveSettings()
+      window.__herdrUiTest?.setDeferSaveSettings(false)
+    })
+    await settleFrames(page)
+    expect(
+      await page.evaluate(() => window.__herdrUiTest?.getHerdrSettings()),
+    ).toEqual({
+      suppressWhenHerdrFrontmost: false,
+      bypassPermissionsByDefault: false,
+      notifyOnTurnComplete: false,
+      mutedTerminals: [],
+      mutedSpaces: [],
+    })
 
     // 5. ⌘K palette lists Agents group and New agent…
     await page.keyboard.press(`${mod}+k`)

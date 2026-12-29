@@ -438,6 +438,7 @@ export function App({ resume }: { resume?: Resume }) {
           onRoutines={() => navigate({ name: 'routines' })}
           onMemory={() => navigate({ name: 'memory' })}
           onSettings={settingsNav.openGeneral}
+          onOpenAppearanceSettings={settingsNav.openAppearance}
           newSessionShortcut={`${mod}N`}
           paletteShortcut={`${mod}K`}
           settingsShortcut={`${mod},`}
@@ -459,7 +460,7 @@ export function App({ resume }: { resume?: Resume }) {
             />
           }
           footerExtra={
-            <SidebarHerdrFooter onOpenSettings={settingsNav.openHerdr} />
+            <SidebarHerdrFooter onOpenSettings={settingsNav.openAgents} />
           }
           appearance={snapshot.settings}
           localePreference={snapshot.settings.locale ?? 'system'}

@@ -4,12 +4,6 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from '../../shared/bridge.ts'
-import {
-  type EngineAvailability,
-  type EngineId,
-  engineLabel,
-  engines,
-} from '../../shared/engine.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import {
   type DirectModelsConfigState,
@@ -24,40 +18,8 @@ import { cn } from '../ui/cn.ts'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
 import { ModelForm } from './model-form.tsx'
-import { Row } from './row.tsx'
 import { styles } from './settings-page-styles.ts'
-import { UtilityModelSection } from './utility-model-section.tsx'
-
-function engineStatusLabel(
-  isVela: boolean,
-  loaded: boolean,
-  available: boolean,
-  t: TranslateFn,
-): string {
-  if (isVela) return t('settings.models.engineStatusBuiltIn')
-  if (!loaded) return t('settings.models.engineStatusChecking')
-  return available
-    ? t('settings.models.engineStatusInstalled')
-    : t('settings.models.engineStatusUnavailable')
-}
-
-function engineSubtitle(
-  isVela: boolean,
-  loaded: boolean,
-  available: boolean,
-  model: string | undefined,
-  reason: string | undefined,
-  t: TranslateFn,
-): string {
-  if (isVela) {
-    return model
-      ? t('settings.models.engineSubBuiltIn', { model })
-      : t('settings.models.engineSubBuiltInUnset')
-  }
-  if (!loaded) return t('settings.models.engineSubChecking')
-  if (available) return t('settings.models.engineSubInstalled')
-  return reason ?? t('settings.models.engineSubUnavailable')
-}
+import { UtilityModelRow } from './utility-model-section.tsx'
 
 function formatThinkingLevel(level: string, t: TranslateFn): string {
   if ((THINKING_LEVELS as readonly string[]).includes(level)) {
@@ -76,6 +38,8 @@ export function ModelsActiveSection({
   hasDirectBridge,
   removingProvider,
   onRemoveProvider,
+  onEdit,
+  highlighted = false,
 }: {
   loadError: string
   onRetry: () => void
@@ -86,61 +50,76 @@ export function ModelsActiveSection({
   hasDirectBridge: boolean
   removingProvider: string | undefined
   onRemoveProvider: (name: string) => void
+  onEdit?: () => void
+  highlighted?: boolean
 }) {
   const { t } = useI18n()
   if (loadError) {
     return (
-      <div className={styles.card} data-models-load-error="true">
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <span className={styles.error} role="alert">
-              {loadError}
-            </span>
-          </div>
-          <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
-            {t('common.action.retry')}
-          </Button>
+      <div className={styles.cardRow} data-models-load-error="true">
+        <div className={styles.cardMain}>
+          <span className={styles.error} role="alert">
+            {loadError}
+          </span>
         </div>
+        <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
+          {t('common.action.retry')}
+        </Button>
       </div>
     )
   }
+
   return (
     <>
-      <dl className={styles.rows}>
-        <Row
-          label={t('settings.models.model')}
-          value={effectiveSettings.model ?? t('settings.models.notSet')}
-          file="config.json"
-        />
-        {effectiveSettings.thinkingLevel ? (
-          <Row
-            label={t('settings.models.thinkingLevel')}
-            value={formatThinkingLevel(effectiveSettings.thinkingLevel, t)}
-            file="config.json"
-          />
+      <div
+        id="row-vela-model"
+        data-search-hit={highlighted ? 'true' : undefined}
+        className={styles.cardRow}
+      >
+        <div className={styles.cardMain}>
+          <div className={styles.cardTitle}>
+            <span>{t('settings.agents.velaModelLabel')}</span>
+            <span className={cn(styles.badge, 'font-mono')}>
+              {effectiveSettings.model ?? t('settings.models.notSet')}
+            </span>
+            {effectiveSettings.thinkingLevel ? (
+              <span className={styles.badge}>
+                {formatThinkingLevel(effectiveSettings.thinkingLevel, t)}
+              </span>
+            ) : null}
+            <span
+              className={cn(
+                styles.badge,
+                keySource ? styles.badgeDefault : undefined,
+              )}
+              title={keySource ?? 'auth.json'}
+            >
+              {keySource
+                ? t('settings.models.apiKeySaved')
+                : t('settings.models.apiKeyNotSaved')}
+            </span>
+          </div>
+          <span className={styles.cardSub}>
+            {t('settings.agents.velaModelDesc')}
+          </span>
+          {provider?.custom ? (
+            <span className={cn(styles.cardSub, 'font-mono text-[11px]')}>
+              {provider.name} ·{' '}
+              {provider.models.map((item) => item.id).join(', ')}
+            </span>
+          ) : null}
+        </div>
+        {onEdit ? (
+          <div className={styles.rowActions}>
+            <Button variant="secondary" size="sm" onClick={onEdit}>
+              {t('settings.models.changeButton')}
+            </Button>
+          </div>
         ) : null}
-        <Row
-          label={t('settings.models.apiKey')}
-          value={
-            keySource
-              ? t('settings.models.apiKeySaved')
-              : t('settings.models.apiKeyNotSaved')
-          }
-          // Where the credential actually comes from: a key Vela did not store is not in auth.json.
-          file={keySource ?? 'auth.json'}
-        />
-        {provider?.custom ? (
-          <Row
-            label={t('settings.models.customProvider')}
-            value={`${provider.name} · ${provider.models.map((item) => item.id).join(', ')}`}
-            file="config.json"
-          />
-        ) : null}
-      </dl>
+      </div>
 
-      {customProviders.length > 0 && hasDirectBridge ? (
-        <div className={styles.card}>
-          {customProviders.map((item) => (
+      {customProviders.length > 0 && hasDirectBridge
+        ? customProviders.map((item) => (
             <div
               key={item.name}
               className={styles.cardRow}
@@ -169,24 +148,25 @@ export function ModelsActiveSection({
                 </Button>
               </div>
             </div>
-          ))}
-        </div>
-      ) : null}
+          ))
+        : null}
     </>
   )
 }
 
-/** The model Vela answers with, backed directly by `~/.vela` config with zero daemon dependency. */
-export function Models({ settings }: { settings: SettingsState }) {
+/** Honestly scoped Vela CLI & background utility model card backed directly by `~/.vela`. */
+export function VelaModelsSection({
+  settings,
+  highlightRowId,
+}: {
+  settings: SettingsState
+  highlightRowId?: string | null
+}) {
   const { t } = useI18n()
   const [directState, setDirectState] = useState<DirectModelsConfigState>()
   const [directLoadError, setDirectLoadError] = useState('')
   const [directLoadSeq, setDirectLoadSeq] = useState(0)
   const [editing, setEditing] = useState(false)
-  const [drivers, setDrivers] = useState<EngineAvailability[]>()
-  const [driversError, setDriversError] = useState('')
-  const [driverSeq, setDriverSeq] = useState(0)
-  const [savingDriver, setSavingDriver] = useState<EngineId>()
   const [savingUtilityModel, setSavingUtilityModel] = useState(false)
   const [removingProvider, setRemovingProvider] = useState<string>()
   const [saveError, setSaveError] = useState('')
@@ -215,25 +195,6 @@ export function Models({ settings }: { settings: SettingsState }) {
     }
   }, [directLoadSeq])
 
-  useEffect(() => {
-    void driverSeq
-    let active = true
-    setDriversError('')
-    const bridge = vela?.modelsConfig
-    if (!bridge) return
-    void bridge
-      .listDrivers()
-      .then((rows) => {
-        if (active) setDrivers(rows)
-      })
-      .catch((cause) => {
-        if (active) setDriversError(errorMessage(cause))
-      })
-    return () => {
-      active = false
-    }
-  }, [driverSeq])
-
   const effectiveSettings = mergeDirectModelsConfig(settings, directState)
   const provider = effectiveSettings.providers.find(
     (item) => item.name === providerOf(effectiveSettings.model),
@@ -242,32 +203,6 @@ export function Models({ settings }: { settings: SettingsState }) {
     (item) => item.custom,
   )
   const keySource = provider?.credential
-  const activeDefault: EngineId = effectiveSettings.defaultDriver ?? 'vela'
-  const byId = new Map((drivers ?? []).map((entry) => [entry.id, entry]))
-  const defaultEntry = byId.get(activeDefault)
-  const defaultUnavailable =
-    drivers !== undefined &&
-    activeDefault !== 'vela' &&
-    defaultEntry?.available !== true
-
-  const selectDefault = async (driver: EngineId) => {
-    if (savingDriver || driver === activeDefault) return
-    setSavingDriver(driver)
-    setSaveError('')
-    try {
-      if (vela?.modelsConfig) {
-        const next = await vela.modelsConfig.setDefaultDriver(driver)
-        setDirectState(next)
-        applyDirectModelsConfig(next)
-      } else {
-        await savePreferences({ defaultDriver: driver })
-      }
-    } catch (cause) {
-      setSaveError(errorMessage(cause))
-    } finally {
-      setSavingDriver(undefined)
-    }
-  }
 
   const selectUtilityModel = async (utilityModel: string | null) => {
     if (savingUtilityModel) return
@@ -307,135 +242,35 @@ export function Models({ settings }: { settings: SettingsState }) {
 
   return (
     <>
-      <div className={styles.panelHead}>
-        <div className={styles.heading}>
-          <h2 className={styles.title2}>{t('settings.models.title')}</h2>
-          <p className={styles.note}>{t('settings.models.note')}</p>
-        </div>
-        <Button
-          variant="secondary"
-          disabled={Boolean(directLoadError)}
-          onClick={() => setEditing(true)}
-        >
-          {t('settings.models.changeButton')}
-        </Button>
-      </div>
-      <p className={styles.groupLabel}>{t('settings.models.activeGroup')}</p>
-      <ModelsActiveSection
-        loadError={directLoadError}
-        onRetry={() => setDirectLoadSeq((seq) => seq + 1)}
-        effectiveSettings={effectiveSettings}
-        provider={provider}
-        customProviders={customProviders}
-        keySource={keySource}
-        hasDirectBridge={Boolean(vela?.modelsConfig)}
-        removingProvider={removingProvider}
-        onRemoveProvider={(name) => void removeCustomProvider(name)}
-      />
-
-      <UtilityModelSection
-        settings={effectiveSettings}
-        saving={savingUtilityModel}
-        onSelect={(next) => void selectUtilityModel(next)}
-      />
-
-      <p className={styles.groupLabel}>{t('settings.models.enginesGroup')}</p>
-      <p className={styles.note}>{t('settings.models.enginesNote')}</p>
-      {defaultUnavailable ? (
-        <p className={styles.error} role="alert">
-          {defaultEntry?.reason
-            ? t('settings.models.unavailableFallbackReason', {
-                engine: engineLabel(activeDefault),
-                reason: defaultEntry.reason,
-              })
-            : t('settings.models.unavailableFallback', {
-                engine: engineLabel(activeDefault),
-              })}
-        </p>
-      ) : null}
+      <p className={styles.groupLabel}>
+        {t('settings.agents.velaModelsGroup')}
+      </p>
       {saveError ? (
         <p className={styles.error} role="alert">
           {saveError}
         </p>
       ) : null}
-      {driversError ? (
-        <div className={styles.card}>
-          <div className={styles.cardRow}>
-            <div className={styles.cardMain}>
-              <span className={styles.error} role="alert">
-                {t('settings.models.driversCheckError', {
-                  error: driversError,
-                })}
-              </span>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => setDriverSeq((seq) => seq + 1)}
-            >
-              {t('common.action.retry')}
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <div className={styles.card}>
-          {engines.map((engine) => {
-            const entry = byId.get(engine.value)
-            const isVela = engine.value === 'vela'
-            const available = isVela || entry?.available === true
-            const isDefault = activeDefault === engine.value
-            const loaded = drivers !== undefined
-            const statusText = engineStatusLabel(isVela, loaded, available, t)
-            const subtitle = engineSubtitle(
-              isVela,
-              loaded,
-              available,
-              effectiveSettings.model,
-              entry?.reason,
-              t,
-            )
-            return (
-              <div
-                key={engine.value}
-                className={styles.cardRow}
-                data-engine-id={engine.value}
-              >
-                <div className={styles.cardMain}>
-                  <div className={styles.cardTitle}>
-                    <span>{engine.label}</span>
-                    {isDefault ? (
-                      <span className={cn(styles.badge, styles.badgeDefault)}>
-                        {t('settings.models.defaultBadge')}
-                      </span>
-                    ) : null}
-                    <span className={styles.badge}>{statusText}</span>
-                  </div>
-                  <div className={styles.cardSub}>{subtitle}</div>
-                </div>
-                <div className={styles.rowActions}>
-                  {isDefault ? null : (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={
-                        savingDriver !== undefined ||
-                        (!isVela && (drivers === undefined || !available))
-                      }
-                      onClick={() => void selectDefault(engine.value)}
-                    >
-                      {savingDriver === engine.value
-                        ? t('settings.models.saving')
-                        : t('settings.models.setDefault')}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
+      <div className={styles.card}>
+        <ModelsActiveSection
+          loadError={directLoadError}
+          onRetry={() => setDirectLoadSeq((seq) => seq + 1)}
+          effectiveSettings={effectiveSettings}
+          provider={provider}
+          customProviders={customProviders}
+          keySource={keySource}
+          hasDirectBridge={Boolean(vela?.modelsConfig)}
+          removingProvider={removingProvider}
+          onRemoveProvider={(name) => void removeCustomProvider(name)}
+          onEdit={() => setEditing(true)}
+          highlighted={highlightRowId === 'row-vela-model'}
+        />
+        <UtilityModelRow
+          settings={effectiveSettings}
+          saving={savingUtilityModel}
+          onSelect={(next) => void selectUtilityModel(next)}
+          highlighted={highlightRowId === 'row-utility-model'}
+        />
+      </div>
 
       <Dialog open={editing} onOpenChange={setEditing}>
         <DialogContent

@@ -206,11 +206,11 @@ export function LanguageReel({
       )
       const collapsedW =
         size === 'settings'
-          ? Math.max(142, Math.min(204, estimateLabelWidth(currentLabel) + 60))
+          ? 208
           : Math.max(104, Math.min(156, estimateLabelWidth(currentLabel) + 58))
       const expandedW =
         size === 'settings'
-          ? Math.max(204, Math.min(248, maxOptionWidth + 64))
+          ? Math.max(208, Math.min(248, maxOptionWidth + 64))
           : Math.max(168, Math.min(220, maxOptionWidth + 62))
       const totalH = Math.max(1, options.length) * ROW_HEIGHT + LIST_PAD * 2
       const viewportCap =
@@ -300,7 +300,7 @@ export function LanguageReel({
   }
 
   const selectedOption = options[selectedIdx]
-  const anchorWidth = size === 'settings' ? 204 : 118
+  const anchorWidth = size === 'settings' ? 208 : 118
 
   return (
     <div

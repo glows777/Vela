@@ -1,6 +1,6 @@
 /**
- * Optional direct `~/.vela` background utility model selector inside
- * `Settings › Models`. Powers background quick-reply chips and settled
+ * Optional direct `~/.vela` background utility model row inside
+ * `Settings › Agents & Models`. Powers background quick-reply chips and settled
  * collapsed step-group summaries without spawning `vela daemon` or altering
  * any agent Prompt Cache prefix.
  */
@@ -14,14 +14,16 @@ import { styles } from './settings-page-styles.ts'
 const UTILITY_DEFAULT_VALUE = ''
 const UTILITY_OFF_VALUE = 'off'
 
-export function UtilityModelSection({
+export function UtilityModelRow({
   settings,
   saving,
   onSelect,
+  highlighted = false,
 }: {
   settings: SettingsState
   saving: boolean
   onSelect: (next: string | null) => void
+  highlighted?: boolean
 }) {
   const { t } = useI18n()
   const currentValue = settings.utilityModel ?? UTILITY_DEFAULT_VALUE
@@ -63,35 +65,34 @@ export function UtilityModelSection({
   }, [settings.providers, currentValue, t])
 
   return (
-    <>
-      <p className={styles.groupLabel}>{t('settings.models.utilityGroup')}</p>
-      <p className={styles.note}>{t('settings.models.utilityNote')}</p>
-      <div className={styles.card} data-utility-model-section="true">
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <span className={styles.cardTitle}>
-              {t('settings.models.utilityLabel')}
-            </span>
-            <span className={styles.cardSub}>
-              {hasAuthenticatedModel
-                ? t('settings.models.utilitySub')
-                : t('settings.models.utilityNoAuthHint')}
-            </span>
-          </div>
-          <div className="w-[240px] flex-none">
-            <Select
-              id="settings-utility-model"
-              label={t('settings.models.utilityLabel')}
-              value={currentValue}
-              disabled={saving}
-              options={options}
-              onChange={(value) => {
-                onSelect(value === UTILITY_DEFAULT_VALUE ? null : value)
-              }}
-            />
-          </div>
-        </div>
+    <div
+      id="row-utility-model"
+      data-utility-model-section="true"
+      data-search-hit={highlighted ? 'true' : undefined}
+      className={styles.cardRow}
+    >
+      <div className={styles.cardMain}>
+        <label className={styles.cardTitle} htmlFor="settings-utility-model">
+          {t('settings.models.utilityLabel')}
+        </label>
+        <span className={styles.cardSub}>
+          {hasAuthenticatedModel
+            ? t('settings.models.utilitySub')
+            : t('settings.models.utilityNoAuthHint')}
+        </span>
       </div>
-    </>
+      <Select
+        id="settings-utility-model"
+        label={t('settings.models.utilityLabel')}
+        value={currentValue}
+        disabled={saving}
+        options={options}
+        hideDot
+        className={styles.rowControl}
+        onChange={(value) => {
+          onSelect(value === UTILITY_DEFAULT_VALUE ? null : value)
+        }}
+      />
+    </div>
   )
 }

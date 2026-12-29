@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { ChevronRight, Monitor, Moon, Sun } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import type {
   SettingsState,
   ThemeAppearance,
@@ -17,7 +18,8 @@ import { useCustomAccent } from '../frame/use-custom-accent.ts'
 import { useI18n } from '../i18n.tsx'
 import { useResolvedThemeMode } from '../theme.ts'
 import { cn } from '../ui/cn.ts'
-import { Select } from '../ui/select.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
+import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { styles } from './appearance-controls-styles.ts'
 import { styles as pageStyles } from './settings-page-styles.ts'
@@ -31,16 +33,21 @@ const PRESET_DESC_KEYS = {
   dusk: 'settings.general.appearance.presetDesc.dusk',
 } as const
 
-/** Mode selector, curated theme palette cards, and custom OKLCH accent controls inside Settings › General. */
+type SegmentedThemeMode = Exclude<ThemePreference, 'high-contrast'>
+
+/** 3-mode Theme segmented switch, 6 curated palette cards, and collapsible OKLCH accent disclosure. */
 export function AppearanceControls({
   settings,
   onUpdate,
+  highlightRowId,
 }: {
   settings: SettingsState
   onUpdate: (patch: Partial<ThemeAppearance>) => void
+  highlightRowId?: string | null
 }) {
   const { t } = useI18n()
   const resolvedMode = useResolvedThemeMode(settings.theme)
+  const [accentOpen, setAccentOpen] = useState(false)
   const accent = useCustomAccent({
     appearance: settings,
     resolvedMode,
@@ -57,25 +64,31 @@ export function AppearanceControls({
     flush,
   } = accent
 
-  const themeOptions = useMemo<{ value: ThemePreference; label: string }[]>(
-    () => [
-      {
-        value: 'system',
-        label: t('settings.general.appearance.themeOption.system'),
-      },
-      {
-        value: 'light',
-        label: t('settings.general.appearance.themeOption.light'),
-      },
-      {
-        value: 'dark',
-        label: t('settings.general.appearance.themeOption.dark'),
-      },
-      {
-        value: 'high-contrast',
-        label: t('settings.general.appearance.themeOption.highContrast'),
-      },
-    ],
+  useEffect(() => {
+    if (highlightRowId === 'row-custom-accent') {
+      setAccentOpen(true)
+    }
+  }, [highlightRowId])
+
+  const themeModeOptions = useMemo(
+    () =>
+      [
+        {
+          value: 'system' as const,
+          label: t('settings.appearance.modeAuto'),
+          icon: <Monitor size={12.5} aria-hidden="true" />,
+        },
+        {
+          value: 'light' as const,
+          label: t('settings.appearance.modeLight'),
+          icon: <Sun size={12.5} aria-hidden="true" />,
+        },
+        {
+          value: 'dark' as const,
+          label: t('settings.appearance.modeDark'),
+          icon: <Moon size={12.5} aria-hidden="true" />,
+        },
+      ] as const,
     [t],
   )
 
@@ -98,28 +111,44 @@ export function AppearanceControls({
     })
   }
 
+  const swatchBackground =
+    hasCustomAccent && activeAccent
+      ? activeAccent
+      : 'linear-gradient(135deg, var(--vela-paper) 0 49%, var(--vela-ink) 51% 100%)'
+
   return (
     <>
-      <div className={pageStyles.cardRow}>
+      <div
+        id="row-theme-mode"
+        data-appearance-theme-mode="true"
+        data-search-hit={
+          highlightRowId === 'row-theme-mode' ? 'true' : undefined
+        }
+        className={pageStyles.cardRow}
+      >
         <div className={pageStyles.cardMain}>
-          <label className={pageStyles.cardTitle} htmlFor="general-theme">
+          <span className={pageStyles.cardTitle}>
             {t('settings.general.appearance.theme')}
-          </label>
+          </span>
           <span className={pageStyles.cardSub}>
             {t('settings.general.appearance.themeSub')}
           </span>
         </div>
-        <Select
-          id="general-theme"
+        <MacSegmented<SegmentedThemeMode>
           label={t('settings.general.appearance.theme')}
-          value={settings.theme}
-          options={themeOptions}
-          hideDot
+          value={settings.theme as SegmentedThemeMode}
+          options={themeModeOptions}
+          fullWidth
           className={pageStyles.rowControl}
           onChange={(theme) => updateWithPending({ theme })}
         />
       </div>
-      <div className={styles.stackRow}>
+
+      <div
+        id="row-palette"
+        data-search-hit={highlightRowId === 'row-palette' ? 'true' : undefined}
+        className={styles.stackRow}
+      >
         <div className={pageStyles.cardMain}>
           <span className={pageStyles.cardTitle}>
             {t('settings.general.appearance.palette')}
@@ -202,71 +231,116 @@ export function AppearanceControls({
         </fieldset>
       </div>
 
-      <div className={styles.stackRow}>
-        <div className={styles.rowHead}>
+      <div
+        id="row-custom-accent"
+        data-custom-accent-disclosure="true"
+        data-search-hit={
+          highlightRowId === 'row-custom-accent' ? 'true' : undefined
+        }
+        className={pageStyles.disclosureWrap}
+      >
+        <button
+          type="button"
+          className={pageStyles.disclosureTrigger}
+          aria-expanded={accentOpen}
+          onClick={() => setAccentOpen((open) => !open)}
+        >
           <div className={pageStyles.cardMain}>
             <span className={pageStyles.cardTitle}>
               {t('settings.general.appearance.customColor')}
             </span>
             <span className={pageStyles.cardSub}>
-              {t('settings.general.appearance.customColorSub')}
+              {hasCustomAccent && activeAccent
+                ? t('settings.appearance.customAccentOn', {
+                    hex: activeAccent.toUpperCase(),
+                  })
+                : t('settings.appearance.customAccentOff')}
             </span>
           </div>
-          <CustomAccentInputs
-            accent={accent}
-            rowClassName={styles.customControls}
-            colorWellClassName={styles.colorWell}
-            colorInputClassName={styles.colorInput}
-            colorAriaLabel={t(
-              'settings.general.appearance.customColorPickerAria',
-            )}
-            hexInputClassName={styles.hexInput}
-            hexAriaLabel={t('settings.general.appearance.customColorHexAria')}
-            resetBtnClassName={styles.resetBtn}
-          />
-        </div>
+          <div className={pageStyles.rowActions}>
+            <span
+              className={styles.swatchPreviewDot}
+              style={{ background: swatchBackground }}
+              aria-hidden="true"
+            />
+            <span className="text-[12px] font-medium text-muted">
+              {accentOpen
+                ? t('settings.appearance.customAccentClose')
+                : t('settings.appearance.customAccentBtn')}
+            </span>
+            <span
+              className={pageStyles.disclosureChevron}
+              data-open={accentOpen ? 'true' : 'false'}
+              aria-hidden="true"
+            >
+              <ChevronRight size={14} />
+            </span>
+          </div>
+        </button>
 
-        <div className={styles.accentRow}>
-          <input
-            type="range"
-            className={styles.hueSlider}
-            aria-label={t('settings.general.appearance.customColorHueAria')}
-            min={0}
-            max={360}
-            value={hueValue}
-            onChange={(event) => handleHueChange(Number(event.target.value))}
-            onPointerUp={() => flush()}
-            onBlur={(event) => flush(event.relatedTarget)}
-          />
-          <CuratedAccentSwatches
-            ariaLabel={t('settings.general.appearance.suggestedColorsAria')}
-            fieldsetClassName={styles.quickDots}
-            dotClassName={styles.quickDot}
-            isHighContrast={isHighContrast}
-            activeAccent={activeAccent}
-            onSelectSwatch={(hex) => previewAccent(hex, true)}
-          />
-        </div>
+        <Collapsible open={accentOpen}>
+          <div
+            className={cn(pageStyles.disclosureBody, styles.disclosureContent)}
+          >
+            <div className={styles.accentRow}>
+              <input
+                type="range"
+                className={styles.hueSlider}
+                aria-label={t('settings.general.appearance.customColorHueAria')}
+                min={0}
+                max={360}
+                value={hueValue}
+                onChange={(event) =>
+                  handleHueChange(Number(event.target.value))
+                }
+                onPointerUp={() => flush()}
+                onBlur={(event) => flush(event.relatedTarget)}
+              />
+              <CuratedAccentSwatches
+                ariaLabel={t('settings.general.appearance.suggestedColorsAria')}
+                fieldsetClassName={styles.quickDots}
+                dotClassName={styles.quickDot}
+                isHighContrast={isHighContrast}
+                activeAccent={activeAccent}
+                onSelectSwatch={(hex) => previewAccent(hex, true)}
+              />
+              <CustomAccentInputs
+                accent={accent}
+                rowClassName={styles.customControls}
+                colorWellClassName={styles.colorWell}
+                colorInputClassName={styles.colorInput}
+                colorAriaLabel={t(
+                  'settings.general.appearance.customColorPickerAria',
+                )}
+                hexInputClassName={styles.hexInput}
+                hexAriaLabel={t(
+                  'settings.general.appearance.customColorHexAria',
+                )}
+                resetBtnClassName={styles.resetBtn}
+              />
+            </div>
 
-        <div
-          className={cn(
-            styles.tintSwitchRow,
-            (!hasCustomAccent || isHighContrast) && 'opacity-55',
-          )}
-        >
-          <Switch
-            className={pageStyles.rowSwitch}
-            label={t('settings.general.appearance.tintedSurfaces')}
-            disabled={!hasCustomAccent || isHighContrast}
-            checked={settings.themeSurfaceTint !== false}
-            onCheckedChange={(checked) =>
-              updateWithPending({ themeSurfaceTint: checked })
-            }
-          />
-          <span className={pageStyles.cardSub}>
-            {t('settings.general.appearance.tintedSurfacesSub')}
-          </span>
-        </div>
+            <div
+              className={cn(
+                styles.tintSwitchRow,
+                (!hasCustomAccent || isHighContrast) && 'opacity-55',
+              )}
+            >
+              <Switch
+                className={pageStyles.rowSwitch}
+                label={t('settings.general.appearance.tintedSurfaces')}
+                disabled={!hasCustomAccent || isHighContrast}
+                checked={settings.themeSurfaceTint !== false}
+                onCheckedChange={(checked) =>
+                  updateWithPending({ themeSurfaceTint: checked })
+                }
+              />
+              <span className={pageStyles.cardSub}>
+                {t('settings.general.appearance.tintedSurfacesSub')}
+              </span>
+            </div>
+          </div>
+        </Collapsible>
       </div>
     </>
   )

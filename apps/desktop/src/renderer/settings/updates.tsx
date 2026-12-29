@@ -9,6 +9,7 @@ import {
 import type { DesktopUpdate, UpdateAction } from '../../shared/update.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { Switch } from '../ui/switch.tsx'
@@ -41,7 +42,6 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
             t('settings.updates.dialogDesc', {
               version: state.version,
               core: state.core,
-              service: state.service ?? t('settings.updates.checking'),
             })
           }
           data-update-dialog=""
@@ -75,11 +75,13 @@ export function UpdateNotice({ className }: { className: string }) {
   )
 }
 
-export function useServiceBuild() {
-  return useContext(Updates)?.service
-}
-
-export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
+export function UpdateControls({
+  dialog = false,
+  highlighted = false,
+}: {
+  dialog?: boolean
+  highlighted?: boolean
+}) {
   const { t } = useI18n()
   const state = useContext(Updates)
   const [blocked, setBlocked] = useState<string>()
@@ -87,22 +89,46 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
   const act = (action: UpdateAction) => void vela.update(action)
   const busy = state.phase === 'waiting' || state.phase === 'preparing'
   const available = state.phase === 'available' && state.digest
+  const isCurrent = state.phase === 'current'
+
   return (
     <>
-      {!dialog && (
+      {!dialog ? (
         <p className={styles.groupLabel}>{t('settings.updates.group')}</p>
-      )}
+      ) : null}
       <div className={styles.card}>
-        <div className={styles.cardRow}>
+        <div
+          id={dialog ? undefined : 'row-updates'}
+          data-search-hit={!dialog && highlighted ? 'true' : undefined}
+          className={styles.cardRow}
+        >
           <div className={styles.cardMain}>
-            <span className={styles.cardTitle}>
-              {state.targetCore
-                ? t('settings.updates.targetVersion', {
-                    target: state.target ?? '',
-                    core: state.targetCore,
-                  })
-                : t('settings.updates.dialogTitle')}
-            </span>
+            <div className={styles.cardTitle}>
+              <span>
+                {state.targetCore
+                  ? t('settings.updates.targetVersion', {
+                      target: state.target ?? '',
+                      core: state.targetCore,
+                    })
+                  : t('settings.about.updateCurrentTitle', {
+                      version: state.version,
+                    })}
+              </span>
+              {isCurrent ? (
+                <span
+                  className={cn(
+                    styles.statusInline,
+                    'text-live-dot font-medium',
+                  )}
+                >
+                  <span
+                    className={cn(styles.statusDot, 'bg-live-dot')}
+                    aria-hidden="true"
+                  />
+                  <span>{t('settings.about.updateLatestBadge')}</span>
+                </span>
+              ) : null}
+            </div>
             <span
               role="status"
               className={
@@ -110,66 +136,60 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
               }
             >
               {state.message}
+              {!dialog && state.core
+                ? ` · ${t('settings.about.updateBundledCore', { core: state.core })}`
+                : ''}
             </span>
-            {!dialog && (
-              <span className={styles.cardSub}>
-                {t('settings.updates.runningService', {
-                  service: state.service ?? t('settings.updates.checking'),
-                })}
-              </span>
-            )}
           </div>
-        </div>
-        {!state.disabled && (
-          <>
-            <div className={styles.cardRow}>
-              <div className={styles.rowActions}>
-                {state.digest && dialog && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => act('notes')}
-                  >
-                    {t('settings.updates.releaseNotes')}
-                  </Button>
-                )}
-                {busy && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => act('cancel')}
-                  >
-                    {t('settings.updates.cancelUpdate')}
-                  </Button>
-                )}
-                {available && dialog && (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      const editing = updateBlocked()
-                      setBlocked(editing)
-                      if (!editing) act({ install: available })
-                    }}
-                  >
-                    {t('settings.updates.installWhenIdle')}
-                  </Button>
-                )}
-                {!busy &&
-                  (!available || !dialog) &&
-                  state.phase !== 'switching' && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      loading={state.phase === 'checking'}
-                      onClick={() => act('check')}
-                    >
-                      {state.phase === 'failed'
-                        ? t('common.action.retry')
-                        : t('settings.updates.checkForUpdates')}
-                    </Button>
-                  )}
-              </div>
+
+          {!state.disabled ? (
+            <div className={styles.rowActions}>
+              {state.digest && dialog ? (
+                <Button size="sm" variant="ghost" onClick={() => act('notes')}>
+                  {t('settings.updates.releaseNotes')}
+                </Button>
+              ) : null}
+              {busy ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => act('cancel')}
+                >
+                  {t('settings.updates.cancelUpdate')}
+                </Button>
+              ) : null}
+              {available && dialog ? (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const editing = updateBlocked()
+                    setBlocked(editing)
+                    if (!editing) act({ install: available })
+                  }}
+                >
+                  {t('settings.updates.installWhenIdle')}
+                </Button>
+              ) : null}
+              {!busy &&
+              (!available || !dialog) &&
+              state.phase !== 'switching' ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={state.phase === 'checking'}
+                  onClick={() => act('check')}
+                >
+                  {state.phase === 'failed'
+                    ? t('common.action.retry')
+                    : t('settings.updates.checkForUpdates')}
+                </Button>
+              ) : null}
             </div>
+          ) : null}
+        </div>
+
+        {!state.disabled ? (
+          <>
             <Collapsible open={Boolean(blocked && available)} animateOnMount>
               {blocked ? (
                 <p role="alert" className={styles.cardRow}>
@@ -191,7 +211,7 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
               </div>
             </div>
           </>
-        )}
+        ) : null}
       </div>
     </>
   )

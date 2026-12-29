@@ -592,17 +592,24 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       )
       expect(await lightRadio.isChecked()).toBe(true)
 
-      // Open Settings via Quick Menu "Appearance & Theme" row -> switch to High Contrast -> verify Quick Menu
+      // Open Settings via Quick Menu "Appearance & Theme" row -> lands directly on Appearance ->
+      // switch to General › Accessibility to enable High Contrast -> verify Quick Menu
       // neither falsely highlights any of Auto/Light/Dark nor displays ScenicBackdrop in High Contrast.
       await zhPopover
         .getByRole('button', { name: '外观与主题', exact: true })
         .click()
       await zhPopover.waitFor({ state: 'hidden' })
 
-      const themeSelect = page.locator('#general-theme')
-      await themeSelect.waitFor()
-      await themeSelect.click()
-      await page.getByRole('option', { name: '高对比度', exact: true }).click()
+      await page.locator('[data-settings-appearance="true"]').waitFor()
+      await page
+        .locator('nav[aria-label="设置分栏"]')
+        .getByRole('button', { name: '通用', exact: true })
+        .click()
+      const highContrastSwitch = page.locator(
+        '[data-high-contrast-switch="true"]',
+      )
+      await highContrastSwitch.waitFor()
+      await highContrastSwitch.click()
       await page.waitForFunction(
         () => document.documentElement.dataset.theme === 'high-contrast',
       )

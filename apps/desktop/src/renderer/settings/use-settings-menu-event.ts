@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { vela } from '../vela.ts'
-import type { SettingsSection } from './settings-page.tsx'
+import {
+  type CanonicalSettingsSection,
+  normalizeSettingsSection,
+  type SettingsSection,
+} from './settings-section.ts'
 
 /** Opens the requested Settings section when triggered from the native OS menu. */
 function useSettingsMenuEvent(
@@ -20,29 +24,38 @@ export function useAppSettingsNavigation(
   navigateToSettings: (onProceed: () => void) => void,
 ) {
   const [settingsRequest, setSettingsRequest] = useState<{
-    section: SettingsSection
+    section: CanonicalSettingsSection
     seq: number
   }>({ section: 'general', seq: 0 })
 
   const openSection = useCallback(
     (section: SettingsSection) => {
+      const canonical = normalizeSettingsSection(section)
       navigateToSettings(() => {
-        setSettingsRequest((prev) => ({ section, seq: prev.seq + 1 }))
+        setSettingsRequest((prev) => ({
+          section: canonical,
+          seq: prev.seq + 1,
+        }))
       })
     },
     [navigateToSettings],
   )
   useSettingsMenuEvent(openSection)
 
-  const openModels = useCallback(() => openSection('models'), [openSection])
-  const openHerdr = useCallback(() => openSection('herdr'), [openSection])
   const openGeneral = useCallback(() => openSection('general'), [openSection])
+  const openAppearance = useCallback(
+    () => openSection('appearance'),
+    [openSection],
+  )
+  const openAgents = useCallback(() => openSection('agents'), [openSection])
+  const openAbout = useCallback(() => openSection('about'), [openSection])
 
   return {
     settingsRequest,
     openSection,
-    openModels,
-    openHerdr,
     openGeneral,
+    openAppearance,
+    openAgents,
+    openAbout,
   }
 }

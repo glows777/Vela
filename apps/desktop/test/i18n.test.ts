@@ -178,12 +178,12 @@ describe('shared/i18n translator & formatters', () => {
       'Floating card',
     )
     expect(tZh('settings.general.notifications.styleOption.hud')).toBe(
-      '悬浮通知',
+      '悬浮卡片',
     )
     expect(tZh('settings.general.language.system')).toBe('跟随系统')
     expect(tZh('settings.general.appearance.chatTextSize')).toBe('对话字号')
-    expect(tZh('settings.general.lifecycle.stopDaemonSub')).toContain('Lark')
-    expect(tZh('settings.general.files.velaFolder')).toContain('Vela')
+    expect(tZh('settings.mobile.larkDesc')).toContain('Lark')
+    expect(tZh('settings.about.dataDirLabel')).toBe('数据目录')
 
     expect(tEn('settings.general.language.fallbackHint', { percent: 64 })).toBe(
       '64% translated — untranslated text falls back to English.',
@@ -531,29 +531,23 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     const tEn = createTranslator('en')
     const tZh = createTranslator('zh-Hans')
 
-    // All 10 Settings tabs strictly match Glossary 4A.
+    // All 7 canonical Settings tabs strictly match Glossary 4A.
     expect([
       tZh('settings.sections.general'),
-      tZh('settings.sections.models'),
-      tZh('settings.sections.lark'),
-      tZh('settings.sections.herdr'),
-      tZh('settings.sections.mobile'),
-      tZh('settings.sections.artifacts'),
+      tZh('settings.sections.appearance'),
+      tZh('settings.sections.notifications'),
+      tZh('settings.sections.agents'),
+      tZh('settings.sections.devices'),
       tZh('settings.sections.integrations'),
-      tZh('settings.sections.environments'),
-      tZh('settings.sections.logs'),
       tZh('settings.sections.about'),
     ]).toEqual([
       '通用',
-      '模型',
-      'Lark',
-      'Herdr',
-      '移动端',
-      'Artifacts',
+      '外观与终端',
+      '通知',
+      '代理与模型',
+      '设备与移动端',
       '集成',
-      '执行环境',
-      '日志与数据',
-      '关于',
+      '关于与数据',
     ])
 
     // Projects Glossary terms.
@@ -561,7 +555,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     expect(tZh('projects.settings.workerThreads')).toBe('子线程')
     expect(tZh('projects.settings.nav.memory')).toBe('记忆')
     expect(tZh('projects.settings.nav.routines')).toBe('定时唤醒')
-    expect(tZh('settings.logs.restartButton')).toBe('重启守护进程')
+    expect(tZh('settings.clusters.workspace')).toBe('工作区与连接')
     expect(tZh('settings.mobile.enableBridge')).toBe('启用宿主桥接')
 
     // Plurals across en and zh-Hans.
@@ -682,7 +676,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
         createElement(About, { settings: baseSettings }),
       ),
     )
-    expect(aboutZh).toContain('群聊里的 AI 协作伙伴。')
+    expect(aboutZh).toContain('多引擎协作项目与编程代理工作台')
     expect(aboutZh).not.toContain('An AI coworker for your group chat.')
 
     const aboutCustomZh = renderToStaticMarkup(
