@@ -211,59 +211,69 @@ export function PastArchivedDialog({
     [onOpenChange, onPreview],
   )
 
+  const runRowAction = useCallback(
+    async (
+      chatId: string,
+      work: (isStillCurrent: () => boolean) => Promise<void>,
+      onError?: () => void,
+    ) => {
+      const session = openSessionRef.current
+      const isStillCurrent = () =>
+        mountedRef.current && openSessionRef.current === session
+      setBusyId(chatId)
+      setActionError(null)
+      try {
+        await work(isStillCurrent)
+      } catch (cause) {
+        onError?.()
+        if (isStillCurrent()) {
+          setActionError(errorMessage(cause))
+        }
+      } finally {
+        if (mountedRef.current) {
+          setBusyId((cur) => (cur === chatId ? null : cur))
+        }
+      }
+    },
+    [],
+  )
+
   const handleReopen = useCallback(
     async (chat: HerdrArchivedChat) => {
       const bridge = getHerdrBridge()
       if (!bridge?.reopenArchivedChat || !chat.canReopen || busyId) return
-      const session = openSessionRef.current
-      setBusyId(chat.id)
-      setActionError(null)
-      try {
+      await runRowAction(chat.id, async (isStillCurrent) => {
         const result = await bridge.reopenArchivedChat(chat.id)
-        const stillCurrent =
-          mountedRef.current && openSessionRef.current === session
         if (result.resumed) {
           commitArchivedChatRemoved(chat.id)
-          if (stillCurrent) {
+          if (isStillCurrent()) {
             onOpenChange(false)
             onReopened(result.terminal, result.reused)
           }
-        } else if (stillCurrent) {
+        } else if (isStillCurrent()) {
           setActionError(t('herdr.archive.reopenFailed'))
         }
-      } catch (cause) {
-        if (mountedRef.current && openSessionRef.current === session) {
-          setActionError(errorMessage(cause))
-        }
-      } finally {
-        if (mountedRef.current) setBusyId(null)
-      }
+      })
     },
-    [busyId, onOpenChange, onReopened, t],
+    [busyId, onOpenChange, onReopened, runRowAction, t],
   )
 
   const handleRemove = useCallback(
     async (chat: HerdrArchivedChat) => {
       const bridge = getHerdrBridge()
       if (!bridge?.forgetArchivedChat || busyId) return
-      const session = openSessionRef.current
-      setBusyId(chat.id)
-      setActionError(null)
       const optimistic = optimisticallyRemoveArchivedChat(chat.id)
-      try {
-        await bridge.forgetArchivedChat(chat.id)
-        optimistic.commit()
-        onForgotten?.(chat.id)
-      } catch (cause) {
-        optimistic.rollback()
-        if (mountedRef.current && openSessionRef.current === session) {
-          setActionError(errorMessage(cause))
-        }
-      } finally {
-        if (mountedRef.current) setBusyId(null)
-      }
+      await runRowAction(
+        chat.id,
+        async () => {
+          await bridge.forgetArchivedChat(chat.id)
+          optimistic.commit()
+          onForgotten?.(chat.id)
+        },
+        () => optimistic.rollback(),
+      )
     },
-    [busyId, onForgotten],
+    [busyId, onForgotten, runRowAction],
   )
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
