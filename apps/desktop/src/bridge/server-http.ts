@@ -18,7 +18,11 @@ import type { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
 import { createDirectHerdrVelaAdapters } from '../main/herdr/vela-direct-read.ts'
-import { handleProjectsRpcHttpRequest } from '../main/projects/rpc-http.ts'
+import type { ProjectMcpRuntimePorts } from '../main/projects/mcp-server.ts'
+import {
+  handleProjectsMcpBridgeHttpRequest,
+  handleProjectsRpcHttpRequest,
+} from '../main/projects/rpc-http.ts'
 import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import { listLocalVelaModelsDirect } from '../main/settings/models-direct.ts'
 import { verifyBearerHeader } from './auth.ts'
@@ -89,6 +93,7 @@ export function createBridgeHttpServer(params: {
   wss: WebSocketServer
   runtime: HerdrRuntime
   projectRuntime?: ProjectRuntime
+  projectMcpPorts?: ProjectMcpRuntimePorts
   clients: Map<number, ConnectedBridgeClient>
   routerSession: BridgeRouterSession
   isDisposed: () => boolean
@@ -104,6 +109,7 @@ export function createBridgeHttpServer(params: {
     wss,
     runtime,
     projectRuntime,
+    projectMcpPorts,
     clients,
     routerSession,
     isDisposed,
@@ -135,6 +141,31 @@ export function createBridgeHttpServer(params: {
           return
         }
         sendJsonResponse(res, 400, UPGRADE_FAILED_BODY)
+        return
+      }
+      if (pathname === '/v1/projects/mcp') {
+        void handleProjectsMcpBridgeHttpRequest({
+          req,
+          res,
+          runtime: projectRuntime,
+          ports: projectMcpPorts,
+        }).catch((error) => {
+          onError?.('http:projects-mcp', error)
+          if (!res.headersSent) {
+            sendJsonResponse(
+              res,
+              500,
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                  code: -32603,
+                  message: 'Internal projects MCP error.',
+                },
+              }),
+            )
+          }
+        })
         return
       }
       if (req.method === 'POST' && pathname === '/v1/projects/rpc') {

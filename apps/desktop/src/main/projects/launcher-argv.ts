@@ -20,6 +20,11 @@ import {
 } from '../../shared/projects.ts'
 import { validateHerdrAddress } from '../herdr/open-herdr.ts'
 import { type ProjectLayout, physicalPath } from './paths.ts'
+import {
+  disposeProjectSessionBundle,
+  type MaterializedProjectSessionBundle,
+  materializeProjectSessionBundle,
+} from './session-bundle.ts'
 import { assertNonEmptyString } from './store-schemas.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in CLI flags and paths
@@ -71,6 +76,116 @@ export const ENGINE_CLI_CAPABILITIES: Readonly<
 export type ProjectRemoteApiCredentials = {
   apiUrl?: string
   token?: string
+}
+
+export type ProjectMcpSessionCredentials = {
+  url: string
+  token: string
+  sessionId?: string
+}
+
+export type ProjectMcpSessionProvider = (context: {
+  project: ProjectRecord
+  threadId: string
+  role: ProjectRole
+  engine: ProjectEngineId
+  machine: string | null
+}) =>
+  | Promise<ProjectMcpSessionCredentials | null>
+  | ProjectMcpSessionCredentials
+  | null
+
+export async function prepareProjectSessionLaunch(input: {
+  agentDir: string
+  projectsSockFile: string
+  project: ProjectRecord
+  threadId: string
+  role: ProjectRole
+  target: ProjectEngineTarget
+  machine: string | null
+  mountDirs: readonly string[]
+  initialPrompt?: string
+  bypassPermissions?: boolean
+  injectHostContext?: boolean
+  remoteApi: ProjectRemoteApiCredentials | null
+  explicitMcpSession?: ProjectMcpSessionCredentials | null
+  mcpSessionProvider?: ProjectMcpSessionProvider | null
+  now?: () => number
+}): Promise<{
+  argv: string[]
+  nativeMountedDirs: string[]
+  env: Record<string, string>
+  sessionBundle: MaterializedProjectSessionBundle | null
+}> {
+  let sessionBundle: MaterializedProjectSessionBundle | null = null
+  let mcpToken: string | null = null
+  if (input.machine === null) {
+    const creds =
+      input.explicitMcpSession !== undefined
+        ? input.explicitMcpSession
+        : input.mcpSessionProvider
+          ? await input.mcpSessionProvider({
+              project: input.project,
+              threadId: input.threadId,
+              role: input.role,
+              engine: input.target.engine,
+              machine: null,
+            })
+          : null
+    if (creds) {
+      const sessionId =
+        creds.sessionId?.trim() || `${input.project.slug}-${input.threadId}`
+      sessionBundle = await materializeProjectSessionBundle({
+        agentDir: input.agentDir,
+        sessionId,
+        engine: input.target.engine,
+        role: input.role,
+        projectSlug: input.project.slug,
+        threadId: input.threadId,
+        mcpUrl: creds.url,
+        token: creds.token,
+        injectHostContext: input.injectHostContext,
+        now: input.now,
+      })
+      mcpToken = creds.token
+    }
+  }
+  try {
+    const built = buildProjectEngineArgv({
+      target: input.target,
+      mountDirs: input.mountDirs,
+      initialPrompt: input.initialPrompt,
+      bypassPermissions: input.bypassPermissions,
+      sessionBundle,
+    })
+    // Only Codex reads Bearer token from shell env (`bearer_token_env_var`);
+    // other engines read the token exclusively from 0600 session bundle files.
+    const effectiveRemoteApi: ProjectRemoteApiCredentials | null =
+      sessionBundle && input.target.engine === 'codex' && mcpToken
+        ? { ...(input.remoteApi ?? {}), token: mcpToken }
+        : input.remoteApi
+    const env = buildProjectEnv({
+      project: input.project,
+      threadId: input.threadId,
+      role: input.role,
+      projectsSockFile: input.projectsSockFile,
+      remoteApi: effectiveRemoteApi,
+    })
+    return {
+      argv: built.argv,
+      nativeMountedDirs: built.nativeMountedDirs,
+      env,
+      sessionBundle,
+    }
+  } catch (error) {
+    if (sessionBundle) {
+      await disposeProjectSessionBundle(
+        input.agentDir,
+        sessionBundle.sessionId,
+      ).catch(() => {})
+    }
+    throw error
+  }
 }
 
 function assertSafeCliValue(raw: string, label: string): string {
@@ -132,12 +247,13 @@ export function buildProjectEngineArgv(input: {
   mountDirs: readonly string[]
   initialPrompt?: string
   bypassPermissions?: boolean
+  sessionBundle?: MaterializedProjectSessionBundle | null
 }): {
   argv: string[]
   nativeMountedDirs: string[]
   unmountedDirs: string[]
 } {
-  const { target } = input
+  const { target, sessionBundle } = input
   const capability = ENGINE_CLI_CAPABILITIES[target.engine]
   const argv: string[] = [target.engine]
 
@@ -158,11 +274,19 @@ export function buildProjectEngineArgv(input: {
     }
   }
 
+  const effectiveMountDirs =
+    target.engine === 'agy' && sessionBundle?.sessionDir
+      ? [...input.mountDirs, sessionBundle.sessionDir]
+      : [...input.mountDirs]
+
   const nativeMountedDirs: string[] = []
   const unmountedDirs: string[] = []
   const mountArgs: string[] = []
-  for (const dir of input.mountDirs) {
+  const seenMounts = new Set<string>()
+  for (const dir of effectiveMountDirs) {
     const safeDir = assertSafeCliValue(dir, 'mount directory')
+    if (seenMounts.has(safeDir)) continue
+    seenMounts.add(safeDir)
     if (capability.supportsAddDir && capability.addDirFlag) {
       mountArgs.push(capability.addDirFlag, safeDir)
       nativeMountedDirs.push(safeDir)
@@ -183,15 +307,73 @@ export function buildProjectEngineArgv(input: {
   }
   argv.push(...mountArgs)
 
+  let needsClaudeOptionTerminator = false
+  if (sessionBundle) {
+    if (target.engine === 'claude') {
+      argv.push(
+        '--append-system-prompt-file',
+        assertSafeCliValue(sessionBundle.rolePromptFile, 'rolePromptFile'),
+      )
+      if (sessionBundle.claudeSettingsFile) {
+        argv.push(
+          '--settings',
+          assertSafeCliValue(
+            sessionBundle.claudeSettingsFile,
+            'claudeSettingsFile',
+          ),
+        )
+      }
+      if (sessionBundle.claudeMcpConfigFile) {
+        argv.push(
+          '--mcp-config',
+          assertSafeCliValue(
+            sessionBundle.claudeMcpConfigFile,
+            'claudeMcpConfigFile',
+          ),
+        )
+        needsClaudeOptionTerminator = true
+      }
+    } else if (target.engine === 'codex') {
+      if (sessionBundle.rolePromptText.includes('\0')) {
+        throw new Error(
+          'Invalid Codex developer_instructions: NUL byte rejected.',
+        )
+      }
+      const safeUrl = assertSafeCliValue(sessionBundle.mcpUrl, 'mcpUrl')
+      argv.push(
+        '-c',
+        `developer_instructions=${JSON.stringify(sessionBundle.rolePromptText)}`,
+        '-c',
+        `mcp_servers.vela_project={url=${JSON.stringify(safeUrl)},bearer_token_env_var="VELA_PROJECT_TOKEN"}`,
+      )
+    } else if (target.engine === 'pi' || target.engine === 'vela') {
+      argv.push(
+        '--append-system-prompt',
+        assertSafeCliValue(sessionBundle.rolePromptFile, 'rolePromptFile'),
+      )
+      if (sessionBundle.mcpExtensionFile) {
+        argv.push(
+          '-e',
+          assertSafeCliValue(
+            sessionBundle.mcpExtensionFile,
+            'mcpExtensionFile',
+          ),
+        )
+      }
+    }
+  }
+
   const prompt = input.initialPrompt?.trim()
   if (prompt) {
     if (target.engine === 'agy') {
       argv.push(`--prompt-interactive=${prompt}`)
     } else {
-      // Terminate options with `--` so Claude's variadic `--add-dir <dirs...>`
-      // can never consume the prompt as a directory argument.
+      // Terminate options with `--` so Claude's variadic `--add-dir` / `--mcp-config`
+      // can never consume the prompt as a config/directory argument.
       argv.push('--', prompt)
     }
+  } else if (needsClaudeOptionTerminator) {
+    argv.push('--')
   }
 
   return { argv, nativeMountedDirs, unmountedDirs }
@@ -354,6 +536,7 @@ export type ProjectLaunchBootstrapContext = {
   projectSlug: string
   projectName: string
   projectDir: string
+  workspaceDir: string
   instructionsFile: string
   activeWorkFile: string
   memoryDir: string
@@ -367,6 +550,7 @@ export type ProjectLaunchBootstrapContext = {
   bootstrapContextDirs: {
     repos: ProjectRepo[]
     linkedFolders: Array<{ id: string; name: string; hostPath: string }>
+    libraryDir?: string
     projectDir?: string
   }
 }
@@ -386,6 +570,7 @@ export function buildBootstrapContext(input: {
     projectSlug: project.slug,
     projectName: project.name,
     projectDir: layout.projectDir,
+    workspaceDir: layout.workspaceDir,
     instructionsFile: layout.instructionsFile,
     activeWorkFile: layout.activeWorkFile,
     memoryDir: layout.memoryDir,

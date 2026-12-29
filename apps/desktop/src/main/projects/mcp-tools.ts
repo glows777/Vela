@@ -1,0 +1,414 @@
+/**
+ * Canonical Zod input schemas, MCP `tools/list` JSON Schemas, and role-based
+ * allowlists for all 18 `vela-project-mcp` (Hearthbot) tools (Projects v3).
+ */
+
+import { z } from 'zod'
+import type {
+  ProjectAttachedOutput,
+  ProjectEngineId,
+  ProjectMessage,
+  ProjectRole,
+} from '../../shared/projects.ts'
+import {
+  PRIVATE_FILE_MODE,
+  readJsonStrict,
+  writeJsonAtomic,
+} from './atomic-fs.ts'
+import { PR_ACTIVITY_EVENT_KINDS } from './event-watcher.ts'
+import {
+  VELA_PROJECT_TOOL_DESCRIPTIONS,
+  VELA_PROJECT_TOOL_NAMES,
+  type VelaProjectToolName,
+} from './prompts.ts'
+
+const MAX_TURN_STATE_BYTES = 16 * 1024
+
+export type ProjectSessionTurnState = {
+  wakeId: string | null
+  closed: boolean
+  terminated: boolean
+  reason: string | null
+  updatedAt: number
+}
+
+export type ProjectMcpTurnCloseEvent = {
+  projectSlug: string
+  threadId: string
+  role: ProjectRole
+  kind: 'post_message' | 'no_reply_needed'
+  target?: 'channel' | string
+  reason?:
+    | 'nothing_to_add'
+    | 'not_for_me'
+    | 'asked_to_be_quiet'
+    | 'holding_updates'
+  message?: ProjectMessage
+  lastMessage: boolean
+  terminated: boolean
+  timestamp: number
+}
+
+export type McpCreateThreadRequest = {
+  projectSlug: string
+  createdByThreadId: string
+  title: string
+  prompt: string
+  quoteMessageId?: string
+  repoId?: string
+  engine?: ProjectEngineId
+  model?: string
+  effort?: string
+  machine?: string | null
+  baseRef?: string
+}
+
+export type McpProposeThreadsRequest = {
+  projectSlug: string
+  createdByThreadId: string
+  summary?: string
+  quoteMessageId?: string
+  proposals: Array<{
+    title: string
+    prompt?: string
+    repoId?: string
+    machine?: string | null
+    branchName?: string
+    baseRef?: string
+    engine?: ProjectEngineId
+    model?: string
+    effort?: string
+  }>
+}
+
+export type McpResolveThreadRequest = {
+  projectSlug: string
+  threadId: string
+  summary?: string
+}
+
+export type McpToolCallResult = {
+  content: Array<{ type: 'text'; text: string }>
+  isError: boolean
+  _meta?: { terminateTurn: boolean }
+}
+
+export type McpToolDescriptor = {
+  name: VelaProjectToolName
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+const ENGINE_ENUM = z.enum(['claude', 'codex', 'agy', 'pi', 'vela'])
+
+const ATTACHED_OUTPUT_SCHEMA = z
+  .object({
+    kind: z.enum(['artifact', 'file', 'url']),
+    label: z.string().trim().min(1).max(512),
+    path_or_url: z.string().trim().min(1).max(4096),
+    description: z.string().trim().max(2000).optional(),
+  })
+  .strict()
+
+const NO_REPLY_REASON_ENUM = z.enum([
+  'nothing_to_add',
+  'not_for_me',
+  'asked_to_be_quiet',
+  'holding_updates',
+])
+
+const PR_EVENT_ENUM = z.enum(PR_ACTIVITY_EVENT_KINDS)
+
+const PROPOSAL_ITEM_SCHEMA = z
+  .object({
+    title: z.string().trim().min(1).max(240),
+    prompt: z.string().trim().min(1).max(32_000).optional(),
+    repo_id: z.string().trim().min(1).max(128).optional(),
+    machine: z.string().trim().min(1).max(128).nullable().optional(),
+    branch_name: z.string().trim().min(1).max(200).optional(),
+    base_ref: z.string().trim().min(1).max(200).optional(),
+    engine: ENGINE_ENUM.optional(),
+    model: z.string().trim().min(1).max(128).optional(),
+    effort: z.string().trim().min(1).max(32).optional(),
+  })
+  .strict()
+
+export const MCP_TOOL_SCHEMAS = {
+  post_message: z
+    .object({
+      target: z.string().trim().min(1).max(128).optional(),
+      content: z.string().trim().min(1).max(64_000),
+      last_message: z.boolean().optional(),
+      notify: z.boolean().optional(),
+      attached_outputs: z.array(ATTACHED_OUTPUT_SCHEMA).max(32).optional(),
+      quote_message_id: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  no_reply_needed: z
+    .object({
+      reason: NO_REPLY_REASON_ENUM,
+    })
+    .strict(),
+  create_thread: z
+    .object({
+      title: z.string().trim().min(1).max(240),
+      prompt: z.string().trim().min(1).max(32_000),
+      quote_message_id: z.string().trim().min(1).max(128).optional(),
+      repo_id: z.string().trim().min(1).max(128).optional(),
+      engine: ENGINE_ENUM.optional(),
+      model: z.string().trim().min(1).max(128).optional(),
+      effort: z.string().trim().min(1).max(32).optional(),
+      machine: z.string().trim().min(1).max(128).nullable().optional(),
+      base_ref: z.string().trim().min(1).max(200).optional(),
+    })
+    .strict(),
+  read_channel_messages: z
+    .object({
+      limit: z.number().int().min(1).max(500).optional(),
+      before_message_id: z.string().trim().min(1).max(128).optional(),
+      around_message_id: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  read_thread_messages: z
+    .object({
+      thread_id: z.string().trim().min(1).max(128).optional(),
+      limit: z.number().int().min(1).max(500).optional(),
+      before_message_id: z.string().trim().min(1).max(128).optional(),
+      around_message_id: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  list_threads: z
+    .object({
+      include_done: z.boolean().optional(),
+    })
+    .strict(),
+  resolve_thread: z
+    .object({
+      thread_id: z.string().trim().min(1).max(128),
+      summary: z.string().trim().max(4000).optional(),
+    })
+    .strict(),
+  propose_threads: z
+    .object({
+      summary: z.string().trim().max(4000).optional(),
+      quote_message_id: z.string().trim().min(1).max(128).optional(),
+      proposals: z.array(PROPOSAL_ITEM_SCHEMA).min(1).max(16),
+    })
+    .strict(),
+  subscribe_pr_activity: z
+    .object({
+      repo: z.string().trim().min(1).max(200),
+      pr_number: z.number().int().positive(),
+      events: z.array(PR_EVENT_ENUM).min(1).max(6).optional(),
+    })
+    .strict(),
+  unsubscribe_pr_activity: z
+    .object({
+      subscription_id: z.string().trim().min(1).max(128),
+    })
+    .strict(),
+  watch_url: z
+    .object({
+      url: z.string().trim().min(1).max(4096),
+      interval_sec: z.number().finite().positive().optional(),
+      match_hint: z.string().trim().max(500).optional(),
+    })
+    .strict(),
+  unwatch_url: z
+    .object({
+      watch_id: z.string().trim().min(1).max(128),
+    })
+    .strict(),
+  memory_list: z
+    .object({
+      path_prefix: z
+        .enum(['/channel_private/', '/channel_private/managed/', '/account/'])
+        .optional(),
+      include_preview: z.boolean().optional(),
+    })
+    .strict(),
+  memory_read: z
+    .object({
+      path: z.string().trim().min(1).max(512),
+    })
+    .strict(),
+  memory_write: z
+    .object({
+      path: z.string().trim().min(1).max(512),
+      content: z.string().max(32_000),
+      if_version: z.string().trim().min(1).max(64),
+    })
+    .strict(),
+  memory_append: z
+    .object({
+      path: z.string().trim().min(1).max(512),
+      content: z.string().min(1).max(32_000),
+      if_version: z.string().trim().min(1).max(64),
+    })
+    .strict(),
+  memory_str_replace: z
+    .object({
+      path: z.string().trim().min(1).max(512),
+      old_str: z.string().min(1).max(32_000),
+      new_str: z.string().max(32_000),
+      if_version: z.string().trim().min(1).max(64),
+    })
+    .strict(),
+  memory_delete: z
+    .object({
+      path: z.string().trim().min(1).max(512),
+      if_version: z.string().trim().min(1).max(64),
+    })
+    .strict(),
+} as const satisfies Record<VelaProjectToolName, z.ZodType>
+
+const COORDINATOR_ONLY_MCP_TOOLS: ReadonlySet<VelaProjectToolName> =
+  new Set<VelaProjectToolName>([
+    'create_thread',
+    'propose_threads',
+    'resolve_thread',
+  ])
+
+const THREAD_ONLY_MCP_TOOLS: ReadonlySet<VelaProjectToolName> =
+  new Set<VelaProjectToolName>([
+    'subscribe_pr_activity',
+    'unsubscribe_pr_activity',
+    'watch_url',
+    'unwatch_url',
+  ])
+
+const VALID_MCP_TOOL_NAMES: ReadonlySet<string> = new Set<string>(
+  VELA_PROJECT_TOOL_NAMES,
+)
+
+export function isVelaProjectToolName(
+  value: string,
+): value is VelaProjectToolName {
+  return VALID_MCP_TOOL_NAMES.has(value)
+}
+
+export function isMcpToolAllowedForRole(
+  role: ProjectRole,
+  toolName: VelaProjectToolName,
+): boolean {
+  if (role === 'main') return !THREAD_ONLY_MCP_TOOLS.has(toolName)
+  if (role === 'thread') return !COORDINATOR_ONLY_MCP_TOOLS.has(toolName)
+  return false
+}
+
+function zodToMcpJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const raw = z.toJSONSchema(schema, {
+    target: 'draft-7',
+    io: 'input',
+    unrepresentable: 'any',
+  }) as Record<string, unknown>
+  const { $schema: _omitted, ...rest } = raw
+  return rest
+}
+
+const CACHED_DESCRIPTORS: ReadonlyMap<VelaProjectToolName, McpToolDescriptor> =
+  new Map(
+    VELA_PROJECT_TOOL_NAMES.map((name) => [
+      name,
+      {
+        name,
+        description: VELA_PROJECT_TOOL_DESCRIPTIONS[name],
+        inputSchema: zodToMcpJsonSchema(MCP_TOOL_SCHEMAS[name]),
+      },
+    ]),
+  )
+
+/** Returns role-filtered MCP `tools/list` descriptors with stable cached JSON Schemas. */
+export function listMcpToolsForRole(role: ProjectRole): McpToolDescriptor[] {
+  const out: McpToolDescriptor[] = []
+  for (const name of VELA_PROJECT_TOOL_NAMES) {
+    if (!isMcpToolAllowedForRole(role, name)) continue
+    out.push(CACHED_DESCRIPTORS.get(name)!)
+  }
+  return out
+}
+
+/** Validates raw tool arguments strictly against the canonical Zod schema. */
+export function parseMcpToolArgs<K extends VelaProjectToolName>(
+  toolName: K,
+  rawArgs: unknown,
+): z.infer<(typeof MCP_TOOL_SCHEMAS)[K]> {
+  const schema = MCP_TOOL_SCHEMAS[toolName]
+  const normalized = rawArgs === undefined ? {} : rawArgs
+  const parsed = schema.safeParse(normalized)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const path = issue?.path?.length ? `${issue.path.join('.')}: ` : ''
+    throw new TypeError(
+      `Invalid arguments for "${toolName}": ${path}${issue?.message ?? parsed.error.message}`,
+    )
+  }
+  return parsed.data as z.infer<(typeof MCP_TOOL_SCHEMAS)[K]>
+}
+
+function validateTurnState(
+  raw: unknown,
+  filePath: string,
+): ProjectSessionTurnState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`Invalid turn-state file ${filePath}: expected object.`)
+  }
+  const r = raw as Record<string, unknown>
+  if (
+    (r.wakeId !== null && typeof r.wakeId !== 'string') ||
+    typeof r.closed !== 'boolean' ||
+    typeof r.terminated !== 'boolean' ||
+    (r.reason !== null && typeof r.reason !== 'string') ||
+    typeof r.updatedAt !== 'number' ||
+    !Number.isFinite(r.updatedAt)
+  ) {
+    throw new Error(`Invalid turn-state schema in ${filePath}.`)
+  }
+  return {
+    wakeId: r.wakeId,
+    closed: r.closed,
+    terminated: r.terminated,
+    reason: r.reason,
+    updatedAt: r.updatedAt,
+  }
+}
+
+export async function readProjectTurnState(
+  filePath: string,
+  rootBoundary: string,
+): Promise<ProjectSessionTurnState | null> {
+  return await readJsonStrict(filePath, validateTurnState, {
+    rootBoundary,
+    maxBytes: MAX_TURN_STATE_BYTES,
+  })
+}
+
+export async function writeProjectTurnState(
+  filePath: string,
+  rootBoundary: string,
+  state: ProjectSessionTurnState,
+): Promise<void> {
+  await writeJsonAtomic(filePath, state, {
+    rootBoundary,
+    mode: PRIVATE_FILE_MODE,
+  })
+}
+
+export function toAttachedOutputs(
+  raw:
+    | ReadonlyArray<{
+        kind: 'artifact' | 'file' | 'url'
+        label: string
+        path_or_url: string
+        description?: string
+      }>
+    | undefined,
+): ProjectAttachedOutput[] | undefined {
+  if (!raw || raw.length === 0) return undefined
+  return raw.map((item) => ({
+    kind: item.kind,
+    label: item.label,
+    pathOrUrl: item.path_or_url,
+    ...(item.description ? { description: item.description } : {}),
+  }))
+}

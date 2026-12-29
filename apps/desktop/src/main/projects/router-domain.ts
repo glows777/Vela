@@ -419,7 +419,13 @@ async function dispatchProjectsRequest(
   }
 }
 
-const REDACTED_RPC_ENV_KEYS = new Set(['VELA_PROJECT_TOKEN'])
+const REDACTED_RPC_ENV_KEYS = new Set([
+  'VELA_PROJECT_TOKEN',
+  'sessionBundle',
+  'mcpToken',
+  'authorization',
+  'Authorization',
+])
 const BRIDGE_RESTRICTED_LIBRARY_ACTIONS = new Set([
   'linkFolder',
   'unlinkFolder',

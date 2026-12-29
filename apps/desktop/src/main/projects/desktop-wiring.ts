@@ -419,6 +419,9 @@ export function createDesktopProjectsWiring(
       const next = new Set<string>()
       for (const proj of list) {
         recordProjectLocalRoots(proj, next)
+        const layout = runtime.store.layoutFor(proj.slug)
+        next.add(layout.workspaceDir)
+        next.add(layout.libraryDir)
         const linked = await runtime.libraryService
           .listLinkedFolders(proj.slug)
           .catch(() => [])

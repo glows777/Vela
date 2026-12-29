@@ -11,7 +11,15 @@ import {
 } from '../../shared/protocol/methods.ts'
 import type { HostServiceRouter } from '../protocol-router/router.ts'
 import { ProjectConflictError } from './approval-lock.ts'
+import {
+  handleProjectMcpHttpRequest,
+  type ProjectMcpRuntimePorts,
+  readBoundedHttpBody,
+} from './mcp-server.ts'
 import { ProjectP2PError } from './p2p-gateway.ts'
+
+export { handleProjectMcpHttpRequest }
+
 import {
   extractBearerToken,
   ProjectRpcAuthError,
@@ -141,53 +149,6 @@ function sendHttpJson(
   res.end(body)
 }
 
-function readHttpBodyBounded(
-  req: IncomingMessage,
-  maxBytes: number,
-): Promise<string> {
-  return new Promise<string>((resolveBody, rejectBody) => {
-    const chunks: Buffer[] = []
-    let total = 0
-    let done = false
-
-    const finishErr = (error: Error) => {
-      if (done) return
-      done = true
-      req.removeAllListeners('data')
-      req.removeAllListeners('end')
-      req.removeAllListeners('error')
-      rejectBody(error)
-    }
-
-    req.on('data', (chunk: Buffer | string) => {
-      if (done) return
-      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-      total += buf.byteLength
-      if (total > maxBytes) {
-        req.destroy()
-        finishErr(
-          new BridgeRpcError(
-            'invalid_request',
-            `Request body exceeds ${maxBytes}-byte limit.`,
-          ),
-        )
-        return
-      }
-      chunks.push(buf)
-    })
-
-    req.on('end', () => {
-      if (done) return
-      done = true
-      resolveBody(Buffer.concat(chunks).toString('utf8'))
-    })
-
-    req.on('error', (err) => {
-      finishErr(err instanceof Error ? err : new Error(String(err)))
-    })
-  })
-}
-
 function sendHttpError(res: ServerResponse, error: unknown): void {
   const mapped = mapProjectsRpcError(error)
   sendHttpJson(res, mapped.status, { ok: false, error: mapped.error })
@@ -239,9 +200,15 @@ export async function handleProjectsRpcHttpRequest(params: {
 
   let rawBody: string
   try {
-    rawBody = await readHttpBodyBounded(req, BRIDGE_MAX_JSON_BYTES)
+    rawBody = await readBoundedHttpBody(req, BRIDGE_MAX_JSON_BYTES)
   } catch (error) {
-    sendHttpError(res, error)
+    const err = error as Error & { statusCode?: number }
+    sendHttpError(
+      res,
+      err.statusCode === 413
+        ? new BridgeRpcError('invalid_request', err.message)
+        : error,
+    )
     return
   }
 
@@ -284,4 +251,34 @@ export async function handleProjectsRpcHttpRequest(params: {
   } catch (error) {
     sendHttpError(res, error)
   }
+}
+
+/**
+ * Handles remote HTTP `/v1/projects/mcp` on `bridge/server-http.ts`.
+ * Routes directly through the shared Streamable HTTP MCP handler with
+ * fail-closed scoped Bearer token authentication.
+ */
+export async function handleProjectsMcpBridgeHttpRequest(params: {
+  req: IncomingMessage
+  res: ServerResponse
+  runtime: ProjectRuntime | null | undefined
+  ports?: ProjectMcpRuntimePorts | null
+}): Promise<void> {
+  const { req, res, runtime, ports } = params
+  if (!runtime || !ports) {
+    sendHttpError(
+      res,
+      new BridgeRpcError(
+        'not_configured',
+        'Projects MCP runtime is not attached to this Host Bridge.',
+      ),
+    )
+    return
+  }
+  await handleProjectMcpHttpRequest({
+    req,
+    res,
+    rpcAuth: runtime.rpcAuth,
+    ports,
+  })
 }
