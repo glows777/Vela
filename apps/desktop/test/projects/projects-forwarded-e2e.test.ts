@@ -515,7 +515,7 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
     expect(overflowPx).toBeLessThanOrEqual(1)
     await singleToggle.click()
     expect(await singleToggle.getAttribute('aria-expanded')).toBe('false')
-    expect(await expandedBody.isVisible()).toBe(false)
+    await expandedBody.waitFor({ state: 'hidden' })
 
     // Session Find (⌘F / Ctrl+F) discovers text inside a collapsed forwarded body and auto-reveals it.
     const findMod = process.platform === 'darwin' ? 'Meta' : 'Control'

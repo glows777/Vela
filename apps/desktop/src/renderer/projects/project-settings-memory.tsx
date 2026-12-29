@@ -8,9 +8,9 @@
  * - Fixed rounded bottom quick-add note bar (`Add a project memory note…` + `↑`)
  */
 
-import * as SwitchPrimitive from '@radix-ui/react-switch'
-import { ArrowLeft, ArrowUp, Loader2, X } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { ArrowLeft, ArrowUp, X } from 'lucide-react'
+import { motion, useReducedMotion } from 'motion/react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   PROJECT_INSTRUCTIONS_MAX_CHARS,
   PROJECT_MEMORY_INDEX_FILE,
@@ -21,6 +21,9 @@ import {
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
+import { velaFadeSlide } from '../ui/motion.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
+import { Switch } from '../ui/switch.tsx'
 import { projectStyles } from './project-styles.ts'
 import { updateProjectV2 } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
@@ -48,6 +51,13 @@ export function ProjectSettingsMemoryTab({
   onActiveFileChange: (filename: string | null) => void
 }) {
   const { locale, t } = useI18n()
+  const reduced = useReducedMotion() ?? false
+  const prevActiveFileRef = useRef<string | null>(activeFile)
+  const shouldAnimateDrill =
+    !reduced && prevActiveFileRef.current !== activeFile
+  useEffect(() => {
+    prevActiveFileRef.current = activeFile
+  }, [activeFile])
   const [savedInst, setSavedInst] = useState(initialInstructions)
   const [instDraft, setInstDraft] = useState(initialInstructions)
   const [savingInst, setSavingInst] = useState(false)
@@ -243,296 +253,304 @@ export function ProjectSettingsMemoryTab({
           </div>
         ) : null}
 
-        {activeFile ? (
-          <section
-            className={cn(styles.setSection, 'gap-3')}
-            data-settings-memory-drilldown={activeFile}
-          >
-            <button
-              type="button"
-              className={styles.memBackBtn}
-              data-settings-memory-back="true"
-              onClick={() => onActiveFileChange(null)}
+        <motion.div
+          key={activeFile ?? '__overview__'}
+          {...velaFadeSlide(reduced, {
+            x: activeFile ? 10 : -8,
+            animateEnter: shouldAnimateDrill,
+          })}
+        >
+          {activeFile ? (
+            <section
+              className={cn(styles.setSection, 'gap-3')}
+              data-settings-memory-drilldown={activeFile}
             >
-              <ArrowLeft size={14} aria-hidden="true" />
-              <span>{t('projects.v2.settings.memoryBack')}</span>
-            </button>
+              <button
+                type="button"
+                className={styles.memBackBtn}
+                data-settings-memory-back="true"
+                onClick={() => onActiveFileChange(null)}
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                <span>{t('projects.v2.settings.memoryBack')}</span>
+              </button>
 
-            <div>
-              <div className={styles.memDocMeta}>
-                {activeFile} ·{' '}
-                {activeFile === PROJECT_MEMORY_INDEX_FILE
-                  ? t('projects.v2.settings.memoryReadEveryThread')
-                  : formatShortTimestamp(detail?.updatedAt, locale)}
-              </div>
-              <h4 className={styles.memDocTitle}>
-                {activeFile === PROJECT_MEMORY_INDEX_FILE
-                  ? t('projects.v2.settings.memoryIndexSubtitle')
-                  : detail?.entry?.name || activeFile}
-              </h4>
-            </div>
-
-            {loadingDetail ? (
-              <div className="flex items-center gap-2 py-6 text-[12.5px] text-subtle">
-                <Loader2
-                  size={14}
-                  className="animate-spin"
-                  aria-hidden="true"
-                />
-                <span>{t('projects.settings.memory.loading')}</span>
-              </div>
-            ) : activeFile === PROJECT_MEMORY_INDEX_FILE ? (
-              indexEntries.length === 0 ? (
-                <p className="m-0 py-4 text-[12.5px] text-subtle">
-                  {t('projects.v2.settings.memoryEmptyEntries')}
-                </p>
-              ) : (
-                <div className={styles.setFlatList}>
-                  {indexEntries.map((item) => (
-                    <div
-                      key={item.filename}
-                      className={styles.setFlatRow}
-                      data-settings-memory-entry={item.filename}
-                    >
-                      <div className="flex-1 min-w-0">
-                        <div className="text-[13.5px] leading-[1.55] text-ink select-text">
-                          {item.entry?.content || item.rawContent}
-                        </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-subtle">
-                          {item.filename}
-                          {item.entry?.sourceThreadId
-                            ? ` · ${item.entry.sourceThreadId}`
-                            : ''}
-                          {item.updatedAt
-                            ? ` · ${formatShortTimestamp(item.updatedAt, locale)}`
-                            : ''}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className={projectStyles.iconBtn}
-                        aria-label={t('projects.v2.settings.memoryDeleteEntry')}
-                        title={t('projects.v2.settings.memoryDeleteEntry')}
-                        data-settings-memory-delete={item.filename}
-                        onClick={() => void handleDeleteEntry(item.filename)}
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  ))}
+              <div>
+                <div className={styles.memDocMeta}>
+                  {activeFile} ·{' '}
+                  {activeFile === PROJECT_MEMORY_INDEX_FILE
+                    ? t('projects.v2.settings.memoryReadEveryThread')
+                    : formatShortTimestamp(detail?.updatedAt, locale)}
                 </div>
-              )
-            ) : (
-              <div className="flex flex-col gap-3">
-                {detail?.entry?.description ? (
-                  <p className="m-0 text-[13px] text-muted">
-                    {detail.entry.description}
+                <h4 className={styles.memDocTitle}>
+                  {activeFile === PROJECT_MEMORY_INDEX_FILE
+                    ? t('projects.v2.settings.memoryIndexSubtitle')
+                    : detail?.entry?.name || activeFile}
+                </h4>
+              </div>
+
+              {loadingDetail ? (
+                <div className="flex items-center gap-2 py-6 text-[12.5px] text-subtle">
+                  <StatusMark state="loading" size={14} />
+                  <span>{t('projects.settings.memory.loading')}</span>
+                </div>
+              ) : activeFile === PROJECT_MEMORY_INDEX_FILE ? (
+                indexEntries.length === 0 ? (
+                  <p className="m-0 py-4 text-[12.5px] text-subtle">
+                    {t('projects.v2.settings.memoryEmptyEntries')}
                   </p>
-                ) : null}
-                <div className={styles.setFlatList}>
-                  <div className={styles.setFlatRow}>
-                    <div className="flex-1 min-w-0 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-ink select-text">
-                      {detail?.entry?.content ?? detail?.rawContent ?? ''}
+                ) : (
+                  <div className={styles.setFlatList}>
+                    {indexEntries.map((item) => (
+                      <div
+                        key={item.filename}
+                        className={styles.setFlatRow}
+                        data-settings-memory-entry={item.filename}
+                      >
+                        <div className="flex-1 min-w-0">
+                          <div className="text-[13.5px] leading-[1.55] text-ink select-text">
+                            {item.entry?.content || item.rawContent}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-subtle">
+                            {item.filename}
+                            {item.entry?.sourceThreadId
+                              ? ` · ${item.entry.sourceThreadId}`
+                              : ''}
+                            {item.updatedAt
+                              ? ` · ${formatShortTimestamp(item.updatedAt, locale)}`
+                              : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className={projectStyles.iconBtn}
+                          aria-label={t(
+                            'projects.v2.settings.memoryDeleteEntry',
+                          )}
+                          title={t('projects.v2.settings.memoryDeleteEntry')}
+                          data-settings-memory-delete={item.filename}
+                          onClick={() => void handleDeleteEntry(item.filename)}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {detail?.entry?.description ? (
+                    <p className="m-0 text-[13px] text-muted">
+                      {detail.entry.description}
+                    </p>
+                  ) : null}
+                  <div className={styles.setFlatList}>
+                    <div className={styles.setFlatRow}>
+                      <div className="flex-1 min-w-0 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-ink select-text">
+                        {detail?.entry?.content ?? detail?.rawContent ?? ''}
+                      </div>
                     </div>
                   </div>
+                  <div className="pt-1 flex justify-end">
+                    <button
+                      type="button"
+                      className={styles.btnDangerOutline}
+                      data-settings-memory-delete={activeFile}
+                      onClick={() => void handleDeleteEntry(activeFile, true)}
+                    >
+                      {t('projects.v2.settings.memoryDeleteEntry')}
+                    </button>
+                  </div>
                 </div>
-                <div className="pt-1 flex justify-end">
+              )}
+            </section>
+          ) : (
+            <>
+              <section className={styles.setSection}>
+                <div className={styles.setFieldBlock}>
+                  <div>
+                    <label
+                      htmlFor="settings-v2-instructions"
+                      className={styles.setRowTitle}
+                    >
+                      {t('projects.v2.settings.instructionsTitle')}
+                    </label>
+                    <div className={styles.setRowDesc}>
+                      {t('projects.v2.settings.instructionsDesc')}
+                    </div>
+                  </div>
+
+                  <textarea
+                    id="settings-v2-instructions"
+                    className={cn(styles.setTextarea, styles.setTextareaMono)}
+                    value={instDraft}
+                    maxLength={PROJECT_INSTRUCTIONS_MAX_CHARS}
+                    placeholder={t(
+                      'projects.v2.settings.instructionsPlaceholder',
+                    )}
+                    data-settings-instructions-input="true"
+                    onChange={(e) => setInstDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        (e.metaKey || e.ctrlKey) &&
+                        e.key === 'Enter' &&
+                        instDirty
+                      ) {
+                        e.preventDefault()
+                        void saveInstructions()
+                      }
+                    }}
+                  />
+
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2">
+                      {instDirty ? (
+                        <>
+                          <button
+                            type="button"
+                            className={cn(
+                              projectStyles.btnPrimary,
+                              'h-[30px] px-3 text-[12.5px]',
+                            )}
+                            disabled={savingInst}
+                            data-settings-instructions-save="true"
+                            onClick={() => void saveInstructions()}
+                          >
+                            {t('projects.v2.settings.saveChanges', {
+                              shortcut: shortcutHint,
+                            })}
+                          </button>
+                          <button
+                            type="button"
+                            className={cn(
+                              projectStyles.quietChip,
+                              'h-[30px] px-2.5',
+                            )}
+                            disabled={savingInst}
+                            data-settings-instructions-discard="true"
+                            onClick={() => setInstDraft(savedInst)}
+                          >
+                            {t('projects.v2.settings.discardChanges')}
+                          </button>
+                        </>
+                      ) : (
+                        <span className="font-mono text-[11px] text-subtle">
+                          ~/.vela/projects/{project.slug}/instructions.md
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={styles.setCharCount}
+                      data-settings-instructions-count="true"
+                    >
+                      {t('projects.v2.settings.charCount', {
+                        count: instDraft.length.toLocaleString(),
+                        max: PROJECT_INSTRUCTIONS_MAX_CHARS.toLocaleString(),
+                      })}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              <section className={styles.setSection}>
+                <div>
+                  <div className={styles.setSectionTitle}>
+                    {t('projects.v2.settings.autoMemoryTitle')}
+                  </div>
+                  <div className={styles.setRowDesc}>
+                    {t('projects.v2.settings.autoMemoryDesc')}
+                  </div>
+                </div>
+
+                <div className={styles.setRow}>
+                  <div className={styles.setRowInfo}>
+                    <div className={styles.setRowTitle}>
+                      {t('projects.v2.settings.useAccountMemoryTitle')}
+                    </div>
+                    <div className={styles.setRowDesc}>
+                      {t('projects.v2.settings.useAccountMemoryDesc')}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={project.useAccountMemory}
+                    aria-label={t('projects.v2.settings.useAccountMemoryTitle')}
+                    data-settings-account-memory-toggle="true"
+                    onCheckedChange={(checked) =>
+                      void handleToggleAccountMemory(checked)
+                    }
+                  />
+                </div>
+
+                <div className={styles.memSubLabel}>
+                  {t('projects.v2.settings.memoryReadEveryThread')}
+                </div>
+                <div className={styles.setFlatList}>
                   <button
                     type="button"
-                    className={styles.btnDangerOutline}
-                    data-settings-memory-delete={activeFile}
-                    onClick={() => void handleDeleteEntry(activeFile, true)}
+                    className={cn(
+                      styles.setFlatRow,
+                      styles.setFlatRowClickable,
+                    )}
+                    data-settings-open-memory-file={PROJECT_MEMORY_INDEX_FILE}
+                    onClick={() =>
+                      onActiveFileChange(PROJECT_MEMORY_INDEX_FILE)
+                    }
                   >
-                    {t('projects.v2.settings.memoryDeleteEntry')}
+                    <span className={styles.memFileLink}>
+                      {PROJECT_MEMORY_INDEX_FILE}
+                    </span>
+                    <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
+                      {t('projects.v2.memory.indexMeta', {
+                        count: indexSummary?.entryCount ?? topicFiles.length,
+                      })}
+                    </span>
+                    <span className="text-[12px] text-subtle flex-none tabular-nums">
+                      {formatShortTimestamp(indexSummary?.updatedAt, locale)}
+                    </span>
                   </button>
                 </div>
-              </div>
-            )}
-          </section>
-        ) : (
-          <>
-            <section className={styles.setSection}>
-              <div className={styles.setFieldBlock}>
-                <div>
-                  <label
-                    htmlFor="settings-v2-instructions"
-                    className={styles.setRowTitle}
-                  >
-                    {t('projects.v2.settings.instructionsTitle')}
-                  </label>
-                  <div className={styles.setRowDesc}>
-                    {t('projects.v2.settings.instructionsDesc')}
-                  </div>
-                </div>
 
-                <textarea
-                  id="settings-v2-instructions"
-                  className={cn(styles.setTextarea, styles.setTextareaMono)}
-                  value={instDraft}
-                  maxLength={PROJECT_INSTRUCTIONS_MAX_CHARS}
-                  placeholder={t(
-                    'projects.v2.settings.instructionsPlaceholder',
+                <div className={styles.memSubLabel}>
+                  {t('projects.v2.settings.memoryFilesLabel')}
+                </div>
+                <div className={styles.setFlatList}>
+                  {loadingFiles && topicFiles.length === 0 ? (
+                    <div className="py-2 text-[12.5px] text-subtle">
+                      {t('projects.settings.memory.loading')}
+                    </div>
+                  ) : topicFiles.length === 0 ? (
+                    <div className="py-2 text-[12.5px] text-subtle">
+                      {t('projects.v2.settings.memoryEmptyFiles')}
+                    </div>
+                  ) : (
+                    topicFiles.map((file) => (
+                      <button
+                        key={file.filename}
+                        type="button"
+                        className={cn(
+                          styles.setFlatRow,
+                          styles.setFlatRowClickable,
+                        )}
+                        data-settings-open-memory-file={file.filename}
+                        onClick={() => onActiveFileChange(file.filename)}
+                      >
+                        <span className={styles.memFileLink}>
+                          {file.filename}
+                        </span>
+                        <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
+                          {file.description || file.name}
+                        </span>
+                        <span className="text-[12px] text-subtle flex-none tabular-nums">
+                          {formatShortTimestamp(file.updatedAt, locale)}
+                        </span>
+                      </button>
+                    ))
                   )}
-                  data-settings-instructions-input="true"
-                  onChange={(e) => setInstDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (
-                      (e.metaKey || e.ctrlKey) &&
-                      e.key === 'Enter' &&
-                      instDirty
-                    ) {
-                      e.preventDefault()
-                      void saveInstructions()
-                    }
-                  }}
-                />
-
-                <div className="flex items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2">
-                    {instDirty ? (
-                      <>
-                        <button
-                          type="button"
-                          className={cn(
-                            projectStyles.btnPrimary,
-                            'h-[30px] px-3 text-[12.5px]',
-                          )}
-                          disabled={savingInst}
-                          data-settings-instructions-save="true"
-                          onClick={() => void saveInstructions()}
-                        >
-                          {t('projects.v2.settings.saveChanges', {
-                            shortcut: shortcutHint,
-                          })}
-                        </button>
-                        <button
-                          type="button"
-                          className={cn(
-                            projectStyles.quietChip,
-                            'h-[30px] px-2.5',
-                          )}
-                          disabled={savingInst}
-                          data-settings-instructions-discard="true"
-                          onClick={() => setInstDraft(savedInst)}
-                        >
-                          {t('projects.v2.settings.discardChanges')}
-                        </button>
-                      </>
-                    ) : (
-                      <span className="font-mono text-[11px] text-subtle">
-                        ~/.vela/projects/{project.slug}/instructions.md
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    className={styles.setCharCount}
-                    data-settings-instructions-count="true"
-                  >
-                    {t('projects.v2.settings.charCount', {
-                      count: instDraft.length.toLocaleString(),
-                      max: PROJECT_INSTRUCTIONS_MAX_CHARS.toLocaleString(),
-                    })}
-                  </span>
                 </div>
-              </div>
-            </section>
-
-            <section className={styles.setSection}>
-              <div>
-                <div className={styles.setSectionTitle}>
-                  {t('projects.v2.settings.autoMemoryTitle')}
-                </div>
-                <div className={styles.setRowDesc}>
-                  {t('projects.v2.settings.autoMemoryDesc')}
-                </div>
-              </div>
-
-              <div className={styles.setRow}>
-                <div className={styles.setRowInfo}>
-                  <div className={styles.setRowTitle}>
-                    {t('projects.v2.settings.useAccountMemoryTitle')}
-                  </div>
-                  <div className={styles.setRowDesc}>
-                    {t('projects.v2.settings.useAccountMemoryDesc')}
-                  </div>
-                </div>
-                <SwitchPrimitive.Root
-                  checked={project.useAccountMemory}
-                  aria-label={t('projects.v2.settings.useAccountMemoryTitle')}
-                  data-settings-account-memory-toggle="true"
-                  className={styles.macSwitch}
-                  onCheckedChange={(checked) =>
-                    void handleToggleAccountMemory(checked)
-                  }
-                >
-                  <SwitchPrimitive.Thumb className={styles.macSwitchThumb} />
-                </SwitchPrimitive.Root>
-              </div>
-
-              <div className={styles.memSubLabel}>
-                {t('projects.v2.settings.memoryReadEveryThread')}
-              </div>
-              <div className={styles.setFlatList}>
-                <button
-                  type="button"
-                  className={cn(styles.setFlatRow, styles.setFlatRowClickable)}
-                  data-settings-open-memory-file={PROJECT_MEMORY_INDEX_FILE}
-                  onClick={() => onActiveFileChange(PROJECT_MEMORY_INDEX_FILE)}
-                >
-                  <span className={styles.memFileLink}>
-                    {PROJECT_MEMORY_INDEX_FILE}
-                  </span>
-                  <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
-                    {t('projects.v2.memory.indexMeta', {
-                      count: indexSummary?.entryCount ?? topicFiles.length,
-                    })}
-                  </span>
-                  <span className="text-[12px] text-subtle flex-none tabular-nums">
-                    {formatShortTimestamp(indexSummary?.updatedAt, locale)}
-                  </span>
-                </button>
-              </div>
-
-              <div className={styles.memSubLabel}>
-                {t('projects.v2.settings.memoryFilesLabel')}
-              </div>
-              <div className={styles.setFlatList}>
-                {loadingFiles && topicFiles.length === 0 ? (
-                  <div className="py-2 text-[12.5px] text-subtle">
-                    {t('projects.settings.memory.loading')}
-                  </div>
-                ) : topicFiles.length === 0 ? (
-                  <div className="py-2 text-[12.5px] text-subtle">
-                    {t('projects.v2.settings.memoryEmptyFiles')}
-                  </div>
-                ) : (
-                  topicFiles.map((file) => (
-                    <button
-                      key={file.filename}
-                      type="button"
-                      className={cn(
-                        styles.setFlatRow,
-                        styles.setFlatRowClickable,
-                      )}
-                      data-settings-open-memory-file={file.filename}
-                      onClick={() => onActiveFileChange(file.filename)}
-                    >
-                      <span className={styles.memFileLink}>
-                        {file.filename}
-                      </span>
-                      <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
-                        {file.description || file.name}
-                      </span>
-                      <span className="text-[12px] text-subtle flex-none tabular-nums">
-                        {formatShortTimestamp(file.updatedAt, locale)}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </section>
-          </>
-        )}
+              </section>
+            </>
+          )}
+        </motion.div>
       </div>
 
       <div className={styles.memQuickBar}>
@@ -563,7 +581,7 @@ export function ProjectSettingsMemoryTab({
             onClick={() => void handleQuickAdd()}
           >
             {addingNote ? (
-              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              <StatusMark state="loading" size={13} className="text-current" />
             ) : (
               <ArrowUp size={14} aria-hidden="true" />
             )}

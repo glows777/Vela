@@ -8,7 +8,6 @@
  * ANTI-REGRESSION #4: ZERO nested gray card boxes!
  */
 
-import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
@@ -19,6 +18,7 @@ import {
 } from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
+import { Switch } from '../ui/switch.tsx'
 import { ProjectEngineModelPicker } from './project-engine-picker.tsx'
 import { projectStyles } from './project-styles.ts'
 import { archiveProjectV2, updateProjectV2 } from './projects-actions.ts'
@@ -236,16 +236,13 @@ export function ProjectSettingsGeneralTab({
               {t('projects.v2.settings.p2pDesc')}
             </div>
           </div>
-          <SwitchPrimitive.Root
+          <Switch
             checked={project.p2pEnabled}
             disabled={busy}
             aria-label={t('projects.v2.settings.p2pToggleTitle')}
             data-settings-p2p-toggle="true"
-            className={styles.macSwitch}
             onCheckedChange={handleToggleP2P}
-          >
-            <SwitchPrimitive.Thumb className={styles.macSwitchThumb} />
-          </SwitchPrimitive.Root>
+          />
         </div>
 
         {p2pGrants.length > 0 ? (

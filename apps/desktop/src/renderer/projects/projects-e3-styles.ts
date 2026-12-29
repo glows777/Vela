@@ -20,9 +20,9 @@ export const projectsE3Styles = {
   libViewToggle:
     'inline-flex items-center p-[2px] rounded-[7px] bg-fill-quiet shadow-[inset_0_0_0_0.5px_var(--vela-hairline)]',
   libViewBtn:
-    'grid place-items-center w-[24px] h-[22px] border-0 rounded-[5px] bg-transparent text-muted cursor-default hover:text-ink data-[active=true]:bg-paper data-[active=true]:text-ink data-[active=true]:shadow-tab',
+    'relative grid place-items-center w-[24px] h-[22px] border-0 rounded-[5px] bg-transparent text-muted cursor-default [transition:color_110ms_var(--vela-ease-out)] hover:text-ink data-[active=true]:text-ink',
   libAddBtn:
-    'inline-flex items-center gap-1 h-[26px] px-2.5 border-0 rounded-[7px] bg-button text-on-button text-[12px] font-semibold cursor-default hover:bg-button-hover disabled:opacity-45',
+    'vela-tactile inline-flex items-center gap-1 h-[26px] px-2.5 border-0 rounded-[7px] bg-button text-on-button text-[12px] font-semibold cursor-default hover:bg-button-hover disabled:opacity-45',
   libTableHead:
     'flex-none grid grid-cols-[minmax(0,1fr)_82px_54px_22px] items-center gap-1.5 mx-2.5 mb-1 px-2 py-[5px] rounded-[7px] bg-surface-subtle text-[11.5px] font-medium text-subtle',
   libColBtn:
@@ -59,10 +59,11 @@ export const projectsE3Styles = {
   libFooterPath: 'font-mono text-[11px] truncate max-w-[240px]',
 
   // File Preview Dialog (720px centered)
-  modalBackdrop:
-    'fixed inset-0 z-50 bg-scrim flex items-center justify-center p-6',
+  modalBackdrop: 'vela-dialog-overlay fixed inset-0 z-50 bg-scrim',
+  modalStage:
+    'fixed inset-0 z-51 flex items-center justify-center p-6 pointer-events-none',
   previewDialog:
-    'w-[min(720px,calc(100vw-32px))] h-[min(640px,82vh)] rounded-dialog bg-paper border border-paper-edge shadow-dialog flex flex-col overflow-hidden',
+    'vela-dialog-content data-[state=open]:pointer-events-auto w-[min(720px,calc(100vw-32px))] h-[min(640px,82vh)] rounded-dialog bg-paper border border-paper-edge shadow-dialog flex flex-col overflow-hidden',
   previewHead:
     'h-[54px] flex-none px-5 border-b border-b-hairline flex items-center justify-between gap-3',
   previewTitleWrap: 'flex items-center gap-2 min-w-0',
@@ -84,20 +85,16 @@ export const projectsE3Styles = {
     'font-mono text-[11px] text-subtle flex items-center gap-1.5 flex-wrap',
   routineActions: 'flex items-center gap-1 flex-none',
 
-  // Compact Mono Mac Switch (exact prototype rhythm)
-  macSwitch:
-    'relative inline-flex w-[32px] h-[18px] flex-none items-center rounded-full border-0 p-[2px] bg-switch-track cursor-default [transition:background-color_150ms_var(--vela-ease-standard)] data-[state=checked]:bg-button disabled:opacity-45',
-  macSwitchThumb:
-    'block size-[14px] rounded-full bg-paper [transition:transform_150ms_var(--vela-ease-standard)] data-[state=checked]:translate-x-[14px] data-[state=checked]:bg-on-button',
-
   // Borderless 3-Tab Project Settings Modal (880x640, ZERO nested gray card boxes!)
   settingsDialog:
-    'w-[min(880px,calc(100vw-32px))] h-[min(640px,88vh)] rounded-dialog bg-paper border border-paper-edge shadow-dialog flex overflow-hidden',
+    'vela-dialog-content data-[state=open]:pointer-events-auto w-[min(880px,calc(100vw-32px))] h-[min(640px,88vh)] rounded-dialog bg-paper border border-paper-edge shadow-dialog flex overflow-hidden',
   settingsNav:
     'w-[196px] flex-none bg-sidebar border-r border-r-hairline pt-[18px] px-2.5 pb-4 flex flex-col gap-0.5',
   settingsNavLabel: 'px-2.5 pb-2.5 text-[12px] font-medium text-subtle',
   settingsNavBtn:
-    'flex items-center gap-2 w-full min-h-[30px] px-2.5 border-0 rounded-[8px] bg-transparent text-ink text-[13px] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected data-[active=true]:font-semibold',
+    'relative flex items-center gap-2 w-full min-h-[30px] px-2.5 border-0 rounded-[8px] bg-transparent text-ink text-[13px] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover data-[active=true]:hover:bg-transparent data-[active=true]:text-on-nav-selected data-[active=true]:font-semibold',
+  settingsNavPill:
+    'bg-nav-selected shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   settingsBody: 'flex-1 min-w-0 relative flex flex-col bg-paper',
   // Strictly NO bottom border line under the Settings heading!
   settingsHead:
@@ -134,13 +131,13 @@ export const projectsE3Styles = {
   memQuickInput:
     'flex-1 min-w-0 border-0 outline-none bg-transparent text-ink text-[13px] placeholder:text-subtle',
   memQuickSend:
-    'grid place-items-center size-[28px] border-0 rounded-full bg-fill-quiet text-muted flex-none cursor-default hover:bg-button hover:text-on-button disabled:opacity-40',
+    'vela-tactile grid place-items-center size-[28px] border-0 rounded-full bg-fill-quiet text-muted flex-none cursor-default hover:bg-button hover:text-on-button disabled:opacity-40',
   memBackBtn:
-    'border-0 py-1 px-2 -ml-2 rounded-[7px] bg-transparent text-muted text-[13px] font-medium inline-flex items-center gap-1.5 self-start cursor-default hover:bg-menu-hover hover:text-ink',
+    'vela-tactile border-0 py-1 px-2 -ml-2 rounded-[7px] bg-transparent text-muted text-[13px] font-medium inline-flex items-center gap-1.5 self-start cursor-default hover:bg-menu-hover hover:text-ink',
   memDocTitle: 'm-0 mt-1 text-[18px] font-semibold tracking-[-0.02em] text-ink',
   memDocMeta: 'font-mono text-[12px] text-subtle',
   btnDangerOutline:
-    'inline-flex items-center justify-center h-[32px] px-[13px] rounded-[8px] border border-need-ring bg-transparent text-accent-ink text-[12.5px] font-medium cursor-default hover:bg-need-soft disabled:opacity-45',
+    'vela-tactile inline-flex items-center justify-center h-[32px] px-[13px] rounded-[8px] border border-need-ring bg-transparent text-accent-ink text-[12.5px] font-medium cursor-default hover:bg-need-soft disabled:opacity-45',
   pairPill:
     'inline-flex items-center gap-2 py-[5px] px-2.5 rounded-[8px] bg-canvas border border-hairline text-[12px] text-ink',
   hostPill:

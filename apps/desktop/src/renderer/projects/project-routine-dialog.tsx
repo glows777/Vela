@@ -3,7 +3,6 @@
  * reused by both `Overview › Routines` and Global `Routines`.
  */
 
-import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { useEffect, useRef, useState } from 'react'
 import type {
   ProjectEngineId,
@@ -20,11 +19,11 @@ import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
+import { Switch } from '../ui/switch.tsx'
 import {
   ProjectFormDialogFooter,
   useProjectDialogAsync,
 } from './project-dialog-footer.tsx'
-import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import { upsertProjectRoutine } from './projects-resources-actions.ts'
 import { shallowEqual, useProjectsSelector } from './projects-store.ts'
 
@@ -485,15 +484,12 @@ export function ProjectRoutineDialog({
                     {t('projects.v2.routines.notifyMainHint')}
                   </p>
                 </div>
-                <SwitchPrimitive.Root
+                <Switch
                   id="routine-notify-main-switch"
                   checked={notifyMain}
                   onCheckedChange={setNotifyMain}
                   data-routine-notify-main-switch="true"
-                  className={styles.macSwitch}
-                >
-                  <SwitchPrimitive.Thumb className={styles.macSwitchThumb} />
-                </SwitchPrimitive.Root>
+                />
               </div>
             </Collapsible>
           </div>
@@ -520,14 +516,11 @@ export function ProjectRoutineDialog({
               <label htmlFor="routine-enabled-switch">
                 {t('projects.v2.routines.enabledLabel')}
               </label>
-              <SwitchPrimitive.Root
+              <Switch
                 id="routine-enabled-switch"
                 checked={enabled}
                 onCheckedChange={setEnabled}
-                className={styles.macSwitch}
-              >
-                <SwitchPrimitive.Thumb className={styles.macSwitchThumb} />
-              </SwitchPrimitive.Root>
+              />
             </div>
           </div>
 
