@@ -41,6 +41,8 @@ declare global {
       removeCalls: string[]
       setHerdrMachines: (machines: HerdrSnapshot['machines']) => void
       emitHosts: (hosts: RemoteHostSummary[]) => void
+      holdReconnect: (hostId: string) => void
+      releaseReconnect: (hostId: string) => void
     }
   }
 }
@@ -254,7 +256,10 @@ describe('Remote Hosts Settings helpers, SSR & bilingual search', () => {
   })
 })
 
-async function installRemoteHostsSettingsBridge(target: Page) {
+async function installRemoteHostsSettingsBridge(
+  target: Page,
+  options?: { failInitialListOnce?: boolean },
+) {
   const seed: SettingsState = {
     ...initialSettings,
     theme: 'light',
@@ -265,9 +270,11 @@ async function installRemoteHostsSettingsBridge(target: Page) {
     ({
       initSettings,
       setupCmd,
+      failInitialListOnce,
     }: {
       initSettings: SettingsState
       setupCmd: string
+      failInitialListOnce: boolean
     }) => {
       const copied: string[] = []
       const discoverCalls: string[] = []
@@ -281,6 +288,11 @@ async function installRemoteHostsSettingsBridge(target: Page) {
       const removeCalls: string[] = []
       const herdrListeners = new Set<(snap: HerdrSnapshot) => void>()
       const remoteHostListeners = new Set<(event: RemoteHostsEvent) => void>()
+      const heldReconnects = new Map<
+        string,
+        { promise: Promise<void>; resolve: () => void }
+      >()
+      let failList = failInitialListOnce
 
       let herdrSnapshot: HerdrSnapshot = {
         connection: 'connected',
@@ -299,6 +311,7 @@ async function installRemoteHostsSettingsBridge(target: Page) {
       let hosts: RemoteHostSummary[] = []
 
       const emitHosts = (next: RemoteHostSummary[]) => {
+        failList = false
         hosts = structuredClone(next)
         const payload: RemoteHostsEvent = {
           type: 'hosts_updated',
@@ -355,6 +368,19 @@ async function installRemoteHostsSettingsBridge(target: Page) {
           for (const listener of herdrListeners) listener(copy)
         },
         emitHosts,
+        holdReconnect: (hostId) => {
+          let resolve!: () => void
+          const promise = new Promise<void>((res) => {
+            resolve = res
+          })
+          heldReconnects.set(hostId, { promise, resolve })
+        },
+        releaseReconnect: (hostId) => {
+          const entry = heldReconnects.get(hostId)
+          if (!entry) return
+          heldReconnects.delete(hostId)
+          entry.resolve()
+        },
       }
 
       const bridge: Partial<DesktopBridge> = {
@@ -419,7 +445,14 @@ async function installRemoteHostsSettingsBridge(target: Page) {
           onState: () => () => {},
         },
         remoteHosts: {
-          list: async () => structuredClone(hosts),
+          list: async () => {
+            if (failList) {
+              throw new Error(
+                'Remote hosts registry failed to load: corrupt remote-hosts.json',
+              )
+            }
+            return structuredClone(hosts)
+          },
           addPairingUri: async (uri, name) => {
             addUriCalls.push({ uri, name })
             if (uri.includes('bad-host')) {
@@ -496,6 +529,8 @@ async function installRemoteHostsSettingsBridge(target: Page) {
           },
           reconnect: async (hostId) => {
             reconnectCalls.push(hostId)
+            const gate = heldReconnects.get(hostId)
+            if (gate) await gate.promise
             const target = hosts.find((h) => h.id === hostId)
             if (!target) throw new Error(`Unknown remote host "${hostId}".`)
             const updated: RemoteHostSummary = {
@@ -503,7 +538,7 @@ async function installRemoteHostsSettingsBridge(target: Page) {
               status: {
                 ...target.status,
                 state: 'connected',
-                latencyMs: 21,
+                latencyMs: hostId === 'studio' ? 21 : 16,
                 error: undefined,
               },
             }
@@ -546,7 +581,11 @@ async function installRemoteHostsSettingsBridge(target: Page) {
       }
       window.vela = { ...window.vela, ...bridge } as DesktopBridge
     },
-    { initSettings: seed, setupCmd: HEADLESS_BRIDGE_COMMAND },
+    {
+      initSettings: seed,
+      setupCmd: HEADLESS_BRIDGE_COMMAND,
+      failInitialListOnce: options?.failInitialListOnce === true,
+    },
   )
 }
 
@@ -667,7 +706,8 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
       expect(await miniRow.innerText()).toContain('hc · mac-mini')
       expect(await miniCandidate.count()).toBe(0)
 
-      // 4. Live REMOTE_HOSTS_EVENT updates status & projectsError diagnostic, and Reconnect recovers.
+      // 4. Live REMOTE_HOSTS_EVENT updates status & projectsError diagnostic, and concurrent
+      //    per-host Reconnect lets Host B reconnect while Host A's reconnect is still pending.
       await page.evaluate(() => {
         const now = Date.now()
         window.__remoteHostsSettingsTest?.emitHosts([
@@ -701,12 +741,13 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
             hasToken: true,
             tokenStorage: 'safeStorage',
             status: {
-              state: 'auth_required',
+              state: 'disconnected',
               latencyMs: null,
               lastConnectedAt: now,
             },
           },
         ])
+        window.__remoteHostsSettingsTest?.holdReconnect('studio')
       })
 
       const projectsDiag = page.locator(
@@ -717,15 +758,83 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
         '.projects-controller.lock',
       )
 
-      await studioRow
-        .getByRole('button', { name: 'Reconnect', exact: true })
-        .click()
+      const studioReconnectBtn = studioRow.getByRole('button', {
+        name: 'Reconnect',
+        exact: true,
+      })
+      const miniReconnectBtn = miniRow.getByRole('button', {
+        name: 'Reconnect',
+        exact: true,
+      })
+      await studioReconnectBtn.click()
+      await page.waitForFunction(
+        () =>
+          document.querySelector<HTMLButtonElement>(
+            '[data-remote-host-row="studio"] button',
+          )?.disabled === true,
+      )
+      // Host B stays enabled and reconnects immediately while Host A is still pending.
+      expect(await miniReconnectBtn.isDisabled()).toBe(false)
+      await miniReconnectBtn.click()
+      await page
+        .locator(
+          '[data-remote-host-row="macmini"][data-remote-host-status="connected"]',
+        )
+        .waitFor()
+      expect(await miniRow.innerText()).toContain('Connected · 16 ms')
+      // Studio is still disconnected until its pending reconnect resolves.
+      expect(await studioRow.getAttribute('data-remote-host-status')).toBe(
+        'disconnected',
+      )
+      await page.evaluate(() => {
+        window.__remoteHostsSettingsTest?.releaseReconnect('studio')
+      })
       await page
         .locator(
           '[data-remote-host-row="studio"][data-remote-host-status="connected"]',
         )
         .waitFor()
       expect(await studioRow.innerText()).toContain('Connected · 21 ms')
+
+      // Transition Mac Mini into auth_required for one-click Re-import from hc.
+      await page.evaluate(() => {
+        const now = Date.now()
+        window.__remoteHostsSettingsTest?.emitHosts([
+          {
+            id: 'studio',
+            name: 'Studio Mac',
+            baseUrl: 'https://studio-mac.ts.net:8443',
+            serverId: 'srv-studio',
+            source: 'pair_uri',
+            addedAt: now,
+            updatedAt: now,
+            hasToken: true,
+            tokenStorage: 'safeStorage',
+            status: {
+              state: 'connected',
+              latencyMs: 21,
+              lastConnectedAt: now,
+            },
+          },
+          {
+            id: 'macmini',
+            name: 'Mac Mini',
+            baseUrl: 'http://100.75.47.115:4747',
+            serverId: 'srv-mac-mini',
+            source: 'hc_import',
+            hcMachine: 'mac-mini',
+            addedAt: now,
+            updatedAt: now,
+            hasToken: true,
+            tokenStorage: 'safeStorage',
+            status: {
+              state: 'auth_required',
+              latencyMs: null,
+              lastConnectedAt: now,
+            },
+          },
+        ])
+      })
 
       // 5. auth_required flows: one-click Re-import from linked hc machine on Mac Mini,
       //    and inline URI/token Re-authenticate with secret redaction on Studio Mac.
@@ -838,7 +947,7 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
         { machine: 'mac-mini', name: 'Mac Mini' },
         { machine: 'mac-mini', name: 'Mac Mini' },
       ])
-      expect(calls.reconnects).toEqual(['studio'])
+      expect(calls.reconnects).toEqual(['studio', 'macmini'])
       expect(calls.updateTokens).toHaveLength(2)
       expect(calls.updateTokens[1]?.input).toEqual({
         uri: 'vela://pair?url=https%3A%2F%2Fstudio-mac.ts.net%3A8443&token=rotated-fresh-999&name=Studio%20Mac',
@@ -852,4 +961,33 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
       await init.dispose()
     }
   }, 35_000)
+
+  test('fails closed on initial registry load error and clears stale alert banner on live recovery', async () => {
+    const init = await installRemoteHostsSettingsBridge(page, {
+      failInitialListOnce: true,
+    })
+    try {
+      await openRenderer()
+      await page.getByRole('button', { name: 'Settings' }).click()
+      await page.locator('[data-settings-tab="devices"]').click()
+      const loadAlert = page.locator('[data-remote-hosts-alert="true"]')
+      await loadAlert.waitFor()
+      expect(await loadAlert.innerText()).toContain(
+        'Remote hosts registry failed to load',
+      )
+      const addBtn = page.getByRole('button', {
+        name: 'Add remote host',
+        exact: true,
+      })
+      expect(await addBtn.isDisabled()).toBe(true)
+
+      await page.evaluate(() => {
+        window.__remoteHostsSettingsTest?.emitHosts([])
+      })
+      await loadAlert.waitFor({ state: 'hidden' })
+      expect(await addBtn.isDisabled()).toBe(false)
+    } finally {
+      await init.dispose()
+    }
+  }, 25_000)
 })

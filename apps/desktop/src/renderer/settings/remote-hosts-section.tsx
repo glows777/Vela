@@ -57,6 +57,20 @@ function upsertHostSummary(
   return copy
 }
 
+function addToSet<T>(prev: ReadonlySet<T>, item: T): ReadonlySet<T> {
+  if (prev.has(item)) return prev
+  const next = new Set(prev)
+  next.add(item)
+  return next
+}
+
+function removeFromSet<T>(prev: ReadonlySet<T>, item: T): ReadonlySet<T> {
+  if (!prev.has(item)) return prev
+  const next = new Set(prev)
+  next.delete(item)
+  return next
+}
+
 export function RemoteHostsSection({
   herdrSnapshot,
   copiedId,
@@ -72,25 +86,31 @@ export function RemoteHostsSection({
   const remoteHostsApi = vela?.remoteHosts
   const [hosts, setHosts] = useState<RemoteHostSummary[]>([])
   const [loaded, setLoaded] = useState(!remoteHostsApi)
-  const [loadFailed, setLoadFailed] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [pairUri, setPairUri] = useState('')
   const [hostName, setHostName] = useState('')
   const [submittingAdd, setSubmittingAdd] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
-  const [importingMachine, setImportingMachine] = useState<string | null>(null)
+  const [importingMachines, setImportingMachines] = useState<
+    ReadonlySet<string>
+  >(() => new Set())
   const [hcProbeFailures, setHcProbeFailures] = useState<
     Record<string, HcProbeFailure>
   >({})
-  const [reconnectingId, setReconnectingId] = useState<RemoteHostId | null>(
-    null,
-  )
-  const [reimportingId, setReimportingId] = useState<RemoteHostId | null>(null)
+  const [reconnectingIds, setReconnectingIds] = useState<
+    ReadonlySet<RemoteHostId>
+  >(() => new Set())
+  const [reimportingIds, setReimportingIds] = useState<
+    ReadonlySet<RemoteHostId>
+  >(() => new Set())
   const [reauthHostId, setReauthHostId] = useState<RemoteHostId | null>(null)
   const [reauthInput, setReauthInput] = useState('')
   const [reauthSubmitting, setReauthSubmitting] = useState(false)
   const [reauthError, setReauthError] = useState<string | null>(null)
-  const [removingId, setRemovingId] = useState<RemoteHostId | null>(null)
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<RemoteHostId>>(
+    () => new Set(),
+  )
   const [confirmRemove, setConfirmRemove] = useState<{
     host: RemoteHostSummary
     trigger: HTMLButtonElement
@@ -98,6 +118,10 @@ export function RemoteHostsSection({
   const [feedback, setFeedback] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const importingRef = useRef(new Set<string>())
+  const reconnectingRef = useRef(new Set<RemoteHostId>())
+  const reimportingRef = useRef(new Set<RemoteHostId>())
+  const removingRef = useRef(new Set<RemoteHostId>())
 
   const pairUriId = useId()
   const hostNameId = useId()
@@ -118,18 +142,8 @@ export function RemoteHostsSection({
     let active = true
     const applyHostsList = (next: RemoteHostSummary[]) => {
       setHosts(next)
-      setLoadFailed(false)
+      setLoadError(null)
       setLoaded(true)
-      setReauthHostId((current) => {
-        if (!current) return null
-        const target = next.find((entry) => entry.id === current)
-        if (target?.status.state !== 'auth_required') {
-          setReauthInput('')
-          setReauthError(null)
-          return null
-        }
-        return current
-      })
     }
     const off = api.onEvent((event) => {
       if (!active || event.type !== 'hosts_updated') return
@@ -142,8 +156,7 @@ export function RemoteHostsSection({
       },
       (cause) => {
         if (!active) return
-        setActionError(sanitizeRemoteHostError(cause))
-        setLoadFailed(true)
+        setLoadError(sanitizeRemoteHostError(cause))
         setLoaded(true)
       },
     )
@@ -164,6 +177,17 @@ export function RemoteHostsSection({
     }
   }, [])
 
+  // Close inline re-auth form cleanly if the host recovers or is removed.
+  useEffect(() => {
+    if (!reauthHostId) return
+    const target = hosts.find((entry) => entry.id === reauthHostId)
+    if (target?.status.state !== 'auth_required') {
+      setReauthHostId(null)
+      setReauthInput('')
+      setReauthError(null)
+    }
+  }, [hosts, reauthHostId])
+
   const connectedHcSet = useMemo(() => {
     const names = new Set<string>()
     for (const machine of herdrSnapshot?.machines ?? []) {
@@ -173,7 +197,8 @@ export function RemoteHostsSection({
   }, [herdrSnapshot])
 
   const importableHcMachines = useMemo(
-    () => listImportableHcMachines(herdrSnapshot, hosts),
+    () =>
+      vela?.remoteHosts ? listImportableHcMachines(herdrSnapshot, hosts) : [],
     [herdrSnapshot, hosts],
   )
 
@@ -222,8 +247,9 @@ export function RemoteHostsSection({
   }
 
   const handleImportHc = async (machine: HerdrMachine) => {
-    if (!remoteHostsApi || importingMachine) return
-    setImportingMachine(machine.name)
+    if (!remoteHostsApi || importingRef.current.has(machine.name)) return
+    importingRef.current.add(machine.name)
+    setImportingMachines((prev) => addToSet(prev, machine.name))
     setActionError(null)
     setFeedback(null)
     try {
@@ -252,13 +278,17 @@ export function RemoteHostsSection({
         setActionError(sanitizeRemoteHostError(cause))
       }
     } finally {
-      if (mountedRef.current) setImportingMachine(null)
+      importingRef.current.delete(machine.name)
+      if (mountedRef.current) {
+        setImportingMachines((prev) => removeFromSet(prev, machine.name))
+      }
     }
   }
 
   const handleReconnect = async (host: RemoteHostSummary) => {
-    if (!remoteHostsApi || reconnectingId) return
-    setReconnectingId(host.id)
+    if (!remoteHostsApi || reconnectingRef.current.has(host.id)) return
+    reconnectingRef.current.add(host.id)
+    setReconnectingIds((prev) => addToSet(prev, host.id))
     setActionError(null)
     setFeedback(null)
     try {
@@ -273,13 +303,23 @@ export function RemoteHostsSection({
         setActionError(sanitizeRemoteHostError(cause))
       }
     } finally {
-      if (mountedRef.current) setReconnectingId(null)
+      reconnectingRef.current.delete(host.id)
+      if (mountedRef.current) {
+        setReconnectingIds((prev) => removeFromSet(prev, host.id))
+      }
     }
   }
 
   const handleReimportFromHc = async (host: RemoteHostSummary) => {
-    if (!remoteHostsApi || !host.hcMachine || reimportingId) return
-    setReimportingId(host.id)
+    if (
+      !remoteHostsApi ||
+      !host.hcMachine ||
+      reimportingRef.current.has(host.id)
+    ) {
+      return
+    }
+    reimportingRef.current.add(host.id)
+    setReimportingIds((prev) => addToSet(prev, host.id))
     setActionError(null)
     setFeedback(null)
     try {
@@ -303,7 +343,10 @@ export function RemoteHostsSection({
         setActionError(sanitizeRemoteHostError(cause))
       }
     } finally {
-      if (mountedRef.current) setReimportingId(null)
+      reimportingRef.current.delete(host.id)
+      if (mountedRef.current) {
+        setReimportingIds((prev) => removeFromSet(prev, host.id))
+      }
     }
   }
 
@@ -353,8 +396,10 @@ export function RemoteHostsSection({
   const handleConfirmRemove = async () => {
     if (!remoteHostsApi || !confirmRemove) return
     const target = confirmRemove.host
+    if (removingRef.current.has(target.id)) return
     setConfirmRemove(null)
-    setRemovingId(target.id)
+    removingRef.current.add(target.id)
+    setRemovingIds((prev) => addToSet(prev, target.id))
     setActionError(null)
     setFeedback(null)
     try {
@@ -374,11 +419,15 @@ export function RemoteHostsSection({
         setActionError(sanitizeRemoteHostError(cause))
       }
     } finally {
-      if (mountedRef.current) setRemovingId(null)
+      removingRef.current.delete(target.id)
+      if (mountedRef.current) {
+        setRemovingIds((prev) => removeFromSet(prev, target.id))
+      }
     }
   }
 
-  const canMutate = Boolean(remoteHostsApi) && loaded && !loadFailed
+  const canMutate = Boolean(remoteHostsApi) && loaded && loadError === null
+  const visibleError = loadError ?? actionError
 
   return (
     <>
@@ -408,9 +457,13 @@ export function RemoteHostsSection({
         </div>
       </div>
 
-      {actionError ? (
-        <div className={ALERT_ERROR} role="alert">
-          {actionError}
+      {visibleError ? (
+        <div
+          className={ALERT_ERROR}
+          role="alert"
+          data-remote-hosts-alert="true"
+        >
+          {visibleError}
         </div>
       ) : null}
 
@@ -424,11 +477,13 @@ export function RemoteHostsSection({
         )}
       >
         {hosts.map((host) => {
+          const isReconnecting = reconnectingIds.has(host.id)
+          const isReimporting = reimportingIds.has(host.id)
           const hostBusy =
             !canMutate ||
-            reconnectingId === host.id ||
-            reimportingId === host.id ||
-            removingId === host.id ||
+            isReconnecting ||
+            isReimporting ||
+            removingIds.has(host.id) ||
             (reauthHostId === host.id && reauthSubmitting)
           return (
             <RemoteHostRow
@@ -438,8 +493,8 @@ export function RemoteHostsSection({
                 host.hcMachine ? connectedHcSet.has(host.hcMachine) : false
               }
               busy={hostBusy}
-              reconnecting={reconnectingId === host.id}
-              reimporting={reimportingId === host.id}
+              reconnecting={isReconnecting}
+              reimporting={isReimporting}
               reauthOpen={
                 reauthHostId === host.id &&
                 host.status.state === 'auth_required'
@@ -464,8 +519,8 @@ export function RemoteHostsSection({
           <HcImportCandidateRow
             key={machine.name}
             machine={machine}
-            importing={importingMachine === machine.name}
-            disabled={!canMutate || importingMachine !== null}
+            importing={importingMachines.has(machine.name)}
+            disabled={!canMutate || importingMachines.has(machine.name)}
             probeFailure={hcProbeFailures[machine.name]}
             copiedId={copiedId}
             onImport={() => void handleImportHc(machine)}
