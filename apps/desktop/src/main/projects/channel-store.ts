@@ -11,27 +11,29 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
-import { lstat, open, readdir, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { lstat, readdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import type {
   ProjectAttachedOutput,
   ProjectMessage,
   ProjectMessageAuthor,
 } from '../../shared/projects.ts'
 import {
-  ensurePrivateDir,
-  PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
-  readFileNoFollow,
+  readJsonStrict,
   withFileLock,
-  withPathQueue,
+  writeJsonAtomic,
 } from './atomic-fs.ts'
 import {
+  appendJsonlLineLocked,
+  readJsonlMessagesStream,
+  readLastMessageTimestampTail,
+} from './channel-store-io.ts'
+import {
   assertSafeChannelId,
-  parseChannelJsonl,
   SAFE_CHANNEL_ID_RE,
   validateAttachedOutputs,
+  validateChannelClockState,
   validateChannelMessageAuthor,
   validateChannelMessageContent,
 } from './channel-store-schemas.ts'
@@ -44,7 +46,7 @@ import {
 } from './paths.ts'
 import { ProjectStore } from './store.ts'
 
-const CHANNEL_LOG_MAX_READ_BYTES = 16 * 1024 * 1024
+const CLOCK_STATE_MAX_BYTES = 4_096
 const DEFAULT_READ_LIMIT = 50
 const MAX_READ_LIMIT = 500
 const DEFAULT_RECENT_WINDOW_MS = 15 * 60_000
@@ -96,73 +98,6 @@ type CachedLogSummary = {
   lastHumanMessageAt: number | null
   lastHumanMessageId: string | null
   timestamps: number[]
-}
-
-async function appendJsonlLineLocked(
-  filePath: string,
-  line: string,
-  rootBoundary: string,
-): Promise<void> {
-  await withPathQueue(filePath, async () => {
-    assertContainedPath(rootBoundary, filePath)
-    await ensurePrivateDir(dirname(filePath), {
-      rootBoundary,
-      mode: PRIVATE_DIR_MODE,
-    })
-    const existing = await lstat(filePath).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-      throw error
-    })
-    if (existing) {
-      if (existing.isSymbolicLink()) {
-        throw new Error(`Refusing to append to symbolic link at ${filePath}.`)
-      }
-      if (!existing.isFile()) {
-        throw new Error(
-          `Refusing to append to non-regular file at ${filePath}.`,
-        )
-      }
-      if (existing.nlink > 1) {
-        throw new Error(
-          `Refusing to append to hard-linked file at ${filePath}.`,
-        )
-      }
-    }
-
-    const flags =
-      fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_APPEND |
-      (fsConstants.O_NOFOLLOW ?? 0)
-    const buffer = Buffer.from(line, 'utf8')
-    let handle: Awaited<ReturnType<typeof open>> | undefined
-    try {
-      handle = await open(filePath, flags, PRIVATE_FILE_MODE)
-      const info = await handle.stat()
-      if (!info.isFile()) {
-        throw new Error(`Expected regular file at ${filePath}.`)
-      }
-      if (info.nlink > 1) {
-        throw new Error(`Refusing hard-linked file at ${filePath}.`)
-      }
-      let offset = 0
-      while (offset < buffer.length) {
-        const written = await handle.write(
-          buffer,
-          offset,
-          buffer.length - offset,
-        )
-        if (written.bytesWritten <= 0) {
-          throw new Error(`Short write while appending to ${filePath}.`)
-        }
-        offset += written.bytesWritten
-      }
-      await handle.chmod(PRIVATE_FILE_MODE)
-      await handle.sync()
-    } finally {
-      await handle?.close().catch(() => {})
-    }
-  })
 }
 
 function summarizeMessages(
@@ -232,11 +167,48 @@ export class ProjectChannelStore {
     layout: ProjectLayout,
     filePath: string,
   ): Promise<ProjectMessage[]> {
-    const raw = await readFileNoFollow(filePath, {
-      rootBoundary: layout.projectDir,
-      maxBytes: CHANNEL_LOG_MAX_READ_BYTES,
-    })
-    return raw === null ? [] : parseChannelJsonl(raw, filePath)
+    return await readJsonlMessagesStream(filePath, layout.projectDir)
+  }
+
+  private async resolveHighWaterTimestampLocked(
+    layout: ProjectLayout,
+    targetFilePath: string,
+  ): Promise<{ clockFile: string; highWater: number }> {
+    const clockFile = resolveContainedPath(layout.channelDir, '.clock.json')
+    const persisted = await readJsonStrict(
+      clockFile,
+      validateChannelClockState,
+      { rootBoundary: layout.projectDir, maxBytes: CLOCK_STATE_MAX_BYTES },
+    )
+    let highWater = this.lastTimestampBySlug.get(layout.slug) ?? 0
+    if (persisted !== null) {
+      highWater = Math.max(highWater, persisted.lastTimestamp)
+      const tailTs = await readLastMessageTimestampTail(
+        targetFilePath,
+        layout.projectDir,
+      )
+      highWater = Math.max(highWater, tailTs)
+      return { clockFile, highWater }
+    }
+    highWater = Math.max(
+      highWater,
+      await readLastMessageTimestampTail(
+        layout.channelMessagesFile,
+        layout.projectDir,
+      ),
+    )
+    for (const threadId of await this.listThreadLogIds(layout)) {
+      const threadFile = resolveContainedPath(
+        layout.threadsMessagesDir,
+        threadId,
+        'messages.jsonl',
+      )
+      highWater = Math.max(
+        highWater,
+        await readLastMessageTimestampTail(threadFile, layout.projectDir),
+      )
+    }
+    return { clockFile, highWater }
   }
 
   private async listThreadLogIds(layout: ProjectLayout): Promise<string[]> {
@@ -371,19 +343,12 @@ export class ProjectChannelStore {
           }
         }
 
-        const existingTarget = await this.readLogMessages(
-          layout,
-          resolvedTarget.filePath,
-        )
-        const lastLogTs =
-          existingTarget.length > 0
-            ? existingTarget[existingTarget.length - 1]!.timestamp
-            : 0
-        const prevTs = Math.max(
-          this.lastTimestampBySlug.get(layout.slug) ?? 0,
-          lastLogTs,
-        )
-        const timestamp = Math.max(this.now(), prevTs + 1)
+        const { clockFile, highWater } =
+          await this.resolveHighWaterTimestampLocked(
+            layout,
+            resolvedTarget.filePath,
+          )
+        const timestamp = Math.max(this.now(), highWater + 1)
         const id = assertSafeChannelId(
           `msg_${this.idGenerator()}`,
           'message id',
@@ -406,6 +371,11 @@ export class ProjectChannelStore {
           resolvedTarget.filePath,
           `${JSON.stringify(message)}\n`,
           layout.projectDir,
+        )
+        await writeJsonAtomic(
+          clockFile,
+          { lastTimestamp: timestamp },
+          { rootBoundary: layout.projectDir, mode: PRIVATE_FILE_MODE },
         )
         this.lastTimestampBySlug.set(layout.slug, timestamp)
         this.invalidatePresenceCache(layout.slug)

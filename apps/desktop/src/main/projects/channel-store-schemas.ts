@@ -18,6 +18,9 @@ import {
 export const SAFE_CHANNEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 const CHANNEL_MESSAGE_MAX_CHARS = 64_000
 const MAX_ATTACHED_OUTPUTS = 50
+const MAX_OUTPUT_LABEL_CHARS = 512
+const MAX_OUTPUT_PATH_OR_URL_CHARS = 4_096
+const MAX_OUTPUT_DESCRIPTION_CHARS = 2_000
 
 const VALID_AUTHOR_KINDS = new Set<ProjectMessageAuthor['kind']>([
   'human',
@@ -141,11 +144,21 @@ export function validateAttachedOutputs(
       `${labelPrefix}.label`,
       filePath,
     )
+    if (label.length > MAX_OUTPUT_LABEL_CHARS) {
+      throw new Error(
+        `${labelPrefix}.label exceeds maximum length of ${MAX_OUTPUT_LABEL_CHARS} characters (got ${label.length}).`,
+      )
+    }
     const pathOrUrl = assertNonEmptyString(
       item.pathOrUrl,
       `${labelPrefix}.pathOrUrl`,
       filePath,
     )
+    if (pathOrUrl.length > MAX_OUTPUT_PATH_OR_URL_CHARS) {
+      throw new Error(
+        `${labelPrefix}.pathOrUrl exceeds maximum length of ${MAX_OUTPUT_PATH_OR_URL_CHARS} characters (got ${pathOrUrl.length}).`,
+      )
+    }
     if (item.kind === 'url') {
       let parsed: URL
       try {
@@ -169,6 +182,14 @@ export function validateAttachedOutputs(
             `${labelPrefix}.description`,
             filePath,
           )
+    if (
+      description !== undefined &&
+      description.length > MAX_OUTPUT_DESCRIPTION_CHARS
+    ) {
+      throw new Error(
+        `${labelPrefix}.description exceeds maximum length of ${MAX_OUTPUT_DESCRIPTION_CHARS} characters (got ${description.length}).`,
+      )
+    }
     return {
       kind: item.kind as ProjectAttachedOutput['kind'],
       label,
@@ -248,23 +269,37 @@ function validateStoredMessage(
   }
 }
 
-export function parseChannelJsonl(
-  raw: string,
+export function parseChannelJsonlLine(
+  rawLine: string,
   filePath: string,
-): ProjectMessage[] {
-  const messages: ProjectMessage[] = []
-  const lines = raw.split('\n')
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i]!.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      throw new Error(`Malformed JSONL at ${filePath}:${i + 1}: ${detail}`)
-    }
-    messages.push(validateStoredMessage(parsed, filePath, i + 1))
+  lineNumber: number,
+): ProjectMessage | null {
+  const trimmed = rawLine.trim()
+  if (!trimmed) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`Malformed JSONL at ${filePath}:${lineNumber}: ${detail}`)
   }
-  return messages
+  return validateStoredMessage(parsed, filePath, lineNumber)
+}
+
+export function validateChannelClockState(
+  raw: unknown,
+  filePath: string,
+): { lastTimestamp: number } {
+  if (!isRecord(raw)) {
+    throw new Error(
+      `Invalid channel clock state in ${filePath}: expected an object.`,
+    )
+  }
+  return {
+    lastTimestamp: assertFiniteTimestamp(
+      raw.lastTimestamp,
+      'lastTimestamp',
+      filePath,
+    ),
+  }
 }

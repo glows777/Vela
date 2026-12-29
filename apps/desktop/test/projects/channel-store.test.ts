@@ -425,6 +425,10 @@ describe('ProjectChannelStore', () => {
         content: 'escape',
       }),
     ).rejects.toThrow(/symbolic link/i)
+    rmSync(join(layout.threadsMessagesDir, 'thr_link'), {
+      recursive: true,
+      force: true,
+    })
 
     // Concurrent appends serialize cleanly with 0 lost messages and strictly monotonic timestamps
     const concurrent = await Promise.all(
@@ -454,5 +458,116 @@ describe('ProjectChannelStore', () => {
     await expect(channel.readMessages(proj.slug, 'channel')).rejects.toThrow(
       /Malformed JSONL/i,
     )
+  })
+
+  test('persists project-wide monotonic clock across instances and handles >16 MiB logs + bounded attachment fields (Codex P2 regressions)', async () => {
+    const clock = { value: 1_000 }
+    const { agentDir, store, channel: instance1 } = makeHarness(clock)
+    const proj = await store.createProject({ name: 'Cross Instance Clock' })
+    const layout = store.layoutFor(proj.slug)
+
+    const instance2 = new ProjectChannelStore({
+      agentDir,
+      env: {},
+      now: () => clock.value,
+    })
+
+    // Same clock tick across two store instances and different targets MUST stay strictly monotonic
+    const c1 = await instance1.appendMessage(proj.slug, {
+      target: 'channel',
+      author: { kind: 'human' },
+      content: 'First channel message',
+    })
+    const c2 = await instance1.appendMessage(proj.slug, {
+      target: 'channel',
+      author: { kind: 'human' },
+      content: 'Second channel message',
+    })
+    const t1 = await instance2.appendMessage(proj.slug, {
+      target: 'thr_1',
+      author: { kind: 'human' },
+      content: 'Later thread message at same clock tick',
+    })
+    expect([c1.timestamp, c2.timestamp, t1.timestamp]).toEqual([
+      1_000, 1_001, 1_002,
+    ])
+    const presence = await instance2.getPresenceMetrics(proj.slug)
+    expect(presence.lastHumanChannelMessageAt).toBe(1_001)
+    expect(presence.lastHumanAnyMessageAt).toBe(1_002)
+    expect(presence.lastHumanThreadId).toBe('thr_1')
+
+    // Removing .clock.json recovers project-wide max across channel + threads cleanly
+    rmSync(join(layout.channelDir, '.clock.json'))
+    const instance3 = new ProjectChannelStore({
+      agentDir,
+      env: {},
+      now: () => clock.value,
+    })
+    const t2 = await instance3.appendMessage(proj.slug, {
+      target: 'thr_2',
+      author: { kind: 'human' },
+      content: 'Recovered after missing clock file',
+    })
+    expect(t2.timestamp).toBe(1_003)
+
+    // Oversized attachment metadata rejected at boundary before writing
+    await expect(
+      instance1.appendMessage(proj.slug, {
+        target: 'channel',
+        author: { kind: 'coordinator' },
+        content: 'Huge description',
+        attachedOutputs: [
+          {
+            kind: 'file',
+            label: 'ok',
+            pathOrUrl: 'a.txt',
+            description: 'x'.repeat(2_001),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/2000 characters/i)
+
+    // Growing log beyond 16 MiB remains readable, appendable, and searchable
+    const largeProj = await store.createProject({ name: 'Large Stream' })
+    const largeLayout = store.layoutFor(largeProj.slug)
+    mkdirSync(largeLayout.channelDir, { recursive: true, mode: 0o700 })
+    const bigBody = 'M'.repeat(60_000)
+    const lines: string[] = []
+    for (let i = 0; i < 290; i++) {
+      lines.push(
+        JSON.stringify({
+          id: `msg_bulk_${i}`,
+          projectSlug: largeProj.slug,
+          target: 'channel',
+          author: { kind: 'system' },
+          content: bigBody,
+          timestamp: 10_000 + i,
+        }),
+      )
+    }
+    const bulkPayload = `${lines.join('\n')}\n`
+    expect(Buffer.byteLength(bulkPayload, 'utf8')).toBeGreaterThan(
+      16 * 1024 * 1024,
+    )
+    writeFileSync(largeLayout.channelMessagesFile, bulkPayload, { mode: 0o600 })
+
+    const appendedAfter16M = await instance1.appendMessage(largeProj.slug, {
+      target: 'channel',
+      author: { kind: 'human' },
+      content: 'Still appendable past 16 MiB',
+    })
+    expect(appendedAfter16M.timestamp).toBeGreaterThan(10_289)
+    const tailRead = await instance1.readMessages(largeProj.slug, 'channel', {
+      limit: 2,
+    })
+    expect(tailRead.messages.map((m) => m.id)).toEqual([
+      'msg_bulk_289',
+      appendedAfter16M.id,
+    ])
+    expect(tailRead.hasMore).toBe(true)
+    const largePresence = await instance1.getPresenceMetrics(largeProj.slug, {
+      now: appendedAfter16M.timestamp,
+    })
+    expect(largePresence.lastHumanChannelMessageId).toBe(appendedAfter16M.id)
   })
 })
