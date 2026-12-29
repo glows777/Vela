@@ -1,4 +1,5 @@
 import {
+  isFreeTextPlaceholderLabel,
   rowOfApprovalOption,
   terminalCellWidth,
 } from '../../shared/herdr-approval-scroll.ts'
@@ -12,7 +13,11 @@ import type {
 import { createTranslator, SUPPORTED_LOCALES } from '../../shared/i18n/index.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { stripAnsi } from './ansi.ts'
-import { isScreenDialog, parseBarePromptAt } from './approval-prompt-bare.ts'
+import {
+  isAgyModelGoBackScreen,
+  isScreenDialog,
+  parseBarePromptAt,
+} from './approval-prompt-bare.ts'
 import {
   AGY_RULE_ONLY_RE,
   allIn,
@@ -408,7 +413,7 @@ function parseNumberedMenu(
         ? idx === selectedIndex
         : idx === 0 && PRIMARY_LABEL_RE.test(opt.label)
     const freeText =
-      opt.label.startsWith('Type something') ||
+      isFreeTextPlaceholderLabel(opt.label) ||
       (Boolean(submitObj) &&
         opt.checked !== undefined &&
         idx === lastCheckedIdx)
@@ -671,7 +676,9 @@ export function parseApprovalScreen(input: ApprovalParseInput): ParsedApproval {
 export function parseUnreportedApprovalScreen(
   input: ApprovalParseInput,
 ): ParsedApproval | null {
-  if (!isScreenDialog(input.screen)) return null
+  if (!isScreenDialog(input.screen) || isAgyModelGoBackScreen(input.screen)) {
+    return null
+  }
   const parsed = parseApprovalScreen(input)
   if (parsed.mode === 'inline-terminal') return null
   return parsed

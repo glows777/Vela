@@ -212,6 +212,7 @@ export function createHerdrRuntime(
     snoozeService,
     ongoingService,
     activeSubagentsService,
+    agyStatusArbitrator,
     disconnectedService,
     transportRetryService,
     scheduledSendService,
@@ -269,6 +270,7 @@ export function createHerdrRuntime(
     snoozeService.forgetTerminal(address)
     ongoingService.forgetTerminal(address)
     activeSubagentsService.forgetTerminal(address)
+    agyStatusArbitrator.forgetTerminal(address)
     disconnectedService.forgetTerminal(address)
     transportRetryService.cancel(address)
     intelligenceService.replySuggestionService.cancelTerminal(address)
@@ -326,6 +328,7 @@ export function createHerdrRuntime(
     snoozeService.observeSnapshot(snapshot)
     ongoingService.observeSnapshot(snapshot)
     activeSubagentsService.observeSnapshot(snapshot)
+    agyStatusArbitrator.observeSnapshot(snapshot)
     disconnectedService.observeSnapshot(snapshot)
     transportRetryService.observeSnapshot(snapshot)
     sessionTitleService.observeSnapshot(snapshot)
@@ -438,6 +441,7 @@ export function createHerdrRuntime(
         sleepService.setPaused(true)
         ongoingService.setPaused(true)
         activeSubagentsService.setPaused(true)
+        agyStatusArbitrator.setPaused(true)
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
         archiveService.setPaused(true)
@@ -451,6 +455,7 @@ export function createHerdrRuntime(
         sleepService.setPaused(false)
         ongoingService.setPaused(false)
         activeSubagentsService.setPaused(false)
+        agyStatusArbitrator.setPaused(false)
         transcriptService.setPaused(false)
         sessionTitleService.setPaused(false)
         archiveService.setPaused(false)

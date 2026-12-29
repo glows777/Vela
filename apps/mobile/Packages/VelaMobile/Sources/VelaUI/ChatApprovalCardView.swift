@@ -31,11 +31,18 @@ struct ChatApprovalCardView: View {
         return "\(snapshot.address)::\(parsed.title)::\(opts)::\(parsed.context?.queue ?? "")"
     }
 
+    @ViewBuilder
     var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
         let parsed = snapshot.parsed
+        if !HerdrApprovalHelpers.isEmptyApproval(parsed, errorMessage: errorMessage) {
+            cardContent(parsed: parsed)
+        }
+    }
 
-        VStack(alignment: .leading, spacing: 10) {
+    private func cardContent(parsed: HerdrParsedApproval) -> some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 10) {
             headerRow(parsed: parsed, colors: colors)
 
             Text(verbatim: parsed.title.isEmpty ? VelaL10n.tr("Action Required", locale: locale) : parsed.title)
@@ -525,7 +532,7 @@ struct ChatApprovalCardView: View {
 
                     Spacer(minLength: 4)
 
-                    if option.freeText == true || option.free == true {
+                    if option.freeText == true {
                         Image(systemName: "pencil")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(colors.inkTertiary)
@@ -592,9 +599,9 @@ struct ChatApprovalCardView: View {
 
     private func handleTapOption(_ option: HerdrApprovalOption, index: Int, key: String) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if option.freeText == true || option.free == true {
+        if option.freeText == true {
             editingOptionKey = key
-            editingDraft = option.label.hasPrefix("Type something") ? "" : ""
+            editingDraft = HerdrApprovalHelpers.isFreeTextPlaceholderLabel(option.label) ? "" : option.label
             return
         }
         if option.checked != nil {

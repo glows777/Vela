@@ -12,6 +12,7 @@ import type {
   HerdrApprovalOption,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { isFreeTextPlaceholderLabel } from '../../shared/herdr-approval-scroll.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
 import { HerdrApprovalContextView } from '../herdr/herdr-approval-context.tsx'
@@ -163,7 +164,7 @@ export function ThreadAskCard({
     (index: number, option: HerdrApprovalOption) => {
       if (submitting) return
       if (option.freeText) {
-        const draftInit = option.label.startsWith('Type something')
+        const draftInit = isFreeTextPlaceholderLabel(option.label)
           ? ''
           : option.label
         setEditingOptionKey(optionStableKey(option, index))

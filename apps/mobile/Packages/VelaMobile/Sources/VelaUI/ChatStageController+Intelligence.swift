@@ -10,13 +10,15 @@ extension ChatStageController {
         terminal: HerdrTerminal,
         isConnected: Bool,
         isWorking: Bool,
+        isBlocked: Bool? = nil,
         turns: [CanonicalTurn]
     ) -> String {
         let lastTurn = turns.last
         let hasAssistantTurn =
             lastTurn?.message.role == .assistant
             && !(lastTurn?.message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let eligible = isConnected && terminal.isLive && !isWorking && !terminal.isBlocked && hasAssistantTurn
+        let blocked = isBlocked ?? terminal.isBlocked
+        let eligible = isConnected && terminal.isLive && !isWorking && !blocked && hasAssistantTurn
         let lastId = lastTurn?.id ?? ""
         return "\(terminal.address)::\(eligible ? 1 : 0)::\(terminal.turn)::\(terminal.statusMs ?? 0)::\(turns.count)::\(lastId)"
     }
@@ -38,7 +40,7 @@ extension ChatStageController {
         isWorking: Bool,
         turns: [CanonicalTurn]
     ) -> [String] {
-        guard terminal.isLive, !isWorking, !terminal.isBlocked else { return [] }
+        guard terminal.isLive, !isWorking, !isEffectivelyBlocked(terminal: terminal) else { return [] }
         guard let last = turns.last,
             last.message.role == .assistant,
             !last.message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -96,8 +98,8 @@ extension ChatStageController {
         let generation = beginOperation(for: address, session: session)
         let lastTurn = mergedTurns.last
         guard terminal.isLive,
-            terminal.status?.state != "working",
-            !terminal.isBlocked,
+            !isEffectivelyWorking(terminal: terminal),
+            !isEffectivelyBlocked(terminal: terminal),
             let lastTurn,
             lastTurn.message.role == .assistant,
             !lastTurn.message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

@@ -471,4 +471,209 @@ struct HerdrParityWaveTests {
         let agyHint = VelaL10n.rewindModeSubtitle(.conversation, available: false, agent: "agy", locale: Locale(identifier: "en"))
         #expect(agyHint.contains("Git repository"))
     }
+
+    @Test("Slice 1 (G1, G2, G10): ChatBusy arbitration, empty approval guard, Write-in placeholder detection, and [150,350,700,1500]ms follow-up identity")
+    @MainActor
+    func slice1ApprovalArbitrationWriteInAndFollowUp() {
+        // G2: Write-in... / Write-in… / Write-in reply* recognized as free-text placeholders
+        for label in ["Write-in...", "Write-in…", "Write-in reply", "Write-in reply..."] {
+            #expect(HerdrApprovalHelpers.isAgyWriteInLabel(label))
+            #expect(HerdrApprovalHelpers.isFreeTextPlaceholderLabel(label))
+        }
+        #expect(HerdrApprovalHelpers.isFreeTextPlaceholderLabel("Type something."))
+        #expect(!HerdrApprovalHelpers.isFreeTextPlaceholderLabel("Custom answer"))
+
+        // G10: Multi-question follow-up poll delays and same-ask identity
+        #expect(HerdrApprovalHelpers.followUpPollDelaysMs == [150, 350, 700, 1500])
+        let q1Shut = HerdrParsedApproval(
+            kind: .question,
+            mode: .numbered,
+            title: "Question 1/2: Which colour?",
+            screen: "",
+            options: [
+                HerdrApprovalOption(label: "Red", keys: ["1"], number: "1"),
+                HerdrApprovalOption(label: "Write-in...", keys: ["2"], number: "2", freeText: true),
+            ]
+        )
+        let q1Open = HerdrParsedApproval(
+            kind: .question,
+            mode: .numbered,
+            title: "Question 1/2: Which colour?",
+            screen: "",
+            options: [
+                HerdrApprovalOption(label: "Red", keys: ["1"], number: "1"),
+                HerdrApprovalOption(label: "Write-in reply...", keys: ["2"], number: "2", freeText: true),
+            ]
+        )
+        let q2 = HerdrParsedApproval(
+            kind: .question,
+            mode: .numbered,
+            title: "Question 2/2: Which size?",
+            screen: "",
+            options: [
+                HerdrApprovalOption(label: "Small", keys: ["1"], number: "1"),
+                HerdrApprovalOption(label: "Large", keys: ["2"], number: "2"),
+            ]
+        )
+        #expect(HerdrApprovalHelpers.isSameAskPrompt(q1Shut, q1Open))
+        #expect(!HerdrApprovalHelpers.isSameAskPrompt(q1Shut, q2))
+
+        // G1: Empty approval guard
+        let emptyNumbered = HerdrParsedApproval(kind: .permission, mode: .numbered, title: "", screen: "  ", options: [])
+        #expect(HerdrApprovalHelpers.isEmptyApproval(nil))
+        #expect(HerdrApprovalHelpers.isEmptyApproval(emptyNumbered))
+        #expect(!HerdrApprovalHelpers.isEmptyApproval(emptyNumbered, errorMessage: "Screen unreachable"))
+        #expect(!HerdrApprovalHelpers.isEmptyApproval(q1Shut))
+
+        // G1: ChatBusy transcript arbitration
+        let now = Date(timeIntervalSince1970: 1_798_500_000)
+        let fmt = ISO8601DateFormatter()
+        let userRecent = ChatMessage(
+            id: "u1",
+            sessionId: "s1",
+            role: .user,
+            text: "Build project",
+            createdAt: fmt.string(from: now.addingTimeInterval(-5))
+        )
+        let settledTool = ChatMessage(
+            id: "a-settled",
+            blocks: [
+                .text(text: "Running check", index: 0, commentary: true),
+                .tool(id: "t1", index: 1),
+            ],
+            sessionId: "s1",
+            role: .assistant,
+            text: "Running check",
+            createdAt: fmt.string(from: now.addingTimeInterval(-2)),
+            tools: [MessageToolCall(id: "t1", name: "Bash", status: .done)]
+        )
+        let pendingTool = ChatMessage(
+            id: "a-pending",
+            blocks: [.tool(id: "t2", index: 0)],
+            sessionId: "s1",
+            role: .assistant,
+            text: "",
+            createdAt: fmt.string(from: now.addingTimeInterval(-2)),
+            tools: [MessageToolCall(id: "t2", name: "Bash", status: .pending)]
+        )
+        let finalAnswer = ChatMessage(
+            id: "a-done",
+            blocks: [.text(text: "1. Done\n2. Verified", index: 0, commentary: false)],
+            sessionId: "s1",
+            role: .assistant,
+            text: "1. Done\n2. Verified",
+            createdAt: fmt.string(from: now.addingTimeInterval(-1))
+        )
+        let slashEcho = ChatMessage(
+            id: "herdr-slash-echo:cost",
+            sessionId: "s1",
+            role: .system,
+            text: "/cost\n\n$0.01",
+            createdAt: fmt.string(from: now)
+        )
+        let staleUser = ChatMessage(
+            id: "u-old",
+            sessionId: "s1",
+            role: .user,
+            text: "Old",
+            createdAt: fmt.string(from: now.addingTimeInterval(-660))
+        )
+
+        #expect(HerdrApprovalHelpers.isChatBusy(messages: [userRecent], now: now))
+        #expect(HerdrApprovalHelpers.isChatBusy(messages: [userRecent, settledTool], now: now))
+        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [userRecent, pendingTool], now: now))
+        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [userRecent, pendingTool, slashEcho], now: now))
+        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [userRecent, finalAnswer], now: now))
+        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [staleUser], now: now))
+
+        // G1: boxShows + ChatBusy + screenAsk + sendRefusedBlocked arbitration
+        let blockedAgy = HerdrTerminal(
+            address: "t1md",
+            engine: "agy",
+            title: "cicd",
+            state: "live",
+            turn: 114,
+            status: HerdrStatus(state: "blocked", app: "agy"),
+            statusMs: 9_000
+        )
+        let checkedKey = HerdrApprovalHelpers.blockedObservationKey(for: blockedAgy)
+
+        // When getApproval settled to nil (`boxShows == true`), effective blocked is false!
+        #expect(
+            !HerdrApprovalHelpers.isEffectivelyBlocked(
+                terminal: blockedAgy,
+                approvalSnapshot: nil,
+                approvalCheckedKey: checkedKey,
+                now: now
+            )
+        )
+        #expect(
+            !HerdrApprovalHelpers.isEffectivelyWorking(
+                terminal: blockedAgy,
+                approvalSnapshot: nil,
+                approvalCheckedKey: checkedKey,
+                now: now
+            )
+        )
+
+        // When recent user message is <10m old (`ChatBusy == true`) and no screenAsk, effective working is true and blocked is false!
+        #expect(
+            !HerdrApprovalHelpers.isEffectivelyBlocked(
+                terminal: blockedAgy,
+                approvalSnapshot: nil,
+                approvalCheckedKey: nil,
+                messages: [userRecent],
+                now: now
+            )
+        )
+        #expect(
+            HerdrApprovalHelpers.isEffectivelyWorking(
+                terminal: blockedAgy,
+                approvalSnapshot: nil,
+                approvalCheckedKey: nil,
+                messages: [userRecent],
+                now: now
+            )
+        )
+
+        // When screenAsk dialog is present, blocked wins immediately even over ChatBusy!
+        let snap = HerdrApprovalSnapshot(
+            address: "t1md",
+            foregroundPid: 100,
+            turn: 114,
+            statusKind: .question,
+            parsed: q1Shut,
+            observedAtMs: 9_000
+        )
+        #expect(
+            HerdrApprovalHelpers.isEffectivelyBlocked(
+                terminal: blockedAgy,
+                approvalSnapshot: snap,
+                approvalCheckedKey: nil,
+                messages: [userRecent],
+                now: now
+            )
+        )
+        #expect(
+            !HerdrApprovalHelpers.isEffectivelyWorking(
+                terminal: blockedAgy,
+                approvalSnapshot: snap,
+                approvalCheckedKey: nil,
+                messages: [userRecent],
+                now: now
+            )
+        )
+
+        // When send was refused with `is blocked`, blocked wins immediately even if snapshot is nil!
+        #expect(HerdrApprovalHelpers.isBlockedSendRefusal("t1md is blocked (permission)"))
+        #expect(
+            HerdrApprovalHelpers.isEffectivelyBlocked(
+                terminal: blockedAgy,
+                approvalSnapshot: nil,
+                approvalCheckedKey: checkedKey,
+                sendRefusedBlocked: true,
+                now: now
+            )
+        )
+    }
 }

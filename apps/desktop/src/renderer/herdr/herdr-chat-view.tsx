@@ -333,10 +333,29 @@ export function HerdrChatView({
     onRefreshInspector: inspectorStatus.refreshStatus,
     setNotice,
   })
+  const terminalQueue = snapshot?.queues?.[terminal.address]
+  const handleConfirmSend = useCallback(
+    () => conversationRef.current?.jumpToBottom(),
+    [],
+  )
+  const approval = useHerdrApprovalSlot({
+    approvalSlot,
+    terminal,
+    isAgent,
+    isGuiChat,
+    isTerminalMode,
+    boundMessages: boundTranscript?.messages,
+    optimisticMessages: optimistic.messages,
+    queue: terminalQueue,
+    setNotice,
+    onExpandTerminal: openInteractiveTerminal,
+    onFocusComposer: focusComposer,
+    onJumpToBottom: handleConfirmSend,
+  })
   const { handleSend: sendRegular, handleSteer } = useHerdrSend({
     address: terminal.address,
     cwd: terminal.cwd,
-    isWorking,
+    isWorking: approval.isWorking,
     enqueueOptimistic: optimistic.enqueue,
     rollbackOptimistic: optimistic.rollback,
     askSideChat: sideChat.ask,
@@ -345,7 +364,7 @@ export function HerdrChatView({
     shouldSkipOptimisticBubble: commands.shouldSkipOptimisticBubble,
     conversationRef,
     setPendingSendCount,
-    setNotice,
+    setNotice: approval.setNoticeWithRefusalCheck,
     openInteractiveTerminal,
     onOpenRewind:
       terminal.machine === null && isLive
@@ -358,11 +377,10 @@ export function HerdrChatView({
   const handleSend: typeof baseHandleSend = useCallback(
     (...args) => {
       clearInterrupted()
-      return baseHandleSend(...args)
+      return baseHandleSend(...args).then(approval.onSendDone)
     },
-    [baseHandleSend, clearInterrupted],
+    [baseHandleSend, clearInterrupted, approval.onSendDone],
   )
-  const terminalQueue = snapshot?.queues?.[terminal.address]
   const queueActions = useHerdrQueueDockActions({
     address: terminal.address,
     queue: terminalQueue,
@@ -374,9 +392,6 @@ export function HerdrChatView({
     focusComposer,
     setNotice,
   })
-  const handleConfirmSend = useCallback(() => {
-    conversationRef.current?.jumpToBottom()
-  }, [])
   const handleStopTurn = useCallback(() => {
     markInterrupted()
     actions.handleStop()
@@ -416,21 +431,10 @@ export function HerdrChatView({
   useHerdrShortcuts({
     enabled: isGuiChat && isLive && !shortcutsDisabled,
     isMac,
-    terminal,
+    terminal: approval.terminal,
     snapshot,
     modelControlRef,
     onNewAgent,
-  })
-  const resolvedApproval = useHerdrApprovalSlot({
-    approvalSlot,
-    terminal,
-    isLive,
-    isAgent,
-    isGuiChat,
-    isTerminalMode,
-    onExpandTerminal: openInteractiveTerminal,
-    onFocusComposer: focusComposer,
-    onApprovalResolved: handleConfirmSend,
   })
 
   const isEmptyLaunch = isHerdrEmptyLaunch({
@@ -441,13 +445,13 @@ export function HerdrChatView({
     transcript: effectiveTranscript,
     optimisticCount: optimistic.messages.length,
     hasLivePreview,
-    hasApproval: Boolean(resolvedApproval),
+    hasApproval: Boolean(approval.node),
     sideChatCount: sideChat.cards.length,
   })
   const isStartingLaunch =
     isEmptyLaunch &&
     effectiveTranscript?.binding.kind === 'pending' &&
-    isWorking
+    approval.isWorking
   const handlePickStarter = useCallback(
     (prompt: string) =>
       void handleSend(
@@ -463,7 +467,7 @@ export function HerdrChatView({
     machine: terminal.machine,
     cwd,
     title,
-    running: isWorking,
+    running: approval.isWorking,
     binding: effectiveTranscript?.binding,
     engine: detectedEngine,
     messages: boundTranscript?.messages ?? [],
@@ -605,7 +609,7 @@ export function HerdrChatView({
                   )}
                 >
                   <HerdrChatStageBody
-                    terminal={terminal}
+                    terminal={approval.terminal}
                     title={title}
                     detectedEngine={detectedEngine}
                     cwd={cwd}
@@ -637,18 +641,16 @@ export function HerdrChatView({
                   />
 
                   {renderedStreamFooter}
-                  {resolvedApproval ? (
-                    <div className={styles.approvalSlot}>
-                      {resolvedApproval}
-                    </div>
+                  {approval.node ? (
+                    <div className={styles.approvalSlot}>{approval.node}</div>
                   ) : null}
                   <HerdrChatComposerDock
-                    terminal={terminal}
+                    terminal={approval.terminal}
                     snapshot={snapshot}
                     title={title}
                     isLive={isLive}
                     isGuiChat={isGuiChat}
-                    isWorking={isWorking}
+                    isWorking={approval.isWorking}
                     isMac={isMac}
                     supportsSideChat={supportsSideChat}
                     queue={terminalQueue}
@@ -684,7 +686,8 @@ export function HerdrChatView({
                     isFreshEmpty={isEmptyLaunch}
                     showSubagents={!isEmptyLaunch && !startupState}
                     showLiveStatus={
-                      (isWorking || Boolean(chatSnap.activeSubagents)) &&
+                      (approval.isWorking ||
+                        Boolean(chatSnap.activeSubagents)) &&
                       !isStartingLaunch &&
                       !startupState
                     }

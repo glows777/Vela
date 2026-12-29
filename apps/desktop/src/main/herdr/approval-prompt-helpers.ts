@@ -24,7 +24,8 @@ const AGY_SUBAGENT_KEYS_RE = /^ctrl\+k approve\b.*\balt\+j manage\b/i
 export const AGY_RULE_ONLY_RE = /^[─━═]{3,}$/
 
 const HC_OPEN_RE = /<hc(\s[^>]*)?>/
-const AGY_TASK_RE = /^[●○◉◌•]\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s/
+const AGY_TASK_RE =
+  /^(?:[●○◉◌•](?:\s|\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s)|[↑↓]\s+\d+\s+more\b)/u
 const AGY_FOOTER_RE = /^(?:\? for shortcuts|Press up to edit queued messages)\b/
 const PROMPT_QUEUE_SUFFIX_RE = /^(.+?)(\s+)(\d+)\s+of\s+(\d+)$/
 const INDENTED_3_RE = /^ {3}/
@@ -271,7 +272,7 @@ export function underInputBox(lines: readonly string[], h: number): boolean {
   }
   for (let panels = 0; bottom >= 0 && panels < 3; panels++) {
     let top = -1
-    for (let i = bottom - 1; i >= 0 && bottom - i <= 10; i--) {
+    for (let i = bottom - 1; i >= 0 && bottom - i <= 16; i--) {
       if (isRule(trimFrame(lines[i]!))) {
         top = i
         break

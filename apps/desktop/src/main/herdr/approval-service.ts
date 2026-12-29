@@ -14,12 +14,21 @@ import type {
   HerdrResolveApprovalResult,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import {
+  isAgyWriteInLabel,
+  isFreeTextPlaceholderLabel,
+  isWriteInOpenLabel,
+} from '../../shared/herdr-approval-scroll.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { stripAnsi } from './ansi.ts'
 import {
+  encodeApprovalKeysToBytes,
   engineOfTerminal,
+  isAgySubagentDenyChord,
+  isWriteInOpenOnScreen,
   parseLiveScreenPrompt,
+  sanitizeInlineApprovalText,
 } from './approval-live-screen.ts'
-import { AGY_SUBAGENT_DENY_KEYS } from './approval-parser.ts'
 import {
   decodePromptKey,
   encodePromptKey,
@@ -49,66 +58,22 @@ export type GetHerdrApprovalOptions = {
 export type ResolveHerdrApprovalOptions = {
   /** Pause between multi-step key chords (e.g. `alt+j` -> settle -> `2` -> `esc`). */
   stepSettleMs?: number
+  /** Poll interval while waiting for Antigravity's `"Write-in reply"` input field to open. */
+  writeInPollMs?: number
+  /** Maximum polls while waiting for Antigravity's `"Write-in reply"` input field to open. */
+  writeInMaxPolls?: number
   sleep?: (ms: number) => Promise<void>
   readPendingCalls?: (address: string) => Promise<PendingApprovalToolCall[]>
 }
 
 const AGY_SUBAGENT_STEP_SETTLE_MS = 700
-// biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes before raw PTY write
-const INLINE_TEXT_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]+/g
+const AGY_WRITE_IN_POLL_MS = 150
+const AGY_WRITE_IN_MAX_POLLS = 12
 
-function sanitizeInlineApprovalText(raw: string): string {
-  return raw
-    .replace(/\r\n|\r|\n|\t/g, ' ')
-    .replace(INLINE_TEXT_CONTROL_RE, '')
-    .trim()
-}
+export { encodeApprovalKeysToBytes }
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
-
-function isAgySubagentDenyChord(keys: readonly string[]): boolean {
-  return (
-    keys.length === AGY_SUBAGENT_DENY_KEYS.length &&
-    keys.every((key, idx) => key.toLowerCase() === AGY_SUBAGENT_DENY_KEYS[idx])
-  )
-}
-
-const NAMED_KEY_BYTES: Readonly<Record<string, number>> = {
-  enter: 0x0d,
-  return: 0x0d,
-  esc: 0x1b,
-  escape: 0x1b,
-  tab: 0x09,
-  space: 0x20,
-}
-
-/**
- * Map a key sequence into raw PTY bytes for framed `AUTOMATIC_INPUT` (kind 6).
- * Returns `null` if any key requires terminal.keys translation (e.g. arrows or modifiers).
- */
-export function encodeApprovalKeysToBytes(
-  keys: readonly string[],
-): Uint8Array | null {
-  if (keys.length === 0) return null
-  const out: number[] = []
-  for (const key of keys) {
-    const lower = key.toLowerCase()
-    if (Object.hasOwn(NAMED_KEY_BYTES, lower)) {
-      out.push(NAMED_KEY_BYTES[lower]!)
-      continue
-    }
-    if (key.length === 1) {
-      const code = key.charCodeAt(0)
-      if (code >= 0x20 && code <= 0x7e) {
-        out.push(code)
-        continue
-      }
-    }
-    return null
-  }
-  return new Uint8Array(out)
-}
 
 function staleReasonOf(
   live: HerdrTerminal,
@@ -600,9 +565,91 @@ export async function resolveHerdrApproval(
         expectedPrompt,
         input.action.optionIndex,
         async ({ prompt, idx, option }) => {
+          if (isAgyWriteInLabel(option.label)) {
+            if (!isWriteInOpenLabel(option.label)) {
+              const moved = await moveToOptionAndPress(
+                client,
+                live,
+                input,
+                prompt,
+                idx,
+                'enter',
+                options,
+              )
+              if (moved) {
+                if (!moved.ok) return moved
+              } else if (option.number) {
+                const selected = await dispatchKeysToTerminal(
+                  client,
+                  live,
+                  input,
+                  [option.number],
+                  options,
+                )
+                if (!selected.ok) return selected
+              } else {
+                return { ok: false, stale: true, reason: 'cursor_unknown' }
+              }
+
+              const sleep = options?.sleep ?? defaultSleep
+              const pollMs = Math.max(
+                0,
+                options?.writeInPollMs ?? AGY_WRITE_IN_POLL_MS,
+              )
+              const maxPolls = Math.max(
+                1,
+                options?.writeInMaxPolls ?? AGY_WRITE_IN_MAX_POLLS,
+              )
+              let opened = false
+              for (let poll = 0; poll < maxPolls; poll++) {
+                if (pollMs > 0) await sleep(pollMs)
+                let nextScreen: string
+                try {
+                  const read = await client.readScreen(input.terminal)
+                  nextScreen = read.text
+                } catch {
+                  return {
+                    ok: false,
+                    stale: false,
+                    reason: 'screen_unreachable',
+                  }
+                }
+                if (isWriteInOpenOnScreen(nextScreen)) {
+                  opened = true
+                  break
+                }
+              }
+              if (!opened) {
+                return {
+                  ok: false,
+                  stale: false,
+                  reason: getMainTranslator()(
+                    'main.herdr.approval.writeInShut',
+                  ),
+                }
+              }
+            }
+
+            const written = await writeRawTextAndOptionalEnter(
+              client,
+              live,
+              input,
+              words,
+              false,
+            )
+            if (!written.ok || prompt.submit) return written
+            return dispatchKeysToTerminal(
+              client,
+              live,
+              input,
+              ['enter'],
+              options,
+            )
+          }
+
           const steps = stepsToRow(prompt, rowOfApprovalOption(prompt, idx))
           if (steps !== null) {
-            const eraseCount = option.label.startsWith('Type something')
+            const eraseCount = isFreeTextPlaceholderLabel(option.label)
               ? 0
               : [...option.label].length
             const navKeys = [

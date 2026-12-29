@@ -18,6 +18,7 @@
   "main.herdr.approval.needsAnswer": "Agent 需要你的回复",
   "main.herdr.approval.no": "否",
   "main.herdr.approval.required": "需要审批",
+  "main.herdr.approval.writeInShut": "自定义输入栏未能打开，未发送你的回复。",
   "main.herdr.approval.yes": "是",
   "main.herdr.branch.cancelled": "Vela 会话分叉已取消或未返回会话 ID。",
   "main.herdr.branch.cannotReopen": "{agent} 无法在新的分支标签页中重新打开。",
