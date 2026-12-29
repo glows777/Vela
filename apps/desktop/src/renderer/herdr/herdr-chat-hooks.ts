@@ -49,6 +49,7 @@ import {
 } from './herdr-attachment-chips.tsx'
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
+import { readHerdrTerminalStatusState } from './herdr-store.ts'
 import { detectHerdrUsageLimit } from './herdr-usage-limit.tsx'
 import { tryInterceptHerdrRewindSlash } from './use-herdr-commands.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
@@ -451,7 +452,13 @@ export function useHerdrQueueDockActions({
       const targetAddress = address
       setNotice(null)
       const items = queueRef.current?.items ?? []
-      const target = id ? items.find((item) => item.id === id) : items[0]
+      const isWorking =
+        readHerdrTerminalStatusState(targetAddress) === 'working'
+      const target = id
+        ? items.find((item) => item.id === id)
+        : isWorking
+          ? items[0]
+          : (items.find((item) => !item.native) ?? items[0])
       const optimisticAttachments: HerdrMessageAttachment[] =
         target?.attachments.map((att) => ({
           name: att.name,
@@ -535,7 +542,10 @@ export function useHerdrQueueDockActions({
                 { prepend: true },
               )
             }
-            if (activeAddressRef.current === targetAddress) focusComposer()
+            if (activeAddressRef.current === targetAddress) {
+              if (taken.warning) setNotice(taken.warning)
+              focusComposer()
+            }
           })
           .catch((cause) => {
             if (activeAddressRef.current === targetAddress) {

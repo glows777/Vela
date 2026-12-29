@@ -235,6 +235,7 @@ function resolveAgyQueuedText(
   rawRow: string,
   asked: readonly string[],
   used: boolean[],
+  absorbed: readonly string[],
 ): { text: string; whole: boolean } {
   const row = rawRow.startsWith(PLAIN_MARK) ? rawRow.slice(1) : rawRow
   const cut = row.endsWith('...')
@@ -243,19 +244,32 @@ function resolveAgyQueuedText(
     if (used[i]) continue
     const candidate = stripLeadingPlainMark(asked[i]!)
     const all = collapseWords(candidate)
-    if (
-      all === start ||
-      all === row ||
-      (cut && start !== '' && all.startsWith(start))
-    ) {
+    if (all === start || all === row) {
       used[i] = true
       return { text: candidate, whole: true }
     }
   }
-  if (cut) {
+  if (!cut) return { text: row, whole: true }
+  // A truncated row only restores when exactly one distinct remembered prompt
+  // still fits it; prompts already absorbed into the chat above the box are not
+  // waiting. Anything ambiguous stays uneditable instead of guessing old text.
+  const matches: number[] = []
+  for (let i = 0; i < asked.length; i++) {
+    if (used[i] || start === '') continue
+    const candidate = stripLeadingPlainMark(asked[i]!)
+    if (!collapseWords(candidate).startsWith(start)) continue
+    if (countAgyTakenIn(absorbed, candidate).count > 0) continue
+    matches.push(i)
+  }
+  const distinct = new Set(
+    matches.map((i) => collapseWords(stripLeadingPlainMark(asked[i]!))),
+  )
+  const pick = matches.at(-1)
+  if (distinct.size !== 1 || pick === undefined) {
     return { text: `${start.trimEnd()}…`, whole: false }
   }
-  return { text: row, whole: true }
+  used[pick] = true
+  return { text: stripLeadingPlainMark(asked[pick]!), whole: true }
 }
 
 /**
@@ -319,6 +333,7 @@ export function parseAgyQueuedOn(
     }
   }
 
+  const absorbed = lines.slice(0, top)
   const used = new Array<boolean>(asked.length).fill(false)
   const items: NativeQueuedMessage[] = []
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -334,7 +349,7 @@ export function parseAgyQueuedOn(
         }
       }
     }
-    const { text, whole } = resolveAgyQueuedText(row, asked, used)
+    const { text, whole } = resolveAgyQueuedText(row, asked, used, absorbed)
     if (!whole || text.startsWith('<hc')) {
       editable = false
     }

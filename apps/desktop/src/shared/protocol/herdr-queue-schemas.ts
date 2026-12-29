@@ -62,6 +62,7 @@ export const HerdrTakenQueuedItemSchema = z
     text: z.string(),
     createdAt: z.number().int(),
     attachments: z.array(HerdrQueueAttachmentInputSchema),
+    warning: z.string().optional(),
   })
   .meta({ id: 'HerdrTakenQueuedItem' })
 

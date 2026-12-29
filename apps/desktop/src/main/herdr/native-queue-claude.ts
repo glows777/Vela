@@ -50,7 +50,7 @@ const CLAUDE_IMAGE_MARK_RE = /\[Image #\d+\]/g
 const IMAGE_PATH_TOKEN_RE =
   /"[^"\n]+\.(?:png|jpe?g|gif|webp|heic|heif)"|'[^'\n]+\.(?:png|jpe?g|gif|webp|heic|heif)'|\S+\.(?:png|jpe?g|gif|webp|heic|heif)/gi
 
-export type ClaudeWithdrawnMessage = {
+type ClaudeWithdrawnMessage = {
   id: string
   text: string
   raw: string
@@ -63,11 +63,24 @@ type ClaudeQueueEntry = {
   human: boolean
 }
 
+/**
+ * `activeTotal` counts every entry still queued (human and non-human), so a take can
+ * tell a partially flushed `popAll` batch apart from a fully withdrawn queue.
+ */
+export type ClaudeQueueReplay = {
+  waiting: NativeQueuedMessage[]
+  withdrawn: ClaudeWithdrawnMessage[]
+  activeTotal: number
+}
+
+const EMPTY_CLAUDE_QUEUE: ClaudeQueueReplay = {
+  waiting: [],
+  withdrawn: [],
+  activeTotal: 0,
+}
+
 export type ClaudeTakeQueueIO = BaseTakeQueueIO & {
-  readQueue(): Promise<{
-    waiting: NativeQueuedMessage[]
-    withdrawn: ClaudeWithdrawnMessage[]
-  }>
+  readQueue(): Promise<ClaudeQueueReplay>
 }
 
 function stripSystemReminders(text: string): string {
@@ -128,17 +141,14 @@ function toQueuedMessage(entry: ClaudeQueueEntry): NativeQueuedMessage {
 export function replayClaudeQueue(
   jsonlTail: string,
   options?: { requireTrailingNewline?: boolean },
-): {
-  waiting: NativeQueuedMessage[]
-  withdrawn: ClaudeWithdrawnMessage[]
-} {
+): ClaudeQueueReplay {
   if (!jsonlTail?.includes('"queue-operation"')) {
-    return { waiting: [], withdrawn: [] }
+    return { ...EMPTY_CLAUDE_QUEUE }
   }
   let source = jsonlTail
   if (options?.requireTrailingNewline && !source.endsWith('\n')) {
     const lastNl = source.lastIndexOf('\n')
-    if (lastNl < 0) return { waiting: [], withdrawn: [] }
+    if (lastNl < 0) return { ...EMPTY_CLAUDE_QUEUE }
     source = source.slice(0, lastNl + 1)
   }
 
@@ -209,7 +219,7 @@ export function replayClaudeQueue(
     raw: entry.content,
     human: entry.human,
   }))
-  return { waiting, withdrawn }
+  return { waiting, withdrawn, activeTotal: queue.length }
 }
 
 function flatWords(value: string): string {
@@ -272,10 +282,7 @@ export async function readBoundClaudeSessionQueue(params: {
   machine: string | null
   homeDir: string
   fileRead?: HerdrClient['fileRead']
-}): Promise<{
-  waiting: NativeQueuedMessage[]
-  withdrawn: ClaudeWithdrawnMessage[]
-} | null> {
+}): Promise<ClaudeQueueReplay | null> {
   const { binding, machine, homeDir, fileRead } = params
   if (binding?.kind !== 'file' || binding.engine !== 'claude') {
     return null
@@ -305,7 +312,7 @@ export async function readBoundClaudeSessionQueue(params: {
     offset: 1,
     limit: 1,
   }).catch(() => null)
-  if (!probe || probe.lines <= 0) return { waiting: [], withdrawn: [] }
+  if (!probe || probe.lines <= 0) return { ...EMPTY_CLAUDE_QUEUE }
   const start = Math.max(1, probe.lines - CLAUDE_REMOTE_TAIL_LINES + 1)
   const page = await fileRead({
     on: machine,
@@ -376,10 +383,7 @@ export async function takeClaudeNativeQueue(
     waited += NATIVE_QUEUE_TAKE_STEP_MS
   ) {
     await sleep(NATIVE_QUEUE_TAKE_STEP_MS)
-    let latest: {
-      waiting: NativeQueuedMessage[]
-      withdrawn: ClaudeWithdrawnMessage[]
-    }
+    let latest: ClaudeQueueReplay
     try {
       latest = await io.readQueue()
     } catch {
@@ -396,7 +400,9 @@ export async function takeClaudeNativeQueue(
         back.push(item)
       }
     }
-    if (back.length > 0 || waiting.length === 0) break
+    // `↑` writes one `popAll` line per queued entry; wait until all queued
+    // entries (human + non-human) have flushed so a partial batch is never lost.
+    if (latest.activeTotal === 0) break
   }
 
   if (back.length === 0 && waiting.length === 0) {

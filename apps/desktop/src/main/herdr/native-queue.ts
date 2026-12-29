@@ -31,6 +31,7 @@ import {
   type HerdrNativeQueueClient,
   isNativeQueueItemId,
   localizedNativeQueueMessages,
+  localizedNoteRedeliveryWarning,
   PromptGate,
   resolveNativeEngine,
   restoreUploadedAttachmentsFromMessages,
@@ -48,12 +49,20 @@ const NATIVE_QUEUE_ACTIVE_POLL_MS = 900
 const NATIVE_QUEUE_SEEN_TTL_MS = 60_000
 const WITHDRAWN_SUPPRESS_TTL_MS = 5_000
 
-export type HerdrNativeQueueControllerOptions = {
-  client: HerdrNativeQueueClient
+/** Transcript binding lookups used to locate Claude Code's JSONL session file. */
+export type HerdrNativeQueueBindings = {
   resolveActiveBinding?: (
     address: string,
   ) => Promise<{ binding: SessionBinding } | null>
   getCachedBinding?: (address: string) => SessionBinding | null
+}
+
+/** Withdrawn non-human notes awaiting redelivery after a failed re-send (per terminal). */
+const MAX_PENDING_NOTES = 8
+
+export type HerdrNativeQueueControllerOptions = {
+  client: HerdrNativeQueueClient
+  bindings?: HerdrNativeQueueBindings
   notifySent?: (address: string) => void
   onChanged: () => void
   homeDir?: string
@@ -76,10 +85,7 @@ export class HerdrNativeQueueController {
   readonly asked = new AskedRingBuffer()
 
   private readonly client: HerdrNativeQueueClient
-  private readonly resolveActiveBinding?: (
-    address: string,
-  ) => Promise<{ binding: SessionBinding } | null>
-  private readonly getCachedBinding?: (address: string) => SessionBinding | null
+  private readonly bindings: HerdrNativeQueueBindings
   private readonly notifySent?: (address: string) => void
   private readonly onChanged: () => void
   private readonly homeDir: string
@@ -92,6 +98,8 @@ export class HerdrNativeQueueController {
   private readonly lastPolledAt = new Map<string, number>()
   private readonly polling = new Set<string>()
   private readonly suppressedClaudeIds = new Map<string, Map<string, number>>()
+  private readonly pendingNotes = new Map<string, string[]>()
+  private readonly retryingNotes = new Set<string>()
   private pollTimer: ReturnType<typeof setTimeout> | undefined
   private readonly nudgeTimers = new Set<ReturnType<typeof setTimeout>>()
   private paused = false
@@ -99,8 +107,7 @@ export class HerdrNativeQueueController {
 
   constructor(options: HerdrNativeQueueControllerOptions) {
     this.client = options.client
-    this.resolveActiveBinding = options.resolveActiveBinding
-    this.getCachedBinding = options.getCachedBinding
+    this.bindings = options.bindings ?? {}
     this.notifySent = options.notifySent
     this.onChanged = options.onChanged
     this.homeDir = options.homeDir ?? homedir()
@@ -171,6 +178,7 @@ export class HerdrNativeQueueController {
       if (had) this.onChanged()
       return
     }
+    this.retryPendingNotes(snapshot)
 
     const byAddress = new Map<string, HerdrTerminal>()
     for (const terminal of snapshot.terminals) {
@@ -333,7 +341,7 @@ export class HerdrNativeQueueController {
                 homeDir: this.homeDir,
                 fileRead: this.client.fileRead,
               })
-              return res ?? { waiting: [], withdrawn: [] }
+              return res ?? { waiting: [], withdrawn: [], activeTotal: 0 }
             },
           },
           asked,
@@ -347,19 +355,10 @@ export class HerdrNativeQueueController {
       done()
     }
 
-    for (const note of notes) {
-      try {
-        await this.withPromptSend(address, note, async () => {
-          await deliverTerminalPrompt(this.client, address, note, {
-            terminal: live,
-            skipEnsureSubmitted: live.status?.state === 'working',
-          })
-          this.notifySent?.(address)
-        })
-      } catch {
-        // Non-fatal: human messages are already safely withdrawn for Composer.
-      }
-    }
+    // Notes withdrawn alongside human prompts must reach the agent again; keep
+    // failures for retry on later snapshots and tell the user instead of dropping them.
+    const failedNotes = await this.redeliverNotes(address, notes)
+    if (failedNotes.length > 0) this.holdPendingNotes(address, failedNotes)
 
     if (words.length === 0) {
       throw new HerdrNativeQueueError('queue_kept', messages.queue_kept)
@@ -379,6 +378,9 @@ export class HerdrNativeQueueController {
       text: restored.text,
       createdAt: this.now(),
       attachments: restored.attachments,
+      ...(failedNotes.length > 0
+        ? { warning: localizedNoteRedeliveryWarning() }
+        : {}),
     }
   }
 
@@ -386,7 +388,65 @@ export class HerdrNativeQueueController {
     this.asked.forget(address)
     this.lastPolledAt.delete(address)
     this.suppressedClaudeIds.delete(address)
+    this.pendingNotes.delete(address)
     if (this.seen.delete(address)) this.onChanged()
+  }
+
+  private async redeliverNotes(
+    address: string,
+    notes: readonly string[],
+  ): Promise<string[]> {
+    const failed: string[] = []
+    for (const note of notes) {
+      try {
+        const live = await readLiveHerdrTerminal(this.client, address)
+        if (live?.state !== 'live' || live.status?.state === 'blocked') {
+          throw new Error('Terminal cannot accept notes right now')
+        }
+        await this.withPromptSend(address, note, async () => {
+          await deliverTerminalPrompt(this.client, address, note, {
+            terminal: live,
+            skipEnsureSubmitted: live.status?.state === 'working',
+          })
+          this.notifySent?.(address)
+        })
+      } catch {
+        failed.push(note)
+      }
+    }
+    return failed
+  }
+
+  private holdPendingNotes(address: string, notes: readonly string[]): void {
+    const list = [...(this.pendingNotes.get(address) ?? []), ...notes]
+    this.pendingNotes.set(address, list.slice(-MAX_PENDING_NOTES))
+  }
+
+  private retryPendingNotes(snapshot: HerdrSnapshot): void {
+    for (const [address, notes] of [...this.pendingNotes]) {
+      if (this.retryingNotes.has(address)) continue
+      const terminal = snapshot.terminals.find((t) => t.address === address)
+      if (terminal?.state !== 'live') {
+        this.pendingNotes.delete(address)
+        continue
+      }
+      if (
+        terminal.status?.state === 'blocked' ||
+        snapshot.sleeping?.[address] ||
+        snapshot.disconnected?.[address]
+      ) {
+        continue
+      }
+      this.pendingNotes.delete(address)
+      this.retryingNotes.add(address)
+      void this.redeliverNotes(address, notes)
+        .then((failed) => {
+          if (failed.length > 0 && !this.disposed) {
+            this.holdPendingNotes(address, failed)
+          }
+        })
+        .finally(() => this.retryingNotes.delete(address))
+    }
   }
 
   dispose(): void {
@@ -397,6 +457,7 @@ export class HerdrNativeQueueController {
     this.lastPolledAt.clear()
     this.polling.clear()
     this.suppressedClaudeIds.clear()
+    this.pendingNotes.clear()
     this.asked.clear()
     this.gate.clear()
   }
@@ -465,7 +526,9 @@ export class HerdrNativeQueueController {
 
   private canPollEngine(engine: 'agy' | 'claude'): boolean {
     if (engine === 'agy') return Boolean(this.client.readScreen)
-    return Boolean(this.resolveActiveBinding || this.getCachedBinding)
+    return Boolean(
+      this.bindings.resolveActiveBinding || this.bindings.getCachedBinding,
+    )
   }
 
   private shouldPollTerminal(
@@ -525,9 +588,9 @@ export class HerdrNativeQueueController {
   private async resolveClaudeBinding(
     address: string,
   ): Promise<SessionBinding | null> {
-    const cached = this.getCachedBinding?.(address)
+    const cached = this.bindings.getCachedBinding?.(address)
     if (cached?.kind === 'file' && cached.engine === 'claude') return cached
-    const resolved = await this.resolveActiveBinding?.(address)
+    const resolved = await this.bindings.resolveActiveBinding?.(address)
     const binding = resolved?.binding
     return binding?.kind === 'file' && binding.engine === 'claude'
       ? binding

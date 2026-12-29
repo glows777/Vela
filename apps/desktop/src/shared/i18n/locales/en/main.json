@@ -60,6 +60,7 @@
   "main.herdr.queue.alreadyTaken": "The agent has already absorbed this message, so it can no longer be edited.",
   "main.herdr.queue.cannotReadWhole": "Waiting messages cannot be edited because one is truncated or from another terminal.",
   "main.herdr.queue.cliDraftBlocksSendNow": "Clear the unfinished draft in the terminal input box before sending queued messages immediately.",
+  "main.herdr.queue.noteRedeliveryPending": "A background note withdrawn with your message could not be re-sent yet; Vela will retry it automatically.",
   "main.herdr.queue.notReturned": "The agent did not return the queued message for editing.",
   "main.herdr.queue.takeUnsupported": "This agent does not support withdrawing its native queue.",
   "main.herdr.queue.terminalImageWouldBeLost": "A waiting message contains an image pasted in the terminal that would be lost.",

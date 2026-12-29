@@ -42,6 +42,7 @@ export type HerdrTakenQueuedItem = {
   text: string
   createdAt: number
   attachments: HerdrQueueAttachmentInput[]
+  warning?: string
 }
 
 export type HerdrTerminalQueueState = {

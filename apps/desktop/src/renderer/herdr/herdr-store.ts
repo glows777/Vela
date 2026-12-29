@@ -153,6 +153,13 @@ export function useHerdrReady(): boolean {
   )
 }
 
+export function readHerdrTerminalStatusState(
+  address: string,
+): string | undefined {
+  return currentState.snapshot.terminals.find((t) => t.address === address)
+    ?.status?.state
+}
+
 export function setHerdrSnapshotForTest(
   snapshot: HerdrSnapshot,
   ready = true,

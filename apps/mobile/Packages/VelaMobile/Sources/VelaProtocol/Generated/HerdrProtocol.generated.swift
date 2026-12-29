@@ -4215,17 +4215,20 @@ public extension GeneratedProtocol {
         public var text: String
         public var createdAt: Int64
         public var attachments: [HerdrQueueAttachmentInput]
+        public var warning: String?
 
         public init(
             id: String,
             text: String,
             createdAt: Int64,
-            attachments: [HerdrQueueAttachmentInput]
+            attachments: [HerdrQueueAttachmentInput],
+            warning: String? = nil
         ) {
             self.id = id
             self.text = text
             self.createdAt = createdAt
             self.attachments = attachments
+            self.warning = warning
         }
     }
 

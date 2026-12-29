@@ -89,6 +89,14 @@ export function localizedNativeQueueMessages(): Record<
   }
 }
 
+export function localizedNoteRedeliveryWarning(): string {
+  try {
+    return getMainTranslator()('main.herdr.queue.noteRedeliveryPending')
+  } catch {
+    return 'A background note withdrawn with your message could not be re-sent yet; Vela will retry it automatically.'
+  }
+}
+
 export function resolveNativeEngine(
   terminal: HerdrTerminal | undefined,
 ): 'agy' | 'claude' | null {

@@ -28,6 +28,7 @@ import { HerdrAgyStatusArbitrator } from './chat-busy.ts'
 import type { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
+import { deliverTerminalPrompt } from './commands.ts'
 import { HerdrDisconnectedService } from './disconnected-service.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import {
@@ -42,6 +43,7 @@ import { runWithPtyReclamation } from './pty-headroom.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { resumeHerdrTerminal } from './resume-terminal.ts'
 import { HerdrRewindService } from './rewind.ts'
+import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
 import {
   HerdrSleepService,
   type HerdrSleepServiceOptions,
@@ -52,6 +54,10 @@ import type {
   HerdrTranscriptService,
   VelaMessagesFetcher,
 } from './transcript-service.ts'
+import {
+  HerdrTransportRetryService,
+  type TransportRetryDeps,
+} from './transport-retry.ts'
 import {
   applyManagedDirectoryTrustToArgv,
   type ManagedTrustPolicy,
@@ -96,6 +102,7 @@ export function createHerdrLifecycleServices(params: {
       | 'killProcessGroup'
     >
   >
+  retryOptions?: Partial<Pick<TransportRetryDeps, 'delaysMs' | 'retryPrompt'>>
   userDataDir?: string
   homeDir?: string
   transcriptHomeDir?: string
@@ -112,6 +119,7 @@ export function createHerdrLifecycleServices(params: {
   permissionService: HerdrPermissionService
   rewindService: HerdrRewindService
   branchService: ReturnType<typeof createHerdrBranchService>
+  transportRetryService: HerdrTransportRetryService
   withPtyReclamation: <T>(action: () => Promise<T>) => Promise<T>
   launchTerminalWithReclamation: (
     input: HerdrRunInput,
@@ -140,6 +148,7 @@ export function createHerdrLifecycleServices(params: {
     onNavigateTerminal,
     getNotificationLocale,
     sleepOptions,
+    retryOptions,
     userDataDir,
     homeDir,
     transcriptHomeDir,
@@ -258,6 +267,14 @@ export function createHerdrLifecycleServices(params: {
       )
       return res.resumed ? res.terminal.address : null
     },
+    deliverPrompt: async (address, text) => {
+      const wireText = shouldCloseMentionForAddress(client, address)
+        ? closeMention(text)
+        : text
+      await queueService.withPromptSend(address, wireText, () =>
+        deliverTerminalPrompt(client, address, wireText),
+      )
+    },
     notifySent,
     onSnoozed,
   })
@@ -336,6 +353,21 @@ export function createHerdrLifecycleServices(params: {
     pollMs: sleepOptions?.pollMs,
   })
 
+  const transportRetryService = new HerdrTransportRetryService({
+    getSnapshot: () => client.getSnapshot(),
+    setTransportRetries: (next) => client.setTransportRetries(next),
+    isEnabled: () => getSettings().autoRetryTransport !== false,
+    readLatestAssistantText,
+    deliverRetryPrompt: async (address, prompt) => {
+      const target = await sleepService.ensureAwakeForSend(address)
+      await queueService.withPromptSend(target, prompt, () =>
+        deliverTerminalPrompt(client, target, prompt),
+      )
+      notifySent(target)
+    },
+    ...retryOptions,
+  })
+
   return {
     sleepService,
     ongoingService,
@@ -346,6 +378,7 @@ export function createHerdrLifecycleServices(params: {
     permissionService,
     rewindService,
     branchService,
+    transportRetryService,
     withPtyReclamation,
     launchTerminalWithReclamation,
     handleRelaunched,

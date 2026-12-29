@@ -31,10 +31,10 @@ import {
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import {
+  type HerdrNativeQueueBindings,
   HerdrNativeQueueController,
   isNativeQueueItemId,
 } from './native-queue.ts'
-import type { SessionBinding } from './parsers/types.ts'
 import {
   type AwaitingTurnGuard,
   buildMergedQueuesSnapshot,
@@ -66,10 +66,7 @@ export type HerdrQueueClient = Pick<
 
 export type HerdrQueueServiceOptions = {
   client: HerdrQueueClient
-  resolveActiveBinding?: (
-    address: string,
-  ) => Promise<{ binding: SessionBinding } | null>
-  getCachedBinding?: (address: string) => SessionBinding | null
+  bindings?: HerdrNativeQueueBindings
   notifySent?: (address: string) => void
   prepareProjectMainSend?: HerdrMainSendDecorator
   homeDir?: string
@@ -135,8 +132,7 @@ export class HerdrQueueService {
     )
     this.nativeQueue = new HerdrNativeQueueController({
       client: this.client,
-      resolveActiveBinding: options.resolveActiveBinding,
-      getCachedBinding: options.getCachedBinding,
+      bindings: options.bindings,
       notifySent: this.notifySent,
       onChanged: () => this.publishQueues(),
       homeDir: options.homeDir,
@@ -283,21 +279,28 @@ export class HerdrQueueService {
       uploadedPaths: [],
     })
     return this.runExclusive(address, async () => {
-      if (
-        isNativeQueueItemId(input.id) ||
-        (input.id === undefined &&
-          !this.locateQueuedItem(address) &&
-          this.nativeQueue.hasNativeItem(address))
-      ) {
+      if (isNativeQueueItemId(input.id)) {
         return this.nativeQueue.sendNativeQueuedNow(address, input.id)
       }
-      if (!this.locateQueuedItem(address, input.id)) return notDispatched()
+      const hasNative = this.nativeQueue.hasNativeItem(address)
+      const hasApp = Boolean(this.locateQueuedItem(address, input.id))
+      if (!hasApp && !(input.id === undefined && hasNative)) {
+        return notDispatched()
+      }
 
       const gen = this.getGeneration(address)
       const interruptEpoch = this.getInterruptEpoch(address)
       const live = await readLiveHerdrTerminal(this.client, address)
       if (!this.isCurrentEpoch(address, gen, interruptEpoch)) {
         return notDispatched()
+      }
+
+      if (
+        input.id === undefined &&
+        this.nativeQueue.hasNativeItem(address) &&
+        (!this.locateQueuedItem(address) || live?.status?.state === 'working')
+      ) {
+        return this.nativeQueue.sendNativeQueuedNow(address, undefined)
       }
 
       const located = this.locateQueuedItem(address, input.id)

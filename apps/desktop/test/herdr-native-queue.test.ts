@@ -676,16 +676,18 @@ describe('PromptGate, Attachment Byte Restoration & Unified HerdrQueueService', 
         now: () => clock,
         sleep: async () => {},
         nativePollIntervalMs: 500,
-        getCachedBinding: (address) =>
-          address === 't-claude'
-            ? {
-                kind: 'file',
-                engine: 'claude',
-                sessionId: 'sess-1',
-                path: sessionPath,
-                source: 'pid',
-              }
-            : null,
+        bindings: {
+          getCachedBinding: (address) =>
+            address === 't-claude'
+              ? {
+                  kind: 'file',
+                  engine: 'claude',
+                  sessionId: 'sess-1',
+                  path: sessionPath,
+                  source: 'pid',
+                }
+              : null,
+        },
       })
 
       try {

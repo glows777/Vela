@@ -22,7 +22,14 @@ extension ChatStageController {
         composerError = nil
 
         let items = session.terminalQueueState(for: address)?.items ?? []
-        let target = id != nil ? items.first(where: { $0.id == id }) : items.first
+        let isWorking = terminal.isLive && terminal.status?.state == "working"
+        let target: HerdrQueuedItemSummary? = if let id {
+            items.first(where: { $0.id == id })
+        } else if isWorking {
+            items.first
+        } else {
+            items.first(where: { $0.native != true }) ?? items.first
+        }
         let engine = resolvedEngine(for: terminal)
         let shouldAddOptimistic =
             target != nil &&
@@ -99,6 +106,9 @@ extension ChatStageController {
                 .map { PendingChatAttachment(name: $0.name, data: $0.data) }
             if !restoredFiles.isEmpty {
                 attachments = restoredFiles + attachments
+            }
+            if let warning = taken.warning, !warning.isEmpty {
+                composerError = warning
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } catch is CancellationError {

@@ -23,7 +23,6 @@ import type { HerdrAgyStatusArbitrator } from './chat-busy.ts'
 import { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
-import { deliverTerminalPrompt } from './commands.ts'
 import type { HerdrDisconnectedService } from './disconnected-service.ts'
 import type { HerdrDispatchExtras } from './dispatch-types.ts'
 import {
@@ -69,7 +68,7 @@ import {
 import { createClientIO } from './transcript-watch.ts'
 import {
   extractLatestAssistantErrorCandidate,
-  HerdrTransportRetryService,
+  type HerdrTransportRetryService,
   type TransportRetryDeps,
 } from './transport-retry.ts'
 import { GitWorktreeService } from './worktree-service.ts'
@@ -230,8 +229,7 @@ export function createHerdrRuntimeServices(params: {
       : Promise.resolve(null)
   const queueService = new HerdrQueueService({
     client,
-    resolveActiveBinding,
-    getCachedBinding: (address) => transcriptService.getCachedBinding(address),
+    bindings: transcriptService,
     notifySent,
     prepareProjectMainSend,
     homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
@@ -254,11 +252,17 @@ export function createHerdrRuntimeServices(params: {
     env: options?.env,
     worktreeService,
   }
+  const withPromptSend = <T>(
+    addr: string,
+    wire: string,
+    fn: () => Promise<T>,
+  ) => queueService.withPromptSend(addr, wire, fn)
   const scheduledSendService = new HerdrScheduledSendService({
     client,
     userDataDir: extras?.userDataDir,
     notifySent,
     prepareProjectMainSend,
+    withPromptSend,
   })
   const attachmentImageReader = createHerdrAttachmentImageReader({
     client,
@@ -275,9 +279,7 @@ export function createHerdrRuntimeServices(params: {
   })
   const modelControlService = new HerdrModelControlService({
     client,
-    catalogOptions: {
-      listLocalVelaModels: extras?.listLocalVelaModels,
-    },
+    catalogOptions: { listLocalVelaModels: extras?.listLocalVelaModels },
     readTranscriptMeta: async (address, opts) => {
       const state = await transcriptService.getTranscript(
         address,
@@ -374,6 +376,7 @@ export function createHerdrRuntimeServices(params: {
     permissionService,
     rewindService,
     branchService,
+    transportRetryService,
     withPtyReclamation,
     launchTerminalWithReclamation,
     handleRelaunched,
@@ -399,6 +402,7 @@ export function createHerdrRuntimeServices(params: {
     onNavigateTerminal: extras?.notifications?.onNavigateTerminal,
     getNotificationLocale: extras?.notifications?.getLocale,
     sleepOptions: extras?.sleepOptions,
+    retryOptions: extras?.retryOptions,
     userDataDir: extras?.userDataDir,
     homeDir: options?.home,
     transcriptHomeDir: extras?.transcriptOptions?.homeDir,
@@ -416,19 +420,6 @@ export function createHerdrRuntimeServices(params: {
     snoozeService,
     activeSubagentsService,
     agyStatusArbitrator,
-  })
-
-  const transportRetryService = new HerdrTransportRetryService({
-    getSnapshot: () => client.getSnapshot(),
-    setTransportRetries: (next) => client.setTransportRetries(next),
-    isEnabled: () => settings.autoRetryTransport !== false,
-    readLatestAssistantText,
-    deliverRetryPrompt: async (address, prompt) => {
-      const target = await sleepService.ensureAwakeForSend(address)
-      await deliverTerminalPrompt(client, target, prompt)
-      notifySent(target)
-    },
-    ...extras?.retryOptions,
   })
 
   const dispatchExtras: HerdrDispatchExtras = {

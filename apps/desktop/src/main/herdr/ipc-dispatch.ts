@@ -79,23 +79,6 @@ export async function dispatchValidatedHerdrRequest(
   transcriptService?: HerdrTranscriptService,
   extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
-  if (
-    req.method === 'send' &&
-    extras?.queueService?.withPromptSend &&
-    !client.getSnapshot().sleeping?.[req.terminal]
-  ) {
-    return extras.queueService.withPromptSend(req.terminal, req.text, () =>
-      dispatchHerdrCoreRequest(
-        client,
-        seenTracker,
-        registry,
-        sender,
-        req as HerdrCoreRequest,
-        transcriptService,
-        extras,
-      ),
-    )
-  }
   switch (req.method) {
     case 'getSnapshot':
     case 'reconnect':

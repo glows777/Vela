@@ -100,7 +100,7 @@ async function verifyEngine(params: {
   }).trim()
   const screenshots: string[] = []
   const initialTask =
-    'Run this exact bash tool command right now without asking questions: sleep 45 && echo LIVE_TURN_DONE'
+    'Run this exact bash tool command right now without asking questions: sleep 90 && echo LIVE_TURN_DONE'
 
   const argv =
     engine === 'agy'
