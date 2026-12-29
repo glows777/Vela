@@ -18,7 +18,9 @@ export function useUsageBackgroundSync({
   refetchActiveViews: () => Promise<void>
 }) {
   const knownRemoteCountRef = useRef(0)
+  const wasScanningRef = useRef(false)
   knownRemoteCountRef.current = periodStats?.syncMeta.remoteHosts.length ?? 0
+  wasScanningRef.current = Boolean(periodStats?.syncMeta.scanning)
 
   useEffect(() => {
     const bridge = vela?.usage
@@ -30,7 +32,8 @@ export function useUsageBackgroundSync({
         if (
           res.addedEvents > 0 ||
           res.remoteHosts.length > 0 ||
-          knownRemoteCountRef.current > 0
+          knownRemoteCountRef.current > 0 ||
+          wasScanningRef.current
         ) {
           void refetchActiveViews()
         }

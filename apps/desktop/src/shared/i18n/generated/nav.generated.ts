@@ -127,7 +127,7 @@ export interface ParameterizedMessageParams {
   readonly "nav.usage.cacheShare": { readonly pct: string | number }
   readonly "nav.usage.heatmapTotal": { readonly tokens: string | number }
   readonly "nav.usage.hostCount": { readonly count: number }
-  readonly "nav.usage.hostIssue": { readonly count: string | number }
+  readonly "nav.usage.hostIssue": { readonly count: number }
   readonly "nav.usage.hostOffline": { readonly count: string | number }
   readonly "nav.usage.hostSyncing": { readonly count: string | number }
   readonly "nav.usage.hostTimeout": { readonly count: string | number }

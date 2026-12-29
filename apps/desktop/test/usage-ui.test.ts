@@ -851,32 +851,54 @@ describe('Usage UI components markup & localization', () => {
     expect(hostsStatusHtml).toContain('1 timed out')
     expect(hostsStatusHtml).not.toContain('offline')
 
-    const decStartActivity: UsageActivityDay[] = Array.from(
-      { length: 365 },
-      (_, i) => {
-        const d = new Date(Date.UTC(2025, 11, 30 + i))
-        return {
-          date: d.toISOString().slice(0, 10),
-          totalTokens: i === 364 ? 301_000 : 0,
-          turns: i === 364 ? 2 : 0,
-          costUsd: 0,
-          level: i === 364 ? 4 : 0,
-        }
-      },
-    )
-    const decHeatHtml = renderToStaticMarkup(
+    const multiIssueHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
         null,
-        createElement(UsageHeatmap, {
-          activityData: decStartActivity,
-          selectedDate: null,
-          onSelectDate: () => {},
+        createElement(UsageHostsStatus, {
+          lastSyncMs: 1_798_448_400_000,
+          nowMs: 1_798_448_410_000,
+          scanning: false,
+          remoteHosts: [
+            { host: 'b1', status: 'error', syncedAtMs: null, error: 'e1' },
+            { host: 'b2', status: 'no_python', syncedAtMs: null, error: 'e2' },
+          ],
+          totalHosts: 3,
+          onRetrySync: () => {},
         }),
       ),
     )
-    expect(decHeatHtml).toContain('>Jan<')
-    expect(decHeatHtml).toContain('>Feb<')
+    expect(multiIssueHtml).toContain('2 sync issues')
+
+    // Verify both 1-week (Dec 30) and 2-week (Dec 21) leading stubs never drop Jan.
+    for (const startDay of [21, 30]) {
+      const decStartActivity: UsageActivityDay[] = Array.from(
+        { length: 365 },
+        (_, i) => {
+          const d = new Date(Date.UTC(2025, 11, startDay + i))
+          return {
+            date: d.toISOString().slice(0, 10),
+            totalTokens: i === 364 ? 301_000 : 0,
+            turns: i === 364 ? 2 : 0,
+            costUsd: 0,
+            level: i === 364 ? 4 : 0,
+          }
+        },
+      )
+      const decHeatHtml = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(UsageHeatmap, {
+            activityData: decStartActivity,
+            selectedDate: null,
+            onSelectDate: () => {},
+          }),
+        ),
+      )
+      expect(decHeatHtml).toContain('>Jan<')
+      expect(decHeatHtml).toContain('>Feb<')
+    }
 
     // Verify zh-Hans localization renders cleanly.
     applyLocalePreference('zh-Hans', 'zh-Hans', false)

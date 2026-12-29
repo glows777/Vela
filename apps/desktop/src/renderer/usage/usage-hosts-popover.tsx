@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { UsageRemoteHostMeta } from '../../shared/usage.ts'
 import { useI18n } from '../i18n.tsx'
@@ -12,7 +12,7 @@ import {
 import { useUsageAnchoredPopover } from './usage-popover-pos.ts'
 import { styles } from './usage-styles.ts'
 
-const POPOVER_WIDTH = 316
+const POPOVER_WIDTH = 296
 const EST_HEIGHT = 210
 
 function dotClassForStatus(status: UsageRemoteHostMeta['status']): string {
@@ -85,9 +85,16 @@ export function UsageHostsStatus({
   }
   const summaryText = parts.join(' · ')
 
+  const hasRemoteHosts = remoteHosts.length > 0
+  const effectiveOpen = open && hasRemoteHosts
+
+  useEffect(() => {
+    if (!hasRemoteHosts && open) setOpen(false)
+  }, [hasRemoteHosts, open])
+
   const { present, pos, setMergedPanelRef } = useUsageAnchoredPopover({
     id: 'usage-hosts-popover',
-    open,
+    open: effectiveOpen,
     onOpenChange: setOpen,
     triggerRef,
     panelRef,
@@ -96,7 +103,7 @@ export function UsageHostsStatus({
     align: 'left',
   })
 
-  if (remoteHosts.length === 0) {
+  if (!hasRemoteHosts) {
     return (
       <span className={styles.syncMeta} data-usage-hosts-status="local-only">
         <span className={dotClass} aria-hidden="true" />
@@ -113,7 +120,7 @@ export function UsageHostsStatus({
       role="dialog"
       aria-label={t('nav.usage.hostsStatusTitle')}
       data-overlay-layer="popover"
-      data-state={open ? 'open' : 'closed'}
+      data-state={effectiveOpen ? 'open' : 'closed'}
       data-usage-hosts-popover="true"
       className={styles.popoverPanel}
       style={{

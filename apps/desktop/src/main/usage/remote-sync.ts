@@ -38,6 +38,7 @@ function classifyRemoteFailure(
   timedOut?: boolean,
 ): 'no_python' | 'timeout' | 'offline' | 'error' {
   if (code === 127 || PYTHON_MISSING_RE.test(stderr)) return 'no_python'
+  if (timedOut && code === null) return 'timeout'
   if (OFFLINE_ERROR_RE.test(stderr)) return 'offline'
   if (timedOut || TIMEOUT_ERROR_RE.test(stderr)) return 'timeout'
   return 'error'

@@ -252,7 +252,9 @@
   "nav.usage.hostCount": {
     "other": "{count} 台机器"
   },
-  "nav.usage.hostIssue": "{count} 台异常",
+  "nav.usage.hostIssue": {
+    "other": "{count} 台异常"
+  },
   "nav.usage.hostOffline": "{count} 台离线",
   "nav.usage.hostsStatusAria": "查看主机同步状态",
   "nav.usage.hostsStatusTitle": "主机同步状态",

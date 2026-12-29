@@ -73,7 +73,7 @@ export function UsageQuotasStrip({
   const cols = Math.min(3, Math.max(1, cards.length))
 
   return (
-    <Collapsible open={hasContent} animateOnMount>
+    <Collapsible open={hasContent} animateOnMount instant={!hasContent}>
       {cards.length === 0 ? (
         errorBanner
       ) : (

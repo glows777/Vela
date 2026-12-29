@@ -193,6 +193,7 @@ describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sy
       'src/main/usage/store.ts',
       'src/main/usage/parsers.ts',
       'src/main/usage/pricing.ts',
+      'src/main/usage/project-roots.ts',
       'src/main/usage/vela-sync.ts',
       'src/main/usage/scanner.ts',
       'src/main/usage/remote-sync.ts',

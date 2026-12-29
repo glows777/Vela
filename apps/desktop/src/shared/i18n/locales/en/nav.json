@@ -259,7 +259,10 @@
     "one": "{count} host",
     "other": "{count} hosts"
   },
-  "nav.usage.hostIssue": "{count} sync issue",
+  "nav.usage.hostIssue": {
+    "one": "{count} sync issue",
+    "other": "{count} sync issues"
+  },
   "nav.usage.hostOffline": "{count} offline",
   "nav.usage.hostsStatusAria": "Inspect host sync status",
   "nav.usage.hostsStatusTitle": "Host sync status",

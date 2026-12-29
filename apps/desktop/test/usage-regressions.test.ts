@@ -1539,5 +1539,28 @@ describe('Slice 1 adversarial review regressions (B1-B7 + polish)', () => {
     expect(rHerdrDown.remoteHosts).toHaveLength(1)
     expect(rHerdrDown.remoteHosts[0]?.host).toBe('box-stay')
     expect(rHerdrDown.remoteHosts[0]?.status).toBe('offline')
+
+    // 5. Structured command timeout (timed_out: true, code: null) stays 'timeout' even when stderr mentions 'ssh'.
+    const loc5 = makeTempDir('vela-1315-r5-loc-')
+    const svc5 = trackService(
+      createUsageService({
+        userDataDir: join(loc5, 'ud'),
+        homeDir: loc5,
+        getConnectedHosts: () => ['box-ssh-banner-to'],
+        remoteExec: async () => ({
+          stdout: '',
+          stderr: 'Warning: ssh multiplex channel slow',
+          code: null,
+          timed_out: true,
+        }),
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+    const rBannerTo = await svc5.refresh({
+      includeRemote: true,
+      forceRemote: true,
+    })
+    expect(rBannerTo.remoteHosts[0]?.status).toBe('timeout')
   })
 })

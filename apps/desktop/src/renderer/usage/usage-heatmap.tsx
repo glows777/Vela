@@ -98,9 +98,9 @@ export function UsageHeatmap({
     let lastMonth = -1
     let lastX = -40
     const firstWeek = grouped[0]?.find(Boolean)
-    const secondWeek = grouped[1]?.find(Boolean)
+    const thirdWeek = grouped[2]?.find(Boolean)
     const skipLeadingStubMonth = Boolean(
-      firstWeek && secondWeek && firstWeek.month !== secondWeek.month,
+      firstWeek && thirdWeek && firstWeek.month !== thirdWeek.month,
     )
     grouped.forEach((week, wi) => {
       const first = week.find(Boolean)
