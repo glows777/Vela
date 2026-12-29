@@ -251,7 +251,12 @@ public struct AgentDetailShellView: View {
                             terminal: terminal,
                             session: session,
                             actions: actions,
-                            onNewAgentHere: onNewAgentHere
+                            onNewAgentHere: onNewAgentHere,
+                            onRestarted: { restarted in
+                                if restarted.address != activeAddress {
+                                    activeAddress = restarted.address
+                                }
+                            }
                         )
                     } label: {
                         Image(systemName: "ellipsis")

@@ -1,5 +1,9 @@
 import type { Message, MessageToolCall } from '../../../shared/bridge.ts'
 import {
+  buildCompactedMessage,
+  formatCompactedMessageText,
+} from '../../../shared/herdr-compaction.ts'
+import {
   asRecord,
   buildContextUsage,
   formatHcText,
@@ -42,7 +46,12 @@ type SeenText = {
 }
 
 function isContextOnly(text: string): boolean {
-  return CONTEXT_ONLY_RE.test(text.trim())
+  const trimmed = text.trim()
+  return (
+    CONTEXT_ONLY_RE.test(trimmed) ||
+    trimmed.startsWith('The following is the Codex agent history') ||
+    trimmed.includes('>>> RETAINED USER INSTRUCTIONS START')
+  )
 }
 
 function extractCodexText(value: unknown, isUser = false): string {
@@ -130,6 +139,7 @@ export function parseCodexTranscript(
   const pendingTools = new PendingToolTracker()
   const recent: SeenText[] = []
   let currentAssistant: AssistantDraft | null = null
+  const compactionTrack: { lastSaid: Message | null } = { lastSaid: null }
   let model: string | undefined
   let effort: string | undefined
   let permissionMode: string | undefined
@@ -212,6 +222,7 @@ export function parseCodexTranscript(
 
     if (role === 'user') {
       currentAssistant = null
+      compactionTrack.lastSaid = null
       userTurns.push({
         messageIndex: messages.length,
         tokensBefore: latestUsedTokens,
@@ -230,6 +241,7 @@ export function parseCodexTranscript(
         commentary: phase === 'commentary',
       })
       syncAssistantDraft(draft)
+      compactionTrack.lastSaid = draft.message
       recent.push({
         role,
         text: body,
@@ -261,6 +273,7 @@ export function parseCodexTranscript(
       return
     }
     currentAssistant = null
+    compactionTrack.lastSaid = null
     userTurns.push({
       messageIndex: messages.length,
       tokensBefore: latestUsedTokens,
@@ -284,6 +297,7 @@ export function parseCodexTranscript(
       pendingTools,
     })
     currentAssistant = null
+    compactionTrack.lastSaid = null
     recent.length = 0
   }
 
@@ -345,6 +359,61 @@ export function parseCodexTranscript(
     }
 
     if (!payload) continue
+
+    if (entry.type === 'compacted') {
+      currentAssistant = null
+      let summary = stripMemoryCitations(
+        sanitizeText(extractCodexText(payload.message ?? '')),
+      ).trim()
+      if (!summary) {
+        messages.push(
+          buildCompactedMessage({
+            id: `codex:${sessionId}:L${line.lineNumber}`,
+            sessionId,
+            createdAt: ts,
+          }),
+        )
+        compactionTrack.lastSaid = null
+        continue
+      }
+      const said = compactionTrack.lastSaid
+      const saidText = said?.text.trim() ?? ''
+      const saidHasNoTools = !said?.tools || said.tools.length === 0
+      if (
+        said &&
+        saidHasNoTools &&
+        saidText &&
+        `\n${summary}`.endsWith(`\n${saidText}`)
+      ) {
+        // Local compaction writes the multi-page summary as a normal assistant reply
+        // immediately before the `compacted` record; fold that reply in place keeping its ID.
+        said.role = 'system'
+        said.text = formatCompactedMessageText(saidText)
+        delete said.thinking
+        delete said.blocks
+        for (let i = recent.length - 1; i >= 0; i--) {
+          if (recent[i]!.role === 'assistant' && recent[i]!.text === saidText) {
+            recent.splice(i, 1)
+          }
+        }
+        compactionTrack.lastSaid = null
+        continue
+      }
+      if (summary.startsWith('Another language model started')) {
+        const nl = summary.indexOf('\n')
+        if (nl >= 0) summary = summary.slice(nl + 1).trim()
+      }
+      messages.push(
+        buildCompactedMessage({
+          id: `codex:${sessionId}:L${line.lineNumber}`,
+          sessionId,
+          summary,
+          createdAt: ts,
+        }),
+      )
+      compactionTrack.lastSaid = null
+      continue
+    }
 
     if (entry.type === 'event_msg') {
       const evType = typeof payload.type === 'string' ? payload.type : ''
@@ -469,6 +538,7 @@ export function parseCodexTranscript(
       const draft = ensureAssistant(line.lineNumber, ts)
       appendAssistantToolCall(draft, call)
       syncAssistantDraft(draft)
+      compactionTrack.lastSaid = null
       pendingTools.register(call)
     } else if (
       itemType === 'function_call_output' ||

@@ -2716,6 +2716,56 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum HerdrRestartTerminalErrorCode: String, Codable, Sendable, Equatable {
+        case unsupported
+        case notFound = "not_found"
+        case noSession = "no_session"
+        case failed
+    }
+
+    enum HerdrRestartTerminalResult: Codable, Sendable, Equatable {
+        case `true`(terminal: HerdrTerminal, sessionId: String?)
+        case `false`(code: HerdrRestartTerminalErrorCode, message: String)
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case terminal
+            case sessionId
+            case code
+            case message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let ok = try container.decode(Bool.self, forKey: .ok)
+            if ok {
+                self = .`true`(
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    sessionId: try container.decodeIfPresent(String.self, forKey: .sessionId)
+                )
+            } else {
+                self = .`false`(
+                    code: try container.decode(HerdrRestartTerminalErrorCode.self, forKey: .code),
+                    message: try container.decode(String.self, forKey: .message)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .`true`(let terminal, let sessionId):
+                try container.encode(true, forKey: .ok)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(sessionId, forKey: .sessionId)
+            case .`false`(let code, let message):
+                try container.encode(false, forKey: .ok)
+                try container.encode(code, forKey: .code)
+                try container.encode(message, forKey: .message)
+            }
+        }
+    }
+
     enum HerdrResumeTerminalResult: Codable, Sendable, Equatable {
         case `true`(terminal: HerdrTerminal, reused: Bool)
         case `false`(reason: String)
@@ -5498,6 +5548,7 @@ public extension GeneratedProtocol {
         case get
         case kill
         case rm
+        case restartTerminal
         case label
         case rename
         case markSeen

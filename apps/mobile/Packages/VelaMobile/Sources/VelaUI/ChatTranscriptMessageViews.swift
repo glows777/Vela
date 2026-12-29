@@ -185,12 +185,18 @@ struct ChatAssistantTurnView: View {
             ForEach(renderSegs) { segment in
                 switch segment {
                 case .steps(_, let group):
-                    let liveSummary = group.segmentKey.flatMap { stepSummariesByKey[$0] }
-                    ChatStepGroupCard(
-                        group: group,
-                        textSize: textSize,
-                        localizedSummary: liveSummary ?? group.localizedSummary
-                    )
+                    let split = Self.splitStepGroupAskCards(group)
+                    if let filteredGroup = split.remainingGroup {
+                        let liveSummary = filteredGroup.segmentKey.flatMap { stepSummariesByKey[$0] }
+                        ChatStepGroupCard(
+                            group: filteredGroup,
+                            textSize: textSize,
+                            localizedSummary: liveSummary ?? filteredGroup.localizedSummary
+                        )
+                    }
+                    ForEach(split.askCards) { askCard in
+                        ChatAskQuestionCardView(card: askCard, textSize: textSize)
+                    }
                 case .prose(let segId, let text, let hasMath):
                     VelaMarkdownView(
                         markdown: text,
@@ -271,6 +277,49 @@ struct ChatAssistantTurnView: View {
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
     }
+    private static func splitStepGroupAskCards(
+        _ group: CanonicalTurnStepGroup
+    ) -> (remainingGroup: CanonicalTurnStepGroup?, askCards: [HerdrAskCardData]) {
+        var askCards: [HerdrAskCardData] = []
+        var keptItems: [CanonicalTurnStepItem] = []
+        var removedTools = 0
+        var removedRunning = 0
+        var removedErrors = 0
+
+        for item in group.items {
+            if case .tool(_, let call) = item, let parsed = HerdrAskCardParser.parse(call) {
+                askCards.append(parsed)
+                removedTools += 1
+                if call.status == .running || call.status == .pending {
+                    removedRunning += 1
+                }
+                if call.status == .error || call.isError == true {
+                    removedErrors += 1
+                }
+            } else {
+                keptItems.append(item)
+            }
+        }
+
+        if askCards.isEmpty {
+            return (group, [])
+        }
+        if keptItems.isEmpty {
+            return (nil, askCards)
+        }
+        let nextGroup = CanonicalTurnStepGroup(
+            id: group.id,
+            items: keptItems,
+            thoughtCount: group.thoughtCount,
+            toolCount: max(0, group.toolCount - removedTools),
+            runningCount: max(0, group.runningCount - removedRunning),
+            errorCount: max(0, group.errorCount - removedErrors),
+            durationMs: group.durationMs,
+            segmentKey: group.segmentKey,
+            localizedSummary: group.localizedSummary
+        )
+        return (nextGroup, askCards)
+    }
 }
 
 /// Collapsible flat `Thought + Commands` rollup block matching Desktop's calm editorial cadence.
@@ -334,7 +383,11 @@ struct ChatStepGroupCard: View {
                                 .foregroundStyle(colors.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         case .tool(_, let call):
-                            toolCallRow(call, colors: colors)
+                            if let askCard = HerdrAskCardParser.parse(call) {
+                                ChatAskQuestionCardView(card: askCard, textSize: textSize)
+                            } else {
+                                toolCallRow(call, colors: colors)
+                            }
                         }
                     }
                 }

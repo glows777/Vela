@@ -1,7 +1,4 @@
-/**
- * Stateless transcript loading, pagination, and manual-binding validation helpers
- * for `HerdrTranscriptService`.
- */
+/** Stateless loading, pagination, and manual-binding helpers for `HerdrTranscriptService`. */
 
 import type { Message } from '../../shared/bridge.ts'
 import type { HerdrTerminal, HerdrTranscriptState } from '../../shared/herdr.ts'
@@ -153,7 +150,11 @@ export function createServiceSlashEchoTracker(input: {
     getSnapshot: (address) => {
       const cached = input.getCached(address)
       return cached
-        ? { bindingKey: cached.bindingKey, messages: cached.state.messages }
+        ? {
+            bindingKey: cached.bindingKey,
+            engine: cached.binding.engine,
+            messages: cached.state.messages,
+          }
         : null
     },
     onEchoReady: (address) => {
@@ -318,11 +319,7 @@ export async function loadTranscriptForBinding(input: {
   return build(loaded.state, { reader: loaded.reader })
 }
 
-/**
- * Re-checks live runtime proofs during a background cache refresh so in-TUI `/resume`
- * switches rebind cleanly through the canonical `shouldUpgradeSessionIdentity` arbiter
- * without downgrading live proof back to a stale `vela.session` label.
- */
+/** Re-checks live runtime proofs during background cache refresh for `/resume` switches. */
 async function resolveLiveBackgroundBinding(input: {
   terminal: HerdrTerminal
   cached: TranscriptCacheEntry
@@ -371,11 +368,7 @@ async function resolveLiveBackgroundBinding(input: {
   }
 }
 
-/**
- * Runs a stateless background refresh against a cached transcript entry, re-checking live
- * runtime proofs for `/resume` rebinds without mutating cache or labels before the caller
- * re-validates commit invariants.
- */
+/** Runs a stateless background refresh against a cached transcript entry. */
 export async function executeBackgroundRefresh(input: {
   expectedBindingKey: string
   terminal: HerdrTerminal | undefined
@@ -588,12 +581,7 @@ export async function resolveActiveTerminalBinding(input: {
   }
 }
 
-/**
- * Best-effort unconditional write-through of `vela.session=<engine>:id:<sessionId>`
- * for ANY terminal launch origin (Vela GUI, ProjectRuntime `--bg --keep`, Herdr.app,
- * or external `hc run`) whenever a confirmed P1 / P2 / P4 identity is resolved or
- * switched via in-TUI `/resume`.
- */
+/** Best-effort unconditional write-through of `vela.session=<engine>:id:<sessionId>`. */
 export function persistAutoSessionLabel(input: {
   terminal: HerdrTerminal
   binding: SessionBinding

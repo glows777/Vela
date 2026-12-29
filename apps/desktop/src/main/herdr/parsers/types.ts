@@ -25,6 +25,11 @@ export type TranscriptExecResult = {
   truncated?: boolean
 }
 
+export type CodexLeftSessionState = {
+  readonly leftSessionIds: ReadonlySet<string>
+  readonly resetAtMs: number
+}
+
 /** Narrow I/O contract implemented by the Herdr client wiring layer. */
 export interface TranscriptIO {
   readLines(input: {
@@ -48,6 +53,8 @@ export interface TranscriptIO {
   isSleepingTerminal?(address: string): boolean
   /** Optional lookup returning detected bare-shell disconnect metadata so transcripts stay bound. */
   getDisconnectedInfo?(address: string): HerdrDisconnectedInfo | undefined
+  /** Optional lookup returning Codex session IDs left behind by `/new` or `/clear`. */
+  getCodexLeftSession?(address: string): CodexLeftSessionState | undefined
   /** Optional shared cache key (e.g. `HerdrClient`) so sibling services share the 5s per-machine `LookScript` cache. */
   readonly remoteLookKey?: object
   readonly homeDir: string

@@ -13,7 +13,10 @@ export type SimpleMessageKey =
   | "chat.annotate.exportFailed" | "chat.annotate.hint" | "chat.annotate.replaceAttachment"
   | "chat.annotate.textConfirm" | "chat.annotate.textPlaceholder" | "chat.annotate.title"
   | "chat.annotate.tooLarge" | "chat.annotate.toolArrow" | "chat.annotate.toolPen"
-  | "chat.annotate.toolRect" | "chat.annotate.toolText" | "chat.code.noWrap" | "chat.code.wrap"
+  | "chat.annotate.toolRect" | "chat.annotate.toolText" | "chat.askCard.answered"
+  | "chat.askCard.aria" | "chat.askCard.customBadge" | "chat.askCard.dismissed"
+  | "chat.askCard.multiSelect" | "chat.askCard.recommended" | "chat.askCard.title"
+  | "chat.askCard.unanswered" | "chat.askCard.waiting" | "chat.code.noWrap" | "chat.code.wrap"
   | "chat.composer.attachAria" | "chat.composer.attachLimit" | "chat.composer.attachmentsAria"
   | "chat.composer.attachTitle" | "chat.composer.cancelReply" | "chat.composer.chooseFiles"
   | "chat.composer.dismissCommandOutput" | "chat.composer.dropOverlay"
@@ -53,6 +56,7 @@ export type SimpleMessageKey =
 
 export interface ParameterizedMessageParams {
   readonly "chat.annotate.colorAria": { readonly name: string | number }
+  readonly "chat.askCard.titleMultiple": { readonly count: string | number }
   readonly "chat.composer.attachReadError": { readonly name: string | number }
   readonly "chat.composer.ghostSuggestionPlaceholder": { readonly suggestion: string | number }
   readonly "chat.composer.removeAttachment": { readonly name: string | number }

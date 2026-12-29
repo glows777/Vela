@@ -1801,6 +1801,22 @@
         }
       }
     },
+    "Answered": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Answered"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已回答"
+          }
+        }
+      }
+    },
     "Antigravity reverts both conversation and its own file edits directly. No Git diff preview is available for this checkpoint.": {
       "localizations": {
         "en": {
@@ -3209,6 +3225,22 @@
         }
       }
     },
+    "Command ran in terminal without visible output.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command ran in terminal without visible output."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令已在终端执行，未产生可见输出。"
+          }
+        }
+      }
+    },
     "Commit": {
       "localizations": {
         "en": {
@@ -3477,6 +3509,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在连接宿主桥接…"
+          }
+        }
+      }
+    },
+    "Context compacted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Context compacted"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文已压缩"
           }
         }
       }
@@ -7433,6 +7481,22 @@
         }
       }
     },
+    "Multi-select": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multi-select"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多选"
+          }
+        }
+      }
+    },
     "Muted Agents (%lld)": {
       "localizations": {
         "en": {
@@ -9753,6 +9817,22 @@
         }
       }
     },
+    "Questions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问"
+          }
+        }
+      }
+    },
     "Queued message": {
       "localizations": {
         "en": {
@@ -10021,6 +10101,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动回收闲置或已完成线程的 PTY，再次访问时按需秒醒。"
+          }
+        }
+      }
+    },
+    "Recommended": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recommended"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推荐"
           }
         }
       }
@@ -10645,6 +10741,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "资源"
+          }
+        }
+      }
+    },
+    "Restart Agent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart Agent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启 Agent"
           }
         }
       }
@@ -13169,6 +13281,22 @@
         }
       }
     },
+    "Terminal output": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端输出"
+          }
+        }
+      }
+    },
     "Terminals": {
       "localizations": {
         "en": {
@@ -14049,6 +14177,22 @@
         }
       }
     },
+    "Unanswered": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unanswered"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未作答"
+          }
+        }
+      }
+    },
     "Unarchive Project": {
       "localizations": {
         "en": {
@@ -14429,6 +14573,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "待你处理"
+          }
+        }
+      }
+    },
+    "Waiting…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待作答…"
           }
         }
       }
