@@ -321,7 +321,10 @@ export function ProjectMessageStream({
 }) {
   const { t } = useI18n()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const followingRef = useRef(true)
+  const loadingEarlierRef = useRef(loadingEarlier)
+  loadingEarlierRef.current = loadingEarlier
   const [showJump, setShowJump] = useState(false)
   const lastMsgId = messages[messages.length - 1]?.id ?? null
 
@@ -334,10 +337,22 @@ export function ProjectMessageStream({
   }, [])
 
   useEffect(() => {
-    if (lastMsgId && followingRef.current) {
+    if (lastMsgId && followingRef.current && !loadingEarlierRef.current) {
       scrollToBottom()
     }
   }, [lastMsgId, scrollToBottom])
+
+  useEffect(() => {
+    const contentEl = contentRef.current
+    if (!contentEl || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (followingRef.current && !loadingEarlierRef.current) {
+        scrollToBottom()
+      }
+    })
+    observer.observe(contentEl)
+    return () => observer.disconnect()
+  }, [scrollToBottom])
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
@@ -378,13 +393,17 @@ export function ProjectMessageStream({
           onScroll={handleScroll}
         >
           <div
+            ref={contentRef}
             className={cn(
               'w-full mx-auto flex flex-col',
               compact ? 'gap-3.5' : 'max-w-[720px] gap-4',
             )}
           >
             {quotedRoot ? (
-              <ProjectQuotedRootBanner quoted={quotedRoot} />
+              <ProjectQuotedRootBanner
+                key={quotedRoot.id}
+                quoted={quotedRoot}
+              />
             ) : null}
             {leadSlot}
 

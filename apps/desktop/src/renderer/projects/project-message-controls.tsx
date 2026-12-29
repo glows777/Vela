@@ -23,11 +23,16 @@ import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import {
+  buildSafePrUrl,
   formatSubscriptionUrlLabel,
   getDesktopBridge,
   parseSafeHttpUrl,
 } from './project-message-helpers.ts'
-import type { QuotedRootSnapshot } from './project-messages-store.ts'
+import {
+  getProjectMessageDraft,
+  type QuotedRootSnapshot,
+  setProjectMessageDraft,
+} from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
 export type ProjectConversationViewMode = 'messages' | 'session'
@@ -100,7 +105,7 @@ export function ProjectSubscriptionBadges({
       {subscriptions.map((sub) => {
         if (sub.kind === 'pr') {
           const ci = sub.ciStatus?.toLowerCase() ?? ''
-          const prUrl = `https://github.com/${sub.repo}/pull/${sub.prNumber}`
+          const prUrl = buildSafePrUrl(sub.repo, sub.prNumber)
           const dotClass =
             ci === 'failing' || ci === 'failure' || ci === 'error'
               ? 'bg-accent'
@@ -112,13 +117,16 @@ export function ProjectSubscriptionBadges({
               key={sub.id}
               type="button"
               className={styles.subscriptionBadge}
+              disabled={!prUrl}
               data-thread-sub-pr={`${sub.repo}#${sub.prNumber}`}
               title={t('projects.v3.subscriptions.prTitle', {
                 repo: sub.repo,
                 number: sub.prNumber,
                 state: sub.merged ? 'merged' : sub.state,
               })}
-              onClick={() => handleOpen(prUrl)}
+              onClick={() => {
+                if (prUrl) handleOpen(prUrl)
+              }}
             >
               <GitPullRequest size={11} aria-hidden="true" />
               <span>#{sub.prNumber}</span>
@@ -216,6 +224,7 @@ export function ProjectQuotedRootBanner({
 }
 
 export function ProjectMessageComposer({
+  draftKey,
   placeholder,
   sendAria,
   disabled = false,
@@ -228,6 +237,7 @@ export function ProjectMessageComposer({
   onSend,
   onDraftChange,
 }: {
+  draftKey?: string
   placeholder: string
   sendAria: string
   disabled?: boolean
@@ -240,11 +250,21 @@ export function ProjectMessageComposer({
   onSend: (text: string) => Promise<void>
   onDraftChange?: (hasDraft: boolean) => void
 }) {
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() =>
+    draftKey ? getProjectMessageDraft(draftKey) : '',
+  )
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const onDraftChangeRef = useRef(onDraftChange)
   onDraftChangeRef.current = onDraftChange
+
+  const updateText = useCallback(
+    (next: string) => {
+      setText(next)
+      if (draftKey) setProjectMessageDraft(draftKey, next)
+    },
+    [draftKey],
+  )
 
   const hasDraft = text.trim().length > 0
   useEffect(() => {
@@ -263,16 +283,16 @@ export function ProjectMessageComposer({
     if (!trimmed || sending || disabled) return
     setSending(true)
     setSendError(null)
-    setText('')
+    updateText('')
     try {
       await onSend(trimmed)
     } catch (cause) {
-      setText(trimmed)
+      updateText(trimmed)
       setSendError(errorMessage(cause))
     } finally {
       setSending(false)
     }
-  }, [text, sending, disabled, onSend])
+  }, [text, sending, disabled, onSend, updateText])
 
   return (
     <div
@@ -313,7 +333,7 @@ export function ProjectMessageComposer({
             value={text}
             disabled={sending || disabled}
             data-project-msg-input={inputDataAttr}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => updateText(e.target.value)}
             onKeyDown={(e) => {
               if (
                 e.key === 'Enter' &&

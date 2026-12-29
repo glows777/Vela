@@ -66,24 +66,55 @@ function inferFileCategory(name: string): LibraryFileCategory {
   return 'other'
 }
 
+const SAFE_GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+
+/**
+ * Accepts ONLY safe relative Library paths (with optional leading `./` or
+ * `library/` prefix), rejecting absolute paths, home-relative paths (`~`),
+ * Windows drive letters, URLs (`://`), backslashes, NUL bytes, `.`, `..`, and
+ * empty segments (`//`).
+ */
 function normalizeSafeLibraryRelativePath(raw: string): string | null {
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.includes('\0') || trimmed.includes('\\')) return null
-  let rel = trimmed
-  const libMarker = '/library/'
-  const markerIdx = trimmed.lastIndexOf(libMarker)
-  if (markerIdx >= 0) {
-    rel = trimmed.slice(markerIdx + libMarker.length)
-  } else {
-    rel = trimmed.replace(/^\.\/+/, '').replace(/^library\//, '')
+  if (
+    !trimmed ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('://') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('~') ||
+    /^[A-Za-z]:/.test(trimmed)
+  ) {
+    return null
   }
-  rel = rel.replace(/^\/+/, '')
-  if (!rel) return null
+  let rel = trimmed
+  if (rel.startsWith('./')) rel = rel.slice(2)
+  if (rel.startsWith('library/')) rel = rel.slice('library/'.length)
+  if (!rel || rel.startsWith('/')) return null
   const segments = rel.split('/')
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') return null
   }
   return segments.join('/')
+}
+
+/** Validates `owner/repo` and positive integer PR number before building a GitHub PR URL. */
+export function buildSafePrUrl(repo: string, prNumber: number): string | null {
+  if (!Number.isInteger(prNumber) || prNumber <= 0) return null
+  const trimmed = repo.trim()
+  if (!SAFE_GITHUB_REPO_RE.test(trimmed)) return null
+  const [owner, name] = trimmed.split('/')
+  if (
+    !owner ||
+    !name ||
+    owner === '.' ||
+    owner === '..' ||
+    name === '.' ||
+    name === '..'
+  ) {
+    return null
+  }
+  return `https://github.com/${owner}/${name}/pull/${prNumber}`
 }
 
 /** Normalizes an `artifact` attached output into a `LibraryNode` for `LibraryPreviewDialog`. */

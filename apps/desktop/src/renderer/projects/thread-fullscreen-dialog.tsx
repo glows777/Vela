@@ -444,6 +444,8 @@ export function ThreadFullscreenDialog({
               </div>
 
               <ProjectMessageComposer
+                key={`fullscreen:${activeThread.id}`}
+                draftKey={`${projectSlug}:${activeThread.id}`}
                 placeholder={t('projects.v3.messages.sendPlaceholderThread')}
                 sendAria={t('projects.v3.messages.sendAria')}
                 disabled={reopening}

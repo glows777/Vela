@@ -3,7 +3,9 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   discardComposerDraft,
+  listHerdrDraftAddresses,
   seedComposerDraft,
+  subscribeComposerDraftPresence,
 } from '../../src/renderer/components/composer-drafts.ts'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { OverviewPendingDecisions } from '../../src/renderer/projects/overview-pending-decisions.tsx'
@@ -19,6 +21,7 @@ import {
 } from '../../src/renderer/projects/project-message-controls.tsx'
 import {
   buildLibraryNodeForAttachedArtifact,
+  buildSafePrUrl,
   openAttachedOutput,
   parseSafeHttpUrl,
 } from '../../src/renderer/projects/project-message-helpers.ts'
@@ -26,6 +29,7 @@ import { ProjectMessageStream } from '../../src/renderer/projects/project-messag
 import {
   applyProjectMessageEvent,
   EMPTY_MESSAGE_FEED,
+  getProjectMessageDraft,
   getProjectMessagesSnapshot,
   loadProjectMessages,
   loadProjectSubscriptions,
@@ -37,7 +41,7 @@ import {
   resolveQuotedRootMessage,
   sendProjectMessageV3,
   setProjectMainMessagesDraft,
-  startProjectMainDraftPresenceSync,
+  setProjectMessageDraft,
 } from '../../src/renderer/projects/project-messages-store.ts'
 import {
   applyProjectsBridgeEvent,
@@ -428,7 +432,7 @@ describe('Projects v3 message & subscription store', () => {
     ])
   })
 
-  test('reportProjectPresenceView and Main Messages draft sync coordinate with HerdrClientPresence without clobbering', async () => {
+  test('reportProjectPresenceView and Main Messages draft sync share single authoritative HerdrClientPresence writer without listener-order clobber', async () => {
     const presenceCalls: Array<Record<string, unknown>> = []
     const draftCalls: string[][] = []
     ;(globalThis as { window?: unknown }).window = {
@@ -447,31 +451,65 @@ describe('Projects v3 message & subscription store', () => {
       },
     }
 
-    startProjectMainDraftPresenceSync()
-    seedComposerDraft('herdr:local/standalone-1', 'Standalone draft')
-
-    reportProjectPresenceView('vela-core', {
-      view: 'channel',
-      threadId: null,
-      hasMainDraft: true,
-    })
+    // Mirror exact `app.tsx` registration order: project draft registered before `useHerdrDraftPresenceSync`
     setProjectMainMessagesDraft('vela-core', 'local/main-vela-core', true)
-    expect(presenceCalls).toEqual([
-      {
-        projectSlug: 'vela-core',
+    let lastKey = ''
+    const syncLikeHerdrRouteView = () => {
+      const next = listHerdrDraftAddresses()
+      const key = next.join('\0')
+      if (key === lastKey) return
+      lastKey = key
+      draftCalls.push(next)
+    }
+    syncLikeHerdrRouteView()
+    const unsub = subscribeComposerDraftPresence(syncLikeHerdrRouteView)
+
+    try {
+      expect(draftCalls[draftCalls.length - 1]).toEqual([
+        'local/main-vela-core',
+      ])
+
+      // Standalone Herdr draft changes while Main Messages draft is active -> BOTH preserved, ZERO clobber
+      seedComposerDraft('herdr:local/standalone-1', 'Standalone draft')
+      expect(draftCalls[draftCalls.length - 1]).toEqual([
+        'local/main-vela-core',
+        'local/standalone-1',
+      ])
+
+      // Clearing Main Messages draft preserves standalone Herdr draft
+      setProjectMainMessagesDraft('vela-core', 'local/main-vela-core', false)
+      expect(draftCalls[draftCalls.length - 1]).toEqual(['local/standalone-1'])
+
+      // Presence view dedups identical consecutive updates and supports force on focus return
+      reportProjectPresenceView('vela-core', {
         view: 'channel',
         threadId: null,
         hasMainDraft: true,
-      },
-    ])
-    expect(draftCalls[draftCalls.length - 1]).toEqual([
-      'local/main-vela-core',
-      'local/standalone-1',
-    ])
+      })
+      reportProjectPresenceView('vela-core', {
+        view: 'channel',
+        threadId: null,
+        hasMainDraft: true,
+      })
+      expect(presenceCalls).toHaveLength(1)
+      reportProjectPresenceView(
+        'vela-core',
+        { view: 'channel', threadId: null, hasMainDraft: true },
+        { force: true },
+      )
+      expect(presenceCalls).toHaveLength(2)
 
-    // Clearing Main Messages draft preserves standalone Herdr draft
-    setProjectMainMessagesDraft('vela-core', 'local/main-vela-core', false)
-    expect(draftCalls[draftCalls.length - 1]).toEqual(['local/standalone-1'])
+      // Per-stream message drafts stay strictly isolated by key and clear on project_deleted
+      setProjectMessageDraft('vela-core:channel', 'Draft A')
+      setProjectMessageDraft('other-proj:channel', 'Draft B')
+      expect(getProjectMessageDraft('vela-core:channel')).toBe('Draft A')
+      expect(getProjectMessageDraft('other-proj:channel')).toBe('Draft B')
+      applyProjectsBridgeEvent({ type: 'project_deleted', slug: 'vela-core' })
+      expect(getProjectMessageDraft('vela-core:channel')).toBe('')
+      expect(getProjectMessageDraft('other-proj:channel')).toBe('Draft B')
+    } finally {
+      unsub()
+    }
   })
 })
 
@@ -492,35 +530,44 @@ describe('Projects v3 attached_outputs helpers & URL security', () => {
     expect(node!.fileCategory).toBe('markdown')
     expect(node!.sourceThreadId).toBe('th-1')
 
-    // Reject path traversal, backslashes, NUL bytes, and empty segments
-    expect(
-      buildLibraryNodeForAttachedArtifact({
-        kind: 'artifact',
-        label: 'Escape',
-        pathOrUrl: 'Artifacts/../../etc/passwd',
-      }),
-    ).toBeNull()
-    expect(
-      buildLibraryNodeForAttachedArtifact({
-        kind: 'artifact',
-        label: 'Backslash',
-        pathOrUrl: 'Artifacts\\secret.md',
-      }),
-    ).toBeNull()
-    expect(
-      buildLibraryNodeForAttachedArtifact({
-        kind: 'artifact',
-        label: 'DoubleSlash',
-        pathOrUrl: 'Artifacts//secret.md',
-      }),
-    ).toBeNull()
-    expect(
-      buildLibraryNodeForAttachedArtifact({
-        kind: 'artifact',
-        label: 'Nul',
-        pathOrUrl: 'Artifacts/a\0b.md',
-      }),
-    ).toBeNull()
+    // Reject absolute paths, home paths, Windows drives, URLs, other projects' /library/, traversal, backslashes, NUL, and empty segments
+    for (const badPath of [
+      '/etc/passwd',
+      '~/secret.md',
+      'C:/Windows/win.ini',
+      'https://evil.com/library/x.md',
+      '/Users/dev/.vela/projects/other/library/x.md',
+      'Artifacts/../../etc/passwd',
+      'Artifacts\\secret.md',
+      'Artifacts//secret.md',
+      'Artifacts/./secret.md',
+      'Artifacts/a\0b.md',
+    ]) {
+      expect(
+        buildLibraryNodeForAttachedArtifact({
+          kind: 'artifact',
+          label: 'Bad',
+          pathOrUrl: badPath,
+        }),
+      ).toBeNull()
+    }
+
+    // Strict GitHub PR URL validation
+    expect(buildSafePrUrl('glows777/Vela', 1353)).toBe(
+      'https://github.com/glows777/Vela/pull/1353',
+    )
+    for (const [repo, num] of [
+      ['glows777/Vela', 0],
+      ['glows777/Vela', -5],
+      ['glows777/Vela', 1.5],
+      ['../evil/repo', 1],
+      ['owner/..', 1],
+      ['./repo', 1],
+      ['evil.com/a/b', 1],
+      ['owner/repo#frag', 1],
+    ] as const) {
+      expect(buildSafePrUrl(repo, num)).toBeNull()
+    }
 
     expect(
       parseSafeHttpUrl('https://github.com/glows777/Vela/pull/1353'),
@@ -592,20 +639,26 @@ describe('Projects v3 attached_outputs helpers & URL security', () => {
     ).toBe('invalid url')
     expect(openedUrls).toHaveLength(1)
 
-    expect(
-      await openAttachedOutput(
-        {
-          kind: 'artifact',
-          label: 'Bad Artifact',
-          pathOrUrl: 'Artifacts/../../etc/passwd',
-        },
-        {
-          invalidUrlMessage: 'invalid url',
-          invalidPathMessage: 'invalid path',
-          onOpenArtifact: (out) => openedArtifacts.push(out.pathOrUrl),
-        },
-      ),
-    ).toBe('invalid path')
+    for (const badArtifactPath of [
+      'Artifacts/../../etc/passwd',
+      '/etc/passwd',
+      'https://evil.com/library/x.md',
+    ]) {
+      expect(
+        await openAttachedOutput(
+          {
+            kind: 'artifact',
+            label: 'Bad Artifact',
+            pathOrUrl: badArtifactPath,
+          },
+          {
+            invalidUrlMessage: 'invalid url',
+            invalidPathMessage: 'invalid path',
+            onOpenArtifact: (out) => openedArtifacts.push(out.pathOrUrl),
+          },
+        ),
+      ).toBe('invalid path')
+    }
     expect(openedArtifacts).toEqual(['Artifacts/audit.md'])
 
     expect(

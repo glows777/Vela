@@ -569,6 +569,8 @@ export function ProjectMainPane({
       )}
 
       <ProjectMessageComposer
+        key={`channel:${project.slug}`}
+        draftKey={`${project.slug}:channel`}
         placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
         sendAria={t('projects.v3.messages.sendAria')}
         inputDataAttr={`channel:${project.slug}`}

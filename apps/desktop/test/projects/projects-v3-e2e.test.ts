@@ -412,7 +412,30 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     await decisions.locator('[data-decision-p2p="p2p-v3-1"]').waitFor()
     await decisions.locator('[data-decision-waiting-thread="th-1"]').waitFor()
 
-    // Verify default 1280x800 viewport geometry & zero horizontal overflow across Main & Overview
+    // Verify default 1280x800 viewport geometry, ResizeObserver auto-pinning (unclipped footer + zero spurious Jump button), and zero horizontal overflow
+    await waitUntil(
+      () =>
+        page.evaluate(() => {
+          const stream = document.querySelector<HTMLElement>(
+            '[data-project-message-stream="vela-core:channel"]',
+          )
+          const btn = document.querySelector<HTMLElement>(
+            '[data-proposal-start-all="prop-v3-1"]',
+          )
+          const jump = document.querySelector(
+            '[data-project-jump-latest="true"]',
+          )
+          if (!stream || !btn) return false
+          const streamRect = stream.getBoundingClientRect()
+          const btnRect = btn.getBoundingClientRect()
+          return (
+            stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 2 &&
+            btnRect.bottom <= streamRect.bottom + 2 &&
+            jump === null
+          )
+        }),
+      'ProjectMessageStream ResizeObserver pinned to bottom with unclipped Proposal footer and zero Jump overlap',
+    )
     const overflowCheck = await page.evaluate(() => {
       const main = document.querySelector<HTMLElement>(
         '[data-project-message-stream="vela-core:channel"]',
@@ -504,6 +527,19 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       'window focus restored channel view and main draft',
     )
 
+    // Switching projects MUST NOT leak unsent draft text into the other project,
+    // and returning preserves vela-core's draft cleanly!
+    await page.locator('[data-sidebar-project-v2="legacy-alpha"]').click()
+    await page.locator('[data-project-workspace="legacy-alpha"]').waitFor()
+    const legacyInput = page.locator(
+      '[data-project-msg-input="channel:legacy-alpha"]',
+    )
+    await legacyInput.waitFor()
+    expect(await legacyInput.inputValue()).toBe('')
+    await page.locator('[data-sidebar-project-v2="vela-core"]').click()
+    await mainPane.waitFor()
+    expect(await mainInput.inputValue()).toBe('Enable strict token rotation')
+
     // Sending clears draft and appends message cleanly
     await mainPane
       .locator('[data-project-msg-send="channel:vela-core"]')
@@ -582,6 +618,30 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
         ),
       'setPresenceView updated to thread th-1 on drill-down',
     )
+
+    // Thread draft isolation: draft typed in th-1 MUST NOT leak when switching to th-2
+    await drill
+      .locator('[data-project-msg-input="thread:th-1"]')
+      .fill('Draft scoped to th-1')
+    await drill.locator('[data-thread-drilldown-back="true"]').click()
+    await page.locator('[data-thread-row="th-2"]').click()
+    const drill2 = page.locator(
+      '[data-project-thread-drilldown="th-2"][data-thread-drilldown-mode="messages"]',
+    )
+    await drill2.waitFor()
+    expect(
+      await drill2
+        .locator('[data-project-msg-input="thread:th-2"]')
+        .inputValue(),
+    ).toBe('')
+    await drill2.locator('[data-thread-drilldown-back="true"]').click()
+    await page.locator('[data-thread-row="th-1"]').click()
+    await drill.waitFor()
+    expect(
+      await drill
+        .locator('[data-project-msg-input="thread:th-1"]')
+        .inputValue(),
+    ).toBe('Draft scoped to th-1')
 
     // Send a thread message in Messages mode
     await drill

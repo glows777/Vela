@@ -18,7 +18,6 @@ import { getHerdrSnapshot, useHerdrSelector } from '../herdr/herdr-store.ts'
 import {
   reportProjectPresenceView,
   setProjectMainMessagesDraft,
-  startProjectMainDraftPresenceSync,
 } from './project-messages-store.ts'
 import type { ProjectSettingsV2Tab } from './project-settings-dialog.tsx'
 import { handoffProjectMain } from './projects-actions.ts'
@@ -61,7 +60,6 @@ export function useAppProjectsV2({
   useEffect(() => {
     if (hasBridge) {
       startProjectsStore()
-      startProjectMainDraftPresenceSync()
     }
   }, [hasBridge])
 

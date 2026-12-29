@@ -95,11 +95,6 @@ export function ThreadDrilldown({
   const [viewMode, setViewMode] =
     useState<ProjectConversationViewMode>(initialViewMode)
   const [trackedThreadId, setTrackedThreadId] = useState(thread.id)
-  if (trackedThreadId !== thread.id) {
-    setTrackedThreadId(thread.id)
-    setViewMode(initialViewMode)
-  }
-
   const [steerText, setSteerText] = useState('')
   const [sending, setSending] = useState(false)
   const [waking, setWaking] = useState(false)
@@ -111,6 +106,16 @@ export function ThreadDrilldown({
   const [loadingRead, setLoadingRead] = useState(false)
   const [optimisticSteers, setOptimisticSteers] = useState<Message[]>([])
   const [readSeq, setReadSeq] = useState(0)
+
+  if (trackedThreadId !== thread.id) {
+    setTrackedThreadId(thread.id)
+    setViewMode(initialViewMode)
+    setSteerText('')
+    setActionError(null)
+    setOptimisticSteers([])
+    setReadMessages([])
+    setReadError(null)
+  }
   const settledOpenWakeKeyRef = useRef<string | null>(null)
   const currentKeyRef = useRef<string | null>(null)
   const resolvedLocallyRef = useRef(false)
@@ -658,6 +663,8 @@ export function ThreadDrilldown({
 
       {viewMode === 'messages' ? (
         <ProjectMessageComposer
+          key={`thread:${thread.id}`}
+          draftKey={`${projectSlug}:${thread.id}`}
           placeholder={t('projects.v3.messages.sendPlaceholderThread')}
           sendAria={t('projects.v3.messages.sendAria')}
           disabled={reopening}

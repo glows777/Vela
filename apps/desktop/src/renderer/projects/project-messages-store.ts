@@ -25,12 +25,11 @@ import type {
   ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
 import {
-  listHerdrDraftAddresses,
-  subscribeComposerDraftPresence,
+  clearEphemeralHerdrDraftAddresses,
+  setEphemeralHerdrDraftAddress,
 } from '../components/composer-drafts.ts'
 import { shallowEqual } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
-import { getHerdrBridge } from '../herdr/herdr-store.ts'
 
 export type ProjectMessageFeedState = {
   messages: ProjectMessage[]
@@ -51,6 +50,7 @@ type ProjectSubscriptionsState = {
 export type ProjectMessagesStoreState = {
   feedsByKey: Record<string, ProjectMessageFeedState>
   subscriptionsBySlug: Record<string, ProjectSubscriptionsState>
+  draftsByKey: Record<string, string>
 }
 
 export type QuotedRootSnapshot = NonNullable<ProjectMessage['quotedMessage']>
@@ -74,6 +74,7 @@ const EMPTY_SUBSCRIPTIONS: ProjectSubscriptionsState = {
 const INITIAL_STATE: ProjectMessagesStoreState = {
   feedsByKey: {},
   subscriptionsBySlug: {},
+  draftsByKey: {},
 }
 
 let state: ProjectMessagesStoreState = INITIAL_STATE
@@ -83,10 +84,7 @@ const inflightSubscriptions = new Map<
   string,
   Promise<ProjectSubscriptionSummary[]>
 >()
-const mainDraftAddressBySlug = new Map<string, string>()
 const lastPresenceBySlug = new Map<string, string>()
-let unsubscribeHerdrDrafts: (() => void) | null = null
-let lastSyncedDraftKey: string | null = null
 
 function emit(): void {
   for (const listener of [...listeners]) listener()
@@ -266,9 +264,7 @@ export function applyProjectMessageEvent(event: ProjectsBridgeEvent): void {
 
   if (event.type === 'project_deleted') {
     lastPresenceBySlug.delete(event.slug)
-    if (mainDraftAddressBySlug.delete(event.slug)) {
-      syncMergedDraftTerminals(true)
-    }
+    setEphemeralHerdrDraftAddress(`project-main:${event.slug}`, null)
     const prefix = `${event.slug}:`
     updateState((prev) => {
       let changed = false
@@ -277,13 +273,22 @@ export function applyProjectMessageEvent(event: ProjectsBridgeEvent): void {
         if (k.startsWith(prefix)) changed = true
         else nextFeeds[k] = v
       }
+      const nextDrafts: Record<string, string> = {}
+      for (const [k, v] of Object.entries(prev.draftsByKey)) {
+        if (k.startsWith(prefix)) changed = true
+        else nextDrafts[k] = v
+      }
       const nextSubs = { ...prev.subscriptionsBySlug }
       if (event.slug in nextSubs) {
         delete nextSubs[event.slug]
         changed = true
       }
       if (!changed) return prev
-      return { feedsByKey: nextFeeds, subscriptionsBySlug: nextSubs }
+      return {
+        feedsByKey: nextFeeds,
+        subscriptionsBySlug: nextSubs,
+        draftsByKey: nextDrafts,
+      }
     })
   }
 }
@@ -557,59 +562,39 @@ export function reportProjectPresenceView(
     .catch(() => {})
 }
 
-function syncMergedDraftTerminals(force = false): void {
-  const herdr = getHerdrBridge()
-  if (!herdr?.setDraftTerminals) return
-  if (!force && mainDraftAddressBySlug.size === 0) return
-  const merged = Array.from(
-    new Set([...listHerdrDraftAddresses(), ...mainDraftAddressBySlug.values()]),
-  ).sort()
-  const key = merged.join('\0')
-  if (key === lastSyncedDraftKey) return
-  lastSyncedDraftKey = key
-  void herdr.setDraftTerminals(merged).catch(() => {})
+export function getProjectMessageDraft(draftKey: string): string {
+  return state.draftsByKey[draftKey] ?? ''
+}
+
+export function setProjectMessageDraft(draftKey: string, text: string): void {
+  if (!draftKey) return
+  updateState((prev) => {
+    const cur = prev.draftsByKey[draftKey] ?? ''
+    if (cur === text) return prev
+    const nextDrafts = { ...prev.draftsByKey }
+    if (text) nextDrafts[draftKey] = text
+    else delete nextDrafts[draftKey]
+    return { ...prev, draftsByKey: nextDrafts }
+  })
 }
 
 /**
- * Mirrors Main Messages-mode composer draft state onto `HerdrClientPresence`
- * (`herdr.setDraftTerminals`) without clobbering standalone Herdr drafts, so
- * `Quiet Wake` accurately detects active typing in Main.
+ * Registers or clears a Main Messages-mode composer draft terminal inside
+ * `composer-drafts.ts` so `useHerdrDraftPresenceSync` remains the single
+ * authoritative writer to `HerdrClientPresence.setDraftTerminals`.
  */
 export function setProjectMainMessagesDraft(
   projectSlug: string,
   mainTerminalAddress: string | null | undefined,
   hasDraft: boolean,
 ): void {
-  const addr = mainTerminalAddress?.trim() || ''
-  const prev = mainDraftAddressBySlug.get(projectSlug)
-  if (hasDraft && addr) {
-    if (prev === addr) return
-    mainDraftAddressBySlug.set(projectSlug, addr)
-    syncMergedDraftTerminals(true)
-    return
-  }
-  if (prev === undefined) return
-  mainDraftAddressBySlug.delete(projectSlug)
-  syncMergedDraftTerminals(true)
-}
-
-export function startProjectMainDraftPresenceSync(): void {
-  if (unsubscribeHerdrDrafts) return
-  unsubscribeHerdrDrafts = subscribeComposerDraftPresence(() => {
-    if (mainDraftAddressBySlug.size > 0) {
-      syncMergedDraftTerminals(true)
-    } else {
-      lastSyncedDraftKey = null
-    }
-  })
+  const addr = hasDraft ? mainTerminalAddress?.trim() || null : null
+  setEphemeralHerdrDraftAddress(`project-main:${projectSlug}`, addr)
 }
 
 export function resetProjectMessagesStoreForTest(): void {
-  unsubscribeHerdrDrafts?.()
-  unsubscribeHerdrDrafts = null
-  mainDraftAddressBySlug.clear()
+  clearEphemeralHerdrDraftAddresses()
   lastPresenceBySlug.clear()
-  lastSyncedDraftKey = null
   inflightFeeds.clear()
   inflightSubscriptions.clear()
   state = INITIAL_STATE
