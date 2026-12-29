@@ -3,8 +3,14 @@
  */
 
 import { execFile } from 'node:child_process'
+import { lstat } from 'node:fs/promises'
 import { promisify } from 'node:util'
-import { URL_FETCH_TIMEOUT_MS } from './event-watcher-ssrf.ts'
+import {
+  assertSafeHeaderValue,
+  parseSafeWatchUrlSyntax,
+  URL_FETCH_TIMEOUT_MS,
+} from './event-watcher-ssrf.ts'
+import { assertContainedPath } from './paths.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -13,6 +19,8 @@ export const MAX_WATCH_INTERVAL_SEC = 3600
 export const DEFAULT_WATCH_INTERVAL_SEC = 60
 export const DEFAULT_PR_POLL_INTERVAL_SEC = 45
 export const SUBSCRIPTIONS_FILE_VERSION = 1
+export const MAX_SUBSCRIPTIONS_PER_THREAD = 10
+export const MAX_SUBSCRIPTIONS_PER_PROJECT = 30
 
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
 const THREAD_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
@@ -129,29 +137,90 @@ type PersistedSubscriptionsFile = {
 
 const VALID_PR_EVENTS = new Set<string>(PR_ACTIVITY_EVENT_KINDS)
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+}
+
+function isNullableString(v: unknown): v is string | null {
+  return v === null || typeof v === 'string'
+}
+
+function isNullableFiniteNumber(v: unknown): v is number | null {
+  return v === null || (typeof v === 'number' && Number.isFinite(v))
+}
+
+function assertValidPrSnapshot(
+  raw: unknown,
+  filePath: string,
+  index: number,
+): void {
+  if (!isPlainObject(raw)) {
+    throw new Error(
+      `Invalid PR subscription entry #${index} in ${filePath}: snapshot must be an object.`,
+    )
+  }
+  const ok =
+    typeof raw.state === 'string' &&
+    typeof raw.merged === 'boolean' &&
+    isNullableString(raw.headSha) &&
+    typeof raw.title === 'string' &&
+    isNullableString(raw.ciStatus) &&
+    typeof raw.ciSummary === 'string' &&
+    isNullableString(raw.reviewState) &&
+    isNullableFiniteNumber(raw.latestReviewId) &&
+    typeof raw.reviewCommentCount === 'number' &&
+    Number.isFinite(raw.reviewCommentCount) &&
+    raw.reviewCommentCount >= 0 &&
+    isNullableFiniteNumber(raw.latestReviewCommentId) &&
+    isNullableString(raw.latestReviewCommentPreview) &&
+    typeof raw.issueCommentCount === 'number' &&
+    Number.isFinite(raw.issueCommentCount) &&
+    raw.issueCommentCount >= 0 &&
+    isNullableFiniteNumber(raw.latestIssueCommentId) &&
+    isNullableString(raw.latestIssueCommentPreview)
+  if (!ok) {
+    throw new Error(
+      `Invalid PR subscription entry #${index} in ${filePath}: malformed snapshot fields.`,
+    )
+  }
+}
+
 function assertValidPersistedSubscription(
   item: unknown,
   filePath: string,
   index: number,
+  expectedProjectSlug?: string,
 ): ProjectSubscriptionRecord {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+  if (!isPlainObject(item)) {
     throw new Error(
       `Invalid subscription entry #${index} in ${filePath}: expected object.`,
     )
   }
-  const s = item as Record<string, unknown>
+  const s = item
   if (
     typeof s.id !== 'string' ||
     !s.id.trim() ||
     typeof s.projectSlug !== 'string' ||
+    !s.projectSlug.trim() ||
     typeof s.threadId !== 'string' ||
     typeof s.intervalSec !== 'number' ||
     !Number.isFinite(s.intervalSec) ||
     s.intervalSec < MIN_WATCH_INTERVAL_SEC ||
-    s.intervalSec > MAX_WATCH_INTERVAL_SEC
+    s.intervalSec > MAX_WATCH_INTERVAL_SEC ||
+    typeof s.createdAt !== 'number' ||
+    !Number.isFinite(s.createdAt) ||
+    !isNullableFiniteNumber(s.lastPolledAt)
   ) {
     throw new Error(
       `Invalid subscription entry #${index} in ${filePath}: missing or out-of-range core fields.`,
+    )
+  }
+  if (
+    expectedProjectSlug !== undefined &&
+    s.projectSlug !== expectedProjectSlug
+  ) {
+    throw new Error(
+      `Invalid subscription entry #${index} in ${filePath}: mismatched projectSlug "${s.projectSlug}" (expected "${expectedProjectSlug}").`,
     )
   }
   assertValidThreadId(s.threadId)
@@ -160,27 +229,42 @@ function assertValidPersistedSubscription(
       typeof s.repo !== 'string' ||
       typeof s.prNumber !== 'number' ||
       !Array.isArray(s.events) ||
-      !s.snapshot ||
-      typeof s.snapshot !== 'object' ||
-      !s.etags ||
-      typeof s.etags !== 'object'
+      !s.events.every((ev) => typeof ev === 'string') ||
+      !isPlainObject(s.etags)
     ) {
       throw new Error(`Invalid PR subscription entry #${index} in ${filePath}.`)
     }
     assertValidRepo(s.repo)
     assertValidPrNumber(s.prNumber)
-    normalizePrEvents(s.events.map(String))
+    normalizePrEvents(s.events)
+    for (const [k, v] of Object.entries(s.etags)) {
+      if (typeof v !== 'string') {
+        throw new Error(
+          `Invalid PR subscription entry #${index} in ${filePath}: etag for "${k}" must be a string.`,
+        )
+      }
+      assertSafeHeaderValue(v, `persisted etag "${k}"`)
+    }
+    assertValidPrSnapshot(s.snapshot, filePath, index)
     return s as unknown as PrActivitySubscription
   }
   if (s.kind === 'url') {
     if (
       typeof s.url !== 'string' ||
       typeof s.lastStatus !== 'number' ||
-      typeof s.lastHash !== 'string'
+      !Number.isInteger(s.lastStatus) ||
+      s.lastStatus < 0 ||
+      typeof s.lastHash !== 'string' ||
+      (s.matchHint !== undefined && typeof s.matchHint !== 'string') ||
+      (s.lastEtag !== undefined && typeof s.lastEtag !== 'string')
     ) {
       throw new Error(
         `Invalid URL subscription entry #${index} in ${filePath}.`,
       )
+    }
+    parseSafeWatchUrlSyntax(s.url)
+    if (s.lastEtag !== undefined) {
+      assertSafeHeaderValue(s.lastEtag, 'persisted lastEtag')
     }
     return s as unknown as UrlWatchSubscription
   }
@@ -192,13 +276,14 @@ function assertValidPersistedSubscription(
 export function validatePersistedSubscriptionsFile(
   raw: unknown,
   filePath: string,
+  expectedProjectSlug?: string,
 ): PersistedSubscriptionsFile {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainObject(raw)) {
     throw new Error(
       `Invalid subscriptions file at ${filePath}: expected JSON object.`,
     )
   }
-  const rec = raw as Record<string, unknown>
+  const rec = raw
   if (
     rec.version !== SUBSCRIPTIONS_FILE_VERSION ||
     !Array.isArray(rec.subscriptions)
@@ -208,7 +293,7 @@ export function validatePersistedSubscriptionsFile(
     )
   }
   const subscriptions = rec.subscriptions.map((entry, idx) =>
-    assertValidPersistedSubscription(entry, filePath, idx),
+    assertValidPersistedSubscription(entry, filePath, idx, expectedProjectSlug),
   )
   return { version: 1, subscriptions }
 }
@@ -272,12 +357,59 @@ export function clampIntervalSec(
   )
 }
 
+export async function assertExistingProjectDir(
+  projectsRoot: string,
+  projectDir: string,
+  projectSlug: string,
+): Promise<void> {
+  assertContainedPath(projectsRoot, projectDir)
+  let stat: Awaited<ReturnType<typeof lstat>>
+  try {
+    stat = await lstat(projectDir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new Error(
+        `Project "${projectSlug}" does not exist at ${projectDir}.`,
+      )
+    }
+    throw error
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Project path "${projectDir}" is not a regular directory.`)
+  }
+}
+
+export function assertSubscriptionCaps(
+  subscriptions: readonly ProjectSubscriptionRecord[],
+  threadId: string,
+  replacingId?: string,
+): void {
+  const active = replacingId
+    ? subscriptions.filter((s) => s.id !== replacingId)
+    : subscriptions
+  if (active.length >= MAX_SUBSCRIPTIONS_PER_PROJECT) {
+    throw new Error(
+      `Project subscription limit reached (max ${MAX_SUBSCRIPTIONS_PER_PROJECT} active subscriptions per project). Unsubscribe unused watches first.`,
+    )
+  }
+  if (
+    active.filter((s) => s.threadId === threadId).length >=
+    MAX_SUBSCRIPTIONS_PER_THREAD
+  ) {
+    throw new Error(
+      `Thread subscription limit reached (max ${MAX_SUBSCRIPTIONS_PER_THREAD} active subscriptions per thread). Unsubscribe unused watches first.`,
+    )
+  }
+}
+
 export async function defaultRunGhApi(
   req: GhApiRequest,
   signal: AbortSignal,
 ): Promise<GhApiResponse> {
   const args = ['api', '-i', req.endpoint]
-  if (req.etag) args.push('-H', `If-None-Match: ${req.etag}`)
+  if (req.etag) {
+    args.push('-H', `If-None-Match: ${assertSafeHeaderValue(req.etag, 'etag')}`)
+  }
   let stdout: string
   try {
     const res = await execFileAsync('gh', args, {
@@ -307,7 +439,11 @@ export async function defaultRunGhApi(
   const statusMatch = /^HTTP\/[0-9.]+\s+(\d{3})\b/m.exec(headerBlock)
   const status = statusMatch ? Number(statusMatch[1]) : 200
   const etagMatch = /^etag:\s*(.+)$/im.exec(headerBlock)
-  const etag = etagMatch ? etagMatch[1]!.trim() : req.etag
+  const etag = etagMatch
+    ? assertSafeHeaderValue(etagMatch[1]!.trim(), 'gh response etag')
+    : status === 304
+      ? req.etag
+      : undefined
   if (status === 304) return { status: 304, etag }
   const data = body.trim() ? JSON.parse(body) : undefined
   return { status, etag, data }
@@ -406,7 +542,11 @@ export async function fetchPrActivitySnapshot(params: {
   const subscribed = new Set(events)
   const callGh = async (endpoint: string) => {
     const res = await runGhApi({ endpoint, etag: etags[endpoint] }, signal)
-    if (res.etag) etags[endpoint] = res.etag
+    if (res.etag) {
+      etags[endpoint] = assertSafeHeaderValue(res.etag, 'gh response etag')
+    } else if (res.status !== 304) {
+      delete etags[endpoint]
+    }
     return res
   }
 
@@ -540,32 +680,44 @@ export function diffPrSnapshots(
       summary: `CI status changed (${prev.ciStatus ?? 'none'} -> ${next.ciStatus ?? 'none'}): ${next.ciSummary}`,
     })
   }
+  const hasNewReview =
+    next.latestReviewId !== null &&
+    (prev.latestReviewId === null || next.latestReviewId > prev.latestReviewId)
+  const sameReviewStateChanged =
+    next.latestReviewId !== null &&
+    next.latestReviewId === prev.latestReviewId &&
+    next.reviewState !== prev.reviewState
+  const unindexedReviewStateChanged =
+    next.latestReviewId === null &&
+    prev.latestReviewId === null &&
+    next.reviewState !== prev.reviewState
   if (
     allowed.has('review_state') &&
-    (prev.latestReviewId !== next.latestReviewId ||
-      prev.reviewState !== next.reviewState)
+    (hasNewReview || sameReviewStateChanged || unindexedReviewStateChanged)
   ) {
     changes.push({
       kind: 'review_state',
       summary: `Review state updated: ${next.reviewState ?? 'unknown'}`,
     })
   }
-  if (
-    allowed.has('review_comment') &&
-    (next.latestReviewCommentId !== prev.latestReviewCommentId ||
-      next.reviewCommentCount > prev.reviewCommentCount)
-  ) {
+  const hasNewReviewComment =
+    (next.latestReviewCommentId !== null &&
+      (prev.latestReviewCommentId === null ||
+        next.latestReviewCommentId > prev.latestReviewCommentId)) ||
+    next.reviewCommentCount > prev.reviewCommentCount
+  if (allowed.has('review_comment') && hasNewReviewComment) {
     const delta = Math.max(1, next.reviewCommentCount - prev.reviewCommentCount)
     changes.push({
       kind: 'review_comment',
       summary: `${delta} new review comment(s)${next.latestReviewCommentPreview ? ` - ${next.latestReviewCommentPreview}` : ''}`,
     })
   }
-  if (
-    allowed.has('issue_comment') &&
-    (next.latestIssueCommentId !== prev.latestIssueCommentId ||
-      next.issueCommentCount > prev.issueCommentCount)
-  ) {
+  const hasNewIssueComment =
+    (next.latestIssueCommentId !== null &&
+      (prev.latestIssueCommentId === null ||
+        next.latestIssueCommentId > prev.latestIssueCommentId)) ||
+    next.issueCommentCount > prev.issueCommentCount
+  if (allowed.has('issue_comment') && hasNewIssueComment) {
     const delta = Math.max(1, next.issueCommentCount - prev.issueCommentCount)
     changes.push({
       kind: 'issue_comment',

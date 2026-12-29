@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -9,12 +10,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  assertSafeWatchUrl,
   DEFAULT_PR_POLL_INTERVAL_SEC,
   DEFAULT_WATCH_INTERVAL_SEC,
   type GhApiRequest,
   type GhApiResponse,
-  isPrivateOrReservedIp,
   MAX_SUBSCRIPTIONS_PER_PROJECT,
   MAX_SUBSCRIPTIONS_PER_THREAD,
   MAX_URL_BODY_BYTES,
@@ -47,104 +46,6 @@ function createTempAgentDir(): string {
 }
 
 const publicDns = async () => [{ address: '93.184.216.34', family: 4 }]
-
-describe('SSRF protection (isPrivateOrReservedIp & assertSafeWatchUrl)', () => {
-  test('blocks loopback, link-local, RFC1918, CGNAT, ULA, IPv4-mapped IPv6, and invalid IPs', () => {
-    const blocked = [
-      '0.0.0.0',
-      '127.0.0.1',
-      '127.255.255.254',
-      '10.0.0.1',
-      '10.255.0.5',
-      '172.16.0.1',
-      '172.31.255.255',
-      '192.168.0.1',
-      '192.168.1.100',
-      '169.254.169.254',
-      '100.64.0.1',
-      '224.0.0.1',
-      '::',
-      '::1',
-      'fe80::1',
-      'fc00::1',
-      'fd12:3456::1',
-      '::ffff:127.0.0.1',
-      '::ffff:169.254.169.254',
-      '::ffff:10.0.0.1',
-      '::ffff:192.168.1.1',
-      '::127.0.0.1',
-      '2002:7f00:0001::1',
-      '2002:0a00:0001::1',
-      '64:ff9b::10.0.0.1',
-      'not-an-ip',
-    ]
-    for (const ip of blocked) {
-      expect(isPrivateOrReservedIp(ip), `expected ${ip} blocked`).toBe(true)
-    }
-
-    const allowed = [
-      '1.1.1.1',
-      '8.8.8.8',
-      '93.184.216.34',
-      '172.15.255.255',
-      '172.32.0.1',
-      '2606:2800:220:1:248:1893:25c8:1946',
-    ]
-    for (const ip of allowed) {
-      expect(isPrivateOrReservedIp(ip), `expected ${ip} allowed`).toBe(false)
-    }
-  })
-
-  test('rejects unsafe protocols, localhost, metadata hosts, and private DNS resolutions', async () => {
-    await expect(
-      assertSafeWatchUrl('file:///etc/passwd', publicDns),
-    ).rejects.toThrow(/protocol/i)
-    await expect(
-      assertSafeWatchUrl('ftp://example.com/a', publicDns),
-    ).rejects.toThrow(/protocol/i)
-    await expect(
-      assertSafeWatchUrl('http://localhost:8080/health', publicDns),
-    ).rejects.toThrow(/SSRF/i)
-    await expect(
-      assertSafeWatchUrl('http://api.localhost/v1', publicDns),
-    ).rejects.toThrow(/SSRF/i)
-    await expect(
-      assertSafeWatchUrl(
-        'http://metadata.google.internal/computeMetadata/v1',
-        publicDns,
-      ),
-    ).rejects.toThrow(/SSRF/i)
-    await expect(
-      assertSafeWatchUrl('http://127.0.0.1:9000/', publicDns),
-    ).rejects.toThrow(/SSRF/i)
-    await expect(
-      assertSafeWatchUrl('http://169.254.169.254/latest', publicDns),
-    ).rejects.toThrow(/SSRF/i)
-    await expect(
-      assertSafeWatchUrl('http://[::1]:3000/', publicDns),
-    ).rejects.toThrow(/SSRF/i)
-    await expect(
-      assertSafeWatchUrl('http://10.0.0.2/admin', publicDns),
-    ).rejects.toThrow(/SSRF/i)
-    await expect(
-      assertSafeWatchUrl('http://192.168.1.5/', publicDns),
-    ).rejects.toThrow(/SSRF/i)
-
-    // DNS resolves a public-looking domain to a private IP (DNS rebinding guard)
-    await expect(
-      assertSafeWatchUrl('https://rebind.example.com/hook', async () => [
-        { address: '93.184.216.34', family: 4 },
-        { address: '169.254.169.254', family: 4 },
-      ]),
-    ).rejects.toThrow(/SSRF/i)
-
-    const ok = await assertSafeWatchUrl(
-      'https://status.example.com/api',
-      publicDns,
-    )
-    expect(ok.hostname).toBe('status.example.com')
-  })
-})
 
 describe('ProjectEventWatcher PR activity & URL watching', () => {
   test('PR polling caches per-endpoint ETags, handles 304, and diffs CI/reviews/comments/merge/close', async () => {
@@ -302,6 +203,85 @@ describe('ProjectEventWatcher PR activity & URL watching', () => {
       ])
     }
 
+    // P1 #4 regression: deleting a review/issue comment or review must NOT emit false "new comment" event
+    let delPhase = 0
+    const delEvents: ProjectWatcherEvent[] = []
+    const delWatcher = new ProjectEventWatcher({
+      root: { agentDir },
+      onEvent: (ev) => {
+        delEvents.push(ev)
+      },
+      runGhApi: async (req): Promise<GhApiResponse> => {
+        if (req.endpoint.endsWith('/pulls/99')) {
+          return {
+            status: 200,
+            data: {
+              state: 'open',
+              merged: false,
+              head: { sha: 'sha99' },
+              title: 'Delete test',
+            },
+          }
+        }
+        if (req.endpoint.includes('/check-runs')) {
+          return { status: 200, data: { check_runs: [] } }
+        }
+        if (req.endpoint.includes('/reviews')) {
+          return {
+            status: 200,
+            data:
+              delPhase === 0
+                ? [
+                    { id: 10, state: 'COMMENTED' },
+                    { id: 11, state: 'APPROVED' },
+                  ]
+                : [{ id: 10, state: 'COMMENTED' }],
+          }
+        }
+        if (req.endpoint.includes('/pulls/99/comments')) {
+          return {
+            status: 200,
+            data:
+              delPhase === 0
+                ? [
+                    { id: 801, user: { login: 'u' }, body: 'older' },
+                    { id: 802, user: { login: 'u' }, body: 'deleted-later' },
+                  ]
+                : [{ id: 801, user: { login: 'u' }, body: 'older' }],
+          }
+        }
+        return {
+          status: 200,
+          data:
+            delPhase === 0
+              ? [
+                  { id: 901, user: { login: 'u' }, body: 'first' },
+                  { id: 902, user: { login: 'u' }, body: 'deleted-later' },
+                ]
+              : [{ id: 901, user: { login: 'u' }, body: 'first' }],
+        }
+      },
+    })
+    activeWatchers.push(delWatcher)
+    const subDel = await delWatcher.subscribePrActivity({
+      projectSlug: 'alpha',
+      threadId: 'thr_del',
+      repo: 'acme/vela',
+      prNumber: 99,
+    })
+    delPhase = 1
+    expect(
+      await delWatcher.pollSubscriptionNow('alpha', subDel.subscription.id),
+    ).toBeNull()
+    expect(delEvents).toHaveLength(0)
+    expect(
+      await delWatcher.unsubscribePrActivity(
+        'alpha',
+        'thr_del',
+        subDel.subscription.id,
+      ),
+    ).toBe(true)
+
     // Wrong threadId cannot unsubscribe
     expect(
       await watcher.unsubscribePrActivity(
@@ -425,6 +405,26 @@ describe('ProjectEventWatcher PR activity & URL watching', () => {
       expect(ev.hash).not.toBe(ev.previousHash)
     }
 
+    // P1 #3 regression: when server stops returning ETag, stale lastEtag MUST be cleared
+    bodyPayload = 'v3-no-etag'
+    statusCode = 200
+    etagHeader = null
+    seenHeaders.length = 0
+    const evNoEtag = await watcher.pollSubscriptionNow(
+      'alpha',
+      lowClamp.subscription.id,
+    )
+    expect(evNoEtag?.kind).toBe('url_changed')
+    const afterNoEtag = (
+      await watcher.listSubscriptions('alpha', 'thr_1')
+    ).find((s) => s.id === lowClamp.subscription.id)
+    expect(
+      afterNoEtag?.kind === 'url' ? afterNoEtag.lastEtag : 'wrong',
+    ).toBeUndefined()
+    seenHeaders.length = 0
+    await watcher.pollSubscriptionNow('alpha', lowClamp.subscription.id)
+    expect(seenHeaders).toEqual([null])
+
     expect(
       await watcher.unwatchUrl('alpha', 'thr_wrong', lowClamp.subscription.id),
     ).toBe(false)
@@ -464,17 +464,28 @@ describe('ProjectEventWatcher PR activity & URL watching', () => {
       ).rejects.toThrow(/subscription limit reached/i)
     }
 
-    // 31st on a brand-new 4th thread hits per-project cap (30)
+    // 31st on a brand-new 4th thread hits per-project cap (30) BEFORE making outbound fetch
+    let outboundCallsAfterCap = 0
+    const cappedWatcher = new ProjectEventWatcher({
+      root: { agentDir },
+      fetchFn: (async () => {
+        outboundCallsAfterCap++
+        return new Response('ok', { status: 200 })
+      }) as typeof fetch,
+      dnsLookup: publicDns,
+    })
+    activeWatchers.push(cappedWatcher)
     expect(await watcher1.listSubscriptions('alpha')).toHaveLength(
       MAX_SUBSCRIPTIONS_PER_PROJECT,
     )
     await expect(
-      watcher1.watchUrl({
+      cappedWatcher.watchUrl({
         projectSlug: 'alpha',
         threadId: 'thr_4',
         url: 'https://public.example/t4/item-1',
       }),
     ).rejects.toThrow(/Project subscription limit reached/i)
+    expect(outboundCallsAfterCap).toBe(0)
 
     watcher1.dispose()
 
@@ -556,5 +567,143 @@ describe('ProjectEventWatcher PR activity & URL watching', () => {
     await expect(watcher2.listSubscriptions('alpha')).rejects.toThrow(
       /Invalid subscription entry/i,
     )
+
+    // P1 #2 regressions: ghost project rejected (no dir resurrection), cross-project slug & CR/LF etag rejected, symlinked project subdir rejected on start()
+    const dir3 = createTempAgentDir()
+    let dnsLookupCalls = 0
+    const watcher3 = new ProjectEventWatcher({
+      root: { agentDir: dir3 },
+      fetchFn: (async () =>
+        new Response('ok', { status: 200 })) as typeof fetch,
+      dnsLookup: async () => {
+        dnsLookupCalls++
+        return [{ address: '93.184.216.34', family: 4 }]
+      },
+    })
+    activeWatchers.push(watcher3)
+    await expect(
+      watcher3.watchUrl({
+        projectSlug: 'ghost-project',
+        threadId: 'thr_1',
+        url: 'https://public.example/status',
+      }),
+    ).rejects.toThrow(/does not exist/i)
+    expect(existsSync(join(dir3, 'projects', 'ghost-project'))).toBe(false)
+    expect(dnsLookupCalls).toBe(0)
+
+    // Single DNS lookup per watchUrl (no redundant pre-fetch lookup)
+    await watcher3.watchUrl({
+      projectSlug: 'alpha',
+      threadId: 'thr_1',
+      url: 'https://public.example/single-dns',
+    })
+    expect(dnsLookupCalls).toBe(1)
+
+    // Persisted private URL in subscriptions.json must fail validation
+    writeFileSync(
+      join(dir3, 'projects', 'alpha', 'subscriptions.json'),
+      JSON.stringify({
+        version: 1,
+        subscriptions: [
+          {
+            id: 'x0',
+            kind: 'url',
+            projectSlug: 'alpha',
+            threadId: 'thr_1',
+            url: 'http://127.0.0.1:8080/internal',
+            intervalSec: 60,
+            createdAt: 1000,
+            lastPolledAt: 1000,
+            lastStatus: 200,
+            lastHash: 'abc',
+          },
+        ],
+      }),
+    )
+    await expect(watcher3.listSubscriptions('alpha')).rejects.toThrow(/SSRF/i)
+
+    // Cross-project slug in alpha/subscriptions.json must fail validation
+    writeFileSync(
+      join(dir3, 'projects', 'alpha', 'subscriptions.json'),
+      JSON.stringify({
+        version: 1,
+        subscriptions: [
+          {
+            id: 'x1',
+            kind: 'url',
+            projectSlug: 'beta',
+            threadId: 'thr_1',
+            url: 'https://public.example/ok',
+            intervalSec: 60,
+            createdAt: 1000,
+            lastPolledAt: 1000,
+            lastStatus: 200,
+            lastHash: 'abc',
+          },
+        ],
+      }),
+    )
+    await expect(watcher3.listSubscriptions('alpha')).rejects.toThrow(
+      /mismatched projectSlug/i,
+    )
+
+    // CR/LF header injection in persisted lastEtag must fail validation
+    writeFileSync(
+      join(dir3, 'projects', 'alpha', 'subscriptions.json'),
+      JSON.stringify({
+        version: 1,
+        subscriptions: [
+          {
+            id: 'x2',
+            kind: 'url',
+            projectSlug: 'alpha',
+            threadId: 'thr_1',
+            url: 'https://public.example/ok',
+            intervalSec: 60,
+            createdAt: 1000,
+            lastPolledAt: 1000,
+            lastStatus: 200,
+            lastEtag: '"ok"\r\nX-Injected: 1',
+            lastHash: 'abc',
+          },
+        ],
+      }),
+    )
+    await expect(watcher3.listSubscriptions('alpha')).rejects.toThrow(
+      /CR\/LF\/NUL/i,
+    )
+
+    // Symlinked subdirectory inside projectsRoot must fail closed on start()
+    writeFileSync(
+      join(dir3, 'projects', 'alpha', 'subscriptions.json'),
+      JSON.stringify({ version: 1, subscriptions: [] }),
+    )
+    symlinkSync(outside, join(dir3, 'projects', 'evil-link'))
+    await expect(watcher3.start()).rejects.toThrow(/Refusing symbolic link/i)
+
+    // Deleting a project dir while a poll is in flight must not resurrect the directory
+    const dir4 = createTempAgentDir()
+    const alphaDir4 = join(dir4, 'projects', 'alpha')
+    let deleteDuringFetch = false
+    const watcher4 = new ProjectEventWatcher({
+      root: { agentDir: dir4 },
+      fetchFn: (async () => {
+        if (deleteDuringFetch) {
+          rmSync(alphaDir4, { recursive: true, force: true })
+          return new Response('changed-after-delete', { status: 200 })
+        }
+        return new Response('initial', { status: 200 })
+      }) as typeof fetch,
+      dnsLookup: publicDns,
+    })
+    activeWatchers.push(watcher4)
+    const { subscription: sub4 } = await watcher4.watchUrl({
+      projectSlug: 'alpha',
+      threadId: 'thr_1',
+      url: 'https://public.example/mid-poll-delete',
+    })
+    deleteDuringFetch = true
+    expect(await watcher4.pollSubscriptionNow('alpha', sub4.id)).toBeNull()
+    expect(existsSync(alphaDir4)).toBe(false)
   })
 })

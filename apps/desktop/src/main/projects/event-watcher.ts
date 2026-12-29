@@ -10,6 +10,8 @@ import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { readJsonStrict, withFileLock, writeJsonAtomic } from './atomic-fs.ts'
 import {
+  assertExistingProjectDir,
+  assertSubscriptionCaps,
   assertValidPrNumber,
   assertValidRepo,
   assertValidThreadId,
@@ -21,6 +23,8 @@ import {
   fetchPrActivitySnapshot,
   type GhApiRequest,
   type GhApiResponse,
+  MAX_SUBSCRIPTIONS_PER_PROJECT,
+  MAX_SUBSCRIPTIONS_PER_THREAD,
   MAX_WATCH_INTERVAL_SEC,
   MIN_WATCH_INTERVAL_SEC,
   normalizePrEvents,
@@ -37,10 +41,12 @@ import {
 } from './event-watcher-helpers.ts'
 import {
   assertSafeWatchUrl,
+  createPinnedLookup,
   type DnsLookupFn,
   fetchSafeWatchUrl,
   isPrivateOrReservedIp,
   MAX_URL_BODY_BYTES,
+  parseSafeWatchUrlSyntax,
   URL_FETCH_TIMEOUT_MS,
 } from './event-watcher-ssrf.ts'
 import {
@@ -67,9 +73,12 @@ export type {
 }
 export {
   assertSafeWatchUrl,
+  createPinnedLookup,
   DEFAULT_PR_POLL_INTERVAL_SEC,
   DEFAULT_WATCH_INTERVAL_SEC,
   isPrivateOrReservedIp,
+  MAX_SUBSCRIPTIONS_PER_PROJECT,
+  MAX_SUBSCRIPTIONS_PER_THREAD,
   MAX_URL_BODY_BYTES,
   MAX_WATCH_INTERVAL_SEC,
   MIN_WATCH_INTERVAL_SEC,
@@ -77,8 +86,6 @@ export {
   URL_FETCH_TIMEOUT_MS,
 }
 
-export const MAX_SUBSCRIPTIONS_PER_THREAD = 10
-export const MAX_SUBSCRIPTIONS_PER_PROJECT = 30
 const MAX_SUBSCRIPTIONS_FILE_BYTES = 1024 * 1024
 
 export type ProjectEventWatcherOptions = {
@@ -101,7 +108,7 @@ export class ProjectEventWatcher {
   private readonly onEvent?: ProjectEventWatcherOptions['onEvent']
   private readonly onError?: ProjectEventWatcherOptions['onError']
   private readonly runGhApi: NonNullable<ProjectEventWatcherOptions['runGhApi']>
-  private readonly fetchFn: typeof fetch
+  private readonly fetchFn?: typeof fetch
   private readonly dnsLookup?: DnsLookupFn
   private readonly prPollIntervalSec: number
   private readonly urlFetchTimeoutMs: number
@@ -120,7 +127,7 @@ export class ProjectEventWatcher {
     this.onEvent = options.onEvent
     this.onError = options.onError
     this.runGhApi = options.runGhApi ?? defaultRunGhApi
-    this.fetchFn = options.fetchFn ?? fetch
+    this.fetchFn = options.fetchFn
     this.dnsLookup = options.dnsLookup
     this.prPollIntervalSec = clampIntervalSec(
       options.prPollIntervalSec,
@@ -135,6 +142,7 @@ export class ProjectEventWatcher {
     const layout = resolveProjectLayout(this.rootLayout, projectSlug)
     return {
       projectSlug,
+      projectDir: layout.projectDir,
       subscriptionsFile: resolveContainedPath(
         layout.projectDir,
         'subscriptions.json',
@@ -157,30 +165,38 @@ export class ProjectEventWatcher {
       write: (next: ProjectSubscriptionRecord[]) => Promise<void>,
       projectSlug: string,
     ) => Promise<T>,
+    opts?: { requireProjectDir?: boolean },
   ): Promise<T> {
-    const { projectSlug, subscriptionsFile, lockFile } =
+    const { projectSlug, projectDir, subscriptionsFile, lockFile } =
       this.projectPaths(rawSlug)
+    const root = this.rootLayout.projectsRoot
+    if (opts?.requireProjectDir) {
+      await assertExistingProjectDir(root, projectDir, projectSlug)
+    }
     return await withFileLock(
       lockFile,
       async () => {
+        if (opts?.requireProjectDir) {
+          await assertExistingProjectDir(root, projectDir, projectSlug)
+        }
         const parsed = await readJsonStrict(
           subscriptionsFile,
-          validatePersistedSubscriptionsFile,
-          {
-            rootBoundary: this.rootLayout.projectsRoot,
-            maxBytes: MAX_SUBSCRIPTIONS_FILE_BYTES,
-          },
+          (raw, filePath) =>
+            validatePersistedSubscriptionsFile(raw, filePath, projectSlug),
+          { rootBoundary: root, maxBytes: MAX_SUBSCRIPTIONS_FILE_BYTES },
         )
         const subs = parsed ? parsed.subscriptions : []
-        const write = (next: ProjectSubscriptionRecord[]) =>
-          writeJsonAtomic(
+        const write = async (next: ProjectSubscriptionRecord[]) => {
+          await assertExistingProjectDir(root, projectDir, projectSlug)
+          await writeJsonAtomic(
             subscriptionsFile,
             { version: SUBSCRIPTIONS_FILE_VERSION, subscriptions: next },
-            { rootBoundary: this.rootLayout.projectsRoot },
+            { rootBoundary: root },
           )
+        }
         return await fn(subs, write, projectSlug)
       },
-      { rootBoundary: this.rootLayout.projectsRoot },
+      { rootBoundary: root },
     )
   }
 
@@ -210,27 +226,22 @@ export class ProjectEventWatcher {
     }
   }
 
-  private assertCaps(
-    subscriptions: readonly ProjectSubscriptionRecord[],
+  private async precheckBeforeOutbound(
+    rawSlug: string,
     threadId: string,
-    replacingId?: string,
-  ): void {
-    const active = replacingId
-      ? subscriptions.filter((s) => s.id !== replacingId)
-      : subscriptions
-    if (active.length >= MAX_SUBSCRIPTIONS_PER_PROJECT) {
-      throw new Error(
-        `Project subscription limit reached (max ${MAX_SUBSCRIPTIONS_PER_PROJECT} active subscriptions per project). Unsubscribe unused watches first.`,
-      )
+    match: (sub: ProjectSubscriptionRecord) => boolean,
+  ): Promise<void> {
+    if (this.disposed) {
+      throw new Error('ProjectEventWatcher has been disposed.')
     }
-    if (
-      active.filter((s) => s.threadId === threadId).length >=
-      MAX_SUBSCRIPTIONS_PER_THREAD
-    ) {
-      throw new Error(
-        `Thread subscription limit reached (max ${MAX_SUBSCRIPTIONS_PER_THREAD} active subscriptions per thread). Unsubscribe unused watches first.`,
-      )
-    }
+    await this.withLockedSubs(
+      rawSlug,
+      async (subs) => {
+        const existing = subs.find(match)
+        assertSubscriptionCaps(subs, threadId, existing?.id)
+      },
+      { requireProjectDir: true },
+    )
   }
 
   private async upsertSubscription<T extends ProjectSubscriptionRecord>(
@@ -249,7 +260,7 @@ export class ProjectEventWatcher {
           throw new Error('ProjectEventWatcher has been disposed.')
         }
         const existing = subs.find(match)
-        this.assertCaps(subs, threadId, existing?.id)
+        assertSubscriptionCaps(subs, threadId, existing?.id)
         const record = build(existing, projectSlug)
         await write(
           existing
@@ -258,6 +269,7 @@ export class ProjectEventWatcher {
         )
         return record
       },
+      { requireProjectDir: true },
     )
     this.scheduleTimer(subscription)
     return subscription
@@ -286,6 +298,12 @@ export class ProjectEventWatcher {
       throw error
     })
     for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue
+      if (entry.isSymbolicLink()) {
+        throw new Error(
+          `Refusing symbolic link "${entry.name}" inside ${this.rootLayout.projectsRoot}.`,
+        )
+      }
       if (!entry.isDirectory()) continue
       let slug: string
       try {
@@ -312,6 +330,14 @@ export class ProjectEventWatcher {
     const repo = assertValidRepo(input.repo)
     const prNumber = assertValidPrNumber(input.prNumber)
     const events = normalizePrEvents(input.events)
+    const matchPr = (
+      s: ProjectSubscriptionRecord,
+    ): s is PrActivitySubscription =>
+      s.kind === 'pr' &&
+      s.threadId === threadId &&
+      s.repo === repo &&
+      s.prNumber === prNumber
+    await this.precheckBeforeOutbound(input.projectSlug, threadId, matchPr)
     const initial = await fetchPrActivitySnapshot({
       repo,
       prNumber,
@@ -324,11 +350,7 @@ export class ProjectEventWatcher {
     const subscription = await this.upsertSubscription<PrActivitySubscription>(
       input.projectSlug,
       threadId,
-      (s): s is PrActivitySubscription =>
-        s.kind === 'pr' &&
-        s.threadId === threadId &&
-        s.repo === repo &&
-        s.prNumber === prNumber,
+      matchPr,
       (existing, projectSlug) => ({
         id: existing?.id ?? `prsub_${randomUUID().slice(0, 12)}`,
         kind: 'pr',
@@ -367,14 +389,17 @@ export class ProjectEventWatcher {
     initialEtagOrHash: string
   }> {
     const threadId = assertValidThreadId(input.threadId)
-    const normalizedUrl = (
-      await assertSafeWatchUrl(input.url, this.dnsLookup)
-    ).toString()
+    const normalizedUrl = parseSafeWatchUrlSyntax(input.url).url.toString()
     const intervalSec = clampIntervalSec(
       input.intervalSec,
       DEFAULT_WATCH_INTERVAL_SEC,
     )
     const matchHint = input.matchHint?.trim() || undefined
+    const matchUrl = (
+      s: ProjectSubscriptionRecord,
+    ): s is UrlWatchSubscription =>
+      s.kind === 'url' && s.threadId === threadId && s.url === normalizedUrl
+    await this.precheckBeforeOutbound(input.projectSlug, threadId, matchUrl)
     const initial = await fetchSafeWatchUrl({
       rawUrl: normalizedUrl,
       fetchFn: this.fetchFn,
@@ -386,8 +411,7 @@ export class ProjectEventWatcher {
     const subscription = await this.upsertSubscription<UrlWatchSubscription>(
       input.projectSlug,
       threadId,
-      (s): s is UrlWatchSubscription =>
-        s.kind === 'url' && s.threadId === threadId && s.url === normalizedUrl,
+      matchUrl,
       (existing, projectSlug) => ({
         id: existing?.id ?? `urlw_${randomUUID().slice(0, 12)}`,
         kind: 'url',
@@ -566,16 +590,17 @@ export class ProjectEventWatcher {
         const updated = await this.patchSubscription(
           projectSlug,
           subscriptionId,
-          (s) =>
-            s.kind === 'url'
-              ? {
-                  ...s,
-                  lastPolledAt: timestamp,
-                  lastStatus: res.status,
-                  ...(res.etag ? { lastEtag: res.etag } : {}),
-                  lastHash: nextHash,
-                }
-              : s,
+          (s) => {
+            if (s.kind !== 'url') return s
+            const { lastEtag: _staleEtag, ...rest } = s
+            return {
+              ...rest,
+              lastPolledAt: timestamp,
+              lastStatus: res.status,
+              ...(res.etag ? { lastEtag: res.etag } : {}),
+              lastHash: nextHash,
+            }
+          },
         )
         if (updated && changed) {
           emitted = {
