@@ -84,6 +84,7 @@ type PrevTerminalState = {
   state: string
   statusMs: number | null
   turn: number
+  errorKey?: string
 }
 
 /** Parse `"LSDisplayName"="Herdr"` (or similar `lsappinfo info -only name` output). */
@@ -262,6 +263,9 @@ export class HerdrNotificationController {
         state: currentState,
         statusMs: terminal.status_ms,
         turn: terminal.turn,
+        ...(currentState === 'error'
+          ? { errorKey: alertKeyOf('error', terminal) }
+          : {}),
       })
 
       if (currentState === 'blocked' || currentState === 'error') {
@@ -488,9 +492,10 @@ export class HerdrNotificationController {
     }
 
     if (alertState === 'error') {
+      const errorKey = alertKeyOf('error', terminal)
       if (
         this.options.isTerminalSnoozed?.(terminal.address) ||
-        this.prevStates.get(terminal.address)?.state !== 'error'
+        this.prevStates.get(terminal.address)?.errorKey !== errorKey
       ) {
         return
       }

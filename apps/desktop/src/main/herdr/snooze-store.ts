@@ -26,6 +26,7 @@ export type IncidentMark = {
   atMs: number
   turn?: number
   detail?: string
+  userCancelled?: boolean
 }
 export type AutoRunMark = { count: number; atMs: number }
 
@@ -40,6 +41,16 @@ export function normalizeSnoozeDetail(raw: string | undefined): string {
   return normalizeRelativeResetText(raw ?? '')
 }
 
+export function isSnoozeInBounceGuard(
+  nowMs: number,
+  fired: IncidentMark | undefined,
+  autoRun: AutoRunMark | undefined,
+  guardMs: number,
+): boolean {
+  const lastFireAt = Math.max(fired?.atMs ?? 0, autoRun?.atMs ?? 0)
+  return lastFireAt > 0 && nowMs >= lastFireAt && nowMs - lastFireAt < guardMs
+}
+
 export function captureSuspendedWorkingSnooze(
   nowMs: number,
   item: StoredSnoozeItem | undefined,
@@ -47,12 +58,16 @@ export function captureSuspendedWorkingSnooze(
   autoRun: AutoRunMark | undefined,
 ): SuspendedWorkingSnooze | null {
   const autoLimitItem =
-    item?.auto && item.reason === 'usage_limit' ? item : undefined
-  if (!autoLimitItem && !dismissed) return null
+    item?.auto && item.reason === 'usage_limit' && item.resumeAtMs > nowMs
+      ? item
+      : undefined
+  const userDismissed =
+    dismissed?.userCancelled === true ? dismissed : undefined
+  if (!autoLimitItem && !userDismissed) return null
   return {
     workingSinceMs: nowMs,
     ...(autoLimitItem ? { item: autoLimitItem } : {}),
-    ...(dismissed ? { dismissed } : {}),
+    ...(userDismissed ? { dismissed: userDismissed } : {}),
     ...(autoRun ? { autoRun } : {}),
   }
 }
@@ -86,7 +101,7 @@ export function resolveSuspendedWorkingSnooze(
   if (saved.dismissed && saved.dismissed.atMs > cutoffMs) {
     return { kind: 'dismissed', mark: saved.dismissed }
   }
-  if (saved.item) {
+  if (saved.item && saved.item.resumeAtMs > nowMs) {
     return {
       kind: 'restore',
       item: saved.item,
@@ -259,6 +274,7 @@ function sanitizeMarks(
         ...(typeof rec.detail === 'string' && rec.detail.trim()
           ? { detail: rec.detail.trim() }
           : {}),
+        ...(rec.userCancelled === true ? { userCancelled: true } : {}),
       })
     }
   }

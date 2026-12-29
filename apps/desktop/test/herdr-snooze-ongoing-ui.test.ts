@@ -780,4 +780,9 @@ test('Slice 5 end-to-end in real Electron: Snoozed shelf, Snooze banner, Ongoing
   await limitBanner.waitFor({ state: 'visible' })
   expect(await limitBanner.textContent()).toContain('Individual quota reached')
   expect(await errBanner.count()).toBe(0)
+
+  // Dismissing HerdrUsageLimitBanner MUST NOT pop up HerdrErrorBanner for the same quota notice.
+  await limitBanner.locator('button[aria-label]').click()
+  await limitBanner.waitFor({ state: 'hidden' })
+  expect(await errBanner.count()).toBe(0)
 }, 30_000)

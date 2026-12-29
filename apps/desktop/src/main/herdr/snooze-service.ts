@@ -34,6 +34,7 @@ import {
   computeSnoozeSchedule,
   type IncidentMark,
   isDismissedIncident,
+  isSnoozeInBounceGuard,
   loadPersistedSnoozeDoc,
   MAX_SNOOZED_ENTRIES,
   migrateSnoozeAddressMarks,
@@ -203,6 +204,7 @@ export class HerdrSnoozeService {
       ...(prompt ? { prompt } : {}),
     }
     this.items.set(input.terminal, item)
+    this.suspendedOnWorking.delete(input.terminal)
     this.dismissed.delete(input.terminal)
     this.fired.delete(input.terminal)
     this.autoRuns.delete(input.terminal)
@@ -220,6 +222,7 @@ export class HerdrSnoozeService {
    */
   async resumeSnoozedNow(terminal: string): Promise<boolean> {
     if (this.disposed || this.inFlightWakes.has(terminal)) return false
+    this.suspendedOnWorking.delete(terminal)
     const existing = this.clearSnoozeEntry(terminal, true)
     if (!existing) return false
 
@@ -234,7 +237,7 @@ export class HerdrSnoozeService {
   cancelSnooze(terminal: string): boolean {
     if (this.disposed) return false
     this.suspendedOnWorking.delete(terminal)
-    return this.clearSnoozeEntry(terminal, true) !== null
+    return this.clearSnoozeEntry(terminal, true, true) !== null
   }
 
   /** Clears active snooze when the user manually sends input to `terminal`. */
@@ -247,6 +250,7 @@ export class HerdrSnoozeService {
   private clearSnoozeEntry(
     terminal: string,
     clearAutoState: boolean,
+    userCancelled = false,
   ): StoredSnoozeItem | null {
     const existing = this.items.get(terminal)
     if (!existing) return null
@@ -257,6 +261,7 @@ export class HerdrSnoozeService {
         key: existing.incidentKey,
         atMs: this.now(),
         ...(detail ? { detail } : {}),
+        ...(userCancelled ? { userCancelled: true } : {}),
       })
     }
     if (clearAutoState) {
@@ -269,33 +274,29 @@ export class HerdrSnoozeService {
     return existing
   }
 
-  /**
-   * Cancels any pending snooze when `terminal` resumes `working`.
-   * Clears stale pre-wake `fired`/`dismissed` markers so genuine post-wake
-   * failures (even with an identical error string) are never swallowed, while
-   * preserving `autoRuns` during the `60s` bounce-guard window so rapid
-   * `working -> rate_limit` bounces escalate `[5m, 15m, 30m]` backoff cleanly.
-   */
+  /** Cancels pending snooze on `working`; suspends auto snooze/cancellation across <10s flickers unless waking or in bounce guard. */
   cancelBecauseWorking(terminal: string): void {
     if (this.disposed) return
     const nowMs = this.now()
     const existingAutoRun = this.autoRuns.get(terminal)
-    const captured = captureSuspendedWorkingSnooze(
+    const inBounceGuard = isSnoozeInBounceGuard(
       nowMs,
-      this.items.get(terminal),
-      this.dismissed.get(terminal),
+      this.fired.get(terminal),
       existingAutoRun,
+      SNOOZE_BOUNCE_GUARD_MS,
     )
-    if (captured) this.suspendedOnWorking.set(terminal, captured)
+    if (this.inFlightWakes.has(terminal) || inBounceGuard) {
+      this.suspendedOnWorking.delete(terminal)
+    } else {
+      const captured = captureSuspendedWorkingSnooze(
+        nowMs,
+        this.items.get(terminal),
+        this.dismissed.get(terminal),
+        existingAutoRun,
+      )
+      if (captured) this.suspendedOnWorking.set(terminal, captured)
+    }
     const hadItem = this.items.delete(terminal)
-    const lastFireAt = Math.max(
-      this.fired.get(terminal)?.atMs ?? 0,
-      existingAutoRun?.atMs ?? 0,
-    )
-    const inBounceGuard =
-      lastFireAt > 0 &&
-      nowMs >= lastFireAt &&
-      nowMs - lastFireAt < SNOOZE_BOUNCE_GUARD_MS
 
     let changed = hadItem
     if (this.dismissed.delete(terminal)) changed = true
@@ -453,6 +454,7 @@ export class HerdrSnoozeService {
       if (terminal.state !== 'live') {
         this.prevStatus.delete(addr)
         this.evaluatedSig.delete(addr)
+        this.suspendedOnWorking.delete(addr)
         continue
       }
       const prev = this.prevStatus.get(addr) ?? ''
@@ -609,6 +611,7 @@ export class HerdrSnoozeService {
     if (!current || current.snoozedAtMs !== item.snoozedAtMs) return
 
     this.inFlightWakes.add(addr)
+    this.suspendedOnWorking.delete(addr)
     const nowMs = this.now()
     const snapshot = this.client.getSnapshot()
     const liveTerm = snapshot.terminals.find((t) => t.address === addr)

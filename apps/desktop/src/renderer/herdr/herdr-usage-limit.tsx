@@ -11,7 +11,7 @@ import { Button } from '../ui/button.tsx'
 
 const MAX_ASSISTANT_LIMIT_CHARS = 420
 const USAGE_LIMIT_RE =
-  /(?:\busage limit\b|\brate limit(?:ed|ing)?\b|\bquota (?:exceeded|reached)\b|\btoo many requests\b|\bhit your limit\b|\breached your (?:(?:usage |rate |daily |weekly |monthly |plan )?|(?:[a-z0-9][a-z0-9-]*\s+){1,4}(?:usage|quota|rate)\s+)limit\b|\blimit reached\b|\bout of credits\b|\bcredit balance is too low\b|\bcapacity limit\b|\bhttp\s*429\b|\berror\s*429\b)/i
+  /(?:\busage limit\b|\brate limit(?:ed|ing)?\b|\bquota (?:exceeded|reached)\b|\btoo many requests\b|\b(?:hit|reached) your (?:(?:usage |rate |daily |weekly |monthly |plan )?|(?:[a-z0-9][a-z0-9.-]*\s+){1,4}(?:usage|quota|rate)\s+)limit\b|\blimit reached\b|\bout of credits\b|\bcredit balance is too low\b|\bcapacity limit\b|\bhttp\s*429\b|\berror\s*429\b)/i
 
 export type HerdrUsageLimitStop = {
   signature: string
@@ -115,6 +115,9 @@ export function detectHerdrStatusError(
     .filter((part): part is string => Boolean(part?.trim()))
     .join(' — ')
   const detail = raw ? normalizeLimitDetail(raw) : ''
+  if (detail && isUsageLimitMessage(detail)) {
+    return null
+  }
   return {
     signature: `${terminal.turn}:${detail.slice(0, 120)}`,
     detail,

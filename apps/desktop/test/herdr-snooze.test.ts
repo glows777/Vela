@@ -985,4 +985,111 @@ describe('HerdrSnoozeService scheduling, bounce guard, persistence & wake', () =
     svc.dispose()
     svc2.dispose()
   })
+
+  test('never loops on in-flight auto-wake working snapshots and re-snoozes after resumeSnoozedNow or manual input', async () => {
+    let nowMs = Date.UTC(2026, 11, 29, 4, 0, 0)
+    const msg =
+      "You've reached your Gemini 2.5 Pro quota limit. Resets in 2h5m."
+    expect(parseRateLimitText(msg, nowMs, true)?.resetAtMs).toBe(
+      nowMs + (2 * 3600 + 5 * 60) * 1000,
+    )
+
+    // 1. In-flight auto-wake broadcasts `working` BEFORE performWake resolves, then bounces back to error 1s later.
+    let wakeCalls = 0
+    const fake = makeFakeClient([
+      makeTerminal('t-wake', {
+        engine: 'agy',
+        turn: 10,
+        status: { state: 'error', app: 'antigravity', msg },
+        status_ms: nowMs,
+      }),
+    ])
+    let svc!: HerdrSnoozeService
+    svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: makeTempDir(),
+      now: () => nowMs,
+      deliverPrompt: async () => {
+        wakeCalls += 1
+        // Simulate real herdr-core pushing `working` before deliverPrompt resolves.
+        fake.setTerminals([
+          makeTerminal('t-wake', {
+            engine: 'agy',
+            turn: 10,
+            status: { state: 'working', app: 'antigravity' },
+            status_ms: nowMs,
+          }),
+        ])
+        svc.observeSnapshot(fake.getSnapshot())
+      },
+    })
+
+    svc.observeSnapshot(fake.getSnapshot())
+    const initial = svc.getSnapshot()['t-wake']!
+    expect(initial).toBeDefined()
+
+    // Trigger wake when due -> deliverPrompt emits working mid-flight.
+    nowMs = initial.resumeAtMs + 100
+    svc.checkDue()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(wakeCalls).toBe(1)
+
+    // 1s post-wake bounce back to same quota error MUST back off (not restore overdue snooze & re-fire at 0ms).
+    nowMs += 1_000
+    fake.setTerminals([
+      makeTerminal('t-wake', {
+        engine: 'agy',
+        turn: 10,
+        status: { state: 'error', app: 'antigravity', msg },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    await new Promise((r) => setTimeout(r, 20))
+    expect(wakeCalls).toBe(1)
+    const backedOff = svc.getSnapshot()['t-wake']
+    expect(backedOff?.attempt).toBe(2)
+    expect(backedOff?.resumeAtMs).toBeGreaterThan(nowMs)
+
+    // 2. resumeSnoozedNow -> working -> <10s quota error MUST re-snooze (transient dismissed never poisons flicker guard).
+    expect(await svc.resumeSnoozedNow('t-wake')).toBe(true)
+    expect(svc.isSnoozed('t-wake')).toBe(false)
+    nowMs += 2_000
+    fake.setTerminals([
+      makeTerminal('t-wake', {
+        engine: 'agy',
+        turn: 11,
+        status: { state: 'error', app: 'antigravity', msg },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(svc.isSnoozed('t-wake')).toBe(true)
+
+    // 3. cancelOnManualInput -> working -> <10s quota error MUST also re-snooze cleanly.
+    svc.cancelOnManualInput('t-wake')
+    nowMs += 500
+    fake.setTerminals([
+      makeTerminal('t-wake', {
+        engine: 'agy',
+        turn: 12,
+        status: { state: 'working', app: 'antigravity' },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    nowMs += 2_000
+    fake.setTerminals([
+      makeTerminal('t-wake', {
+        engine: 'agy',
+        turn: 12,
+        status: { state: 'error', app: 'antigravity', msg },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(svc.isSnoozed('t-wake')).toBe(true)
+
+    svc.dispose()
+  })
 })
