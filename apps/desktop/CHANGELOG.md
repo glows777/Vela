@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
 ### Added
 
 - **Projects v3 (1:1 Claude Project Harness, Built-in 25-Tool Streamable HTTP `vela-project-mcp`, Pure Channel/Thread Message Log, & iOS 26 Parity)**: decoupled **Channel / Thread Message Log** (`Messages` default view with `attached_outputs`, collapsible **Quoted Root** banners, PR/URL subscription badges, **Overview → Pending decisions**, and presence-aware draft sync) from the underlying execution session (`[ Messages | Session ]` switcher) across Desktop and iOS 26; added the built-in Streamable HTTP `vela-project-mcp` server (`POST /mcp` and remote Bridge `POST /v1/projects/mcp`, fail-closed scoped ACL across 25 canonical tools including `get_project_info`, `post_message`, `no_reply_needed`, OCC Memory 2.0, Library/Artifacts, PR/URL subscriptions, and P2P messaging) with isolated Coordinator `workspace/` launches and zero-pollution `0700`/`0600` per-session MCP/hook/extension bundles across all 5 local and remote SSH engines (`claude`, `agy` 3-Hook native parity, `codex`, `pi`, `vela`); added 3-state presence (`Active`/`Present`/`Away`), `WakeScheduler` (`Time Limit`/`Quiet`/`Catch-up`), Unclosed Turn Guard, v3 MCP Routines, and per-project subscription fault isolation; and retired the legacy `#1300` wake stack, bundled `vela-project` skill, and 12-subcommand `vela project` CLI. [#1327](https://github.com/glows777/Vela/issues/1327)
