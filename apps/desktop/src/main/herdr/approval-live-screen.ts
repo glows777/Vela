@@ -9,8 +9,10 @@ import type {
   HerdrParsedApproval,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { AGY_WRITE_IN_OPEN_PREFIX } from '../../shared/herdr-approval-scroll.ts'
 import { stripAnsi } from './ansi.ts'
 import {
+  AGY_SUBAGENT_DENY_KEYS,
   parseApprovalScreen,
   parseUnreportedApprovalScreen,
 } from './approval-parser.ts'
@@ -23,6 +25,82 @@ import {
 } from './approval-prompt-align.ts'
 import { inputBoxShows } from './approval-prompt-helpers.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes before raw PTY write
+const INLINE_TEXT_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]+/g
+
+const NAMED_KEY_BYTES: Readonly<Record<string, number>> = {
+  enter: 0x0d,
+  return: 0x0d,
+  esc: 0x1b,
+  escape: 0x1b,
+  tab: 0x09,
+  space: 0x20,
+}
+
+export function sanitizeInlineApprovalText(raw: string): string {
+  return raw
+    .replace(/\r\n|\r|\n|\t/g, ' ')
+    .replace(INLINE_TEXT_CONTROL_RE, '')
+    .trim()
+}
+
+export function isAgySubagentDenyChord(keys: readonly string[]): boolean {
+  return (
+    keys.length === AGY_SUBAGENT_DENY_KEYS.length &&
+    keys.every((key, idx) => key.toLowerCase() === AGY_SUBAGENT_DENY_KEYS[idx])
+  )
+}
+
+const AGY_WRITE_IN_ROW_RE = /^\s*(?:[>❯›]\s*)?\d+\.\s*Write-in(?:\.\.\.|…)\s*$/u
+const AGY_YOUR_ANSWER_RE = /^\s*Your answer:/
+
+/**
+ * True when `screen` shows an open Antigravity write-in text field: either the
+ * older `"Write-in reply"` row label, or `agy 1.6.4`'s `"Your answer:"` row
+ * rendered directly beneath the `Write-in...` option.
+ */
+export function isWriteInOpenOnScreen(screen: string): boolean {
+  const plain = stripAnsi(screen, 'basic')
+  if (plain.includes(AGY_WRITE_IN_OPEN_PREFIX)) return true
+  const lines = plain.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    if (!AGY_WRITE_IN_ROW_RE.test(lines[i]!)) continue
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j]!.trim()) continue
+      if (AGY_YOUR_ANSWER_RE.test(lines[j]!)) return true
+      break
+    }
+  }
+  return false
+}
+
+/**
+ * Map a key sequence into raw PTY bytes for framed `AUTOMATIC_INPUT` (kind 6).
+ * Returns `null` if any key requires terminal.keys translation (e.g. arrows or modifiers).
+ */
+export function encodeApprovalKeysToBytes(
+  keys: readonly string[],
+): Uint8Array | null {
+  if (keys.length === 0) return null
+  const out: number[] = []
+  for (const key of keys) {
+    const lower = key.toLowerCase()
+    if (Object.hasOwn(NAMED_KEY_BYTES, lower)) {
+      out.push(NAMED_KEY_BYTES[lower]!)
+      continue
+    }
+    if (key.length === 1) {
+      const code = key.charCodeAt(0)
+      if (code >= 0x20 && code <= 0x7e) {
+        out.push(code)
+        continue
+      }
+    }
+    return null
+  }
+  return new Uint8Array(out)
+}
 
 function normalizeStatusKind(
   raw: string | null | undefined,

@@ -18,6 +18,7 @@
   "main.herdr.approval.needsAnswer": "Agent needs an answer",
   "main.herdr.approval.no": "No",
   "main.herdr.approval.required": "Approval required",
+  "main.herdr.approval.writeInShut": "The write-in field did not open. Your response was not sent.",
   "main.herdr.approval.yes": "Yes",
   "main.herdr.branch.cancelled": "Vela session fork was cancelled or returned no session ID.",
   "main.herdr.branch.cannotReopen": "{agent} cannot be reopened in a branched tab.",

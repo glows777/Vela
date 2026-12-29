@@ -3,7 +3,11 @@ import {
   parseApprovalScreen,
   parseUnreportedApprovalScreen,
 } from '../src/main/herdr/approval-parser.ts'
+import { alignApprovalPrompt } from '../src/main/herdr/approval-prompt-align.ts'
+import { inputBoxShows } from '../src/main/herdr/approval-prompt-helpers.ts'
 import {
+  isAgyWriteInLabel,
+  isFreeTextPlaceholderLabel,
   mergeScrolledApproval,
   sameScrolledApprovalList,
 } from '../src/shared/herdr-approval-scroll.ts'
@@ -503,5 +507,155 @@ describe('parseApprovalScreen (truth-driven 3A)', () => {
     expect(
       parseUnreportedApprovalScreen({ screen: quotedIdle, engine: 'claude' }),
     ).toBeNull()
+  })
+
+  test('G2: recognizes Agy Write-in..., Write-in…, and Write-in reply* as freeText placeholder options across parser and AlignPrompt', () => {
+    for (const writeInLabel of [
+      'Write-in...',
+      'Write-in…',
+      'Write-in reply...',
+    ]) {
+      expect(isAgyWriteInLabel(writeInLabel)).toBe(true)
+      expect(isFreeTextPlaceholderLabel(writeInLabel)).toBe(true)
+      const screen = [
+        'Question 1/1: Which colour?',
+        '',
+        '> 1. Red',
+        '  2. Blue',
+        `  3. ${writeInLabel}`,
+        '',
+        '  ↑/↓ Navigate · enter Select · esc Skip',
+      ].join('\n')
+      const parsed = parseApprovalScreen({
+        screen,
+        kind: 'question',
+        engine: 'agy',
+      })
+      expect(parsed.mode).toBe('numbered')
+      expect(parsed.options?.[2]).toMatchObject({
+        number: '3',
+        label: writeInLabel,
+        freeText: true,
+      })
+
+      const aligned = alignApprovalPrompt(parsed, [
+        {
+          id: 'agy:q1',
+          name: 'ask_question',
+          input: {
+            questions: [
+              {
+                header: 'Palette',
+                question: 'Which colour?',
+                options: [
+                  { label: 'Red', description: 'Warm primary' },
+                  { label: 'Blue', description: 'Cool primary' },
+                ],
+              },
+            ],
+          },
+        },
+      ])!
+      expect(aligned.header).toBe('Palette')
+      expect(aligned.options?.[0]?.detail).toBe('Warm primary')
+      expect(aligned.options?.[2]).toMatchObject({
+        number: '3',
+        label: writeInLabel,
+        freeText: true,
+      })
+    }
+    expect(isFreeTextPlaceholderLabel('Custom answer already typed')).toBe(
+      false,
+    )
+  })
+
+  test('G3 & G11-Agy: recognizes agy 1.6.4 subagent/swarm work rows under input box, blocks wrapped prose above input box, and excludes user /model esc Go Back', () => {
+    // G3: agy 1.6.4 subagent/swarm work panel rows (`● Agent(...)`, `● Swarm(...)`, `↓ N more`) under live input box
+    const swarmWorkScreen = [
+      '> 选A：全量修复',
+      '  一定的收口说明，防止被误判为无编号菜单',
+      '  继续输出第二行折行文本',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '> ',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '  ● Swarm(engine-parity)  Working · 6 agents · 18s',
+      '  ● Agent(approvals: Slice 1)  Working · Edit · 12s',
+      '  ○ Agent(delivery: Slice 2)  Waiting · 4s',
+      '  ◉ Agent(transcripts: Slice 3)  Working · Read · 9s',
+      '  ◌ Agent(queues: Slice 4)  Queued',
+      '  • Background check running',
+      '  ↓ 2 more',
+      '────────────────────────────────────────────────────────────────────────────────',
+      'esc to cancel                                          Gemini 4 Neon · xhigh',
+    ].join('\n')
+
+    expect(inputBoxShows(swarmWorkScreen)).toBe(true)
+    expect(
+      parseUnreportedApprovalScreen({ screen: swarmWorkScreen, engine: 'agy' }),
+    ).toBeNull()
+    expect(
+      parseApprovalScreen({
+        screen: swarmWorkScreen,
+        kind: 'question',
+        engine: 'agy',
+      }).mode,
+    ).toBe('inline-terminal')
+
+    // G3 defense-in-depth: even if footer below input box has non-standard dialog hints,
+    // wrapped cursor-like prose ABOVE an input box (`inputBoxBelow`) must never parse as a bare menu.
+    const wrappedProseAboveBox = [
+      '> Option A summary from user prompt',
+      '  wrapped continuation line one',
+      '  Option B aligned paragraph line',
+      '────────────────────────────────────────',
+      '> ',
+      '────────────────────────────────────────',
+      'Some custom statusbar',
+      'Enter to select · Esc to cancel',
+    ].join('\n')
+    expect(
+      parseUnreportedApprovalScreen({
+        screen: wrappedProseAboveBox,
+        engine: 'agy',
+      }),
+    ).toBeNull()
+
+    // G11-Agy: user-opened `/model` picker (`Keyboard: ... esc Go Back`) MUST be excluded from unreported probes
+    const agyModelPickerScreen = [
+      'Select model',
+      '> Gemini 4 Neon     (current)',
+      '  Claude Sonnet 4.6',
+      '  Effort            ◂ ● ● ◉ ○ ▸',
+      '                    low medium high xhigh',
+      'Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back',
+    ].join('\n')
+    expect(
+      parseUnreportedApprovalScreen({
+        screen: agyModelPickerScreen,
+        engine: 'agy',
+      }),
+    ).toBeNull()
+
+    // Meanwhile Agy quota dialog (`Add AI credits / Switch model / Not now` with `esc Close`) stays detected!
+    const agyQuotaWithNotNow = [
+      'Antigravity CLI   quota limit reached',
+      'You reached your usage limit for this model.',
+      '> Add AI credits',
+      '  Purchase top-up credits in your browser right now',
+      '  Switch model',
+      '  Continue with another available model in this session',
+      '  Not now',
+      '  Return to your session without sending a new turn',
+      'Keyboard: ↑/↓ Navigate  enter Select  esc Close',
+    ].join('\n')
+    const parsedQuota = parseUnreportedApprovalScreen({
+      screen: agyQuotaWithNotNow,
+      engine: 'agy',
+    })
+    expect(parsedQuota?.options?.map((o) => o.label)).toEqual([
+      'Add AI credits',
+      'Switch model',
+      'Not now',
+    ])
   })
 })

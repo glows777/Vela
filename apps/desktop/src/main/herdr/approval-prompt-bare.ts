@@ -30,6 +30,7 @@ const SENTENCE_END_RE = /[.?!:;。？！：；…)）]$/u
 const BARE_VALUE_RE = /^(.*?\S)\s{2,}(‹\s*(.+?)\s*›|\S.*)$/u
 const LEAD_SPACE_RE = /^\s*/
 const AGY_KEYS_RE = /^Keyboard:\s/
+const AGY_MODEL_GO_BACK_RE = /^Keyboard:.*\besc\s+Go Back\b/im
 const AGY_DIALOG_TITLE_RE = /^Antigravity CLI\s{2,}\S/
 const BOX_BORDER_CHARS = '─━═╭╮╰╯├┤┌┐└┘┬┴┼╌┄┈╍▔▁'
 
@@ -105,6 +106,16 @@ export function isScreenDialog(screen: string): boolean {
   if (hasAgySubagentApprovalRow(lines) >= 0) return true
   const h = hintRow(lines)
   return h >= 0 && !underInputBox(lines, h) && !inputBoxBelow(lines, h)
+}
+
+/**
+ * True when `screen` is Antigravity's user-opened `/model` picker (`Keyboard: ... esc Go Back`),
+ * which should never surface as an unreported approval prompt (`AgyDialogAsks` parity).
+ */
+export function isAgyModelGoBackScreen(screen: string): boolean {
+  const plain = stripAnsi(screen, 'screen')
+  const own = blankHcNotes(plain.split(/\r?\n/)).join('\n')
+  return AGY_MODEL_GO_BACK_RE.test(own)
 }
 
 export type BarePromptMatch = {
@@ -205,6 +216,9 @@ export function parseBarePromptAt(
     if (!isRow(i) && !isWrapped(i)) break
     last = i
   }
+
+  // Wrapped prose above the agent's own input box is chat history, never a bare menu.
+  if (inputBoxBelow(raw, last)) return null
 
   type BareRow = { i: number; label: string; marked: boolean }
   let rows: BareRow[] = []

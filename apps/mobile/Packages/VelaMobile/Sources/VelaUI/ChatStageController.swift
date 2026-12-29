@@ -20,9 +20,11 @@ public final class ChatStageController {
     public private(set) var consecutiveEmptyAutoloads = 0
     public var transcriptError: String?
 
-    public private(set) var approvalSnapshot: HerdrApprovalSnapshot?
+    public internal(set) var approvalSnapshot: HerdrApprovalSnapshot?
     public private(set) var isResolvingApproval = false
-    public private(set) var approvalError: String?
+    public var approvalError: String?
+    var approvalCheckedKey: String?
+    public internal(set) var sendRefusedBlocked = false
 
     public private(set) var modelState: HerdrModelState?
     public private(set) var isLoadingModel = false
@@ -144,6 +146,8 @@ public final class ChatStageController {
         approvalSnapshot = nil
         isResolvingApproval = false
         approvalError = nil
+        approvalCheckedKey = nil
+        sendRefusedBlocked = false
 
         modelState = nil
         isLoadingModel = false
@@ -390,25 +394,31 @@ public final class ChatStageController {
 
     // MARK: - Approvals
 
+    @discardableResult
     public func refreshApproval(
         terminal: HerdrTerminal,
         preserveError: Bool = false,
         session: BridgeSessionModel
-    ) async {
+    ) async -> (snapshot: HerdrApprovalSnapshot?, ok: Bool) {
         let address = terminal.address
+        let checkedKey = Self.blockedObservationKey(for: terminal)
         let generation = beginOperation(for: address, session: session)
         do {
             let next = try await session.getApproval(terminal: address)
-            guard isCurrent(generation: generation, address: address) else { return }
+            guard isCurrent(generation: generation, address: address) else { return (nil, false) }
             approvalSnapshot = HerdrApprovalHelpers.mergeSnapshot(previous: approvalSnapshot, incoming: next)
+            approvalCheckedKey = checkedKey
             if !preserveError {
                 approvalError = nil
             }
+            return (approvalSnapshot, true)
         } catch is CancellationError {
-            return
+            return (nil, false)
         } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
+            guard isCurrent(generation: generation, address: address) else { return (nil, false) }
             approvalError = error.localizedDescription
+            approvalCheckedKey = checkedKey
+            return (nil, false)
         }
     }
 
@@ -419,6 +429,8 @@ public final class ChatStageController {
         isScheduledActionInFlight = false
         approvalSnapshot = nil
         approvalError = nil
+        approvalCheckedKey = nil
+        sendRefusedBlocked = false
     }
 
     public func resolveApproval(
@@ -455,10 +467,17 @@ public final class ChatStageController {
                 case .toggle, .cycle, .scroll: true
                 case .keys, .text, .select, .inlineText, .submit, .cancel: false
                 }
+                let answeredPrompt = snap.parsed
                 if !staysOpenForFollowUp {
                     approvalSnapshot = nil
                 }
-                scheduleApprovalFollowUpRefresh(terminal: terminal, generation: generation, session: session)
+                scheduleApprovalFollowUpRefresh(
+                    terminal: terminal,
+                    generation: generation,
+                    previousPrompt: answeredPrompt,
+                    resolving: !staysOpenForFollowUp,
+                    session: session
+                )
             case .rejected(let stale, let reason):
                 approvalError = reason
                 if stale {
@@ -712,6 +731,7 @@ public final class ChatStageController {
 
             _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
             guard isCurrent(generation: generation, address: address) else { return }
+            sendRefusedBlocked = false
             if let nextAddress = relaunchedAddress {
                 if !draft.isEmpty || !attachments.isEmpty {
                     stageCarryoverForTerminalSwitch(
@@ -733,6 +753,7 @@ public final class ChatStageController {
             let restoredDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? submittedDraft : draft
             let restoredAttachments = outgoingAttachments.isEmpty ? attachments : (outgoingAttachments + attachments)
             let errorText = error.localizedDescription
+            noteBlockedSendRefusalIfNeeded(errorText)
             if let optimisticId {
                 optimisticMessages.removeAll { $0.id == optimisticId }
             }
@@ -749,19 +770,6 @@ public final class ChatStageController {
                 draft = restoredDraft
                 attachments = restoredAttachments
             }
-        }
-    }
-
-    public func interruptAgent(terminal: HerdrTerminal, session: BridgeSessionModel) async {
-        let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        do {
-            _ = try await session.interruptTerminal(address)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
         }
     }
 

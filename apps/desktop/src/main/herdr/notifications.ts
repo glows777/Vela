@@ -81,6 +81,10 @@ export type HerdrNotificationControllerOptions = {
   awaitSnoozeCheck?: (address: string) => Promise<boolean>
   isTerminalActiveSubagents?: (address: string) => boolean
   awaitActiveSubagentsCheck?: (address: string) => Promise<boolean>
+  classifyBlockedAlert?: (
+    terminal: HerdrTerminal,
+    snapshot?: HerdrSnapshot,
+  ) => Promise<'blocked' | 'false-blocked-busy' | 'false-blocked-done'>
   resolvePreview?: (
     terminal: HerdrTerminal,
     alertState: HerdrNotificationState,
@@ -513,7 +517,7 @@ export class HerdrNotificationController {
         if (!transitioned) continue
 
         this.notifiedKeys.set(terminal.address, key)
-        void this.maybeNotify(terminal, currentState, snapshot)
+        void this.maybeNotify(terminal, currentState, snapshot, prev?.state)
         continue
       }
 
@@ -577,13 +581,47 @@ export class HerdrNotificationController {
 
   private async maybeNotify(
     terminal: HerdrTerminal,
-    alertState: HerdrNotificationState,
+    initialAlertState: HerdrNotificationState,
     snapshot?: HerdrSnapshot,
+    prevState?: string,
   ): Promise<void> {
     if (this.disposed) return
     if (this.options.isDisabled?.()) return
     if (shouldSuppressNotifications(this.options.env)) return
     if (this.isFocusingTerminal(terminal.address)) return
+    let alertState = initialAlertState
+    if (alertState === 'blocked' && this.options.classifyBlockedAlert) {
+      const classified = await this.options
+        .classifyBlockedAlert(terminal, snapshot)
+        .catch(() => 'blocked' as const)
+      if (this.disposed || this.isFocusingTerminal(terminal.address)) return
+      if (classified === 'false-blocked-busy') {
+        this.prevStates.set(terminal.address, {
+          state: 'working',
+          statusMs: terminal.status_ms,
+          turn: terminal.turn,
+        })
+        this.notifiedKeys.delete(terminal.address)
+        return
+      }
+      if (classified === 'false-blocked-done') {
+        this.prevStates.set(terminal.address, {
+          state: 'done',
+          statusMs: terminal.status_ms,
+          turn: terminal.turn,
+        })
+        if (
+          prevState !== 'working' ||
+          !this.currentSettings().notifyOnTurnComplete
+        ) {
+          return
+        }
+        const doneKey = alertKeyOf('done', terminal)
+        if (this.notifiedKeys.get(terminal.address) === doneKey) return
+        this.notifiedKeys.set(terminal.address, doneKey)
+        alertState = 'done'
+      }
+    }
     if (alertState === 'blocked' || alertState === 'error') {
       if (
         snapshot?.snoozed?.[terminal.address] ||

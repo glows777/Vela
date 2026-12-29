@@ -116,7 +116,7 @@ public struct ChatStageView: View {
     }
 
     private var isWorking: Bool {
-        terminal.isLive && terminal.status?.state == "working"
+        controller.isEffectivelyWorking(terminal: terminal)
     }
 
     private var activeSubagentKeepAlive: HerdrActiveSubagentsState? {
@@ -247,7 +247,7 @@ public struct ChatStageView: View {
             guard session.connectionStatus.isConnected, terminal.isLive else { return }
             await controller.loadSlashCommands(terminal: terminal, session: session)
         }
-        .task(id: ChatStageController.replySuggestionsTaskKey(terminal: terminal, isConnected: session.connectionStatus.isConnected, isWorking: isWorking, turns: currentTurns)) {
+        .task(id: ChatStageController.replySuggestionsTaskKey(terminal: terminal, isConnected: session.connectionStatus.isConnected, isWorking: isWorking, isBlocked: controller.isEffectivelyBlocked(terminal: terminal), turns: currentTurns)) {
             guard session.connectionStatus.isConnected, terminal.isLive else {
                 controller.clearReplySuggestions()
                 return
@@ -591,7 +591,7 @@ public struct ChatStageView: View {
     ) -> some View {
         if turn.message.role == .user {
             let isForwarded = isLeadingThreadPrompt || ProjectForwardedParser.parse(turn.resolvedDisplayText) != nil
-            let localIdle = !isForwarded && terminal.machine == nil && terminal.isLive && !isWorking && !terminal.isBlocked
+            let localIdle = !isForwarded && terminal.machine == nil && terminal.isLive && !isWorking && !controller.isEffectivelyBlocked(terminal: terminal)
             ChatUserTurnView(
                 display: turn,
                 textSize: session.chatTextSize,
@@ -641,7 +641,7 @@ public struct ChatStageView: View {
         let disconnected = session.disconnectedInfo(for: terminal.address)
 
         return VStack(spacing: 8) {
-            if let approvalSnapshot = controller.approvalSnapshot {
+            if let approvalSnapshot = controller.approvalSnapshot, !HerdrApprovalHelpers.isEmptyApproval(approvalSnapshot.parsed, errorMessage: controller.approvalError) {
                 ChatApprovalCardView(
                     snapshot: approvalSnapshot,
                     isResolving: controller.isResolvingApproval,

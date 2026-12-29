@@ -5,7 +5,182 @@ import Foundation
 
 public enum HerdrApprovalHelpers {
     public static let commandFoldLineThreshold = 12
+    public static let agyWriteInOpenPrefix = "Write-in reply"
+    public static let followUpPollDelaysMs: [Int] = [150, 350, 700, 1500]
+    public static let inPlaceFollowUpPollDelaysMs: [Int] = [150, 350]
+    public static let chatBusyStaleSeconds: TimeInterval = 10 * 60
+    private static let slashEchoPrefix = "herdr-slash-echo:"
     private static let maxPromptKeyContextChars = 8_192
+
+    /// True when `label` is an open Antigravity write-in field (`"Write-in reply..."`).
+    public static func isWriteInOpenLabel(_ label: String) -> Bool {
+        label.hasPrefix(agyWriteInOpenPrefix)
+    }
+
+    /// True when `label` is Antigravity's custom write-in row (`"Write-in..."`, `"Write-in…"`, or `"Write-in reply*"`).
+    public static func isAgyWriteInLabel(_ label: String) -> Bool {
+        label == "Write-in..." || label == "Write-in…" || isWriteInOpenLabel(label)
+    }
+
+    /// True when `label` is a placeholder label for a free-text option rather than pre-filled user text.
+    public static func isFreeTextPlaceholderLabel(_ label: String) -> Bool {
+        label.hasPrefix("Type something") || isAgyWriteInLabel(label)
+    }
+
+    /// True when a parsed approval card has zero actionable controls, zero screen/title body, and no error.
+    public static func isEmptyApproval(
+        _ parsed: HerdrParsedApproval?,
+        errorMessage: String? = nil
+    ) -> Bool {
+        if let errorMessage, !errorMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        guard let parsed else { return true }
+        switch parsed.mode {
+        case .numbered, .confirm:
+            let hasOptions = !(parsed.options ?? []).isEmpty
+            let hasScreen = !parsed.screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasTitle = !parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return !hasOptions && !hasScreen && !hasTitle
+        case .textInput, .inlineTerminal:
+            return false
+        }
+    }
+
+    /// Compares two parsed approval prompts for question/subject identity while ignoring checkbox
+    /// tick mutations and cursor-relative movement keys, so follow-up polling detects `Question 1/2 -> 2/2`.
+    public static func isSameAskPrompt(
+        _ lhs: HerdrParsedApproval?,
+        _ rhs: HerdrParsedApproval?
+    ) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        let lhsOptions = (lhs.options ?? []).map { opt in
+            let label = isAgyWriteInLabel(opt.label) ? "Write-in..." : opt.label
+            return "\(opt.number ?? "")\0\(label)"
+        }.joined(separator: "\u{0001}")
+        let rhsOptions = (rhs.options ?? []).map { opt in
+            let label = isAgyWriteInLabel(opt.label) ? "Write-in..." : opt.label
+            return "\(opt.number ?? "")\0\(label)"
+        }.joined(separator: "\u{0001}")
+
+        let sameQuestion =
+            (lhs.title == rhs.title
+                && (lhs.submit?.label ?? "") == (rhs.submit?.label ?? "")
+                && (lhs.submit?.row ?? -1) == (rhs.submit?.row ?? -1)
+                && lhsOptions == rhsOptions)
+            || isSameScrolledList(lhs, rhs)
+        guard sameQuestion else { return false }
+
+        let qa = lhs.context?.queue ?? ""
+        let qb = rhs.context?.queue ?? ""
+        if !qa.isEmpty, !qb.isEmpty, qa != qb { return false }
+
+        let cmdA = (lhs.context?.command ?? "").filter { !$0.isWhitespace }
+        let cmdB = (rhs.context?.command ?? "").filter { !$0.isWhitespace }
+        if !cmdA.isEmpty || !cmdB.isEmpty { return cmdA == cmdB }
+        return (lhs.context?.title ?? "") == (rhs.context?.title ?? "")
+    }
+
+    /// Transcript-first `ChatBusy` arbitration matching Desktop `chat-busy.ts` / Alma `chat_busy.go`:
+    /// newest non-echo transcript message `< 10m` old is user / thinking / settled-tool with `0` pending tools.
+    public static func isChatBusy(
+        messages: [ChatMessage],
+        now: Date = Date()
+    ) -> Bool {
+        guard !messages.isEmpty else { return false }
+        for msg in messages.reversed() {
+            if msg.role == .system && msg.id.hasPrefix(slashEchoPrefix) {
+                continue
+            }
+            guard let ts = parseISODate(msg.createdAt),
+                now.timeIntervalSince(ts) <= chatBusyStaleSeconds
+            else {
+                return false
+            }
+            switch msg.role {
+            case .user:
+                return true
+            case .assistant:
+                return isAssistantMessageBusy(msg)
+            case .system:
+                return false
+            }
+        }
+        return false
+    }
+
+    public static func blockedObservationKey(for terminal: HerdrTerminal) -> String {
+        "\(terminal.address)::\(terminal.turn)::\(terminal.statusMs ?? 0)::\(terminal.status?.state ?? "")"
+    }
+
+    public static func isBlockedSendRefusal(_ errorText: String) -> Bool {
+        errorText.range(of: #"\bis blocked\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Arbitrated blocked state (`G1`): suppresses false `isBlocked` locks when `getApproval`
+    /// confirmed `boxShows` (`nil` snapshot) or transcript `ChatBusy` is active, while keeping
+    /// `blocked` immediately when a recognized `screenAsk` dialog is present or send was refused.
+    public static func isEffectivelyBlocked(
+        terminal: HerdrTerminal,
+        approvalSnapshot: HerdrApprovalSnapshot?,
+        approvalCheckedKey: String?,
+        approvalError: String? = nil,
+        sendRefusedBlocked: Bool = false,
+        messages: [ChatMessage] = [],
+        now: Date = Date()
+    ) -> Bool {
+        guard terminal.isLive else { return false }
+        if !terminal.isBlocked {
+            return approvalSnapshot != nil
+        }
+        if sendRefusedBlocked {
+            return true
+        }
+        // Any live screen prompt (including interactive-terminal fallbacks) keeps `blocked`.
+        if approvalSnapshot != nil {
+            return true
+        }
+        let boxShows =
+            approvalCheckedKey == blockedObservationKey(for: terminal)
+            && approvalSnapshot == nil
+            && (approvalError?.isEmpty ?? true)
+        if boxShows {
+            return false
+        }
+        if isChatBusy(messages: messages, now: now) {
+            return false
+        }
+        return true
+    }
+
+    /// Arbitrated working state (`G1`): treats raw `blocked` terminals whose transcript is
+    /// actively `ChatBusy` (with no recognized `screenAsk` dialog or send refusal) as working.
+    public static func isEffectivelyWorking(
+        terminal: HerdrTerminal,
+        approvalSnapshot: HerdrApprovalSnapshot?,
+        approvalCheckedKey: String?,
+        approvalError: String? = nil,
+        sendRefusedBlocked: Bool = false,
+        messages: [ChatMessage] = [],
+        now: Date = Date()
+    ) -> Bool {
+        guard terminal.isLive else { return false }
+        if terminal.status?.state == "working" {
+            return true
+        }
+        guard terminal.isBlocked, !sendRefusedBlocked else { return false }
+        if approvalSnapshot != nil {
+            return false
+        }
+        let boxShows =
+            approvalCheckedKey == blockedObservationKey(for: terminal)
+            && approvalSnapshot == nil
+            && (approvalError?.isEmpty ?? true)
+        if boxShows {
+            return false
+        }
+        return isChatBusy(messages: messages, now: now)
+    }
 
     /// Returns a stable key for an approval option row.
     public static func optionStableKey(_ option: HerdrApprovalOption, index: Int) -> String {
@@ -213,5 +388,61 @@ public enum HerdrApprovalHelpers {
             trimmed.removeLast()
         }
         return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isSameScrolledList(_ a: HerdrParsedApproval, _ b: HerdrParsedApproval) -> Bool {
+        let totalHidden = (a.moreAbove ?? 0) + (a.moreBelow ?? 0) + (b.moreAbove ?? 0) + (b.moreBelow ?? 0)
+        guard totalHidden > 0 else { return false }
+        return mergeScrolledApproval(previous: a, current: b) != nil
+            && a.title == b.title
+            && a.bare != true
+            && b.bare != true
+            && a.fromCall != true
+            && b.fromCall != true
+            && a.submit == nil
+            && b.submit == nil
+    }
+
+    private static func isAssistantMessageBusy(_ msg: ChatMessage) -> Bool {
+        let tools = msg.tools ?? []
+        if tools.contains(where: { $0.status == .pending || $0.status == .running }) {
+            return false
+        }
+        if let blocks = msg.blocks, !blocks.isEmpty {
+            for block in blocks.reversed() {
+                switch block {
+                case .tool:
+                    return !tools.isEmpty
+                case .thinking(let text, _, _):
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return true
+                    }
+                case .text(let text, _, let commentary):
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        continue
+                    }
+                    return commentary == true && !tools.isEmpty
+                case .image:
+                    return false
+                }
+            }
+        }
+        if !tools.isEmpty {
+            return msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let hasThinking = !(msg.thinking?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasText = !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasThinking && !hasText
+    }
+
+    private static func parseISODate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = fractional.date(from: trimmed) {
+            return parsed
+        }
+        return ISO8601DateFormatter().date(from: trimmed)
     }
 }

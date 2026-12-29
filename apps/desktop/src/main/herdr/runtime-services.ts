@@ -22,6 +22,7 @@ import {
   createHerdrBranchService,
   type LocalVelaSessionForker,
 } from './branch.ts'
+import type { HerdrAgyStatusArbitrator } from './chat-busy.ts'
 import { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
@@ -33,9 +34,9 @@ import {
   type HerdrIntelligenceService,
 } from './intelligence-wiring.ts'
 import { HerdrModelControlService } from './model-service.ts'
-import {
+import type {
   HerdrNotificationController,
-  type HerdrNotificationControllerOptions,
+  HerdrNotificationControllerOptions,
 } from './notifications.ts'
 import type { HerdrOngoingService } from './ongoing-service.ts'
 import { HerdrPermissionService } from './permission-service.ts'
@@ -57,7 +58,7 @@ import type {
 import type { HerdrSnoozeService } from './snooze-service.ts'
 import {
   createHerdrLifecycleServices,
-  createHerdrNotificationPreviewResolver,
+  createHerdrNotificationController,
 } from './snooze-wiring.ts'
 import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import { HerdrSubagentTranscriptService } from './subagent-transcript.ts'
@@ -135,6 +136,7 @@ export type HerdrRuntimeServices = {
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
   readonly activeSubagentsService: HerdrActiveSubagentsService
+  readonly agyStatusArbitrator: HerdrAgyStatusArbitrator
   readonly disconnectedService: HerdrDisconnectedService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
@@ -381,12 +383,6 @@ export function createHerdrRuntimeServices(params: {
     homeDir: options?.home,
   })
 
-  const resolveNotificationPreview = createHerdrNotificationPreviewResolver(
-    client,
-    transcriptService,
-    extras?.renderMdxPreview,
-  )
-
   let notificationController: HerdrNotificationController | undefined
   const syncNotificationActiveTerminals = () => {
     notificationController?.setActiveTerminals(presence.activeTerminals())
@@ -395,6 +391,7 @@ export function createHerdrRuntimeServices(params: {
     sleepService,
     ongoingService,
     activeSubagentsService,
+    agyStatusArbitrator,
     snoozeService,
     disconnectedService,
     withPtyReclamation,
@@ -423,21 +420,16 @@ export function createHerdrRuntimeServices(params: {
     velaAgentDir: extras?.velaAgentDir,
   })
 
-  notificationController = extras?.notifications
-    ? new HerdrNotificationController({
-        resolvePreview: resolveNotificationPreview,
-        ...extras.notifications,
-        isDedupEnabled: () => settings.suppressWhenHerdrFrontmost,
-        isTerminalSnoozed: (address) => snoozeService.isSnoozed(address),
-        awaitSnoozeCheck: (address) =>
-          snoozeService.awaitPendingEvaluation(address),
-        isTerminalActiveSubagents: (address) =>
-          activeSubagentsService.hasActiveSubagents(address),
-        awaitActiveSubagentsCheck: (address) =>
-          activeSubagentsService.checkHasActiveSubagentsFresh(address),
-        getSettings,
-      })
-    : undefined
+  notificationController = createHerdrNotificationController({
+    client,
+    transcriptService,
+    renderMdxPreview: extras?.renderMdxPreview,
+    notifications: extras?.notifications,
+    getSettings,
+    snoozeService,
+    activeSubagentsService,
+    agyStatusArbitrator,
+  })
 
   const transportRetryService = new HerdrTransportRetryService({
     getSnapshot: () => client.getSnapshot(),
@@ -499,6 +491,7 @@ export function createHerdrRuntimeServices(params: {
     sleepService,
     ongoingService,
     activeSubagentsService,
+    agyStatusArbitrator,
     disconnectedService,
     transportRetryService,
     scheduledSendService,
@@ -524,6 +517,7 @@ export function createHerdrRuntimeServices(params: {
       snoozeService.dispose()
       ongoingService.dispose()
       activeSubagentsService.dispose()
+      agyStatusArbitrator.dispose()
       disconnectedService.dispose()
       transportRetryService.dispose()
       notificationController?.dispose()
