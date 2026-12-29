@@ -25,6 +25,7 @@ import { checkDocLinks } from './check-doc-links.ts'
 import { checkDocsConsistency } from './check-docs-consistency.ts'
 import { checkExecutionBoundaries } from './check-execution-boundaries.ts'
 import { checkRepoHygiene } from './check-repo-hygiene.ts'
+import { checkTestHygiene } from './check-test-hygiene.ts'
 import { readWorkspaces } from './workspaces.ts'
 
 const ROOT = resolve(import.meta.dir, '..')
@@ -344,6 +345,7 @@ const [
   links,
   docs,
   hygiene,
+  testHygiene,
 ] = await Promise.all([
   checkDeadCode(),
   checkRuntimeDependencies(),
@@ -355,6 +357,7 @@ const [
   checkDocLinks(ROOT),
   checkDocsConsistency(ROOT),
   checkRepoHygiene(ROOT),
+  checkTestHygiene(ROOT),
 ])
 report(deadCode)
 report(runtimeDeps)
@@ -385,6 +388,11 @@ report({
   ok: hygiene.length === 0,
   summary: `repo hygiene: ${hygiene.length === 0 ? 'ok' : `${hygiene.length} issue(s)`}`,
   details: hygiene,
+})
+report({
+  ok: testHygiene.length === 0,
+  summary: `test hygiene: ${testHygiene.length === 0 ? 'ok' : `${testHygiene.length} issue(s)`}`,
+  details: testHygiene,
 })
 const elapsed = ((performance.now() - started) / 1000).toFixed(1)
 
