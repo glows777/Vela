@@ -35,6 +35,7 @@ import {
   type OpenArtifactsSessionStatus,
   parseOpenArtifactsSession,
 } from '../../shared/open-artifacts.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import {
   buildWakeRoute,
   detachSessionsWithTimeout,
@@ -282,7 +283,12 @@ export class OpenArtifactsNativeBroker {
     if (this.disposed || !caller.nativeBinding || !caller.session) return
     const parsed = parseOpenArtifactsSession(caller.session)
     if (parsed?.kind !== 'herdr') return
-    if (terminalMachineOf(parsed.address) !== null) return
+    if (
+      isBridgeTerminalAddress(parsed.address) ||
+      terminalMachineOf(parsed.address) !== null
+    ) {
+      return
+    }
 
     const { harness, sessionId } = caller.nativeBinding
     const key = nativeBindingKey(harness, sessionId)

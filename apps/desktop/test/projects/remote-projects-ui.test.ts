@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createElement, createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { OpenArtifactsNativeBroker } from '../../src/main/artifacts/open-artifacts-broker.ts'
+import {
+  isRemoteHerdrAddress,
+  prependHerdrOpenArtifactContext,
+  readHerdrOpenArtifactContextPrefix,
+} from '../../src/renderer/artifacts/herdr-artifacts-hook.ts'
 import { buildAppPaletteItems } from '../../src/renderer/frame/app-palette.ts'
 import { buildHerdrAgentContextMenuItems } from '../../src/renderer/herdr/herdr-agent-context-menu.ts'
 import { HerdrTopbar } from '../../src/renderer/herdr/herdr-topbar.tsx'
 import { HerdrTopbarMenu } from '../../src/renderer/herdr/herdr-topbar-menu.tsx'
+import { useHerdrConversationSource } from '../../src/renderer/herdr/use-herdr-conversation-source.ts'
 import {
   HomeProjectsV2NeedsItems,
   useHomeProjectsV2,
@@ -941,5 +948,123 @@ describe('Cross-host Home & Command Palette aggregation', () => {
       { key: '@mbp/vela-core', threadId: undefined },
       { key: '@mbp/vela-core', threadId: 'th-r1' },
     ])
+  })
+
+  test('treats bridge:<hostId>:t1 (machine: null) as non-local across conversation source, artifact hooks, and Open Artifacts broker', async () => {
+    expect(isRemoteHerdrAddress('bridge:macb:t1')).toBe(true)
+    expect(isRemoteHerdrAddress('sshbox/t1')).toBe(true)
+    expect(isRemoteHerdrAddress('t1')).toBe(false)
+    expect(
+      await readHerdrOpenArtifactContextPrefix('bridge:macb:t1', '/repo'),
+    ).toBeUndefined()
+    expect(
+      await prependHerdrOpenArtifactContext('bridge:macb:t1', '/repo', 'hi'),
+    ).toBe('hi')
+
+    // useHerdrConversationSource marks bridge:<hostId>:t1 (machine: null) non-local
+    // for both HerdrFileCards (isLocalWorkspace) and HerdrAttachmentUserTurn (isLocal).
+    const probeSource = (address: string) => {
+      let isLocalWorkspace: boolean | undefined
+      let attachmentIsLocal: boolean | undefined
+      const terminal: HerdrTerminal = {
+        address,
+        machine: null,
+        engine: 'claude',
+        name: 'main',
+        title: 'Main',
+        labels: { 'vela.project': 'vela-core' },
+        argv: ['claude'],
+        cwd: '/remote/repo',
+        state: 'live',
+        created_ms: 1,
+        finished_ms: null,
+        pid: 100,
+        parent: null,
+        cols: 120,
+        rows: 40,
+        keep: true,
+        reason: null,
+        exit_code: null,
+        signal: null,
+        turn: 1,
+      }
+      function Harness() {
+        const source = useHerdrConversationSource({
+          terminal,
+          title: 'Main',
+          state: {
+            terminal: address,
+            binding: { kind: 'file', engine: 'claude', sessionId: 's1' },
+            messages: [
+              {
+                id: 'u1',
+                role: 'user',
+                text: '/tmp/herdr-core/default/files/t1/report.md\n\nPlease review',
+                createdAt: 1,
+              },
+            ],
+            hasEarlier: false,
+            error: null,
+          },
+          loading: false,
+          revalidating: false,
+          loadingEarlier: false,
+          loadEarlierError: null,
+          silentSyncSeq: 0,
+          silentSyncBumped: false,
+          onLoadEarlier: () => {},
+        })
+        isLocalWorkspace = source.herdr.isLocalWorkspace
+        const firstTurn = source.turns[0]
+        const rendered = firstTurn
+          ? source.renderSpecialTurn?.(firstTurn, 0)
+          : null
+        if (rendered && typeof rendered === 'object' && 'props' in rendered) {
+          attachmentIsLocal = (rendered.props as { isLocal?: boolean }).isLocal
+        }
+        return createElement('div', null, rendered)
+      }
+      const turnHtml = renderToStaticMarkup(createElement(Harness))
+      return { isLocalWorkspace, attachmentIsLocal, turnHtml }
+    }
+
+    const remoteProbe = probeSource('bridge:macb:t1')
+    expect(remoteProbe.isLocalWorkspace).toBe(false)
+    expect(remoteProbe.attachmentIsLocal).toBe(false)
+    expect(remoteProbe.turnHtml).toContain('data-herdr-attachment-chip="true"')
+
+    const localProbe = probeSource('t1')
+    expect(localProbe.isLocalWorkspace).toBe(true)
+    expect(localProbe.attachmentIsLocal).toBe(true)
+    expect(localProbe.turnHtml).toContain('data-herdr-attachment-chip="true"')
+
+    // OpenArtifactsNativeBroker ignores bridge:<hostId>:t1 even when machine is null.
+    let attachCalls = 0
+    const broker = new OpenArtifactsNativeBroker({
+      daemonUrl: () => 'http://127.0.0.1:4444',
+      allowRemote: async () => false,
+      wakeTarget: async () => ({ delivered: false, reason: 'unavailable' }),
+      log: () => {},
+    })
+    try {
+      await broker.attach(
+        {
+          session: 'herdr:bridge:macb:t1',
+          workspace: '/remote/repo',
+          nativeBinding: { harness: 'vela', sessionId: 'vela:s1' },
+        },
+        { title: 'Main', status: 'idle' },
+        {
+          connected: true,
+          attach: async () => {
+            attachCalls += 1
+          },
+        } as unknown as Parameters<OpenArtifactsNativeBroker['attach']>[2],
+      )
+      expect(attachCalls).toBe(0)
+      expect(broker.resolveVelaHerdrAddress('vela:s1')).toBeNull()
+    } finally {
+      await broker.dispose()
+    }
   })
 })

@@ -24,6 +24,7 @@ import {
   parseProjectForwardedMessage,
   resolveFoldLeadingForwardedPrompt,
 } from '../../shared/projects-forwarded.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
 import { useI18n } from '../i18n.tsx'
@@ -330,6 +331,9 @@ export function useHerdrConversationSource({
     state.hasEarlier,
   )
 
+  const isLocalTerminal =
+    terminal.machine === null && !isBridgeTerminalAddress(terminal.address)
+
   const renderSpecialTurn = useCallback(
     (
       turn: CanonicalTurn<DisplayMessage>,
@@ -396,7 +400,7 @@ export function useHerdrConversationSource({
             text: parsed.text,
             attachments,
             terminalAddress: terminal.address,
-            isLocal: terminal.machine === null,
+            isLocal: isLocalTerminal,
             assistantLabel,
             isPending,
             messageActions: actionsById.get(message.id),
@@ -410,6 +414,7 @@ export function useHerdrConversationSource({
       assistantLabel,
       dismissedEchoIds,
       handleDismissEcho,
+      isLocalTerminal,
       onOpenTerminal,
       onSelectTerminal,
       optimisticAttachments,
@@ -417,7 +422,6 @@ export function useHerdrConversationSource({
       resolveTarget,
       shouldFoldLeadingThreadPrompt,
       terminal.address,
-      terminal.machine,
     ],
   )
 
@@ -485,7 +489,7 @@ export function useHerdrConversationSource({
       actionsById,
       workspaceTarget,
       workspaceCwd,
-      isLocalWorkspace: terminal.machine === null,
+      isLocalWorkspace: isLocalTerminal,
       onOpenWorkspaceFile,
       workedDurationsById,
     },
