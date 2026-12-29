@@ -270,6 +270,7 @@ export function createHerdrRuntime(
   const unsubscribeClientRemoved = client.onTerminalRemoved((address) => {
     registry.evictParked(address)
     transcriptService.markTerminalClosed(address)
+    queueService.forgetTerminal(address)
     sleepService.forgetTerminal(address)
     snoozeService.forgetTerminal(address)
     ongoingService.forgetTerminal(address)
@@ -442,6 +443,7 @@ export function createHerdrRuntime(
       if (disposed) return
       if (nextPaused) {
         paused = true
+        queueService.setPaused(true)
         sleepService.setPaused(true)
         ongoingService.setPaused(true)
         activeSubagentsService.setPaused(true)
@@ -456,6 +458,7 @@ export function createHerdrRuntime(
       const wasPaused = paused
       paused = false
       if (wasPaused) {
+        queueService.setPaused(false)
         sleepService.setPaused(false)
         ongoingService.setPaused(false)
         activeSubagentsService.setPaused(false)

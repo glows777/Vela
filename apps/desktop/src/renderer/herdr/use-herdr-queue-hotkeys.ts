@@ -48,11 +48,18 @@ export function useHerdrQueueHotkeys({
   }
 
   const popLastQueued = useCallback((): boolean => {
-    const items = stateRef.current.queue?.items
-    if (!items || items.length === 0) return false
-    const last = items[items.length - 1]!
-    stateRef.current.onQueueEdit(last.id)
-    return true
+    const { queue: q, isBlocked: blocked, queueBusy: busy } = stateRef.current
+    const items = q?.items
+    if (!items || items.length === 0 || busy) return false
+    for (let i = items.length - 1; i >= 0; i--) {
+      const candidate = items[i]!
+      if (candidate.native && (blocked || candidate.editable === false)) {
+        continue
+      }
+      stateRef.current.onQueueEdit(candidate.id)
+      return true
+    }
+    return false
   }, [])
 
   const steerFirstQueued = useCallback((): boolean => {
@@ -64,7 +71,11 @@ export function useHerdrQueueHotkeys({
     } = stateRef.current
     const first = q?.items[0]
     if (!first || busy) return false
-    if (!working && blocked) return false
+    if (first.native) {
+      if (blocked || first.canSendNow === false) return false
+    } else if (!working && blocked) {
+      return false
+    }
     stateRef.current.onQueueSendNow(first.id)
     return true
   }, [])

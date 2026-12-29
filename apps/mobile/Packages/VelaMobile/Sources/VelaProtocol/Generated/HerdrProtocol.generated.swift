@@ -2452,17 +2452,26 @@ public extension GeneratedProtocol {
         public var text: String
         public var createdAt: Int64
         public var attachments: [HerdrQueueAttachmentMeta]
+        public var native: Bool?
+        public var editable: Bool?
+        public var canSendNow: Bool?
 
         public init(
             id: String,
             text: String,
             createdAt: Int64,
-            attachments: [HerdrQueueAttachmentMeta]
+            attachments: [HerdrQueueAttachmentMeta],
+            native: Bool? = nil,
+            editable: Bool? = nil,
+            canSendNow: Bool? = nil
         ) {
             self.id = id
             self.text = text
             self.createdAt = createdAt
             self.attachments = attachments
+            self.native = native
+            self.editable = editable
+            self.canSendNow = canSendNow
         }
     }
 
@@ -4206,17 +4215,20 @@ public extension GeneratedProtocol {
         public var text: String
         public var createdAt: Int64
         public var attachments: [HerdrQueueAttachmentInput]
+        public var warning: String?
 
         public init(
             id: String,
             text: String,
             createdAt: Int64,
-            attachments: [HerdrQueueAttachmentInput]
+            attachments: [HerdrQueueAttachmentInput],
+            warning: String? = nil
         ) {
             self.id = id
             self.text = text
             self.createdAt = createdAt
             self.attachments = attachments
+            self.warning = warning
         }
     }
 

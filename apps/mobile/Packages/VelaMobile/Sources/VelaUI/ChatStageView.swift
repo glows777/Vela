@@ -145,9 +145,7 @@ public struct ChatStageView: View {
                     terminal: terminal,
                     session: session,
                     onSwitchToTerminal: onSwitchToTerminal,
-                    onTerminalRelaunched: { nextAddress in
-                        onJumpToTerminal(nextAddress)
-                    }
+                    onTerminalRelaunched: onJumpToTerminal
                 )
             }
         }
@@ -608,9 +606,7 @@ public struct ChatStageView: View {
                             messageId: turn.id,
                             terminal: terminal,
                             session: session,
-                            onBranched: { branched in
-                                onJumpToTerminal(branched.address)
-                            }
+                            onBranched: { onJumpToTerminal($0.address) }
                         )
                     }
                 } : nil
@@ -637,6 +633,7 @@ public struct ChatStageView: View {
 
     private func bottomDockedStack(colors: VelaMonoColors) -> some View {
         let scheduled = controller.activeScheduledSend(for: terminal.address, session: session)
+        let queueState = controller.activeQueueState(for: terminal.address, session: session)
         let snooze = session.snoozeState(for: terminal.address)
         let disconnected = session.disconnectedInfo(for: terminal.address)
 
@@ -692,17 +689,26 @@ public struct ChatStageView: View {
                 ProjectPendingUpdatesBar(state: pending)
             }
 
+            if let queueState {
+                ChatQueueBarView(
+                    queue: queueState,
+                    isWorking: isWorking,
+                    isBlocked: terminal.isBlocked,
+                    isBusy: controller.isQueueActionInFlight,
+                    onSendNow: { id in Task { await controller.sendQueuedMessageNow(id: id, terminal: terminal, session: session) } },
+                    onEdit: { id in Task { await controller.editQueuedMessage(id: id, terminal: terminal, session: session) } },
+                    onRemove: { id in Task { await controller.removeQueuedMessage(id: id, terminal: terminal, session: session) } },
+                    onClear: { Task { await controller.clearQueue(terminal: terminal, session: session) } }
+                )
+            }
+
             if let disconnected {
                 ChatDisconnectedBanner(
                     terminal: terminal,
                     disconnected: disconnected,
                     session: session,
                     onOpenTerminal: onSwitchToTerminal,
-                    onReconnected: { resumed in
-                        if resumed.address != terminal.address {
-                            onJumpToTerminal(resumed.address)
-                        }
-                    }
+                    onReconnected: { if $0.address != terminal.address { onJumpToTerminal($0.address) } }
                 )
             } else {
                 ChatComposerView(
@@ -727,20 +733,15 @@ public struct ChatStageView: View {
                     },
                     onEditReplyChip: { controller.draft = $0 },
                     onSend: {
-                        let canOpenRewind =
-                            terminal.machine == nil &&
-                            terminal.isLive &&
-                            HerdrRewindGating.isNativeRewindEngine(controller.resolvedEngine(for: terminal))
+                        let canRewind = terminal.machine == nil && terminal.isLive
+                            && HerdrRewindGating.isNativeRewindEngine(controller.resolvedEngine(for: terminal))
                         Task {
                             await controller.submitComposer(
                                 terminal: terminal,
                                 session: session,
                                 onSwitchToTerminal: onSwitchToTerminal,
-                                onOpenRewind: canOpenRewind ? {
-                                    rewindTargetMessageId = nil
-                                    showRewindSheet = true
-                                } : nil,
-                                onTerminalRelaunched: { onJumpToTerminal($0) }
+                                onOpenRewind: canRewind ? { rewindTargetMessageId = nil; showRewindSheet = true } : nil,
+                                onTerminalRelaunched: onJumpToTerminal
                             )
                         }
                     },
@@ -750,21 +751,11 @@ public struct ChatStageView: View {
                         Task { await controller.loadModelControl(terminal: terminal, refresh: false, session: session) }
                     },
                     onOpenScheduleSheet: { showScheduleSheet = true },
-                    onSelectSlashItem: { item in
-                        controller.handleSlashSelection(
-                            item,
-                            terminal: terminal,
-                            session: session,
-                            onSwitchToTerminal: onSwitchToTerminal
-                        )
-                    },
+                    onSelectSlashItem: { controller.handleSlashSelection($0, terminal: terminal, session: session, onSwitchToTerminal: onSwitchToTerminal) },
                     onTapBtw: {
                         let trimmed = controller.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty {
-                            controller.draft = "/btw "
-                        } else if HerdrSlashCommandHelper.parseBtwQuestion(trimmed) == nil {
-                            controller.draft = "/btw \(trimmed)"
-                        }
+                        if trimmed.isEmpty { controller.draft = "/btw " }
+                        else if HerdrSlashCommandHelper.parseBtwQuestion(trimmed) == nil { controller.draft = "/btw \(trimmed)" }
                     },
                     onAttachmentError: { controller.composerError = $0 }
                 )
@@ -777,13 +768,7 @@ public struct ChatStageView: View {
     }
 
     private func wakeTerminalManually() {
-        Task {
-            await controller.wakeTerminal(
-                terminal: terminal,
-                session: session,
-                onTerminalRelaunched: { onJumpToTerminal($0) }
-            )
-        }
+        Task { await controller.wakeTerminal(terminal: terminal, session: session, onTerminalRelaunched: onJumpToTerminal) }
     }
 
     private func triggerLoadEarlier(proxy: ScrollViewProxy, manual: Bool) {

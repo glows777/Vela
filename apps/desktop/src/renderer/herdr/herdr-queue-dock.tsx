@@ -48,7 +48,7 @@ const dockStyles = {
   rowPrimaryBtn:
     'inline-flex flex-none items-center h-[22px] px-2 border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11px] font-medium leading-none cursor-default transition-colors duration-micro ease-standard hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active disabled:opacity-45',
   rowIconBtn:
-    'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted cursor-default transition-colors duration-micro ease-standard hover:bg-menu-hover hover:text-ink',
+    'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted cursor-default transition-colors duration-micro ease-standard hover:not-disabled:bg-menu-hover hover:not-disabled:text-ink disabled:opacity-40',
 } as const
 
 function formatAttachmentBadge(
@@ -116,6 +116,8 @@ export function HerdrQueueDock({
     ((queue.pausedReason === 'blocked' && isBlocked) ||
       queue.pausedReason === 'error')
   const showOrdinal = queue.items.length > 1
+  const appItemCount = queue.items.filter((item) => !item.native).length
+  const showClear = appItemCount > 1 || (queue.paused && appItemCount > 0)
 
   return (
     <motion.section
@@ -169,7 +171,7 @@ export function HerdrQueueDock({
               {t('herdr.queue.sendNow')}
             </button>
           ) : null}
-          {queue.paused || queue.items.length > 1 ? (
+          {showClear ? (
             <button
               type="button"
               className={dockStyles.clearBtn}
@@ -193,15 +195,40 @@ export function HerdrQueueDock({
             item.attachments[0]?.name ||
             badge?.label ||
             t('herdr.queue.fallbackItem')
-          const actionLabel = isWorking
-            ? t('herdr.queue.steer')
-            : t('herdr.queue.sendNow')
-          const disableSend = busy || (!isWorking && isBlocked)
+          const isNative = item.native === true
+          const actionLabel = isNative
+            ? t('herdr.queue.sendNow')
+            : isWorking
+              ? t('herdr.queue.steer')
+              : t('herdr.queue.sendNow')
+          const blockedSend = isNative ? isBlocked : !isWorking && isBlocked
+          const disableSend =
+            busy || blockedSend || (isNative && item.canSendNow === false)
+          const disableEdit =
+            busy || (isNative && (isBlocked || item.editable === false))
+          const sendTitle = isBlocked
+            ? t('herdr.queue.resolveApprovalFirst')
+            : isNative && item.canSendNow === false
+              ? t('herdr.queue.cliDraftBlocksSendNow')
+              : isWorking
+                ? index === 0
+                  ? `${t('herdr.queue.steerTitle')} (${steerFirstShortcut})`
+                  : t('herdr.queue.steerTitle')
+                : t('herdr.queue.sendNow')
+          const editTitle =
+            isNative && isBlocked
+              ? t('herdr.queue.resolveApprovalFirst')
+              : isNative && item.editable === false
+                ? t('herdr.queue.cannotEditNativeTitle')
+                : index === queue.items.length - 1
+                  ? `${t('herdr.queue.editTitle')} (${editLastShortcut})`
+                  : t('herdr.queue.editTitle')
           return (
             <li
               key={item.id}
               className={dockStyles.row}
               data-herdr-queue-item={item.id}
+              data-queue-native={isNative ? 'true' : undefined}
             >
               {showOrdinal ? (
                 <span className={dockStyles.ordinal}>{index + 1}</span>
@@ -228,16 +255,10 @@ export function HerdrQueueDock({
                     action: actionLabel,
                     preview: previewText,
                   })}
-                  title={
-                    isWorking
-                      ? index === 0
-                        ? `${t('herdr.queue.steerTitle')} (${steerFirstShortcut})`
-                        : t('herdr.queue.steerTitle')
-                      : isBlocked
-                        ? t('herdr.queue.resolveApprovalFirst')
-                        : t('herdr.queue.sendNow')
+                  title={sendTitle}
+                  data-queue-action={
+                    !isNative && isWorking ? 'steer' : 'send-now'
                   }
-                  data-queue-action={isWorking ? 'steer' : 'send-now'}
                   onClick={() => onSendNow(item.id)}
                 >
                   {actionLabel}
@@ -245,31 +266,31 @@ export function HerdrQueueDock({
                 <button
                   type="button"
                   className={dockStyles.rowIconBtn}
+                  disabled={disableEdit}
                   aria-label={t('herdr.queue.editAria', {
                     preview: previewText,
                   })}
-                  title={
-                    index === queue.items.length - 1
-                      ? `${t('herdr.queue.editTitle')} (${editLastShortcut})`
-                      : t('herdr.queue.editTitle')
-                  }
+                  title={editTitle}
                   data-queue-action="edit"
                   onClick={() => onEdit(item.id)}
                 >
                   <Pencil size={12} aria-hidden="true" />
                 </button>
-                <button
-                  type="button"
-                  className={dockStyles.rowIconBtn}
-                  aria-label={t('herdr.queue.removeAria', {
-                    preview: previewText,
-                  })}
-                  title={t('herdr.queue.removeTitle')}
-                  data-queue-action="remove"
-                  onClick={() => onRemove(item.id)}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
+                {!isNative ? (
+                  <button
+                    type="button"
+                    className={dockStyles.rowIconBtn}
+                    disabled={busy}
+                    aria-label={t('herdr.queue.removeAria', {
+                      preview: previewText,
+                    })}
+                    title={t('herdr.queue.removeTitle')}
+                    data-queue-action="remove"
+                    onClick={() => onRemove(item.id)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
               </div>
             </li>
           )

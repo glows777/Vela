@@ -50,6 +50,9 @@ export const HerdrQueuedItemSummarySchema = z
     text: z.string(),
     createdAt: z.number().int(),
     attachments: z.array(HerdrQueueAttachmentMetaSchema),
+    native: z.boolean().optional(),
+    editable: z.boolean().optional(),
+    canSendNow: z.boolean().optional(),
   })
   .meta({ id: 'HerdrQueuedItemSummary' })
 
@@ -59,6 +62,7 @@ export const HerdrTakenQueuedItemSchema = z
     text: z.string(),
     createdAt: z.number().int(),
     attachments: z.array(HerdrQueueAttachmentInputSchema),
+    warning: z.string().optional(),
   })
   .meta({ id: 'HerdrTakenQueuedItem' })
 

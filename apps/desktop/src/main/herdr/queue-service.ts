@@ -19,7 +19,6 @@ import {
   type HerdrEnqueueMessageInput,
   type HerdrQueuedItemSummary,
   type HerdrQueueItemInput,
-  type HerdrQueuePauseReason,
   type HerdrSendQueuedNowInput,
   type HerdrSendQueuedNowResult,
   type HerdrSendResult,
@@ -32,13 +31,27 @@ import {
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import {
+  type HerdrNativeQueueBindings,
+  HerdrNativeQueueController,
+  isNativeQueueItemId,
+} from './native-queue.ts'
+import {
+  type AwaitingTurnGuard,
+  buildMergedQueuesSnapshot,
   dispatchHerdrQueuePayload,
   isReadyForAutoDrain,
+  locateStoredQueueItem,
   prepareQueueMessageInput,
   queueErrorText,
   readLiveHerdrTerminal,
+  reconcileObservedQueueEntries,
+  removeStoredQueueItem,
   type StoredQueueItem,
+  shouldClearNextTurnGuard,
   summarizeQueueItem,
+  type TerminalQueueEntry,
+  takeStoredQueueItem,
+  upsertRestoredQueueItem,
 } from './queue-dispatch.ts'
 import type { HerdrMainSendDecorator } from './submit-guard.ts'
 
@@ -47,13 +60,20 @@ export type HerdrQueueClient = Pick<
   'getSnapshot' | 'get' | 'send' | 'keys' | 'put' | 'attach' | 'setQueues'
 > & {
   readScreen?: HerdrClient['readScreen']
+  fileRead?: HerdrClient['fileRead']
+  machineExec?: HerdrClient['machineExec']
 }
 
 export type HerdrQueueServiceOptions = {
   client: HerdrQueueClient
+  bindings?: HerdrNativeQueueBindings
   notifySent?: (address: string) => void
   prepareProjectMainSend?: HerdrMainSendDecorator
+  homeDir?: string
+  env?: Record<string, string | undefined>
   now?: () => number
+  sleep?: (ms: number) => Promise<void>
+  nativePollIntervalMs?: number
   maxItemsPerTerminal?: number
   maxAttachmentsPerItem?: number
 }
@@ -67,17 +87,9 @@ export type HerdrQueueServiceLike = Pick<
   | 'removeQueuedMessage'
   | 'clearQueue'
   | 'pauseOnInterrupt'
->
-
-type TerminalQueueEntry = {
-  items: StoredQueueItem[]
-  paused: boolean
-  pausedReason?: HerdrQueuePauseReason
-  lastError?: string
-}
-
-type AwaitingTurnGuard = {
-  sentAtTurn: number
+> & {
+  takeQueuedMessageAsync?: HerdrQueueService['takeQueuedMessageAsync']
+  withPromptSend?: HerdrQueueService['withPromptSend']
 }
 
 type ActiveSendTracker = {
@@ -91,6 +103,7 @@ export class HerdrQueueService {
   private readonly now: () => number
   private readonly maxItemsPerTerminal: number
   private readonly maxAttachmentsPerItem: number
+  private readonly nativeQueue: HerdrNativeQueueController
 
   private readonly queues = new Map<string, TerminalQueueEntry>()
   private readonly inFlight = new Map<string, Promise<void>>()
@@ -117,20 +130,45 @@ export class HerdrQueueService {
       1,
       options.maxAttachmentsPerItem ?? HERDR_MAX_QUEUE_ATTACHMENTS,
     )
+    this.nativeQueue = new HerdrNativeQueueController({
+      client: this.client,
+      bindings: options.bindings,
+      notifySent: this.notifySent,
+      onChanged: () => this.publishQueues(),
+      homeDir: options.homeDir,
+      env: options.env,
+      now: this.now,
+      sleep: options.sleep,
+      pollIntervalMs: options.nativePollIntervalMs,
+    })
   }
 
   getQueuesSnapshot(): Record<string, HerdrTerminalQueueState> {
-    const out: Record<string, HerdrTerminalQueueState> = {}
-    for (const [address, entry] of this.queues) {
-      if (entry.items.length === 0) continue
-      out[address] = {
-        items: entry.items.map(summarizeQueueItem),
-        paused: entry.paused,
-        ...(entry.pausedReason ? { pausedReason: entry.pausedReason } : {}),
-        ...(entry.lastError ? { lastError: entry.lastError } : {}),
-      }
-    }
-    return out
+    return buildMergedQueuesSnapshot(
+      this.queues,
+      this.nativeQueue.nativeAddresses(),
+      (address) => this.nativeQueue.getNativeItems(address),
+    )
+  }
+
+  withPromptSend<T>(
+    address: string,
+    text: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    return this.nativeQueue.withPromptSend(address, text, task)
+  }
+
+  recordPrompted(address: string, text: string): void {
+    this.nativeQueue.recordPrompted(address, text)
+  }
+
+  setPaused(paused: boolean): void {
+    this.nativeQueue.setPaused(paused)
+  }
+
+  forgetTerminal(address: string): void {
+    this.nativeQueue.forgetTerminal(address)
   }
 
   enqueueMessage(input: HerdrEnqueueMessageInput): HerdrQueuedItemSummary {
@@ -202,6 +240,8 @@ export class HerdrQueueService {
             steerIfWorking: true,
             notifySent: this.notifySent,
             prepareProjectMainSend: this.prepareProjectMainSend,
+            withPromptSend: (addr, wire, fn) =>
+              this.withPromptSend(addr, wire, fn),
             onBeforeSend: () =>
               this.isCurrentEpoch(address, gen, interruptEpoch),
           },
@@ -239,13 +279,28 @@ export class HerdrQueueService {
       uploadedPaths: [],
     })
     return this.runExclusive(address, async () => {
-      if (!this.locateQueuedItem(address, input.id)) return notDispatched()
+      if (isNativeQueueItemId(input.id)) {
+        return this.nativeQueue.sendNativeQueuedNow(address, input.id)
+      }
+      const hasNative = this.nativeQueue.hasNativeItem(address)
+      const hasApp = Boolean(this.locateQueuedItem(address, input.id))
+      if (!hasApp && !(input.id === undefined && hasNative)) {
+        return notDispatched()
+      }
 
       const gen = this.getGeneration(address)
       const interruptEpoch = this.getInterruptEpoch(address)
       const live = await readLiveHerdrTerminal(this.client, address)
       if (!this.isCurrentEpoch(address, gen, interruptEpoch)) {
         return notDispatched()
+      }
+
+      if (
+        input.id === undefined &&
+        this.nativeQueue.hasNativeItem(address) &&
+        (!this.locateQueuedItem(address) || live?.status?.state === 'working')
+      ) {
+        return this.nativeQueue.sendNativeQueuedNow(address, undefined)
       }
 
       const located = this.locateQueuedItem(address, input.id)
@@ -283,6 +338,8 @@ export class HerdrQueueService {
               beforeTerminal: live,
               notifySent: this.notifySent,
               prepareProjectMainSend: this.prepareProjectMainSend,
+              withPromptSend: (addr, wire, fn) =>
+                this.withPromptSend(addr, wire, fn),
               onBeforeSend: () =>
                 this.canRestoreTerminal(address, gen) &&
                 this.getInterruptEpoch(address) === interruptEpoch,
@@ -324,15 +381,8 @@ export class HerdrQueueService {
   }
 
   takeQueuedMessage(input: HerdrQueueItemInput): HerdrTakenQueuedItem | null {
-    const entry = this.queues.get(input.terminal)
-    if (!entry) return null
-    const idx = entry.items.findIndex((item) => item.id === input.id)
-    if (idx < 0) return null
-    const [item] = entry.items.splice(idx, 1)
+    const item = takeStoredQueueItem(this.queues, input.terminal, input.id)
     if (!item) return null
-    if (entry.items.length === 0) {
-      this.queues.delete(input.terminal)
-    }
     this.publishQueues()
     return {
       id: item.id,
@@ -342,18 +392,26 @@ export class HerdrQueueService {
     }
   }
 
-  removeQueuedMessage(input: HerdrQueueItemInput): boolean {
-    const entry = this.queues.get(input.terminal)
-    if (!entry) return false
-    const idx = entry.items.findIndex((item) => item.id === input.id)
-    if (idx < 0) return false
-    entry.items.splice(idx, 1)
-    if (entry.items.length === 0) {
-      this.queues.delete(input.terminal)
-      this.drainRequested.delete(input.terminal)
+  async takeQueuedMessageAsync(
+    input: HerdrQueueItemInput,
+  ): Promise<HerdrTakenQueuedItem | null> {
+    if (!isNativeQueueItemId(input.id)) {
+      return this.takeQueuedMessage(input)
     }
-    this.publishQueues()
-    return true
+    return this.runExclusive(input.terminal, () =>
+      this.nativeQueue.takeNativeQueuedMessage(input.terminal, input.id),
+    )
+  }
+
+  removeQueuedMessage(input: HerdrQueueItemInput): boolean {
+    const removed = removeStoredQueueItem(
+      this.queues,
+      this.drainRequested,
+      input.terminal,
+      input.id,
+    )
+    if (removed) this.publishQueues()
+    return removed
   }
 
   clearQueue(terminal: string): void {
@@ -391,6 +449,7 @@ export class HerdrQueueService {
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (this.disposed || this.publishing) return
     if (snapshot.connection !== 'connected') {
+      this.nativeQueue.observeSnapshot(snapshot)
       const hadQueues = this.queues.size > 0
       for (const address of new Set([
         ...this.queues.keys(),
@@ -417,60 +476,15 @@ export class HerdrQueueService {
       }
     }
 
-    let changed = false
-    const drainCandidates: string[] = []
-
-    for (const [address, entry] of [...this.queues]) {
-      const terminal = byAddress.get(address)
-      if (terminal?.state !== 'live') {
+    const { changed, drainCandidates } = reconcileObservedQueueEntries(
+      this.queues,
+      this.awaitingNextTurn,
+      this.drainRequested,
+      byAddress,
+      (address) => {
         this.bumpGeneration(address)
-        this.queues.delete(address)
-        this.awaitingNextTurn.delete(address)
-        this.drainRequested.delete(address)
-        changed = true
-        continue
-      }
-
-      if (entry.items.length === 0) {
-        this.queues.delete(address)
-        this.drainRequested.delete(address)
-        changed = true
-        continue
-      }
-
-      const statusState = terminal.status?.state
-      this.updateNextTurnGuard(address, terminal)
-
-      if (statusState === 'blocked' || statusState === 'error') {
-        const reason: HerdrQueuePauseReason = statusState
-        if (!entry.paused || entry.pausedReason !== reason) {
-          entry.paused = true
-          entry.pausedReason = reason
-          if (reason === 'blocked') entry.lastError = undefined
-          changed = true
-        }
-        continue
-      }
-
-      // Clear stale `blocked` (or terminal-error) pause reasons once the terminal moves on,
-      // while keeping the queue safely paused until the user explicitly sends or clears.
-      if (
-        entry.paused &&
-        (entry.pausedReason === 'blocked' ||
-          (entry.pausedReason === 'error' && !entry.lastError))
-      ) {
-        entry.pausedReason = undefined
-        changed = true
-      }
-
-      if (
-        !entry.paused &&
-        isReadyForAutoDrain(terminal) &&
-        !this.awaitingNextTurn.has(address)
-      ) {
-        drainCandidates.push(address)
-      }
-    }
+      },
+    )
 
     for (const address of [...this.inFlight.keys()]) {
       if (byAddress.get(address)?.state !== 'live') {
@@ -490,6 +504,7 @@ export class HerdrQueueService {
     }
 
     if (changed) this.publishQueues()
+    this.nativeQueue.observeSnapshot(snapshot)
     for (const address of drainCandidates) {
       this.tryAutoDrain(address)
     }
@@ -498,6 +513,7 @@ export class HerdrQueueService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.nativeQueue.dispose()
     for (const address of new Set([
       ...this.queues.keys(),
       ...this.inFlight.keys(),
@@ -543,11 +559,7 @@ export class HerdrQueueService {
     address: string,
     id?: string,
   ): { entry: TerminalQueueEntry; idx: number } | null {
-    const entry = this.queues.get(address)
-    if (!entry || entry.items.length === 0) return null
-    const idx =
-      id !== undefined ? entry.items.findIndex((item) => item.id === id) : 0
-    return idx >= 0 && idx < entry.items.length ? { entry, idx } : null
+    return locateStoredQueueItem(this.queues, address, id)
   }
 
   private findTerminal(address: string): HerdrTerminal | undefined {
@@ -612,15 +624,7 @@ export class HerdrQueueService {
 
   private updateNextTurnGuard(address: string, terminal: HerdrTerminal): void {
     const guard = this.awaitingNextTurn.get(address)
-    if (!guard) return
-    const state = terminal.status?.state
-    if (
-      state === 'working' ||
-      state === 'blocked' ||
-      state === 'error' ||
-      ((state === 'done' || state === 'idle') &&
-        terminal.turn > guard.sentAtTurn)
-    ) {
+    if (guard && shouldClearNextTurnGuard(terminal, guard)) {
       this.awaitingNextTurn.delete(address)
     }
   }
@@ -635,21 +639,18 @@ export class HerdrQueueService {
     if (!this.canRestoreTerminal(address, gen)) return
     const interrupted = this.getInterruptEpoch(address) !== interruptEpoch
     const latestStatus = this.findTerminal(address)?.status?.state
-    let restored = this.queues.get(address)
-    if (!restored) {
-      restored = { items: [], paused: false }
-      this.queues.set(address, restored)
-    }
-    const insertAt = Math.max(0, Math.min(index, restored.items.length))
-    restored.items.splice(insertAt, 0, item)
-    if (interrupted) {
-      restored.paused = true
-      restored.pausedReason = 'interrupted'
-      restored.lastError = undefined
-    } else if (latestStatus === 'blocked' || latestStatus === 'error') {
-      restored.paused = true
-      restored.pausedReason = latestStatus
-    }
+    const pauseState = interrupted
+      ? {
+          paused: true,
+          pausedReason: 'interrupted' as const,
+          lastError: null,
+        }
+      : latestStatus === 'blocked'
+        ? { paused: true, pausedReason: 'blocked' as const }
+        : latestStatus === 'error'
+          ? { paused: true, pausedReason: 'error' as const }
+          : undefined
+    upsertRestoredQueueItem(this.queues, address, item, index, pauseState)
     this.publishQueues()
   }
 
@@ -659,16 +660,11 @@ export class HerdrQueueService {
     index: number,
     cause: unknown,
   ): void {
-    let entry = this.queues.get(address)
-    if (!entry) {
-      entry = { items: [], paused: true }
-      this.queues.set(address, entry)
-    }
-    const insertAt = Math.max(0, Math.min(index, entry.items.length))
-    entry.items.splice(insertAt, 0, item)
-    entry.paused = true
-    entry.pausedReason = 'error'
-    entry.lastError = queueErrorText(cause)
+    upsertRestoredQueueItem(this.queues, address, item, index, {
+      paused: true,
+      pausedReason: 'error',
+      lastError: queueErrorText(cause),
+    })
     this.publishQueues()
   }
 
@@ -755,6 +751,8 @@ export class HerdrQueueService {
             beforeTerminal: snapshotTerminal,
             notifySent: this.notifySent,
             prepareProjectMainSend: this.prepareProjectMainSend,
+            withPromptSend: (addr, wire, fn) =>
+              this.withPromptSend(addr, wire, fn),
             onBeforeSend: () => {
               if (
                 !this.canRestoreTerminal(address, gen) ||

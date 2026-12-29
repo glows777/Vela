@@ -359,6 +359,41 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("Search title, workspace, path, engine…", locale: zh, bundle: bundle) == "搜索标题、工作区、路径或引擎…")
             #expect(VelaL10n.engineDisplayName("agy", locale: zh, bundle: bundle) == "Antigravity")
             #expect(VelaL10n.engineDisplayName("shell", locale: zh, bundle: bundle) == "终端")
+
+            // Slice 4 Unified Follow-Up & Native TUI Queue strings & plurals in en + zh-Hans
+            let activeQueue = HerdrTerminalQueueState(
+                items: [
+                    HerdrQueuedItemSummary(
+                        id: "native:0",
+                        text: "Also check tests",
+                        createdAt: 1_766_300_000_000,
+                        attachments: [
+                            HerdrQueueAttachmentMeta(name: "a.png", isImage: true, size: 100),
+                            HerdrQueueAttachmentMeta(name: "b.png", isImage: true, size: 200),
+                        ],
+                        native: true,
+                        editable: true,
+                        canSendNow: true
+                    )
+                ],
+                paused: false
+            )
+            #expect(VelaL10n.queueHeaderTitle(activeQueue, locale: en, bundle: bundle) == "Queued · 1")
+            #expect(VelaL10n.queueHeaderTitle(activeQueue, locale: zh, bundle: bundle) == "排队中 · 1")
+            let pausedStopped = HerdrTerminalQueueState(
+                items: activeQueue.items,
+                paused: true,
+                pausedReason: .interrupted
+            )
+            #expect(VelaL10n.queueHeaderTitle(pausedStopped, locale: en, bundle: bundle) == "Paused (stopped) · 1 queued")
+            #expect(VelaL10n.queueHeaderTitle(pausedStopped, locale: zh, bundle: bundle) == "已暂停（已停止） · 1 条待发")
+            let imageBadgeEn = VelaL10n.queueAttachmentBadgeLabel(activeQueue.items[0].attachments, locale: en, bundle: bundle)
+            let imageBadgeZh = VelaL10n.queueAttachmentBadgeLabel(activeQueue.items[0].attachments, locale: zh, bundle: bundle)
+            #expect(imageBadgeEn.allImages && imageBadgeEn.label == "2 images")
+            #expect(imageBadgeZh.allImages && imageBadgeZh.label == "2 张图片")
+            #expect(VelaL10n.tr("Steer", locale: zh, bundle: bundle) == "插话")
+            #expect(VelaL10n.tr("Edit queued message", locale: zh, bundle: bundle) == "撤回并编辑待发消息")
+            #expect(VelaL10n.tr("Remove queued message", locale: zh, bundle: bundle) == "移除待发消息")
         }
     }
 

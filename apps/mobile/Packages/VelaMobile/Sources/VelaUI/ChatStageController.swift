@@ -57,6 +57,7 @@ public final class ChatStageController {
     public internal(set) var optimisticMessages: [ChatMessage] = []
     public internal(set) var isWakingTerminal = false
     public internal(set) var isScheduledActionInFlight = false
+    public internal(set) var isQueueActionInFlight = false
     var pendingCarryover: StagedTerminalCarryover?
     var approvalFollowUpTask: Task<Void, Never>?
 
@@ -171,6 +172,7 @@ public final class ChatStageController {
         optimisticMessages = []
         isWakingTerminal = false
         isScheduledActionInFlight = false
+        isQueueActionInFlight = false
         if let carryover = pendingCarryover, let newAddress, carryover.targetAddress == newAddress {
             pendingCarryover = nil
             draft = carryover.draft
@@ -197,6 +199,7 @@ public final class ChatStageController {
         pendingCarryover = nil
         isWakingTerminal = false
         isScheduledActionInFlight = false
+        isQueueActionInFlight = false
         let openCards = sideCards
         sideCards = []
         releaseSideCards(openCards, session: session)
@@ -427,6 +430,7 @@ public final class ChatStageController {
         approvalFollowUpTask = nil
         isWakingTerminal = false
         isScheduledActionInFlight = false
+        isQueueActionInFlight = false
         approvalSnapshot = nil
         approvalError = nil
         approvalCheckedKey = nil
