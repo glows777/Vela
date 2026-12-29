@@ -5,7 +5,7 @@
  * directly with ZERO duplicated Diff or Terminal UI.
  */
 
-import { CheckCircle2, Loader2, RotateCcw, X } from 'lucide-react'
+import { CheckCircle2, RotateCcw, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
@@ -14,6 +14,8 @@ import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
+import { useRetainedDialogPresence } from './project-dialog-footer.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   reopenProjectThreadV2,
@@ -113,7 +115,21 @@ export function ThreadFullscreenDialog({
   const currentKeyRef = useRef<string | null>(null)
   const resolvedLocallyRef = useRef(false)
   const mountedRef = useRef(true)
-  const open = thread !== null
+  const {
+    open,
+    present,
+    activeValue: activeThread,
+    contentRef,
+  } = useRetainedDialogPresence(thread)
+  const [retainedTerminal, setRetainedTerminal] = useState<
+    HerdrTerminal | undefined
+  >(terminal)
+  if (open && terminal !== retainedTerminal) {
+    setRetainedTerminal(terminal)
+  } else if (!open && !present && retainedTerminal !== undefined) {
+    setRetainedTerminal(undefined)
+  }
+  const activeTerminal = open ? terminal : retainedTerminal
 
   useEffect(() => {
     mountedRef.current = true
@@ -203,16 +219,16 @@ export function ThreadFullscreenDialog({
     if (terminal) setAwaitingReopenTerminal(false)
   }, [terminal])
 
-  if (!thread) return null
+  if (!present || !activeThread) return null
 
-  const isDone = thread.status === 'done'
-  const isWorktreeCleaned = isDone && Boolean(thread.worktreeCleanedAt)
+  const isDone = activeThread.status === 'done'
+  const isWorktreeCleaned = isDone && Boolean(activeThread.worktreeCleanedAt)
 
   const handleResolve = async () => {
-    const opKey = `${projectSlug}:${thread.id}`
+    const opKey = `${projectSlug}:${activeThread.id}`
     resolvedLocallyRef.current = true
     try {
-      await resolveProjectThreadV2(projectSlug, thread.id)
+      await resolveProjectThreadV2(projectSlug, activeThread.id)
       if (mountedRef.current && currentKeyRef.current === opKey) {
         onClose()
       }
@@ -226,11 +242,11 @@ export function ThreadFullscreenDialog({
 
   const handleReopen = async () => {
     if (reopening) return
-    const opKey = `${projectSlug}:${thread.id}`
+    const opKey = `${projectSlug}:${activeThread.id}`
     setReopening(true)
     setWakeError(null)
     try {
-      await reopenProjectThreadV2(projectSlug, thread.id)
+      await reopenProjectThreadV2(projectSlug, activeThread.id)
       if (mountedRef.current && currentKeyRef.current === opKey) {
         setAwaitingReopenTerminal(true)
       }
@@ -253,11 +269,11 @@ export function ThreadFullscreenDialog({
       disabled={reopening}
       aria-label={t('projects.v2.thread.reopen')}
       title={t('projects.v2.thread.reopen')}
-      data-fullscreen-reopen-btn={thread.id}
+      data-fullscreen-reopen-btn={activeThread.id}
       onClick={() => void handleReopen()}
     >
       {reopening ? (
-        <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+        <StatusMark state="loading" size={14} />
       ) : (
         <RotateCcw size={15} aria-hidden="true" />
       )}
@@ -278,7 +294,7 @@ export function ThreadFullscreenDialog({
           className={styles.iconBtn}
           aria-label={t('projects.v2.thread.resolve')}
           title={t('projects.v2.thread.resolve')}
-          data-fullscreen-resolve-btn={thread.id}
+          data-fullscreen-resolve-btn={activeThread.id}
           onClick={() => void handleResolve()}
         >
           <CheckCircle2 size={15} aria-hidden="true" />
@@ -298,127 +314,128 @@ export function ThreadFullscreenDialog({
   )
 
   return (
-    <div
-      className={styles.fullscreenBackdrop}
-      data-thread-fullscreen-backdrop="true"
-    >
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={t('projects.v2.fullscreen.closeAria')}
-        className="fixed inset-0 border-0 bg-transparent p-0"
-        onClick={onClose}
-      />
+    <>
       <div
-        className={`relative z-10 ${styles.fullscreenDialog}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={thread.title}
-        data-overlay-layer="dialog"
-        data-state="open"
-        data-thread-fullscreen-dialog={thread.id}
-      >
-        {terminal ? (
-          <div className="flex flex-1 flex-col min-h-0">
-            {wakeError ? (
-              <div
-                className="flex flex-none items-center justify-between gap-2 px-4 py-2 border-b border-b-need-ring bg-need-soft text-accent-ink text-[12px]"
-                role="alert"
-                data-fullscreen-wake-error={thread.id}
-              >
-                <span className="min-w-0 truncate">{wakeError}</span>
-                <button
-                  type="button"
-                  className={styles.iconBtn}
-                  aria-label={t('common.action.dismiss')}
-                  onClick={() => setWakeError(null)}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
-            <HerdrChatView
-              terminal={terminal}
-              snapshot={herdrSnapshot}
-              herdrAppAvailable={herdrSnapshot?.herdrAppAvailable}
-              isMac={isMac}
-              foldLeadingForwardedPrompt
-              allowShortcutsInDialog
-              topbarExtraRight={extraTopbarControls}
-              onRemoved={onClose}
-            />
-          </div>
-        ) : (
-          <div className="flex flex-1 flex-col min-h-0">
-            <header className="flex flex-none items-center justify-between h-[52px] px-4 border-b border-b-hairline bg-canvas">
-              <h2 className="m-0 text-[15px] font-semibold text-ink truncate">
-                {thread.title}
-              </h2>
-              <div className="flex items-center gap-1 flex-none">
-                {isDone ? reopenButton : null}
-                <button
-                  type="button"
-                  className={styles.iconBtn}
-                  aria-label={t('projects.v2.fullscreen.closeAria')}
-                  onClick={onClose}
-                >
-                  <X size={15} aria-hidden="true" />
-                </button>
-              </div>
-            </header>
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted text-[13px]">
-              {waking || reopening || awaitingReopenTerminal ? (
-                <>
-                  <Loader2
-                    size={16}
-                    className="animate-spin"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {reopening || awaitingReopenTerminal
-                      ? t('projects.v2.thread.reopening')
-                      : t('projects.v2.fullscreen.waking')}
-                  </span>
-                </>
-              ) : wakeError ? (
-                <>
-                  <p
-                    className="m-0 text-accent-ink"
-                    role="alert"
-                    data-fullscreen-wake-error={thread.id}
-                  >
-                    {wakeError}
-                  </p>
-                  <Button variant="secondary" size="sm" onClick={onClose}>
-                    {t('common.dialog.close')}
-                  </Button>
-                </>
-              ) : isWorktreeCleaned ? (
+        className={styles.fullscreenBackdrop}
+        data-state={open ? 'open' : 'closed'}
+        data-thread-fullscreen-backdrop="true"
+        aria-hidden="true"
+        onClick={open ? onClose : undefined}
+      />
+      <div className={styles.fullscreenStage}>
+        <div
+          ref={contentRef}
+          className={styles.fullscreenDialog}
+          role="dialog"
+          aria-modal="true"
+          aria-hidden={!open || undefined}
+          inert={!open}
+          aria-label={activeThread.title}
+          data-overlay-layer="dialog"
+          data-state={open ? 'open' : 'closed'}
+          data-thread-fullscreen-dialog={activeThread.id}
+        >
+          {activeTerminal ? (
+            <div className="flex flex-1 flex-col min-h-0">
+              {wakeError ? (
                 <div
-                  className="flex flex-col items-center gap-3 max-w-[380px]"
-                  data-fullscreen-worktree-cleaned={thread.id}
+                  className="flex flex-none items-center justify-between gap-2 px-4 py-2 border-b border-b-need-ring bg-need-soft text-accent-ink text-[12px]"
+                  role="alert"
+                  data-fullscreen-wake-error={activeThread.id}
                 >
-                  <p className="m-0 leading-[1.5]">
-                    {t('projects.v2.fullscreen.worktreeCleanedDesc')}
-                  </p>
-                  <Button
+                  <span className="min-w-0 truncate">{wakeError}</span>
+                  <button
                     type="button"
-                    variant="primary"
-                    size="sm"
-                    data-fullscreen-reopen-cta={thread.id}
-                    onClick={() => void handleReopen()}
+                    className={styles.iconBtn}
+                    aria-label={t('common.action.dismiss')}
+                    onClick={() => setWakeError(null)}
                   >
-                    <RotateCcw size={13} aria-hidden="true" />
-                    <span>{t('projects.v2.thread.reopen')}</span>
-                  </Button>
+                    <X size={13} aria-hidden="true" />
+                  </button>
                 </div>
-              ) : (
-                <p className="m-0">{t('projects.v2.fullscreen.unavailable')}</p>
-              )}
+              ) : null}
+              <HerdrChatView
+                terminal={activeTerminal}
+                snapshot={herdrSnapshot}
+                herdrAppAvailable={herdrSnapshot?.herdrAppAvailable}
+                isMac={isMac}
+                foldLeadingForwardedPrompt
+                allowShortcutsInDialog
+                shortcutsDisabled={!open}
+                topbarExtraRight={extraTopbarControls}
+                onRemoved={onClose}
+              />
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="flex flex-1 flex-col min-h-0">
+              <header className="flex flex-none items-center justify-between h-[52px] px-4 border-b border-b-hairline bg-canvas">
+                <h2 className="m-0 text-[15px] font-semibold text-ink truncate">
+                  {activeThread.title}
+                </h2>
+                <div className="flex items-center gap-1 flex-none">
+                  {isDone ? reopenButton : null}
+                  <button
+                    type="button"
+                    className={styles.iconBtn}
+                    aria-label={t('projects.v2.fullscreen.closeAria')}
+                    onClick={onClose}
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              </header>
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted text-[13px]">
+                {waking || reopening || awaitingReopenTerminal ? (
+                  <>
+                    <StatusMark state="loading" size={16} />
+                    <span>
+                      {reopening || awaitingReopenTerminal
+                        ? t('projects.v2.thread.reopening')
+                        : t('projects.v2.fullscreen.waking')}
+                    </span>
+                  </>
+                ) : wakeError ? (
+                  <>
+                    <p
+                      className="m-0 text-accent-ink"
+                      role="alert"
+                      data-fullscreen-wake-error={activeThread.id}
+                    >
+                      {wakeError}
+                    </p>
+                    <Button variant="secondary" size="sm" onClick={onClose}>
+                      {t('common.dialog.close')}
+                    </Button>
+                  </>
+                ) : isWorktreeCleaned ? (
+                  <div
+                    className="flex flex-col items-center gap-3 max-w-[380px]"
+                    data-fullscreen-worktree-cleaned={activeThread.id}
+                  >
+                    <p className="m-0 leading-[1.5]">
+                      {t('projects.v2.fullscreen.worktreeCleanedDesc')}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      data-fullscreen-reopen-cta={activeThread.id}
+                      onClick={() => void handleReopen()}
+                    >
+                      <RotateCcw size={13} aria-hidden="true" />
+                      <span>{t('projects.v2.thread.reopen')}</span>
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="m-0">
+                    {t('projects.v2.fullscreen.unavailable')}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </>
   )
 }

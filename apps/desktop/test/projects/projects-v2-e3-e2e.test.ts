@@ -70,11 +70,17 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       'Home P2P decision recorded',
     )
 
-    // 2. Open Project v2 -> Overview › Library tree-table
+    // 2. Open Project v2 -> Overview › Library tree-table (verify gliding tab indicator + view-mode NavPill)
     await page.locator('[data-sidebar-project-v2="vela-core"]').click()
     await page.locator('[data-project-workspace="vela-core"]').waitFor()
+    await page.locator('[data-overview-tab-indicator="true"]').waitFor()
     await page.locator('[data-overview-tab="library"]').click()
     await page.locator('[data-overview-library="vela-core"]').waitFor()
+    expect(
+      await page
+        .locator('[data-overview-library="vela-core"] [data-nav-pill="true"]')
+        .count(),
+    ).toBe(1)
 
     // Verify Artifacts pinned first, linked badge, footer path, zero permanent dropzone
     await page.locator('[data-library-row="Artifacts"]').waitFor()
@@ -109,16 +115,27 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await page.locator('[data-library-action="link-folder"]').click()
     await page.getByText('linked-docs').waitFor()
 
-    // Expand linked folder -> preview linked JSON file (must NOT send both @linked/... and linkedFolderId!)
+    // Expand linked folder -> preview linked JSON file (verify canonical .vela-dialog-content presence)
     await page.locator('[data-library-activate="@linked/design-kit"]').click()
     await page
       .locator('[data-library-activate="@linked/design-kit/tokens.json"]')
       .click()
-    await page
-      .locator('[data-library-preview-dialog="@linked/design-kit/tokens.json"]')
-      .waitFor()
+    const previewDialog = page.locator(
+      '[data-library-preview-dialog="@linked/design-kit/tokens.json"]',
+    )
+    await previewDialog.waitFor()
+    expect(await previewDialog.getAttribute('data-state')).toBe('open')
+    expect(
+      await previewDialog.evaluate((el) =>
+        el.classList.contains('vela-dialog-content'),
+      ),
+    ).toBe(true)
     await page.getByText('#fcfbfa').waitFor()
     await page.locator('[data-library-preview-close="true"]').click()
+    await waitUntil(
+      async () => (await previewDialog.count()) === 0,
+      'LibraryPreviewDialog exited cleanly',
+    )
 
     // Expand Artifacts -> Preview thread artifact -> click Open <Thread> -> jumps to Thread!
     await page.locator('[data-library-activate="Artifacts"]').click()
@@ -158,10 +175,22 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await page.locator('[data-project-routine-submit="true"]').click()
     await page.getByText('PR Webhook Triage').waitFor()
 
-    // 3. Borderless 3-Tab Project Settings modal (General / Memory / Repositories)
+    // 3. Borderless 3-Tab Project Settings modal (General / Memory / Repositories) + NavPill & dialog presence
     await page.locator('[data-project-settings-btn="vela-core"]').click()
-    await page.locator('[data-project-settings-v2="vela-core"]').waitFor()
+    const settingsDialog = page.locator(
+      '[data-project-settings-v2="vela-core"]',
+    )
+    await settingsDialog.waitFor()
     expect(await page.locator('[data-settings-v2-tab]').count()).toBe(3)
+    expect(await settingsDialog.getAttribute('data-state')).toBe('open')
+    expect(
+      await settingsDialog.evaluate((el) =>
+        el.classList.contains('vela-dialog-content'),
+      ),
+    ).toBe(true)
+    expect(await settingsDialog.locator('[data-nav-pill="true"]').count()).toBe(
+      1,
+    )
 
     // 3a. ProjectEngineModelPicker opens in native top-layer popover unclipped, and Escape closes ONLY popover
     const defaultThreadTrigger = page.locator(
@@ -340,8 +369,27 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     )
     expect(await setupInput.inputValue()).toBe('')
 
-    // Close Settings modal
-    await page.locator('[data-settings-v2-close="true"]').click()
+    // Close Settings modal, verifying closing dialog immediately drops pointer-events before unmounting
+    const closingPointerEvents = await page.evaluate(async () => {
+      const btn = document.querySelector<HTMLButtonElement>(
+        '[data-settings-v2-close="true"]',
+      )
+      btn?.click()
+      await new Promise((r) => requestAnimationFrame(r))
+      const dialog = document.querySelector<HTMLElement>(
+        '[data-project-settings-v2="vela-core"]',
+      )
+      return dialog
+        ? {
+            state: dialog.getAttribute('data-state'),
+            pe: getComputedStyle(dialog).pointerEvents,
+          }
+        : null
+    })
+    if (closingPointerEvents) {
+      expect(closingPointerEvents.state).toBe('closed')
+      expect(closingPointerEvents.pe).toBe('none')
+    }
     await waitUntil(
       async () =>
         (await page
@@ -349,6 +397,29 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
           .count()) === 0,
       'Project Settings closed',
     )
+
+    // Rapid Overview close -> reopen must never leave pointer-events: none stuck on tabs
+    await page.locator('[data-overview-close="true"]').click()
+    await Bun.sleep(30)
+    await page.locator('[data-project-overview-toggle="true"]').click()
+    await page.locator('[data-overview-tab="threads"]').click()
+    await page.locator('[data-overview-body="threads"]').waitFor()
+
+    // Under prefers-reduced-motion: reduce, ProjectSettingsV2Dialog closes immediately with 0s transition
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.locator('[data-project-settings-btn="vela-core"]').click()
+    await settingsDialog.waitFor()
+    expect(
+      await settingsDialog.evaluate(
+        (el) => getComputedStyle(el).transitionDuration,
+      ),
+    ).toBe('0s')
+    await page.locator('[data-settings-v2-close="true"]').click()
+    await waitUntil(
+      async () => (await settingsDialog.count()) === 0,
+      'Project Settings closed immediately under reduced motion',
+    )
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
 
     // 4. Global Memory & Global Routines wired to ProjectRuntime
     await page

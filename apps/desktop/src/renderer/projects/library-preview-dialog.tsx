@@ -6,7 +6,7 @@
  * - Shows **`Open <Thread> ->`** in the topbar when the file has `sourceThreadId`
  */
 
-import { ArrowRight, FileText, Loader2, Sparkles, X } from 'lucide-react'
+import { ArrowRight, FileText, Sparkles, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import {
   LIBRARY_MAX_READ_CHUNK_BYTES,
@@ -19,8 +19,9 @@ import { MediaArtifactStage } from '../artifacts/media-artifact-stage.tsx'
 import { StandardCodeBlock } from '../components/standard-code-block.tsx'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
+import { useRetainedDialogPresence } from './project-dialog-footer.tsx'
 import { projectStyles } from './project-styles.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import {
@@ -105,10 +106,16 @@ export function LibraryPreviewDialog({
   const activePathRef = useRef<string | null>(null)
   activePathRef.current = nodePath
 
+  const {
+    open,
+    present,
+    activeValue: activeNode,
+    contentRef,
+  } = useRetainedDialogPresence(node)
+
   useEffect(() => {
     setLoadingMore(false)
     if (!nodePath) {
-      setLoaded(null)
       setError(null)
       setLoading(false)
       return
@@ -136,21 +143,25 @@ export function LibraryPreviewDialog({
     }
   }, [projectSlug, nodePath, explicitLinkedId, isLikelyMedia])
 
-  if (!node) return null
+  useEffect(() => {
+    if (!open && !present) setLoaded(null)
+  }, [open, present])
 
-  const sourceThreadId = loaded?.sourceThreadId ?? node.sourceThreadId
+  if (!present || !activeNode) return null
+
+  const sourceThreadId = loaded?.sourceThreadId ?? activeNode.sourceThreadId
   const matchedThread = sourceThreadId
     ? threads.find((item) => item.id === sourceThreadId)
     : undefined
   const threadTitle =
     matchedThread?.title ??
     loaded?.sourceThreadTitle ??
-    node.sourceThreadTitle ??
+    activeNode.sourceThreadTitle ??
     sourceThreadId
 
   const handleLoadMore = async () => {
     if (!loaded?.hasMore || loadingMore) return
-    const requestPath = node.path
+    const requestPath = activeNode.path
     setLoadingMore(true)
     try {
       const next = await readProjectLibraryFile(projectSlug, requestPath, {
@@ -183,15 +194,15 @@ export function LibraryPreviewDialog({
 
   const isSvg =
     loaded?.mimeType === 'image/svg+xml' ||
-    node.name.toLowerCase().endsWith('.svg')
+    activeNode.name.toLowerCase().endsWith('.svg')
   const isImage =
     isSvg ||
-    node.fileCategory === 'image' ||
+    activeNode.fileCategory === 'image' ||
     Boolean(loaded?.mimeType?.startsWith('image/'))
   const isMarkdown =
-    node.fileCategory === 'markdown' ||
+    activeNode.fileCategory === 'markdown' ||
     loaded?.mimeType === 'text/markdown' ||
-    /\.(?:md|markdown)$/i.test(node.name)
+    /\.(?:md|markdown)$/i.test(activeNode.name)
 
   const buildImageSrc = (file: LibraryReadFileResult): string => {
     const mime = file.mimeType || (isSvg ? 'image/svg+xml' : 'image/png')
@@ -223,156 +234,165 @@ export function LibraryPreviewDialog({
   ) : null
 
   return (
-    <div className={styles.modalBackdrop} data-library-preview-backdrop="true">
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={t('common.action.close')}
-        className="fixed inset-0 bg-transparent border-0 p-0 cursor-default"
-        onClick={onClose}
-      />
+    <>
       <div
-        className={cn(styles.previewDialog, 'relative z-[1]')}
-        role="dialog"
-        aria-modal="true"
-        aria-label={node.name}
-        data-library-preview-dialog={node.path}
-      >
-        <header className={styles.previewHead}>
-          <div className={styles.previewTitleWrap}>
-            {sourceThreadId ? (
-              <Sparkles
-                size={15}
-                className="text-muted flex-none"
-                aria-hidden="true"
-              />
-            ) : (
-              <FileText
-                size={15}
-                className="text-muted flex-none"
-                aria-hidden="true"
-              />
-            )}
-            <h3 className={styles.previewTitle} title={node.name}>
-              {node.name}
-            </h3>
-            <span className={styles.previewMetaPill}>
-              {formatKindLabel(node)} ·{' '}
-              {formatLibraryBytes(loaded?.totalBytes ?? node.sizeBytes)}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 flex-none">
-            {sourceThreadId && threadTitle ? (
-              <button
-                type="button"
-                className={projectStyles.btnOutline}
-                data-library-preview-open-thread={sourceThreadId}
-                onClick={() => {
-                  onClose()
-                  onOpenThread(sourceThreadId)
-                }}
-              >
-                <span>
-                  {t('projects.v2.library.previewOpenThread', {
-                    thread: threadTitle,
-                  })}
-                </span>
-                <ArrowRight size={12} aria-hidden="true" />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={projectStyles.iconBtn}
-              aria-label={t('projects.v2.library.previewCloseAria')}
-              title={t('projects.v2.library.previewCloseAria')}
-              data-library-preview-close="true"
-              onClick={onClose}
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
-          </div>
-        </header>
-
-        <div className={styles.previewBody}>
-          {loading ? (
-            <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-muted">
-              <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-              <span>{t('projects.v2.library.previewLoading')}</span>
-            </div>
-          ) : error ? (
-            <div
-              className="m-5 px-3.5 py-2.5 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12.5px]"
-              role="alert"
-            >
-              {error}
-            </div>
-          ) : loaded ? (
-            isImage && !loaded.hasMore ? (
-              <MediaArtifactStage
-                kind={isSvg ? 'svg' : 'image'}
-                src={buildImageSrc(loaded)}
-                title={loaded.name}
-                resolveSvgText={
-                  isSvg && loaded.encoding === 'utf8'
-                    ? async () => loaded.content
-                    : undefined
-                }
-                dataAttributes={{ 'data-library-preview-stage': 'media' }}
-              />
-            ) : isImage || loaded.isBinary || loaded.encoding === 'base64' ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-                <FileText
-                  size={28}
-                  className="text-subtle"
+        className={styles.modalBackdrop}
+        data-state={open ? 'open' : 'closed'}
+        data-library-preview-backdrop="true"
+        aria-hidden="true"
+        onClick={open ? onClose : undefined}
+      />
+      <div className={styles.modalStage}>
+        <div
+          ref={contentRef}
+          className={styles.previewDialog}
+          role="dialog"
+          aria-modal="true"
+          aria-hidden={!open || undefined}
+          inert={!open}
+          data-state={open ? 'open' : 'closed'}
+          data-overlay-layer="dialog"
+          aria-label={activeNode.name}
+          data-library-preview-dialog={activeNode.path}
+        >
+          <header className={styles.previewHead}>
+            <div className={styles.previewTitleWrap}>
+              {sourceThreadId ? (
+                <Sparkles
+                  size={15}
+                  className="text-muted flex-none"
                   aria-hidden="true"
                 />
-                <p className="m-0 max-w-[420px] text-[13px] text-muted">
-                  {t('projects.v2.library.binaryDesc', {
-                    mime: loaded.mimeType,
-                    size: formatLibraryBytes(loaded.totalBytes),
-                  })}
-                </p>
-                {onReveal ? (
-                  <button
-                    type="button"
-                    className={projectStyles.btnOutline}
-                    onClick={() => onReveal(node)}
-                  >
-                    {t('projects.v2.library.revealInFinder')}
-                  </button>
-                ) : null}
-              </div>
-            ) : isMarkdown ? (
-              <div className="flex flex-1 min-h-0 flex-col">
-                <MarkdownArtifactStage
-                  source={loaded.content}
-                  title={loaded.name}
-                  artifactPath={loaded.path}
-                  paddingClassName="px-6 py-5"
-                  dataAttributes={{ 'data-library-preview-stage': 'markdown' }}
+              ) : (
+                <FileText
+                  size={15}
+                  className="text-muted flex-none"
+                  aria-hidden="true"
                 />
-                {truncatedFooter}
-              </div>
-            ) : (
-              <div className="flex flex-1 min-h-0 flex-col">
-                <div
-                  className="flex-1 min-h-0 overflow-y-auto p-5"
-                  data-library-preview-stage="code"
+              )}
+              <h3 className={styles.previewTitle} title={activeNode.name}>
+                {activeNode.name}
+              </h3>
+              <span className={styles.previewMetaPill}>
+                {formatKindLabel(activeNode)} ·{' '}
+                {formatLibraryBytes(loaded?.totalBytes ?? activeNode.sizeBytes)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-none">
+              {sourceThreadId && threadTitle ? (
+                <button
+                  type="button"
+                  className={projectStyles.btnOutline}
+                  data-library-preview-open-thread={sourceThreadId}
+                  onClick={() => {
+                    onClose()
+                    onOpenThread(sourceThreadId)
+                  }}
                 >
-                  <StandardCodeBlock
-                    language={inferCodeLanguage(loaded.name, loaded.mimeType)}
-                    source={loaded.content}
-                  >
-                    <code>{loaded.content}</code>
-                  </StandardCodeBlock>
-                </div>
-                {truncatedFooter}
+                  <span>
+                    {t('projects.v2.library.previewOpenThread', {
+                      thread: threadTitle,
+                    })}
+                  </span>
+                  <ArrowRight size={12} aria-hidden="true" />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={projectStyles.iconBtn}
+                aria-label={t('projects.v2.library.previewCloseAria')}
+                title={t('projects.v2.library.previewCloseAria')}
+                data-library-preview-close="true"
+                onClick={onClose}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+
+          <div className={styles.previewBody}>
+            {loading ? (
+              <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-muted">
+                <StatusMark state="loading" size={15} />
+                <span>{t('projects.v2.library.previewLoading')}</span>
               </div>
-            )
-          ) : null}
+            ) : error ? (
+              <div
+                className="m-5 px-3.5 py-2.5 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12.5px]"
+                role="alert"
+              >
+                {error}
+              </div>
+            ) : loaded ? (
+              isImage && !loaded.hasMore ? (
+                <MediaArtifactStage
+                  kind={isSvg ? 'svg' : 'image'}
+                  src={buildImageSrc(loaded)}
+                  title={loaded.name}
+                  resolveSvgText={
+                    isSvg && loaded.encoding === 'utf8'
+                      ? async () => loaded.content
+                      : undefined
+                  }
+                  dataAttributes={{ 'data-library-preview-stage': 'media' }}
+                />
+              ) : isImage || loaded.isBinary || loaded.encoding === 'base64' ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                  <FileText
+                    size={28}
+                    className="text-subtle"
+                    aria-hidden="true"
+                  />
+                  <p className="m-0 max-w-[420px] text-[13px] text-muted">
+                    {t('projects.v2.library.binaryDesc', {
+                      mime: loaded.mimeType,
+                      size: formatLibraryBytes(loaded.totalBytes),
+                    })}
+                  </p>
+                  {onReveal ? (
+                    <button
+                      type="button"
+                      className={projectStyles.btnOutline}
+                      onClick={() => onReveal(activeNode)}
+                    >
+                      {t('projects.v2.library.revealInFinder')}
+                    </button>
+                  ) : null}
+                </div>
+              ) : isMarkdown ? (
+                <div className="flex flex-1 min-h-0 flex-col">
+                  <MarkdownArtifactStage
+                    source={loaded.content}
+                    title={loaded.name}
+                    artifactPath={loaded.path}
+                    paddingClassName="px-6 py-5"
+                    dataAttributes={{
+                      'data-library-preview-stage': 'markdown',
+                    }}
+                  />
+                  {truncatedFooter}
+                </div>
+              ) : (
+                <div className="flex flex-1 min-h-0 flex-col">
+                  <div
+                    className="flex-1 min-h-0 overflow-y-auto p-5"
+                    data-library-preview-stage="code"
+                  >
+                    <StandardCodeBlock
+                      language={inferCodeLanguage(loaded.name, loaded.mimeType)}
+                      source={loaded.content}
+                    >
+                      <code>{loaded.content}</code>
+                    </StandardCodeBlock>
+                  </div>
+                  {truncatedFooter}
+                </div>
+              )
+            ) : null}
+          </div>
         </div>
       </div>
-    </div>
+    </>
   )
 }

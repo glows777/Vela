@@ -8,7 +8,6 @@
  * history intact for transparent same-path Reopen).
  */
 
-import { Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HerdrWorktreeInspection } from '../../shared/herdr-worktree.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
@@ -21,6 +20,8 @@ import {
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
+import { useRetainedDialogPresence } from './project-dialog-footer.tsx'
 import { cleanupProjectThreadWorktreeV2 } from './projects-actions.ts'
 
 const MISSING_WORKTREE_RE = /^Worktree path does not exist:/i
@@ -131,9 +132,8 @@ export function ProjectThreadWorktreeCleanupDialog({
     }
   }, [threadId, worktreePath, machine])
 
-  if (!thread) return null
-
-  const isThreadDone = thread.status === 'done'
+  const { open, activeValue: activeThread } = useRetainedDialogPresence(thread)
+  const isThreadDone = activeThread?.status === 'done'
   const isAlreadyMissing = Boolean(
     inspectError && MISSING_WORKTREE_RE.test(inspectError),
   )
@@ -151,17 +151,25 @@ export function ProjectThreadWorktreeCleanupDialog({
   const canConfirm =
     isThreadDone && (isAlreadyMissing || Boolean(isWorktree && inspection))
   const confirmDisabled =
-    submitting || loading || !canConfirm || (needsForce && !confirmForce)
+    !activeThread ||
+    submitting ||
+    loading ||
+    !canConfirm ||
+    (needsForce && !confirmForce)
 
   const handleConfirm = async () => {
-    if (confirmDisabled) return
+    if (!activeThread || confirmDisabled) return
     setSubmitting(true)
     setSubmitError(null)
     try {
-      const res = await cleanupProjectThreadWorktreeV2(projectSlug, thread.id, {
-        deleteBranch: Boolean(canDeleteBranch && deleteBranch),
-        ...(needsForce && confirmForce ? { force: true } : {}),
-      })
+      const res = await cleanupProjectThreadWorktreeV2(
+        projectSlug,
+        activeThread.id,
+        {
+          deleteBranch: Boolean(canDeleteBranch && deleteBranch),
+          ...(needsForce && confirmForce ? { force: true } : {}),
+        },
+      )
       if (!res.cleaned) {
         if (res.inspection) {
           setInspection(res.inspection)
@@ -182,11 +190,14 @@ export function ProjectThreadWorktreeCleanupDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(next) => !next && !submitting && onClose()}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => !next && !submitting && onClose()}
+    >
       <DialogContent
         title={t('projects.v2.worktreeCleanup.title')}
         description={t('projects.v2.worktreeCleanup.desc', {
-          title: thread.title,
+          title: activeThread?.title ?? '',
         })}
         className="w-[min(480px,calc(100vw-32px))]"
         onOpenAutoFocus={(event) => {
@@ -196,13 +207,13 @@ export function ProjectThreadWorktreeCleanupDialog({
       >
         <div
           className="flex flex-col gap-3"
-          data-project-worktree-cleanup-dialog={thread.id}
+          data-project-worktree-cleanup-dialog={activeThread?.id ?? ''}
         >
           {!isThreadDone ? (
             <p
               className="m-0 text-[length:var(--vela-text-xs)] text-accent-ink"
               role="alert"
-              data-project-worktree-not-done={thread.id}
+              data-project-worktree-not-done={activeThread?.id ?? ''}
             >
               {t('projects.v2.worktreeCleanup.errorNotDone')}
             </p>
@@ -211,13 +222,13 @@ export function ProjectThreadWorktreeCleanupDialog({
               className="flex items-center gap-2 rounded-[var(--vela-radius-md)] border border-hairline bg-canvas px-3 py-2.5 text-[length:var(--vela-text-xs)] text-muted"
               role="status"
             >
-              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              <StatusMark state="loading" size={13} />
               <span>{t('herdr.worktree.cleanup.checking')}</span>
             </div>
           ) : isAlreadyMissing ? (
             <p
               className="m-0 text-[length:var(--vela-text-xs)] text-muted"
-              data-project-worktree-already-missing={thread.id}
+              data-project-worktree-already-missing={activeThread?.id ?? ''}
             >
               {t('projects.v2.worktreeCleanup.alreadyMissingHint')}
             </p>
@@ -225,7 +236,7 @@ export function ProjectThreadWorktreeCleanupDialog({
             <p
               className="m-0 text-[length:var(--vela-text-xs)] text-accent-ink"
               role="alert"
-              data-project-worktree-inspect-error={thread.id}
+              data-project-worktree-inspect-error={activeThread?.id ?? ''}
             >
               {inspectUnavailable
                 ? t('projects.v2.worktreeCleanup.inspectUnavailable')
@@ -266,7 +277,7 @@ export function ProjectThreadWorktreeCleanupDialog({
             <p
               className="m-0 text-[length:var(--vela-text-xs)] text-accent-ink"
               role="alert"
-              data-project-worktree-cleanup-error={thread.id}
+              data-project-worktree-cleanup-error={activeThread?.id ?? ''}
             >
               {submitError}
             </p>

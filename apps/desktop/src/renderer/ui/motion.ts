@@ -27,3 +27,63 @@ export const velaMotion = {
   instant: { duration: 0 } as const,
   exitFallbackMs: (seconds: number) => Math.round(seconds * 1000) + 80,
 } as const
+
+/** Restrained GPU enter/exit props (`opacity` + `x`/`y`, resetting `pointerEvents` on re-enter). */
+export function velaFadeSlide(
+  reduced: boolean,
+  options?: {
+    x?: number
+    y?: number
+    exitX?: number
+    exitY?: number
+    duration?: number
+    exitDuration?: number
+    ease?: readonly [number, number, number, number]
+    animateEnter?: boolean
+    /** Set `true` only on direct `<AnimatePresence>` children that animate out. */
+    withExit?: boolean
+  },
+) {
+  const animateEnter = options?.animateEnter ?? true
+  const withExit = options?.withExit ?? false
+  const x = options?.x ?? 0
+  const y = options?.y ?? 0
+  const exitX = options?.exitX ?? x
+  const exitY = options?.exitY ?? y
+  const duration = options?.duration ?? velaMotion.duration.fast
+  const exitDuration = options?.exitDuration ?? velaMotion.duration.micro
+  const ease = options?.ease ?? velaMotion.ease.out
+  return {
+    initial:
+      reduced || !animateEnter
+        ? (false as const)
+        : { opacity: 0, ...(x ? { x } : {}), ...(y ? { y } : {}) },
+    animate: {
+      opacity: 1,
+      ...(x ? { x: 0 } : {}),
+      ...(y ? { y: 0 } : {}),
+      ...(withExit ? { pointerEvents: 'auto' as const } : {}),
+    },
+    ...(withExit
+      ? {
+          exit: reduced
+            ? {
+                opacity: 0,
+                pointerEvents: 'none' as const,
+                transition: velaMotion.instant,
+              }
+            : {
+                opacity: 0,
+                ...(exitX ? { x: exitX } : {}),
+                ...(exitY ? { y: exitY } : {}),
+                pointerEvents: 'none' as const,
+                transition: {
+                  duration: exitDuration,
+                  ease: velaMotion.ease.standard,
+                },
+              },
+        }
+      : {}),
+    transition: reduced ? velaMotion.instant : { duration, ease },
+  }
+}

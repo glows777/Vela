@@ -11,13 +11,16 @@
  */
 
 import { Bookmark, Folder, Settings, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import type { ProjectRecord } from '../../shared/projects.ts'
 import { useI18n } from '../i18n.tsx'
-import { cn } from '../ui/cn.ts'
+import { velaFadeSlide, velaMotion } from '../ui/motion.ts'
+import { NavPill } from '../ui/nav-pill.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { DeleteProjectV2Dialog } from './project-crud-dialogs.tsx'
+import { useRetainedDialogPresence } from './project-dialog-footer.tsx'
 import { ProjectSettingsGeneralTab } from './project-settings-general.tsx'
 import { ProjectSettingsMemoryTab } from './project-settings-memory.tsx'
 import { ProjectSettingsReposTab } from './project-settings-repos.tsx'
@@ -30,6 +33,12 @@ import {
 } from './projects-store.ts'
 
 export type ProjectSettingsV2Tab = 'general' | 'memory' | 'repositories'
+
+const SETTINGS_TAB_ORDER: readonly ProjectSettingsV2Tab[] = [
+  'general',
+  'memory',
+  'repositories',
+]
 
 export function ProjectSettingsV2Dialog({
   slug,
@@ -47,9 +56,14 @@ export function ProjectSettingsV2Dialog({
   onProjectRemoved: (slug: string) => void
 }) {
   const { t } = useI18n()
-  const [tab, setTab] = useState<ProjectSettingsV2Tab>(initialTab)
+  const reduced = useReducedMotion() ?? false
+  const [{ tab, direction }, setNav] = useState<{
+    tab: ProjectSettingsV2Tab
+    direction: 1 | -1
+  }>({ tab: initialTab, direction: 1 })
   const [activeMemoryFile, setActiveMemoryFile] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ProjectRecord | null>(null)
+  const hasSwitchedTabRef = useRef(false)
 
   const slice = useProjectsSelector(
     (snap) => ({
@@ -63,12 +77,25 @@ export function ProjectSettingsV2Dialog({
     if (!slug) {
       setActiveMemoryFile(null)
       setDeleteTarget(null)
+      hasSwitchedTabRef.current = false
       return
     }
-    setTab(initialTab)
+    setNav({ tab: initialTab, direction: 1 })
+    hasSwitchedTabRef.current = false
     setActiveMemoryFile(null)
     void loadProjectDetail(slug)
   }, [slug, initialTab])
+
+  const selectTab = useCallback((next: ProjectSettingsV2Tab) => {
+    setNav((prev) => {
+      if (prev.tab === next) return prev
+      hasSwitchedTabRef.current = true
+      const prevIdx = SETTINGS_TAB_ORDER.indexOf(prev.tab)
+      const nextIdx = SETTINGS_TAB_ORDER.indexOf(next)
+      return { tab: next, direction: nextIdx >= prevIdx ? 1 : -1 }
+    })
+    setActiveMemoryFile(null)
+  }, [])
 
   useOverlayLayer({
     id: 'project-settings-v2-dialog',
@@ -84,8 +111,17 @@ export function ProjectSettingsV2Dialog({
     },
   })
 
-  const project =
-    slice.detail?.project ?? slice.projects.find((item) => item.slug === slug)
+  const liveProject = slug
+    ? (slice.detail?.project ??
+      slice.projects.find((item) => item.slug === slug) ??
+      null)
+    : null
+  const {
+    open,
+    present,
+    activeValue: project,
+    contentRef,
+  } = useRetainedDialogPresence(liveProject)
   const threads = slice.detail?.threads ?? []
   const p2pGrants = slice.detail?.p2pGrants ?? []
 
@@ -96,8 +132,6 @@ export function ProjectSettingsV2Dialog({
     return map
   }, [slice.projects, project])
 
-  if (!slug || !project) return null
-
   const heading =
     tab === 'general'
       ? t('projects.v2.settings.navGeneral')
@@ -105,113 +139,148 @@ export function ProjectSettingsV2Dialog({
         ? t('projects.v2.settings.navMemory')
         : t('projects.v2.settings.navRepositories')
 
+  const animatePanel = hasSwitchedTabRef.current && !reduced
+
   return (
     <>
-      <div
-        className={styles.modalBackdrop}
-        data-project-settings-v2-backdrop="true"
-      >
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={t('projects.v2.settings.closeAria')}
-          className="fixed inset-0 bg-transparent border-0 p-0 cursor-default"
-          onClick={onClose}
-        />
-        <div
-          className={cn(styles.settingsDialog, 'relative z-[1]')}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('projects.settings.dialogAria', {
-            title: project.name,
-          })}
-          data-project-settings-v2={project.slug}
-        >
-          <nav
-            className={styles.settingsNav}
-            aria-label={t('projects.settings.nav.aria')}
-          >
-            <div className={styles.settingsNavLabel}>
-              {t('projects.v2.settings.navLabel')}
-            </div>
-            {(
-              [
-                ['general', t('projects.v2.settings.navGeneral'), Settings],
-                ['memory', t('projects.v2.settings.navMemory'), Bookmark],
-                [
-                  'repositories',
-                  t('projects.v2.settings.navRepositories'),
-                  Folder,
-                ],
-              ] as const
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                type="button"
-                className={styles.settingsNavBtn}
-                data-active={tab === id ? 'true' : undefined}
-                data-settings-v2-tab={id}
-                onClick={() => {
-                  setTab(id)
-                  setActiveMemoryFile(null)
-                }}
-              >
-                <Icon size={14} aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </nav>
+      {present && project ? (
+        <>
+          <div
+            className={styles.modalBackdrop}
+            data-state={open ? 'open' : 'closed'}
+            data-project-settings-v2-backdrop="true"
+            aria-hidden="true"
+            onClick={open ? onClose : undefined}
+          />
+          <div className={styles.modalStage}>
+            <div
+              ref={contentRef}
+              className={styles.settingsDialog}
+              role="dialog"
+              aria-modal="true"
+              aria-hidden={!open || undefined}
+              inert={!open}
+              data-state={open ? 'open' : 'closed'}
+              data-overlay-layer="dialog"
+              aria-label={t('projects.settings.dialogAria', {
+                title: project.name,
+              })}
+              data-project-settings-v2={project.slug}
+            >
+              <LayoutGroup id="project-settings-v2-nav">
+                <nav
+                  className={styles.settingsNav}
+                  aria-label={t('projects.settings.nav.aria')}
+                >
+                  <div className={styles.settingsNavLabel}>
+                    {t('projects.v2.settings.navLabel')}
+                  </div>
+                  {(
+                    [
+                      [
+                        'general',
+                        t('projects.v2.settings.navGeneral'),
+                        Settings,
+                      ],
+                      ['memory', t('projects.v2.settings.navMemory'), Bookmark],
+                      [
+                        'repositories',
+                        t('projects.v2.settings.navRepositories'),
+                        Folder,
+                      ],
+                    ] as const
+                  ).map(([id, label, Icon]) => {
+                    const active = tab === id
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={styles.settingsNavBtn}
+                        data-active={active ? 'true' : undefined}
+                        data-settings-v2-tab={id}
+                        onClick={() => selectTab(id)}
+                      >
+                        {active ? (
+                          <NavPill
+                            layoutId="project-settings-v2-pill"
+                            dependency={tab}
+                            className={styles.settingsNavPill}
+                          />
+                        ) : null}
+                        <Icon
+                          size={14}
+                          className="relative z-[1] flex-none"
+                          aria-hidden="true"
+                        />
+                        <span className="relative z-[1]">{label}</span>
+                      </button>
+                    )
+                  })}
+                </nav>
+              </LayoutGroup>
 
-          <div className={styles.settingsBody}>
-            <header className={styles.settingsHead}>
-              <h3 className={styles.settingsHeading}>{heading}</h3>
-              <button
-                type="button"
-                className={projectStyles.iconBtn}
-                aria-label={t('projects.v2.settings.closeAria')}
-                title={t('projects.v2.settings.closeAria')}
-                data-settings-v2-close="true"
-                onClick={onClose}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
-            </header>
+              <div className={styles.settingsBody}>
+                <header className={styles.settingsHead}>
+                  <h3 className={styles.settingsHeading}>{heading}</h3>
+                  <button
+                    type="button"
+                    className={projectStyles.iconBtn}
+                    aria-label={t('projects.v2.settings.closeAria')}
+                    title={t('projects.v2.settings.closeAria')}
+                    data-settings-v2-close="true"
+                    onClick={onClose}
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                </header>
 
-            {tab === 'memory' ? (
-              <ProjectSettingsMemoryTab
-                project={project}
-                initialInstructions={slice.detail?.instructions ?? ''}
-                isMac={isMac}
-                activeFile={activeMemoryFile}
-                onActiveFileChange={setActiveMemoryFile}
-              />
-            ) : (
-              <div className={styles.settingsContent}>
-                {tab === 'general' ? (
-                  <ProjectSettingsGeneralTab
-                    key={project.slug}
-                    project={project}
-                    p2pGrants={p2pGrants}
-                    projectNameBySlug={projectNameBySlug}
-                    herdrSnapshot={herdrSnapshot}
-                    onRequestDelete={() => setDeleteTarget(project)}
-                    onArchived={(archivedSlug) => {
-                      onClose()
-                      onProjectRemoved(archivedSlug)
-                    }}
-                  />
-                ) : (
-                  <ProjectSettingsReposTab
-                    key={project.slug}
-                    project={project}
-                    machines={herdrSnapshot?.machines}
-                  />
-                )}
+                <motion.div
+                  key={tab}
+                  className="flex flex-1 min-h-0 flex-col"
+                  {...velaFadeSlide(reduced, {
+                    y: direction * 6,
+                    ease: velaMotion.ease.standard,
+                    animateEnter: animatePanel,
+                  })}
+                >
+                  {tab === 'memory' ? (
+                    <ProjectSettingsMemoryTab
+                      project={project}
+                      initialInstructions={slice.detail?.instructions ?? ''}
+                      isMac={isMac}
+                      activeFile={activeMemoryFile}
+                      onActiveFileChange={setActiveMemoryFile}
+                    />
+                  ) : (
+                    <div className={styles.settingsContent}>
+                      {tab === 'general' ? (
+                        <ProjectSettingsGeneralTab
+                          key={project.slug}
+                          project={project}
+                          p2pGrants={p2pGrants}
+                          projectNameBySlug={projectNameBySlug}
+                          herdrSnapshot={herdrSnapshot}
+                          onRequestDelete={() => setDeleteTarget(project)}
+                          onArchived={(archivedSlug) => {
+                            onClose()
+                            onProjectRemoved(archivedSlug)
+                          }}
+                        />
+                      ) : (
+                        <ProjectSettingsReposTab
+                          key={project.slug}
+                          project={project}
+                          machines={herdrSnapshot?.machines}
+                        />
+                      )}
+                    </div>
+                  )}
+                </motion.div>
               </div>
-            )}
+            </div>
           </div>
-        </div>
-      </div>
+        </>
+      ) : null}
 
       <DeleteProjectV2Dialog
         project={deleteTarget}

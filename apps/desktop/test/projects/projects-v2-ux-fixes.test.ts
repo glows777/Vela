@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { readdirSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { HerdrTranscriptBody } from '../../src/renderer/herdr/herdr-transcript.tsx'
@@ -16,11 +18,15 @@ import {
   PROJECT_OVERVIEW_WIDTH_STORAGE_KEY,
   saveProjectOverviewWidth,
 } from '../../src/renderer/projects/overview-card.tsx'
+import { OverviewLibraryTab } from '../../src/renderer/projects/overview-library.tsx'
+import { OverviewThreadsTab } from '../../src/renderer/projects/overview-threads.tsx'
 import { ProjectEngineModelPicker } from '../../src/renderer/projects/project-engine-picker.tsx'
+import { ProjectForwardedTurn } from '../../src/renderer/projects/project-forwarded-turn.tsx'
 import {
   buildDrilldownTranscriptView,
   ThreadDrilldown,
 } from '../../src/renderer/projects/thread-drilldown.tsx'
+import { velaFadeSlide, velaMotion } from '../../src/renderer/ui/motion.ts'
 import { createOverlayStack } from '../../src/renderer/ui/overlay-stack.ts'
 import type { Message } from '../../src/shared/bridge.ts'
 import type {
@@ -517,5 +523,110 @@ describe('Fix 3: OverviewCard drag-resizable width clamping, persistence & overl
     expect(errHtml).toContain('role="alert"')
     expect(errHtml).toContain('SecurityError: storage denied')
     expect(errHtml).toContain('aria-label="Dismiss"')
+  })
+})
+
+describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3)', () => {
+  test('velaFadeSlide omits exit by default, restores pointerEvents on animate when withExit=true, and collapses to 0ms under reduced motion', () => {
+    const enterOnly = velaFadeSlide(false, { y: 6 })
+    expect(enterOnly.initial).toEqual({ opacity: 0, y: 6 })
+    expect(enterOnly.animate).toEqual({ opacity: 1, y: 0 })
+    expect('exit' in enterOnly).toBe(false)
+
+    const withExit = velaFadeSlide(false, { x: -6, exitX: -4, withExit: true })
+    expect(withExit.animate).toEqual({
+      opacity: 1,
+      x: 0,
+      pointerEvents: 'auto',
+    })
+    expect('exit' in withExit && withExit.exit).toMatchObject({
+      opacity: 0,
+      x: -4,
+      pointerEvents: 'none',
+    })
+
+    const reduced = velaFadeSlide(true, { y: 6, withExit: true })
+    expect(reduced.initial).toBe(false)
+    expect(reduced.transition).toEqual(velaMotion.instant)
+    expect('exit' in reduced && reduced.exit).toEqual({
+      opacity: 0,
+      pointerEvents: 'none',
+      transition: velaMotion.instant,
+    })
+  })
+
+  test('renderer/projects uses shared Switch & Pack A StatusMark (0 bare SwitchPrimitive, 0 Loader2 spinners) and renders canonical motion markers', () => {
+    const projectsDir = resolve(import.meta.dir, '../../src/renderer/projects')
+    for (const file of readdirSync(projectsDir)) {
+      if (!file.endsWith('.ts') && !file.endsWith('.tsx')) continue
+      const src = readFileSync(resolve(projectsDir, file), 'utf8')
+      expect(src).not.toContain('SwitchPrimitive')
+      expect(src).not.toContain('Loader2')
+      expect(src).not.toContain('animate-spin')
+    }
+
+    const project = makeProject()
+    const overviewHtml = renderToStaticMarkup(
+      createElement(OverviewCard, {
+        project,
+        open: true,
+        activeTab: 'threads',
+        activeThreadId: null,
+        fullscreenThreadId: null,
+        threads: [makeThread()],
+        terminalsByAddress: new Map(),
+        todosByThreadId: {
+          'th-agy-1': {
+            completed: 1,
+            total: 2,
+            items: [{ id: '1', text: 'Check motion', status: 'completed' }],
+          },
+        },
+        worktreeMetaById: new Map(),
+        onTabChange: () => {},
+        onSelectThread: () => {},
+        onBackToThreads: () => {},
+        onOpenFullscreen: () => {},
+        onOpenNewThread: () => {},
+        onClose: () => {},
+      }),
+    )
+    expect(overviewHtml).toContain('data-overview-tab-indicator="true"')
+    expect(overviewHtml).toContain('vela-collapsible')
+    expect(overviewHtml).toContain('rotate-90')
+    expect(overviewHtml).toContain('data-no-tactile="true"')
+
+    const threadsHtml = renderToStaticMarkup(
+      createElement(OverviewThreadsTab, {
+        threads: [makeThread()],
+        terminalsByAddress: new Map(),
+        todosByThreadId: {},
+        worktreeMetaById: new Map(),
+        searchOpen: true,
+        searchQuery: '',
+        onSearchQueryChange: () => {},
+        onOpenThread: () => {},
+      }),
+    )
+    expect(threadsHtml).toContain('vela-collapsible')
+
+    const libHtml = renderToStaticMarkup(
+      createElement(OverviewLibraryTab, {
+        project,
+        threads: [],
+        onOpenThread: () => {},
+      }),
+    )
+    expect(libHtml).toContain('data-nav-pill="true"')
+
+    const fwdHtml = renderToStaticMarkup(
+      createElement(ProjectForwardedTurn, {
+        item: { kind: 'forwarded_prompt', body: 'Run check' },
+        messageId: 'm-fwd-1',
+      }),
+    )
+    expect(fwdHtml).toContain('vela-collapsible')
+    expect(fwdHtml).toContain('data-find-revealable="true"')
+    expect(fwdHtml).toContain('hidden=""')
   })
 })

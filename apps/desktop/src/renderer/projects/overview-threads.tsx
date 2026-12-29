@@ -11,6 +11,7 @@
  */
 
 import { ChevronDown, ChevronRight, GitPullRequest, Trash2 } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
@@ -22,7 +23,9 @@ import { AgentIcon } from '../components/agent-icon.tsx'
 import { formatHerdrRelativeTime } from '../herdr/herdr-sidebar-sort.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
-import { usePopoverDismiss } from '../ui/dialog.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
+import { useDialogPresence, usePopoverDismiss } from '../ui/dialog.tsx'
+import { velaFadeSlide } from '../ui/motion.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import { resolveEffectiveThreadStatus } from './projects-store.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
@@ -56,27 +59,40 @@ function ProgressRing({ done, total }: { done: number; total: number }) {
         strokeDashoffset={off.toFixed(1)}
         strokeLinecap="round"
         transform="rotate(-90 8 8)"
+        className="[transition:stroke-dashoffset_180ms_var(--vela-ease-out)]"
       />
     </svg>
   )
 }
 
 function TasksPopover({
+  open,
   threadId,
   todo,
   onClose,
 }: {
+  open: boolean
   threadId: string
   todo: ProjectThreadTodoSummary
   onClose: () => void
 }) {
   const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
-  usePopoverDismiss(true, ref, onClose)
+  const { present, contentRef } = useDialogPresence(open, 105)
+  usePopoverDismiss(open, ref, onClose)
+
+  if (!present) return null
+
   return (
     <div
-      ref={ref}
-      className={styles.tasksPopover}
+      ref={(node) => {
+        ref.current = node
+        contentRef(node)
+      }}
+      className={cn('vela-dropdown origin-top-right', styles.tasksPopover)}
+      data-state={open ? 'open' : 'closed'}
+      aria-hidden={!open || undefined}
+      inert={!open}
       data-tasks-popover={threadId}
       data-overlay-layer="popover"
       role="dialog"
@@ -140,6 +156,7 @@ export function OverviewThreadsTab({
   onCleanupWorktree?: (thread: ProjectThreadRef) => void
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
   const [sortMode, setSortMode] = useState<ThreadsSortMode>('priority')
   const [collapsedGroups, setCollapsedGroups] = useState<
     Record<ProjectThreadStatus, boolean>
@@ -236,19 +253,27 @@ export function OverviewThreadsTab({
   return (
     <div className="flex flex-col gap-3" data-overview-threads-list="true">
       <div className={styles.threadsToolbar}>
-        {searchOpen ? (
-          <input
-            ref={searchInputRef}
-            type="text"
-            className={styles.inlineSearch}
-            value={searchQuery}
-            placeholder={t('projects.v2.threads.searchPlaceholder')}
-            aria-label={t('projects.v2.threads.searchPlaceholder')}
-            onChange={(e) => onSearchQueryChange(e.target.value)}
-          />
-        ) : (
-          <span />
-        )}
+        <div className="flex-1 min-w-0">
+          <AnimatePresence initial={false}>
+            {searchOpen ? (
+              <motion.input
+                key="threads-inline-search"
+                ref={searchInputRef}
+                type="text"
+                className={cn(styles.inlineSearch, 'w-full')}
+                value={searchQuery}
+                placeholder={t('projects.v2.threads.searchPlaceholder')}
+                aria-label={t('projects.v2.threads.searchPlaceholder')}
+                {...velaFadeSlide(reduced, {
+                  x: -6,
+                  exitX: -4,
+                  withExit: true,
+                })}
+                onChange={(e) => onSearchQueryChange(e.target.value)}
+              />
+            ) : null}
+          </AnimatePresence>
+        </div>
         <button
           type="button"
           className={styles.quietChip}
@@ -297,17 +322,21 @@ export function OverviewThreadsTab({
                   }))
                 }
               >
-                {isCollapsed ? (
-                  <ChevronRight size={13} aria-hidden="true" />
-                ) : (
-                  <ChevronDown size={13} aria-hidden="true" />
-                )}
+                <ChevronRight
+                  size={13}
+                  className={cn(
+                    'flex-none transition-transform duration-[180ms] ease-vela-spring',
+                    !isCollapsed && 'rotate-90',
+                  )}
+                  aria-hidden="true"
+                />
                 <span>{group.label}</span>
                 <span className={styles.groupCount}>{group.items.length}</span>
               </button>
 
-              {!isCollapsed
-                ? group.items.map(
+              <Collapsible open={!isCollapsed}>
+                <div className="flex flex-col gap-[3px]">
+                  {group.items.map(
                     ({ thread, terminal, effectiveStatus, step }) => {
                       const todo = todosByThreadId[thread.id] ?? null
                       const hasNativeTodo = Boolean(todo && todo.total > 0)
@@ -355,6 +384,7 @@ export function OverviewThreadsTab({
                                   type="button"
                                   className={styles.progressPill}
                                   data-open={popOpen ? 'true' : undefined}
+                                  data-no-tactile="true"
                                   data-thread-todo-pill={thread.id}
                                   aria-expanded={popOpen}
                                   title={t(
@@ -415,7 +445,7 @@ export function OverviewThreadsTab({
                               {canCleanupRow && onCleanupWorktree ? (
                                 <button
                                   type="button"
-                                  className="inline-flex items-center justify-center w-0 h-6 p-0 border-0 rounded-[6px] overflow-hidden bg-transparent text-subtle opacity-0 group-hover/row:w-6 group-hover/row:opacity-100 focus-visible:w-6 focus-visible:opacity-100 hover:bg-fill-quiet hover:text-ink cursor-default [transition:opacity_110ms_var(--vela-ease-standard),width_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)]"
+                                  className="vela-tactile inline-flex items-center justify-center w-0 h-6 p-0 border-0 rounded-[6px] overflow-hidden bg-transparent text-subtle opacity-0 group-hover/row:w-6 group-hover/row:opacity-100 focus-visible:w-6 focus-visible:opacity-100 hover:bg-fill-quiet hover:text-ink cursor-default [transition:opacity_110ms_var(--vela-ease-standard),width_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)]"
                                   aria-label={t(
                                     'projects.v2.thread.cleanupWorktree',
                                   )}
@@ -433,8 +463,9 @@ export function OverviewThreadsTab({
                               ) : null}
                             </div>
                           </div>
-                          {popOpen && todo ? (
+                          {hasNativeTodo && todo ? (
                             <TasksPopover
+                              open={popOpen}
                               threadId={thread.id}
                               todo={todo}
                               onClose={() => setOpenTasksPopId(null)}
@@ -443,8 +474,9 @@ export function OverviewThreadsTab({
                         </div>
                       )
                     },
-                  )
-                : null}
+                  )}
+                </div>
+              </Collapsible>
             </section>
           )
         })

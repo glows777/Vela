@@ -15,7 +15,7 @@ const THUMB_TRAVEL = 14
 
 export interface SwitchProps
   extends ComponentPropsWithoutRef<typeof SwitchPrimitive.Root> {
-  label: string
+  label?: string
 }
 
 /** Restrained macOS pill switch with far-edge-anchored thumb press-stretch. */
@@ -51,7 +51,9 @@ export function Switch({
   )
 
   return (
-    <div className={cn('inline-flex items-center gap-3', className)}>
+    <div
+      className={cn('inline-flex items-center', label && 'gap-3', className)}
+    >
       <SwitchPrimitive.Root
         id={switchId}
         checked={checked}
@@ -95,12 +97,14 @@ export function Switch({
           />
         </SwitchPrimitive.Thumb>
       </SwitchPrimitive.Root>
-      <label
-        className="text-[length:var(--vela-text-md)] text-ink cursor-default"
-        htmlFor={switchId}
-      >
-        {label}
-      </label>
+      {label ? (
+        <label
+          className="text-[length:var(--vela-text-md)] text-ink cursor-default"
+          htmlFor={switchId}
+        >
+          {label}
+        </label>
+      ) : null}
     </div>
   )
 }
