@@ -8,7 +8,6 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { getDaemonStatus } from '@glows777/vela'
 import {
   currentDesktopInstallation,
   requireWritableDesktop,
@@ -48,7 +47,6 @@ export function setupUpdates(options: {
   show: () => BrowserWindow
   quit: () => Promise<void>
   hostReady: boolean
-  agentDir?: string
 }) {
   const info = getAppInfo()
   const release = info.name === 'Vela'
@@ -361,31 +359,8 @@ export function setupUpdates(options: {
 
   function request() {
     requested = options.show().webContents.isLoading()
-    void service()
     publish({}, true)
     void check()
-  }
-  async function service() {
-    try {
-      const status = await getDaemonStatus({
-        agentDir: options.agentDir,
-        hostEnv: process.env,
-        timeoutMs: 1500,
-      })
-      const t = getMainTranslator()
-      publish({
-        service: status.running
-          ? [
-              status.appVersion ?? t('main.updates.unknownVersion'),
-              status.build,
-            ]
-              .filter(Boolean)
-              .join(' · ')
-          : t('main.updates.notRunning'),
-      })
-    } catch (error) {
-      publish({ service: String(error) })
-    }
   }
 
   const isMainWindowSender = (sender: Electron.WebContents) => {
@@ -473,7 +448,6 @@ export function setupUpdates(options: {
         action.install === target.sha256
       )
         start(target)
-      if (action === 'status' || action === 'show') void service()
       if (action === 'status' && requested) {
         requested = false
         publish({}, true)
@@ -521,7 +495,6 @@ export function setupUpdates(options: {
     } else if (state.phase === 'cancelled') {
       publish({ message: t('main.updates.cancelled') })
     }
-    if (state.service) void service()
   }
 
   return {

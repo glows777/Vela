@@ -22,7 +22,7 @@ An unknown option or a bad value prints the usage line and exits with code 2. Re
 Released Vela Desktop includes the full CLI on macOS and Linux. No separate Node, Bun or Vela installation is required. The CLI and Desktop share the same background service and history when they use the same `VELA_DIR` (default `~/.vela`). A launcher uses the app's bundled Core version, shown by `vela --version`. The Desktop version can differ.
 
 1. Move Vela.app to a permanent, writable Applications folder or extract the complete Linux archive to a writable folder you intend to keep. Reopen Vela there.
-2. Open **Settings → Integrations → Command line** (also linked from **Settings → General → Command line**). Check `command -v vela` in your terminal as well. Desktop can see a different PATH from your shell.
+2. Open **Settings → Integrations → Command line**. Check `command -v vela` in your terminal as well. Desktop can see a different PATH from your shell.
 3. Choose **Install launcher** to create `~/.local/bin/vela`. Run `~/.local/bin/vela --help` to verify it. Desktop leaves your shell profiles alone. To use the short name, add `~/.local/bin` to PATH yourself if needed. Append it after existing entries to preserve their priority.
 
 If Desktop finds another `vela` or the destination is occupied, it shows the bundled command you can run directly. Copy the entire command, including `ELECTRON_RUN_AS_NODE=1`, and append CLI arguments. Keep an existing npm or Bun installation if you use it. To switch, first resolve the conflict with its original installer or adjust PATH, then reopen Desktop.
@@ -99,7 +99,7 @@ The interactive terminal checks for updates in the background and caches the tar
 | Vela Dev | `bun run start`, checkout `dist`, Desktop development, preview and local packages use `~/.vela-dev/<checkout-id>`. The ID hashes the physical checkout path. Branch changes and symlink aliases keep it stable. Moving a checkout or creating another worktree gives it a new directory. A local app keeps the ID of the checkout that built it. |
 | Vela Test | Verification scripts create a fresh temporary root and HOME per run. The app, its CLI and service share that root across a restart. The driver removes its own fixtures on exit. |
 
-Use `bun run start daemon status` in each checkout and `vela daemon status` for the installed command. Compare the directory, service build, PID and socket. Desktop shows the directory and running build in Settings → About. To restart Dev after its work finishes, use `bun run start daemon stop` and `bun run start daemon start` in the same checkout.
+Use `bun run start daemon status` in each checkout and `vela daemon status` for the installed command. Compare the directory, service build, PID and socket. Desktop shows the directory and version diagnostics in **Settings → About & Data**. To restart Dev after its work finishes, use `bun run start daemon stop` and `bun run start daemon start` in the same checkout.
 
 Run `bun run build` to refresh checkout dist. Rebuild a local Desktop package with `bun run desktop:package`. On the next start a changed Dev build requests an idle restart. If work is active the new client reports the reason and leaves the old service running. Retry after the work finishes. Reopen older clients if they report a changed build. Matching clients reuse the same service in either launch order.
 

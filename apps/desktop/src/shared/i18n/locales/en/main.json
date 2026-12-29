@@ -1,5 +1,5 @@
 {
-  "main.about.description": "An AI coworker for your group chat.",
+  "main.about.description": "Multi-engine workspace for Projects and coding agents",
   "main.about.licenseLine": "{license} License · {homepage}",
   "main.dialog.anotherInstanceBody": "Quit it before updating the Desktop installation selected in your terminal.",
   "main.dialog.anotherInstanceTitle": "Another Vela installation is open",
@@ -163,9 +163,7 @@
   "main.updates.disabled": "Release updates are disabled for {name}.",
   "main.updates.downloading": "Downloading and verifying the release…",
   "main.updates.idle": "Check for a new Desktop release.",
-  "main.updates.notRunning": "Not running",
   "main.updates.savingDrafts": "Saving drafts before restarting…",
   "main.updates.switchInProgress": "Switch in progress. Cancellation is no longer available.",
-  "main.updates.unknownVersion": "Unknown version",
   "main.updates.upToDate": "Vela is up to date."
 }

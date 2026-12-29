@@ -7,7 +7,7 @@ import {
 
 export const APP_IDENTITY = {
   name: 'Vela',
-  description: 'An AI coworker for your group chat.',
+  description: 'Multi-engine workspace for Projects and coding agents',
   copyright: 'Copyright © 2026 glows777',
   license: 'MIT',
   homepage: 'https://velab.si',
