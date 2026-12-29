@@ -8,6 +8,8 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   exit 1
 fi
 
+cd "$(git rev-parse --show-toplevel)"
+
 : "${TAG:?Set TAG=desktop-vX.Y.Z before running release-macos-local.sh}"
 if [[ ! "$TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
   echo "Invalid Desktop release tag: $TAG" >&2
@@ -27,6 +29,8 @@ if [[ "$head_sha" != "$tag_sha" ]]; then
   exit 1
 fi
 
+gh auth status >/dev/null
+
 if [[ -z "${VELA_DESKTOP_UPDATE_PUBLIC_KEY:-}" ]]; then
   VELA_DESKTOP_UPDATE_PUBLIC_KEY=$(gh variable get VELA_DESKTOP_UPDATE_PUBLIC_KEY --repo "$GH_REPO")
 fi
@@ -37,26 +41,48 @@ version=${TAG#desktop-v}
 prerelease=false
 if [[ "$version" == *-rc.* ]]; then prerelease=true; fi
 
-if state=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft,isPrerelease --jq '"\(.isDraft):\(.isPrerelease)"' 2>/dev/null); then
-  if [[ "$state" == "false:$prerelease" ]]; then
-    echo "Release $TAG is already published; skipping local macOS upload."
-    exit 0
+# Prints: "published", "draft", or "missing"; fails loudly on API/auth errors or channel mismatch.
+inspect_release_state() {
+  local err_file out status err
+  err_file=$(mktemp "${TMPDIR%/}/vela-gh-err.XXXXXXXX")
+  set +e
+  out=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft,isPrerelease --jq '"\(.isDraft):\(.isPrerelease)"' 2>"$err_file")
+  status=$?
+  set -e
+  err=$(cat "$err_file")
+  rm -f "$err_file"
+  if [[ "$status" -ne 0 ]]; then
+    if [[ "$err" == *"release not found"* ]]; then
+      echo missing
+      return 0
+    fi
+    echo "Failed to inspect GitHub release $TAG on $GH_REPO: $err" >&2
+    return 1
   fi
-  if [[ "$state" != "true:$prerelease" ]]; then
-    echo "Unexpected existing release state ($state) for $TAG." >&2
-    exit 1
+  if [[ "$out" == "false:$prerelease" ]]; then
+    echo published
+    return 0
   fi
-  draft_exists=1
-else
-  draft_exists=0
+  if [[ "$out" == "true:$prerelease" ]]; then
+    echo draft
+    return 0
+  fi
+  echo "Unexpected existing release state ($out) for $TAG." >&2
+  return 1
+}
+
+if [[ "$(inspect_release_state)" == published ]]; then
+  echo "Release $TAG is already published; skipping local macOS upload."
+  exit 0
 fi
 
-if [[ -e assets ]]; then
-  echo 'Refusing to overwrite existing assets/ directory in checkout root.' >&2
+if [[ -e assets || -L assets ]]; then
+  echo 'Refusing to overwrite existing assets/ entry in checkout root.' >&2
   exit 1
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/vela-macos-release.XXXXXXXX")
+tmp_base="${TMPDIR:-/tmp}"
+work=$(mktemp -d "${tmp_base%/}/vela-macos-release.XXXXXXXX")
 cleanup() {
   rm -rf assets "$work"
 }
@@ -72,12 +98,19 @@ TAG="$TAG" \
 RUNNER_TEMP="$work" \
   bash apps/desktop/scripts/package-macos.sh
 
-bun apps/desktop/scripts/verify-macos-archive.ts assets
+VELA_DESKTOP_MAC_SIGNING=personal \
+  bun apps/desktop/scripts/verify-macos-archive.ts assets
 
 dmg="assets/Vela-$version-macos-arm64.dmg"
 tarball="assets/Vela-$version-macos-arm64.tar.gz"
 
-if [[ "$draft_exists" -eq 0 ]]; then
+# Re-check immediately before creating a Draft Release to prevent duplicate drafts (TOCTOU).
+state_now=$(inspect_release_state)
+if [[ "$state_now" == published ]]; then
+  echo "Release $TAG was published while building locally; skipping upload."
+  exit 0
+fi
+if [[ "$state_now" == missing ]]; then
   flags=(--draft --verify-tag --latest=false --title "Vela Desktop $version" --notes-file "$work/desktop-notes.md")
   if [[ "$prerelease" == true ]]; then flags+=(--prerelease); fi
   gh release create "$TAG" --repo "$GH_REPO" "${flags[@]}"

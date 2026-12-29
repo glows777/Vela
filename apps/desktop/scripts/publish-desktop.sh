@@ -31,6 +31,8 @@ if release=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraf
     exit 1
   fi
 else
+  # If a fresh draft must be created, upload all four local assets rather than assuming macOS exists remotely.
+  upload_files=("${files[@]}")
   gh release create "$TAG" --draft --verify-tag --latest=false --prerelease="$prerelease" \
     --title "Vela Desktop $version" --notes-file "$notes"
 fi

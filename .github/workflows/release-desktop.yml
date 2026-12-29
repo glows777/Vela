@@ -139,13 +139,21 @@ jobs:
           prerelease=false
           if [[ "$version" == *-rc.* ]]; then prerelease=true; fi
           published=false
-          if rel=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft):\(.isPrerelease)"' 2>/dev/null); then
+          err_file="$RUNNER_TEMP/gh-view.err"
+          set +e
+          rel=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft):\(.isPrerelease)"' 2>"$err_file")
+          rc=$?
+          set -e
+          if [[ "$rc" -eq 0 ]]; then
             if [[ "$rel" == "false:$prerelease" ]]; then
               published=true
             elif [[ "$rel" != "true:$prerelease" ]]; then
               echo "Unexpected Desktop release state or channel for $TAG: $rel" >&2
               exit 1
             fi
+          elif ! grep -q "release not found" "$err_file"; then
+            cat "$err_file" >&2
+            exit 1
           fi
           echo "published=$published" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -162,22 +170,28 @@ jobs:
         run: |
           set -euo pipefail
           version=${TAG#desktop-v}
+          prerelease=false
+          if [[ "$version" == *-rc.* ]]; then prerelease=true; fi
           dmg="Vela-$version-macos-arm64.dmg"
           tarball="Vela-$version-macos-arm64.tar.gz"
-          # Wait up to 6 minutes for parallel local Apple Silicon packaging & upload to complete.
-          for attempt in $(seq 1 36); do
-            names=$(gh release view "$TAG" --json isDraft,assets --jq 'if .isDraft then (.assets | map(.name) | join("\n")) else "" end' 2>/dev/null || true)
+          # Wait up to 10 minutes for parallel local Apple Silicon packaging & upload to complete.
+          # Only accept assets whose upload has completed (state == "uploaded" and size > 0).
+          for attempt in $(seq 1 60); do
+            names=$(gh release view "$TAG" --json isDraft,isPrerelease,assets \
+              --jq "if (.isDraft and (.isPrerelease == $prerelease)) then (.assets | map(select(.state == \"uploaded\" and .size > 0) | .name) | join(\"\n\")) else \"\" end" 2>/dev/null || true)
             if grep -Fxq "$dmg" <<< "$names" && grep -Fxq "$tarball" <<< "$names"; then
               gh release download "$TAG" --dir assets --pattern "$dmg" --pattern "$tarball" --clobber
               exit 0
             fi
-            echo "Waiting for macOS assets ($dmg, $tarball) on Draft Release $TAG (attempt $attempt/36)..."
+            echo "Waiting for uploaded macOS assets ($dmg, $tarball) on Draft Release $TAG (attempt $attempt/60)..."
             sleep 10
           done
-          echo "Timed out waiting for macOS assets on Draft Release $TAG. Run 'TAG=$TAG bash apps/desktop/scripts/release-macos-local.sh' locally or re-run with build_macos=true." >&2
+          echo "Timed out waiting for uploaded macOS assets on Draft Release $TAG. Run 'bun run release desktop --upload-macos' locally or re-run with build_macos=true." >&2
           exit 1
-      - name: Verify macOS archive metadata and pinned update key
+      - name: Verify macOS archive integrity, trust anchors, and DMG signature
         if: steps.state.outputs.published != 'true'
+        env:
+          VELA_DESKTOP_MAC_SIGNING: personal
         run: bun apps/desktop/scripts/verify-macos-archive.ts assets
       - name: Sign the complete Desktop release
         if: steps.state.outputs.published != 'true'
