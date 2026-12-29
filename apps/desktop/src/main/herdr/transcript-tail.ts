@@ -27,6 +27,13 @@ import {
   splitCompleteLines,
   tailLineTranscript,
 } from './transcript-line-io.ts'
+import {
+  isZstdTranscriptPath,
+  readLocalZstdTranscriptLines,
+  readRemoteZstdTranscriptLines,
+  statLocalZstdIdentity,
+  type ZstdFileIdentity,
+} from './transcript-zstd.ts'
 
 export { isMissingTranscriptError, splitCompleteLines }
 
@@ -101,7 +108,10 @@ export function createTranscriptTailReader(input: {
   const lineStore = new Map<number, IndexedLine>()
   const hydrated = new Set<number>()
   const hydratedRawLines = new Map<number, string>()
+  const isZstd = isZstdTranscriptPath(binding.path)
   let mode: 'line' | 'byte' = 'line'
+  let zstdLines: IndexedLine[] | null = null
+  let zstdIdentity: ZstdFileIdentity | null = null
   let sortedLines: IndexedLine[] | null = null
   let lastSortedLineNumber = 0
   let lastSnapshot: ParsedTranscript | null = null
@@ -143,6 +153,8 @@ export function createTranscriptTailReader(input: {
     lineStore.clear()
     hydrated.clear()
     hydratedRawLines.clear()
+    zstdLines = null
+    zstdIdentity = null
     sortedLines = null
     lastSortedLineNumber = 0
     lastMessages = []
@@ -160,6 +172,8 @@ export function createTranscriptTailReader(input: {
   const resetPagingState = (): void => {
     resetGen += 1
     loadEarlierInFlight = null
+    zstdLines = null
+    zstdIdentity = null
     invalidatePrefetch()
   }
 
@@ -177,6 +191,23 @@ export function createTranscriptTailReader(input: {
     forFirstLine: number,
     shouldContinue?: () => boolean,
   ): Promise<EarlierReadOutcome> => {
+    if (isZstd) {
+      if (!zstdLines || zstdLines.length < forFirstLine - 1) {
+        return { kind: 'shrunk' }
+      }
+      const targetStart = Math.max(1, forFirstLine - pageSize)
+      return {
+        kind: 'page',
+        page: {
+          kind: 'line',
+          forFirstLine,
+          targetStart,
+          complete: true,
+          lines: zstdLines.slice(targetStart - 1, forFirstLine - 1),
+          totalLines: zstdLines.length,
+        },
+      }
+    }
     if (mode === 'byte') {
       const outcome = await byteTail.readEarlierPage(
         Math.max(0, forFirstLine - 1),
@@ -230,13 +261,12 @@ export function createTranscriptTailReader(input: {
     failedPrefetchForFirstLine = null
   }
 
-  const assertPathAllowed = (): void => {
+  const assertPathAllowed = (): string =>
     assertUnderAllowedRoot(binding.engine, binding.path, io.homeDir, {
       agyDataDir: io.isLocal(on) ? io.agyDataDir : undefined,
       codexHome: io.isLocal(on) ? io.codexHome : undefined,
       verifyLocal: io.isLocal(on),
     })
-  }
 
   const orderedLines = (): IndexedLine[] => {
     if (sortedLines !== null) return sortedLines
@@ -385,7 +415,7 @@ export function createTranscriptTailReader(input: {
 
   return {
     async open(): Promise<ParsedTranscript> {
-      assertPathAllowed()
+      const safePath = assertPathAllowed()
       resetPagingState()
       const myResetGen = resetGen
       clearLineStore()
@@ -395,6 +425,47 @@ export function createTranscriptTailReader(input: {
       opened = false
 
       const run = (async (): Promise<ParsedTranscript> => {
+        if (isZstd) {
+          let lines: IndexedLine[] | null
+          let identity: ZstdFileIdentity | null = null
+          if (io.isLocal(on)) {
+            const loaded = readLocalZstdTranscriptLines(safePath)
+            lines = loaded ? loaded.lines : null
+            identity = loaded ? loaded.identity : null
+          } else {
+            lines = await readRemoteZstdTranscriptLines({
+              on,
+              path: binding.path,
+              io,
+            })
+          }
+          if (resetGen !== myResetGen) {
+            return openInFlight ? openInFlight : buildSnapshot()
+          }
+          if (lines === null) {
+            opened = false
+            setBounds({ firstLine: 1, totalLines: 0, nextOffset: 1 })
+            return emptySnapshot()
+          }
+          opened = true
+          zstdLines = lines
+          zstdIdentity = identity
+          if (lines.length === 0) {
+            setBounds({ firstLine: 1, totalLines: 0, nextOffset: 1 })
+            return emptySnapshot()
+          }
+          const start = Math.max(1, lines.length - pageSize + 1)
+          for (let i = start - 1; i < lines.length; i++) {
+            const line = lines[i]!
+            storeLine(line.lineNumber, line.text)
+          }
+          setBounds({
+            firstLine: start,
+            totalLines: lines.length,
+            nextOffset: lines.length + 1,
+          })
+          return buildSnapshot()
+        }
         if (byteTail.checkLocalExceedsThreshold(largeThresholdBytes)) {
           return runByteOpen(myResetGen)
         }
@@ -438,7 +509,21 @@ export function createTranscriptTailReader(input: {
     async tail(): Promise<ParsedTranscript> {
       if (openInFlight) return openInFlight
       if (!opened) return this.open()
-      assertPathAllowed()
+      const safePath = assertPathAllowed()
+      if (isZstd) {
+        if (io.isLocal(on)) {
+          const current = statLocalZstdIdentity(safePath)
+          const unchanged =
+            current !== null &&
+            zstdIdentity !== null &&
+            current.dev === zstdIdentity.dev &&
+            current.ino === zstdIdentity.ino &&
+            current.size === zstdIdentity.size &&
+            current.mtimeMs === zstdIdentity.mtimeMs
+          if (!unchanged) return this.open()
+        }
+        return lastSnapshot !== null ? lastSnapshot : buildSnapshot()
+      }
       if (
         mode === 'line' &&
         byteTail.checkLocalExceedsThreshold(largeThresholdBytes)
@@ -695,6 +780,7 @@ export function createTranscriptTailReader(input: {
     },
 
     getIdMode(): 'byte' | 'line' {
+      if (isZstd) return 'line'
       if (opened) return mode
       return io.isLocal(on) && largeThresholdBytes <= 0 ? 'byte' : mode
     },

@@ -31,6 +31,7 @@ CUT_TEXT_RE = re.compile(r'"text"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u20
 CUT_CWD_RE = re.compile(r'"cwd"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u2029])*")')
 CODEX_DB_RE = re.compile(r"^state_(\\d+)\\.sqlite$")
 FRAC_SEC_RE = re.compile(r"\\.(\\d+)")
+PI_SKILL_NAME_RE = re.compile(r'\\bname=(?:"([^"\\s<>]+)"|\\'([^\\'\\s<>]+)\\')')
 
 def norm_path(p):
   p = os.path.normpath(p)
@@ -304,10 +305,42 @@ def parse_claude_head(text):
     return None, None
   return (one_line(custom_title or summary or ask) or None), rec_cwd
 
+def clean_pi_user_prompt(text):
+  rest = text
+  first_skill = ""
+  while True:
+    rest = rest.lstrip()
+    if not rest.startswith("<skill") or len(rest) <= 6 or not rest[6].isspace():
+      break
+    gt = rest.find(">", 6)
+    if gt < 0:
+      if not first_skill:
+        nm = PI_SKILL_NAME_RE.search(rest[6:])
+        if nm:
+          first_skill = (nm.group(1) or nm.group(2) or "").strip()
+      rest = ""
+      break
+    if not first_skill:
+      nm = PI_SKILL_NAME_RE.search(rest[6:gt])
+      if nm:
+        first_skill = (nm.group(1) or nm.group(2) or "").strip()
+    close_idx = rest.find("</skill>", gt + 1)
+    if close_idx < 0:
+      rest = ""
+      break
+    rest = rest[close_idx + 8:]
+  prompt = rest.strip()
+  if prompt:
+    return prompt, ""
+  if first_skill:
+    return "", f"/skill:{first_skill}"
+  return "", ""
+
 def parse_pi_head(text):
   has_user = False
   sname = ""
   first_user = ""
+  first_skill_fallback = ""
   rec_cwd = None
   for line in text.split("\\n"):
     s = line.strip()
@@ -328,14 +361,18 @@ def parse_pi_head(text):
     elif rec.get("type") == "message":
       msg = rec.get("message")
       if isinstance(msg, dict) and msg.get("role") == "user":
-        t = extract_text_content(msg.get("content")).strip()
-        if t:
+        raw_t = extract_text_content(msg.get("content"))
+        if raw_t.strip():
           has_user = True
           if not first_user:
-            first_user = t
+            prompt, fallback = clean_pi_user_prompt(raw_t)
+            if prompt:
+              first_user = prompt
+            elif not first_skill_fallback and fallback:
+              first_skill_fallback = fallback
   if not has_user:
     return None, None
-  return (one_line(sname or first_user) or None), rec_cwd
+  return (one_line(sname or first_user or first_skill_fallback) or None), rec_cwd
 
 def matches_bucket_cwd(rec_cwd, variants):
   if not isinstance(rec_cwd, str) or not rec_cwd.strip():
@@ -455,7 +492,10 @@ if is_safe_chain(home, [".codex"]):
               continue
             rel = None
             if isinstance(row[5], str) and row[5].strip():
-              _, rel = validate_safe_file_under(".codex/sessions", row[5].strip())
+              rp = row[5].strip()
+              _, rel = validate_safe_file_under(".codex/sessions", rp)
+              if rel is None and rp.endswith(".jsonl"):
+                _, rel = validate_safe_file_under(".codex/sessions", rp + ".zst")
             seen.add(sid.lower())
             counts[bk] = counts.get(bk, 0) + 1
             sessions.append({"engine": "codex", "sessionId": sid, "title": title, "cwd": bk, "transcriptPath": rel, "updatedAtMs": ums})

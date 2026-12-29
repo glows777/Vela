@@ -111,7 +111,7 @@ function readExact(fd: number, buf: Buffer, position: number, len: number) {
   return offset
 }
 
-function withLocalRegularFd<T>(
+export function withLocalRegularFd<T>(
   safePath: string,
   fn: (fd: number, stat: Stats) => T,
 ): T | null {

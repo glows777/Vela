@@ -111,6 +111,8 @@ export const agentSidebarStyles = {
     'relative z-[1] flex-none group-aria-[current=page]/nav-row:text-accent-ink',
   bucketBtn:
     'relative z-[1] flex items-center gap-[6px] w-full min-h-[26px] pl-[4px] pr-[10px] border-0 rounded-[7px] bg-transparent text-muted text-[12px] font-medium text-left cursor-default hover:bg-sidebar-hover hover:text-ink [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
+  archivedTrigger:
+    'group/nav-row relative flex items-center gap-[6px] w-full min-h-[26px] pl-[8px] pr-[10px] border-0 rounded-[7px] bg-transparent text-muted text-[12px] font-medium text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected [&:hover:not([aria-current=page])]:bg-sidebar-hover [&:hover:not([aria-current=page])]:text-ink',
   bucketCount:
     'ml-auto font-mono text-[10.5px] font-medium tabular-nums text-subtle opacity-78',
   popoverPanel:

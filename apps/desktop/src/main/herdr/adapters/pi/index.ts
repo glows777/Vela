@@ -29,11 +29,11 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
+import { safeJsonParse } from '../../vela-direct-read.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   builtinCommand as builtin,
   extractArgvFlagValue,
-  extractTitleFromJsonlHead,
   findUniqueEngineFile,
   isValidUuidStem,
   jsonlStem,
@@ -74,17 +74,98 @@ export function piIdFromPath(filePath: string): string | null {
   return isValidUuidStem(id)
 }
 
+const MAX_PI_TITLE_CHARS = 120
+const PI_SKILL_OPEN = '<skill'
+const PI_SKILL_CLOSE = '</skill>'
+const PI_WHITESPACE_CHAR_RE = /^\s/
+const PI_SKILL_NAME_ATTR_RE = /\bname=(?:"([^"\s<>]+)"|'([^'\s<>]+)')/
+
+function extractPiSkillName(attrs: string): string | undefined {
+  const match = PI_SKILL_NAME_ATTR_RE.exec(attrs)
+  const name = (match?.[1] ?? match?.[2] ?? '').trim()
+  return name || undefined
+}
+
+function summarizePiHeadTitle(text: string): string | undefined {
+  const single = text.replace(/\s+/g, ' ').trim()
+  if (!single) return undefined
+  return single.length <= MAX_PI_TITLE_CHARS
+    ? single
+    : `${single.slice(0, MAX_PI_TITLE_CHARS - 1)}…`
+}
+
+/**
+ * Strips leading Pi `<skill ...>...</skill>` XML wrappers from a user prompt
+ * in linear O(N) time. Returns trailing user text as `prompt`, or `/skill:<name>`
+ * as `skillFallback` when a turn consists solely of a skill wrapper.
+ */
+export function cleanPiUserPromptTitle(text: string): {
+  prompt?: string
+  skillFallback?: string
+} {
+  let rest = text
+  let firstSkillName: string | undefined
+  while (true) {
+    rest = rest.trimStart()
+    if (
+      !rest.startsWith(PI_SKILL_OPEN) ||
+      rest.length <= PI_SKILL_OPEN.length ||
+      !PI_WHITESPACE_CHAR_RE.test(rest.charAt(PI_SKILL_OPEN.length))
+    ) {
+      break
+    }
+    const gt = rest.indexOf('>', PI_SKILL_OPEN.length)
+    if (gt < 0) {
+      if (!firstSkillName) {
+        firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length))
+      }
+      rest = ''
+      break
+    }
+    if (!firstSkillName) {
+      firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length, gt))
+    }
+    const closeIdx = rest.indexOf(PI_SKILL_CLOSE, gt + 1)
+    if (closeIdx < 0) {
+      rest = ''
+      break
+    }
+    rest = rest.slice(closeIdx + PI_SKILL_CLOSE.length)
+  }
+  const prompt = rest.trim()
+  if (prompt) return { prompt }
+  if (firstSkillName) return { skillFallback: `/skill:${firstSkillName}` }
+  return {}
+}
+
 export function extractPiTitleFromHead(headText: string): string | undefined {
-  return extractTitleFromJsonlHead(headText, (rec) => {
+  let sessionName: string | undefined
+  let firstPrompt: string | undefined
+  let firstSkillFallback: string | undefined
+  for (const line of headText.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('{')) continue
+    const rec = asRecord(safeJsonParse(trimmed))
+    if (!rec) continue
     if (rec.type === 'session_info' && typeof rec.name === 'string') {
-      return rec.name
+      const candidate = summarizePiHeadTitle(rec.name)
+      if (candidate) sessionName = candidate
+      continue
     }
-    if (rec.type === 'message') {
+    if (rec.type === 'message' && !firstPrompt) {
       const msg = asRecord(rec.message)
-      if (msg?.role === 'user') return extractTextContent(msg.content)
+      if (msg?.role === 'user') {
+        const cleaned = cleanPiUserPromptTitle(extractTextContent(msg.content))
+        if (cleaned.prompt) {
+          const candidate = summarizePiHeadTitle(cleaned.prompt)
+          if (candidate) firstPrompt = candidate
+        } else if (!firstSkillFallback && cleaned.skillFallback) {
+          firstSkillFallback = summarizePiHeadTitle(cleaned.skillFallback)
+        }
+      }
     }
-    return undefined
-  })
+  }
+  return sessionName ?? firstPrompt ?? firstSkillFallback
 }
 
 export const piAdapter: HerdrEngineAdapter = {

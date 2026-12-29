@@ -20,7 +20,7 @@ import {
   collectHerdrDocSpacesForMachine,
   stripHerdrMachinePrefix,
 } from '../../shared/herdr-space.ts'
-import { extractPiTitleFromHead } from './adapters/pi/index.ts'
+import { cleanPiUserPromptTitle } from './adapters/pi/index.ts'
 import {
   normalizePastSessionId,
   oneLinePastTitle,
@@ -591,13 +591,15 @@ export function parseClaudePastHead(
 /**
  * Parses the 64 KiB head of a `pi` `.jsonl` session file.
  * Requires at least one real user prompt; title priority: `session_info.name`
- * → `extractPiTitleFromHead`.
+ * → first non-skill user prompt → `/skill:<name>` fallback.
  */
 export function parsePiPastHead(
   headText: string,
 ): { title: string; cwd?: string } | null {
   let hasUserPrompt = false
   let sessionName = ''
+  let firstUserPrompt = ''
+  let firstSkillFallback = ''
   let cwd = ''
   for (const line of headText.split('\n')) {
     const trimmed = line.trim()
@@ -616,15 +618,26 @@ export function parsePiPastHead(
     if (rec.type === 'session_info' && typeof rec.name === 'string') {
       const name = rec.name.trim()
       if (name) sessionName = name
-    } else if (rec.type === 'message' && !hasUserPrompt) {
+    } else if (rec.type === 'message') {
       const msg = asRecord(rec.message)
-      if (msg?.role === 'user' && extractTextContent(msg.content).trim()) {
-        hasUserPrompt = true
+      if (msg?.role === 'user') {
+        const rawText = extractTextContent(msg.content)
+        if (rawText.trim()) {
+          hasUserPrompt = true
+          if (!firstUserPrompt) {
+            const cleaned = cleanPiUserPromptTitle(rawText)
+            if (cleaned.prompt) {
+              firstUserPrompt = cleaned.prompt
+            } else if (!firstSkillFallback && cleaned.skillFallback) {
+              firstSkillFallback = cleaned.skillFallback
+            }
+          }
+        }
       }
     }
   }
   if (!hasUserPrompt) return null
-  const rawTitle = sessionName || extractPiTitleFromHead(headText) || ''
+  const rawTitle = sessionName || firstUserPrompt || firstSkillFallback
   const title = oneLinePastTitle(rawTitle)
   return title ? { title, ...(cwd ? { cwd } : {}) } : null
 }
@@ -658,15 +671,40 @@ export function resolveValidatedTranscriptFile(
   homeDir: string,
   options?: { agyDataDir?: string; codexHome?: string },
 ): string | undefined {
+  const rootOpts = {
+    verifyLocal: true,
+    ...(options?.agyDataDir ? { agyDataDir: options.agyDataDir } : {}),
+    ...(options?.codexHome ? { codexHome: options.codexHome } : {}),
+  }
   try {
-    const safe = assertUnderAllowedRoot(engine, candidatePath, homeDir, {
-      verifyLocal: true,
-      ...(options?.agyDataDir ? { agyDataDir: options.agyDataDir } : {}),
-      ...(options?.codexHome ? { codexHome: options.codexHome } : {}),
-    })
+    const safe = assertUnderAllowedRoot(
+      engine,
+      candidatePath,
+      homeDir,
+      rootOpts,
+    )
     const st = lstatSync(safe, { throwIfNoEntry: false })
-    return st && !st.isSymbolicLink() && st.isFile() ? safe : undefined
+    if (st) {
+      return !st.isSymbolicLink() && st.isFile() ? safe : undefined
+    }
   } catch {
     return undefined
   }
+  if (engine === 'codex' && candidatePath.endsWith('.jsonl')) {
+    try {
+      const safeZst = assertUnderAllowedRoot(
+        engine,
+        `${candidatePath}.zst`,
+        homeDir,
+        rootOpts,
+      )
+      const stZst = lstatSync(safeZst, { throwIfNoEntry: false })
+      return stZst && !stZst.isSymbolicLink() && stZst.isFile()
+        ? safeZst
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
 }

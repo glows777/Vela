@@ -98,12 +98,7 @@ export function HerdrArchivedShelf({
     <div className={styles.groupSection} data-herdr-archived-shelf="true">
       <button
         type="button"
-        className={cn(
-          styles.bucketBtn,
-          'group/nav-row pl-[8px]',
-          active &&
-            'text-on-nav-selected font-medium hover:bg-transparent hover:text-on-nav-selected',
-        )}
+        className={styles.archivedTrigger}
         aria-current={active ? 'page' : undefined}
         aria-haspopup="dialog"
         data-herdr-archived-toggle="true"
