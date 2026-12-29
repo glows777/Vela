@@ -3,16 +3,16 @@
  * (`main/herdr/rewind-context.ts`), keeping `rewind.ts` concise and cycle-free.
  */
 
-import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type HerdrRewindCheckpointSource,
   type HerdrRewindErrorCode,
+  type HerdrRewindResult,
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
+import type { HerdrEngineAdapter } from './adapters/types.ts'
 import {
   applyFileCheckpointPlan,
   buildClaudeFileHistoryPlan,
@@ -24,15 +24,21 @@ import {
   selectCheckpointForWindow,
   type WorktreeCheckpoint,
 } from './checkpoints.ts'
+import type { RemoteCheckpointExecFn } from './checkpoints-remote.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import {
   checkpointWindowForPoint,
   type DiscoveredRewindPoint,
   type DiscoveredTranscriptPoints,
-  discoverFileRewindPoints,
   discoverVelaRewindPoints,
+  type ForkedSessionFile,
 } from './rewind-fork.ts'
+import {
+  cleanupForkedSessionFile,
+  discoverTranscriptPointsForSession,
+  forkTranscriptForSession,
+} from './rewind-remote.ts'
 import { type TranscriptIdMode, toBindingTerminal } from './transcript-watch.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
 
@@ -66,38 +72,12 @@ export type LoadRewindContextResult =
       canRestoreConversation: boolean
     }
 
-const GIT_PROBE_TIMEOUT_MS = 3_000
-
 function resolveClaudeConfigDir(
   homeDir: string,
   env?: Record<string, string | undefined>,
 ): string {
   const raw = (env ?? process.env).CLAUDE_CONFIG_DIR?.trim()
   return raw || join(homeDir, '.claude')
-}
-
-/** Read-only check for whether `cwd` resides inside a local Git work tree (0 side effects). */
-function isLocalGitWorkTree(cwd: string): Promise<boolean> {
-  if (!cwd || !existsSync(cwd)) return Promise.resolve(false)
-  return new Promise((resolvePromise) => {
-    execFile(
-      'git',
-      ['rev-parse', '--is-inside-work-tree'],
-      {
-        cwd,
-        env: {
-          ...process.env,
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_OPTIONAL_LOCKS: '0',
-        },
-        timeout: GIT_PROBE_TIMEOUT_MS,
-        encoding: 'utf8',
-      },
-      (error, stdout) => {
-        resolvePromise(!error && stdout.trim() === 'true')
-      },
-    )
-  })
 }
 
 export async function loadRewindContext(input: {
@@ -107,6 +87,7 @@ export async function loadRewindContext(input: {
   checkpoints: HerdrCheckpointStore
   homeDir: string
   agyDataDir?: string
+  machineExec?: RemoteCheckpointExecFn
   resolveBinding: (
     terminal: HerdrTerminal,
   ) => Promise<ResolvedRewindBinding | null>
@@ -131,7 +112,7 @@ export async function loadRewindContext(input: {
       ? detected
       : (normalizeHerdrEngine(terminal.engine) ?? undefined)
 
-  if (terminal.machine !== null) {
+  if (terminal.machine !== null && !input.machineExec) {
     return {
       ok: false,
       code: 'remote_unsupported',
@@ -148,6 +129,22 @@ export async function loadRewindContext(input: {
     binding && (binding.kind === 'file' || binding.kind === 'vela-rpc')
       ? binding.engine
       : fallbackAgent
+
+  if (
+    terminal.machine !== null &&
+    (binding?.kind === 'vela-rpc' ||
+      binding?.engine === 'vela' ||
+      engine === 'vela')
+  ) {
+    return {
+      ok: false,
+      code: 'remote_unsupported',
+      reason: 'remote',
+      message: t('main.herdr.rewind.remoteUnsupported'),
+      agent: 'vela',
+      canRestoreConversation: false,
+    }
+  }
 
   if (!binding || (binding.kind !== 'file' && binding.kind !== 'vela-rpc')) {
     return {
@@ -186,14 +183,15 @@ export async function loadRewindContext(input: {
       binding.engine === 'pi' ||
       binding.engine === 'agy'
     ) {
-      discovered = discoverFileRewindPoints({
+      discovered = await discoverTranscriptPointsForSession({
+        machine: terminal.machine,
+        machineExec: input.machineExec,
         engine: binding.engine,
         sessionId: binding.sessionId,
         filePath: binding.path,
         homeDir: input.homeDir,
-        ...(input.agyDataDir ? { agyDataDir: input.agyDataDir } : {}),
-        idMode:
-          resolved?.idMode ?? (terminal.machine === null ? 'byte' : 'line'),
+        agyDataDir: input.agyDataDir,
+        idMode: resolved?.idMode,
       })
     } else {
       return {
@@ -221,12 +219,14 @@ export async function loadRewindContext(input: {
   }
 
   const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
-  const gitCheckpoints = cwd
-    ? await input.checkpoints.list(cwd).catch(() => [])
-    : []
+  const probed = cwd
+    ? await input.checkpoints
+        .listWithGitProbe(cwd, { machine: terminal.machine })
+        .catch(() => ({ isGitRepo: false, checkpoints: [] }))
+    : { isGitRepo: false, checkpoints: [] }
+  const gitCheckpoints = probed.checkpoints
   const canSnapshotGit =
-    gitCheckpoints.length > 0 ||
-    (binding.engine === 'agy' && cwd ? await isLocalGitWorkTree(cwd) : false)
+    gitCheckpoints.length > 0 || (binding.engine === 'agy' && probed.isGitRepo)
 
   return {
     ok: true,
@@ -253,7 +253,7 @@ export function detectCodeCheckpointSource(
   if (selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)) {
     return 'git-shadow'
   }
-  if (ctx.engine === 'agy') return null
+  if (ctx.terminal.machine !== null || ctx.engine === 'agy') return null
   if (ctx.binding.kind === 'file' && ctx.binding.engine === 'claude') {
     try {
       const plan = buildClaudeFileHistoryPlan({
@@ -302,7 +302,7 @@ export function resolveCodeCheckpointForPoint(
   const { afterMs, beforeMs } = checkpointWindowForPoint(point)
   const gitCp = selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)
   if (gitCp) return { kind: 'git-shadow', tree: gitCp.tree }
-  if (ctx.engine === 'agy') return null
+  if (ctx.terminal.machine !== null || ctx.engine === 'agy') return null
   if (ctx.binding.kind === 'file' && ctx.binding.engine === 'claude') {
     const fhPlan = buildClaudeFileHistoryPlan({
       transcriptLines: ctx.discovered.rawLines,
@@ -327,19 +327,154 @@ export async function applyResolvedCodeCheckpoint(input: {
   cwd: string
   checkpoint: ResolvedCodeCheckpoint
   backupDir?: string
+  machine?: string | null
 }): Promise<number> {
   if (input.checkpoint.kind === 'git-shadow') {
     const res = await input.checkpoints.restore(
       input.cwd,
       input.checkpoint.tree,
+      { machine: input.machine },
     )
     return res.filesChanged
   }
-  await input.checkpoints.snapshot(input.cwd).catch(() => {})
+  await input.checkpoints
+    .snapshot(input.cwd, { machine: input.machine })
+    .catch(() => {})
   const res = applyFileCheckpointPlan(
     input.checkpoint.plan,
     input.cwd,
     input.backupDir,
   )
   return res.filesChanged
+}
+
+/** Forks (or resets to fresh launch) a local or remote session up to `point` for conversation rewind. */
+export async function prepareForkedRewindTarget(input: {
+  ctx: LoadedRewindContext
+  point: DiscoveredRewindPoint
+  pointIndex: number
+  adapter: HerdrEngineAdapter
+  homeDir: string
+  now: Date
+  machineExec?: RemoteCheckpointExecFn
+  forkLocalVelaSession?: (req: {
+    sessionId: string
+    entryId?: string
+    position: 'before' | 'at'
+  }) => Promise<{ cancelled: boolean; sessionId?: string }>
+}): Promise<
+  | {
+      ok: true
+      forkedFile: ForkedSessionFile | null
+      nextSessionId?: string
+      nextArgv: string[]
+    }
+  | { ok: false; error: HerdrRewindResult }
+> {
+  const { ctx, point, pointIndex, adapter } = input
+  const t = getMainTranslator()
+  let forkedFile: ForkedSessionFile | null = null
+  try {
+    if (ctx.binding.kind === 'vela-rpc') {
+      if (!input.forkLocalVelaSession) {
+        return {
+          ok: false,
+          error: {
+            ok: false,
+            code: 'unsupported_agent',
+            message: t('main.herdr.rewind.velaConversationUnsupported'),
+          },
+        }
+      }
+      const res = await input.forkLocalVelaSession({
+        sessionId: ctx.binding.sessionId,
+        entryId: point.entryId ?? point.id,
+        position: 'before',
+      })
+      if (res.cancelled || !res.sessionId) {
+        return {
+          ok: false,
+          error: {
+            ok: false,
+            code: 'rewind_failed',
+            message: t('main.herdr.rewind.velaCancelled'),
+          },
+        }
+      }
+      return {
+        ok: true,
+        forkedFile: null,
+        nextSessionId: res.sessionId,
+        nextArgv: adapter.buildResumeArgv!({ sessionId: res.sessionId }),
+      }
+    }
+    if (pointIndex === 0) {
+      return {
+        ok: true,
+        forkedFile: null,
+        nextArgv: adapter.buildLaunchArgv(''),
+      }
+    }
+    if (ctx.binding.engine === 'pi') {
+      forkedFile = await forkTranscriptForSession({
+        machine: ctx.terminal.machine,
+        machineExec: input.machineExec,
+        engine: 'pi',
+        sourcePath: ctx.binding.path,
+        targetEntryId: point.entryId,
+        includeTarget: false,
+        homeDir: input.homeDir,
+        now: input.now,
+      })
+      return {
+        ok: true,
+        forkedFile,
+        nextSessionId: forkedFile.sessionId,
+        nextArgv: adapter.buildResumeArgv!({
+          sessionId: forkedFile.sessionId,
+          path: forkedFile.file,
+        }),
+      }
+    }
+    if (point.byteOffset < 0) {
+      return {
+        ok: false,
+        error: {
+          ok: false,
+          code: 'message_not_found',
+          message: t('main.herdr.rewind.cannotLocateMessage'),
+        },
+      }
+    }
+    forkedFile = await forkTranscriptForSession({
+      machine: ctx.terminal.machine,
+      machineExec: input.machineExec,
+      engine: ctx.binding.engine === 'codex' ? 'codex' : 'claude',
+      sourcePath: ctx.binding.path,
+      cutByteOffset: point.byteOffset,
+      homeDir: input.homeDir,
+      now: input.now,
+    })
+    return {
+      ok: true,
+      forkedFile,
+      nextSessionId: forkedFile.sessionId,
+      nextArgv: adapter.buildResumeArgv!({ sessionId: forkedFile.sessionId }),
+    }
+  } catch (error) {
+    await cleanupForkedSessionFile({
+      forkedFile,
+      engine: ctx.engine,
+      machine: ctx.terminal.machine,
+      machineExec: input.machineExec,
+    })
+    return {
+      ok: false,
+      error: {
+        ok: false,
+        code: 'rewind_failed',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    }
+  }
 }

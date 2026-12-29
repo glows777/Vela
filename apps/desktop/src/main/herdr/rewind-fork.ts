@@ -43,6 +43,8 @@ export type DiscoveredRewindPoint = {
   activityAfterMs: number | null
   /** Index of this user message inside the parsed `messages` array. */
   messageIndex: number
+  /** True when remote discovery compacted this prompt's text so callers recover full text before editing. */
+  textTruncated?: true
 }
 
 export type DiscoveredTranscriptPoints = {
@@ -149,6 +151,7 @@ function buildPointsFromMessages(
     lineNumber: number
     byteOffset: number
     entryId?: string
+    textTruncated?: boolean
   },
 ): DiscoveredRewindPoint[] {
   const points: DiscoveredRewindPoint[] = []
@@ -168,6 +171,7 @@ function buildPointsFromMessages(
         activityBeforeMs: lastActiveMs,
         activityAfterMs: null,
         messageIndex: i,
+        ...(meta.textTruncated ? { textTruncated: true } : {}),
       })
     } else if (msg.role === 'assistant') {
       const ms = parseIsoMs(msg.createdAt)
@@ -187,26 +191,28 @@ function buildPointsFromMessages(
   return points
 }
 
-/** Parses a local file transcript (`claude` | `codex` | `pi` | `agy`) into ordered user rewind points. */
-export function discoverFileRewindPoints(input: {
+/**
+ * Parses pre-extracted JSONL transcript lines and byte offsets (`claude` | `codex` | `pi` | `agy`)
+ * into ordered user rewind points. Shared by local `discoverFileRewindPoints` and remote
+ * `discoverRemoteFileRewindPoints` so ID modes, entry UUIDs, and windows stay identical.
+ */
+export function buildDiscoveredTranscriptPointsFromLines(input: {
   engine: TranscriptEngine
   sessionId: string
-  filePath: string
-  homeDir: string
-  agyDataDir?: string
+  rawLines: string[]
+  lineByteOffsets: number[]
+  fileSizeBytes: number
   idMode?: 'byte' | 'line'
+  compactedLineNumbers?: ReadonlySet<number>
 }): DiscoveredTranscriptPoints {
-  const safeFile = assertUnderAllowedRoot(
-    input.engine,
-    input.filePath,
-    input.homeDir,
-    {
-      ...(input.agyDataDir ? { agyDataDir: input.agyDataDir } : {}),
-      verifyLocal: true,
-    },
-  )
-  const { buffer, rawLines, indexedLines, lineByteOffsets } =
-    readTranscriptFileSafe(safeFile)
+  const { rawLines, lineByteOffsets, fileSizeBytes, compactedLineNumbers } =
+    input
+  const isTruncatedLine = (lineNumber: number) =>
+    lineNumber > 0 && Boolean(compactedLineNumbers?.has(lineNumber))
+  const indexedLines: IndexedLine[] = rawLines.map((text, i) => ({
+    lineNumber: i + 1,
+    text,
+  }))
   const idMode = input.idMode ?? 'line'
   const parseLines: IndexedLine[] =
     idMode === 'byte'
@@ -257,6 +263,7 @@ export function discoverFileRewindPoints(input: {
         lineNumber,
         byteOffset,
         entryId: lineNumber > 0 ? uuidByLine.get(lineNumber) : undefined,
+        textTruncated: isTruncatedLine(lineNumber),
       }
     })
     return {
@@ -264,7 +271,7 @@ export function discoverFileRewindPoints(input: {
       points,
       lineByteOffsets,
       rawLines,
-      fileSizeBytes: buffer.byteLength,
+      fileSizeBytes,
     }
   }
 
@@ -273,15 +280,16 @@ export function discoverFileRewindPoints(input: {
       input.engine === 'codex'
         ? parseCodexTranscript(parseLines, input.sessionId)
         : parseAgyTranscript(parseLines, input.sessionId)
-    const points = buildPointsFromMessages(parsed.messages, (msg) =>
-      resolveLocation(msg.id),
-    )
+    const points = buildPointsFromMessages(parsed.messages, (msg) => {
+      const loc = resolveLocation(msg.id)
+      return { ...loc, textTruncated: isTruncatedLine(loc.lineNumber) }
+    })
     return {
       messages: parsed.messages,
       points,
       lineByteOffsets,
       rawLines,
-      fileSizeBytes: buffer.byteLength,
+      fileSizeBytes,
     }
   }
 
@@ -308,17 +316,48 @@ export function discoverFileRewindPoints(input: {
         lineNumber: entryLine,
         byteOffset: lineByteOffsets[entryLine - 1] ?? -1,
         entryId: suffix,
+        textTruncated: isTruncatedLine(entryLine),
       }
     }
-    return resolveLocation(msg.id)
+    const loc = resolveLocation(msg.id)
+    return { ...loc, textTruncated: isTruncatedLine(loc.lineNumber) }
   })
   return {
     messages: parsed.messages,
     points,
     lineByteOffsets,
     rawLines,
-    fileSizeBytes: buffer.byteLength,
+    fileSizeBytes,
   }
+}
+
+/** Parses a local file transcript (`claude` | `codex` | `pi` | `agy`) into ordered user rewind points. */
+export function discoverFileRewindPoints(input: {
+  engine: TranscriptEngine
+  sessionId: string
+  filePath: string
+  homeDir: string
+  agyDataDir?: string
+  idMode?: 'byte' | 'line'
+}): DiscoveredTranscriptPoints {
+  const safeFile = assertUnderAllowedRoot(
+    input.engine,
+    input.filePath,
+    input.homeDir,
+    {
+      ...(input.agyDataDir ? { agyDataDir: input.agyDataDir } : {}),
+      verifyLocal: true,
+    },
+  )
+  const { buffer, rawLines, lineByteOffsets } = readTranscriptFileSafe(safeFile)
+  return buildDiscoveredTranscriptPointsFromLines({
+    engine: input.engine,
+    sessionId: input.sessionId,
+    rawLines,
+    lineByteOffsets,
+    fileSizeBytes: buffer.byteLength,
+    idMode: input.idMode,
+  })
 }
 
 /** Builds ordered user rewind points from Vela RPC messages. */
@@ -431,7 +470,7 @@ function isCodexActiveLine(line: string): boolean {
   return CODEX_ACTIVE_TYPE_RE.test(line) || CODEX_ASSISTANT_RE.test(line)
 }
 
-function formatLocalDateSegments(now: Date): {
+export function formatLocalDateSegments(now: Date): {
   yyyy: string
   mm: string
   dd: string
@@ -655,6 +694,7 @@ export function resolveBranchCutTarget(input: {
       velaEntryId?: string
       velaPosition: 'before' | 'at'
       prefillText?: string
+      prefillPoint?: DiscoveredRewindPoint
     }
   | { ok: false; reason: 'message_not_found' } {
   const { discovered, messageId, mode } = input
@@ -674,6 +714,7 @@ export function resolveBranchCutTarget(input: {
       velaEntryId: target.entryId ?? target.id,
       velaPosition: 'before',
       prefillText: target.text,
+      prefillPoint: target,
     }
   }
 

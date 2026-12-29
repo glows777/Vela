@@ -3,7 +3,6 @@
  * `conversation` / `code`), and destructive Rewind-and-Resend service (`main/herdr/rewind.ts`).
  */
 
-import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import {
   HERDR_GUI_LAUNCH_LABEL,
@@ -18,6 +17,7 @@ import {
   type HerdrRewindPoint,
   type HerdrRewindPreview,
   type HerdrRewindResult,
+  type HerdrSnapshot,
   type HerdrTerminal,
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
@@ -31,6 +31,7 @@ import {
   PatchConflictError,
 } from './checkpoint-files.ts'
 import type { HerdrCheckpointStore } from './checkpoints.ts'
+import type { RemoteCheckpointExecFn } from './checkpoints-remote.ts'
 import {
   type HerdrLaunchClient,
   type HerdrLaunchOptions,
@@ -44,19 +45,16 @@ import { type AgyRewindTiming, executeAgyRewindMode } from './rewind-agy.ts'
 import {
   applyResolvedCodeCheckpoint,
   detectCodeCheckpointSource,
-  type LoadedRewindContext,
   loadRewindContext,
+  prepareForkedRewindTarget,
   type ResolvedCodeCheckpoint,
   type ResolvedRewindBinding,
   resolveCodeCheckpointForPoint,
 } from './rewind-context.ts'
 import {
-  type DiscoveredRewindPoint,
-  type ForkedSessionFile,
-  forkClaudeJsonl,
-  forkCodexJsonl,
-  forkPiJsonl,
-} from './rewind-fork.ts'
+  cleanupForkedSessionFile,
+  recoverRemotePointText,
+} from './rewind-remote.ts'
 import {
   type HerdrRewindInteractiveClient,
   runHerdrRewindForResend,
@@ -84,8 +82,11 @@ const STOP_WAIT_TIMEOUT_MS = 6_000
 const RESEND_READY_TIMEOUT_MS = 15_000
 const RESEND_INITIAL_SETTLE_MS = 900
 
-export type HerdrRewindClient = HerdrLaunchClient &
-  HerdrRewindInteractiveClient & {
+export type HerdrRewindClient = Omit<HerdrLaunchClient, 'getSnapshot'> &
+  Omit<HerdrRewindInteractiveClient, 'getSnapshot'> & {
+    getSnapshot(): ReturnType<HerdrLaunchClient['getSnapshot']> & {
+      machines?: HerdrSnapshot['machines']
+    }
     kill(terminal: string): Promise<HerdrTerminal>
     rm(terminal: string): Promise<void>
   }
@@ -200,19 +201,29 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
     this.stopWaitTimeoutMs = options.stopWaitTimeoutMs ?? STOP_WAIT_TIMEOUT_MS
   }
 
-  /** Captures a bounded pre-send shadow git snapshot for local terminals before prompt delivery. */
+  /** Captures a bounded pre-send shadow git snapshot for local or connected remote terminals before prompt delivery. */
   async snapshotBeforeSend(terminalAddress: string): Promise<void> {
-    const terminal = this.client
-      .getSnapshot()
-      .terminals.find((item) => item.address === terminalAddress)
-    if (!terminal || terminal.machine !== null || terminal.state !== 'live') {
+    const snapshot = this.client.getSnapshot()
+    const terminal = snapshot.terminals.find(
+      (item) => item.address === terminalAddress,
+    )
+    if (terminal?.state !== 'live') return
+    if (
+      terminal.machine !== null &&
+      !snapshot.machines?.some(
+        (m) => m.name === terminal.machine && m.state === 'connected',
+      )
+    ) {
       return
     }
     const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
     if (!cwd) return
+    const budgetMs = terminal.machine === null ? 250 : 800
     await Promise.race([
-      this.checkpoints.snapshot(cwd).catch(() => null),
-      this.sleep(250),
+      this.checkpoints
+        .snapshot(cwd, { machine: terminal.machine })
+        .catch(() => null),
+      this.sleep(budgetMs),
     ])
   }
 
@@ -329,7 +340,9 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
         }
       }
       if (resolved.kind === 'git-shadow') {
-        return await this.checkpoints.previewRestore(ctx.cwd, resolved.tree)
+        return await this.checkpoints.previewRestore(ctx.cwd, resolved.tree, {
+          machine: ctx.terminal.machine,
+        })
       }
       return buildFileCheckpointPreview(resolved.plan, ctx.cwd)
     } catch (error) {
@@ -453,6 +466,18 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       }
     }
 
+    const pointText =
+      ctx.binding.kind === 'file' && point.textTruncated
+        ? await recoverRemotePointText({
+            machine: ctx.terminal.machine,
+            machineExec: this.getMachineExec(),
+            engine: ctx.binding.engine,
+            sessionId: ctx.binding.sessionId,
+            filePath: ctx.binding.path,
+            point,
+          }).catch(() => point.text)
+        : point.text
+
     if (!wantConversation) {
       try {
         const filesChanged = await applyResolvedCodeCheckpoint({
@@ -460,12 +485,13 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
           cwd: ctx.cwd,
           checkpoint: codeCheckpoint!,
           backupDir: this.backupDir,
+          machine: ctx.terminal.machine,
         })
         return {
           ok: true,
           mode: 'code',
           terminal: ctx.terminal,
-          text: point.text,
+          text: pointText,
           filesChanged,
         }
       } catch (error) {
@@ -481,7 +507,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
         cwd: ctx.cwd,
         mode: input.mode === 'conversation' ? 'conversation' : 'both',
         back: ctx.discovered.points.length - pointIndex,
-        targetText: point.text,
+        targetText: pointText,
         codeCheckpoint,
         backupDir: this.backupDir,
         sleep: this.sleep,
@@ -498,12 +524,16 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       )
     }
 
-    const prepared = await this.prepareForkedRewindTarget(
+    const prepared = await prepareForkedRewindTarget({
       ctx,
       point,
       pointIndex,
       adapter,
-    )
+      homeDir: this.homeDir,
+      now: this.now(),
+      machineExec: this.getMachineExec(),
+      forkLocalVelaSession: this.forkLocalVelaSession,
+    })
     if (!prepared.ok) return prepared.error
 
     // Restore workspace code BEFORE terminating or replacing the idle terminal,
@@ -516,10 +546,15 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
           cwd: ctx.cwd,
           checkpoint: codeCheckpoint,
           backupDir: this.backupDir,
+          machine: ctx.terminal.machine,
         })
       } catch (error) {
-        if (prepared.forkedFile)
-          rmSync(prepared.forkedFile.file, { force: true })
+        await cleanupForkedSessionFile({
+          forkedFile: prepared.forkedFile,
+          engine: ctx.engine,
+          machine: ctx.terminal.machine,
+          machineExec: this.getMachineExec(),
+        })
         return this.mapRestoreError(error)
       }
     }
@@ -554,6 +589,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       argv: prepared.nextArgv,
       keep: true,
       labels,
+      ...(ctx.terminal.machine ? { on: ctx.terminal.machine } : {}),
       ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
       ...(spaceId ? { spaceId } : {}),
       ...(adapter.capabilities.supportsBypassPermissions
@@ -589,7 +625,12 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
           this.launchOptions,
         ))
     } catch (error) {
-      if (prepared.forkedFile) rmSync(prepared.forkedFile.file, { force: true })
+      await cleanupForkedSessionFile({
+        forkedFile: prepared.forkedFile,
+        engine: ctx.engine,
+        machine: ctx.terminal.machine,
+        machineExec: this.getMachineExec(),
+      })
       return rewindFail(
         'rewind_failed',
         error instanceof Error ? error.message : String(error),
@@ -619,122 +660,15 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
         ? { replacedTerminal: ctx.terminal.address }
         : {}),
       ...(prepared.nextSessionId ? { sessionId: prepared.nextSessionId } : {}),
-      text: point.text,
+      text: pointText,
       filesChanged,
     }
   }
 
-  private async prepareForkedRewindTarget(
-    ctx: LoadedRewindContext,
-    point: DiscoveredRewindPoint,
-    pointIndex: number,
-    adapter: NonNullable<ReturnType<typeof getHerdrEngineAdapter>>,
-  ): Promise<
-    | {
-        ok: true
-        forkedFile: ForkedSessionFile | null
-        nextSessionId?: string
-        nextArgv: string[]
-      }
-    | { ok: false; error: HerdrRewindResult }
-  > {
-    const t = getMainTranslator()
-    let forkedFile: ForkedSessionFile | null = null
-    try {
-      if (ctx.binding.kind === 'vela-rpc') {
-        if (!this.forkLocalVelaSession) {
-          return {
-            ok: false,
-            error: rewindFail(
-              'unsupported_agent',
-              t('main.herdr.rewind.velaConversationUnsupported'),
-            ),
-          }
-        }
-        const res = await this.forkLocalVelaSession({
-          sessionId: ctx.binding.sessionId,
-          entryId: point.entryId ?? point.id,
-          position: 'before',
-        })
-        if (res.cancelled || !res.sessionId) {
-          return {
-            ok: false,
-            error: rewindFail(
-              'rewind_failed',
-              t('main.herdr.rewind.velaCancelled'),
-            ),
-          }
-        }
-        return {
-          ok: true,
-          forkedFile: null,
-          nextSessionId: res.sessionId,
-          nextArgv: adapter.buildResumeArgv!({ sessionId: res.sessionId }),
-        }
-      }
-      if (pointIndex === 0) {
-        return {
-          ok: true,
-          forkedFile: null,
-          nextArgv: adapter.buildLaunchArgv(''),
-        }
-      }
-      if (ctx.binding.engine === 'pi') {
-        forkedFile = forkPiJsonl({
-          sourcePath: ctx.binding.path,
-          targetEntryId: point.entryId,
-          includeTarget: false,
-          homeDir: this.homeDir,
-          now: this.now(),
-        })
-        return {
-          ok: true,
-          forkedFile,
-          nextSessionId: forkedFile.sessionId,
-          nextArgv: adapter.buildResumeArgv!({
-            sessionId: forkedFile.sessionId,
-            path: forkedFile.file,
-          }),
-        }
-      }
-      if (point.byteOffset < 0) {
-        return {
-          ok: false,
-          error: rewindFail(
-            'message_not_found',
-            t('main.herdr.rewind.cannotLocateMessage'),
-          ),
-        }
-      }
-      forkedFile =
-        ctx.binding.engine === 'codex'
-          ? forkCodexJsonl({
-              sourcePath: ctx.binding.path,
-              cutByteOffset: point.byteOffset,
-              homeDir: this.homeDir,
-              now: this.now(),
-            })
-          : forkClaudeJsonl({
-              sourcePath: ctx.binding.path,
-              cutByteOffset: point.byteOffset,
-              homeDir: this.homeDir,
-            })
-      return {
-        ok: true,
-        forkedFile,
-        nextSessionId: forkedFile.sessionId,
-        nextArgv: adapter.buildResumeArgv!({ sessionId: forkedFile.sessionId }),
-      }
-    } catch (error) {
-      if (forkedFile) rmSync(forkedFile.file, { force: true })
-      return {
-        ok: false,
-        error: rewindFail(
-          'rewind_failed',
-          error instanceof Error ? error.message : String(error),
-        ),
-      }
-    }
+  private getMachineExec(): RemoteCheckpointExecFn | undefined {
+    return this.client.machineExec
+      ? (opts) => this.client.machineExec!(opts)
+      : undefined
   }
 
   private mapRestoreError(error: unknown): HerdrRewindResult {
@@ -764,6 +698,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       checkpoints: this.checkpoints,
       homeDir: this.homeDir,
       agyDataDir: this.agyDataDir,
+      machineExec: this.getMachineExec(),
       resolveBinding: (terminal) => this.resolveActive(terminal),
       fetchVelaMessages: this.fetchVelaMessages,
     })

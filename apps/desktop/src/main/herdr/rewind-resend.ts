@@ -13,6 +13,7 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
+import type { RemoteCheckpointExecFn } from './checkpoints-remote.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
@@ -34,6 +35,7 @@ export type HerdrRewindInteractiveClient = HerdrPromptDeliveryClient & {
     name: string,
     dataBase64: string,
   ): Promise<{ path: string; bytes: number }>
+  machineExec?: RemoteCheckpointExecFn
 }
 
 export type HerdrRewindResendHost = {
@@ -123,15 +125,6 @@ export async function runHerdrRewindForResend(
       message: t('main.herdr.rewind.terminalGone'),
     }
   }
-  if (terminal.machine !== null) {
-    return {
-      ok: false,
-      code: 'remote_unsupported',
-      rewound: false,
-      message: t('main.herdr.rewind.resendRemoteUnsupported'),
-    }
-  }
-
   const detected = detectTerminalEngine(toBindingTerminal(terminal))
   const resolvedBinding = await host.resolveBinding(terminal)
   const engine =
@@ -141,6 +134,20 @@ export async function runHerdrRewindForResend(
       : detected !== 'unknown'
         ? detected
         : normalizeHerdrEngine(terminal.engine)
+
+  if (
+    terminal.machine !== null &&
+    (engine === 'vela' ||
+      resolvedBinding?.kind === 'vela-rpc' ||
+      resolvedBinding?.engine === 'vela')
+  ) {
+    return {
+      ok: false,
+      code: 'remote_unsupported',
+      rewound: false,
+      message: t('main.herdr.rewind.resendRemoteUnsupported'),
+    }
+  }
 
   if (!engine || !host.supportedEngines.has(engine)) {
     return {
@@ -153,6 +160,15 @@ export async function runHerdrRewindForResend(
           : t('main.herdr.rewind.resendUnsupportedAgent', {
               agent: engine || 'This agent',
             }),
+    }
+  }
+
+  if (terminal.machine !== null && !host.client.machineExec) {
+    return {
+      ok: false,
+      code: 'remote_unsupported',
+      rewound: false,
+      message: t('main.herdr.rewind.resendRemoteUnsupported'),
     }
   }
 
