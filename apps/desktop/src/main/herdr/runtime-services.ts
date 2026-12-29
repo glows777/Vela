@@ -230,8 +230,12 @@ export function createHerdrRuntimeServices(params: {
       : Promise.resolve(null)
   const queueService = new HerdrQueueService({
     client,
+    resolveActiveBinding,
+    getCachedBinding: (address) => transcriptService.getCachedBinding(address),
     notifySent,
     prepareProjectMainSend,
+    homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
+    env: options?.env,
   })
   const checkpointBaseDir = extras?.userDataDir
     ? join(extras.userDataDir, 'herdr-checkpoints')

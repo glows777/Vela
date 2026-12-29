@@ -306,9 +306,10 @@ class ComposerDraft {
     syncDraftPresence(this.key)
     this.publish()
   }
-  add(files: DraftFile[]) {
+  add(files: DraftFile[], options?: { prepend?: boolean }) {
     if (this.disposed) return
-    this.files.push(...files)
+    if (options?.prepend) this.files.unshift(...files)
+    else this.files.push(...files)
     this.changed()
     for (const file of files) if (file.read) void this.read(file)
   }

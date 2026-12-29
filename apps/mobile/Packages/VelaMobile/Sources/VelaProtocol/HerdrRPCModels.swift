@@ -28,6 +28,18 @@ public typealias HerdrWorktreeCiState = GeneratedProtocol.HerdrWorktreeCiState
 public typealias HerdrWorktreePrState = GeneratedProtocol.HerdrWorktreePrState
 public typealias HerdrWorktreePrReason = GeneratedProtocol.HerdrWorktreePrReason
 public typealias HerdrWorktreeInspection = GeneratedProtocol.HerdrWorktreeInspection
+public typealias HerdrQueueAttachmentInput = GeneratedProtocol.HerdrQueueAttachmentInput
+public typealias HerdrQueueAttachmentMeta = GeneratedProtocol.HerdrQueueAttachmentMeta
+public typealias HerdrQueueItemInput = GeneratedProtocol.HerdrQueueItemInput
+public typealias HerdrQueuePauseReason = GeneratedProtocol.HerdrQueuePauseReason
+public typealias HerdrQueuedItemSummary = GeneratedProtocol.HerdrQueuedItemSummary
+public typealias HerdrTerminalQueueState = GeneratedProtocol.HerdrTerminalQueueState
+public typealias HerdrTakenQueuedItem = GeneratedProtocol.HerdrTakenQueuedItem
+public typealias HerdrEnqueueMessageInput = GeneratedProtocol.HerdrEnqueueMessageInput
+public typealias HerdrSteerMessageInput = GeneratedProtocol.HerdrSteerMessageInput
+public typealias HerdrSteerMessageResult = GeneratedProtocol.HerdrSteerMessageResult
+public typealias HerdrSendQueuedNowInput = GeneratedProtocol.HerdrSendQueuedNowInput
+public typealias HerdrSendQueuedNowResult = GeneratedProtocol.HerdrSendQueuedNowResult
 
 public extension HerdrLaunchAgentIntent {
     private static let bypassPermissionEngines: Set<String> = ["claude", "codex", "agy"]
@@ -108,6 +120,12 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case sleepTerminal(terminal: String)
     case wakeTerminal(terminal: String)
     case reconnectDisconnected(terminal: String)
+    case enqueueMessage(input: HerdrEnqueueMessageInput)
+    case steerMessage(input: HerdrSteerMessageInput)
+    case sendQueuedNow(input: HerdrSendQueuedNowInput)
+    case takeQueuedMessage(input: HerdrQueueItemInput)
+    case removeQueuedMessage(input: HerdrQueueItemInput)
+    case clearQueue(terminal: String)
     case listRewindPoints(terminal: String)
     case previewRewind(terminal: String, messageId: String)
     case executeRewind(input: HerdrRewindInput)
@@ -287,6 +305,24 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode(terminal, forKey: .terminal)
         case .reconnectDisconnected(let terminal):
             try container.encode("reconnectDisconnected", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .enqueueMessage(let input):
+            try container.encode("enqueueMessage", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .steerMessage(let input):
+            try container.encode("steerMessage", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .sendQueuedNow(let input):
+            try container.encode("sendQueuedNow", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .takeQueuedMessage(let input):
+            try container.encode("takeQueuedMessage", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .removeQueuedMessage(let input):
+            try container.encode("removeQueuedMessage", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .clearQueue(let terminal):
+            try container.encode("clearQueue", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
         case .listRewindPoints(let terminal):
             try container.encode("listRewindPoints", forKey: .method)

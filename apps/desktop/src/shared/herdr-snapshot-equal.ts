@@ -266,6 +266,9 @@ export function sameHerdrQueueState(
       ai.id !== bi.id ||
       ai.text !== bi.text ||
       ai.createdAt !== bi.createdAt ||
+      ai.native !== bi.native ||
+      ai.editable !== bi.editable ||
+      ai.canSendNow !== bi.canSendNow ||
       ai.attachments.length !== bi.attachments.length
     ) {
       return false

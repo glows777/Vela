@@ -437,3 +437,61 @@ public enum HerdrChatHelpers {
         return body.isEmpty ? joined : "\(body)\n\(joined)"
     }
 }
+
+// MARK: - Unified App + Native TUI Waiting Queue Helpers
+
+public enum HerdrQueueHelpers {
+    /// Prepends recalled/taken queue text ahead of any in-progress Composer draft (`submitted\ncurrent`),
+    /// matching Desktop `restoreDraft` (`apps/desktop/src/shared/draft.ts`).
+    public static func restoreDraft(taken: String, current: String) -> String {
+        if taken.isEmpty { return current }
+        if current.isEmpty { return taken }
+        return "\(taken)\n\(current)"
+    }
+
+    /// Decodes base64 attachment payloads returned by `takeQueuedMessage` into named byte buffers
+    /// ready to prepend ahead of current Composer attachments.
+    public static func decodeRestoredAttachments(
+        _ attachments: [HerdrQueueAttachmentInput]
+    ) -> [(name: String, data: Data)] {
+        attachments.compactMap { att in
+            guard let data = Data(base64Encoded: att.dataBase64), !data.isEmpty else { return nil }
+            let cleanName = HerdrChatHelpers.sanitizePutFilename(att.name)
+            return (name: cleanName, data: data)
+        }
+    }
+
+    public static func appItemCount(in queue: HerdrTerminalQueueState) -> Int {
+        queue.items.filter { $0.native != true }.count
+    }
+
+    public static func shouldShowClear(in queue: HerdrTerminalQueueState) -> Bool {
+        let count = appItemCount(in: queue)
+        return count > 1 || (queue.paused && count > 0)
+    }
+
+    public static func canSendItemNow(
+        _ item: HerdrQueuedItemSummary,
+        isBlocked: Bool,
+        isWorking: Bool,
+        isBusy: Bool
+    ) -> Bool {
+        guard !isBusy else { return false }
+        if item.native == true {
+            return !isBlocked && item.canSendNow != false
+        }
+        return isWorking || !isBlocked
+    }
+
+    public static func canEditItem(
+        _ item: HerdrQueuedItemSummary,
+        isBlocked: Bool,
+        isBusy: Bool
+    ) -> Bool {
+        guard !isBusy else { return false }
+        if item.native == true {
+            return !isBlocked && item.editable != false
+        }
+        return true
+    }
+}
