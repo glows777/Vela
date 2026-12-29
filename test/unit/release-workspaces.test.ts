@@ -456,17 +456,130 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
     expect(globReceipts[0]?.name).toBe('Vela-[0.17.1].dmg')
     expect(globReceipts[0]?.size).toBe(payload.byteLength)
 
-    // 4. release-macos-local.sh delegates upload to upload-release-asset.ts (no raw `gh release upload`).
-    const localScript = await Bun.file(
-      new URL(
-        '../../apps/desktop/scripts/release-macos-local.sh',
-        import.meta.url,
+    // 4. Execute the real release-macos-local.sh with stubbed external commands to verify
+    //    it delegates to upload-release-asset.ts with GH_REPO, tag, and both asset paths
+    //    and never invokes `gh release upload`.
+    const { mkdir, chmod } = await import('node:fs/promises')
+    const scriptDir = join(dir, 'script-repo')
+    const binDir = join(dir, 'stub-bin')
+    const uploadLog = join(dir, 'upload-invocation.json')
+    await mkdir(join(scriptDir, 'scripts'), { recursive: true })
+    await mkdir(join(scriptDir, 'apps/desktop/scripts'), { recursive: true })
+    await mkdir(binDir, { recursive: true })
+    await Bun.write(
+      join(scriptDir, 'apps/desktop/scripts/release-macos-local.sh'),
+      Bun.file(
+        new URL(
+          '../../apps/desktop/scripts/release-macos-local.sh',
+          import.meta.url,
+        ),
       ),
-    ).text()
-    expect(localScript).toContain(
-      'apps/desktop/scripts/upload-release-asset.ts',
     )
-    expect(localScript).not.toContain('gh release upload')
+    await Bun.write(
+      join(scriptDir, 'scripts/release.ts'),
+      'console.log("- Release notes")\n',
+    )
+    await Bun.write(
+      join(scriptDir, 'apps/desktop/scripts/package-macos.sh'),
+      [
+        '#!/bin/bash',
+        'set -euo pipefail',
+        'v=$(printf "%s" "$TAG" | sed "s/^desktop-v//")',
+        'printf "dmg" > "assets/Vela-$v-macos-arm64.dmg"',
+        'printf "tar" > "assets/Vela-$v-macos-arm64.tar.gz"',
+        '',
+      ].join('\n'),
+    )
+    await Bun.write(
+      join(scriptDir, 'apps/desktop/scripts/verify-macos-archive.ts'),
+      'if (process.argv[2] !== "assets") process.exit(2)\n',
+    )
+    await Bun.write(
+      join(scriptDir, 'apps/desktop/scripts/upload-release-asset.ts'),
+      `await Bun.write(${JSON.stringify(uploadLog)}, JSON.stringify({ repo: process.env.GH_REPO, argv: process.argv.slice(2) }))\n`,
+    )
+    await Bun.write(
+      join(binDir, 'uname'),
+      [
+        '#!/bin/bash',
+        'case "$1" in',
+        '  -s) echo Darwin ;;',
+        '  -m) echo arm64 ;;',
+        '  *) /usr/bin/uname "$@" ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await Bun.write(
+      join(binDir, 'gh'),
+      [
+        '#!/bin/bash',
+        'set -euo pipefail',
+        'case "$1 $2" in',
+        '  "auth status") exit 0 ;;',
+        '  "release view") echo "true:false"; exit 0 ;;',
+        '  "release upload") echo "unexpected gh release upload" >&2; exit 99 ;;',
+        '  *) echo "unexpected gh args: $*" >&2; exit 98 ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    await chmod(join(binDir, 'uname'), 0o755)
+    await chmod(join(binDir, 'gh'), 0o755)
+
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    }
+    const runGit = (...args: string[]) => {
+      const p = Bun.spawnSync(['git', ...args], {
+        cwd: scriptDir,
+        env: gitEnv,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      if (p.exitCode !== 0) {
+        throw new Error(
+          `git ${args.join(' ')} failed: ${p.stderr.toString('utf8')}`,
+        )
+      }
+    }
+    runGit('init', '-q', '-b', 'main')
+    runGit('add', '.')
+    runGit('commit', '-qm', 'release fixture')
+    runGit('tag', 'desktop-v0.17.1')
+
+    const localRun = Bun.spawnSync(
+      ['bash', 'apps/desktop/scripts/release-macos-local.sh'],
+      {
+        cwd: scriptDir,
+        env: {
+          ...gitEnv,
+          PATH: `${binDir}:${process.env.PATH ?? ''}`,
+          TAG: 'desktop-v0.17.1',
+          GH_REPO: 'glows777/Vela',
+          VELA_DESKTOP_UPDATE_PUBLIC_KEY: 'test-public-key',
+          TMPDIR: dir,
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    expect(localRun.stderr.toString('utf8')).toBe('')
+    expect(localRun.exitCode).toBe(0)
+    expect(await Bun.file(uploadLog).json()).toEqual({
+      repo: 'glows777/Vela',
+      argv: [
+        'desktop-v0.17.1',
+        'assets/Vela-0.17.1-macos-arm64.dmg',
+        'assets/Vela-0.17.1-macos-arm64.tar.gz',
+      ],
+    })
   } finally {
     server.stop(true)
     await rm(dir, { recursive: true, force: true })
