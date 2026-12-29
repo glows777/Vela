@@ -14,6 +14,7 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 
 const MAX_ADDRESS_LENGTH = 256
 const MAX_TITLE_LENGTH = 120
@@ -113,6 +114,11 @@ export async function openTerminalInHerdr(
   options: OpenInHerdrOptions = {},
 ): Promise<void> {
   const validAddress = validateHerdrAddress(address)
+  if (isBridgeTerminalAddress(validAddress)) {
+    throw new Error(
+      'Cannot open a remote host bridge terminal in local Herdr.app',
+    )
+  }
   const binary = options.binaryPath ?? findHerdrAppBinary(options)
   if (!binary) {
     throw new Error('Herdr.app is not installed on this computer')

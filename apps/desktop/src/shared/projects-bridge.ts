@@ -30,7 +30,9 @@ export { PROJECTS_METHODS, PROJECTS_REQUEST }
 /** IPC channel pushing sanitized live `ProjectRuntime` state events to main windows. */
 export const PROJECTS_EVENT = 'vela:projects:event'
 
-export type ProjectsRequest = ProjectsContractRequest
+type WithOptionalHostId<T> = T extends unknown ? T & { hostId?: string } : never
+
+export type ProjectsRequest = WithOptionalHostId<ProjectsContractRequest>
 
 type ProjectInfoSnapshot = {
   project: ProjectRecord
@@ -108,7 +110,7 @@ type ProjectPresenceViewResult = {
  * Secret-free, JSON-serializable subset of `ProjectRuntimeEvent` pushed over
  * `PROJECTS_EVENT` to Desktop renderer windows.
  */
-export type ProjectsBridgeEvent =
+type ProjectsBridgeEventPayload =
   | { type: 'started'; owner: string; socketPath: string; acquiredAt: number }
   | { type: 'disposed' }
   | { type: 'project_created'; project: ProjectRecord }
@@ -206,6 +208,8 @@ export type ProjectsBridgeEvent =
       projectSlug: string
       threadId?: string
     }
+
+export type ProjectsBridgeEvent = WithOptionalHostId<ProjectsBridgeEventPayload>
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

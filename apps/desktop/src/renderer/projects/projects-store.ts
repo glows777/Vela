@@ -20,6 +20,10 @@ import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
+import {
+  isLocalProjectHostId,
+  LOCAL_PROJECT_HOST_ID,
+} from '../../shared/remote-hosts.ts'
 import { shallowEqual } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import {
@@ -158,6 +162,8 @@ function upsertP2PApproval(
 }
 
 export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
+  // Temporary Slice 2 boundary before Slice 3 migrates store keys to `ProjectKey`.
+  if (!isLocalProjectHostId(event.hostId)) return
   switch (event.type) {
     case 'project_created': {
       const created = event.project
@@ -427,7 +433,11 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   if (!bridge) return []
   updateProjectsStoreState((prev) => ({ ...prev, loading: true, error: null }))
   try {
-    const raw = await bridge.listProjects({ includeArchived: false })
+    // Scope to local host until Slice 3 migrates renderer stores to composite `ProjectKey`.
+    const raw = await bridge.listProjects({
+      includeArchived: false,
+      hostId: LOCAL_PROJECT_HOST_ID,
+    })
     const projects = sortProjectsV2(Array.isArray(raw) ? raw : [])
     updateProjectsStoreState((prev) => ({
       ...prev,

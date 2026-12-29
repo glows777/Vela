@@ -4,7 +4,13 @@
  * `ModelsConfig` + `WorkspaceInspector` + `MobileBridge` + `DesktopShellIpc`).
  */
 
-import { BrowserWindow, ipcMain, nativeImage, powerSaveBlocker } from 'electron'
+import {
+  BrowserWindow,
+  ipcMain,
+  nativeImage,
+  powerSaveBlocker,
+  safeStorage,
+} from 'electron'
 import {
   type DesktopPreferences,
   START_FILE_DRAG,
@@ -16,6 +22,7 @@ import {
   PROJECTS_REQUEST,
   type ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
+import { LOCAL_PROJECT_HOST_ID } from '../../shared/remote-hosts.ts'
 import { resolveAppIconPath } from '../app-identity.ts'
 import {
   isAuthorizedMainFrameSender,
@@ -37,6 +44,19 @@ import { filterMainWindows } from '../notification-hud-model.ts'
 import { createPowerAwakeController } from '../power-awake.ts'
 import { loadPreferences } from '../preferences.ts'
 import type { HostServiceRouter } from '../protocol-router/index.ts'
+import { createRemoteHerdrProxy } from '../remote-hosts/herdr-proxy.ts'
+import {
+  type RemoteHostsIpcController,
+  setupRemoteHostsIpc,
+} from '../remote-hosts/ipc.ts'
+import {
+  createHostAwareProjectsRouter,
+  type HostAwareProjectsRouter,
+} from '../remote-hosts/projects-router.ts'
+import {
+  createRemoteHostRegistry,
+  type RemoteHostRegistry,
+} from '../remote-hosts/registry.ts'
 import { listLocalVelaModelsDirect } from '../settings/models-direct.ts'
 import {
   type ModelsConfigIpcController,
@@ -72,26 +92,42 @@ function setupProjectsIpc(options: {
   router: HostServiceRouter
   agentDir: string
   socketPath?: string
+  remoteHostRegistry?: RemoteHostRegistry
   onShowWindow?: () => BrowserWindow | undefined
   getLocale?: () => SupportedLocale
   isNotificationsMuted?: () => boolean
   isNotificationsDisabled?: () => boolean
   presentAlert?: DesktopAlertPresenter
 }): ProjectsIpcController {
+  const isMainWindowFocused = () =>
+    filterMainWindows(BrowserWindow.getAllWindows()).some(
+      (win) => !win.isDestroyed() && win.isFocused(),
+    )
+
   const wiring = createDesktopProjectsWiring({
     herdrRuntime: options.herdrRuntime,
     router: options.router,
     agentDir: options.agentDir,
     controllerOwner: 'desktop',
     socketPath: options.socketPath,
-    isMainWindowFocused: () =>
-      filterMainWindows(BrowserWindow.getAllWindows()).some(
-        (win) => !win.isDestroyed() && win.isFocused(),
-      ),
+    isMainWindowFocused,
     onError: (error) => {
       console.error('[projects-runtime]', error)
     },
   })
+
+  const projectsRouter: HostAwareProjectsRouter | null =
+    options.remoteHostRegistry
+      ? createHostAwareProjectsRouter({
+          registry: options.remoteHostRegistry,
+          dispatchLocalRequest: (req) => wiring.dispatchLocalRequest(req),
+          subscribeLocalEvents: (listener) => wiring.subscribeEvents(listener),
+          isMainWindowFocused,
+          onError: (context, error) => {
+            console.error(`[${context}]`, error)
+          },
+        })
+      : null
 
   let disposed = false
   let startupError: Error | null = null
@@ -103,11 +139,16 @@ function setupProjectsIpc(options: {
     console.error('[projects-runtime:startup]', err)
   })
 
-  const sendNavigateProject = (projectSlug: string, threadId?: string) => {
+  const sendNavigateProject = (
+    projectSlug: string,
+    threadId?: string,
+    hostId?: string,
+  ) => {
     const payload: ProjectsBridgeEvent = {
       type: 'navigate_project',
       projectSlug,
       ...(threadId ? { threadId } : {}),
+      ...(hostId && hostId !== LOCAL_PROJECT_HOST_ID ? { hostId } : {}),
     }
     const win = options.onShowWindow?.()
     if (win && !win.isDestroyed()) {
@@ -138,44 +179,63 @@ function setupProjectsIpc(options: {
         win.webContents.send(PROJECTS_EVENT, event)
       }
     }
-    if (
-      event.type === 'project_notification' &&
-      options.presentAlert &&
-      shouldPresentProjectHudAlert({
-        notification: event.notification,
-        notificationsDisabled: options.isNotificationsDisabled?.() === true,
-        isFocusedViewingChannel: (slug) =>
-          wiring.runtime.isFocusedViewingChannel(slug),
-      })
-    ) {
-      const hudInput = buildProjectHudAlertInput(event.notification, {
-        locale: options.getLocale?.(),
-        silent: options.isNotificationsMuted?.() === true,
-      })
-      let cleanup: (() => void) | undefined
-      const removeCleanup = () => {
-        if (cleanup) {
-          activeAlertCleanups.delete(cleanup)
-          cleanup = undefined
-        }
-      }
-      cleanup = options.presentAlert(hudInput, {
-        onClick: () => {
-          removeCleanup()
-          if (!disposed) {
-            sendNavigateProject(
-              hudInput.navigation.projectSlug,
-              hudInput.navigation.threadId,
-            )
+    if (event.type === 'project_notification' && options.presentAlert) {
+      const effectiveHostId =
+        event.hostId && event.hostId !== LOCAL_PROJECT_HOST_ID
+          ? event.hostId
+          : LOCAL_PROJECT_HOST_ID
+      const isRemote = effectiveHostId !== LOCAL_PROJECT_HOST_ID
+      if (
+        shouldPresentProjectHudAlert({
+          notification: event.notification,
+          notificationsDisabled: options.isNotificationsDisabled?.() === true,
+          isFocusedViewingChannel: (slug) =>
+            isRemote
+              ? Boolean(
+                  projectsRouter?.isFocusedViewingRemoteChannel(
+                    effectiveHostId,
+                    slug,
+                  ),
+                )
+              : wiring.runtime.isFocusedViewingChannel(slug),
+        })
+      ) {
+        const hostName = isRemote
+          ? options.remoteHostRegistry?.getSummary(effectiveHostId)?.name
+          : undefined
+        const hudInput = buildProjectHudAlertInput(event.notification, {
+          locale: options.getLocale?.(),
+          silent: options.isNotificationsMuted?.() === true,
+          ...(isRemote ? { hostId: effectiveHostId, hostName } : {}),
+        })
+        let cleanup: (() => void) | undefined
+        const removeCleanup = () => {
+          if (cleanup) {
+            activeAlertCleanups.delete(cleanup)
+            cleanup = undefined
           }
-        },
-        onClose: removeCleanup,
-      })
-      if (cleanup) activeAlertCleanups.add(cleanup)
+        }
+        cleanup = options.presentAlert(hudInput, {
+          onClick: () => {
+            removeCleanup()
+            if (!disposed) {
+              sendNavigateProject(
+                hudInput.navigation.projectSlug,
+                hudInput.navigation.threadId,
+                hudInput.navigation.hostId,
+              )
+            }
+          },
+          onClose: removeCleanup,
+        })
+        if (cleanup) activeAlertCleanups.add(cleanup)
+      }
     }
   }
 
-  const unsubscribeEvents = wiring.subscribeEvents(broadcast)
+  const unsubscribeEvents = projectsRouter
+    ? projectsRouter.subscribeEvents(broadcast)
+    : wiring.subscribeEvents(broadcast)
 
   const requestHandler = registerContractIpcHandler({
     channel: PROJECTS_REQUEST,
@@ -188,7 +248,9 @@ function setupProjectsIpc(options: {
           `Projects runtime failed to start: ${startupError.message}`,
         )
       }
-      return wiring.dispatchLocalRequest(request)
+      return projectsRouter
+        ? projectsRouter.dispatchRequest(request)
+        : wiring.dispatchLocalRequest(request)
     },
   })
 
@@ -213,6 +275,7 @@ function setupProjectsIpc(options: {
       activeAlertCleanups.clear()
       unsubscribeEvents()
       requestHandler.dispose()
+      projectsRouter?.dispose()
       await wiring.dispose()
     },
   }
@@ -223,6 +286,7 @@ export type SingleCoreDesktopSubsystems = {
   readonly projectsController: ProjectsIpcController
   readonly workspaceInspectorController: WorkspaceInspectorIpcController
   readonly mobileBridgeController: MobileBridgeIpcController
+  readonly remoteHostsController: RemoteHostsIpcController
   readonly modelsConfigController: ModelsConfigIpcController
   readonly usageController: UsageIpcController
   readonly getWorkspaceResolver: () => {
@@ -269,6 +333,24 @@ export async function setupSingleCoreDesktopSubsystems(options: {
       listLocalVelaModelsDirect({ agentDir, userDataDir }),
   })
 
+  const remoteHostRegistry = createRemoteHostRegistry({
+    userDataDir,
+    safeStorage,
+    allowPrivateFileFallback: true,
+    clientOptions: {
+      onError: (context, error) => {
+        console.error(`[remote-hosts:${context}]`, error)
+      },
+    },
+  })
+
+  const remoteHerdrProxy = createRemoteHerdrProxy({
+    registry: remoteHostRegistry,
+    onError: (context, error) => {
+      console.error(`[${context}]`, error)
+    },
+  })
+
   const herdrController = setupHerdrIpc(undefined, {
     ...herdrVelaAdapters,
     velaAgentDir: agentDir,
@@ -279,12 +361,14 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     getLocale: options.getLocale,
     presentAlert: options.presentAlert,
     renderMdxPreview: options.renderMdxPreview,
+    remoteProxy: remoteHerdrProxy,
   })
 
   const projectsController = setupProjectsIpc({
     herdrRuntime: herdrController.runtime,
     router: herdrController.router,
     agentDir,
+    remoteHostRegistry,
     onShowWindow: options.onShowWindow,
     getLocale: options.getLocale,
     isNotificationsMuted: isMuted,
@@ -292,6 +376,11 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     presentAlert: options.presentAlert,
   })
   await projectsController.ready
+
+  const remoteHostsController = setupRemoteHostsIpc({
+    registry: remoteHostRegistry,
+    getHerdrClient: () => herdrController.client,
+  })
 
   const unsubscribePowerAwake = herdrController.client.subscribe((snapshot) => {
     powerAwake.observeSnapshot(snapshot)
@@ -367,7 +456,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
 
   const workspaceInspectorController = setupWorkspaceInspectorIpc(
     getWorkspaceResolver,
-    { router: herdrController.router },
+    { router: herdrController.router, remoteProxy: remoteHerdrProxy },
   )
 
   const usageController = setupUsageIpc({
@@ -395,6 +484,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     projectsController,
     workspaceInspectorController,
     mobileBridgeController,
+    remoteHostsController,
     modelsConfigController,
     usageController,
     getWorkspaceResolver,
@@ -405,10 +495,13 @@ export async function setupSingleCoreDesktopSubsystems(options: {
       modelsConfigController.dispose()
       shellIpc.dispose()
       await mobileBridgeController.dispose()
+      remoteHostsController.dispose()
       usageController.dispose()
       await projectsController.dispose()
       workspaceInspectorController.dispose()
       herdrController.dispose()
+      remoteHerdrProxy.dispose()
+      remoteHostRegistry.dispose()
     },
   }
 }

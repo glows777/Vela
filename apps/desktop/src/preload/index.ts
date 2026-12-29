@@ -19,6 +19,7 @@ import { createMobileBridge } from './mobile-bridge.ts'
 import { createModelsConfigBridge } from './models-config.ts'
 import { createOpenArtifactsBridge } from './open-artifacts.ts'
 import { createProjectsBridge } from './projects.ts'
+import { createRemoteHostsBridge } from './remote-hosts.ts'
 import { createUsageBridge } from './usage.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
@@ -91,6 +92,7 @@ const api: DesktopBridge = {
   projects: createProjectsBridge(),
   modelsConfig: createModelsConfigBridge(),
   mobileBridge: createMobileBridge(),
+  remoteHosts: createRemoteHostsBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
   artifacts: createArtifactsBridge(),
   intelligentUi: createIntelligentUiBridge(),
