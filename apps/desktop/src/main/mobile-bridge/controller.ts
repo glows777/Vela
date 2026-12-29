@@ -42,6 +42,7 @@ import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
 import type { ProjectRuntime } from '../projects/runtime.ts'
 import type { HostServiceRouter } from '../protocol-router/index.ts'
+import { isLoopbackHost } from '../remote-hosts/url-policy.ts'
 import type { UsageService } from '../usage/service.ts'
 import {
   DEFAULT_TAILSCALE_HTTPS_PORT,
@@ -297,9 +298,29 @@ export function createMobileBridgeController(
     return snapshot
   }
 
+  const syncProjectRemoteApiBaseUrl = (): void => {
+    if (!options.projectRuntime) return
+    if (disposed || status !== 'running' || !server) {
+      options.projectRuntime.setRemoteApiBaseUrl(null)
+      return
+    }
+    const preferredBase =
+      tailscaleState.status === 'connected' && tailscaleState.httpsUrl
+        ? tailscaleState.httpsUrl
+        : !isLoopbackHost(server.host)
+          ? server.baseUrl
+          : null
+    options.projectRuntime.setRemoteApiBaseUrl(
+      preferredBase
+        ? `${preferredBase.replace(/\/+$/, '')}/v1/projects/rpc`
+        : null,
+    )
+  }
+
   const refreshTailscaleLocked = async (): Promise<void> => {
     tailscaleState = normalizeTailscaleState(await inspectTs(activePort()))
     tailscaleInspected = true
+    syncProjectRemoteApiBaseUrl()
   }
 
   const stopServerLocked = async (): Promise<void> => {
@@ -308,6 +329,7 @@ export function createMobileBridgeController(
     status = 'stopped'
     errorCode = undefined
     errorMessage = undefined
+    syncProjectRemoteApiBaseUrl()
     options.onActiveChange?.(false)
     if (current) {
       await current.dispose()
@@ -351,6 +373,7 @@ export function createMobileBridgeController(
       status = 'running'
       errorCode = undefined
       errorMessage = undefined
+      syncProjectRemoteApiBaseUrl()
       options.onActiveChange?.(true)
     } catch (error) {
       server = null
@@ -431,6 +454,7 @@ export function createMobileBridgeController(
             await enableTs(activePort(), httpsPort),
           )
           tailscaleInspected = true
+          syncProjectRemoteApiBaseUrl()
           return emitState()
         } catch (error) {
           await refreshTailscaleLocked()
@@ -458,6 +482,7 @@ export function createMobileBridgeController(
             await disableTs(activePort(), httpsPort),
           )
           tailscaleInspected = true
+          syncProjectRemoteApiBaseUrl()
         } catch (error) {
           await refreshTailscaleLocked()
           emitState()

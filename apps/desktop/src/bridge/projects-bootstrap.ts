@@ -24,6 +24,7 @@ import {
 } from '../main/projects/runtime.ts'
 import { ProjectsControllerLockError } from '../main/projects/socket-lock.ts'
 import type { HostServiceRouter } from '../main/protocol-router/router.ts'
+import { isLoopbackHost } from '../main/remote-hosts/url-policy.ts'
 
 function createProjectRuntimeHerdrHost(
   runtime: HerdrRuntime,
@@ -61,6 +62,18 @@ export type BridgeProjectBootstrapResult = {
   dispose(): Promise<void>
 }
 
+function toReachableProjectsRpcUrl(baseUrl: string): string | null {
+  const trimmed = baseUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (isLoopbackHost(parsed.hostname)) return null
+  } catch {
+    return null
+  }
+  return `${trimmed.replace(/\/+$/, '')}/v1/projects/rpc`
+}
+
 export async function bootstrapBridgeProjectRuntime(options: {
   runtime: HerdrRuntime
   providedProjectRuntime?: ProjectRuntime
@@ -72,13 +85,40 @@ export async function bootstrapBridgeProjectRuntime(options: {
 }): Promise<BridgeProjectBootstrapResult> {
   if (options.providedProjectRuntime) {
     const provided = options.providedProjectRuntime
+    let appliedRpcUrl: string | null = null
+    let disposed = false
     return {
       projectRuntime: provided,
       ownsProjectRuntime: false,
       async startLocalSocket() {},
-      setBaseUrl() {},
+      setBaseUrl(baseUrl: string): void {
+        if (disposed) return
+        const nextUrl = toReachableProjectsRpcUrl(baseUrl)
+        if (nextUrl === null) {
+          if (
+            appliedRpcUrl !== null &&
+            provided.getRemoteApiBaseUrl() === appliedRpcUrl
+          ) {
+            provided.setRemoteApiBaseUrl(null)
+          }
+          appliedRpcUrl = null
+          return
+        }
+        appliedRpcUrl = nextUrl
+        provided.setRemoteApiBaseUrl(nextUrl)
+      },
       getSocketPath: () => null,
-      async dispose() {},
+      async dispose(): Promise<void> {
+        if (disposed) return
+        disposed = true
+        if (
+          appliedRpcUrl !== null &&
+          provided.getRemoteApiBaseUrl() === appliedRpcUrl
+        ) {
+          provided.setRemoteApiBaseUrl(null)
+        }
+        appliedRpcUrl = null
+      },
     }
   }
 
@@ -142,7 +182,7 @@ export async function bootstrapBridgeProjectRuntime(options: {
     },
     setBaseUrl(baseUrl: string): void {
       if (disposed) return
-      projectRuntime.setRemoteApiBaseUrl(`${baseUrl}/v1/projects/rpc`)
+      projectRuntime.setRemoteApiBaseUrl(toReachableProjectsRpcUrl(baseUrl))
     },
     getSocketPath: () => socketServer?.socketPath ?? null,
     async dispose(): Promise<void> {
