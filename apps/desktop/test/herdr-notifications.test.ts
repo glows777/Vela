@@ -1106,12 +1106,12 @@ describe('HerdrNotificationController', () => {
     expect(shown[0]!.closed).toBe(true)
     expect(shown[1]!.payload.body).toBe(nextErr)
 
-    // 6. After genuine recovery (`done`), a later occurrence of the earlier error message notifies again.
+    // 6. After genuine recovery (`done`), a later occurrence of the earlier error message notifies again (even on the same turn with no intervening `working`).
     controller.observeSnapshot(
-      snapWithMachine([remoteTerm('done', 7_000, undefined, 44)]),
+      snapWithMachine([remoteTerm('done', 7_000, undefined, 43)]),
     )
     controller.observeSnapshot(
-      snapWithMachine([remoteTerm('error', 8_000, nextErr, 44)]),
+      snapWithMachine([remoteTerm('error', 8_000, nextErr, 43)]),
     )
     await waitUntil(() => shown.length >= 3, 'post-recovery error alert')
     expect(shown).toHaveLength(3)

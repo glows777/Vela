@@ -323,6 +323,9 @@ export class HerdrNotificationController {
         currentState === 'finished'
       ) {
         this.lastNotifiedErrors.delete(terminal.address)
+        if (this.notifiedKeys.get(terminal.address)?.startsWith('error:')) {
+          this.notifiedKeys.delete(terminal.address)
+        }
       }
 
       const completedTurn =
