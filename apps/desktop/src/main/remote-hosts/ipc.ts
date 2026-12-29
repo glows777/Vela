@@ -20,8 +20,8 @@ import { registerContractIpcHandler } from '../contract-ipc.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
 import type { RemoteHostRegistry } from './registry.ts'
 import {
+  createGuardedRemoteHostsHandler,
   createRemoteHostsService,
-  dispatchRemoteHostsRequest,
   type RemoteHostsHerdrSource,
   type RemoteHostsService,
 } from './service.ts'
@@ -58,32 +58,27 @@ export function setupRemoteHostsIpc(options: {
 
   const unsubscribeRegistry = registry.subscribe(broadcast)
 
-  const ready = registry
-    .load()
-    .then(() => {
-      if (disposed || options.autoConnect === false) return
-      void registry.connectAll().catch((error) => {
-        console.error('[remote-hosts:connectAll]', error)
-      })
-    })
-    .catch((error) => {
-      console.error('[remote-hosts:load]', error)
-    })
+  const guarded = createGuardedRemoteHostsHandler({
+    registry,
+    service,
+    autoConnect: options.autoConnect,
+    isDisposed: () => disposed,
+    onError: (context, error) => {
+      console.error(`[${context}]`, error)
+    },
+  })
 
   const requestHandler = registerContractIpcHandler({
     channel: REMOTE_HOSTS_REQUEST,
     unauthorizedMessage:
       'Rejected Remote Hosts IPC request from unauthorized frame',
-    onRequest: async (_sender, request) => {
-      await ready
-      return await dispatchRemoteHostsRequest(service, request)
-    },
+    onRequest: (_sender, request) => guarded.handleRequest(request),
   })
 
   return {
     registry,
     service,
-    ready,
+    ready: guarded.ready,
     dispose() {
       if (disposed) return
       disposed = true

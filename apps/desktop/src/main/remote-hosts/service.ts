@@ -250,7 +250,13 @@ export function createRemoteHostsService(
       const secret = registry.getCredentials(validId)?.token
       try {
         await registry.getOrCreateClient(validId).reconnect()
-        return registry.getSummary(validId)!
+        const summary = registry.getSummary(validId)
+        if (!summary) {
+          throw new Error(
+            `Remote host "${validId}" was removed while reconnecting.`,
+          )
+        }
+        return summary
       } catch (error) {
         throw sanitizeBridgeError(error, [secret])
       }
@@ -311,6 +317,53 @@ export function createRemoteHostsService(
     async remove(hostId: RemoteHostId): Promise<boolean> {
       const validId = assertValidRemoteHostId(hostId)
       return await registry.removeHost(validId)
+    },
+  }
+}
+
+/**
+ * Electron-free startup loader + fail-closed request guard for
+ * `REMOTE_HOSTS_REQUEST`. If `registry.load()` fails (e.g. corrupt JSON,
+ * symlink, or unsafe file permissions), records `loadError` and rejects all
+ * subsequent IPC requests loudly so a later write can never silently overwrite
+ * persisted remote host credentials.
+ */
+export function createGuardedRemoteHostsHandler(options: {
+  registry: RemoteHostRegistry
+  service: RemoteHostsService
+  autoConnect?: boolean
+  isDisposed?: () => boolean
+  onError?: (context: string, error: Error) => void
+}): {
+  readonly ready: Promise<void>
+  handleRequest(request: unknown): Promise<unknown>
+} {
+  let loadError: Error | null = null
+
+  const ready = options.registry
+    .load()
+    .then(() => {
+      if (options.isDisposed?.() || options.autoConnect === false) return
+      void options.registry.connectAll().catch((error) => {
+        options.onError?.('remote-hosts:connectAll', sanitizeBridgeError(error))
+      })
+    })
+    .catch((error) => {
+      const sanitized = sanitizeBridgeError(error)
+      loadError = sanitized
+      options.onError?.('remote-hosts:load', sanitized)
+    })
+
+  return {
+    ready,
+    async handleRequest(request: unknown): Promise<unknown> {
+      await ready
+      if (loadError) {
+        throw new Error(
+          `Remote hosts registry failed to load: ${loadError.message}`,
+        )
+      }
+      return await dispatchRemoteHostsRequest(options.service, request)
     },
   }
 }

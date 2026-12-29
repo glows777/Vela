@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { buildPairingUri } from '../src/bridge/pair-model.ts'
@@ -25,12 +32,22 @@ import {
   type RemoteHostRegistry,
 } from '../src/main/remote-hosts/registry.ts'
 import {
+  createGuardedRemoteHostsHandler,
   createRemoteHostsService,
   dispatchRemoteHostsRequest,
 } from '../src/main/remote-hosts/service.ts'
+import {
+  applyProjectsBridgeEvent,
+  getProjectsStoreSnapshot,
+  refreshProjectsList,
+  resetProjectsStoreForTest,
+} from '../src/renderer/projects/projects-store.ts'
 import type { HerdrExecResult, HerdrSnapshot } from '../src/shared/herdr.ts'
 import type { ProjectRecord } from '../src/shared/projects.ts'
-import type { ProjectsBridgeEvent } from '../src/shared/projects-bridge.ts'
+import type {
+  ProjectsBridge,
+  ProjectsBridgeEvent,
+} from '../src/shared/projects-bridge.ts'
 import type { ProjectBridgeEvent } from '../src/shared/protocol/projects-wire-results.ts'
 import {
   formatBridgeTerminalAddress,
@@ -929,5 +946,124 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
       method: 'remove',
       hostId: imported.id,
     })
+  })
+
+  test('fails closed on REMOTE_HOSTS_REQUEST when remote-hosts.json fails to load, preventing silent credential clobbering', async () => {
+    const userDataDir = makeTempDir('vela-rp-corrupt-ud-')
+    const registryPath = join(userDataDir, 'remote-hosts.json')
+    const rawOriginal = '{"schemaVersion":1,"hosts":[{"id":"macb"'
+    writeFileSync(registryPath, rawOriginal, { mode: 0o600 })
+    chmodSync(registryPath, 0o600)
+
+    const registry = createRemoteHostRegistry({
+      userDataDir,
+      allowPrivateFileFallback: true,
+    })
+    activeRegistries.push(registry)
+    const service = createRemoteHostsService({ registry })
+    const loggedErrors: string[] = []
+    const guarded = createGuardedRemoteHostsHandler({
+      registry,
+      service,
+      autoConnect: false,
+      onError: (ctx, err) => loggedErrors.push(`${ctx}:${err.message}`),
+    })
+
+    await guarded.ready
+    expect(loggedErrors.some((e) => e.startsWith('remote-hosts:load:'))).toBe(
+      true,
+    )
+    await expect(guarded.handleRequest({ method: 'list' })).rejects.toThrow(
+      /Remote hosts registry failed to load/i,
+    )
+    await expect(
+      guarded.handleRequest({
+        method: 'addPairingUri',
+        uri: 'vela://pair?url=https%3A%2F%2Fmac.ts.net&token=tok_abc123',
+      }),
+    ).rejects.toThrow(/Remote hosts registry failed to load/i)
+    // Original corrupt/unreadable file MUST remain untouched on disk.
+    expect(readFileSync(registryPath, 'utf8')).toBe(rawOriginal)
+  })
+
+  test('keeps unmigrated renderer projects-store isolated to local host so same-slug remote events cannot corrupt local state before Slice 3', async () => {
+    const listCalls: unknown[] = []
+    const localProj: ProjectRecord = {
+      schemaVersion: 1,
+      id: 'proj-local-1',
+      slug: 'demo',
+      name: 'Local Demo',
+      goal: 'Local goal',
+      repos: [],
+      engineDefaults: {
+        coordinator: { engine: 'claude' },
+        defaultThread: { engine: 'claude' },
+      },
+      useAccountMemory: true,
+      p2pEnabled: false,
+      autoSleepIdleThreads: true,
+      worktreeSetupScript: '.vela/worktree-setup.sh',
+      pinned: false,
+      archived: false,
+      mainTerminalAddress: 't-local-main',
+      createdAt: 1,
+      updatedAt: 2,
+    }
+    const remoteProj: ProjectRecord = {
+      ...localProj,
+      id: 'proj-remote-1',
+      name: 'Remote Demo Hijack',
+      hostId: 'macb',
+      hostName: 'Mac B',
+      mainTerminalAddress: 'bridge:macb:t-remote-main',
+    }
+    const prevWindow = (globalThis as { window?: unknown }).window
+    resetProjectsStoreForTest()
+    try {
+      const fakeBridge = {
+        listProjects: async (params?: unknown) => {
+          listCalls.push(params)
+          return [localProj]
+        },
+        info: async () => ({
+          project: localProj,
+          instructions: '',
+          activeWork: '',
+          threads: [],
+          pendingProposals: [],
+          pendingP2PApprovals: [],
+          p2pGrants: [],
+        }),
+        onEvent: () => () => {},
+      } as unknown as ProjectsBridge
+      ;(globalThis as { window?: unknown }).window = {
+        vela: { projects: fakeBridge },
+      }
+
+      await refreshProjectsList()
+      expect(listCalls).toEqual([{ includeArchived: false, hostId: 'local' }])
+      expect(getProjectsStoreSnapshot().projects).toEqual([localProj])
+
+      // Remote events with same slug `demo` MUST be ignored before Slice 3 migrates to ProjectKey.
+      applyProjectsBridgeEvent({
+        type: 'project_updated',
+        project: remoteProj,
+        hostId: 'macb',
+      })
+      applyProjectsBridgeEvent({
+        type: 'project_deleted',
+        slug: 'demo',
+        hostId: 'macb',
+      })
+      expect(getProjectsStoreSnapshot().projects).toEqual([localProj])
+      expect(getProjectsStoreSnapshot().projects[0]?.name).toBe('Local Demo')
+    } finally {
+      resetProjectsStoreForTest()
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWindow
+      }
+    }
   })
 })

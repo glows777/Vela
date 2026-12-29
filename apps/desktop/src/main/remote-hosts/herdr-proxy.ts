@@ -98,7 +98,10 @@ export function createRemoteHerdrProxy(
 
   // Per-sender watch/presence/side-chat tracking for clean disconnect & reconnect.
   const watchedBySender = new Map<number, Map<RemoteHostId, Set<string>>>()
-  const activeHostBySender = new Map<number, RemoteHostId>()
+  const activeRemoteBySender = new Map<
+    number,
+    { hostId: RemoteHostId; remoteAddress: string }
+  >()
   const draftsBySender = new Map<number, Map<RemoteHostId, Set<string>>>()
   const sideChatHostByRequestId = new Map<string, RemoteHostId>()
   const sideChatHostByThread = new Map<string, RemoteHostId>()
@@ -134,11 +137,12 @@ export function createRemoteHerdrProxy(
     return false
   }
 
-  const isAnySenderActiveOnHost = (hostId: RemoteHostId): boolean => {
-    for (const activeHost of activeHostBySender.values()) {
-      if (activeHost === hostId) return true
+  const collectLatestActiveForHost = (hostId: RemoteHostId): string | null => {
+    let latest: string | null = null
+    for (const active of activeRemoteBySender.values()) {
+      if (active.hostId === hostId) latest = active.remoteAddress
     }
-    return false
+    return latest
   }
 
   const collectDraftsForHost = (hostId: RemoteHostId): string[] => {
@@ -167,6 +171,34 @@ export function createRemoteHerdrProxy(
     }
     for (const [thread, mapped] of [...sideChatHostByThread.entries()]) {
       if (mapped === hostId) sideChatHostByThread.delete(thread)
+    }
+  }
+
+  const forwardPrefixedEvent = <T extends { terminal: string }>(
+    hostId: RemoteHostId,
+    label: string,
+    listeners: Set<(payload: T) => void>,
+    payload: T,
+  ): void => {
+    if (disposed) return
+    const prefixed: T = {
+      ...payload,
+      terminal: prefixRemoteTerminalAddress(hostId, payload.terminal),
+    }
+    for (const listener of [...listeners]) {
+      try {
+        listener(prefixed)
+      } catch (error) {
+        emitError(`herdr-proxy:${label}`, error)
+      }
+    }
+  }
+
+  const subscribeSet = <T>(listeners: Set<T>, listener: T): (() => void) => {
+    if (disposed) return () => {}
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
     }
   }
 
@@ -213,6 +245,26 @@ export function createRemoteHerdrProxy(
                 })
                 .catch((err) => emitError(`herdr-proxy:rewatch:${hostId}`, err))
             }
+            const drafts = collectDraftsForHost(hostId)
+            if (drafts.length > 0) {
+              void client
+                .request('herdr', {
+                  method: 'setDraftTerminals',
+                  terminals: drafts,
+                })
+                .catch((err) => emitError(`herdr-proxy:redraft:${hostId}`, err))
+            }
+            const activeAddr = collectLatestActiveForHost(hostId)
+            if (activeAddr !== null) {
+              void client
+                .request('herdr', {
+                  method: 'setActiveTerminal',
+                  terminal: activeAddr,
+                })
+                .catch((err) =>
+                  emitError(`herdr-proxy:reactive:${hostId}`, err),
+                )
+            }
             if (hasProjectTerminals(client.getSnapshot())) {
               entry.hadProjectTerminals = true
               notifyOverlayChanged()
@@ -222,62 +274,38 @@ export function createRemoteHerdrProxy(
         client.on('attach', ({ streamId, event }) => {
           attachRegistry.handleRemoteAttachEvent(hostId, streamId, event)
         }),
-        client.on('transcript', (state) => {
-          if (disposed) return
-          const prefixed: HerdrTranscriptState<Message> = {
-            ...state,
-            terminal: prefixRemoteTerminalAddress(hostId, state.terminal),
-          }
-          for (const listener of [...transcriptListeners]) {
-            try {
-              listener(prefixed)
-            } catch (error) {
-              emitError('herdr-proxy:transcript', error)
-            }
-          }
-        }),
-        client.on('livePreview', (preview) => {
-          if (disposed) return
-          const prefixed: HerdrLivePreview = {
-            ...preview,
-            terminal: prefixRemoteTerminalAddress(hostId, preview.terminal),
-          }
-          for (const listener of [...livePreviewListeners]) {
-            try {
-              listener(prefixed)
-            } catch (error) {
-              emitError('herdr-proxy:livePreview', error)
-            }
-          }
-        }),
-        client.on('replySuggestions', (state) => {
-          if (disposed) return
-          const prefixed: HerdrReplySuggestionsState = {
-            ...state,
-            terminal: prefixRemoteTerminalAddress(hostId, state.terminal),
-          }
-          for (const listener of [...replySuggestionListeners]) {
-            try {
-              listener(prefixed)
-            } catch (error) {
-              emitError('herdr-proxy:replySuggestions', error)
-            }
-          }
-        }),
-        client.on('stepSummary', (update) => {
-          if (disposed) return
-          const prefixed: HerdrStepSummaryUpdate = {
-            ...update,
-            terminal: prefixRemoteTerminalAddress(hostId, update.terminal),
-          }
-          for (const listener of [...stepSummaryListeners]) {
-            try {
-              listener(prefixed)
-            } catch (error) {
-              emitError('herdr-proxy:stepSummary', error)
-            }
-          }
-        }),
+        client.on('transcript', (state) =>
+          forwardPrefixedEvent(
+            hostId,
+            'transcript',
+            transcriptListeners,
+            state,
+          ),
+        ),
+        client.on('livePreview', (preview) =>
+          forwardPrefixedEvent(
+            hostId,
+            'livePreview',
+            livePreviewListeners,
+            preview,
+          ),
+        ),
+        client.on('replySuggestions', (state) =>
+          forwardPrefixedEvent(
+            hostId,
+            'replySuggestions',
+            replySuggestionListeners,
+            state,
+          ),
+        ),
+        client.on('stepSummary', (update) =>
+          forwardPrefixedEvent(
+            hostId,
+            'stepSummary',
+            stepSummaryListeners,
+            update,
+          ),
+        ),
       )
 
       if (entry.hadProjectTerminals) notifyOverlayChanged()
@@ -288,8 +316,8 @@ export function createRemoteHerdrProxy(
       attachRegistry.closeHost(hostId, reason)
       clearHostSideChats(hostId)
       for (const byHost of watchedBySender.values()) byHost.delete(hostId)
-      for (const [senderId, activeHost] of [...activeHostBySender.entries()]) {
-        if (activeHost === hostId) activeHostBySender.delete(senderId)
+      for (const [senderId, active] of [...activeRemoteBySender.entries()]) {
+        if (active.hostId === hostId) activeRemoteBySender.delete(senderId)
       }
       for (const byHost of draftsBySender.values()) {
         byHost.delete(hostId)
@@ -428,16 +456,24 @@ export function createRemoteHerdrProxy(
     }
 
     if (method === 'setActiveTerminal') {
-      const prevHost = activeHostBySender.get(sender.id) ?? null
+      const prevActive = activeRemoteBySender.get(sender.id) ?? null
+      const prevHost = prevActive?.hostId ?? null
       const target = resolveRegisteredBridgeAddress(request.terminal)
       if (target) {
-        activeHostBySender.set(sender.id, target.hostId)
+        activeRemoteBySender.delete(sender.id)
+        activeRemoteBySender.set(sender.id, {
+          hostId: target.hostId,
+          remoteAddress: target.remoteAddress,
+        })
         await dispatchLocal({ method: 'setActiveTerminal', terminal: null })
         if (prevHost && prevHost !== target.hostId) {
           const prevClient = registry.getClient(prevHost)
-          if (prevClient?.isConnected() && !isAnySenderActiveOnHost(prevHost)) {
+          if (prevClient?.isConnected()) {
             void prevClient
-              .request('herdr', { method: 'setActiveTerminal', terminal: null })
+              .request('herdr', {
+                method: 'setActiveTerminal',
+                terminal: collectLatestActiveForHost(prevHost),
+              })
               .catch(() => {})
           }
         }
@@ -453,11 +489,14 @@ export function createRemoteHerdrProxy(
         return undefined
       }
       if (prevHost) {
-        activeHostBySender.delete(sender.id)
+        activeRemoteBySender.delete(sender.id)
         const prevClient = registry.getClient(prevHost)
-        if (prevClient?.isConnected() && !isAnySenderActiveOnHost(prevHost)) {
+        if (prevClient?.isConnected()) {
           void prevClient
-            .request('herdr', { method: 'setActiveTerminal', terminal: null })
+            .request('herdr', {
+              method: 'setActiveTerminal',
+              terminal: collectLatestActiveForHost(prevHost),
+            })
             .catch(() => {})
         }
       }
@@ -672,13 +711,16 @@ export function createRemoteHerdrProxy(
       }
     }
 
-    const activeHost = activeHostBySender.get(senderId)
-    if (activeHost) {
-      activeHostBySender.delete(senderId)
-      const client = registry.getClient(activeHost)
-      if (client?.isConnected() && !isAnySenderActiveOnHost(activeHost)) {
+    const prevActive = activeRemoteBySender.get(senderId)
+    if (prevActive) {
+      activeRemoteBySender.delete(senderId)
+      const client = registry.getClient(prevActive.hostId)
+      if (client?.isConnected()) {
         void client
-          .request('herdr', { method: 'setActiveTerminal', terminal: null })
+          .request('herdr', {
+            method: 'setActiveTerminal',
+            terminal: collectLatestActiveForHost(prevActive.hostId),
+          })
           .catch(() => {})
       }
     }
@@ -709,48 +751,23 @@ export function createRemoteHerdrProxy(
       attachRegistry.handleControl(senderId, payload),
     interceptWorkspaceRequest,
     closeSender,
-    subscribeOverlayChanged(listener) {
-      if (disposed) return () => {}
-      overlayListeners.add(listener)
-      return () => {
-        overlayListeners.delete(listener)
-      }
-    },
-    subscribeTranscript(listener) {
-      if (disposed) return () => {}
-      transcriptListeners.add(listener)
-      return () => {
-        transcriptListeners.delete(listener)
-      }
-    },
-    subscribeLivePreview(listener) {
-      if (disposed) return () => {}
-      livePreviewListeners.add(listener)
-      return () => {
-        livePreviewListeners.delete(listener)
-      }
-    },
-    subscribeReplySuggestions(listener) {
-      if (disposed) return () => {}
-      replySuggestionListeners.add(listener)
-      return () => {
-        replySuggestionListeners.delete(listener)
-      }
-    },
-    subscribeStepSummary(listener) {
-      if (disposed) return () => {}
-      stepSummaryListeners.add(listener)
-      return () => {
-        stepSummaryListeners.delete(listener)
-      }
-    },
+    subscribeOverlayChanged: (listener) =>
+      subscribeSet(overlayListeners, listener),
+    subscribeTranscript: (listener) =>
+      subscribeSet(transcriptListeners, listener),
+    subscribeLivePreview: (listener) =>
+      subscribeSet(livePreviewListeners, listener),
+    subscribeReplySuggestions: (listener) =>
+      subscribeSet(replySuggestionListeners, listener),
+    subscribeStepSummary: (listener) =>
+      subscribeSet(stepSummaryListeners, listener),
     dispose() {
       if (disposed) return
       disposed = true
       clientBinder.dispose()
       attachRegistry.dispose()
       watchedBySender.clear()
-      activeHostBySender.clear()
+      activeRemoteBySender.clear()
       draftsBySender.clear()
       sideChatHostByRequestId.clear()
       sideChatHostByThread.clear()

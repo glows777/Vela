@@ -102,6 +102,7 @@ export function rewriteRemoteHerdrResponse(
     case 'getTranscript':
     case 'loadEarlierTranscript':
     case 'bindTranscript':
+    case 'getModelControl':
     case 'getReplySuggestions':
     case 'setScheduledSend':
     case 'getPermissionState':
@@ -112,6 +113,17 @@ export function rewriteRemoteHerdrResponse(
             terminal: prefixRemoteTerminalAddress(hostId, data.terminal),
           }
         : data
+    case 'applyModelChange':
+      if (!isRecord(data.state) || typeof data.state.terminal !== 'string') {
+        return data
+      }
+      return {
+        ...data,
+        state: {
+          ...data.state,
+          terminal: prefixRemoteTerminalAddress(hostId, data.state.terminal),
+        },
+      }
     case 'getApproval':
       return typeof data.address === 'string'
         ? {

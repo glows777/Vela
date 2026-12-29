@@ -30,7 +30,10 @@ import {
   createRemoteHostRegistry,
   type RemoteHostRegistry,
 } from '../src/main/remote-hosts/registry.ts'
-import { overlayRemoteProjectSnapshot } from '../src/main/remote-hosts/snapshot-overlay.ts'
+import {
+  overlayRemoteProjectSnapshot,
+  rewriteRemoteHerdrResponse,
+} from '../src/main/remote-hosts/snapshot-overlay.ts'
 import { buildHerdrSidebarModel } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import type {
   HerdrAttachEvent,
@@ -877,5 +880,170 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     expect(previews[0]!.terminal).toBe('bridge:macb:linux2/t7')
     expect(suggestions[0]!.terminal).toBe('bridge:macb:linux2/t7')
     expect(summaries[0]!.terminal).toBe('bridge:macb:linux2/t7')
+  })
+
+  test('rewrites getModelControl and applyModelChange terminal addresses and replays remote draft/active presence on Bridge restart reconnect', async () => {
+    // 1. Verify getModelControl and applyModelChange response rewriting.
+    const modelState = {
+      terminal: 'linux2/t4',
+      via: 'claude',
+      binding: 'claude:id:abc',
+      capabilities: { model: 'live', effort: 'live', mode: 'live' },
+      models: [],
+      efforts: [],
+      modes: [],
+      current: { model: 'opus', effort: 'high', mode: 'default' },
+    }
+    expect(
+      (
+        rewriteRemoteHerdrResponse('getModelControl', modelState, 'macb') as {
+          terminal: string
+        }
+      ).terminal,
+    ).toBe('bridge:macb:linux2/t4')
+    expect(
+      (
+        rewriteRemoteHerdrResponse(
+          'applyModelChange',
+          { ok: true, applied: true, state: modelState },
+          'macb',
+        ) as { state: { terminal: string } }
+      ).state.terminal,
+    ).toBe('bridge:macb:linux2/t4')
+    expect(
+      (
+        rewriteRemoteHerdrResponse(
+          'applyModelChange',
+          { ok: false, code: 'busy', message: 'busy', state: modelState },
+          'macb',
+        ) as { state: { terminal: string } }
+      ).state.terminal,
+    ).toBe('bridge:macb:linux2/t4')
+
+    // 2. Verify real Bridge restart auto-reconnect replays remote activeTerminal & draftTerminals.
+    const core1 = new FakeHerdrCore()
+    activeCores.push(core1)
+    core1.terminals.set(
+      't-proj',
+      makeTerminalRecord('t-proj', {
+        labels: { 'vela.project': 'demo', 'vela.role': 'main' },
+      }),
+    )
+    await core1.listen()
+    const runtime1 = createHerdrRuntime(
+      { socketPath: core1.socketPath },
+      {
+        velaAgentDir: makeTempDir('vela-rp-rc1-a-'),
+        userDataDir: makeTempDir('vela-rp-rc1-u-'),
+      },
+    )
+    activeHerdrRuntimes.push(runtime1)
+    await waitFor(
+      () => runtime1.client.getSnapshot().connection === 'connected',
+    )
+
+    const bridgeConfig = {
+      schemaVersion: 1 as const,
+      serverId: 'srv-rc-macb-777',
+      serverName: 'Mac Reconnect B',
+      token: 'tok_reconnect_presence_12345',
+      enabled: true,
+    }
+    const bridge1 = await createBridgeServer({
+      runtime: runtime1,
+      workspaceResolver: () => ({ getHerdrClient: () => runtime1.client }),
+      config: bridgeConfig,
+      host: '127.0.0.1',
+      port: 0,
+      bridgeVersion: '0.17.0-test',
+      heartbeatIntervalMs: 0,
+    })
+    activeBridges.push(bridge1)
+    const fixedPort = bridge1.port
+
+    const registry = createRemoteHostRegistry({
+      userDataDir: makeTempDir('vela-rp-rc-local-'),
+      allowPrivateFileFallback: true,
+      clientOptions: {
+        autoReconnect: true,
+        reconnectBaseDelayMs: 30,
+        reconnectMaxDelayMs: 80,
+      },
+    })
+    activeRegistries.push(registry)
+    await registry.upsertHost({
+      id: 'macb',
+      name: 'Mac Reconnect B',
+      baseUrl: bridge1.baseUrl,
+      serverId: bridgeConfig.serverId,
+      token: bridgeConfig.token,
+      source: 'pair_uri',
+    })
+    await registry.connectHost('macb')
+
+    const proxy = createRemoteHerdrProxy({ registry })
+    activeProxies.push(proxy)
+    const sender = makeMockSender(201)
+    const dispatchLocal = async () => undefined
+
+    await proxy.interceptHerdrRequest(
+      sender.sender,
+      { method: 'setActiveTerminal', terminal: 'bridge:macb:t-proj' },
+      dispatchLocal,
+    )
+    await proxy.interceptHerdrRequest(
+      sender.sender,
+      { method: 'setDraftTerminals', terminals: ['bridge:macb:t-proj'] },
+      dispatchLocal,
+    )
+    expect(runtime1.clientPresence.activeTerminals()).toContain('t-proj')
+    expect(runtime1.clientPresence.hasGuiDraft('t-proj')).toBe(true)
+
+    // Tear down Bridge #1 and start Bridge #2 on the exact same port with a fresh HerdrRuntime.
+    await bridge1.dispose()
+    const idx = activeBridges.indexOf(bridge1)
+    if (idx >= 0) activeBridges.splice(idx, 1)
+
+    const core2 = new FakeHerdrCore()
+    activeCores.push(core2)
+    core2.terminals.set(
+      't-proj',
+      makeTerminalRecord('t-proj', {
+        labels: { 'vela.project': 'demo', 'vela.role': 'main' },
+      }),
+    )
+    await core2.listen()
+    const runtime2 = createHerdrRuntime(
+      { socketPath: core2.socketPath },
+      {
+        velaAgentDir: makeTempDir('vela-rp-rc2-a-'),
+        userDataDir: makeTempDir('vela-rp-rc2-u-'),
+      },
+    )
+    activeHerdrRuntimes.push(runtime2)
+    await waitFor(
+      () => runtime2.client.getSnapshot().connection === 'connected',
+    )
+
+    const bridge2 = await createBridgeServer({
+      runtime: runtime2,
+      workspaceResolver: () => ({ getHerdrClient: () => runtime2.client }),
+      config: bridgeConfig,
+      host: '127.0.0.1',
+      port: fixedPort,
+      bridgeVersion: '0.17.0-test',
+      heartbeatIntervalMs: 0,
+    })
+    activeBridges.push(bridge2)
+
+    await waitFor(
+      () =>
+        runtime2.clientPresence.hasGuiDraft('t-proj') &&
+        runtime2.clientPresence.activeTerminals().includes('t-proj'),
+      4000,
+      'remote draft & active terminal replay after Bridge restart',
+    )
+    expect(runtime2.clientPresence.hasGuiDraft('t-proj')).toBe(true)
+    expect(runtime2.clientPresence.activeTerminals()).toContain('t-proj')
   })
 })

@@ -12,6 +12,7 @@ import {
   PROJECT_ROLE_LABEL_KEY,
   type ProjectRecord,
 } from '../../shared/projects.ts'
+import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
 import type { View } from '../frame/view-history.ts'
 import { getHerdrSnapshot, useHerdrSelector } from '../herdr/herdr-store.ts'
@@ -122,7 +123,10 @@ export function useAppProjectsV2({
     const bridge = getProjectsBridge()
     if (!bridge) return
     return bridge.onEvent((event) => {
-      if (event.type === 'navigate_project') {
+      if (
+        event.type === 'navigate_project' &&
+        isLocalProjectHostId(event.hostId)
+      ) {
         openProjectV2(event.projectSlug, event.threadId)
       }
     })
