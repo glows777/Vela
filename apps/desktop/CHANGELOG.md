@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improved
+
+- **Projects v2 Desktop motion and UI primitive alignment (`app.md §3`)**: aligned Projects v2 Desktop surfaces onto Vela's global Paper & Ink motion tokens and shared primitives while preserving `0ms` project-to-project switching, `0ms` history guardrails, and `prefers-reduced-motion: reduce` (`0ms`)—wiring spring-animated floating/overlay `Overview` drawer enter/exit (`<ResizableRightDrawer animated>` + scrim), gliding underline tabs and directional drill-down / `Project Settings` transitions (`NavPill` + `velaFadeSlide`), retained-payload CSS modal transitions (`useRetainedDialogPresence` across `ProjectSettingsV2Dialog`, `ThreadFullscreenDialog`, `LibraryPreviewDialog`, and `ProjectThreadWorktreeCleanupDialog`), `<Collapsible>` disclosures with rotating chevrons and stacking-context-safe settled overflow, `.vela-dropdown` + `useDialogPresence` popovers, shared `<Switch>` (retiring duplicate `macSwitch` markup), `.vela-tactile` action feedback, `LiveMotionContext` live card entrances, and Pack A `<StatusMark state="loading" />` (eliminating all bare `Loader2` spinners across `renderer/projects/`). [#1314](https://github.com/glows777/Vela/issues/1314)
+
 ### Fixed
 
 - **Command Palette (`⌘K`) highlight flicker, scroll sawtooth jump, and missing initial highlight**: removed conflicting `hover:bg-fill-quiet` row fills from `CommandPalette` so only the single `bg-nav-selected` highlight layer paints active selection; switched `useListboxHighlight` (shared with `ComposerListbox` Slash/Mention menus) and `CommandPalette` frame sizing to callback-ref container elements so Radix Portal mounts immediately place the initial highlight on option 0 (`opacity: 1`) and reset cleanly on reopen; preserved live spring velocity across rapid retargets instead of calling `control.stop()` on every step; and compensated synchronous `scrollIntoView` scroll deltas so rapid keyboard scrolling tracks monotonically without backward viewport jumps. [#1318](https://github.com/glows777/Vela/issues/1318)

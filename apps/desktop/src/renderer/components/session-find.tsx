@@ -302,7 +302,7 @@ export function SessionFindBar({
             ? active.startContainer
             : active.startContainer.parentElement
         const revealable = startEl?.closest<HTMLElement>(
-          '[data-find-revealable="true"][hidden]',
+          '[data-find-revealable="true"][hidden], [data-find-revealable="true"][data-open="false"]',
         )
         if (revealable) {
           revealable.dispatchEvent(new Event('vela:find-reveal'))

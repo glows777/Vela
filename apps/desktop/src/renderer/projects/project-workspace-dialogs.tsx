@@ -5,7 +5,6 @@
  * - `SendP2PMessageDialog`: compose a cross-project `notify` or `ask` message
  */
 
-import { Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
@@ -23,6 +22,7 @@ import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import {
   ProjectFormDialogFooter,
@@ -255,11 +255,7 @@ export function PreviousMainSessionsDialog({
             <div className="flex-1 min-w-0 overflow-y-auto flex flex-col gap-3 pr-1">
               {loading ? (
                 <div className="flex items-center gap-2 py-8 justify-center text-muted text-[12.5px]">
-                  <Loader2
-                    size={14}
-                    className="animate-spin"
-                    aria-hidden="true"
-                  />
+                  <StatusMark state="loading" size={14} />
                   <span>{t('projects.loading.messages')}</span>
                 </div>
               ) : messages.length === 0 ? (
