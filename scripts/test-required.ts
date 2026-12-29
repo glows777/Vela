@@ -18,9 +18,35 @@ const dir = directory
 const sha = (await $`git rev-parse HEAD`.text()).trim()
 if (process.env.GITHUB_SHA && sha !== process.env.GITHUB_SHA)
   throw Error('Wrong checkout')
+async function resolveDiffBase(base: string): Promise<string> {
+  if (
+    !base ||
+    process.env.GITHUB_EVENT_NAME !== 'pull_request' ||
+    !/^refs\/pull\/\d+\/merge$/.test(process.env.GITHUB_REF ?? '')
+  )
+    return base
+  const parents = (await $`git rev-list --parents -n 1 HEAD`.text())
+    .trim()
+    .split(/\s+/)
+  // GitHub pull_request checkouts on refs/pull/<N>/merge use a synthetic
+  // 2-parent merge commit where HEAD^1 is the actual target base tip and
+  // HEAD^2 is the PR head. When main advances past pull_request.base.sha,
+  // diffing against HEAD^1 isolates this PR's delta without pulling in
+  // unrelated commits merged to main.
+  if (parents.length !== 3) return base
+  const mergeTargetBase = parents[1]
+  if (!mergeTargetBase) return base
+  const ancestor =
+    await $`git merge-base --is-ancestor ${base} ${mergeTargetBase}`
+      .nothrow()
+      .quiet()
+  return ancestor.exitCode === 0 ? mergeTargetBase : base
+}
+
 const base = process.env.VELA_TEST_BASE
-const paths = base
-  ? (await $`git diff --no-renames --name-only -z ${base} HEAD`.text())
+const diffBase = base ? await resolveDiffBase(base) : ''
+const paths = diffBase
+  ? (await $`git diff --no-renames --name-only -z ${diffBase} HEAD`.text())
       .split('\0')
       .filter(Boolean)
   : []

@@ -683,4 +683,192 @@ describe('Cross-Project P2P Gateway (Slice C3)', () => {
       }),
     ).rejects.toMatchObject({ code: 'loop_detected', statusCode: 400 })
   })
+
+  test('registers pending ask waiter before persisting approval or emitting p2p_approval_requested', async () => {
+    const { runtime } = await createRuntimeWithProjects(['proj-a', 'proj-b'])
+    await runtime.launchMain('proj-a')
+    await runtime.launchMain('proj-b')
+
+    let earlyReplyPromise: Promise<unknown> | null = null
+    let denyPromise: Promise<unknown> | null = null
+    const unsubscribe = runtime.subscribe((event) => {
+      if (
+        event.type === 'p2p_approval_requested' &&
+        event.request.correlationId === 'corr-sync-event'
+      ) {
+        // Synchronously probe reply + deny the instant the approval event fires.
+        // If createAskWaiter ran after insertPendingP2PApproval / onEvent, reply
+        // throws ask_not_found and deny misses the waiter (causing ask_timeout).
+        earlyReplyPromise = runtime.replyP2PMessage({
+          fromProjectSlug: 'proj-b',
+          correlationId: 'corr-sync-event',
+          body: 'Too-early reply from event listener',
+        })
+        earlyReplyPromise.catch(() => {})
+        denyPromise = runtime.resolveP2PApproval(event.request.id, 'deny')
+        denyPromise.catch(() => {})
+      }
+    })
+
+    try {
+      await expect(
+        runtime.sendP2PMessage({
+          fromProjectSlug: 'proj-a',
+          toProjectSlug: 'proj-b',
+          mode: 'ask',
+          correlationId: 'corr-sync-event',
+          body: 'Need synchronous waiter registration',
+          timeoutMs: 1_000,
+        }),
+      ).rejects.toMatchObject({ code: 'denied', statusCode: 403 })
+
+      expect(earlyReplyPromise).not.toBeNull()
+      await expect(earlyReplyPromise!).rejects.toMatchObject({
+        code: 'unauthorized',
+        statusCode: 403,
+      })
+      expect(denyPromise).not.toBeNull()
+      await denyPromise!
+
+      // Duplicate correlationId on an ungranted ask must fail without leaving an
+      // extra pending approval row on disk.
+      const firstAsk = runtime.sendP2PMessage({
+        fromProjectSlug: 'proj-a',
+        toProjectSlug: 'proj-b',
+        mode: 'ask',
+        correlationId: 'corr-dup-ask',
+        body: 'First ask',
+        timeoutMs: 5_000,
+      })
+      const pending = await waitForPendingApprovals(runtime, 'proj-a')
+      expect(pending).toHaveLength(1)
+
+      await expect(
+        runtime.sendP2PMessage({
+          fromProjectSlug: 'proj-a',
+          toProjectSlug: 'proj-b',
+          mode: 'ask',
+          correlationId: 'corr-dup-ask',
+          body: 'Duplicate ask',
+          timeoutMs: 5_000,
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_request', statusCode: 400 })
+      expect(await runtime.listPendingP2PApprovals('proj-a')).toHaveLength(1)
+
+      await runtime.resolveP2PApproval(pending[0]!.id, 'deny')
+      await expect(firstAsk).rejects.toMatchObject({
+        code: 'denied',
+        statusCode: 403,
+      })
+
+      // Immediate allow_once + in-delivery reply from p2p_approval_requested must
+      // preserve approval status ('allowed_once') and never overwrite it to 'revoked'.
+      let approveResultPromise: ReturnType<
+        typeof runtime.resolveP2PApproval
+      > | null = null
+      const unsubApprove = runtime.subscribe((event) => {
+        if (
+          event.type === 'p2p_approval_requested' &&
+          event.request.correlationId === 'corr-fast-approve'
+        ) {
+          approveResultPromise = runtime.resolveP2PApproval(
+            event.request.id,
+            'allow_once',
+          )
+        }
+      })
+      try {
+        const fastAsk = runtime.sendP2PMessage({
+          fromProjectSlug: 'proj-a',
+          toProjectSlug: 'proj-b',
+          mode: 'ask',
+          correlationId: 'corr-fast-approve',
+          body: 'Approve immediately',
+          timeoutMs: 2_000,
+        })
+        const deadline = Date.now() + 2_000
+        while (!approveResultPromise && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 5))
+        }
+        expect(approveResultPromise).not.toBeNull()
+        const resolved = await approveResultPromise!
+        expect(resolved.approval.status).toBe('allowed_once')
+        await runtime.replyP2PMessage({
+          fromProjectSlug: 'proj-b',
+          correlationId: 'corr-fast-approve',
+          body: 'Fast reply',
+        })
+        const fastResult = await fastAsk
+        expect(fastResult.status).toBe('replied')
+        expect(fastResult.reply).toBe('Fast reply')
+      } finally {
+        unsubApprove()
+      }
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  test('does not overwrite an in-flight resolveApproval record to revoked when target replies before insert finishes', async () => {
+    const root = makeTempDir('vp-p2p-mid-insert-')
+    const agentDir = join(root, 'agent')
+    const home = join(root, 'home')
+    const harness = createP2PHerdrHarness(home)
+    let onSendHook: ((text: string) => Promise<void>) | null = null
+    const origSend = harness.host.client.send
+    if (!origSend) throw new Error('Expected test harness client.send')
+    harness.host.client.send = async (terminal, text) => {
+      const res = await origSend(terminal, text)
+      if (onSendHook) await onSendHook(text)
+      return res
+    }
+    const runtime = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir },
+      launchOptions: { home, env: {} },
+      p2pOptions: { defaultAskTimeoutMs: 2_000, sendRetryDelaysMs: [10] },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupFns.push(async () => {
+      await runtime.dispose()
+    })
+    await runtime.start()
+    await runtime.createProject({ name: 'A', slug: 'proj-a' })
+    await runtime.createProject({ name: 'B', slug: 'proj-b' })
+    await runtime.launchMain('proj-a')
+    await runtime.launchMain('proj-b')
+
+    // Reply synchronously inside herdrClient.send (after onSendDispatch sets
+    // waiter.approved=true, BEFORE resolveApproval persists status='allowed_once').
+    onSendHook = async (text) => {
+      if (text.includes('corr-mid-reply')) {
+        await runtime.replyP2PMessage({
+          fromProjectSlug: 'proj-b',
+          correlationId: 'corr-mid-reply',
+          body: 'Instant reply mid-delivery',
+        })
+      }
+    }
+
+    const askPromise = runtime.sendP2PMessage({
+      fromProjectSlug: 'proj-a',
+      toProjectSlug: 'proj-b',
+      mode: 'ask',
+      correlationId: 'corr-mid-reply',
+      body: 'Reply during delivery',
+      timeoutMs: 2_000,
+    })
+    const pending = await waitForPendingApprovals(runtime, 'proj-a')
+    expect(pending).toHaveLength(1)
+
+    const resolved = await runtime.resolveP2PApproval(
+      pending[0]!.id,
+      'allow_once',
+    )
+    expect(resolved.approval.status).toBe('allowed_once')
+    const askResult = await askPromise
+    expect(askResult.status).toBe('replied')
+    expect(askResult.reply).toBe('Instant reply mid-delivery')
+  })
 })
