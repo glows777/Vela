@@ -19,9 +19,11 @@ import {
   saveProjectMemoryEntry,
 } from '../projects/projects-resources-actions.ts'
 import {
+  projectRecordKey,
   shallowEqual,
   useProjectsSelector,
 } from '../projects/projects-store.ts'
+import { remoteHostDisplayLabel } from '../projects/remote-hosts-store.ts'
 import type { MemoryProjectTarget } from './memory-model.ts'
 
 export type MemoryPageBackend = {
@@ -130,7 +132,14 @@ export const projectsV2MemoryBackend: MemoryPageBackend = {
 export function useProjectsV2MemoryTargets(): MemoryProjectTarget[] {
   const v2Projects = useProjectsSelector((snap) => snap.projects, shallowEqual)
   return useMemo(
-    () => v2Projects.map((p) => ({ id: p.slug, name: p.name })),
+    () =>
+      v2Projects.map((p) => {
+        const hostLabel = remoteHostDisplayLabel(p.hostId, p.hostName)
+        return {
+          id: projectRecordKey(p),
+          name: hostLabel ? `${p.name} · ${hostLabel}` : p.name,
+        }
+      }),
     [v2Projects],
   )
 }

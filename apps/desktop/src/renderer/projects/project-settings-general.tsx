@@ -16,6 +16,11 @@ import {
   PROJECT_GOAL_MAX_CHARS,
   type ProjectRecord,
 } from '../../shared/projects.ts'
+import {
+  formatProjectKey,
+  isLocalProjectHostId,
+  type ProjectKey,
+} from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Switch } from '../ui/switch.tsx'
@@ -24,7 +29,7 @@ import { projectStyles } from './project-styles.ts'
 import { archiveProjectV2, updateProjectV2 } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import { revokeProjectP2PGrant } from './projects-resources-actions.ts'
-import { loadProjectDetail } from './projects-store.ts'
+import { loadProjectDetail, projectRecordKey } from './projects-store.ts'
 
 export function ProjectSettingsGeneralTab({
   project,
@@ -39,9 +44,11 @@ export function ProjectSettingsGeneralTab({
   projectNameBySlug: ReadonlyMap<string, string>
   herdrSnapshot?: HerdrSnapshot
   onRequestDelete: () => void
-  onArchived: (slug: string) => void
+  onArchived: (projectKey: ProjectKey) => void
 }) {
   const { t } = useI18n()
+  const projectKey = projectRecordKey(project)
+  const isRemote = !isLocalProjectHostId(project.hostId)
   const [name, setName] = useState(project.name)
   const [goal, setGoal] = useState(project.goal)
   const [busy, setBusy] = useState(false)
@@ -60,8 +67,8 @@ export function ProjectSettingsGeneralTab({
     setError(null)
     setBusy(true)
     try {
-      await updateProjectV2(project.slug, patch)
-      if (reloadAfter) await loadProjectDetail(project.slug)
+      await updateProjectV2(projectKey, patch)
+      if (reloadAfter) await loadProjectDetail(projectKey)
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -91,7 +98,10 @@ export function ProjectSettingsGeneralTab({
     setError(null)
     setBusy(true)
     try {
-      await revokeProjectP2PGrant(grant.projects[0], grant.projects[1])
+      await revokeProjectP2PGrant(
+        formatProjectKey(project.hostId, grant.projects[0]),
+        formatProjectKey(project.hostId, grant.projects[1]),
+      )
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -104,8 +114,8 @@ export function ProjectSettingsGeneralTab({
     setBusy(true)
     setError(null)
     try {
-      await archiveProjectV2(project.slug)
-      onArchived(project.slug)
+      await archiveProjectV2(projectKey)
+      onArchived(projectKey)
     } catch (cause) {
       setError(errorMessage(cause))
       setBusy(false)
@@ -305,25 +315,27 @@ export function ProjectSettingsGeneralTab({
           </button>
         </div>
 
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <div className={styles.setRowTitle}>
-              {t('projects.v2.settings.deleteTitle')}
+        {!isRemote ? (
+          <div className={styles.setRow}>
+            <div className={styles.setRowInfo}>
+              <div className={styles.setRowTitle}>
+                {t('projects.v2.settings.deleteTitle')}
+              </div>
+              <div className={styles.setRowDesc}>
+                {t('projects.v2.settings.deleteDesc')}
+              </div>
             </div>
-            <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.deleteDesc')}
-            </div>
+            <button
+              type="button"
+              className={styles.btnDangerOutline}
+              disabled={busy}
+              data-settings-delete-btn="true"
+              onClick={onRequestDelete}
+            >
+              {t('projects.v2.settings.deleteButton')}
+            </button>
           </div>
-          <button
-            type="button"
-            className={styles.btnDangerOutline}
-            disabled={busy}
-            data-settings-delete-btn="true"
-            onClick={onRequestDelete}
-          >
-            {t('projects.v2.settings.deleteButton')}
-          </button>
-        </div>
+        ) : null}
       </section>
     </div>
   )

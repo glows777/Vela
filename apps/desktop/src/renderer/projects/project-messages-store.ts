@@ -3,16 +3,11 @@
  * Message Log`, active PR/URL subscriptions, presence view reporting, and
  * Main Messages-mode draft sync with `HerdrClientPresence` (`setDraftTerminals`).
  *
- * Leaf module (zero import of `projects-store.ts`) to maintain a strict DAG.
+ * All maps and drafts are keyed by composite `ProjectKey` (`<slug>` local,
+ * `@<hostId>/<slug>` remote) so same-slug projects across hosts never collide.
  */
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import type {
   ProjectAttachedOutput,
   ProjectMessage,
@@ -24,20 +19,30 @@ import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
+import { formatProjectKey, type ProjectKey } from '../../shared/remote-hosts.ts'
 import {
   clearEphemeralHerdrDraftAddresses,
   setEphemeralHerdrDraftAddress,
 } from '../components/composer-drafts.ts'
 import { shallowEqual } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
+import {
+  splitProjectKey,
+  useCachedExternalStore,
+} from './project-key-helpers.ts'
+import {
+  mergeProjectMessagePage,
+  mergeProjectMessages,
+  type ProjectMessageFeedState,
+  type QuotedRootSnapshot,
+  resolveQuotedRootMessage,
+} from './project-messages-helpers.ts'
 
-export type ProjectMessageFeedState = {
-  messages: ProjectMessage[]
-  hasMore: boolean
-  loading: boolean
-  loadingEarlier: boolean
-  loaded: boolean
-  error: string | null
+export type { ProjectMessageFeedState, QuotedRootSnapshot }
+export {
+  mergeProjectMessagePage,
+  mergeProjectMessages,
+  resolveQuotedRootMessage,
 }
 
 type ProjectSubscriptionsState = {
@@ -49,11 +54,9 @@ type ProjectSubscriptionsState = {
 
 export type ProjectMessagesStoreState = {
   feedsByKey: Record<string, ProjectMessageFeedState>
-  subscriptionsBySlug: Record<string, ProjectSubscriptionsState>
+  subscriptionsByKey: Record<ProjectKey, ProjectSubscriptionsState>
   draftsByKey: Record<string, string>
 }
-
-export type QuotedRootSnapshot = NonNullable<ProjectMessage['quotedMessage']>
 
 export const EMPTY_MESSAGE_FEED: ProjectMessageFeedState = {
   messages: [],
@@ -73,7 +76,7 @@ const EMPTY_SUBSCRIPTIONS: ProjectSubscriptionsState = {
 
 const INITIAL_STATE: ProjectMessagesStoreState = {
   feedsByKey: {},
-  subscriptionsBySlug: {},
+  subscriptionsByKey: {},
   draftsByKey: {},
 }
 
@@ -84,7 +87,7 @@ const inflightSubscriptions = new Map<
   string,
   Promise<ProjectSubscriptionSummary[]>
 >()
-const lastPresenceBySlug = new Map<string, string>()
+const lastPresenceByKey = new Map<ProjectKey, string>()
 
 function emit(): void {
   for (const listener of [...listeners]) listener()
@@ -105,131 +108,97 @@ function getBridge(): ProjectsBridge | undefined {
 }
 
 export function projectMessageFeedKey(
-  projectSlug: string,
+  projectKey: ProjectKey,
   target: string,
 ): string {
-  return `${projectSlug}:${target}`
+  return `${projectKey}:${target}`
 }
 
-/**
- * Deduplicates messages by `id` (incoming wins) and keeps chronological order
- * by `timestamp` ascending with deterministic `id` tie-breaking.
- */
-export function mergeProjectMessages(
-  existing: readonly ProjectMessage[],
-  incoming: readonly ProjectMessage[],
-): ProjectMessage[] {
-  if (incoming.length === 0) return existing.slice()
-  const byId = new Map<string, ProjectMessage>()
-  for (const msg of existing) byId.set(msg.id, msg)
-  for (const msg of incoming) byId.set(msg.id, msg)
-  return [...byId.values()].sort(
-    (a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id),
-  )
+function clearProjectMessageEntries(projectKey: ProjectKey): void {
+  lastPresenceByKey.delete(projectKey)
+  setEphemeralHerdrDraftAddress(`project-main:${projectKey}`, null)
+  const prefix = `${projectKey}:`
+  updateState((prev) => {
+    let changed = false
+    const nextFeeds: Record<string, ProjectMessageFeedState> = {}
+    for (const [k, v] of Object.entries(prev.feedsByKey)) {
+      if (k.startsWith(prefix)) changed = true
+      else nextFeeds[k] = v
+    }
+    const nextDrafts: Record<string, string> = {}
+    for (const [k, v] of Object.entries(prev.draftsByKey)) {
+      if (k.startsWith(prefix)) changed = true
+      else nextDrafts[k] = v
+    }
+    const nextSubs = { ...prev.subscriptionsByKey }
+    if (projectKey in nextSubs) {
+      delete nextSubs[projectKey]
+      changed = true
+    }
+    if (!changed) return prev
+    return {
+      feedsByKey: nextFeeds,
+      subscriptionsByKey: nextSubs,
+      draftsByKey: nextDrafts,
+    }
+  })
 }
 
-/**
- * Merges a fetched `listMessages` page into cached feed state without creating
- * unreachable offline reconnect gaps or resurrecting a dead `Load earlier`
- * button after full history was already loaded.
- */
-export function mergeProjectMessagePage(
-  cur: ProjectMessageFeedState,
-  fetched: readonly ProjectMessage[],
-  opts: { isPagination: boolean; hasMore: boolean },
-): { messages: ProjectMessage[]; hasMore: boolean } {
-  if (opts.isPagination) {
-    return {
-      messages: mergeProjectMessages(cur.messages, fetched),
-      hasMore: opts.hasMore,
+export function clearProjectMessagesForHost(hostId: string): void {
+  const hostPrefix = `@${hostId}/`
+  for (const key of [...lastPresenceByKey.keys()]) {
+    if (key.startsWith(hostPrefix)) {
+      lastPresenceByKey.delete(key)
+      setEphemeralHerdrDraftAddress(`project-main:${key}`, null)
     }
   }
-  if (fetched.length === 0) {
-    return {
-      messages: cur.messages.slice(),
-      hasMore: opts.hasMore,
+  updateState((prev) => {
+    let changed = false
+    const nextFeeds: Record<string, ProjectMessageFeedState> = {}
+    for (const [k, v] of Object.entries(prev.feedsByKey)) {
+      if (k.startsWith(hostPrefix)) changed = true
+      else nextFeeds[k] = v
     }
-  }
-  if (!opts.hasMore || cur.messages.length === 0) {
-    const preservedDone = cur.loaded && !cur.hasMore
-    return {
-      messages: mergeProjectMessages(cur.messages, fetched),
-      hasMore: preservedDone ? false : opts.hasMore,
+    const nextDrafts: Record<string, string> = {}
+    for (const [k, v] of Object.entries(prev.draftsByKey)) {
+      if (k.startsWith(hostPrefix)) changed = true
+      else nextDrafts[k] = v
     }
-  }
-  const sortedFetched = mergeProjectMessages([], fetched)
-  const oldestFetched = sortedFetched[0]!
-  const curHasOldest = cur.messages.some((m) => m.id === oldestFetched.id)
-  const hasOlderCached = cur.messages.some(
-    (m) =>
-      m.timestamp < oldestFetched.timestamp ||
-      (m.timestamp === oldestFetched.timestamp && m.id < oldestFetched.id),
-  )
-  if (!hasOlderCached || curHasOldest) {
-    const preservedDone = cur.loaded && !cur.hasMore && curHasOldest
-    return {
-      messages: mergeProjectMessages(cur.messages, sortedFetched),
-      hasMore: !preservedDone,
+    const nextSubs: Record<ProjectKey, ProjectSubscriptionsState> = {}
+    for (const [k, v] of Object.entries(prev.subscriptionsByKey)) {
+      if (k.startsWith(hostPrefix)) changed = true
+      else nextSubs[k] = v
     }
-  }
-  // Older cached prefix does not reach `oldestFetched` while `hasMore === true`
-  // (even if a live event overlapped the fetched tail): drop the disconnected
-  // older prefix so `Load earlier` can bridge the gap cleanly.
-  const liveFromWindow = cur.messages.filter(
-    (m) =>
-      m.timestamp > oldestFetched.timestamp ||
-      (m.timestamp === oldestFetched.timestamp && m.id >= oldestFetched.id),
-  )
-  return {
-    messages: mergeProjectMessages(liveFromWindow, sortedFetched),
-    hasMore: true,
-  }
+    if (!changed) return prev
+    return {
+      feedsByKey: nextFeeds,
+      subscriptionsByKey: nextSubs,
+      draftsByKey: nextDrafts,
+    }
+  })
 }
 
-/**
- * Resolves the verbatim Quoted Root Message for a Thread:
- * - When `thread.rootMessageId` is set, matches ONLY that exact id (embedded
- *   snapshot on a thread message first, then channel message lookup).
- * - Only when `rootMessageId` is absent AND `!hasMore` does it inspect the
- *   leading message (`threadMessages[0]`) as a fallback root quote.
- */
-export function resolveQuotedRootMessage(
-  thread: Pick<ProjectThreadRef, 'id' | 'rootMessageId'>,
-  threadMessages: readonly ProjectMessage[],
-  channelMessages: readonly ProjectMessage[],
-  hasMore = false,
-): QuotedRootSnapshot | null {
-  const rootId = thread.rootMessageId?.trim()
-  if (rootId) {
-    for (const msg of threadMessages) {
-      if (msg.quotedMessage?.id === rootId) return msg.quotedMessage
-    }
-    const root = channelMessages.find((m) => m.id === rootId)
-    if (!root) return null
-    return {
-      id: root.id,
-      authorKind: root.author.kind,
-      content: root.content,
-      timestamp: root.timestamp,
-    }
+export function refreshLoadedProjectMessagesForHost(hostId: string): void {
+  const hostPrefix = `@${hostId}/`
+  const snap = state
+  for (const feedKey of Object.keys(snap.feedsByKey)) {
+    if (!feedKey.startsWith(hostPrefix)) continue
+    const colonIdx = feedKey.indexOf(':')
+    if (colonIdx <= hostPrefix.length) continue
+    const projectKey = feedKey.slice(0, colonIdx)
+    const target = feedKey.slice(colonIdx + 1)
+    if (target) void loadProjectMessages(projectKey, target)
   }
-  if (hasMore || threadMessages.length === 0) return null
-  const first = threadMessages[0]!
-  if (first.quotedMessage) return first.quotedMessage
-  if (!first.quotedMessageId) return null
-  const hit = channelMessages.find((c) => c.id === first.quotedMessageId)
-  if (!hit) return null
-  return {
-    id: hit.id,
-    authorKind: hit.author.kind,
-    content: hit.content,
-    timestamp: hit.timestamp,
+  for (const projectKey of Object.keys(snap.subscriptionsByKey)) {
+    if (!projectKey.startsWith(hostPrefix)) continue
+    void loadProjectSubscriptions(projectKey)
   }
 }
 
 export function applyProjectMessageEvent(event: ProjectsBridgeEvent): void {
   if (event.type === 'project_message_appended') {
-    const key = projectMessageFeedKey(event.projectSlug, event.target)
+    const projectKey = formatProjectKey(event.hostId, event.projectSlug)
+    const key = projectMessageFeedKey(projectKey, event.target)
     updateState((prev) => {
       const cur = prev.feedsByKey[key] ?? EMPTY_MESSAGE_FEED
       return {
@@ -247,11 +216,12 @@ export function applyProjectMessageEvent(event: ProjectsBridgeEvent): void {
   }
 
   if (event.type === 'project_subscriptions_changed') {
+    const projectKey = formatProjectKey(event.hostId, event.projectSlug)
     updateState((prev) => ({
       ...prev,
-      subscriptionsBySlug: {
-        ...prev.subscriptionsBySlug,
-        [event.projectSlug]: {
+      subscriptionsByKey: {
+        ...prev.subscriptionsByKey,
+        [projectKey]: {
           items: [...event.subscriptions],
           loading: false,
           loaded: true,
@@ -263,38 +233,12 @@ export function applyProjectMessageEvent(event: ProjectsBridgeEvent): void {
   }
 
   if (event.type === 'project_deleted') {
-    lastPresenceBySlug.delete(event.slug)
-    setEphemeralHerdrDraftAddress(`project-main:${event.slug}`, null)
-    const prefix = `${event.slug}:`
-    updateState((prev) => {
-      let changed = false
-      const nextFeeds: Record<string, ProjectMessageFeedState> = {}
-      for (const [k, v] of Object.entries(prev.feedsByKey)) {
-        if (k.startsWith(prefix)) changed = true
-        else nextFeeds[k] = v
-      }
-      const nextDrafts: Record<string, string> = {}
-      for (const [k, v] of Object.entries(prev.draftsByKey)) {
-        if (k.startsWith(prefix)) changed = true
-        else nextDrafts[k] = v
-      }
-      const nextSubs = { ...prev.subscriptionsBySlug }
-      if (event.slug in nextSubs) {
-        delete nextSubs[event.slug]
-        changed = true
-      }
-      if (!changed) return prev
-      return {
-        feedsByKey: nextFeeds,
-        subscriptionsBySlug: nextSubs,
-        draftsByKey: nextDrafts,
-      }
-    })
+    clearProjectMessageEntries(formatProjectKey(event.hostId, event.slug))
   }
 }
 
 export async function loadProjectMessages(
-  projectSlug: string,
+  projectKey: ProjectKey,
   target = 'channel',
   opts?: {
     limit?: number
@@ -302,8 +246,13 @@ export async function loadProjectMessages(
     aroundMessageId?: string
   },
 ): Promise<ProjectMessage[]> {
-  if (!projectSlug || !target) return []
-  const key = projectMessageFeedKey(projectSlug, target)
+  if (!projectKey || !target) return []
+  const {
+    hostId,
+    projectSlug,
+    key: normalizedKey,
+  } = splitProjectKey(projectKey)
+  const key = projectMessageFeedKey(normalizedKey, target)
   const bridge = getBridge()
   if (!bridge || typeof bridge.listMessages !== 'function') {
     updateState((prev) => {
@@ -351,6 +300,7 @@ export async function loadProjectMessages(
       const res = await bridge.listMessages({
         projectSlug,
         target,
+        ...(hostId ? { hostId } : {}),
         ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
         ...(opts?.beforeMessageId
           ? { beforeMessageId: opts.beforeMessageId }
@@ -413,7 +363,7 @@ export async function loadProjectMessages(
 }
 
 export async function sendProjectMessageV3(
-  projectSlug: string,
+  projectKey: ProjectKey,
   target: 'channel' | string,
   content: string,
   opts?: {
@@ -425,10 +375,12 @@ export async function sendProjectMessageV3(
   if (!bridge || typeof bridge.sendMessage !== 'function') {
     throw new Error('Projects messaging runtime is unavailable.')
   }
+  const { hostId, projectSlug } = splitProjectKey(projectKey)
   const res = await bridge.sendMessage({
     projectSlug,
     target,
     content,
+    ...(hostId ? { hostId } : {}),
     ...(opts?.quoteMessageId ? { quoteMessageId: opts.quoteMessageId } : {}),
     ...(opts?.attachedOutputs && opts.attachedOutputs.length > 0
       ? { attachedOutputs: opts.attachedOutputs }
@@ -440,42 +392,48 @@ export async function sendProjectMessageV3(
     projectSlug,
     target,
     message: stored,
+    ...(hostId ? { hostId } : {}),
   })
   return stored
 }
 
 export async function loadProjectSubscriptions(
-  projectSlug: string,
+  projectKey: ProjectKey,
   threadId?: string,
 ): Promise<ProjectSubscriptionSummary[]> {
-  if (!projectSlug) return []
+  if (!projectKey) return []
+  const {
+    hostId,
+    projectSlug,
+    key: normalizedKey,
+  } = splitProjectKey(projectKey)
   const bridge = getBridge()
   if (!bridge || typeof bridge.listSubscriptions !== 'function') {
     updateState((prev) => {
-      const cur = prev.subscriptionsBySlug[projectSlug] ?? EMPTY_SUBSCRIPTIONS
+      const cur = prev.subscriptionsByKey[normalizedKey] ?? EMPTY_SUBSCRIPTIONS
       if (cur.loaded && !cur.loading) return prev
       return {
         ...prev,
-        subscriptionsBySlug: {
-          ...prev.subscriptionsBySlug,
-          [projectSlug]: { ...cur, loading: false, loaded: true },
+        subscriptionsByKey: {
+          ...prev.subscriptionsByKey,
+          [normalizedKey]: { ...cur, loading: false, loaded: true },
         },
       }
     })
-    return state.subscriptionsBySlug[projectSlug]?.items ?? []
+    return state.subscriptionsByKey[normalizedKey]?.items ?? []
   }
 
-  const reqKey = `${projectSlug}:${threadId ?? '*'}`
+  const reqKey = `${normalizedKey}:${threadId ?? '*'}`
   const existing = inflightSubscriptions.get(reqKey)
   if (existing) return existing
 
   updateState((prev) => {
-    const cur = prev.subscriptionsBySlug[projectSlug] ?? EMPTY_SUBSCRIPTIONS
+    const cur = prev.subscriptionsByKey[normalizedKey] ?? EMPTY_SUBSCRIPTIONS
     return {
       ...prev,
-      subscriptionsBySlug: {
-        ...prev.subscriptionsBySlug,
-        [projectSlug]: { ...cur, loading: true, error: null },
+      subscriptionsByKey: {
+        ...prev.subscriptionsByKey,
+        [normalizedKey]: { ...cur, loading: true, error: null },
       },
     }
   })
@@ -484,21 +442,23 @@ export async function loadProjectSubscriptions(
     try {
       const res = await bridge.listSubscriptions({
         projectSlug,
+        ...(hostId ? { hostId } : {}),
         ...(threadId ? { threadId } : {}),
       })
       const incoming = Array.isArray(res?.subscriptions)
         ? res.subscriptions
         : []
       updateState((prev) => {
-        const cur = prev.subscriptionsBySlug[projectSlug] ?? EMPTY_SUBSCRIPTIONS
+        const cur =
+          prev.subscriptionsByKey[normalizedKey] ?? EMPTY_SUBSCRIPTIONS
         const items = threadId
           ? [...cur.items.filter((s) => s.threadId !== threadId), ...incoming]
           : incoming
         return {
           ...prev,
-          subscriptionsBySlug: {
-            ...prev.subscriptionsBySlug,
-            [projectSlug]: {
+          subscriptionsByKey: {
+            ...prev.subscriptionsByKey,
+            [normalizedKey]: {
               items,
               loading: false,
               loaded: true,
@@ -507,16 +467,17 @@ export async function loadProjectSubscriptions(
           },
         }
       })
-      return state.subscriptionsBySlug[projectSlug]?.items ?? incoming
+      return state.subscriptionsByKey[normalizedKey]?.items ?? incoming
     } catch (cause) {
       const msg = errorMessage(cause)
       updateState((prev) => {
-        const cur = prev.subscriptionsBySlug[projectSlug] ?? EMPTY_SUBSCRIPTIONS
+        const cur =
+          prev.subscriptionsByKey[normalizedKey] ?? EMPTY_SUBSCRIPTIONS
         return {
           ...prev,
-          subscriptionsBySlug: {
-            ...prev.subscriptionsBySlug,
-            [projectSlug]: {
+          subscriptionsByKey: {
+            ...prev.subscriptionsByKey,
+            [normalizedKey]: {
               ...cur,
               loading: false,
               loaded: true,
@@ -525,7 +486,7 @@ export async function loadProjectSubscriptions(
           },
         }
       })
-      return state.subscriptionsBySlug[projectSlug]?.items ?? []
+      return state.subscriptionsByKey[normalizedKey]?.items ?? []
     } finally {
       inflightSubscriptions.delete(reqKey)
     }
@@ -536,7 +497,7 @@ export async function loadProjectSubscriptions(
 }
 
 export function reportProjectPresenceView(
-  projectSlug: string,
+  projectKey: ProjectKey,
   input: {
     view: ProjectPresenceView
     threadId?: string | null
@@ -544,22 +505,32 @@ export function reportProjectPresenceView(
   },
   opts?: { force?: boolean },
 ): void {
-  if (!projectSlug) return
+  if (!projectKey) return
   const bridge = getBridge()
   if (!bridge || typeof bridge.setPresenceView !== 'function') return
+  const {
+    hostId,
+    projectSlug,
+    key: normalizedKey,
+  } = splitProjectKey(projectKey)
   const key = `${input.view}|${input.threadId ?? ''}|${input.hasMainDraft ?? ''}`
-  if (!opts?.force && lastPresenceBySlug.get(projectSlug) === key) return
-  lastPresenceBySlug.set(projectSlug, key)
+  if (!opts?.force && lastPresenceByKey.get(normalizedKey) === key) return
+  lastPresenceByKey.set(normalizedKey, key)
   void bridge
     .setPresenceView({
       projectSlug,
+      ...(hostId ? { hostId } : {}),
       view: input.view,
       ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
       ...(input.hasMainDraft !== undefined
         ? { hasMainDraft: input.hasMainDraft }
         : {}),
     })
-    .catch(() => {})
+    .catch(() => {
+      if (lastPresenceByKey.get(normalizedKey) === key) {
+        lastPresenceByKey.delete(normalizedKey)
+      }
+    })
 }
 
 export function getProjectMessageDraft(draftKey: string): string {
@@ -592,17 +563,17 @@ export function setProjectMessageDraft(draftKey: string, text: string): void {
  * authoritative writer to `HerdrClientPresence.setDraftTerminals`.
  */
 export function setProjectMainMessagesDraft(
-  projectSlug: string,
+  projectKey: ProjectKey,
   mainTerminalAddress: string | null | undefined,
   hasDraft: boolean,
 ): void {
   const addr = hasDraft ? mainTerminalAddress?.trim() || null : null
-  setEphemeralHerdrDraftAddress(`project-main:${projectSlug}`, addr)
+  setEphemeralHerdrDraftAddress(`project-main:${projectKey}`, addr)
 }
 
 export function resetProjectMessagesStoreForTest(): void {
   clearEphemeralHerdrDraftAddresses()
-  lastPresenceBySlug.clear()
+  lastPresenceByKey.clear()
   inflightFeeds.clear()
   inflightSubscriptions.clear()
   state = INITIAL_STATE
@@ -620,51 +591,6 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-export function useCachedExternalStore<S, T>(
-  subscribeStore: (listener: () => void) => () => void,
-  getStoreState: () => S,
-  initialState: S,
-  selector: (snap: S) => T,
-  isEqual: (a: T, b: T) => boolean = shallowEqual,
-): T {
-  const cacheRef = useRef<{
-    hasValue: boolean
-    snap: S
-    selector: (snap: S) => T
-    isEqual: (a: T, b: T) => boolean
-    value: T
-  }>({
-    hasValue: false,
-    snap: initialState,
-    selector,
-    isEqual,
-    value: undefined as T,
-  })
-  const getSnap = () => {
-    const nextSnap = getStoreState()
-    const cache = cacheRef.current
-    if (
-      cache.hasValue &&
-      cache.snap === nextSnap &&
-      cache.selector === selector &&
-      cache.isEqual === isEqual
-    ) {
-      return cache.value
-    }
-    const nextValue = selector(nextSnap)
-    cache.snap = nextSnap
-    cache.selector = selector
-    cache.isEqual = isEqual
-    if (cache.hasValue && isEqual(cache.value, nextValue)) {
-      return cache.value
-    }
-    cache.value = nextValue
-    cache.hasValue = true
-    return nextValue
-  }
-  return useSyncExternalStore(subscribeStore, getSnap, getSnap)
-}
-
 export function useProjectMessagesSelector<T>(
   selector: (snap: ProjectMessagesStoreState) => T,
   isEqual: (a: T, b: T) => boolean = shallowEqual,
@@ -680,13 +606,13 @@ export function useProjectMessagesSelector<T>(
 
 /** Shared hydration + state hook for Thread Message Log in Drilldown and Fullscreen. */
 export function useProjectThreadMessages(
-  projectSlug: string,
+  projectKey: ProjectKey,
   thread: Pick<ProjectThreadRef, 'id' | 'rootMessageId'> | null,
   active = true,
 ) {
   const threadId = thread?.id ?? ''
-  const threadFeedKey = projectMessageFeedKey(projectSlug, threadId)
-  const channelFeedKey = projectMessageFeedKey(projectSlug, 'channel')
+  const threadFeedKey = projectMessageFeedKey(projectKey, threadId)
+  const channelFeedKey = projectMessageFeedKey(projectKey, 'channel')
 
   const slice = useProjectMessagesSelector((snap) => ({
     threadFeed: threadId
@@ -694,18 +620,18 @@ export function useProjectThreadMessages(
       : EMPTY_MESSAGE_FEED,
     channelMessages:
       snap.feedsByKey[channelFeedKey]?.messages ?? EMPTY_MESSAGE_FEED.messages,
-    subscriptions: snap.subscriptionsBySlug[projectSlug] ?? EMPTY_SUBSCRIPTIONS,
+    subscriptions: snap.subscriptionsByKey[projectKey] ?? EMPTY_SUBSCRIPTIONS,
   }))
 
   useEffect(() => {
     if (!active || !threadId) return
-    void loadProjectMessages(projectSlug, threadId)
+    void loadProjectMessages(projectKey, threadId)
     if (!slice.subscriptions.loaded && !slice.subscriptions.loading) {
-      void loadProjectSubscriptions(projectSlug)
+      void loadProjectSubscriptions(projectKey)
     }
   }, [
     active,
-    projectSlug,
+    projectKey,
     threadId,
     slice.subscriptions.loaded,
     slice.subscriptions.loading,
@@ -740,22 +666,22 @@ export function useProjectThreadMessages(
   const loadEarlier = useCallback(() => {
     const first = slice.threadFeed.messages[0]
     if (!threadId || !first || slice.threadFeed.loadingEarlier) return
-    void loadProjectMessages(projectSlug, threadId, {
+    void loadProjectMessages(projectKey, threadId, {
       beforeMessageId: first.id,
     })
   }, [
     threadId,
     slice.threadFeed.messages,
     slice.threadFeed.loadingEarlier,
-    projectSlug,
+    projectKey,
   ])
 
   const sendMessage = useCallback(
     async (text: string) => {
       if (!threadId) return
-      await sendProjectMessageV3(projectSlug, threadId, text)
+      await sendProjectMessageV3(projectKey, threadId, text)
     },
-    [projectSlug, threadId],
+    [projectKey, threadId],
   )
 
   return {

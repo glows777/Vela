@@ -15,6 +15,7 @@ import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import type { ProjectRecord } from '../../shared/projects.ts'
+import type { ProjectKey } from '../../shared/remote-hosts.ts'
 import { useI18n } from '../i18n.tsx'
 import { velaFadeSlide, velaMotion } from '../ui/motion.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
@@ -28,6 +29,8 @@ import { projectStyles } from './project-styles.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import {
   loadProjectDetail,
+  projectHostIdOf,
+  projectRecordKey,
   shallowEqual,
   useProjectsSelector,
 } from './projects-store.ts'
@@ -48,12 +51,12 @@ export function ProjectSettingsV2Dialog({
   onClose,
   onProjectRemoved,
 }: {
-  slug: string | null
+  slug: ProjectKey | null
   initialTab?: ProjectSettingsV2Tab
   herdrSnapshot?: HerdrSnapshot
   isMac: boolean
   onClose: () => void
-  onProjectRemoved: (slug: string) => void
+  onProjectRemoved: (projectKey: ProjectKey) => void
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
@@ -68,7 +71,7 @@ export function ProjectSettingsV2Dialog({
   const slice = useProjectsSelector(
     (snap) => ({
       projects: snap.projects,
-      detail: slug ? snap.detailsBySlug[slug] : undefined,
+      detail: slug ? snap.detailsByKey[slug] : undefined,
     }),
     shallowEqual,
   )
@@ -108,7 +111,7 @@ export function ProjectSettingsV2Dialog({
 
   const liveProject = slug
     ? (slice.detail?.project ??
-      slice.projects.find((item) => item.slug === slug) ??
+      slice.projects.find((item) => projectRecordKey(item) === slug) ??
       null)
     : null
   const livePayload = useMemo(
@@ -128,6 +131,7 @@ export function ProjectSettingsV2Dialog({
     contentRef,
   } = useRetainedDialogPresence(livePayload)
   const project = activePayload?.project ?? null
+  const projectKey = project ? projectRecordKey(project) : ''
   const activeDetail = activePayload?.detail
   const threads = activeDetail?.threads ?? []
   const p2pGrants = activeDetail?.p2pGrants ?? []
@@ -141,7 +145,12 @@ export function ProjectSettingsV2Dialog({
 
   const projectNameBySlug = useMemo(() => {
     const map = new Map<string, string>()
-    for (const p of slice.projects) map.set(p.slug, p.name)
+    const ownerHost = project ? projectHostIdOf(project) : null
+    for (const p of slice.projects) {
+      if (!ownerHost || projectHostIdOf(p) === ownerHost) {
+        map.set(p.slug, p.name)
+      }
+    }
     if (project) map.set(project.slug, project.name)
     return map
   }, [slice.projects, project])
@@ -179,7 +188,7 @@ export function ProjectSettingsV2Dialog({
               aria-label={t('projects.settings.dialogAria', {
                 title: project.name,
               })}
-              data-project-settings-v2={project.slug}
+              data-project-settings-v2={projectKey}
             >
               <LayoutGroup id="project-settings-v2-nav">
                 <nav
@@ -269,20 +278,20 @@ export function ProjectSettingsV2Dialog({
                     <div className={styles.settingsContent}>
                       {tab === 'general' ? (
                         <ProjectSettingsGeneralTab
-                          key={project.slug}
+                          key={projectKey}
                           project={project}
                           p2pGrants={p2pGrants}
                           projectNameBySlug={projectNameBySlug}
                           herdrSnapshot={herdrSnapshot}
                           onRequestDelete={() => setDeleteTarget(project)}
-                          onArchived={(archivedSlug) => {
+                          onArchived={(archivedKey) => {
                             onClose()
-                            onProjectRemoved(archivedSlug)
+                            onProjectRemoved(archivedKey)
                           }}
                         />
                       ) : (
                         <ProjectSettingsReposTab
-                          key={project.slug}
+                          key={projectKey}
                           project={project}
                           machines={herdrSnapshot?.machines}
                         />

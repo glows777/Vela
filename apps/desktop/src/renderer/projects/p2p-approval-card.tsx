@@ -22,11 +22,13 @@ export function P2PApprovalCard({
   request,
   fromName,
   toName,
+  hostBadge,
   onResolve,
 }: {
   request: P2PApprovalRequest
   fromName?: string
   toName?: string
+  hostBadge?: string
   onResolve: (
     approvalId: string,
     decision: P2PApprovalDecision,
@@ -80,6 +82,11 @@ export function P2PApprovalCard({
         <span className={styles.p2pRoute}>
           {sourceLabel} → {targetLabel}
         </span>
+        {hostBadge ? (
+          <span className={styles.p2pRoute} data-home-host-badge={hostBadge}>
+            {hostBadge}
+          </span>
+        ) : null}
       </header>
 
       <div className={styles.p2pPreview}>{request.body}</div>

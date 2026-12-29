@@ -29,6 +29,7 @@ import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
 import {
   ResizableRightDrawer,
   useResizableRightDrawer,
@@ -40,6 +41,7 @@ import type { OverviewDecisionProps } from './overview-pending-decisions.tsx'
 import { OverviewThreadsTab } from './overview-threads.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
+import { projectRecordKey } from './projects-store.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 import { ThreadDrilldown } from './thread-drilldown.tsx'
 
@@ -141,6 +143,7 @@ export type OverviewTabId = 'threads' | 'library' | 'routines'
 
 export function OverviewCard({
   project,
+  isRemoteOffline = false,
   open,
   activeTab,
   onTabChange,
@@ -168,6 +171,7 @@ export function OverviewCard({
   onResolveP2P,
 }: OverviewDecisionProps & {
   project: ProjectRecord
+  isRemoteOffline?: boolean
   open: boolean
   activeTab: OverviewTabId
   onTabChange: (tab: OverviewTabId) => void
@@ -189,6 +193,8 @@ export function OverviewCard({
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
+  const projectKey = projectRecordKey(project)
+  const isRemote = !isLocalProjectHostId(project.hostId)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [cleanupTargetThreadId, setCleanupTargetThreadId] = useState<
@@ -200,23 +206,23 @@ export function OverviewCard({
     tab: OverviewTabId
     threadId: string | null
   }>({
-    slug: project.slug,
+    slug: projectKey,
     open,
     tab: activeTab,
     threadId: activeThreadId,
   })
 
   useEffect(() => {
-    void project.slug
+    void projectKey
     if (!open || activeThreadId) {
       setCleanupTargetThreadId(null)
     }
-  }, [project.slug, open, activeThreadId])
+  }, [projectKey, open, activeThreadId])
 
   useEffect(() => {
-    void project.slug
+    void projectKey
     setCleanupTargetThreadId(null)
-  }, [project.slug])
+  }, [projectKey])
 
   const drawerResize = useResizableRightDrawer({
     containerRef: shellRef,
@@ -247,7 +253,7 @@ export function OverviewCard({
       : null
 
   const prevState = prevStateRef.current
-  const sameOpenProject = prevState.slug === project.slug && prevState.open
+  const sameOpenProject = prevState.slug === projectKey && prevState.open
   const shouldAnimateDrillSwap =
     !reduced &&
     open &&
@@ -263,12 +269,12 @@ export function OverviewCard({
 
   useEffect(() => {
     prevStateRef.current = {
-      slug: project.slug,
+      slug: projectKey,
       open,
       tab: activeTab,
       threadId: activeThread?.id ?? null,
     }
-  }, [project.slug, open, activeTab, activeThread?.id])
+  }, [projectKey, open, activeTab, activeThread?.id])
 
   return (
     <>
@@ -334,7 +340,9 @@ export function OverviewCard({
                 {activeThread ? (
                   <ThreadDrilldown
                     key={activeThread.id}
-                    projectSlug={project.slug}
+                    projectSlug={projectKey}
+                    isRemoteProject={isRemote}
+                    isRemoteOffline={isRemoteOffline}
                     thread={activeThread}
                     terminal={terminalsByAddress.get(
                       activeThread.terminalAddress,
@@ -351,7 +359,7 @@ export function OverviewCard({
                 ) : (
                   <>
                     <header className={styles.rightHead}>
-                      <LayoutGroup id={`overview-tabs-${project.slug}`}>
+                      <LayoutGroup id={`overview-tabs-${projectKey}`}>
                         <div
                           className={styles.rightTabs}
                           role="tablist"
@@ -422,6 +430,7 @@ export function OverviewCard({
                             <button
                               type="button"
                               className={styles.iconBtn}
+                              disabled={isRemoteOffline}
                               aria-label={t(
                                 'projects.v2.threads.newThreadAria',
                               )}
@@ -472,8 +481,11 @@ export function OverviewCard({
                             searchQuery={searchQuery}
                             onSearchQueryChange={setSearchQuery}
                             onOpenThread={onSelectThread}
-                            onCleanupWorktree={(thread) =>
-                              setCleanupTargetThreadId(thread.id)
+                            onCleanupWorktree={
+                              isRemote
+                                ? undefined
+                                : (thread) =>
+                                    setCleanupTargetThreadId(thread.id)
                             }
                             onStartProposalItem={onStartProposalItem}
                             onDismissProposalItem={onDismissProposalItem}
@@ -515,8 +527,8 @@ export function OverviewCard({
         ) : null}
       </AnimatePresence>
       <ProjectThreadWorktreeCleanupDialog
-        projectSlug={project.slug}
-        thread={cleanupTargetThread}
+        projectSlug={projectKey}
+        thread={isRemote ? null : cleanupTargetThread}
         onClose={() => setCleanupTargetThreadId(null)}
       />
     </>

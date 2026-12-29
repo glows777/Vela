@@ -229,18 +229,14 @@ export function App({ resume }: { resume?: Resume }) {
   const openCheckoutPr = useCallback(() => {
     setCreatingFastAgent(false)
     setCreatingAgent(false)
-    const activeProject =
-      view.name === 'project-v2'
-        ? projectsV2.projects.find((item) => item.slug === view.slug)
-        : undefined
-    const primaryRepo = activeProject?.repos[0]
+    const primaryRepo = projectsV2.primaryLocalRepoForView(view)
     setPrCheckoutPrefill(
       primaryRepo
         ? { machine: primaryRepo.machine ?? null, cwd: primaryRepo.path }
         : undefined,
     )
     setCheckingOutPr(true)
-  }, [view, projectsV2.projects])
+  }, [view, projectsV2.primaryLocalRepoForView])
 
   const handleLaunchHerdrAgent = useCallback(
     async (
@@ -500,6 +496,7 @@ export function App({ resume }: { resume?: Resume }) {
           onLaunchHerdrAgent={handleLaunchHerdrAgent}
           onOpenProjectV2={projectsV2.openProjectV2}
           onOpenProjectV2Settings={projectsV2.openV2Settings}
+          onOpenRemoteHostsSettings={() => settingsNav.openSection('devices')}
           projectV2InitialThreadRequest={projectsV2.initialThreadRequestForView(
             view,
           )}

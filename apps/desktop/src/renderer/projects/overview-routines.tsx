@@ -8,6 +8,7 @@
 import { Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ProjectRecord, ProjectRoutine } from '../../shared/projects.ts'
+import { formatProjectKey } from '../../shared/remote-hosts.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
@@ -25,7 +26,7 @@ import {
   runProjectRoutineNow,
   toggleProjectRoutineEnabled,
 } from './projects-resources-actions.ts'
-import { getProjectsBridge } from './projects-store.ts'
+import { getProjectsBridge, projectRecordKey } from './projects-store.ts'
 
 export function ProjectRoutineCard({
   projectSlug,
@@ -166,6 +167,7 @@ export function ProjectRoutineCard({
 
 export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
   const { t } = useI18n()
+  const projectKey = projectRecordKey(project)
   const [routines, setRoutines] = useState<ProjectRoutine[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -176,14 +178,14 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
   const load = useCallback(async () => {
     setError(null)
     try {
-      const res = await listProjectRoutines(project.slug)
+      const res = await listProjectRoutines(projectKey)
       setRoutines(res.routines)
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
       setLoading(false)
     }
-  }, [project.slug])
+  }, [projectKey])
 
   useEffect(() => {
     setLoading(true)
@@ -194,11 +196,14 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
     const bridge = getProjectsBridge()
     if (!bridge) return
     return bridge.onEvent((ev) => {
-      if (ev.type === 'routine_run' && ev.record.projectSlug === project.slug) {
+      if (
+        ev.type === 'routine_run' &&
+        formatProjectKey(ev.hostId, ev.record.projectSlug) === projectKey
+      ) {
         void load()
       }
     })
-  }, [project.slug, load])
+  }, [projectKey, load])
 
   const handleToggle = async (routine: ProjectRoutine, enabled: boolean) => {
     setError(null)
@@ -208,7 +213,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
       ),
     )
     try {
-      await toggleProjectRoutineEnabled(project.slug, routine, enabled)
+      await toggleProjectRoutineEnabled(projectKey, routine, enabled)
     } catch (cause) {
       setError(errorMessage(cause))
       void load()
@@ -220,7 +225,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
     setRunningId(routine.id)
     setError(null)
     try {
-      await runProjectRoutineNow(project.slug, routine.id)
+      await runProjectRoutineNow(projectKey, routine.id)
       await load()
     } catch (cause) {
       setError(errorMessage(cause))
@@ -232,7 +237,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
   const handleDelete = async (routine: ProjectRoutine) => {
     setError(null)
     try {
-      await deleteProjectRoutine(project.slug, routine.id)
+      await deleteProjectRoutine(projectKey, routine.id)
       setRoutines((prev) => prev.filter((item) => item.id !== routine.id))
     } catch (cause) {
       setError(errorMessage(cause))
@@ -242,7 +247,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
   return (
     <div
       className={projectStyles.rightBody}
-      data-overview-routines={project.slug}
+      data-overview-routines={projectKey}
     >
       <div className={styles.routinesHead}>
         <span className={styles.routinesLabel}>
@@ -284,7 +289,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
           {routines.map((routine) => (
             <ProjectRoutineCard
               key={routine.id}
-              projectSlug={project.slug}
+              projectSlug={projectKey}
               routine={routine}
               hasRepos={project.repos.length > 0}
               running={runningId === routine.id}
@@ -303,10 +308,8 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
       <ProjectRoutineDialog
         open={dialogOpen}
         project={project}
-        projectSlug={project.slug}
-        editing={
-          editing ? { projectSlug: project.slug, routine: editing } : null
-        }
+        projectSlug={projectKey}
+        editing={editing ? { projectSlug: projectKey, routine: editing } : null}
         onOpenChange={(next) => {
           setDialogOpen(next)
           if (!next) setEditing(null)

@@ -368,10 +368,15 @@ export function LibraryPreviewDialog({
                     aria-hidden="true"
                   />
                   <p className="m-0 max-w-[420px] text-[13px] text-muted">
-                    {t('projects.v2.library.binaryDesc', {
-                      mime: loaded.mimeType,
-                      size: formatLibraryBytes(loaded.totalBytes),
-                    })}
+                    {t(
+                      onReveal
+                        ? 'projects.v2.library.binaryDesc'
+                        : 'projects.v2.library.binaryDescRemote',
+                      {
+                        mime: loaded.mimeType,
+                        size: formatLibraryBytes(loaded.totalBytes),
+                      },
+                    )}
                   </p>
                   {onReveal ? (
                     <button

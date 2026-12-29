@@ -267,7 +267,7 @@ describe('Projects v3 message & subscription store', () => {
 
     await loadProjectSubscriptions('vela-core')
     expect(
-      getProjectMessagesSnapshot().subscriptionsBySlug['vela-core']?.items.map(
+      getProjectMessagesSnapshot().subscriptionsByKey['vela-core']?.items.map(
         (s) => s.id,
       ),
     ).toEqual(['sub_pr_1'])
@@ -278,14 +278,14 @@ describe('Projects v3 message & subscription store', () => {
       subscriptions: [subPr, subUrl],
     })
     expect(
-      getProjectMessagesSnapshot().subscriptionsBySlug['vela-core']?.items.map(
+      getProjectMessagesSnapshot().subscriptionsByKey['vela-core']?.items.map(
         (s) => s.id,
       ),
     ).toEqual(['sub_pr_1', 'sub_url_1'])
 
     applyProjectsBridgeEvent({ type: 'project_deleted', slug: 'vela-core' })
     expect(
-      getProjectMessagesSnapshot().subscriptionsBySlug['vela-core'],
+      getProjectMessagesSnapshot().subscriptionsByKey['vela-core'],
     ).toBeUndefined()
   })
 

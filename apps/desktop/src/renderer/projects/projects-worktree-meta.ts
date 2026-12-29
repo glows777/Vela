@@ -81,6 +81,7 @@ export async function inspectProjectWorktreesForDelete(
 export function useProjectThreadsWorktreeMeta(
   threads: readonly ProjectThreadRef[],
   herdrSnapshot?: HerdrSnapshot,
+  isRemoteProject = false,
 ): ReadonlyMap<string, ProjectThreadWorktreeMeta> {
   const [metaById, setMetaById] = useState<
     ReadonlyMap<string, ProjectThreadWorktreeMeta>
@@ -99,6 +100,12 @@ export function useProjectThreadsWorktreeMeta(
 
   useEffect(() => {
     void targetKey
+    // Remote host project worktrees live on the remote host's filesystem,
+    // never on local `herdr.inspectWorktree`.
+    if (isRemoteProject) {
+      setMetaById((prev) => (prev.size === 0 ? prev : new Map()))
+      return
+    }
     if (!connected || threads.length === 0) return
     const bridge = getHerdrBridge()
     const inspectWorktree = bridge?.inspectWorktree
@@ -169,7 +176,7 @@ export function useProjectThreadsWorktreeMeta(
     return () => {
       cancelled = true
     }
-  }, [connected, targetKey, threads])
+  }, [connected, targetKey, threads, isRemoteProject])
 
   return metaById
 }

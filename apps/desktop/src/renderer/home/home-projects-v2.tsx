@@ -1,27 +1,32 @@
 /**
- * Single-core Projects v2 aggregation & UI pieces for Global `Home`:
- * - Aggregates all Projects v2 `Waiting on you` threads across all projects
- * - Renders pending 3-button `<P2PApprovalCard />` items inline in `Needs you`
- * - Exposes active Projects v2 threads for `Active & recent`
- * - Provides Project v2 composer targets & send/launch wiring alongside Herdr Worktree quick-launch
+ * Single-core multi-host Projects v2/v3 aggregation & UI pieces for Global `Home`:
+ * - Aggregates `Waiting on you` threads, pending `Proposals`, and pending
+ *   `P2P` approvals across local + all connected remote hosts (keyed by
+ *   composite `ProjectKey`)
+ * - Displays quiet monospace host badges on remote host cards
+ * - Clicking any remote card jumps straight to `@<hostId>/<slug>` (+ `threadId`)
+ * - Exposes active Projects threads for `Active & recent` and composer targets
  */
 
-import { Folder } from 'lucide-react'
+import { Folder, MessageSquare } from 'lucide-react'
 import { useMemo } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   P2PApprovalDecision,
   P2PApprovalRequest,
   ProjectRecord,
+  ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadStatus,
 } from '../../shared/projects.ts'
-import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import {
-  formatApprovalAge,
-  formatFullTime,
-  formatShortTime,
-} from '../format.ts'
+  formatProjectKey,
+  isLocalProjectHostId,
+  type ProjectKey,
+  type RemoteHostSummary,
+} from '../../shared/remote-hosts.ts'
+import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { formatShortTime } from '../format.ts'
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import { useI18n } from '../i18n.tsx'
 import { P2PApprovalCard } from '../projects/p2p-approval-card.tsx'
@@ -30,22 +35,67 @@ import {
   resolveP2PApprovalV2,
 } from '../projects/projects-actions.ts'
 import {
+  projectRecordKey,
   resolveEffectiveThreadStatus,
   shallowEqual,
   useProjectsSelector,
 } from '../projects/projects-store.ts'
-import { HomeRecentRowItem } from './home-feed-rows.tsx'
+import {
+  remoteHostDisplayLabel,
+  useRemoteHostsSelector,
+} from '../projects/remote-hosts-store.ts'
+import { HomeAttentionRow, HomeRecentRowItem } from './home-feed-rows.tsx'
 import { styles } from './home-styles.ts'
 
 export const PROJECT_V2_PICK_PREFIX = 'project-v2:'
 
+const HOME_HOST_BADGE_CLASS =
+  'inline-flex flex-none items-center h-[17px] px-[5px] rounded-[5px] bg-fill-quiet border border-hairline font-mono text-[10.5px] font-medium text-muted'
+
+function renderHostBadge(hostId: string | undefined, hostLabel: string | null) {
+  if (!hostLabel) return undefined
+  return (
+    <span className={HOME_HOST_BADGE_CLASS} data-home-host-badge={hostId}>
+      {hostLabel}
+    </span>
+  )
+}
+
 export type HomeProjectV2ThreadEntry = {
   project: ProjectRecord
+  projectKey: ProjectKey
+  hostLabel: string | null
   thread: ProjectThreadRef
   effectiveStatus: ProjectThreadStatus
   terminal?: HerdrTerminal
   timestampMs: number
   isMain?: boolean
+}
+
+export type HomeProjectV2ProposalEntry = {
+  project: ProjectRecord
+  projectKey: ProjectKey
+  hostLabel: string | null
+  proposal: ProjectThreadProposal
+  pendingCount: number
+}
+
+export type HomeProjectV2P2PEntry = {
+  project: ProjectRecord
+  projectKey: ProjectKey
+  hostLabel: string | null
+  request: P2PApprovalRequest
+}
+
+function isProjectHostActive(
+  project: ProjectRecord,
+  hostsById: ReadonlyMap<string, RemoteHostSummary>,
+): boolean {
+  if (isLocalProjectHostId(project.hostId)) return true
+  const summary = hostsById.get(project.hostId!)
+  // If remoteHosts store has no entry (e.g. direct unit-test seed), allow it;
+  // otherwise aggregate only connected remote hosts in live Home feeds.
+  return !summary || summary.status.state === 'connected'
 }
 
 export function useHomeProjectsV2(
@@ -57,9 +107,13 @@ export function useHomeProjectsV2(
       enabled
         ? {
             projects: snap.projects,
-            detailsBySlug: snap.detailsBySlug,
+            detailsByKey: snap.detailsByKey,
           }
-        : { projects: [], detailsBySlug: {} },
+        : { projects: [], detailsByKey: {} },
+    shallowEqual,
+  )
+  const remoteHosts = useRemoteHostsSelector(
+    (snap) => (enabled ? snap.hosts : []),
     shallowEqual,
   )
 
@@ -69,29 +123,67 @@ export function useHomeProjectsV2(
         projects: [] as ProjectRecord[],
         waitingThreads: [] as HomeProjectV2ThreadEntry[],
         activeThreads: [] as HomeProjectV2ThreadEntry[],
-        pendingP2P: [] as P2PApprovalRequest[],
-        projectNameBySlug: new Map<string, string>(),
+        pendingProposals: [] as HomeProjectV2ProposalEntry[],
+        pendingP2P: [] as HomeProjectV2P2PEntry[],
+        projectNameByKey: new Map<ProjectKey, string>(),
+        remoteHosts: [] as RemoteHostSummary[],
       }
     }
 
+    const hostsById = new Map<string, RemoteHostSummary>(
+      remoteHosts.map((h) => [h.id, h]),
+    )
     const byAddr = new Map<string, HerdrTerminal>()
     for (const term of herdrSnapshot?.terminals ?? []) {
       byAddr.set(term.address, term)
     }
 
-    const projectNameBySlug = new Map<string, string>()
+    const activeProjects = storeSlice.projects.filter((project) =>
+      isProjectHostActive(project, hostsById),
+    )
+    const projectNameByKey = new Map<ProjectKey, string>()
     const waitingThreads: HomeProjectV2ThreadEntry[] = []
     const activeThreads: HomeProjectV2ThreadEntry[] = []
-    const pendingP2PById = new Map<string, P2PApprovalRequest>()
+    const pendingProposals: HomeProjectV2ProposalEntry[] = []
+    const pendingP2PByKey = new Map<string, HomeProjectV2P2PEntry>()
 
-    for (const project of storeSlice.projects) {
-      projectNameBySlug.set(project.slug, project.name)
-      const detail = storeSlice.detailsBySlug[project.slug]
+    for (const project of activeProjects) {
+      const projectKey = projectRecordKey(project)
+      const hostLabel = remoteHostDisplayLabel(
+        project.hostId,
+        project.hostName,
+        remoteHosts,
+      )
+      projectNameByKey.set(projectKey, project.name)
+      const detail = storeSlice.detailsByKey[projectKey]
       if (!detail) continue
 
+      for (const proposal of detail.pendingProposals) {
+        if (proposal.status !== 'pending') continue
+        const pendingCount = proposal.items.filter(
+          (item) => item.status === 'pending',
+        ).length
+        if (pendingCount > 0) {
+          pendingProposals.push({
+            project,
+            projectKey,
+            hostLabel,
+            proposal,
+            pendingCount,
+          })
+        }
+      }
+
       for (const req of detail.pendingP2PApprovals) {
-        if (req.status === 'pending' && !pendingP2PById.has(req.id)) {
-          pendingP2PById.set(req.id, req)
+        if (req.status !== 'pending') continue
+        const dedupeKey = `${project.hostId ?? 'local'}:${req.id}`
+        if (!pendingP2PByKey.has(dedupeKey)) {
+          pendingP2PByKey.set(dedupeKey, {
+            project,
+            projectKey,
+            hostLabel,
+            request: req,
+          })
         }
       }
 
@@ -104,6 +196,8 @@ export function useHomeProjectsV2(
           terminal?.status_ms ?? thread.updatedAt ?? thread.createdAt
         const entry: HomeProjectV2ThreadEntry = {
           project,
+          projectKey,
+          hostLabel,
           thread,
           effectiveStatus,
           terminal,
@@ -141,6 +235,8 @@ export function useHomeProjectsV2(
             }
             const mainEntry: HomeProjectV2ThreadEntry = {
               project,
+              projectKey,
+              hostLabel,
               thread: mainRef,
               effectiveStatus: mainRef.status,
               terminal: mainTerm,
@@ -156,21 +252,25 @@ export function useHomeProjectsV2(
 
     waitingThreads.sort((a, b) => b.timestampMs - a.timestampMs)
     activeThreads.sort((a, b) => b.timestampMs - a.timestampMs)
-    const pendingP2P = [...pendingP2PById.values()].sort(
-      (a, b) => b.createdAt - a.createdAt,
+    pendingProposals.sort((a, b) => b.proposal.createdAt - a.proposal.createdAt)
+    const pendingP2P = [...pendingP2PByKey.values()].sort(
+      (a, b) => b.request.createdAt - a.request.createdAt,
     )
 
     return {
-      projects: storeSlice.projects,
+      projects: activeProjects,
       waitingThreads,
       activeThreads,
+      pendingProposals,
       pendingP2P,
-      projectNameBySlug,
+      projectNameByKey,
+      remoteHosts,
     }
   }, [
     enabled,
     storeSlice.projects,
-    storeSlice.detailsBySlug,
+    storeSlice.detailsByKey,
+    remoteHosts,
     herdrSnapshot?.terminals,
   ])
 }
@@ -182,6 +282,7 @@ export async function sendHomeProjectV2Message(
 ): Promise<boolean> {
   const trimmed = text.trim()
   if (!trimmed) return false
+  const projectKey = projectRecordKey(project)
   const mainAddr = project.mainTerminalAddress
   const liveMain = mainAddr
     ? herdrSnapshot?.terminals.find(
@@ -193,119 +294,124 @@ export async function sendHomeProjectV2Message(
     await herdr.send(liveMain.address, trimmed)
     return true
   }
-  await launchProjectMain(project.slug, { initialPrompt: trimmed })
+  await launchProjectMain(projectKey, { initialPrompt: trimmed })
   return true
 }
 
 export function HomeProjectsV2NeedsItems({
   waitingThreads,
+  pendingProposals = [],
   pendingP2P,
-  projectNameBySlug,
+  projectNameByKey,
   onOpenProjectV2,
 }: {
   waitingThreads: readonly HomeProjectV2ThreadEntry[]
-  pendingP2P: readonly P2PApprovalRequest[]
-  projectNameBySlug: ReadonlyMap<string, string>
-  onOpenProjectV2?: (slug: string, threadId?: string) => void
+  pendingProposals?: readonly HomeProjectV2ProposalEntry[]
+  pendingP2P: readonly HomeProjectV2P2PEntry[]
+  projectNameByKey: ReadonlyMap<ProjectKey, string>
+  onOpenProjectV2?: (projectKey: ProjectKey, threadId?: string) => void
 }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
+  const reviewLabel = t('nav.home.approvalActionReview')
 
   const handleResolveP2P = async (
     approvalId: string,
     decision: P2PApprovalDecision,
-    fromSlug: string,
+    projectKey: ProjectKey,
   ) => {
-    await resolveP2PApprovalV2(approvalId, decision, fromSlug)
+    await resolveP2PApprovalV2(approvalId, decision, projectKey)
   }
 
   return (
     <>
-      {pendingP2P.map((req) => (
-        <li
-          key={`p2p:${req.id}`}
-          className={styles.groupItem}
-          data-home-p2p-approval={req.id}
-        >
-          <P2PApprovalCard
-            request={req}
-            fromName={
-              projectNameBySlug.get(req.fromProjectSlug) ?? req.fromProjectSlug
-            }
-            toName={
-              projectNameBySlug.get(req.toProjectSlug) ?? req.toProjectSlug
-            }
-            onResolve={(id, decision) =>
-              handleResolveP2P(id, decision, req.fromProjectSlug)
-            }
+      {pendingP2P.map(({ project, projectKey, hostLabel, request: req }) => {
+        const fromKey = formatProjectKey(project.hostId, req.fromProjectSlug)
+        const toKey = formatProjectKey(project.hostId, req.toProjectSlug)
+        return (
+          <li
+            key={`p2p:${projectKey}:${req.id}`}
+            className={styles.groupItem}
+            data-home-p2p-approval={req.id}
+          >
+            <P2PApprovalCard
+              request={req}
+              fromName={projectNameByKey.get(fromKey) ?? req.fromProjectSlug}
+              toName={projectNameByKey.get(toKey) ?? req.toProjectSlug}
+              hostBadge={hostLabel ?? undefined}
+              onResolve={(id, decision) =>
+                handleResolveP2P(id, decision, fromKey)
+              }
+            />
+          </li>
+        )
+      })}
+
+      {pendingProposals.map(
+        ({ project, projectKey, hostLabel, proposal, pendingCount }) => (
+          <HomeAttentionRow
+            key={`prop:${projectKey}:${proposal.id}`}
+            icon={<MessageSquare size={14} />}
+            title={proposal.summary || t('projects.v2.proposal.heading')}
+            badge={renderHostBadge(project.hostId, hostLabel)}
+            meta={[
+              project.name,
+              t('projects.v2.proposal.pendingCount', { count: pendingCount }),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            timestampMs={proposal.createdAt}
+            actionLabel={reviewLabel}
+            dataAttr={{
+              'data-home-project-v2-proposal': `${projectKey}:${proposal.id}`,
+            }}
+            onClick={() => onOpenProjectV2?.(projectKey)}
           />
-        </li>
-      ))}
+        ),
+      )}
 
       {waitingThreads.map(
-        ({ project, thread, terminal, timestampMs, isMain }) => {
-          const stampIso = timestampMs
-            ? new Date(timestampMs).toISOString()
-            : ''
-          const when = stampIso
-            ? formatApprovalAge(stampIso, undefined, locale)
-            : ''
+        ({
+          project,
+          projectKey,
+          hostLabel,
+          thread,
+          terminal,
+          timestampMs,
+          isMain,
+        }) => {
           const step =
             terminal?.status?.msg?.trim() ||
             t('projects.v2.threads.stepWaiting')
-          const title = isMain
-            ? `${project.name} · ${t('projects.v2.settings.coordinatorTitle')}`
-            : thread.title
-          const meta = [
-            project.name,
-            agentDisplayName(thread.engine),
-            thread.machine ?? t('common.channel.local'),
-            t('projects.v2.threads.groupWaiting'),
-          ]
-            .filter(Boolean)
-            .join(' · ')
           return (
-            <li
-              key={`pv2:${project.slug}:${thread.id}`}
-              className={styles.groupItem}
-            >
-              <button
-                type="button"
-                className={styles.attention}
-                data-home-project-v2-waiting={
-                  isMain
-                    ? `${project.slug}:main`
-                    : `${project.slug}:${thread.id}`
-                }
-                onClick={() =>
-                  onOpenProjectV2?.(
-                    project.slug,
-                    isMain ? undefined : thread.id,
-                  )
-                }
-              >
-                <span className={styles.agentBadge} aria-hidden="true">
-                  <AgentIcon engine={thread.engine} size={15} />
-                </span>
-                <span className={styles.what}>
-                  <span className={styles.attentionTitle}>{title}</span>
-                  <span className={styles.attentionMeta}>
-                    {meta} · {step}
-                  </span>
-                </span>
-                {when ? (
-                  <time
-                    className={styles.time}
-                    dateTime={stampIso}
-                    title={formatFullTime(stampIso, locale)}
-                  >
-                    {when}
-                  </time>
-                ) : null}
-                <span className={styles.go}>
-                  {t('nav.home.approvalActionReview')}
-                </span>
-              </button>
-            </li>
+            <HomeAttentionRow
+              key={`pv2:${projectKey}:${thread.id}`}
+              icon={<AgentIcon engine={thread.engine} size={15} />}
+              title={
+                isMain
+                  ? `${project.name} · ${t('projects.v2.settings.coordinatorTitle')}`
+                  : thread.title
+              }
+              badge={renderHostBadge(project.hostId, hostLabel)}
+              meta={[
+                project.name,
+                agentDisplayName(thread.engine),
+                hostLabel ?? thread.machine ?? t('common.channel.local'),
+                t('projects.v2.threads.groupWaiting'),
+                step,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              timestampMs={timestampMs}
+              actionLabel={reviewLabel}
+              dataAttr={{
+                'data-home-project-v2-waiting': isMain
+                  ? `${projectKey}:main`
+                  : `${projectKey}:${thread.id}`,
+              }}
+              onClick={() =>
+                onOpenProjectV2?.(projectKey, isMain ? undefined : thread.id)
+              }
+            />
           )
         },
       )}
@@ -318,18 +424,31 @@ export function HomeProjectV2RecentRow({
   onOpenProjectV2,
 }: {
   entry: HomeProjectV2ThreadEntry
-  onOpenProjectV2?: (slug: string, threadId?: string) => void
+  onOpenProjectV2?: (projectKey: ProjectKey, threadId?: string) => void
 }) {
   const { locale, t } = useI18n()
-  const { project, thread, effectiveStatus, terminal, timestampMs, isMain } =
-    entry
+  const {
+    project,
+    projectKey,
+    hostLabel,
+    thread,
+    effectiveStatus,
+    terminal,
+    timestampMs,
+    isMain,
+  } = entry
   const stampIso = timestampMs ? new Date(timestampMs).toISOString() : ''
   const when = stampIso ? formatShortTime(stampIso, undefined, locale) : ''
   const statusWord =
     effectiveStatus === 'working'
       ? terminal?.status?.msg?.trim() || t('projects.v2.threads.groupWorking')
       : t('projects.v2.threads.groupReady')
-  const meta = [project.name, agentDisplayName(thread.engine), statusWord]
+  const meta = [
+    project.name,
+    hostLabel,
+    agentDisplayName(thread.engine),
+    statusWord,
+  ]
     .filter(Boolean)
     .join(' · ')
 
@@ -345,10 +464,10 @@ export function HomeProjectV2RecentRow({
       meta={meta}
       when={when}
       dataRecentKey={
-        isMain ? `${project.slug}:main` : `${project.slug}:${thread.id}`
+        isMain ? `${projectKey}:main` : `${projectKey}:${thread.id}`
       }
       onClick={() =>
-        onOpenProjectV2?.(project.slug, isMain ? undefined : thread.id)
+        onOpenProjectV2?.(projectKey, isMain ? undefined : thread.id)
       }
     />
   )
@@ -359,13 +478,21 @@ export function buildProjectV2HomeTargetOptions(
   newProjectValue: string,
   newProjectLabel: string,
   onNewProject?: () => void,
+  remoteHosts?: readonly RemoteHostSummary[],
 ) {
   return [
-    ...projects.map((p) => ({
-      value: `${PROJECT_V2_PICK_PREFIX}${p.slug}`,
-      label: p.name,
-      icon: <Folder size={13} aria-hidden="true" />,
-    })),
+    ...projects.map((p) => {
+      const hostLabel = remoteHostDisplayLabel(
+        p.hostId,
+        p.hostName,
+        remoteHosts,
+      )
+      return {
+        value: `${PROJECT_V2_PICK_PREFIX}${projectRecordKey(p)}`,
+        label: hostLabel ? `${p.name} · ${hostLabel}` : p.name,
+        icon: <Folder size={13} aria-hidden="true" />,
+      }
+    }),
     ...(onNewProject
       ? [{ value: newProjectValue, label: newProjectLabel }]
       : []),

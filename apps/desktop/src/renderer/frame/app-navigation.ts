@@ -7,7 +7,10 @@ import { type DesktopSnapshot, setErrorView } from '../desktop-store.ts'
 import { findCachedArchivedChat } from '../herdr/herdr-archived-cache.ts'
 import { getHerdrSnapshot } from '../herdr/herdr-store.ts'
 import { getLocaleState } from '../i18n.tsx'
-import { getProjectsStoreSnapshot } from '../projects/projects-store.ts'
+import {
+  getProjectsStoreSnapshot,
+  projectRecordKey,
+} from '../projects/projects-store.ts'
 import {
   loadLastView,
   type PersistedViewState,
@@ -73,7 +76,7 @@ function isHistoryEntryValid(entry: HistoryEntry): boolean {
   if (entry.view.name === 'project-v2') {
     const { slug } = entry.view
     return getProjectsStoreSnapshot().projects.some(
-      (item) => item.slug === slug,
+      (item) => projectRecordKey(item) === slug,
     )
   }
   if (entry.view.name === 'agent') {

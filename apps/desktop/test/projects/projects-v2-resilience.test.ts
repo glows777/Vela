@@ -320,7 +320,7 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
 
     const failed = await loadProjectDetail('alpha')
     expect(failed).toBeNull()
-    expect(getProjectsStoreSnapshot().detailErrorsBySlug.alpha).toContain(
+    expect(getProjectsStoreSnapshot().detailErrorsByKey.alpha).toContain(
       'disk read failed for alpha',
     )
 
@@ -340,7 +340,7 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     shouldFail = false
     const loaded = await loadProjectDetail('alpha')
     expect(loaded?.project.slug).toBe('alpha')
-    expect(getProjectsStoreSnapshot().detailErrorsBySlug.alpha).toBeUndefined()
+    expect(getProjectsStoreSnapshot().detailErrorsByKey.alpha).toBeUndefined()
   })
 
   test('p2p_approval_resolved with bilateral grant updates p2pGrants on BOTH cached projects', async () => {
@@ -386,8 +386,8 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     })
 
     const snap = getProjectsStoreSnapshot()
-    expect(snap.detailsBySlug['proj-a']?.p2pGrants).toEqual([grant])
-    expect(snap.detailsBySlug['proj-b']?.p2pGrants).toEqual([grant])
+    expect(snap.detailsByKey['proj-a']?.p2pGrants).toEqual([grant])
+    expect(snap.detailsByKey['proj-b']?.p2pGrants).toEqual([grant])
   })
 
   test('fail-loud guards stay intact in thread-drilldown, sidebar-projects, and use-app-projects-v2', () => {
@@ -507,8 +507,8 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
       ),
       'utf8',
     )
-    expect(dialogsSrc).toContain('[open, fromProject.slug, action.reset]')
-    expect(dialogsSrc).toContain('[open, project.slug, action.reset]')
+    expect(dialogsSrc).toContain('[open, fromProjectKey, action.reset]')
+    expect(dialogsSrc).toContain('[open, projectKey, action.reset]')
     expect(dialogsSrc).not.toContain('[open, otherProjects, action.reset]')
   })
 

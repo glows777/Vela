@@ -15,6 +15,7 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { reconcileHerdrSnapshot } from '../../shared/herdr-snapshot-delta.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { shallowEqual } from '../desktop-store.ts'
 
 export { shallowEqual }
@@ -302,11 +303,12 @@ export function useHerdrChatSnapshot<TPane>(
     () => storeMeta?.tabPanes ?? selectTabPanes(terminal, snapshotProp),
     [storeMeta?.tabPanes, selectTabPanes, terminal, snapshotProp],
   )
-  const herdrAppAvailable =
-    herdrAppAvailableProp ??
-    snapshotProp?.herdrAppAvailable ??
-    storeMeta?.herdrAppAvailable ??
-    false
+  const herdrAppAvailable = isBridgeTerminalAddress(terminal.address)
+    ? false
+    : (herdrAppAvailableProp ??
+      snapshotProp?.herdrAppAvailable ??
+      storeMeta?.herdrAppAvailable ??
+      false)
   const sleepState = snapshot?.sleeping?.[terminal.address]
   const disconnected = sleepState
     ? undefined

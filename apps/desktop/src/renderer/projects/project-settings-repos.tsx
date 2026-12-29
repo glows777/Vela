@@ -15,6 +15,7 @@ import {
   type ProjectRecord,
   type ProjectRepo,
 } from '../../shared/projects.ts'
+import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
@@ -26,6 +27,8 @@ import { vela } from '../vela.ts'
 import { projectStyles } from './project-styles.ts'
 import { updateProjectV2 } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
+import { projectRecordKey } from './projects-store.ts'
+import { remoteHostDisplayLabel } from './remote-hosts-store.ts'
 
 export function ProjectSettingsReposTab({
   project,
@@ -35,6 +38,13 @@ export function ProjectSettingsReposTab({
   machines?: readonly HerdrMachine[]
 }) {
   const { t } = useI18n()
+  const projectKey = projectRecordKey(project)
+  const isRemote = !isLocalProjectHostId(project.hostId)
+  const remoteHostLabel = isRemote
+    ? (remoteHostDisplayLabel(project.hostId, project.hostName) ??
+      project.hostId ??
+      '')
+    : ''
   const [adding, setAdding] = useState(false)
   const [newPath, setNewPath] = useState('')
   const [newMachine, setNewMachine] = useState('__local__')
@@ -47,7 +57,9 @@ export function ProjectSettingsReposTab({
     setSetupScript(project.worktreeSetupScript)
   }, [project.worktreeSetupScript])
 
-  const remoteMachines = machines.filter((m) => Boolean(m.name.trim()))
+  const remoteMachines = isRemote
+    ? []
+    : machines.filter((m) => Boolean(m.name.trim()))
   const hostOptions = [
     { value: '__local__', label: t('projects.v2.newProject.hostLocal') },
     ...remoteMachines.map((m) => ({ value: m.name, label: `ssh · ${m.name}` })),
@@ -59,7 +71,7 @@ export function ProjectSettingsReposTab({
     setError(null)
     setBusy(true)
     try {
-      await updateProjectV2(project.slug, patch)
+      await updateProjectV2(projectKey, patch)
       return true
     } catch (cause) {
       setError(errorMessage(cause))
@@ -70,6 +82,7 @@ export function ProjectSettingsReposTab({
   }
 
   const handleChooseFolder = async () => {
+    if (isRemote) return
     try {
       const picked = await vela.chooseFolder()
       if (picked) {
@@ -87,7 +100,7 @@ export function ProjectSettingsReposTab({
     const nextRepo: ProjectRepo = {
       id: `repo-${Date.now()}`,
       path: cleanPath,
-      machine: newMachine === '__local__' ? null : newMachine,
+      machine: isRemote || newMachine === '__local__' ? null : newMachine,
       defaultBranch: newBranch.trim() || 'main',
     }
     const ok = await savePatch({ repos: [...project.repos, nextRepo] })
@@ -153,17 +166,24 @@ export function ProjectSettingsReposTab({
                 type="text"
                 className="flex-1 min-w-0 h-[34px] px-[11px] rounded-[9px] border border-paper-edge bg-canvas text-ink font-mono text-[12.5px] outline-none focus:border-border-strong"
                 aria-label={t('projects.v2.settings.repoAddPathLabel')}
-                placeholder={t('projects.v2.newProject.repoPathPlaceholder')}
+                placeholder={
+                  isRemote
+                    ? t('projects.v2.newProject.remoteRepoPathPlaceholder', {
+                        host: remoteHostLabel,
+                      })
+                    : t('projects.v2.newProject.repoPathPlaceholder')
+                }
                 value={newPath}
                 spellCheck={false}
                 data-settings-add-repo-path="true"
                 onChange={(e) => setNewPath(e.target.value)}
               />
-              {newMachine === '__local__' ? (
+              {!isRemote && newMachine === '__local__' ? (
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
+                  data-settings-repo-choose-folder="true"
                   onClick={() => void handleChooseFolder()}
                 >
                   {t('nav.newProject.chooseFolder')}
@@ -171,14 +191,16 @@ export function ProjectSettingsReposTab({
               ) : null}
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="w-[160px]">
-                <Select
-                  label={t('projects.v2.newProject.hostAria')}
-                  value={newMachine}
-                  options={hostOptions}
-                  onChange={setNewMachine}
-                />
-              </div>
+              {!isRemote ? (
+                <div className="w-[160px]">
+                  <Select
+                    label={t('projects.v2.newProject.hostAria')}
+                    value={newMachine}
+                    options={hostOptions}
+                    onChange={setNewMachine}
+                  />
+                </div>
+              ) : null}
               <input
                 type="text"
                 className="w-[140px] h-[32px] px-2.5 rounded-[8px] border border-paper-edge bg-canvas text-ink font-mono text-[12px] outline-none focus:border-border-strong"
@@ -248,7 +270,9 @@ export function ProjectSettingsReposTab({
                   <span className={styles.hostPill}>
                     {repo.machine
                       ? `ssh · ${repo.machine}`
-                      : t('projects.v2.settings.repoHostLocal')}
+                      : isRemote
+                        ? remoteHostLabel
+                        : t('projects.v2.settings.repoHostLocal')}
                   </span>
                   <button
                     type="button"

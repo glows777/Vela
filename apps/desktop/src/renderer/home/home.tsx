@@ -28,6 +28,7 @@ import {
   resolveUiSlashSubmission,
   UI_SLASH_COMMAND,
 } from '../intelligent-ui/ui-command.ts'
+import { projectRecordKey } from '../projects/projects-store.ts'
 import { Select } from '../ui/select.tsx'
 import { formatCompactTokens } from '../usage/usage-format.ts'
 import { useUsageTodayTokens } from '../usage/usage-today-store.ts'
@@ -97,6 +98,7 @@ export function Home({
   const totalNeedsCount =
     herdrNeeds.length +
     projectsV2Home.waitingThreads.length +
+    projectsV2Home.pendingProposals.length +
     projectsV2Home.pendingP2P.length
   const [showAllRecent, setShowAllRecent] = useState(false)
   const unifiedRecent = useMemo(() => {
@@ -115,7 +117,7 @@ export function Home({
         }
     const entries: FeedEntry[] = projectsV2Home.activeThreads.map((entry) => ({
       kind: 'project-v2',
-      key: `pv2:${entry.project.slug}:${entry.thread.id}`,
+      key: `pv2:${entry.projectKey}:${entry.thread.id}`,
       timestampMs: entry.timestampMs,
       entry,
     }))
@@ -138,7 +140,7 @@ export function Home({
 
   const fallbackPick = useMemo(() => {
     if (projectsV2Home.projects.length > 0) {
-      return `${PROJECT_V2_PICK_PREFIX}${projectsV2Home.projects[0]!.slug}`
+      return `${PROJECT_V2_PICK_PREFIX}${projectRecordKey(projectsV2Home.projects[0]!)}`
     }
     if (herdrConnected) {
       return HERDR_HOME_TARGETS[0]!.value
@@ -180,13 +182,14 @@ export function Home({
   const projectV2Target = isProjectV2Target
     ? (projectsV2Home.projects.find(
         (item) =>
-          item.slug === effectivePick.slice(PROJECT_V2_PICK_PREFIX.length),
+          projectRecordKey(item) ===
+          effectivePick.slice(PROJECT_V2_PICK_PREFIX.length),
       ) ?? projectsV2Home.projects[0])
     : undefined
   const activePick = isHerdrTarget
     ? effectivePick
     : projectV2Target
-      ? `${PROJECT_V2_PICK_PREFIX}${projectV2Target.slug}`
+      ? `${PROJECT_V2_PICK_PREFIX}${projectRecordKey(projectV2Target)}`
       : ''
   const activePickRef = useRef(activePick)
   activePickRef.current = activePick
@@ -208,6 +211,7 @@ export function Home({
       NEW_PROJECT_PICK,
       t('nav.home.newProjectOption'),
       onNewProject,
+      projectsV2Home.remoteHosts,
     )
     const projectOpts =
       v2Opts.length > 0
@@ -235,7 +239,14 @@ export function Home({
         ? [{ value: NEW_AGENT_PICK, label: t('nav.home.newAgentOption') }]
         : []),
     ]
-  }, [projectsV2Home.projects, onNewProject, herdrConnected, onNewAgent, t])
+  }, [
+    projectsV2Home.projects,
+    projectsV2Home.remoteHosts,
+    onNewProject,
+    herdrConnected,
+    onNewAgent,
+    t,
+  ])
 
   if (!snapshot.ready)
     return (
@@ -385,7 +396,7 @@ export function Home({
                         herdrSnapshot,
                       )
                       if (sent && isCurrent()) {
-                        onOpenProjectV2?.(projectV2Target.slug)
+                        onOpenProjectV2?.(projectRecordKey(projectV2Target))
                       }
                       return sent
                     } catch (cause) {
@@ -468,8 +479,9 @@ export function Home({
               <ul className={styles.needs}>
                 <HomeProjectsV2NeedsItems
                   waitingThreads={projectsV2Home.waitingThreads}
+                  pendingProposals={projectsV2Home.pendingProposals}
                   pendingP2P={projectsV2Home.pendingP2P}
-                  projectNameBySlug={projectsV2Home.projectNameBySlug}
+                  projectNameByKey={projectsV2Home.projectNameByKey}
                   onOpenProjectV2={onOpenProjectV2}
                 />
                 {herdrNeeds.map((terminal) => (

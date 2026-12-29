@@ -198,8 +198,10 @@ export async function openAttachedOutput(
   output: ProjectAttachedOutput,
   options: {
     sourceThreadId?: string
+    isRemote?: boolean
     invalidUrlMessage: string
     invalidPathMessage?: string
+    remoteFileUnavailableMessage?: string
     onOpenArtifact?: (
       output: ProjectAttachedOutput,
       sourceThreadId?: string,
@@ -215,7 +217,7 @@ export async function openAttachedOutput(
       options.onOpenArtifact(output, options.sourceThreadId)
       return null
     }
-    if (isLocalHostFilePath(output.pathOrUrl)) {
+    if (!options.isRemote && isLocalHostFilePath(output.pathOrUrl)) {
       const bridge = getDesktopBridge()
       if (bridge?.revealPath) {
         try {
@@ -226,7 +228,9 @@ export async function openAttachedOutput(
         }
       }
     }
-    return null
+    return options.isRemote
+      ? (options.remoteFileUnavailableMessage ?? badPath)
+      : null
   }
 
   if (output.kind === 'url') {
@@ -251,6 +255,9 @@ export async function openAttachedOutput(
     }
     options.onOpenArtifact(output, options.sourceThreadId)
     return null
+  }
+  if (options.isRemote) {
+    return options.remoteFileUnavailableMessage ?? badPath
   }
   try {
     const bridge = getDesktopBridge()

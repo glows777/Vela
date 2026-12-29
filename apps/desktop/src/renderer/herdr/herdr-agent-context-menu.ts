@@ -8,6 +8,7 @@ import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { HerdrWorktreePrInfo } from '../../shared/herdr-worktree.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import {
   composerDraft,
   hasComposerDraft,
@@ -154,7 +155,8 @@ export async function runHerdrAgentContextMenu({
   const addr = terminal.address
   const isMuted = getHerdrSettingsSnapshot().mutedTerminals.includes(addr)
   const items = buildHerdrAgentContextMenuItems({
-    herdrAppAvailable: snapshot.herdrAppAvailable,
+    herdrAppAvailable:
+      snapshot.herdrAppAvailable && !isBridgeTerminalAddress(addr),
     pinned,
     isMuted,
     canMarkUnread: terminal.turn > 0,

@@ -1,19 +1,14 @@
 /**
- * Client store for Vela Projects v2 (`window.vela.projects`), bridging live
- * `PROJECTS_EVENT` broadcasts, project detail hydration, empty-project Overview
- * auto-collapse/expand state, and effective thread status derivation into React
- * via `useSyncExternalStore`.
+ * Multi-host client store for Vela Projects v2/v3 (`window.vela.projects`),
+ * keyed by composite `ProjectKey` (`<slug>` for local, `@<hostId>/<slug>` for
+ * remote hosts). Bridges live `PROJECTS_EVENT` broadcasts, remote host
+ * reconnect auto-refresh / offline read-only cache retention, per-host refresh
+ * generation coordination, host-scoped refresh error surfacing, and effective
+ * thread status derivation into React via `useSyncExternalStore`.
  */
 
-import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
-  P2PApprovalRequest,
-  P2PGrant,
-  ProjectNotificationEvent,
   ProjectRecord,
-  ProjectThreadProposal,
-  ProjectThreadRef,
-  ProjectThreadStatus,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import type {
@@ -22,70 +17,97 @@ import type {
 } from '../../shared/projects-bridge.ts'
 import {
   isLocalProjectHostId,
-  LOCAL_PROJECT_HOST_ID,
+  type ProjectKey,
+  type RemoteHostId,
+  type RemoteHostSummary,
 } from '../../shared/remote-hosts.ts'
 import { shallowEqual } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import {
-  applyProjectMessageEvent,
-  resetProjectMessagesStoreForTest,
+  projectHostIdOf,
+  projectRecordKey,
+  splitProjectKey,
   useCachedExternalStore,
+} from './project-key-helpers.ts'
+import {
+  applyProjectMessageEvent,
+  clearProjectMessagesForHost,
+  refreshLoadedProjectMessagesForHost,
+  resetProjectMessagesStoreForTest,
 } from './project-messages-store.ts'
+import {
+  computeProjectThreadCounts,
+  INITIAL_PROJECTS_STORE_STATE,
+  normalizeProjectHost,
+  type ProjectDetailState,
+  type ProjectsV2StoreState,
+  pruneKeysFromState,
+  reduceProjectsBridgeEvent,
+  resolveEffectiveThreadStatus,
+  sortProjectsV2,
+  totalProjectsWaitingCount,
+  upsertProjectRecord,
+} from './project-store-reducers.ts'
+import {
+  getRemoteHostsStoreSnapshot,
+  onRemoteHostsChange,
+  resetRemoteHostsStoreForTest,
+  startRemoteHostsStore,
+} from './remote-hosts-store.ts'
 
-export { shallowEqual }
-
-export type ProjectDetailState = {
-  project: ProjectRecord
-  instructions: string
-  activeWork: string
-  threads: ProjectThreadRef[]
-  pendingProposals: ProjectThreadProposal[]
-  pendingP2PApprovals: P2PApprovalRequest[]
-  p2pGrants: P2PGrant[]
-  todosByThreadId: Record<string, ProjectThreadTodoSummary | null>
-  loadedAt: number
-  loading: boolean
-  error: string | null
+export type { ProjectDetailState, ProjectsV2StoreState }
+export {
+  computeProjectThreadCounts,
+  normalizeProjectHost,
+  projectHostIdOf,
+  projectRecordKey,
+  resolveEffectiveThreadStatus,
+  shallowEqual,
+  sortProjectsV2,
+  splitProjectKey,
+  totalProjectsWaitingCount,
 }
 
-export type ProjectsV2StoreState = {
-  available: boolean
-  ready: boolean
-  loading: boolean
-  error: string | null
-  projects: ProjectRecord[]
-  detailsBySlug: Record<string, ProjectDetailState>
-  detailErrorsBySlug: Record<string, string>
-  overviewOpenBySlug: Record<string, boolean>
-  overviewTouchedBySlug: Record<string, boolean>
-  resolvedProposalsById: Record<string, ProjectThreadProposal>
-  resolvedP2PById: Record<string, P2PApprovalRequest>
-  recentNotification: ProjectNotificationEvent | null
-}
-
-const INITIAL_STATE: ProjectsV2StoreState = {
-  available: false,
-  ready: false,
-  loading: false,
-  error: null,
-  projects: [],
-  detailsBySlug: {},
-  detailErrorsBySlug: {},
-  overviewOpenBySlug: {},
-  overviewTouchedBySlug: {},
-  resolvedProposalsById: {},
-  resolvedP2PById: {},
-  recentNotification: null,
-}
-
-let state: ProjectsV2StoreState = INITIAL_STATE
+let state: ProjectsV2StoreState = INITIAL_PROJECTS_STORE_STATE
 let started = false
 let unsubscribeEvent: (() => void) | null = null
+let unsubscribeHosts: (() => void) | null = null
 const listeners = new Set<() => void>()
-const inflightDetails = new Map<string, Promise<ProjectDetailState | null>>()
+const inflightDetails = new Map<
+  ProjectKey,
+  Promise<ProjectDetailState | null>
+>()
+const hostRefreshGen = new Map<RemoteHostId, number>()
 
 function emit(): void {
   for (const listener of [...listeners]) listener()
+}
+
+function getHostGeneration(hostId: RemoteHostId): number {
+  return hostRefreshGen.get(hostId) ?? 0
+}
+
+function bumpHostGeneration(hostId: RemoteHostId): number {
+  const next = getHostGeneration(hostId) + 1
+  hostRefreshGen.set(hostId, next)
+  return next
+}
+
+function isConfiguredRemoteHost(hostId: string | undefined): boolean {
+  if (isLocalProjectHostId(hostId)) return true
+  const hostsSnap = getRemoteHostsStoreSnapshot()
+  if (!hostsSnap.available || !hostsSnap.ready) return true
+  return hostsSnap.hosts.some((item) => item.id === hostId)
+}
+
+function omitHostError(
+  record: Record<RemoteHostId, string>,
+  hostId: RemoteHostId,
+): Record<RemoteHostId, string> {
+  if (!(hostId in record)) return record
+  const next = { ...record }
+  delete next[hostId]
+  return next
 }
 
 export function updateProjectsStoreState(
@@ -106,351 +128,209 @@ export function hasProjectsV2Bridge(): boolean {
   return Boolean(getProjectsBridge())
 }
 
-export function sortProjectsV2(
-  list: readonly ProjectRecord[],
-): ProjectRecord[] {
-  return [...list]
-    .filter((item) => !item.archived)
-    .sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
-      return a.name.localeCompare(b.name)
-    })
-}
-
-function upsertThread(
-  list: readonly ProjectThreadRef[],
-  thread: ProjectThreadRef,
-): ProjectThreadRef[] {
-  const idx = list.findIndex((item) => item.id === thread.id)
-  if (idx < 0) return [thread, ...list]
-  const next = list.slice()
-  next[idx] = thread
-  return next
-}
-
-function upsertProposal(
-  list: readonly ProjectThreadProposal[],
-  proposal: ProjectThreadProposal,
-): ProjectThreadProposal[] {
-  const idx = list.findIndex((item) => item.id === proposal.id)
-  if (proposal.status !== 'pending') {
-    return idx < 0
-      ? list.slice()
-      : list.filter((item) => item.id !== proposal.id)
-  }
-  if (idx < 0) return [...list, proposal]
-  const next = list.slice()
-  next[idx] = proposal
-  return next
-}
-
-function upsertP2PApproval(
-  list: readonly P2PApprovalRequest[],
-  request: P2PApprovalRequest,
-): P2PApprovalRequest[] {
-  const idx = list.findIndex((item) => item.id === request.id)
-  if (request.status !== 'pending') {
-    return idx < 0
-      ? list.slice()
-      : list.filter((item) => item.id !== request.id)
-  }
-  if (idx < 0) return [...list, request]
-  const next = list.slice()
-  next[idx] = request
-  return next
-}
-
 export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
-  // Temporary Slice 2 boundary before Slice 3 migrates store keys to `ProjectKey`.
-  if (!isLocalProjectHostId(event.hostId)) return
-  switch (event.type) {
-    case 'project_created': {
-      const created = event.project
-      updateProjectsStoreState((prev) => ({
-        ...prev,
-        projects: sortProjectsV2([
-          ...prev.projects.filter((p) => p.slug !== created.slug),
-          created,
-        ]),
-        overviewOpenBySlug:
-          prev.overviewOpenBySlug[created.slug] === undefined
-            ? { ...prev.overviewOpenBySlug, [created.slug]: false }
-            : prev.overviewOpenBySlug,
-      }))
-      void loadProjectDetail(created.slug)
-      return
+  if (
+    !isLocalProjectHostId(event.hostId) &&
+    !isConfiguredRemoteHost(event.hostId)
+  ) {
+    return
+  }
+  const reduced = reduceProjectsBridgeEvent(event)
+  if (reduced.forwardMessageEvent) {
+    applyProjectMessageEvent(event)
+  }
+  if (reduced.update) {
+    updateProjectsStoreState(reduced.update)
+  }
+  if (reduced.reloadKeys) {
+    for (const key of reduced.reloadKeys) {
+      void loadProjectDetail(key)
     }
-    case 'project_updated': {
-      const updated = event.project
-      updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[updated.slug]
-        return {
-          ...prev,
-          projects: sortProjectsV2([
-            ...prev.projects.filter((p) => p.slug !== updated.slug),
-            updated,
-          ]),
-          detailsBySlug: cur
-            ? {
-                ...prev.detailsBySlug,
-                [updated.slug]: { ...cur, project: updated },
-              }
-            : prev.detailsBySlug,
-        }
-      })
-      return
+  }
+}
+
+export async function refreshRemoteHostProjects(
+  hostId: RemoteHostId,
+): Promise<ProjectRecord[]> {
+  const bridge = getProjectsBridge()
+  if (!bridge || isLocalProjectHostId(hostId)) return []
+  const gen = bumpHostGeneration(hostId)
+  try {
+    const raw = await bridge.listProjects({ includeArchived: false, hostId })
+    if (getHostGeneration(hostId) !== gen || !isConfiguredRemoteHost(hostId)) {
+      return []
     }
-    case 'project_deleted': {
-      applyProjectMessageEvent(event)
-      updateProjectsStoreState((prev) => {
-        const nextDetails = { ...prev.detailsBySlug }
-        delete nextDetails[event.slug]
-        const nextDetailErrors = { ...prev.detailErrorsBySlug }
-        delete nextDetailErrors[event.slug]
-        const nextOverview = { ...prev.overviewOpenBySlug }
-        delete nextOverview[event.slug]
-        const nextTouched = { ...prev.overviewTouchedBySlug }
-        delete nextTouched[event.slug]
-        return {
-          ...prev,
-          projects: prev.projects.filter((p) => p.slug !== event.slug),
-          detailsBySlug: nextDetails,
-          detailErrorsBySlug: nextDetailErrors,
-          overviewOpenBySlug: nextOverview,
-          overviewTouchedBySlug: nextTouched,
-        }
-      })
-      return
-    }
-    case 'main_launched':
-    case 'main_handed_off': {
-      updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[event.projectSlug]
-        return {
-          ...prev,
-          projects: prev.projects.map((p) =>
-            p.slug === event.projectSlug
-              ? { ...p, mainTerminalAddress: event.terminalAddress }
-              : p,
-          ),
-          detailsBySlug: cur
-            ? {
-                ...prev.detailsBySlug,
-                [event.projectSlug]: {
-                  ...cur,
-                  project: {
-                    ...cur.project,
-                    mainTerminalAddress: event.terminalAddress,
-                  },
-                },
-              }
-            : prev.detailsBySlug,
-        }
-      })
-      void loadProjectDetail(event.projectSlug)
-      return
-    }
-    case 'thread_launched':
-    case 'thread_adopted': {
-      const slug = event.projectSlug
-      updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[slug]
-        return {
-          ...prev,
-          overviewOpenBySlug:
-            prev.overviewOpenBySlug[slug] === true
-              ? prev.overviewOpenBySlug
-              : { ...prev.overviewOpenBySlug, [slug]: true },
-          detailsBySlug: cur
-            ? {
-                ...prev.detailsBySlug,
-                [slug]: {
-                  ...cur,
-                  threads: upsertThread(cur.threads, event.thread),
-                },
-              }
-            : prev.detailsBySlug,
-        }
-      })
-      return
-    }
-    case 'thread_resolved':
-    case 'thread_reopened':
-    case 'thread_worktree_cleaned': {
-      const slug = event.projectSlug
-      updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[slug]
-        if (!cur) return prev
-        return {
-          ...prev,
-          detailsBySlug: {
-            ...prev.detailsBySlug,
-            [slug]: {
-              ...cur,
-              threads: upsertThread(cur.threads, event.thread),
-            },
-          },
-        }
-      })
-      return
-    }
-    case 'proposal_created':
-    case 'proposal_updated': {
-      const proposal = event.proposal
-      const slug = proposal.projectSlug
-      updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[slug]
-        const nextResolved =
-          proposal.status === 'pending'
-            ? prev.resolvedProposalsById
-            : { ...prev.resolvedProposalsById, [proposal.id]: proposal }
-        const shouldAutoOpen =
-          proposal.items.some((item) => item.status === 'started') &&
-          !prev.overviewOpenBySlug[slug]
-        return {
-          ...prev,
-          resolvedProposalsById: nextResolved,
-          overviewOpenBySlug: shouldAutoOpen
-            ? { ...prev.overviewOpenBySlug, [slug]: true }
-            : prev.overviewOpenBySlug,
-          detailsBySlug: cur
-            ? {
-                ...prev.detailsBySlug,
-                [slug]: {
-                  ...cur,
-                  pendingProposals: upsertProposal(
-                    cur.pendingProposals,
-                    proposal,
-                  ),
-                },
-              }
-            : prev.detailsBySlug,
-        }
-      })
-      return
-    }
-    case 'p2p_approval_requested':
-    case 'p2p_approval_resolved': {
-      const req = event.request
-      const fromSlug = req.fromProjectSlug
-      const toSlug = req.toProjectSlug
-      const grant =
-        event.type === 'p2p_approval_resolved' ? event.grant : undefined
-      updateProjectsStoreState((prev) => {
-        const nextResolved =
-          req.status === 'pending'
-            ? prev.resolvedP2PById
-            : { ...prev.resolvedP2PById, [req.id]: req }
-        let nextDetails = prev.detailsBySlug
-        const upsertGrant = (grants: P2PGrant[], nextGrant: P2PGrant) => [
-          ...grants.filter((g) => g.key !== nextGrant.key),
-          nextGrant,
-        ]
-        const fromCur = nextDetails[fromSlug]
-        if (fromCur) {
-          nextDetails = {
-            ...nextDetails,
-            [fromSlug]: {
-              ...fromCur,
-              pendingP2PApprovals: upsertP2PApproval(
-                fromCur.pendingP2PApprovals,
-                req,
-              ),
-              ...(grant
-                ? { p2pGrants: upsertGrant(fromCur.p2pGrants, grant) }
-                : {}),
-            },
-          }
-        }
-        if (grant && toSlug !== fromSlug && nextDetails[toSlug]) {
-          const toCur = nextDetails[toSlug]!
-          nextDetails = {
-            ...nextDetails,
-            [toSlug]: {
-              ...toCur,
-              p2pGrants: upsertGrant(toCur.p2pGrants, grant),
-            },
-          }
-        }
-        return {
-          ...prev,
-          resolvedP2PById: nextResolved,
-          detailsBySlug: nextDetails,
-        }
-      })
-      return
-    }
-    case 'thread_todo_updated': {
-      const { projectSlug, threadId, todo } = event
-      updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[projectSlug]
-        if (!cur) return prev
-        return {
-          ...prev,
-          detailsBySlug: {
-            ...prev.detailsBySlug,
-            [projectSlug]: {
-              ...cur,
-              todosByThreadId: { ...cur.todosByThreadId, [threadId]: todo },
-            },
-          },
-        }
-      })
-      return
-    }
-    case 'reconciled': {
-      for (const slug of event.changedProjectSlugs) {
-        void loadProjectDetail(slug)
+    const hostProjects = sortProjectsV2(
+      (Array.isArray(raw) ? raw : []).map((p) =>
+        normalizeProjectHost(p, hostId),
+      ),
+    )
+    const freshKeys = new Set(hostProjects.map(projectRecordKey))
+    const hostPrefix = `@${hostId}/`
+
+    updateProjectsStoreState((prev) => {
+      const pruned = pruneKeysFromState(
+        prev,
+        (key) => key.startsWith(hostPrefix) && !freshKeys.has(key),
+      )
+      const otherProjects = pruned.projects.filter(
+        (p) => !projectRecordKey(p).startsWith(hostPrefix),
+      )
+      return {
+        ...pruned,
+        available: true,
+        ready: true,
+        hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, hostId),
+        projects: sortProjectsV2([...otherProjects, ...hostProjects]),
       }
-      return
+    })
+
+    await Promise.all(
+      hostProjects.map((p) =>
+        loadProjectDetail(projectRecordKey(p)).catch(() => null),
+      ),
+    )
+    if (getHostGeneration(hostId) === gen && isConfiguredRemoteHost(hostId)) {
+      refreshLoadedProjectMessagesForHost(hostId)
     }
-    case 'project_notification': {
-      updateProjectsStoreState((prev) => ({
-        ...prev,
-        recentNotification: event.notification,
-      }))
-      return
+    return hostProjects
+  } catch (cause) {
+    if (getHostGeneration(hostId) !== gen || !isConfiguredRemoteHost(hostId)) {
+      return []
     }
-    case 'p2p_grants_revoked':
-    case 'approval_resolved':
-    case 'thread_slept':
-    case 'thread_woken': {
-      void loadProjectDetail(event.projectSlug)
-      return
+    const msg = errorMessage(cause)
+    updateProjectsStoreState((prev) => ({
+      ...prev,
+      available: true,
+      ready: true,
+      hostErrorsByHostId: { ...prev.hostErrorsByHostId, [hostId]: msg },
+    }))
+    return []
+  }
+}
+
+function handleRemoteHostsTransition(
+  prevHosts: readonly RemoteHostSummary[],
+  nextHosts: readonly RemoteHostSummary[],
+): void {
+  const prevById = new Map(prevHosts.map((h) => [h.id, h]))
+  const nextById = new Map(nextHosts.map((h) => [h.id, h]))
+
+  // Prune projects & cached state for hosts that were explicitly removed and
+  // advance their generation so any in-flight RPCs cannot resurrect them.
+  for (const prev of prevHosts) {
+    if (!nextById.has(prev.id)) {
+      bumpHostGeneration(prev.id)
+      const hostPrefix = `@${prev.id}/`
+      clearProjectMessagesForHost(prev.id)
+      updateProjectsStoreState((cur) => {
+        const pruned = pruneKeysFromState(cur, (key) =>
+          key.startsWith(hostPrefix),
+        )
+        return {
+          ...pruned,
+          hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, prev.id),
+        }
+      })
     }
-    case 'project_message_appended':
-    case 'project_subscriptions_changed':
-      applyProjectMessageEvent(event)
-      return
-    default:
-      return
+  }
+
+  for (const next of nextHosts) {
+    const prev = prevById.get(next.id)
+    // Refresh projects, details, and loaded messages when a remote host connects/reconnects.
+    if (
+      next.status.state === 'connected' &&
+      prev?.status.state !== 'connected'
+    ) {
+      void refreshRemoteHostProjects(next.id)
+    }
+    // Keep cached hostName labels in sync when a host is renamed.
+    if (prev && prev.name !== next.name) {
+      const hostPrefix = `@${next.id}/`
+      updateProjectsStoreState((cur) => {
+        let changed = false
+        const projects = cur.projects.map((p) => {
+          if (!projectRecordKey(p).startsWith(hostPrefix)) return p
+          changed = true
+          return { ...p, hostName: next.name }
+        })
+        const detailsByKey = { ...cur.detailsByKey }
+        for (const [k, detail] of Object.entries(detailsByKey)) {
+          if (!k.startsWith(hostPrefix)) continue
+          changed = true
+          detailsByKey[k] = {
+            ...detail,
+            project: { ...detail.project, hostName: next.name },
+          }
+        }
+        return changed ? { ...cur, projects, detailsByKey } : cur
+      })
+    }
   }
 }
 
 export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   const bridge = getProjectsBridge()
   if (!bridge) return []
+  const startHostGens = new Map(hostRefreshGen)
+  const hostsAtStart = getRemoteHostsStoreSnapshot().hosts
+  for (const h of hostsAtStart) {
+    if (!startHostGens.has(h.id)) startHostGens.set(h.id, 0)
+  }
+
   updateProjectsStoreState((prev) => ({ ...prev, loading: true, error: null }))
   try {
-    // Scope to local host until Slice 3 migrates renderer stores to composite `ProjectKey`.
-    const raw = await bridge.listProjects({
-      includeArchived: false,
-      hostId: LOCAL_PROJECT_HOST_ID,
-    })
-    const projects = sortProjectsV2(Array.isArray(raw) ? raw : [])
-    updateProjectsStoreState((prev) => ({
-      ...prev,
-      available: true,
-      ready: true,
-      loading: false,
-      error: null,
-      projects,
-    }))
-    await Promise.all(
-      projects.map((p) => loadProjectDetail(p.slug).catch(() => null)),
+    const raw = await bridge.listProjects({ includeArchived: false })
+    const fetchedAll = sortProjectsV2(
+      (Array.isArray(raw) ? raw : []).map((p) => normalizeProjectHost(p)),
     )
-    return projects
+    // Drop fetched entries for removed remote hosts OR hosts whose dedicated
+    // refresh ran at a newer generation while this aggregate RPC was in flight.
+    const eligibleFetched = fetchedAll.filter((p) => {
+      if (isLocalProjectHostId(p.hostId)) return true
+      const hid = p.hostId!
+      if (!isConfiguredRemoteHost(hid)) return false
+      return getHostGeneration(hid) === (startHostGens.get(hid) ?? 0)
+    })
+    const eligibleFetchedKeys = new Set(eligibleFetched.map(projectRecordKey))
+    const currentHosts = getRemoteHostsStoreSnapshot().hosts
+    const offlineHostIds = new Set(
+      currentHosts
+        .filter((h) => h.status.state !== 'connected')
+        .map((h) => h.id),
+    )
+
+    updateProjectsStoreState((prev) => {
+      // Preserve cached remote projects when:
+      // 1. A newer per-host refresh advanced that host's generation, OR
+      // 2. The configured host is currently offline (read-only offline cache).
+      const preservedRemote = prev.projects.filter((p) => {
+        if (isLocalProjectHostId(p.hostId)) return false
+        const hid = p.hostId!
+        if (!isConfiguredRemoteHost(hid)) return false
+        if (getHostGeneration(hid) !== (startHostGens.get(hid) ?? 0)) {
+          return true
+        }
+        return (
+          offlineHostIds.has(hid) &&
+          !eligibleFetchedKeys.has(projectRecordKey(p))
+        )
+      })
+      return {
+        ...prev,
+        available: true,
+        ready: true,
+        loading: false,
+        error: null,
+        projects: sortProjectsV2([...eligibleFetched, ...preservedRemote]),
+      }
+    })
+    await Promise.all(
+      eligibleFetched.map((p) =>
+        loadProjectDetail(projectRecordKey(p)).catch(() => null),
+      ),
+    )
+    return state.projects
   } catch (cause) {
     updateProjectsStoreState((prev) => ({
       ...prev,
@@ -464,19 +344,33 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
 }
 
 export async function loadProjectDetail(
-  slug: string,
+  projectKey: ProjectKey,
 ): Promise<ProjectDetailState | null> {
   const bridge = getProjectsBridge()
-  if (!bridge || !slug) return null
-  const existing = inflightDetails.get(slug)
+  if (!bridge || !projectKey) return null
+  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  if (hostId && !isConfiguredRemoteHost(hostId)) return null
+  const existing = inflightDetails.get(key)
   if (existing) return existing
 
+  const startGen = hostId ? getHostGeneration(hostId) : 0
   const task = (async (): Promise<ProjectDetailState | null> => {
     try {
-      const info = await bridge.info({ projectSlug: slug })
-      const prevDetail = state.detailsBySlug[slug]
+      const info = await bridge.info({
+        projectSlug,
+        ...(hostId ? { hostId } : {}),
+      })
+      if (
+        hostId &&
+        (!isConfiguredRemoteHost(hostId) ||
+          getHostGeneration(hostId) !== startGen)
+      ) {
+        return null
+      }
+      const normalizedProject = normalizeProjectHost(info.project, hostId)
+      const prevDetail = state.detailsByKey[key]
       const detail: ProjectDetailState = {
-        project: info.project,
+        project: normalizedProject,
         instructions: info.instructions ?? '',
         activeWork: info.activeWork ?? '',
         threads: info.threads ?? [],
@@ -491,39 +385,43 @@ export async function loadProjectDetail(
       const hasWork =
         detail.threads.length > 0 || detail.pendingProposals.length > 0
       updateProjectsStoreState((prev) => {
-        const touched = Boolean(prev.overviewTouchedBySlug[slug])
+        const touched = Boolean(prev.overviewTouchedByKey[key])
         const nextOverviewOpen = touched
-          ? (prev.overviewOpenBySlug[slug] ?? hasWork)
+          ? (prev.overviewOpenByKey[key] ?? hasWork)
           : hasWork
-        const nextDetailErrors = { ...prev.detailErrorsBySlug }
-        delete nextDetailErrors[slug]
+        const nextDetailErrors = { ...prev.detailErrorsByKey }
+        delete nextDetailErrors[key]
         return {
           ...prev,
-          projects: sortProjectsV2([
-            ...prev.projects.filter((p) => p.slug !== info.project.slug),
-            info.project,
-          ]),
-          detailsBySlug: { ...prev.detailsBySlug, [slug]: detail },
-          detailErrorsBySlug: nextDetailErrors,
-          overviewOpenBySlug: {
-            ...prev.overviewOpenBySlug,
-            [slug]: nextOverviewOpen,
+          projects: upsertProjectRecord(prev.projects, normalizedProject),
+          detailsByKey: { ...prev.detailsByKey, [key]: detail },
+          detailErrorsByKey: nextDetailErrors,
+          overviewOpenByKey: {
+            ...prev.overviewOpenByKey,
+            [key]: nextOverviewOpen,
           },
         }
       })
       return detail
     } catch (cause) {
+      if (
+        hostId &&
+        (!isConfiguredRemoteHost(hostId) ||
+          getHostGeneration(hostId) !== startGen)
+      ) {
+        return null
+      }
       const message = errorMessage(cause)
       updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[slug]
+        const cur = prev.detailsByKey[key]
         return {
           ...prev,
-          detailErrorsBySlug: { ...prev.detailErrorsBySlug, [slug]: message },
+          detailErrorsByKey: { ...prev.detailErrorsByKey, [key]: message },
           ...(cur
             ? {
-                detailsBySlug: {
-                  ...prev.detailsBySlug,
-                  [slug]: { ...cur, loading: false, error: message },
+                detailsByKey: {
+                  ...prev.detailsByKey,
+                  [key]: { ...cur, loading: false, error: message },
                 },
               }
             : {}),
@@ -531,11 +429,11 @@ export async function loadProjectDetail(
       })
       return null
     } finally {
-      inflightDetails.delete(slug)
+      inflightDetails.delete(key)
     }
   })()
 
-  inflightDetails.set(slug, task)
+  inflightDetails.set(key, task)
   return task
 }
 
@@ -544,13 +442,15 @@ export function startProjectsStore(): void {
   const bridge = getProjectsBridge()
   if (!bridge) {
     if (!state.ready) {
-      state = { ...INITIAL_STATE, available: false, ready: true }
+      state = { ...INITIAL_PROJECTS_STORE_STATE, available: false, ready: true }
       emit()
     }
     return
   }
   started = true
   state = { ...state, available: true }
+  startRemoteHostsStore()
+  unsubscribeHosts = onRemoteHostsChange(handleRemoteHostsTransition)
   unsubscribeEvent = bridge.onEvent(applyProjectsBridgeEvent)
   void refreshProjectsList()
 }
@@ -558,14 +458,18 @@ export function startProjectsStore(): void {
 export function stopProjectsStore(): void {
   unsubscribeEvent?.()
   unsubscribeEvent = null
+  unsubscribeHosts?.()
+  unsubscribeHosts = null
   started = false
   inflightDetails.clear()
+  hostRefreshGen.clear()
 }
 
 export function resetProjectsStoreForTest(): void {
   stopProjectsStore()
   resetProjectMessagesStoreForTest()
-  state = INITIAL_STATE
+  resetRemoteHostsStoreForTest()
+  state = INITIAL_PROJECTS_STORE_STATE
   listeners.clear()
 }
 
@@ -591,116 +495,40 @@ export function useProjectsSelector<T>(
   return useCachedExternalStore(
     subscribe,
     () => state,
-    INITIAL_STATE,
+    INITIAL_PROJECTS_STORE_STATE,
     selector,
     isEqual,
   )
 }
 
-export function setProjectOverviewOpen(slug: string, open: boolean): void {
+export function setProjectOverviewOpen(
+  projectKey: ProjectKey,
+  open: boolean,
+): void {
   updateProjectsStoreState((prev) => ({
     ...prev,
-    overviewOpenBySlug: { ...prev.overviewOpenBySlug, [slug]: open },
-    overviewTouchedBySlug: { ...prev.overviewTouchedBySlug, [slug]: true },
+    overviewOpenByKey: { ...prev.overviewOpenByKey, [projectKey]: open },
+    overviewTouchedByKey: { ...prev.overviewTouchedByKey, [projectKey]: true },
   }))
 }
 
 export function setThreadTodoSummary(
-  slug: string,
+  projectKey: ProjectKey,
   threadId: string,
   todo: ProjectThreadTodoSummary | null,
 ): void {
   updateProjectsStoreState((prev) => {
-    const cur = prev.detailsBySlug[slug]
+    const cur = prev.detailsByKey[projectKey]
     if (!cur) return prev
     return {
       ...prev,
-      detailsBySlug: {
-        ...prev.detailsBySlug,
-        [slug]: {
+      detailsByKey: {
+        ...prev.detailsByKey,
+        [projectKey]: {
           ...cur,
           todosByThreadId: { ...cur.todosByThreadId, [threadId]: todo },
         },
       },
     }
   })
-}
-
-export function resolveEffectiveThreadStatus(
-  thread: ProjectThreadRef,
-  liveTerminal?: HerdrTerminal,
-): ProjectThreadStatus {
-  if (thread.status === 'done') return 'done'
-  if (!liveTerminal) return thread.status
-  if (liveTerminal.state === 'live') {
-    const s = liveTerminal.status?.state
-    if (s === 'blocked' || s === 'error') return 'waiting_human'
-    if (s === 'working') return 'working'
-    if (s === 'done' || s === 'idle') {
-      return thread.status === 'waiting_human'
-        ? 'ready_for_review'
-        : thread.status === 'working' && liveTerminal.turn > 0
-          ? 'ready_for_review'
-          : thread.status
-    }
-  }
-  return thread.status
-}
-
-export function computeProjectThreadCounts(
-  threads: readonly ProjectThreadRef[],
-  herdrTerminals?: readonly HerdrTerminal[],
-  pendingP2PCount = 0,
-  mainTerminalAddress?: string | null,
-): { waiting: number; working: number; ready: number; done: number } {
-  const byAddr = herdrTerminals
-    ? new Map(herdrTerminals.map((t) => [t.address, t]))
-    : null
-  let waiting = pendingP2PCount
-  let working = 0
-  let ready = 0
-  let done = 0
-  for (const thread of threads) {
-    const status = resolveEffectiveThreadStatus(
-      thread,
-      byAddr?.get(thread.terminalAddress),
-    )
-    if (status === 'waiting_human') waiting += 1
-    else if (status === 'working') working += 1
-    else if (status === 'ready_for_review') ready += 1
-    else done += 1
-  }
-  if (
-    mainTerminalAddress &&
-    byAddr &&
-    !threads.some((t) => t.terminalAddress === mainTerminalAddress)
-  ) {
-    const mainTerm = byAddr.get(mainTerminalAddress)
-    if (mainTerm?.state === 'live') {
-      const s = mainTerm.status?.state
-      if (s === 'blocked' || s === 'error') waiting += 1
-      else if (s === 'working') working += 1
-    }
-  }
-  return { waiting, working, ready, done }
-}
-
-export function totalProjectsWaitingCount(
-  snap: ProjectsV2StoreState,
-  herdrTerminals?: readonly HerdrTerminal[],
-): number {
-  let total = 0
-  for (const project of snap.projects) {
-    const detail = snap.detailsBySlug[project.slug]
-    const pendingP2P = detail
-      ? detail.pendingP2PApprovals.filter((r) => r.status === 'pending').length
-      : 0
-    total += computeProjectThreadCounts(
-      detail?.threads ?? [],
-      herdrTerminals,
-      pendingP2P,
-      detail?.project.mainTerminalAddress ?? project.mainTerminalAddress,
-    ).waiting
-  }
-  return total
 }

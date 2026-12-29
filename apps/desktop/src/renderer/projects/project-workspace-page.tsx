@@ -26,6 +26,11 @@ import type {
   ProjectThreadRef,
   ProjectThreadStatus,
 } from '../../shared/projects.ts'
+import {
+  isLocalProjectHostId,
+  LOCAL_PROJECT_HOST_ID,
+  type ProjectKey,
+} from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
@@ -61,13 +66,19 @@ import {
 import {
   computeProjectThreadCounts,
   loadProjectDetail,
+  projectHostIdOf,
+  projectRecordKey,
   refreshProjectsList,
+  refreshRemoteHostProjects,
   resolveEffectiveThreadStatus,
   setProjectOverviewOpen,
   shallowEqual,
+  splitProjectKey,
   useProjectsSelector,
 } from './projects-store.ts'
 import { useProjectThreadsWorktreeMeta } from './projects-worktree-meta.ts'
+import { RemoteHostStrip } from './remote-host-strip.tsx'
+import { useRemoteHostsSelector } from './remote-hosts-store.ts'
 import { ThreadFullscreenDialog } from './thread-fullscreen-dialog.tsx'
 
 export function ProjectWorkspacePage({
@@ -81,8 +92,9 @@ export function ProjectWorkspacePage({
   routinesSlot,
   onToggleSidebar,
   onOpenProjectSettings,
+  onOpenRemoteHostsSettings,
 }: {
-  slug: string
+  slug: ProjectKey
   initialThreadId?: string | null
   initialThreadRequest?: { threadId: string | null; seq: number } | null
   herdrSnapshot?: HerdrSnapshot
@@ -91,21 +103,34 @@ export function ProjectWorkspacePage({
   librarySlot?: ReactNode
   routinesSlot?: ReactNode
   onToggleSidebar?: () => void
-  onOpenProjectSettings?: (slug: string) => void
+  onOpenProjectSettings?: (projectKey: ProjectKey) => void
+  onOpenRemoteHostsSettings?: () => void
 }) {
   const { t } = useI18n()
+  const parsedKey = splitProjectKey(slug)
+  const projectKey = parsedKey.key
+  const isRemote = parsedKey.isRemote
+  const remoteHost = useRemoteHostsSelector((snap) =>
+    isRemote && parsedKey.hostId
+      ? snap.hosts.find((h) => h.id === parsedKey.hostId)
+      : undefined,
+  )
   const storeSlice = useProjectsSelector(
     (snap) => ({
       projects: snap.projects,
-      detail: snap.detailsBySlug[slug],
+      detail: snap.detailsByKey[projectKey],
       listError: snap.error,
       detailError:
-        snap.detailErrorsBySlug[slug] ??
-        snap.detailsBySlug[slug]?.error ??
+        snap.detailErrorsByKey[projectKey] ??
+        snap.detailsByKey[projectKey]?.error ??
         null,
-      overviewOpen: snap.overviewOpenBySlug[slug],
-      resolvedProposalsById: snap.resolvedProposalsById,
-      resolvedP2PById: snap.resolvedP2PById,
+      hostRefreshError:
+        isRemote && parsedKey.hostId
+          ? (snap.hostErrorsByHostId[parsedKey.hostId] ?? null)
+          : null,
+      overviewOpen: snap.overviewOpenByKey[projectKey],
+      resolvedProposals: snap.resolvedProposalsByKey[projectKey],
+      resolvedP2P: snap.resolvedP2PByKey[projectKey],
     }),
     shallowEqual,
   )
@@ -159,26 +184,33 @@ export function ProjectWorkspacePage({
       if (initialThreadRequest.threadId) {
         setActiveThreadId(initialThreadRequest.threadId)
         setOverviewTab('threads')
-        setProjectOverviewOpen(slug, true)
+        setProjectOverviewOpen(projectKey, true)
       }
       return
     }
     if (initialThreadId) {
       setActiveThreadId(initialThreadId)
       setOverviewTab('threads')
-      setProjectOverviewOpen(slug, true)
+      setProjectOverviewOpen(projectKey, true)
     }
-  }, [slug, initialThreadId, initialThreadRequest])
+  }, [projectKey, initialThreadId, initialThreadRequest])
+
+  const remoteHostState = remoteHost?.status.state
+  const isRemoteOffline = Boolean(
+    isRemote && remoteHost && remoteHost.status.state !== 'connected',
+  )
+  const prevRemoteHostStateRef = useRef<string | undefined>(remoteHostState)
 
   useEffect(() => {
-    void loadProjectDetail(slug)
-    void loadProjectMessages(slug, 'channel')
-    void loadProjectSubscriptions(slug)
-  }, [slug])
+    if (isRemoteOffline) return
+    void loadProjectDetail(projectKey)
+    void loadProjectMessages(projectKey, 'channel')
+    void loadProjectSubscriptions(projectKey)
+  }, [projectKey, isRemoteOffline])
 
   const project =
     storeSlice.detail?.project ??
-    storeSlice.projects.find((item) => item.slug === slug)
+    storeSlice.projects.find((item) => projectRecordKey(item) === projectKey)
   const threads = storeSlice.detail?.threads ?? []
   const todosByThreadId = storeSlice.detail?.todosByThreadId ?? {}
   const overviewOpen =
@@ -197,20 +229,45 @@ export function ProjectWorkspacePage({
   // Sync Main Messages-mode composer draft with `HerdrClientPresence` (`setDraftTerminals`).
   const mainTerminalAddress = project?.mainTerminalAddress ?? null
   useEffect(() => {
-    setProjectMainMessagesDraft(slug, mainTerminalAddress, effectiveMainDraft)
+    setProjectMainMessagesDraft(
+      projectKey,
+      mainTerminalAddress,
+      effectiveMainDraft,
+    )
     return () => {
-      setProjectMainMessagesDraft(slug, null, false)
+      setProjectMainMessagesDraft(projectKey, null, false)
     }
-  }, [slug, mainTerminalAddress, effectiveMainDraft])
+  }, [projectKey, mainTerminalAddress, effectiveMainDraft])
 
-  // Report live presence view on project entry, thread drill-in/out, draft changes, and focus transitions.
+  // Report live presence view on project entry, thread drill-in/out, draft
+  // changes, focus transitions, and remote host connect/reconnect.
   useEffect(() => {
-    reportProjectPresenceView(slug, {
-      view: windowFocused ? presenceView : 'none',
-      threadId: windowFocused ? presenceThreadId : null,
-      hasMainDraft: effectiveMainDraft,
-    })
-  }, [slug, windowFocused, presenceView, presenceThreadId, effectiveMainDraft])
+    const prevRemoteState = prevRemoteHostStateRef.current
+    prevRemoteHostStateRef.current = remoteHostState
+    if (isRemoteOffline) return
+    const justConnected =
+      isRemote &&
+      remoteHostState === 'connected' &&
+      prevRemoteState !== 'connected'
+    reportProjectPresenceView(
+      projectKey,
+      {
+        view: windowFocused ? presenceView : 'none',
+        threadId: windowFocused ? presenceThreadId : null,
+        hasMainDraft: effectiveMainDraft,
+      },
+      justConnected ? { force: true } : undefined,
+    )
+  }, [
+    projectKey,
+    isRemote,
+    isRemoteOffline,
+    remoteHostState,
+    windowFocused,
+    presenceView,
+    presenceThreadId,
+    effectiveMainDraft,
+  ])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -224,7 +281,7 @@ export function ProjectWorkspacePage({
       }
       setWindowFocused(true)
       reportProjectPresenceView(
-        slug,
+        projectKey,
         {
           view: presenceView,
           threadId: presenceThreadId,
@@ -242,18 +299,24 @@ export function ProjectWorkspacePage({
       window.removeEventListener('blur', onBlur)
       document?.removeEventListener('visibilitychange', onFocusReturn)
     }
-  }, [slug, presenceView, presenceThreadId, fullscreenThreadId, hasMainDraft])
+  }, [
+    projectKey,
+    presenceView,
+    presenceThreadId,
+    fullscreenThreadId,
+    hasMainDraft,
+  ])
 
   useEffect(
     () => () => {
-      setProjectMainMessagesDraft(slug, null, false)
-      reportProjectPresenceView(slug, {
+      setProjectMainMessagesDraft(projectKey, null, false)
+      reportProjectPresenceView(projectKey, {
         view: 'none',
         threadId: null,
         hasMainDraft: false,
       })
     },
-    [slug],
+    [projectKey],
   )
 
   const terminalsByAddress = useMemo(() => {
@@ -264,7 +327,11 @@ export function ProjectWorkspacePage({
     return map
   }, [herdrSnapshot?.terminals])
 
-  const worktreeMetaById = useProjectThreadsWorktreeMeta(threads, herdrSnapshot)
+  const worktreeMetaById = useProjectThreadsWorktreeMeta(
+    threads,
+    herdrSnapshot,
+    isRemote,
+  )
 
   const mainTerminal = project?.mainTerminalAddress
     ? terminalsByAddress.get(project.mainTerminalAddress)
@@ -275,73 +342,68 @@ export function ProjectWorkspacePage({
     for (const p of storeSlice.detail?.pendingProposals ?? []) {
       map.set(p.id, p)
     }
-    for (const p of Object.values(storeSlice.resolvedProposalsById)) {
-      if (p.projectSlug === slug && !map.has(p.id)) {
-        map.set(p.id, p)
-      }
+    for (const p of Object.values(storeSlice.resolvedProposals ?? {})) {
+      if (!map.has(p.id)) map.set(p.id, p)
     }
     return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
-  }, [
-    storeSlice.detail?.pendingProposals,
-    storeSlice.resolvedProposalsById,
-    slug,
-  ])
+  }, [storeSlice.detail?.pendingProposals, storeSlice.resolvedProposals])
 
   const allP2PApprovals = useMemo<P2PApprovalRequest[]>(() => {
     const map = new Map<string, P2PApprovalRequest>()
     for (const req of storeSlice.detail?.pendingP2PApprovals ?? []) {
       map.set(req.id, req)
     }
-    for (const req of Object.values(storeSlice.resolvedP2PById)) {
-      if (req.fromProjectSlug === slug && !map.has(req.id)) {
-        map.set(req.id, req)
-      }
+    for (const req of Object.values(storeSlice.resolvedP2P ?? {})) {
+      if (!map.has(req.id)) map.set(req.id, req)
     }
     return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
-  }, [storeSlice.detail?.pendingP2PApprovals, storeSlice.resolvedP2PById, slug])
+  }, [storeSlice.detail?.pendingP2PApprovals, storeSlice.resolvedP2P])
 
+  const currentHostId = parsedKey.hostId ?? LOCAL_PROJECT_HOST_ID
   const projectNameBySlug = useMemo(() => {
     const map = new Map<string, string>()
-    for (const p of storeSlice.projects) map.set(p.slug, p.name)
+    for (const p of storeSlice.projects) {
+      if (projectHostIdOf(p) === currentHostId) map.set(p.slug, p.name)
+    }
     if (project) map.set(project.slug, project.name)
     return map
-  }, [storeSlice.projects, project])
+  }, [storeSlice.projects, project, currentHostId])
 
   const openThread = useCallback(
     (threadId: string) => {
-      setProjectOverviewOpen(slug, true)
+      setProjectOverviewOpen(projectKey, true)
       setOverviewTab('threads')
       setActiveThreadId(threadId)
     },
-    [slug],
+    [projectKey],
   )
 
   const handleStartProposalItem = useCallback(
     async (proposalId: string, itemId: string) => {
-      await startProposedThreadV2(slug, proposalId, itemId)
+      await startProposedThreadV2(projectKey, proposalId, itemId)
     },
-    [slug],
+    [projectKey],
   )
 
   const handleDismissProposalItem = useCallback(
     async (proposalId: string, itemId: string) => {
-      await dismissProposedThreadV2(slug, proposalId, itemId)
+      await dismissProposedThreadV2(projectKey, proposalId, itemId)
     },
-    [slug],
+    [projectKey],
   )
 
   const handleStartAllProposal = useCallback(
     async (proposalId: string) => {
-      await startAllProposedThreadsV2(slug, proposalId)
+      await startAllProposedThreadsV2(projectKey, proposalId)
     },
-    [slug],
+    [projectKey],
   )
 
   const handleResolveP2P = useCallback(
     async (approvalId: string, decision: P2PApprovalDecision) => {
-      await resolveP2PApprovalV2(approvalId, decision, slug)
+      await resolveP2PApprovalV2(approvalId, decision, projectKey)
     },
-    [slug],
+    [projectKey],
   )
 
   const handleOpenArtifact = useCallback(
@@ -357,13 +419,13 @@ export function ProjectWorkspacePage({
     setHandoffBusy(true)
     setBannerError(null)
     try {
-      await handoffProjectMain(slug)
+      await handoffProjectMain(projectKey)
     } catch (cause) {
       setBannerError(errorMessage(cause))
     } finally {
       setHandoffBusy(false)
     }
-  }, [handoffBusy, slug])
+  }, [handoffBusy, projectKey])
 
   const inlineContextValue = useMemo<ProjectInlineContextValue>(() => {
     const threadsById = new Map<string, ProjectThreadRef>()
@@ -381,8 +443,9 @@ export function ProjectWorkspacePage({
     const proposalsById = new Map(allProposals.map((p) => [p.id, p]))
     const p2pById = new Map(allP2PApprovals.map((r) => [r.id, r]))
     return {
-      projectSlug: slug,
-      projectName: project?.name ?? slug,
+      projectSlug: parsedKey.projectSlug,
+      projectName: project?.name ?? parsedKey.projectSlug,
+      isRemote,
       projectNameBySlug,
       defaultThreadEngine:
         project?.engineDefaults.defaultThread.engine ?? 'codex',
@@ -403,7 +466,8 @@ export function ProjectWorkspacePage({
     terminalsByAddress,
     allProposals,
     allP2PApprovals,
-    slug,
+    parsedKey.projectSlug,
+    isRemote,
     project,
     projectNameBySlug,
     overviewOpen,
@@ -417,36 +481,56 @@ export function ProjectWorkspacePage({
   ])
 
   const loadError = storeSlice.listError || storeSlice.detailError
+  const retryRemoteRefresh =
+    isRemote && parsedKey.hostId
+      ? () => refreshRemoteHostProjects(parsedKey.hostId!)
+      : undefined
 
   if (!project) {
     return (
-      <div className={styles.shell} data-project-workspace-fallback={slug}>
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted text-[13px]">
-          {loadError ? (
-            <>
-              <p
-                className="m-0 max-w-[420px] text-accent-ink"
-                role="alert"
-                data-project-load-error={slug}
-              >
-                {loadError}
-              </p>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-project-retry-btn={slug}
-                onClick={() => {
-                  void refreshProjectsList()
-                  void loadProjectDetail(slug)
-                }}
-              >
-                {t('common.action.retry')}
-              </Button>
-            </>
-          ) : (
-            <span>{t('projects.v2.workspace.loading')}</span>
-          )}
+      <div
+        className={styles.shell}
+        data-project-workspace-fallback={projectKey}
+      >
+        <div className="flex flex-1 flex-col min-w-0 min-h-0">
+          {remoteHost &&
+          (remoteHost.status.state !== 'connected' ||
+            remoteHost.status.projectsError ||
+            storeSlice.hostRefreshError) ? (
+            <RemoteHostStrip
+              host={remoteHost}
+              refreshError={storeSlice.hostRefreshError}
+              onRetryRefresh={retryRemoteRefresh}
+              onOpenSettings={onOpenRemoteHostsSettings}
+            />
+          ) : null}
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted text-[13px]">
+            {loadError ? (
+              <>
+                <p
+                  className="m-0 max-w-[420px] text-accent-ink"
+                  role="alert"
+                  data-project-load-error={projectKey}
+                >
+                  {loadError}
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-project-retry-btn={projectKey}
+                  onClick={() => {
+                    void refreshProjectsList()
+                    void loadProjectDetail(projectKey)
+                  }}
+                >
+                  {t('common.action.retry')}
+                </Button>
+              </>
+            ) : (
+              <span>{t('projects.v2.workspace.loading')}</span>
+            )}
+          </div>
         </div>
       </div>
     )
@@ -461,21 +545,27 @@ export function ProjectWorkspacePage({
     pendingP2PCount,
   )
   const otherProjects = storeSlice.projects.filter(
-    (p) => p.slug !== project.slug,
+    (p) =>
+      projectRecordKey(p) !== projectKey &&
+      projectHostIdOf(p) === currentHostId,
   )
   const fullscreenThread = fullscreenThreadId
     ? (threads.find((item) => item.id === fullscreenThreadId) ?? null)
     : null
+  const isRemoteProject = !isLocalProjectHostId(project.hostId)
 
   return (
     <ProjectInlineContext.Provider value={inlineContextValue}>
       <div
         ref={shellRef}
         className={styles.shell}
-        data-project-workspace={project.slug}
+        data-project-workspace={projectKey}
       >
         <ProjectMainPane
           project={project}
+          remoteHost={remoteHost}
+          hostRefreshError={storeSlice.hostRefreshError}
+          onRetryRemoteRefresh={retryRemoteRefresh}
           mainTerminal={mainTerminal}
           herdrSnapshot={herdrSnapshot}
           proposals={allProposals}
@@ -490,8 +580,11 @@ export function ProjectWorkspacePage({
           handoffBusy={handoffBusy}
           bannerError={bannerError || loadError}
           onToggleSidebar={onToggleSidebar}
-          onToggleOverview={() => setProjectOverviewOpen(slug, !overviewOpen)}
+          onToggleOverview={() =>
+            setProjectOverviewOpen(projectKey, !overviewOpen)
+          }
           onOpenSettings={onOpenProjectSettings}
+          onOpenRemoteHostsSettings={onOpenRemoteHostsSettings}
           onHandoffMain={() => void handleHandoffMain()}
           onOpenPreviousMains={() => setPrevMainsOpen(true)}
           onOpenSendP2P={() => setSendP2POpen(true)}
@@ -504,8 +597,9 @@ export function ProjectWorkspacePage({
         />
 
         <OverviewCard
-          key={project.slug}
+          key={projectKey}
           project={project}
+          isRemoteOffline={isRemoteOffline}
           open={overviewOpen}
           activeTab={overviewTab}
           onTabChange={setOverviewTab}
@@ -536,7 +630,7 @@ export function ProjectWorkspacePage({
           onBackToThreads={() => setActiveThreadId(null)}
           onOpenNewThread={() => setNewThreadOpen(true)}
           onOpenFullscreen={(threadId) => setFullscreenThreadId(threadId)}
-          onClose={() => setProjectOverviewOpen(slug, false)}
+          onClose={() => setProjectOverviewOpen(projectKey, false)}
           onStartProposalItem={handleStartProposalItem}
           onDismissProposalItem={handleDismissProposalItem}
           onStartAllProposal={handleStartAllProposal}
@@ -544,7 +638,7 @@ export function ProjectWorkspacePage({
         />
 
         <LibraryPreviewDialog
-          projectSlug={project.slug}
+          projectSlug={projectKey}
           node={previewArtifactNode}
           threads={threads}
           onClose={() => setPreviewArtifactNode(null)}
@@ -552,7 +646,9 @@ export function ProjectWorkspacePage({
         />
 
         <ThreadFullscreenDialog
-          projectSlug={project.slug}
+          projectSlug={projectKey}
+          isRemoteProject={isRemoteProject}
+          isRemoteOffline={isRemoteOffline}
           thread={fullscreenThread}
           terminal={
             fullscreenThread

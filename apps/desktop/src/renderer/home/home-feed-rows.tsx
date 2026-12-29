@@ -24,6 +24,65 @@ import { useI18n } from '../i18n.tsx'
 import { herdrAgentStatusLabel } from './home-helpers.ts'
 import { styles } from './home-styles.ts'
 
+export function HomeAttentionRow({
+  icon,
+  title,
+  badge,
+  meta,
+  timestampMs,
+  actionLabel,
+  dataAttr,
+  onClick,
+}: {
+  icon: ReactNode
+  title: string
+  badge?: ReactNode
+  meta: string
+  timestampMs?: number
+  actionLabel: string
+  dataAttr?: Record<string, string>
+  onClick: () => void
+}) {
+  const { locale } = useI18n()
+  const stampIso = timestampMs ? new Date(timestampMs).toISOString() : ''
+  const when = stampIso ? formatApprovalAge(stampIso, undefined, locale) : ''
+  return (
+    <li className={styles.groupItem}>
+      <button
+        type="button"
+        className={styles.attention}
+        {...dataAttr}
+        onClick={onClick}
+      >
+        <span className={styles.agentBadge} aria-hidden="true">
+          {icon}
+        </span>
+        <span className={styles.what}>
+          {badge ? (
+            <span className="flex items-center gap-1.5 min-w-0">
+              <span className={styles.attentionTitle}>{title}</span>
+              {badge}
+            </span>
+          ) : (
+            <span className={styles.attentionTitle}>{title}</span>
+          )}
+          <span className={styles.attentionMeta}>{meta}</span>
+        </span>
+        {when ? (
+          <time
+            className={styles.time}
+            dateTime={stampIso}
+            title={formatFullTime(stampIso, locale)}
+          >
+            {when}
+          </time>
+        ) : null}
+        <span className={styles.go}>{actionLabel}</span>
+      </button>
+    </li>
+  )
+}
+
 export function HomeHerdrNeedsRow({
   terminal,
   herdrSnapshot,
@@ -33,13 +92,11 @@ export function HomeHerdrNeedsRow({
   herdrSnapshot?: HerdrSnapshot
   onOpenAgent?: (address: string) => void
 }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const disconnected = herdrSnapshot?.disconnected?.[terminal.address]
   const isError = !disconnected && terminal.status?.state === 'error'
   const stampMs =
     disconnected?.detectedAtMs ?? terminal.status_ms ?? terminal.created_ms
-  const stampIso = stampMs ? new Date(stampMs).toISOString() : ''
-  const when = stampIso ? formatApprovalAge(stampIso, undefined, locale) : ''
   const displayTitle = herdrDisplayTitle(terminal, herdrSnapshot)
   const rawStatusTitle = terminal.status?.title?.trim() ?? ''
   const cleanStatusTitle = rawStatusTitle
@@ -63,38 +120,20 @@ export function HomeHerdrNeedsRow({
   ]
     .filter(Boolean)
     .join(' · ')
+  const actionLabel = disconnected
+    ? t('herdr.disconnected.reconnect')
+    : isError
+      ? t('nav.home.approvalActionInspect')
+      : t('nav.home.approvalActionReview')
   return (
-    <li className={styles.groupItem}>
-      <button
-        type="button"
-        className={styles.attention}
-        onClick={() => onOpenAgent?.(terminal.address)}
-      >
-        <span className={styles.agentBadge} aria-hidden="true">
-          <AgentIcon engine={engineTag} size={15} />
-        </span>
-        <span className={styles.what}>
-          <span className={styles.attentionTitle}>{title}</span>
-          <span className={styles.attentionMeta}>{meta}</span>
-        </span>
-        {when ? (
-          <time
-            className={styles.time}
-            dateTime={stampIso}
-            title={formatFullTime(stampIso, locale)}
-          >
-            {when}
-          </time>
-        ) : null}
-        <span className={styles.go}>
-          {disconnected
-            ? t('herdr.disconnected.reconnect')
-            : isError
-              ? t('nav.home.approvalActionInspect')
-              : t('nav.home.approvalActionReview')}
-        </span>
-      </button>
-    </li>
+    <HomeAttentionRow
+      icon={<AgentIcon engine={engineTag} size={15} />}
+      title={title}
+      meta={meta}
+      timestampMs={stampMs}
+      actionLabel={actionLabel}
+      onClick={() => onOpenAgent?.(terminal.address)}
+    />
   )
 }
 

@@ -20,6 +20,7 @@ import {
   ProjectSettingsV2Dialog,
   type ProjectSettingsV2Tab,
 } from '../projects/project-settings-dialog.tsx'
+import { projectRecordKey } from '../projects/projects-store.ts'
 import { UndoBar } from '../ui/undo-bar.tsx'
 import { CommandPalette } from './command-palette.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
@@ -64,6 +65,7 @@ export function AppDialogs({
     enabled: boolean
     projects: readonly ProjectRecord[]
     creating: boolean
+    creatingHostId?: string | null
     onCreatingChange: (open: boolean) => void
     onCreated: (slug: string) => void
     moveTarget: { terminal: HerdrTerminal; title: string } | null
@@ -116,8 +118,9 @@ export function AppDialogs({
       <NewProjectV2Dialog
         open={projectsV2.creating}
         machines={herdrSnapshot?.machines}
+        targetHostId={projectsV2.creatingHostId}
         onOpenChange={projectsV2.onCreatingChange}
-        onCreated={(created) => projectsV2.onCreated(created.slug)}
+        onCreated={(created) => projectsV2.onCreated(projectRecordKey(created))}
       />
       <MoveToProjectDialog
         terminal={projectsV2.moveTarget?.terminal ?? null}

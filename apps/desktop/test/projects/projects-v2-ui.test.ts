@@ -284,7 +284,7 @@ describe('Projects v2 client store lifecycle & empty-project auto-expand', () =>
     expect(snap.ready).toBe(true)
     expect(snap.projects.map((p) => p.slug)).toEqual(['empty-proj'])
     // Empty project starts with Overview collapsed
-    expect(snap.overviewOpenBySlug['empty-proj']).toBe(false)
+    expect(snap.overviewOpenByKey['empty-proj']).toBe(false)
 
     // Launch a thread -> store auto-expands Overview
     const spawned = makeThread('t1', {
@@ -299,14 +299,14 @@ describe('Projects v2 client store lifecycle & empty-project auto-expand', () =>
     })
 
     snap = getProjectsStoreSnapshot()
-    expect(snap.overviewOpenBySlug['empty-proj']).toBe(true)
-    expect(snap.detailsBySlug['empty-proj']?.threads.map((t) => t.id)).toEqual([
+    expect(snap.overviewOpenByKey['empty-proj']).toBe(true)
+    expect(snap.detailsByKey['empty-proj']?.threads.map((t) => t.id)).toEqual([
       't1',
     ])
 
     // Explicit user toggle closes Overview
     setProjectOverviewOpen('empty-proj', false)
-    expect(getProjectsStoreSnapshot().overviewOpenBySlug['empty-proj']).toBe(
+    expect(getProjectsStoreSnapshot().overviewOpenByKey['empty-proj']).toBe(
       false,
     )
 

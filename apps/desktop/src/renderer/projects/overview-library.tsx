@@ -24,6 +24,7 @@ import {
   useReducedMotion,
 } from 'motion/react'
 import {
+  type ChangeEvent as ReactChangeEvent,
   type DragEvent as ReactDragEvent,
   useCallback,
   useEffect,
@@ -41,6 +42,7 @@ import {
   type ProjectRecord,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
+import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
@@ -67,6 +69,7 @@ import {
   removeProjectLibraryEntry,
   uploadProjectLibraryFile,
 } from './projects-resources-actions.ts'
+import { projectRecordKey } from './projects-store.ts'
 
 const TYPE_OPTIONS: readonly LibraryFileTypeFilter[] = [
   'all',
@@ -99,6 +102,8 @@ export function OverviewLibraryTab({
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
+  const projectKey = projectRecordKey(project)
+  const isRemote = !isLocalProjectHostId(project.hostId)
   const [typeFilter, setTypeFilter] = useState<LibraryFileTypeFilter>('all')
   const [sortBy, setSortBy] = useState<LibrarySortField>('name')
   const [sortDir, setSortDir] = useState<LibrarySortDirection>('asc')
@@ -115,13 +120,14 @@ export function OverviewLibraryTab({
   const [dragging, setDragging] = useState(false)
   const dragDepthRef = useRef(0)
   const rowMenuRef = useRef<HTMLDivElement>(null)
+  const remoteFileInputRef = useRef<HTMLInputElement>(null)
   const typeMenu = useAnchoredPopover()
   const addMenu = useAnchoredPopover()
 
   const loadTree = useCallback(async () => {
     setError(null)
     try {
-      const next = await listProjectLibraryTree(project.slug, {
+      const next = await listProjectLibraryTree(projectKey, {
         type: typeFilter,
         sortBy,
         sortDir,
@@ -132,7 +138,7 @@ export function OverviewLibraryTab({
     } finally {
       setLoading(false)
     }
-  }, [project.slug, typeFilter, sortBy, sortDir])
+  }, [projectKey, typeFilter, sortBy, sortDir])
 
   useEffect(() => {
     setLoading(true)
@@ -194,20 +200,61 @@ export function OverviewLibraryTab({
     setRowMenuPath(null)
   }
 
+  const uploadBrowserFilesInline = async (files: readonly File[]) => {
+    if (files.length === 0) return
+    setError(null)
+    try {
+      for (const file of files) {
+        if (file.size > LIBRARY_MAX_FILE_BYTES) {
+          throw new Error(
+            t('projects.v2.library.fileTooLarge', {
+              name: file.name,
+              limit: formatLibraryBytes(LIBRARY_MAX_FILE_BYTES),
+            }),
+          )
+        }
+        const buffer = await file.arrayBuffer()
+        await uploadProjectLibraryFile(projectKey, {
+          relativePath: file.name,
+          content: arrayBufferToBase64(buffer),
+          encoding: 'base64',
+          overwrite: true,
+        })
+      }
+      await loadTree()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    }
+  }
+
+  const handleRemoteFileInputChange = (
+    event: ReactChangeEvent<HTMLInputElement>,
+  ) => {
+    const selected = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    void uploadBrowserFilesInline(selected)
+  }
+
   const handleUploadFromDevice = async () => {
     addMenu.setOpen(false)
+    if (isRemote) {
+      // Remote Bridge ACL rejects `sourcePath` uploads; read file bytes client-side
+      // via standard file input and upload inline base64 content.
+      remoteFileInputRef.current?.click()
+      return
+    }
     setError(null)
     try {
       const files = await vela.chooseFiles()
       if (!files || files.length === 0) return
       for (const file of files) {
         if (file.path) {
-          await uploadProjectLibraryFile(project.slug, {
+          await uploadProjectLibraryFile(projectKey, {
             sourcePath: file.path,
             overwrite: true,
           })
         } else if (file.dataBase64 !== undefined) {
-          await uploadProjectLibraryFile(project.slug, {
+          await uploadProjectLibraryFile(projectKey, {
             relativePath: file.name,
             content: file.dataBase64,
             encoding: 'base64',
@@ -223,11 +270,12 @@ export function OverviewLibraryTab({
 
   const handleLinkLocalFolder = async () => {
     addMenu.setOpen(false)
+    if (isRemote) return
     setError(null)
     try {
       const picked = await vela.chooseFolder()
       if (!picked) return
-      const linked = await linkProjectLibraryFolder(project.slug, picked)
+      const linked = await linkProjectLibraryFolder(projectKey, picked)
       setExpandedPaths((prev) => ({ ...prev, [`@linked/${linked.id}`]: true }))
       await loadTree()
     } catch (cause) {
@@ -239,7 +287,7 @@ export function OverviewLibraryTab({
     setRowMenuPath(null)
     setError(null)
     try {
-      await removeProjectLibraryEntry(project.slug, node.path)
+      await removeProjectLibraryEntry(projectKey, node.path)
       if (previewNode?.path === node.path) setPreviewNode(null)
       await loadTree()
     } catch (cause) {
@@ -251,6 +299,7 @@ export function OverviewLibraryTab({
   const linkedHostById = useMemo(() => buildLinkedHostPathMap(nodes), [nodes])
   const handleRevealNode = async (node: LibraryNode) => {
     setRowMenuPath(null)
+    if (isRemote) return
     const target = resolveLibraryRevealPath(
       tree?.rootPath,
       node,
@@ -289,30 +338,7 @@ export function OverviewLibraryTab({
     dragDepthRef.current = 0
     setDragging(false)
     const dropped = Array.from(event.dataTransfer?.files ?? [])
-    if (dropped.length === 0) return
-    setError(null)
-    try {
-      for (const file of dropped) {
-        if (file.size > LIBRARY_MAX_FILE_BYTES) {
-          throw new Error(
-            t('projects.v2.library.fileTooLarge', {
-              name: file.name,
-              limit: formatLibraryBytes(LIBRARY_MAX_FILE_BYTES),
-            }),
-          )
-        }
-        const buffer = await file.arrayBuffer()
-        await uploadProjectLibraryFile(project.slug, {
-          relativePath: file.name,
-          content: arrayBufferToBase64(buffer),
-          encoding: 'base64',
-          overwrite: true,
-        })
-      }
-      await loadTree()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
+    await uploadBrowserFilesInline(dropped)
   }
 
   const gridItems = useMemo(() => {
@@ -353,12 +379,24 @@ export function OverviewLibraryTab({
     <section
       className={cn(styles.libWrap, dragging && styles.libDragActive)}
       aria-label={t('projects.v2.overview.tabLibrary')}
-      data-overview-library={project.slug}
+      data-overview-library={projectKey}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={(e) => void handleDrop(e)}
     >
+      {isRemote ? (
+        <input
+          ref={remoteFileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          tabIndex={-1}
+          aria-hidden="true"
+          data-library-remote-file-input="true"
+          onChange={handleRemoteFileInputChange}
+        />
+      ) : null}
       <div className={styles.libToolbar}>
         <div ref={typeMenu.wrapRef} className={projectStyles.menuWrap}>
           <button
@@ -413,7 +451,7 @@ export function OverviewLibraryTab({
         </div>
 
         <div className={styles.libToolbarRight}>
-          <LayoutGroup id={`library-view-${project.slug}`}>
+          <LayoutGroup id={`library-view-${projectKey}`}>
             <fieldset
               className={cn(styles.libViewToggle, 'm-0')}
               aria-label={t('projects.v2.library.viewModeAria')}
@@ -493,18 +531,20 @@ export function OverviewLibraryTab({
                     {t('projects.v2.library.uploadFromDevice')}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={projectStyles.dropdownItem}
-                  data-library-action="link-folder"
-                  onClick={() => void handleLinkLocalFolder()}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <FolderPlus size={13} aria-hidden="true" />
-                    {t('projects.v2.library.linkLocalFolder')}
-                  </span>
-                </button>
+                {!isRemote ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={projectStyles.dropdownItem}
+                    data-library-action="link-folder"
+                    onClick={() => void handleLinkLocalFolder()}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <FolderPlus size={13} aria-hidden="true" />
+                      {t('projects.v2.library.linkLocalFolder')}
+                    </span>
+                  </button>
+                ) : null}
                 <hr className={projectStyles.dropdownSep} />
                 <button
                   type="button"
@@ -543,7 +583,9 @@ export function OverviewLibraryTab({
       ) : nodes.length === 0 ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-[12.5px] text-subtle">
           {typeFilter === 'all'
-            ? t('projects.v2.library.empty')
+            ? isRemote
+              ? t('projects.v2.library.emptyRemote')
+              : t('projects.v2.library.empty')
             : t('projects.v2.library.emptyFiltered')}
         </div>
       ) : viewMode === 'grid' ? (
@@ -551,6 +593,7 @@ export function OverviewLibraryTab({
           items={gridItems}
           rootPath={tree?.rootPath}
           linkedHostById={linkedHostById}
+          isRemote={isRemote}
           onToggleFolder={toggleFolder}
           onPreviewFile={setPreviewNode}
         />
@@ -591,6 +634,7 @@ export function OverviewLibraryTab({
               nodes={nodes}
               rootPath={tree?.rootPath}
               linkedHostById={linkedHostById}
+              isRemote={isRemote}
               threads={threads}
               expandedPaths={expandedPaths}
               rowMenuPath={rowMenuPath}
@@ -638,18 +682,18 @@ export function OverviewLibraryTab({
 
       <NewLibraryFolderDialog
         open={newFolderOpen}
-        projectSlug={project.slug}
+        projectSlug={projectKey}
         onOpenChange={setNewFolderOpen}
         onCreated={() => void loadTree()}
       />
 
       <LibraryPreviewDialog
-        projectSlug={project.slug}
+        projectSlug={projectKey}
         node={previewNode}
         threads={threads}
         onClose={() => setPreviewNode(null)}
         onOpenThread={onOpenThread}
-        onReveal={(item) => void handleRevealNode(item)}
+        onReveal={isRemote ? undefined : (item) => void handleRevealNode(item)}
       />
     </section>
   )

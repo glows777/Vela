@@ -14,9 +14,11 @@ export const projectStyles = {
     'flex flex-none items-center justify-between gap-3 h-[var(--vela-header-height)] px-[18px] app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
   headerLeft: 'flex items-center gap-2.5 min-w-0 app-no-drag',
   headerRight: 'flex items-center gap-1.5 flex-none app-no-drag',
-  titleWrap: 'flex items-baseline gap-2 min-w-0',
+  titleWrap: 'flex items-center gap-2 min-w-0',
   projectTitle:
     'm-0 text-[15px] font-semibold tracking-[-0.015em] text-ink truncate select-none',
+  hostChip:
+    'inline-flex flex-none items-center gap-1.5 h-[20px] px-[7px] rounded-[6px] bg-fill-quiet border border-hairline font-mono text-[11px] font-medium text-muted max-w-[140px] truncate select-none',
   projectSubtitle:
     'hidden @[540px]:inline font-mono text-[11.5px] text-subtle truncate max-w-[260px]',
   iconBtn:

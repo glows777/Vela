@@ -14,6 +14,7 @@ import { CheckCircle2, RotateCcw, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
@@ -36,6 +37,7 @@ import {
   resolveProjectThreadV2,
   wakeProjectThreadV2,
 } from './projects-actions.ts'
+import { splitProjectKey } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
 
 /**
@@ -106,8 +108,29 @@ export function buildFallbackThreadTerminal(
   }
 }
 
+export function runThreadAutoWake(opts: {
+  projectSlug: string
+  threadId: string
+  attemptKey: string
+  isCurrent: () => boolean
+  setWaking: (waking: boolean) => void
+  setError: (error: string | null) => void
+}): void {
+  opts.setWaking(true)
+  opts.setError(null)
+  void wakeProjectThreadV2(opts.projectSlug, opts.threadId)
+    .catch((cause) => {
+      if (opts.isCurrent()) opts.setError(errorMessage(cause))
+    })
+    .finally(() => {
+      if (opts.isCurrent()) opts.setWaking(false)
+    })
+}
+
 export function ThreadFullscreenDialog({
   projectSlug,
+  isRemoteProject = false,
+  isRemoteOffline = false,
   thread,
   terminal,
   herdrSnapshot,
@@ -115,6 +138,8 @@ export function ThreadFullscreenDialog({
   onClose,
 }: {
   projectSlug: string
+  isRemoteProject?: boolean
+  isRemoteOffline?: boolean
   thread: ProjectThreadRef | null
   terminal?: HerdrTerminal
   herdrSnapshot?: HerdrSnapshot
@@ -122,6 +147,7 @@ export function ThreadFullscreenDialog({
   onClose: () => void
 }) {
   const { t } = useI18n()
+  const isRemote = isRemoteProject || splitProjectKey(projectSlug).isRemote
   const [viewMode, setViewMode] =
     useState<ProjectConversationViewMode>('messages')
   const [waking, setWaking] = useState(false)
@@ -174,7 +200,7 @@ export function ThreadFullscreenDialog({
   const threadMessages = useProjectThreadMessages(
     projectSlug,
     activeThread,
-    open,
+    open && !isRemoteOffline,
   )
 
   useEffect(() => {
@@ -193,6 +219,10 @@ export function ThreadFullscreenDialog({
       setReopening(false)
       setAwaitingReopenTerminal(false)
       setWakeError(null)
+    }
+    if (isRemoteOffline) {
+      setWaking(false)
+      return
     }
     if (resolvedLocallyRef.current) return
     if (attemptedWakeKeyRef.current === attemptKey) return
@@ -214,21 +244,18 @@ export function ThreadFullscreenDialog({
       return
     }
 
-    setWaking(true)
-    setWakeError(null)
-    void wakeProjectThreadV2(projectSlug, threadId)
-      .catch((cause) => {
-        if (mountedRef.current && currentKeyRef.current === attemptKey) {
-          setWakeError(errorMessage(cause))
-        }
-      })
-      .finally(() => {
-        if (mountedRef.current && currentKeyRef.current === attemptKey) {
-          setWaking(false)
-        }
-      })
+    runThreadAutoWake({
+      projectSlug,
+      threadId,
+      attemptKey,
+      isCurrent: () =>
+        mountedRef.current && currentKeyRef.current === attemptKey,
+      setWaking,
+      setError: setWakeError,
+    })
   }, [
     projectSlug,
+    isRemoteOffline,
     threadId,
     threadStatus,
     threadWorktreeCleanedAt,
@@ -255,6 +282,7 @@ export function ThreadFullscreenDialog({
   const isWorktreeCleaned = isDone && Boolean(activeThread.worktreeCleanedAt)
 
   const handleResolve = async () => {
+    if (isRemoteOffline) return
     const opKey = `${projectSlug}:${activeThread.id}`
     resolvedLocallyRef.current = true
     try {
@@ -271,7 +299,7 @@ export function ThreadFullscreenDialog({
   }
 
   const handleReopen = async () => {
-    if (reopening) return
+    if (isRemoteOffline || reopening) return
     const opKey = `${projectSlug}:${activeThread.id}`
     setReopening(true)
     setWakeError(null)
@@ -304,7 +332,7 @@ export function ThreadFullscreenDialog({
     <button
       type="button"
       className={styles.iconBtn}
-      disabled={reopening}
+      disabled={isRemoteOffline || reopening}
       aria-label={t('projects.v2.thread.reopen')}
       title={t('projects.v2.thread.reopen')}
       data-fullscreen-reopen-btn={activeThread.id}
@@ -331,6 +359,7 @@ export function ThreadFullscreenDialog({
         <button
           type="button"
           className={styles.iconBtn}
+          disabled={isRemoteOffline}
           aria-label={t('projects.v2.thread.resolve')}
           title={t('projects.v2.thread.resolve')}
           data-fullscreen-resolve-btn={activeThread.id}
@@ -423,15 +452,17 @@ export function ThreadFullscreenDialog({
                 loaded={threadMessages.feed.loaded}
                 error={threadMessages.feed.error}
                 quotedRoot={threadMessages.quotedRoot}
+                onOpenSession={() => setViewMode('session')}
+                onLoadEarlier={threadMessages.loadEarlier}
+                onSendFollowUp={
+                  isRemoteOffline ? undefined : threadMessages.sendMessage
+                }
                 legacySessionHint={
                   threadMessages.feed.loaded &&
                   threadMessages.feed.messages.length === 0
                     ? t('projects.v3.messages.legacyThreadHint')
                     : null
                 }
-                onOpenSession={() => setViewMode('session')}
-                onLoadEarlier={threadMessages.loadEarlier}
-                onSendFollowUp={threadMessages.sendMessage}
               />
 
               <div className="flex-none max-w-[720px] w-full mx-auto px-6 pb-2 empty:hidden">
@@ -448,7 +479,7 @@ export function ThreadFullscreenDialog({
                 draftKey={`${projectSlug}:${activeThread.id}`}
                 placeholder={t('projects.v3.messages.sendPlaceholderThread')}
                 sendAria={t('projects.v3.messages.sendAria')}
-                disabled={reopening}
+                disabled={isRemoteOffline || reopening}
                 inputDataAttr={`fullscreen:${activeThread.id}`}
                 sendDataAttr={`fullscreen:${activeThread.id}`}
                 statusSlot={
@@ -462,6 +493,7 @@ export function ThreadFullscreenDialog({
                         type="button"
                         variant="secondary"
                         size="sm"
+                        disabled={isRemoteOffline || reopening}
                         data-fullscreen-reopen-cta={activeThread.id}
                         onClick={() => void handleReopen()}
                       >
@@ -486,7 +518,11 @@ export function ThreadFullscreenDialog({
               <HerdrChatView
                 terminal={activeTerminal}
                 snapshot={herdrSnapshot}
-                herdrAppAvailable={herdrSnapshot?.herdrAppAvailable}
+                herdrAppAvailable={
+                  isRemote || isBridgeTerminalAddress(activeTerminal.address)
+                    ? false
+                    : herdrSnapshot?.herdrAppAvailable
+                }
                 isMac={isMac}
                 foldLeadingForwardedPrompt
                 allowShortcutsInDialog
@@ -540,6 +576,7 @@ export function ThreadFullscreenDialog({
                       type="button"
                       variant="primary"
                       size="sm"
+                      disabled={isRemoteOffline || reopening}
                       data-fullscreen-reopen-cta={activeThread.id}
                       onClick={() => void handleReopen()}
                     >
