@@ -209,10 +209,11 @@ async function executeAgyRewindKeystrokes(input: {
 }
 
 /**
- * Executes `both` or `conversation`-only rewind for a live local `agy` terminal,
- * protecting workspace files via a pre-keystroke Git shadow snapshot for
- * `conversation`-only rewind and optionally layering a shadow checkpoint restore
- * after `both` to cover files modified outside `agy`'s own tools.
+ * Executes `both` or `conversation`-only rewind for a live `agy` terminal
+ * (local or remote SSH), protecting workspace files via a pre-keystroke Git
+ * shadow snapshot for `conversation`-only rewind and optionally layering a
+ * shadow checkpoint restore after `both` to cover files modified outside
+ * `agy`'s own tools.
  */
 export async function executeAgyRewindMode(input: {
   client: HerdrPromptDeliveryClient
@@ -264,7 +265,10 @@ export async function executeAgyRewindMode(input: {
       }
     }
     try {
-      keep = await input.checkpoints.snapshot(cwd, { force: true })
+      keep = await input.checkpoints.snapshot(cwd, {
+        force: true,
+        machine: terminal.machine,
+      })
     } catch (error) {
       return {
         ok: false,
@@ -295,7 +299,9 @@ export async function executeAgyRewindMode(input: {
 
   if (keep) {
     try {
-      await input.checkpoints.restore(cwd, keep.tree)
+      await input.checkpoints.restore(cwd, keep.tree, {
+        machine: terminal.machine,
+      })
     } catch (error) {
       return input.mapRestoreError(error)
     }
@@ -316,6 +322,7 @@ export async function executeAgyRewindMode(input: {
         cwd,
         checkpoint: input.codeCheckpoint,
         backupDir: input.backupDir,
+        machine: terminal.machine,
       })
     } catch (error) {
       return input.mapRestoreError(error)

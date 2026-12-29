@@ -240,6 +240,7 @@ export function createHerdrRuntimeServices(params: {
     : join(tmpdir(), 'vela-herdr-checkpoints')
   const checkpointStore = new HerdrCheckpointStore({
     baseDir: checkpointBaseDir,
+    machineExec: (execOpts) => client.machineExec(execOpts),
   })
   const worktreeService = new GitWorktreeService({
     machineExec: (execOpts) => client.machineExec(execOpts),

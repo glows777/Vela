@@ -29,6 +29,13 @@ import type {
 } from '../../shared/herdr-rewind.ts'
 import { computeLineDiff } from '../../shared/line-diff.ts'
 import {
+  enqueueByKey,
+  type RemoteCheckpointExecFn,
+  RemoteHerdrCheckpointBackend,
+  TREE_HASH_RE,
+  unavailableRewindPreview,
+} from './checkpoints-remote.ts'
+import {
   isBinaryBuffer,
   MAX_DIFF_ROWS_PER_FILE,
   MAX_PREVIEW_FILE_BYTES,
@@ -47,7 +54,6 @@ const CHECKPOINT_RETRY_REPO_MS = 60_000
 const MAX_CACHED_REPOS = 256
 const MAX_CACHED_LAST = 64
 
-const TREE_HASH_RE = /^[0-9a-f]{40,64}$/
 const EXCLUDE_SPECIAL_RE = /([*?[\]\\!#])/g
 const ADD_VANISHED_RE = /unable to (?:stat|index)|No such file/i
 
@@ -275,6 +281,7 @@ export class HerdrCheckpointStore {
   private readonly baseDir: string
   private readonly git: CheckpointGitRunner
   private readonly now: () => number
+  private readonly remote?: RemoteHerdrCheckpointBackend
   private readonly repos = new Map<
     string,
     { promise: Promise<ShadowRepo | null>; at: number }
@@ -288,18 +295,30 @@ export class HerdrCheckpointStore {
   constructor(options: {
     baseDir: string
     git?: CheckpointGitRunner
+    machineExec?: RemoteCheckpointExecFn
     now?: () => number
   }) {
     this.baseDir = options.baseDir
     this.git = options.git ?? runCheckpointGitBuffer
     this.now = options.now ?? (() => Date.now())
+    if (options.machineExec) {
+      this.remote = new RemoteHerdrCheckpointBackend({
+        machineExec: options.machineExec,
+        now: this.now,
+      })
+    }
   }
 
   /** Captures a worktree snapshot into its shadow git repository; returns null if not a git repo or too large. */
   async snapshot(
     cwd: string,
-    options?: { force?: boolean },
+    options?: { force?: boolean; machine?: string | null },
   ): Promise<WorktreeCheckpoint | null> {
+    const machine = options?.machine?.trim() || null
+    if (machine) {
+      if (!this.remote) return null
+      return this.remote.snapshot(machine, cwd, { force: options?.force })
+    }
     const repo = await this.resolveRepo(cwd)
     if (!repo) return null
     const now = this.now()
@@ -319,48 +338,91 @@ export class HerdrCheckpointStore {
   }
 
   /** Lists recorded checkpoints for the git worktree containing `cwd`, oldest first. */
-  async list(cwd: string): Promise<WorktreeCheckpoint[]> {
+  async list(
+    cwd: string,
+    options?: { machine?: string | null },
+  ): Promise<WorktreeCheckpoint[]> {
+    const machine = options?.machine?.trim() || null
+    if (machine) {
+      if (!this.remote) return []
+      return this.remote.list(machine, cwd)
+    }
     const repo = await this.resolveRepo(cwd)
     if (!repo) return []
     return readCheckpointLog(repo.shadow)
+  }
+
+  /**
+   * Read-only 1-RTT probe for whether `cwd` is inside a Git work tree together
+   * with any existing checkpoints, creating zero shadow directories on disk.
+   */
+  async listWithGitProbe(
+    cwd: string,
+    options?: { machine?: string | null },
+  ): Promise<{ isGitRepo: boolean; checkpoints: WorktreeCheckpoint[] }> {
+    const machine = options?.machine?.trim() || null
+    if (machine) {
+      if (!this.remote) return { isGitRepo: false, checkpoints: [] }
+      return this.remote.listWithGitProbe(machine, cwd)
+    }
+    if (!cwd || !existsSync(cwd)) {
+      return { isGitRepo: false, checkpoints: [] }
+    }
+    const cached = this.repos.get(cwd)
+    if (cached) {
+      const resolved = await cached.promise
+      if (resolved) {
+        return {
+          isGitRepo: true,
+          checkpoints: readCheckpointLog(resolved.shadow),
+        }
+      }
+      if (this.now() - cached.at < CHECKPOINT_RETRY_REPO_MS) {
+        return { isGitRepo: false, checkpoints: [] }
+      }
+    }
+    let root: string
+    try {
+      root = (
+        await this.git(
+          ['rev-parse', '--path-format=absolute', '--show-toplevel'],
+          cwd,
+        )
+      )
+        .toString('utf8')
+        .trim()
+    } catch {
+      return { isGitRepo: false, checkpoints: [] }
+    }
+    if (!root) return { isGitRepo: false, checkpoints: [] }
+    const digest = createHash('sha256').update(root).digest('hex').slice(0, 20)
+    const shadow = join(this.baseDir, digest)
+    return { isGitRepo: true, checkpoints: readCheckpointLog(shadow) }
   }
 
   /** Computes a live line-level diff preview for restoring `cwd` back to `targetTree`. */
   async previewRestore(
     cwd: string,
     targetTree: string,
+    options?: { machine?: string | null },
   ): Promise<HerdrRewindPreview> {
-    if (!TREE_HASH_RE.test(targetTree)) {
-      return {
-        available: false,
-        filesChanged: 0,
-        insertions: 0,
-        deletions: 0,
-        files: [],
-        error: 'Invalid checkpoint tree hash.',
+    const machine = options?.machine?.trim() || null
+    if (machine) {
+      if (!this.remote) {
+        return unavailableRewindPreview(
+          'Remote checkpoint execution is unavailable.',
+        )
       }
+      return this.remote.previewRestore(machine, cwd, targetTree)
+    }
+    if (!TREE_HASH_RE.test(targetTree)) {
+      return unavailableRewindPreview('Invalid checkpoint tree hash.')
     }
     const repo = await this.resolveRepo(cwd)
-    if (!repo) {
-      return {
-        available: false,
-        filesChanged: 0,
-        insertions: 0,
-        deletions: 0,
-        files: [],
-      }
-    }
+    if (!repo) return unavailableRewindPreview()
     return this.serialize(repo.root, async () => {
       const current = await this.take(repo, false)
-      if (!current) {
-        return {
-          available: false,
-          filesChanged: 0,
-          insertions: 0,
-          deletions: 0,
-          files: [],
-        }
-      }
+      if (!current) return unavailableRewindPreview()
       if (current.tree === targetTree) {
         return {
           available: true,
@@ -493,7 +555,15 @@ export class HerdrCheckpointStore {
   async restore(
     cwd: string,
     targetTree: string,
+    options?: { machine?: string | null },
   ): Promise<{ filesChanged: number; before: WorktreeCheckpoint }> {
+    const machine = options?.machine?.trim() || null
+    if (machine) {
+      if (!this.remote) {
+        throw new Error('Remote checkpoint execution is unavailable')
+      }
+      return this.remote.restore(machine, cwd, targetTree)
+    }
     if (!TREE_HASH_RE.test(targetTree)) {
       throw new Error('Invalid checkpoint tree hash')
     }
@@ -550,17 +620,7 @@ export class HerdrCheckpointStore {
   }
 
   private serialize<T>(root: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.queues.get(root) ?? Promise.resolve()
-    const run = prev.then(fn, fn)
-    const tail = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    this.queues.set(root, tail)
-    void tail.finally(() => {
-      if (this.queues.get(root) === tail) this.queues.delete(root)
-    })
-    return run
+    return enqueueByKey(this.queues, root, fn)
   }
 
   private async take(

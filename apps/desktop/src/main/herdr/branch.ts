@@ -1,11 +1,10 @@
 /**
  * Live Herdr Session Branching (`branchSession`):
- * Forks a bound local agent session (`claude`, `codex`, `pi`, `vela`) at a
+ * Forks a bound agent session (`claude`, `codex`, `pi`, local `vela`) at a
  * chosen message boundary (`after` or `before`) and launches a brand-new Herdr
  * tab attached to that branched session, leaving the original tab untouched.
  */
 
-import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import {
   type HerdrBranchErrorCode,
@@ -26,15 +25,17 @@ import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { resolveExplicitSpaceIdForTerminal } from './resume-terminal.ts'
 import {
   type DiscoveredTranscriptPoints,
-  discoverFileRewindPoints,
   discoverVelaRewindPoints,
   type ForkedSessionFile,
-  forkClaudeJsonl,
-  forkCodexJsonl,
-  forkPiJsonl,
   resolveBranchCutTarget,
   statTranscriptSize,
 } from './rewind-fork.ts'
+import {
+  cleanupForkedSessionFile,
+  discoverTranscriptPointsForSession,
+  forkTranscriptForSession,
+  recoverRemotePointText,
+} from './rewind-remote.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import {
   type ResolvedActiveBinding,
@@ -115,12 +116,6 @@ export async function branchHerdrSession(
   if (!terminal) {
     return branchFail('terminal_not_found', t('main.herdr.branch.terminalGone'))
   }
-  if (terminal.machine !== null) {
-    return branchFail(
-      'remote_unsupported',
-      t('main.herdr.branch.remoteUnsupported'),
-    )
-  }
 
   const detected = detectTerminalEngine(toBindingTerminal(terminal))
   const resolved = await resolveBindingForTerminal(deps, terminal)
@@ -132,12 +127,36 @@ export async function branchHerdrSession(
         ? detected
         : normalizeHerdrEngine(terminal.engine)
 
+  if (
+    terminal.machine !== null &&
+    (resolvedEngine === 'vela' ||
+      binding?.kind === 'vela-rpc' ||
+      binding?.engine === 'vela')
+  ) {
+    return branchFail(
+      'remote_unsupported',
+      t('main.herdr.branch.remoteUnsupported'),
+    )
+  }
+
   if (!resolvedEngine || !isBranchableHerdrEngine(resolvedEngine)) {
     return branchFail(
       'unsupported_agent',
       t('main.herdr.branch.unsupportedAgent', {
         agent: resolvedEngine || 'This agent',
       }),
+    )
+  }
+
+  const machineExec = deps.client.machineExec
+    ? (opts: Parameters<NonNullable<HerdrLaunchClient['machineExec']>>[0]) =>
+        deps.client.machineExec!(opts)
+    : undefined
+
+  if (terminal.machine !== null && !machineExec) {
+    return branchFail(
+      'remote_unsupported',
+      t('main.herdr.branch.remoteUnsupported'),
     )
   }
 
@@ -182,13 +201,14 @@ export async function branchHerdrSession(
           t('main.herdr.branch.unsupportedAgent', { agent: 'Antigravity' }),
         )
       }
-      discovered = discoverFileRewindPoints({
+      discovered = await discoverTranscriptPointsForSession({
+        machine: terminal.machine,
+        machineExec,
         engine: binding.engine,
         sessionId: binding.sessionId,
         filePath: binding.path,
         homeDir,
-        idMode:
-          resolved?.idMode ?? (terminal.machine === null ? 'byte' : 'line'),
+        idMode: resolved?.idMode,
       })
     }
   } catch (error) {
@@ -235,7 +255,10 @@ export async function branchHerdrSession(
     } else if (target.fresh) {
       argv = adapter.buildLaunchArgv('')
     } else if (binding.engine === 'pi') {
-      forkedFile = forkPiJsonl({
+      forkedFile = await forkTranscriptForSession({
+        machine: terminal.machine,
+        machineExec,
+        engine: 'pi',
         sourcePath: binding.path,
         targetEntryId: target.piTargetEntryId,
         includeTarget: target.piIncludeTarget,
@@ -251,25 +274,28 @@ export async function branchHerdrSession(
       const cutByteOffset =
         target.cutBefore && target.cutBefore.byteOffset >= 0
           ? target.cutBefore.byteOffset
-          : statTranscriptSize(binding.path)
-      forkedFile =
-        binding.engine === 'codex'
-          ? forkCodexJsonl({
-              sourcePath: binding.path,
-              cutByteOffset,
-              homeDir,
-              now,
-            })
-          : forkClaudeJsonl({
-              sourcePath: binding.path,
-              cutByteOffset,
-              homeDir,
-            })
+          : terminal.machine !== null
+            ? discovered.fileSizeBytes
+            : statTranscriptSize(binding.path)
+      forkedFile = await forkTranscriptForSession({
+        machine: terminal.machine,
+        machineExec,
+        engine: binding.engine === 'codex' ? 'codex' : 'claude',
+        sourcePath: binding.path,
+        cutByteOffset,
+        homeDir,
+        now,
+      })
       forkedSessionId = forkedFile.sessionId
       argv = adapter.buildResumeArgv({ sessionId: forkedFile.sessionId })
     }
   } catch (error) {
-    if (forkedFile) rmSync(forkedFile.file, { force: true })
+    await cleanupForkedSessionFile({
+      forkedFile,
+      engine: resolvedEngine,
+      machine: terminal.machine,
+      machineExec,
+    })
     return branchFail(
       'branch_failed',
       error instanceof Error ? error.message : String(error),
@@ -292,30 +318,50 @@ export async function branchHerdrSession(
     }
   }
 
+  const runInput = {
+    argv,
+    keep: true,
+    labels,
+    injectHostContext,
+    ...(adapter.capabilities.supportsBypassPermissions
+      ? { bypassPermissions }
+      : {}),
+    ...(spaceId ? { spaceId } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(terminal.machine ? { on: terminal.machine } : {}),
+  }
+
+  const prefillText =
+    binding.kind === 'file' && target.prefillPoint?.textTruncated
+      ? await recoverRemotePointText({
+          machine: terminal.machine,
+          machineExec,
+          engine: binding.engine,
+          sessionId: binding.sessionId,
+          filePath: binding.path,
+          point: target.prefillPoint,
+        }).catch(() => target.prefillText)
+      : target.prefillText
+
   try {
     const spawned = await launchHerdrTerminal(
       deps.client,
-      {
-        argv,
-        keep: true,
-        labels,
-        ...(cwd ? { cwd } : {}),
-        ...(spaceId ? { spaceId } : {}),
-        ...(adapter.capabilities.supportsBypassPermissions
-          ? { bypassPermissions }
-          : {}),
-        injectHostContext,
-      },
+      runInput,
       deps.launchOptions,
     )
     return {
       ok: true,
       terminal: spawned,
       ...(forkedSessionId ? { sessionId: forkedSessionId } : {}),
-      ...(target.prefillText !== undefined ? { text: target.prefillText } : {}),
+      ...(prefillText !== undefined ? { text: prefillText } : {}),
     }
   } catch (error) {
-    if (forkedFile) rmSync(forkedFile.file, { force: true })
+    await cleanupForkedSessionFile({
+      forkedFile,
+      engine: resolvedEngine,
+      machine: terminal.machine,
+      machineExec,
+    })
     return branchFail(
       'branch_failed',
       error instanceof Error ? error.message : String(error),

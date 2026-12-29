@@ -297,17 +297,25 @@ export function createHerdrRuntime(
         registry.evictParked(terminal.address)
       }
       seenTracker.observe(terminal)
-      if (terminal.machine === null && terminal.state === 'live') {
+      if (terminal.state === 'live') {
         const nextStatus = terminal.status?.state ?? ''
         const prevStatus = lastStatusByAddress.get(terminal.address)
         lastStatusByAddress.set(terminal.address, nextStatus)
         const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
+        const eligible =
+          terminal.machine === null ||
+          snapshot.machines.some(
+            (m) => m.name === terminal.machine && m.state === 'connected',
+          )
         if (
           cwd &&
+          eligible &&
           prevStatus !== undefined &&
           isCheckpointTurnEdge(prevStatus, nextStatus)
         ) {
-          void checkpointStore.snapshot(cwd).catch(() => {})
+          void checkpointStore
+            .snapshot(cwd, { machine: terminal.machine })
+            .catch(() => {})
         }
       }
     }
