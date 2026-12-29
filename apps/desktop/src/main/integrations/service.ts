@@ -10,9 +10,10 @@
  *    `vela-rest.sh`).
  *
  * Startup badge checks (`getBadge`) are strictly pure-filesystem read-only (< 10 ms,
- * zero writes, zero subprocesses). `updateAll` strictly updates ONLY Vela-managed
- * outdated (and Open Artifacts outdated/broken) entries — never auto-installing absent
- * items or modifying unmanaged / externally maintained files.
+ * zero writes, zero subprocesses). `updateAll` updates Vela-managed outdated (and
+ * Open Artifacts outdated/broken) entries, and installs the Antigravity
+ * `vela-desktop-host` plugin when `injectHostContext` is enabled and Antigravity is
+ * detected locally — never modifying unmanaged or externally maintained files.
  */
 
 import type {
@@ -535,9 +536,11 @@ export class IntegrationsService implements IntegrationsBridge {
   }
 
   /**
-   * Serially updates ONLY Vela-managed outdated skills/hooks and updatable
-   * outdated/broken Open Artifacts plugins. Never auto-installs absent items
-   * and never modifies unmanaged or externally maintained files.
+   * Serially updates Vela-managed outdated skills/hooks and updatable
+   * outdated/broken Open Artifacts plugins, and installs an absent Antigravity
+   * `vela-desktop-host` plugin when `injectHostContext` is enabled and
+   * Antigravity is detected locally. Never modifies unmanaged or externally
+   * maintained files.
    */
   updateAll(): Promise<IntegrationsUpdateAllResult> {
     return this.queue.run(SERIAL_QUEUE_KEY, async () => {

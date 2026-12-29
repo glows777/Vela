@@ -143,15 +143,17 @@ export function collectManagedSkillBadgeItems(
 
 /**
  * Pure-fs `< 0.5 ms` check for whether Antigravity (`agy`) has an existing local
- * config/data directory on this machine so `injectHostContext` never false-alerts
- * users who have never installed Antigravity.
+ * installation directory/config file on this machine so `injectHostContext` never
+ * false-alerts users who have never installed Antigravity (and never self-triggers
+ * on bare `~/.gemini/config/skills/` created by Vela's skill linker).
  */
 export function isAgyDetectedLocally(homeDir: string): boolean {
   const geminiRoot = join(resolve(homeDir), '.gemini')
   if (!isNonSymlinkDir(geminiRoot)) return false
   return (
     isNonSymlinkDir(join(geminiRoot, 'antigravity-cli')) ||
-    isNonSymlinkDir(join(geminiRoot, 'config'))
+    isNonSymlinkDir(join(geminiRoot, 'antigravity')) ||
+    isNonSymlinkFile(join(geminiRoot, 'config', 'config.json'))
   )
 }
 

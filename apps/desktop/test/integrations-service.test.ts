@@ -963,17 +963,58 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
     const env = { HOME: home }
     let injectEnabled = true
 
-    // 1. Without local ~/.gemini/antigravity-cli or ~/.gemini/config, injectHostContext=true does NOT false-alert.
+    // 1. Without Antigravity installed, injectHostContext=true does NOT false-alert —
+    //    even after installMissingSkill() creates ~/.gemini/config/skills/intelligent-ui!
+    const bundledDir = makeTempDir('vela-int-meta-bundled-')
+    const bundledFile = join(bundledDir, 'SKILL.md')
+    writeFileSync(
+      bundledFile,
+      '---\nname: intelligent-ui\ndescription: v1\n---\n# v1\n',
+    )
     const service = new IntegrationsService({
       home,
       env,
       platform: 'darwin',
+      bundledSkillPath: bundledFile,
       getInjectHostContext: () => injectEnabled,
     })
     const noAgyBadge = await service.getBadge()
     expect(noAgyBadge).toEqual({ outdatedCount: 0, brokenCount: 0, items: [] })
 
-    // 2. Snapshot surfaces exact 5-engine vela-project-mcp per-session metadata and static hostContextPreview.
+    const linkedFresh = await service.installMissingSkill()
+    expect(linkedFresh.ok).toBe(true)
+    expect(linkedFresh.snapshot.badge).toEqual({
+      outdatedCount: 0,
+      brokenCount: 0,
+      items: [],
+    })
+    expect(await service.getBadge()).toEqual({
+      outdatedCount: 0,
+      brokenCount: 0,
+      items: [],
+    })
+    const noopUpdate = await service.updateAll()
+    expect(noopUpdate.ok).toBe(true)
+    expect(noopUpdate.updatedCount).toBe(0)
+    expect(noopUpdate.snapshot.hooks.agy.state).toBe('absent')
+
+    // 2. Genuine Antigravity config file (~/.gemini/config/config.json) IS detected cleanly.
+    const cfgOnlyHome = makeTempDir('vela-int-agy-cfg-')
+    mkdirSync(join(cfgOnlyHome, '.gemini', 'config'), { recursive: true })
+    writeFileSync(join(cfgOnlyHome, '.gemini', 'config', 'config.json'), '{}\n')
+    const cfgOnlySvc = new IntegrationsService({
+      home: cfgOnlyHome,
+      env: { HOME: cfgOnlyHome },
+      platform: 'darwin',
+      getInjectHostContext: () => true,
+    })
+    expect(await cfgOnlySvc.getBadge()).toEqual({
+      outdatedCount: 0,
+      brokenCount: 1,
+      items: [{ id: 'hooks:agy', category: 'hooks', state: 'broken' }],
+    })
+
+    // 3. Snapshot surfaces exact 5-engine vela-project-mcp per-session metadata and static hostContextPreview.
     const snap = await service.getSnapshot()
     expect(snap.hostContextPreview).toBe(VELA_DESKTOP_HOST_CONTEXT)
     expect(snap.projectMcp.id).toBe('vela-project-mcp')

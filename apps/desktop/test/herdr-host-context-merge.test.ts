@@ -12,14 +12,17 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  appendCodexDeveloperInstructionsArgv,
   applyHostContextToLaunchArgv,
   VELA_DESKTOP_HOST_CONTEXT,
   VELA_PROJECT_MAIN_CONTEXT,
 } from '../src/main/herdr/host-context.ts'
 import {
+  type BlockedLocalPromptOverlay,
   encodeTomlBasicString,
   extractCodexTopLevelDeveloperInstructions,
   MAX_CODEX_CONFIG_BYTES,
+  MAX_CODEX_ENCODED_ARG_BYTES,
   MAX_LOCAL_PROMPT_MERGE_BYTES,
   mergeLocalUserPromptOverlay,
   mergeStaticPromptContext,
@@ -398,52 +401,133 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
     const home = makeTempDir('vela-hc-failclosed-home-')
     const env = { HOME: home }
 
-    // 1. Corrupt Codex config.toml -> fail closed (omit -c developer_instructions)
+    // 1. Corrupt Codex config.toml -> fail closed (omit -c developer_instructions) and surface diagnostic
     mkdirSync(join(home, '.codex'), { recursive: true })
-    writeFileSync(
-      join(home, '.codex', 'config.toml'),
-      'developer_instructions = "unterminated\n',
-    )
+    const codexConfigPath = join(home, '.codex', 'config.toml')
+    writeFileSync(codexConfigPath, 'developer_instructions = "unterminated\n')
+    const blockedEvents: BlockedLocalPromptOverlay[] = []
     const corruptCodex = applyHostContextToLaunchArgv(
       'codex',
       ['codex', '--', 'hi'],
       true,
       null,
-      { home, env },
+      { home, env, onBlocked: (info) => blockedEvents.push(info) },
     )
     expect(corruptCodex).toEqual(['codex', '--', 'hi'])
+    expect(blockedEvents).toHaveLength(1)
+    expect(blockedEvents[0]).toMatchObject({
+      engine: 'codex',
+      sourcePath: codexConfigPath,
+    })
+    expect(blockedEvents[0]!.reason).toContain('config.toml')
 
-    // 2. Oversized APPEND_SYSTEM.md (> 32 KiB) -> fail closed
+    // Default diagnostic (when onBlocked is omitted) logs actionable console.warn with engine, sourcePath, and reason.
+    const warnCalls: string[] = []
+    const origWarn = console.warn
+    console.warn = (...args: unknown[]) => {
+      warnCalls.push(args.map(String).join(' '))
+    }
+    try {
+      expect(
+        applyHostContextToLaunchArgv(
+          'codex',
+          ['codex', '--', 'hi'],
+          true,
+          null,
+          {
+            home,
+            env,
+          },
+        ),
+      ).toEqual(['codex', '--', 'hi'])
+    } finally {
+      console.warn = origWarn
+    }
+    expect(
+      warnCalls.some(
+        (msg) => msg.includes('codex') && msg.includes(codexConfigPath),
+      ),
+    ).toBe(true)
+
+    // 2. Oversized APPEND_SYSTEM.md (> 32 KiB) -> fail closed with diagnostic
     mkdirSync(join(home, '.pi', 'agent'), { recursive: true })
     writeFileSync(
       join(home, '.pi', 'agent', 'APPEND_SYSTEM.md'),
       'x'.repeat(MAX_LOCAL_PROMPT_MERGE_BYTES + 1),
     )
+    const piBlocked: BlockedLocalPromptOverlay[] = []
     expect(
       applyHostContextToLaunchArgv('pi', ['pi', '--', 'hi'], true, null, {
         home,
         env,
+        onBlocked: (info) => piBlocked.push(info),
       }),
     ).toEqual(['pi', '--', 'hi'])
+    expect(piBlocked).toHaveLength(1)
+    expect(piBlocked[0]!.engine).toBe('pi')
+    expect(piBlocked[0]!.sourcePath).toBe(
+      join(home, '.pi', 'agent', 'APPEND_SYSTEM.md'),
+    )
 
-    // 3. Oversized config.toml (> 256 KiB) and oversized developer_instructions (> 32 KiB) -> fail closed
+    // 3. Oversized config.toml (> 256 KiB), oversized decoded developer_instructions (> 32 KiB),
+    //    AND escape-expanded encoded developer_instructions (> 64 KiB) -> fail closed with diagnostic.
     writeFileSync(
-      join(home, '.codex', 'config.toml'),
+      codexConfigPath,
       `# ${'a'.repeat(MAX_CODEX_CONFIG_BYTES + 1)}\n`,
     )
     expect(readLocalUserPromptOverlay('codex', { home, env }).status).toBe(
       'blocked',
     )
     writeFileSync(
-      join(home, '.codex', 'config.toml'),
+      codexConfigPath,
       `developer_instructions = "${'b'.repeat(MAX_LOCAL_PROMPT_MERGE_BYTES + 1)}"\n`,
     )
+    const codexOversize: BlockedLocalPromptOverlay[] = []
     expect(
       applyHostContextToLaunchArgv('codex', ['codex', '--', 'hi'], true, null, {
         home,
         env,
+        onBlocked: (info) => codexOversize.push(info),
       }),
     ).toEqual(['codex', '--', 'hi'])
+    expect(codexOversize).toHaveLength(1)
+
+    // Escape-expansion E2BIG regression: 22,000 `\u007F` escapes are < 256 KiB on disk and decode
+    // to 22,000 bytes (< 32 KiB), but encode to > 132 KiB (> 64 KiB MAX_CODEX_ENCODED_ARG_BYTES).
+    writeFileSync(
+      codexConfigPath,
+      `developer_instructions = "${'\\u007F'.repeat(22_000)}"\n`,
+    )
+    expect(readLocalUserPromptOverlay('codex', { home, env }).status).toBe(
+      'found',
+    )
+    const expansionBlocked: BlockedLocalPromptOverlay[] = []
+    expect(
+      applyHostContextToLaunchArgv('codex', ['codex', '--', 'hi'], true, null, {
+        home,
+        env,
+        onBlocked: (info) => expansionBlocked.push(info),
+      }),
+    ).toEqual(['codex', '--', 'hi'])
+    expect(expansionBlocked).toHaveLength(1)
+    expect(expansionBlocked[0]).toMatchObject({
+      engine: 'codex',
+      sourcePath: codexConfigPath,
+    })
+    expect(expansionBlocked[0]!.reason).toContain(
+      `${MAX_CODEX_ENCODED_ARG_BYTES}-byte argv limit`,
+    )
+
+    // Direct appendCodexDeveloperInstructionsArgv also enforces MAX_CODEX_ENCODED_ARG_BYTES.
+    const directBlocked: BlockedLocalPromptOverlay[] = []
+    const directArgv = ['codex', '--', 'hi']
+    appendCodexDeveloperInstructionsArgv(
+      directArgv,
+      '\x7f'.repeat(22_000),
+      (info) => directBlocked.push(info),
+    )
+    expect(directArgv).toEqual(['codex', '--', 'hi'])
+    expect(directBlocked).toHaveLength(1)
 
     // 4. NUL bytes & directory at APPEND_SYSTEM.md -> fail closed
     mkdirSync(join(home, '.vela'), { recursive: true })
@@ -451,10 +535,12 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
       join(home, '.vela', 'APPEND_SYSTEM.md'),
       Buffer.from('bad\0bytes'),
     )
+    const noopWarn = () => {}
     expect(
       applyHostContextToLaunchArgv('vela', ['vela', 'hi'], true, null, {
         home,
         env,
+        onBlocked: noopWarn,
       }),
     ).toEqual(['vela', 'hi'])
     rmSync(join(home, '.vela', 'APPEND_SYSTEM.md'))
@@ -463,6 +549,7 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
       applyHostContextToLaunchArgv('vela', ['vela', 'hi'], true, null, {
         home,
         env,
+        onBlocked: noopWarn,
       }),
     ).toEqual(['vela', 'hi'])
 
@@ -479,6 +566,7 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
           applyHostContextToLaunchArgv('pi', ['pi', '--', 'hi'], true, null, {
             home,
             env,
+            onBlocked: noopWarn,
           }),
         ).toEqual(['pi', '--', 'hi'])
       } finally {
@@ -487,10 +575,7 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
     }
 
     // 6. launchHerdrTerminal Pass 2 fallback preserves Pass 1 fail-closed decision when VELA_PROJECT_ROLE is set
-    writeFileSync(
-      join(home, '.codex', 'config.toml'),
-      'developer_instructions = "unterminated\n',
-    )
+    writeFileSync(codexConfigPath, 'developer_instructions = "unterminated\n')
     let finalWireArgv: string[] = []
     const client: HerdrLaunchClient = {
       getSnapshot: () => makeSnapshot(),
@@ -505,15 +590,21 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
       get: async (addr) => makeTerminal(addr, []),
       label: async (addr) => makeTerminal(addr, []),
     }
-    await launchHerdrTerminal(
-      client,
-      {
-        argv: ['codex', '--', 'hello'],
-        env: { VELA_PROJECT_ROLE: 'main', VELA_PROJECT_SLUG: 'demo' },
-        injectHostContext: true,
-      },
-      { idGenerator: () => 'sid-p1', home, env },
-    )
+    const prevWarn = console.warn
+    console.warn = () => {}
+    try {
+      await launchHerdrTerminal(
+        client,
+        {
+          argv: ['codex', '--', 'hello'],
+          env: { VELA_PROJECT_ROLE: 'main', VELA_PROJECT_SLUG: 'demo' },
+          injectHostContext: true,
+        },
+        { idGenerator: () => 'sid-p1', home, env },
+      )
+    } finally {
+      console.warn = prevWarn
+    }
     expect(
       finalWireArgv.some((a) => a.includes('developer_instructions=')),
     ).toBe(false)
@@ -573,6 +664,103 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
     // Claude ignores pi/vela/codex local files via mergeLocalUserPromptOverlay
     expect(
       mergeLocalUserPromptOverlay('claude', 'base prompt', { home, env }),
-    ).toBe('base prompt')
+    ).toEqual({ text: 'base prompt', blocked: false })
+
+    // Blocked overlays in local Project v3 session bundles emit diagnostics and fail closed
+    // (omitting --append-system-prompt / -c developer_instructions while keeping MCP flags).
+    const blockedHome = makeTempDir('vela-sb-blocked-home-')
+    const blockedAgentDir = join(blockedHome, '.vela')
+    mkdirSync(join(blockedHome, '.pi', 'agent'), { recursive: true })
+    mkdirSync(blockedAgentDir, { recursive: true })
+    mkdirSync(join(blockedHome, '.codex'), { recursive: true })
+    writeFileSync(
+      join(blockedHome, '.pi', 'agent', 'APPEND_SYSTEM.md'),
+      'x'.repeat(MAX_LOCAL_PROMPT_MERGE_BYTES + 1),
+    )
+    writeFileSync(
+      join(blockedHome, '.codex', 'config.toml'),
+      `developer_instructions = "${'\\u007F'.repeat(22_000)}"\n`,
+    )
+    const blockedEnv = { HOME: blockedHome }
+    const bundleWarns: string[] = []
+    const origWarn = console.warn
+    console.warn = (...args: unknown[]) => {
+      bundleWarns.push(args.map(String).join(' '))
+    }
+    try {
+      const blockedPi = await materializeProjectSessionBundle({
+        agentDir: blockedAgentDir,
+        sessionId: 'blocked-pi',
+        engine: 'pi',
+        role: 'thread',
+        projectSlug: 'demo',
+        threadId: 'thr_bpi',
+        mcpUrl: 'http://127.0.0.1:43210/mcp',
+        token: 'vpt_secret',
+        home: blockedHome,
+        env: blockedEnv,
+      })
+      expect(blockedPi.promptOverlayBlocked).toBe(true)
+      const piBundleArgv = buildProjectEngineArgv({
+        target: { engine: 'pi' },
+        mountDirs: [],
+        sessionBundle: blockedPi,
+      }).argv
+      expect(piBundleArgv).not.toContain('--append-system-prompt')
+      expect(piBundleArgv).toContain('-e')
+
+      const blockedCodex = await materializeProjectSessionBundle({
+        agentDir: blockedAgentDir,
+        sessionId: 'blocked-codex',
+        engine: 'codex',
+        role: 'thread',
+        projectSlug: 'demo',
+        threadId: 'thr_bcodex',
+        mcpUrl: 'http://127.0.0.1:43210/mcp',
+        token: 'vpt_secret',
+        home: blockedHome,
+        env: blockedEnv,
+      })
+      expect(blockedCodex.promptOverlayBlocked).toBe(true)
+      const codexBundleArgv = buildProjectEngineArgv({
+        target: { engine: 'codex' },
+        mountDirs: [],
+        sessionBundle: blockedCodex,
+      }).argv
+      expect(
+        codexBundleArgv.some((a) => a.startsWith('developer_instructions=')),
+      ).toBe(false)
+      expect(
+        codexBundleArgv.some((a) => a.startsWith('mcp_servers.vela_project=')),
+      ).toBe(true)
+
+      // Direct oversized rolePromptText in buildProjectEngineArgv is also guarded against E2BIG.
+      const syntheticArgv = buildProjectEngineArgv({
+        target: { engine: 'codex' },
+        mountDirs: [],
+        sessionBundle: {
+          ...blockedCodex,
+          promptOverlayBlocked: false,
+          rolePromptText: '\x7f'.repeat(22_000),
+        },
+      }).argv
+      expect(
+        syntheticArgv.some((a) => a.startsWith('developer_instructions=')),
+      ).toBe(false)
+    } finally {
+      console.warn = origWarn
+    }
+    expect(
+      bundleWarns.some(
+        (w) => w.includes('pi') && w.includes('APPEND_SYSTEM.md'),
+      ),
+    ).toBe(true)
+    expect(
+      bundleWarns.some(
+        (w) =>
+          w.includes('codex') &&
+          w.includes(`${MAX_CODEX_ENCODED_ARG_BYTES}-byte argv limit`),
+      ),
+    ).toBe(true)
   })
 })

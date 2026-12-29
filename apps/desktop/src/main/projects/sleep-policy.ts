@@ -235,6 +235,8 @@ export class ProjectSleepPolicy {
       projectsSockFile: this.store.root.projectsSockFile,
       mcpSessionProvider: this.mcpSessionProvider,
       injectHostContext: this.opts.getDefaultInjectHostContext?.(),
+      home: this.opts.launchOptions?.home,
+      env: this.opts.launchOptions?.env,
       remoteApiProvider: this.remoteApiProvider,
       now: this.now,
     })

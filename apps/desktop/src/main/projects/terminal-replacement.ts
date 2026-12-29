@@ -468,6 +468,7 @@ export function createProjectTerminalReplacer(deps: {
           projectsSockFile: deps.store.root.projectsSockFile,
           mcpSessionProvider: deps.mcpSessionProvider,
           injectHostContext: effectiveInjectHostContext,
+          home: deps.launchHome,
           remoteApiProvider: deps.remoteApiProvider,
           onBundleReady: (bundle) => {
             mainBundle = bundle
@@ -635,6 +636,7 @@ export function createProjectTerminalReplacer(deps: {
         projectsSockFile: deps.store.root.projectsSockFile,
         mcpSessionProvider: deps.mcpSessionProvider,
         injectHostContext: effectiveInjectHostContext,
+        home: deps.launchHome,
         remoteApiProvider: deps.remoteApiProvider,
         onTokenMinted: (tok) => {
           mintedRawToken = tok

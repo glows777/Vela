@@ -25,14 +25,23 @@ import { extractArgvFlagValue } from '../../shared/herdr-resume.ts'
 
 export const MAX_LOCAL_PROMPT_MERGE_BYTES = 32 * 1024
 export const MAX_CODEX_CONFIG_BYTES = 256 * 1024
+/** Hard UTF-8 byte ceiling on the encoded `developer_instructions="..."` argv token (half of Linux 128 KiB `MAX_ARG_STRLEN`). */
+export const MAX_CODEX_ENCODED_ARG_BYTES = 64 * 1024
 
 type LocalPromptMergeEngine = 'pi' | 'vela' | 'codex'
+
+export type BlockedLocalPromptOverlay = {
+  readonly engine: LocalPromptMergeEngine
+  readonly sourcePath: string
+  readonly reason: string
+}
 
 type LocalUserPromptOverlayOptions = {
   readonly home?: string
   readonly env?: Record<string, string | undefined>
   readonly velaAgentDir?: string
   readonly argv?: readonly string[]
+  readonly onBlocked?: (info: BlockedLocalPromptOverlay) => void
 }
 
 type LocalUserPromptOverlayResult =
@@ -60,6 +69,49 @@ type ParsedTomlStringResult =
  */
 export function encodeTomlBasicString(value: string): string {
   return JSON.stringify(value).replaceAll('\x7f', '\\u007F')
+}
+
+/**
+ * Surfaces an actionable fail-closed diagnostic when local user prompt merging
+ * is skipped (via caller hook or `console.warn`).
+ */
+export function reportBlockedOverlay(
+  info: BlockedLocalPromptOverlay,
+  onBlocked?: (info: BlockedLocalPromptOverlay) => void,
+): void {
+  if (onBlocked) {
+    onBlocked(info)
+    return
+  }
+  console.warn(
+    `[vela:host-context] Skipping ${info.engine} prompt merge for ${info.sourcePath}: ${info.reason}`,
+  )
+}
+
+/**
+ * Builds `developer_instructions=<toml-string>` while enforcing `MAX_CODEX_ENCODED_ARG_BYTES`
+ * on the final UTF-8 argv token so TOML escape expansion cannot trigger `E2BIG`.
+ * Returns `null` (after emitting a diagnostic) if the encoded token exceeds the ceiling.
+ */
+export function encodeCodexDeveloperInstructionsArg(
+  text: string,
+  sourcePath: string,
+  onBlocked?: (info: BlockedLocalPromptOverlay) => void,
+): string | null {
+  const arg = `developer_instructions=${encodeTomlBasicString(text)}`
+  const byteLength = Buffer.byteLength(arg, 'utf8')
+  if (byteLength > MAX_CODEX_ENCODED_ARG_BYTES) {
+    reportBlockedOverlay(
+      {
+        engine: 'codex',
+        sourcePath,
+        reason: `Encoded developer_instructions argument (${byteLength} bytes) exceeds ${MAX_CODEX_ENCODED_ARG_BYTES}-byte argv limit.`,
+      },
+      onBlocked,
+    )
+    return null
+  }
+  return arg
 }
 
 /**
@@ -637,17 +689,43 @@ export function readLocalUserPromptOverlay(
 /**
  * Merges any readable local user prompt overlay (`APPEND_SYSTEM.md` for `pi`/`vela`
  * or top-level `developer_instructions` for `codex`) ahead of `basePrompt`.
+ * Surfaces actionable diagnostics and marks `blocked: true` when local config is
+ * unreadable, corrupt, or exceeds decoded/encoded size limits so callers fail closed
+ * without silently clobbering user config or emitting `E2BIG` argv tokens.
  */
 export function mergeLocalUserPromptOverlay(
   engine: string,
   basePrompt: string,
   options?: LocalUserPromptOverlayOptions,
-): string {
+): { readonly text: string; readonly blocked: boolean } {
   if (engine !== 'pi' && engine !== 'vela' && engine !== 'codex') {
-    return basePrompt
+    return { text: basePrompt, blocked: false }
   }
   const overlay = readLocalUserPromptOverlay(engine, options)
-  return overlay.status === 'found'
-    ? mergeStaticPromptContext(overlay.text, basePrompt)
-    : basePrompt
+  if (overlay.status === 'blocked') {
+    reportBlockedOverlay(
+      {
+        engine,
+        sourcePath: overlay.sourcePath,
+        reason: overlay.reason,
+      },
+      options?.onBlocked,
+    )
+    return { text: basePrompt, blocked: true }
+  }
+  if (overlay.status === 'found') {
+    const merged = mergeStaticPromptContext(overlay.text, basePrompt)
+    if (
+      engine === 'codex' &&
+      encodeCodexDeveloperInstructionsArg(
+        merged,
+        overlay.sourcePath,
+        options?.onBlocked,
+      ) === null
+    ) {
+      return { text: basePrompt, blocked: true }
+    }
+    return { text: merged, blocked: false }
+  }
+  return { text: basePrompt, blocked: false }
 }

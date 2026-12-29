@@ -18,7 +18,7 @@ import type { ProjectEngineId, ProjectRole } from '../../shared/projects.ts'
 import { mergeClaudeSettingsWithTelemetry } from '../herdr/adapters/claude/launch.ts'
 import { VELA_DESKTOP_HOST_CONTEXT } from '../herdr/host-context.ts'
 import {
-  encodeTomlBasicString,
+  encodeCodexDeveloperInstructionsArg,
   mergeLocalUserPromptOverlay,
 } from '../herdr/host-context-merge.ts'
 import {
@@ -86,6 +86,7 @@ export type MaterializedProjectSessionBundle = {
   readonly sessionDir: string
   readonly rolePromptFile: string
   readonly rolePromptText: string
+  readonly promptOverlayBlocked?: boolean
   readonly turnStateFile: string
   readonly mcpUrl: string
   readonly mcpConfigFile?: string
@@ -159,20 +160,12 @@ export function projectTurnStateLocation(
 }
 
 /** Refreshes a local per-session bundle on sleep/0-PTY wake and returns the wake env credentials. */
-export async function refreshProjectWakeSessionBundle(input: {
-  agentDir: string
-  projectSlug: string
-  threadId: string
-  role: ProjectRole
-  engine: ProjectEngineId
-  mcpUrl: string
-  token: string
-  sessionId?: string
-  injectHostContext?: boolean
-  home?: string
-  env?: Record<string, string | undefined>
-  now?: () => number
-}): Promise<{
+export async function refreshProjectWakeSessionBundle(
+  input: Omit<
+    MaterializeProjectSessionBundleInput,
+    'sessionId' | 'initialTurnState' | 'preserveExistingTurnState'
+  > & { sessionId?: string },
+): Promise<{
   bundle: MaterializedProjectSessionBundle
   codexToken: string | null
 }> {
@@ -180,19 +173,9 @@ export async function refreshProjectWakeSessionBundle(input: {
     input.sessionId?.trim() ||
     projectSessionIdFor(input.projectSlug, input.threadId)
   const bundle = await materializeProjectSessionBundle({
-    agentDir: input.agentDir,
+    ...input,
     sessionId,
-    engine: input.engine,
-    role: input.role,
-    projectSlug: input.projectSlug,
-    threadId: input.threadId,
-    mcpUrl: input.mcpUrl,
-    token: input.token,
-    injectHostContext: input.injectHostContext,
-    home: input.home,
-    env: input.env,
     preserveExistingTurnState: true,
-    now: input.now,
   })
   return {
     bundle,
@@ -224,11 +207,12 @@ export async function materializeProjectSessionBundle(
     mode: PRIVATE_DIR_MODE,
   })
 
-  const rolePromptText = mergeLocalUserPromptOverlay(
+  const mergedPrompt = mergeLocalUserPromptOverlay(
     input.engine,
     buildStaticRolePrompt(input.role, input.injectHostContext === true),
     { home: input.home, env: input.env, velaAgentDir: input.agentDir },
   )
+  const rolePromptText = mergedPrompt.text
   const rolePromptFile = resolveContainedPath(sessionDir, 'role-prompt.md')
   await writeFileAtomic(rolePromptFile, `${rolePromptText}\n`, {
     rootBoundary: sessionDir,
@@ -467,6 +451,7 @@ export async function materializeProjectSessionBundle(
     sessionDir,
     rolePromptFile,
     rolePromptText,
+    ...(mergedPrompt.blocked ? { promptOverlayBlocked: true } : {}),
     turnStateFile,
     mcpUrl,
     ...(mcpConfigFile ? { mcpConfigFile } : {}),
@@ -647,17 +632,24 @@ export function buildProjectSessionBundleCliFlags(
       )
     }
     const safeUrl = assertSafeBundleCliArg(sessionBundle.mcpUrl, 'mcpUrl')
+    const devArg = sessionBundle.promptOverlayBlocked
+      ? null
+      : encodeCodexDeveloperInstructionsArg(
+          sessionBundle.rolePromptText,
+          sessionBundle.rolePromptFile,
+        )
+    if (devArg) flags.push('-c', devArg)
     flags.push(
-      '-c',
-      `developer_instructions=${encodeTomlBasicString(sessionBundle.rolePromptText)}`,
       '-c',
       `mcp_servers.vela_project={url=${JSON.stringify(safeUrl)},bearer_token_env_var="VELA_PROJECT_TOKEN"}`,
     )
   } else if (engine === 'pi' || engine === 'vela') {
-    flags.push(
-      '--append-system-prompt',
-      assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile'),
-    )
+    if (!sessionBundle.promptOverlayBlocked) {
+      flags.push(
+        '--append-system-prompt',
+        assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile'),
+      )
+    }
     if (sessionBundle.mcpExtensionFile) {
       flags.push(
         '-e',

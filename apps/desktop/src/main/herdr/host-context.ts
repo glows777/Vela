@@ -10,9 +10,11 @@
 
 import { hasFlagBeforeDoubleDash } from './adapters/shared.ts'
 import {
-  encodeTomlBasicString,
+  type BlockedLocalPromptOverlay,
+  encodeCodexDeveloperInstructionsArg,
   mergeStaticPromptContext,
   readLocalUserPromptOverlay,
+  reportBlockedOverlay,
 } from './host-context-merge.ts'
 
 export type ProjectSessionContextRole = 'main' | 'thread'
@@ -23,6 +25,7 @@ type ApplyHostContextOptions = {
   readonly home?: string
   readonly env?: Record<string, string | undefined>
   readonly velaAgentDir?: string
+  readonly onBlocked?: (info: BlockedLocalPromptOverlay) => void
 }
 
 export const VELA_DESKTOP_HOST_CONTEXT =
@@ -131,17 +134,19 @@ function hasCodexConfigKeyBeforeDoubleDash(
 export function appendCodexDeveloperInstructionsArgv(
   argv: string[],
   context: string = VELA_DESKTOP_HOST_CONTEXT,
+  onBlocked?: (info: BlockedLocalPromptOverlay) => void,
 ): void {
   if (argv.length === 0 || !context.trim()) return
   if (hasCodexConfigKeyBeforeDoubleDash(argv, 'developer_instructions')) {
     return
   }
-  argv.splice(
-    1,
-    0,
-    '-c',
-    `developer_instructions=${encodeTomlBasicString(context)}`,
+  const encoded = encodeCodexDeveloperInstructionsArg(
+    context,
+    'argv',
+    onBlocked,
   )
+  if (!encoded) return
+  argv.splice(1, 0, '-c', encoded)
 }
 
 const APPEND_SYSTEM_PROMPT_ENGINES = new Set(['claude', 'pi', 'vela'])
@@ -180,7 +185,17 @@ export function applyHostContextToLaunchArgv(
         velaAgentDir: options?.velaAgentDir,
         argv: next,
       })
-      if (overlay.status === 'blocked') return next
+      if (overlay.status === 'blocked') {
+        reportBlockedOverlay(
+          {
+            engine,
+            sourcePath: overlay.sourcePath,
+            reason: overlay.reason,
+          },
+          options?.onBlocked,
+        )
+        return next
+      }
       if (overlay.status === 'found') {
         effectiveContext = mergeStaticPromptContext(overlay.text, combined)
       }
@@ -191,17 +206,35 @@ export function applyHostContextToLaunchArgv(
       return next
     }
     let effectiveContext = combined
+    let sourcePath = 'argv'
     if (!isRemote) {
       const overlay = readLocalUserPromptOverlay('codex', {
         home: options?.home,
         env: options?.env,
       })
-      if (overlay.status === 'blocked') return next
+      if (overlay.status === 'blocked') {
+        reportBlockedOverlay(
+          {
+            engine: 'codex',
+            sourcePath: overlay.sourcePath,
+            reason: overlay.reason,
+          },
+          options?.onBlocked,
+        )
+        return next
+      }
       if (overlay.status === 'found') {
         effectiveContext = mergeStaticPromptContext(overlay.text, combined)
+        sourcePath = overlay.sourcePath
       }
     }
-    appendCodexDeveloperInstructionsArgv(next, effectiveContext)
+    const encoded = encodeCodexDeveloperInstructionsArg(
+      effectiveContext,
+      sourcePath,
+      options?.onBlocked,
+    )
+    if (!encoded) return next
+    next.splice(1, 0, '-c', encoded)
   }
   return next
 }
