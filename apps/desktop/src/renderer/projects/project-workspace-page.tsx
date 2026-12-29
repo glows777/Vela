@@ -69,6 +69,7 @@ import {
   projectHostIdOf,
   projectRecordKey,
   refreshProjectsList,
+  refreshRemoteHostProjects,
   resolveEffectiveThreadStatus,
   setProjectOverviewOpen,
   shallowEqual,
@@ -123,6 +124,10 @@ export function ProjectWorkspacePage({
         snap.detailErrorsByKey[projectKey] ??
         snap.detailsByKey[projectKey]?.error ??
         null,
+      hostRefreshError:
+        isRemote && parsedKey.hostId
+          ? (snap.hostErrorsByHostId[parsedKey.hostId] ?? null)
+          : null,
       overviewOpen: snap.overviewOpenByKey[projectKey],
       resolvedProposals: snap.resolvedProposalsByKey[projectKey],
       resolvedP2P: snap.resolvedP2PByKey[projectKey],
@@ -179,22 +184,29 @@ export function ProjectWorkspacePage({
       if (initialThreadRequest.threadId) {
         setActiveThreadId(initialThreadRequest.threadId)
         setOverviewTab('threads')
-        setProjectOverviewOpen(slug, true)
+        setProjectOverviewOpen(projectKey, true)
       }
       return
     }
     if (initialThreadId) {
       setActiveThreadId(initialThreadId)
       setOverviewTab('threads')
-      setProjectOverviewOpen(slug, true)
+      setProjectOverviewOpen(projectKey, true)
     }
-  }, [slug, initialThreadId, initialThreadRequest])
+  }, [projectKey, initialThreadId, initialThreadRequest])
+
+  const remoteHostState = remoteHost?.status.state
+  const isRemoteOffline = Boolean(
+    isRemote && remoteHost && remoteHost.status.state !== 'connected',
+  )
+  const prevRemoteHostStateRef = useRef<string | undefined>(remoteHostState)
 
   useEffect(() => {
+    if (isRemoteOffline) return
     void loadProjectDetail(projectKey)
     void loadProjectMessages(projectKey, 'channel')
     void loadProjectSubscriptions(projectKey)
-  }, [projectKey])
+  }, [projectKey, isRemoteOffline])
 
   const project =
     storeSlice.detail?.project ??
@@ -227,15 +239,30 @@ export function ProjectWorkspacePage({
     }
   }, [projectKey, mainTerminalAddress, effectiveMainDraft])
 
-  // Report live presence view on project entry, thread drill-in/out, draft changes, and focus transitions.
+  // Report live presence view on project entry, thread drill-in/out, draft
+  // changes, focus transitions, and remote host connect/reconnect.
   useEffect(() => {
-    reportProjectPresenceView(projectKey, {
-      view: windowFocused ? presenceView : 'none',
-      threadId: windowFocused ? presenceThreadId : null,
-      hasMainDraft: effectiveMainDraft,
-    })
+    const prevRemoteState = prevRemoteHostStateRef.current
+    prevRemoteHostStateRef.current = remoteHostState
+    if (isRemoteOffline) return
+    const justConnected =
+      isRemote &&
+      remoteHostState === 'connected' &&
+      prevRemoteState !== 'connected'
+    reportProjectPresenceView(
+      projectKey,
+      {
+        view: windowFocused ? presenceView : 'none',
+        threadId: windowFocused ? presenceThreadId : null,
+        hasMainDraft: effectiveMainDraft,
+      },
+      justConnected ? { force: true } : undefined,
+    )
   }, [
     projectKey,
+    isRemote,
+    isRemoteOffline,
+    remoteHostState,
     windowFocused,
     presenceView,
     presenceThreadId,
@@ -454,6 +481,10 @@ export function ProjectWorkspacePage({
   ])
 
   const loadError = storeSlice.listError || storeSlice.detailError
+  const retryRemoteRefresh =
+    isRemote && parsedKey.hostId
+      ? () => refreshRemoteHostProjects(parsedKey.hostId!)
+      : undefined
 
   if (!project) {
     return (
@@ -462,9 +493,14 @@ export function ProjectWorkspacePage({
         data-project-workspace-fallback={projectKey}
       >
         <div className="flex flex-1 flex-col min-w-0 min-h-0">
-          {remoteHost && remoteHost.status.state !== 'connected' ? (
+          {remoteHost &&
+          (remoteHost.status.state !== 'connected' ||
+            remoteHost.status.projectsError ||
+            storeSlice.hostRefreshError) ? (
             <RemoteHostStrip
               host={remoteHost}
+              refreshError={storeSlice.hostRefreshError}
+              onRetryRefresh={retryRemoteRefresh}
               onOpenSettings={onOpenRemoteHostsSettings}
             />
           ) : null}
@@ -528,6 +564,8 @@ export function ProjectWorkspacePage({
         <ProjectMainPane
           project={project}
           remoteHost={remoteHost}
+          hostRefreshError={storeSlice.hostRefreshError}
+          onRetryRemoteRefresh={retryRemoteRefresh}
           mainTerminal={mainTerminal}
           herdrSnapshot={herdrSnapshot}
           proposals={allProposals}
@@ -561,6 +599,7 @@ export function ProjectWorkspacePage({
         <OverviewCard
           key={projectKey}
           project={project}
+          isRemoteOffline={isRemoteOffline}
           open={overviewOpen}
           activeTab={overviewTab}
           onTabChange={setOverviewTab}
@@ -609,6 +648,7 @@ export function ProjectWorkspacePage({
         <ThreadFullscreenDialog
           projectSlug={projectKey}
           isRemoteProject={isRemoteProject}
+          isRemoteOffline={isRemoteOffline}
           thread={fullscreenThread}
           terminal={
             fullscreenThread

@@ -25,9 +25,9 @@ import type {
   ProjectsBridge,
 } from '../../shared/projects-bridge.ts'
 import {
-  isBridgeTerminalAddress,
   isLocalProjectHostId,
   type ProjectKey,
+  parseBridgeTerminalAddress,
 } from '../../shared/remote-hosts.ts'
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import {
@@ -486,10 +486,11 @@ export async function adoptTerminalIntoProjectV2(input: {
   title?: string
 }): Promise<ProjectThreadRef | null> {
   const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key, isRemote } = splitProjectKey(
-    input.projectSlug,
-  )
-  if (isRemote !== isBridgeTerminalAddress(input.terminalAddress)) {
+  const { hostId, projectSlug, key } = splitProjectKey(input.projectSlug)
+  const terminalHostId = parseBridgeTerminalAddress(
+    input.terminalAddress,
+  )?.hostId
+  if ((hostId ?? undefined) !== (terminalHostId ?? undefined)) {
     throw new Error(
       'Cross-host terminal adoption is not supported: terminal and project must belong to the same host.',
     )
@@ -515,6 +516,11 @@ export async function sendP2PMessageV2(input: {
   const bridge = requireProjectsBridge()
   const from = splitProjectKey(input.fromProjectSlug)
   const to = splitProjectKey(input.toProjectSlug)
+  if ((from.hostId ?? undefined) !== (to.hostId ?? undefined)) {
+    throw new Error(
+      'Cross-host P2P messaging is not supported: both projects must belong to the same host.',
+    )
+  }
   const receipt = (await bridge.message({
     action: input.mode,
     fromProjectSlug: from.projectSlug,

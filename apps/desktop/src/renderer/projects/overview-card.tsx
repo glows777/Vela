@@ -143,6 +143,7 @@ export type OverviewTabId = 'threads' | 'library' | 'routines'
 
 export function OverviewCard({
   project,
+  isRemoteOffline = false,
   open,
   activeTab,
   onTabChange,
@@ -170,6 +171,7 @@ export function OverviewCard({
   onResolveP2P,
 }: OverviewDecisionProps & {
   project: ProjectRecord
+  isRemoteOffline?: boolean
   open: boolean
   activeTab: OverviewTabId
   onTabChange: (tab: OverviewTabId) => void
@@ -340,6 +342,7 @@ export function OverviewCard({
                     key={activeThread.id}
                     projectSlug={projectKey}
                     isRemoteProject={isRemote}
+                    isRemoteOffline={isRemoteOffline}
                     thread={activeThread}
                     terminal={terminalsByAddress.get(
                       activeThread.terminalAddress,
@@ -427,6 +430,7 @@ export function OverviewCard({
                             <button
                               type="button"
                               className={styles.iconBtn}
+                              disabled={isRemoteOffline}
                               aria-label={t(
                                 'projects.v2.threads.newThreadAria',
                               )}

@@ -312,7 +312,10 @@ export function SendP2PMessageDialog({
 }) {
   const { t } = useI18n()
   const fromProjectKey = projectRecordKey(fromProject)
-  const [targetSlug, setTargetSlug] = useState(otherProjects[0]?.slug ?? '')
+  const firstTargetKey = otherProjects[0]
+    ? projectRecordKey(otherProjects[0])
+    : ''
+  const [targetKey, setTargetKey] = useState(firstTargetKey)
   const [mode, setMode] = useState<'notify' | 'ask'>('notify')
   const [body, setBody] = useState('')
   const action = useProjectDialogAsync()
@@ -321,7 +324,8 @@ export function SendP2PMessageDialog({
 
   useEffect(() => {
     if (!open || !fromProjectKey) return
-    setTargetSlug(otherProjectsRef.current[0]?.slug ?? '')
+    const first = otherProjectsRef.current[0]
+    setTargetKey(first ? projectRecordKey(first) : '')
     setMode('notify')
     setBody('')
     action.reset()
@@ -329,19 +333,21 @@ export function SendP2PMessageDialog({
 
   useEffect(() => {
     if (!open) return
-    setTargetSlug((cur) =>
-      otherProjects.some((p) => p.slug === cur)
+    setTargetKey((cur) =>
+      otherProjects.some((p) => projectRecordKey(p) === cur)
         ? cur
-        : (otherProjects[0]?.slug ?? ''),
+        : otherProjects[0]
+          ? projectRecordKey(otherProjects[0])
+          : '',
     )
   }, [open, otherProjects])
 
   const submit = async () => {
-    if (!targetSlug || !body.trim() || action.pending) return
+    if (!targetKey || !body.trim() || action.pending) return
     const result = await action.run(async () => {
       await sendP2PMessageV2({
         fromProjectSlug: fromProjectKey,
-        toProjectSlug: targetSlug,
+        toProjectSlug: targetKey,
         mode,
         body: body.trim(),
       })
@@ -372,12 +378,12 @@ export function SendP2PMessageDialog({
             <Select
               id="p2p-target-project"
               label={t('projects.v2.p2pDialog.targetLabel')}
-              value={targetSlug}
+              value={targetKey}
               options={otherProjects.map((p) => ({
-                value: p.slug,
+                value: projectRecordKey(p),
                 label: p.name,
               }))}
-              onChange={setTargetSlug}
+              onChange={setTargetKey}
             />
           </Field>
 
@@ -418,7 +424,7 @@ export function SendP2PMessageDialog({
           <ProjectFormDialogFooter
             error={action.error}
             pending={action.pending}
-            submitDisabled={!targetSlug || !body.trim()}
+            submitDisabled={!targetKey || !body.trim()}
             submitLabel={t('projects.v2.p2pDialog.sendButton')}
           />
         </form>

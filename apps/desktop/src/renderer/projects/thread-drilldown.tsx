@@ -53,7 +53,6 @@ import {
   resolveProjectThreadV2,
   steerProjectThreadV2,
   togglePinProjectThreadV2,
-  wakeProjectThreadV2,
 } from './projects-actions.ts'
 import {
   getProjectsBridge,
@@ -67,6 +66,7 @@ import {
 } from './thread-drilldown-helpers.tsx'
 import {
   buildFallbackThreadTerminal,
+  runThreadAutoWake,
   shouldAutoWakeProjectThread,
 } from './thread-fullscreen-dialog.tsx'
 
@@ -75,6 +75,7 @@ export { buildDrilldownTranscriptView, NativeTodoList }
 export function ThreadDrilldown({
   projectSlug,
   isRemoteProject = false,
+  isRemoteOffline = false,
   thread,
   terminal,
   sleeping = false,
@@ -87,6 +88,7 @@ export function ThreadDrilldown({
 }: {
   projectSlug: string
   isRemoteProject?: boolean
+  isRemoteOffline?: boolean
   thread: ProjectThreadRef
   terminal?: HerdrTerminal
   sleeping?: boolean
@@ -136,7 +138,11 @@ export function ThreadDrilldown({
     }
   }, [])
 
-  const threadMessages = useProjectThreadMessages(projectSlug, thread, true)
+  const threadMessages = useProjectThreadMessages(
+    projectSlug,
+    thread,
+    !isRemoteOffline,
+  )
 
   const fallbackTerminal = useMemo(
     () => buildFallbackThreadTerminal(thread),
@@ -159,6 +165,10 @@ export function ThreadDrilldown({
       currentKeyRef.current = attemptKey
       resolvedLocallyRef.current = false
     }
+    if (isRemoteOffline) {
+      setWaking(false)
+      return
+    }
     if (resolvedLocallyRef.current) return
     if (settledOpenWakeKeyRef.current === attemptKey) return
     settledOpenWakeKeyRef.current = attemptKey
@@ -179,21 +189,18 @@ export function ThreadDrilldown({
       return
     }
     if (!getProjectsBridge()) return
-    setWaking(true)
-    setActionError(null)
-    void wakeProjectThreadV2(projectSlug, threadId)
-      .catch((cause) => {
-        if (mountedRef.current && currentKeyRef.current === attemptKey) {
-          setActionError(errorMessage(cause))
-        }
-      })
-      .finally(() => {
-        if (mountedRef.current && currentKeyRef.current === attemptKey) {
-          setWaking(false)
-        }
-      })
+    runThreadAutoWake({
+      projectSlug,
+      threadId,
+      attemptKey,
+      isCurrent: () =>
+        mountedRef.current && currentKeyRef.current === attemptKey,
+      setWaking,
+      setError: setActionError,
+    })
   }, [
     projectSlug,
+    isRemoteOffline,
     threadId,
     threadStatus,
     threadWorktreeCleanedAt,
@@ -203,11 +210,15 @@ export function ThreadDrilldown({
 
   const liveTranscript = useHerdrTranscript(
     effectiveTerminal,
-    isLiveTerminal && viewMode === 'session',
+    !isRemoteOffline && isLiveTerminal && viewMode === 'session',
   )
 
   useEffect(() => {
     void readSeq
+    if (isRemoteOffline) {
+      setLoadingRead(false)
+      return
+    }
     const bridge = getProjectsBridge()
     if (!bridge || thread.updatedAt < 0) return
     let cancelled = false
@@ -238,6 +249,7 @@ export function ThreadDrilldown({
       cancelled = true
     }
   }, [
+    isRemoteOffline,
     parsedProject.hostId,
     parsedProject.key,
     parsedProject.projectSlug,
@@ -275,15 +287,16 @@ export function ThreadDrilldown({
 
   const handleSendThreadMessage = useCallback(
     async (text: string) => {
+      if (isRemoteOffline) return
       setActionError(null)
       await threadMessages.sendMessage(text)
     },
-    [threadMessages],
+    [isRemoteOffline, threadMessages],
   )
 
   const handleSteer = useCallback(async () => {
     const trimmed = steerText.trim()
-    if (!trimmed || sending) return
+    if (isRemoteOffline || !trimmed || sending) return
     setSending(true)
     setActionError(null)
     const optimisticMsg: Message = {
@@ -312,6 +325,7 @@ export function ThreadDrilldown({
       setSending(false)
     }
   }, [
+    isRemoteOffline,
     steerText,
     sending,
     thread.id,
@@ -322,6 +336,7 @@ export function ThreadDrilldown({
   ])
 
   const handlePin = async () => {
+    if (isRemoteOffline) return
     setActionError(null)
     try {
       await togglePinProjectThreadV2(projectSlug, thread)
@@ -331,6 +346,7 @@ export function ThreadDrilldown({
   }
 
   const handleResolve = async () => {
+    if (isRemoteOffline) return
     resolvedLocallyRef.current = true
     setActionError(null)
     try {
@@ -342,7 +358,7 @@ export function ThreadDrilldown({
   }
 
   const handleReopen = async () => {
-    if (reopening) return
+    if (isRemoteOffline || reopening) return
     setReopening(true)
     setActionError(null)
     try {
@@ -513,7 +529,9 @@ export function ThreadDrilldown({
           <button
             type="button"
             className={styles.iconBtn}
+            disabled={isRemoteOffline}
             data-active={thread.pinned ? 'true' : undefined}
+            data-thread-pin-btn={thread.id}
             aria-pressed={thread.pinned}
             aria-label={
               thread.pinned
@@ -546,7 +564,7 @@ export function ThreadDrilldown({
               <button
                 type="button"
                 className={styles.iconBtn}
-                disabled={reopening || sending}
+                disabled={isRemoteOffline || reopening || sending}
                 aria-label={t('projects.v2.thread.reopen')}
                 title={t('projects.v2.thread.reopen')}
                 data-thread-reopen-btn={thread.id}
@@ -563,6 +581,7 @@ export function ThreadDrilldown({
             <button
               type="button"
               className={styles.iconBtn}
+              disabled={isRemoteOffline}
               aria-label={t('projects.v2.thread.resolve')}
               title={t('projects.v2.thread.resolve')}
               data-thread-resolve-btn={thread.id}
@@ -640,7 +659,9 @@ export function ThreadDrilldown({
             }
             onOpenSession={() => setViewMode('session')}
             onLoadEarlier={threadMessages.loadEarlier}
-            onSendFollowUp={handleSendThreadMessage}
+            onSendFollowUp={
+              isRemoteOffline ? undefined : handleSendThreadMessage
+            }
           />
         </div>
       ) : (
@@ -690,7 +711,7 @@ export function ThreadDrilldown({
           draftKey={`${projectSlug}:${thread.id}`}
           placeholder={t('projects.v3.messages.sendPlaceholderThread')}
           sendAria={t('projects.v3.messages.sendAria')}
-          disabled={reopening}
+          disabled={isRemoteOffline || reopening}
           compact
           inputDataAttr={`thread:${thread.id}`}
           sendDataAttr={`thread:${thread.id}`}
@@ -709,7 +730,7 @@ export function ThreadDrilldown({
               aria-label={t('projects.v2.thread.steerPlaceholder')}
               placeholder={t('projects.v2.thread.steerPlaceholder')}
               value={steerText}
-              disabled={sending || reopening}
+              disabled={isRemoteOffline || sending || reopening}
               data-thread-steer-input={thread.id}
               onChange={(e) => setSteerText(e.target.value)}
               onKeyDown={(e) => {
@@ -727,7 +748,12 @@ export function ThreadDrilldown({
               type="button"
               className={styles.sendBtn}
               data-ready={steerText.trim().length > 0 ? 'true' : undefined}
-              disabled={sending || reopening || steerText.trim().length === 0}
+              disabled={
+                isRemoteOffline ||
+                sending ||
+                reopening ||
+                steerText.trim().length === 0
+              }
               aria-label={t('projects.v2.thread.steerSend')}
               title={t('projects.v2.thread.steerSend')}
               data-thread-steer-send={thread.id}

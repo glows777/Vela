@@ -35,6 +35,7 @@ import { archiveProjectV2, updateProjectV2 } from './projects-actions.ts'
 import {
   computeProjectThreadCounts,
   projectRecordKey,
+  refreshRemoteHostProjects,
   shallowEqual,
   useProjectsSelector,
 } from './projects-store.ts'
@@ -110,6 +111,7 @@ export function SidebarProjectsV2({
     (snap) => ({
       projects: snap.projects,
       detailsByKey: snap.detailsByKey,
+      hostErrorsByHostId: snap.hostErrorsByHostId,
     }),
     shallowEqual,
   )
@@ -410,8 +412,9 @@ export function SidebarProjectsV2({
                     )
                   : 0
                 const statusText = hostStatusLabel(host)
+                const hostRefreshError = slice.hostErrorsByHostId[host.id]
                 const emptyText =
-                  isConnected && !host.status.projectsError
+                  isConnected && !host.status.projectsError && !hostRefreshError
                     ? t('projects.v2.remote.noProjectsOnHost')
                     : statusText
 
@@ -482,13 +485,39 @@ export function SidebarProjectsV2({
                     </div>
 
                     <Collapsible open={!isCollapsed}>
-                      {hostProjects.length === 0 ? (
-                        <p
-                          className="m-0 py-[3px] pl-[22px] pr-[10px] text-[11px] text-subtle truncate"
-                          data-sidebar-remote-host-empty={host.id}
+                      {hostRefreshError ? (
+                        <div
+                          className="mx-[6px] mb-[4px] flex items-center justify-between gap-1.5 rounded-[7px] bg-need-soft px-2 py-1 text-[11px] text-accent-ink"
+                          role="alert"
+                          data-sidebar-remote-host-error={host.id}
                         >
-                          {emptyText}
-                        </p>
+                          <span
+                            className="min-w-0 truncate"
+                            title={hostRefreshError}
+                          >
+                            {hostRefreshError}
+                          </span>
+                          <button
+                            type="button"
+                            className="flex-none border-0 bg-transparent px-1 py-0.5 text-[11px] font-medium text-accent-ink underline underline-offset-2 hover:opacity-80 cursor-default"
+                            data-sidebar-remote-host-retry={host.id}
+                            onClick={() =>
+                              void refreshRemoteHostProjects(host.id)
+                            }
+                          >
+                            {t('common.action.retry')}
+                          </button>
+                        </div>
+                      ) : null}
+                      {hostProjects.length === 0 ? (
+                        hostRefreshError ? null : (
+                          <p
+                            className="m-0 py-[3px] pl-[22px] pr-[10px] text-[11px] text-subtle truncate"
+                            data-sidebar-remote-host-empty={host.id}
+                          >
+                            {emptyText}
+                          </p>
+                        )
                       ) : (
                         <ul
                           className={cn(sidebarStyles.list, 'pl-[8px]')}

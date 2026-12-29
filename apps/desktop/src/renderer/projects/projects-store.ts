@@ -2,9 +2,9 @@
  * Multi-host client store for Vela Projects v2/v3 (`window.vela.projects`),
  * keyed by composite `ProjectKey` (`<slug>` for local, `@<hostId>/<slug>` for
  * remote hosts). Bridges live `PROJECTS_EVENT` broadcasts, remote host
- * reconnect auto-refresh / offline read-only cache retention, project detail
- * hydration, empty-project Overview state, and effective thread status
- * derivation into React via `useSyncExternalStore`.
+ * reconnect auto-refresh / offline read-only cache retention, per-host refresh
+ * generation coordination, host-scoped refresh error surfacing, and effective
+ * thread status derivation into React via `useSyncExternalStore`.
  */
 
 import type {
@@ -77,9 +77,37 @@ const inflightDetails = new Map<
   ProjectKey,
   Promise<ProjectDetailState | null>
 >()
+const hostRefreshGen = new Map<RemoteHostId, number>()
 
 function emit(): void {
   for (const listener of [...listeners]) listener()
+}
+
+function getHostGeneration(hostId: RemoteHostId): number {
+  return hostRefreshGen.get(hostId) ?? 0
+}
+
+function bumpHostGeneration(hostId: RemoteHostId): number {
+  const next = getHostGeneration(hostId) + 1
+  hostRefreshGen.set(hostId, next)
+  return next
+}
+
+function isConfiguredRemoteHost(hostId: string | undefined): boolean {
+  if (isLocalProjectHostId(hostId)) return true
+  const hostsSnap = getRemoteHostsStoreSnapshot()
+  if (!hostsSnap.available || !hostsSnap.ready) return true
+  return hostsSnap.hosts.some((item) => item.id === hostId)
+}
+
+function omitHostError(
+  record: Record<RemoteHostId, string>,
+  hostId: RemoteHostId,
+): Record<RemoteHostId, string> {
+  if (!(hostId in record)) return record
+  const next = { ...record }
+  delete next[hostId]
+  return next
 }
 
 export function updateProjectsStoreState(
@@ -101,6 +129,12 @@ export function hasProjectsV2Bridge(): boolean {
 }
 
 export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
+  if (
+    !isLocalProjectHostId(event.hostId) &&
+    !isConfiguredRemoteHost(event.hostId)
+  ) {
+    return
+  }
   const reduced = reduceProjectsBridgeEvent(event)
   if (reduced.forwardMessageEvent) {
     applyProjectMessageEvent(event)
@@ -115,13 +149,17 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
   }
 }
 
-async function refreshHostProjects(
+export async function refreshRemoteHostProjects(
   hostId: RemoteHostId,
 ): Promise<ProjectRecord[]> {
   const bridge = getProjectsBridge()
   if (!bridge || isLocalProjectHostId(hostId)) return []
+  const gen = bumpHostGeneration(hostId)
   try {
     const raw = await bridge.listProjects({ includeArchived: false, hostId })
+    if (getHostGeneration(hostId) !== gen || !isConfiguredRemoteHost(hostId)) {
+      return []
+    }
     const hostProjects = sortProjectsV2(
       (Array.isArray(raw) ? raw : []).map((p) =>
         normalizeProjectHost(p, hostId),
@@ -142,6 +180,7 @@ async function refreshHostProjects(
         ...pruned,
         available: true,
         ready: true,
+        hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, hostId),
         projects: sortProjectsV2([...otherProjects, ...hostProjects]),
       }
     })
@@ -151,9 +190,21 @@ async function refreshHostProjects(
         loadProjectDetail(projectRecordKey(p)).catch(() => null),
       ),
     )
-    refreshLoadedProjectMessagesForHost(hostId)
+    if (getHostGeneration(hostId) === gen && isConfiguredRemoteHost(hostId)) {
+      refreshLoadedProjectMessagesForHost(hostId)
+    }
     return hostProjects
-  } catch {
+  } catch (cause) {
+    if (getHostGeneration(hostId) !== gen || !isConfiguredRemoteHost(hostId)) {
+      return []
+    }
+    const msg = errorMessage(cause)
+    updateProjectsStoreState((prev) => ({
+      ...prev,
+      available: true,
+      ready: true,
+      hostErrorsByHostId: { ...prev.hostErrorsByHostId, [hostId]: msg },
+    }))
     return []
   }
 }
@@ -165,14 +216,22 @@ function handleRemoteHostsTransition(
   const prevById = new Map(prevHosts.map((h) => [h.id, h]))
   const nextById = new Map(nextHosts.map((h) => [h.id, h]))
 
-  // Prune projects & cached state for hosts that were explicitly removed.
+  // Prune projects & cached state for hosts that were explicitly removed and
+  // advance their generation so any in-flight RPCs cannot resurrect them.
   for (const prev of prevHosts) {
     if (!nextById.has(prev.id)) {
+      bumpHostGeneration(prev.id)
       const hostPrefix = `@${prev.id}/`
       clearProjectMessagesForHost(prev.id)
-      updateProjectsStoreState((cur) =>
-        pruneKeysFromState(cur, (key) => key.startsWith(hostPrefix)),
-      )
+      updateProjectsStoreState((cur) => {
+        const pruned = pruneKeysFromState(cur, (key) =>
+          key.startsWith(hostPrefix),
+        )
+        return {
+          ...pruned,
+          hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, prev.id),
+        }
+      })
     }
   }
 
@@ -183,7 +242,7 @@ function handleRemoteHostsTransition(
       next.status.state === 'connected' &&
       prev?.status.state !== 'connected'
     ) {
-      void refreshHostProjects(next.id)
+      void refreshRemoteHostProjects(next.id)
     }
     // Keep cached hostName labels in sync when a host is renamed.
     if (prev && prev.name !== next.name) {
@@ -213,26 +272,48 @@ function handleRemoteHostsTransition(
 export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   const bridge = getProjectsBridge()
   if (!bridge) return []
+  const startHostGens = new Map(hostRefreshGen)
+  const hostsAtStart = getRemoteHostsStoreSnapshot().hosts
+  for (const h of hostsAtStart) {
+    if (!startHostGens.has(h.id)) startHostGens.set(h.id, 0)
+  }
+
   updateProjectsStoreState((prev) => ({ ...prev, loading: true, error: null }))
   try {
     const raw = await bridge.listProjects({ includeArchived: false })
-    const fetched = sortProjectsV2(
+    const fetchedAll = sortProjectsV2(
       (Array.isArray(raw) ? raw : []).map((p) => normalizeProjectHost(p)),
     )
-    const fetchedKeys = new Set(fetched.map(projectRecordKey))
+    // Drop fetched entries for removed remote hosts OR hosts whose dedicated
+    // refresh ran at a newer generation while this aggregate RPC was in flight.
+    const eligibleFetched = fetchedAll.filter((p) => {
+      if (isLocalProjectHostId(p.hostId)) return true
+      const hid = p.hostId!
+      if (!isConfiguredRemoteHost(hid)) return false
+      return getHostGeneration(hid) === (startHostGens.get(hid) ?? 0)
+    })
+    const eligibleFetchedKeys = new Set(eligibleFetched.map(projectRecordKey))
+    const currentHosts = getRemoteHostsStoreSnapshot().hosts
     const offlineHostIds = new Set(
-      getRemoteHostsStoreSnapshot()
-        .hosts.filter((h) => h.status.state !== 'connected')
+      currentHosts
+        .filter((h) => h.status.state !== 'connected')
         .map((h) => h.id),
     )
 
     updateProjectsStoreState((prev) => {
-      // Preserve cached projects from configured-but-disconnected remote hosts
-      // so open views & sidebar entries stay readable while offline.
-      const retainedOffline = prev.projects.filter((p) => {
+      // Preserve cached remote projects when:
+      // 1. A newer per-host refresh advanced that host's generation, OR
+      // 2. The configured host is currently offline (read-only offline cache).
+      const preservedRemote = prev.projects.filter((p) => {
         if (isLocalProjectHostId(p.hostId)) return false
+        const hid = p.hostId!
+        if (!isConfiguredRemoteHost(hid)) return false
+        if (getHostGeneration(hid) !== (startHostGens.get(hid) ?? 0)) {
+          return true
+        }
         return (
-          offlineHostIds.has(p.hostId!) && !fetchedKeys.has(projectRecordKey(p))
+          offlineHostIds.has(hid) &&
+          !eligibleFetchedKeys.has(projectRecordKey(p))
         )
       })
       return {
@@ -241,11 +322,11 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
         ready: true,
         loading: false,
         error: null,
-        projects: sortProjectsV2([...fetched, ...retainedOffline]),
+        projects: sortProjectsV2([...eligibleFetched, ...preservedRemote]),
       }
     })
     await Promise.all(
-      fetched.map((p) =>
+      eligibleFetched.map((p) =>
         loadProjectDetail(projectRecordKey(p)).catch(() => null),
       ),
     )
@@ -268,15 +349,24 @@ export async function loadProjectDetail(
   const bridge = getProjectsBridge()
   if (!bridge || !projectKey) return null
   const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  if (hostId && !isConfiguredRemoteHost(hostId)) return null
   const existing = inflightDetails.get(key)
   if (existing) return existing
 
+  const startGen = hostId ? getHostGeneration(hostId) : 0
   const task = (async (): Promise<ProjectDetailState | null> => {
     try {
       const info = await bridge.info({
         projectSlug,
         ...(hostId ? { hostId } : {}),
       })
+      if (
+        hostId &&
+        (!isConfiguredRemoteHost(hostId) ||
+          getHostGeneration(hostId) !== startGen)
+      ) {
+        return null
+      }
       const normalizedProject = normalizeProjectHost(info.project, hostId)
       const prevDetail = state.detailsByKey[key]
       const detail: ProjectDetailState = {
@@ -314,6 +404,13 @@ export async function loadProjectDetail(
       })
       return detail
     } catch (cause) {
+      if (
+        hostId &&
+        (!isConfiguredRemoteHost(hostId) ||
+          getHostGeneration(hostId) !== startGen)
+      ) {
+        return null
+      }
       const message = errorMessage(cause)
       updateProjectsStoreState((prev) => {
         const cur = prev.detailsByKey[key]
@@ -365,6 +462,7 @@ export function stopProjectsStore(): void {
   unsubscribeHosts = null
   started = false
   inflightDetails.clear()
+  hostRefreshGen.clear()
 }
 
 export function resetProjectsStoreForTest(): void {

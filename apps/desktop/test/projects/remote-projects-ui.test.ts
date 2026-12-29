@@ -29,6 +29,7 @@ import { buildProjectsV2PaletteItems } from '../../src/renderer/projects/project
 import {
   applyProjectsBridgeEvent,
   refreshProjectsList,
+  refreshRemoteHostProjects,
   resetProjectsStoreForTest,
 } from '../../src/renderer/projects/projects-store.ts'
 import { RemoteHostStrip } from '../../src/renderer/projects/remote-host-strip.tsx'
@@ -37,6 +38,8 @@ import {
   resetRemoteHostsStoreForTest,
 } from '../../src/renderer/projects/remote-hosts-store.ts'
 import { SidebarProjectsV2 } from '../../src/renderer/projects/sidebar-projects.tsx'
+import { ThreadDrilldown } from '../../src/renderer/projects/thread-drilldown.tsx'
+import { ThreadFullscreenDialog } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
 import { Dialog } from '../../src/renderer/ui/dialog.tsx'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import type {
@@ -320,6 +323,42 @@ describe('SidebarProjectsV2 zero-noise 0-host vs multi-host collapsible groups',
     expect(html).toContain('data-project-waiting-badge="1"')
     expect(html).toContain('Auth required')
     expect(html).toContain('Reconnecting…')
+
+    // Host refresh error surfaces inline error + Retry button instead of misleading "No projects yet".
+    ;(globalThis as { window?: unknown }).window = {
+      vela: {
+        projects: {
+          listProjects: async () => {
+            throw new Error('Bridge RPC timed out')
+          },
+          onEvent: () => () => {},
+        } as unknown as ProjectsBridge,
+      },
+    }
+    await refreshRemoteHostProjects('mbp')
+    delete (globalThis as { window?: unknown }).window
+    const errSidebarHtml = renderToStaticMarkup(
+      createElement(SidebarProjectsV2, {
+        current: 'project-v2:@mbp/vela-core',
+        showJumpBadges: false,
+        onSelectProject: () => {},
+        onNewProject: () => {},
+      }),
+    )
+    expect(errSidebarHtml).toContain('data-sidebar-remote-host-error="mbp"')
+    expect(errSidebarHtml).toContain('data-sidebar-remote-host-retry="mbp"')
+    expect(errSidebarHtml).toContain('Bridge RPC timed out')
+
+    const errStripHtml = renderToStaticMarkup(
+      createElement(RemoteHostStrip, {
+        host: makeHost('mbp'),
+        refreshError: 'Bridge RPC timed out',
+        onRetryRefresh: async () => {},
+      }),
+    )
+    expect(errStripHtml).toContain('data-remote-host-strip="projects_error"')
+    expect(errStripHtml).toContain('Bridge RPC timed out')
+    expect(errStripHtml).toContain('data-remote-host-retry="mbp"')
   })
 })
 
@@ -394,6 +433,68 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
     expect(zhStrip).toContain('需要重新认证')
     expect(zhStrip).toContain('打开设置')
     expect(zhStrip).not.toContain('projects.v2.remote.')
+
+    // Offline ThreadDrilldown & ThreadFullscreenDialog preserve cached thread messages and disable mutating controls.
+    applyLocalePreference('en', undefined, false)
+    const remoteThread = makeThread('th-cached', {
+      title: 'Cached Remote Thread',
+      status: 'working',
+      terminalAddress: 'bridge:mbp:t-1',
+    })
+    applyProjectMessageEvent({
+      type: 'project_message_appended',
+      hostId: 'mbp',
+      projectSlug: 'vela-core',
+      target: 'th-cached',
+      message: makeMessage(
+        'm-th-cached',
+        'vela-core',
+        'Cached thread update',
+        'th-cached',
+      ),
+    })
+
+    const offlineDrillHtml = renderToStaticMarkup(
+      createElement(ThreadDrilldown, {
+        projectSlug: '@mbp/vela-core',
+        isRemoteProject: true,
+        isRemoteOffline: true,
+        thread: remoteThread,
+        todoSummary: null,
+        fullscreenOpen: false,
+        onBack: () => {},
+        onCloseOverview: () => {},
+        onOpenFullscreen: () => {},
+      }),
+    )
+    expect(offlineDrillHtml).toContain('Cached thread update')
+    expect(offlineDrillHtml).toMatch(
+      /<button[^>]*disabled=""[^>]*data-thread-pin-btn="th-cached"/,
+    )
+    expect(offlineDrillHtml).toMatch(
+      /<button[^>]*disabled=""[^>]*data-thread-resolve-btn="th-cached"/,
+    )
+    expect(offlineDrillHtml).toMatch(
+      /<textarea[^>]*disabled=""[^>]*data-project-msg-input="thread:th-cached"/,
+    )
+
+    const offlineFullscreenHtml = renderToStaticMarkup(
+      createElement(ThreadFullscreenDialog, {
+        projectSlug: '@mbp/vela-core',
+        isRemoteProject: true,
+        isRemoteOffline: true,
+        thread: remoteThread,
+        isMac: true,
+        onClose: () => {},
+      }),
+    )
+    expect(offlineFullscreenHtml).toContain('Cached thread update')
+    expect(offlineFullscreenHtml).toMatch(
+      /<button[^>]*disabled=""[^>]*data-fullscreen-resolve-btn="th-cached"/,
+    )
+    expect(offlineFullscreenHtml).toMatch(
+      /<textarea[^>]*disabled=""[^>]*data-project-msg-input="fullscreen:th-cached"/,
+    )
   })
 
   test('hides local-only Finder, Delete, Link folder, and cross-host Move to Project controls on remote projects', async () => {

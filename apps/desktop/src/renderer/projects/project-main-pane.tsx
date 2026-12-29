@@ -328,6 +328,8 @@ function ProjectMainApprovalSlot({
 export function ProjectMainPane({
   project,
   remoteHost,
+  hostRefreshError,
+  onRetryRemoteRefresh,
   mainTerminal,
   herdrSnapshot,
   proposals,
@@ -357,6 +359,8 @@ export function ProjectMainPane({
 }: ProjectCardCallbacks & {
   project: ProjectRecord
   remoteHost?: RemoteHostSummary
+  hostRefreshError?: string | null
+  onRetryRemoteRefresh?: () => Promise<unknown>
   mainTerminal?: HerdrTerminal
   herdrSnapshot?: HerdrSnapshot
   proposals: readonly ProjectThreadProposal[]
@@ -537,6 +541,8 @@ export function ProjectMainPane({
   const remoteStrip = isRemote ? (
     <RemoteHostStrip
       host={remoteHost}
+      refreshError={hostRefreshError}
+      onRetryRefresh={onRetryRemoteRefresh}
       onOpenSettings={onOpenRemoteHostsSettings}
     />
   ) : null

@@ -526,7 +526,11 @@ export function reportProjectPresenceView(
         ? { hasMainDraft: input.hasMainDraft }
         : {}),
     })
-    .catch(() => {})
+    .catch(() => {
+      if (lastPresenceByKey.get(normalizedKey) === key) {
+        lastPresenceByKey.delete(normalizedKey)
+      }
+    })
 }
 
 export function getProjectMessageDraft(draftKey: string): string {

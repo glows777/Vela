@@ -46,12 +46,15 @@ import {
 } from '../../src/renderer/projects/projects-resources-actions.ts'
 import {
   getProjectsStoreSnapshot,
+  loadProjectDetail,
   refreshProjectsList,
+  refreshRemoteHostProjects,
   resetProjectsStoreForTest,
   startProjectsStore,
   totalProjectsWaitingCount,
 } from '../../src/renderer/projects/projects-store.ts'
 import {
+  applyRemoteHostsEvent,
   getRemoteHostsStoreSnapshot,
   reconnectRemoteHost,
   resetRemoteHostsStoreForTest,
@@ -85,6 +88,29 @@ afterEach(() => {
     ;(globalThis as { window?: unknown }).window = origWindow
   }
 })
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+async function waitUntil(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 2000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise<void>((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`Timed out waiting for: ${label}`)
+}
 
 function makeHost(
   id: string,
@@ -565,7 +591,10 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
 
     startRemoteHostsStore()
     startProjectsStore()
-    await Bun.sleep(25)
+    await waitUntil(
+      () => Boolean(getProjectsStoreSnapshot().detailsByKey['@mbp/vela-core']),
+      'initial remote project detail hydration',
+    )
     await loadProjectMessages('@mbp/vela-core', 'channel')
     expect(
       getProjectsStoreSnapshot().detailsByKey['@mbp/vela-core'],
@@ -609,7 +638,14 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
     const beforeHostCalls = listHostCalls
     const beforeMsgCalls = listMsgCalls
     await reconnectRemoteHost('mbp')
-    await Bun.sleep(25)
+    await waitUntil(
+      () =>
+        listHostCalls > beforeHostCalls &&
+        listMsgCalls > beforeMsgCalls &&
+        getProjectsStoreSnapshot().detailsByKey['@mbp/vela-core']?.project
+          .name === 'Remote Vela Reconnected',
+      'remote host reconnect auto-refresh',
+    )
     expect(listHostCalls).toBeGreaterThan(beforeHostCalls)
     expect(listMsgCalls).toBeGreaterThan(beforeMsgCalls)
     expect(
@@ -626,6 +662,192 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
     expect(
       getProjectMessagesSnapshot().feedsByKey['@mbp/vela-core:channel'],
     ).toBeUndefined()
+  })
+
+  test('coordinates per-host refresh generations, prevents removed-host resurrection, surfaces host refresh errors, and clears failed presence cache', async () => {
+    const localProj = makeProject('vela-core', { name: 'Local Vela' })
+    const remoteProj = makeProject('vela-core', {
+      name: 'Remote Vela',
+      hostId: 'mbp',
+      hostName: 'MacBook Pro',
+    })
+
+    // 1. Stale aggregate refreshProjectsList() must NOT erase a host already populated by a newer refreshRemoteHostProjects().
+    const staleAggregate = createDeferred<ProjectRecord[]>()
+    let failHostRefresh = false
+    let hostDetailDeferred: ReturnType<
+      typeof createDeferred<{
+        project: ProjectRecord
+        instructions: string
+        activeWork: string
+        threads: ProjectThreadRef[]
+        pendingProposals: []
+        pendingP2PApprovals: []
+        p2pGrants: []
+      }>
+    > | null = null
+    let hostListDeferred: ReturnType<
+      typeof createDeferred<ProjectRecord[]>
+    > | null = null
+
+    let presenceCalls = 0
+    let failPresence = true
+
+    const projectsBridge = {
+      listProjects: async (params?: { hostId?: string }) => {
+        if (params?.hostId === 'mbp') {
+          if (hostListDeferred) return hostListDeferred.promise
+          if (failHostRefresh) throw new Error('Bridge RPC timed out')
+          return [remoteProj]
+        }
+        return staleAggregate.promise
+      },
+      info: async (params: { projectSlug: string; hostId?: string }) => {
+        if (params.hostId === 'mbp' && hostDetailDeferred) {
+          return hostDetailDeferred.promise
+        }
+        return {
+          project: params.hostId === 'mbp' ? remoteProj : localProj,
+          instructions: 'ok',
+          activeWork: '',
+          threads: [],
+          pendingProposals: [],
+          pendingP2PApprovals: [],
+          p2pGrants: [],
+        }
+      },
+      setPresenceView: async () => {
+        presenceCalls += 1
+        if (failPresence) throw new Error('Host still connecting')
+        return { projectSlug: 'vela-core', ok: true }
+      },
+      onEvent: () => () => {},
+    } as unknown as ProjectsBridge
+
+    ;(globalThis as { window?: unknown }).window = {
+      vela: {
+        projects: projectsBridge,
+        remoteHosts: {
+          list: async () => [
+            makeHost('mbp', {
+              status: {
+                state: 'connecting',
+                latencyMs: null,
+                lastConnectedAt: null,
+              },
+            }),
+          ],
+          addPairingUri: async () => makeHost('mbp'),
+          discoverFromHc: async () => ({
+            ok: false,
+            machine: 'mbp',
+            code: 'bridge_not_configured',
+            message: 'none',
+          }),
+          importFromHc: async () => makeHost('mbp'),
+          reconnect: async () => makeHost('mbp'),
+          updateToken: async () => makeHost('mbp'),
+          remove: async () => true,
+          onEvent: () => () => {},
+        } as RemoteHostsBridge,
+      },
+    }
+
+    // Cold startup triggers aggregate refreshProjectsList() while mbp is still connecting.
+    startProjectsStore()
+    await waitUntil(
+      () => getRemoteHostsStoreSnapshot().ready,
+      'remote hosts store startup',
+    )
+
+    // mbp finishes connecting -> handleRemoteHostsTransition auto-refreshes mbp BEFORE aggregate resolves.
+    applyRemoteHostsEvent({
+      type: 'hosts_updated',
+      hosts: [makeHost('mbp')],
+    })
+    await waitUntil(
+      () =>
+        getProjectsStoreSnapshot().projects.some(
+          (p) => p.hostId === 'mbp' && p.slug === 'vela-core',
+        ),
+      'per-host refresh populates mbp project',
+    )
+
+    // Older aggregate snapshot resolves without mbp -> mbp project is preserved!
+    staleAggregate.resolve([localProj])
+    await waitUntil(
+      () =>
+        !getProjectsStoreSnapshot().loading &&
+        getProjectsStoreSnapshot().projects.some(
+          (p) => !p.hostId && p.slug === 'vela-core',
+        ),
+      'stale aggregate refresh finishes without erasing mbp',
+    )
+    expect(
+      getProjectsStoreSnapshot().projects.map(
+        (p) => `${p.hostId ?? 'local'}:${p.slug}`,
+      ),
+    ).toEqual(['local:vela-core', 'mbp:vela-core'])
+
+    // 2. Host refresh error preserves cached projects and surfaces hostErrorsByHostId; retry clears it.
+    failHostRefresh = true
+    await refreshRemoteHostProjects('mbp')
+    expect(getProjectsStoreSnapshot().hostErrorsByHostId.mbp).toContain(
+      'Bridge RPC timed out',
+    )
+    expect(
+      getProjectsStoreSnapshot().projects.some((p) => p.hostId === 'mbp'),
+    ).toBe(true)
+    failHostRefresh = false
+    await refreshRemoteHostProjects('mbp')
+    expect(getProjectsStoreSnapshot().hostErrorsByHostId.mbp).toBeUndefined()
+
+    // 3. Removing a host while refreshRemoteHostProjects + loadProjectDetail are in flight must never resurrect it.
+    hostListDeferred = createDeferred<ProjectRecord[]>()
+    hostDetailDeferred = createDeferred()
+    const inflightList = refreshRemoteHostProjects('mbp')
+    const inflightDetail = loadProjectDetail('@mbp/vela-core')
+
+    applyRemoteHostsEvent({ type: 'hosts_updated', hosts: [] })
+    expect(
+      getProjectsStoreSnapshot().projects.some((p) => p.hostId === 'mbp'),
+    ).toBe(false)
+    hostListDeferred.resolve([remoteProj])
+    hostDetailDeferred.resolve({
+      project: remoteProj,
+      instructions: 'zombie',
+      activeWork: '',
+      threads: [],
+      pendingProposals: [],
+      pendingP2PApprovals: [],
+      p2pGrants: [],
+    })
+    await Promise.all([inflightList, inflightDetail])
+    expect(
+      getProjectsStoreSnapshot().projects.some((p) => p.hostId === 'mbp'),
+    ).toBe(false)
+    expect(
+      getProjectsStoreSnapshot().detailsByKey['@mbp/vela-core'],
+    ).toBeUndefined()
+
+    // 4. Failed reportProjectPresenceView clears lastPresenceByKey so retry without force succeeds.
+    reportProjectPresenceView('@mbp/vela-core', {
+      view: 'channel',
+      threadId: null,
+      hasMainDraft: false,
+    })
+    await waitUntil(() => presenceCalls === 1, 'initial failed presence call')
+    failPresence = false
+    reportProjectPresenceView('@mbp/vela-core', {
+      view: 'channel',
+      threadId: null,
+      hasMainDraft: false,
+    })
+    await waitUntil(
+      () => presenceCalls === 2,
+      'retried presence call after failure',
+    )
+    expect(presenceCalls).toBe(2)
   })
 
   test('forwards hostId on all remote RPC actions and enforces fail-closed local-only client guards', async () => {
@@ -686,7 +908,7 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
     await wakeProjectThreadV2('@mbp/api', 'th-1')
     await sendP2PMessageV2({
       fromProjectSlug: '@mbp/api',
-      toProjectSlug: 'web',
+      toProjectSlug: '@mbp/web',
       mode: 'notify',
       body: 'sync',
     })
@@ -755,6 +977,31 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
         terminalAddress: 't-local-1',
       }),
     ).rejects.toThrow(/Cross-host terminal adoption/i)
+    await expect(
+      adoptTerminalIntoProjectV2({
+        projectSlug: '@mbp/api',
+        terminalAddress: 'bridge:studio:t-remote-2',
+      }),
+    ).rejects.toThrow(/Cross-host terminal adoption/i)
+    await expect(
+      sendP2PMessageV2({
+        fromProjectSlug: '@mbp/api',
+        toProjectSlug: 'web',
+        mode: 'notify',
+        body: 'cross-host',
+      }),
+    ).rejects.toThrow(/Cross-host P2P messaging/i)
+    await expect(
+      sendP2PMessageV2({
+        fromProjectSlug: '@mbp/api',
+        toProjectSlug: '@studio/web',
+        mode: 'ask',
+        body: 'cross-host-remote',
+      }),
+    ).rejects.toThrow(/Cross-host P2P messaging/i)
+    await expect(
+      revokeProjectP2PGrant('@mbp/api', '@studio/web'),
+    ).rejects.toThrow(/Cross-host P2P grant revocation/i)
     expect(seen).toHaveLength(countBeforeGuards)
   })
 })

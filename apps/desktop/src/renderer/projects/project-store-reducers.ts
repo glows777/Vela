@@ -19,6 +19,7 @@ import {
   formatProjectKey,
   isLocalProjectHostId,
   type ProjectKey,
+  type RemoteHostId,
 } from '../../shared/remote-hosts.ts'
 import { projectRecordKey } from './project-key-helpers.ts'
 import { getRemoteHostSummary } from './remote-hosts-store.ts'
@@ -45,6 +46,7 @@ export type ProjectsV2StoreState = {
   projects: ProjectRecord[]
   detailsByKey: Record<ProjectKey, ProjectDetailState>
   detailErrorsByKey: Record<ProjectKey, string>
+  hostErrorsByHostId: Record<RemoteHostId, string>
   overviewOpenByKey: Record<ProjectKey, boolean>
   overviewTouchedByKey: Record<ProjectKey, boolean>
   resolvedProposalsByKey: Record<
@@ -63,6 +65,7 @@ export const INITIAL_PROJECTS_STORE_STATE: ProjectsV2StoreState = {
   projects: [],
   detailsByKey: {},
   detailErrorsByKey: {},
+  hostErrorsByHostId: {},
   overviewOpenByKey: {},
   overviewTouchedByKey: {},
   resolvedProposalsByKey: {},

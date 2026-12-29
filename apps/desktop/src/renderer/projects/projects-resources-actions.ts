@@ -448,6 +448,11 @@ export async function revokeProjectP2PGrant(
   const bridge = requireProjectsBridge()
   const a = splitProjectKey(projectKeyA)
   const b = splitProjectKey(projectKeyB)
+  if ((a.hostId ?? undefined) !== (b.hostId ?? undefined)) {
+    throw new Error(
+      'Cross-host P2P grant revocation is not supported: both projects must belong to the same host.',
+    )
+  }
   const res = (await bridge.message({
     action: 'revokeGrant',
     projectSlugA: a.projectSlug,

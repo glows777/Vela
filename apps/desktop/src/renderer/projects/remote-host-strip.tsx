@@ -55,9 +55,13 @@ export function RemoteHostStatusDot({
 
 export function RemoteHostStrip({
   host,
+  refreshError,
+  onRetryRefresh,
   onOpenSettings,
 }: {
   host?: RemoteHostSummary
+  refreshError?: string | null
+  onRetryRefresh?: () => Promise<unknown>
   onOpenSettings?: () => void
 }) {
   const { t } = useI18n()
@@ -66,15 +70,16 @@ export function RemoteHostStrip({
 
   if (!host) return null
   const { state, error, projectsError } = host.status
-  if (state === 'connected' && !projectsError) return null
+  const effectiveProjectsError = projectsError || refreshError || null
+  if (state === 'connected' && !effectiveProjectsError) return null
 
   const isAuthRequired = state === 'auth_required'
   const isBusyState = state === 'connecting' || state === 'reconnecting'
   const message =
-    state === 'connected' && projectsError
+    state === 'connected' && effectiveProjectsError
       ? t('projects.v2.remote.projectsError', {
           host: host.name,
-          error: projectsError,
+          error: effectiveProjectsError,
         })
       : isAuthRequired
         ? t('projects.v2.remote.authRequired', { host: host.name })
@@ -94,7 +99,11 @@ export function RemoteHostStrip({
     setRetrying(true)
     setRetryError(null)
     try {
-      await reconnectRemoteHost(host.id)
+      if (state === 'connected' && onRetryRefresh) {
+        await onRetryRefresh()
+      } else {
+        await reconnectRemoteHost(host.id)
+      }
     } catch (cause) {
       setRetryError(errorMessage(cause))
     } finally {
@@ -106,12 +115,20 @@ export function RemoteHostStrip({
     <div
       className={cn(
         'flex flex-none items-center justify-between gap-3 px-[18px] py-2 border-y text-[12px]',
-        isAuthRequired || state === 'error' || projectsError
+        isAuthRequired || state === 'error' || effectiveProjectsError
           ? 'border-need-ring bg-need-soft text-accent-ink'
           : 'border-hairline bg-surface-subtle text-muted',
       )}
-      role={isAuthRequired || state === 'error' ? 'alert' : 'status'}
-      data-remote-host-strip={state}
+      role={
+        isAuthRequired || state === 'error' || effectiveProjectsError
+          ? 'alert'
+          : 'status'
+      }
+      data-remote-host-strip={
+        state === 'connected' && effectiveProjectsError
+          ? 'projects_error'
+          : state
+      }
       data-remote-host-strip-id={host.id}
     >
       <div className="flex items-center gap-2 min-w-0">

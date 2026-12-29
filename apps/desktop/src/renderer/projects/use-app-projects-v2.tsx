@@ -288,6 +288,15 @@ export function useAppProjectsV2({
       activeView.name === 'project-v2'
         ? (initialThreadByKey[activeView.slug] ?? null)
         : null,
+    primaryLocalRepoForView: (activeView: View) => {
+      if (activeView.name !== 'project-v2') return undefined
+      const active = projectsCore.projects.find(
+        (item) => projectRecordKey(item) === activeView.slug,
+      )
+      return active && isLocalProjectHostId(active.hostId)
+        ? active.repos[0]
+        : undefined
+    },
     openV2Settings,
     toggleOverview,
     openTerminalIfProjectMain,
