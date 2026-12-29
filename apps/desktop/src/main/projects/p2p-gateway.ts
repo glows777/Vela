@@ -393,12 +393,19 @@ export class ProjectP2PGateway {
         },
       )
       if (cleanupStatus) {
-        await transitionPendingP2PApproval(
-          this.store.root,
-          approvalRequest.id,
-          { status: cleanupStatus },
-          this.now,
-        ).catch(() => {})
+        try {
+          await transitionPendingP2PApproval(
+            this.store.root,
+            approvalRequest.id,
+            { status: cleanupStatus },
+            this.now,
+          )
+        } catch (cleanupError) {
+          throw new Error(
+            `Failed to transition orphaned P2P approval "${approvalRequest.id}" to "${cleanupStatus}" after ask settled: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+            { cause: cleanupError },
+          )
+        }
       }
       return await askPromise
     }
