@@ -37,7 +37,7 @@ export const all = Object.keys(suites) as Suite[]
  * Any path outside this allowlist fails closed and selects `docker`.
  */
 const NON_DOCKER_PATH =
-  /^(?:docs\/|examples\/|apps\/desktop\/|apps\/mobile\/|packages\/vela\/src\/cli\/|packages\/vela\/test\/|test\/unit\/|README\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|LICENSE$|\.github\/(?:ISSUE_TEMPLATE\/|pull_request_template\.md$|workflows\/(?:audit|ci|ci-cli|ci-desktop|ci-docs|ci-macos|ci-offline|release|release-desktop)\.yml$|actions\/(?:setup-xvfb|verify-linux-desktop)\/))/
+  /^(?:docs\/|examples\/|apps\/desktop\/|apps\/mobile\/|packages\/vela\/src\/cli\/|packages\/vela\/test\/|packages\/vela\/(?:README|CHANGELOG)\.md$|test\/unit\/|README\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.github\/(?:ISSUE_TEMPLATE\/|pull_request_template\.md$|workflows\/(?:audit|ci|ci-cli|ci-desktop|ci-docs|ci-macos|ci-offline|release|release-desktop)\.yml$|actions\/(?:setup-xvfb|verify-linux-desktop)\/))/
 
 export function required(paths: string[]): Suite[] {
   if (!paths.length) return all
