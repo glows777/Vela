@@ -292,6 +292,47 @@ function createV3FakeHost(home: string) {
   }
 }
 
+function observeQueuedWakes(
+  scheduler: ProjectRuntime['wakeScheduler'],
+  mode: 'enqueue' | 'serialized',
+) {
+  const contents: string[] = []
+  if (mode === 'enqueue') {
+    const orig = scheduler.enqueueWake.bind(scheduler)
+    scheduler.enqueueWake = async (slug, target, item) => {
+      const wasBusy = scheduler.getInFlightWake(slug, target) !== null
+      await orig(slug, target, item)
+      if (wasBusy) contents.push(item.content)
+    }
+    cleanupFns.push(() => {
+      Reflect.deleteProperty(scheduler, 'enqueueWake')
+    })
+  } else {
+    const orig = scheduler.runSerializedCoordinatorDelivery.bind(scheduler)
+    scheduler.runSerializedCoordinatorDelivery = async (
+      slug,
+      item,
+      deliver,
+    ) => {
+      const outcome = await orig(slug, item, deliver)
+      if (outcome.mode === 'queued') contents.push(item.content)
+      return outcome
+    }
+    cleanupFns.push(() => {
+      Reflect.deleteProperty(scheduler, 'runSerializedCoordinatorDelivery')
+    })
+  }
+  return {
+    count: () => contents.length,
+    waitForContent: (needle: string, fromIndex = 0) =>
+      waitFor(
+        () => contents.slice(fromIndex).some((text) => text.includes(needle)),
+        2_000,
+        `queued wake containing "${needle}"`,
+      ),
+  }
+}
+
 describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
   test('P1 #2: Restored MCP tools (get_project_info, library_*, register_artifact, message_*) enforce ACL, P2P turn-state, and single-flight queueing', async () => {
     const agentDir = makeTempDir('vela-p12-agent-')
@@ -834,11 +875,17 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
       },
     })) as { id: string }
 
+    const routineQueue = observeQueuedWakes(
+      wiring.runtime.wakeScheduler,
+      'enqueue',
+    )
+
     // Put Main Coordinator into an active unclosed human turn first -> routine MUST queue!
     await wiring.runtime.sendChannelMessage(proj.slug, 'Wait for me to finish')
     const sendsBeforeRoutine = core.calls.filter(
       (c) => c.method === 'terminal.send',
     ).length
+    const queuedBeforeFirst = routineQueue.count()
 
     const runPromise = wiring.dispatchLocalRequest({
       method: 'routines',
@@ -847,7 +894,7 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
       routineId: routine.id,
     }) as Promise<{ status: string; silent: boolean; output?: string }>
 
-    await Bun.sleep(40)
+    await routineQueue.waitForContent('Morning Health', queuedBeforeFirst)
     // Still queued behind the active human turn!
     expect(core.calls.filter((c) => c.method === 'terminal.send').length).toBe(
       sendsBeforeRoutine,
@@ -932,6 +979,7 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
     const sendsBeforeDualQueue = core.calls.filter(
       (c) => c.method === 'terminal.send',
     ).length
+    const queuedBeforeDual = routineQueue.count()
     let runASettled = false
     const runAPromise = (
       wiring.dispatchLocalRequest({
@@ -943,14 +991,17 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
     ).finally(() => {
       runASettled = true
     })
+    // Wait until Routine A enters `wakeScheduler` before firing Routine B so
+    // concurrent fs reads cannot invert FIFO queue order.
+    await routineQueue.waitForContent('Morning Health', queuedBeforeDual)
     const runBPromise = wiring.dispatchLocalRequest({
       method: 'routines',
       action: 'runNow',
       projectSlug: proj.slug,
       routineId: routineB.id,
     }) as Promise<{ status: string; silent: boolean; output?: string }>
+    await routineQueue.waitForContent('Billing Audit', queuedBeforeDual)
 
-    await Bun.sleep(30)
     // Preceding human turn finishes with a brand-new `status_ms` and `state: 'done'` BEFORE closing MCP
     core.latestConnection().sendEvent({
       method: 'event',
@@ -961,7 +1012,15 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
         data: { status: { state: 'done', app: 'claude' }, status_ms: 99_001 },
       },
     })
-    await Bun.sleep(20)
+    await waitFor(
+      () =>
+        herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === launchedMain.terminal.address)
+          ?.status_ms === 99_001,
+      2_000,
+      'preceding human turn status_ms=99001 observed in snapshot',
+    )
     expect(runASettled).toBe(false)
 
     // Close preceding human turn -> ONLY Routine A dispatches first (isolated wake), and MUST NOT resolve early on status_ms=99_001!
@@ -1083,6 +1142,8 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
     harness.setOnSend(null)
 
     // 2. Queued P2P `ask` when grant is revoked before drain rejects IMMEDIATELY (not ask_timeout!)
+    const p2pQueue = observeQueuedWakes(runtime.wakeScheduler, 'serialized')
+
     // Occupy Beta Main with an open human turn first
     await runtime.sendChannelMessage(beta.slug, 'Busy turn 1')
     const revokeStart = Date.now()
@@ -1092,7 +1153,7 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
       body: 'Will be revoked while queued',
       timeout_ms: 10_000,
     })
-    await Bun.sleep(30)
+    await p2pQueue.waitForContent('Will be revoked while queued')
     await runtime.store.revokeP2PGrant(alpha.slug, beta.slug)
     await callMcpTool(mcpUrl, betaTok, 'no_reply_needed', {
       reason: 'nothing_to_add',
@@ -1112,7 +1173,7 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
       body: 'Will fail on queued send',
       timeout_ms: 10_000,
     })
-    await Bun.sleep(30)
+    await p2pQueue.waitForContent('Will fail on queued send')
     harness.setOnSend((addr) => {
       if (addr === betaMain.terminal.address) {
         throw new Error('simulated remote PTY write failure')

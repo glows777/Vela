@@ -118,5 +118,5 @@ if [[ "$state_now" == missing ]]; then
   gh release create "$TAG" --repo "$GH_REPO" "${flags[@]}"
 fi
 
-gh release upload "$TAG" "$dmg" "$tarball" --repo "$GH_REPO" --clobber
+GH_REPO="$GH_REPO" bun apps/desktop/scripts/upload-release-asset.ts "$TAG" "$dmg" "$tarball"
 echo "Uploaded verified macOS release assets for $TAG to draft release on $GH_REPO."
