@@ -346,10 +346,11 @@ export function App({ resume }: { resume?: Resume }) {
     void saveAppearance(patch).catch(() => {})
   }
   const checkUpdates = useCallback(() => {
+    settingsNav.openAbout()
     void vela
       ?.update?.('check')
       ?.catch((cause) => reportPageError(errorViewFor(view), cause))
-  }, [view])
+  }, [settingsNav.openAbout, view])
 
   const paletteItems = !paletteOpen
     ? EMPTY_PALETTE_ITEMS

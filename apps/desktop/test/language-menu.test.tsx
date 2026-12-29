@@ -276,7 +276,7 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       expect(await page.locator('[data-turning="true"]').count()).toBe(0)
 
       // Open sidebar footer Appearance Quick Menu.
-      const appearanceTrigger = page.getByRole('button', {
+      const appearanceTrigger = page.getByLabel('Sidebar').getByRole('button', {
         name: 'Appearance',
         exact: true,
       })
@@ -320,13 +320,14 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       await page.keyboard.press('Escape')
       await paletteInput.waitFor({ state: 'hidden' })
 
-      // Quick Menu action: Check for updates closes popover and reveals Desktop updates dialog.
+      // Quick Menu action: Check for updates navigates to Settings › About & Data and triggers update check.
       await appearanceTrigger.click()
       await popover.waitFor()
       await popover
         .getByRole('button', { name: 'Check for updates', exact: true })
         .click()
       await popover.waitFor({ state: 'hidden' })
+      await page.locator('[data-settings-about="true"]').waitFor()
       const updateDialog = page.locator('[data-update-dialog]')
       await updateDialog.waitFor()
       await page.keyboard.press('Escape')

@@ -72,11 +72,12 @@ export function SettingsPage({
   settings: SettingsState
   requestedSection?: { section: SettingsSection; seq: number }
 }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const integrationsBadge = useIntegrationsBadge()
   const integrationsAttention = getIntegrationsAttentionCount(integrationsBadge)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
@@ -91,12 +92,16 @@ export function SettingsPage({
     direction: 1,
   }))
   const [search, setSearch] = useState('')
-  const [highlightRowId, setHighlightRowId] = useState<string | null>(null)
+  const [highlightTarget, setHighlightTarget] = useState<{
+    rowId: string
+    seq: number
+  } | null>(null)
+  const highlightRowId = highlightTarget?.rowId ?? null
 
   const selectSection = useCallback((nextRaw: SettingsSection) => {
     const next = normalizeSettingsSection(nextRaw)
     setSearch('')
-    setHighlightRowId(null)
+    setHighlightTarget(null)
     setNav((prev) => {
       if (prev.section === next) return prev
       const prevIndex = SETTINGS_SECTION_ORDER.indexOf(prev.section)
@@ -144,41 +149,90 @@ export function SettingsPage({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [search])
 
-  // Scroll jumped row into view and clear transient highlight after 1.8s.
+  // Scroll jumped row into view (observing async panel mounts up to 2s) and clear highlight after 1.8s.
   useEffect(() => {
-    if (!highlightRowId) return
+    if (!highlightTarget) return
+    const { rowId, seq } = highlightTarget
     let externalTarget: HTMLElement | null = null
-    const frameId = requestAnimationFrame(() => {
-      const direct = document.getElementById(highlightRowId)
-      const fallbackSelector = INTEGRATIONS_ROW_SELECTORS[highlightRowId]
-      const target =
-        direct ??
-        (fallbackSelector
-          ? document.querySelector<HTMLElement>(fallbackSelector)
-          : null)
-      if (!direct && target) {
-        externalTarget = target
-        target.dataset.searchHit = 'true'
+    let observer: MutationObserver | null = null
+    let waitTimer: ReturnType<typeof setTimeout> | undefined
+    let settled = false
+
+    const findTarget = (): {
+      target: HTMLElement
+      external: boolean
+    } | null => {
+      const direct = document.getElementById(rowId)
+      if (direct) return { target: direct, external: false }
+      const fallbackSelector = INTEGRATIONS_ROW_SELECTORS[rowId]
+      if (!fallbackSelector) return null
+      const fallback = document.querySelector<HTMLElement>(fallbackSelector)
+      return fallback ? { target: fallback, external: true } : null
+    }
+
+    const applyHit = (found: { target: HTMLElement; external: boolean }) => {
+      if (settled) return
+      settled = true
+      observer?.disconnect()
+      observer = null
+      if (waitTimer) {
+        clearTimeout(waitTimer)
+        waitTimer = undefined
       }
-      target?.scrollIntoView?.({ block: 'center' })
+      if (found.external) {
+        externalTarget = found.target
+        found.target.dataset.searchHit = 'true'
+      }
+      found.target.scrollIntoView?.({ block: 'center' })
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = setTimeout(() => {
+        if (externalTarget) delete externalTarget.dataset.searchHit
+        setHighlightTarget((cur) => (cur?.seq === seq ? null : cur))
+      }, 1800)
+    }
+
+    const frameId = requestAnimationFrame(() => {
+      const found = findTarget()
+      if (found) {
+        applyHit(found)
+        return
+      }
+      const root = panelRef.current ?? document.body
+      if (typeof MutationObserver !== 'undefined' && root) {
+        observer = new MutationObserver(() => {
+          const next = findTarget()
+          if (next) applyHit(next)
+        })
+        observer.observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+        })
+      }
+      waitTimer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        observer?.disconnect()
+        observer = null
+        setHighlightTarget((cur) => (cur?.seq === seq ? null : cur))
+      }, 2000)
     })
-    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
-    highlightTimerRef.current = setTimeout(() => {
-      if (externalTarget) delete externalTarget.dataset.searchHit
-      setHighlightRowId((cur) => (cur === highlightRowId ? null : cur))
-    }, 1800)
+
     return () => {
+      settled = true
       cancelAnimationFrame(frameId)
+      observer?.disconnect()
+      if (waitTimer) clearTimeout(waitTimer)
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
       if (externalTarget) delete externalTarget.dataset.searchHit
     }
-  }, [highlightRowId])
+  }, [highlightTarget])
 
   const trimmedSearch = search.trim()
   const hasSearch = trimmedSearch.length > 0
   const searchHits = useMemo(
-    () =>
-      hasSearch ? filterSettingsSearchEntries(trimmedSearch, locale, t) : [],
-    [hasSearch, trimmedSearch, locale, t],
+    () => (hasSearch ? filterSettingsSearchEntries(trimmedSearch, t) : []),
+    [hasSearch, trimmedSearch, t],
   )
 
   const handleJumpHit = useCallback(
@@ -193,7 +247,7 @@ export function SettingsPage({
           direction: nextIndex >= prevIndex ? 1 : -1,
         }
       })
-      setHighlightRowId(rowId)
+      setHighlightTarget((prev) => ({ rowId, seq: (prev?.seq ?? 0) + 1 }))
     },
     [],
   )
@@ -324,6 +378,7 @@ export function SettingsPage({
           </div>
 
           <motion.section
+            ref={panelRef}
             key={hasSearch ? '__search__' : section}
             className={styles.panel}
             initial={reduced ? false : { opacity: 0, y: direction * 6 }}
@@ -411,7 +466,13 @@ export function SettingsPage({
               <SettingsDevices highlightRowId={highlightRowId} />
             ) : section === 'integrations' ? (
               <div className="flex flex-col gap-[10px]">
-                <SettingsIntegrations onNavigate={selectSection} />
+                <SettingsIntegrations
+                  onNavigate={(target) =>
+                    target === 'herdr'
+                      ? handleJumpHit('integrations', 'row-host-context')
+                      : selectSection(target)
+                  }
+                />
                 <IntegrationsRuntimeSupplement
                   highlightRowId={highlightRowId}
                 />

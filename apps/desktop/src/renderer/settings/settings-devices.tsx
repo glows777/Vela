@@ -155,11 +155,15 @@ export function SettingsDevices({
   const [feedback, setFeedback] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  )
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     }
   }, [])
 
@@ -306,7 +310,8 @@ export function SettingsDevices({
       if (!mountedRef.current) return
       setCopiedId(id)
       if (message) showFeedback(message)
-      window.setTimeout(() => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
         if (mountedRef.current) {
           setCopiedId((current) => (current === id ? null : current))
         }

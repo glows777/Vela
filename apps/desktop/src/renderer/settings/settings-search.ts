@@ -1,7 +1,6 @@
 import {
   createTranslator,
   type MessageKey,
-  type SupportedLocale,
   type TranslateFn,
 } from '../../shared/i18n/index.ts'
 import {
@@ -329,7 +328,6 @@ function safeText(
 /** Filters all Settings entries bilingually (en + zh-Hans) using multi-token AND matching. */
 export function filterSettingsSearchEntries(
   rawQuery: string,
-  locale: SupportedLocale,
   t: TranslateFn,
 ): SettingsSearchHit[] {
   const query = rawQuery.trim().toLowerCase()
@@ -358,7 +356,6 @@ export function filterSettingsSearchEntries(
       safeText(tZh, entry.descKey),
       safeText(tZh, sectionKey),
       entry.keywords,
-      locale === 'zh-Hans' ? '' : '',
     ]
       .join(' ')
       .toLowerCase()

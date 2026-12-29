@@ -430,14 +430,13 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     expect(initialText).not.toContain(forbidden)
   }
 
-  // 4. Legacy 'herdr' route alias from Open Herdr routes cleanly to Agents & Models, then return to Integrations.
+  // 4. Open Herdr inside HostHooksSection jumps directly to #row-host-context on Integrations.
   await panel.getByRole('button', { name: 'Open Herdr' }).click()
-  await page.locator('[data-settings-agents="true"]').waitFor()
+  await panel.waitFor()
+  await page.locator('#row-host-context[data-search-hit="true"]').waitFor()
   expect(
     await page.locator('[data-settings-agy-host-hook="true"]').count(),
   ).toBe(0)
-  await nav.getByRole('button', { name: /Integrations/ }).click()
-  await panel.waitFor()
 
   // 5. External Claude hook: Preview diff -> Install -> Remove against real ~/.claude/settings.json.
   const claudeHookRow = panel.locator('[data-integration-hook="claude"]')

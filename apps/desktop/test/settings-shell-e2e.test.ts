@@ -350,6 +350,51 @@ async function installSettingsShellBridge(target: Page) {
           providers: settings.providers,
         }),
       } as unknown as DesktopBridge['modelsConfig'],
+      integrations: {
+        getSnapshot: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 180))
+          return {
+            intelligentUi: {
+              available: true,
+              bundledPath: '/fixture/SKILL.md',
+              bundledHash: 'abc1234567890',
+              bundledShortHash: 'abc12345',
+              shared: {
+                path: '/fixture/.agents/skills/intelligent-ui',
+                state: 'installed',
+                managed: true,
+                installedHash: 'abc1234567890',
+                actions: ['remove'],
+              },
+              engines: [],
+              hasOutdatedManaged: false,
+            },
+            hooks: {
+              agy: {
+                state: 'installed',
+                path: '/fixture/.gemini/config/plugins/vela-desktop-host',
+                pluginVersion: '1.0.0',
+                installedVersion: '1.0.0',
+              },
+              external: [],
+              hasOutdatedManaged: false,
+            },
+            openArtifacts: {
+              runtimeVersion: '0.32.1',
+              available: true,
+              agents: [],
+            },
+            cliLauncher: null,
+            managedScripts: [],
+            badge: { outdatedCount: 0, brokenCount: 0, items: [] },
+          }
+        },
+        getBadge: async () => ({
+          outdatedCount: 0,
+          brokenCount: 0,
+          items: [],
+        }),
+      } as unknown as DesktopBridge['integrations'],
     }
 
     Object.defineProperty(window, 'vela', {
@@ -541,7 +586,26 @@ describe('Global Settings Shell E2E', () => {
       expect(copied.at(-1)).toContain('Vela Desktop 0.14.30')
       expect(copied.at(-1)).not.toContain('Service:')
 
-      // 8. Responsive collapse at <= 900px stacks cleanly without horizontal overflow
+      // 8. Async SettingsIntegrations search jump waits via MutationObserver & highlights target,
+      // and HostHooksSection onNavigate('herdr') jumps to #row-host-context in-place on Integrations.
+      await searchInput.fill('intelligent-ui')
+      await results.waitFor()
+      await results.locator('[data-search-result-row="row-skill-iui"]').click()
+      await page
+        .locator(
+          '[data-integrations-intelligent-ui="true"][data-search-hit="true"]',
+        )
+        .waitFor({ timeout: 4_000 })
+      await page
+        .getByRole('button', { name: 'Open Herdr', exact: true })
+        .click()
+      await page.locator('[data-settings-integrations="true"]').waitFor()
+      expect(await page.locator('[data-settings-agents="true"]').count()).toBe(
+        0,
+      )
+      await page.locator('#row-host-context[data-search-hit="true"]').waitFor()
+
+      // 9. Responsive collapse at <= 900px stacks cleanly without horizontal overflow
       await page.setViewportSize({ width: 820, height: 860 })
       const overflow = await page.evaluate(
         () =>

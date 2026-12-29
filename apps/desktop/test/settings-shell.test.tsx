@@ -118,11 +118,9 @@ describe('Global Settings 3-cluster 7-tab IA & alias routing', () => {
     const tEn = createTranslator('en')
     const tZh = createTranslator('zh-Hans')
 
-    expect(filterSettingsSearchEntries('', 'en', tEn)).toEqual([])
-    expect(filterSettingsSearchEntries('   ', 'zh-Hans', tZh)).toEqual([])
-    expect(
-      filterSettingsSearchEntries('nonexistent-xyz-999', 'en', tEn),
-    ).toEqual([])
+    expect(filterSettingsSearchEntries('', tEn)).toEqual([])
+    expect(filterSettingsSearchEntries('   ', tZh)).toEqual([])
+    expect(filterSettingsSearchEntries('nonexistent-xyz-999', tEn)).toEqual([])
 
     const checks: Array<{
       query: string
@@ -218,11 +216,7 @@ describe('Global Settings 3-cluster 7-tab IA & alias routing', () => {
     ]
 
     for (const check of checks) {
-      const hits = filterSettingsSearchEntries(
-        check.query,
-        check.locale,
-        check.t,
-      )
+      const hits = filterSettingsSearchEntries(check.query, check.t)
       expect(hits.length).toBeGreaterThan(0)
       expect(
         hits.some(
