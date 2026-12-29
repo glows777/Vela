@@ -54,6 +54,8 @@ export interface TranscriptIO {
   isLocal(on: string | null): boolean
   /** Optional local override mirroring ANTIGRAVITY_APP_DATA_DIR. */
   readonly agyDataDir?: string
+  /** Optional local override mirroring CODEX_HOME. */
+  readonly codexHome?: string
 }
 
 export type BindingTerminal = {

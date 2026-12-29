@@ -23,10 +23,12 @@ EXCLUDED_HOME = (
   os.path.join(home, ".vela", "projects"),
 )
 CTRL_RE = re.compile(r"[\\x00-\\x1f\\x7f]+")
+VELA_INTERNAL_RE = re.compile(r"(?:^|/)\\.vela/(?:herdr-worktrees|projects)(?:/|$)")
 WS_RE = re.compile(r"[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+")
 IMG_RE = re.compile(r"\\[Image #\\d+\\]")
 EP_RE = re.compile(r'"entrypoint"\\s*:\\s*"([^"]*)"')
 CUT_TEXT_RE = re.compile(r'"text"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u2029])*")')
+CUT_CWD_RE = re.compile(r'"cwd"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u2029])*")')
 CODEX_DB_RE = re.compile(r"^state_(\\d+)\\.sqlite$")
 FRAC_SEC_RE = re.compile(r"\\.(\\d+)")
 
@@ -54,7 +56,7 @@ def is_excluded(p):
     for pref in EXCLUDED_FIXED + EXCLUDED_HOME:
       if matches_prefix(c, pref):
         return True
-    if "/.vela/herdr-worktrees" in c or "/.vela/projects" in c:
+    if VELA_INTERNAL_RE.search(c):
       return True
   return False
 
@@ -240,14 +242,23 @@ def extract_text_content(val):
 def parse_claude_head(text):
   m = EP_RE.search(text)
   if m and m.group(1).startswith("sdk-"):
-    return None
-  custom_title, summary, ask = "", "", ""
+    return None, None
+  custom_title, summary, ask, rec_cwd = "", "", "", None
   for line in text.split("\\n"):
     if not line.startswith("{"):
       continue
     try:
       rec = json.loads(line)
     except Exception:
+      if rec_cwd is None:
+        cm_cwd = CUT_CWD_RE.search(line)
+        if cm_cwd:
+          try:
+            dec_cwd = json.loads(cm_cwd.group(1))
+            if isinstance(dec_cwd, str) and dec_cwd.strip():
+              rec_cwd = dec_cwd.strip()
+          except Exception:
+            pass
       if not ask and '"type":"user"' in line and '"isMeta":true' not in line and '"tool_result"' not in line:
         cm = CUT_TEXT_RE.search(line)
         if cm:
@@ -262,6 +273,8 @@ def parse_claude_head(text):
       continue
     if not isinstance(rec, dict):
       continue
+    if rec_cwd is None and isinstance(rec.get("cwd"), str) and rec["cwd"].strip():
+      rec_cwd = rec["cwd"].strip()
     rt = rec.get("type")
     if rt == "custom-title" and isinstance(rec.get("customTitle"), str) and rec["customTitle"].strip():
       custom_title = rec["customTitle"].strip()
@@ -288,13 +301,14 @@ def parse_claude_head(text):
         if cl and not cl.startswith("<"):
           ask = cl
   if not ask:
-    return None
-  return one_line(custom_title or summary or ask) or None
+    return None, None
+  return (one_line(custom_title or summary or ask) or None), rec_cwd
 
 def parse_pi_head(text):
   has_user = False
   sname = ""
   first_user = ""
+  rec_cwd = None
   for line in text.split("\\n"):
     s = line.strip()
     if not s.startswith("{"):
@@ -305,6 +319,10 @@ def parse_pi_head(text):
       continue
     if not isinstance(rec, dict):
       continue
+    if rec.get("type") == "session" and isinstance(rec.get("cwd"), str) and rec["cwd"].strip():
+      rec_cwd = rec["cwd"].strip()
+    elif rec_cwd is None and isinstance(rec.get("cwd"), str) and rec["cwd"].strip():
+      rec_cwd = rec["cwd"].strip()
     if rec.get("type") == "session_info" and isinstance(rec.get("name"), str) and rec["name"].strip():
       sname = rec["name"].strip()
     elif rec.get("type") == "message":
@@ -316,8 +334,14 @@ def parse_pi_head(text):
           if not first_user:
             first_user = t
   if not has_user:
-    return None
-  return one_line(sname or first_user) or None
+    return None, None
+  return (one_line(sname or first_user) or None), rec_cwd
+
+def matches_bucket_cwd(rec_cwd, variants):
+  if not isinstance(rec_cwd, str) or not rec_cwd.strip():
+    return True
+  cands = {norm_path(rec_cwd.strip()), try_realpath(rec_cwd.strip())}
+  return bool(cands.intersection(variants))
 
 buckets = []
 by_path = {}
@@ -367,13 +391,13 @@ if is_safe_chain(home, [".claude", "projects"]):
     seen = set()
     cnt = 0
     for mtime_ms, sid, full in cands:
-      if cnt >= limit or not sid or sid.lower() in seen:
+      if cnt >= limit or not sid or sid.startswith("-") or sid.lower() in seen:
         continue
       head, rel = read_head_nofollow(".claude/projects", full)
       if head is None or not rel:
         continue
-      title = parse_claude_head(head)
-      if not title:
+      title, rec_cwd = parse_claude_head(head)
+      if not title or not matches_bucket_cwd(rec_cwd, b["variants"]):
         continue
       seen.add(sid.lower())
       cnt += 1
@@ -415,7 +439,7 @@ if is_safe_chain(home, [".codex"]):
           for row in conn.execute(q, folders + [cutoff_ms]).fetchall():
             sid = row[0] if isinstance(row[0], str) else ""
             rcwd = row[1] if isinstance(row[1], str) else ""
-            if not sid or sid.lower() in seen:
+            if not sid or sid.startswith("-") or sid.lower() in seen:
               continue
             b = by_path.get(norm_path(rcwd)) or by_path.get(try_realpath(rcwd))
             if not b:
@@ -463,7 +487,7 @@ if is_safe_chain(home, [".gemini", "antigravity-cli"]):
         counts = {}
         for row in conn.execute(q, [cutoff_ms]).fetchall():
           cid = row[0] if isinstance(row[0], str) else ""
-          if not cid or cid.lower() in seen:
+          if not cid or cid.startswith("-") or cid.lower() in seen:
             continue
           uris_raw = row[3] if isinstance(row[3], str) else ""
           b = None
@@ -532,13 +556,13 @@ if is_safe_chain(home, [".pi", "agent", "sessions"]):
     seen = set()
     cnt = 0
     for mtime_ms, sid, full in cands:
-      if cnt >= limit or sid.lower() in seen:
+      if cnt >= limit or sid.startswith("-") or sid.lower() in seen:
         continue
       head, rel = read_head_nofollow(".pi/agent/sessions", full)
       if head is None or not rel:
         continue
-      title = parse_pi_head(head)
-      if not title:
+      title, rec_cwd = parse_pi_head(head)
+      if not title or not matches_bucket_cwd(rec_cwd, b["variants"]):
         continue
       seen.add(sid.lower())
       cnt += 1
@@ -576,7 +600,7 @@ if is_safe_chain(home, [".vela"]):
         counts = {}
         for row in conn.execute(q).fetchall():
           sid = row[0] if isinstance(row[0], str) else ""
-          if not sid or sid in seen or sid in legacy_ids:
+          if not sid or sid.startswith("-") or sid in seen or sid in legacy_ids:
             continue
           ums = parse_iso_ms(row[4])
           if ums is None or ums < cutoff_ms:

@@ -99,8 +99,8 @@ export function attachProjectsPastSessionsBridge(
       }
 
       if (gen === refreshGen && !disposed) {
-        const prevSig = `${cachedWorkspaces.map((w) => `${w.machine ?? ''}:${w.cwd}`).join('|')}##${[...cachedManagedSessionIds].sort().join(',')}`
-        const nextSig = `${nextWorkspaces.map((w) => `${w.machine ?? ''}:${w.cwd}`).join('|')}##${[...nextSessionIds].sort().join(',')}`
+        const prevSig = `${cachedWorkspaces.map((w) => `${w.machine ?? ''}:${w.cwd}`).join('|')}##${[...cachedManagedSessionIds].sort().join(',')}##${[...cachedManagedAddresses].sort().join(',')}`
+        const nextSig = `${nextWorkspaces.map((w) => `${w.machine ?? ''}:${w.cwd}`).join('|')}##${[...nextSessionIds].sort().join(',')}##${[...nextAddresses].sort().join(',')}`
         cachedWorkspaces = nextWorkspaces
         cachedManagedSessionIds = nextSessionIds
         cachedManagedAddresses = nextAddresses

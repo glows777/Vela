@@ -19,6 +19,7 @@ import {
 } from '../src/main/herdr/archive-service.ts'
 import {
   isPastChatId,
+  loadArchiveStore,
   makePastChatId,
   PAST_MAX_AGE_MS,
   PAST_PER_WORKSPACE_PER_ENGINE,
@@ -31,9 +32,11 @@ import {
 import {
   clearPastHeadCacheForTest,
   discoverLocalPastSessions,
+  type LocalPastDiscoveryError,
 } from '../src/main/herdr/past-sessions.ts'
 import { RemotePastSessionsScanner } from '../src/main/herdr/past-sessions-remote.ts'
 import {
+  collectKnownWorkspaces,
   isExcludedWorkspacePath,
   parseClaudePastHead,
   parsePiPastHead,
@@ -653,7 +656,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     const nowMs = Date.UTC(2026, 11, 29, 2, 0, 0)
     const seeded = seedFiveEngineHome(fakeHome, wsAlpha, nowMs)
 
-    const results = discoverLocalPastSessions({
+    const discovery = discoverLocalPastSessions({
       workspaces: [
         {
           cwd: wsAlpha,
@@ -665,6 +668,8 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
       homeDir: fakeHome,
       nowMs,
     })
+    expect(discovery.hadErrors).toBe(false)
+    const results = discovery.sessions
 
     // Zero -wal/-shm sidecars created on checkpointed SQLite DBs!
     for (const dbPath of [
@@ -734,7 +739,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
       workspaces: [{ cwd: wsAlpha, machine: null }],
       homeDir: fakeHome,
       nowMs,
-    }).filter((r) => r.engine === 'claude')
+    }).sessions.filter((r) => r.engine === 'claude')
     expect(capped).toHaveLength(PAST_PER_WORKSPACE_PER_ENGINE)
     expect(capped[0]?.title).toBe('Prompt 24')
   })
@@ -828,7 +833,9 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     ])
     const connected = new Set(['good-host', 'offline-host'])
 
-    const first = await scanner.discoverAll(remoteWorkspaces, connected)
+    const firstRes = await scanner.discoverAll(remoteWorkspaces, connected)
+    expect(firstRes.hadErrors).toBe(true)
+    const first = firstRes.sessions
     expect(execCalls.sort()).toEqual(['good-host', 'offline-host'])
     // Zero -wal/-shm sidecars created on remote SQLite DBs!
     for (const dbPath of [
@@ -864,7 +871,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     nowMs += 30_000
     const cached = await scanner.discoverAll(remoteWorkspaces, connected)
     expect(execCalls).toHaveLength(0)
-    expect(cached).toHaveLength(first.length)
+    expect(cached.sessions).toHaveLength(first.length)
 
     // After 60s cooldown -> re-probes cleanly.
     nowMs += 35_000
@@ -1140,7 +1147,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
       agyDataDir: customAgyDir,
       env: { CODEX_HOME: customCodexHome },
       nowMs,
-    })
+    }).sessions
     expect(
       customDiscovered.some(
         (s) => s.engine === 'codex' && s.sessionId === customCodexId,
@@ -1246,5 +1253,764 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     await new Promise((r) => setTimeout(r, 30))
     expect(counts.at(-1)).toBe(4)
     svc.dispose()
+  })
+
+  test('Fix 1 & Fix 3: remote connect/disconnect invalidates archive cache and in-flight coalescing re-runs on topology or force change', async () => {
+    const dir = makeTempDir('vela-past-fix13-')
+    const fakeHome = join(dir, 'home')
+    const userDataDir = join(dir, 'userData')
+    mkdirSync(fakeHome, { recursive: true })
+    mkdirSync(userDataDir, { recursive: true })
+
+    const wsRemote = '/srv/repos/remote-one'
+    const nowMs = Date.UTC(2026, 11, 29, 4, 0, 0)
+    let machineConnected = false
+    let remoteCallCount = 0
+    let releaseFirstRemote: (() => void) | null = null
+    let firstRemoteEntered: (() => void) | null = null
+    const firstEnteredPromise = new Promise<void>((resolve) => {
+      firstRemoteEntered = resolve
+    })
+
+    const getSnap = (): HerdrSnapshot =>
+      makeSnapshot({
+        machines: [
+          {
+            name: 'devbox',
+            host: 'devbox.local',
+            state: machineConnected ? 'connected' : 'offline',
+            error: null,
+          },
+        ],
+        docs: {
+          devbox: {
+            machine: 'devbox',
+            version: 1,
+            spaces: [
+              { id: 'sp-r1', name: 'Remote One', folder: wsRemote, tabs: [] },
+            ],
+          },
+        },
+      })
+
+    const svc = new HerdrArchiveService({
+      client: {
+        getSnapshot: getSnap,
+        get: async () => makeTerminal('t1'),
+        run: async () => makeTerminal('t1'),
+        kill: async () => makeTerminal('t1'),
+        rm: async () => {},
+        label: async () => makeTerminal('t1'),
+        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+        machineExec: async () => {
+          remoteCallCount++
+          const callNum = remoteCallCount
+          if (callNum === 1) {
+            firstRemoteEntered?.()
+            await new Promise<void>((resolve) => {
+              releaseFirstRemote = resolve
+            })
+          }
+          return {
+            stdout: JSON.stringify({
+              sessions: [
+                {
+                  engine: 'claude',
+                  sessionId: `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${callNum}`,
+                  title: `Remote Session #${callNum}`,
+                  cwd: wsRemote,
+                  updatedAtMs: nowMs - 1_000,
+                },
+              ],
+            }),
+            stderr: '',
+            stdoutBytes: new Uint8Array(),
+            stderrBytes: new Uint8Array(),
+            stdoutBase64: '',
+            stderrBase64: '',
+            code: 0,
+            signal: null,
+            truncated: false,
+            timed_out: false,
+            ms: 1,
+          }
+        },
+        setArchivedChats: () => {},
+        setPastChatsCount: () => {},
+      },
+      userDataDir,
+      homeDir: fakeHome,
+      pastLocalTtlMs: 30_000,
+      pastRemoteCooldownMs: 60_000,
+      now: () => nowMs,
+    })
+    activeServices.push(svc)
+
+    // Initial scan while remote is offline -> 0 remote calls, 0 sessions.
+    expect(await svc.listArchivedChats()).toHaveLength(0)
+    expect(remoteCallCount).toBe(0)
+
+    // Fix 1: Remote connects within 30s TTL -> refreshSig changes, immediately probes remote!
+    machineConnected = true
+    const scan1Promise = svc.listArchivedChats()
+    await firstEnteredPromise
+
+    // Fix 3: While scan1 (force=false) is in flight, trigger force=true refresh -> awaits scan1 and re-runs!
+    const forcedPromise = svc.refreshPastChatsCount({ force: true })
+    releaseFirstRemote?.()
+
+    const [firstList, forcedCount] = await Promise.all([
+      scan1Promise,
+      forcedPromise,
+    ])
+    expect(firstList).toHaveLength(1)
+    expect(forcedCount).toBe(1)
+    expect(remoteCallCount).toBe(2)
+    expect((await svc.listArchivedChats())[0]?.title).toBe('Remote Session #2')
+
+    // Fix 1: Remote disconnects within 30s TTL -> refreshSig changes, immediately drops remote session!
+    machineConnected = false
+    expect(await svc.listArchivedChats()).toHaveLength(0)
+
+    // Fix 3: Mid-flight topology change (force: false) also triggers follow-up scan instead of returning stale results.
+    machineConnected = true
+    let releaseTopoScan1: (() => void) | null = null
+    let topoScan1Entered: (() => void) | null = null
+    const topoEntered = new Promise<void>((resolve) => {
+      topoScan1Entered = resolve
+    })
+    let topoStage = 1
+    let topoCalls = 0
+    const svcTopo = new HerdrArchiveService({
+      client: {
+        getSnapshot: () =>
+          makeSnapshot({
+            machines: [
+              {
+                name: 'devbox',
+                host: 'devbox.local',
+                state: 'connected',
+                error: null,
+              },
+            ],
+            docs: {
+              devbox: {
+                machine: 'devbox',
+                version: 1,
+                spaces:
+                  topoStage === 1
+                    ? [{ id: 'sp-1', name: 'One', folder: '/srv/w1', tabs: [] }]
+                    : [
+                        {
+                          id: 'sp-1',
+                          name: 'One',
+                          folder: '/srv/w1',
+                          tabs: [],
+                        },
+                        {
+                          id: 'sp-2',
+                          name: 'Two',
+                          folder: '/srv/w2',
+                          tabs: [],
+                        },
+                      ],
+              },
+            },
+          }),
+        get: async () => makeTerminal('t1'),
+        run: async () => makeTerminal('t1'),
+        kill: async () => makeTerminal('t1'),
+        rm: async () => {},
+        label: async () => makeTerminal('t1'),
+        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+        machineExec: async (opts) => {
+          topoCalls++
+          const spec = JSON.parse(String(opts.input ?? '{}')) as {
+            workspaces: string[]
+          }
+          if (topoCalls === 1) {
+            topoScan1Entered?.()
+            await new Promise<void>((resolve) => {
+              releaseTopoScan1 = resolve
+            })
+          }
+          return {
+            stdout: JSON.stringify({
+              sessions: spec.workspaces.map((cwd, idx) => ({
+                engine: 'claude',
+                sessionId: `cccccccc-cccc-4ccc-8ccc-00000000000${idx + 1}`,
+                title: `Chat for ${cwd}`,
+                cwd,
+                updatedAtMs: nowMs - 1_000 - idx,
+              })),
+            }),
+            stderr: '',
+            stdoutBytes: new Uint8Array(),
+            stderrBytes: new Uint8Array(),
+            stdoutBase64: '',
+            stderrBase64: '',
+            code: 0,
+            signal: null,
+            truncated: false,
+            timed_out: false,
+            ms: 1,
+          }
+        },
+        setArchivedChats: () => {},
+        setPastChatsCount: () => {},
+      },
+      userDataDir,
+      homeDir: fakeHome,
+      pastLocalTtlMs: 30_000,
+      pastRemoteCooldownMs: 60_000,
+      now: () => nowMs,
+    })
+    activeServices.push(svcTopo)
+
+    const pTopo1 = svcTopo.listArchivedChats()
+    await topoEntered
+    topoStage = 2
+    const pTopo2 = svcTopo.listArchivedChats()
+    releaseTopoScan1?.()
+
+    const [topoRes1, topoRes2] = await Promise.all([pTopo1, pTopo2])
+    expect(topoCalls).toBe(2)
+    expect(topoRes1.length).toBeGreaterThanOrEqual(1)
+    expect(topoRes2.map((c) => c.cwd).sort()).toEqual(['/srv/w1', '/srv/w2'])
+  })
+
+  test('Fix 2 & Fix 3: remote scanner gates cross-workspace cooldown strictly on failed hosts and coalesces mismatched in-flight scans', async () => {
+    const dir = makeTempDir('vela-past-fix23-')
+    let nowMs = Date.UTC(2026, 11, 29, 4, 30, 0)
+    const callsByHost = new Map<string, string[][]>()
+    let releaseFirstGood: (() => void) | null = null
+    let enteredFirstGood: (() => void) | null = null
+    const firstGoodReady = new Promise<void>((resolve) => {
+      enteredFirstGood = resolve
+    })
+
+    const scanner = new RemotePastSessionsScanner({
+      homeDir: join(dir, 'home'),
+      cooldownMs: 60_000,
+      now: () => nowMs,
+      machineExec: async (opts) => {
+        const host = opts.on ?? ''
+        const spec = JSON.parse(String(opts.input ?? '{}')) as {
+          workspaces: string[]
+        }
+        const prev = callsByHost.get(host) ?? []
+        prev.push(spec.workspaces)
+        callsByHost.set(host, prev)
+
+        if (host === 'failing-host') {
+          throw new Error('ssh timeout')
+        }
+        if (host === 'good-host' && prev.length === 1) {
+          enteredFirstGood?.()
+          await new Promise<void>((resolve) => {
+            releaseFirstGood = resolve
+          })
+          // Return successful empty scan for workspace A.
+          return {
+            stdout: JSON.stringify({ sessions: [] }),
+            stderr: '',
+            code: 0,
+          }
+        }
+        return {
+          stdout: JSON.stringify({
+            sessions: spec.workspaces.includes('/srv/ws-b')
+              ? [
+                  {
+                    engine: 'pi',
+                    sessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                    title: 'Workspace B Session',
+                    cwd: '/srv/ws-b',
+                    updatedAtMs: nowMs - 500,
+                  },
+                ]
+              : [],
+          }),
+          stderr: '',
+          code: 0,
+        }
+      },
+    })
+
+    const connected = new Set(['good-host', 'failing-host'])
+
+    // Fix 3: Start scan for ws-a on good-host, then while in-flight start scan for [ws-a, ws-b].
+    const p1 = scanner.discoverAll(
+      new Map([
+        ['good-host', [{ cwd: '/srv/ws-a', machine: 'good-host' }]],
+        ['failing-host', [{ cwd: '/srv/ws-a', machine: 'failing-host' }]],
+      ]),
+      connected,
+    )
+    await firstGoodReady
+    const p2 = scanner.discoverAll(
+      new Map([
+        [
+          'good-host',
+          [
+            { cwd: '/srv/ws-a', machine: 'good-host' },
+            { cwd: '/srv/ws-b', machine: 'good-host' },
+          ],
+        ],
+        [
+          'failing-host',
+          [
+            { cwd: '/srv/ws-a', machine: 'failing-host' },
+            { cwd: '/srv/ws-b', machine: 'failing-host' },
+          ],
+        ],
+      ]),
+      connected,
+    )
+    releaseFirstGood?.()
+
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.sessions).toHaveLength(0)
+    // Fix 2 + Fix 3: good-host had failed:false on ws-a, so adding ws-b immediately probed [ws-a, ws-b]!
+    expect(r2.sessions).toHaveLength(1)
+    expect(r2.sessions[0]?.title).toBe('Workspace B Session')
+    expect(callsByHost.get('good-host')).toEqual([
+      ['/srv/ws-a'],
+      ['/srv/ws-a', '/srv/ws-b'],
+    ])
+    // Fix 2: failing-host had failed:true, so adding ws-b within 60s cooldown did NOT hammer SSH again!
+    expect(callsByHost.get('failing-host')).toEqual([['/srv/ws-a']])
+
+    // Adding ws-c within 60s cooldown after non-empty/empty successful scan also probes good-host immediately.
+    nowMs += 10_000
+    await scanner.discoverAll(
+      new Map([['good-host', [{ cwd: '/srv/ws-c', machine: 'good-host' }]]]),
+      new Set(['good-host']),
+    )
+    expect(callsByHost.get('good-host')).toHaveLength(3)
+  })
+
+  test('Fix 4: collectKnownWorkspaces strips machine prefixes and blocks mirrored cross-host doc leaks', () => {
+    const dir = makeTempDir('vela-past-fix4-')
+    const snap = makeSnapshot({
+      machines: [
+        { name: 'hostA', host: 'a.local', state: 'connected', error: null },
+        { name: 'hostB', host: 'b.local', state: 'connected', error: null },
+      ],
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            { id: 'sp-local', name: 'Local', folder: '/work/local', tabs: [] },
+            // Mirrored remote space inside docs[''] must be attributed to hostA, NOT local!
+            {
+              id: 'hostA/sp-mirrored',
+              name: 'Mirrored A',
+              folder: '/srv/a-mirrored',
+              tabs: [],
+            },
+          ],
+        },
+        hostA: {
+          machine: 'hostA',
+          version: 1,
+          spaces: [
+            { id: 'hostA/sp-1', name: 'A1', folder: '/srv/a1', tabs: [] },
+            // Third-host mirrored space inside docs['hostA'] must NEVER leak to hostA or local!
+            { id: 'hostB/sp-9', name: 'Leak B', folder: '/srv/b9', tabs: [] },
+          ],
+        },
+      },
+    })
+
+    const collected = collectKnownWorkspaces({
+      snapshot: snap,
+      manualChats: [],
+      homeDir: join(dir, 'home'),
+    })
+    expect(collected.local.map((w) => [w.cwd, w.spaceId])).toEqual([
+      ['/work/local', 'sp-local'],
+    ])
+    expect(
+      (collected.remoteByMachine.get('hostA') ?? []).map((w) => [
+        w.cwd,
+        w.spaceId,
+      ]),
+    ).toEqual([
+      ['/srv/a1', 'sp-1'],
+      ['/srv/a-mirrored', 'sp-mirrored'],
+    ])
+    expect(collected.remoteByMachine.get('hostB')).toBeUndefined()
+  })
+
+  test('Fix 5: corrupt local SQLite DB degrades per engine, logs error, and retries after short failure cooldown', async () => {
+    const dir = makeTempDir('vela-past-fix5-')
+    const fakeHome = join(dir, 'home')
+    const userDataDir = join(dir, 'userData')
+    mkdirSync(fakeHome, { recursive: true })
+    mkdirSync(userDataDir, { recursive: true })
+
+    const ws = '/workspaces/corrupt-check'
+    let nowMs = Date.UTC(2026, 11, 29, 5, 0, 0)
+    const seeded = seedFiveEngineHome(fakeHome, ws, nowMs)
+
+    // Corrupt Codex state_5.sqlite while keeping Claude, Agy, Pi, Vela intact.
+    const validCodexBytes = readFileSync(seeded.codexDbPath)
+    writeFileSync(seeded.codexDbPath, 'NOT A VALID SQLITE DATABASE', 'utf8')
+
+    const recordedErrors: LocalPastDiscoveryError[] = []
+    const degraded = discoverLocalPastSessions({
+      workspaces: [{ cwd: ws, machine: null }],
+      homeDir: fakeHome,
+      nowMs,
+      onError: (err) => recordedErrors.push(err),
+    })
+    expect(degraded.hadErrors).toBe(true)
+    expect(recordedErrors.some((e) => e.engine === 'codex')).toBe(true)
+    // All 4 healthy engines still returned!
+    expect(new Set(degraded.sessions.map((s) => s.engine))).toEqual(
+      new Set(['claude', 'agy', 'pi', 'vela']),
+    )
+
+    // Wire HerdrArchiveService with 30s success TTL and 5s failure cooldown.
+    const svcErrors: LocalPastDiscoveryError[] = []
+    const snapshot = makeSnapshot({
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [{ id: 'sp-c', name: 'C', folder: ws, tabs: [] }],
+        },
+      },
+    })
+    const svc = new HerdrArchiveService({
+      client: {
+        getSnapshot: () => snapshot,
+        get: async () => makeTerminal('t1'),
+        run: async () => makeTerminal('t1'),
+        kill: async () => makeTerminal('t1'),
+        rm: async () => {},
+        label: async () => makeTerminal('t1'),
+        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+        machineExec: async () => ({
+          stdout: '{"sessions":[]}',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 0,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }),
+        setArchivedChats: () => {},
+        setPastChatsCount: () => {},
+      },
+      userDataDir,
+      homeDir: fakeHome,
+      velaAgentDir: seeded.velaDir,
+      pastLocalTtlMs: 30_000,
+      pastFailureCooldownMs: 5_000,
+      onPastDiscoveryError: (err) => svcErrors.push(err),
+      now: () => nowMs,
+    })
+    activeServices.push(svc)
+
+    const initial = await svc.listArchivedChats()
+    expect(svcErrors.some((e) => e.engine === 'codex')).toBe(true)
+    expect(initial.some((c) => c.engine === 'codex')).toBe(false)
+
+    // Repair DB and advance 2s (still inside 5s failure cooldown -> doesn't spin).
+    writeFileSync(seeded.codexDbPath, validCodexBytes)
+    nowMs += 2_000
+    expect(
+      (await svc.listArchivedChats()).some((c) => c.engine === 'codex'),
+    ).toBe(false)
+
+    // Advance past 5s failure cooldown (well under 30s success TTL!) -> recovers immediately!
+    nowMs += 4_000
+    expect(
+      (await svc.listArchivedChats()).some(
+        (c) => c.engine === 'codex' && c.sessionId === seeded.codexId,
+      ),
+    ).toBe(true)
+  })
+
+  test('Fix 7: Claude and Pi encoding collisions (/foo-bar vs /foo/bar) validate recorded cwd locally and over real python3 remote probe', async () => {
+    const dir = makeTempDir('vela-past-fix7-')
+    const fakeHome = join(dir, 'home')
+    mkdirSync(fakeHome, { recursive: true })
+    const wsDash = '/workspaces/foo-bar'
+    const wsSlash = '/workspaces/foo/bar'
+    const nowMs = Date.UTC(2026, 11, 29, 5, 30, 0)
+
+    // Both paths encode to identical directory names for Claude and Pi!
+    expect(encodeClaudeCwd(wsDash)).toBe(encodeClaudeCwd(wsSlash))
+    expect(encodePiCwd(wsDash)).toBe(encodePiCwd(wsSlash))
+
+    const claudeDir = join(
+      fakeHome,
+      '.claude',
+      'projects',
+      encodeClaudeCwd(wsDash),
+    )
+    mkdirSync(claudeDir, { recursive: true })
+    const claudeSlashId = '77777777-7777-4777-8777-777777777771'
+    const claudeDashId = '77777777-7777-4777-8777-777777777772'
+    const fClaudeSlash = join(claudeDir, `${claudeSlashId}.jsonl`)
+    const fClaudeDash = join(claudeDir, `${claudeDashId}.jsonl`)
+    writeFileSync(
+      fClaudeSlash,
+      `${JSON.stringify({ type: 'user', cwd: wsSlash, message: { role: 'user', content: 'Claude Slash Repo' } })}\n`,
+      'utf8',
+    )
+    writeFileSync(
+      fClaudeDash,
+      `${JSON.stringify({ type: 'user', cwd: wsDash, message: { role: 'user', content: 'Claude Dash Repo' } })}\n`,
+      'utf8',
+    )
+    setMtime(fClaudeSlash, nowMs - 1_000)
+    setMtime(fClaudeDash, nowMs - 2_000)
+
+    const piDir = join(
+      fakeHome,
+      '.pi',
+      'agent',
+      'sessions',
+      encodePiCwd(wsDash),
+    )
+    mkdirSync(piDir, { recursive: true })
+    const piSlashId = '88888888-8888-4888-8888-888888888881'
+    const piDashId = '88888888-8888-4888-8888-888888888882'
+    const fPiSlash = join(piDir, `2026-12-28T01-00-00-000Z_${piSlashId}.jsonl`)
+    const fPiDash = join(piDir, `2026-12-28T01-00-00-000Z_${piDashId}.jsonl`)
+    writeFileSync(
+      fPiSlash,
+      `${JSON.stringify({ type: 'session', version: 3, id: piSlashId, cwd: wsSlash })}\n${JSON.stringify({ type: 'message', message: { role: 'user', content: 'Pi Slash Repo' } })}\n`,
+      'utf8',
+    )
+    writeFileSync(
+      fPiDash,
+      `${JSON.stringify({ type: 'session', version: 3, id: piDashId, cwd: wsDash })}\n${JSON.stringify({ type: 'message', message: { role: 'user', content: 'Pi Dash Repo' } })}\n`,
+      'utf8',
+    )
+    setMtime(fPiSlash, nowMs - 1_000)
+    setMtime(fPiDash, nowMs - 2_000)
+
+    // Local discovery for wsDash must ONLY return dash sessions (rejecting slash sessions)!
+    const localDash = discoverLocalPastSessions({
+      workspaces: [{ cwd: wsDash, machine: null }],
+      homeDir: fakeHome,
+      nowMs,
+    }).sessions
+    expect(localDash.map((s) => s.sessionId).sort()).toEqual(
+      [claudeDashId, piDashId].sort(),
+    )
+
+    // Local discovery for wsSlash must ONLY return slash sessions!
+    const localSlash = discoverLocalPastSessions({
+      workspaces: [{ cwd: wsSlash, machine: null }],
+      homeDir: fakeHome,
+      nowMs,
+    }).sessions
+    expect(localSlash.map((s) => s.sessionId).sort()).toEqual(
+      [claudeSlashId, piSlashId].sort(),
+    )
+
+    // Remote real python3 probe for wsDash must also strictly filter out wsSlash!
+    const scanner = new RemotePastSessionsScanner({
+      homeDir: join(dir, 'local-home'),
+      now: () => nowMs,
+      machineExec: async (opts) => {
+        const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
+          input: typeof opts.input === 'string' ? opts.input : '',
+          encoding: 'utf8',
+          env: { ...process.env, HOME: fakeHome },
+        })
+        return {
+          stdout: proc.stdout ?? '',
+          stderr: proc.stderr ?? '',
+          code: proc.status ?? 1,
+        }
+      },
+    })
+    const remoteDash = await scanner.discoverAll(
+      new Map([['remote-box', [{ cwd: wsDash, machine: 'remote-box' }]]]),
+      new Set(['remote-box']),
+    )
+    expect(remoteDash.hadErrors).toBe(false)
+    expect(remoteDash.sessions.map((s) => s.sessionId).sort()).toEqual(
+      [claudeDashId, piDashId].sort(),
+    )
+  })
+
+  test('Fix 8 & Polish: custom CODEX_HOME rollout preview works, escapes fail, leading-dash IDs & persisted past: records are rejected, and remote .vela uses segment boundaries', async () => {
+    const dir = makeTempDir('vela-past-fix8-')
+    const fakeHome = join(dir, 'home')
+    const userDataDir = join(dir, 'userData')
+    const customCodexHome = join(dir, 'custom-codex-home')
+    const customSessionsDir = join(
+      customCodexHome,
+      'sessions',
+      '2026',
+      '12',
+      '29',
+    )
+    mkdirSync(fakeHome, { recursive: true })
+    mkdirSync(userDataDir, { recursive: true })
+    mkdirSync(customSessionsDir, { recursive: true })
+
+    const ws = '/workspaces/codex-custom'
+    const nowMs = Date.UTC(2026, 11, 29, 6, 0, 0)
+    const validId = '66666666-6666-4666-8666-666666666661'
+    const escapedId = '66666666-6666-4666-8666-666666666662'
+    const validRollout = join(
+      customSessionsDir,
+      `rollout-2026-${validId}.jsonl`,
+    )
+    writeFileSync(
+      validRollout,
+      `${JSON.stringify({ type: 'session_meta', payload: { id: validId, cwd: ws } })}\n${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Custom CODEX_HOME prompt' } })}\n`,
+      'utf8',
+    )
+    const outsideFile = join(dir, 'outside-codex.jsonl')
+    writeFileSync(
+      outsideFile,
+      `${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Secret' } })}\n`,
+      'utf8',
+    )
+
+    const cdb = new DatabaseSync(join(customCodexHome, 'state_3.sqlite'))
+    cdb.exec(
+      'CREATE TABLE threads (id TEXT, cwd TEXT, title TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER)',
+    )
+    const ins = cdb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, 0, ?)')
+    ins.run(
+      validId,
+      ws,
+      'Custom Rollout Chat',
+      validRollout,
+      Math.floor(nowMs / 1000),
+    )
+    ins.run(
+      escapedId,
+      ws,
+      'Outside Rollout Chat',
+      outsideFile,
+      Math.floor((nowMs - 1_000) / 1000),
+    )
+    // Leading-dash session ID must be rejected!
+    ins.run(
+      '-bad-flag-id',
+      ws,
+      'Flag Injection',
+      validRollout,
+      Math.floor(nowMs / 1000),
+    )
+    cdb.close()
+
+    // Persisted manual JSON containing a `past:` ID must be dropped on load.
+    const archiveFile = join(userDataDir, 'herdr-archived-chats.json')
+    writeFileSync(
+      archiveFile,
+      JSON.stringify({
+        version: 2,
+        chats: [
+          {
+            id: makePastChatId(null, 'codex', validId),
+            title: 'Poisoned Past Record',
+            engine: 'codex',
+            machine: null,
+            cwd: ws,
+            terminalAddress: 't-poison',
+            archivedAt: nowMs,
+            canReopen: true,
+          },
+        ],
+        hidden: [],
+      }),
+      'utf8',
+    )
+    expect(loadArchiveStore(archiveFile).chats).toHaveLength(0)
+
+    const snapshot = makeSnapshot({
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [{ id: 'sp-cc', name: 'CC', folder: ws, tabs: [] }],
+        },
+      },
+    })
+    const svc = new HerdrArchiveService({
+      client: {
+        getSnapshot: () => snapshot,
+        get: async () => makeTerminal('t1'),
+        run: async () => makeTerminal('t1'),
+        kill: async () => makeTerminal('t1'),
+        rm: async () => {},
+        label: async () => makeTerminal('t1'),
+        fileRead: async ({ path }) => {
+          const text = readFileSync(path, 'utf8')
+          const lines = text.split('\n').filter(Boolean).length
+          return { text, first: 1, last: lines, lines }
+        },
+        machineExec: async () => ({
+          stdout: '{"sessions":[]}',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 0,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }),
+        setArchivedChats: () => {},
+        setPastChatsCount: () => {},
+      },
+      userDataDir,
+      homeDir: fakeHome,
+      env: { CODEX_HOME: customCodexHome },
+      now: () => nowMs,
+    })
+    activeServices.push(svc)
+
+    const listed = await svc.listArchivedChats()
+    expect(listed.some((c) => c.sessionId === '-bad-flag-id')).toBe(false)
+    const validChat = listed.find((c) => c.sessionId === validId)
+    expect(validChat?.transcriptPath).toBe(validRollout)
+    const escapedChat = listed.find((c) => c.sessionId === escapedId)
+    expect(escapedChat?.transcriptPath).toBeUndefined()
+
+    // Read-only transcript preview works seamlessly against custom CODEX_HOME!
+    const transcript = await svc.getArchivedTranscript(validChat!.id)
+    expect(transcript.binding.kind).toBe('file')
+    expect(transcript.messages.length).toBeGreaterThanOrEqual(1)
+
+    // Remote segment-boundary `.vela` exclusion:
+    expect(
+      isExcludedWorkspacePath('/srv/app/.vela/projects-backup', {
+        isLocal: false,
+        homeDir: fakeHome,
+      }),
+    ).toBe(false)
+    expect(
+      isExcludedWorkspacePath('/srv/app/.vela/projects/p1', {
+        isLocal: false,
+        homeDir: fakeHome,
+      }),
+    ).toBe(true)
+    expect(
+      isExcludedWorkspacePath('/srv/app/.vela/herdr-worktrees/w1', {
+        isLocal: false,
+        homeDir: fakeHome,
+      }),
+    ).toBe(true)
   })
 })

@@ -228,10 +228,12 @@ export function createClientIO(
   },
   homeDir: string,
   agyDataDir?: string,
+  codexHome?: string,
 ): TranscriptIO {
   return {
     homeDir,
     ...(agyDataDir ? { agyDataDir } : {}),
+    ...(codexHome ? { codexHome } : {}),
     remoteLookKey: client,
     isLocal: (on) => on === null,
     ...(client.getSnapshot

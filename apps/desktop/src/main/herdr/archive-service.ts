@@ -9,42 +9,37 @@
  * terminals, and supports one-click Reopen and non-destructive Hide/Forget.
  */
 
-import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
+import { resolve } from 'node:path'
 import type { Message } from '../../shared/bridge.ts'
-import {
-  findHerdrDocEntry,
-  HERDR_SPACE_LABEL,
-  type HerdrArchivedChat,
-  type HerdrResumeTerminalResult,
-  type HerdrSnapshot,
-  type HerdrTranscriptState,
-  normalizeHerdrEngine,
+import type {
+  HerdrArchivedChat,
+  HerdrResumeTerminalResult,
+  HerdrSnapshot,
+  HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import {
-  displayTitleOf,
-  pathBasename,
-} from '../../shared/herdr-projectors/terminal-classify.ts'
-import { getHerdrEngineAdapter } from './adapters/registry.ts'
-import {
+  buildManualArchivedChat,
   compareChatsNewestFirst,
   isPastChatId,
   loadArchiveStore,
   MAX_ARCHIVED_CHATS,
   MAX_HIDDEN_PAST_CHATS,
   makeSyntheticArchivedTerminal,
+  mergeDiscoveredPastChats,
   type PastWorkspaceSeed,
   pastSessionKey,
   resolveArchivedBinding,
   resolveArchivePath,
-  toPastArchivedChat,
   writeArchiveStoreAtomic,
 } from './archive-store.ts'
 import type { HerdrClient } from './client.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
-import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding, TranscriptIO } from './parsers/types.ts'
-import { discoverLocalPastSessions } from './past-sessions.ts'
+import {
+  discoverLocalPastSessions,
+  type LocalPastDiscoveryError,
+} from './past-sessions.ts'
 import { RemotePastSessionsScanner } from './past-sessions-remote.ts'
 import {
   collectExcludedSessionKeys,
@@ -56,22 +51,18 @@ import {
   type ResumeTerminalOptions,
   resumeHerdrTerminal,
 } from './resume-terminal.ts'
-import { resolveTerminalSessionIdentity } from './session-identity.ts'
 import {
   executeLoadEarlier,
   loadTranscriptForBinding,
   type TranscriptCacheEntry,
 } from './transcript-load.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
-import {
-  createClientIO,
-  toBindingTerminal,
-  unboundTranscriptState,
-} from './transcript-watch.ts'
+import { createClientIO, unboundTranscriptState } from './transcript-watch.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
 
 const MAX_PREVIEW_CACHE = 8
 const LOCAL_PAST_TTL_MS = 30_000
+const LOCAL_PAST_FAILURE_COOLDOWN_MS = 5_000
 const REOPENED_PAST_TTL_MS = 120_000
 const DEFAULT_BACKGROUND_REFRESH_DEBOUNCE_MS = 250
 
@@ -111,10 +102,12 @@ export type HerdrArchiveServiceOptions = {
   getExtraWorkspaces?: () => readonly PastWorkspaceSeed[]
   getManagedProjectSessionIds?: () => ReadonlySet<string>
   pastLocalTtlMs?: number
+  pastFailureCooldownMs?: number
   pastRemoteCooldownMs?: number
   pastRemoteTimeoutSec?: number
   reopenedPastTtlMs?: number
   backgroundRefreshDebounceMs?: number
+  onPastDiscoveryError?: (err: LocalPastDiscoveryError) => void
   io?: TranscriptIO
   now?: () => number
 }
@@ -139,13 +132,16 @@ export class HerdrArchiveService {
   private readonly filePath: string
   private readonly homeDir: string
   private readonly agyDataDir?: string
+  private readonly codexHome?: string
   private readonly velaAgentDir?: string
   private readonly env?: Record<string, string | undefined>
   private readonly io: TranscriptIO
   private readonly now: () => number
   private readonly pastLocalTtlMs: number
+  private readonly pastFailureCooldownMs: number
   private readonly reopenedPastTtlMs: number
   private readonly backgroundRefreshDebounceMs: number
+  private readonly onPastDiscoveryError?: (err: LocalPastDiscoveryError) => void
   private readonly remoteScanner: RemotePastSessionsScanner
 
   private getExtraWorkspaces?: () => readonly PastWorkspaceSeed[]
@@ -154,8 +150,15 @@ export class HerdrArchiveService {
   private hidden: string[]
   private pastChats: HerdrArchivedChat[] = []
   private pastFetchedAtMs: number | null = null
-  private pastWorkspaceSig = ''
-  private refreshPromise: Promise<HerdrArchivedChat[]> | null = null
+  private pastRefreshSig = ''
+  private pastHadErrors = false
+  private pastGeneration = 0
+  private inFlightRefresh: {
+    promise: Promise<HerdrArchivedChat[]>
+    sig: string
+    force: boolean
+    generation: number
+  } | null = null
   private refreshTimer: ReturnType<typeof setTimeout> | undefined
   private lastObservedConnected = false
   private lastObservedRefreshSig = ''
@@ -175,11 +178,17 @@ export class HerdrArchiveService {
     this.agyDataDir = options.agyDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR
     this.velaAgentDir = options.velaAgentDir
     this.env = options.env ?? options.launchOptions?.env
+    const rawCodexHome = (this.env ?? process.env).CODEX_HOME?.trim()
+    this.codexHome = rawCodexHome ? resolve(rawCodexHome) : undefined
     this.getExtraWorkspaces = options.getExtraWorkspaces
     this.getManagedProjectSessionIds = options.getManagedProjectSessionIds
     this.pastLocalTtlMs = Math.max(
       0,
       options.pastLocalTtlMs ?? LOCAL_PAST_TTL_MS,
+    )
+    this.pastFailureCooldownMs = Math.max(
+      0,
+      options.pastFailureCooldownMs ?? LOCAL_PAST_FAILURE_COOLDOWN_MS,
     )
     this.reopenedPastTtlMs = Math.max(
       0,
@@ -190,9 +199,17 @@ export class HerdrArchiveService {
       options.backgroundRefreshDebounceMs ??
         DEFAULT_BACKGROUND_REFRESH_DEBOUNCE_MS,
     )
-    this.io =
-      options.io ??
-      createClientIO(options.client, this.homeDir, this.agyDataDir)
+    this.onPastDiscoveryError = options.onPastDiscoveryError
+    this.io = options.io
+      ? this.codexHome && !options.io.codexHome
+        ? { ...options.io, codexHome: this.codexHome }
+        : options.io
+      : createClientIO(
+          options.client,
+          this.homeDir,
+          this.agyDataDir,
+          this.codexHome,
+        )
     this.now = options.now ?? (() => Date.now())
     this.remoteScanner = new RemotePastSessionsScanner({
       machineExec: (execOpts) => this.client.machineExec(execOpts),
@@ -214,7 +231,8 @@ export class HerdrArchiveService {
   setPastSessionsProviders(providers: PastSessionsProviders | null): void {
     this.getExtraWorkspaces = providers?.getExtraWorkspaces
     this.getManagedProjectSessionIds = providers?.getManagedProjectSessionIds
-    this.pastWorkspaceSig = ''
+    this.pastGeneration++
+    this.pastRefreshSig = ''
     if (!this.disposed && !this.paused && this.lastObservedConnected) {
       this.scheduleBackgroundRefresh()
     }
@@ -243,11 +261,7 @@ export class HerdrArchiveService {
       return
     }
 
-    const workspaces = this.collectWorkspaces(snapshot)
-    const connectedRemotes = [...this.connectedRemoteMachines(snapshot)]
-      .sort()
-      .join(',')
-    const refreshSig = `${workspaces.signature}##${connectedRemotes}`
+    const { refreshSig } = this.computeTopologyState(snapshot)
     const topologyChanged =
       transitionedConnected || refreshSig !== this.lastObservedRefreshSig
     this.lastObservedRefreshSig = refreshSig
@@ -294,7 +308,12 @@ export class HerdrArchiveService {
     if (!chat) return null
     return {
       engine: chat.engine,
-      binding: resolveArchivedBinding(chat, this.homeDir, this.agyDataDir),
+      binding: resolveArchivedBinding(
+        chat,
+        this.homeDir,
+        this.agyDataDir,
+        this.codexHome,
+      ),
       machine: chat.machine,
       cwd: chat.cwd,
       isArchived: true,
@@ -329,53 +348,12 @@ export class HerdrArchiveService {
       }
     }
 
-    const identity = resolveTerminalSessionIdentity({
+    const chat = buildManualArchivedChat({
       terminal,
+      snapshot,
       activeBinding: binding,
+      archivedAtMs: this.now(),
     })
-    const confirmed = identity && !identity.pending ? identity : null
-
-    const engine =
-      confirmed?.engine ??
-      (() => {
-        const detected = detectTerminalEngine(toBindingTerminal(terminal))
-        return detected !== 'unknown'
-          ? detected
-          : (normalizeHerdrEngine(terminal.engine) ?? 'agent')
-      })()
-    const sessionId = confirmed?.sessionId
-    const transcriptPath = confirmed?.path
-
-    const docEntry = findHerdrDocEntry(
-      terminal.address,
-      terminal.machine,
-      snapshot.docs,
-    )
-    const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
-    const rawSpaceId =
-      docEntry?.space.id?.trim() || terminal.labels[HERDR_SPACE_LABEL]?.trim()
-    const spaceId =
-      rawSpaceId && !rawSpaceId.startsWith('folder:') ? rawSpaceId : undefined
-    const spaceName =
-      docEntry?.space.name?.trim() || (cwd ? pathBasename(cwd) : undefined)
-    const adapter = getHerdrEngineAdapter(engine)
-    const canReopen = Boolean(sessionId && adapter?.buildResumeArgv)
-
-    const chat: HerdrArchivedChat = {
-      id: `arch-${randomUUID()}`,
-      title: displayTitleOf(terminal, snapshot),
-      engine,
-      machine: terminal.machine,
-      cwd,
-      ...(spaceId ? { spaceId } : {}),
-      ...(spaceName ? { spaceName } : {}),
-      ...(sessionId ? { sessionId } : {}),
-      ...(transcriptPath ? { transcriptPath } : {}),
-      terminalAddress: terminal.address,
-      archivedAt: Math.round(this.now()),
-      canReopen,
-      source: 'archived',
-    }
 
     if (terminal.state === 'live') {
       try {
@@ -434,7 +412,12 @@ export class HerdrArchiveService {
   ): Promise<HerdrTranscriptState<Message>> {
     const chat = await this.findChatById(archiveId)
     if (!chat) return this.notFoundTranscript(archiveId)
-    const binding = resolveArchivedBinding(chat, this.homeDir, this.agyDataDir)
+    const binding = resolveArchivedBinding(
+      chat,
+      this.homeDir,
+      this.agyDataDir,
+      this.codexHome,
+    )
     const synthetic = makeSyntheticArchivedTerminal(chat)
     if (binding.kind === 'unbound') {
       return {
@@ -596,7 +579,8 @@ export class HerdrArchiveService {
       (item) => item.id === archiveId,
     )
     if (existing) return existing
-    if (this.pastFetchedAtMs !== null) return undefined
+    const { refreshSig } = this.computeTopologyState(this.client.getSnapshot())
+    if (this.isPastCacheValid(refreshSig, this.now())) return undefined
 
     await this.ensurePastChatsFresh(false)
     if (this.disposed) return undefined
@@ -605,24 +589,36 @@ export class HerdrArchiveService {
     )
   }
 
-  private collectWorkspaces(snapshot: HerdrSnapshot) {
-    return collectKnownWorkspaces({
+  private computeTopologyState(snapshot: HerdrSnapshot) {
+    const workspaces = collectKnownWorkspaces({
       snapshot,
       manualChats: this.items,
       extraWorkspaces: this.getExtraWorkspaces?.(),
       homeDir: this.homeDir,
       velaAgentDir: this.velaAgentDir,
     })
-  }
-
-  private connectedRemoteMachines(snapshot: HerdrSnapshot): Set<string> {
-    const out = new Set<string>()
+    const connectedMachines = new Set<string>()
     for (const machine of snapshot.machines) {
       if (machine.state === 'connected' && machine.name) {
-        out.add(machine.name)
+        connectedMachines.add(machine.name)
       }
     }
-    return out
+    const connectedRemotes = [...connectedMachines].sort().join(',')
+    return {
+      workspaces,
+      connectedMachines,
+      refreshSig: `${workspaces.signature}##${connectedRemotes}`,
+    }
+  }
+
+  private isPastCacheValid(refreshSig: string, nowMs: number): boolean {
+    if (this.pastFetchedAtMs === null) return false
+    const ttlMs = this.pastHadErrors
+      ? this.pastFailureCooldownMs
+      : this.pastLocalTtlMs
+    return (
+      nowMs - this.pastFetchedAtMs < ttlMs && this.pastRefreshSig === refreshSig
+    )
   }
 
   private filteredPastChats(snapshot: HerdrSnapshot): HerdrArchivedChat[] {
@@ -643,54 +639,73 @@ export class HerdrArchiveService {
   private async ensurePastChatsFresh(
     force: boolean,
   ): Promise<HerdrArchivedChat[]> {
-    const snapshot = this.client.getSnapshot()
-    const workspaces = this.collectWorkspaces(snapshot)
-    const nowMs = this.now()
-    const cacheValid =
-      !force &&
-      this.pastFetchedAtMs !== null &&
-      nowMs - this.pastFetchedAtMs < this.pastLocalTtlMs &&
-      this.pastWorkspaceSig === workspaces.signature
-    if (cacheValid) return this.pastChats
-
-    if (this.refreshPromise) return this.refreshPromise
-    const run = async (): Promise<HerdrArchivedChat[]> => {
-      const localSessions = discoverLocalPastSessions({
-        workspaces: workspaces.local,
-        homeDir: this.homeDir,
-        agyDataDir: this.agyDataDir,
-        velaAgentDir: this.velaAgentDir,
-        env: this.env,
-        nowMs,
-      })
-      const remoteSessions = await this.remoteScanner.discoverAll(
-        workspaces.remoteByMachine,
-        this.connectedRemoteMachines(snapshot),
-        { force, isDisposed: () => this.disposed },
-      )
+    while (true) {
       if (this.disposed) return []
+      const snapshot = this.client.getSnapshot()
+      const { workspaces, connectedMachines, refreshSig } =
+        this.computeTopologyState(snapshot)
+      const generation = this.pastGeneration
+      const nowMs = this.now()
+      if (!force && this.isPastCacheValid(refreshSig, nowMs)) {
+        return this.pastChats
+      }
 
-      const byId = new Map<string, HerdrArchivedChat>()
-      for (const session of [...localSessions, ...remoteSessions]) {
-        const chat = toPastArchivedChat(session)
-        const prev = byId.get(chat.id)
-        if (!prev || chat.archivedAt > prev.archivedAt) {
-          byId.set(chat.id, chat)
+      const existing = this.inFlightRefresh
+      if (existing) {
+        if (
+          existing.sig === refreshSig &&
+          existing.generation === generation &&
+          (!force || existing.force)
+        ) {
+          return existing.promise
         }
+        await existing.promise.catch(() => {})
+        continue
       }
-      const merged = [...byId.values()].sort(compareChatsNewestFirst)
-      this.pastChats = merged
-      this.pastFetchedAtMs = this.now()
-      this.pastWorkspaceSig = workspaces.signature
-      return merged
+
+      const run = async (): Promise<HerdrArchivedChat[]> => {
+        const localRes = discoverLocalPastSessions({
+          workspaces: workspaces.local,
+          homeDir: this.homeDir,
+          agyDataDir: this.agyDataDir,
+          velaAgentDir: this.velaAgentDir,
+          env: this.env,
+          nowMs,
+          onError: this.onPastDiscoveryError,
+        })
+        const remoteRes = await this.remoteScanner.discoverAll(
+          workspaces.remoteByMachine,
+          connectedMachines,
+          { force, isDisposed: () => this.disposed },
+        )
+        if (this.disposed) return []
+
+        const merged = mergeDiscoveredPastChats([
+          ...localRes.sessions,
+          ...remoteRes.sessions,
+        ])
+        this.pastChats = merged
+        this.pastFetchedAtMs = this.now()
+        this.pastHadErrors = localRes.hadErrors || remoteRes.hadErrors
+        this.pastRefreshSig =
+          this.pastGeneration === generation ? refreshSig : ''
+        return merged
+      }
+
+      const entry: NonNullable<typeof this.inFlightRefresh> = {
+        promise: Promise.resolve([]),
+        sig: refreshSig,
+        force,
+        generation,
+      }
+      entry.promise = run().finally(() => {
+        if (this.inFlightRefresh === entry) {
+          this.inFlightRefresh = null
+        }
+      })
+      this.inFlightRefresh = entry
+      return await entry.promise
     }
-    const task = run().finally(() => {
-      if (this.refreshPromise === task) {
-        this.refreshPromise = null
-      }
-    })
-    this.refreshPromise = task
-    return task
   }
 
   private scheduleBackgroundRefresh(): void {

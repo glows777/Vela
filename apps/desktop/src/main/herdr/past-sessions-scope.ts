@@ -4,9 +4,10 @@
  * Strictly Electron-free.
  */
 
-import { realpathSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
 import {
   findHerdrDocEntry,
   HERDR_SPACE_LABEL,
@@ -15,6 +16,10 @@ import {
   terminalMachineOf,
 } from '../../shared/herdr.ts'
 import { pathBasename } from '../../shared/herdr-projectors/terminal-classify.ts'
+import {
+  collectHerdrDocSpacesForMachine,
+  stripHerdrMachinePrefix,
+} from '../../shared/herdr-space.ts'
 import { extractPiTitleFromHead } from './adapters/pi/index.ts'
 import {
   normalizePastSessionId,
@@ -24,6 +29,7 @@ import {
 } from './archive-store.ts'
 import {
   asRecord,
+  assertUnderAllowedRoot,
   extractTextContent,
   isValidSessionId,
 } from './parsers/normalize.ts'
@@ -36,9 +42,12 @@ import { safeJsonParse } from './vela-direct-read.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in workspace paths
 const PATH_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+const REMOTE_VELA_INTERNAL_RE =
+  /(?:^|\/)\.vela\/(?:herdr-worktrees|projects)(?:\/|$)/
 const CLAUDE_IMAGE_TAG_RE = /\[Image #\d+\]/g
 const CLAUDE_ENTRYPOINT_RE = /"entrypoint"\s*:\s*"([^"]*)"/
 const CLAUDE_CUT_TEXT_RE = /"text"\s*:\s*("(?:[^"\\]|\\[^\n\r\u2028\u2029])*")/
+const CLAUDE_CUT_CWD_RE = /"cwd"\s*:\s*("(?:[^"\\]|\\[^\n\r\u2028\u2029])*")/
 
 export function tryRealpathWithParent(
   absPath: string,
@@ -134,10 +143,7 @@ export function isExcludedWorkspacePath(
     }
   } else {
     for (const cand of candidates) {
-      if (
-        cand.includes('/.vela/herdr-worktrees') ||
-        cand.includes('/.vela/projects')
-      ) {
+      if (REMOTE_VELA_INTERNAL_RE.test(cand)) {
         return true
       }
     }
@@ -232,14 +238,50 @@ export function collectKnownWorkspaces(input: {
     }
   }
 
-  for (const [docKey, doc] of Object.entries(input.snapshot.docs)) {
-    const machine = doc.machine ?? (docKey || null)
-    for (const space of doc.spaces) {
+  const remoteMachines = new Set<string>()
+  for (const m of input.snapshot.machines) {
+    const name = m.name.trim()
+    if (name) remoteMachines.add(name)
+  }
+  for (const docKey of Object.keys(input.snapshot.docs)) {
+    const name = docKey.trim()
+    if (name) remoteMachines.add(name)
+  }
+  for (const space of input.snapshot.docs['']?.spaces ?? []) {
+    const slash = space.id.indexOf('/')
+    if (slash > 0) {
+      const prefix = space.id.slice(0, slash).trim()
+      if (prefix) remoteMachines.add(prefix)
+    }
+  }
+  for (const terminal of input.snapshot.terminals) {
+    if (terminal.machine?.trim()) remoteMachines.add(terminal.machine.trim())
+  }
+
+  for (const space of collectHerdrDocSpacesForMachine(
+    input.snapshot.docs,
+    null,
+    { validateLocalId: true },
+  )) {
+    if (!space.folder?.trim()) continue
+    upsert({
+      cwd: space.folder,
+      machine: null,
+      spaceId: space.id,
+      spaceName: space.name,
+    })
+  }
+  for (const machine of remoteMachines) {
+    for (const space of collectHerdrDocSpacesForMachine(
+      input.snapshot.docs,
+      machine,
+      { validateLocalId: true },
+    )) {
       if (!space.folder?.trim()) continue
       upsert({
         cwd: space.folder,
         machine,
-        spaceId: space.id,
+        spaceId: stripHerdrMachinePrefix(space.id, machine),
         spaceName: space.name,
       })
     }
@@ -259,7 +301,9 @@ export function collectKnownWorkspaces(input: {
     upsert({
       cwd,
       machine: terminal.machine,
-      spaceId: docEntry?.space.id ?? terminal.labels[HERDR_SPACE_LABEL],
+      spaceId: docEntry
+        ? stripHerdrMachinePrefix(docEntry.space.id, terminal.machine)
+        : terminal.labels[HERDR_SPACE_LABEL],
       spaceName: docEntry?.space.name,
     })
   }
@@ -467,13 +511,14 @@ function claudeUserText(rec: Record<string, unknown>): string | null {
  */
 export function parseClaudePastHead(
   headText: string,
-): { title: string; ask: string } | null {
+): { title: string; ask: string; cwd?: string } | null {
   const ep = CLAUDE_ENTRYPOINT_RE.exec(headText)
   if (ep?.[1]?.startsWith('sdk-')) return null
 
   let customTitle = ''
   let summary = ''
   let ask = ''
+  let cwd = ''
 
   for (const line of headText.split('\n')) {
     if (!line.startsWith('{')) continue
@@ -481,6 +526,19 @@ export function parseClaudePastHead(
     try {
       parsed = JSON.parse(line)
     } catch {
+      if (!cwd) {
+        const cutCwd = CLAUDE_CUT_CWD_RE.exec(line)
+        if (cutCwd?.[1]) {
+          try {
+            const decCwd = JSON.parse(cutCwd[1])
+            if (typeof decCwd === 'string' && decCwd.trim()) {
+              cwd = decCwd.trim()
+            }
+          } catch {
+            // Ignore undecodable truncated cwd fragment.
+          }
+        }
+      }
       if (
         !ask &&
         line.includes('"type":"user"') &&
@@ -504,6 +562,9 @@ export function parseClaudePastHead(
     }
     const rec = asRecord(parsed)
     if (!rec) continue
+    if (!cwd && typeof rec.cwd === 'string' && rec.cwd.trim()) {
+      cwd = rec.cwd.trim()
+    }
     if (rec.type === 'custom-title' && typeof rec.customTitle === 'string') {
       const t = rec.customTitle.trim()
       if (t) customTitle = t
@@ -524,7 +585,7 @@ export function parseClaudePastHead(
   const finalTitle = oneLinePastTitle(customTitle || summary || ask)
   const finalAsk = oneLinePastTitle(ask)
   if (!finalTitle) return null
-  return { title: finalTitle, ask: finalAsk }
+  return { title: finalTitle, ask: finalAsk, ...(cwd ? { cwd } : {}) }
 }
 
 /**
@@ -532,14 +593,26 @@ export function parseClaudePastHead(
  * Requires at least one real user prompt; title priority: `session_info.name`
  * → `extractPiTitleFromHead`.
  */
-export function parsePiPastHead(headText: string): { title: string } | null {
+export function parsePiPastHead(
+  headText: string,
+): { title: string; cwd?: string } | null {
   let hasUserPrompt = false
   let sessionName = ''
+  let cwd = ''
   for (const line of headText.split('\n')) {
     const trimmed = line.trim()
     if (!trimmed.startsWith('{')) continue
     const rec = asRecord(safeJsonParse(trimmed))
     if (!rec) continue
+    if (
+      rec.type === 'session' &&
+      typeof rec.cwd === 'string' &&
+      rec.cwd.trim()
+    ) {
+      cwd = rec.cwd.trim()
+    } else if (!cwd && typeof rec.cwd === 'string' && rec.cwd.trim()) {
+      cwd = rec.cwd.trim()
+    }
     if (rec.type === 'session_info' && typeof rec.name === 'string') {
       const name = rec.name.trim()
       if (name) sessionName = name
@@ -553,5 +626,47 @@ export function parsePiPastHead(headText: string): { title: string } | null {
   if (!hasUserPrompt) return null
   const rawTitle = sessionName || extractPiTitleFromHead(headText) || ''
   const title = oneLinePastTitle(rawTitle)
-  return title ? { title } : null
+  return title ? { title, ...(cwd ? { cwd } : {}) } : null
+}
+
+export function listSqliteTableColumns(
+  db: DatabaseSync,
+  table: string,
+): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name?: unknown
+  }>
+  const cols = new Set<string>()
+  for (const row of rows) {
+    if (typeof row.name === 'string') cols.add(row.name)
+  }
+  return cols
+}
+
+export function sqliteTableExists(db: DatabaseSync, table: string): boolean {
+  const row = db
+    .prepare(
+      "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+    )
+    .get(table)
+  return Boolean(row)
+}
+
+export function resolveValidatedTranscriptFile(
+  engine: 'codex' | 'agy',
+  candidatePath: string,
+  homeDir: string,
+  options?: { agyDataDir?: string; codexHome?: string },
+): string | undefined {
+  try {
+    const safe = assertUnderAllowedRoot(engine, candidatePath, homeDir, {
+      verifyLocal: true,
+      ...(options?.agyDataDir ? { agyDataDir: options.agyDataDir } : {}),
+      ...(options?.codexHome ? { codexHome: options.codexHome } : {}),
+    })
+    const st = lstatSync(safe, { throwIfNoEntry: false })
+    return st && !st.isSymbolicLink() && st.isFile() ? safe : undefined
+  } catch {
+    return undefined
+  }
 }

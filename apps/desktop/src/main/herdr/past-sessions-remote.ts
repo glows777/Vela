@@ -11,6 +11,7 @@ import { posix } from 'node:path'
 import type { HerdrExecOptions, HerdrExecResult } from '../../shared/herdr.ts'
 import {
   type DiscoveredPastSession,
+  isDiscoverableSessionId,
   isPastEngineId,
   normalizePastSessionId,
   oneLinePastTitle,
@@ -18,12 +19,7 @@ import {
   PAST_PER_WORKSPACE_PER_ENGINE,
   type PastWorkspaceSeed,
 } from './archive-store.ts'
-import {
-  assertUnderAllowedRoot,
-  isValidSessionId,
-  isValidVelaSessionId,
-  toHomeRelative,
-} from './parsers/normalize.ts'
+import { assertUnderAllowedRoot, toHomeRelative } from './parsers/normalize.ts'
 import { REMOTE_PAST_SESSIONS_PYTHON_SCRIPT } from './past-sessions-remote-script.ts'
 import { isExcludedWorkspacePath } from './past-sessions-scope.ts'
 
@@ -38,6 +34,23 @@ type RemoteHostCache = {
   lastAttemptMs: number
   workspaceSig: string
   sessions: DiscoveredPastSession[]
+  failed: boolean
+}
+
+type RemoteHostProbeOutcome = {
+  sessions: DiscoveredPastSession[]
+  failed: boolean
+}
+
+type RemoteInFlightEntry = {
+  promise: Promise<RemoteHostProbeOutcome>
+  sig: string
+  force: boolean
+}
+
+type RemotePastDiscoveryResult = {
+  sessions: DiscoveredPastSession[]
+  hadErrors: boolean
 }
 
 export type RemotePastExecFn = (opts: HerdrExecOptions) => Promise<
@@ -94,10 +107,7 @@ export class RemotePastSessionsScanner {
   private readonly limitPerWorkspace: number
   private readonly now: () => number
   private readonly cache = new Map<string, RemoteHostCache>()
-  private readonly inFlight = new Map<
-    string,
-    Promise<DiscoveredPastSession[]>
-  >()
+  private readonly inFlight = new Map<string, RemoteInFlightEntry>()
 
   constructor(options: RemotePastSessionsScannerOptions) {
     this.machineExec = options.machineExec
@@ -120,70 +130,87 @@ export class RemotePastSessionsScanner {
     remoteByMachine: ReadonlyMap<string, readonly PastWorkspaceSeed[]>,
     connectedMachines: ReadonlySet<string>,
     options?: { force?: boolean; isDisposed?: () => boolean },
-  ): Promise<DiscoveredPastSession[]> {
-    if (options?.isDisposed?.()) return []
+  ): Promise<RemotePastDiscoveryResult> {
+    if (options?.isDisposed?.()) return { sessions: [], hadErrors: false }
     const targets: Array<[string, readonly PastWorkspaceSeed[]]> = []
     for (const [machine, workspaces] of remoteByMachine.entries()) {
       if (connectedMachines.has(machine) && workspaces.length > 0) {
         targets.push([machine, workspaces])
       }
     }
-    if (targets.length === 0) return []
+    if (targets.length === 0) return { sessions: [], hadErrors: false }
 
     const settled = await Promise.allSettled(
       targets.map(([machine, workspaces]) =>
         this.discoverHost(machine, workspaces, options),
       ),
     )
-    if (options?.isDisposed?.()) return []
+    if (options?.isDisposed?.()) return { sessions: [], hadErrors: false }
 
     const merged: DiscoveredPastSession[] = []
+    let hadErrors = false
     for (const outcome of settled) {
       if (outcome.status === 'fulfilled') {
-        merged.push(...outcome.value)
+        merged.push(...outcome.value.sessions)
+        if (outcome.value.failed) hadErrors = true
+      } else {
+        hadErrors = true
       }
     }
     merged.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-    return merged
+    return { sessions: merged, hadErrors }
   }
 
   private async discoverHost(
     machine: string,
     workspaces: readonly PastWorkspaceSeed[],
     options?: { force?: boolean; isDisposed?: () => boolean },
-  ): Promise<DiscoveredPastSession[]> {
-    const ts = this.now()
+  ): Promise<RemoteHostProbeOutcome> {
     const workspaceSig = workspaces
       .map((w) => `${w.cwd}:${w.spaceId ?? ''}`)
       .sort()
       .join('|')
-    const cached = this.cache.get(machine)
-    if (
-      !options?.force &&
-      cached &&
-      ts - cached.lastAttemptMs < this.cooldownMs &&
-      (cached.workspaceSig === workspaceSig || cached.sessions.length === 0)
-    ) {
-      return cached.sessions
-    }
+    const force = options?.force === true
 
-    const existing = this.inFlight.get(machine)
-    if (existing) return existing
-
-    const task = this.runHostProbe(
-      machine,
-      workspaces,
-      workspaceSig,
-      ts,
-      options,
-    )
-    this.inFlight.set(machine, task)
-    try {
-      return await task
-    } finally {
-      if (this.inFlight.get(machine) === task) {
-        this.inFlight.delete(machine)
+    while (true) {
+      if (options?.isDisposed?.()) return { sessions: [], failed: false }
+      const ts = this.now()
+      const cached = this.cache.get(machine)
+      if (
+        !force &&
+        cached &&
+        ts - cached.lastAttemptMs < this.cooldownMs &&
+        (cached.workspaceSig === workspaceSig || cached.failed)
+      ) {
+        return { sessions: cached.sessions, failed: cached.failed }
       }
+
+      const existing = this.inFlight.get(machine)
+      if (existing) {
+        if (existing.sig === workspaceSig && (!force || existing.force)) {
+          return existing.promise
+        }
+        await existing.promise.catch(() => {})
+        continue
+      }
+
+      const entry: RemoteInFlightEntry = {
+        promise: this.runHostProbe(
+          machine,
+          workspaces,
+          workspaceSig,
+          ts,
+          options,
+        ).finally(() => {
+          if (this.inFlight.get(machine) === entry) {
+            this.inFlight.delete(machine)
+          }
+        }),
+        sig: workspaceSig,
+        force,
+      }
+      this.inFlight.set(machine, entry)
+      return await entry.promise
     }
   }
 
@@ -193,17 +220,18 @@ export class RemotePastSessionsScanner {
     workspaceSig: string,
     ts: number,
     options?: { isDisposed?: () => boolean },
-  ): Promise<DiscoveredPastSession[]> {
+  ): Promise<RemoteHostProbeOutcome> {
     const prevSessions = this.cache.get(machine)?.sessions ?? []
-    const fallback = (): DiscoveredPastSession[] => {
+    const fallback = (): RemoteHostProbeOutcome => {
       if (!options?.isDisposed?.()) {
         this.cache.set(machine, {
-          lastAttemptMs: ts,
+          lastAttemptMs: this.now(),
           workspaceSig,
           sessions: prevSessions,
+          failed: true,
         })
       }
-      return prevSessions
+      return { sessions: prevSessions, failed: true }
     }
 
     const wsByCwd = new Map<string, PastWorkspaceSeed>()
@@ -222,7 +250,7 @@ export class RemotePastSessionsScanner {
       wsByCwd.set(norm, ws)
       requestCwds.push(norm)
     }
-    if (requestCwds.length === 0) return []
+    if (requestCwds.length === 0) return { sessions: [], failed: false }
 
     const cutoffMs = ts - this.maxAgeMs
     const specJson = JSON.stringify({
@@ -244,7 +272,7 @@ export class RemotePastSessionsScanner {
       return fallback()
     }
 
-    if (options?.isDisposed?.()) return []
+    if (options?.isDisposed?.()) return { sessions: [], failed: false }
     if (res.timed_out || res.truncated || res.code !== 0) {
       return fallback()
     }
@@ -270,11 +298,7 @@ export class RemotePastSessionsScanner {
       const engine = typeof rec.engine === 'string' ? rec.engine : ''
       if (!isPastEngineId(engine)) continue
       const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId : ''
-      const validId =
-        engine === 'vela'
-          ? isValidVelaSessionId(sessionId)
-          : isValidSessionId(sessionId)
-      if (!validId) continue
+      if (!isDiscoverableSessionId(engine, sessionId)) continue
 
       const rawCwd = typeof rec.cwd === 'string' ? rec.cwd.trim() : ''
       const normCwd = posix.normalize(rawCwd).replace(/\/+$/, '')
@@ -324,11 +348,12 @@ export class RemotePastSessionsScanner {
 
     out.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     this.cache.set(machine, {
-      lastAttemptMs: ts,
+      lastAttemptMs: this.now(),
       workspaceSig,
       sessions: out,
+      failed: false,
     })
-    return out
+    return { sessions: out, failed: false }
   }
 
   clear(): void {
