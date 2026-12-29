@@ -207,6 +207,13 @@ describe('Global Settings 3-cluster 7-tab IA & alias routing', () => {
         expectedRowId: 'row-artifacts-svc',
       },
       {
+        query: 'vela-project-mcp',
+        locale: 'en',
+        t: tEn,
+        expectedSection: 'integrations',
+        expectedRowId: 'row-project-mcp',
+      },
+      {
         query: '诊断',
         locale: 'zh-Hans',
         t: tZh,

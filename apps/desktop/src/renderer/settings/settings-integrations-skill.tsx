@@ -1,27 +1,39 @@
 /**
- * Skill and Shared Artifact plugin sections for `Settings › Integrations`.
+ * Group 1 (`Vela Managed Skill`) section for `Settings › Integrations`.
  */
 
+import { FolderOpen } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import type { MessageKey, TranslateFn } from '../../shared/i18n/index.ts'
 import type {
-  IntegrationsSnapshot,
-  IntegrationsUpdateItemResult,
   IntelligentUiEngineState,
+  IntelligentUiEngineStatus,
   IntelligentUiSkillAction,
   IntelligentUiSkillReasonCode,
   IntelligentUiSkillSnapshot,
   IntelligentUiSkillTarget,
   ManagedSkillId,
 } from '../../shared/integrations.ts'
-import type {
-  OpenArtifactsAgentAction,
-  OpenArtifactsAgentIntegration,
-  OpenArtifactsAgentIntegrationsSnapshot,
-  OpenArtifactsInstallableAgentId,
-} from '../../shared/open-artifacts.ts'
+import { AgentIcon } from '../components/agent-icon.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
+import { Switch } from '../ui/switch.tsx'
+import {
+  DisclosureChevron,
+  ENGINE_SHORT_LABELS,
+  EngineChip,
+  type EngineChipState,
+  INTEGRATIONS_ENGINE_ORDER,
+  type IntegrationBadgeTone,
+  integrationBadgeClass,
+  orderById,
+  StatusDotText,
+} from './settings-integrations-shared.tsx'
+import { hubStyles } from './settings-integrations-styles.ts'
 import { styles } from './settings-page-styles.ts'
+
+const SHARED_SKILLS_PATH = '~/.agents/skills'
 
 type StaticSkillReasonCode = Exclude<
   IntelligentUiSkillReasonCode,
@@ -60,51 +72,6 @@ const STATIC_SKILL_REASON_KEYS: Record<
     'settings.integrations.skill.reason.externalSymlinkOutdated',
   external_symlink_unmanaged:
     'settings.integrations.skill.reason.externalSymlinkUnmanaged',
-}
-
-export type IntegrationBadgeTone = 'positive' | 'attention' | 'neutral'
-
-export function integrationBadgeClass(tone: IntegrationBadgeTone): string {
-  if (tone === 'positive') return cn(styles.badge, styles.badgeDefault)
-  if (tone === 'attention') {
-    return cn(styles.badge, 'bg-accent-soft text-accent-ink')
-  }
-  return styles.badge
-}
-
-/** Resolves an `updateAll` result entry to a localized human label without leaking raw IDs. */
-export function formatUpdateItemLabel(
-  entry: IntegrationsUpdateItemResult,
-  snapshot: IntegrationsSnapshot,
-  t: TranslateFn,
-): string {
-  const sep = entry.id.indexOf(':')
-  const suffix = sep >= 0 ? entry.id.slice(sep + 1) : entry.id
-  if (entry.category === 'intelligent-ui') {
-    if (suffix === 'shared') {
-      return t('settings.integrations.skill.sharedTitle')
-    }
-    return (
-      snapshot.intelligentUi.engines.find((item) => item.id === suffix)
-        ?.title ?? suffix
-    )
-  }
-  if (entry.category === 'hooks') {
-    if (suffix === 'agy') {
-      return t('settings.integrations.hooks.agyTitle', { agy: 'agy' })
-    }
-    if (suffix === 'claude') {
-      return t('settings.integrations.hooks.claudeExternalTitle')
-    }
-    if (suffix === 'codex') {
-      return t('settings.integrations.hooks.codexExternalTitle')
-    }
-    return suffix
-  }
-  return (
-    snapshot.openArtifacts.agents.find((item) => item.id === suffix)?.title ??
-    suffix
-  )
 }
 
 function describeSkillReason(
@@ -164,7 +131,7 @@ function describeSkillBadge(
     case 'external_outdated':
       return {
         label: t('settings.integrations.skill.badgeExternalOutdated'),
-        tone: 'neutral',
+        tone: 'attention',
       }
     case 'unmanaged':
       return {
@@ -179,63 +146,84 @@ function describeSkillBadge(
   }
 }
 
-function describeOpenArtifactsBadge(
-  agent: OpenArtifactsAgentIntegration,
+function skillChipSpec(
+  engine: IntelligentUiEngineStatus,
+  sharedPath: string,
   t: TranslateFn,
-): { label: string; tone: IntegrationBadgeTone } {
-  switch (agent.state) {
-    case 'installed':
-      return {
-        label: agent.version
-          ? t('settings.artifacts.badgeInstalledVersion', {
-              version: agent.version,
-            })
-          : t('settings.artifacts.badgeInstalled'),
-        tone: 'positive',
-      }
-    case 'outdated':
-      return {
-        label: agent.version
-          ? t('settings.artifacts.badgeOutdatedVersion', {
-              version: agent.version,
-            })
-          : t('settings.artifacts.badgeOutdated'),
-        tone: 'attention',
-      }
-    case 'broken':
-      return {
-        label: t('settings.artifacts.badgeBroken'),
-        tone: 'attention',
-      }
-    case 'not_found':
-      return {
-        label: t('settings.artifacts.badgeNotDetected'),
-        tone: 'neutral',
-      }
-    default:
-      return {
-        label: t('settings.artifacts.badgeNotInstalled'),
-        tone: 'neutral',
-      }
+): {
+  chipState: EngineChipState
+  pressed: boolean
+  title: string
+  action?: IntelligentUiSkillAction
+  replacePath?: string
+} {
+  if (engine.nativeShared) {
+    return {
+      chipState: 'native',
+      pressed: true,
+      title: t('settings.integrations.skill.chipNativeTitle', {
+        engine: engine.title,
+      }),
+    }
+  }
+  if (engine.state === 'outdated') {
+    return {
+      chipState: 'drifted',
+      pressed: true,
+      title: t('settings.integrations.skill.chipOutdatedTitle', {
+        engine: engine.title,
+      }),
+      action: engine.actions.includes('update') ? 'update' : undefined,
+    }
+  }
+  if (
+    engine.state === 'external_outdated' ||
+    engine.state === 'unmanaged' ||
+    (engine.state === 'external_current' && engine.actions.includes('replace'))
+  ) {
+    const canReplace = engine.actions.includes('replace')
+    return {
+      chipState: engine.state === 'external_current' ? 'active' : 'drifted',
+      pressed: engine.state === 'external_current',
+      title: canReplace
+        ? t('settings.integrations.skill.chipReplaceTitle', {
+            engine: engine.title,
+          })
+        : `${engine.title}: ${describeSkillBadge(engine.state, t).label}`,
+      action: canReplace ? 'replace' : undefined,
+      replacePath:
+        engine.reasonCode === 'linked_external_outdated'
+          ? sharedPath
+          : engine.path,
+    }
+  }
+  if (engine.state === 'linked' || engine.state === 'installed') {
+    return {
+      chipState: 'active',
+      pressed: true,
+      title: t('settings.integrations.skill.chipLinkedTitle', {
+        engine: engine.title,
+      }),
+      action: engine.actions.includes('remove') ? 'remove' : undefined,
+    }
+  }
+  return {
+    chipState: 'off',
+    pressed: false,
+    title: t('settings.integrations.skill.chipAbsentTitle', {
+      engine: engine.title,
+    }),
+    action: engine.actions.includes('install') ? 'install' : undefined,
   }
 }
 
-function describeOpenArtifactsSub(
-  agent: OpenArtifactsAgentIntegration,
-  t: TranslateFn,
-): string {
-  if (agent.note) return agent.note
-  if (!agent.found) return t('settings.artifacts.agentNotDetected')
-  return agent.id === 'vela'
-    ? t('settings.artifacts.agentVelaSkill')
-    : t('settings.artifacts.agentPlugin')
-}
-
-function SkillActionButtons({
+function SkillExplicitActions({
   skillId,
   target,
   path,
   actions,
+  includeInstall,
+  includeRemove,
   busyKey,
   anyBusy,
   onAction,
@@ -246,6 +234,8 @@ function SkillActionButtons({
   target: IntelligentUiSkillTarget
   path: string
   actions: readonly IntelligentUiSkillAction[]
+  includeInstall: boolean
+  includeRemove: boolean
   busyKey: string | null
   anyBusy: boolean
   onAction: (
@@ -259,10 +249,14 @@ function SkillActionButtons({
   ) => void
   t: TranslateFn
 }) {
-  if (actions.length === 0) return null
+  const showInstall = includeInstall && actions.includes('install')
+  const showUpdate = actions.includes('update')
+  const showReplace = actions.includes('replace')
+  const showRemove = includeRemove && actions.includes('remove')
+  if (!showInstall && !showUpdate && !showReplace && !showRemove) return null
   return (
     <div className={styles.rowActions}>
-      {actions.includes('install') ? (
+      {showInstall ? (
         <Button
           variant="secondary"
           size="sm"
@@ -273,7 +267,7 @@ function SkillActionButtons({
           {t('settings.artifacts.install')}
         </Button>
       ) : null}
-      {actions.includes('update') ? (
+      {showUpdate ? (
         <Button
           variant="primary"
           size="sm"
@@ -284,7 +278,7 @@ function SkillActionButtons({
           {t('settings.artifacts.update')}
         </Button>
       ) : null}
-      {actions.includes('replace') ? (
+      {showReplace ? (
         <Button
           variant="secondary"
           size="sm"
@@ -297,7 +291,7 @@ function SkillActionButtons({
           {t('settings.integrations.skill.replace')}
         </Button>
       ) : null}
-      {actions.includes('remove') ? (
+      {showRemove ? (
         <Button
           variant="ghost"
           size="sm"
@@ -312,13 +306,18 @@ function SkillActionButtons({
   )
 }
 
+/** Group 1 · Vela Managed Skill (`#row-skill-iui`) with 5-engine chip strip + in-place `<Switch />` rows. */
 export function ManagedSkillSection({
   skillId = 'intelligent-ui',
   snapshot,
   busyKey,
   anyBusy,
   onAction,
+  onInstallMissing,
   onRequestReplace,
+  onReveal,
+  highlighted = false,
+  defaultOpen = true,
   t,
 }: {
   skillId?: ManagedSkillId
@@ -329,16 +328,39 @@ export function ManagedSkillSection({
     target: IntelligentUiSkillTarget,
     action: IntelligentUiSkillAction,
   ) => void
+  onInstallMissing?: () => void
   onRequestReplace: (
     target: IntelligentUiSkillTarget,
     path: string,
     trigger: HTMLButtonElement | null,
   ) => void
+  onReveal?: (path: string) => void
+  highlighted?: boolean
+  defaultOpen?: boolean
   t: TranslateFn
 }) {
-  const groupTitle = t('settings.integrations.skill.group')
-  const groupDesc = t('settings.integrations.skill.desc')
-  const unavailableText = t('settings.integrations.skill.unavailable')
+  const [open, setOpen] = useState(defaultOpen)
+  useEffect(() => {
+    if (highlighted) setOpen(true)
+  }, [highlighted])
+
+  const orderedEngines = orderById(snapshot.engines, INTEGRATIONS_ENGINE_ORDER)
+  const sharedPresent = snapshot.shared.state !== 'absent'
+  const readyCount = sharedPresent
+    ? orderedEngines.filter(
+        (engine) =>
+          engine.state === 'native' ||
+          engine.state === 'linked' ||
+          engine.state === 'installed' ||
+          engine.state === 'external_current',
+      ).length
+    : 0
+  const missingNonNative = orderedEngines.filter(
+    (engine) =>
+      !engine.nativeShared &&
+      engine.state === 'absent' &&
+      engine.actions.includes('install'),
+  )
   const sharedBadge = describeSkillBadge(snapshot.shared.state, t)
   const sharedReason =
     describeSkillReason(snapshot.shared.reasonCode, skillId, t) ??
@@ -346,228 +368,328 @@ export function ManagedSkillSection({
 
   return (
     <>
-      <p className={styles.groupLabel}>{groupTitle}</p>
-      <p className={cn(styles.cardSub, 'm-0 pl-[2px]')}>{groupDesc}</p>
+      <div className={styles.groupHeadRow}>
+        <div className={hubStyles.groupHeadMeta}>
+          <p className={cn(styles.groupLabel, 'm-0')}>
+            {t('settings.integrations.skill.group')}
+          </p>
+          <code className="font-mono text-[11px] text-subtle">
+            {SHARED_SKILLS_PATH}
+          </code>
+        </div>
+        <span className={hubStyles.groupHint}>
+          {t('settings.integrations.skill.groupHint')}
+        </span>
+      </div>
+
       <div
+        id="row-skill-iui"
         data-integrations-skill={skillId}
         data-integrations-intelligent-ui={
           skillId === 'intelligent-ui' ? 'true' : undefined
         }
-        className={styles.card}
+        data-search-hit={highlighted ? 'true' : undefined}
+        className={cn(
+          styles.card,
+          'transition-colors duration-[180ms] ease-calm data-[search-hit=true]:bg-live-soft',
+        )}
       >
         {!snapshot.available ? (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
-              {snapshot.error || unavailableText}
+              {snapshot.error || t('settings.integrations.skill.unavailable')}
             </span>
           </div>
         ) : (
           <>
-            <div
-              data-skill-id={skillId}
-              data-skill-target="shared"
-              className={styles.cardRow}
-            >
-              <div className={styles.cardMain}>
-                <div className={styles.cardTitle}>
-                  <span>{t('settings.integrations.skill.sharedTitle')}</span>
-                  <span
-                    data-skill-state={snapshot.shared.state}
-                    className={integrationBadgeClass(sharedBadge.tone)}
-                  >
-                    {sharedBadge.label}
-                  </span>
-                  {snapshot.bundledShortHash ? (
-                    <span className={cn(styles.badge, 'font-mono')}>
-                      {snapshot.bundledShortHash}
-                    </span>
-                  ) : null}
-                </div>
-                <code className={cn(styles.monoPath, 'selectable')}>
-                  {snapshot.shared.path}
-                </code>
-                <span className={styles.cardSub}>{sharedReason}</span>
+            <div className={hubStyles.legendBar}>
+              <span>{t('settings.integrations.skill.legendHint')}</span>
+              <div className={hubStyles.legendCols} aria-hidden="true">
+                {INTEGRATIONS_ENGINE_ORDER.map((id) => (
+                  <span key={id}>{ENGINE_SHORT_LABELS[id]}</span>
+                ))}
               </div>
-              <SkillActionButtons
-                skillId={skillId}
-                target="shared"
-                path={snapshot.shared.path}
-                actions={snapshot.shared.actions}
-                busyKey={busyKey}
-                anyBusy={anyBusy}
-                onAction={onAction}
-                onRequestReplace={onRequestReplace}
-                t={t}
-              />
             </div>
 
-            {snapshot.engines.map((engine) => {
-              const badge = describeSkillBadge(engine.state, t)
-              const reason = describeSkillReason(engine.reasonCode, skillId, t)
-              return (
-                <div
-                  key={engine.id}
-                  data-skill-id={skillId}
-                  data-skill-target={engine.id}
-                  className={styles.cardRow}
+            <div className={styles.disclosureWrap}>
+              <div className={hubStyles.disclosureRow}>
+                <button
+                  type="button"
+                  className="flex flex-1 flex-col gap-[2px] min-w-0 border-0 bg-transparent p-0 text-left cursor-default"
+                  aria-expanded={open}
+                  onClick={() => setOpen((cur) => !cur)}
                 >
-                  <div className={styles.cardMain}>
-                    <div className={styles.cardTitle}>
-                      <span>{engine.title}</span>
-                      <span
-                        data-skill-state={engine.state}
-                        className={integrationBadgeClass(badge.tone)}
-                      >
-                        {badge.label}
-                      </span>
-                    </div>
-                    <code className={cn(styles.monoPath, 'selectable')}>
-                      {engine.path}
-                    </code>
-                    {reason ? (
-                      <span className={styles.cardSub}>{reason}</span>
-                    ) : null}
-                  </div>
-                  <SkillActionButtons
-                    skillId={skillId}
-                    target={engine.id}
-                    path={
-                      engine.reasonCode === 'linked_external_outdated'
-                        ? snapshot.shared.path
-                        : engine.path
-                    }
-                    actions={engine.actions}
-                    busyKey={busyKey}
-                    anyBusy={anyBusy}
-                    onAction={onAction}
-                    onRequestReplace={onRequestReplace}
-                    t={t}
-                  />
-                </div>
-              )
-            })}
-          </>
-        )}
-      </div>
-    </>
-  )
-}
-
-export function OpenArtifactsIntegrationsSection({
-  snapshot,
-  disabled = false,
-  busyKey,
-  anyBusy,
-  onAction,
-  t,
-}: {
-  snapshot: OpenArtifactsAgentIntegrationsSnapshot
-  disabled?: boolean
-  busyKey: string | null
-  anyBusy: boolean
-  onAction: (
-    id: OpenArtifactsInstallableAgentId,
-    action: OpenArtifactsAgentAction,
-  ) => void
-  t: TranslateFn
-}) {
-  return (
-    <>
-      <p className={styles.groupLabel}>{t('settings.artifacts.agentsGroup')}</p>
-      <p className={cn(styles.cardSub, 'm-0 pl-[2px]')}>
-        {t('settings.artifacts.agentsDesc')}
-      </p>
-      {!disabled && snapshot.error ? (
-        <p className={styles.error} role="alert">
-          {snapshot.error}
-        </p>
-      ) : null}
-      <div data-settings-artifacts-agents="true" className={styles.card}>
-        {disabled ? (
-          <div className={styles.cardRow}>
-            <span className={styles.cardSub}>
-              {t('settings.artifacts.agentsDisabled')}
-            </span>
-          </div>
-        ) : !snapshot.available ? (
-          <div className={styles.cardRow}>
-            <span className={styles.cardSub}>
-              {snapshot.error
-                ? t('settings.artifacts.agentCheckFailed')
-                : t('settings.artifacts.statusNotInstalledDetail')}
-            </span>
-          </div>
-        ) : (
-          <>
-            {snapshot.nodeWarning ? (
-              <div data-agent-node-warning="true" className={styles.cardRow}>
-                <span className={styles.cardSub}>{snapshot.nodeWarning}</span>
-              </div>
-            ) : null}
-            {snapshot.agents.map((agent) => {
-              const badge = describeOpenArtifactsBadge(agent, t)
-              return (
-                <div
-                  key={agent.id}
-                  data-agent-integration-row={agent.id}
-                  className={styles.cardRow}
-                >
-                  <div className={styles.cardMain}>
-                    <div className={styles.cardTitle}>
-                      <span>{agent.title}</span>
-                      <span
-                        data-agent-integration-state={agent.state}
-                        className={integrationBadgeClass(badge.tone)}
-                      >
-                        {badge.label}
-                      </span>
-                    </div>
-                    <span className={styles.cardSub}>
-                      {describeOpenArtifactsSub(agent, t)}
+                  <div className={styles.cardTitle}>
+                    <span className="font-mono text-[13px]">{skillId}</span>
+                    <span className={styles.badge}>
+                      {t('settings.integrations.skill.builtInBadge')}
                     </span>
+                    {!sharedPresent ? (
+                      <span className={styles.badge}>
+                        {t('settings.integrations.skill.badgeAbsent')}
+                      </span>
+                    ) : snapshot.shared.state === 'outdated' ||
+                      snapshot.hasOutdatedManaged ? (
+                      <span className={integrationBadgeClass('attention')}>
+                        {t('settings.integrations.skill.badgeOutdated')}
+                      </span>
+                    ) : (
+                      <StatusDotText live={readyCount > 0}>
+                        {t('settings.integrations.skill.readyCount', {
+                          ready: readyCount,
+                          total: orderedEngines.length || 5,
+                        })}
+                      </StatusDotText>
+                    )}
                   </div>
-                  {agent.actions.length > 0 ? (
+                  <span className={styles.cardSub}>
+                    {t('settings.integrations.skill.desc')}
+                  </span>
+                </button>
+
+                <div className={styles.rowActions}>
+                  {!sharedPresent ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      data-iui-install-all="true"
+                      loading={
+                        busyKey === `skill:${skillId}:install-missing` ||
+                        busyKey === `skill:${skillId}:shared:install`
+                      }
+                      disabled={anyBusy}
+                      onClick={() =>
+                        onInstallMissing
+                          ? onInstallMissing()
+                          : onAction('shared', 'install')
+                      }
+                    >
+                      {t('settings.integrations.skill.installAndLink')}
+                    </Button>
+                  ) : (
+                    <fieldset
+                      className={cn(hubStyles.chipStrip, 'm-0 p-0 border-0')}
+                      aria-label={t('settings.integrations.skill.group')}
+                    >
+                      {orderedEngines.map((engine) => {
+                        const spec = skillChipSpec(
+                          engine,
+                          snapshot.shared.path,
+                          t,
+                        )
+                        return (
+                          <EngineChip
+                            key={engine.id}
+                            engine={engine.id}
+                            state={spec.chipState}
+                            title={spec.title}
+                            pressed={spec.pressed}
+                            disabled={anyBusy}
+                            dataAttr={{ 'data-iui-chip': engine.id }}
+                            onClick={
+                              spec.action
+                                ? (trigger) => {
+                                    if (spec.action === 'replace') {
+                                      onRequestReplace(
+                                        engine.id,
+                                        spec.replacePath ?? engine.path,
+                                        trigger,
+                                      )
+                                    } else {
+                                      onAction(engine.id, spec.action!)
+                                    }
+                                  }
+                                : undefined
+                            }
+                          />
+                        )
+                      })}
+                    </fieldset>
+                  )}
+                  <button
+                    type="button"
+                    className={hubStyles.disclosureIconBtn}
+                    aria-expanded={open}
+                    aria-label={t('settings.integrations.skill.expandAria', {
+                      skill: skillId,
+                    })}
+                    onClick={() => setOpen((cur) => !cur)}
+                  >
+                    <DisclosureChevron open={open} />
+                  </button>
+                </div>
+              </div>
+
+              <Collapsible open={open}>
+                <div>
+                  <div
+                    data-skill-id={skillId}
+                    data-skill-target="shared"
+                    className={hubStyles.subRow}
+                  >
+                    <div className={styles.cardMain}>
+                      <div className={styles.cardTitle}>
+                        <span className="text-[12px] text-subtle">
+                          {t('settings.integrations.skill.sharedTitle')}
+                        </span>
+                        <span
+                          data-skill-state={snapshot.shared.state}
+                          className={integrationBadgeClass(sharedBadge.tone)}
+                        >
+                          {sharedBadge.label}
+                        </span>
+                        {snapshot.bundledShortHash ? (
+                          <span className={cn(styles.badge, 'font-mono')}>
+                            {snapshot.bundledShortHash}
+                          </span>
+                        ) : null}
+                      </div>
+                      <code className={cn(styles.monoPath, 'selectable')}>
+                        {snapshot.shared.path}
+                      </code>
+                      <span className={styles.cardSub}>{sharedReason}</span>
+                    </div>
                     <div className={styles.rowActions}>
-                      {agent.actions.includes('install') ? (
+                      {sharedPresent &&
+                      missingNonNative.length > 0 &&
+                      onInstallMissing ? (
                         <Button
                           variant="secondary"
                           size="sm"
-                          loading={busyKey === `oa:${agent.id}:install`}
+                          data-iui-link-missing="true"
+                          loading={
+                            busyKey === `skill:${skillId}:install-missing`
+                          }
                           disabled={anyBusy}
-                          onClick={() => onAction(agent.id, 'install')}
+                          onClick={onInstallMissing}
                         >
-                          {t('settings.artifacts.install')}
+                          {t('settings.integrations.skill.linkMissing', {
+                            count: missingNonNative.length,
+                          })}
                         </Button>
                       ) : null}
-                      {agent.actions.includes('update') ? (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          loading={busyKey === `oa:${agent.id}:update`}
-                          disabled={anyBusy}
-                          onClick={() => onAction(agent.id, 'update')}
-                        >
-                          {agent.state === 'broken'
-                            ? t('settings.artifacts.repair')
-                            : t('settings.artifacts.update')}
-                        </Button>
+                      {!sharedPresent && onInstallMissing ? (
+                        <span className="text-[11.5px] text-subtle">
+                          {t('settings.integrations.skill.installOnDemandHint')}
+                        </span>
                       ) : null}
-                      {agent.actions.includes('uninstall') ? (
+                      <SkillExplicitActions
+                        skillId={skillId}
+                        target="shared"
+                        path={snapshot.shared.path}
+                        actions={snapshot.shared.actions}
+                        includeInstall={!onInstallMissing}
+                        includeRemove
+                        busyKey={busyKey}
+                        anyBusy={anyBusy}
+                        onAction={onAction}
+                        onRequestReplace={onRequestReplace}
+                        t={t}
+                      />
+                      {sharedPresent && onReveal ? (
                         <Button
                           variant="ghost"
                           size="sm"
-                          loading={busyKey === `oa:${agent.id}:uninstall`}
-                          disabled={anyBusy}
-                          onClick={() => onAction(agent.id, 'uninstall')}
+                          onClick={() => onReveal(snapshot.shared.path)}
                         >
-                          {t('common.action.remove')}
+                          <FolderOpen size={12.5} aria-hidden="true" />
+                          <span>{t('settings.logs.reveal')}</span>
                         </Button>
                       ) : null}
                     </div>
-                  ) : null}
+                  </div>
+
+                  {orderedEngines.map((engine) => {
+                    const badge = describeSkillBadge(engine.state, t)
+                    const reason = describeSkillReason(
+                      engine.reasonCode,
+                      skillId,
+                      t,
+                    )
+                    const checked =
+                      engine.state === 'linked' ||
+                      engine.state === 'installed' ||
+                      engine.state === 'outdated'
+                    const canToggleOn = engine.actions.includes('install')
+                    const canToggleOff = engine.actions.includes('remove')
+                    const switchDisabled =
+                      anyBusy || (checked ? !canToggleOff : !canToggleOn)
+                    const replacePath =
+                      engine.reasonCode === 'linked_external_outdated'
+                        ? snapshot.shared.path
+                        : engine.path
+
+                    return (
+                      <div
+                        key={engine.id}
+                        data-skill-id={skillId}
+                        data-skill-target={engine.id}
+                        className={hubStyles.subRow}
+                      >
+                        <div className={hubStyles.engineRowLeft}>
+                          <AgentIcon engine={engine.id} size={14} />
+                          <div className={styles.cardMain}>
+                            <div className={styles.cardTitle}>
+                              <span className={hubStyles.engineRowTitle}>
+                                {engine.title}
+                              </span>
+                              <code className="font-mono text-[11px] text-subtle selectable wrap-anywhere">
+                                {engine.path}
+                              </code>
+                            </div>
+                            {reason ? (
+                              <span className={styles.cardSub}>{reason}</span>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className={styles.rowActions}>
+                          <span
+                            data-skill-state={engine.state}
+                            className={integrationBadgeClass(badge.tone)}
+                          >
+                            {!sharedPresent && engine.nativeShared
+                              ? t('settings.integrations.skill.awaitingSource')
+                              : badge.label}
+                          </span>
+                          <SkillExplicitActions
+                            skillId={skillId}
+                            target={engine.id}
+                            path={replacePath}
+                            actions={engine.actions}
+                            includeInstall={false}
+                            includeRemove={false}
+                            busyKey={busyKey}
+                            anyBusy={anyBusy}
+                            onAction={onAction}
+                            onRequestReplace={onRequestReplace}
+                            t={t}
+                          />
+                          {!engine.nativeShared ? (
+                            <Switch
+                              data-iui-switch={engine.id}
+                              checked={checked}
+                              disabled={switchDisabled}
+                              aria-label={t(
+                                'settings.integrations.skill.switchAria',
+                                { engine: engine.title, skill: skillId },
+                              )}
+                              onCheckedChange={(nextChecked) => {
+                                if (nextChecked && canToggleOn) {
+                                  onAction(engine.id, 'install')
+                                } else if (!nextChecked && canToggleOff) {
+                                  onAction(engine.id, 'remove')
+                                }
+                              }}
+                            />
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
-              )
-            })}
+              </Collapsible>
+            </div>
           </>
         )}
       </div>

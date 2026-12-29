@@ -384,6 +384,24 @@ async function installSettingsShellBridge(target: Page) {
               available: true,
               agents: [],
             },
+            projectMcp: {
+              id: 'vela-project-mcp',
+              isolationMode: 'per-session',
+              sessionDirMode: '0700',
+              secretFileMode: '0600',
+              sessionRootPath: '/fixture/.vela/projects-sessions',
+              touchesGlobalConfig: false,
+              engines: [
+                {
+                  id: 'claude',
+                  title: 'Claude Code',
+                  mechanism: 'claude-mcp-config',
+                  flagSummary: '--mcp-config <session>/claude-mcp.json',
+                  touchesGlobalConfig: false,
+                },
+              ],
+            },
+            hostContextPreview: 'Vela Desktop host context preview',
             cliLauncher: null,
             managedScripts: [],
             badge: { outdatedCount: 0, brokenCount: 0, items: [] },
@@ -606,8 +624,8 @@ describe('Global Settings Shell E2E', () => {
       expect(copied.at(-1)).not.toContain('Service:')
 
       // 8. Entering search results from a scrolled pane resets scrollTop to 0, async SettingsIntegrations
-      // search jump waits via MutationObserver & highlights target, and HostHooksSection onNavigate('herdr')
-      // jumps to #row-host-context in-place on Integrations.
+      // search jump waits via MutationObserver & highlights target, and jumping to vela-project-mcp & host-context
+      // auto-expands their disclosures cleanly in-place on Integrations.
       await page.evaluate(() => {
         const scroller = document.querySelector<HTMLElement>(
           '[data-settings-page="true"]',
@@ -629,14 +647,43 @@ describe('Global Settings Shell E2E', () => {
           '[data-integrations-intelligent-ui="true"][data-search-hit="true"]',
         )
         .waitFor({ timeout: 4_000 })
-      await page
-        .getByRole('button', { name: 'Open Herdr', exact: true })
+      await searchInput.fill('vela-project-mcp')
+      await results
+        .locator('[data-search-result-row="row-project-mcp"]')
         .click()
-      await page.locator('[data-settings-integrations="true"]').waitFor()
-      expect(await page.locator('[data-settings-agents="true"]').count()).toBe(
-        0,
-      )
+      await page.locator('#row-project-mcp[data-search-hit="true"]').waitFor()
+      await page.locator('[data-project-mcp-engine="claude"]').waitFor()
+      await searchInput.fill('host context')
+      await results
+        .locator('[data-search-result-row="row-host-context"]')
+        .click()
       await page.locator('#row-host-context[data-search-hit="true"]').waitFor()
+      await page.locator('[data-integration-hook="agy"]').waitFor()
+
+      // Toggling host-context Switch during async snapshot refresh disables controls cleanly and never freezes busyKey.
+      const hostContextSwitch = page.locator(
+        '[data-host-context-switch="true"]',
+      )
+      await hostContextSwitch.click()
+      await page.locator('[data-integrations-toast="notice"]').waitFor()
+      await page.waitForFunction(
+        () =>
+          !(
+            document.querySelector<HTMLButtonElement>(
+              '[data-host-context-switch="true"]',
+            )?.disabled ?? true
+          ),
+      )
+      // Toggling a second time proves busyKey cleared cleanly without deadlock.
+      await hostContextSwitch.click()
+      await page.waitForFunction(
+        () =>
+          !(
+            document.querySelector<HTMLButtonElement>(
+              '[data-host-context-switch="true"]',
+            )?.disabled ?? true
+          ),
+      )
 
       // 9. Responsive collapse at <= 900px stacks cleanly without horizontal overflow
       await page.setViewportSize({ width: 820, height: 860 })

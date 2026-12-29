@@ -252,23 +252,31 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     rowId: 'row-oa-plugins',
     section: 'integrations',
-    titleKey: 'settings.artifacts.agentsGroup',
-    descKey: 'settings.artifacts.agentsDesc',
+    titleKey: 'settings.integrations.mcp.oaTitle',
+    descKey: 'settings.integrations.mcp.oaDesc',
     keywords: 'open artifacts mcp agent plugins install update 插件',
+  },
+  {
+    rowId: 'row-project-mcp',
+    section: 'integrations',
+    titleKey: 'settings.integrations.mcp.projectMcpTitle',
+    keywords:
+      'vela-project-mcp project mcp session isolation zero pollution 0700 隔离 会话',
   },
   {
     rowId: 'row-host-context',
     section: 'integrations',
     titleKey: 'settings.herdr.hostContextLabel',
+    descKey: 'settings.integrations.prompt.desc',
     keywords:
-      'inject host context prompt append_system developer_instructions agy 宿主上下文 注入',
+      'inject host context prompt append_system developer_instructions agy antigravity 宿主上下文 注入 提示词',
   },
   {
     rowId: 'row-hooks',
     section: 'integrations',
-    titleKey: 'settings.integrations.hooks.group',
-    descKey: 'settings.integrations.hooks.desc',
-    keywords: 'hooks external terminal claude codex antigravity agy diff 钩子',
+    titleKey: 'settings.integrations.hooks.extTitle',
+    descKey: 'settings.integrations.hooks.extDesc',
+    keywords: 'hooks external terminal claude codex diff 钩子 外部终端',
   },
   {
     rowId: 'row-cli-launcher',

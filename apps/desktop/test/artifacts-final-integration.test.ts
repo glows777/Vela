@@ -300,10 +300,13 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
       'src/renderer/artifacts/open-artifact-stage.tsx',
       'src/renderer/artifacts/mcp-app-stage.tsx',
       'src/renderer/artifacts/mcp-app-frame.tsx',
-      'src/renderer/settings/integrations-runtime-supplement.tsx',
       'src/renderer/settings/settings-integrations.tsx',
       'src/renderer/settings/settings-integrations-skill.tsx',
+      'src/renderer/settings/settings-integrations-mcp.tsx',
+      'src/renderer/settings/settings-integrations-prompt.tsx',
       'src/renderer/settings/settings-integrations-hooks.tsx',
+      'src/renderer/settings/settings-integrations-shared.tsx',
+      'src/renderer/settings/settings-integrations-styles.ts',
     ]) {
       const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
       for (const match of src.matchAll(/var\((--vela-[a-z0-9-]+)\)/g)) {

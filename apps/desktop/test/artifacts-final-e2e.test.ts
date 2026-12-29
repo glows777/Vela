@@ -404,14 +404,15 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   const integrationsText = await page
     .locator('[data-settings-integrations="true"]')
     .innerText()
-  expect(integrationsText).toContain('Agent integrations (optional)')
+  expect(integrationsText).toContain('Open Artifacts')
   expect(integrationsText).toContain('Nothing is installed automatically.')
   for (const forbidden of FINAL_PLUMBING_DENYLIST) {
     expect(integrationsText).not.toContain(forbidden)
   }
 
-  // Agent integrations (optional): nothing auto-installed on open; explicit Install/Remove updates row cleanly.
+  // Open Artifacts adapter matrix: nothing auto-installed on open; expand drawer & toggle Switch cleanly.
   const agentsCard = page.locator('[data-settings-artifacts-agents="true"]')
+  await agentsCard.locator('button[aria-expanded]').first().click()
   const velaRow = agentsCard.locator('[data-agent-integration-row="vela"]')
   await velaRow.waitFor()
   expect(
@@ -419,12 +420,19 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
       () => window.__finalLog?.oaAgentManageCalls.length ?? 0,
     ),
   ).toBe(0)
-  await velaRow.getByRole('button', { name: 'Install' }).click()
+  const velaSwitch = velaRow.locator('[data-oa-switch="vela"]')
+  const velaChip = agentsCard.locator('[data-oa-chip="vela"]')
+  expect(await velaChip.getAttribute('data-engine-chip-state')).toBe('off')
+  await velaSwitch.click()
   await velaRow.locator('[data-agent-integration-state="installed"]').waitFor()
-  await velaRow.getByRole('button', { name: 'Remove' }).click()
+  expect(await velaChip.getAttribute('data-engine-chip-state')).toBe('active')
+  // Parent chip click unlinks in-place while keeping the open drawer smoothly open.
+  await velaChip.click()
   await velaRow
     .locator('[data-agent-integration-state="not_installed"]')
     .waitFor()
+  expect(await velaChip.getAttribute('data-engine-chip-state')).toBe('off')
+  expect(await velaRow.isVisible()).toBe(true)
   expect(
     await page.evaluate(() => window.__finalLog?.oaAgentManageCalls ?? []),
   ).toEqual([

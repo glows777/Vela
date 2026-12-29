@@ -26,7 +26,6 @@ import {
   getIntegrationsAttentionCount,
   useIntegrationsBadge,
 } from './integrations-badge-store.ts'
-import { IntegrationsRuntimeSupplement } from './integrations-runtime-supplement.tsx'
 import { SettingsAgents } from './settings-agents.tsx'
 import { SettingsAppearance } from './settings-appearance.tsx'
 import { SettingsDevices } from './settings-devices.tsx'
@@ -56,13 +55,6 @@ const SECTION_ICONS: Record<CanonicalSettingsSection, LucideIcon> = {
 
 const isMac =
   typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
-
-const INTEGRATIONS_ROW_SELECTORS: Record<string, string> = {
-  'row-skill-iui': '[data-integrations-intelligent-ui="true"]',
-  'row-oa-plugins': '[data-settings-artifacts-agents="true"]',
-  'row-hooks': '[data-integrations-hooks="true"]',
-  'row-cli-launcher': '[data-integrations-cli="true"]',
-}
 
 /** Full-page Settings: sticky 3-cluster 7-tab rail with `⌘F` instant bilingual search. */
 export function SettingsPage({
@@ -155,24 +147,11 @@ export function SettingsPage({
   useEffect(() => {
     if (!highlightTarget) return
     const { rowId, seq } = highlightTarget
-    let externalTarget: HTMLElement | null = null
     let observer: MutationObserver | null = null
     let waitTimer: ReturnType<typeof setTimeout> | undefined
     let settled = false
 
-    const findTarget = (): {
-      target: HTMLElement
-      external: boolean
-    } | null => {
-      const direct = document.getElementById(rowId)
-      if (direct) return { target: direct, external: false }
-      const fallbackSelector = INTEGRATIONS_ROW_SELECTORS[rowId]
-      if (!fallbackSelector) return null
-      const fallback = document.querySelector<HTMLElement>(fallbackSelector)
-      return fallback ? { target: fallback, external: true } : null
-    }
-
-    const applyHit = (found: { target: HTMLElement; external: boolean }) => {
+    const applyHit = (target: HTMLElement) => {
       if (settled) return
       settled = true
       observer?.disconnect()
@@ -181,20 +160,15 @@ export function SettingsPage({
         clearTimeout(waitTimer)
         waitTimer = undefined
       }
-      if (found.external) {
-        externalTarget = found.target
-        found.target.dataset.searchHit = 'true'
-      }
-      found.target.scrollIntoView?.({ block: 'center' })
+      target.scrollIntoView?.({ block: 'center' })
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
       highlightTimerRef.current = setTimeout(() => {
-        if (externalTarget) delete externalTarget.dataset.searchHit
         setHighlightTarget((cur) => (cur?.seq === seq ? null : cur))
       }, 1800)
     }
 
     const frameId = requestAnimationFrame(() => {
-      const found = findTarget()
+      const found = document.getElementById(rowId)
       if (found) {
         applyHit(found)
         return
@@ -202,7 +176,7 @@ export function SettingsPage({
       const root = panelRef.current ?? document.body
       if (typeof MutationObserver !== 'undefined' && root) {
         observer = new MutationObserver(() => {
-          const next = findTarget()
+          const next = document.getElementById(rowId)
           if (next) applyHit(next)
         })
         observer.observe(root, {
@@ -226,7 +200,6 @@ export function SettingsPage({
       observer?.disconnect()
       if (waitTimer) clearTimeout(waitTimer)
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
-      if (externalTarget) delete externalTarget.dataset.searchHit
     }
   }, [highlightTarget])
 
@@ -475,18 +448,7 @@ export function SettingsPage({
             ) : section === 'devices' ? (
               <SettingsDevices highlightRowId={highlightRowId} />
             ) : section === 'integrations' ? (
-              <div className="flex flex-col gap-[10px]">
-                <SettingsIntegrations
-                  onNavigate={(target) =>
-                    target === 'herdr'
-                      ? handleJumpHit('integrations', 'row-host-context')
-                      : selectSection(target)
-                  }
-                />
-                <IntegrationsRuntimeSupplement
-                  highlightRowId={highlightRowId}
-                />
-              </div>
+              <SettingsIntegrations highlightRowId={highlightRowId} />
             ) : section === 'about' ? (
               <About settings={settings} highlightRowId={highlightRowId} />
             ) : (
