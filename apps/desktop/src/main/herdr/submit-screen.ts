@@ -186,7 +186,15 @@ function hasNumberedApproval(rows: readonly string[]): boolean {
   for (let i = yesIdx + 1; i < bottom.length; i++) {
     const m = NUMBERED_OPTION_RE.exec(bottom[i]!.text)
     if (m && NO_WORD_RE.test(m[2]!)) {
-      return !inputBoxBelow(rows, bottom[i]!.index)
+      return (
+        !inputBoxBelow(rows, bottom[i]!.index) &&
+        !isInsideLiveInputBox(
+          rows,
+          bottom[yesIdx]!.index,
+          bottom[i]!.index,
+          bottom[i]!.index,
+        )
+      )
     }
   }
   return false
@@ -200,7 +208,10 @@ function hasConfirmPrompt(rows: readonly string[]): boolean {
     i--
   ) {
     if (CONFIRM_SUFFIX_RE.test(nonEmpty[i]!.text.trim())) {
-      return !inputBoxBelow(rows, nonEmpty[i]!.index)
+      const idx = nonEmpty[i]!.index
+      return (
+        !inputBoxBelow(rows, idx) && !isInsideLiveInputBox(rows, idx, idx, idx)
+      )
     }
   }
   return false
@@ -262,7 +273,18 @@ function hasNumberedCursorMenu(rows: readonly string[]): boolean {
   ) {
     return false
   }
-  return !inputBoxBelow(rows, bottom[lastNumIdx]!.index)
+  const firstIdx = bottom[firstNumIdx]!.index
+  const lastIdx = bottom[lastNumIdx]!.index
+  const hintIdx = choiceHintRow(rows)
+  return (
+    !inputBoxBelow(rows, lastIdx) &&
+    !isInsideLiveInputBox(
+      rows,
+      firstIdx,
+      lastIdx,
+      hintIdx >= 0 ? hintIdx : lastIdx,
+    )
+  )
 }
 
 function hasUnnumberedChoice(rows: readonly string[]): boolean {
@@ -270,7 +292,8 @@ function hasUnnumberedChoice(rows: readonly string[]): boolean {
   if (
     hintIdx < 0 ||
     underInputBox(rows, hintIdx) ||
-    inputBoxBelow(rows, hintIdx)
+    inputBoxBelow(rows, hintIdx) ||
+    isInsideLiveInputBox(rows, hintIdx, hintIdx, hintIdx)
   ) {
     return false
   }

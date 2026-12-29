@@ -108,7 +108,12 @@ export function isScreenDialog(screen: string): boolean {
   const lines = blankHcNotes(plain.split(/\r?\n/))
   if (hasAgySubagentApprovalRow(lines) >= 0) return true
   const h = hintRow(lines)
-  return h >= 0 && !underInputBox(lines, h) && !inputBoxBelow(lines, h)
+  return (
+    h >= 0 &&
+    !underInputBox(lines, h) &&
+    !inputBoxBelow(lines, h) &&
+    !isInsideLiveInputBox(lines, h, h, h)
+  )
 }
 
 /**
@@ -137,7 +142,14 @@ export function parseBarePromptAt(
   fallbackTitle: string,
 ): BarePromptMatch | null {
   const h = hintRow(raw)
-  if (h < 0 || underInputBox(raw, h) || inputBoxBelow(raw, h)) return null
+  if (
+    h < 0 ||
+    underInputBox(raw, h) ||
+    inputBoxBelow(raw, h) ||
+    isInsideLiveInputBox(raw, h, h, h)
+  ) {
+    return null
+  }
 
   let cur = -1
   let col = 0

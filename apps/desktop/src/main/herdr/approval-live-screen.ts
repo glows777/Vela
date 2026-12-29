@@ -147,7 +147,10 @@ export async function parseLiveScreenPrompt(input: {
   const normEngine = normalizeEngine(engine)
 
   if (isBlocked) {
-    if (normEngine === 'agy' && inputBoxShows(screen)) {
+    if (
+      normEngine === 'agy' &&
+      inputBoxShows(screen, { allowBorderlessCodex: false })
+    ) {
       return { parsed: null, statusKind, unreported: false }
     }
     const rawParsed = parseApprovalScreen({

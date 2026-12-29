@@ -106,6 +106,91 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       'Please explain:\nplan mode',
     )
 
+    // Codex multi-line numbered user draft, unindented `· /path` continuation, and head mentioning `Enter to confirm`.
+    const codexNumberedDraft = [
+      '› Which of these should we fix first?',
+      '  1. Fix the parser',
+      '  2. Add regression tests',
+      '',
+      '  GPT-6.3 Astra xhigh · ~ · Context 80% used',
+      '  ← for agents · ? for shortcuts',
+    ].join('\n')
+    expect(inputBoxShows(codexNumberedDraft)).toBe(true)
+    expect(composerDraft('codex', codexNumberedDraft)).toBe(
+      'Which of these should we fix first?\n1. Fix the parser\n2. Add regression tests',
+    )
+    expect(
+      parseApprovalScreen({
+        screen: codexNumberedDraft,
+        kind: 'question',
+        engine: 'codex',
+      }).mode,
+    ).toBe('inline-terminal')
+    expect(waitsOnPerson(codexNumberedDraft)).toBe(false)
+
+    // Boxed draft containing numbered Yes/No items or a `[Y/n]` prompt must also stay ignored.
+    const claudeNumberedYesNoDraft = [
+      '────────────────────────────────────────────────────────────',
+      '❯ Ask the user:',
+      '  1. Yes',
+      '  2. No',
+      '────────────────────────────────────────────────────────────',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(waitsOnPerson(claudeNumberedYesNoDraft)).toBe(false)
+    expect(
+      parseApprovalScreen({
+        screen: claudeNumberedYesNoDraft,
+        kind: 'question',
+        engine: 'claude',
+      }).mode,
+    ).toBe('inline-terminal')
+
+    const agyConfirmDraft = [
+      '────────────────────────────────────────────────────────────',
+      '> Should we remove the stale cache? [Y/n]',
+      '────────────────────────────────────────────────────────────',
+      '                       auto · Gemini Neon · xhigh',
+    ].join('\n')
+    expect(waitsOnPerson(agyConfirmDraft)).toBe(false)
+    expect(
+      parseApprovalScreen({
+        screen: agyConfirmDraft,
+        kind: 'permission',
+        engine: 'agy',
+      }).mode,
+    ).toBe('inline-terminal')
+
+    const codexUnindentedPathDraft = [
+      '› ',
+      'files to inspect · /tmp/example',
+      '  GPT-6.3 Astra high · /repo',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(composerDraft('codex', codexUnindentedPathDraft)).toBe(
+      'files to inspect · /tmp/example',
+    )
+    expect(isAgyInputBoxShows(codexUnindentedPathDraft)).toBe(false)
+
+    const codexDraftMentioningEnter = [
+      '› First line of user prompt',
+      '  /tmp/image.png',
+      '',
+      '• Press Esc to cancel if needed.',
+      '',
+      '› Fix the bug where Enter to confirm fails',
+      '',
+      '  GPT-6.3 Astra xhigh · ~ · Context 80% used',
+    ].join('\n')
+    expect(inputBoxShows(codexDraftMentioningEnter)).toBe(true)
+    expect(
+      parseUnreportedApprovalScreen({
+        screen: codexDraftMentioningEnter,
+        kind: 'question',
+        engine: 'codex',
+      }),
+    ).toBeNull()
+
     // Non-regression: real Codex unnumbered choice menus (with or without trailing status bar / cursor on row 1 or 2).
     for (const [screen, expected] of [
       [
@@ -164,7 +249,8 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       ).toEqual(expected)
     }
 
-    // Non-Codex `›` lines above a standalone rule and effort pickers with `· prose` must never fake a composer.
+    // Non-Codex `›` lines above a standalone rule or `? for shortcuts` must not satisfy `isAgyInputBoxShows`,
+    // and effort pickers with `· prose` must never fake a composer.
     const agyLoading = [
       'Antigravity CLI v1.6.5',
       '› Loading workspace...',
@@ -172,6 +258,13 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
     ].join('\n')
     expect(inputBoxShows(agyLoading)).toBe(false)
     expect(isAgyInputBoxShows(agyLoading)).toBe(false)
+
+    const agyBulletAboveShortcuts = [
+      'Command review',
+      '› Check diff carefully',
+      '? for shortcuts',
+    ].join('\n')
+    expect(isAgyInputBoxShows(agyBulletAboveShortcuts)).toBe(false)
 
     const effortPicker = [
       'Select effort level',
@@ -324,6 +417,13 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
         '──────────────────────────────────────────────────────────',
         '> Draft first line',
         '  /tmp/image.png',
+        '──────────────────────────────────────────────────────────',
+        '                                auto · Gemini Neon · xhigh',
+      ].join('\n'),
+      [
+        '──────────────────────────────────────────────────────────',
+        '> Fix the bug where Esc to cancel',
+        '  triggers a fake card',
         '──────────────────────────────────────────────────────────',
         '                                auto · Gemini Neon · xhigh',
       ].join('\n'),
@@ -492,6 +592,16 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
     expect(inputBoxShows(agyBoxedCheckbox)).toBe(false)
     expect(isScreenDialog(agyBoxedCheckbox)).toBe(true)
     expect(waitsOnPerson(agyBoxedCheckbox)).toBe(true)
+
+    // Checkbox-headed rule box directly under `Select an option` must not be treated as a live input box.
+    const checkboxUnderSelectHeader = [
+      'Select an option',
+      '──────────────────────────────────────────────────────────',
+      '> [x] Auth',
+      '  [ ] Billing',
+      '──────────────────────────────────────────────────────────',
+    ].join('\n')
+    expect(isScreenBlockedOrModal(checkboxUnderSelectHeader)).toBe(true)
 
     // Agy Plan Review, scrolled numbered menu (`↑ 3. / > 4.`), and `●`-headed dialog below old prompt.
     const agyPlanReviewBelowPrompt = [

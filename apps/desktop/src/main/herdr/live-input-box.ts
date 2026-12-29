@@ -60,7 +60,7 @@ const CODEX_PROMPT_ROW_RE = /^\s*›\s?(.*)$/
 export const CODEX_PLACEHOLDER_RE =
   /^(?:ask codex\b|explain this codebase|find and fix a bug in @|summarize recent commits|implement \{feature\}|write tests for @|improve documentation in @|use \/skills to\b)/i
 const CODEX_MODEL_FOOTER_RE =
-  /^\s*[A-Za-z0-9][A-Za-z0-9._:/ -]{0,56}\s*·\s*(?:~(?:\/|\s|$)|\/\S|[A-Za-z]:\\|\d+%(?:\s|$)|context\s+\d+%)/i
+  /^[ \t]+[A-Za-z0-9][A-Za-z0-9._:/ -]{0,56}\s*·\s*(?:~(?:\/|\s|$)|\/\S|[A-Za-z]:\\|\d+%(?:\s|$)|context\s+\d+%)/i
 const CODEX_STRONG_STATUS_FOOTER_RE =
   /^\s*(?:\?\s+for\s+shortcuts\b|←\s+for\s+agents\b|shift\+tab\b|\bplan\s+mode(?:\s*·.*|\s*)$|tab\s+to\s+queue(?:\s+message)?\b|(?:\d+[hdwm]\s+)?\d+%\s+(?:context\s+)?left\b|context\s+\d+%\s+used\b)/i
 const CODEX_AUX_FOOTER_RE = /^\s*(?:[─━]{3,}|⚠\s)/i
@@ -203,7 +203,9 @@ function isAgyDynamicBottomPanel(
   return true
 }
 
-function classifyCodexFooterLine(row: string): 'strong' | 'aux' | null {
+function classifyCodexFooterLine(
+  row: string,
+): 'model' | 'status' | 'aux' | null {
   const trimmed = trimFrame(row)
   if (!trimmed) return null
   const cleaned = trimmed.replace(PAREN_RE, '')
@@ -214,12 +216,8 @@ function classifyCodexFooterLine(row: string): 'strong' | 'aux' | null {
   ) {
     return null
   }
-  if (
-    CODEX_STRONG_STATUS_FOOTER_RE.test(row) ||
-    CODEX_MODEL_FOOTER_RE.test(row)
-  ) {
-    return 'strong'
-  }
+  if (CODEX_MODEL_FOOTER_RE.test(row)) return 'model'
+  if (CODEX_STRONG_STATUS_FOOTER_RE.test(row)) return 'status'
   if (CODEX_AUX_FOOTER_RE.test(row)) return 'aux'
   return null
 }
@@ -230,12 +228,11 @@ function isCodexBodyDisqualifyingRow(row: string, isHead: boolean): boolean {
   const cleaned = trimmed.replace(PAREN_RE, '')
   if (
     STANDALONE_DIALOG_HINT_RE.test(cleaned) ||
-    DIALOG_ACTION_HINT_RE.test(cleaned) ||
     CONFIRM_SUFFIX_RE.test(trimmed)
   ) {
     return true
   }
-  if (!isHead && NUMBERED_ROW_EXT_RE.test(trimmed)) return true
+  if (!isHead && DIALOG_ACTION_HINT_RE.test(cleaned)) return true
   return false
 }
 
@@ -258,6 +255,7 @@ export function findCodexComposerRange(
     // continuations (e.g. `  plan mode vs normal mode`) above a blank line stay in body.
     let footerTailStart = lines.length
     let tailStrong = 0
+    let sawModelFooter = false
     for (let j = lines.length - 1; j > i; j--) {
       const row = lines[j]!
       if (row.trim() === '') {
@@ -267,7 +265,13 @@ export function findCodexComposerRange(
       }
       const cls = classifyCodexFooterLine(row)
       if (!cls) break
-      if (cls === 'strong') tailStrong++
+      if (cls === 'model') {
+        if (sawModelFooter) break
+        sawModelFooter = true
+        tailStrong++
+      } else if (cls === 'status') {
+        tailStrong++
+      }
       footerTailStart = j
     }
 
@@ -294,7 +298,7 @@ export function findCodexComposerRange(
         break
       }
       if (footerStart < 0) footerStart = j
-      if (cls === 'strong') strongFooterCount++
+      if (cls === 'model' || cls === 'status') strongFooterCount++
     }
     if (!validFooter) return null
     if (strongFooterCount === 0) {
@@ -358,13 +362,11 @@ function hasPiRuleBoxedComposerBelow(
     ) {
       continue
     }
-    let firstTrimmed = ''
     let hasDialogInner = false
     for (let k = start + 1; k < end; k++) {
       const line = stripFrameLeft(lines[k]!)
       const trimmed = trimFrame(lines[k]!)
       if (!trimmed) continue
-      if (!firstTrimmed) firstTrimmed = trimmed
       const cleaned = trimmed.replace(PAREN_RE, '')
       if (
         CHOICE_CURSOR_GUARD_RE.test(line) ||
@@ -375,15 +377,6 @@ function hasPiRuleBoxedComposerBelow(
       ) {
         hasDialogInner = true
       }
-    }
-    if (
-      firstTrimmed &&
-      isRule(trimFrame(lines[start]!)) &&
-      isPromptRow(firstTrimmed) &&
-      !NUMBERED_ROW_EXT_RE.test(firstTrimmed) &&
-      !AGY_WORK_ROW_RE.test(firstTrimmed)
-    ) {
-      return true
     }
     const hasPiSpinnerBorder = PI_SPINNER_RULE_RE.test(lines[start]!)
     if (
@@ -412,10 +405,16 @@ function liveFooterRow(lines: readonly string[]): number {
  * (including stacked `agy` work panels, wrapped continuation lines, escape-close
  * dynamic panels, Claude 3+ line status footers, and Codex borderless composers).
  */
-export function underInputBox(lines: readonly string[], h: number): boolean {
+export function underInputBox(
+  lines: readonly string[],
+  h: number,
+  options?: { allowBorderlessCodex?: boolean },
+): boolean {
   if (h < 0 || h >= lines.length) return false
-  const codexBox = findCodexComposerRange(lines, 0)
-  if (codexBox && codexBox.bodyEnd <= h) return true
+  if (options?.allowBorderlessCodex !== false) {
+    const codexBox = findCodexComposerRange(lines, 0)
+    if (codexBox && codexBox.bodyEnd <= h) return true
+  }
 
   const ht = trimFrame(lines[h]!)
   const htClean = ht.replace(PAREN_RE, '')
@@ -623,9 +622,9 @@ export function inputBoxShows(
   const lines = blankHcNotes(plain.split(/\r?\n/))
   if (hasAgySubagentApprovalRow(lines) >= 0) return false
   const h = hintRow(lines)
-  if (h >= 0 && underInputBox(lines, h)) return true
+  if (h >= 0 && underInputBox(lines, h, options)) return true
   const f = liveFooterRow(lines)
-  if (f >= 0 && f !== h && underInputBox(lines, f)) return true
+  if (f >= 0 && f !== h && underInputBox(lines, f, options)) return true
   if (options?.allowBorderlessCodex !== false) {
     return findCodexComposerRange(lines, 0) !== null
   }

@@ -244,7 +244,7 @@ export class HerdrAgyStatusArbitrator {
         .readScreen(terminal.address)
         .catch(() => null)
       if (this.disposed) return 'blocked'
-      if (read && inputBoxShows(read.text)) {
+      if (read && inputBoxShows(read.text, { allowBorderlessCodex: false })) {
         this.applyOverride(terminal, busy ? 'working' : 'done')
         return busy ? 'false-blocked-busy' : 'false-blocked-done'
       }
