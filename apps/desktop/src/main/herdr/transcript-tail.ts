@@ -45,6 +45,8 @@ export interface TranscriptTailReader {
   invalidatePrefetch(): void
   /** True when the current `firstLine` frontier is eligible for a background prefetch attempt. */
   shouldPrefetchEarlier(): boolean
+  /** Numbering mode used for parsed `:L<n>` message IDs (`byte` = 1-based byte offset, `line` = 1-based line number). */
+  getIdMode(): 'byte' | 'line'
 }
 
 type PrefetchedPage =
@@ -690,6 +692,11 @@ export function createTranscriptTailReader(input: {
           prefetchInFlight.forFirstLine === firstLine
         )
       )
+    },
+
+    getIdMode(): 'byte' | 'line' {
+      if (opened) return mode
+      return io.isLocal(on) && largeThresholdBytes <= 0 ? 'byte' : mode
     },
   }
 }

@@ -50,6 +50,20 @@ import {
 
 const tempDirs: string[] = []
 
+const discoverBytePoints = (
+  engine: 'claude' | 'codex' | 'pi' | 'agy',
+  sessionId: string,
+  filePath: string,
+  homeDir: string,
+) =>
+  discoverFileRewindPoints({
+    engine,
+    sessionId,
+    filePath,
+    homeDir,
+    idMode: 'byte',
+  })
+
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
@@ -1110,12 +1124,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       homeDir,
     })
 
-    const discovered = discoverFileRewindPoints({
-      engine: 'claude',
-      sessionId: sid,
-      filePath: claudePath,
-      homeDir,
-    })
+    const discovered = discoverBytePoints('claude', sid, claudePath, homeDir)
     clock = Date.parse('2026-12-20T10:05:00.000Z')
     const failedRestore = await service.executeRewind({
       terminal: 't-live',
@@ -1206,12 +1215,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     })
 
     // Non-git agy refuses conversation-only resend cleanly BEFORE sending any keystrokes or prompts!
-    const agyDiscovered = discoverFileRewindPoints({
-      engine: 'agy',
-      sessionId: agySid,
-      filePath: agyPath,
-      homeDir,
-    })
+    const agyDiscovered = discoverBytePoints('agy', agySid, agyPath, homeDir)
     const agyResend = await service.rewindForResend({
       terminal: 't-agy',
       messageId: agyDiscovered.points[1]!.id,
@@ -1229,12 +1233,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
 
     // Simulate one transient 'not ready' error before succeeding on retry.
     fake.client.setFailSend(1, 'terminal not ready yet')
-    const discovered = discoverFileRewindPoints({
-      engine: 'claude',
-      sessionId: sid,
-      filePath: claudePath,
-      homeDir,
-    })
+    const discovered = discoverBytePoints('claude', sid, claudePath, homeDir)
     const res = await service.rewindForResend({
       terminal: 't-claude',
       messageId: discovered.points[1]!.id,
@@ -1324,12 +1323,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       },
     }
 
-    const discovered = discoverFileRewindPoints({
-      engine: 'claude',
-      sessionId: sid,
-      filePath: claudePath,
-      homeDir,
-    })
+    const discovered = discoverBytePoints('claude', sid, claudePath, homeDir)
 
     // 1. Branch `before` turn 2 returns prefill text and launches a new tab.
     const branchBefore = await branchHerdrSession(
