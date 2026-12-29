@@ -586,18 +586,21 @@ public struct ChatStageView: View {
     ) -> some View {
         if turn.message.role == .user {
             let isForwarded = isLeadingThreadPrompt || ProjectForwardedParser.parse(turn.resolvedDisplayText) != nil
-            let localIdle = !isForwarded && terminal.machine == nil && terminal.isLive && !isWorking && !controller.isEffectivelyBlocked(terminal: terminal)
+            let isLocal = terminal.machine == nil
+            let isBlocked = controller.isEffectivelyBlocked(terminal: terminal)
+            let canRewind = !isForwarded && HerdrRewindGating.canRewind(engine: engine, isLocal: isLocal, isLive: terminal.isLive, isWorking: isWorking, isBlocked: isBlocked)
+            let canBranch = !isForwarded && HerdrRewindGating.canBranch(engine: engine, isLocal: isLocal, isLive: terminal.isLive, isWorking: isWorking, isBlocked: isBlocked)
             ChatUserTurnView(
                 display: turn,
                 textSize: session.chatTextSize,
                 highlighted: isMatch,
                 isLeadingThreadPrompt: isLeadingThreadPrompt,
                 onJumpToSubagent: onJumpToTerminal,
-                onRewindHere: localIdle && HerdrRewindGating.isNativeRewindEngine(engine) ? {
+                onRewindHere: canRewind ? {
                     rewindTargetMessageId = turn.id
                     showRewindSheet = true
                 } : nil,
-                onBranchHere: localIdle && HerdrRewindGating.isBranchableEngine(engine) ? {
+                onBranchHere: canBranch ? {
                     Task {
                         await controller.branchFromMessage(
                             messageId: turn.id,
@@ -736,8 +739,7 @@ public struct ChatStageView: View {
                     },
                     onEditReplyChip: { controller.draft = $0 },
                     onSend: {
-                        let canRewind = terminal.machine == nil && terminal.isLive
-                            && HerdrRewindGating.isNativeRewindEngine(controller.resolvedEngine(for: terminal))
+                        let canRewind = HerdrRewindGating.canOpenRewindSheet(engine: controller.resolvedEngine(for: terminal), isLocal: terminal.machine == nil, isLive: terminal.isLive)
                         Task {
                             await controller.submitComposer(
                                 terminal: terminal,

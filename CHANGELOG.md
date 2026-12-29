@@ -6,6 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Enable remote SSH Herdr Rewind, Retry/Edit-and-Resend, `/rewind`, and Session Branch UI actions across Claude Code, Codex, pi, and Antigravity (`agy`) on Desktop and iOS 26 while keeping remote `vela` and non-branchable `agy` honestly gated. [#1337](https://github.com/glows777/Vela/issues/1337)
 - Support remote SSH Herdr Rewind (`both` / `conversation` / `code`), Retry/Edit-and-Resend, Session Branching, and remote Shadow-Git checkpoints (`$HOME/.vela/rewind-shadows/`) across Claude Code, Codex, pi, and Antigravity (`agy`) with 1-RTT `machineExec` discovery, atomic `0o600` remote JSONL forking, and strict workspace containment guards. [#1337](https://github.com/glows777/Vela/issues/1337)
 - Add the built-in loopback Streamable HTTP `vela-project-mcp` server (`POST /mcp` and remote Bridge `POST /v1/projects/mcp`), fail-closed scoped ACL across all 18 canonical project tools, isolated Coordinator `workspace/` launches, and zero-pollution `0700`/`0600` per-session MCP/hook/extension bundles across all five Herdr engines (`claude`, `agy`, `codex`, `pi`, and `vela`). [#1327](https://github.com/glows777/Vela/issues/1327)
 

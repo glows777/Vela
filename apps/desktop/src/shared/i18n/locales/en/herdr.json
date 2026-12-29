@@ -401,7 +401,7 @@
   "herdr.rewind.noConversationSupport": "Conversation rewind unavailable for this engine",
   "herdr.rewind.pointsAria": "Rewind checkpoints",
   "herdr.rewind.reason.noTranscript": "No bound session transcript is available to rewind.",
-  "herdr.rewind.reason.remote": "Rewinding remote machine sessions is not supported yet.",
+  "herdr.rewind.reason.remote": "Rewinding this remote session is not supported.",
   "herdr.rewind.reason.terminalGone": "This agent terminal is no longer running.",
   "herdr.rewind.reason.unsupported": "This agent does not support native GUI rewind.",
   "herdr.rewind.slashDesc": "Rewind conversation or code to an earlier checkpoint",

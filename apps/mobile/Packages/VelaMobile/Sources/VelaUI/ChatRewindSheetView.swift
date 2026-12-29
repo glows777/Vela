@@ -5,6 +5,7 @@ import VelaProtocol
 /// matching Desktop `herdr-message-actions.tsx` and `herdr-rewind-dialog.tsx`.
 public enum HerdrRewindGating {
     private static let nativeRewindEngines: Set<String> = ["claude", "codex", "pi", "agy", "vela"]
+    private static let remoteRewindEngines: Set<String> = ["claude", "codex", "pi", "agy"]
     private static let conversationResendEngines: Set<String> = ["claude", "codex", "pi", "agy"]
     private static let branchableEngines: Set<String> = ["claude", "codex", "pi"]
 
@@ -25,9 +26,9 @@ public enum HerdrRewindGating {
         }
     }
 
-    public static func isNativeRewindEngine(_ engine: String?) -> Bool {
+    public static func isNativeRewindEngine(_ engine: String?, isLocal: Bool = true) -> Bool {
         guard let norm = normalizedEngine(engine) else { return false }
-        return nativeRewindEngines.contains(norm)
+        return isLocal ? nativeRewindEngines.contains(norm) : remoteRewindEngines.contains(norm)
     }
 
     public static func isConversationResendEngine(_ engine: String?) -> Bool {
@@ -40,6 +41,14 @@ public enum HerdrRewindGating {
         return branchableEngines.contains(norm)
     }
 
+    public static func canOpenRewindSheet(
+        engine: String?,
+        isLocal: Bool,
+        isLive: Bool
+    ) -> Bool {
+        isLive && isNativeRewindEngine(engine, isLocal: isLocal)
+    }
+
     public static func canRewind(
         engine: String?,
         isLocal: Bool,
@@ -47,7 +56,7 @@ public enum HerdrRewindGating {
         isWorking: Bool,
         isBlocked: Bool
     ) -> Bool {
-        isLive && !isWorking && !isBlocked && isLocal && isNativeRewindEngine(engine)
+        isLive && !isWorking && !isBlocked && isNativeRewindEngine(engine, isLocal: isLocal)
     }
 
     public static func canConversationResend(
@@ -57,7 +66,8 @@ public enum HerdrRewindGating {
         isWorking: Bool,
         isBlocked: Bool
     ) -> Bool {
-        isLive && !isWorking && !isBlocked && isLocal && isConversationResendEngine(engine)
+        _ = isLocal
+        return isLive && !isWorking && !isBlocked && isConversationResendEngine(engine)
     }
 
     public static func canBranch(
@@ -67,7 +77,8 @@ public enum HerdrRewindGating {
         isWorking: Bool,
         isBlocked: Bool
     ) -> Bool {
-        isLive && !isWorking && !isBlocked && isLocal && isBranchableEngine(engine)
+        _ = isLocal
+        return isLive && !isWorking && !isBlocked && isBranchableEngine(engine)
     }
 
     public static func expectsCodePreview(mode: HerdrRewindMode?, point: HerdrRewindPoint?) -> Bool {

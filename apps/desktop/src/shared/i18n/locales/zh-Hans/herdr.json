@@ -389,7 +389,7 @@
   "herdr.rewind.noConversationSupport": "此引擎不支持回溯对话",
   "herdr.rewind.pointsAria": "回溯检查点",
   "herdr.rewind.reason.noTranscript": "未找到已绑定的会话记录，无法回溯。",
-  "herdr.rewind.reason.remote": "暂不支持回溯远程主机上的会话。",
+  "herdr.rewind.reason.remote": "暂不支持回溯此远程会话。",
   "herdr.rewind.reason.terminalGone": "该 Agent 终端已不可用。",
   "herdr.rewind.reason.unsupported": "此 Agent 暂不支持原生图形界面回溯。",
   "herdr.rewind.slashDesc": "将对话或代码回溯到先前的检查点",

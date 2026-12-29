@@ -95,6 +95,14 @@ async function installActionsFixture() {
       title: 'Remote Claude',
       machine: 'box',
     }),
+    makeTerminal('box:t-remote-agy', 'agy', {
+      title: 'Remote AGY',
+      machine: 'box',
+    }),
+    makeTerminal('box:t-remote-vela', 'vela', {
+      title: 'Remote Vela',
+      machine: 'box',
+    }),
     makeTerminal('t-busy', 'claude', {
       title: 'Working Claude',
       status: { state: 'working', app: 'claude', msg: 'Running tests' },
@@ -378,6 +386,15 @@ async function installActionsFixture() {
               return {
                 supported: false,
                 reason: 'terminal_not_found',
+                canRestoreConversation: false,
+                canRestoreCode: false,
+                points: [],
+              }
+            }
+            if (term.machine !== null && term.engine === 'vela') {
+              return {
+                supported: false,
+                reason: 'remote',
                 canRestoreConversation: false,
                 canRestoreCode: false,
                 points: [],
@@ -857,7 +874,10 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
       await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
     ).toBe(1)
 
-    // 5b. Remote SSH terminal honestly omits Retry, Edit & resend, Rewind, and Create Branch (keeps Copy & Reply).
+    // 5b. Remote SSH parity:
+    //     - Remote Claude exposes Copy, Reply, Retry, Edit & resend, Rewind to here, Create Branch, and `/rewind`.
+    //     - Remote AGY exposes Copy, Reply, Retry, Edit & resend, Rewind to here, and omits Create Branch.
+    //     - Remote Vela keeps Copy & Reply and honestly omits all destructive actions and `/rewind`.
     await page.evaluate(() =>
       window.__msgActionTest!.navigateTerminal('box:t-remote'),
     )
@@ -873,13 +893,120 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
     ).toBe(1)
     expect(
       await remoteUser.getByRole('button', { name: 'Retry message' }).count(),
-    ).toBe(0)
+    ).toBe(1)
     expect(
       await remoteUser.getByRole('button', { name: 'Edit & resend' }).count(),
-    ).toBe(0)
+    ).toBe(1)
     expect(
       await remoteUser.getByRole('button', { name: 'Rewind to here' }).count(),
+    ).toBe(1)
+    await remoteUser.hover()
+    await remoteUser
+      .getByRole('button', { name: 'More message actions' })
+      .click()
+    const remoteClaudeMenu = page.getByRole('menu', { name: 'Message actions' })
+    await remoteClaudeMenu.waitFor()
+    expect(
+      await remoteClaudeMenu
+        .getByRole('menuitem', { name: 'Create Branch' })
+        .count(),
+    ).toBe(1)
+    await page.keyboard.press('Escape')
+    await remoteClaudeMenu.waitFor({ state: 'hidden' })
+
+    const remoteClaudeComposer = page.locator(
+      'textarea[data-draft="herdr:box:t-remote"]',
+    )
+    await remoteClaudeComposer.fill('/rewind')
+    await remoteClaudeComposer.press('Enter')
+    await rewindDialog.waitFor()
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
+    ).toBe(1)
+    await page.keyboard.press('Escape')
+    await rewindDialog.waitFor({ state: 'hidden' })
+
+    await page.evaluate(() =>
+      window.__msgActionTest!.navigateTerminal('box:t-remote-agy'),
+    )
+    const remoteAgyUser = page.locator(
+      '[data-reading-id="box:t-remote-agy-u1"]',
+    )
+    await remoteAgyUser.waitFor()
+    expect(
+      await remoteAgyUser
+        .getByRole('button', { name: 'Retry message' })
+        .count(),
+    ).toBe(1)
+    expect(
+      await remoteAgyUser
+        .getByRole('button', { name: 'Edit & resend' })
+        .count(),
+    ).toBe(1)
+    expect(
+      await remoteAgyUser
+        .getByRole('button', { name: 'Rewind to here' })
+        .count(),
+    ).toBe(1)
+    await remoteAgyUser.hover()
+    await remoteAgyUser
+      .getByRole('button', { name: 'More message actions' })
+      .click()
+    const remoteAgyMenu = page.getByRole('menu', { name: 'Message actions' })
+    await remoteAgyMenu.waitFor()
+    expect(
+      await remoteAgyMenu
+        .getByRole('menuitem', { name: 'Create Branch' })
+        .count(),
     ).toBe(0)
+    await page.keyboard.press('Escape')
+    await remoteAgyMenu.waitFor({ state: 'hidden' })
+
+    await page.evaluate(() =>
+      window.__msgActionTest!.navigateTerminal('box:t-remote-vela'),
+    )
+    const remoteVelaUser = page.locator(
+      '[data-reading-id="box:t-remote-vela-u1"]',
+    )
+    await remoteVelaUser.waitFor()
+    expect(
+      await remoteVelaUser
+        .getByRole('button', { name: 'Copy message' })
+        .count(),
+    ).toBe(1)
+    expect(
+      await remoteVelaUser
+        .getByRole('button', { name: 'Reply to message' })
+        .count(),
+    ).toBe(1)
+    expect(
+      await remoteVelaUser
+        .getByRole('button', { name: 'Retry message' })
+        .count(),
+    ).toBe(0)
+    expect(
+      await remoteVelaUser
+        .getByRole('button', { name: 'Edit & resend' })
+        .count(),
+    ).toBe(0)
+    expect(
+      await remoteVelaUser
+        .getByRole('button', { name: 'Rewind to here' })
+        .count(),
+    ).toBe(0)
+    await remoteVelaUser.hover()
+    await remoteVelaUser
+      .getByRole('button', { name: 'More message actions' })
+      .click()
+    const remoteVelaMenu = page.getByRole('menu', { name: 'Message actions' })
+    await remoteVelaMenu.waitFor()
+    expect(
+      await remoteVelaMenu
+        .getByRole('menuitem', { name: 'Create Branch' })
+        .count(),
+    ).toBe(0)
+    await page.keyboard.press('Escape')
+    await remoteVelaMenu.waitFor({ state: 'hidden' })
 
     // 6. Working terminal: Copy & Reply present; Retry, Edit, Rewind omitted.
     await sidebar.getByRole('button', { name: /Working Claude/ }).click()
