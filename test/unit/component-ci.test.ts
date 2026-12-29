@@ -46,8 +46,11 @@ test('every main push runs 6-shard full offline CI with cancel-in-progress and c
   expect(job.strategy.matrix.index).toEqual([1, 2, 3, 4, 5, 6])
   expect(job.strategy['fail-fast']).toBe(false)
   expect(job.steps.at(-1).if).toBe('always()')
+  expect(workflow.jobs.plan.outputs['cache-key']).toContain('cache-matched-key')
+  expect(workflow.jobs.shard.needs).toBe('plan')
   expect(workflow.jobs.offline.needs).toBe('shard')
-  expect(workflow.jobs.offline.if).toContain('always()')
+  expect(workflow.jobs.offline.if).toContain('!cancelled()')
+  expect(workflow.jobs.offline.if).not.toContain('always()')
   const offlineRuns = workflow.jobs.offline.steps
     .map((step: { run?: string }) => step.run)
     .filter(Boolean)
@@ -114,14 +117,15 @@ test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid red
   expect(desktop.jobs['linux-package'].if).toContain('draft == false')
   expect(desktop.jobs['lint-quality'].if).toBeUndefined()
 
-  // CI Core and CI CLI keep macos-runner strictly for workflow_call (releases) and manual dispatch.
+  // CI Core and CI CLI keep macos-runner for non-PR invocations (tag-triggered release.yml and manual dispatch).
   for (const name of ['CI Core', 'CI CLI']) {
     const wf = byName[name]!
     expect(wf.on.push).toBeUndefined()
     expect(wf.on.pull_request.types).toContain('ready_for_review')
     expect(wf.jobs['macos-runner']['runs-on']).toStartWith('macos-')
-    expect(wf.jobs['macos-runner'].if).toContain('workflow_call')
-    expect(wf.jobs['macos-runner'].if).not.toContain('pull_request')
+    expect(wf.jobs['macos-runner'].if).toBe(
+      "github.event_name != 'pull_request'",
+    )
   }
 
   // Dedicated macOS workflow handles macOS-native/packaging paths + nightly schedule.
@@ -214,7 +218,8 @@ test('PR path filters route Desktop, Core, CLI, Docs, and macOS changes cleanly 
   const coreCliDesktop = ['CI Core', 'CI CLI', 'CI Desktop']
   const cases: [string, string[]][] = [
     ['apps/desktop/src/main/index.ts', ['CI Desktop']],
-    ['apps/desktop/src/native/darwin/clipboard.mm', ['CI Desktop', 'CI macOS']],
+    ['apps/desktop/src/main/updates/macos.ts', ['CI Desktop', 'CI macOS']],
+    ['apps/desktop/README.md', ['CI Docs']],
     ['docs/cli.md', ['CI Docs']],
     ['docs/desktop.md', ['CI Docs']],
     ['CONTRIBUTING.md', ['CI Docs']],

@@ -23,7 +23,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cache-key: ${{ steps.timings.outputs.cache-matched-key }}
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: timings
+        with:
+          path: ${{ runner.temp }}/offline-timings.json
+          key: offline-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            offline-timings-v1-
+          lookup-only: true
+
   shard:
+    needs: plan
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -41,11 +58,11 @@ jobs:
       - run: sudo apt-get install -y ripgrep fd-find
       - run: bun run build
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.plan.outputs.cache-key != ''
         with:
           path: ${{ runner.temp }}/offline-timings.json
-          key: offline-timings-v1-${{ github.run_id }}
-          restore-keys: |
-            offline-timings-v1-
+          key: ${{ needs.plan.outputs.cache-key }}
+          fail-on-cache-miss: true
       - run: bun scripts/test-offline.ts prepare "$RUNNER_TEMP/report" ${{ matrix.index }} 6 "$RUNNER_TEMP/offline-timings.json"
       - name: Run one isolated offline shard
         run: |
@@ -70,7 +87,7 @@ jobs:
 
   offline:
     needs: shard
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.shard.result == 'success' || needs.shard.result == 'failure') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -82,7 +99,7 @@ jobs:
         with:
           pattern: offline-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/offline
-      - name: Verify coverage, cleanup and elapsed time across all six shards
+      - name: Verify coverage, cleanup and elapsed time across the six shards
         run: |
           bun scripts/test-offline.ts check "$RUNNER_TEMP/offline" 6 "$RUNNER_TEMP/offline-timings.json"
           test '${{ needs.shard.result }}' = success
@@ -90,4 +107,4 @@ jobs:
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           path: ${{ runner.temp }}/offline-timings.json
-          key: offline-timings-v1-${{ github.run_id }}
+          key: offline-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}

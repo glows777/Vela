@@ -33,7 +33,7 @@ jobs:
         with:
           node-version: 24.20.0
       - name: Run required Docker sandboxes (or record not-required evidence)
-        if: always() && steps.plan.outcome == 'success'
+        if: success() && steps.plan.outcome == 'success'
         env:
           SUITES: ${{ steps.plan.outputs.suites }}
         run: |

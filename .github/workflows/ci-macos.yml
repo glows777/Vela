@@ -8,9 +8,10 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'apps/desktop/src/native/darwin/**'
+      - 'apps/desktop/src/main/updates/macos.ts'
+      - 'apps/desktop/src/main/terminal-profile/parsers-macos.ts'
+      - 'apps/desktop/scripts/bridge-launchd.ts'
       - 'apps/desktop/scripts/package-macos.sh'
-      - 'apps/desktop/scripts/release-macos-local.sh'
       - 'apps/desktop/scripts/verify-macos.ts'
       - 'apps/desktop/scripts/verify-isolation.ts'
       - 'apps/desktop/forge.config.*'

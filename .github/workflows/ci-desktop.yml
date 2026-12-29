@@ -6,6 +6,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'apps/desktop/**'
+      - '!apps/desktop/README.md'
+      - '!apps/desktop/CHANGELOG.md'
       - 'packages/vela/src/**'
       - '!packages/vela/src/cli/**'
       - 'packages/vela/package.json'
@@ -49,30 +51,26 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/desktop/.cache/tsbuildinfo
-          key: desktop-tsbuildinfo-v1-${{ runner.os }}-${{ hashFiles('bun.lock', 'apps/desktop/tsconfig*.json', 'packages/vela/tsconfig*.json') }}-${{ github.sha }}
+          key: desktop-tsbuildinfo-v1-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json', 'apps/desktop/tsconfig*.json', 'packages/vela/tsconfig*.json') }}-${{ github.sha }}
           restore-keys: |
-            desktop-tsbuildinfo-v1-${{ runner.os }}-${{ hashFiles('bun.lock', 'apps/desktop/tsconfig*.json', 'packages/vela/tsconfig*.json') }}-
+            desktop-tsbuildinfo-v1-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json', 'apps/desktop/tsconfig*.json', 'packages/vela/tsconfig*.json') }}-
             desktop-tsbuildinfo-v1-${{ runner.os }}-
-      - name: Run lint, quality, build, and desktop static checks in parallel
+      - name: Run lint and quality in parallel, then build and desktop static checks
         run: |
           set -euo pipefail
           lint_log="$RUNNER_TEMP/lint.log"
           quality_log="$RUNNER_TEMP/quality.log"
-          static_log="$RUNNER_TEMP/static.log"
 
+          # Run quality before build so copyPackageAssets never races or hides drift in tracked packages/vela/README.md.
           bun run lint >"$lint_log" 2>&1 &
           lint_pid=$!
           bun run quality >"$quality_log" 2>&1 &
           quality_pid=$!
-          (bun run build && bun run --cwd apps/desktop check:static) >"$static_log" 2>&1 &
-          static_pid=$!
 
           lint_status=0
           wait "$lint_pid" || lint_status=$?
           quality_status=0
           wait "$quality_pid" || quality_status=$?
-          static_status=0
-          wait "$static_pid" || static_status=$?
 
           echo "::group::lint (exit $lint_status)"
           cat "$lint_log"
@@ -80,13 +78,13 @@ jobs:
           echo "::group::quality (exit $quality_status)"
           cat "$quality_log"
           echo "::endgroup::"
-          echo "::group::build & desktop check:static (exit $static_status)"
-          cat "$static_log"
-          echo "::endgroup::"
 
-          if [[ "$lint_status" -ne 0 || "$quality_status" -ne 0 || "$static_status" -ne 0 ]]; then
+          if [[ "$lint_status" -ne 0 || "$quality_status" -ne 0 ]]; then
             exit 1
           fi
+
+          bun run build
+          bun run --cwd apps/desktop check:static
 
   desktop-check:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
