@@ -9,6 +9,7 @@ import type {
   UsageEngine,
   UsageModelBreakdown,
   UsagePeriod,
+  UsageRemoteHostMeta,
   UsageTrackedEngine,
 } from '../../shared/usage.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
@@ -208,6 +209,49 @@ export function computePreviousPeriodDelta(
   }
   if (prevTotal <= 0) return null
   return (currentTokens - prevTotal) / prevTotal
+}
+
+export function formatPeriodDelta(
+  delta: number,
+  currentTokens: number,
+): string {
+  const rawPct = Math.round(delta * 100)
+  // Avoid displaying misleading `-100%` when current activity is non-zero (e.g. partial morning vs full yesterday).
+  const pct = currentTokens > 0 && rawPct <= -100 ? -99 : rawPct
+  return `${pct >= 0 ? '+' : ''}${pct}%`
+}
+
+export function formatRemoteStatusLabel(
+  status: UsageRemoteHostMeta['status'],
+  t: TranslateFn,
+): string {
+  if (status === 'ok') return t('nav.usage.remoteOnline')
+  if (status === 'syncing') return t('nav.usage.remoteSyncing')
+  if (status === 'timeout') return t('nav.usage.remoteTimeout')
+  if (status === 'no_python') return t('nav.usage.remoteNoPython')
+  if (status === 'error') return t('nav.usage.remoteError')
+  return t('nav.usage.remoteOffline')
+}
+
+export function summarizeRemoteHosts(
+  remoteHosts: readonly UsageRemoteHostMeta[],
+): {
+  syncingCount: number
+  offlineCount: number
+  timeoutCount: number
+  issueCount: number
+} {
+  let syncingCount = 0
+  let offlineCount = 0
+  let timeoutCount = 0
+  let issueCount = 0
+  for (const h of remoteHosts) {
+    if (h.status === 'syncing') syncingCount++
+    else if (h.status === 'offline') offlineCount++
+    else if (h.status === 'timeout') timeoutCount++
+    else if (h.status === 'error' || h.status === 'no_python') issueCount++
+  }
+  return { syncingCount, offlineCount, timeoutCount, issueCount }
 }
 
 export function sortModelRows(

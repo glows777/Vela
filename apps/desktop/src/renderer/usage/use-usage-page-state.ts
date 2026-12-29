@@ -21,6 +21,7 @@ import {
   publishUsageTodayTokens,
   refreshUsageTodayTokens,
 } from './usage-today-store.ts'
+import { useUsageBackgroundSync } from './use-usage-background-sync.ts'
 import { useUsagePlanPricing } from './use-usage-plan-pricing.ts'
 import { useUsageQuotas } from './use-usage-quotas.ts'
 import { useUsageShortcuts } from './use-usage-shortcuts.ts'
@@ -30,8 +31,8 @@ export { ALL_USAGE_FILTER }
 type RefreshSlotState = 'idle' | 'spinning' | 'done'
 
 /**
- * State, race-safe async RPC orchestration, day-drill loading, serialized plan-pricing
- * persistence, and scoped shortcuts for `UsagePage`.
+ * State, race-safe async RPC orchestration, day-drill loading, background remote
+ * sync/catch-up polling, serialized plan-pricing persistence, and scoped shortcuts.
  */
 export function useUsagePageState(locale: SupportedLocale) {
   const [period, setPeriodRaw] = useState<UsagePeriod>('month')
@@ -40,9 +41,7 @@ export function useUsagePageState(locale: SupportedLocale) {
     host: ALL_USAGE_FILTER,
     model: ALL_USAGE_FILTER,
   })
-  const engineFilter = filters.engine
-  const hostFilter = filters.host
-  const modelFilter = filters.model
+  const { engine: engineFilter, host: hostFilter, model: modelFilter } = filters
   const [metric, setMetric] = useState<UsageChartMetric>('tokens')
   const [selectedDate, setSelectedDateRaw] = useState<string | null>(null)
   const [lastDrillDate, setLastDrillDate] = useState<string | null>(null)
@@ -103,13 +102,11 @@ export function useUsagePageState(locale: SupportedLocale) {
         snap.hostFilter === ALL_USAGE_FILTER &&
         snap.modelFilter === ALL_USAGE_FILTER
       ) {
-        if (snap.period === 'day') {
-          publishUsageTodayTokens(next.summary.totalTokens)
-        } else if (next.activityData.length > 0) {
-          publishUsageTodayTokens(
-            next.activityData[next.activityData.length - 1]!.totalTokens,
-          )
-        }
+        const today =
+          snap.period === 'day'
+            ? next.summary.totalTokens
+            : next.activityData[next.activityData.length - 1]?.totalTokens
+        if (today !== undefined) publishUsageTodayTokens(today)
       }
       return true
     } catch (cause) {
@@ -188,6 +185,8 @@ export function useUsagePageState(locale: SupportedLocale) {
     }
   }, [])
 
+  useUsageBackgroundSync({ mountedRef, periodStats, refetchActiveViews })
+
   const invalidateDayDrill = useCallback((clearErr = false) => {
     dayReqRef.current += 1
     setDayStatsState(null)
@@ -229,10 +228,10 @@ export function useUsagePageState(locale: SupportedLocale) {
     setSelectedDateRaw(null)
   }, [invalidateDayDrill])
   const handleSelectDate = useCallback(
-    (date: string) => {
-      if (latestQueryRef.current.selectedDate === date) clearDate()
-      else setSelectedDateRaw(date)
-    },
+    (date: string) =>
+      latestQueryRef.current.selectedDate === date
+        ? clearDate()
+        : setSelectedDateRaw(date),
     [clearDate],
   )
   const resetFilters = useCallback(() => {
@@ -308,16 +307,13 @@ export function useUsagePageState(locale: SupportedLocale) {
   const retryLoad = useCallback(() => {
     if (!periodStats) setLoading(true)
     setError('')
-    void fetchPeriodStats()
-    const activeDay = latestQueryRef.current.selectedDate
-    if (activeDay) void fetchDayStats(activeDay)
+    void refetchActiveViews()
     if (preferencesStatusRef.current !== 'ready') void plan.loadPreferences()
     if (quotasState.hasQuotasError())
       void quotasState.fetchQuotas({ force: true })
   }, [
     periodStats,
-    fetchPeriodStats,
-    fetchDayStats,
+    refetchActiveViews,
     quotasState.fetchQuotas,
     quotasState.hasQuotasError,
     plan.loadPreferences,
@@ -325,8 +321,7 @@ export function useUsagePageState(locale: SupportedLocale) {
 
   const matchedDayStats =
     selectedDate &&
-    dayStatsState &&
-    dayStatsState.filterSig === currentFilterSig &&
+    dayStatsState?.filterSig === currentFilterSig &&
     dayStatsState.response.selectedDate === selectedDate
       ? dayStatsState.response
       : null
@@ -335,25 +330,31 @@ export function useUsagePageState(locale: SupportedLocale) {
   const chartSeries = useMemo(
     () =>
       periodStats
-        ? buildChartSeries(periodStats.byDate, periodStats.period, locale)
+        ? buildChartSeries(
+            periodStats.byDate,
+            periodStats.period,
+            locale,
+            periodStats.byHour,
+          )
         : [],
     [periodStats, locale],
   )
-  const tokenDelta = useMemo(() => {
-    if (!periodStats || selectedDate) return null
-    return computePreviousPeriodDelta(
-      periodStats.period,
-      periodStats.startDate,
-      periodStats.summary.totalTokens,
-      periodStats.activityData,
-    )
-  }, [periodStats, selectedDate])
+  const tokenDelta = useMemo(
+    () =>
+      periodStats && !selectedDate
+        ? computePreviousPeriodDelta(
+            periodStats.period,
+            periodStats.startDate,
+            periodStats.summary.totalTokens,
+            periodStats.activityData,
+          )
+        : null,
+    [periodStats, selectedDate],
+  )
   const includedModelCount = useMemo(
     () =>
-      activeStats
-        ? activeStats.byModel.filter((row) => row.costStatus === 'included')
-            .length
-        : 0,
+      activeStats?.byModel.filter((row) => row.costStatus === 'included')
+        .length ?? 0,
     [activeStats],
   )
   const drillSummary = useMemo(
@@ -369,11 +370,9 @@ export function useUsagePageState(locale: SupportedLocale) {
 
   const toggleLockEngine = useCallback((eng: UsageEngine) => {
     setLockedEngine((cur) => {
-      if (cur === eng) {
-        setHoveredEngine(null)
-        return null
-      }
-      return eng
+      if (cur !== eng) return eng
+      setHoveredEngine(null)
+      return null
     })
   }, [])
 
@@ -385,13 +384,18 @@ export function useUsagePageState(locale: SupportedLocale) {
       ),
     [periodStats],
   )
-  const isPeriodEmpty = Boolean(
+  const isEmpty = Boolean(
     periodStats &&
       !isColdLoading &&
       periodStats.summary.turns === 0 &&
       periodStats.summary.totalTokens === 0,
   )
   const remoteHosts = periodStats?.syncMeta.remoteHosts ?? []
+  const hasActiveFilters =
+    engineFilter !== ALL_USAGE_FILTER ||
+    hostFilter !== ALL_USAGE_FILTER ||
+    modelFilter !== ALL_USAGE_FILTER ||
+    selectedDate !== null
 
   return {
     period,
@@ -417,9 +421,7 @@ export function useUsagePageState(locale: SupportedLocale) {
     chartSeries,
     tokenDelta,
     includedModelCount,
-    quotas: quotasState.quotas,
-    quotasError: quotasState.quotasError,
-    retryQuotas: quotasState.retryQuotas,
+    ...quotasState,
     includedEngines: plan.includedEngines,
     preferencesStatus: plan.preferencesStatus,
     preferencesError: plan.preferencesError,
@@ -432,16 +434,12 @@ export function useUsagePageState(locale: SupportedLocale) {
     handleRefresh,
     retryLoad,
     resetFilters,
-    hasActiveFilters:
-      engineFilter !== ALL_USAGE_FILTER ||
-      hostFilter !== ALL_USAGE_FILTER ||
-      modelFilter !== ALL_USAGE_FILTER ||
-      selectedDate !== null,
-    offlineHosts: remoteHosts.filter((h) => h.status !== 'ok'),
+    hasActiveFilters,
+    remoteHosts,
     totalHosts: Math.max(1, 1 + remoteHosts.length),
     isColdLoading,
     hasAnnualHistory,
-    isEmpty: isPeriodEmpty,
+    isEmpty,
     error,
     nowMs,
   }

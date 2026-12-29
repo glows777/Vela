@@ -3,9 +3,9 @@
  *
  * Uses argv-only invocation (`['python3', '-c', SCRIPT]` with JSON spec over
  * `stdin`, zero shell interpolation), enforces symlink rejection and
- * `O_NOFOLLOW` on remote hosts, caches per-host 60s cooldowns with 8s timeout,
- * and degrades cleanly on offline / missing-python hosts without blocking local
- * usage data.
+ * `O_NOFOLLOW` on remote hosts, caches per-host 60s cooldowns with a 15s RPC
+ * timeout and 3s remote scan budget, and degrades cleanly on offline,
+ * timed-out, or missing-python hosts without blocking local usage data.
  */
 
 import type {
@@ -52,7 +52,7 @@ export type RemoteKnownMachine = {
 export type RemoteUsageSyncOptions = {
   exec: RemoteMachineExec
   getConnectedHosts: () => string[]
-  getKnownMachines?: () => RemoteKnownMachine[]
+  getKnownMachines?: () => RemoteKnownMachine[] | null
   resolveProjectSlug?: ProjectSlugResolver
   cooldownMs?: number
   timeoutSec?: number
@@ -65,7 +65,7 @@ export type RemoteUsageSyncOptions = {
 export class RemoteUsageSyncer {
   private readonly exec: RemoteMachineExec
   private readonly getConnectedHosts: () => string[]
-  private readonly getKnownMachines?: () => RemoteKnownMachine[]
+  private readonly getKnownMachines?: () => RemoteKnownMachine[] | null
   private readonly resolveProjectSlug?: ProjectSlugResolver
   private readonly cooldownMs: number
   private readonly timeoutSec: number
@@ -111,18 +111,52 @@ export class RemoteUsageSyncer {
       store.getRemoteHostStatuses().map((entry) => [entry.host, entry]),
     )
     const connectedSet = new Set(connectedHosts)
-    let updatedOffline = false
-    for (const machine of this.getKnownMachines?.() ?? []) {
-      if (!machine.name || machine.name === 'local') continue
-      if (machine.state !== 'connected' && !connectedSet.has(machine.name)) {
-        const prev = prevByHost.get(machine.name)
-        prevByHost.set(machine.name, {
-          host: machine.name,
-          status: 'offline',
-          syncedAtMs: prev?.syncedAtMs ?? null,
-          ...(machine.why ? { error: machine.why } : {}),
-        })
-        updatedOffline = true
+    let stateChanged = false
+    if (this.getKnownMachines) {
+      const known = this.getKnownMachines()
+      if (known === null) {
+        this.lastAttemptMs.clear()
+        for (const [host, prev] of prevByHost) {
+          if (prev.status === 'syncing') {
+            prevByHost.set(host, {
+              host,
+              status: 'offline',
+              syncedAtMs: prev.syncedAtMs ?? null,
+              error: 'herdr-core disconnected',
+            })
+            stateChanged = true
+          }
+        }
+      } else {
+        const activeNames = new Set(connectedHosts)
+        for (const machine of known) {
+          if (!machine.name || machine.name === 'local') continue
+          activeNames.add(machine.name)
+          if (
+            machine.state !== 'connected' &&
+            !connectedSet.has(machine.name)
+          ) {
+            const prev = prevByHost.get(machine.name)
+            const nextErr = machine.why || undefined
+            if (prev?.status !== 'offline' || prev.error !== nextErr) {
+              prevByHost.set(machine.name, {
+                host: machine.name,
+                status: 'offline',
+                syncedAtMs: prev?.syncedAtMs ?? null,
+                ...(nextErr ? { error: nextErr } : {}),
+              })
+              stateChanged = true
+            }
+            this.lastAttemptMs.delete(machine.name)
+          }
+        }
+        for (const host of [...prevByHost.keys()]) {
+          if (!activeNames.has(host)) {
+            prevByHost.delete(host)
+            this.lastAttemptMs.delete(host)
+            stateChanged = true
+          }
+        }
       }
     }
 
@@ -136,7 +170,7 @@ export class RemoteUsageSyncer {
       const merged = [...prevByHost.values()].sort((a, b) =>
         a.host.localeCompare(b.host),
       )
-      if (updatedOffline) store.setRemoteHostStatuses(merged)
+      if (stateChanged) store.setRemoteHostStatuses(merged)
       return { hosts: merged, addedEvents: 0, hasMore: false }
     }
 

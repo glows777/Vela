@@ -203,13 +203,6 @@ def read_delta_lines(path, expected_st, offset, size):
 
 files_touched = 0
 for eng, fpath, st in discover():
-  budget = max_events - len(events)
-  if budget <= 0:
-    has_more_work = True
-    break
-  if files_touched > 0 and time.monotonic() >= deadline:
-    has_more_work = True
-    break
   if not st or stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
     continue
   rel = os.path.relpath(fpath, home)
@@ -218,7 +211,13 @@ for eng, fpath, st in discover():
   mtime_ms = st.st_mtime * 1000.0
   if prev and prev.get("ino") == st.st_ino and prev.get("mtime_ms") == mtime_ms and prev.get("size") == st.st_size:
     continue
-  files_touched += 1
+  budget = max_events - len(events)
+  if budget <= 0:
+    has_more_work = True
+    break
+  if files_touched > 0 and time.monotonic() >= deadline:
+    has_more_work = True
+    break
   reset = bool(prev and (st.st_size < prev.get("offset", 0) or st.st_ino != prev.get("ino")))
   start_off = 0 if reset else int(prev.get("offset", 0) if prev else 0)
   carry = {"lastModel": None if reset else (prev.get("last_model") if prev else None), "cwd": None, "sessionId": None, "codexTotals": None}
@@ -235,6 +234,7 @@ for eng, fpath, st in discover():
     lines_with_end, full_next_off, has_more = read_delta_lines(fpath, st, start_off, st.st_size)
   except OSError:
     continue
+  files_touched += 1
 
   if reset:
     reset_files.append({"engine": eng, "filePath": rel})
@@ -482,7 +482,7 @@ vela_error = None
 vela_dir = os.path.join(home, ".vela")
 vela_path = os.path.join(vela_dir, "vela.db")
 vst = safe_lstat(vela_path) if is_safe_dir(vela_dir) else None
-if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_under_home(vela_path) and len(events) < max_events:
+if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_under_home(vela_path) and (not has_more_work or (len(events) < max_events and time.monotonic() < deadline)):
   conn = None
   try:
     conn = sqlite3.connect(f"file:{quote(vela_path, safe='/')}?mode=ro", uri=True, timeout=1.5)
@@ -494,29 +494,33 @@ if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_un
       v_reset = bool((vela_prev_ino > 0 and vela_prev_ino != vst.st_ino) or max_rid < vela_last_rowid)
       since = 0 if v_reset else vela_last_rowid
       limit = max(0, max_events - len(events))
-      cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'")
-      has_sessions = bool(cur.fetchone())
-      q = (
-        "SELECT u.rowid, u.id, u.session_id, u.kind, u.model, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.created_at, s.location_json FROM usage_records u LEFT JOIN sessions s ON u.session_id = s.id WHERE u.rowid > ? ORDER BY u.rowid ASC LIMIT ?"
-        if has_sessions else
-        "SELECT rowid, id, session_id, kind, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at, NULL FROM usage_records WHERE rowid > ? ORDER BY rowid ASC LIMIT ?"
-      )
-      cur.execute(q, (since, limit))
-      last_seen = since
-      for row in cur.fetchall():
-        last_seen = max(last_seen, int(row[0]))
-        rcwd = None
-        if isinstance(row[11], str) and row[11]:
-          try:
-            loc = json.loads(row[11])
-            if isinstance(loc, dict) and isinstance(loc.get("cwd"), str) and loc["cwd"].strip():
-              rcwd = loc["cwd"].strip()
-          except Exception:
-            pass
-        events.append({"id": f"vela:{row[1]}", "engine": "vela", "sourceKind": row[3] or "main", "sessionId": row[2] or "vela", "filePath": None, "cwd": rcwd, "model": (row[4] or "unknown").strip(), "tsMs": parse_ts(row[10], vst.st_mtime * 1000.0), "inputTokens": non_neg_int(row[5]), "outputTokens": non_neg_int(row[6]), "cacheReadTokens": non_neg_int(row[7]), "cacheWriteTokens": non_neg_int(row[8]), "reasoningTokens": 0, "costUsdRaw": float(row[9]) if isinstance(row[9], (int, float)) and row[9] >= 0 else None})
-      vela_meta = {"ino": vst.st_ino, "lastRowid": last_seen, "reset": v_reset}
-      if last_seen < max_rid:
-        has_more_work = True
+      if limit == 0:
+        if v_reset or max_rid > since:
+          has_more_work = True
+      else:
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'")
+        has_sessions = bool(cur.fetchone())
+        q = (
+          "SELECT u.rowid, u.id, u.session_id, u.kind, u.model, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.created_at, s.location_json FROM usage_records u LEFT JOIN sessions s ON u.session_id = s.id WHERE u.rowid > ? ORDER BY u.rowid ASC LIMIT ?"
+          if has_sessions else
+          "SELECT rowid, id, session_id, kind, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at, NULL FROM usage_records WHERE rowid > ? ORDER BY rowid ASC LIMIT ?"
+        )
+        cur.execute(q, (since, limit))
+        last_seen = since
+        for row in cur.fetchall():
+          last_seen = max(last_seen, int(row[0]))
+          rcwd = None
+          if isinstance(row[11], str) and row[11]:
+            try:
+              loc = json.loads(row[11])
+              if isinstance(loc, dict) and isinstance(loc.get("cwd"), str) and loc["cwd"].strip():
+                rcwd = loc["cwd"].strip()
+            except Exception:
+              pass
+          events.append({"id": f"vela:{row[1]}", "engine": "vela", "sourceKind": row[3] or "main", "sessionId": row[2] or "vela", "filePath": None, "cwd": rcwd, "model": (row[4] or "unknown").strip(), "tsMs": parse_ts(row[10], vst.st_mtime * 1000.0), "inputTokens": non_neg_int(row[5]), "outputTokens": non_neg_int(row[6]), "cacheReadTokens": non_neg_int(row[7]), "cacheWriteTokens": non_neg_int(row[8]), "reasoningTokens": 0, "costUsdRaw": float(row[9]) if isinstance(row[9], (int, float)) and row[9] >= 0 else None})
+        vela_meta = {"ino": vst.st_ino, "lastRowid": last_seen, "reset": v_reset}
+        if last_seen < max_rid:
+          has_more_work = True
   except Exception as exc:
     if os.path.exists(vela_path):
       vela_error = str(exc) or exc.__class__.__name__

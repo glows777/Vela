@@ -1,22 +1,21 @@
 import { Check, RefreshCw } from 'lucide-react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useMemo } from 'react'
 import type { UsagePeriod } from '../../shared/usage.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
+import { velaMotion } from '../ui/motion.ts'
 import { Select, type SelectOption } from '../ui/select.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
 import { UsageBreakdowns } from './usage-breakdowns.tsx'
 import { UsageDailyChart } from './usage-daily-chart.tsx'
 import { UsageDayInspector } from './usage-day-inspector.tsx'
-import {
-  engineDisplayLabel,
-  formatMachineLabel,
-  formatRelativeSync,
-} from './usage-format.ts'
+import { engineDisplayLabel, formatMachineLabel } from './usage-format.ts'
 import { UsageHeatmap } from './usage-heatmap.tsx'
+import { UsageHostsStatus } from './usage-hosts-popover.tsx'
 import { UsageKpiRibbon } from './usage-kpi-ribbon.tsx'
 import { UsageModelTable } from './usage-model-table.tsx'
 import { UsagePlanPopover } from './usage-plan-popover.tsx'
@@ -27,6 +26,7 @@ import { ALL_USAGE_FILTER, useUsagePageState } from './use-usage-page-state.ts'
 /** Direction A · Ledger Usage dashboard across all local & remote engines. */
 export function UsagePage() {
   const { locale, t } = useI18n()
+  const reduced = useReducedMotion() ?? false
   const state = useUsagePageState(locale)
 
   const engineOptions = useMemo<SelectOption<string>[]>(() => {
@@ -68,37 +68,14 @@ export function UsagePage() {
               <h1 className={styles.title}>
                 <TurningText text={t('nav.usage.title')} delayMs={15} />
               </h1>
-              <span
-                className={styles.syncMeta}
-                title={
-                  state.offlineHosts.length > 0
-                    ? state.offlineHosts
-                        .map((h) => `${h.host}: ${h.error ?? h.status}`)
-                        .join('\n')
-                    : undefined
-                }
-              >
-                <span
-                  className={
-                    state.offlineHosts.length > 0
-                      ? styles.syncDotWarn
-                      : styles.syncDotOk
-                  }
-                  aria-hidden="true"
-                />
-                <span>
-                  {formatRelativeSync(
-                    state.periodStats?.syncMeta.lastSyncMs ?? null,
-                    state.nowMs,
-                    t,
-                  )}
-                  {' · '}
-                  {t('nav.usage.hostCount', { count: state.totalHosts })}
-                  {state.offlineHosts.length > 0
-                    ? ` · ${t('nav.usage.hostOffline', { count: state.offlineHosts.length })}`
-                    : ''}
-                </span>
-              </span>
+              <UsageHostsStatus
+                lastSyncMs={state.periodStats?.syncMeta.lastSyncMs ?? null}
+                nowMs={state.nowMs}
+                scanning={Boolean(state.periodStats?.syncMeta.scanning)}
+                remoteHosts={state.remoteHosts}
+                totalHosts={state.totalHosts}
+                onRetrySync={() => void state.handleRefresh()}
+              />
             </div>
 
             <div className={styles.cluster}>
@@ -209,7 +186,17 @@ export function UsagePage() {
             <p className={styles.stateDesc}>{t('nav.usage.loading')}</p>
           </div>
         ) : state.isEmpty && !state.selectedDate ? (
-          <>
+          <motion.div
+            key="usage-empty"
+            className="flex flex-col gap-[18px] min-w-0"
+            initial={reduced ? false : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={
+              reduced
+                ? velaMotion.instant
+                : { duration: 0.16, ease: [...velaMotion.ease.out] }
+            }
+          >
             <div
               className={cn(styles.paperCard, styles.stateCard)}
               data-usage-empty="true"
@@ -247,9 +234,9 @@ export function UsagePage() {
                 onSelectDate={state.handleSelectDate}
               />
             ) : null}
-          </>
+          </motion.div>
         ) : state.activeStats && state.periodStats ? (
-          <>
+          <div className="flex flex-col gap-[18px] min-w-0">
             {state.isEmpty && state.selectedDate ? (
               <UsageDayInspector
                 open
@@ -297,7 +284,7 @@ export function UsagePage() {
             />
 
             <UsageModelTable rows={state.activeStats.byModel} />
-          </>
+          </div>
         ) : null}
       </div>
     </div>

@@ -16,10 +16,28 @@ export const styles = {
     'm-0 text-[20px] font-semibold tracking-[-0.025em] leading-[1.2] text-ink',
   syncMeta:
     'inline-flex items-center gap-[6px] text-[11.5px] text-subtle tabular-nums',
+  syncMetaBtn:
+    'inline-flex items-center gap-[6px] h-[24px] px-[8px] -ml-[4px] border-0 rounded-[var(--vela-radius-pill)] bg-transparent text-[11.5px] text-subtle tabular-nums cursor-default transition-[background-color,color] duration-[120ms] ease-standard hover:bg-fill-quiet hover:text-ink aria-expanded:bg-fill-quiet aria-expanded:text-ink',
   syncDotOk:
     'size-[6px] rounded-[var(--vela-radius-round)] bg-live-dot shadow-[0_0_0_2px_var(--vela-live-soft)] flex-none',
+  syncDotSyncing:
+    'vela-usage-dot-syncing size-[6px] rounded-[var(--vela-radius-round)] bg-teal shadow-[0_0_0_2px_var(--vela-live-soft)] flex-none',
+  syncDotTimeout:
+    'size-[6px] rounded-[var(--vela-radius-round)] bg-[var(--vela-usage-warning)] flex-none',
   syncDotWarn:
     'size-[6px] rounded-[var(--vela-radius-round)] bg-accent shadow-[0_0_0_2px_var(--vela-accent-soft)] flex-none',
+  hostRow:
+    'flex flex-col gap-[3px] px-[8px] py-[6px] rounded-[8px] bg-surface-subtle/60',
+  hostRowTop: 'flex items-center justify-between gap-[8px] min-w-0',
+  hostName:
+    'inline-flex items-center gap-[6px] text-[12px] font-medium text-ink min-w-0 truncate',
+  hostErr: 'text-[10.5px] text-subtle leading-[1.35] break-words pl-[12px]',
+  hostBadgeOk:
+    'text-[10px] font-semibold px-[5px] py-px rounded-[4px] bg-live-soft text-done flex-none',
+  hostBadgeWarn:
+    'text-[10px] font-semibold px-[5px] py-px rounded-[4px] bg-accent-soft text-accent-ink flex-none',
+  hostBadgeSync:
+    'text-[10px] font-semibold px-[5px] py-px rounded-[4px] bg-fill-quiet text-teal flex-none',
   controlsRow: 'flex items-center justify-between gap-[10px] flex-wrap min-w-0',
   cluster: 'flex items-center gap-[6px] flex-wrap min-w-0',
   filterSelect:

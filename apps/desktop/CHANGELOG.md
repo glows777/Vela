@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Remote Usage sync timeouts, hourly `Today` breakdown, and `velaMotion` UI polish**: switched remote 1-RTT SSH Usage scanning (`REMOTE_USAGE_PYTHON_SCRIPT` + `RemoteUsageSyncer` + `UsageService`) to newest-`mtime`-first, time-budgeted (`3s` remote budget, `15s` RPC timeout, `2,000` events / `4 MiB` per-file delta chunks) incremental batches with an automatic bounded background catch-up pump so multi-GB remote transcript histories populate `Today` / `7D` on the first batch without hitting OpenRPC timeouts; separated remote sync statuses honestly (`ok`, `syncing`, `timeout`, `offline`, `no_python`, `error`, plus herdr-core disconnect downgrade and removed-host pruning), triggered non-blocking cooldown-respecting remote sync when opening **Usage**, and added a clickable header sync-status pill with a portaled per-host inspector popover (`en` + `zh-Hans`, iOS `VelaProtocol` / `VelaUI` parity); added 24-hour local-timezone `byHour` buckets for single-day (`Today`) charts, clamped non-zero `-99.5%..-99.99%` period deltas to `-99%`, and fixed `UsageHeatmap` dropping `Jan` after a late-December week 0; and aligned **Usage** transitions with `velaMotion` (`<Collapsible>` Live Quotas strip, GPU `@starting-style` bar growth and geometry transitions, `Projects | Machines` tab transition + `layout="position"` row reordering, rotating Lucide sort arrow, `motion/react` `animate()` KPI ribbon, and snap-on-reveal / glide-while-visible chart tooltips). [#1315](https://github.com/glows777/Vela/issues/1315)
+
 ## [0.16.1] - 2026-12-28
 
 ### Added

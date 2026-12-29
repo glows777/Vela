@@ -9,6 +9,7 @@ public typealias UsageDailyEngineSlice = GeneratedProtocol.UsageDailyEngineSlice
 public typealias UsageEngine = GeneratedProtocol.UsageEngine
 public typealias UsageEngineBreakdown = GeneratedProtocol.UsageEngineBreakdown
 public typealias UsageFilterOptions = GeneratedProtocol.UsageFilterOptions
+public typealias UsageHourlyBucket = GeneratedProtocol.UsageHourlyBucket
 public typealias UsageMachineBreakdown = GeneratedProtocol.UsageMachineBreakdown
 public typealias UsageModelBreakdown = GeneratedProtocol.UsageModelBreakdown
 public typealias UsagePeriod = GeneratedProtocol.UsagePeriod
@@ -63,6 +64,10 @@ extension UsageEngine: CaseIterable, Identifiable {
 
 extension UsageDailyBucket: Identifiable {
     public var id: String { date }
+}
+
+extension UsageHourlyBucket: Identifiable {
+    public var id: Int { hour }
 }
 
 extension UsageActivityDay: Identifiable {

@@ -203,6 +203,52 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
           }
         })
 
+        const byHour =
+          period === 'day'
+            ? Array.from({ length: 24 }, (_, hour) => {
+                const active = hour === 9
+                const hTok = active ? totalTokens : 0
+                return {
+                  hour,
+                  inputTokens: active ? Math.round(1_200_000 * scale) : 0,
+                  outputTokens: active ? Math.round(310_000 * scale) : 0,
+                  cacheReadTokens: active ? Math.round(12_300_000 * scale) : 0,
+                  cacheWriteTokens: active ? Math.round(390_000 * scale) : 0,
+                  reasoningTokens: 0,
+                  totalTokens: hTok,
+                  cacheHitRate: active ? 0.885 : 0,
+                  turns: active ? Math.round(380 * scale) : 0,
+                  costUsd: active ? totalCost : 0,
+                  pricedTurns: active ? 200 : 0,
+                  includedTurns: active && codexIncluded ? 140 : 0,
+                  unknownTurns: active ? 40 : 0,
+                  costStatus: 'priced' as const,
+                  byEngine: active
+                    ? {
+                        claude: {
+                          inputTokens: Math.round(600_000 * scale),
+                          outputTokens: Math.round(160_000 * scale),
+                          cacheReadTokens: Math.round(6_200_000 * scale),
+                          cacheWriteTokens: Math.round(390_000 * scale),
+                          tokens: Math.round(7_100_000 * scale),
+                          turns: Math.round(180 * scale),
+                          costUsd: claudeCost,
+                        },
+                        codex: {
+                          inputTokens: Math.round(420_000 * scale),
+                          outputTokens: Math.round(100_000 * scale),
+                          cacheReadTokens: Math.round(4_600_000 * scale),
+                          cacheWriteTokens: 0,
+                          tokens: Math.round(5_120_000 * scale),
+                          turns: Math.round(140 * scale),
+                          costUsd: codexCost,
+                        },
+                      }
+                    : {},
+                }
+              })
+            : undefined
+
         return {
           period,
           startDate: '2026-12-15',
@@ -228,6 +274,7 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
             hostCount: 2,
           },
           byDate,
+          ...(byHour ? { byHour } : {}),
           activityData,
           byEngine: [
             {
@@ -696,11 +743,43 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       await sidebarUsageBtn.locator('[data-nav-pill="true"]').count(),
     ).toBe(1)
 
-    // 2. Verify Live Quotas strip (3 cards + severity levels), KPI Ribbon, 3-state cost & aux pill.
+    // 2. Verify Live Quotas strip inside <Collapsible> (3 cards + severity levels), hosts status popover, KPI Ribbon, 3-state cost & aux pill.
+    expect(
+      await page
+        .locator(
+          '.vela-collapsible[data-open="true"] [data-usage-quotas="true"]',
+        )
+        .count(),
+    ).toBe(1)
     expect(await page.locator('[data-usage-quota-card]').count()).toBe(3)
     expect(
       await page.locator('[data-quota-severity="crit"]').count(),
     ).toBeGreaterThanOrEqual(2)
+
+    await page.locator('[data-usage-hosts-trigger="true"]').click()
+    await page
+      .locator('[data-usage-hosts-popover="true"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page
+        .locator('[data-usage-host-row="dev-linux-01"][data-host-status="ok"]')
+        .count(),
+    ).toBe(1)
+    await page.keyboard.press('Escape')
+    await page
+      .locator('[data-usage-hosts-popover="true"]')
+      .waitFor({ state: 'detached' })
+
+    // Verify CSS cascade preserves Usage bar geometry & growth transitions over `.vela-iui-chart-bar`.
+    const barTransitionProps = await page.evaluate(() => {
+      const seg = document.querySelector('.vela-usage-bar-seg')
+      return seg ? getComputedStyle(seg).transitionProperty : ''
+    })
+    expect(barTransitionProps).toContain('transform')
+    expect(barTransitionProps).toContain('opacity')
+    expect(barTransitionProps).toContain('x')
+    expect(barTransitionProps).toContain('width')
+    expect(barTransitionProps).toContain('height')
     expect(
       await page.locator('[data-kpi-value="tokens"]').textContent(),
     ).toContain('14.20M')
@@ -1016,6 +1095,43 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       const calls = window.__usageE2e?.statsCalls ?? []
       return calls[calls.length - 1]?.period === 'day'
     })
+    await page
+      .locator('[data-usage-day-bar="hour-00"]')
+      .waitFor({ state: 'visible' })
+    expect(await page.locator('[data-usage-day-bar^="hour-"]').count()).toBe(24)
+    const hour9Box = await page
+      .locator('[data-usage-day-bar="hour-09"]')
+      .boundingBox()
+    const hour10Box = await page
+      .locator('[data-usage-day-bar="hour-10"]')
+      .boundingBox()
+    expect(hour9Box).not.toBeNull()
+    expect(hour10Box).not.toBeNull()
+    await page.mouse.move(
+      hour9Box!.x + hour9Box!.width / 2,
+      hour9Box!.y + hour9Box!.height / 2,
+    )
+    const hourlyTip = page.locator(
+      '[data-usage-daily-chart="true"] [data-usage-tooltip="true"]',
+    )
+    await page
+      .locator(
+        '[data-usage-daily-chart="true"] [data-usage-tooltip="true"][data-visible="true"]',
+      )
+      .waitFor({ state: 'visible' })
+    expect(await hourlyTip.getAttribute('data-snap')).toBe('true')
+    await page.mouse.move(
+      hour10Box!.x + hour10Box!.width / 2,
+      hour10Box!.y + hour10Box!.height / 2,
+    )
+    await page.waitForFunction(
+      () =>
+        !document
+          .querySelector(
+            '[data-usage-daily-chart="true"] [data-usage-tooltip="true"]',
+          )
+          ?.hasAttribute('data-snap'),
+    )
     const weekShortcut =
       process.platform === 'darwin'
         ? 'Meta+Shift+Digit2'
@@ -1085,8 +1201,10 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
           ?.getAttribute('data-state') === 'done',
     )
     const refreshMeta = await page.evaluate(() => {
+      const calls = window.__usageE2e?.refreshCalls ?? []
       return {
-        refresh: window.__usageE2e?.refreshCalls[0],
+        mountRefresh: calls[0],
+        manualRefresh: calls[calls.length - 1],
         forcedQuota: window.__usageE2e?.quotaCalls.some(
           (q) => q.force === true,
         ),
@@ -1098,7 +1216,11 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
         )?.value,
       }
     })
-    expect(refreshMeta.refresh).toEqual({
+    expect(refreshMeta.mountRefresh).toEqual({
+      includeRemote: true,
+      forceRemote: false,
+    })
+    expect(refreshMeta.manualRefresh).toEqual({
       includeRemote: true,
       forceRemote: true,
     })
