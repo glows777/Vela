@@ -1,0 +1,450 @@
+/**
+ * Pure domain types, Wake coalescing, Follow-up Wake scheduling formulas, and
+ * Wake message packet builders for `ProjectWakeScheduler`.
+ */
+
+import { randomUUID } from 'node:crypto'
+import type {
+  ProjectAttachedOutput,
+  ProjectMessage,
+} from '../../shared/projects.ts'
+import {
+  formatWakeContextHeader,
+  PROJECT_PRESENCE_ACTIVE_WINDOW_MS,
+  type ProjectPresenceSnapshot,
+  ProjectPresenceTracker,
+  type ProjectUserPresenceState,
+  type ProjectWakeReason,
+} from './presence.ts'
+
+export const UNCLOSED_TURN_NUDGE_TEXT =
+  'Your previous wake turn ended without calling post_message(last_message=true) or no_reply_needed. Conclude this turn explicitly.'
+
+export const DEFAULT_TIME_LIMIT_WAKE_MS = 10 * 60_000
+export const DEFAULT_QUIET_WAKE_MS = PROJECT_PRESENCE_ACTIVE_WINDOW_MS
+export const DEFAULT_QUIET_DRAFT_POLL_MS = 5_000
+export const DEFAULT_CATCH_UP_WAKE_MS = 30 * 60_000
+export const DEFAULT_MAX_UNCLOSED_TURN_NUDGES = 2
+
+export const COORDINATOR_TARGET: ProjectWakeTarget = { role: 'coordinator' }
+
+export type WakeTimerHandle = ReturnType<typeof setTimeout>
+
+export type WakeTimerDriver = {
+  setTimeout(fn: () => void, delayMs: number): WakeTimerHandle
+  clearTimeout(handle: WakeTimerHandle): void
+}
+
+const DEFAULT_WAKE_TIMER_DRIVER: WakeTimerDriver = {
+  setTimeout(fn, delayMs) {
+    const handle = setTimeout(fn, delayMs)
+    handle.unref?.()
+    return handle
+  },
+  clearTimeout(handle) {
+    clearTimeout(handle)
+  },
+}
+
+export type ProjectWakeTarget =
+  | { role: 'coordinator' }
+  | { role: 'thread'; threadId: string }
+
+export type ProjectNoReplyReason =
+  | 'nothing_to_add'
+  | 'not_for_me'
+  | 'asked_to_be_quiet'
+  | 'holding_updates'
+
+export type FollowUpWakeReason =
+  | 'time_limit_wake'
+  | 'quiet_wake'
+  | 'catch_up_wake'
+
+export type ProjectTurnCloseEvent =
+  | {
+      kind: 'post_message'
+      target: 'channel' | string
+      lastMessage?: boolean
+      notify?: boolean
+      messageId?: string
+    }
+  | {
+      kind: 'no_reply_needed'
+      reason: ProjectNoReplyReason
+    }
+
+export type QueuedWakeItem = {
+  reason: ProjectWakeReason
+  timestamp: number
+  messageId?: string
+  threadId?: string
+  threadTitle?: string
+  content?: string
+  quotedMessageId?: string
+  quotedMessage?: ProjectMessage['quotedMessage']
+  attachedOutputs?: ProjectAttachedOutput[]
+  eventKind?: string
+  details?: Record<string, unknown>
+  absorbedHeldSinceMs?: number | null
+  absorbedHeldUpdateCount?: number
+}
+
+export type ProjectWakePacket = {
+  wakeId: string
+  projectSlug: string
+  target: ProjectWakeTarget
+  reason: ProjectWakeReason
+  sentAt: number
+  presence: ProjectPresenceSnapshot
+  items: readonly QueuedWakeItem[]
+  /** Full Wake user-turn text containing dynamic presence header + event payload(s). */
+  text: string
+  nudgeAttempt?: number
+  heldSinceMs?: number | null
+  heldUpdateCount?: number
+}
+
+export type UnrecoverableTurnFailure = {
+  projectSlug: string
+  target: ProjectWakeTarget
+  wakeId: string
+  reason: ProjectWakeReason
+  nudgeCount: number
+  failedAt: number
+}
+
+export type SessionIdleGuardResult =
+  | { action: 'noop' }
+  | { action: 'nudged'; wakeId: string; attempt: number }
+  | { action: 'failed'; failure: UnrecoverableTurnFailure }
+
+export type ProjectWakeSchedulerOptions = {
+  presenceTracker?: ProjectPresenceTracker
+  deliverWake: (packet: ProjectWakePacket) => Promise<void> | void
+  onUnrecoverableTurnFailure?: (
+    failure: UnrecoverableTurnFailure,
+  ) => Promise<void> | void
+  onError?: (error: Error, context?: { projectSlug?: string }) => void
+  timeLimitMs?: number
+  quietWindowMs?: number
+  quietDraftPollMs?: number
+  catchUpMs?: number
+  maxUnclosedTurnNudges?: number
+  now?: () => number
+  timers?: WakeTimerDriver
+  idGenerator?: () => string
+}
+
+export type EnqueueUserMessageWakeInput = {
+  projectSlug: string
+  target: ProjectWakeTarget
+  messageId: string
+  timestamp?: number
+  content: string
+  quotedMessageId?: string
+}
+
+export type EnqueueThreadMessageWakeInput = {
+  projectSlug: string
+  threadId: string
+  threadTitle?: string
+  messageId: string
+  timestamp?: number
+  content: string
+  attachedOutputs?: ProjectAttachedOutput[]
+}
+
+export type EnqueueRelayWakeInput = {
+  projectSlug: string
+  threadId: string
+  messageId: string
+  timestamp?: number
+  content: string
+  quotedMessageId?: string
+  quotedMessage?: ProjectMessage['quotedMessage']
+  attachedOutputs?: ProjectAttachedOutput[]
+}
+
+export type EnqueueEventWakeInput = {
+  projectSlug: string
+  threadId: string
+  eventKind: string
+  summary: string
+  timestamp?: number
+  details?: Record<string, unknown>
+}
+
+export type ActiveWakeState = {
+  wakeId: string
+  reason: ProjectWakeReason
+  sentAt: number
+  turnClosed: boolean
+  nudgeCount: number
+  items: QueuedWakeItem[]
+}
+
+export type SessionWakeSlot = {
+  projectSlug: string
+  target: ProjectWakeTarget
+  inFlight: ActiveWakeState | null
+  pending: QueuedWakeItem[]
+  draining: boolean
+}
+
+export type ProjectHoldState = {
+  heldSince: number
+  heldUpdateCount: number
+  lastTimeLimitWakeAt: number | null
+  lastCatchUpWakeAt: number | null
+  timers: Partial<Record<FollowUpWakeReason, WakeTimerHandle>>
+}
+
+export type ResolvedWakeSchedulerConfig = {
+  presence: ProjectPresenceTracker
+  deliverWake: ProjectWakeSchedulerOptions['deliverWake']
+  onUnrecoverableTurnFailure?: ProjectWakeSchedulerOptions['onUnrecoverableTurnFailure']
+  onError?: ProjectWakeSchedulerOptions['onError']
+  timeLimitMs: number
+  quietWindowMs: number
+  quietDraftPollMs: number
+  catchUpMs: number
+  maxUnclosedTurnNudges: number
+  now: () => number
+  timers: WakeTimerDriver
+  idGenerator: () => string
+}
+
+export function resolveWakeSchedulerConfig(
+  options: ProjectWakeSchedulerOptions,
+): ResolvedWakeSchedulerConfig {
+  return {
+    presence: options.presenceTracker ?? new ProjectPresenceTracker(),
+    deliverWake: options.deliverWake,
+    onUnrecoverableTurnFailure: options.onUnrecoverableTurnFailure,
+    onError: options.onError,
+    timeLimitMs: Math.max(1, options.timeLimitMs ?? DEFAULT_TIME_LIMIT_WAKE_MS),
+    quietWindowMs: Math.max(1, options.quietWindowMs ?? DEFAULT_QUIET_WAKE_MS),
+    quietDraftPollMs: Math.max(
+      1,
+      options.quietDraftPollMs ?? DEFAULT_QUIET_DRAFT_POLL_MS,
+    ),
+    catchUpMs: Math.max(1, options.catchUpMs ?? DEFAULT_CATCH_UP_WAKE_MS),
+    maxUnclosedTurnNudges: Math.max(
+      0,
+      options.maxUnclosedTurnNudges ?? DEFAULT_MAX_UNCLOSED_TURN_NUDGES,
+    ),
+    now: options.now ?? Date.now,
+    timers: options.timers ?? DEFAULT_WAKE_TIMER_DRIVER,
+    idGenerator:
+      options.idGenerator ??
+      (() => randomUUID().replaceAll('-', '').slice(0, 12)),
+  }
+}
+
+const WAKE_REASON_PRIORITY: Readonly<Record<ProjectWakeReason, number>> = {
+  turn_unclosed_nudge: 100,
+  user_message: 90,
+  relay: 80,
+  event: 75,
+  thread_message: 70,
+  catch_up_wake: 40,
+  quiet_wake: 30,
+  time_limit_wake: 20,
+}
+
+export function isFollowUpWakeReason(reason: ProjectWakeReason): boolean {
+  return (
+    reason === 'time_limit_wake' ||
+    reason === 'quiet_wake' ||
+    reason === 'catch_up_wake'
+  )
+}
+
+export function sessionSlotKey(
+  projectSlug: string,
+  target: ProjectWakeTarget,
+): string {
+  return target.role === 'coordinator'
+    ? `${projectSlug}::coordinator`
+    : `${projectSlug}::thread:${target.threadId}`
+}
+
+export function pickPrimaryWakeReason(
+  items: readonly QueuedWakeItem[],
+): ProjectWakeReason {
+  let best = items[0]!.reason
+  let bestScore = WAKE_REASON_PRIORITY[best]
+  for (let i = 1; i < items.length; i++) {
+    const candidate = items[i]!.reason
+    const score = WAKE_REASON_PRIORITY[candidate]
+    if (score > bestScore) {
+      best = candidate
+      bestScore = score
+    }
+  }
+  return best
+}
+
+/** Decides whether a fired follow-up timer should wake Coordinator or re-arm under current presence. */
+export function shouldFireFollowUpTimer(
+  reason: FollowUpWakeReason,
+  presenceState: ProjectUserPresenceState,
+): boolean {
+  if (reason === 'quiet_wake' || reason === 'time_limit_wake') {
+    return presenceState === 'present'
+  }
+  return presenceState !== 'active_conversation'
+}
+
+/** Computes which Follow-up Wake timers and delays to arm for a held project under current presence. */
+export function computeFollowUpTimerPlan(input: {
+  snapshot: ProjectPresenceSnapshot
+  nowMs: number
+  heldSince: number
+  lastTimeLimitWakeAt: number | null
+  lastCatchUpWakeAt: number | null
+  timeLimitMs: number
+  quietWindowMs: number
+  quietDraftPollMs: number
+  catchUpMs: number
+}): Array<{ reason: FollowUpWakeReason; delayMs: number }> {
+  const { snapshot, nowMs } = input
+  if (snapshot.state === 'active_conversation') {
+    const quietDelay = snapshot.hasMainDraft
+      ? input.quietDraftPollMs
+      : snapshot.lastHumanChannelMessageAt === null
+        ? 1
+        : Math.max(
+            1,
+            input.quietWindowMs - (nowMs - snapshot.lastHumanChannelMessageAt),
+          )
+    // Quiet Wake already fires as soon as active_conversation ends; arming
+    // time_limit_wake concurrently would busy-spin once >= timeLimitMs elapses.
+    return [{ reason: 'quiet_wake', delayMs: quietDelay }]
+  }
+  if (snapshot.state === 'present') {
+    const timeLimitDelay = Math.max(
+      1,
+      (input.lastTimeLimitWakeAt ?? input.heldSince) +
+        input.timeLimitMs -
+        nowMs,
+    )
+    return [{ reason: 'time_limit_wake', delayMs: timeLimitDelay }]
+  }
+  const catchUpDelay = Math.max(
+    1,
+    (input.lastCatchUpWakeAt ?? input.heldSince) + input.catchUpMs - nowMs,
+  )
+  return [{ reason: 'catch_up_wake', delayMs: catchUpDelay }]
+}
+
+function formatWakeItemBlock(item: QueuedWakeItem): string {
+  const meta: string[] = [
+    `type=${item.reason}`,
+    `time=${new Date(item.timestamp).toISOString()}`,
+  ]
+  if (item.messageId) meta.push(`message_id=${item.messageId}`)
+  if (item.threadId) meta.push(`thread_id=${item.threadId}`)
+  if (item.threadTitle) {
+    meta.push(`thread_title=${JSON.stringify(item.threadTitle)}`)
+  }
+  if (item.eventKind) meta.push(`event=${item.eventKind}`)
+
+  const lines = [`--- Event (${meta.join(', ')}) ---`]
+  if (item.quotedMessage) {
+    lines.push(
+      `quoted_message (id=${item.quotedMessage.id}, author=${item.quotedMessage.authorKind}, timestamp=${new Date(item.quotedMessage.timestamp).toISOString()}):`,
+      item.quotedMessage.content,
+    )
+  } else if (item.quotedMessageId) {
+    lines.push(`quoted_message_id: ${item.quotedMessageId}`)
+  }
+  if (item.content?.trim()) lines.push(item.content.trim())
+  if (item.attachedOutputs?.length) {
+    lines.push(
+      'attached_outputs:',
+      ...item.attachedOutputs.map(
+        (out) =>
+          `  - [${out.kind}] ${out.label}: ${out.pathOrUrl}${out.description ? ` (${out.description})` : ''}`,
+      ),
+    )
+  }
+  if (item.details && Object.keys(item.details).length > 0) {
+    lines.push(`details: ${JSON.stringify(item.details)}`)
+  }
+  return lines.join('\n')
+}
+
+function followUpPromptLine(reason: ProjectWakeReason): string | null {
+  switch (reason) {
+    case 'time_limit_wake':
+      return 'Follow-up wake (Time Limit): updates have been held for at least 10 minutes. Review held updates and either post_message(target="channel") or call no_reply_needed.'
+    case 'quiet_wake':
+      return 'Follow-up wake (Quiet): the main conversation has been quiet for at least 60 seconds with no active draft. Review held updates and either post_message(target="channel") or call no_reply_needed.'
+    case 'catch_up_wake':
+      return 'Follow-up wake (Catch-up): deliver a concise catch-up summary of accumulated held updates via post_message(target="channel"), or call no_reply_needed if nothing warrants reporting.'
+    default:
+      return null
+  }
+}
+
+export function buildWakePacket(input: {
+  wakeId: string
+  projectSlug: string
+  target: ProjectWakeTarget
+  reason: ProjectWakeReason
+  nowMs: number
+  presence: ProjectPresenceSnapshot
+  items: readonly QueuedWakeItem[]
+  heldSinceMs?: number | null
+  heldUpdateCount?: number
+  nudgeAttempt?: number
+  maxNudges?: number
+}): ProjectWakePacket {
+  const header = formatWakeContextHeader(input.presence, input.reason, {
+    nowMs: input.nowMs,
+    heldSinceMs: input.heldSinceMs,
+    heldUpdateCount: input.heldUpdateCount,
+  })
+  let text: string
+  if (input.reason === 'turn_unclosed_nudge') {
+    const suffix =
+      input.nudgeAttempt !== undefined && input.maxNudges !== undefined
+        ? ` (reminder ${input.nudgeAttempt}/${input.maxNudges})`
+        : ''
+    text = `${header}\n\n${UNCLOSED_TURN_NUDGE_TEXT}${suffix}`
+  } else {
+    const sections = [header]
+    const followUp = followUpPromptLine(input.reason)
+    if (followUp) sections.push(followUp)
+    const blocks = input.items
+      .filter(
+        (it) =>
+          Boolean(it.content?.trim()) ||
+          Boolean(it.messageId) ||
+          Boolean(it.eventKind) ||
+          Boolean(it.attachedOutputs?.length),
+      )
+      .map(formatWakeItemBlock)
+    if (blocks.length > 0) sections.push(blocks.join('\n\n'))
+    text = sections.join('\n\n')
+  }
+  return {
+    wakeId: input.wakeId,
+    projectSlug: input.projectSlug,
+    target: input.target,
+    reason: input.reason,
+    sentAt: input.nowMs,
+    presence: input.presence,
+    items: input.items,
+    text,
+    ...(input.nudgeAttempt !== undefined
+      ? { nudgeAttempt: input.nudgeAttempt }
+      : {}),
+    ...(input.heldSinceMs != null ? { heldSinceMs: input.heldSinceMs } : {}),
+    ...(input.heldUpdateCount !== undefined
+      ? { heldUpdateCount: input.heldUpdateCount }
+      : {}),
+  }
+}
