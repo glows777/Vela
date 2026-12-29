@@ -43,6 +43,7 @@ import {
   isZstdTranscriptPath,
   MAX_ZSTD_COMPRESSED_BYTES,
   MAX_ZSTD_DECOMPRESSED_BYTES,
+  REMOTE_MAX_ZSTD_COMPRESSED_BYTES,
   REMOTE_READ_ZSTD_SCRIPT,
   readLocalZstdTranscriptLines,
   readRemoteZstdTranscriptLines,
@@ -707,6 +708,83 @@ describe('Codex .jsonl.zst discovery, preview, pagination, and security caps', (
       }),
     ).rejects.toThrow(/maximum decompressed size/i)
   })
+
+  test('readRemoteZstdTranscriptLines passes ~6 MiB remote cap and rejects truncated, timed-out, and invalid base64 responses', async () => {
+    const capturedArgvs: string[][] = []
+    const makeMockIO = (res: {
+      code: number | null
+      stdout: string
+      stderr: string
+      timedOut?: boolean
+      truncated?: boolean
+    }): TranscriptIO => ({
+      homeDir: '/local/home',
+      isLocal: (on) => on === null,
+      readLines: async () => {
+        throw new Error('unexpected readLines')
+      },
+      readLocalFile: async () => null,
+      exec: async ({ argv }) => {
+        capturedArgvs.push(argv)
+        return res
+      },
+    })
+
+    const targetPath = '.codex/sessions/2026/12/05/rollout-test.jsonl.zst'
+    await expect(
+      readRemoteZstdTranscriptLines({
+        on: 'gpu-box',
+        path: targetPath,
+        io: makeMockIO({
+          code: 0,
+          stdout: '',
+          stderr: '',
+          truncated: true,
+        }),
+      }),
+    ).rejects.toThrow(/transfer output limit/i)
+
+    expect(capturedArgvs[0]?.[3]).toBe(targetPath)
+    expect(capturedArgvs[0]?.[4]).toBe(String(REMOTE_MAX_ZSTD_COMPRESSED_BYTES))
+    expect(REMOTE_MAX_ZSTD_COMPRESSED_BYTES).toBe(6 * 1024 * 1024 - 4096)
+
+    await expect(
+      readRemoteZstdTranscriptLines({
+        on: 'gpu-box',
+        path: targetPath,
+        io: makeMockIO({
+          code: null,
+          stdout: '',
+          stderr: '',
+          timedOut: true,
+        }),
+      }),
+    ).rejects.toThrow(/timed out/i)
+
+    await expect(
+      readRemoteZstdTranscriptLines({
+        on: 'gpu-box',
+        path: targetPath,
+        io: makeMockIO({
+          code: 0,
+          stdout: 'not!valid@base64\n',
+          stderr: '',
+        }),
+      }),
+    ).rejects.toThrow(/invalid base64/i)
+
+    await expect(
+      readRemoteZstdTranscriptLines({
+        on: 'gpu-box',
+        path: targetPath,
+        io: makeMockIO({
+          code: 2,
+          stdout: '',
+          stderr: 'TOO_LARGE:9000000\n',
+        }),
+      }),
+    ).rejects.toThrow(/maximum remote compressed size/i)
+  })
 })
 
 describe('Pi <skill ...>...</skill> title cleanup (local + real python3 remote)', () => {
@@ -916,5 +994,121 @@ describe('Pi <skill ...>...</skill> title cleanup (local + real python3 remote)'
       remoteRes.sessions.map((s) => [s.sessionId, s.title]),
     )
     expect(remoteTitles).toEqual(localTitles)
+  })
+
+  test('Pi <skill> parser stays linear O(N) on 64 KiB adversarial inputs and extracts /skill:<name> when truncated before >', async () => {
+    const spacesOnly = `<skill${' '.repeat(64_000)}`
+    const spacesAndBody = `<skill${' '.repeat(30_000)}>${'a'.repeat(30_000)}`
+    const truncatedBeforeGt =
+      '<skill name="foo" location="/Users/alice/.pi/agent/skills/foo/SKILL.md'
+
+    const tsStart = performance.now()
+    expect(cleanPiUserPromptTitle(spacesOnly)).toEqual({})
+    expect(cleanPiUserPromptTitle(spacesAndBody)).toEqual({})
+    expect(cleanPiUserPromptTitle(truncatedBeforeGt)).toEqual({
+      skillFallback: '/skill:foo',
+    })
+    expect(performance.now() - tsStart).toBeLessThan(200)
+
+    // Exercise the same adversarial payloads through real python3 REMOTE_PAST_SESSIONS_PYTHON_SCRIPT.
+    const root = makeTempDir('vela-pi-redos-')
+    const homeDir = join(root, 'home')
+    const wsPath = '/srv/repos/pi-redos'
+    const nowMs = Date.UTC(2026, 11, 29, 8, 0, 0)
+    const piDir = join(homeDir, '.pi', 'agent', 'sessions', encodePiCwd(wsPath))
+    mkdirSync(piDir, { recursive: true })
+
+    const writePi = (id: string, lines: unknown[], offsetSec: number) => {
+      const filePath = join(piDir, `2026-12-29T07-00-00_${id}.jsonl`)
+      writeFileSync(
+        filePath,
+        `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`,
+        'utf8',
+      )
+      const sec = (nowMs - offsetSec * 1000) / 1000
+      utimesSync(filePath, sec, sec)
+    }
+
+    const idAdversarial1 = '88888888-8888-4888-8888-888888888801'
+    const idAdversarial2 = '88888888-8888-4888-8888-888888888802'
+    const idTruncatedGt = '88888888-8888-4888-8888-888888888803'
+
+    // Keep JSON lines slightly below the 64 KiB head window so json.loads succeeds
+    // and exercises clean_pi_user_prompt directly on ~60 KiB payloads.
+    writePi(
+      idAdversarial1,
+      [
+        { type: 'session', id: idAdversarial1, cwd: wsPath },
+        {
+          type: 'message',
+          message: { role: 'user', content: `<skill${' '.repeat(60_000)}` },
+        },
+      ],
+      10,
+    )
+    writePi(
+      idAdversarial2,
+      [
+        { type: 'session', id: idAdversarial2, cwd: wsPath },
+        {
+          type: 'message',
+          message: {
+            role: 'user',
+            content: `<skill${' '.repeat(30_000)}>${'a'.repeat(30_000)}`,
+          },
+        },
+      ],
+      20,
+    )
+    writePi(
+      idTruncatedGt,
+      [
+        { type: 'session', id: idTruncatedGt, cwd: wsPath },
+        {
+          type: 'message',
+          message: { role: 'user', content: truncatedBeforeGt },
+        },
+      ],
+      30,
+    )
+
+    const localRes = discoverLocalPastSessions({
+      workspaces: [{ cwd: wsPath, machine: null }],
+      homeDir,
+      nowMs,
+    })
+    expect(localRes.sessions.map((s) => [s.sessionId, s.title])).toEqual([
+      [idTruncatedGt, '/skill:foo'],
+    ])
+
+    const scanner = new RemotePastSessionsScanner({
+      homeDir: join(root, 'local-home'),
+      now: () => nowMs,
+      machineExec: async (opts) => {
+        const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
+          input: typeof opts.input === 'string' ? opts.input : '',
+          encoding: 'utf8',
+          env: { ...process.env, HOME: homeDir },
+        })
+        return {
+          stdout: proc.stdout ?? '',
+          stderr: proc.stderr ?? '',
+          code: proc.status ?? 1,
+          timed_out: false,
+          truncated: false,
+        }
+      },
+    })
+
+    const pyStart = performance.now()
+    const remoteRes = await scanner.discoverAll(
+      new Map([['pi-redos-box', [{ cwd: wsPath, machine: 'pi-redos-box' }]]]),
+      new Set(['pi-redos-box']),
+    )
+    expect(performance.now() - pyStart).toBeLessThan(2_000)
+    expect(remoteRes.hadErrors).toBe(false)
+    expect(remoteRes.sessions.map((s) => [s.sessionId, s.title])).toEqual([
+      [idTruncatedGt, '/skill:foo'],
+    ])
   })
 })

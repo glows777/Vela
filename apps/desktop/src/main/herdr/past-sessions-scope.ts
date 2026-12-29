@@ -621,8 +621,8 @@ export function parsePiPastHead(
     } else if (rec.type === 'message') {
       const msg = asRecord(rec.message)
       if (msg?.role === 'user') {
-        const rawText = extractTextContent(msg.content).trim()
-        if (rawText) {
+        const rawText = extractTextContent(msg.content)
+        if (rawText.trim()) {
           hasUserPrompt = true
           if (!firstUserPrompt) {
             const cleaned = cleanPiUserPromptTitle(rawText)

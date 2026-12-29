@@ -415,7 +415,7 @@ export function createTranscriptTailReader(input: {
 
   return {
     async open(): Promise<ParsedTranscript> {
-      assertPathAllowed()
+      const safePath = assertPathAllowed()
       resetPagingState()
       const myResetGen = resetGen
       clearLineStore()
@@ -426,7 +426,6 @@ export function createTranscriptTailReader(input: {
 
       const run = (async (): Promise<ParsedTranscript> => {
         if (isZstd) {
-          const safePath = assertPathAllowed()
           let lines: IndexedLine[] | null
           let identity: ZstdFileIdentity | null = null
           if (io.isLocal(on)) {

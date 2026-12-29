@@ -75,9 +75,10 @@ export function piIdFromPath(filePath: string): string | null {
 }
 
 const MAX_PI_TITLE_CHARS = 120
-const PI_LEADING_SKILL_BLOCK_RE = /^\s*<skill\s+([^>]*)>[\s\S]*?<\/skill>\s*/
-const PI_UNCLOSED_SKILL_OPEN_RE = /^\s*<skill\s+([^>]*)>[\s\S]*$/
-const PI_SKILL_NAME_ATTR_RE = /\bname=(?:"([^"]+)"|'([^']+)')/
+const PI_SKILL_OPEN = '<skill'
+const PI_SKILL_CLOSE = '</skill>'
+const PI_WHITESPACE_CHAR_RE = /^\s/
+const PI_SKILL_NAME_ATTR_RE = /\bname=(?:"([^"\s<>]+)"|'([^'\s<>]+)')/
 
 function extractPiSkillName(attrs: string): string | undefined {
   const match = PI_SKILL_NAME_ATTR_RE.exec(attrs)
@@ -94,9 +95,9 @@ function summarizePiHeadTitle(text: string): string | undefined {
 }
 
 /**
- * Strips leading Pi `<skill ...>...</skill>` XML wrappers from a user prompt.
- * Returns trailing user text as `prompt`, or `/skill:<name>` as `skillFallback`
- * when a turn consists solely of a skill wrapper.
+ * Strips leading Pi `<skill ...>...</skill>` XML wrappers from a user prompt
+ * in linear O(N) time. Returns trailing user text as `prompt`, or `/skill:<name>`
+ * as `skillFallback` when a turn consists solely of a skill wrapper.
  */
 export function cleanPiUserPromptTitle(text: string): {
   prompt?: string
@@ -105,19 +106,31 @@ export function cleanPiUserPromptTitle(text: string): {
   let rest = text
   let firstSkillName: string | undefined
   while (true) {
-    const match = PI_LEADING_SKILL_BLOCK_RE.exec(rest)
-    if (!match) break
-    if (!firstSkillName) {
-      firstSkillName = extractPiSkillName(match[1] ?? '')
+    rest = rest.trimStart()
+    if (
+      !rest.startsWith(PI_SKILL_OPEN) ||
+      rest.length <= PI_SKILL_OPEN.length ||
+      !PI_WHITESPACE_CHAR_RE.test(rest.charAt(PI_SKILL_OPEN.length))
+    ) {
+      break
     }
-    rest = rest.slice(match[0].length)
-  }
-  const unclosed = PI_UNCLOSED_SKILL_OPEN_RE.exec(rest)
-  if (unclosed) {
-    if (!firstSkillName) {
-      firstSkillName = extractPiSkillName(unclosed[1] ?? '')
+    const gt = rest.indexOf('>', PI_SKILL_OPEN.length)
+    if (gt < 0) {
+      if (!firstSkillName) {
+        firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length))
+      }
+      rest = ''
+      break
     }
-    rest = ''
+    if (!firstSkillName) {
+      firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length, gt))
+    }
+    const closeIdx = rest.indexOf(PI_SKILL_CLOSE, gt + 1)
+    if (closeIdx < 0) {
+      rest = ''
+      break
+    }
+    rest = rest.slice(closeIdx + PI_SKILL_CLOSE.length)
   }
   const prompt = rest.trim()
   if (prompt) return { prompt }

@@ -31,9 +31,7 @@ CUT_TEXT_RE = re.compile(r'"text"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u20
 CUT_CWD_RE = re.compile(r'"cwd"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u2029])*")')
 CODEX_DB_RE = re.compile(r"^state_(\\d+)\\.sqlite$")
 FRAC_SEC_RE = re.compile(r"\\.(\\d+)")
-PI_SKILL_BLOCK_RE = re.compile(r"^\\s*<skill\\s+([^>]*)>[\\s\\S]*?</skill>\\s*")
-PI_SKILL_UNCLOSED_RE = re.compile(r"^\\s*<skill\\s+([^>]*)>[\\s\\S]*$")
-PI_SKILL_NAME_RE = re.compile(r'\\bname=(?:"([^"]+)"|\\'([^\\']+)\\')')
+PI_SKILL_NAME_RE = re.compile(r'\\bname=(?:"([^"\\s<>]+)"|\\'([^\\'\\s<>]+)\\')')
 
 def norm_path(p):
   p = os.path.normpath(p)
@@ -311,21 +309,26 @@ def clean_pi_user_prompt(text):
   rest = text
   first_skill = ""
   while True:
-    m = PI_SKILL_BLOCK_RE.match(rest)
-    if not m:
+    rest = rest.lstrip()
+    if not rest.startswith("<skill") or len(rest) <= 6 or not rest[6].isspace():
+      break
+    gt = rest.find(">", 6)
+    if gt < 0:
+      if not first_skill:
+        nm = PI_SKILL_NAME_RE.search(rest[6:])
+        if nm:
+          first_skill = (nm.group(1) or nm.group(2) or "").strip()
+      rest = ""
       break
     if not first_skill:
-      nm = PI_SKILL_NAME_RE.search(m.group(1) or "")
+      nm = PI_SKILL_NAME_RE.search(rest[6:gt])
       if nm:
         first_skill = (nm.group(1) or nm.group(2) or "").strip()
-    rest = rest[m.end():]
-  um = PI_SKILL_UNCLOSED_RE.match(rest)
-  if um:
-    if not first_skill:
-      nm = PI_SKILL_NAME_RE.search(um.group(1) or "")
-      if nm:
-        first_skill = (nm.group(1) or nm.group(2) or "").strip()
-    rest = ""
+    close_idx = rest.find("</skill>", gt + 1)
+    if close_idx < 0:
+      rest = ""
+      break
+    rest = rest[close_idx + 8:]
   prompt = rest.strip()
   if prompt:
     return prompt, ""
@@ -358,11 +361,11 @@ def parse_pi_head(text):
     elif rec.get("type") == "message":
       msg = rec.get("message")
       if isinstance(msg, dict) and msg.get("role") == "user":
-        t = extract_text_content(msg.get("content")).strip()
-        if t:
+        raw_t = extract_text_content(msg.get("content"))
+        if raw_t.strip():
           has_user = True
           if not first_user:
-            prompt, fallback = clean_pi_user_prompt(t)
+            prompt, fallback = clean_pi_user_prompt(raw_t)
             if prompt:
               first_user = prompt
             elif not first_skill_fallback and fallback:

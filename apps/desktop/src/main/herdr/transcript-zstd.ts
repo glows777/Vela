@@ -9,6 +9,8 @@ import type { IndexedLine, TranscriptIO } from './parsers/types.ts'
 import { withLocalRegularFd } from './transcript-byte-io.ts'
 
 export const MAX_ZSTD_COMPRESSED_BYTES = 16 * 1024 * 1024
+/** Remote transfer cap below `hc exec`'s 8 MiB stdout ceiling after 4/3 base64 expansion. */
+export const REMOTE_MAX_ZSTD_COMPRESSED_BYTES = 6 * 1024 * 1024 - 4096
 export const MAX_ZSTD_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 
 const REMOTE_ZSTD_TIMEOUT_SEC = 20
@@ -32,7 +34,7 @@ export const REMOTE_READ_ZSTD_SCRIPT = `
 import base64, errno, os, stat, sys
 
 rel = sys.argv[1] if len(sys.argv) > 1 else ""
-max_bytes = int(sys.argv[2]) if len(sys.argv) > 2 else ${MAX_ZSTD_COMPRESSED_BYTES}
+max_bytes = int(sys.argv[2]) if len(sys.argv) > 2 else ${REMOTE_MAX_ZSTD_COMPRESSED_BYTES}
 
 def fail(code):
   sys.stderr.write(code + "\\n")
@@ -216,7 +218,7 @@ export async function readRemoteZstdTranscriptLines(input: {
       '-c',
       REMOTE_READ_ZSTD_SCRIPT,
       input.path,
-      String(MAX_ZSTD_COMPRESSED_BYTES),
+      String(REMOTE_MAX_ZSTD_COMPRESSED_BYTES),
     ],
     timeout: REMOTE_ZSTD_TIMEOUT_SEC,
   })
@@ -232,7 +234,7 @@ export async function readRemoteZstdTranscriptLines(input: {
     const detail = res.stderr.trim()
     if (detail.startsWith('TOO_LARGE:')) {
       throw new Error(
-        `Compressed transcript exceeds maximum compressed size (${MAX_ZSTD_COMPRESSED_BYTES} bytes).`,
+        `Compressed transcript exceeds maximum remote compressed size (${REMOTE_MAX_ZSTD_COMPRESSED_BYTES} bytes).`,
       )
     }
     throw new Error(
