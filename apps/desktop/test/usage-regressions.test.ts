@@ -7,6 +7,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -124,7 +125,7 @@ describe('Slice 1 adversarial review regressions (B1-B7 + polish)', () => {
     expect(r3.addedEvents).toBe(0)
   })
 
-  test('B2: remote spec passed via stdin (not argv), snake_case timed_out -> offline, truncated -> error without advancing watermarks', async () => {
+  test('B2: remote spec passed via stdin (not argv), non-SSH timed_out -> timeout, truncated -> error without advancing watermarks', async () => {
     const localHome = makeTempDir('vela-b2-local-')
     const remoteHome = makeTempDir('vela-b2-remote-')
     const nowMs = Date.parse('2026-12-28T10:00:00Z')
@@ -183,7 +184,7 @@ describe('Slice 1 adversarial review regressions (B1-B7 + polish)', () => {
     }
 
     const byHost = new Map(r1.remoteHosts.map((h) => [h.host, h.status]))
-    expect(byHost.get('box-timeout')).toBe('offline')
+    expect(byHost.get('box-timeout')).toBe('timeout')
     expect(byHost.get('box-trunc')).toBe('error')
     expect(service.store.listWatermarks('box-trunc').size).toBe(0)
 
@@ -1086,5 +1087,141 @@ describe('Slice 1 adversarial review regressions (B1-B7 + polish)', () => {
     expect(statsC.summary.turns).toBe(1)
     expect(statsC.summary.inputTokens).toBe(333)
     expect(statsC.summary.outputTokens).toBe(33)
+  })
+
+  test('Issue #1315: remote scanner prioritizes newest mtime, respects timeBudgetSec/hasMore, pumps background catch-up, and separates timeout vs offline', async () => {
+    const localHome = makeTempDir('vela-1315-local-')
+    const remoteHome = makeTempDir('vela-1315-remote-')
+    const nowMs = Date.parse('2026-12-29T01:30:00Z') // 09:30 Asia/Shanghai
+
+    // Oldest file (lexicographically first: aaa-old.jsonl) vs newest file (zzz-new.jsonl).
+    const oldFile = join(
+      remoteHome,
+      '.claude',
+      'projects',
+      'p1',
+      'aaa-old.jsonl',
+    )
+    const newFile = join(
+      remoteHome,
+      '.claude',
+      'projects',
+      'p1',
+      'zzz-new.jsonl',
+    )
+    writeJsonl(oldFile, [
+      {
+        type: 'assistant',
+        sessionId: 'rs-old',
+        timestamp: '2026-12-20T04:00:00Z',
+        message: {
+          id: 'm-old',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 111, output_tokens: 11 },
+        },
+      },
+    ])
+    writeJsonl(newFile, [
+      {
+        type: 'assistant',
+        sessionId: 'rs-new',
+        timestamp: '2026-12-29T01:15:00Z', // 09:15 Asia/Shanghai
+        message: {
+          id: 'm-new-1',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 500, output_tokens: 50 },
+        },
+      },
+      {
+        type: 'assistant',
+        sessionId: 'rs-new',
+        timestamp: '2026-12-29T00:05:00Z', // 08:05 Asia/Shanghai
+        message: {
+          id: 'm-new-2',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 300, output_tokens: 30 },
+        },
+      },
+    ])
+    utimesSync(
+      oldFile,
+      new Date('2026-12-20T04:00:00Z'),
+      new Date('2026-12-20T04:00:00Z'),
+    )
+    utimesSync(
+      newFile,
+      new Date('2026-12-29T01:15:00Z'),
+      new Date('2026-12-29T01:15:00Z'),
+    )
+
+    const pyExec = makePythonRemoteExec(remoteHome)
+    let execCalls = 0
+    const exec: RemoteMachineExec = async (req) => {
+      execCalls++
+      if (req.on === 'box-rpc-timeout') {
+        throw new Error('herdr-core machine.exec timed out after 15000ms')
+      }
+      return pyExec(req)
+    }
+
+    const svc = trackService(
+      createUsageService({
+        userDataDir: join(localHome, 'ud'),
+        homeDir: localHome,
+        remoteExec: exec,
+        getConnectedHosts: () => ['box-fast', 'box-rpc-timeout'],
+        getKnownMachines: () => [
+          { name: 'box-fast', state: 'connected' },
+          { name: 'box-rpc-timeout', state: 'connected' },
+          { name: 'box-down', state: 'disconnected', why: 'SSH exited' },
+        ],
+        maxRemoteEventsPerHost: 2,
+        remoteCatchUpDelayMs: 25,
+        timeZone: 'Asia/Shanghai',
+        now: () => nowMs,
+      }),
+    )
+
+    // Batch 1 hits maxRemoteEventsPerHost=2 and MUST pick newest file (zzz-new.jsonl) first.
+    const r1 = await svc.refresh({ includeRemote: true, forceRemote: true })
+    const statuses1 = new Map(r1.remoteHosts.map((h) => [h.host, h.status]))
+    expect(statuses1.get('box-fast')).toBe('syncing')
+    expect(statuses1.get('box-rpc-timeout')).toBe('timeout')
+    expect(statuses1.get('box-down')).toBe('offline')
+
+    // Today's 24-hour local breakdown (Asia/Shanghai) is already populated after batch 1.
+    const dayStats = await svc.getStats({ period: 'day' })
+    expect(dayStats.summary.turns).toBe(2)
+    expect(dayStats.summary.inputTokens).toBe(800)
+    expect(dayStats.byHour).toHaveLength(24)
+    expect(dayStats.byHour?.[8]?.inputTokens).toBe(300)
+    expect(dayStats.byHour?.[9]?.inputTokens).toBe(500)
+    expect(dayStats.byHour?.[0]?.turns).toBe(0)
+
+    // Month period omits byHour to keep payloads lean.
+    const monthBefore = await svc.getStats({ period: 'month' })
+    expect(monthBefore.byHour).toBeUndefined()
+
+    // Background catch-up pump automatically finishes aaa-old.jsonl and settles box-fast to 'ok'.
+    const deadline = Date.now() + 3_000
+    while (Date.now() < deadline) {
+      const s = await svc.getStats({ period: 'month' })
+      if (
+        s.syncMeta.remoteHosts.find((h) => h.host === 'box-fast')?.status ===
+          'ok' &&
+        s.summary.turns === 3
+      ) {
+        break
+      }
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    const finalStats = await svc.getStats({ period: 'month' })
+    expect(
+      finalStats.syncMeta.remoteHosts.find((h) => h.host === 'box-fast')
+        ?.status,
+    ).toBe('ok')
+    expect(finalStats.summary.turns).toBe(3)
+    expect(finalStats.summary.inputTokens).toBe(911)
+    expect(execCalls).toBeGreaterThanOrEqual(3)
   })
 })

@@ -15,7 +15,13 @@ export type UsageEngine = 'claude' | 'codex' | 'agy' | 'pi' | 'vela' | 'aux'
 export type UsageTrackedEngine = Exclude<UsageEngine, 'aux'>
 export type UsagePeriod = 'day' | 'week' | 'month' | 'year' | 'all'
 export type UsageCostStatus = 'priced' | 'included' | 'unknown'
-type UsageRemoteSyncStatus = 'ok' | 'offline' | 'no_python' | 'error'
+type UsageRemoteSyncStatus =
+  | 'ok'
+  | 'syncing'
+  | 'timeout'
+  | 'offline'
+  | 'no_python'
+  | 'error'
 type UsageQuotaEngine = 'agy' | 'codex' | 'claude'
 type UsageQuotaSource = 'cli' | 'transcript' | 'oauth'
 
@@ -62,6 +68,11 @@ export type UsageDailyEngineSlice = {
 
 export type UsageDailyBucket = UsageTokenMetrics & {
   date: string
+  byEngine: Record<string, UsageDailyEngineSlice>
+}
+
+export type UsageHourlyBucket = UsageTokenMetrics & {
+  hour: number
   byEngine: Record<string, UsageDailyEngineSlice>
 }
 
@@ -125,6 +136,7 @@ export type UsageStatsResponse = {
   selectedDate: string | null
   summary: UsageSummary
   byDate: UsageDailyBucket[]
+  byHour?: UsageHourlyBucket[]
   activityData: UsageActivityDay[]
   byEngine: UsageEngineBreakdown[]
   byProject: UsageProjectBreakdown[]

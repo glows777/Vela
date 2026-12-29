@@ -21,31 +21,43 @@ import type {
   RemoteMachineExec,
 } from './types.ts'
 
-const REMOTE_SYNC_TIMEOUT_SEC = 8
+const REMOTE_SYNC_TIMEOUT_SEC = 15
+const REMOTE_TIME_BUDGET_SEC = 3
 const REMOTE_SYNC_COOLDOWN_MS = 60_000
-const REMOTE_MAX_FILE_DELTA_BYTES = 16 * 1024 * 1024
-const REMOTE_MAX_EVENTS_PER_HOST = 10_000
+const REMOTE_MAX_FILE_DELTA_BYTES = 4 * 1024 * 1024
+const REMOTE_MAX_EVENTS_PER_HOST = 2_000
 const PYTHON_MISSING_RE =
   /\bpython3\b.*(?:not found|no such file or directory)|\benoent\b/i
 const OFFLINE_ERROR_RE =
-  /timed?\s*out|offline|disconnected|unreachable|connection\s+refused|ssh|not\s+connected/i
+  /offline|disconnected|unreachable|connection\s+refused|\bssh\b|not\s+connected/i
+const TIMEOUT_ERROR_RE = /timed?\s*out/i
 
 function classifyRemoteFailure(
   code: number | null,
   stderr: string,
   timedOut?: boolean,
-): 'no_python' | 'offline' | 'error' {
+): 'no_python' | 'timeout' | 'offline' | 'error' {
   if (code === 127 || PYTHON_MISSING_RE.test(stderr)) return 'no_python'
-  if (timedOut || OFFLINE_ERROR_RE.test(stderr)) return 'offline'
+  if (OFFLINE_ERROR_RE.test(stderr)) return 'offline'
+  if (timedOut || TIMEOUT_ERROR_RE.test(stderr)) return 'timeout'
   return 'error'
+}
+
+export type RemoteKnownMachine = {
+  name: string
+  state: string
+  why?: string | null
 }
 
 export type RemoteUsageSyncOptions = {
   exec: RemoteMachineExec
   getConnectedHosts: () => string[]
+  getKnownMachines?: () => RemoteKnownMachine[]
   resolveProjectSlug?: ProjectSlugResolver
   cooldownMs?: number
   timeoutSec?: number
+  timeBudgetSec?: number
+  maxFileDeltaBytes?: number
   maxEventsPerHost?: number
   now?: () => number
 }
@@ -53,9 +65,12 @@ export type RemoteUsageSyncOptions = {
 export class RemoteUsageSyncer {
   private readonly exec: RemoteMachineExec
   private readonly getConnectedHosts: () => string[]
+  private readonly getKnownMachines?: () => RemoteKnownMachine[]
   private readonly resolveProjectSlug?: ProjectSlugResolver
   private readonly cooldownMs: number
   private readonly timeoutSec: number
+  private readonly timeBudgetSec: number
+  private readonly maxFileDeltaBytes: number
   private readonly maxEventsPerHost: number
   private readonly now: () => number
   private readonly lastAttemptMs = new Map<string, number>()
@@ -63,9 +78,13 @@ export class RemoteUsageSyncer {
   constructor(options: RemoteUsageSyncOptions) {
     this.exec = options.exec
     this.getConnectedHosts = options.getConnectedHosts
+    this.getKnownMachines = options.getKnownMachines
     this.resolveProjectSlug = options.resolveProjectSlug
     this.cooldownMs = options.cooldownMs ?? REMOTE_SYNC_COOLDOWN_MS
     this.timeoutSec = options.timeoutSec ?? REMOTE_SYNC_TIMEOUT_SEC
+    this.timeBudgetSec = options.timeBudgetSec ?? REMOTE_TIME_BUDGET_SEC
+    this.maxFileDeltaBytes =
+      options.maxFileDeltaBytes ?? REMOTE_MAX_FILE_DELTA_BYTES
     this.maxEventsPerHost =
       options.maxEventsPerHost ?? REMOTE_MAX_EVENTS_PER_HOST
     this.now = options.now ?? Date.now
@@ -73,21 +92,56 @@ export class RemoteUsageSyncer {
 
   async syncAll(
     store: UsageStore,
-    options?: { force?: boolean; isDisposed?: () => boolean },
-  ): Promise<{ hosts: UsageRemoteHostMeta[]; addedEvents: number }> {
+    options?: {
+      force?: boolean
+      onlySyncing?: boolean
+      isDisposed?: () => boolean
+    },
+  ): Promise<{
+    hosts: UsageRemoteHostMeta[]
+    addedEvents: number
+    hasMore: boolean
+  }> {
     const isDisposed = options?.isDisposed
-    if (isDisposed?.()) return { hosts: [], addedEvents: 0 }
-    const hosts = [...new Set(this.getConnectedHosts())].filter(
+    if (isDisposed?.()) return { hosts: [], addedEvents: 0, hasMore: false }
+    const connectedHosts = [...new Set(this.getConnectedHosts())].filter(
       (h) => h && h !== 'local',
     )
     const prevByHost = new Map(
       store.getRemoteHostStatuses().map((entry) => [entry.host, entry]),
     )
+    const connectedSet = new Set(connectedHosts)
+    let updatedOffline = false
+    for (const machine of this.getKnownMachines?.() ?? []) {
+      if (!machine.name || machine.name === 'local') continue
+      if (machine.state !== 'connected' && !connectedSet.has(machine.name)) {
+        const prev = prevByHost.get(machine.name)
+        prevByHost.set(machine.name, {
+          host: machine.name,
+          status: 'offline',
+          syncedAtMs: prev?.syncedAtMs ?? null,
+          ...(machine.why ? { error: machine.why } : {}),
+        })
+        updatedOffline = true
+      }
+    }
+
+    const hosts = options?.onlySyncing
+      ? connectedHosts.filter(
+          (host) => prevByHost.get(host)?.status === 'syncing',
+        )
+      : connectedHosts
+
     if (hosts.length === 0) {
-      return { hosts: [...prevByHost.values()], addedEvents: 0 }
+      const merged = [...prevByHost.values()].sort((a, b) =>
+        a.host.localeCompare(b.host),
+      )
+      if (updatedOffline) store.setRemoteHostStatuses(merged)
+      return { hosts: merged, addedEvents: 0, hasMore: false }
     }
 
     let addedEvents = 0
+    let hasMore = false
     const settled = await Promise.allSettled(
       hosts.map((host) =>
         this.syncHost(
@@ -100,7 +154,7 @@ export class RemoteUsageSyncer {
       ),
     )
 
-    if (isDisposed?.()) return { hosts: [], addedEvents: 0 }
+    if (isDisposed?.()) return { hosts: [], addedEvents: 0, hasMore: false }
 
     for (let i = 0; i < hosts.length; i++) {
       const host = hosts[i]!
@@ -108,6 +162,7 @@ export class RemoteUsageSyncer {
       if (outcome.status === 'fulfilled') {
         prevByHost.set(host, outcome.value.meta)
         addedEvents += outcome.value.addedEvents
+        if (outcome.value.hasMore) hasMore = true
       } else {
         const msg =
           outcome.reason instanceof Error
@@ -115,7 +170,7 @@ export class RemoteUsageSyncer {
             : String(outcome.reason)
         prevByHost.set(host, {
           host,
-          status: OFFLINE_ERROR_RE.test(msg) ? 'offline' : 'error',
+          status: classifyRemoteFailure(null, msg, false),
           syncedAtMs: prevByHost.get(host)?.syncedAtMs ?? null,
           error: msg,
         })
@@ -126,7 +181,7 @@ export class RemoteUsageSyncer {
       a.host.localeCompare(b.host),
     )
     store.setRemoteHostStatuses(merged)
-    return { hosts: merged, addedEvents }
+    return { hosts: merged, addedEvents, hasMore }
   }
 
   private async syncHost(
@@ -135,16 +190,21 @@ export class RemoteUsageSyncer {
     prevMeta: UsageRemoteHostMeta | undefined,
     force: boolean,
     isDisposed?: () => boolean,
-  ): Promise<{ meta: UsageRemoteHostMeta; addedEvents: number }> {
+  ): Promise<{
+    meta: UsageRemoteHostMeta
+    addedEvents: number
+    hasMore: boolean
+  }> {
     const ts = this.now()
     const lastAttempt = this.lastAttemptMs.get(host)
     if (
       !force &&
+      prevMeta?.status !== 'syncing' &&
       lastAttempt !== undefined &&
       ts - lastAttempt < this.cooldownMs &&
       prevMeta
     ) {
-      return { meta: prevMeta, addedEvents: 0 }
+      return { meta: prevMeta, addedEvents: 0, hasMore: false }
     }
     this.lastAttemptMs.set(host, ts)
 
@@ -152,6 +212,7 @@ export class RemoteUsageSyncer {
       return {
         meta: prevMeta ?? { host, status: 'offline', syncedAtMs: null },
         addedEvents: 0,
+        hasMore: false,
       }
     }
 
@@ -174,8 +235,9 @@ export class RemoteUsageSyncer {
       watermarks: wmSpec,
       velaLastRowid: Number(store.getMeta(velaRowidKey) ?? '0') || 0,
       velaIno: Number(store.getMeta(velaInoKey) ?? '0') || 0,
-      maxFileDeltaBytes: REMOTE_MAX_FILE_DELTA_BYTES,
+      maxFileDeltaBytes: this.maxFileDeltaBytes,
       maxEvents: this.maxEventsPerHost,
+      timeBudgetSec: this.timeBudgetSec,
     })
 
     let res: Awaited<ReturnType<RemoteMachineExec>>
@@ -196,6 +258,7 @@ export class RemoteUsageSyncer {
           error: msg,
         },
         addedEvents: 0,
+        hasMore: false,
       }
     }
 
@@ -203,6 +266,7 @@ export class RemoteUsageSyncer {
       return {
         meta: prevMeta ?? { host, status: 'offline', syncedAtMs: null },
         addedEvents: 0,
+        hasMore: false,
       }
     }
 
@@ -220,6 +284,7 @@ export class RemoteUsageSyncer {
               : `Exited with code ${String(res.code)}`),
         },
         addedEvents: 0,
+        hasMore: false,
       }
     }
 
@@ -232,6 +297,7 @@ export class RemoteUsageSyncer {
           error: 'Remote usage scanner output truncated; watermarks unchanged',
         },
         addedEvents: 0,
+        hasMore: false,
       }
     }
 
@@ -242,6 +308,7 @@ export class RemoteUsageSyncer {
       purgeCodexFallback?: Array<{ filePath?: string }>
       velaMeta?: { ino?: number; lastRowid?: number; reset?: boolean } | null
       velaError?: string | null
+      hasMore?: boolean
     }
     try {
       parsed = JSON.parse(res.stdout) as typeof parsed
@@ -254,6 +321,7 @@ export class RemoteUsageSyncer {
           error: 'Malformed JSON output from remote usage scanner',
         },
         addedEvents: 0,
+        hasMore: false,
       }
     }
 
@@ -365,6 +433,7 @@ export class RemoteUsageSyncer {
       return {
         meta: prevMeta ?? { host, status: 'offline', syncedAtMs: null },
         addedEvents: 0,
+        hasMore: false,
       }
     }
 
@@ -396,12 +465,19 @@ export class RemoteUsageSyncer {
           error: `Failed to sync remote vela.db: ${parsed.velaError.trim()}`,
         },
         addedEvents: events.length,
+        hasMore: false,
       }
     }
 
+    const hasMore = parsed.hasMore === true
+    if (hasMore) {
+      this.lastAttemptMs.delete(host)
+    }
+
     return {
-      meta: { host, status: 'ok', syncedAtMs: ts },
+      meta: { host, status: hasMore ? 'syncing' : 'ok', syncedAtMs: ts },
       addedEvents: events.length,
+      hasMore,
     }
   }
 }

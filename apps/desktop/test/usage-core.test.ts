@@ -199,6 +199,7 @@ describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sy
       'src/main/usage/remote-sync-script.ts',
       'src/main/usage/quotas-parsers.ts',
       'src/main/usage/quotas.ts',
+      'src/main/usage/time-window.ts',
       'src/main/usage/aggregate.ts',
       'src/main/usage/service.ts',
       'src/main/usage/router-domain.ts',
