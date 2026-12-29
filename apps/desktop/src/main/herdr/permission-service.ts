@@ -225,8 +225,10 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
             ...(identity.path ? { path: identity.path } : {}),
           }
         : null
+    const isGuiLaunch =
+      live.labels['vela.gui_launch'] === '1' || live.labels['vela.gui'] === '1'
     const isFreshEmpty =
-      live.turn === 0 &&
+      (live.turn === 0 || (isGuiLaunch && live.turn <= 1 && !boundRef)) &&
       !live.first_message?.sent &&
       (meta === null || meta.messageCount === 0) &&
       binding?.kind !== 'file' &&

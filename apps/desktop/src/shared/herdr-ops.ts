@@ -330,6 +330,8 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '-n',
       '--name',
       '--tools',
+      '-e',
+      '--extension',
       '--use-theme',
       '--tui-mode',
     ]),
@@ -496,7 +498,20 @@ export function stripPermissionLaunchFlags(
     const flagName = eqIdx >= 0 ? token.slice(0, eqIdx) : token
     const inlineVal = eqIdx >= 0 ? token.slice(eqIdx + 1) : undefined
 
-    if (PERMISSION_BOOLEAN_FLAGS.has(flagName)) {
+    if (
+      PERMISSION_BOOLEAN_FLAGS.has(flagName) ||
+      (engine === 'agy' && flagName === '--sandbox')
+    ) {
+      continue
+    }
+    if (engine === 'codex' && (flagName === '-s' || flagName === '--sandbox')) {
+      if (
+        inlineVal === undefined &&
+        i + 1 < flags.length &&
+        !isFlagToken(flags[i + 1]!)
+      ) {
+        i++
+      }
       continue
     }
     if (flagName === '-a') {

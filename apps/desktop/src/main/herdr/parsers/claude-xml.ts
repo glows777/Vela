@@ -29,8 +29,10 @@ const LOCAL_OUT_RE =
 const BASH_INPUT_RE = /<bash-input>([\s\S]*?)<\/bash-input>/i
 const BASH_OUT_RE =
   /<bash-(?:stdout|stderr)>([\s\S]*?)<\/bash-(?:stdout|stderr)>/gi
-const COMMAND_OR_BASH_TAG_STRIP_RE =
-  /<\/?(?:command-name|command-args|command-message|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr)>[\s\S]*?(?=<|$)/gi
+const LEADING_CLAUDE_WRAPPER_RE =
+  /^(?:\s*(?:<local-command-caveat>[\s\S]*?<\/local-command-caveat>|<system-reminder>[\s\S]*?<\/system-reminder>|<command-message>[\s\S]*?<\/command-message>))+\s*/i
+const LEADING_CLAUDE_CMD_TAG_RE =
+  /^<(?:command-name|command-args|local-command-(?:stdout|stderr)|bash-(?:input|stdout|stderr))>/i
 const SET_MODEL_RE =
   /\b(?:Set model to|Kept model as)\s+(?:`([^`]+)`|"([^"]+)"|([^\r\n]+))/i
 const SET_EFFORT_RE =
@@ -195,10 +197,21 @@ export function extractClaudeCommandXml(
     return { matched: false, output: '', remainingText: rawText }
   }
 
+  const trimmedStart = rawText.trimStart()
+  const afterLeadingWrappers = trimmedStart
+    .replace(LEADING_CLAUDE_WRAPPER_RE, '')
+    .trimStart()
+  const isCaveatOnly =
+    trimmedStart.startsWith('<local-command-caveat>') &&
+    afterLeadingWrappers.length === 0
+  if (!isCaveatOnly && !LEADING_CLAUDE_CMD_TAG_RE.test(afterLeadingWrappers)) {
+    return { matched: false, output: '', remainingText: rawText }
+  }
+
   let working = rawText
     .replace(LOCAL_CAVEAT_RE, '')
     .replace(SYSTEM_REMINDER_RE, '')
-  let matched = rawText.includes('<local-command-caveat>')
+  let matched = isCaveatOnly
   let kind: 'slash' | 'bash' | undefined
   let command: string | undefined
   const outChunks: string[] = []
@@ -256,8 +269,11 @@ export function extractClaudeCommandXml(
     .replace(COMMAND_ARGS_RE, '')
     .replace(COMMAND_MESSAGE_RE, '')
     .replace(LOCAL_OUT_RE, '')
-    .replace(COMMAND_OR_BASH_TAG_STRIP_RE, '')
     .trim()
+
+  if (kind === 'bash' && working.length > 0) {
+    return { matched: false, output: '', remainingText: rawText }
+  }
 
   return {
     matched: true,

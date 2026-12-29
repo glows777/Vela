@@ -268,6 +268,42 @@ describe('Slice 3 G15: Claude <local-command-stdout> & <bash-input>/<bash-stdout
       expect(msg.text).not.toContain('<bash-input>')
       expect(msg.text).not.toContain('<bash-stdout>')
     }
+
+    // Normal user prose mentioning `<bash-input>` or `<command-name>` must stay intact with zero bogus `:local-cmd` rows.
+    const proseQuestion =
+      'Why does <bash-input>git status</bash-input> or <command-name>/cost</command-name> leak in parser.ts?'
+    const leadingBashProse =
+      '<bash-input>git status</bash-input> is a tag Claude writes — how should we parse it?'
+    const proseParsed = parseClaudeTranscript(
+      jsonl([
+        {
+          type: 'user',
+          uuid: 'up-1',
+          parentUuid: null,
+          timestamp: '2026-12-29T01:02:00Z',
+          message: { role: 'user', content: proseQuestion },
+        },
+        {
+          type: 'user',
+          uuid: 'up-2',
+          parentUuid: 'up-1',
+          timestamp: '2026-12-29T01:02:01Z',
+          message: { role: 'user', content: leadingBashProse },
+        },
+      ]),
+      'c-prose',
+    )
+    expect(proseParsed.messages).toHaveLength(2)
+    expect(proseParsed.messages[0]).toMatchObject({
+      role: 'user',
+      text: proseQuestion,
+    })
+    expect(proseParsed.messages[1]).toMatchObject({
+      role: 'user',
+      text: leadingBashProse,
+    })
+    expect(parseSlashEchoMessage(proseParsed.messages[0]!)).toBeNull()
+    expect(parseSlashEchoMessage(proseParsed.messages[1]!)).toBeNull()
   })
 })
 

@@ -25,6 +25,7 @@ const PROMPT_HINT_RE =
   /(?:\b(?:enter|return)\b|⏎|↵)\s*(?:to\s+)?(?:select|confirm|continue|submit|choose|toggle)\b|\besc(?:ape)?\b\s*(?:to\s+)?(?:cancel|go\s+back|back|close|dismiss|exit|skip)\b/i
 const DIALOG_CHOICE_ROW_RE =
   /^\s*(?:[❯›>●◉◯○]\s+)?(?:\[\s*[xX✓ ]?\s*\]\s+)?(?:\d+[.)]\s+\S|[❯›]\s+\S)/
+const BARE_CURSOR_CHOICE_ROW_RE = /^[❯›>●◉]\s+\S/
 const DIALOG_SELECT_HINT_RE =
   /(?:\b(?:enter|return)\b|⏎|↵)\s*(?:to\s+)?(?:select|confirm|continue|submit|choose)\b/i
 
@@ -138,6 +139,15 @@ function isAgyFootRow(line: string): boolean {
   )
 }
 
+function hasAdjacentDialogRow(rows: readonly string[], index: number): boolean {
+  for (const neighbor of [rows[index - 1], rows[index + 1]]) {
+    if (!neighbor) continue
+    const trimmed = trimFrame(neighbor)
+    if (trimmed && !isRule(trimmed)) return true
+  }
+  return false
+}
+
 function isInteractiveDialogPanel(
   rawAfterBox: readonly string[],
   panelRows: readonly string[],
@@ -145,10 +155,17 @@ function isInteractiveDialogPanel(
   const rawJoined = rawAfterBox.join('\n')
   if (!DIALOG_SELECT_HINT_RE.test(rawJoined)) return false
   let choiceCount = 0
-  for (const row of panelRows) {
-    if (DIALOG_CHOICE_ROW_RE.test(trimFrame(row))) {
+  for (let i = 0; i < panelRows.length; i++) {
+    const trimmed = trimFrame(panelRows[i]!)
+    if (DIALOG_CHOICE_ROW_RE.test(trimmed)) {
       choiceCount++
       if (choiceCount >= 2) return true
+    }
+    if (
+      BARE_CURSOR_CHOICE_ROW_RE.test(trimmed) &&
+      (panelRows.length === 1 || hasAdjacentDialogRow(panelRows, i))
+    ) {
+      return true
     }
   }
   return false

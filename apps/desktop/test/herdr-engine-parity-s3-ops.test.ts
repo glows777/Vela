@@ -156,7 +156,7 @@ describe('Slice 3 G9: Flag-preserving Ask <-> Bypass & Restart agent', () => {
           foreground: { pid: 1002, name: 'pi', argv: ['pi'], cwd: '/repo' },
         }),
       ),
-    ).toEqual(['--model', 'gpt-5.4'])
+    ).toEqual(['-e', '/tmp/vela-pi-telemetry.mjs', '--model', 'gpt-5.4'])
   })
 
   test('setPermissionMode & restartTerminal preserve launch flags, space/title, and never double resume', async () => {
@@ -472,6 +472,184 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
       '  Enter to confirm · Esc to cancel',
     ].join('\n')
     expect(extractAgyPanel(dialogScreen)).toBe('')
+
+    // Real `agy 1.6.5` `/model` & bare cursor quota dialogs must return `""` instead of leaking into chat.
+    const modelDialogScreen = [
+      rule,
+      '> ',
+      rule,
+      '  Switch Model',
+      '',
+      '  Search: ',
+      '  > Gemini Neon (current)',
+      '    Gemini Carbon',
+      '  Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back',
+    ].join('\n')
+    expect(extractAgyPanel(modelDialogScreen)).toBe('')
+
+    const quotaDialogScreen = [
+      rule,
+      '> ',
+      rule,
+      '  Model quota exhausted',
+      '  > Switch to Gemini Carbon',
+      '    Wait for quota reset',
+      '  enter Select · esc Cancel',
+    ].join('\n')
+    expect(extractAgyPanel(quotaDialogScreen)).toBe('')
+
+    // Real `/skills` uses `enter View` and `/usage` uses `esc Close`, so both still extract cleanly.
+    const skillsPanelScreen = [
+      rule,
+      '> ',
+      rule,
+      '  Skills (2)',
+      '  > live-verify  Live verification harness',
+      '    spec-design  First-principles architecture',
+      '  Keyboard: ↑/↓ Navigate  enter View  esc Close',
+    ].join('\n')
+    expect(extractAgyPanel(skillsPanelScreen)).toContain('live-verify')
+  })
+
+  test('strips -s/--sandbox on Ask <-> Bypass, preserves pi -e/--extension on Restart, and isolates multi-terminal AgyPanel polling', async () => {
+    const codexSandboxFlags = extractAllowedLaunchFlags('codex', [
+      'codex',
+      '-s',
+      'workspace-write',
+      '--sandbox=read-only',
+      '--model',
+      'gpt-5.4',
+    ])
+    expect(codexSandboxFlags).toEqual([
+      '-s',
+      'workspace-write',
+      '--sandbox=read-only',
+      '--model',
+      'gpt-5.4',
+    ])
+    expect(stripPermissionLaunchFlags('codex', codexSandboxFlags)).toEqual([
+      '--model',
+      'gpt-5.4',
+    ])
+    const codexBypassLaunch = prepareRunParams(
+      {
+        argv: [
+          'codex',
+          ...stripPermissionLaunchFlags('codex', codexSandboxFlags),
+        ],
+        bypassPermissions: true,
+      },
+      { home: '/Users/test' },
+    )
+    expect(codexBypassLaunch.argv).toContain(
+      '--dangerously-bypass-approvals-and-sandbox',
+    )
+
+    const agySandboxFlags = extractAllowedLaunchFlags('agy', [
+      'agy',
+      '--sandbox',
+      '--model',
+      'gemini-2.5-pro',
+    ])
+    expect(agySandboxFlags).toEqual(['--sandbox', '--model', 'gemini-2.5-pro'])
+    expect(stripPermissionLaunchFlags('agy', agySandboxFlags)).toEqual([
+      '--model',
+      'gemini-2.5-pro',
+    ])
+    const agyBypassLaunch = prepareRunParams(
+      {
+        argv: ['agy', ...stripPermissionLaunchFlags('agy', agySandboxFlags)],
+        bypassPermissions: true,
+      },
+      { home: '/Users/test' },
+    )
+    expect(agyBypassLaunch.argv).toContain('--dangerously-skip-permissions')
+
+    const piExtFlags = extractAllowedLaunchFlags('pi', [
+      'pi',
+      '-e',
+      '/Users/test/.pi/custom-ext.mjs',
+      '--extension',
+      '/Users/test/.pi/second-ext.mjs',
+      '--model',
+      'gpt-5.4',
+    ])
+    expect(piExtFlags).toEqual([
+      '-e',
+      '/Users/test/.pi/custom-ext.mjs',
+      '--extension',
+      '/Users/test/.pi/second-ext.mjs',
+      '--model',
+      'gpt-5.4',
+    ])
+
+    const rule = '─'.repeat(40)
+    const screens: Record<string, string> = {
+      't-a': `${rule}\n> \n${rule}\n  Quota A: loading…`,
+      't-b': `${rule}\n> \n${rule}\n  Skills B: live-verify`,
+    }
+    const baseMsg: Message = {
+      id: 'u0',
+      sessionId: 's',
+      role: 'user',
+      text: 'hi',
+      createdAt: '2026-12-29T00:00:00Z',
+    }
+    let nowMs = 5_000
+    const tracker = new HerdrSlashEchoTracker({
+      readScreen: async (addr) => {
+        await Bun.sleep(15)
+        return screens[addr] ?? ''
+      },
+      getSnapshot: (addr) => ({
+        bindingKey: `file:agy:${addr}`,
+        engine: 'agy',
+        messages: [baseMsg],
+      }),
+      onEchoReady: () => {},
+      agyInitialWaitMs: 10,
+      agyPollIntervalMs: 35,
+      agyMaxTrackMs: 400,
+      now: () => nowMs,
+    })
+
+    tracker.schedule('t-a', {
+      command: '/usage',
+      commandName: 'usage',
+      beforeScreen: `${rule}\n> \n${rule}`,
+      sentAtMs: nowMs,
+      engine: 'agy',
+    })
+    await Bun.sleep(15)
+    tracker.schedule('t-b', {
+      command: '/skills',
+      commandName: 'skills',
+      beforeScreen: `${rule}\n> \n${rule}`,
+      sentAtMs: nowMs,
+      engine: 'agy',
+    })
+    await Bun.sleep(30)
+    screens['t-a'] = `${rule}\n> \n${rule}\n  Quota A: 88% remaining`
+    nowMs += 60
+    await Bun.sleep(60)
+
+    const mergedA = tracker.mergeMessages('t-a', 'file:agy:t-a', [baseMsg])
+    const mergedB = tracker.mergeMessages('t-b', 'file:agy:t-b', [baseMsg])
+    expect(parseSlashEchoMessage(mergedA[1]!)).toMatchObject({
+      command: '/usage',
+      output: 'Quota A: 88% remaining',
+    })
+    expect(parseSlashEchoMessage(mergedB[1]!)).toMatchObject({
+      command: '/skills',
+      output: 'Skills B: live-verify',
+    })
+
+    tracker.clearTerminal('t-b')
+    await Bun.sleep(50)
+    expect(
+      tracker.mergeMessages('t-b', 'file:agy:t-b', [baseMsg]),
+    ).toHaveLength(1)
+    tracker.dispose()
   })
 
   test('covers all non-prompted agy local commands while excluding prompted ones and dynamically updates AgyPanel echo', async () => {

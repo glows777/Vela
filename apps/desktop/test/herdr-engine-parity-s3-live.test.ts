@@ -631,7 +631,7 @@ describe('Slice 3 Real-Binary Live Parity (isolated hc + real codex, pi, claude,
           }
 
           const agyRestarted = await permSvc.restartTerminal(agyRestartTarget)
-          expect(agyRestarted.ok).toBe(true)
+          expect(agyRestarted).toMatchObject({ ok: true })
           if (agyRestarted.ok) {
             expect(agyRestarted.terminal.argv).toContain('--no-server')
             expect(agyRestarted.terminal.argv).toContain('--model')

@@ -398,6 +398,7 @@ export class HerdrSlashEchoTracker {
   private readonly agyMaxTrackMs: number
   private readonly now: () => number
   private readonly pending = new Map<string, PendingSlashEcho>()
+  private readonly activeSeq = new Map<string, number>()
   private readonly echoes = new Map<string, StoredSlashEcho[]>()
   private seq = 0
   private disposed = false
@@ -425,11 +426,13 @@ export class HerdrSlashEchoTracker {
   schedule(address: string, pre: PreSendSlashEchoSnapshot): void {
     if (this.disposed) return
     this.cancelPending(address)
+    this.activeSeq.delete(address)
     const snap = this.deps.getSnapshot(address)
     if (!snap) return
     const baseline = captureTranscriptBaseline(snap.messages)
     const afterMessageId = baseline.lastNonEchoId
     const seq = ++this.seq
+    this.activeSeq.set(address, seq)
     const bindingKey = snap.bindingKey
     const engine =
       normalizeHerdrEngine(pre.engine) ??
@@ -523,6 +526,7 @@ export class HerdrSlashEchoTracker {
 
   clearTerminal(address: string): void {
     this.cancelPending(address)
+    this.activeSeq.delete(address)
     this.echoes.delete(address)
   }
 
@@ -533,6 +537,7 @@ export class HerdrSlashEchoTracker {
       clearTimeout(item.timer)
     }
     this.pending.clear()
+    this.activeSeq.clear()
     this.echoes.clear()
   }
 
@@ -658,7 +663,7 @@ export class HerdrSlashEchoTracker {
     } catch {
       screen = null
     }
-    if (this.disposed || this.seq !== ctx.seq) return
+    if (this.disposed || this.activeSeq.get(ctx.address) !== ctx.seq) return
     const postSnap = this.deps.getSnapshot(ctx.address)
     if (!postSnap || postSnap.bindingKey !== ctx.bindingKey) return
     if (
@@ -735,7 +740,7 @@ export class HerdrSlashEchoTracker {
     } catch {
       afterScreen = null
     }
-    if (this.disposed) return
+    if (this.disposed || this.activeSeq.get(address) !== seq) return
     const postSnap = this.deps.getSnapshot(address)
     if (!postSnap || postSnap.bindingKey !== bindingKey) return
     if (
