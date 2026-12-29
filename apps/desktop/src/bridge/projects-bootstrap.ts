@@ -46,6 +46,8 @@ function createProjectRuntimeHerdrHost(
     },
     setProjectMainSendDecorator: (decorator) =>
       runtime.setProjectMainSendDecorator(decorator),
+    setProjectTerminalReplacer: (replacer) =>
+      runtime.setProjectTerminalReplacer(replacer),
     subscribeSnapshot: (listener) => runtime.subscribeSnapshot(listener),
   }
 }

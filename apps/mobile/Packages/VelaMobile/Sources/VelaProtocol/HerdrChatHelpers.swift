@@ -219,6 +219,19 @@ public enum HerdrSlashCommandHelper {
     private static let velaNonPromptInlineCommands: Set<String> = [
         "dream", "memory", "tasks", "bashes", "compact", "name", "model", "thinking",
     ]
+    private static let nonJsonlSlashCommands: Set<String> = [
+        "cost", "status", "help", "usage", "context",
+    ]
+    private static let agyLocalPanelCommands: Set<String> = [
+        "agent", "agents", "agentview", "changelog", "config", "context", "conversations",
+        "copy", "cost", "debug", "doctor", "effort", "feedback", "help", "hooks",
+        "hotkeys", "init", "install", "login", "mcp", "memory", "mode", "model",
+        "models", "permissions", "plugin", "plugins", "remote-control", "resume",
+        "rewind", "rules", "sandbox", "server", "settings", "shortcuts", "skill",
+        "skills", "status", "terminal", "theme", "tools", "update", "usage",
+        "version", "vim", "workflows",
+    ]
+    private static let shellCommandStarters: Set<Character> = Set("_./~$({[\"'`\\")
     private static let sideChatEngines: Set<String> = ["claude", "codex", "agy", "pi", "vela"]
 
     public static let sideChatCommands: [HerdrSlashMenuItem] = [
@@ -263,11 +276,30 @@ public enum HerdrSlashCommandHelper {
         return loaded ? tuiCommandNames.contains(parsed.name) : defaultTuiCommands.contains(parsed.name)
     }
 
+    private static func isSingleLineClaudeBashEscape(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("!"), !trimmed.contains(where: \.isNewline) else { return false }
+        var rest = trimmed.dropFirst()
+        if rest.hasPrefix("!") { rest = rest.dropFirst() }
+        rest = rest.drop(while: { $0 == " " || $0 == "\t" })
+        guard let first = rest.first else { return false }
+        return (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") || shellCommandStarters.contains(first)
+    }
+
     public static func shouldSkipOptimisticBubble(text: String, engine: String?) -> Bool {
-        guard HerdrEngine.normalize(engine) == "vela",
-            let parsed = parseLeadingSlashCommand(text)
-        else { return false }
-        return velaNonPromptInlineCommands.contains(parsed.name)
+        let normalized = HerdrEngine.normalize(engine)
+        if normalized == "claude", isSingleLineClaudeBashEscape(text) {
+            return true
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.contains(where: \.isNewline), let parsed = parseLeadingSlashCommand(trimmed) {
+            if normalized == "vela" {
+                return velaNonPromptInlineCommands.contains(parsed.name)
+            }
+            if nonJsonlSlashCommands.contains(parsed.name) { return true }
+            if normalized == "agy", agyLocalPanelCommands.contains(parsed.name) { return true }
+        }
+        return false
     }
 
     public static func supportsSideChat(_ terminal: HerdrTerminal) -> Bool {
@@ -435,5 +467,63 @@ public enum HerdrChatHelpers {
         guard !extras.isEmpty else { return body }
         let joined = extras.joined(separator: "\n")
         return body.isEmpty ? joined : "\(body)\n\(joined)"
+    }
+}
+
+// MARK: - Unified App + Native TUI Waiting Queue Helpers
+
+public enum HerdrQueueHelpers {
+    /// Prepends recalled/taken queue text ahead of any in-progress Composer draft (`submitted\ncurrent`),
+    /// matching Desktop `restoreDraft` (`apps/desktop/src/shared/draft.ts`).
+    public static func restoreDraft(taken: String, current: String) -> String {
+        if taken.isEmpty { return current }
+        if current.isEmpty { return taken }
+        return "\(taken)\n\(current)"
+    }
+
+    /// Decodes base64 attachment payloads returned by `takeQueuedMessage` into named byte buffers
+    /// ready to prepend ahead of current Composer attachments.
+    public static func decodeRestoredAttachments(
+        _ attachments: [HerdrQueueAttachmentInput]
+    ) -> [(name: String, data: Data)] {
+        attachments.compactMap { att in
+            guard let data = Data(base64Encoded: att.dataBase64), !data.isEmpty else { return nil }
+            let cleanName = HerdrChatHelpers.sanitizePutFilename(att.name)
+            return (name: cleanName, data: data)
+        }
+    }
+
+    public static func appItemCount(in queue: HerdrTerminalQueueState) -> Int {
+        queue.items.filter { $0.native != true }.count
+    }
+
+    public static func shouldShowClear(in queue: HerdrTerminalQueueState) -> Bool {
+        let count = appItemCount(in: queue)
+        return count > 1 || (queue.paused && count > 0)
+    }
+
+    public static func canSendItemNow(
+        _ item: HerdrQueuedItemSummary,
+        isBlocked: Bool,
+        isWorking: Bool,
+        isBusy: Bool
+    ) -> Bool {
+        guard !isBusy else { return false }
+        if item.native == true {
+            return !isBlocked && item.canSendNow != false
+        }
+        return isWorking || !isBlocked
+    }
+
+    public static func canEditItem(
+        _ item: HerdrQueuedItemSummary,
+        isBlocked: Bool,
+        isBusy: Bool
+    ) -> Bool {
+        guard !isBusy else { return false }
+        if item.native == true {
+            return !isBlocked && item.editable != false
+        }
+        return true
     }
 }

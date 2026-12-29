@@ -153,6 +153,13 @@ export function useHerdrReady(): boolean {
   )
 }
 
+export function readHerdrTerminalStatusState(
+  address: string,
+): string | undefined {
+  return currentState.snapshot.terminals.find((t) => t.address === address)
+    ?.status?.state
+}
+
 export function setHerdrSnapshotForTest(
   snapshot: HerdrSnapshot,
   ready = true,
@@ -185,6 +192,7 @@ export function sameHerdrSidebarSnapshot(
       a.sidebarTree === b.sidebarTree &&
       a.sleeping === b.sleeping &&
       a.archivedChats === b.archivedChats &&
+      a.pastChatsCount === b.pastChatsCount &&
       a.snoozed === b.snoozed &&
       a.ongoing === b.ongoing &&
       a.activeSubagents === b.activeSubagents &&

@@ -126,6 +126,29 @@ export function useDialogPresence(open: boolean, exitMs = 125) {
   return { present: open || present, contentRef }
 }
 
+/**
+ * Retains the last non-null modal payload while `useDialogPresence` runs the
+ * `125ms` `[data-state="closed"]` CSS exit transition, clearing the snapshot
+ * immediately once unmounted.
+ */
+export function useRetainedDialogPresence<T>(value: T | null, exitMs = 125) {
+  const [retained, setRetained] = useState<T | null>(value)
+  if (value !== null && value !== retained) {
+    setRetained(value)
+  }
+  const open = value !== null
+  const { present, contentRef } = useDialogPresence(open, exitMs)
+  if (!open && !present && retained !== null) {
+    setRetained(null)
+  }
+  return {
+    open,
+    present,
+    activeValue: value ?? (present ? retained : null),
+    contentRef,
+  }
+}
+
 /** Dismisses an anchored non-modal popover on outside `mousedown` or `Escape` via OverlayLayerStack. */
 export function usePopoverDismiss(
   open: boolean,
@@ -174,12 +197,78 @@ export function useAnchoredPopover(exitMs = 105) {
 }
 
 /** Prevents a pointerdown from the gesture that reopened an exiting dialog from dismissing it. */
-export function isStaleOutsidePointer(
+function isStaleOutsidePointer(
   event: { detail: { originalEvent: { timeStamp: number } } },
   openedAt: number,
 ): boolean {
   const ts = event.detail.originalEvent.timeStamp
   return ts > 0 && ts <= openedAt
+}
+
+/**
+ * Returns true while a CJK/IME composition is active (`compositionstart`..`compositionend`,
+ * `isComposing`, `key === 'Process'`, or macOS Chromium `keyCode === 229`) so Enter/Escape
+ * never prematurely confirm actions or dismiss dialogs.
+ */
+export function isImeComposingKeyEvent(
+  event: {
+    isComposing?: boolean
+    key?: string
+    keyCode?: number
+    nativeEvent?: { isComposing?: boolean; keyCode?: number }
+  },
+  composing = false,
+): boolean {
+  return (
+    composing ||
+    Boolean(event.isComposing) ||
+    Boolean(event.nativeEvent?.isComposing) ||
+    event.key === 'Process' ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229
+  )
+}
+
+/** Shared Radix Content focus, stale-pointer, and IME-safe Escape handlers for search dialogs. */
+export function buildSearchDialogContentHandlers(opts: {
+  inputRef: RefObject<HTMLInputElement | null>
+  openedAtRef: RefObject<number>
+  composingRef: RefObject<boolean>
+  onEscape?: (event: KeyboardEvent) => void
+  onCloseAutoFocus?: () => void
+}): Pick<
+  ComponentPropsWithoutRef<typeof DialogPrimitive.Content>,
+  | 'onOpenAutoFocus'
+  | 'onCloseAutoFocus'
+  | 'onPointerDownOutside'
+  | 'onEscapeKeyDown'
+> {
+  return {
+    onOpenAutoFocus: (event) => {
+      event.preventDefault()
+      opts.inputRef.current?.focus()
+    },
+    ...(opts.onCloseAutoFocus
+      ? {
+          onCloseAutoFocus: (event) => {
+            event.preventDefault()
+            opts.onCloseAutoFocus?.()
+          },
+        }
+      : {}),
+    onPointerDownOutside: (event) => {
+      if (isStaleOutsidePointer(event, opts.openedAtRef.current)) {
+        event.preventDefault()
+      }
+    },
+    onEscapeKeyDown: (event) => {
+      if (isImeComposingKeyEvent(event, opts.composingRef.current)) {
+        event.preventDefault()
+        return
+      }
+      opts.onEscape?.(event)
+    },
+  }
 }
 
 /** Native Vela dialog on Radix primitives: unblurred scrim fades, surface rises with critically damped settle. */

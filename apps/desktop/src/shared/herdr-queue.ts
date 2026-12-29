@@ -28,6 +28,12 @@ export type HerdrQueuedItemSummary = {
   text: string
   createdAt: number
   attachments: HerdrQueueAttachmentMeta[]
+  /** True when the message is waiting inside `claude` or `agy`'s native TUI queue. */
+  native?: boolean
+  /** True when the message (or native queue batch) can be pulled back into Composer via `Edit`. */
+  editable?: boolean
+  /** True when the message (or native queue batch) can be sent immediately right now. */
+  canSendNow?: boolean
 }
 
 /** Full queued item returned by `takeQueuedMessage` so Composer can restore text + attachments on Edit. */
@@ -36,6 +42,7 @@ export type HerdrTakenQueuedItem = {
   text: string
   createdAt: number
   attachments: HerdrQueueAttachmentInput[]
+  warning?: string
 }
 
 export type HerdrTerminalQueueState = {

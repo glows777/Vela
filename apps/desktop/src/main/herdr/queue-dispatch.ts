@@ -8,9 +8,11 @@ import {
   type HerdrEnqueueMessageInput,
   type HerdrQueueAttachmentInput,
   type HerdrQueuedItemSummary,
+  type HerdrQueuePauseReason,
   type HerdrSendResult,
   type HerdrSteerMessageInput,
   type HerdrTerminal,
+  type HerdrTerminalQueueState,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
@@ -34,6 +36,190 @@ export type StoredQueueItem = {
   contextPrefix?: string
   attachments: HerdrQueueAttachmentInput[]
   createdAt: number
+}
+
+export type TerminalQueueEntry = {
+  items: StoredQueueItem[]
+  paused: boolean
+  pausedReason?: HerdrQueuePauseReason
+  lastError?: string
+}
+
+export type AwaitingTurnGuard = {
+  sentAtTurn: number
+}
+
+export function buildMergedQueuesSnapshot(
+  queues: ReadonlyMap<string, TerminalQueueEntry>,
+  nativeAddresses: Iterable<string>,
+  getNativeItems: (address: string) => HerdrQueuedItemSummary[],
+): Record<string, HerdrTerminalQueueState> {
+  const out: Record<string, HerdrTerminalQueueState> = {}
+  const addresses = new Set([...queues.keys(), ...nativeAddresses])
+  for (const address of addresses) {
+    const nativeItems = getNativeItems(address)
+    const entry = queues.get(address)
+    const appItems = entry ? entry.items.map(summarizeQueueItem) : []
+    const items =
+      nativeItems.length > 0 ? [...nativeItems, ...appItems] : appItems
+    if (items.length === 0) continue
+    out[address] = {
+      items,
+      paused: entry?.paused ?? false,
+      ...(entry?.pausedReason ? { pausedReason: entry.pausedReason } : {}),
+      ...(entry?.lastError ? { lastError: entry.lastError } : {}),
+    }
+  }
+  return out
+}
+
+export function shouldClearNextTurnGuard(
+  terminal: HerdrTerminal,
+  guard: AwaitingTurnGuard,
+): boolean {
+  const state = terminal.status?.state
+  return (
+    state === 'working' ||
+    state === 'blocked' ||
+    state === 'error' ||
+    ((state === 'done' || state === 'idle') && terminal.turn > guard.sentAtTurn)
+  )
+}
+
+export function upsertRestoredQueueItem(
+  queues: Map<string, TerminalQueueEntry>,
+  address: string,
+  item: StoredQueueItem,
+  index: number,
+  pauseState?: {
+    paused: boolean
+    pausedReason?: HerdrQueuePauseReason
+    lastError?: string | null
+  },
+): void {
+  let entry = queues.get(address)
+  if (!entry) {
+    entry = { items: [], paused: pauseState?.paused ?? false }
+    queues.set(address, entry)
+  }
+  const insertAt = Math.max(0, Math.min(index, entry.items.length))
+  entry.items.splice(insertAt, 0, item)
+  if (pauseState) {
+    entry.paused = pauseState.paused
+    if (pauseState.pausedReason !== undefined) {
+      entry.pausedReason = pauseState.pausedReason
+    }
+    if (pauseState.lastError === null) entry.lastError = undefined
+    else if (pauseState.lastError !== undefined) {
+      entry.lastError = pauseState.lastError
+    }
+  }
+}
+
+export function locateStoredQueueItem(
+  queues: ReadonlyMap<string, TerminalQueueEntry>,
+  address: string,
+  id?: string,
+): { entry: TerminalQueueEntry; idx: number } | null {
+  const entry = queues.get(address)
+  if (!entry || entry.items.length === 0) return null
+  const idx =
+    id !== undefined ? entry.items.findIndex((item) => item.id === id) : 0
+  return idx >= 0 && idx < entry.items.length ? { entry, idx } : null
+}
+
+export function takeStoredQueueItem(
+  queues: Map<string, TerminalQueueEntry>,
+  terminal: string,
+  id: string,
+): StoredQueueItem | null {
+  const located = locateStoredQueueItem(queues, terminal, id)
+  if (!located) return null
+  const [item] = located.entry.items.splice(located.idx, 1)
+  if (!item) return null
+  if (located.entry.items.length === 0) queues.delete(terminal)
+  return item
+}
+
+export function removeStoredQueueItem(
+  queues: Map<string, TerminalQueueEntry>,
+  drainRequested: Set<string>,
+  terminal: string,
+  id: string,
+): boolean {
+  const located = locateStoredQueueItem(queues, terminal, id)
+  if (!located) return false
+  located.entry.items.splice(located.idx, 1)
+  if (located.entry.items.length === 0) {
+    queues.delete(terminal)
+    drainRequested.delete(terminal)
+  }
+  return true
+}
+
+export function reconcileObservedQueueEntries(
+  queues: Map<string, TerminalQueueEntry>,
+  awaitingNextTurn: Map<string, AwaitingTurnGuard>,
+  drainRequested: Set<string>,
+  byAddress: ReadonlyMap<string, HerdrTerminal>,
+  bumpGeneration: (address: string) => void,
+): { changed: boolean; drainCandidates: string[] } {
+  let changed = false
+  const drainCandidates: string[] = []
+
+  for (const [address, entry] of [...queues]) {
+    const terminal = byAddress.get(address)
+    if (terminal?.state !== 'live') {
+      bumpGeneration(address)
+      queues.delete(address)
+      awaitingNextTurn.delete(address)
+      drainRequested.delete(address)
+      changed = true
+      continue
+    }
+    if (entry.items.length === 0) {
+      queues.delete(address)
+      drainRequested.delete(address)
+      changed = true
+      continue
+    }
+
+    const statusState = terminal.status?.state
+    const guard = awaitingNextTurn.get(address)
+    if (guard && shouldClearNextTurnGuard(terminal, guard)) {
+      awaitingNextTurn.delete(address)
+    }
+
+    if (statusState === 'blocked' || statusState === 'error') {
+      const reason: HerdrQueuePauseReason = statusState
+      if (!entry.paused || entry.pausedReason !== reason) {
+        entry.paused = true
+        entry.pausedReason = reason
+        if (reason === 'blocked') entry.lastError = undefined
+        changed = true
+      }
+      continue
+    }
+
+    if (
+      entry.paused &&
+      (entry.pausedReason === 'blocked' ||
+        (entry.pausedReason === 'error' && !entry.lastError))
+    ) {
+      entry.pausedReason = undefined
+      changed = true
+    }
+
+    if (
+      !entry.paused &&
+      isReadyForAutoDrain(terminal) &&
+      !awaitingNextTurn.has(address)
+    ) {
+      drainCandidates.push(address)
+    }
+  }
+
+  return { changed, drainCandidates }
 }
 
 export function queueErrorText(cause: unknown): string {
@@ -223,6 +409,11 @@ export async function dispatchHerdrQueuePayload(
     onBeforeSend?: () => boolean
     onSentToPty?: () => void
     prepareProjectMainSend?: HerdrMainSendDecorator
+    withPromptSend?: <T>(
+      address: string,
+      wireText: string,
+      task: () => Promise<T>,
+    ) => Promise<T>
   },
 ): Promise<HerdrDispatchPayloadOutcome> {
   const uploadedPaths: string[] = []
@@ -288,10 +479,14 @@ export async function dispatchHerdrQueuePayload(
     before?.state === 'live' && before.status?.state === 'working'
   const engine = resolveSteerEngine(before)
 
-  const sendResult = await deliverTerminalPrompt(client, address, wire, {
-    terminal: before,
-    skipEnsureSubmitted: wasWorking,
-  })
+  const doDeliver = () =>
+    deliverTerminalPrompt(client, address, wire, {
+      terminal: before,
+      skipEnsureSubmitted: wasWorking,
+    })
+  const sendResult = options.withPromptSend
+    ? await options.withPromptSend(address, wire, doDeliver)
+    : await doDeliver()
   piggyback?.onDelivered()
   options.onSentToPty?.()
   options.notifySent?.(address)

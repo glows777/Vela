@@ -95,6 +95,24 @@ describe('herdr-store granular selectors', () => {
     }
     expect(sameHerdrSidebarSnapshot(base, changedTitles)).toBe(false)
 
+    const changedPastCount = {
+      ...base,
+      pastChatsCount: 4,
+    }
+    expect(sameHerdrSidebarSnapshot(base, changedPastCount)).toBe(false)
+    expect(
+      sameHerdrSidebarSnapshot(changedPastCount, {
+        ...base,
+        pastChatsCount: 4,
+      }),
+    ).toBe(true)
+    expect(
+      sameHerdrSidebarSnapshot(changedPastCount, {
+        ...base,
+        pastChatsCount: 7,
+      }),
+    ).toBe(false)
+
     setHerdrSnapshotForTest(base, true)
     expect(getHerdrSnapshot()).toBe(base)
 

@@ -16,7 +16,6 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'test/e2e/daemon.test.ts': 28_000,
   'apps/desktop/test/herdr-model-picker.test.ts': 24_500,
   'apps/desktop/test/terminal-xterm-ui.test.ts': 23_500,
-  'apps/desktop/test/issue-961-962-965.test.ts': 21_500,
   'test/unit/runner-recovery.test.ts': 21_000,
   'apps/desktop/test/herdr-resume-launch.test.ts': 18_000,
   'test/e2e/docker-environment.test.ts': 17_500,
@@ -43,15 +42,12 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'apps/desktop/test/projects/selective-wake-live-hc.test.ts': 9_000,
   'apps/desktop/test/projects/projects-v2-e2e.test.ts': 9_000,
   'apps/desktop/test/projects/projects-v2-e3-e2e.test.ts': 9_000,
-  'apps/desktop/test/projects/projects-v2-ui.test.ts': 8_500,
-  'apps/desktop/test/projects/projects-v2-e3-ui.test.ts': 8_500,
   'test/e2e/memory-dream.test.ts': 8_000,
   'apps/desktop/test/herdr-pi-approval-live.test.ts': 8_000,
   'apps/desktop/test/a5b-hold-park-live-hc.test.ts': 8_000,
   'apps/desktop/test/herdr-disconnected-hc-live.test.ts': 8_000,
   'apps/desktop/test/herdr-unreported-hc-live.test.ts': 8_000,
   'apps/desktop/test/projects/projects-v2-selective-wake-e2e.test.ts': 8_000,
-  'apps/desktop/test/projects/projects-v2-selective-wake-ui.test.ts': 7_500,
   'test/e2e/lark-approval-restart.test.ts': 7_500,
   'apps/desktop/test/artifacts-pan-zoom-ui.test.ts': 7_500,
   'test/e2e/tools.test.ts': 7_000,
@@ -75,7 +71,6 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
 export const DESKTOP_WEIGHTS: Readonly<Record<string, number>> = {
   'test/workspace-inspector-ui.test.tsx': 78_000,
   'test/renderer-herdr-and-mobile.test.ts': 45_000,
-  'test/issue-961-962-965.test.ts': 38_000,
   'test/herdr-model-picker.test.ts': 28_000,
   'test/terminal-xterm-ui.test.ts': 23_500,
   'test/herdr-resume-launch.test.ts': 18_000,
@@ -90,8 +85,6 @@ export const DESKTOP_WEIGHTS: Readonly<Record<string, number>> = {
   'test/projects/selective-wake-live-hc.test.ts': 9_000,
   'test/projects/projects-v2-e2e.test.ts': 9_000,
   'test/projects/projects-v2-e3-e2e.test.ts': 9_000,
-  'test/projects/projects-v2-ui.test.ts': 8_500,
-  'test/projects/projects-v2-e3-ui.test.ts': 8_500,
 }
 
 export const DEFAULT_OFFLINE_SHARDS = 6

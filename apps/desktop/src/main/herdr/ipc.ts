@@ -144,6 +144,7 @@ export function setupHerdrIpc(
               state: payload.state,
               stateLabel: payload.stateLabel,
               silent: payload.silent,
+              dedupeKey: `herdr:${payload.address}`,
             },
             { onClick, onClose },
           )

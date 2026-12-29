@@ -2452,17 +2452,26 @@ public extension GeneratedProtocol {
         public var text: String
         public var createdAt: Int64
         public var attachments: [HerdrQueueAttachmentMeta]
+        public var native: Bool?
+        public var editable: Bool?
+        public var canSendNow: Bool?
 
         public init(
             id: String,
             text: String,
             createdAt: Int64,
-            attachments: [HerdrQueueAttachmentMeta]
+            attachments: [HerdrQueueAttachmentMeta],
+            native: Bool? = nil,
+            editable: Bool? = nil,
+            canSendNow: Bool? = nil
         ) {
             self.id = id
             self.text = text
             self.createdAt = createdAt
             self.attachments = attachments
+            self.native = native
+            self.editable = editable
+            self.canSendNow = canSendNow
         }
     }
 
@@ -2703,6 +2712,56 @@ public extension GeneratedProtocol {
                 try container.encode(false, forKey: .ok)
                 try container.encode(stale, forKey: .stale)
                 try container.encode(reason, forKey: .reason)
+            }
+        }
+    }
+
+    enum HerdrRestartTerminalErrorCode: String, Codable, Sendable, Equatable {
+        case unsupported
+        case notFound = "not_found"
+        case noSession = "no_session"
+        case failed
+    }
+
+    enum HerdrRestartTerminalResult: Codable, Sendable, Equatable {
+        case `true`(terminal: HerdrTerminal, sessionId: String?)
+        case `false`(code: HerdrRestartTerminalErrorCode, message: String)
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case terminal
+            case sessionId
+            case code
+            case message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let ok = try container.decode(Bool.self, forKey: .ok)
+            if ok {
+                self = .`true`(
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    sessionId: try container.decodeIfPresent(String.self, forKey: .sessionId)
+                )
+            } else {
+                self = .`false`(
+                    code: try container.decode(HerdrRestartTerminalErrorCode.self, forKey: .code),
+                    message: try container.decode(String.self, forKey: .message)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .`true`(let terminal, let sessionId):
+                try container.encode(true, forKey: .ok)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(sessionId, forKey: .sessionId)
+            case .`false`(let code, let message):
+                try container.encode(false, forKey: .ok)
+                try container.encode(code, forKey: .code)
+                try container.encode(message, forKey: .message)
             }
         }
     }
@@ -4206,17 +4265,20 @@ public extension GeneratedProtocol {
         public var text: String
         public var createdAt: Int64
         public var attachments: [HerdrQueueAttachmentInput]
+        public var warning: String?
 
         public init(
             id: String,
             text: String,
             createdAt: Int64,
-            attachments: [HerdrQueueAttachmentInput]
+            attachments: [HerdrQueueAttachmentInput],
+            warning: String? = nil
         ) {
             self.id = id
             self.text = text
             self.createdAt = createdAt
             self.attachments = attachments
+            self.warning = warning
         }
     }
 
@@ -5486,6 +5548,7 @@ public extension GeneratedProtocol {
         case get
         case kill
         case rm
+        case restartTerminal
         case label
         case rename
         case markSeen

@@ -1,7 +1,15 @@
 import type { Message, MessageToolCall } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
-import { extractClaudeSetModelTarget } from '../adapters/claude/fallback-picker.ts'
-import { stripAnsi } from '../ansi.ts'
+import { buildCompactedMessage } from '../../../shared/herdr-compaction.ts'
+import { buildPersistedLocalCommandMessage } from '../../../shared/herdr-slash-echo.ts'
+import {
+  extractClaudeCommandXml,
+  extractScriptedBashFallback,
+  type ParsedClaudeCommandXml,
+  parseClaudeLocalStdout,
+  type RunningClaudeBgTool,
+  settleClaudeTaskNotification,
+} from './claude-xml.ts'
 import {
   asRecord,
   extractTextContent,
@@ -35,144 +43,12 @@ const SKIPPED_TYPES = new Set([
   'summary',
   'file-history-snapshot',
   'progress',
-  'system',
   'queue-operation',
   'custom-title',
   'agent-name',
 ])
 
-const LOCAL_STDOUT_RE =
-  /<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/gi
-const SET_MODEL_RE = /\bSet model to\s+(?:`([^`]+)`|"([^"]+)"|([^\r\n]+))/i
-const SET_EFFORT_RE =
-  /\b(?:Set effort(?: level)? to|Effort(?: level)? set to)\s+(off|none|minimal|extra-low|low|medium|high|xhigh|max)\b/i
 const AGENT_ID_TEXT_RE = /\bagentId\s*[:=]\s*([A-Za-z0-9_-]{1,128})/i
-const TASK_TOOL_USE_ID_RE =
-  /<tool-use-id>\s*([A-Za-z0-9_-]{1,128})\s*<\/tool-use-id>/
-const TASK_ID_RE = /<task-id>\s*([A-Za-z0-9_-]{1,64})\s*<\/task-id>/
-const TASK_STATUS_RE = /<status>\s*([^<\n]+?)\s*<\/status>/i
-const TASK_SUMMARY_RE =
-  /<task-notification>[\s\S]*?<summary>([\s\S]*?)<\/summary>/
-const TASK_RESULT_RE = /<task-notification>[\s\S]*?<result>([\s\S]*?)<\/result>/
-const TASK_OUTPUT_FILE_RE = /<output-file>\s*([^<\n]+?)\s*<\/output-file>/
-
-function unescapeSimpleXml(text: string): string {
-  return text
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&amp;', '&')
-}
-
-function isClaudeSubagentNotification(
-  summary: string,
-  outputFile: string,
-): boolean {
-  if (summary.startsWith('Agent ') || summary.startsWith('Subagent ')) {
-    return true
-  }
-  return outputFile.replaceAll('\\', '/').includes('/subagents/')
-}
-
-type RunningClaudeBgTool = {
-  call: MessageToolCall
-  agentId: string
-}
-
-function settleClaudeTaskNotification(
-  joinedText: string,
-  runningBg: Map<string, RunningClaudeBgTool>,
-  runningBgOrder: string[],
-): void {
-  if (!joinedText.includes('<task-notification>') || runningBg.size === 0) {
-    return
-  }
-  const notifToolUseId = TASK_TOOL_USE_ID_RE.exec(joinedText)?.[1] ?? ''
-  const notifTaskId = TASK_ID_RE.exec(joinedText)?.[1] ?? ''
-  const notifStatus = (TASK_STATUS_RE.exec(joinedText)?.[1] ?? '')
-    .trim()
-    .toLowerCase()
-  const notifSummary = unescapeSimpleXml(
-    TASK_SUMMARY_RE.exec(joinedText)?.[1] ?? '',
-  ).trim()
-  const notifResult = unescapeSimpleXml(
-    TASK_RESULT_RE.exec(joinedText)?.[1] ?? '',
-  ).trim()
-  const notifOut = TASK_OUTPUT_FILE_RE.exec(joinedText)?.[1] ?? ''
-
-  let matchedKey: string | undefined
-  if (notifToolUseId && runningBg.has(notifToolUseId)) {
-    matchedKey = notifToolUseId
-  }
-  if (!matchedKey && notifTaskId) {
-    for (const key of runningBgOrder) {
-      const entry = runningBg.get(key)
-      if (
-        entry &&
-        (entry.agentId === notifTaskId || entry.call.id === notifTaskId)
-      ) {
-        matchedKey = key
-        break
-      }
-    }
-  }
-  if (
-    !matchedKey &&
-    !notifToolUseId &&
-    isClaudeSubagentNotification(notifSummary, notifOut)
-  ) {
-    for (const key of runningBgOrder) {
-      const entry = runningBg.get(key)
-      if (entry && !entry.agentId) {
-        matchedKey = key
-        break
-      }
-    }
-  }
-  if (!matchedKey) return
-  const entry = runningBg.get(matchedKey)
-  runningBg.delete(matchedKey)
-  const idx = runningBgOrder.indexOf(matchedKey)
-  if (idx >= 0) runningBgOrder.splice(idx, 1)
-  if (!entry) return
-
-  const failed = notifStatus === 'failed' || notifStatus === 'error'
-  entry.call.isError = failed
-  entry.call.status = failed ? 'error' : 'done'
-  const detail = notifResult || notifSummary
-  if (detail) {
-    entry.call.output = sanitizeToolOutput(detail)
-  }
-}
-
-function extractClaudeSetModel(raw: string): string | null {
-  const m = SET_MODEL_RE.exec(raw)
-  return m ? extractClaudeSetModelTarget(m) : null
-}
-
-function parseClaudeLocalStdout(content: unknown): {
-  model?: string
-  effort?: string
-} {
-  const rawText = extractTextContent(content)
-  if (!rawText.includes('<local-command-stdout>')) return {}
-  let model: string | undefined
-  let effort: string | undefined
-  LOCAL_STDOUT_RE.lastIndex = 0
-  for (
-    let match = LOCAL_STDOUT_RE.exec(rawText);
-    match;
-    match = LOCAL_STDOUT_RE.exec(rawText)
-  ) {
-    const body = stripAnsi(match[1]!, 'basic').trim()
-    const nextModel = extractClaudeSetModel(body)
-    if (nextModel) model = nextModel
-    const effortMatch = SET_EFFORT_RE.exec(body)
-    if (effortMatch?.[1]) effort = effortMatch[1].toLowerCase()
-  }
-  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) }
-}
 
 type ParsedEntry = {
   lineNumber: number
@@ -232,7 +108,9 @@ function selectActiveBranch(entries: readonly ParsedEntry[]): ParsedEntry[] {
     getId: (entry) => entry.uuid,
     getParentId: (entry) => entry.parentUuid,
     isLeafCandidate: (entry) =>
-      entry.type === 'user' || entry.type === 'assistant',
+      entry.type === 'user' ||
+      entry.type === 'assistant' ||
+      (entry.type === 'system' && entry.raw.subtype === 'local_command'),
     hasParentLinks: (list) =>
       list.some(
         (entry) =>
@@ -291,6 +169,64 @@ export function parseClaudeTranscript(
   let permissionMode: string | undefined
   let contextUsage: HerdrContextUsage | undefined
   let sessionOneMillion = false
+  let pendingLocalCmd: {
+    message: Message
+    command: string
+    output: string
+    kind: 'slash' | 'bash'
+  } | null = null
+
+  const emitOrMergeLocalCommand = (
+    parsedCmd: ParsedClaudeCommandXml,
+    lineNumber: number,
+    createdAt: string,
+  ): void => {
+    if (!parsedCmd.matched) return
+    const kind = parsedCmd.kind ?? 'slash'
+    if (parsedCmd.command) {
+      const msg = buildPersistedLocalCommandMessage({
+        baseId: `claude:${sessionId}:L${lineNumber}`,
+        sessionId,
+        command: parsedCmd.command,
+        output: parsedCmd.output,
+        createdAt,
+      })
+      messages.push(msg)
+      pendingLocalCmd = {
+        message: msg,
+        command: parsedCmd.command,
+        output: parsedCmd.output,
+        kind,
+      }
+      return
+    }
+    if (!parsedCmd.output) return
+    if (pendingLocalCmd && pendingLocalCmd.kind === kind) {
+      const mergedOut = pendingLocalCmd.output
+        ? `${pendingLocalCmd.output}\n${parsedCmd.output}`
+        : parsedCmd.output
+      const updated = buildPersistedLocalCommandMessage({
+        baseId: pendingLocalCmd.message.id,
+        sessionId,
+        command: pendingLocalCmd.command,
+        output: mergedOut,
+        createdAt: pendingLocalCmd.message.createdAt || createdAt,
+      })
+      pendingLocalCmd.message.text = updated.text
+      pendingLocalCmd.output = mergedOut
+      return
+    }
+    const fallbackCommand = kind === 'bash' ? '!bash' : '/command'
+    messages.push(
+      buildPersistedLocalCommandMessage({
+        baseId: `claude:${sessionId}:L${lineNumber}`,
+        sessionId,
+        command: fallbackCommand,
+        output: parsedCmd.output,
+        createdAt,
+      }),
+    )
+  }
 
   const getOrCreateAssistant = (
     apiId: string | null,
@@ -318,6 +254,28 @@ export function parseClaudeTranscript(
 
   for (const entry of active) {
     if (SKIPPED_TYPES.has(entry.type)) continue
+    if (entry.type === 'system') {
+      if (entry.raw.subtype === 'local_command') {
+        const sysMeta = parseClaudeLocalStdout(entry.raw.content)
+        if (sysMeta.model) {
+          model = sysMeta.model
+          sessionOneMillion = isOneMillionModel(sysMeta.model)
+        }
+        if (sysMeta.effort) effort = sysMeta.effort
+        if (entry.raw.isMeta !== true) {
+          const rawSys = extractTextContent(entry.raw.content)
+          const parsedCmd = extractClaudeCommandXml(rawSys)
+          if (parsedCmd.matched) {
+            emitOrMergeLocalCommand(
+              parsedCmd,
+              entry.lineNumber,
+              readTimestamp(entry.raw.timestamp),
+            )
+          }
+        }
+      }
+      continue
+    }
     if (entry.type === 'permission-mode') {
       const modeVal =
         typeof entry.raw.permissionMode === 'string'
@@ -356,6 +314,7 @@ export function parseClaudeTranscript(
     if (!msg) continue
 
     if (entry.type === 'assistant') {
+      pendingLocalCmd = null
       const rawModel =
         typeof msg.model === 'string' && msg.model.trim()
           ? msg.model.trim()
@@ -445,7 +404,25 @@ export function parseClaudeTranscript(
         sessionOneMillion = isOneMillionModel(cmdMeta.model)
       }
       if (cmdMeta.effort) effort = cmdMeta.effort
-      if (entry.raw.isMeta === true) continue
+      if (
+        entry.raw.isMeta === true ||
+        entry.raw.isVisibleInTranscriptOnly === true
+      ) {
+        continue
+      }
+      if (entry.raw.isCompactSummary === true) {
+        pendingLocalCmd = null
+        const summaryText = sanitizeText(extractTextContent(msg.content)).trim()
+        messages.push(
+          buildCompactedMessage({
+            id: `claude:${sessionId}:L${entry.lineNumber}`,
+            sessionId,
+            summary: summaryText,
+            createdAt,
+          }),
+        )
+        continue
+      }
       const content = msg.content
       const textParts: string[] = []
       const rawNotificationTexts: string[] = []
@@ -459,8 +436,17 @@ export function parseClaudeTranscript(
         if (content.includes('<task-notification>')) {
           rawNotificationTexts.push(content)
         }
-        const cleaned = formatHcText(sanitizeText(content))
-        if (cleaned.trim()) textParts.push(cleaned)
+        const parsedCmd = extractClaudeCommandXml(content)
+        if (parsedCmd.matched) {
+          emitOrMergeLocalCommand(parsedCmd, entry.lineNumber, createdAt)
+          if (parsedCmd.remainingText) {
+            const cleaned = formatHcText(sanitizeText(parsedCmd.remainingText))
+            if (cleaned.trim()) textParts.push(cleaned)
+          }
+        } else {
+          const cleaned = formatHcText(sanitizeText(content))
+          if (cleaned.trim()) textParts.push(cleaned)
+        }
       } else if (Array.isArray(content)) {
         for (const item of content) {
           const block = asRecord(item)
@@ -475,6 +461,15 @@ export function parseClaudeTranscript(
               isError,
             })
             if (!target) continue
+            if (!rawOutput && target.name === 'Bash') {
+              const scripted = extractScriptedBashFallback(
+                content,
+                toolUseResult,
+              )
+              if (scripted) {
+                target.output = sanitizeToolOutput(scripted)
+              }
+            }
             const isAsyncSubagent =
               !target.isError &&
               (target.name === 'Agent' || target.name === 'Task') &&
@@ -494,8 +489,19 @@ export function parseClaudeTranscript(
             if (block.text.includes('<task-notification>')) {
               rawNotificationTexts.push(block.text)
             }
-            const cleaned = formatHcText(sanitizeText(block.text))
-            if (cleaned.trim()) textParts.push(cleaned)
+            const parsedCmd = extractClaudeCommandXml(block.text)
+            if (parsedCmd.matched) {
+              emitOrMergeLocalCommand(parsedCmd, entry.lineNumber, createdAt)
+              if (parsedCmd.remainingText) {
+                const cleaned = formatHcText(
+                  sanitizeText(parsedCmd.remainingText),
+                )
+                if (cleaned.trim()) textParts.push(cleaned)
+              }
+            } else {
+              const cleaned = formatHcText(sanitizeText(block.text))
+              if (cleaned.trim()) textParts.push(cleaned)
+            }
           }
         }
       }
@@ -510,6 +516,7 @@ export function parseClaudeTranscript(
 
       const text = textParts.join('\n\n')
       if (text.trim()) {
+        pendingLocalCmd = null
         messages.push({
           id: `claude:${sessionId}:L${entry.lineNumber}`,
           sessionId,

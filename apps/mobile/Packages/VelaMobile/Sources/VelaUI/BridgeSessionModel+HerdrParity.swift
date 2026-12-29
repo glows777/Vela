@@ -25,6 +25,68 @@ extension BridgeSessionModel {
         return HerdrSidebarQueries.scheduledSend(for: address, in: snapshot)
     }
 
+    public func terminalQueueState(for address: String) -> HerdrTerminalQueueState? {
+        HerdrSidebarQueries.queueState(for: address, in: snapshot)
+    }
+
+    // MARK: Follow-Up & Native TUI Waiting Queue
+
+    public func enqueueMessage(_ input: HerdrEnqueueMessageInput) async throws -> HerdrQueuedItemSummary {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.enqueueMessage(input: input),
+            as: HerdrQueuedItemSummary.self
+        )
+    }
+
+    public func steerMessage(_ input: HerdrSteerMessageInput) async throws -> HerdrSteerMessageResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.steerMessage(input: input),
+            as: HerdrSteerMessageResult.self
+        )
+    }
+
+    public func sendQueuedNow(terminal: String, id: String? = nil) async throws -> HerdrSendQueuedNowResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.sendQueuedNow(
+                input: HerdrSendQueuedNowInput(terminal: terminal, id: id)
+            ),
+            as: HerdrSendQueuedNowResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+    }
+
+    public func takeQueuedMessage(terminal: String, id: String) async throws -> HerdrTakenQueuedItem? {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.takeQueuedMessage(
+                input: HerdrQueueItemInput(terminal: terminal, id: id)
+            ),
+            as: HerdrTakenQueuedItem?.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+    }
+
+    @discardableResult
+    public func removeQueuedMessage(terminal: String, id: String) async throws -> Bool {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.removeQueuedMessage(
+                input: HerdrQueueItemInput(terminal: terminal, id: id)
+            ),
+            as: Bool.self
+        )
+    }
+
+    public func clearQueue(terminal: String) async throws {
+        try await client.sendVoidRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.clearQueue(terminal: terminal)
+        )
+    }
+
     public var archivedChats: [HerdrArchivedChat] {
         HerdrSidebarQueries.archivedChats(in: snapshot)
     }
@@ -121,6 +183,19 @@ extension BridgeSessionModel {
             as: HerdrResumeTerminalResult.self,
             timeoutSeconds: Self.wakeTimeoutSeconds
         )
+    }
+
+    public func restartTerminal(_ terminal: String) async throws -> HerdrRestartTerminalResult {
+        let result: HerdrRestartTerminalResult = try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.restartTerminal(terminal: terminal),
+            as: HerdrRestartTerminalResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+        if case .true(let restarted, _) = result {
+            recentlyCreatedTerminals[restarted.address] = restarted
+        }
+        return result
     }
 
     public func sleepTerminal(_ terminal: String) async throws -> HerdrSleepTerminalResult {

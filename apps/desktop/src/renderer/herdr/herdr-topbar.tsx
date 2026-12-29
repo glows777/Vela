@@ -160,6 +160,8 @@ export function HerdrTopbar({
   onOpenInHerdr,
   openFolderTerminalLabel,
   onOpenFolderInTerminal,
+  restartingAgent = false,
+  onRestartAgent,
   onCopyAddress,
   onRename,
   extraRight,
@@ -187,6 +189,8 @@ export function HerdrTopbar({
   onOpenInHerdr: () => void
   openFolderTerminalLabel?: string
   onOpenFolderInTerminal?: () => void
+  restartingAgent?: boolean
+  onRestartAgent?: () => void
   onCopyAddress: () => void
   onRename: () => void
   extraRight?: ReactNode
@@ -412,9 +416,11 @@ export function HerdrTopbar({
           showModeSwitch={showModeSwitch}
           isMac={isMac}
           openFolderTerminalLabel={openFolderTerminalLabel}
+          restartingAgent={restartingAgent}
           onOpenInHerdr={onOpenInHerdr}
           onOpenFolderInTerminal={onOpenFolderInTerminal}
           onToggleViewMode={onToggleViewMode}
+          onRestartAgent={onRestartAgent}
           onCopyAddress={onCopyAddress}
         />
         {extraRight}

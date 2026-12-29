@@ -7,6 +7,7 @@
 import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
 import type { InferContractParamsUnion } from '../../shared/protocol/contract.ts'
 import type { HERDR_CORE_METHODS } from '../../shared/protocol/herdr-core-contract.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { readHerdrAssistantImage } from './assistant-images.ts'
 import type { HerdrAttachRegistry, HerdrIpcSender } from './attach-registry.ts'
@@ -144,6 +145,30 @@ export async function dispatchHerdrCoreRequest(
       extras?.disconnectedService?.forgetTerminal(req.terminal)
       transcriptService?.markTerminalClosed(req.terminal)
       return client.rm(req.terminal)
+    case 'restartTerminal': {
+      if (!extras?.permissionService?.restartTerminal) {
+        return {
+          ok: false,
+          code: 'failed' as const,
+          message: getMainTranslator()(
+            'main.herdr.permission.serviceUnavailable',
+          ),
+        }
+      }
+      extras?.transportRetryService?.cancel(req.terminal)
+      extras?.snoozeService?.cancelOnManualInput(req.terminal)
+      const restarted = await extras.permissionService.restartTerminal(
+        req.terminal,
+      )
+      if (restarted.ok && restarted.terminal.address !== req.terminal) {
+        registry.evictParked(req.terminal)
+        extras?.sleepService?.forgetTerminal(req.terminal)
+        extras?.snoozeService?.forgetTerminal(req.terminal)
+        extras?.disconnectedService?.forgetTerminal(req.terminal)
+        transcriptService?.markTerminalClosed(req.terminal)
+      }
+      return restarted
+    }
     case 'label':
       return client.label(req.terminal, req.labels)
     case 'rename':
@@ -182,12 +207,19 @@ export async function dispatchHerdrCoreRequest(
       const preEcho = transcriptService
         ? await captureSlashEchoBeforeSend(client, targetAddress, text)
         : null
-      const result = await deliverTerminalPrompt(client, targetAddress, text, {
-        sendOpts: req.opts,
-      })
+      // Gate the final wire text (after wake, piggyback and mention close) so native
+      // CLI queue take-back never collides with it and can match what the CLI stores.
+      const deliver = () =>
+        deliverTerminalPrompt(client, targetAddress, text, {
+          sendOpts: req.opts,
+        })
+      const queue = extras?.queueService
+      const result = queue?.withPromptSend
+        ? await queue.withPromptSend(targetAddress, text, deliver)
+        : await deliver()
       piggyback?.onDelivered()
       if (preEcho) transcriptService?.scheduleSlashEcho(targetAddress, preEcho)
-      transcriptService?.notifySent(targetAddress)
+      transcriptService?.notifySent(targetAddress, text)
       return result
     }
     case 'keys': {

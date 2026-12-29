@@ -90,7 +90,9 @@ export function dispatchHerdrQueueRequest(
         request.input,
         'takeQueuedMessage input must be an object',
       )
-      return service.takeQueuedMessage(input)
+      return service.takeQueuedMessageAsync
+        ? service.takeQueuedMessageAsync(input)
+        : service.takeQueuedMessage(input)
     }
     case 'removeQueuedMessage': {
       const input = parseWithSchema(

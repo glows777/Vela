@@ -132,6 +132,24 @@ export type HerdrRequest = HerdrContractRequest
 
 export type HerdrWakeTerminalResult = HerdrWakeTerminalResultBase<HerdrTerminal>
 
+type HerdrRestartTerminalErrorCode =
+  | 'unsupported'
+  | 'not_found'
+  | 'no_session'
+  | 'failed'
+
+export type HerdrRestartTerminalResult<TTerminal = HerdrTerminal> =
+  | {
+      ok: true
+      terminal: TTerminal
+      sessionId?: string
+    }
+  | {
+      ok: false
+      code: HerdrRestartTerminalErrorCode
+      message: string
+    }
+
 /** Renderer-facing Herdr contract (`window.vela.herdr`), omitting raw `fileRead`, `machineExec`, and `doc.set`. */
 export interface HerdrBridge<TMessage = unknown>
   extends HerdrExtras.HerdrExtrasBridge<
@@ -147,6 +165,7 @@ export interface HerdrBridge<TMessage = unknown>
   run(input: HerdrRunInput): Promise<HerdrTerminal>
   launchAgent?(intent: HerdrLaunchAgentIntent): Promise<HerdrTerminal>
   resumeTerminal?(terminal: string): Promise<HerdrResumeTerminalResult>
+  restartTerminal?(terminal: string): Promise<HerdrRestartTerminalResult>
   get(terminal: string): Promise<HerdrTerminal>
   kill(terminal: string): Promise<HerdrTerminal>
   rm(terminal: string): Promise<void>

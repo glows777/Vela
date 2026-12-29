@@ -81,6 +81,7 @@ const HERDR_PROXY_METHODS: Readonly<
   get: ['terminal'],
   kill: ['terminal'],
   rm: ['terminal'],
+  restartTerminal: ['terminal'],
   label: ['terminal', 'labels'],
   rename: ['terminal', 'title'],
   markSeen: ['terminal', 'again'],

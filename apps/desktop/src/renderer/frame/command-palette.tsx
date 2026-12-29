@@ -1,5 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import {
+  Archive,
   BarChart3,
   Bookmark,
   Clock,
@@ -31,7 +32,11 @@ import {
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
-import { isStaleOutsidePointer, useDialogPresence } from '../ui/dialog.tsx'
+import {
+  buildSearchDialogContentHandlers,
+  isImeComposingKeyEvent,
+  useDialogPresence,
+} from '../ui/dialog.tsx'
 import { useListboxHighlight } from '../ui/listbox-highlight.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
@@ -56,6 +61,7 @@ const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Projects',
   'Agents',
   'Sessions',
+  'PastArchived',
   'Commands',
   'AgentChats',
 ]
@@ -66,6 +72,7 @@ const GROUP_LABEL_KEY: Readonly<
     | 'nav.palette.group.projects'
     | 'nav.palette.group.agents'
     | 'nav.palette.group.sessions'
+    | 'nav.palette.group.pastArchived'
     | 'nav.palette.group.commands'
     | 'nav.palette.group.agentChats'
     | 'nav.palette.group.messages'
@@ -74,6 +81,7 @@ const GROUP_LABEL_KEY: Readonly<
   Projects: 'nav.palette.group.projects',
   Agents: 'nav.palette.group.agents',
   Sessions: 'nav.palette.group.sessions',
+  PastArchived: 'nav.palette.group.pastArchived',
   Commands: 'nav.palette.group.commands',
   AgentChats: 'nav.palette.group.agentChats',
   Messages: 'nav.palette.group.messages',
@@ -91,6 +99,8 @@ function itemIcon(kind: CommandPaletteIconKind, agentEngine?: string) {
       ) : (
         <Terminal size={15} aria-hidden="true" />
       )
+    case 'archive':
+      return <Archive size={15} aria-hidden="true" />
     case 'session':
       return <MessageSquare size={15} aria-hidden="true" />
     case 'home':
@@ -293,7 +303,7 @@ export function CommandPalette({
     kind: 'dialog',
     active: open,
     blocksAppShortcuts: true,
-    canDismiss: () => !composingRef.current,
+    canDismiss: (event) => !isImeComposingKeyEvent(event, composingRef.current),
     onDismiss: close,
   })
 
@@ -309,6 +319,13 @@ export function CommandPalette({
     entry.item.onSelect()
   }
 
+  const chooseSecondary = (entry: { item: CommandPaletteItem } | undefined) => {
+    if (!entry?.item.secondaryAction) return
+    actionSelectedRef.current = true
+    close()
+    entry.item.secondaryAction.onSelect()
+  }
+
   const optionId = (index: number) => `${listId}-opt-${index}`
 
   const scrollToOption = (index: number) => {
@@ -318,11 +335,7 @@ export function CommandPalette({
   }
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (
-      composingRef.current ||
-      event.nativeEvent.isComposing ||
-      event.key === 'Process'
-    ) {
+    if (isImeComposingKeyEvent(event, composingRef.current)) {
       return
     }
     if (
@@ -356,7 +369,12 @@ export function CommandPalette({
     }
     if (event.key === 'Enter') {
       event.preventDefault()
-      choose(flatItems[safeActiveIndex])
+      const currentEntry = flatItems[safeActiveIndex]
+      if (event.shiftKey && currentEntry?.item.secondaryAction) {
+        chooseSecondary(currentEntry)
+      } else {
+        choose(currentEntry)
+      }
     }
   }
 
@@ -378,22 +396,12 @@ export function CommandPalette({
             data-overlay-layer="dialog"
             className={cn('vela-palette-content', styles.palette)}
             forceMount
-            onOpenAutoFocus={(event) => {
-              event.preventDefault()
-              inputRef.current?.focus()
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault()
-              restorePreviousFocus()
-            }}
-            onPointerDownOutside={(event) => {
-              if (isStaleOutsidePointer(event, openedAtRef.current)) {
-                event.preventDefault()
-              }
-            }}
-            onEscapeKeyDown={(event) => {
-              if (composingRef.current) event.preventDefault()
-            }}
+            {...buildSearchDialogContentHandlers({
+              inputRef,
+              openedAtRef,
+              composingRef,
+              onCloseAutoFocus: restorePreviousFocus,
+            })}
             onKeyDown={handleKeyDown}
           >
             <DialogPrimitive.Title className={styles.srOnly}>
@@ -474,7 +482,8 @@ export function CommandPalette({
                           <div className={styles.groupLabel}>{groupLabel}</div>
                           {section.entries.map((entry) => {
                             const active = entry.flatIndex === safeActiveIndex
-                            return (
+                            const secondary = entry.item.secondaryAction
+                            const optionBtn = (
                               <button
                                 key={entry.item.id}
                                 id={optionId(entry.flatIndex)}
@@ -485,6 +494,7 @@ export function CommandPalette({
                                 className={cn(
                                   styles.item,
                                   active && styles.active,
+                                  secondary && styles.itemHasSecondary,
                                 )}
                                 onPointerMove={(event) => {
                                   if (
@@ -530,6 +540,11 @@ export function CommandPalette({
                                       <span className={styles.itemLabel}>
                                         {entry.item.label}
                                       </span>
+                                      {entry.item.badge ? (
+                                        <span className={styles.itemBadge}>
+                                          {entry.item.badge}
+                                        </span>
+                                      ) : null}
                                       {entry.item.detail ? (
                                         <span className={styles.itemDetail}>
                                           {entry.item.detail}
@@ -608,6 +623,33 @@ export function CommandPalette({
                                 </span>
                               </button>
                             )
+                            if (!secondary) return optionBtn
+                            return (
+                              <div
+                                key={entry.item.id}
+                                className={styles.itemWrap}
+                                data-active={active ? 'true' : undefined}
+                              >
+                                {optionBtn}
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  className={styles.secondaryBtn}
+                                  data-palette-secondary-action={entry.item.id}
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    chooseSecondary(entry)
+                                  }}
+                                >
+                                  <span>{secondary.label}</span>
+                                  {secondary.shortcutHint ? (
+                                    <kbd className="font-mono text-[10px] opacity-80">
+                                      {secondary.shortcutHint}
+                                    </kbd>
+                                  ) : null}
+                                </button>
+                              </div>
+                            )
                           })}
                         </section>
                       )
@@ -617,7 +659,15 @@ export function CommandPalette({
               </div>
             </motion.div>
             <div className={styles.foot} aria-hidden="true">
-              <span>{t('nav.palette.footerHints')}</span>
+              <span>
+                {activeEntry?.item.secondaryAction
+                  ? t('nav.palette.footerHintsWithAction', {
+                      shortcut:
+                        activeEntry.item.secondaryAction.shortcutHint ?? '⇧↵',
+                      action: activeEntry.item.secondaryAction.label,
+                    })
+                  : t('nav.palette.footerHints')}
+              </span>
               <span>
                 {t('nav.palette.resultCount', { count: flatItems.length })}
               </span>

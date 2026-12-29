@@ -334,7 +334,7 @@ async function probeSession(
           ? probe.enrichLockMtimes(fds)
           : enrichRemoteLockMtimes(fds, opts, opts.on, opts.io))
       : fds
-    return entries && selectUniqueCodexSession(entries, opts)
+    return entries && selectUniqueCodexSession(entries, opts, input.excluded)
   }
   const { own } = probe
   if (hasAnyCodexCandidate(own, opts)) {

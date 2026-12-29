@@ -8,6 +8,11 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Add the built-in loopback Streamable HTTP `vela-project-mcp` server (`POST /mcp` and remote Bridge `POST /v1/projects/mcp`), fail-closed scoped ACL across all 18 canonical project tools, isolated Coordinator `workspace/` launches, and zero-pollution `0700`/`0600` per-session MCP/hook/extension bundles across all five Herdr engines (`claude`, `agy`, `codex`, `pi`, and `vela`). [#1327](https://github.com/glows777/Vela/issues/1327)
 
+### Fixed
+
+- Align Herdr Rewind, Retry/Edit-and-Resend, and Session Branch message IDs with byte-offset transcript numbering (`:L<byteOffset+1>`) across Claude Code, Codex, pi, and Antigravity (`agy`), fixing local `"That message is no longer present in this session."` failures. [#1337](https://github.com/glows777/Vela/issues/1337)
+- Retain Antigravity (`agy`) `GENERIC` `RUNNING` and `ERROR` tool results during transcript parsing, settling backgrounded commands once a later step arrives while preserving error statuses and parallel batch alignment. [#1337](https://github.com/glows777/Vela/issues/1337)
+
 ## [0.14.0] - 2026-12-27
 
 ### Breaking Changes

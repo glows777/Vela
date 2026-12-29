@@ -359,12 +359,14 @@ describe('large transcript byte-window paging (#1179)', () => {
       })
       const first = await reader.open()
       expect(readLinesCalls).toBe(1)
+      expect(reader.getIdMode()).toBe('line')
       expect(first.messages.map((m) => m.text)).toEqual(['small-1'])
 
       const bigLine = `${makeCodexUser(`big-${'z'.repeat(800)}`, '2026-12-24T00:01:00Z')}\n`
       appendFileSync(filePath, bigLine, 'utf8')
       const second = await reader.tail()
       expect(readLinesCalls).toBe(1)
+      expect(reader.getIdMode()).toBe('byte')
       expect(second.messages.some((m) => m.text.startsWith('big-'))).toBe(true)
     })
   })
@@ -611,7 +613,9 @@ describe('large transcript byte-window paging (#1179)', () => {
         pageSize: 2,
       })
 
+      expect(reader.getIdMode()).toBe('line')
       const opened = await reader.open()
+      expect(reader.getIdMode()).toBe('byte')
       expect(execArgvs[0]?.[0]).toBe('python3')
       expect(opened.hasEarlier).toBe(true)
       expect(opened.messages.map((m) => m.text)).toEqual([

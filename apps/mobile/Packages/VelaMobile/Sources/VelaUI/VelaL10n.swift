@@ -716,4 +716,41 @@ public enum VelaL10n {
             return tr("Could not reconnect this session. Open Terminal to inspect the shell.", locale: locale, bundle: bundle)
         }
     }
+
+    // MARK: - Unified Follow-Up & Native TUI Queue Formatters
+
+    public static func queueHeaderTitle(
+        _ queue: HerdrTerminalQueueState,
+        isBlocked: Bool = false,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        let count = queue.items.count
+        guard queue.paused else {
+            return tr("Queued · \(count)", locale: locale, bundle: bundle)
+        }
+        switch queue.pausedReason {
+        case .blocked where isBlocked:
+            return tr("Paused (approval needed) · \(count) queued", locale: locale, bundle: bundle)
+        case .error:
+            return tr("Paused (send failed) · \(count) queued", locale: locale, bundle: bundle)
+        case .interrupted:
+            return tr("Paused (stopped) · \(count) queued", locale: locale, bundle: bundle)
+        default:
+            return tr("Paused · \(count) queued", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func queueAttachmentBadgeLabel(
+        _ attachments: [HerdrQueueAttachmentMeta],
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> (label: String, allImages: Bool) {
+        let count = attachments.count
+        let allImages = count > 0 && attachments.allSatisfy(\.isImage)
+        if allImages {
+            return (tr("\(count) images", locale: locale, bundle: bundle), true)
+        }
+        return (tr("\(count) files", locale: locale, bundle: bundle), false)
+    }
 }

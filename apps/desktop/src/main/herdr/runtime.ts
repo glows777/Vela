@@ -32,6 +32,7 @@ import {
 import { SeenTracker } from './labels.ts'
 import type { HerdrOngoingService } from './ongoing-service.ts'
 import type { HerdrPermissionService } from './permission-service.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
 import {
@@ -97,6 +98,9 @@ export type HerdrRuntime = {
   getSettings(): HerdrSettings
   saveSettings(patch: Partial<HerdrSettings>): HerdrSettings
   setProjectMainSendDecorator(decorator: HerdrMainSendDecorator | null): void
+  setProjectTerminalReplacer(
+    replacer: HerdrProjectTerminalReplacer | null,
+  ): void
   dispose(): void
 }
 
@@ -266,6 +270,7 @@ export function createHerdrRuntime(
   const unsubscribeClientRemoved = client.onTerminalRemoved((address) => {
     registry.evictParked(address)
     transcriptService.markTerminalClosed(address)
+    queueService.forgetTerminal(address)
     sleepService.forgetTerminal(address)
     snoozeService.forgetTerminal(address)
     ongoingService.forgetTerminal(address)
@@ -438,6 +443,7 @@ export function createHerdrRuntime(
       if (disposed) return
       if (nextPaused) {
         paused = true
+        queueService.setPaused(true)
         sleepService.setPaused(true)
         ongoingService.setPaused(true)
         activeSubagentsService.setPaused(true)
@@ -452,6 +458,7 @@ export function createHerdrRuntime(
       const wasPaused = paused
       paused = false
       if (wasPaused) {
+        queueService.setPaused(false)
         sleepService.setPaused(false)
         ongoingService.setPaused(false)
         activeSubagentsService.setPaused(false)
@@ -485,6 +492,7 @@ export function createHerdrRuntime(
     getSettings: services.getSettings,
     saveSettings: services.saveSettings,
     setProjectMainSendDecorator: services.setProjectMainSendDecorator,
+    setProjectTerminalReplacer: services.setProjectTerminalReplacer,
     dispose(): void {
       if (disposed) return
       disposed = true

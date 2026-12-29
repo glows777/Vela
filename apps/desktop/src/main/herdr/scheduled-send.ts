@@ -42,6 +42,11 @@ export type HerdrScheduledSendServiceOptions = {
   userDataDir?: string
   notifySent?: (address: string) => void
   prepareProjectMainSend?: HerdrMainSendDecorator
+  withPromptSend?: <T>(
+    address: string,
+    wireText: string,
+    task: () => Promise<T>,
+  ) => Promise<T>
   now?: () => number
   deliver?: (address: string, text: string) => Promise<unknown>
 }
@@ -158,7 +163,10 @@ export class HerdrScheduledSendService {
         const wireText = shouldCloseMentionForAddress(this.client, address)
           ? closeMention(withUpdates)
           : withUpdates
-        await deliverTerminalPrompt(this.client, address, wireText)
+        const send = () => deliverTerminalPrompt(this.client, address, wireText)
+        await (options.withPromptSend
+          ? options.withPromptSend(address, wireText, send)
+          : send())
         piggyback?.onDelivered()
       })
     this.entries = loadEntries(this.filePath)

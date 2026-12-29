@@ -10,6 +10,7 @@ import {
   toStaticResumeTarget,
 } from '../../../../shared/herdr-resume.ts'
 import { stripAnsi } from '../../ansi.ts'
+import { isExcludedCodexLeftSession } from '../../codex-left-session.ts'
 import { parseCodexTranscript } from '../../parsers/codex.ts'
 import {
   asRecord,
@@ -259,11 +260,12 @@ export const codexAdapter: HerdrEngineAdapter = {
     const phase = ctx.claimPhase ?? 'all'
     const claims: IdentityClaim[] = []
     let hasConfirmedLiveClaim = false
+    const left = ctx.io.getCodexLeftSession?.(ctx.terminal.address)
 
     if (phase === 'all' || phase === 'live') {
       // P1: Real-time OSC 7577 / keep-resume telemetry.
       const oscClaim = extractOsc7577Claim(ctx.terminal)
-      if (oscClaim) {
+      if (oscClaim && !isExcludedCodexLeftSession(left, oscClaim.sessionId)) {
         const bound = await codexAdapter.resolveById?.(
           oscClaim.sessionId,
           ctx.cwd,
@@ -291,15 +293,22 @@ export const codexAdapter: HerdrEngineAdapter = {
 
       // P2: Verified live writable rollout FD or writer lock.
       if (ctx.isLive && isValidPid(ctx.probePid)) {
-        const persistedSessionId = extractPersistedCodexSessionId(
+        const rawPersistedSessionId = extractPersistedCodexSessionId(
           ctx.terminal.labels['vela.session'],
         )
+        const persistedSessionId = isExcludedCodexLeftSession(
+          left,
+          rawPersistedSessionId,
+        )
+          ? undefined
+          : rawPersistedSessionId
         const open = await findCodexOpenSession({
           pid: ctx.probePid,
           title: ctx.terminal.title,
           cwd: ctx.cwd,
           argv: ctx.argv,
           persistedSessionId,
+          ...(left ? { excluded: left } : {}),
           on: ctx.on,
           io: ctx.io,
           remoteLook: ctx.remoteLook,
@@ -378,7 +387,7 @@ export const codexAdapter: HerdrEngineAdapter = {
     if ((phase === 'all' || phase === 'fallback') && !hasConfirmedLiveClaim) {
       // P4: Explicit launch argv (`codex resume <uuid>`).
       const argvSessionId = extractCodexArgvResumeId(ctx.terminal, ctx.argv)
-      if (argvSessionId) {
+      if (argvSessionId && !isExcludedCodexLeftSession(left, argvSessionId)) {
         const bound = await codexAdapter.resolveById?.(
           argvSessionId,
           ctx.cwd,
@@ -416,7 +425,10 @@ export const codexAdapter: HerdrEngineAdapter = {
         const screenSessionId = screen
           ? extractCodexScreenResumeSessionId(screen)
           : null
-        if (screenSessionId) {
+        if (
+          screenSessionId &&
+          !isExcludedCodexLeftSession(left, screenSessionId)
+        ) {
           const bound = await codexAdapter.resolveById?.(
             screenSessionId,
             ctx.cwd,

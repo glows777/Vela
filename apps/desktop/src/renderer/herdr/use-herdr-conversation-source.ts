@@ -17,6 +17,7 @@ import type {
   CanonicalLiveTurn,
   CanonicalTurn,
 } from '../../shared/herdr-canonical.ts'
+import { parseCompactedMessage } from '../../shared/herdr-compaction.ts'
 import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
 import {
   classifyLeadingThreadForwardedMessage,
@@ -31,6 +32,7 @@ import {
   type HerdrMessageAttachment,
   parseHerdrMessageAttachments,
 } from './herdr-attachment-chips.tsx'
+import { HerdrCompactedDivider } from './herdr-compacted-divider.tsx'
 import { extractHcReports } from './herdr-hc-reports.ts'
 import {
   HerdrAttachmentUserTurn,
@@ -334,6 +336,13 @@ export function useHerdrConversationSource({
       index: number,
     ): ReactNode | undefined => {
       const message = turn.message
+      const compacted = parseCompactedMessage(message)
+      if (compacted) {
+        return createElement(HerdrCompactedDivider, {
+          key: compacted.id,
+          compacted,
+        })
+      }
       const slashEcho = parseSlashEchoMessage(message)
       if (slashEcho) {
         if (dismissedEchoIds.has(slashEcho.id)) return null
@@ -341,7 +350,8 @@ export function useHerdrConversationSource({
           key: slashEcho.id,
           echo: slashEcho,
           onOpenTerminal,
-          onDismiss: handleDismissEcho,
+          onDismiss:
+            slashEcho.ephemeral === false ? undefined : handleDismissEcho,
         })
       }
       const isPending = optimisticIds.has(message.id)
