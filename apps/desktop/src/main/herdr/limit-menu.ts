@@ -4,11 +4,8 @@
  */
 
 import { stripAnsi } from './ansi.ts'
-import {
-  blankHcNotes,
-  inputBoxBelow,
-  inputBoxShows,
-} from './approval-prompt-helpers.ts'
+import { blankHcNotes } from './approval-prompt-helpers.ts'
+import { inputBoxBelow, inputBoxShows } from './live-input-box.ts'
 import { waitsOnPerson } from './submit-screen.ts'
 
 const LIMIT_MENU_ROW_RE =

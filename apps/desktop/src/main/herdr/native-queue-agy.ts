@@ -16,7 +16,11 @@
  */
 
 import { stripAnsi } from './ansi.ts'
-import { blankHcNotes } from './approval-prompt-helpers.ts'
+import {
+  blankHcNotes,
+  hasAgySubagentApprovalRow,
+} from './approval-prompt-helpers.ts'
+import { AGY_WORK_ROW_RE } from './live-input-box.ts'
 import { isScreenBlockedOrModal } from './submit-screen.ts'
 
 export const PLAIN_MARK = '\u200b'
@@ -30,12 +34,8 @@ const AGY_QUEUED_FOOTER_RE = /^Press up to edit queued messages\b/
 const AGY_QUEUED_KEY_RE = /\s*\(((?:ctrl|alt)\+[a-z0-9]) to send immediately\)$/
 const AGY_MORE_LINES_RE = /^↑ \d+ more lines?$/
 const AGY_PASTE_MARK_RE = /\[(?:Image|Pasted text) #?\d+/
-const AGY_WORK_ROW_RE =
-  /^(?:[●○◉◌•](?:\s|\[\d{1,2}:\d{2}(?::\d{2})?\]\s)|[↑↓]\s+\d+\s+more\b)/u
 const AGY_SHORTCUTS_FOOTER_RE =
   /^(?:\? for shortcuts|esc(?:ape)?\b\s*(?:to\s+)?(?:cancel|interrupt|stop|close|go back)\b)/i
-const AGY_BAR_RE = /^\s*┃/
-const AGY_SUBAGENT_KEYS_RE = /^ctrl\+k approve\b.*\balt\+j manage\b/i
 const HC_OPEN_RE = /<hc(?:\s[^>]*)?>/
 
 export type HerdrNativeQueueErrorCode =
@@ -125,10 +125,6 @@ function isAgyRule(line: string): boolean {
   return t.startsWith('──────') && /^─+$/u.test(t)
 }
 
-function isAnyRule(trimmed: string): boolean {
-  return [...trimmed].length >= 3 && /^[─━═]+$/u.test(trimmed)
-}
-
 function isAgyPanelRow(line: string): boolean {
   return AGY_WORK_ROW_RE.test(trimAgyFrame(line))
 }
@@ -154,28 +150,8 @@ function findAgyBoxEdges(
   return [-1, bottom]
 }
 
-function hasSubagentApprovalBar(lines: readonly string[]): boolean {
-  const floor = Math.max(0, lines.length - 40)
-  for (let i = lines.length - 1; i >= floor; i--) {
-    if (
-      !AGY_BAR_RE.test(lines[i]!) ||
-      !AGY_SUBAGENT_KEYS_RE.test(trimAgyFrame(lines[i]!))
-    ) {
-      continue
-    }
-    for (let j = i + 1; j < lines.length; j++) {
-      const next = trimAgyFrame(lines[j]!)
-      if (!next) continue
-      if (isAnyRule(next)) return true
-      break
-    }
-    return false
-  }
-  return false
-}
-
 function agyInputBoxShows(lines: readonly string[], end: number): boolean {
-  if (end < 0 || hasSubagentApprovalBar(lines)) return false
+  if (end < 0 || hasAgySubagentApprovalRow(lines) >= 0) return false
   const footer = trimAgyFrame(lines[end]!)
   if (
     !AGY_SHORTCUTS_FOOTER_RE.test(footer) &&

@@ -7,7 +7,13 @@
 
 import { PLAIN_MARK } from '../../shared/herdr-plain-prompt.ts'
 import { stripAnsi } from './ansi.ts'
-import { NUMBERED_ROW_EXT_RE } from './approval-prompt-helpers.ts'
+import {
+  CODEX_PLACEHOLDER_RE,
+  findCodexComposerRange,
+  MAX_INPUT_BOX_SPAN,
+  PI_RULE_ROW_RE,
+  RULE_ROW_RE,
+} from './live-input-box.ts'
 
 export type SubmitGuardEngine = 'claude' | 'codex' | 'pi' | 'grok'
 
@@ -17,19 +23,12 @@ export type ExtractedComposer = {
   dimmed: boolean
 }
 
-export const PI_MAX_COMPOSER_SPAN = 16
-export const RULE_ROW_RE = /^\s*[─━]{3,}/
-export const PI_RULE_ROW_RE = /^\s*(?:[─━]{3,}|[─━]{1,2} [⠀-⣿] .*[─━]{3,}$)/
-
 const PASTED_CONTENT_TAG_RE = /<\/?pasted_content[^>]*>/g
 const PASTED_PLACEHOLDER_RE =
   /\[(?:Image #\d+|Pasted (?:text #\d+|Content(?: \d+ chars)?))/i
 const PI_PASTED_PLACEHOLDER_RE = /\[paste #\d+(?: (?:\+\d+ lines|\d+ chars))?\]/
 
 const CLAUDE_PROMPT_ROW_RE = /^\s*❯\s?(.*)$/
-const CODEX_PROMPT_ROW_RE = /^\s*›\s?(.*)$/
-const CODEX_FOOTER_LINE_RE =
-  /^(?:\s|[─━]{3,}|\?\s+for\s+shortcuts|shift\+tab\b|\bplan\s+mode\b|[A-Za-z0-9._:/-]+\s+(?:none|minimal|low|medium|high|xhigh|max|ultra|persistent)\s*·)/i
 const GROK_TOP_RE = /^\s*╭─/
 const GROK_SIDE_RE = /^\s*│/
 const GROK_BOTTOM_RE = /^\s*╰─/
@@ -39,8 +38,6 @@ const GROK_FIRST_RE = /^❯\s?(.*)$/
 
 const CLAUDE_PLACEHOLDER_RE =
   /^(?:try\s+["'“]|press up to edit queued messages|ask anything\.\.\.|type a message\.\.\.)/i
-const CODEX_PLACEHOLDER_RE =
-  /^(?:ask codex\b|explain this codebase|find and fix a bug in @|summarize recent commits|implement \{feature\}|write tests for @|improve documentation in @|use \/skills to\b)/i
 const PI_PLACEHOLDER_RE = /^(?:type a message|ask anything)/i
 const GROK_PLACEHOLDER_RE = /^(?:ask anything|type a message)/i
 
@@ -151,42 +148,23 @@ export function extractCodexBox(
   cleanRows: readonly string[],
   rawRows: readonly string[],
 ): ExtractedComposer | null {
-  for (let i = cleanRows.length - 1; i >= 0; i--) {
-    const first = CODEX_PROMPT_ROW_RE.exec(cleanRows[i]!)
-    if (!first || NUMBERED_ROW_EXT_RE.test(cleanRows[i]!.trim())) continue
-    let end = i + 1
-    while (
-      end < cleanRows.length &&
-      cleanRows[end] !== '' &&
-      !RULE_ROW_RE.test(cleanRows[end]!)
-    ) {
-      end++
-    }
-    let validFooter = true
-    for (let j = end; j < cleanRows.length; j++) {
-      const row = cleanRows[j]!
-      if (row !== '' && !CODEX_FOOTER_LINE_RE.test(row)) {
-        validFooter = false
-        break
-      }
-    }
-    if (!validFooter) return null
-    const parts = [
-      first[1]!,
-      ...cleanRows.slice(i + 1, end).map((line) => line.trim()),
-    ]
-    const text = parts.join('\n').trim()
-    const dimmed =
-      text !== '' &&
-      isDimmedRawLine(rawRows[i], '›') &&
-      cleanRows
-        .slice(i + 1, end)
-        .every(
-          (line, idx) => !line.trim() || isDimmedRawLine(rawRows[i + 1 + idx]),
-        )
-    return { engine: 'codex', text, dimmed }
-  }
-  return null
+  const range = findCodexComposerRange(cleanRows, 0)
+  if (!range) return null
+  const { top, bodyEnd, headText } = range
+  const parts = [
+    headText,
+    ...cleanRows.slice(top + 1, bodyEnd).map((line) => line.trim()),
+  ]
+  const text = parts.join('\n').trim()
+  const dimmed =
+    text !== '' &&
+    isDimmedRawLine(rawRows[top], '›') &&
+    cleanRows
+      .slice(top + 1, bodyEnd)
+      .every(
+        (line, idx) => !line.trim() || isDimmedRawLine(rawRows[top + 1 + idx]),
+      )
+  return { engine: 'codex', text, dimmed }
 }
 
 export function extractGrokBox(
@@ -227,7 +205,7 @@ export function extractPiBoxUnchecked(
     if (!PI_RULE_ROW_RE.test(cleanRows[end]!)) continue
     let start = end - 1
     while (start >= 0 && !PI_RULE_ROW_RE.test(cleanRows[start]!)) start--
-    if (start < 0 || end - start > PI_MAX_COMPOSER_SPAN) return null
+    if (start < 0 || end - start > MAX_INPUT_BOX_SPAN) return null
     const box = cleanRows.slice(start + 1, end)
     const text = box
       .map((line) => line.trim())

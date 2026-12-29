@@ -4,7 +4,7 @@ import {
   parseUnreportedApprovalScreen,
 } from '../src/main/herdr/approval-parser.ts'
 import { alignApprovalPrompt } from '../src/main/herdr/approval-prompt-align.ts'
-import { inputBoxShows } from '../src/main/herdr/approval-prompt-helpers.ts'
+import { inputBoxShows } from '../src/main/herdr/live-input-box.ts'
 import {
   isAgyWriteInLabel,
   isFreeTextPlaceholderLabel,

@@ -9,7 +9,6 @@ import {
   terminalCellWidth,
 } from '../../shared/herdr-approval-scroll.ts'
 import type { HerdrApprovalContext } from '../../shared/herdr-interactions.ts'
-import { stripAnsi } from './ansi.ts'
 
 export const PROMPT_HINT_RE =
   /(?:(?:\b(?:enter|return)\b|⏎|↵)\s*(?:to\s+)?(?:select|confirm|continue|submit|choose|toggle)\b|\besc(?:ape)?\b\s*(?:to\s+)?(?:cancel|go back|back|close|dismiss|exit|skip)\b)/i
@@ -24,9 +23,6 @@ const AGY_SUBAGENT_KEYS_RE = /^ctrl\+k approve\b.*\balt\+j manage\b/i
 export const AGY_RULE_ONLY_RE = /^[─━═]{3,}$/
 
 const HC_OPEN_RE = /<hc(\s[^>]*)?>/
-const AGY_TASK_RE =
-  /^(?:[●○◉◌•](?:\s|\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s)|[↑↓]\s+\d+\s+more\b)/u
-const AGY_FOOTER_RE = /^(?:\? for shortcuts|Press up to edit queued messages)\b/
 const PROMPT_QUEUE_SUFFIX_RE = /^(.+?)(\s+)(\d+)\s+of\s+(\d+)$/
 const INDENTED_3_RE = /^ {3}/
 const PANEL_MIN_COLUMN = 40
@@ -52,28 +48,6 @@ export function allIn(str: string, chars: string): boolean {
 
 export function isRule(trimmed: string): boolean {
   return [...trimmed].length >= 3 && allIn(trimmed, '─━═')
-}
-
-function isBoxEdge(trimmed: string): boolean {
-  if (isRule(trimmed)) return true
-  const runes = [...trimmed]
-  if (runes.length < 3) return false
-  const first = runes[0]!
-  const last = runes[runes.length - 1]!
-  return (
-    (first === '╭' || first === '╰') &&
-    (last === '╮' || last === '╯') &&
-    allIn(runes.slice(1, -1).join(''), '─━')
-  )
-}
-
-function isPromptRow(trimmed: string): boolean {
-  for (const prefix of ['>', '❯', '›']) {
-    if (!trimmed.startsWith(prefix)) continue
-    const rest = trimmed.slice(prefix.length)
-    return rest === '' || /^\s/u.test(rest)
-  }
-  return false
 }
 
 /**
@@ -223,15 +197,6 @@ export function hintRow(lines: readonly string[]): number {
   return -1
 }
 
-function agyFooterRow(lines: readonly string[]): number {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const t = trimFrame(lines[i]!)
-    if (!t) continue
-    return AGY_FOOTER_RE.test(t) ? i : -1
-  }
-  return -1
-}
-
 export function hasAgySubagentApprovalRow(lines: readonly string[]): number {
   const floor = Math.max(0, lines.length - 40)
   for (let i = lines.length - 1; i >= floor; i--) {
@@ -250,81 +215,6 @@ export function hasAgySubagentApprovalRow(lines: readonly string[]): number {
     return -1
   }
   return -1
-}
-
-/** True when hint row `h` sits immediately beneath the agent's live input box. */
-export function underInputBox(lines: readonly string[], h: number): boolean {
-  let bottom = -1
-  const ht = trimFrame(lines[h]!)
-  if (ht.startsWith('───')) {
-    bottom = h
-  } else {
-    let seen = 0
-    for (let i = h - 1; i >= 0 && seen < 3; i--) {
-      const t = trimFrame(lines[i]!)
-      if (!t) continue
-      seen++
-      if (isRule(t)) {
-        bottom = i
-        break
-      }
-    }
-  }
-  for (let panels = 0; bottom >= 0 && panels < 3; panels++) {
-    let top = -1
-    for (let i = bottom - 1; i >= 0 && bottom - i <= 16; i--) {
-      if (isRule(trimFrame(lines[i]!))) {
-        top = i
-        break
-      }
-    }
-    if (top < 0) return false
-    let tasks = false
-    for (let j = top + 1; j < bottom; j++) {
-      const t = trimFrame(lines[j]!)
-      if (!t) continue
-      if (AGY_TASK_RE.test(t)) {
-        tasks = true
-        continue
-      }
-      if (tasks) return false
-      return isPromptRow(t)
-    }
-    if (!tasks) return false
-    bottom = top
-  }
-  return false
-}
-
-/** True when the agent's input box appears below row `end`. */
-export function inputBoxBelow(lines: readonly string[], end: number): boolean {
-  const trimmed = lines.map(trimFrame)
-  for (let i = end + 1; i < trimmed.length; i++) {
-    if (!isBoxEdge(trimmed[i]!)) continue
-    let j = i + 1
-    while (j < trimmed.length && !trimmed[j]) j++
-    if (
-      j >= trimmed.length ||
-      !isPromptRow(trimmed[j]!) ||
-      NUMBERED_ROW_EXT_RE.test(trimmed[j]!)
-    ) {
-      continue
-    }
-    for (let k = j + 1; k < trimmed.length && k - i <= 10; k++) {
-      if (isBoxEdge(trimmed[k]!)) return true
-    }
-  }
-  return false
-}
-
-/** True when the screen ends with the agent's live input box (no modal/dialog replacing it). */
-export function inputBoxShows(screen: string): boolean {
-  const plain = stripAnsi(screen, 'screen')
-  const lines = blankHcNotes(plain.split(/\r?\n/))
-  if (hasAgySubagentApprovalRow(lines) >= 0) return false
-  let h = hintRow(lines)
-  if (h < 0) h = agyFooterRow(lines)
-  return h >= 0 && underInputBox(lines, h)
 }
 
 /** Extracts right-aligned queue counter (`"1 of 3"`, `"5 of 16"`) from a panel title row. */

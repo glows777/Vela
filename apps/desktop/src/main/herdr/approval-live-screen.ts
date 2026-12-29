@@ -23,7 +23,7 @@ import {
   isPromptShownOnScreen,
   type PendingApprovalToolCall,
 } from './approval-prompt-align.ts'
-import { inputBoxShows } from './approval-prompt-helpers.ts'
+import { inputBoxShows } from './live-input-box.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes before raw PTY write
@@ -147,7 +147,10 @@ export async function parseLiveScreenPrompt(input: {
   const normEngine = normalizeEngine(engine)
 
   if (isBlocked) {
-    if (normEngine === 'agy' && inputBoxShows(screen)) {
+    if (
+      normEngine === 'agy' &&
+      inputBoxShows(screen, { allowBorderlessCodex: false })
+    ) {
       return { parsed: null, statusKind, unreported: false }
     }
     const rawParsed = parseApprovalScreen({

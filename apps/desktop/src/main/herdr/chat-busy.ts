@@ -29,8 +29,8 @@ import {
   extractPendingToolCalls,
   hasUnansweredAskUserQuestion,
 } from './approval-prompt-align.ts'
-import { inputBoxShows } from './approval-prompt-helpers.ts'
 import type { HerdrArbitratedStatusOverride } from './client-snapshot.ts'
+import { inputBoxShows } from './live-input-box.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
 
 export {
@@ -244,7 +244,7 @@ export class HerdrAgyStatusArbitrator {
         .readScreen(terminal.address)
         .catch(() => null)
       if (this.disposed) return 'blocked'
-      if (read && inputBoxShows(read.text)) {
+      if (read && inputBoxShows(read.text, { allowBorderlessCodex: false })) {
         this.applyOverride(terminal, busy ? 'working' : 'done')
         return busy ? 'false-blocked-busy' : 'false-blocked-done'
       }

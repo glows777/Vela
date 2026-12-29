@@ -11,16 +11,19 @@ import {
   blankHcNotes,
   hasAgySubagentApprovalRow,
   hintRow,
-  inputBoxBelow,
-  isRule,
-  NUMBERED_ROW_EXT_RE,
   PAREN_RE,
-  PROMPT_HINT_RE,
   QUESTION_HEADER_RE,
   SPACE_TOGGLE_RE,
   stripFrameLeft,
   trimFrame,
 } from './approval-prompt-helpers.ts'
+import {
+  inputBoxBelow,
+  inputBoxShows,
+  isInsideLiveInputBox,
+  PI_RULE_ROW_RE,
+  underInputBox,
+} from './live-input-box.ts'
 import {
   type ExtractedComposer,
   extractClaudeBox,
@@ -29,15 +32,10 @@ import {
   extractPiBoxUnchecked,
   isPlaceholderForEngine,
   matchesComposerHeldText,
-  PI_MAX_COMPOSER_SPAN,
-  PI_RULE_ROW_RE,
-  RULE_ROW_RE,
   type SubmitGuardEngine,
 } from './submit-composer-extract.ts'
 
 export { PI_RULE_ROW_RE }
-
-const LIVE_PROMPT_ROW_RE = /^(?:>|❯|›)(?:\s.*)?$/u
 
 const PICKER_CLOSE_HINT_RE = /(?:⎋|\besc)\s+close\b/i
 const PICKER_EDGE_RE = /^╰─.*╯$/
@@ -60,10 +58,6 @@ const CONFIRM_SUFFIX_RE =
 const CHOICE_CURSOR_RE = /^(\s*)(?:[❯›→▶]|>)\s+\S/
 const CHOICE_MARK_RE = /^(?:[✓✔☒☑☐]|\[[ xX✓✔]\])\s+/
 const EXTRA_CHOICE_HINT_RE = /\b(?:enter|return)\b\s*(?:to\s+)?accept\b/i
-const AGY_WORK_ROW_RE =
-  /^(?:[●○◉◌•](?:\s|\[\d{1,2}:\d{2}(?::\d{2})?\]\s)|[↑↓]\s+\d+\s+more\b)/
-const AGY_FOOTER_ROW_RE =
-  /^(?:\? for shortcuts|Press up to edit queued messages)\b/
 
 const CLAUDE_SIGNIN_MENU_RE = /^[ \t]*select login method:[ \t]*$/i
 const CLAUDE_SIGNIN_CODE_RE = /^[ \t]*paste code here if prompted\b/i
@@ -107,145 +101,14 @@ function collectNonEmptyRows(
   return out
 }
 
-function findBottomRuleForHint(rows: readonly string[], h: number): number {
-  if (trimFrame(rows[h]!).startsWith('───')) return h
-  const nonEmptyAbove = rows
-    .slice(0, h)
-    .map((line, idx) => ({ trimmed: trimFrame(line), idx }))
-    .filter((entry) => entry.trimmed.length > 0)
-    .slice(-3)
-    .reverse()
-  return nonEmptyAbove.find((entry) => isRule(entry.trimmed))?.idx ?? -1
-}
-
-function findRuleWithinSpanAbove(
-  rows: readonly string[],
-  belowIdx: number,
-  maxSpan: number,
-): number {
-  const floor = Math.max(0, belowIdx - maxSpan)
-  for (let idx = belowIdx - 1; idx >= floor; idx--) {
-    if (isRule(trimFrame(rows[idx]!))) return idx
-  }
-  return -1
-}
-
-/**
- * True when hint row `h` sits immediately beneath a live boxed input box
- * (including `agy 1.6.4`'s subagent/swarm work rows between the box and footer).
- */
-function isUnderLiveInputBox(rows: readonly string[], h: number): boolean {
-  let edge = findBottomRuleForHint(rows, h)
-  for (let depth = 0; edge >= 0 && depth < 3; depth++) {
-    const upper = findRuleWithinSpanAbove(rows, edge, PI_MAX_COMPOSER_SPAN)
-    if (upper < 0) return false
-    const inner = rows
-      .slice(upper + 1, edge)
-      .map(trimFrame)
-      .filter(Boolean)
-    if (inner.length === 0) return false
-    if (inner.every((row) => AGY_WORK_ROW_RE.test(row))) {
-      edge = upper
-      continue
-    }
-    const head = inner[0]!
-    return (
-      !AGY_WORK_ROW_RE.test(head) &&
-      !NUMBERED_ROW_EXT_RE.test(head) &&
-      LIVE_PROMPT_ROW_RE.test(head)
-    )
-  }
-  return false
-}
-
-function hasRuleBoxedComposerBelow(
-  rows: readonly string[],
-  afterIdx: number,
-): boolean {
-  let nonEmptyAfter = 0
-  let footerHasHint = false
-  for (let end = rows.length - 1; end > afterIdx + 1; end--) {
-    const endRow = rows[end]!
-    if (!RULE_ROW_RE.test(endRow)) {
-      const cleaned = trimFrame(endRow).replace(PAREN_RE, '')
-      if (cleaned) {
-        nonEmptyAfter += 1
-        if (
-          PROMPT_HINT_RE.test(cleaned) ||
-          MODAL_OVERLAY_RE.test(cleaned) ||
-          PICKER_CLOSE_HINT_RE.test(cleaned)
-        ) {
-          footerHasHint = true
-        }
-      }
-      continue
-    }
-    let start = end - 1
-    while (start > afterIdx && !PI_RULE_ROW_RE.test(rows[start]!)) start--
-    if (start <= afterIdx || end - start > PI_MAX_COMPOSER_SPAN) continue
-    let firstTrimmed = ''
-    let hasDialogInner = false
-    for (let k = start + 1; k < end; k++) {
-      const line = stripFrameLeft(rows[k]!)
-      const trimmed = trimFrame(rows[k]!)
-      if (!trimmed) continue
-      if (!firstTrimmed) firstTrimmed = trimmed
-      const cleaned = trimmed.replace(PAREN_RE, '')
-      if (
-        CHOICE_CURSOR_RE.test(line) ||
-        NUMBERED_ROW_EXT_RE.test(trimmed) ||
-        AGY_WORK_ROW_RE.test(trimmed) ||
-        PROMPT_HINT_RE.test(cleaned) ||
-        MODAL_OVERLAY_RE.test(cleaned)
-      ) {
-        hasDialogInner = true
-      }
-    }
-    if (
-      firstTrimmed &&
-      isRule(trimFrame(rows[start]!)) &&
-      LIVE_PROMPT_ROW_RE.test(firstTrimmed) &&
-      !NUMBERED_ROW_EXT_RE.test(firstTrimmed) &&
-      !AGY_WORK_ROW_RE.test(firstTrimmed)
-    ) {
-      return true
-    }
-    if (!hasDialogInner && !footerHasHint && nonEmptyAfter <= 6) {
-      return true
-    }
-  }
-  return false
-}
-
-function hasAnyLiveInputBoxBelow(
-  rows: readonly string[],
-  afterIdx: number,
-): boolean {
-  return (
-    inputBoxBelow(rows, afterIdx) ||
-    extractCodexBox(rows.slice(afterIdx + 1), []) !== null ||
-    hasRuleBoxedComposerBelow(rows, afterIdx)
-  )
-}
-
 /**
  * True when `agy`'s live input box is visible at the bottom of the screen
  * (with no `┃` subagent approval bar and no modal/trust dialog replacing the box).
  */
 export function isAgyInputBoxShows(screen: string): boolean {
-  if (!screen) return false
-  const rows = blankHcNotes(splitCleanRows(screen))
-  if (hasAgySubagentApprovalRow(rows) >= 0) return false
-  let h = hintRow(rows)
-  if (h < 0) {
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const t = trimFrame(rows[i]!)
-      if (!t) continue
-      h = AGY_FOOTER_ROW_RE.test(t) ? i : -1
-      break
-    }
-  }
-  return h >= 0 && isUnderLiveInputBox(rows, h)
+  return (
+    Boolean(screen) && inputBoxShows(screen, { allowBorderlessCodex: false })
+  )
 }
 
 function hasCorePickerCue(
@@ -279,8 +142,9 @@ export function isPickerOpen(screen: string): boolean {
   for (const row of nonEmpty.slice(-6)) {
     if (
       MODAL_OVERLAY_RE.test(row.text.replace(PAREN_RE, '')) &&
-      !isUnderLiveInputBox(allRows, row.index) &&
-      !hasAnyLiveInputBoxBelow(allRows, row.index)
+      !underInputBox(allRows, row.index) &&
+      !inputBoxBelow(allRows, row.index) &&
+      !isInsideLiveInputBox(allRows, row.index, row.index, -1)
     ) {
       return true
     }
@@ -304,7 +168,7 @@ export function isPiDismissiblePickerOpen(screen: string): boolean {
     .some(
       (row) =>
         EXPLICIT_MODEL_PICKER_RE.test(row.text) &&
-        !hasAnyLiveInputBoxBelow(allRows, row.index),
+        !inputBoxBelow(allRows, row.index),
     )
 }
 
@@ -322,7 +186,15 @@ function hasNumberedApproval(rows: readonly string[]): boolean {
   for (let i = yesIdx + 1; i < bottom.length; i++) {
     const m = NUMBERED_OPTION_RE.exec(bottom[i]!.text)
     if (m && NO_WORD_RE.test(m[2]!)) {
-      return !hasAnyLiveInputBoxBelow(rows, bottom[i]!.index)
+      return (
+        !inputBoxBelow(rows, bottom[i]!.index) &&
+        !isInsideLiveInputBox(
+          rows,
+          bottom[yesIdx]!.index,
+          bottom[i]!.index,
+          bottom[i]!.index,
+        )
+      )
     }
   }
   return false
@@ -336,7 +208,10 @@ function hasConfirmPrompt(rows: readonly string[]): boolean {
     i--
   ) {
     if (CONFIRM_SUFFIX_RE.test(nonEmpty[i]!.text.trim())) {
-      return !hasAnyLiveInputBoxBelow(rows, nonEmpty[i]!.index)
+      const idx = nonEmpty[i]!.index
+      return (
+        !inputBoxBelow(rows, idx) && !isInsideLiveInputBox(rows, idx, idx, idx)
+      )
     }
   }
   return false
@@ -398,15 +273,27 @@ function hasNumberedCursorMenu(rows: readonly string[]): boolean {
   ) {
     return false
   }
-  return !hasAnyLiveInputBoxBelow(rows, bottom[lastNumIdx]!.index)
+  const firstIdx = bottom[firstNumIdx]!.index
+  const lastIdx = bottom[lastNumIdx]!.index
+  const hintIdx = choiceHintRow(rows)
+  return (
+    !inputBoxBelow(rows, lastIdx) &&
+    !isInsideLiveInputBox(
+      rows,
+      firstIdx,
+      lastIdx,
+      hintIdx >= 0 ? hintIdx : lastIdx,
+    )
+  )
 }
 
 function hasUnnumberedChoice(rows: readonly string[]): boolean {
   const hintIdx = choiceHintRow(rows)
   if (
     hintIdx < 0 ||
-    isUnderLiveInputBox(rows, hintIdx) ||
-    hasAnyLiveInputBoxBelow(rows, hintIdx)
+    underInputBox(rows, hintIdx) ||
+    inputBoxBelow(rows, hintIdx) ||
+    isInsideLiveInputBox(rows, hintIdx, hintIdx, hintIdx)
   ) {
     return false
   }
@@ -414,7 +301,9 @@ function hasUnnumberedChoice(rows: readonly string[]): boolean {
     const line = stripFrameLeft(rows[i]!)
     const m = CHOICE_CURSOR_RE.exec(line)
     if (!m) continue
-    if (hasAnyLiveInputBoxBelow(rows, i)) return false
+    if (inputBoxBelow(rows, i) || isInsideLiveInputBox(rows, i, i, hintIdx)) {
+      return false
+    }
     const prefix = m[0]!.slice(0, -1)
     let col = prefix.length
     const mark = CHOICE_MARK_RE.exec(line.slice(prefix.length))
@@ -465,7 +354,7 @@ function hasClaudeSigningIn(rows: readonly string[]): boolean {
       return true
     }
     if (CLAUDE_SIGNIN_MENU_RE.test(row) || CLAUDE_SIGNIN_CODE_RE.test(row)) {
-      return !hasAnyLiveInputBoxBelow(rows, i)
+      return !inputBoxBelow(rows, i)
     }
   }
   return false

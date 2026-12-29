@@ -17,11 +17,14 @@ import {
   ESC_RE,
   hasAgySubagentApprovalRow,
   hintRow,
-  inputBoxBelow,
   stripFrameLeft,
   trimFrame,
-  underInputBox,
 } from './approval-prompt-helpers.ts'
+import {
+  inputBoxBelow,
+  isInsideLiveInputBox,
+  underInputBox,
+} from './live-input-box.ts'
 
 const BARE_CURSOR_RE = /^(\s*)([❯›→▶]|>)\s+(\S.*)$/u
 const BARE_MARK_RE = /^[✓✔]\s+/u
@@ -105,7 +108,12 @@ export function isScreenDialog(screen: string): boolean {
   const lines = blankHcNotes(plain.split(/\r?\n/))
   if (hasAgySubagentApprovalRow(lines) >= 0) return true
   const h = hintRow(lines)
-  return h >= 0 && !underInputBox(lines, h) && !inputBoxBelow(lines, h)
+  return (
+    h >= 0 &&
+    !underInputBox(lines, h) &&
+    !inputBoxBelow(lines, h) &&
+    !isInsideLiveInputBox(lines, h, h, h)
+  )
 }
 
 /**
@@ -134,7 +142,14 @@ export function parseBarePromptAt(
   fallbackTitle: string,
 ): BarePromptMatch | null {
   const h = hintRow(raw)
-  if (h < 0 || underInputBox(raw, h) || inputBoxBelow(raw, h)) return null
+  if (
+    h < 0 ||
+    underInputBox(raw, h) ||
+    inputBoxBelow(raw, h) ||
+    isInsideLiveInputBox(raw, h, h, h)
+  ) {
+    return null
+  }
 
   let cur = -1
   let col = 0
@@ -217,8 +232,11 @@ export function parseBarePromptAt(
     last = i
   }
 
-  // Wrapped prose above the agent's own input box is chat history, never a bare menu.
-  if (inputBoxBelow(raw, last)) return null
+  // Wrapped prose above the agent's own input box or a multi-line draft inside
+  // a live input box is never a bare choice menu.
+  if (inputBoxBelow(raw, last) || isInsideLiveInputBox(raw, first, last, h)) {
+    return null
+  }
 
   type BareRow = { i: number; label: string; marked: boolean }
   let rows: BareRow[] = []

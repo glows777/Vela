@@ -27,7 +27,6 @@ import {
   extractPromptContext,
   hasAgySubagentApprovalRow,
   hintRow,
-  inputBoxBelow,
   isRule,
   NUMBERED_ROW_EXT_RE,
   PAREN_RE,
@@ -37,8 +36,13 @@ import {
   QUESTION_HEADER_RE,
   SPACE_TOGGLE_RE,
   trimFrame,
-  underInputBox,
 } from './approval-prompt-helpers.ts'
+import {
+  inputBoxBelow,
+  isInsideLiveInputBox,
+  PI_RULE_ROW_RE,
+  underInputBox,
+} from './live-input-box.ts'
 import { normalizeEngine, sanitizeText } from './parsers/normalize.ts'
 import type { ParsedApproval, ParsedApprovalOption } from './parsers/types.ts'
 
@@ -148,6 +152,7 @@ function promptWraps(raw: string, line: string): boolean {
     NUMBERED_ROW_EXT_RE.test(line) ||
     PROMPT_CLOSING_RE.test(line) ||
     isRule(line) ||
+    PI_RULE_ROW_RE.test(raw) ||
     allIn(line, '─━═╭╮╰╯')
   ) {
     return false
@@ -327,7 +332,13 @@ function parseNumberedMenu(
 
   if (!best) return null
   if (best.options.some((o) => !o.label)) return null
-  if (inputBoxBelow(lines, best.end)) return null
+  const h = hintRow(raw)
+  if (
+    inputBoxBelow(raw, best.end) ||
+    isInsideLiveInputBox(raw, best.start, best.end, h >= 0 ? h : best.end)
+  ) {
+    return null
+  }
 
   // Reject ambiguous screens with multiple cursor markers (`> 1. One\n> 2. Two`).
   const cursorCount = best.options.filter((o) => o.cursorMarker).length
@@ -345,7 +356,6 @@ function parseNumberedMenu(
     }
   }
 
-  const h = hintRow(raw)
   const hasHint = h > best.start && !underInputBox(raw, h)
   const hasSelection = best.options.some((o) => o.selected)
   const hasCheckbox = best.options.some((o) => o.checked !== undefined)
@@ -465,6 +475,9 @@ function parseConfirmPrompt(
     const match = CONFIRM_RE.exec(trimmed)
     if (!match) {
       if (isFooterLine(trimmed)) continue
+      return null
+    }
+    if (inputBoxBelow(lines, i) || isInsideLiveInputBox(lines, i, i, i)) {
       return null
     }
     const prefix = match[1]!.trim()
