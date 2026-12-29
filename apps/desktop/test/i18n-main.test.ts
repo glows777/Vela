@@ -184,10 +184,10 @@ describe('main i18n: application menu & about panel', () => {
       arch: 'arm64',
     })
     expect(formatAboutCredits(info, 'en')).toContain(
-      'An AI coworker for your group chat.',
+      'Multi-engine workspace for Projects and coding agents',
     )
     expect(formatAboutCredits(info, 'zh-Hans')).toContain(
-      '群聊里的 AI 协作伙伴。',
+      '多引擎协作项目与编程代理工作台',
     )
     expect(formatAboutCredits(info, 'zh-Hans')).toContain(
       'MIT 许可证 · https://velab.si',

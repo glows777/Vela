@@ -603,32 +603,40 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
       '<p>The model goes in <code>config.json</code> and the key in <code>auth.json</code>. Settings › General shows the folder.</p>',
     )
 
-    const zhHostHtml = renderToStaticMarkup(
+    const zhMcpHtml = renderToStaticMarkup(
       createElement(
         'span',
         null,
         renderRichText(
-          tZh('settings.herdr.hostContextSub', {
-            pi: richToken('pi'),
-            appendFile: richToken('appendFile'),
-            configToml: richToken('configToml'),
-            devInstr: richToken('devInstr'),
+          tZh('settings.integrations.mcp.projectMcpDesc', {
+            dirMode: richToken('dirMode'),
+            secretMode: richToken('secretMode'),
           }),
           {
-            pi: createElement('code', null, 'pi'),
-            appendFile: createElement('code', null, 'APPEND_SYSTEM.md'),
-            configToml: createElement('code', null, 'config.toml'),
-            devInstr: createElement('code', null, 'developer_instructions'),
+            dirMode: createElement('code', null, '0700'),
+            secretMode: createElement('code', null, '0600'),
           },
         ),
       ),
     )
-    expect(zhHostHtml).toContain('<code>pi</code> 与 Vela CLI')
-    expect(zhHostHtml).toContain(
-      '(<code>pi</code>/Vela)'.replace('(', '（').replace(')', '）'),
+    expect(zhMcpHtml).toContain('<code>0700</code> 临时会话包')
+    expect(zhMcpHtml).toContain('（<code>0600</code> 作用域令牌）')
+
+    const repeatedHtml = renderToStaticMarkup(
+      createElement(
+        'span',
+        null,
+        renderRichText(
+          `Use ${richToken('pi')} and (${richToken('pi')}/Vela) safely.`,
+          {
+            pi: createElement('code', null, 'pi'),
+          },
+        ),
+      ),
     )
-    expect(zhHostHtml).toContain('Intelligent UI')
-    expect(zhHostHtml).toContain('<code>APPEND_SYSTEM.md</code>')
+    expect(repeatedHtml).toBe(
+      '<span>Use <code>pi</code> and (<code>pi</code>/Vela) safely.</span>',
+    )
   })
 
   test('renders Memory lint banner in zh-Hans under I18nProvider', () => {
@@ -678,6 +686,27 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     )
     expect(aboutZh).toContain('多引擎协作项目与编程代理工作台')
     expect(aboutZh).not.toContain('An AI coworker for your group chat.')
+
+    const aboutDefaultZh = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'zh-Hans', preference: 'zh-Hans' },
+        createElement(About, {
+          settings: {
+            ...baseSettings,
+            appInfo: {
+              ...baseSettings.appInfo!,
+              description:
+                'Multi-engine workspace for Projects and coding agents',
+            },
+          },
+        }),
+      ),
+    )
+    expect(aboutDefaultZh).toContain('多引擎协作项目与编程代理工作台')
+    expect(aboutDefaultZh).not.toContain(
+      'Multi-engine workspace for Projects and coding agents',
+    )
 
     const aboutCustomZh = renderToStaticMarkup(
       createElement(

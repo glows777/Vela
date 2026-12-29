@@ -20,6 +20,8 @@ const GITHUB_LABEL = 'GitHub'
 
 /** Vela facing the reader: she signs the colophon. */
 const HELLO_CROP = { x: 0.14, y: 0.15, width: 0.72, height: 0.42 }
+const DEFAULT_APP_DESCRIPTION =
+  'Multi-engine workspace for Projects and coding agents'
 const LEGACY_APP_DESCRIPTION = 'An AI coworker for your group chat.'
 
 const FALLBACK_APP_INFO: AppInfo = {
@@ -49,7 +51,9 @@ export function About({
   const { t } = useI18n()
   const info = settings.appInfo ?? FALLBACK_APP_INFO
   const description =
-    !info.description || info.description === LEGACY_APP_DESCRIPTION
+    !info.description ||
+    info.description === DEFAULT_APP_DESCRIPTION ||
+    info.description === LEGACY_APP_DESCRIPTION
       ? t('settings.about.tagline')
       : info.description
   const [runtimeOpen, setRuntimeOpen] = useState(false)

@@ -2,7 +2,7 @@
   "name": "@vela/desktop",
   "productName": "Vela",
   "version": "0.16.1",
-  "description": "An AI coworker for your group chat.",
+  "description": "Multi-engine workspace for Projects and coding agents",
   "private": true,
   "license": "MIT",
   "author": "glows777",

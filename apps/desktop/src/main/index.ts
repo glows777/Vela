@@ -368,7 +368,6 @@ async function startDesktop() {
   updates = setupUpdates({
     show: () => showOrCreateMainWindow(),
     hostReady: true,
-    agentDir: resolvedAgentDir,
     async quit() {
       await disposeDesktopSubsystems()
       switching = true

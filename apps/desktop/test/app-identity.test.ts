@@ -27,7 +27,7 @@ describe('app identity metadata and menu model', () => {
       name: APP_IDENTITY.name,
       version: '0.9.4',
       sdkVersion: '0.9.4',
-      description: 'An AI coworker for your group chat.',
+      description: 'Multi-engine workspace for Projects and coding agents',
       copyright: 'Copyright © 2026 glows777',
       license: 'MIT',
       homepage: 'https://velab.si',
@@ -38,6 +38,12 @@ describe('app identity metadata and menu model', () => {
       platform: 'darwin',
       arch: 'arm64',
     })
+    expect(formatAboutCredits(info)).toContain(
+      'Multi-engine workspace for Projects and coding agents',
+    )
+    expect(formatAboutCredits(info, 'zh-Hans')).toContain(
+      '多引擎协作项目与编程代理工作台',
+    )
     expect(formatAboutCredits(info)).toContain('MIT License · https://velab.si')
     expect(formatAboutCredits(info)).toContain('Electron 45.3.2 · Node 22.18.0')
   })

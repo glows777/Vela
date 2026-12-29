@@ -59,8 +59,7 @@ export type SimpleMessageKey =
   | "main.tailscale.commandFailed" | "main.tailscale.notFound" | "main.tailscale.timeout"
   | "main.updates.available" | "main.updates.cachedHint" | "main.updates.cancelled"
   | "main.updates.checking" | "main.updates.downloading" | "main.updates.idle"
-  | "main.updates.notRunning" | "main.updates.savingDrafts" | "main.updates.switchInProgress"
-  | "main.updates.unknownVersion" | "main.updates.upToDate"
+  | "main.updates.savingDrafts" | "main.updates.switchInProgress" | "main.updates.upToDate"
 
 export interface ParameterizedMessageParams {
   readonly "main.about.licenseLine": { readonly homepage: string | number; readonly license: string | number }

@@ -1,5 +1,5 @@
 {
-  "main.about.description": "群聊里的 AI 协作伙伴。",
+  "main.about.description": "多引擎协作项目与编程代理工作台",
   "main.about.licenseLine": "{license} 许可证 · {homepage}",
   "main.dialog.anotherInstanceBody": "请先退出该实例，再更新终端中所选的 Desktop 安装。",
   "main.dialog.anotherInstanceTitle": "另一个 Vela 实例正在运行",
@@ -163,9 +163,7 @@
   "main.updates.disabled": "{name} 已禁用正式版更新。",
   "main.updates.downloading": "正在下载并校验安装包…",
   "main.updates.idle": "检查新的 Desktop 版本。",
-  "main.updates.notRunning": "未运行",
   "main.updates.savingDrafts": "重启前正在保存草稿…",
   "main.updates.switchInProgress": "正在切换版本，无法再取消。",
-  "main.updates.unknownVersion": "未知版本",
   "main.updates.upToDate": "Vela 已是最新版本。"
 }

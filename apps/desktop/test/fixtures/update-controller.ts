@@ -95,9 +95,6 @@ const fakeWin = {
   },
 }
 
-mock.module('@glows777/vela', () => ({
-  getDaemonStatus: async () => ({ running: false }),
-}))
 mock.module('@glows777/vela/internal/shared/environment', () => ({
   entryEnvironment: { name: 'Vela' },
 }))
@@ -209,9 +206,15 @@ try {
     hostReady: true,
   })
 
-  // 1) Check uses net.fetch and marks update available.
+  // 1) Status and check do not probe the legacy daemon service, use net.fetch, and mark update available.
+  const statusState = (await invoke('status')) as Record<string, unknown>
+  assert.equal('service' in statusState, false)
   await invoke('check')
   await waitFor(() => sentUpdates.at(-1)?.phase === 'available')
+  assert.equal(
+    'service' in (sentUpdates.at(-1) as Record<string, unknown>),
+    false,
+  )
   assert.ok(netFetchUrls.some((u) => u.includes('api.github.com')))
   assert.ok(netFetchUrls.some((u) => u.endsWith('desktop-update.json')))
 
