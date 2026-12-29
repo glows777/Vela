@@ -12,7 +12,7 @@
  * Legacy grandfathered entries live in `scripts/test-hygiene-ratchet.json` and only shrink.
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { Glob } from 'bun'
 import ts from 'typescript'
@@ -20,37 +20,94 @@ import { z } from 'zod'
 
 export const TEST_LINE_LIMIT = 1200
 
-const TEST_ROOTS = [
-  { dir: 'packages/vela/test', includeSupport: true },
-  { dir: 'apps/desktop/test', includeSupport: true },
-  { dir: 'test', includeSupport: true },
-  { dir: 'scripts', includeSupport: false },
-] as const
-
-const SPEC_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/
+const SPEC_FILE_RE = /(?:[._](?:test|spec))\.(?:ts|tsx|js|mjs|cjs|mts|cts)$/
 
 const SLICE_OR_ROUND_NAME_RE =
-  /(?:^|[/-])(?:s[1-5][a-z0-9]*|e[1-4]|wave-?[a-z0-9]+|slice-?\d+|herdr-[abc]\d+[a-z]?|a[1-9][a-z]?|issue-\d+|pr-\d+)(?=[-._])|(?:^|[/-])(?:round-?\d+|post-fix|fix-regressions?|acceptance-fixes|slice\d+)(?=[-._])/i
+  /(?:^|[/_.-])(?:s[1-5](?:[a-d]\d?)?|e[1-4]|wave(?:-?\d+[a-z]?|-[a-c])|slice-?\d+|(?:herdr|projects|runtime|streaming-markdown)-[abc]\d+[a-z]?|a5[ab]|issue-\d+|pr-\d+|round-?\d+|post-fix|fix-regressions?|acceptance-fixes)(?=$|[/_.-])/i
 
-const REPO_SRC_PATH_RE =
-  /(?:^|\/)(?:\.\.\/)+src\/|(?:^|\/)(?:apps\/desktop\/src|packages\/vela\/src)\/|^src\/(?:main|renderer|shared|bridge|styles|preload|cli|daemon|db|driver|lark|providers|runtime)(?:\/|$)/
+const TEST_ROOT_PREFIX_RE =
+  /^(?:packages\/[^/]+\/test\/|apps\/desktop\/test\/|test\/(?:unit|e2e|live)\/|scripts\/)/
+
+const ANCHORED_SRC_LITERAL_RE =
+  /^(?:\.\.\/)+src(?:\/|$)|^(?:apps\/desktop\/src|packages\/vela\/src)(?:\/|$)/
+
+const RELATIVE_SRC_LITERAL_RE =
+  /^src\/(?:main|renderer|shared|bridge|styles|preload|cli|daemon|db|driver|lark|providers|runtime)(?:\/|$)/
+
+const ANY_SRC_SEGMENT_RE = /(?:^|\/)src(?:\/|$)/
 
 const FS_READ_HINT_RE = /\b(?:readFileSync|readFile|Bun\.file)\b/
 
 const REPO_SRC_HINT_RE =
-  /(?:\.\.\/)+src\/|(?:apps\/desktop\/src|packages\/vela\/src)\/|['"`]src\/(?:main|renderer|shared|bridge|styles|preload|cli|daemon|db|driver|lark|providers|runtime)(?:\/|['"`])/
+  /(?:\.\.\/)+src(?:\/|['"`])|(?:apps\/desktop\/src|packages\/vela\/src)(?:\/|['"`])|['"`]src(?:\/|['"`])/
 
-const RATCHET_SCHEMA = z.object({
-  version: z.literal(1),
-  dedicatedContractTests: z.array(z.string()),
-  legacySliceNamedTests: z.array(z.string()),
-  inFlightSliceNamedTests: z.array(z.string()).default([]),
-  oversizedTestCeilings: z.record(z.string(), z.number().int().positive()),
-  legacyInlineStaticGuardTests: z.array(z.string()),
-  legacySourceReadTests: z.array(z.string()),
-})
+const FS_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises'])
+const PATH_MODULES = new Set(['path', 'node:path'])
+const URL_MODULES = new Set(['url', 'node:url'])
+
+function uniqueStringArray() {
+  return z
+    .array(z.string().min(1))
+    .refine((items) => new Set(items).size === items.length, {
+      message: 'Ratchet array contains duplicate entries',
+    })
+}
+
+function ceilingRecord() {
+  return z.record(z.string().min(1), z.number().int().gt(TEST_LINE_LIMIT))
+}
+
+const RATCHET_SCHEMA = z
+  .object({
+    version: z.literal(1),
+    dedicatedContractTests: uniqueStringArray(),
+    legacySliceNamedTests: uniqueStringArray(),
+    inFlightSliceNamedTests: uniqueStringArray().default([]),
+    oversizedTestCeilings: ceilingRecord(),
+    inFlightOversizedTestCeilings: ceilingRecord().default({}),
+    legacyInlineStaticGuardTests: uniqueStringArray(),
+    legacySourceReadTests: uniqueStringArray(),
+  })
+  .strict()
 
 export type TestHygieneRatchet = z.infer<typeof RATCHET_SCHEMA>
+
+interface ExprClass {
+  isRepoBase: boolean
+  isRelSrc: boolean
+  isRepoSrc: boolean
+}
+
+const NONE_CLASS: ExprClass = {
+  isRepoBase: false,
+  isRelSrc: false,
+  isRepoSrc: false,
+}
+
+interface LexicalScope {
+  parent: LexicalScope | null
+  declared: Set<string>
+  repoBaseVars: Set<string>
+  relSrcVars: Set<string>
+  repoSrcVars: Set<string>
+}
+
+interface FileImports {
+  fsReadFns: Set<string>
+  fsNamespaces: Set<string>
+  readdirFns: Set<string>
+  pathJoinFns: Set<string>
+  dirnameFns: Set<string>
+  pathNamespaces: Set<string>
+  fileUrlToPathFns: Set<string>
+  hasTokensJsonImport: boolean
+}
+
+interface WrapperReadEffect {
+  paramIdx: number
+  triggersOnRepoSrc: boolean
+  triggersOnRelSrc: boolean
+}
 
 function countLines(source: string): number {
   const newlines = source.split('\n').length - 1
@@ -60,7 +117,8 @@ function countLines(source: string): number {
 export function isSliceOrRoundNamedSpec(relPath: string): boolean {
   const normalized = relPath.replaceAll('\\', '/')
   if (!SPEC_FILE_RE.test(normalized)) return false
-  return SLICE_OR_ROUND_NAME_RE.test(normalized)
+  const stripped = normalized.replace(TEST_ROOT_PREFIX_RE, '')
+  return SLICE_OR_ROUND_NAME_RE.test(stripped)
 }
 
 function isStringLit(
@@ -76,135 +134,705 @@ function isDynamicImport(node: ts.Node): boolean {
   )
 }
 
-function isDirectFsRead(callee: string): boolean {
-  return (
-    callee === 'readFileSync' ||
-    callee === 'readFile' ||
-    callee === 'fs.readFileSync' ||
-    callee === 'fs.readFile' ||
-    callee === 'Bun.file'
-  )
+function createScope(parent: LexicalScope | null): LexicalScope {
+  return {
+    parent,
+    declared: new Set(),
+    repoBaseVars: new Set(),
+    relSrcVars: new Set(),
+    repoSrcVars: new Set(),
+  }
 }
 
-function isPathHelperCall(callee: string): boolean {
-  return (
-    callee === 'resolve' ||
-    callee === 'join' ||
-    callee === 'path.resolve' ||
-    callee === 'path.join' ||
-    callee === 'readdirSync' ||
-    callee === 'fs.readdirSync'
-  )
-}
-
-function markBindingIdentifiers(name: ts.BindingName, out: Set<string>): void {
+function bindInScope(
+  scope: LexicalScope,
+  name: ts.BindingName,
+  cls: ExprClass,
+): void {
   if (ts.isIdentifier(name)) {
-    out.add(name.text)
+    const id = name.text
+    scope.declared.add(id)
+    if (cls.isRepoBase) scope.repoBaseVars.add(id)
+    else scope.repoBaseVars.delete(id)
+    if (cls.isRelSrc) scope.relSrcVars.add(id)
+    else scope.relSrcVars.delete(id)
+    if (cls.isRepoSrc) scope.repoSrcVars.add(id)
+    else scope.repoSrcVars.delete(id)
     return
   }
   for (const elem of name.elements) {
-    if (ts.isBindingElement(elem)) markBindingIdentifiers(elem.name, out)
+    if (ts.isBindingElement(elem)) bindInScope(scope, elem.name, cls)
   }
 }
 
-function exprIsRepoSrcPath(
-  node: ts.Node,
-  srcVars: ReadonlySet<string>,
+function lookupInScope(scope: LexicalScope | null, name: string): ExprClass {
+  let cur = scope
+  while (cur) {
+    if (cur.declared.has(name)) {
+      return {
+        isRepoBase: cur.repoBaseVars.has(name),
+        isRelSrc: cur.relSrcVars.has(name),
+        isRepoSrc: cur.repoSrcVars.has(name),
+      }
+    }
+    cur = cur.parent
+  }
+  return NONE_CLASS
+}
+
+function collectImports(sf: ts.SourceFile): FileImports {
+  const imports: FileImports = {
+    fsReadFns: new Set(['readFileSync', 'readFile']),
+    fsNamespaces: new Set(['fs', 'fsp', 'fsPromises']),
+    readdirFns: new Set(['readdirSync', 'readdir']),
+    pathJoinFns: new Set(['join', 'resolve']),
+    dirnameFns: new Set(['dirname']),
+    pathNamespaces: new Set(['path']),
+    fileUrlToPathFns: new Set(['fileURLToPath']),
+    hasTokensJsonImport: false,
+  }
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !isStringLit(stmt.moduleSpecifier)) {
+      continue
+    }
+    const spec = stmt.moduleSpecifier.text
+    if (spec.includes('tokens.json')) imports.hasTokensJsonImport = true
+    const clause = stmt.importClause
+    if (!clause) continue
+    if (FS_MODULES.has(spec)) {
+      if (clause.name) imports.fsNamespaces.add(clause.name.text)
+      const bindings = clause.namedBindings
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        imports.fsNamespaces.add(bindings.name.text)
+      } else if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          const orig = (el.propertyName ?? el.name).text
+          const local = el.name.text
+          if (orig === 'readFileSync' || orig === 'readFile') {
+            imports.fsReadFns.add(local)
+          } else if (orig === 'readdirSync' || orig === 'readdir') {
+            imports.readdirFns.add(local)
+          } else if (orig === 'promises') {
+            imports.fsNamespaces.add(local)
+          }
+        }
+      }
+    } else if (PATH_MODULES.has(spec)) {
+      if (clause.name) imports.pathNamespaces.add(clause.name.text)
+      const bindings = clause.namedBindings
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        imports.pathNamespaces.add(bindings.name.text)
+      } else if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          const orig = (el.propertyName ?? el.name).text
+          const local = el.name.text
+          if (orig === 'join' || orig === 'resolve') {
+            imports.pathJoinFns.add(local)
+          } else if (orig === 'dirname') {
+            imports.dirnameFns.add(local)
+          }
+        }
+      }
+    } else if (URL_MODULES.has(spec)) {
+      const bindings = clause.namedBindings
+      if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          const orig = (el.propertyName ?? el.name).text
+          if (orig === 'fileURLToPath') {
+            imports.fileUrlToPathFns.add(el.name.text)
+          }
+        }
+      }
+    }
+  }
+  return imports
+}
+
+function isDirectFsReadCallee(
+  expr: ts.Expression,
+  imports: FileImports,
   sf: ts.SourceFile,
 ): boolean {
-  if (isDynamicImport(node)) return false
-  if (isStringLit(node)) return REPO_SRC_PATH_RE.test(node.text)
-  if (ts.isIdentifier(node)) return srcVars.has(node.text)
-  if (
-    ts.isNonNullExpression(node) ||
-    ts.isAsExpression(node) ||
-    ts.isParenthesizedExpression(node) ||
-    ts.isSatisfiesExpression(node)
-  ) {
-    return exprIsRepoSrcPath(node.expression, srcVars, sf)
-  }
-  if (ts.isArrayLiteralExpression(node)) {
-    return node.elements.some((el) => exprIsRepoSrcPath(el, srcVars, sf))
-  }
-  if (ts.isCallExpression(node)) {
-    const callee = node.expression.getText(sf)
-    if (isPathHelperCall(callee)) {
-      return node.arguments.some((arg) => exprIsRepoSrcPath(arg, srcVars, sf))
+  if (ts.isIdentifier(expr)) return imports.fsReadFns.has(expr.text)
+  if (ts.isPropertyAccessExpression(expr)) {
+    const prop = expr.name.text
+    const obj = expr.expression.getText(sf)
+    if (obj === 'Bun' && prop === 'file') return true
+    if (prop === 'readFileSync' || prop === 'readFile') {
+      if (imports.fsNamespaces.has(obj)) return true
+      if (
+        ts.isPropertyAccessExpression(expr.expression) &&
+        expr.expression.name.text === 'promises' &&
+        imports.fsNamespaces.has(expr.expression.expression.getText(sf))
+      ) {
+        return true
+      }
     }
-    if (
-      ts.isPropertyAccessExpression(node.expression) &&
-      (node.expression.name.text === 'map' ||
-        node.expression.name.text === 'filter' ||
-        node.expression.name.text === 'flatMap')
-    ) {
-      return exprIsRepoSrcPath(node.expression.expression, srcVars, sf)
-    }
-    return false
   }
-  if (ts.isNewExpression(node) && node.expression.getText(sf) === 'URL') {
-    return (node.arguments ?? []).some((arg) =>
-      exprIsRepoSrcPath(arg, srcVars, sf),
-    )
-  }
-  if (ts.isTemplateExpression(node)) {
-    if (node.head.text.includes('\n')) return false
-    if (REPO_SRC_PATH_RE.test(node.head.text)) return true
-    return node.templateSpans.some(
-      (span) =>
-        !span.literal.text.includes('\n') &&
-        (exprIsRepoSrcPath(span.expression, srcVars, sf) ||
-          REPO_SRC_PATH_RE.test(span.literal.text)),
+  return false
+}
+
+function isPathJoinCallee(
+  expr: ts.Expression,
+  imports: FileImports,
+  sf: ts.SourceFile,
+): boolean {
+  if (ts.isIdentifier(expr)) return imports.pathJoinFns.has(expr.text)
+  if (ts.isPropertyAccessExpression(expr)) {
+    const prop = expr.name.text
+    return (
+      (prop === 'join' || prop === 'resolve') &&
+      imports.pathNamespaces.has(expr.expression.getText(sf))
     )
   }
   return false
 }
 
-function collectReadWrappers(sf: ts.SourceFile): Map<string, Set<number>> {
-  const wrappers = new Map<string, Set<number>>()
-  const register = (fnName: string, fn: ts.FunctionLikeDeclaration) => {
-    if (!fn.body) return
-    const params = new Map<string, number>()
-    fn.parameters.forEach((param, idx) => {
-      if (ts.isIdentifier(param.name)) params.set(param.name.text, idx)
-    })
-    if (params.size === 0) return
-    const hitIndices = new Set<number>()
-    const scan = (child: ts.Node) => {
-      if (
-        ts.isCallExpression(child) &&
-        isDirectFsRead(child.expression.getText(sf)) &&
-        child.arguments[0]
-      ) {
-        const walkIds = (argNode: ts.Node) => {
-          if (ts.isIdentifier(argNode)) {
-            const idx = params.get(argNode.text)
-            if (idx !== undefined) hitIndices.add(idx)
-          }
-          ts.forEachChild(argNode, walkIds)
-        }
-        walkIds(child.arguments[0])
-      }
-      ts.forEachChild(child, scan)
-    }
-    scan(fn.body)
-    if (hitIndices.size > 0) wrappers.set(fnName, hitIndices)
+function isDirnameCallee(
+  expr: ts.Expression,
+  imports: FileImports,
+  sf: ts.SourceFile,
+): boolean {
+  if (ts.isIdentifier(expr)) return imports.dirnameFns.has(expr.text)
+  if (ts.isPropertyAccessExpression(expr)) {
+    return (
+      expr.name.text === 'dirname' &&
+      imports.pathNamespaces.has(expr.expression.getText(sf))
+    )
   }
-  const visit = (node: ts.Node) => {
-    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
-      register(node.name.text, node)
-    } else if (
-      ts.isVariableDeclaration(node) &&
+  return false
+}
+
+function isReaddirCallee(
+  expr: ts.Expression,
+  imports: FileImports,
+  sf: ts.SourceFile,
+): boolean {
+  if (ts.isIdentifier(expr)) return imports.readdirFns.has(expr.text)
+  if (ts.isPropertyAccessExpression(expr)) {
+    const prop = expr.name.text
+    const obj = expr.expression.getText(sf)
+    if (prop === 'readdirSync' || prop === 'readdir') {
+      if (imports.fsNamespaces.has(obj)) return true
+      if (
+        ts.isPropertyAccessExpression(expr.expression) &&
+        expr.expression.name.text === 'promises' &&
+        imports.fsNamespaces.has(expr.expression.expression.getText(sf))
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function isRepoBaseMetaExpr(node: ts.Expression, sf: ts.SourceFile): boolean {
+  if (ts.isIdentifier(node)) return node.text === '__dirname'
+  const text = node.getText(sf)
+  return (
+    text === 'import.meta.dir' ||
+    text === 'import.meta.dirname' ||
+    text === 'import.meta.url' ||
+    text === 'process.cwd()'
+  )
+}
+
+function classifyLiteral(text: string): ExprClass {
+  if (ANCHORED_SRC_LITERAL_RE.test(text)) {
+    return { isRepoBase: false, isRelSrc: true, isRepoSrc: true }
+  }
+  if (RELATIVE_SRC_LITERAL_RE.test(text)) {
+    return { isRepoBase: false, isRelSrc: true, isRepoSrc: false }
+  }
+  return NONE_CLASS
+}
+
+function classifyExpr(
+  node: ts.Expression,
+  scope: LexicalScope,
+  imports: FileImports,
+  sf: ts.SourceFile,
+): ExprClass {
+  if (isDynamicImport(node)) return NONE_CLASS
+  if (
+    ts.isNonNullExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isParenthesizedExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isAwaitExpression(node)
+  ) {
+    return classifyExpr(node.expression, scope, imports, sf)
+  }
+  if (isRepoBaseMetaExpr(node, sf)) {
+    return { isRepoBase: true, isRelSrc: false, isRepoSrc: false }
+  }
+  if (ts.isIdentifier(node)) return lookupInScope(scope, node.text)
+  if (isStringLit(node)) return classifyLiteral(node.text)
+
+  if (ts.isTemplateExpression(node)) {
+    if (node.head.text.includes('\n')) return NONE_CLASS
+    let isRepoBase = false
+    let isRelSrc = false
+    let isRepoSrc = false
+    let raw = node.head.text
+    for (const span of node.templateSpans) {
+      if (span.literal.text.includes('\n')) return NONE_CLASS
+      const sub = classifyExpr(span.expression, scope, imports, sf)
+      isRepoBase ||= sub.isRepoBase
+      isRelSrc ||= sub.isRelSrc
+      isRepoSrc ||= sub.isRepoSrc
+      raw += `x${span.literal.text}`
+    }
+    const litCls = classifyLiteral(raw)
+    if (isRepoBase && ANY_SRC_SEGMENT_RE.test(raw)) {
+      return { isRepoBase: true, isRelSrc: true, isRepoSrc: true }
+    }
+    return {
+      isRepoBase,
+      isRelSrc: isRelSrc || litCls.isRelSrc,
+      isRepoSrc: isRepoSrc || litCls.isRepoSrc,
+    }
+  }
+
+  if (ts.isArrayLiteralExpression(node)) {
+    let isRepoBase = false
+    let isRelSrc = false
+    let isRepoSrc = false
+    for (const elem of node.elements) {
+      const inner = ts.isSpreadElement(elem) ? elem.expression : elem
+      const sub = classifyExpr(inner, scope, imports, sf)
+      isRepoBase ||= sub.isRepoBase
+      isRelSrc ||= sub.isRelSrc
+      isRepoSrc ||= sub.isRepoSrc
+    }
+    return { isRepoBase, isRelSrc, isRepoSrc }
+  }
+
+  if (
+    ts.isNewExpression(node) &&
+    node.expression.getText(sf) === 'URL' &&
+    node.arguments &&
+    node.arguments.length >= 1
+  ) {
+    const first = classifyExpr(node.arguments[0]!, scope, imports, sf)
+    const base = node.arguments[1]
+      ? classifyExpr(node.arguments[1], scope, imports, sf)
+      : NONE_CLASS
+    const hasSrc =
+      first.isRepoSrc ||
+      first.isRelSrc ||
+      (isStringLit(node.arguments[0]!) &&
+        ANY_SRC_SEGMENT_RE.test(node.arguments[0]!.text))
+    if (base.isRepoBase && hasSrc) {
+      return { isRepoBase: true, isRelSrc: true, isRepoSrc: true }
+    }
+    if (base.isRepoBase) {
+      return { isRepoBase: true, isRelSrc: false, isRepoSrc: false }
+    }
+    return first
+  }
+
+  if (ts.isCallExpression(node)) {
+    if (
+      ts.isIdentifier(node.expression) &&
+      imports.fileUrlToPathFns.has(node.expression.text) &&
+      node.arguments[0]
+    ) {
+      return classifyExpr(node.arguments[0], scope, imports, sf)
+    }
+    if (isDirnameCallee(node.expression, imports, sf) && node.arguments[0]) {
+      const argCls = classifyExpr(node.arguments[0], scope, imports, sf)
+      if (argCls.isRepoBase || argCls.isRepoSrc) {
+        return { isRepoBase: true, isRelSrc: false, isRepoSrc: false }
+      }
+      return NONE_CLASS
+    }
+    if (isReaddirCallee(node.expression, imports, sf) && node.arguments[0]) {
+      return classifyExpr(node.arguments[0], scope, imports, sf)
+    }
+    if (isPathJoinCallee(node.expression, imports, sf)) {
+      return classifyPathJoin(node.arguments, scope, imports, sf)
+    }
+    if (ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text
+      const receiver = classifyExpr(
+        node.expression.expression,
+        scope,
+        imports,
+        sf,
+      )
+      if (method === 'filter' || method === 'slice' || method === 'concat') {
+        if (method === 'concat') {
+          let isRelSrc = receiver.isRelSrc
+          let isRepoSrc = receiver.isRepoSrc
+          for (const arg of node.arguments) {
+            const sub = classifyExpr(arg, scope, imports, sf)
+            isRelSrc ||= sub.isRelSrc
+            isRepoSrc ||= sub.isRepoSrc
+          }
+          return { isRepoBase: false, isRelSrc, isRepoSrc }
+        }
+        return receiver
+      }
+      if (
+        (method === 'map' || method === 'flatMap') &&
+        node.arguments[0] &&
+        (ts.isArrowFunction(node.arguments[0]) ||
+          ts.isFunctionExpression(node.arguments[0]))
+      ) {
+        const cb = node.arguments[0]
+        const cbScope = createScope(scope)
+        const firstParam = cb.parameters[0]
+        if (firstParam) bindInScope(cbScope, firstParam.name, receiver)
+        if (!ts.isBlock(cb.body)) {
+          return classifyExpr(cb.body, cbScope, imports, sf)
+        }
+        for (const stmt of cb.body.statements) {
+          if (ts.isReturnStatement(stmt) && stmt.expression) {
+            return classifyExpr(stmt.expression, cbScope, imports, sf)
+          }
+        }
+        return receiver
+      }
+    }
+  }
+
+  return NONE_CLASS
+}
+
+function classifyPathJoin(
+  args: ts.NodeArray<ts.Expression>,
+  scope: LexicalScope,
+  imports: FileImports,
+  sf: ts.SourceFile,
+): ExprClass {
+  if (args.length === 0) return NONE_CLASS
+  const argClasses = args.map((arg) => classifyExpr(arg, scope, imports, sf))
+  const first = argClasses[0]!
+  const firstArg = args[0]!
+
+  if (first.isRepoSrc) {
+    return { isRepoBase: false, isRelSrc: true, isRepoSrc: true }
+  }
+
+  const firstIsLiteral = isStringLit(firstArg)
+  const anchoredToRepo = first.isRepoBase
+  const anchoredToNonRepo =
+    !anchoredToRepo && !firstIsLiteral && !first.isRelSrc && !first.isRepoSrc
+
+  if (anchoredToNonRepo) {
+    return NONE_CLASS
+  }
+
+  const stringSegments: string[] = []
+  let anyTailRelSrc = false
+  let anyTailRepoSrc = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    const cls = argClasses[i]!
+    if (isStringLit(arg)) {
+      stringSegments.push(arg.text.replace(/^\/+|\/+$/g, ''))
+    }
+    if (i > 0) {
+      anyTailRelSrc ||= cls.isRelSrc
+      anyTailRepoSrc ||= cls.isRepoSrc
+    }
+  }
+
+  const composed = stringSegments.filter(Boolean).join('/')
+  const composedIsAnchoredSrc = ANCHORED_SRC_LITERAL_RE.test(composed)
+  const composedIsRelSrc = RELATIVE_SRC_LITERAL_RE.test(composed)
+  const composedHasSrc = ANY_SRC_SEGMENT_RE.test(composed)
+
+  if (anchoredToRepo) {
+    if (
+      anyTailRepoSrc ||
+      anyTailRelSrc ||
+      composedIsAnchoredSrc ||
+      composedIsRelSrc ||
+      composedHasSrc
+    ) {
+      return { isRepoBase: true, isRelSrc: true, isRepoSrc: true }
+    }
+    return { isRepoBase: true, isRelSrc: false, isRepoSrc: false }
+  }
+
+  if (
+    composedIsAnchoredSrc ||
+    composedIsRelSrc ||
+    first.isRelSrc ||
+    anyTailRelSrc ||
+    anyTailRepoSrc
+  ) {
+    return {
+      isRepoBase: false,
+      isRelSrc: true,
+      isRepoSrc: false,
+    }
+  }
+  return NONE_CLASS
+}
+
+interface ScanState {
+  readsRepoSrc: boolean
+  inlineStaticGuard: boolean
+  hasTokensJson: boolean
+}
+
+interface BlockSignals {
+  readsRepoSrc: boolean
+  hasLineCapAssertion: boolean
+  hasLineSplitCount: boolean
+  hasLessThanAssertion: boolean
+  hasCssVarScan: boolean
+}
+
+function emptySignals(): BlockSignals {
+  return {
+    readsRepoSrc: false,
+    hasLineCapAssertion: false,
+    hasLineSplitCount: false,
+    hasLessThanAssertion: false,
+    hasCssVarScan: false,
+  }
+}
+
+function mergeSignals(target: BlockSignals, child: BlockSignals): void {
+  target.readsRepoSrc ||= child.readsRepoSrc
+  target.hasLineCapAssertion ||= child.hasLineCapAssertion
+  target.hasLineSplitCount ||= child.hasLineSplitCount
+  target.hasLessThanAssertion ||= child.hasLessThanAssertion
+  target.hasCssVarScan ||= child.hasCssVarScan
+}
+
+function isDirectRepoSrcReadArg(
+  arg: ts.Expression,
+  scope: LexicalScope,
+  imports: FileImports,
+  sf: ts.SourceFile,
+): boolean {
+  const cls = classifyExpr(arg, scope, imports, sf)
+  if (cls.isRepoSrc) return true
+  if (isStringLit(arg) && cls.isRelSrc) return true
+  return false
+}
+
+function analyzeFunctionWrapper(
+  fn: ts.FunctionLikeDeclaration,
+  outerScope: LexicalScope,
+  imports: FileImports,
+  sf: ts.SourceFile,
+  existingWrappers: Map<string, WrapperReadEffect[]>,
+): WrapperReadEffect[] {
+  if (!fn.body) return []
+  const effects: WrapperReadEffect[] = []
+  fn.parameters.forEach((param, idx) => {
+    if (!ts.isIdentifier(param.name)) return
+    const runProbe = (seed: ExprClass): boolean => {
+      const fnScope = createScope(outerScope)
+      bindInScope(fnScope, param.name, seed)
+      const signals = emptySignals()
+      const state: ScanState = {
+        readsRepoSrc: false,
+        inlineStaticGuard: false,
+        hasTokensJson: imports.hasTokensJsonImport,
+      }
+      walkNode(fn.body!, fnScope, imports, sf, existingWrappers, signals, state)
+      return signals.readsRepoSrc
+    }
+    const triggersOnRepoSrc = runProbe({
+      isRepoBase: false,
+      isRelSrc: true,
+      isRepoSrc: true,
+    })
+    const triggersOnRelSrc = runProbe({
+      isRepoBase: false,
+      isRelSrc: true,
+      isRepoSrc: false,
+    })
+    if (triggersOnRepoSrc || triggersOnRelSrc) {
+      effects.push({ paramIdx: idx, triggersOnRepoSrc, triggersOnRelSrc })
+    }
+  })
+  return effects
+}
+
+function recordStaticSignals(
+  node: ts.Node,
+  sf: ts.SourceFile,
+  signals: BlockSignals,
+  state: ScanState,
+): void {
+  if (isStringLit(node) && node.text.includes('tokens.json')) {
+    state.hasTokensJson = true
+  }
+  if (ts.isRegularExpressionLiteral(node) && /var\\?\(/.test(node.text)) {
+    signals.hasCssVarScan = true
+  }
+  if (
+    ts.isPropertyAccessExpression(node) &&
+    node.name.text === 'length' &&
+    ts.isCallExpression(node.expression) &&
+    ts.isPropertyAccessExpression(node.expression.expression) &&
+    node.expression.expression.name.text === 'split' &&
+    node.expression.arguments.length === 1 &&
+    isStringLit(node.expression.arguments[0]!) &&
+    node.expression.arguments[0]!.text === '\n'
+  ) {
+    signals.hasLineSplitCount = true
+  }
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression.getText(sf)
+    if (
+      callee.endsWith('.toBeLessThanOrEqual') ||
+      callee.endsWith('.toBeLessThan')
+    ) {
+      signals.hasLessThanAssertion = true
+      if (
+        callee.endsWith('.toBeLessThanOrEqual') &&
+        node.arguments.length === 1 &&
+        node.arguments[0]!.getText(sf) === '800'
+      ) {
+        signals.hasLineCapAssertion = true
+      }
+    }
+  }
+}
+
+function walkNode(
+  node: ts.Node,
+  scope: LexicalScope,
+  imports: FileImports,
+  sf: ts.SourceFile,
+  wrappers: Map<string, WrapperReadEffect[]>,
+  signals: BlockSignals,
+  state: ScanState,
+): void {
+  if (
+    ts.isImportDeclaration(node) ||
+    ts.isExportDeclaration(node) ||
+    isDynamicImport(node)
+  ) {
+    return
+  }
+
+  recordStaticSignals(node, sf, signals, state)
+
+  if (ts.isBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+    const childScope = createScope(scope)
+    ts.forEachChild(node, (child) =>
+      walkNode(child, childScope, imports, sf, wrappers, signals, state),
+    )
+    return
+  }
+
+  if (ts.isForOfStatement(node)) {
+    const childScope = createScope(scope)
+    const iterCls = classifyExpr(node.expression, scope, imports, sf)
+    if (ts.isVariableDeclarationList(node.initializer)) {
+      for (const decl of node.initializer.declarations) {
+        bindInScope(childScope, decl.name, iterCls)
+      }
+    }
+    walkNode(node.expression, scope, imports, sf, wrappers, signals, state)
+    walkNode(node.statement, childScope, imports, sf, wrappers, signals, state)
+    return
+  }
+
+  if (ts.isVariableDeclaration(node)) {
+    const cls = node.initializer
+      ? classifyExpr(node.initializer, scope, imports, sf)
+      : NONE_CLASS
+    bindInScope(scope, node.name, cls)
+    if (
       ts.isIdentifier(node.name) &&
       node.initializer &&
       (ts.isArrowFunction(node.initializer) ||
         ts.isFunctionExpression(node.initializer))
     ) {
-      register(node.name.text, node.initializer)
+      const effects = analyzeFunctionWrapper(
+        node.initializer,
+        scope,
+        imports,
+        sf,
+        wrappers,
+      )
+      if (effects.length > 0) wrappers.set(node.name.text, effects)
     }
-    ts.forEachChild(node, visit)
+    if (node.initializer) {
+      walkNode(node.initializer, scope, imports, sf, wrappers, signals, state)
+    }
+    return
   }
-  visit(sf)
-  return wrappers
+
+  if (ts.isFunctionDeclaration(node) && node.name) {
+    const effects = analyzeFunctionWrapper(node, scope, imports, sf, wrappers)
+    if (effects.length > 0) wrappers.set(node.name.text, effects)
+    if (node.body) {
+      const fnScope = createScope(scope)
+      for (const p of node.parameters) bindInScope(fnScope, p.name, NONE_CLASS)
+      walkNode(node.body, fnScope, imports, sf, wrappers, signals, state)
+    }
+    return
+  }
+
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+    const fnScope = createScope(scope)
+    for (const p of node.parameters) bindInScope(fnScope, p.name, NONE_CLASS)
+    const isTestCallback =
+      ts.isCallExpression(node.parent) &&
+      ts.isIdentifier(node.parent.expression) &&
+      (node.parent.expression.text === 'test' ||
+        node.parent.expression.text === 'it')
+    if (isTestCallback) {
+      const localSignals = emptySignals()
+      walkNode(node.body, fnScope, imports, sf, wrappers, localSignals, state)
+      if (localSignals.readsRepoSrc) {
+        state.readsRepoSrc = true
+        const inlineLine =
+          localSignals.hasLineCapAssertion ||
+          (localSignals.hasLineSplitCount && localSignals.hasLessThanAssertion)
+        const inlineTok = state.hasTokensJson && localSignals.hasCssVarScan
+        if (inlineLine || inlineTok) state.inlineStaticGuard = true
+      }
+      return
+    }
+    walkNode(node.body, fnScope, imports, sf, wrappers, signals, state)
+    return
+  }
+
+  if (ts.isCallExpression(node)) {
+    if (
+      isDirectFsReadCallee(node.expression, imports, sf) &&
+      node.arguments[0]
+    ) {
+      if (isDirectRepoSrcReadArg(node.arguments[0], scope, imports, sf)) {
+        signals.readsRepoSrc = true
+        state.readsRepoSrc = true
+      }
+    } else if (ts.isIdentifier(node.expression)) {
+      const effects = wrappers.get(node.expression.text)
+      if (effects) {
+        for (const eff of effects) {
+          const arg = node.arguments[eff.paramIdx]
+          if (!arg) continue
+          const argCls = classifyExpr(arg, scope, imports, sf)
+          if (
+            (eff.triggersOnRepoSrc &&
+              (argCls.isRepoSrc || (isStringLit(arg) && argCls.isRelSrc))) ||
+            (eff.triggersOnRelSrc && argCls.isRelSrc)
+          ) {
+            signals.readsRepoSrc = true
+            state.readsRepoSrc = true
+          }
+        }
+      }
+    }
+  }
+
+  ts.forEachChild(node, (child) =>
+    walkNode(child, scope, imports, sf, wrappers, signals, state),
+  )
 }
 
 export function analyzeTestSource(
@@ -220,117 +848,112 @@ export function analyzeTestSource(
     ts.ScriptTarget.Latest,
     true,
   )
-  const readWrappers = collectReadWrappers(sf)
-  const srcVars = new Set<string>()
-  const fsReadArgs: ts.Expression[] = []
-  let hasLineCapAssertion = false
-  let hasLineSplitCount = false
-  let hasLessThanAssertion = false
-  let hasTokensJson = false
-  let hasCssVarScan = false
+  const imports = collectImports(sf)
+  const rootScope = createScope(null)
+  const wrappers = new Map<string, WrapperReadEffect[]>()
+  const rootSignals = emptySignals()
+  const state: ScanState = {
+    readsRepoSrc: false,
+    inlineStaticGuard: false,
+    hasTokensJson: imports.hasTokensJsonImport,
+  }
 
-  const visit = (node: ts.Node) => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      if (
-        node.moduleSpecifier &&
-        isStringLit(node.moduleSpecifier) &&
-        node.moduleSpecifier.text.includes('tokens.json')
-      ) {
-        hasTokensJson = true
+  // First register top-level constants and helper wrappers so hoisted function calls work.
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        const cls = decl.initializer
+          ? classifyExpr(decl.initializer, rootScope, imports, sf)
+          : NONE_CLASS
+        bindInScope(rootScope, decl.name, cls)
       }
-      return
     }
-    if (isDynamicImport(node)) return
-    if (isStringLit(node) && node.text.includes('tokens.json')) {
-      hasTokensJson = true
-    }
-    if (ts.isRegularExpressionLiteral(node) && /var\\?\(/.test(node.text)) {
-      hasCssVarScan = true
-    }
-    if (
-      ts.isPropertyAccessExpression(node) &&
-      node.name.text === 'length' &&
-      ts.isCallExpression(node.expression) &&
-      ts.isPropertyAccessExpression(node.expression.expression) &&
-      node.expression.expression.name.text === 'split' &&
-      node.expression.arguments.length === 1 &&
-      isStringLit(node.expression.arguments[0]!) &&
-      node.expression.arguments[0]!.text === '\n'
-    ) {
-      hasLineSplitCount = true
-    }
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression.getText(sf)
-      if (isDirectFsRead(callee) && node.arguments[0]) {
-        fsReadArgs.push(node.arguments[0])
-      } else {
-        const paramIdxs = readWrappers.get(callee)
-        if (paramIdxs) {
-          for (const idx of paramIdxs) {
-            if (node.arguments[idx]) fsReadArgs.push(node.arguments[idx]!)
-          }
-        }
-      }
-      if (
-        callee.endsWith('.toBeLessThanOrEqual') ||
-        callee.endsWith('.toBeLessThan')
-      ) {
-        hasLessThanAssertion = true
+  }
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      const effects = analyzeFunctionWrapper(
+        stmt,
+        rootScope,
+        imports,
+        sf,
+        wrappers,
+      )
+      if (effects.length > 0) wrappers.set(stmt.name.text, effects)
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
         if (
-          callee.endsWith('.toBeLessThanOrEqual') &&
-          node.arguments.length === 1 &&
-          node.arguments[0]!.getText(sf) === '800'
+          ts.isIdentifier(decl.name) &&
+          decl.initializer &&
+          (ts.isArrowFunction(decl.initializer) ||
+            ts.isFunctionExpression(decl.initializer))
         ) {
-          hasLineCapAssertion = true
+          const effects = analyzeFunctionWrapper(
+            decl.initializer,
+            rootScope,
+            imports,
+            sf,
+            wrappers,
+          )
+          if (effects.length > 0) wrappers.set(decl.name.text, effects)
         }
       }
     }
-    ts.forEachChild(node, visit)
   }
-  visit(sf)
 
-  for (let pass = 0; pass < 4; pass++) {
-    const propagate = (node: ts.Node) => {
-      if (
-        ts.isImportDeclaration(node) ||
-        ts.isExportDeclaration(node) ||
-        isDynamicImport(node)
-      ) {
-        return
-      }
-      if (
-        ts.isVariableDeclaration(node) &&
-        node.initializer &&
-        exprIsRepoSrcPath(node.initializer, srcVars, sf)
-      ) {
-        markBindingIdentifiers(node.name, srcVars)
-      }
-      if (
-        ts.isForOfStatement(node) &&
-        exprIsRepoSrcPath(node.expression, srcVars, sf) &&
-        ts.isVariableDeclarationList(node.initializer)
-      ) {
-        for (const decl of node.initializer.declarations) {
-          markBindingIdentifiers(decl.name, srcVars)
-        }
-      }
-      ts.forEachChild(node, propagate)
+  // Second pass catches 2-hop wrapper composition (wrapper A calling wrapper B).
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      const effects = analyzeFunctionWrapper(
+        stmt,
+        rootScope,
+        imports,
+        sf,
+        wrappers,
+      )
+      if (effects.length > 0) wrappers.set(stmt.name.text, effects)
     }
-    propagate(sf)
   }
 
-  const readsRepoSrc = fsReadArgs.some((arg) =>
-    exprIsRepoSrcPath(arg, srcVars, sf),
-  )
-  const inlineLineLimitCheck =
-    readsRepoSrc &&
-    (hasLineCapAssertion || (hasLineSplitCount && hasLessThanAssertion))
-  const inlineTokenScan = readsRepoSrc && hasTokensJson && hasCssVarScan
+  for (const stmt of sf.statements) {
+    const stmtSignals = emptySignals()
+    walkNode(stmt, rootScope, imports, sf, wrappers, stmtSignals, state)
+    mergeSignals(rootSignals, stmtSignals)
+  }
+
+  if (rootSignals.readsRepoSrc) {
+    const inlineLine =
+      rootSignals.hasLineCapAssertion ||
+      (rootSignals.hasLineSplitCount && rootSignals.hasLessThanAssertion)
+    const inlineTok = state.hasTokensJson && rootSignals.hasCssVarScan
+    if (inlineLine || inlineTok) state.inlineStaticGuard = true
+  }
 
   return {
-    inlineStaticGuard: inlineLineLimitCheck || inlineTokenScan,
-    readsRepoSrc,
+    inlineStaticGuard: state.inlineStaticGuard,
+    readsRepoSrc: state.readsRepoSrc,
   }
+}
+
+function discoverTestRoots(
+  root: string,
+): Array<{ dir: string; includeSupport: boolean }> {
+  const roots: Array<{ dir: string; includeSupport: boolean }> = []
+  const packagesDir = join(root, 'packages')
+  if (existsSync(packagesDir)) {
+    for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const testDir = `packages/${entry.name}/test`
+      if (existsSync(join(root, testDir))) {
+        roots.push({ dir: testDir, includeSupport: true })
+      }
+    }
+  }
+  roots.push(
+    { dir: 'apps/desktop/test', includeSupport: true },
+    { dir: 'test', includeSupport: true },
+    { dir: 'scripts', includeSupport: false },
+  )
+  return roots
 }
 
 function loadRatchet(root: string): TestHygieneRatchet {
@@ -346,20 +969,28 @@ export async function checkTestHygiene(
   root: string,
   ratchetOverride?: TestHygieneRatchet,
 ): Promise<string[]> {
-  const ratchet = ratchetOverride ?? loadRatchet(root)
+  const ratchet = ratchetOverride
+    ? RATCHET_SCHEMA.parse(ratchetOverride)
+    : loadRatchet(root)
   const contractTests = new Set(ratchet.dedicatedContractTests)
   const allowedSliceNames = new Set([
     ...ratchet.legacySliceNamedTests,
     ...ratchet.inFlightSliceNamedTests,
   ])
+  const ceilings: Readonly<Record<string, number>> = {
+    ...ratchet.inFlightOversizedTestCeilings,
+    ...ratchet.oversizedTestCeilings,
+  }
   const allowedInlineStatic = new Set(ratchet.legacyInlineStaticGuardTests)
   const allowedSourceReads = new Set(ratchet.legacySourceReadTests)
   const errors: string[] = []
 
-  for (const { dir, includeSupport } of TEST_ROOTS) {
+  for (const { dir, includeSupport } of discoverTestRoots(root)) {
     const absBase = join(root, dir)
     if (!existsSync(absBase)) continue
-    for await (const file of new Glob('**/*.{ts,tsx,mts,cts}').scan(absBase)) {
+    for await (const file of new Glob('**/*.{ts,tsx,js,mjs,cjs,mts,cts}').scan(
+      absBase,
+    )) {
       if (file.endsWith('.d.ts')) continue
       const rel = `${dir}/${file}`.replaceAll('\\', '/')
       const isSpec = SPEC_FILE_RE.test(rel)
@@ -367,7 +998,7 @@ export async function checkTestHygiene(
 
       const sourceText = readFileSync(join(absBase, file), 'utf8')
       const lines = countLines(sourceText)
-      const ceiling = ratchet.oversizedTestCeilings[rel] ?? TEST_LINE_LIMIT
+      const ceiling = ceilings[rel] ?? TEST_LINE_LIMIT
       if (lines > ceiling) {
         errors.push(
           ceiling === TEST_LINE_LIMIT

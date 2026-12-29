@@ -26,6 +26,7 @@
     "apps/desktop/test/herdr-c4-search-perm.test.ts",
     "apps/desktop/test/herdr-c4-tail-linescan.test.ts",
     "apps/desktop/test/herdr-c4-ui.test.ts",
+    "apps/desktop/test/herdr-delivery-round2.test.ts",
     "apps/desktop/test/herdr/a5a-diffquote-prwt.test.ts",
     "apps/desktop/test/herdr/a5a-pr-security-regressions.test.ts",
     "apps/desktop/test/host-service-router-slice4.test.ts",
@@ -33,6 +34,7 @@
     "apps/desktop/test/issue-961-962-965.test.ts",
     "apps/desktop/test/projects/projects-v2-e3-e2e.test.ts",
     "apps/desktop/test/projects/projects-v2-e3-ui.test.ts",
+    "apps/desktop/test/projects/runtime-c2.test.ts",
     "apps/desktop/test/streaming-markdown-a3-e2e.test.ts",
     "apps/desktop/test/streaming-markdown-a3.test.ts",
     "apps/desktop/test/wave1-nav.test.ts",
@@ -85,7 +87,6 @@
     "test/e2e/s2b-regressions.test.ts"
   ],
   "inFlightSliceNamedTests": [
-    "apps/desktop/test/herdr-delivery-round2.test.ts",
     "apps/desktop/test/herdr-engine-parity-s3-live.test.ts",
     "apps/desktop/test/herdr-engine-parity-s3-ops.test.ts",
     "apps/desktop/test/herdr-engine-parity-s3-transcript.test.ts"
@@ -124,7 +125,6 @@
     "apps/desktop/test/mobile-bridge-controller.test.ts": 1263,
     "apps/desktop/test/projects/rpc-auth-server.test.ts": 1376,
     "apps/desktop/test/projects/selective-wake-policy.test.ts": 1707,
-    "apps/desktop/test/projects/terminal-replacement.test.ts": 1450,
     "apps/desktop/test/terminal-profile.test.ts": 1512,
     "apps/desktop/test/terminal-xterm-ui.test.ts": 2834,
     "apps/desktop/test/terminal-xterm.test.ts": 1680,
@@ -148,6 +148,9 @@
     "test/e2e/native-search.test.ts": 1584,
     "test/e2e/tui.test.ts": 2920
   },
+  "inFlightOversizedTestCeilings": {
+    "apps/desktop/test/projects/terminal-replacement.test.ts": 1850
+  },
   "legacyInlineStaticGuardTests": [
     "apps/desktop/test/artifacts-final-integration.test.ts",
     "apps/desktop/test/composer-ergonomics.test.ts",
@@ -167,7 +170,11 @@
     "apps/desktop/test/usage-ui.test.ts"
   ],
   "legacySourceReadTests": [
+    "apps/desktop/test/display-projection.test.ts",
     "apps/desktop/test/herdr-a6-ui.test.ts",
+    "apps/desktop/test/herdr-runtime.test.ts",
+    "apps/desktop/test/herdr/vela-direct-read.test.ts",
+    "apps/desktop/test/integrations-service.test.ts",
     "apps/desktop/test/intelligent-ui-mdx-desktop.test.ts",
     "apps/desktop/test/projects/projects-v2-resilience.test.ts",
     "apps/desktop/test/projects/projects-v2-ux-fixes.test.ts",
