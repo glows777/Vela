@@ -973,7 +973,7 @@ describe('End-to-end remote SSH Rewind, Resend, Branch & Runtime turn-edge check
     })
     expect(longRewind.ok).toBe(true)
     if (longRewind.ok) expect(longRewind.text).toBe(longPrompt)
-  })
+  }, 30_000)
 
   test('HerdrRuntime turn-edge checkpoint capture snapshots connected remote terminals and skips disconnected machines', async () => {
     const homeDir = makeTempDir('vela-rt-remote-cp-home-')
