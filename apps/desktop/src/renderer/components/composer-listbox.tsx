@@ -1,5 +1,11 @@
 import { motion, useReducedMotion } from 'motion/react'
-import { type ReactNode, useCallback, useEffect, useRef } from 'react'
+import {
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { useDialogPresence } from '../ui/dialog.tsx'
 import { useListboxHighlight } from '../ui/listbox-highlight.ts'
 
@@ -45,13 +51,13 @@ export function ComposerListbox<T>({
   statusText?: string
 }) {
   const reduced = useReducedMotion() ?? false
-  const listRef = useRef<HTMLDivElement>(null)
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null)
   const lastItemsRef = useRef<readonly T[]>(items)
   const visible = open && (items.length > 0 || Boolean(statusText))
   const { present, contentRef } = useDialogPresence(visible, 105)
   const setListRef = useCallback(
     (node: HTMLDivElement | null) => {
-      listRef.current = node
+      setListEl(node)
       contentRef(node)
     },
     [contentRef],
@@ -66,6 +72,15 @@ export function ComposerListbox<T>({
     shown.length > 0 && shown[safeIndex] !== undefined
       ? `${safeIndex}:${getKey(shown[safeIndex]!)}`
       : null
+
+  useLayoutEffect(() => {
+    if (!visible || shown.length === 0 || !listEl) return
+    const activeEl = listEl.querySelector<HTMLElement>(
+      `[${itemAttr}="${safeIndex}"]`,
+    )
+    activeEl?.scrollIntoView({ block: 'nearest' })
+  }, [visible, listEl, safeIndex, shown.length, itemAttr])
+
   const {
     highlightY,
     highlightH,
@@ -75,19 +90,11 @@ export function ComposerListbox<T>({
   } = useListboxHighlight({
     open: visible && shown.length > 0,
     reduced,
-    containerRef: listRef,
+    container: listEl,
     activeKey,
     resolveActiveElement: (list) =>
       list.querySelector<HTMLElement>(`[${itemAttr}="${safeIndex}"]`),
   })
-
-  useEffect(() => {
-    if (!visible || shown.length === 0) return
-    const activeEl = listRef.current?.querySelector<HTMLElement>(
-      `[${itemAttr}="${safeIndex}"]`,
-    )
-    activeEl?.scrollIntoView({ block: 'nearest' })
-  }, [visible, safeIndex, shown.length, itemAttr])
 
   if (!present) return null
 
