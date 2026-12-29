@@ -637,7 +637,48 @@ public enum VelaL10n {
         }
     }
 
-    // MARK: - Disconnected Bare-Shell Recovery Formatters
+    // MARK: - Disconnected Bare-Shell Recovery & Past/Archived Formatters
+
+    public static func engineDisplayName(
+        _ raw: String,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch HerdrEngine.normalize(raw) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "claude": return "Claude Code"
+        case "codex": return "Codex"
+        case "pi": return "pi"
+        case "agy": return "Antigravity"
+        case "vela": return "Vela"
+        case "shell", "zsh", "bash", "sh", "fish":
+            return tr("Terminal", locale: locale, bundle: bundle)
+        default:
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? tr("Other", locale: locale, bundle: bundle) : trimmed
+        }
+    }
+
+    public static func archivedChatRemovalLabel(
+        _ action: HerdrArchivedChatRemovalAction,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch action {
+        case .hide: return tr("Hide", locale: locale, bundle: bundle)
+        case .forget: return tr("Forget", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func archivedChatRemovalAccessibilityLabel(
+        _ action: HerdrArchivedChatRemovalAction,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch action {
+        case .hide: return tr("Hide past session", locale: locale, bundle: bundle)
+        case .forget: return tr("Forget archived chat", locale: locale, bundle: bundle)
+        }
+    }
 
     public static func disconnectedAgentDisplayName(_ raw: String) -> String {
         switch HerdrEngine.normalize(raw) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {

@@ -3,127 +3,59 @@ import SwiftUI
 import UIKit
 import VelaProtocol
 
-/// Collapsible Mono shelf card for Archived Chats inside `AgentsTabView`.
+/// Compact 1-row Mono entry card inside `AgentsTabView` for `Past & Archived` sessions.
+/// Tapping opens `ArchivedChatsSheetView` with instant search, workspace grouping, and engine filters.
 struct ArchivedChatsShelfCard: View {
-    let archivedChats: [HerdrArchivedChat]
-    let onPreview: (HerdrArchivedChat) -> Void
-    let onReopen: (HerdrArchivedChat) -> Void
-    let onForget: (HerdrArchivedChat) -> Void
+    let count: Int
+    let onOpen: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
-    @State private var expanded = false
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
-        if !archivedChats.isEmpty {
-            VStack(spacing: 0) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        expanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(colors.inkTertiary)
-                            .frame(width: 12)
-                        Image(systemName: "archivebox")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(colors.inkSecondary)
-                        Text(VelaL10n.r("Archived Chats"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(colors.ink)
-                        Spacer()
-                        Text(verbatim: "\(archivedChats.count)")
-                            .font(.caption2.monospaced().weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(colors.inkSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(colors.surfaceSubtle, in: Capsule())
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
+        if count > 0 {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    Image(systemName: "archivebox")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(colors.inkSecondary)
+                    Text(VelaL10n.r("Past & Archived", locale: locale))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(colors.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(verbatim: "\(count)")
+                        .font(.caption2.monospaced().weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(colors.inkSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(colors.surfaceSubtle, in: Capsule())
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(colors.inkTertiary)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("archivedChatsShelfToggle")
-
-                if expanded {
-                    Divider()
-                    ForEach(Array(archivedChats.enumerated()), id: \.element.id) { idx, chat in
-                        Button {
-                            onPreview(chat)
-                        } label: {
-                            HStack(spacing: 11) {
-                                EngineIcon(engine: chat.engine, size: 18, monochrome: true)
-                                    .opacity(0.75)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: chat.title)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(colors.ink)
-                                        .lineLimit(1)
-                                    Text(
-                                        verbatim: [
-                                            chat.machine ?? VelaL10n.tr("This computer", locale: locale),
-                                            chat.spaceName ?? HerdrPathHelpers.shortenedCwd(chat.cwd),
-                                        ]
-                                        .filter { !$0.isEmpty }
-                                        .joined(separator: " · ")
-                                    )
-                                    .font(.caption)
-                                    .foregroundStyle(colors.inkTertiary)
-                                    .lineLimit(1)
-                                }
-
-                                Spacer(minLength: 6)
-
-                                Text(verbatim: VelaL10n.formatRelativeTime(timestampMs: Int64(chat.archivedAt), locale: locale))
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(colors.inkTertiary)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if chat.canReopen {
-                                Button {
-                                    onReopen(chat)
-                                } label: {
-                                    Label(VelaL10n.r("Reopen Chat"), systemImage: "arrow.uturn.backward")
-                                }
-                            }
-                            Button(role: .destructive) {
-                                onForget(chat)
-                            } label: {
-                                Label(VelaL10n.r("Forget"), systemImage: "trash")
-                            }
-                        }
-                        .accessibilityIdentifier("archivedChatRow_\(chat.id)")
-
-                        if idx < archivedChats.count - 1 {
-                            Divider().padding(.leading, 44)
-                        }
-                    }
-                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .stroke(colors.hairline, lineWidth: 0.75)
             )
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .accessibilityIdentifier("archivedChatsShelfCard")
         }
     }
 }
 
-/// Full native sheet listing archived chats (`listArchivedChats`) and drilling into read-only
-/// transcript previews (`getArchivedTranscript`) with one-tap `Reopen` and `Forget`.
+/// Full native iOS 26 sheet listing merged Past external CLI sessions and manually Archived chats
+/// (`listArchivedChats`) with native search, engine filter chips, workspace grouping, optimistic
+/// `Hide`/`Forget` & `Reopen` with rollback, and read-only transcript preview (`ArchivedChatPreviewView`).
 public struct ArchivedChatsSheetView: View {
     let session: BridgeSessionModel
     let initialChat: HerdrArchivedChat?
@@ -134,9 +66,16 @@ public struct ArchivedChatsSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var chats: [HerdrArchivedChat] = []
+    @State private var hasLoadedOnce = false
     @State private var isLoading = false
-    @State private var errorMessage: String?
+    @State private var loadErrorMessage: String?
+    @State private var actionErrorMessage: String?
+    @State private var searchQuery = ""
+    @State private var selectedEngine: String?
     @State private var selectedChat: HerdrArchivedChat?
+    @State private var reopeningIds: Set<String> = []
+    @State private var pendingRemovalIds: Set<String> = []
+    @State private var loadSeq: UInt64 = 0
 
     public init(
         session: BridgeSessionModel,
@@ -149,6 +88,22 @@ public struct ArchivedChatsSheetView: View {
         _selectedChat = State(initialValue: initialChat)
     }
 
+    private var availableEngines: [String] {
+        HerdrArchivedChatsQuery.availableEngines(in: chats)
+    }
+
+    private var workspaceGroups: [HerdrArchivedWorkspaceGroup] {
+        HerdrArchivedChatsQuery.groupByWorkspace(
+            chats,
+            query: searchQuery,
+            engine: selectedEngine
+        )
+    }
+
+    private var hasActiveFilter: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedEngine != nil
+    }
+
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
@@ -159,11 +114,13 @@ public struct ArchivedChatsSheetView: View {
                         chat: chat,
                         session: session,
                         onReopened: { terminal in
+                            chats.removeAll { $0.id == chat.id }
                             dismiss()
                             onReopened(terminal)
                         },
-                        onForgotten: { forgottenId in
-                            chats.removeAll { $0.id == forgottenId }
+                        onRemoved: { removedId in
+                            chats.removeAll { $0.id == removedId }
+                            reconcileSelectedEngine()
                             if initialChat != nil {
                                 dismiss()
                             } else {
@@ -175,361 +132,507 @@ public struct ArchivedChatsSheetView: View {
                     archiveListBody(colors: colors)
                 }
             }
-            .navigationTitle(selectedChat?.title ?? VelaL10n.tr("Archived Chats", locale: locale))
+            .navigationTitle(selectedChat?.title ?? VelaL10n.tr("Past & Archived", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if selectedChat != nil && initialChat == nil {
-                        Button(VelaL10n.r("Back")) {
+                        Button(VelaL10n.r("Back", locale: locale)) {
                             selectedChat = nil
                         }
                     } else {
-                        Button(VelaL10n.r("Done")) {
+                        Button(VelaL10n.r("Done", locale: locale)) {
                             dismiss()
                         }
+                    }
+                }
+                if selectedChat == nil && ((isLoading && !chats.isEmpty) || !reopeningIds.isEmpty) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityIdentifier("archivedChatsProgressIndicator")
                     }
                 }
             }
         }
         .presentationDetents([.large])
         .presentationCornerRadius(36)
-        .task {
-            await loadArchivedList()
+        .task(id: selectedChat == nil) {
+            if selectedChat == nil && !hasLoadedOnce {
+                await loadArchivedList(isRefresh: false)
+            }
         }
         .accessibilityIdentifier("archivedChatsSheet")
     }
 
     @ViewBuilder
     private func archiveListBody(colors: VelaMonoColors) -> some View {
-        if isLoading && chats.isEmpty {
-            ProgressView(VelaL10n.r("Loading archived chats…"))
+        if (isLoading || !reopeningIds.isEmpty) && chats.isEmpty {
+            ProgressView(VelaL10n.r("Loading past & archived sessions…", locale: locale))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(colors.canvas.ignoresSafeArea())
-        } else if let errorMessage, chats.isEmpty {
-            ContentUnavailableView(
-                VelaL10n.r("Unable to Load Archive"),
-                systemImage: "archivebox",
-                description: Text(verbatim: errorMessage)
-            )
+        } else if let loadErrorMessage, chats.isEmpty {
+            ContentUnavailableView {
+                Label(VelaL10n.r("Unable to Load Sessions", locale: locale), systemImage: "archivebox")
+            } description: {
+                Text(verbatim: loadErrorMessage)
+            } actions: {
+                Button(VelaL10n.r("Retry", locale: locale)) {
+                    Task { await loadArchivedList(isRefresh: true) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(colors.prominentFill)
+                .foregroundStyle(colors.onProminent)
+                .accessibilityIdentifier("archivedChatsRetryButton")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(colors.canvas.ignoresSafeArea())
         } else if chats.isEmpty {
-            ContentUnavailableView(
-                VelaL10n.r("No Archived Chats"),
-                systemImage: "archivebox",
-                description: Text(VelaL10n.r("Archived sessions appear here for read-only review and one-tap reopening."))
-            )
-            .background(colors.canvas.ignoresSafeArea())
-        } else {
-            List {
-                ForEach(chats) { chat in
-                    Button {
-                        selectedChat = chat
-                    } label: {
-                        HStack(spacing: 11) {
-                            EngineIcon(engine: chat.engine, size: 19, monochrome: true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: chat.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(colors.ink)
-                                    .lineLimit(1)
-                                Text(
-                                    verbatim: [
-                                        chat.machine ?? VelaL10n.tr("This computer", locale: locale),
-                                        chat.spaceName ?? HerdrPathHelpers.shortenedCwd(chat.cwd),
-                                    ]
-                                    .filter { !$0.isEmpty }
-                                    .joined(separator: " · ")
-                                )
-                                .font(.caption)
-                                .foregroundStyle(colors.inkSecondary)
-                                .lineLimit(1)
-                            }
-                            Spacer()
-                            Text(verbatim: VelaL10n.formatRelativeTime(timestampMs: Int64(chat.archivedAt), locale: locale))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(colors.inkTertiary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .refreshable {
-                await loadArchivedList()
-            }
-        }
-    }
-
-    private func loadArchivedList() async {
-        isLoading = true
-        errorMessage = nil
-        chats = session.archivedChats
-        defer { isLoading = false }
-        do {
-            let fetched = try await session.listArchivedChats()
-            chats = fetched
-        } catch is CancellationError {
-            return
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-}
-
-/// Read-only transcript preview for an archived chat (`getArchivedTranscript`,
-/// `loadEarlierArchivedTranscript`, `reopenArchivedChat`, `forgetArchivedChat`).
-struct ArchivedChatPreviewView: View {
-    let chat: HerdrArchivedChat
-    let session: BridgeSessionModel
-    let onReopened: (HerdrTerminal) -> Void
-    let onForgotten: (String) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.locale) private var locale
-
-    @State private var transcript: HerdrTranscriptState<ChatMessage>?
-    @State private var isLoading = true
-    @State private var isLoadingEarlier = false
-    @State private var isReopening = false
-    @State private var isForgetting = false
-    @State private var showSubagentSheet = false
-    @State private var errorMessage: String?
-
-    private var turns: [CanonicalTurn] {
-        transcript?.canonicalTurns ?? (transcript?.messages ?? []).map {
-            HerdrChatHelpers.canonicalTurn(for: $0)
-        }
-    }
-
-    private var archivedSubagents: [HerdrSubagentItem] {
-        HerdrSubagentExtractor.extract(
-            from: turns,
-            isWorking: false,
-            snapshot: nil,
-            parentAddress: "archived:\(chat.id)"
-        )
-    }
-
-    var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        VStack(spacing: 0) {
-            actionHeader(colors: colors)
-
-            if let errorMessage {
-                Text(verbatim: errorMessage)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(colors.blocked)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(colors.blockedSoft)
-            }
-
-            if isLoading {
-                ProgressView(VelaL10n.r("Loading transcript…"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if turns.isEmpty {
+            ScrollView {
                 ContentUnavailableView(
-                    VelaL10n.r("No Transcript Available"),
-                    systemImage: "doc.text",
-                    description: Text(VelaL10n.r("This archived session has no readable transcript messages."))
+                    VelaL10n.r("No Past or Archived Sessions", locale: locale),
+                    systemImage: "archivebox",
+                    description: Text(
+                        VelaL10n.r(
+                            "Discovered CLI sessions and manually archived chats appear here for read-only review and one-tap reopening.",
+                            locale: locale
+                        )
+                    )
                 )
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if transcript?.hasEarlier == true {
-                            HStack {
-                                Spacer()
-                                Button {
-                                    Task { await loadEarlier() }
-                                } label: {
-                                    Text(isLoadingEarlier ? VelaL10n.r("Loading earlier…") : VelaL10n.r("Load earlier messages"))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(colors.inkSecondary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(colors.surface, in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(isLoadingEarlier)
-                                Spacer()
-                            }
-                        }
-
-                        ForEach(turns) { turn in
-                            if turn.message.role == .user {
-                                ChatUserTurnView(
-                                    display: turn,
-                                    textSize: session.chatTextSize,
-                                    highlighted: false,
-                                    onJumpToSubagent: { _ in }
-                                )
-                            } else {
-                                ChatAssistantTurnView(
-                                    display: turn,
-                                    terminalAddress: "archived:\(chat.id)",
-                                    workspaceRoot: chat.cwd.isEmpty ? nil : chat.cwd,
-                                    engine: chat.engine,
-                                    textSize: session.chatTextSize,
-                                    highlighted: false,
-                                    isLiveTurn: false,
-                                    isLatestAssistantTurn: false,
-                                    mcpAppsByToolId: transcript?.mcpAppsByToolId ?? [:],
-                                    session: session,
-                                    onSendToAgent: nil
-                                )
-                            }
-                        }
-                    }
-                    .padding(16)
+                .padding(.top, 48)
+            }
+            .background(colors.canvas.ignoresSafeArea())
+            .refreshable {
+                await loadArchivedList(isRefresh: true)
+            }
+        } else {
+            VStack(spacing: 0) {
+                if !availableEngines.isEmpty {
+                    engineFilterChipBar(colors: colors)
                 }
 
-                if !archivedSubagents.isEmpty {
-                    ChatSubagentPillView(subagents: archivedSubagents) {
-                        showSubagentSheet = true
+                if let banner = actionErrorMessage ?? loadErrorMessage {
+                    inlineErrorBanner(
+                        message: banner,
+                        canRetryLoad: actionErrorMessage == nil && loadErrorMessage != nil,
+                        colors: colors
+                    )
+                }
+
+                List {
+                    ForEach(workspaceGroups) { group in
+                        Section {
+                            ForEach(group.chats) { chat in
+                                archivedChatRow(chat, colors: colors)
+                            }
+                        } header: {
+                            workspaceSectionHeader(group, colors: colors)
+                        }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(colors.canvas)
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(colors.hairline).frame(height: 0.5)
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(colors.canvas)
+                .overlay {
+                    if workspaceGroups.isEmpty && hasActiveFilter {
+                        ContentUnavailableView {
+                            Label(
+                                VelaL10n.r("No Matching Past or Archived Sessions", locale: locale),
+                                systemImage: "magnifyingglass"
+                            )
+                        } description: {
+                            Text(
+                                VelaL10n.r(
+                                    "Try a different search term or reset your engine filter.",
+                                    locale: locale
+                                )
+                            )
+                        } actions: {
+                            Button(VelaL10n.r("Reset filters", locale: locale)) {
+                                searchQuery = ""
+                                selectedEngine = nil
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("archivedChatsResetFiltersButton")
+                        }
                     }
+                }
+                .refreshable {
+                    await loadArchivedList(isRefresh: true)
                 }
             }
-        }
-        .background(colors.canvas.ignoresSafeArea())
-        .sheet(isPresented: $showSubagentSheet) {
-            ChatSubagentSheetView(
-                subagents: archivedSubagents,
-                terminalAddress: "archived:\(chat.id)",
-                isReadOnly: true,
-                session: session,
-                onRefreshTranscript: {},
-                onOpenTerminal: { _ in }
+            .background(colors.canvas.ignoresSafeArea())
+            .searchable(
+                text: $searchQuery,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: VelaL10n.r("Search title, workspace, path, engine…", locale: locale)
             )
         }
-        .task(id: chat.id) {
-            await loadTranscript()
-        }
-        .accessibilityIdentifier("archivedChatPreview")
     }
 
-    private func actionHeader(colors: VelaMonoColors) -> some View {
-        HStack(spacing: 8) {
-            EngineIcon(engine: chat.engine, size: 16, monochrome: true)
-            Text(VelaL10n.r("Read-Only"))
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(colors.inkSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(colors.surfaceSubtle, in: Capsule())
+    private func engineFilterChipBar(colors: VelaMonoColors) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                engineFilterChip(
+                    title: VelaL10n.tr("All", locale: locale),
+                    engine: nil,
+                    isSelected: selectedEngine == nil,
+                    colors: colors
+                )
+                .accessibilityIdentifier("archivedEngineFilter_all")
 
-            Spacer()
-
-            if chat.canReopen {
-                Button {
-                    Task { await reopen() }
-                } label: {
-                    HStack(spacing: 5) {
-                        if isReopening {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.caption.weight(.semibold))
-                        }
-                        Text(VelaL10n.r("Reopen"))
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(colors.onProminent)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(colors.prominentFill, in: Capsule())
+                ForEach(availableEngines, id: \.self) { engine in
+                    engineFilterChip(
+                        title: VelaL10n.engineDisplayName(engine, locale: locale),
+                        engine: engine,
+                        isSelected: selectedEngine == engine,
+                        colors: colors
+                    )
+                    .accessibilityIdentifier("archivedEngineFilter_\(engine)")
                 }
-                .buttonStyle(.plain)
-                .disabled(isReopening || isForgetting)
-                .accessibilityIdentifier("archivedReopenButton")
             }
-
-            Button {
-                Task { await forget() }
-            } label: {
-                Image(systemName: "trash")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(colors.blocked)
-                    .frame(width: 30, height: 30)
-                    .background(colors.blockedSoft, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isReopening || isForgetting)
-            .accessibilityLabel(VelaL10n.r("Forget archived chat"))
-            .accessibilityIdentifier("archivedForgetButton")
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(colors.surface)
+        .background(colors.canvas)
         .overlay(alignment: .bottom) {
             Rectangle().fill(colors.hairline).frame(height: 0.5)
         }
     }
 
-    private func loadTranscript() async {
+    private func engineFilterChip(
+        title: String,
+        engine: String?,
+        isSelected: Bool,
+        colors: VelaMonoColors
+    ) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                selectedEngine = engine
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let engine {
+                    EngineIcon(engine: engine, size: 13, monochrome: isSelected)
+                }
+                Text(verbatim: title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? colors.onProminent : colors.inkSecondary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(isSelected ? colors.prominentFill : colors.surface, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(isSelected ? Color.clear : colors.hairline, lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func inlineErrorBanner(
+        message: String,
+        canRetryLoad: Bool,
+        colors: VelaMonoColors
+    ) -> some View {
+        HStack(spacing: 10) {
+            Text(verbatim: message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(colors.blocked)
+                .lineLimit(2)
+            Spacer(minLength: 6)
+            if canRetryLoad {
+                Button(VelaL10n.r("Retry", locale: locale)) {
+                    Task { await loadArchivedList(isRefresh: true) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(colors.blocked)
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    actionErrorMessage = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(colors.blocked)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(VelaL10n.r("Clear", locale: locale))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(colors.blockedSoft)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(colors.hairline).frame(height: 0.5)
+        }
+    }
+
+    private func workspaceSectionHeader(
+        _ group: HerdrArchivedWorkspaceGroup,
+        colors: VelaMonoColors
+    ) -> some View {
+        let displayWorkspace = group.workspaceName.isEmpty
+            ? VelaL10n.tr("Other", locale: locale)
+            : group.workspaceName
+
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: displayWorkspace)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(colors.inkSecondary)
+                    .lineLimit(1)
+                if let machine = group.machine, !machine.isEmpty {
+                    Text(verbatim: machine)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(colors.inkTertiary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            Text(verbatim: "\(group.chats.count)")
+                .font(.caption2.monospaced().weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(colors.inkTertiary)
+        }
+        .textCase(nil)
+    }
+
+    private func archivedChatRow(
+        _ chat: HerdrArchivedChat,
+        colors: VelaMonoColors
+    ) -> some View {
+        let removalAction = chat.removalAction
+        let removalTitle = VelaL10n.archivedChatRemovalLabel(removalAction, locale: locale)
+        let removalIcon = removalAction == .hide ? "eye.slash" : "trash"
+
+        return Button {
+            selectedChat = chat
+        } label: {
+            HStack(spacing: 11) {
+                EngineIcon(engine: chat.engine, size: 19, monochrome: true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(verbatim: chat.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(colors.ink)
+                            .lineLimit(1)
+                        if chat.isPastSession {
+                            Text(VelaL10n.r("Past", locale: locale))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(colors.inkSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(colors.surfaceSubtle, in: Capsule())
+                                .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.5))
+                                .accessibilityIdentifier("archivedPastBadge_\(chat.id)")
+                        }
+                    }
+
+                    let shortPath = HerdrPathHelpers.shortenedCwd(chat.cwd)
+                    if !shortPath.isEmpty {
+                        Text(verbatim: shortPath)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(colors.inkTertiary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                Text(verbatim: VelaL10n.formatRelativeTime(timestampMs: chat.archivedAt, locale: locale))
+                    .font(.caption2.monospaced())
+                    .monospacedDigit()
+                    .foregroundStyle(colors.inkTertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if removalAction == .hide {
+                Button {
+                    Task { await removeChatOptimistically(chat) }
+                } label: {
+                    Label(removalTitle, systemImage: removalIcon)
+                }
+                .tint(colors.inkSecondary)
+            } else {
+                Button(role: .destructive) {
+                    Task { await removeChatOptimistically(chat) }
+                } label: {
+                    Label(removalTitle, systemImage: removalIcon)
+                }
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if chat.canReopen {
+                Button {
+                    Task { await reopenChatOptimistically(chat) }
+                } label: {
+                    Label(VelaL10n.r("Reopen", locale: locale), systemImage: "arrow.uturn.backward")
+                }
+                .tint(colors.live)
+            }
+        }
+        .contextMenu {
+            if chat.canReopen {
+                Button {
+                    Task { await reopenChatOptimistically(chat) }
+                } label: {
+                    Label(VelaL10n.r("Reopen", locale: locale), systemImage: "arrow.uturn.backward")
+                }
+            }
+            if removalAction == .hide {
+                Button {
+                    Task { await removeChatOptimistically(chat) }
+                } label: {
+                    Label(removalTitle, systemImage: removalIcon)
+                }
+            } else {
+                Button(role: .destructive) {
+                    Task { await removeChatOptimistically(chat) }
+                } label: {
+                    Label(removalTitle, systemImage: removalIcon)
+                }
+            }
+        }
+        .accessibilityIdentifier("archivedChatRow_\(chat.id)")
+        .listRowBackground(colors.surface)
+    }
+
+    private func loadArchivedList(isRefresh: Bool) async {
+        loadSeq &+= 1
+        let seq = loadSeq
         isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
+        loadErrorMessage = nil
+        if !isRefresh && chats.isEmpty && !session.archivedChats.isEmpty {
+            chats = session.archivedChats.filter { !pendingRemovalIds.contains($0.id) }
+        }
+        defer {
+            if seq == loadSeq {
+                isLoading = false
+            }
+        }
         do {
-            transcript = try await session.getArchivedTranscript(archiveId: chat.id)
-            errorMessage = transcript?.error
+            let fetched = try await session.listArchivedChats()
+            guard seq == loadSeq else { return }
+            chats = fetched.filter { !pendingRemovalIds.contains($0.id) }
+            hasLoadedOnce = true
+            reconcileSelectedEngine()
         } catch is CancellationError {
             return
         } catch {
-            errorMessage = error.localizedDescription
+            guard seq == loadSeq else { return }
+            loadErrorMessage = error.localizedDescription
         }
     }
 
-    private func loadEarlier() async {
-        guard !isLoadingEarlier else { return }
-        isLoadingEarlier = true
-        defer { isLoadingEarlier = false }
+    private func removeChatOptimistically(_ chat: HerdrArchivedChat) async {
+        let mutation = HerdrArchivedChatsQuery.optimisticallyRemove(id: chat.id, from: chats)
+        guard let removed = mutation.removed else { return }
+        let previousSelectedEngine = selectedEngine
+        actionErrorMessage = nil
+        pendingRemovalIds.insert(chat.id)
+        chats = mutation.updated
+        reconcileSelectedEngine()
+        defer { pendingRemovalIds.remove(chat.id) }
+
         do {
-            transcript = try await session.loadEarlierArchivedTranscript(archiveId: chat.id)
+            let ok = try await session.forgetArchivedChat(archiveId: chat.id)
+            if ok {
+                reconcileSelectedEngine()
+            } else {
+                chats = HerdrArchivedChatsQuery.rollbackRemoval(
+                    removed.chat,
+                    originalIndex: removed.index,
+                    into: chats
+                )
+                if selectedEngine == nil {
+                    selectedEngine = previousSelectedEngine
+                }
+                actionErrorMessage = VelaL10n.tr("Could not update session list. Please try again.", locale: locale)
+            }
         } catch is CancellationError {
-            return
+            chats = HerdrArchivedChatsQuery.rollbackRemoval(
+                removed.chat,
+                originalIndex: removed.index,
+                into: chats
+            )
+            if selectedEngine == nil {
+                selectedEngine = previousSelectedEngine
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            chats = HerdrArchivedChatsQuery.rollbackRemoval(
+                removed.chat,
+                originalIndex: removed.index,
+                into: chats
+            )
+            if selectedEngine == nil {
+                selectedEngine = previousSelectedEngine
+            }
+            actionErrorMessage = error.localizedDescription
         }
     }
 
-    private func reopen() async {
-        isReopening = true
-        errorMessage = nil
-        defer { isReopening = false }
+    private func reopenChatOptimistically(_ chat: HerdrArchivedChat) async {
+        let mutation = HerdrArchivedChatsQuery.optimisticallyRemove(id: chat.id, from: chats)
+        guard let removed = mutation.removed else { return }
+        let previousSelectedEngine = selectedEngine
+        actionErrorMessage = nil
+        pendingRemovalIds.insert(chat.id)
+        chats = mutation.updated
+        reopeningIds.insert(chat.id)
+        defer {
+            reopeningIds.remove(chat.id)
+            pendingRemovalIds.remove(chat.id)
+        }
+
         do {
             let result = try await session.reopenArchivedChat(archiveId: chat.id)
             switch result {
             case .true(let terminal, _):
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+                dismiss()
                 onReopened(terminal)
             case .false(let reason):
-                errorMessage = reason
+                chats = HerdrArchivedChatsQuery.rollbackRemoval(
+                    removed.chat,
+                    originalIndex: removed.index,
+                    into: chats
+                )
+                if selectedEngine == nil {
+                    selectedEngine = previousSelectedEngine
+                }
+                actionErrorMessage = reason
             }
         } catch is CancellationError {
-            return
+            chats = HerdrArchivedChatsQuery.rollbackRemoval(
+                removed.chat,
+                originalIndex: removed.index,
+                into: chats
+            )
+            if selectedEngine == nil {
+                selectedEngine = previousSelectedEngine
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            chats = HerdrArchivedChatsQuery.rollbackRemoval(
+                removed.chat,
+                originalIndex: removed.index,
+                into: chats
+            )
+            if selectedEngine == nil {
+                selectedEngine = previousSelectedEngine
+            }
+            actionErrorMessage = error.localizedDescription
         }
     }
 
-    private func forget() async {
-        isForgetting = true
-        errorMessage = nil
-        defer { isForgetting = false }
-        do {
-            _ = try await session.forgetArchivedChat(archiveId: chat.id)
-            onForgotten(chat.id)
-        } catch is CancellationError {
-            return
-        } catch {
-            errorMessage = error.localizedDescription
+    private func reconcileSelectedEngine() {
+        if let selectedEngine, !availableEngines.contains(selectedEngine) {
+            self.selectedEngine = nil
         }
     }
 }
