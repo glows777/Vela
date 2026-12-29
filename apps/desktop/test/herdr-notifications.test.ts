@@ -1096,10 +1096,10 @@ describe('HerdrNotificationController', () => {
     await Bun.sleep(20)
     expect(shown).toHaveLength(1)
 
-    // 5. Distinct new error message DOES notify and immediately dismisses the lingering prior card for the same terminal.
+    // 5. Distinct new error message DOES notify (even when herdr-core keeps the same status_ms & turn while staying in `error`) and immediately dismisses the lingering prior card.
     const nextErr = 'Connection reset by peer (502)'
     controller.observeSnapshot(
-      snapWithMachine([remoteTerm('error', 6_000, nextErr)]),
+      snapWithMachine([remoteTerm('error', 5_000, nextErr)]),
     )
     await waitUntil(() => shown.length >= 2, 'distinct second error alert')
     expect(shown).toHaveLength(2)

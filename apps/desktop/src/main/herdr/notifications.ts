@@ -309,7 +309,8 @@ export class HerdrNotificationController {
           !prev ||
           prev.state !== currentState ||
           prev.statusMs !== terminal.status_ms ||
-          prev.turn !== terminal.turn
+          prev.turn !== terminal.turn ||
+          (currentState === 'error' && prev.errorKey !== key)
         if (!transitioned) continue
 
         rememberBounded(this.notifiedKeys, terminal.address, key)
