@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { BridgeInfo } from '../src/bridge/protocol.ts'
 import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
 import {
   createPrivateFileTokenCipher,
@@ -338,5 +339,104 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
       2_000,
       'removed host closes live bridge socket',
     )
+  })
+
+  test('reconnects live client to new endpoint on updateToken/upsertHost baseUrl change and serializes concurrent mutations', async () => {
+    const dir = makeTempDir('vela-rp-reg-rebind-')
+    const core = new FakeHerdrCore()
+    activeCores.push(core)
+    await core.listen()
+
+    const bridgeA = await createBridgeServer({
+      host: '127.0.0.1',
+      port: 0,
+      serverName: 'Bridge A',
+      configOptions: { configPath: join(dir, 'bridge-a.json') },
+      herdrOptions: { socketPath: core.socketPath, home: dir },
+      enableProjects: false,
+    })
+    const bridgeB = await createBridgeServer({
+      host: '127.0.0.1',
+      port: 0,
+      serverName: 'Bridge B',
+      configOptions: { configPath: join(dir, 'bridge-b.json') },
+      herdrOptions: { socketPath: core.socketPath, home: dir },
+      enableProjects: false,
+    })
+    activeBridges.push(bridgeA, bridgeB)
+
+    const safeStorage = createFakeSafeStorage(true)
+    const reg = trackRegistry(
+      createRemoteHostRegistry({ userDataDir: dir, safeStorage }),
+    )
+    const host = await reg.upsertHost({
+      id: 'switchable',
+      name: 'Bridge A',
+      baseUrl: bridgeA.baseUrl,
+      serverId: bridgeA.config.serverId,
+      token: bridgeA.getToken(),
+      source: 'manual',
+    })
+
+    const client = await reg.connectHost(host.id)
+    const infoA = await client.request<BridgeInfo>('bridge', {
+      method: 'getBridgeInfo',
+    })
+    expect(infoA.serverId).toBe(bridgeA.config.serverId)
+    expect(bridgeA.getClientCount()).toBe(1)
+
+    // Updating baseUrl + token on a connected host must tear down the old socket and reconnect to Bridge B.
+    await reg.updateToken(host.id, bridgeB.getToken(), {
+      baseUrl: bridgeB.baseUrl,
+      name: 'Bridge B',
+    })
+    await waitFor(
+      () =>
+        bridgeA.getClientCount() === 0 &&
+        bridgeB.getClientCount() === 1 &&
+        client.isConnected(),
+      2_000,
+      'live client rebound from Bridge A to Bridge B',
+    )
+    const connectedAfterRebind = await reg.connectHost(host.id)
+    expect(connectedAfterRebind).toBe(client)
+    const infoB = await client.request<BridgeInfo>('bridge', {
+      method: 'getBridgeInfo',
+    })
+    expect(infoB.serverId).toBe(bridgeB.config.serverId)
+
+    // Overlapping load/upsert/updateToken/remove calls serialize cleanly with disk === memory.
+    const [h1, , h2] = await Promise.all([
+      reg.upsertHost({
+        id: 'conc-1',
+        name: 'Host 1',
+        baseUrl: 'http://100.64.0.11:4747',
+        serverId: 'srv-conc-1',
+        token: 'tok-conc-1-0123456789abcdef0123456789abcdef',
+        source: 'manual',
+      }),
+      reg.load(),
+      reg.upsertHost({
+        id: 'conc-2',
+        name: 'Host 2',
+        baseUrl: 'http://100.64.0.12:4747',
+        serverId: 'srv-conc-2',
+        token: 'tok-conc-2-0123456789abcdef0123456789abcdef',
+        source: 'manual',
+      }),
+    ])
+    expect(h1.id).toBe('conc-1')
+    expect(h2.id).toBe('conc-2')
+    const memIds = reg
+      .listSummaries()
+      .map((s) => s.id)
+      .sort()
+    expect(memIds).toEqual(['conc-1', 'conc-2', 'switchable'])
+
+    const verifyDisk = trackRegistry(
+      createRemoteHostRegistry({ userDataDir: dir, safeStorage }),
+    )
+    const diskIds = (await verifyDisk.load()).map((s) => s.id).sort()
+    expect(diskIds).toEqual(memIds)
   })
 })

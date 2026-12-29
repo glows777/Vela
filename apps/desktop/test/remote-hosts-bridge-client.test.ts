@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildPairingUri } from '../src/bridge/pair-model.ts'
+import { bootstrapBridgeProjectRuntime } from '../src/bridge/projects-bootstrap.ts'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
 import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
 import {
@@ -706,10 +708,72 @@ describe('RemoteHostBridgeClient against real createBridgeServer', () => {
       await new Promise<void>((resolve) => wss.close(() => resolve()))
     }
   })
+
+  test('terminates previously detached sockets immediately when dispose() follows disconnect() against a stalled peer', async () => {
+    const token = 'stalled-dispose-token-0123456789abcdef0123456789abcdef'
+    let peerEndedAt: number | null = null
+    let peerSocket: import('node:stream').Duplex | null = null
+    const server = createServer((_req, res) => {
+      res.writeHead(404)
+      res.end()
+    })
+    activeHttpServers.push(server)
+    server.on('upgrade', (req, socket) => {
+      peerSocket = socket
+      const key = req.headers['sec-websocket-key'] ?? ''
+      const accept = createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64')
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      )
+      // Stalled peer: never replies to WebSocket close frames.
+      socket.on('data', () => {})
+      socket.on('end', () => {
+        peerEndedAt = Date.now()
+      })
+      socket.on('close', () => {
+        peerEndedAt ??= Date.now()
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => resolve())
+    })
+    const port = (server.address() as AddressInfo).port
+
+    const client = trackClient(
+      new RemoteHostBridgeClient({
+        baseUrl: `http://127.0.0.1:${port}`,
+        token,
+        autoReconnect: false,
+      }),
+    )
+    try {
+      await client.connect()
+
+      const startedAt = Date.now()
+      client.disconnect()
+      // Dispose immediately within the 250ms close grace window: must terminate the detached socket right away.
+      client.dispose()
+
+      await waitFor(
+        () => peerEndedAt !== null,
+        1_500,
+        'detached stalled socket terminated on dispose()',
+      )
+      expect(peerEndedAt! - startedAt).toBeLessThan(150)
+    } finally {
+      peerSocket?.destroy()
+    }
+  })
 })
 
 describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronization', () => {
-  test('providedProjectRuntime sets and clears remoteApiBaseUrl on direct Bridge start/dispose and syncs Tailscale Serve transitions in MobileBridgeController', async () => {
+  test('projects-bootstrap suppresses loopback URLs and publishes/clears reachable non-loopback URLs; MobileBridgeController has zero loopback race window during Tailscale inspection', async () => {
     const dir = makeTempDir('vela-rp-baseurl-')
     const core = trackCore(new FakeHerdrCore())
     await core.listen()
@@ -737,7 +801,21 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
     await projectRuntime.start()
     expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
 
-    // 1. Direct createBridgeServer({ projectRuntime }) sets remoteApiBaseUrl and clears on dispose.
+    // 1. Direct bootstrapBridgeProjectRuntime({ providedProjectRuntime }) suppresses loopback and syncs Tailnet/HTTPS URLs.
+    const bootstrap = await bootstrapBridgeProjectRuntime({
+      runtime: herdrRuntime,
+      providedProjectRuntime: projectRuntime,
+    })
+    bootstrap.setBaseUrl('http://127.0.0.1:4747')
+    expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
+    bootstrap.setBaseUrl('http://100.75.47.115:4747/')
+    expect(projectRuntime.getRemoteApiBaseUrl()).toBe(
+      'http://100.75.47.115:4747/v1/projects/rpc',
+    )
+    await bootstrap.dispose()
+    expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
+
+    // Direct loopback createBridgeServer never leaks 127.0.0.1 into remoteApiBaseUrl.
     const directBridge = trackBridge(
       await createBridgeServer({
         host: '127.0.0.1',
@@ -747,14 +825,12 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
         configOptions: { configPath: join(dir, 'direct-bridge.json') },
       }),
     )
-    expect(projectRuntime.getRemoteApiBaseUrl()).toBe(
-      `${directBridge.baseUrl}/v1/projects/rpc`,
-    )
-    await directBridge.dispose()
     expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
+    await directBridge.dispose()
 
-    // 2. MobileBridgeController syncs Tailscale Serve enable/disable and Bridge start/stop.
+    // 2. MobileBridgeController never transiently publishes 127.0.0.1 while async Tailscale inspect is in flight.
     let tsConnected = false
+    const observedDuringInspect: Array<string | null> = []
     const controller = createMobileBridgeController({
       runtime: herdrRuntime,
       projectRuntime,
@@ -764,8 +840,11 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
       configOptions: { configPath: join(dir, 'controller-bridge.json') },
       port: 0,
       tailscale: {
-        inspect: async () =>
-          tsConnected
+        inspect: async () => {
+          observedDuringInspect.push(projectRuntime.getRemoteApiBaseUrl())
+          await new Promise((r) => setTimeout(r, 25))
+          observedDuringInspect.push(projectRuntime.getRemoteApiBaseUrl())
+          return tsConnected
             ? {
                 status: 'connected',
                 httpsUrl: 'https://studio.tailnet.ts.net:8443',
@@ -777,7 +856,8 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
                 httpsUrl: null,
                 httpsPort: 8443,
                 canDisable: false,
-              },
+              }
+        },
         enable: async () => {
           tsConnected = true
           return {
@@ -800,9 +880,9 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
     })
     activeControllers.push(controller)
 
-    // Loopback Bridge without Tailscale Serve does not advertise unreachable 127.0.0.1 to remote SSH workers.
     await controller.setEnabled(true)
     expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
+    expect(observedDuringInspect.every((v) => v === null)).toBe(true)
 
     // Enabling Tailscale Serve immediately promotes remoteApiBaseUrl to the private HTTPS endpoint.
     await controller.enableTailscale()

@@ -27,7 +27,7 @@ const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
 const BEARER_SECRET_RE = /\bBearer\s+[^\s"',;)]+/gi
 const TOKEN_QUERY_RE = /([?&]token=)[^&\s"'#)]+/gi
-const JSON_TOKEN_FIELD_RE = /("token"\s*:\s*")[^"]*(")/gi
+const JSON_TOKEN_FIELD_RE = /(["']token["']\s*:\s*["'])[^"'\s,}]*["']?/gi
 const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi
 
 /** Returns true when `hostname` is an explicit local loopback host. */
@@ -58,7 +58,11 @@ export function redactBridgeSecrets(
   }
   out = out.replace(BEARER_SECRET_RE, 'Bearer [REDACTED]')
   out = out.replace(TOKEN_QUERY_RE, '$1[REDACTED]')
-  out = out.replace(JSON_TOKEN_FIELD_RE, '$1[REDACTED]$2')
+  out = out.replace(JSON_TOKEN_FIELD_RE, (match, prefix: string) => {
+    const quote = prefix.endsWith("'") ? "'" : '"'
+    const hadClosing = match.length > prefix.length && match.endsWith(quote)
+    return `${prefix}[REDACTED]${hadClosing ? quote : ''}`
+  })
   out = out.replace(URL_USERINFO_RE, '$1[REDACTED]@')
   return out
 }

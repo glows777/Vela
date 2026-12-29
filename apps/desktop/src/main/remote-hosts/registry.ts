@@ -134,10 +134,20 @@ export function createRemoteHostRegistry(
   const clientUnsubs = new Map<RemoteHostId, () => void>()
   const listeners = new Set<(summaries: RemoteHostSummary[]) => void>()
 
+  let opQueue: Promise<unknown> = Promise.resolve()
   let disposed = false
 
   const assertNotDisposed = (): void => {
     if (disposed) throw new Error('RemoteHostRegistry is disposed.')
+  }
+
+  const runExclusive = <T>(task: () => Promise<T>): Promise<T> => {
+    const next = opQueue.then(task, task)
+    opQueue = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
   }
 
   const listSummaries = (): RemoteHostSummary[] => {
@@ -264,25 +274,28 @@ export function createRemoteHostRegistry(
 
     async load(): Promise<RemoteHostSummary[]> {
       assertNotDisposed()
-      const rawText = await readPrivateRegistryFile(filePath)
-      const loaded =
-        rawText === null ? [] : parsePersistedRegistryTable(rawText, filePath)
-      const loadedIds = new Set(loaded.map((entry) => entry.id))
-      for (const existingId of [...clients.keys()]) {
-        if (!loadedIds.has(existingId)) disposeClient(existingId)
-      }
-      entries.clear()
-      for (const entry of loaded) {
-        entries.set(entry.id, entry)
-        if (!statuses.has(entry.id)) {
-          statuses.set(entry.id, createDefaultRemoteHostStatus())
+      return await runExclusive(async () => {
+        assertNotDisposed()
+        const rawText = await readPrivateRegistryFile(filePath)
+        const loaded =
+          rawText === null ? [] : parsePersistedRegistryTable(rawText, filePath)
+        const loadedIds = new Set(loaded.map((entry) => entry.id))
+        for (const existingId of [...clients.keys()]) {
+          if (!loadedIds.has(existingId)) disposeClient(existingId)
         }
-      }
-      for (const id of [...statuses.keys()]) {
-        if (!entries.has(id)) statuses.delete(id)
-      }
-      emitSummaries()
-      return listSummaries()
+        entries.clear()
+        for (const entry of loaded) {
+          entries.set(entry.id, entry)
+          if (!statuses.has(entry.id)) {
+            statuses.set(entry.id, createDefaultRemoteHostStatus())
+          }
+        }
+        for (const id of [...statuses.keys()]) {
+          if (!entries.has(id)) statuses.delete(id)
+        }
+        emitSummaries()
+        return listSummaries()
+      })
     },
 
     listSummaries,
@@ -328,56 +341,61 @@ export function createRemoteHostRegistry(
           )
         : undefined
       const token = assertValidBridgeToken(input.token)
-      const credential = encryptToken(token)
+      const explicitId =
+        input.id !== undefined ? assertValidRemoteHostId(input.id) : undefined
 
-      let existing: PersistedRemoteHostEntry | undefined
-      let hostId: RemoteHostId
-      if (input.id !== undefined) {
-        hostId = assertValidRemoteHostId(input.id)
-        existing = entries.get(hostId)
-      } else {
-        existing = [...entries.values()].find((e) => e.serverId === serverId)
-        hostId = existing?.id ?? deriveRemoteHostId(serverId, entries.keys())
-      }
-
-      const ts = now()
-      const next: PersistedRemoteHostEntry = {
-        id: hostId,
-        name,
-        baseUrl,
-        serverId,
-        source: input.source,
-        ...(hcMachine
-          ? { hcMachine }
-          : existing?.hcMachine
-            ? { hcMachine: existing.hcMachine }
-            : {}),
-        addedAt: existing?.addedAt ?? ts,
-        updatedAt: ts,
-        credential,
-      }
-
-      entries.set(hostId, next)
-      if (!statuses.has(hostId)) {
-        statuses.set(hostId, createDefaultRemoteHostStatus())
-      }
-      try {
-        await persist()
-      } catch (error) {
-        if (existing) entries.set(hostId, existing)
-        else {
-          entries.delete(hostId)
-          statuses.delete(hostId)
+      return await runExclusive(async () => {
+        assertNotDisposed()
+        const credential = encryptToken(token)
+        let existing: PersistedRemoteHostEntry | undefined
+        let hostId: RemoteHostId
+        if (explicitId !== undefined) {
+          hostId = explicitId
+          existing = entries.get(hostId)
+        } else {
+          existing = [...entries.values()].find((e) => e.serverId === serverId)
+          hostId = existing?.id ?? deriveRemoteHostId(serverId, entries.keys())
         }
-        throw error
-      }
 
-      syncLiveClientCredentials(hostId, token, baseUrl)
-      emitSummaries()
-      return toRemoteHostSummary(
-        next,
-        statuses.get(hostId) ?? createDefaultRemoteHostStatus(),
-      )
+        const ts = now()
+        const next: PersistedRemoteHostEntry = {
+          id: hostId,
+          name,
+          baseUrl,
+          serverId,
+          source: input.source,
+          ...(hcMachine
+            ? { hcMachine }
+            : existing?.hcMachine
+              ? { hcMachine: existing.hcMachine }
+              : {}),
+          addedAt: existing?.addedAt ?? ts,
+          updatedAt: ts,
+          credential,
+        }
+
+        entries.set(hostId, next)
+        if (!statuses.has(hostId)) {
+          statuses.set(hostId, createDefaultRemoteHostStatus())
+        }
+        try {
+          await persist()
+        } catch (error) {
+          if (existing) entries.set(hostId, existing)
+          else {
+            entries.delete(hostId)
+            statuses.delete(hostId)
+          }
+          throw error
+        }
+
+        syncLiveClientCredentials(hostId, token, baseUrl)
+        emitSummaries()
+        return toRemoteHostSummary(
+          next,
+          statuses.get(hostId) ?? createDefaultRemoteHostStatus(),
+        )
+      })
     },
 
     async updateToken(
@@ -386,69 +404,79 @@ export function createRemoteHostRegistry(
       updateOpts?: UpdateRemoteHostTokenOptions,
     ): Promise<RemoteHostSummary> {
       assertNotDisposed()
-      const existing = entries.get(hostId)
-      if (!existing) throw new Error(`Unknown remote host "${hostId}".`)
       const token = assertValidBridgeToken(newToken)
-      const baseUrl =
+      const requestedBaseUrl =
         updateOpts?.baseUrl !== undefined
           ? assertAllowedRemoteBridgeBaseUrl(updateOpts.baseUrl)
-          : existing.baseUrl
-      const name =
+          : undefined
+      const requestedName =
         updateOpts?.name !== undefined
           ? assertCleanMetadataField(
               updateOpts.name,
               'name',
               MAX_HOST_NAME_LENGTH,
             )
-          : existing.name
-      const hcMachine =
+          : undefined
+      const requestedHcMachine =
         updateOpts?.hcMachine !== undefined
           ? assertCleanMetadataField(
               updateOpts.hcMachine,
               'hcMachine',
               MAX_HC_MACHINE_LENGTH,
             )
-          : existing.hcMachine
+          : undefined
 
-      const next: PersistedRemoteHostEntry = {
-        ...existing,
-        name,
-        baseUrl,
-        ...(hcMachine ? { hcMachine } : {}),
-        updatedAt: now(),
-        credential: encryptToken(token),
-      }
-      entries.set(hostId, next)
-      try {
-        await persist()
-      } catch (error) {
-        entries.set(hostId, existing)
-        throw error
-      }
+      return await runExclusive(async () => {
+        assertNotDisposed()
+        const existing = entries.get(hostId)
+        if (!existing) throw new Error(`Unknown remote host "${hostId}".`)
+        const baseUrl = requestedBaseUrl ?? existing.baseUrl
+        const name = requestedName ?? existing.name
+        const hcMachine = requestedHcMachine ?? existing.hcMachine
 
-      syncLiveClientCredentials(hostId, token, baseUrl)
-      emitSummaries()
-      return toRemoteHostSummary(
-        next,
-        statuses.get(hostId) ?? createDefaultRemoteHostStatus(),
-      )
+        const next: PersistedRemoteHostEntry = {
+          ...existing,
+          name,
+          baseUrl,
+          ...(hcMachine ? { hcMachine } : {}),
+          updatedAt: now(),
+          credential: encryptToken(token),
+        }
+        entries.set(hostId, next)
+        try {
+          await persist()
+        } catch (error) {
+          entries.set(hostId, existing)
+          throw error
+        }
+
+        syncLiveClientCredentials(hostId, token, baseUrl)
+        emitSummaries()
+        return toRemoteHostSummary(
+          next,
+          statuses.get(hostId) ?? createDefaultRemoteHostStatus(),
+        )
+      })
     },
 
     async removeHost(hostId: RemoteHostId): Promise<boolean> {
       assertNotDisposed()
-      const existing = entries.get(hostId)
-      if (!existing) return false
-      entries.delete(hostId)
-      try {
-        await persist()
-      } catch (error) {
-        entries.set(hostId, existing)
-        throw error
-      }
-      disposeClient(hostId)
-      statuses.delete(hostId)
-      emitSummaries()
-      return true
+      return await runExclusive(async () => {
+        assertNotDisposed()
+        const existing = entries.get(hostId)
+        if (!existing) return false
+        entries.delete(hostId)
+        try {
+          await persist()
+        } catch (error) {
+          entries.set(hostId, existing)
+          throw error
+        }
+        disposeClient(hostId)
+        statuses.delete(hostId)
+        emitSummaries()
+        return true
+      })
     },
 
     setHostStatus(hostId: RemoteHostId, status: RemoteHostStatus): void {

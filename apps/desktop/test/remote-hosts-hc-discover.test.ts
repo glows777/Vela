@@ -474,5 +474,79 @@ describe('discoverRemoteHostViaHc endpoint priority, live /v1/health verificatio
       }),
     ).rejects.toMatchObject({ code: 'server_id_mismatch' })
     expect(fetchCount).toBe(1)
+
+    // 6. Redacts secrets from malformed probe JSON & malformed config probe.reason errors.
+    const leakedProbeSecret = 'probe-truncated-secret-token-998877665544'
+    const malformedProbeErr = await discoverRemoteHostViaHc({
+      machine: '100.75.47.115',
+      machineExec: async () =>
+        makeExecResult(`banner {"ok":true,"token":"${leakedProbeSecret}`),
+    }).catch((e) => e)
+    expect(malformedProbeErr).toBeInstanceOf(RemoteHostDiscoveryError)
+    expect((malformedProbeErr as RemoteHostDiscoveryError).code).toBe(
+      'exec_failed',
+    )
+    expect((malformedProbeErr as Error).message).not.toContain(
+      leakedProbeSecret,
+    )
+
+    const leakedConfigSecret = 'config-syntax-secret-token-112233445566'
+    const malformedCfgErr = await discoverRemoteHostViaHc({
+      machine: '100.75.47.115',
+      machineExec: async () =>
+        makeExecResult(
+          JSON.stringify({
+            ok: false,
+            status: 'invalid_config',
+            reason: `Expecting ',' near "token":"${leakedConfigSecret}"`,
+          }),
+        ),
+    }).catch((e) => e)
+    expect(malformedCfgErr).toBeInstanceOf(RemoteHostDiscoveryError)
+    expect((malformedCfgErr as RemoteHostDiscoveryError).code).toBe(
+      'unsafe_config',
+    )
+    expect((malformedCfgErr as Error).message).not.toContain(leakedConfigSecret)
+
+    // 7. Rejects opaqueredirect responses and cancels unconsumed response bodies on error paths.
+    let opaqueCancelled = false
+    await expect(
+      verifyRemoteBridgeHealth({
+        baseUrl: bridge.baseUrl,
+        token: bridge.getToken(),
+        fetchFn: (async () =>
+          ({
+            type: 'opaqueredirect',
+            status: 0,
+            ok: false,
+            body: {
+              cancel: async () => {
+                opaqueCancelled = true
+              },
+            },
+          }) as unknown as Response) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'redirect_disallowed' })
+    expect(opaqueCancelled).toBe(true)
+
+    let errorBodyCancelled = false
+    await expect(
+      verifyRemoteBridgeHealth({
+        baseUrl: bridge.baseUrl,
+        token: bridge.getToken(),
+        fetchFn: (async () =>
+          ({
+            type: 'basic',
+            status: 503,
+            ok: false,
+            body: {
+              cancel: async () => {
+                errorBodyCancelled = true
+              },
+            },
+          }) as unknown as Response) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'bridge_unreachable' })
+    expect(errorBodyCancelled).toBe(true)
   })
 })

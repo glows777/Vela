@@ -139,9 +139,8 @@ const runTs = (args) => {
   for (const bin of bins) {
     try {
       return cp.execFileSync(bin, args, { encoding: 'utf8', timeout: 3000, shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch (e) {
-      if (e && e.code === 'ENOENT') continue;
-      return null;
+    } catch {
+      continue;
     }
   }
   return null;

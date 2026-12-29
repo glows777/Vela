@@ -152,12 +152,14 @@ export function terminateWebSocketSafe(socket: WebSocket): void {
   }
 }
 
+export type DetachedSocketMap = Map<WebSocket, ReturnType<typeof setTimeout>>
+
 export function closeWebSocketBounded(
   socket: WebSocket,
   code: number,
   reason: string,
   immediate: boolean,
-  terminateTimers: Set<ReturnType<typeof setTimeout>>,
+  detachedSockets: DetachedSocketMap,
 ): void {
   socket.removeAllListeners()
   socket.on('error', () => {})
@@ -172,14 +174,28 @@ export function closeWebSocketBounded(
     return
   }
   const timer = setTimeout(() => {
-    terminateTimers.delete(timer)
+    detachedSockets.delete(socket)
     terminateWebSocketSafe(socket)
   }, CLOSE_GRACE_MS)
   timer.unref?.()
-  terminateTimers.add(timer)
+  detachedSockets.set(socket, timer)
   socket.once('close', () => {
-    if (terminateTimers.delete(timer)) clearTimeout(timer)
+    const tracked = detachedSockets.get(socket)
+    if (tracked === timer) {
+      detachedSockets.delete(socket)
+      clearTimeout(timer)
+    }
   })
+}
+
+export function terminateAllDetachedSockets(
+  detachedSockets: DetachedSocketMap,
+): void {
+  for (const [socket, timer] of [...detachedSockets.entries()]) {
+    clearTimeout(timer)
+    detachedSockets.delete(socket)
+    terminateWebSocketSafe(socket)
+  }
 }
 
 type PendingRpcEntry = {

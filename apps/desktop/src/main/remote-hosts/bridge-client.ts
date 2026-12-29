@@ -26,6 +26,7 @@ import { isRecord } from '../herdr/model.ts'
 import {
   closeWebSocketBounded,
   computeReconnectDelayMs,
+  type DetachedSocketMap,
   decodeServerPtyBinary,
   dispatchBridgeServerEvent,
   PendingRpcTracker,
@@ -35,6 +36,7 @@ import {
   type RemoteBridgeEventMap,
   RemoteBridgeRpcError,
   rawDataToUint8Array,
+  terminateAllDetachedSockets,
   terminateWebSocketSafe,
 } from './bridge-client-frames.ts'
 import {
@@ -131,7 +133,7 @@ export class RemoteHostBridgeClient {
 
   private readonly pendingRpcs = new PendingRpcTracker()
   private readonly connectWaiters: ConnectWaiter[] = []
-  private readonly terminateTimers = new Set<ReturnType<typeof setTimeout>>()
+  private readonly detachedSockets: DetachedSocketMap = new Map()
   private readonly snapshotReceiver: ReturnType<
     typeof createSnapshotDeltaReceiver
   >
@@ -228,6 +230,9 @@ export class RemoteHostBridgeClient {
 
     return new Promise<void>((resolve, reject) => {
       this.connectWaiters.push({ resolve, reject })
+      if (this.ws && this.ws.readyState === WebSocket.CLOSING) {
+        this.teardownSocket(1000, 'Reconnecting', false)
+      }
       if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
         this.openSocket(false)
       }
@@ -268,14 +273,36 @@ export class RemoteHostBridgeClient {
     if (this.disposed) {
       throw clientError('disposed', 'Remote Host Bridge client is disposed.')
     }
-    this.token = assertValidBridgeToken(newToken)
-    if (options?.baseUrl !== undefined) {
-      this.baseUrl = assertAllowedRemoteBridgeBaseUrl(options.baseUrl)
-    }
+    const prevToken = this.token
+    const prevBaseUrl = this.baseUrl
+    const nextToken = assertValidBridgeToken(newToken)
+    const nextBaseUrl =
+      options?.baseUrl !== undefined
+        ? assertAllowedRemoteBridgeBaseUrl(options.baseUrl)
+        : prevBaseUrl
+    this.token = nextToken
+    this.baseUrl = nextBaseUrl
     this.authBlocked = false
     this.redirectBlocked = false
     this.reconnectAttempts = 0
+
     if (options?.reconnect) return this.reconnect()
+
+    const endpointOrTokenChanged =
+      nextBaseUrl !== prevBaseUrl || nextToken !== prevToken
+    const hasActiveSocket =
+      this.ws !== null && this.ws.readyState !== WebSocket.CLOSED
+    const hasPendingReconnect =
+      this.reconnectTimer !== null || this.status.state === 'reconnecting'
+
+    if (endpointOrTokenChanged && (hasActiveSocket || hasPendingReconnect)) {
+      this.clearReconnectTimer()
+      this.teardownSocket(1000, 'Credentials updated', false)
+      if (!this.manualDisconnect) {
+        this.openSocket(false)
+      }
+      return
+    }
     if (this.status.state === 'auth_required') {
       this.setStatus({
         ...this.status,
@@ -358,8 +385,7 @@ export class RemoteHostBridgeClient {
     this.clearReconnectTimer()
     this.clearConnectionTimers()
     this.teardownSocket(1000, 'Client disposed', true)
-    for (const timer of this.terminateTimers) clearTimeout(timer)
-    this.terminateTimers.clear()
+    terminateAllDetachedSockets(this.detachedSockets)
     this.snapshotReceiver.reset()
     this.latestSnapshot = null
     this.rejectConnectWaiters(
@@ -737,7 +763,7 @@ export class RemoteHostBridgeClient {
         code,
         reason,
         immediate,
-        this.terminateTimers,
+        this.detachedSockets,
       )
     }
   }

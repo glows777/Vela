@@ -33,6 +33,7 @@ import {
   assertAllowedRemoteBridgeBaseUrl,
   assertValidBridgeToken,
   formatSanitizedBridgeError,
+  redactBridgeSecrets,
 } from './url-policy.ts'
 
 export {
@@ -240,10 +241,9 @@ function parseProbeJson(stdout: string): ProbeOutput {
   try {
     parsed = JSON.parse(stdout.trim())
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
     throw new RemoteHostDiscoveryError(
       'exec_failed',
-      `Malformed JSON returned by remote Bridge probe: ${detail}`,
+      `Malformed JSON returned by remote Bridge probe: ${formatSanitizedBridgeError(error)}`,
     )
   }
   if (!isRecord(parsed) || typeof parsed.ok !== 'boolean') {
@@ -385,19 +385,29 @@ export async function verifyRemoteBridgeHealth(
     )
   }
 
-  if (response.status >= 300 && response.status < 400) {
+  const cancelBody = async () => {
+    await response.body?.cancel().catch(() => {})
+  }
+
+  if (
+    response.type === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400)
+  ) {
+    await cancelBody()
     throw new RemoteHostDiscoveryError(
       'redirect_disallowed',
-      `Refused HTTP ${response.status} redirect from ${baseUrl}/v1/health; redirects are disallowed.`,
+      `Refused HTTP ${response.status || 'redirect'} redirect from ${baseUrl}/v1/health; redirects are disallowed.`,
     )
   }
   if (response.status === 401 || response.status === 403) {
+    await cancelBody()
     throw new RemoteHostDiscoveryError(
       'auth_failed',
       `Authentication failed (HTTP ${response.status}) verifying ${baseUrl}/v1/health.`,
     )
   }
   if (!response.ok) {
+    await cancelBody()
     throw new RemoteHostDiscoveryError(
       'bridge_unreachable',
       `Remote Host Bridge at ${baseUrl}/v1/health returned HTTP ${response.status}.`,
@@ -535,6 +545,7 @@ export async function discoverRemoteHostViaHc(
         `Remote machine "${machine}" has no ~/.vela/mobile-bridge.json config. ${BRIDGE_SETUP_HINT}`,
       )
     }
+    const safeReason = redactBridgeSecrets(probe.reason)
     if (probe.status === 'security_error') {
       const modeHint =
         probe.reason === 'unsafe_permissions'
@@ -542,12 +553,12 @@ export async function discoverRemoteHostViaHc(
           : ''
       throw new RemoteHostDiscoveryError(
         'unsafe_config',
-        `Refused remote ~/.vela/mobile-bridge.json on "${machine}" (${probe.reason})${modeHint}.`,
+        `Refused remote ~/.vela/mobile-bridge.json on "${machine}" (${safeReason})${modeHint}.`,
       )
     }
     throw new RemoteHostDiscoveryError(
       'unsafe_config',
-      `Could not read valid ~/.vela/mobile-bridge.json on "${machine}" (${probe.status}: ${probe.reason}).`,
+      `Could not read valid ~/.vela/mobile-bridge.json on "${machine}" (${redactBridgeSecrets(probe.status)}: ${safeReason}).`,
     )
   }
 

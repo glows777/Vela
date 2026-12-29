@@ -24,6 +24,7 @@ import {
 } from '../main/projects/runtime.ts'
 import { ProjectsControllerLockError } from '../main/projects/socket-lock.ts'
 import type { HostServiceRouter } from '../main/protocol-router/router.ts'
+import { isLoopbackHost } from '../main/remote-hosts/url-policy.ts'
 
 function createProjectRuntimeHerdrHost(
   runtime: HerdrRuntime,
@@ -61,8 +62,16 @@ export type BridgeProjectBootstrapResult = {
   dispose(): Promise<void>
 }
 
-function toProjectsRpcUrl(baseUrl: string): string {
-  return `${baseUrl.trim().replace(/\/+$/, '')}/v1/projects/rpc`
+function toReachableProjectsRpcUrl(baseUrl: string): string | null {
+  const trimmed = baseUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (isLoopbackHost(parsed.hostname)) return null
+  } catch {
+    return null
+  }
+  return `${trimmed.replace(/\/+$/, '')}/v1/projects/rpc`
 }
 
 export async function bootstrapBridgeProjectRuntime(options: {
@@ -84,7 +93,17 @@ export async function bootstrapBridgeProjectRuntime(options: {
       async startLocalSocket() {},
       setBaseUrl(baseUrl: string): void {
         if (disposed) return
-        const nextUrl = baseUrl.trim() ? toProjectsRpcUrl(baseUrl) : null
+        const nextUrl = toReachableProjectsRpcUrl(baseUrl)
+        if (nextUrl === null) {
+          if (
+            appliedRpcUrl !== null &&
+            provided.getRemoteApiBaseUrl() === appliedRpcUrl
+          ) {
+            provided.setRemoteApiBaseUrl(null)
+          }
+          appliedRpcUrl = null
+          return
+        }
         appliedRpcUrl = nextUrl
         provided.setRemoteApiBaseUrl(nextUrl)
       },
@@ -163,7 +182,7 @@ export async function bootstrapBridgeProjectRuntime(options: {
     },
     setBaseUrl(baseUrl: string): void {
       if (disposed) return
-      projectRuntime.setRemoteApiBaseUrl(toProjectsRpcUrl(baseUrl))
+      projectRuntime.setRemoteApiBaseUrl(toReachableProjectsRpcUrl(baseUrl))
     },
     getSocketPath: () => socketServer?.socketPath ?? null,
     async dispose(): Promise<void> {

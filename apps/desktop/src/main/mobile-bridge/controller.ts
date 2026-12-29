@@ -373,6 +373,7 @@ export function createMobileBridgeController(
       status = 'running'
       errorCode = undefined
       errorMessage = undefined
+      syncProjectRemoteApiBaseUrl()
       options.onActiveChange?.(true)
     } catch (error) {
       server = null
