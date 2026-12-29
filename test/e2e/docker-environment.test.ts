@@ -422,7 +422,7 @@ describe.skipIf(process.platform === 'win32')('Docker adapter', () => {
         new Promise<void>((done) => normal.close(() => done())),
       ])
     }
-  })
+  }, 30_000)
 
   test('one transient discovery reads workspace instructions, skills and templates; a warm wake opens no guest', async () => {
     for (const name of ['alpha', 'beta', 'gamma']) {

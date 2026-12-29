@@ -253,3 +253,222 @@ test('the npm release runs both component checks and Desktop releases use their 
     await rm(dir, { recursive: true, force: true })
   }
 }, 30_000)
+
+test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter assets across retries, and fails loudly on mismatch or non-HTTPS', async () => {
+  const { mkdtemp, rm, symlink } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { uploadReleaseAssets } = await import(
+    '../../apps/desktop/scripts/upload-release-asset.ts'
+  )
+
+  const dir = await mkdtemp(join(tmpdir(), 'vela-upload-http1-'))
+  const payload = new Uint8Array(64 * 1024)
+  for (let i = 0; i < payload.length; i++) payload[i] = i % 251
+  const dmgPath = join(dir, 'Vela-0.17.1-macos-arm64.dmg')
+  const emptyPath = join(dir, 'empty.dmg')
+  const linkPath = join(dir, 'link.dmg')
+  await Bun.write(dmgPath, payload)
+  await Bun.write(emptyPath, new Uint8Array(0))
+  await symlink(dmgPath, linkPath)
+
+  const seenRequests: Array<{
+    method: string
+    path: string
+    auth: string | null
+    contentType: string | null
+    size: number
+    firstByte: number
+    lastByte: number
+  }> = []
+  let assetsOnRelease: Array<{
+    id: number
+    name: string
+    state: string
+    size: number
+  }> = [
+    {
+      id: 101,
+      name: 'Vela-0.17.1-macos-arm64.dmg',
+      state: 'uploaded',
+      size: 123,
+    },
+    { id: 102, name: 'unrelated.tar.gz', state: 'uploaded', size: 456 },
+  ]
+  const deletedAssetIds: number[] = []
+  let mode: 'flaky_once' | 'bad_state' | 'bad_size' = 'flaky_once'
+  let postCount = 0
+
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url)
+      const bytes = new Uint8Array(await req.arrayBuffer())
+      seenRequests.push({
+        method: req.method,
+        path: `${url.pathname}${url.search}`,
+        auth: req.headers.get('authorization'),
+        contentType: req.headers.get('content-type'),
+        size: bytes.byteLength,
+        firstByte: bytes[0] ?? -1,
+        lastByte: bytes[bytes.byteLength - 1] ?? -1,
+      })
+      postCount++
+      const name = url.searchParams.get('name') ?? ''
+      if (mode === 'flaky_once' && postCount === 1) {
+        // Simulate GitHub leaving a partial `starter` asset after a mid-stream failure.
+        assetsOnRelease.push({ id: 201, name, state: 'starter', size: 0 })
+        return new Response(JSON.stringify({ message: 'proxy drop' }), {
+          status: 502,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (mode === 'bad_state') {
+        return Response.json({ name, state: 'starter', size: bytes.byteLength })
+      }
+      if (mode === 'bad_size') {
+        return Response.json({
+          name,
+          state: 'uploaded',
+          size: bytes.byteLength - 1,
+        })
+      }
+      assetsOnRelease.push({
+        id: 300 + postCount,
+        name,
+        state: 'uploaded',
+        size: bytes.byteLength,
+      })
+      return Response.json({ name, state: 'uploaded', size: bytes.byteLength })
+    },
+  })
+
+  try {
+    const baseUrl = `http://127.0.0.1:${server.port}`
+    const common = {
+      repo: 'glows777/Vela',
+      tag: 'desktop-v0.17.1',
+      token: 'ghp_test_token_"quoted"\\slash',
+      uploadBaseUrl: baseUrl,
+      retryDelayMs: 10,
+      resolveReleaseId: async () => 502311403,
+      listAssets: async () => [...assetsOnRelease],
+      deleteAsset: async (_repo: string, id: number) => {
+        deletedAssetIds.push(id)
+        assetsOnRelease = assetsOnRelease.filter((a) => a.id !== id)
+      },
+    }
+
+    // 1. Clobbers old uploaded asset (101), retries after 502, purges starter asset (201), succeeds on attempt 2.
+    const receipts = await uploadReleaseAssets({
+      ...common,
+      files: [dmgPath],
+      maxAttempts: 3,
+    })
+    expect(receipts).toEqual([
+      {
+        name: 'Vela-0.17.1-macos-arm64.dmg',
+        size: payload.byteLength,
+        state: 'uploaded',
+        attempts: 2,
+      },
+    ])
+    expect(deletedAssetIds).toEqual([101, 201])
+    expect(assetsOnRelease.some((a) => a.id === 102)).toBe(true)
+    expect(seenRequests).toHaveLength(2)
+    expect(seenRequests[1]).toEqual({
+      method: 'POST',
+      path: '/repos/glows777/Vela/releases/502311403/assets?name=Vela-0.17.1-macos-arm64.dmg',
+      auth: 'Bearer ghp_test_token_"quoted"\\slash',
+      contentType: 'application/octet-stream',
+      size: payload.byteLength,
+      firstByte: payload[0]!,
+      lastByte: payload[payload.byteLength - 1]!,
+    })
+
+    // 2. Rejects non-`uploaded` state and size mismatch loudly.
+    mode = 'bad_state'
+    await expect(
+      uploadReleaseAssets({ ...common, files: [dmgPath], maxAttempts: 1 }),
+    ).rejects.toThrow(/state=starter/)
+
+    mode = 'bad_size'
+    await expect(
+      uploadReleaseAssets({ ...common, files: [dmgPath], maxAttempts: 1 }),
+    ).rejects.toThrow(/Uploaded asset verification failed/)
+
+    // 3. Rejects untrusted hosts, URL credentials/query, invalid repos, control chars, duplicate basenames, empty files, and symlinks before spawning curl.
+    await expect(
+      uploadReleaseAssets({
+        ...common,
+        uploadBaseUrl: 'http://uploads.example.com',
+        files: [dmgPath],
+      }),
+    ).rejects.toThrow(/Refusing untrusted upload endpoint/)
+    await expect(
+      uploadReleaseAssets({
+        ...common,
+        uploadBaseUrl: 'https://evil.example.com',
+        files: [dmgPath],
+      }),
+    ).rejects.toThrow(/Refusing untrusted upload endpoint/)
+    await expect(
+      uploadReleaseAssets({
+        ...common,
+        uploadBaseUrl: 'https://uploads.github.com?foo=1',
+        files: [dmgPath],
+      }),
+    ).rejects.toThrow(/credentials, query strings, and fragments/)
+    await expect(
+      uploadReleaseAssets({
+        ...common,
+        repo: 'github.com/glows777/Vela',
+        files: [dmgPath],
+      }),
+    ).rejects.toThrow(/Invalid GitHub repository/)
+    await expect(
+      uploadReleaseAssets({
+        ...common,
+        token: 'ghp_bad\ntoken',
+        files: [dmgPath],
+      }),
+    ).rejects.toThrow(/invalid control characters/)
+    await expect(
+      uploadReleaseAssets({ ...common, files: [dmgPath, dmgPath] }),
+    ).rejects.toThrow(/Duplicate release asset filename/)
+    await expect(
+      uploadReleaseAssets({ ...common, files: [emptyPath] }),
+    ).rejects.toThrow(/empty \(0 bytes\)/)
+    await expect(
+      uploadReleaseAssets({ ...common, files: [linkPath] }),
+    ).rejects.toThrow(/must be a regular file/)
+
+    // 3b. Glob metacharacters in local path (`[...]`/`{...}`) upload intact thanks to `curl -g`.
+    const globPath = join(dir, 'Vela-[0.17.1].dmg')
+    await Bun.write(globPath, payload)
+    mode = 'flaky_once'
+    const globReceipts = await uploadReleaseAssets({
+      ...common,
+      files: [globPath],
+      maxAttempts: 1,
+    })
+    expect(globReceipts[0]?.name).toBe('Vela-[0.17.1].dmg')
+    expect(globReceipts[0]?.size).toBe(payload.byteLength)
+
+    // 4. release-macos-local.sh delegates upload to upload-release-asset.ts (no raw `gh release upload`).
+    const localScript = await Bun.file(
+      new URL(
+        '../../apps/desktop/scripts/release-macos-local.sh',
+        import.meta.url,
+      ),
+    ).text()
+    expect(localScript).toContain(
+      'apps/desktop/scripts/upload-release-asset.ts',
+    )
+    expect(localScript).not.toContain('gh release upload')
+  } finally {
+    server.stop(true)
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 20_000)
