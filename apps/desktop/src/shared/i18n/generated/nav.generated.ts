@@ -28,6 +28,7 @@ export type SimpleMessageKey =
   | "nav.palette.cmd.nextAgentKeywords" | "nav.palette.cmd.nextAttentionAgent"
   | "nav.palette.cmd.nextAttentionAgentKeywords" | "nav.palette.cmd.openInHerdrKeywords"
   | "nav.palette.cmd.openMemory" | "nav.palette.cmd.openMemoryKeywords"
+  | "nav.palette.cmd.openPastArchived" | "nav.palette.cmd.openPastArchivedKeywords"
   | "nav.palette.cmd.openRoutines" | "nav.palette.cmd.openRoutinesKeywords"
   | "nav.palette.cmd.openSettings" | "nav.palette.cmd.openSettingsKeywords"
   | "nav.palette.cmd.openUsage" | "nav.palette.cmd.openUsageKeywords" | "nav.palette.cmd.prevAgent"
@@ -51,8 +52,8 @@ export type SimpleMessageKey =
   | "nav.palette.cmd.toggleProjectOverviewKeywords" | "nav.palette.description"
   | "nav.palette.empty" | "nav.palette.footerHints" | "nav.palette.group.agentChats"
   | "nav.palette.group.agents" | "nav.palette.group.commands" | "nav.palette.group.messages"
-  | "nav.palette.group.projects" | "nav.palette.group.sessions" | "nav.palette.searchAria"
-  | "nav.palette.searchingAgentChats" | "nav.palette.searchPlaceholder"
+  | "nav.palette.group.pastArchived" | "nav.palette.group.projects" | "nav.palette.group.sessions"
+  | "nav.palette.searchAria" | "nav.palette.searchingAgentChats" | "nav.palette.searchPlaceholder"
   | "nav.palette.setting.herdrBypassPermissions" | "nav.palette.setting.herdrDefaultAgent"
   | "nav.palette.setting.herdrTurnAlerts" | "nav.palette.setting.inlineHint"
   | "nav.palette.setting.muted" | "nav.palette.setting.notificationSounds"
@@ -116,6 +117,7 @@ export interface ParameterizedMessageParams {
   readonly "nav.palette.cmd.projectSettings": { readonly project: string | number }
   readonly "nav.palette.cmd.themePreset": { readonly label: string | number }
   readonly "nav.palette.cmd.toggleProjectOverview": { readonly project: string | number }
+  readonly "nav.palette.footerHintsWithAction": { readonly action: string | number; readonly shortcut: string | number }
   readonly "nav.palette.resultCount": { readonly count: number }
   readonly "nav.sidebar.hideTitle": { readonly shortcut: string | number }
   readonly "nav.sidebar.newSessionTitle": { readonly shortcut: string | number }

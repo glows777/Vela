@@ -126,6 +126,29 @@ export function useDialogPresence(open: boolean, exitMs = 125) {
   return { present: open || present, contentRef }
 }
 
+/**
+ * Retains the last non-null modal payload while `useDialogPresence` runs the
+ * `125ms` `[data-state="closed"]` CSS exit transition, clearing the snapshot
+ * immediately once unmounted.
+ */
+export function useRetainedDialogPresence<T>(value: T | null, exitMs = 125) {
+  const [retained, setRetained] = useState<T | null>(value)
+  if (value !== null && value !== retained) {
+    setRetained(value)
+  }
+  const open = value !== null
+  const { present, contentRef } = useDialogPresence(open, exitMs)
+  if (!open && !present && retained !== null) {
+    setRetained(null)
+  }
+  return {
+    open,
+    present,
+    activeValue: value ?? (present ? retained : null),
+    contentRef,
+  }
+}
+
 /** Dismisses an anchored non-modal popover on outside `mousedown` or `Escape` via OverlayLayerStack. */
 export function usePopoverDismiss(
   open: boolean,

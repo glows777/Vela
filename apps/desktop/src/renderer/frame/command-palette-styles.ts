@@ -37,6 +37,11 @@ export const styles = {
   dotIdle: 'bg-line group-[.vela-palette-active]/palette:bg-transparent',
   shortcut:
     'text-subtle text-[12px] tracking-[0.04em] group-[.vela-palette-active]/palette:text-inherit group-[.vela-palette-active]/palette:opacity-85',
+  itemWrap: 'group/palette-wrap relative min-w-0',
+  itemHasSecondary:
+    'group-hover/palette-wrap:pr-[104px] group-data-[active=true]/palette-wrap:pr-[104px]',
+  secondaryBtn:
+    'absolute right-[8px] top-1/2 z-[2] -translate-y-1/2 inline-flex flex-none items-center gap-1 h-[20px] px-2 border border-hairline rounded-[var(--vela-radius-pill)] bg-paper text-ink text-[11px] font-medium cursor-default opacity-0 pointer-events-none group-hover/palette-wrap:opacity-100 group-hover/palette-wrap:pointer-events-auto group-data-[active=true]/palette-wrap:opacity-100 group-data-[active=true]/palette-wrap:pointer-events-auto group-data-[active=true]/palette-wrap:border-transparent group-data-[active=true]/palette-wrap:bg-paper/20 group-data-[active=true]/palette-wrap:text-on-nav-selected hover:bg-canvas group-data-[active=true]/palette-wrap:hover:bg-paper/30 [transition:opacity_100ms_var(--vela-ease-standard),background-color_100ms_var(--vela-ease-standard)]',
   inlineBadge:
     'inline-flex items-center h-[20px] px-2 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11px] font-medium tabular-nums group-[.vela-palette-active]/palette:bg-paper/20 group-[.vela-palette-active]/palette:text-inherit',
   inlineSwitch:
