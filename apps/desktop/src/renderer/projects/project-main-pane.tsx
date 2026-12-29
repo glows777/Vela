@@ -15,12 +15,12 @@
 import {
   CornerDownLeft,
   Folder,
-  Loader2,
   MoreVertical,
   PanelLeft,
   PanelRight,
   Settings,
 } from 'lucide-react'
+import { AnimatePresence } from 'motion/react'
 import { useCallback, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
@@ -37,6 +37,7 @@ import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
 import type { ProjectCardCallbacks } from './project-inline-context.tsx'
 import { ProjectPendingUpdatesBar } from './project-pending-updates-bar.tsx'
@@ -368,14 +369,17 @@ export function ProjectMainPane({
   )
 
   const combinedError = bannerError || launchError
-  const pendingUpdatesBar =
-    pendingMainUpdates.length > 0 ? (
-      <ProjectPendingUpdatesBar
-        key={project.slug}
-        projectSlug={project.slug}
-        updates={pendingMainUpdates}
-      />
-    ) : null
+  const pendingUpdatesBar = (
+    <AnimatePresence key={project.slug} initial={false}>
+      {pendingMainUpdates.length > 0 ? (
+        <ProjectPendingUpdatesBar
+          key="pending-updates"
+          projectSlug={project.slug}
+          updates={pendingMainUpdates}
+        />
+      ) : null}
+    </AnimatePresence>
+  )
   const sharedTopbarProps = {
     project,
     sidebarCollapsed,
@@ -524,10 +528,10 @@ export function ProjectMainPane({
               onClick={() => void handleLaunchFirstPrompt()}
             >
               {launching ? (
-                <Loader2
+                <StatusMark
+                  state="loading"
                   size={14}
-                  className="animate-spin"
-                  aria-hidden="true"
+                  className="text-current"
                 />
               ) : (
                 <CornerDownLeft size={15} aria-hidden="true" />

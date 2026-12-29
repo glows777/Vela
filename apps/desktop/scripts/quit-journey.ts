@@ -106,11 +106,25 @@ export async function runQuitJourney(
       devElectronPath = ownedDevSession.electronPath
     }
     const binary = options.executablePath ?? devElectronPath!
+    const noSandbox =
+      process.platform === 'linux' &&
+      process.env.GITHUB_ACTIONS === 'true' &&
+      process.env.VELA_DESKTOP_CI_NO_SANDBOX === '1'
+    const sandboxArgs = noSandbox ? ['--no-sandbox'] : []
     const child = spawn(
       binary,
       options.executablePath
-        ? ['--remote-debugging-port=0', `--user-data-dir=${profile}`]
-        : [root, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
+        ? [
+            ...sandboxArgs,
+            '--remote-debugging-port=0',
+            `--user-data-dir=${profile}`,
+          ]
+        : [
+            root,
+            ...sandboxArgs,
+            '--remote-debugging-port=0',
+            `--user-data-dir=${profile}`,
+          ],
       {
         cwd: root,
         env,
@@ -357,13 +371,23 @@ export async function runQuitJourney(
       quitBySignal(run, 'SIGINT')
       return 'signal'
     })
-    const menuRoute = await triggerCheck('menu-quit', (run) =>
-      quitThisRun(run, bundleId),
-    )
-    checks.push(
-      'SIGTERM, SIGINT and ⌘Q each end single-core Desktop within 3 s after one shutdown handshake, spawning zero vela daemon processes.',
-      `The ⌘Q check addressed this run's own pid through the app's Quit menu item (${menuRoute === 'menu' ? 'menu item' : 'bundle-id AppleEvent, after proving it was the only instance'}).`,
-    )
+    if (process.platform === 'darwin') {
+      const menuRoute = await triggerCheck('menu-quit', (run) =>
+        quitThisRun(run, bundleId),
+      )
+      checks.push(
+        'SIGTERM, SIGINT and ⌘Q each end single-core Desktop within 3 s after one shutdown handshake, spawning zero vela daemon processes.',
+        `The ⌘Q check addressed this run's own pid through the app's Quit menu item (${menuRoute === 'menu' ? 'menu item' : 'bundle-id AppleEvent, after proving it was the only instance'}).`,
+      )
+    } else {
+      await triggerCheck('window-close', (run) => {
+        void run.page!.close().catch(() => {})
+        return 'window-close'
+      })
+      checks.push(
+        'SIGTERM, SIGINT and window close each end single-core Desktop within 3 s after one shutdown handshake, spawning zero vela daemon processes.',
+      )
+    }
     return results
   } finally {
     for (const run of runs) {

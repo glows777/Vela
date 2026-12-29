@@ -11,15 +11,20 @@
  * `data-reading-id` for scroll anchors and find highlighting.
  */
 
-import { ChevronDown, ChevronRight } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+import { useReducedMotion } from 'motion/react'
+import { type TransitionEvent, useEffect, useRef, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   ParsedProjectForwardedMessage,
   ProjectForwardedWakeState,
 } from '../../shared/projects-forwarded.ts'
 import { useI18n } from '../i18n.tsx'
+import { cn } from '../ui/cn.ts'
+import { velaMotion } from '../ui/motion.ts'
 import { projectStyles as styles } from './project-styles.ts'
+
+const CLOSE_SECONDS = 0.14
 
 function formatWakeStateLabel(
   state: ProjectForwardedWakeState,
@@ -83,9 +88,32 @@ export function ProjectForwardedTurn({
   messageId?: string
 }) {
   const { t } = useI18n()
+  const motionReduced = useReducedMotion()
+  const reduced =
+    typeof window === 'undefined'
+      ? true
+      : (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ??
+        motionReduced ??
+        false)
   const [open, setOpen] = useState(false)
+  const [settledClosed, setSettledClosed] = useState(true)
   const bodyRef = useRef<HTMLDivElement>(null)
   const label = formatProjectForwardedLabel(item, t)
+
+  if (open && settledClosed) {
+    setSettledClosed(false)
+  } else if (!open && !settledClosed && reduced) {
+    setSettledClosed(true)
+  }
+
+  useEffect(() => {
+    if (open || settledClosed || reduced) return
+    const timer = setTimeout(
+      () => setSettledClosed(true),
+      velaMotion.exitFallbackMs(CLOSE_SECONDS),
+    )
+    return () => clearTimeout(timer)
+  }, [open, settledClosed, reduced])
 
   useEffect(() => {
     const el = bodyRef.current
@@ -94,6 +122,16 @@ export function ProjectForwardedTurn({
     el.addEventListener('vela:find-reveal', handleFindReveal)
     return () => el.removeEventListener('vela:find-reveal', handleFindReveal)
   }, [])
+
+  const handleTransitionEnd = (event: TransitionEvent<HTMLDivElement>) => {
+    if (
+      !open &&
+      event.target === event.currentTarget &&
+      event.propertyName === 'grid-template-rows'
+    ) {
+      setSettledClosed(true)
+    }
+  }
 
   return (
     <div
@@ -109,22 +147,29 @@ export function ProjectForwardedTurn({
         onClick={() => setOpen((prev) => !prev)}
       >
         <span className="min-w-0 truncate">{label}</span>
-        {open ? (
-          <ChevronDown size={13} className="flex-none" aria-hidden="true" />
-        ) : (
-          <ChevronRight size={13} className="flex-none" aria-hidden="true" />
-        )}
+        <ChevronRight
+          size={13}
+          className={cn(
+            'flex-none transition-transform duration-[180ms] ease-vela-spring',
+            open && 'rotate-90',
+          )}
+          aria-hidden="true"
+        />
       </button>
       <div
         ref={bodyRef}
-        hidden={!open}
+        hidden={!open && settledClosed}
         aria-hidden={!open || undefined}
         data-find-revealable="true"
         data-open={open ? 'true' : 'false'}
+        data-instant={reduced || undefined}
         data-project-forwarded-body={item.kind}
-        className={styles.forwardedBox}
+        className="vela-collapsible"
+        onTransitionEnd={handleTransitionEnd}
       >
-        {item.body}
+        <div className="vela-collapsible-inner">
+          <div className={styles.forwardedBox}>{item.body}</div>
+        </div>
       </div>
     </div>
   )

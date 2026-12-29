@@ -20,9 +20,9 @@ export const projectStyles = {
   projectSubtitle:
     'hidden @[540px]:inline font-mono text-[11.5px] text-subtle truncate max-w-[260px]',
   iconBtn:
-    'inline-flex flex-none items-center justify-center size-[28px] p-0 border-0 rounded-[8px] bg-transparent text-muted cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
+    'vela-tactile inline-flex flex-none items-center justify-center size-[28px] p-0 border-0 rounded-[8px] bg-transparent text-muted cursor-default hover:bg-sidebar-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
   overviewToggle:
-    'relative inline-flex flex-none items-center gap-1.5 h-[30px] px-[11px] border-0 rounded-[8px] bg-transparent text-muted text-[13px] font-medium cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected data-[active=true]:font-semibold',
+    'vela-tactile relative inline-flex flex-none items-center gap-1.5 h-[30px] px-[11px] border-0 rounded-[8px] bg-transparent text-muted text-[13px] font-medium cursor-default hover:bg-sidebar-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected data-[active=true]:font-semibold',
   overviewDot:
     'size-[6.5px] rounded-full bg-accent shadow-[0_0_0_2px_var(--vela-accent-soft)]',
   menuWrap: 'relative flex-none',
@@ -76,15 +76,15 @@ export const projectStyles = {
     'hidden @[460px]:inline min-w-0 truncate text-[11.5px] text-subtle',
   pendingBarActions: 'flex flex-none items-center gap-1',
   pendingBarBtn:
-    'inline-flex flex-none items-center gap-1.5 h-[22px] px-2.5 border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11px] font-medium leading-none cursor-default [transition:background-color_120ms_var(--vela-ease-standard)] hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active disabled:opacity-45',
+    'vela-tactile inline-flex flex-none items-center gap-1.5 h-[22px] px-2.5 border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11px] font-medium leading-none cursor-default hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active disabled:opacity-45',
   pendingBarDismiss:
-    'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-menu-hover hover:text-ink disabled:opacity-45',
+    'vela-tactile grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink disabled:opacity-45',
   btnOutline:
-    'inline-flex items-center justify-center gap-1.5 h-[28px] px-[11px] border border-paper-edge rounded-[8px] bg-paper text-ink text-[12.5px] font-medium cursor-default [transition:background-color_110ms_var(--vela-ease-standard)] hover:bg-fill-quiet disabled:opacity-45',
+    'vela-tactile inline-flex items-center justify-center gap-1.5 h-[28px] px-[11px] border border-paper-edge rounded-[8px] bg-paper text-ink text-[12.5px] font-medium cursor-default hover:bg-fill-quiet disabled:opacity-45',
   btnPrimary:
-    'inline-flex items-center justify-center gap-1.5 h-[32px] px-3.5 border-0 rounded-[9px] bg-button text-on-button text-[13px] font-semibold cursor-default [transition:background-color_110ms_var(--vela-ease-standard)] hover:bg-button-hover disabled:opacity-45',
+    'vela-tactile inline-flex items-center justify-center gap-1.5 h-[32px] px-3.5 border-0 rounded-[9px] bg-button text-on-button text-[13px] font-semibold cursor-default hover:bg-button-hover disabled:opacity-45',
   btnGhostDanger:
-    'inline-flex items-center justify-center gap-1 h-[30px] px-[11px] border-0 rounded-[8px] bg-transparent text-muted text-[12.5px] font-medium cursor-default hover:bg-accent-soft hover:text-accent-ink disabled:opacity-45',
+    'vela-tactile inline-flex items-center justify-center gap-1 h-[30px] px-[11px] border-0 rounded-[8px] bg-transparent text-muted text-[12.5px] font-medium cursor-default hover:bg-accent-soft hover:text-accent-ink disabled:opacity-45',
 
   // Cross-Project 3-Button P2P Approval Card
   p2pCard:
@@ -111,7 +111,9 @@ export const projectStyles = {
     'h-[48px] flex-none pr-3 pl-4 border-b border-b-hairline flex items-center justify-between gap-2',
   rightTabs: 'flex items-center gap-4',
   rightTab:
-    'relative h-[48px] p-0 border-0 bg-transparent text-subtle text-[13.5px] font-medium inline-flex items-center gap-1.5 cursor-default hover:text-ink data-[active=true]:text-ink data-[active=true]:font-semibold data-[active=true]:after:content-[""] data-[active=true]:after:absolute data-[active=true]:after:left-0 data-[active=true]:after:right-0 data-[active=true]:after:bottom-0 data-[active=true]:after:h-[1.5px] data-[active=true]:after:bg-ink data-[active=true]:after:rounded-full',
+    'relative h-[48px] p-0 border-0 bg-transparent text-subtle text-[13.5px] font-medium inline-flex items-center gap-1.5 cursor-default [transition:color_120ms_var(--vela-ease-standard)] hover:text-ink data-[active=true]:text-ink data-[active=true]:font-semibold',
+  rightTabIndicator:
+    'pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] rounded-full bg-ink',
   rightHeadActions: 'flex items-center gap-0.5 flex-none',
   rightBody:
     'flex-1 min-h-0 overflow-y-auto px-3.5 pt-3.5 pb-4 flex flex-col gap-3',
@@ -121,7 +123,7 @@ export const projectStyles = {
   inlineSearch:
     'flex-1 min-w-0 h-[28px] px-2.5 rounded-[8px] border border-hairline bg-surface-subtle text-ink text-[12.5px] outline-none focus:border-border-strong',
   quietChip:
-    'inline-flex items-center gap-1 h-[24px] px-2 border-0 rounded-[6px] bg-transparent text-muted text-[12px] cursor-default hover:bg-fill-quiet hover:text-ink',
+    'vela-tactile inline-flex items-center gap-1 h-[24px] px-2 border-0 rounded-[6px] bg-transparent text-muted text-[12px] cursor-default hover:bg-fill-quiet hover:text-ink',
   statusGroup: 'flex flex-col gap-[3px]',
   groupBar:
     'flex items-center gap-1.5 w-full h-[30px] px-2.5 border-0 rounded-[8px] bg-surface-subtle text-muted text-[12.5px] font-medium text-left cursor-default',
@@ -153,11 +155,11 @@ export const projectStyles = {
   // Drilled-In Thread View (pure conversation — ZERO sub-bar!)
   breadcrumb: 'flex items-center gap-1.5 min-w-0 text-[13.5px]',
   crumbBack:
-    'border-0 py-[3px] px-1.5 -ml-1.5 rounded-[6px] bg-transparent text-subtle font-medium flex-none cursor-default hover:bg-menu-hover hover:text-ink',
+    'vela-tactile border-0 py-[3px] px-1.5 -ml-1.5 rounded-[6px] bg-transparent text-subtle font-medium flex-none cursor-default hover:bg-menu-hover hover:text-ink',
   crumbSep: 'text-subtle opacity-60 flex-none',
   crumbCurrent: 'font-semibold text-ink truncate',
   forwardedLink:
-    'inline-flex max-w-full py-1 px-0.5 border-0 bg-transparent text-subtle text-[12.5px] text-left items-center gap-1 cursor-default hover:text-ink',
+    'vela-tactile inline-flex max-w-full py-1 px-0.5 border-0 bg-transparent text-subtle text-[12.5px] text-left items-center gap-1 cursor-default hover:text-ink',
   forwardedBox:
     'mt-1.5 px-2.5 py-2 rounded-[9px] bg-surface-subtle text-[12.5px] text-muted border-l-2 border-l-border-strong whitespace-pre-wrap break-words overflow-x-auto max-w-full selectable',
   inlineTasksCard:
@@ -176,11 +178,13 @@ export const projectStyles = {
   threadComposerInput:
     'flex-1 min-w-0 border-0 outline-none bg-transparent text-ink text-[13.5px] leading-[1.45] resize-none max-h-[110px] py-px placeholder:text-subtle',
   sendBtn:
-    'grid place-items-center size-[28px] border-0 rounded-[8px] bg-transparent text-muted flex-none cursor-default data-[ready=true]:bg-button data-[ready=true]:text-on-button hover:data-[ready=true]:bg-button-hover disabled:opacity-45',
+    'vela-tactile grid place-items-center size-[28px] border-0 rounded-[8px] bg-transparent text-muted flex-none cursor-default data-[ready=true]:bg-button data-[ready=true]:text-on-button hover:data-[ready=true]:bg-button-hover disabled:opacity-45',
 
   // Fullscreen Session Dialog (`calc(100vw - 28px) x calc(100vh - 28px)`, max-w 1520px)
   fullscreenBackdrop:
-    'fixed inset-0 z-50 bg-scrim backdrop-blur-[10px] p-[14px] flex items-center justify-center',
+    'vela-dialog-overlay fixed inset-0 z-50 bg-scrim backdrop-blur-[10px]',
+  fullscreenStage:
+    'fixed inset-0 z-51 p-[14px] flex items-center justify-center pointer-events-none',
   fullscreenDialog:
-    'w-[calc(100vw-28px)] h-[calc(100vh-28px)] max-w-[1520px] rounded-[16px] bg-canvas border border-paper-edge shadow-dialog flex flex-col overflow-hidden',
+    'vela-dialog-content data-[state=open]:pointer-events-auto w-[calc(100vw-28px)] h-[calc(100vh-28px)] max-w-[1520px] rounded-[16px] bg-canvas border border-paper-edge shadow-dialog flex flex-col overflow-hidden',
 } as const

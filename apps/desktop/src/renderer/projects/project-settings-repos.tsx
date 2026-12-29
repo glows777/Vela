@@ -7,7 +7,6 @@
  *   `.vela/worktree-setup.sh` + `Auto-sleep idle threads` toggle)
  */
 
-import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { Folder, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { HerdrMachine } from '../../shared/herdr.ts'
@@ -20,7 +19,9 @@ import { errorMessage } from '../errors.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { Select } from '../ui/select.tsx'
+import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
 import { projectStyles } from './project-styles.ts'
 import { updateProjectV2 } from './projects-actions.ts'
@@ -142,7 +143,7 @@ export function ProjectSettingsReposTab({
           </button>
         </div>
 
-        {adding ? (
+        <Collapsible open={adding}>
           <div
             className="flex flex-col gap-2.5 py-3 border-y border-y-hairline"
             data-settings-add-repo-form="true"
@@ -208,7 +209,7 @@ export function ProjectSettingsReposTab({
               </div>
             </div>
           </div>
-        ) : null}
+        </Collapsible>
 
         {project.repos.length === 0 ? (
           <div className="py-2 text-[12.5px] text-subtle">
@@ -314,18 +315,15 @@ export function ProjectSettingsReposTab({
               {t('projects.v2.settings.autoSleepDesc')}
             </div>
           </div>
-          <SwitchPrimitive.Root
+          <Switch
             checked={project.autoSleepIdleThreads}
             disabled={busy}
             aria-label={t('projects.v2.settings.autoSleepTitle')}
             data-settings-autosleep-toggle="true"
-            className={styles.macSwitch}
             onCheckedChange={(checked) =>
               void savePatch({ autoSleepIdleThreads: checked })
             }
-          >
-            <SwitchPrimitive.Thumb className={styles.macSwitchThumb} />
-          </SwitchPrimitive.Root>
+          />
         </div>
       </section>
     </div>

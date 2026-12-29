@@ -16,7 +16,6 @@ import {
   Circle,
   CircleDashed,
   CornerDownLeft,
-  Loader2,
   Maximize2,
   Pin,
   RotateCcw,
@@ -46,6 +45,7 @@ import {
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
@@ -592,11 +592,7 @@ export function ThreadDrilldown({
                 onClick={() => void handleReopen()}
               >
                 {reopening ? (
-                  <Loader2
-                    size={14}
-                    className="animate-spin"
-                    aria-hidden="true"
-                  />
+                  <StatusMark state="loading" size={14} />
                 ) : (
                   <RotateCcw size={14} aria-hidden="true" />
                 )}
@@ -682,7 +678,7 @@ export function ThreadDrilldown({
             role="status"
             data-thread-waking={thread.id}
           >
-            <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+            <StatusMark state="loading" size={11} />
             <span>
               {reopening
                 ? t('projects.v2.thread.reopening')
@@ -699,7 +695,7 @@ export function ThreadDrilldown({
             </span>
             <button
               type="button"
-              className="inline-flex flex-none items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-fill-quiet text-ink text-[11px] font-medium cursor-default hover:bg-sidebar-hover disabled:opacity-45"
+              className="vela-tactile inline-flex flex-none items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-fill-quiet text-ink text-[11px] font-medium cursor-default hover:bg-sidebar-hover disabled:opacity-45"
               disabled={reopening || sending}
               data-thread-reopen-inline={thread.id}
               onClick={() => void handleReopen()}
@@ -755,7 +751,7 @@ export function ThreadDrilldown({
           </span>
           <button
             type="button"
-            className="inline-flex items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-transparent text-muted text-[11px] cursor-default hover:bg-fill-quiet hover:text-ink"
+            className="vela-tactile inline-flex items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-transparent text-muted text-[11px] cursor-default hover:bg-fill-quiet hover:text-ink"
             data-thread-full-session-link={thread.id}
             onClick={onOpenFullscreen}
           >

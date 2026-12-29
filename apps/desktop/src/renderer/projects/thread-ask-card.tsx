@@ -4,7 +4,8 @@
  * optimistic locking and automatic `409 Conflict` refresh.
  */
 
-import { Loader2, RefreshCw, X } from 'lucide-react'
+import { RefreshCw, X } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   HerdrApprovalAction,
@@ -20,6 +21,8 @@ import {
 } from '../herdr/herdr-approval-options.tsx'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
+import { velaFadeSlide } from '../ui/motion.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   getProjectThreadApprovalV2,
@@ -62,6 +65,7 @@ export function ThreadAskCard({
   onResolved?: () => void
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
   const active =
     thread.status === 'waiting_human' || terminal?.status?.state === 'blocked'
   const [approval, setApproval] = useState<ProjectThreadApprovalView | null>(
@@ -182,160 +186,169 @@ export function ThreadAskCard({
     [submitting, pendingChecks, submitAction],
   )
 
-  if (!active || (!loading && !approval && !error && !conflictNotice)) {
-    return null
-  }
-
+  const visible = Boolean(
+    active && (loading || approval || error || conflictNotice),
+  )
   const parsed = approval?.snapshot.parsed ?? null
 
   return (
-    <section
-      className={styles.askCard}
-      data-project-ask-card={thread.id}
-      data-ask-version={approval?.version}
-      aria-label={t('projects.v2.ask.heading')}
-    >
-      <header className={styles.askHead}>
-        <span>{parsed?.title || t('projects.v2.ask.heading')}</span>
-        <div className="flex items-center gap-1.5 flex-none">
-          {approval ? (
-            <span
-              className={styles.askLock}
-              data-ask-lock-version={approval.version}
-            >
-              {t('projects.v2.ask.lockVersion', { version: approval.version })}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className="grid size-6 place-items-center rounded-[6px] border-0 bg-transparent text-accent-ink hover:bg-accent-soft"
-            aria-label={t('common.action.refresh')}
-            disabled={loading || submitting}
-            onClick={() => void fetchApproval()}
-          >
-            <RefreshCw size={11} aria-hidden="true" />
-          </button>
-          {parsed?.cancel ? (
-            <button
-              type="button"
-              className="grid size-6 place-items-center rounded-[6px] border-0 bg-transparent text-accent-ink hover:bg-accent-soft"
-              aria-label={t('common.action.cancel')}
-              disabled={submitting}
-              onClick={() => void submitAction({ kind: 'cancel' })}
-            >
-              <X size={12} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-      </header>
-
-      {loading && !parsed ? (
-        <div className="flex items-center gap-2 text-[12px] text-muted">
-          <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-          <span>{t('herdr.approval.readingPrompt')}</span>
-        </div>
-      ) : null}
-
-      {parsed ? (
-        <>
-          {parsed.context ? (
-            <HerdrApprovalContextView context={parsed.context} />
-          ) : parsed.screen ? (
-            <pre className={styles.askCmd}>{parsed.screen}</pre>
-          ) : null}
-
-          {parsed.mode === 'numbered' || parsed.mode === 'confirm' ? (
-            <HerdrApprovalOptions
-              parsed={parsed}
-              submitting={submitting}
-              highlightedIndex={-1}
-              kbScrollSeq={0}
-              pendingChecks={pendingChecks}
-              editingOptionKey={editingOptionKey}
-              editingDraft={editingDraft}
-              onEditingDraftChange={setEditingDraft}
-              onCancelInlineEdit={() => {
-                setEditingOptionKey(null)
-                setEditingDraft('')
-              }}
-              onSubmitInlineEdit={(index, text) => {
-                setEditingOptionKey(null)
-                setEditingDraft('')
-                void submitAction({
-                  kind: 'inline-text',
-                  optionIndex: index,
-                  text,
-                })
-              }}
-              onChooseOption={handleChooseOption}
-              onCycleField={(index, direction) =>
-                void submitAction({
-                  kind: 'cycle',
-                  optionIndex: index,
-                  direction,
-                })
-              }
-              onScrollMore={(delta) =>
-                void submitAction({
-                  kind: 'scroll',
-                  delta,
-                  expectedMoreAbove: parsed.moreAbove ?? 0,
-                })
-              }
-              onSubmitMultiSelect={() => void submitAction({ kind: 'submit' })}
-            />
-          ) : parsed.mode === 'text-input' ? (
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(event) => {
-                event.preventDefault()
-                const trimmed = replyText.trim()
-                if (!trimmed) return
-                void submitAction({ kind: 'text', text: trimmed })
-              }}
-            >
-              <input
-                type="text"
-                className="flex-1 min-w-0 h-8 px-2.5 rounded-[8px] border border-paper-edge bg-paper text-ink text-[12.5px] outline-none"
-                value={replyText}
-                disabled={submitting}
-                placeholder={t('herdr.approval.responsePlaceholder')}
-                onChange={(e) => setReplyText(e.target.value)}
-              />
-              <Button
-                type="submit"
-                size="sm"
-                loading={submitting}
-                disabled={!replyText.trim()}
-              >
-                {t('herdr.approval.send')}
-              </Button>
-            </form>
-          ) : (
-            <div className="flex items-center gap-2">
-              <Button
+    <AnimatePresence initial={false}>
+      {visible ? (
+        <motion.section
+          key={`ask:${thread.id}`}
+          className={styles.askCard}
+          data-project-ask-card={thread.id}
+          data-ask-version={approval?.version}
+          aria-label={t('projects.v2.ask.heading')}
+          {...velaFadeSlide(reduced, { y: 6, exitY: 4, withExit: true })}
+        >
+          <header className={styles.askHead}>
+            <span>{parsed?.title || t('projects.v2.ask.heading')}</span>
+            <div className="flex items-center gap-1.5 flex-none">
+              {approval ? (
+                <span
+                  className={styles.askLock}
+                  data-ask-lock-version={approval.version}
+                >
+                  {t('projects.v2.ask.lockVersion', {
+                    version: approval.version,
+                  })}
+                </span>
+              ) : null}
+              <button
                 type="button"
-                variant="secondary"
-                size="sm"
-                onClick={onOpenFullSession}
+                className="vela-tactile grid size-6 place-items-center rounded-[6px] border-0 bg-transparent text-accent-ink hover:bg-accent-soft"
+                aria-label={t('common.action.refresh')}
+                disabled={loading || submitting}
+                onClick={() => void fetchApproval()}
               >
-                {t('projects.v2.thread.openFullSession')}
-              </Button>
+                <RefreshCw size={11} aria-hidden="true" />
+              </button>
+              {parsed?.cancel ? (
+                <button
+                  type="button"
+                  className="vela-tactile grid size-6 place-items-center rounded-[6px] border-0 bg-transparent text-accent-ink hover:bg-accent-soft"
+                  aria-label={t('common.action.cancel')}
+                  disabled={submitting}
+                  onClick={() => void submitAction({ kind: 'cancel' })}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
-          )}
-        </>
-      ) : null}
+          </header>
 
-      {conflictNotice ? (
-        <p className="m-0 text-[12px] text-accent-ink" role="status">
-          {conflictNotice}
-        </p>
+          {loading && !parsed ? (
+            <div className="flex items-center gap-2 text-[12px] text-muted">
+              <StatusMark state="loading" size={13} />
+              <span>{t('herdr.approval.readingPrompt')}</span>
+            </div>
+          ) : null}
+
+          {parsed ? (
+            <>
+              {parsed.context ? (
+                <HerdrApprovalContextView context={parsed.context} />
+              ) : parsed.screen ? (
+                <pre className={styles.askCmd}>{parsed.screen}</pre>
+              ) : null}
+
+              {parsed.mode === 'numbered' || parsed.mode === 'confirm' ? (
+                <HerdrApprovalOptions
+                  parsed={parsed}
+                  submitting={submitting}
+                  highlightedIndex={-1}
+                  kbScrollSeq={0}
+                  pendingChecks={pendingChecks}
+                  editingOptionKey={editingOptionKey}
+                  editingDraft={editingDraft}
+                  onEditingDraftChange={setEditingDraft}
+                  onCancelInlineEdit={() => {
+                    setEditingOptionKey(null)
+                    setEditingDraft('')
+                  }}
+                  onSubmitInlineEdit={(index, text) => {
+                    setEditingOptionKey(null)
+                    setEditingDraft('')
+                    void submitAction({
+                      kind: 'inline-text',
+                      optionIndex: index,
+                      text,
+                    })
+                  }}
+                  onChooseOption={handleChooseOption}
+                  onCycleField={(index, direction) =>
+                    void submitAction({
+                      kind: 'cycle',
+                      optionIndex: index,
+                      direction,
+                    })
+                  }
+                  onScrollMore={(delta) =>
+                    void submitAction({
+                      kind: 'scroll',
+                      delta,
+                      expectedMoreAbove: parsed.moreAbove ?? 0,
+                    })
+                  }
+                  onSubmitMultiSelect={() =>
+                    void submitAction({ kind: 'submit' })
+                  }
+                />
+              ) : parsed.mode === 'text-input' ? (
+                <form
+                  className="flex items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    const trimmed = replyText.trim()
+                    if (!trimmed) return
+                    void submitAction({ kind: 'text', text: trimmed })
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-[8px] border border-paper-edge bg-paper text-ink text-[12.5px] outline-none"
+                    value={replyText}
+                    disabled={submitting}
+                    placeholder={t('herdr.approval.responsePlaceholder')}
+                    onChange={(e) => setReplyText(e.target.value)}
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    loading={submitting}
+                    disabled={!replyText.trim()}
+                  >
+                    {t('herdr.approval.send')}
+                  </Button>
+                </form>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={onOpenFullSession}
+                  >
+                    {t('projects.v2.thread.openFullSession')}
+                  </Button>
+                </div>
+              )}
+            </>
+          ) : null}
+
+          {conflictNotice ? (
+            <p className="m-0 text-[12px] text-accent-ink" role="status">
+              {conflictNotice}
+            </p>
+          ) : null}
+          {error ? (
+            <p className="m-0 text-[12px] text-accent-ink" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </motion.section>
       ) : null}
-      {error ? (
-        <p className="m-0 text-[12px] text-accent-ink" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </section>
+    </AnimatePresence>
   )
 }

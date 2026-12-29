@@ -102,17 +102,13 @@ async function run(id: Suite) {
     process.exitCode = 1
   } finally {
     rmSync(temp, { recursive: true })
+    mkdirSync(dir, { recursive: true })
     console.log(JSON.stringify(report))
     await Bun.write(join(dir, `${id}.json`), JSON.stringify(report))
   }
 }
 
-if (action === 'install') {
-  mkdirSync(dir, { recursive: true })
-} else if (action === 'clients') {
-  // Headless external CLI drivers were retired; client integration suites are no longer required.
-  mkdirSync(dir, { recursive: true })
-} else if (action === 'docker') {
+if (action === 'docker') {
   await run('docker')
 } else if (action === 'check') {
   for (const id of all) {
@@ -121,4 +117,4 @@ if (action === 'install') {
     checkReport(id, sha, selected, report)
   }
 } else if (action === 'plan') console.log(selected.join(','))
-else throw Error('Expected plan, install, clients, docker or check')
+else throw Error('Expected plan, docker or check')

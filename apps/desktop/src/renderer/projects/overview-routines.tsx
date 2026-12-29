@@ -5,14 +5,15 @@
  * `Run now`, edit/delete, and `+ Routine`.
  */
 
-import * as SwitchPrimitive from '@radix-ui/react-switch'
-import { Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import { Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ProjectRecord, ProjectRoutine } from '../../shared/projects.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
+import { Switch } from '../ui/switch.tsx'
 import { ProjectRoutineDialog } from './project-routine-dialog.tsx'
 import { projectStyles } from './project-styles.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
@@ -86,7 +87,7 @@ export function ProjectRoutineCard({
             onClick={onRunNow}
           >
             {running ? (
-              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              <StatusMark state="loading" size={13} />
             ) : (
               <Play size={12.5} aria-hidden="true" />
             )}
@@ -115,17 +116,14 @@ export function ProjectRoutineCard({
           >
             <Trash2 size={12.5} aria-hidden="true" />
           </button>
-          <SwitchPrimitive.Root
+          <Switch
             checked={routine.enabled}
             onCheckedChange={onToggle}
             aria-label={t('projects.v2.routines.toggleAria', {
               name: routine.name,
             })}
             data-routine-toggle={routine.id}
-            className={styles.macSwitch}
-          >
-            <SwitchPrimitive.Thumb className={styles.macSwitchThumb} />
-          </SwitchPrimitive.Root>
+          />
         </div>
       </div>
 

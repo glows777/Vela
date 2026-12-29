@@ -83,7 +83,7 @@
 
   .vela-collapsible[data-open="true"] > .vela-collapsible-inner {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
     transition:
       opacity 180ms var(--vela-ease-calm),
       transform 200ms var(--vela-ease-calm);
@@ -100,6 +100,8 @@
   .vela-collapsible[data-open="true"][data-settled="true"]
     > .vela-collapsible-inner {
     overflow: visible;
+    transform: none;
+    transition: none;
   }
 
   .vela-collapsible[data-instant="true"],

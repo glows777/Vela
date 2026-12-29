@@ -409,6 +409,7 @@ export function ProjectWorkspacePage({
         />
 
         <OverviewCard
+          key={project.slug}
           project={project}
           open={overviewOpen}
           activeTab={overviewTab}

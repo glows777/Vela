@@ -4,12 +4,15 @@
  */
 
 import { Check, CheckCircle2, MessageSquare, X } from 'lucide-react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useState } from 'react'
 import type { ProjectThreadProposal } from '../../shared/projects.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
+import { useLiveMotionScope } from '../components/live-motion-context.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
+import { velaFadeSlide } from '../ui/motion.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
 export type ProposalStartOverrides = {
@@ -39,6 +42,10 @@ export function ProposeThreadsCard({
   onOpenThread: (threadId: string) => void
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
+  const liveMotion = useLiveMotionScope()
+  const animateEnter =
+    !reduced && liveMotion.claimToolEnter(`proposal:${proposal.id}`)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const defaultNotifyMain = Boolean(proposal.notifyMain)
@@ -77,10 +84,11 @@ export function ProposeThreadsCard({
   }
 
   return (
-    <section
+    <motion.section
       className={styles.proposalCard}
       data-propose-threads-card={proposal.id}
       aria-label={t('projects.v2.proposal.heading')}
+      {...velaFadeSlide(reduced, { y: 6, animateEnter })}
     >
       <header className={styles.proposalHead}>
         <span>{t('projects.v2.proposal.heading')}</span>
@@ -240,6 +248,6 @@ export function ProposeThreadsCard({
           ) : null}
         </footer>
       </div>
-    </section>
+    </motion.section>
   )
 }

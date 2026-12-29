@@ -7,23 +7,39 @@ import {
   verifyCases,
 } from '../../scripts/required-suites.ts'
 
-test('Docker, docs-only, shared and empty diffs select the required suites', () => {
+test('Docker, isolated UI/CLI/docs, shared core, and empty diffs select the required suites', () => {
   const all: ReturnType<typeof required> = ['docker']
   expect(required(['packages/vela/src/runtime/docker/Dockerfile'])).toEqual([
     'docker',
   ])
-  expect(required(['docs/testing.md', 'README.md', 'CHANGELOG.md'])).toEqual([])
+  expect(
+    required(['packages/vela/src/driver/execution/docker-guest.ts']),
+  ).toEqual(['docker'])
+  expect(
+    required([
+      'docs/testing.md',
+      'README.md',
+      'CHANGELOG.md',
+      'CONTRIBUTING.md',
+      'apps/desktop/src/renderer/app.tsx',
+      'apps/mobile/VelaMobile/Sources/App.swift',
+      'packages/vela/src/cli/main.ts',
+      'test/unit/component-ci.test.ts',
+      '.github/workflows/ci-desktop.yml',
+    ]),
+  ).toEqual([])
   for (const path of [
     'packages/vela/src/runtime/event-bus.ts',
     'scripts/build.ts',
     'test/support/worker.ts',
+    'bun.lock',
     'unknown',
   ])
     expect(required([path])).toEqual(all)
   expect(required([])).toEqual(all)
 })
 
-test('the workflow uses the PR base, read-only checkout, network isolation and unconditional evidence check', async () => {
+test('the workflow uses the PR base, concurrency cancellation, fast-path setup, and unconditional evidence check', async () => {
   const workflow = parse(
     await Bun.file(
       new URL('../../.github/workflows/ci-required.yml', import.meta.url),
@@ -31,17 +47,20 @@ test('the workflow uses the PR base, read-only checkout, network isolation and u
   )
   expect(workflow.permissions).toEqual({ contents: 'read' })
   expect(workflow.on).toEqual({
-    push: { branches: ['main'] },
+    workflow_dispatch: null,
     pull_request: null,
   })
+  expect(workflow.concurrency.group).toMatch(
+    /^ci-required-\$\{\{ github\.ref \}\}$/,
+  )
+  expect(workflow.concurrency['cancel-in-progress']).toBe(true)
   const job = workflow.jobs.integrations
   expect(job.env.VELA_TEST_BASE).toContain('pull_request.base.sha')
   expect(job.steps[0].with['persist-credentials']).toBe(false)
-  expect(
-    job.steps.find((s: { run?: string }) =>
-      s.run?.includes('test-required.ts clients'),
-    ).run,
-  ).toContain('unshare --net')
+  const setupStep = job.steps.find(
+    (s: { uses?: string }) => s.uses === './.github/actions/setup',
+  )
+  expect(setupStep.if).toContain("steps.plan.outputs.suites != ''")
   expect(
     job.steps.find((s: { run?: string }) =>
       s.run?.includes('test-required.ts check'),

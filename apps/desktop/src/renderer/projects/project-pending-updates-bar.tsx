@@ -4,13 +4,14 @@
  * are queued in `pendingMainUpdates` for piggyback delivery.
  */
 
-import { Loader2, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { useState } from 'react'
 import type { ProjectPendingMainUpdate } from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { velaMotion } from '../ui/motion.ts'
+import { velaFadeSlide } from '../ui/motion.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   dismissPendingMainUpdatesV2,
@@ -73,18 +74,12 @@ export function ProjectPendingUpdatesBar({
     }
   }
 
-  const enterTransition = reduced
-    ? velaMotion.instant
-    : { duration: velaMotion.duration.fast, ease: velaMotion.ease.out }
-
   return (
     <motion.div
       data-pending-main-updates-bar={projectSlug}
       data-pending-updates-count={updates.length}
       aria-label={t('projects.v2.pendingUpdates.barAria')}
-      initial={reduced ? false : { opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={enterTransition}
+      {...velaFadeSlide(reduced, { y: 4, withExit: true })}
     >
       <div className={styles.pendingBar}>
         <div className={styles.pendingBarMain} title={tooltipText}>
@@ -108,7 +103,7 @@ export function ProjectPendingUpdatesBar({
             onClick={() => void handleSync()}
           >
             {busy === 'sync' ? (
-              <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+              <StatusMark state="loading" size={11} className="text-current" />
             ) : null}
             <span>
               {busy === 'sync'
