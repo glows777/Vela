@@ -6,7 +6,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
   HERDR_PINNED_LABEL,
   HERDR_TITLE_LABEL,
@@ -500,9 +500,10 @@ export function resolveProjectThreadWakeTrustPolicy(input: {
   }
   const effectiveWorkspaceDir =
     input.workspaceDir?.trim() || join(input.projectDir, 'workspace')
+  const normalizedWakeCwd = resolve(input.wakeCwd)
   if (
-    input.wakeCwd === input.projectDir ||
-    input.wakeCwd === effectiveWorkspaceDir
+    normalizedWakeCwd === resolve(input.projectDir) ||
+    normalizedWakeCwd === resolve(effectiveWorkspaceDir)
   ) {
     return {
       kind: 'vela_owned_project_dir',

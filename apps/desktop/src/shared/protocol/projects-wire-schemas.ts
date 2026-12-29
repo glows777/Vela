@@ -109,6 +109,7 @@ export const ProjectThreadRefSchema = z
   .object({
     id: z.string(),
     title: z.string(),
+    rootMessageId: z.string().optional(),
     terminalAddress: z.string(),
     machine: z.string().nullable(),
     engine: ProjectEngineIdWireSchema,

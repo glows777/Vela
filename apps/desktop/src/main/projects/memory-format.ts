@@ -86,6 +86,55 @@ export function computeMemoryVersion(rawUtf8: string): string {
     .slice(0, 12)
 }
 
+/**
+ * Patches ONLY `lastReadAt` in place inside opening YAML frontmatter while keeping
+ * every other frontmatter field, quoting style, and body verbatim so OCC
+ * `computeMemoryVersion` stays invariant and <= 4 KB topic files never overflow.
+ */
+export function patchMemoryFrontmatterReadAt(
+  rawUtf8: string,
+  lastReadAt: number,
+): { updatedRaw: string; modified: boolean } {
+  const bom = rawUtf8.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const withoutBom = bom ? rawUtf8.slice(1) : rawUtf8
+  const eol = withoutBom.includes('\r\n') ? '\r\n' : '\n'
+  const normalized = normalizeMemoryRaw(withoutBom)
+  if (!normalized.startsWith('---\n')) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  const closeIdx = normalized.indexOf('\n---', 3)
+  if (closeIdx === -1) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  const afterMarker = normalized.slice(closeIdx + 4)
+  if (afterMarker.length > 0 && !afterMarker.startsWith('\n')) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  const headerLines = normalized.slice(4, closeIdx).split('\n')
+  const readAtLine = `lastReadAt: ${lastReadAt}`
+  const existingIdx = headerLines.findIndex((line) =>
+    /^\s*lastReadAt\s*:/.test(line),
+  )
+  const nextHeaderLines =
+    existingIdx >= 0
+      ? headerLines.map((line, idx) =>
+          idx === existingIdx ? readAtLine : line,
+        )
+      : [...headerLines, readAtLine]
+  const nextNormalized = `---\n${nextHeaderLines.join('\n')}\n---${afterMarker}`
+  const candidate = `${bom}${eol === '\r\n' ? nextNormalized.replaceAll('\n', '\r\n') : nextNormalized}`
+
+  const origBytes = Buffer.byteLength(rawUtf8, 'utf8')
+  const nextBytes = Buffer.byteLength(candidate, 'utf8')
+  if (
+    origBytes <= PROJECT_MEMORY_MAX_TOPIC_BYTES &&
+    nextBytes > PROJECT_MEMORY_MAX_TOPIC_BYTES
+  ) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  return { updatedRaw: candidate, modified: candidate !== rawUtf8 }
+}
+
 /** Extracts a concise preview (<= `maxChars`, default 240) from raw memory Markdown. */
 export function buildMemoryPreview(
   rawUtf8: string,
@@ -603,7 +652,10 @@ export async function buildMemoryLintReports(params: {
 
   const indexIssues: ProjectMemoryLintIssue[] = []
   if (indexRaw !== null) {
-    const indexLineCount = indexRaw.trimEnd().split('\n').length
+    const normalizedIdx = normalizeMemoryRaw(indexRaw)
+    const indexLineCount = (
+      normalizedIdx.endsWith('\n') ? normalizedIdx.slice(0, -1) : normalizedIdx
+    ).split('\n').length
     if (indexLineCount > PROJECT_MEMORY_MAX_INDEX_LINES) {
       indexIssues.push({
         kind: 'oversized_index',

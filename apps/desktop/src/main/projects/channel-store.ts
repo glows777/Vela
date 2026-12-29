@@ -570,6 +570,7 @@ export class ProjectChannelStore {
       }
     }
 
+    const activeFiles = new Set<string>([layout.channelMessagesFile])
     const recentThreadCounts: Record<string, number> = {}
     for (const threadId of await this.listThreadLogIds(layout)) {
       const filePath = resolveContainedPath(
@@ -577,6 +578,7 @@ export class ProjectChannelStore {
         threadId,
         'messages.jsonl',
       )
+      activeFiles.add(filePath)
       const summary = await this.readCachedLogSummary(layout, filePath)
       if (!summary) continue
       if (
@@ -592,6 +594,19 @@ export class ProjectChannelStore {
         if (ts >= cutoff) recentCount++
       }
       if (recentCount > 0) recentThreadCounts[threadId] = recentCount
+    }
+
+    const trackedKeys = this.cacheKeysBySlug.get(layout.slug)
+    if (trackedKeys) {
+      for (const key of [...trackedKeys]) {
+        if (!activeFiles.has(key)) {
+          this.logSummaryCache.delete(key)
+          trackedKeys.delete(key)
+        }
+      }
+      if (trackedKeys.size === 0) {
+        this.cacheKeysBySlug.delete(layout.slug)
+      }
     }
 
     return {

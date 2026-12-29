@@ -157,6 +157,7 @@ export async function readDirectoryMarkdownFiles(params: {
   includeIndex: boolean
   skipFilenames?: ReadonlySet<string>
 }): Promise<Array<{ filename: string; filePath: string; raw: string }>> {
+  assertContainedPath(params.rootBoundary, params.dirPath, { allowEqual: true })
   const dirEntries = await readdir(params.dirPath, {
     withFileTypes: true,
   }).catch((error: unknown) => {

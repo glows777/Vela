@@ -383,6 +383,29 @@ describe('projects paths and isolation', () => {
       kind: 'vela_owned_project_dir',
       projectsRoot: layout.projectsRoot,
     })
+    // Trailing slashes normalize lexically (P2 hardening)
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        wakeCwd: `${layout.workspaceDir}/`,
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toEqual({
+      kind: 'vela_owned_project_dir',
+      projectsRoot: layout.projectsRoot,
+    })
+    expect(
+      resolveProjectThreadWakeTrustPolicy({
+        wakeCwd: `${layout.projectDir}/`,
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: layout.projectsRoot,
+      }),
+    ).toEqual({
+      kind: 'vela_owned_project_dir',
+      projectsRoot: layout.projectsRoot,
+    })
 
     // Worktree inherits trust from parent repo
     expect(

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -25,6 +25,8 @@ import {
   type ProjectMemoryReadResult,
   type ProjectMemoryVirtualEntry,
 } from '../../src/shared/projects.ts'
+import { PROJECTS_RESOURCE_MODELS } from '../../src/shared/protocol/projects-wire-resources.ts'
+import { ProjectThreadRefSchema } from '../../src/shared/protocol/projects-wire-schemas.ts'
 
 const scratchDirs: string[] = []
 
@@ -91,6 +93,76 @@ describe('ProjectMemoryService OCC 2.0 (virtual paths)', () => {
 
     const after = await memory.vRead(proj.slug, vPath)
     expect(after?.version).toBe(before!.version)
+
+    // Regression (P1 #1): canonical v3 vWrite notes (no type/lastWriteAt/lastReadAt) keep
+    // identical OCC version after readFile/get touchReadAt, and an exact 4,096-byte vWrite
+    // note is never inflated past 4 KB by touchReadAt
+    const v3Note = await memory.vWrite(proj.slug, {
+      path: '/channel_private/auth.md',
+      content: topicDoc('Auth', 'Read for auth tokens', 'Use Bearer tokens.'),
+      ifVersion: 'new',
+    })
+    const touchedV3 = await memory.readFile(
+      { layer: 'project', slug: proj.slug },
+      'auth.md',
+      { touchReadAt: true },
+    )
+    expect(touchedV3?.entry?.lastReadAt).toBeGreaterThan(0)
+    await memory.get({ layer: 'project', slug: proj.slug }, 'auth.md', {
+      touchReadAt: true,
+    })
+    const v3AfterTouch = await memory.vRead(
+      proj.slug,
+      '/channel_private/auth.md',
+    )
+    expect(v3AfterTouch?.version).toBe(v3Note.version)
+    const v3Replaced = await memory.vStrReplace(proj.slug, {
+      path: '/channel_private/auth.md',
+      oldStr: 'Use Bearer tokens.',
+      newStr: 'Use scoped Bearer tokens.',
+      ifVersion: v3Note.version,
+    })
+    expect(v3Replaced.content).toContain('Use scoped Bearer tokens.')
+
+    const exactHeader = topicDoc('Exact4K', 'Exact 4096-byte note', '')
+    const exactBodyLen =
+      PROJECT_MEMORY_MAX_TOPIC_BYTES - Buffer.byteLength(exactHeader, 'utf8')
+    const exactDoc = topicDoc(
+      'Exact4K',
+      'Exact 4096-byte note',
+      `KEEP${'x'.repeat(exactBodyLen - 4)}`,
+    )
+    expect(Buffer.byteLength(exactDoc, 'utf8')).toBe(
+      PROJECT_MEMORY_MAX_TOPIC_BYTES,
+    )
+    const exactWritten = await memory.vWrite(proj.slug, {
+      path: '/channel_private/exact4k.md',
+      content: exactDoc,
+      ifVersion: 'new',
+    })
+    const exactTouched = await memory.readFile(
+      { layer: 'project', slug: proj.slug },
+      'exact4k.md',
+      { touchReadAt: true },
+    )
+    expect(exactTouched?.sizeBytes).toBe(PROJECT_MEMORY_MAX_TOPIC_BYTES)
+    expect(exactTouched?.entry?.lastReadAt).toBeGreaterThan(0)
+    const exactAfterTouch = await memory.vRead(
+      proj.slug,
+      '/channel_private/exact4k.md',
+    )
+    expect(exactAfterTouch?.sizeBytes).toBe(PROJECT_MEMORY_MAX_TOPIC_BYTES)
+    expect(exactAfterTouch?.version).toBe(exactWritten.version)
+    expect(
+      (await memory.lint(proj.slug)).filter((r) => r.filename === 'exact4k.md'),
+    ).toEqual([])
+    const exactEdited = await memory.vStrReplace(proj.slug, {
+      path: '/channel_private/exact4k.md',
+      oldStr: 'KEEP',
+      newStr: 'DONE',
+      ifVersion: exactWritten.version,
+    })
+    expect(exactEdited.sizeBytes).toBe(PROJECT_MEMORY_MAX_TOPIC_BYTES)
   })
 
   test('supports all 6 virtual-path operations, OCC conflict merge-retry, and MEMORY.md maintenance', async () => {
@@ -298,6 +370,18 @@ describe('ProjectMemoryService OCC 2.0 (virtual paths)', () => {
     })
     const layout = store.layoutFor(proj.slug)
 
+    // Empty instructions.md is omitted from vList AND returns null on vRead (P2 parity)
+    expect(
+      await memory.vRead(proj.slug, '/channel_private/managed/instructions.md'),
+    ).toBeNull()
+    expect(
+      (
+        await memory.vList(proj.slug, {
+          pathPrefix: '/channel_private/managed/',
+        })
+      ).entries,
+    ).toEqual([])
+
     // Populate instructions.md (projected to /channel_private/managed/instructions.md)
     // and a physical file in memory/managed/policy.md
     await store.writeInstructions(
@@ -428,6 +512,22 @@ describe('ProjectMemoryService OCC 2.0 (virtual paths)', () => {
     await expect(
       memory.vRead(proj.slug, `/account/${acct.filename}`),
     ).rejects.toThrow(/Account memory is disabled/i)
+
+    // Regression (P1 #4): symlinked memory root directory fails closed on vList even if empty
+    const emptyExternal = mkdtempSync(join(tmpdir(), 'vela-mem-empty-ext-'))
+    scratchDirs.push(emptyExternal)
+    await store.updateProject(proj.slug, { useAccountMemory: true })
+    rmSync(store.root.accountMemoryDir, { recursive: true, force: true })
+    symlinkSync(emptyExternal, store.root.accountMemoryDir)
+    await expect(
+      memory.vList(proj.slug, { pathPrefix: '/account/' }),
+    ).rejects.toThrow(/symlink/i)
+
+    rmSync(layout.managedMemoryDir, { recursive: true, force: true })
+    symlinkSync(emptyExternal, layout.managedMemoryDir)
+    await expect(
+      memory.vList(proj.slug, { pathPrefix: '/channel_private/managed/' }),
+    ).rejects.toThrow(/symbolic link/i)
   })
 
   test('enforces 4 KB UTF-8 byte cap, <= 80-char description, MEMORY.md 200-line cap, and oversized_note lint', async () => {
@@ -527,7 +627,17 @@ describe('ProjectMemoryService OCC 2.0 (virtual paths)', () => {
       }),
     ).rejects.toThrow(/200 lines/i)
 
-    // Legacy UI save > 4,096 bytes stays compatible and triggers `oversized_note` in lint()
+    // Regression (P1 #3): trailing blank newlines cannot bypass the 200-line cap
+    await expect(
+      memory.vWrite(proj.slug, {
+        path: `/channel_private/${PROJECT_MEMORY_INDEX_FILE}`,
+        content: `# Memory Index\n${'\n'.repeat(300)}`,
+        ifVersion: writtenIdx.version,
+      }),
+    ).rejects.toThrow(/200 lines/i)
+
+    // Legacy UI save > 4,096 bytes stays compatible, triggers `oversized_note` in lint(),
+    // and validates cleanly against wire protocol Zod schemas (P1 #2)
     const legacyLarge = await memory.save(
       { layer: 'project', slug: proj.slug },
       {
@@ -543,5 +653,23 @@ describe('ProjectMemoryService OCC 2.0 (virtual paths)', () => {
     expect(largeReport!.issues.some((i) => i.kind === 'oversized_note')).toBe(
       true,
     )
+    expect(
+      PROJECTS_RESOURCE_MODELS.ProjectMemoryLintReport.safeParse(largeReport)
+        .success,
+    ).toBe(true)
+    expect(
+      ProjectThreadRefSchema.safeParse({
+        id: 'thr_1',
+        title: 'Wire parity',
+        rootMessageId: 'msg_root01',
+        terminalAddress: 't1',
+        machine: null,
+        engine: 'claude',
+        status: 'working',
+        pinned: false,
+        createdAt: 1,
+        updatedAt: 1,
+      }).success,
+    ).toBe(true)
   })
 })

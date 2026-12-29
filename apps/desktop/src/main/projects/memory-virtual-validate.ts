@@ -236,7 +236,9 @@ export function validateVirtualMemoryContent(
         `${PROJECT_MEMORY_INDEX_FILE} exceeds maximum size of ${MEMORY_MAX_READ_BYTES} bytes (got ${byteLength}).`,
       )
     }
-    const lineCount = normalized.trimEnd().split('\n').length
+    const lineCount = (
+      normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized
+    ).split('\n').length
     if (lineCount > PROJECT_MEMORY_MAX_INDEX_LINES) {
       throw new Error(
         `${PROJECT_MEMORY_INDEX_FILE} exceeds maximum length of ${PROJECT_MEMORY_MAX_INDEX_LINES} lines (got ${lineCount}).`,

@@ -113,7 +113,7 @@ async function readManagedInstructions(
     rootBoundary: layout.memoryDir,
     maxBytes: MEMORY_MAX_READ_BYTES,
   })
-  return physical ?? projected
+  return physical
 }
 
 function makeVirtualEntry(input: {

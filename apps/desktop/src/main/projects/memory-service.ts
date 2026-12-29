@@ -39,6 +39,7 @@ import {
   MAX_MEMORY_INDEX_ENTRIES,
   memorySlug,
   parseMemoryFrontmatter,
+  patchMemoryFrontmatterReadAt,
   serializeMemoryEntry,
   sortMemoryEntries,
   truncateMemoryIndex,
@@ -411,27 +412,22 @@ export class ProjectMemoryService {
         maxBytes: MEMORY_MAX_READ_BYTES,
       })
       if (currentRaw === null) return null
-      const parsed = parseMemoryFrontmatter(currentRaw)
+      const defaultType: ProjectMemoryType =
+        loc.layer === 'account' ? 'user' : 'project'
+      const parsed = parseMemoryFrontmatter(currentRaw, { defaultType })
       if (!parsed.ok) {
         throw new Error(`Malformed memory file ${filePath}: ${parsed.error}`)
       }
       const now = Math.max(Date.now(), (parsed.entry.lastReadAt ?? 0) + 1)
-      const updatedRaw = serializeMemoryEntry({
-        name: parsed.entry.name,
-        description: parsed.entry.description,
-        type: parsed.entry.type,
-        content: parsed.entry.content,
-        lastWriteAt: parsed.entry.lastWriteAt ?? now,
-        lastReadAt: now,
-        sourceThreadId: parsed.entry.sourceThreadId,
-        sources: parsed.entry.sources,
-      })
-      await writeFileAtomic(filePath, updatedRaw, {
-        rootBoundary: loc.memoryDir,
-        mode: PRIVATE_FILE_MODE,
-      })
+      const patched = patchMemoryFrontmatterReadAt(currentRaw, now)
+      if (patched.modified) {
+        await writeFileAtomic(filePath, patched.updatedRaw, {
+          rootBoundary: loc.memoryDir,
+          mode: PRIVATE_FILE_MODE,
+        })
+      }
       return {
-        rawContent: updatedRaw,
+        rawContent: patched.updatedRaw,
         entry: {
           ...parsed.entry,
           lastReadAt: now,
@@ -468,7 +464,9 @@ export class ProjectMemoryService {
       maxBytes: MEMORY_MAX_READ_BYTES,
     })
     if (raw === null) return null
-    const parsed = parseMemoryFrontmatter(raw)
+    const parsed = parseMemoryFrontmatter(raw, {
+      defaultType: loc.layer === 'account' ? 'user' : 'project',
+    })
     if (!parsed.ok) {
       throw new Error(`Malformed memory file ${filePath}: ${parsed.error}`)
     }
@@ -573,7 +571,9 @@ export class ProjectMemoryService {
       }
     }
 
-    const parsed = parseMemoryFrontmatter(rawContent)
+    const parsed = parseMemoryFrontmatter(rawContent, {
+      defaultType: loc.layer === 'account' ? 'user' : 'project',
+    })
     if (!parsed.ok) {
       return {
         filename: safeFilename,
