@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
+import { AGY_HOST_CONTEXT_PLUGIN_VERSION } from '../src/main/herdr/adapters/agy/host-context-hook.ts'
 import type { SettingsState } from '../src/shared/bridge.ts'
 import { FINAL_PLUMBING_DENYLIST } from './fixtures/artifacts-final-samples.ts'
 import {
@@ -488,7 +489,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
       'utf8',
     ),
   ) as { version: string }
-  expect(agyManifest.version).toBe('1.5.0')
+  expect(agyManifest.version).toBe(AGY_HOST_CONTEXT_PLUGIN_VERSION)
   expect(
     readFileSync(
       join(fakeHome, '.claude', 'skills', 'intelligent-ui', 'SKILL.md'),

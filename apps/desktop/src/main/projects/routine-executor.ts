@@ -108,8 +108,8 @@ function waitForRoutineCompletion(options: {
   routineName: string
   reusedMain: boolean
   initialTerminal?: HerdrTerminal
-  baselineTurn: number
-  baselineStatusMs: number | null
+  getBaselineTurn: () => number
+  getBaselineStatusMs: () => number | null
   timeoutMs: number
   isDisposed: () => boolean
   activeAborts: Set<() => void>
@@ -135,8 +135,8 @@ function waitForRoutineCompletion(options: {
     routineName,
     reusedMain,
     initialTerminal,
-    baselineTurn,
-    baselineStatusMs,
+    getBaselineTurn,
+    getBaselineStatusMs,
     timeoutMs,
     isDisposed,
     activeAborts,
@@ -252,9 +252,9 @@ function waitForRoutineCompletion(options: {
       }
       sawTerminal = true
 
-      const turnAdvanced = term.turn > baselineTurn
+      const turnAdvanced = term.turn > getBaselineTurn()
       const statusAdvanced =
-        term.status_ms !== null && term.status_ms !== baselineStatusMs
+        term.status_ms !== null && term.status_ms !== getBaselineStatusMs()
       const st = term.status?.state
       // Only real work or turn progression marks the routine active; a startup
       // `idle` TUI-ready ping or idle heartbeat refreshing `status_ms` must not
@@ -385,6 +385,8 @@ export function createDesktopRoutineExecutor(deps: {
       }
     }
 
+    let sendDispatched = false
+    let dispatchTranscriptRefresh: Promise<void> | null = null
     const routineWake = await runtime.dispatchRoutineWake({
       projectSlug: ctx.project.slug,
       target,
@@ -394,6 +396,27 @@ export function createDesktopRoutineExecutor(deps: {
       ...(target === 'main' && ctx.routine.engine
         ? { engineOverride: ctx.routine.engine }
         : {}),
+      onBeforeSend: (addr) => {
+        terminalAddress = addr
+        const liveTerm = herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === addr)
+        if (liveTerm) {
+          baselineTurn = liveTerm.turn
+          baselineStatusMs = liveTerm.status_ms ?? null
+        }
+        if (reusedMain) {
+          dispatchTranscriptRefresh = herdrRuntime.transcriptService
+            .getTranscript(addr, false, false)
+            .then((latest) => {
+              if (!latest) return
+              baselineMsgCount = latest.messages.length
+              baselineAssistantId = lastAssistantMessageId(latest.messages)
+            })
+            .catch(() => {})
+        }
+        sendDispatched = true
+      },
     })
     terminalAddress = routineWake.getTerminalAddress() ?? terminalAddress
 
@@ -427,12 +450,12 @@ export function createDesktopRoutineExecutor(deps: {
         herdrRuntime,
         getTerminalAddress: () =>
           routineWake.getTerminalAddress() ?? terminalAddress,
-        isWakeDispatched: () => routineWake.getWakeId() !== null,
+        isWakeDispatched: () => sendDispatched,
         routineName: ctx.routine.name,
         reusedMain,
         initialTerminal,
-        baselineTurn,
-        baselineStatusMs,
+        getBaselineTurn: () => baselineTurn,
+        getBaselineStatusMs: () => baselineStatusMs,
         timeoutMs,
         isDisposed,
         activeAborts,
@@ -486,6 +509,7 @@ export function createDesktopRoutineExecutor(deps: {
       }
     }
 
+    await dispatchTranscriptRefresh
     const finalTerminal = completion.terminal
     const transcript = resolvedTerminalAddress
       ? await herdrRuntime.transcriptService

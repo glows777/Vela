@@ -909,6 +909,115 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
     expect(quietRes.status).toBe('no_output')
     expect(quietRes.silent).toBe(true)
     expect(quietRes.output).toBeUndefined()
+
+    // Codex P1 + P2 regressions:
+    // 1) Queued Main routine refreshes baselines at dispatch so a preceding turn's `done`
+    //    status never resolves the routine early.
+    // 2) Two queued Main routines run in separate turns and settle independently without hanging.
+    const routineB = (await wiring.dispatchLocalRequest({
+      method: 'routines',
+      action: 'upsert',
+      projectSlug: proj.slug,
+      routine: {
+        name: 'Billing Audit',
+        prompt: 'Inspect billing alerts',
+        enabled: true,
+        target: 'main',
+        trigger: { kind: 'cron', expression: '0 9 * * *' },
+      },
+    })) as { id: string }
+
+    // Start an active human turn on Main
+    await wiring.runtime.sendChannelMessage(proj.slug, 'Preceding human turn')
+    const sendsBeforeDualQueue = core.calls.filter(
+      (c) => c.method === 'terminal.send',
+    ).length
+    let runASettled = false
+    const runAPromise = (
+      wiring.dispatchLocalRequest({
+        method: 'routines',
+        action: 'runNow',
+        projectSlug: proj.slug,
+        routineId: routine.id,
+      }) as Promise<{ status: string; silent: boolean; output?: string }>
+    ).finally(() => {
+      runASettled = true
+    })
+    const runBPromise = wiring.dispatchLocalRequest({
+      method: 'routines',
+      action: 'runNow',
+      projectSlug: proj.slug,
+      routineId: routineB.id,
+    }) as Promise<{ status: string; silent: boolean; output?: string }>
+
+    await Bun.sleep(30)
+    // Preceding human turn finishes with a brand-new `status_ms` and `state: 'done'` BEFORE closing MCP
+    core.latestConnection().sendEvent({
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: launchedMain.terminal.address,
+        data: { status: { state: 'done', app: 'claude' }, status_ms: 99_001 },
+      },
+    })
+    await Bun.sleep(20)
+    expect(runASettled).toBe(false)
+
+    // Close preceding human turn -> ONLY Routine A dispatches first (isolated wake), and MUST NOT resolve early on status_ms=99_001!
+    await callMcpTool(mcpUrl, mainTok, 'no_reply_needed', {
+      reason: 'nothing_to_add',
+    })
+    await waitFor(
+      () =>
+        core.calls.filter((c) => c.method === 'terminal.send').length ===
+        sendsBeforeDualQueue + 1,
+      2_000,
+      'Routine A dispatched alone',
+    )
+    await Bun.sleep(30)
+    expect(runASettled).toBe(false)
+    const sendAText = String(
+      (
+        core.calls.filter((c) => c.method === 'terminal.send').at(-1)
+          ?.params as { text?: string }
+      )?.text ?? '',
+    )
+    expect(sendAText).toContain('Morning Health')
+    expect(sendAText).not.toContain('Billing Audit')
+
+    // Conclude Routine A via MCP -> Routine A settles with its own output, then Routine B dispatches alone!
+    await callMcpTool(mcpUrl, mainTok, 'post_message', {
+      target: 'channel',
+      content: 'Routine A output',
+      last_message: true,
+    })
+    const resA = await runAPromise
+    expect(resA.status).toBe('ok')
+    expect(resA.output).toBe('Routine A output')
+
+    await waitFor(
+      () =>
+        core.calls.filter((c) => c.method === 'terminal.send').length ===
+        sendsBeforeDualQueue + 2,
+      2_000,
+      'Routine B dispatched alone after Routine A',
+    )
+    const sendBText = String(
+      (
+        core.calls.filter((c) => c.method === 'terminal.send').at(-1)
+          ?.params as { text?: string }
+      )?.text ?? '',
+    )
+    expect(sendBText).toContain('Billing Audit')
+    await callMcpTool(mcpUrl, mainTok, 'post_message', {
+      target: 'channel',
+      content: 'Routine B output',
+      last_message: true,
+    })
+    const resB = await runBPromise
+    expect(resB.status).toBe('ok')
+    expect(resB.output).toBe('Routine B output')
   })
 
   test('Concurrency regressions: fast routine MCP response during deliverWake + queued P2P ask immediate rejection on grant revocation or send failure', async () => {

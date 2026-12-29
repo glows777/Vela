@@ -241,6 +241,13 @@ function buildActiveWakeState(
   }
 }
 
+export function takeNextWakeBatch(pending: QueuedWakeItem[]): QueuedWakeItem[] {
+  const firstRoutineIdx = pending.findIndex((it) => it.reason === 'routine')
+  if (firstRoutineIdx < 0 || pending.length <= 1) return pending.splice(0)
+  if (firstRoutineIdx === 0) return pending.splice(0, 1)
+  return pending.splice(0, firstRoutineIdx)
+}
+
 export async function filterDeliverableWakeItems(
   rawItems: readonly QueuedWakeItem[],
 ): Promise<QueuedWakeItem[]> {

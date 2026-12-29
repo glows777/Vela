@@ -51,6 +51,7 @@ import {
   type SessionWakeSlot,
   sessionSlotKey,
   shouldFireFollowUpTimer,
+  takeNextWakeBatch,
   type WakeTimerHandle,
 } from './wake-scheduler-helpers.ts'
 
@@ -417,7 +418,7 @@ export class ProjectWakeScheduler {
         slot.inFlight === null &&
         slot.pending.length > 0
       ) {
-        const rawItems = slot.pending.splice(0)
+        const rawItems = takeNextWakeBatch(slot.pending)
         const items = rawItems.some((it) => it.beforeDeliver)
           ? await filterDeliverableWakeItems(rawItems)
           : rawItems

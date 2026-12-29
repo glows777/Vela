@@ -265,6 +265,7 @@ export class ProjectRoutineWakeCoordinator {
     routineId: string
     prompt: string
     engineOverride?: Partial<ProjectEngineTarget>
+    onBeforeSend?: (terminalAddress: string) => void
   }): Promise<{
     routineRunId: string
     promise: Promise<RoutineWakeOutcome>
@@ -327,6 +328,7 @@ export class ProjectRoutineWakeCoordinator {
           },
           onBeforeSend: (terminalAddress) => {
             waiter.terminalAddress = terminalAddress
+            params.onBeforeSend?.(terminalAddress)
           },
           onDispatched: ({ wakeId, terminalAddress }) => {
             waiter.wakeId = wakeId
@@ -357,61 +359,68 @@ export class ProjectRoutineWakeCoordinator {
     }
   }
 
-  private findMatchingWaiter(
+  private findMatchingWaiters(
     projectSlug: string,
     role: ProjectRole,
     threadId: string,
-  ): ActiveRoutineWaiter | null {
+  ): ActiveRoutineWaiter[] {
     const target: ProjectWakeTarget =
       role === 'main' ? { role: 'coordinator' } : { role: 'thread', threadId }
     const activeWakeId =
       this.deps.wakeScheduler.getInFlightWake(projectSlug, target)?.wakeId ??
       null
-    if (!activeWakeId) return null
+    if (!activeWakeId) return []
+    const matched: ActiveRoutineWaiter[] = []
     for (const waiter of this.waiters.values()) {
       if (waiter.settled || waiter.projectSlug !== projectSlug) continue
       if (waiter.wakeId !== activeWakeId) continue
-      if (role === 'main' && waiter.targetKind === 'main') return waiter
-      if (role === 'thread' && waiter.targetKey === threadId) return waiter
+      if (role === 'main' && waiter.targetKind === 'main') matched.push(waiter)
+      else if (role === 'thread' && waiter.targetKey === threadId)
+        matched.push(waiter)
     }
-    return null
+    return matched
   }
 
   observeMessagePosted(
     claims: ProjectScopedTokenClaims,
     message: ProjectMessage,
   ): void {
-    const waiter = this.findMatchingWaiter(
+    const waiters = this.findMatchingWaiters(
       claims.projectSlug,
       claims.role,
       claims.threadId,
     )
-    if (!waiter) return
-    if (claims.role === 'main' && message.target === 'channel') {
-      waiter.postedMessages.push(message.content)
-      waiter.postedToChannel = true
-    } else if (claims.role === 'thread' && message.target === claims.threadId) {
-      waiter.postedMessages.push(message.content)
+    for (const waiter of waiters) {
+      if (claims.role === 'main' && message.target === 'channel') {
+        waiter.postedMessages.push(message.content)
+        waiter.postedToChannel = true
+      } else if (
+        claims.role === 'thread' &&
+        message.target === claims.threadId
+      ) {
+        waiter.postedMessages.push(message.content)
+      }
     }
   }
 
   observeTurnClosed(event: ProjectMcpTurnCloseEvent): void {
-    const waiter = this.findMatchingWaiter(
+    const waiters = this.findMatchingWaiters(
       event.projectSlug,
       event.role,
       event.threadId,
     )
-    if (!waiter) return
-    waiter.settled = true
-    this.waiters.delete(waiter.routineRunId)
-    waiter.resolve({
-      output: waiter.postedMessages.join('\n\n').trim(),
-      alreadyPostedToChannel: waiter.postedToChannel,
-      viaMcp: true,
-      ...(waiter.terminalAddress
-        ? { terminalAddress: waiter.terminalAddress }
-        : {}),
-    })
+    for (const waiter of waiters) {
+      waiter.settled = true
+      this.waiters.delete(waiter.routineRunId)
+      waiter.resolve({
+        output: waiter.postedMessages.join('\n\n').trim(),
+        alreadyPostedToChannel: waiter.postedToChannel,
+        viaMcp: true,
+        ...(waiter.terminalAddress
+          ? { terminalAddress: waiter.terminalAddress }
+          : {}),
+      })
+    }
   }
 
   dispose(): void {
