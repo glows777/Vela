@@ -5,13 +5,25 @@ import type { ModelInfo, ThinkingLevel } from '../driver/index.ts'
 import { projectTrustRequired } from '../load-config.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { selectTools } from '../shared/tool-selection.ts'
-import { parseProjectArgs } from './project/args.ts'
-import { parseBoundedInt } from './project/args-scan.ts'
-import type { ProjectCommand } from './project/types.ts'
 
-export { PROJECT_HELP } from './project/help.ts'
 export { cliVersion as packageVersion } from './version.ts'
 export { selectTools }
+
+function parseBoundedInt(
+  flag: string,
+  raw: string,
+  min: number,
+  max: number,
+): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`${flag} must be an integer between ${min} and ${max}`)
+  }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${flag} must be an integer between ${min} and ${max}`)
+  }
+  return value
+}
 
 type DaemonSubcommand = 'start' | 'stop' | 'status' | 'run' | 'transfer'
 
@@ -52,8 +64,6 @@ export interface CliArgs {
   daemonHelp?: boolean
   sessions?: SessionsCommand
   sessionsHelp?: boolean
-  project?: ProjectCommand
-  projectHelp?: string
   setup?: boolean
   setupTarget?: 'lark' | 'github' | 'hooks'
   setupRepositories?: string[]
@@ -112,7 +122,7 @@ export interface CliArgs {
 }
 
 export const USAGE =
-  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela project <info | threads | propose | spawn | read | steer | resolve | report | memory | library | message | handoff> [options]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark | hooks [--remove] [--yes] [--dry-run]]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
+  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark | hooks [--remove] [--yes] [--dry-run]]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
 
 export const SESSIONS_HELP = `vela sessions - inspect and manage standalone local Vela sessions
 
@@ -149,7 +159,6 @@ export const HELP = `vela - terminal agent with pi-style extensions
 
 Usage:
   vela [options] [--] [prompt...]
-  vela project <subcommand> [options]
   vela sessions <list | read | delete> [options]
   vela update [--check]          Review this installation or only check for updates
   vela daemon [start | stop | status | run | transfer --confirm]
@@ -169,7 +178,6 @@ GitHub setup:
 
 Modes:
   (default)                     Interactive TUI when stdin and stdout are a terminal
-  project <subcommand>          Control-plane CLI for Vela Projects (info, threads, memory, library, message...)
   sessions <list|read|delete>   Inspect or delete standalone local Vela sessions
   daemon [start|stop|status]    Manage the local single-writer background daemon
   setup                         Configure a model provider interactively
@@ -434,14 +442,10 @@ export function parseArgs(argv: string[]): CliArgs {
     parseSessionsArgs(argv.slice(sessionsStart + 1), args)
     return args
   }
-  const projectStart = subcommandStart(argv, 'project')
-  if (projectStart !== -1) {
-    if (projectStart === 2) args.agentDir = argv[1]
-    const parsed = parseProjectArgs(argv.slice(projectStart + 1))
-    if (parsed.agentDir !== undefined) args.agentDir = parsed.agentDir
-    if (parsed.help !== undefined) args.projectHelp = parsed.help
-    else args.project = parsed.command
-    return args
+  if (subcommandStart(argv, 'project') !== -1) {
+    throw new RetiredCommandError(
+      '`vela project` was retired: Desktop Projects v3 exposes project tools natively via the per-session `vela-project` MCP server.',
+    )
   }
   if (argv[0] === 'setup' && argv[1] === 'hooks') {
     args.setup = true

@@ -11,9 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { parseProjectArgs } from '../../../../packages/vela/src/cli/project/args.ts'
-import { runProjectCommand } from '../../../../packages/vela/src/cli/project/command.ts'
+import { join } from 'node:path'
 import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import type { HerdrIpcSender } from '../../src/main/herdr/attach-registry.ts'
 import { createHerdrRuntime } from '../../src/main/herdr/runtime.ts'
@@ -23,6 +21,7 @@ import {
 } from '../../src/main/projects/desktop-wiring.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { createSupersededTerminalDetacher } from '../../src/main/projects/rpc-auth-reconcile.ts'
+import { sendProjectsSocketRequest } from '../../src/main/projects/rpc-server.ts'
 import type { ProjectRuntimeEvent } from '../../src/main/projects/runtime.ts'
 import type {
   HerdrReconnectDisconnectedResult,
@@ -44,11 +43,6 @@ import {
   makeTerminalRecord,
   waitFor,
 } from '../herdr-fake-core.ts'
-
-const VELA_CLI_ENTRY = resolve(
-  import.meta.dir,
-  '../../../../packages/vela/src/cli/main.ts',
-)
 
 const scratchDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
@@ -138,34 +132,23 @@ async function execProjectCli(
   agentDir: string,
   env: Record<string, string | undefined>,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const out: string[] = []
-  const err: string[] = []
-  let command: ReturnType<typeof parseProjectArgs>['command']
-  try {
-    command = parseProjectArgs(argv).command
-  } catch (error) {
-    return {
-      exitCode: 2,
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-    }
+  const token = env.VELA_PROJECT_TOKEN?.trim()
+  if (!token) {
+    return { exitCode: 3, stdout: '', stderr: 'Missing VELA_PROJECT_TOKEN' }
   }
-  if (!command) {
-    return { exitCode: 0, stdout: '', stderr: '' }
-  }
-  const exitCode = await runProjectCommand({
-    command,
-    agentDir,
-    cwd: agentDir,
-    hostEnv: env,
-    writeOut: (chunk) => {
-      out.push(chunk)
-    },
-    writeErr: (chunk) => {
-      err.push(chunk)
-    },
+  const socketPath =
+    env.VELA_PROJECT_SOCK?.trim() || join(agentDir, 'projects.sock')
+  const method = argv[0] === 'handoff' ? 'handoff' : 'info'
+  const res = await sendProjectsSocketRequest({
+    socketPath,
+    token,
+    request: { method },
   })
-  return { exitCode, stdout: out.join(''), stderr: err.join('') }
+  if (res.ok) {
+    return { exitCode: 0, stdout: JSON.stringify(res.data), stderr: '' }
+  }
+  const exitCode = res.status === 401 ? 3 : res.status === 403 ? 4 : 1
+  return { exitCode, stdout: '', stderr: res.error.message }
 }
 
 function createFakeReplacementFixture() {
@@ -1456,7 +1439,7 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     expect(detacher.isPendingSuperseded(remoteOld)).toBe(false)
   })
 
-  test('live real isolated herdr-core (hc) + real vela project CLI subprocess: finished Main resume + Desktop controller restart preserves working VELA_PROJECT_TOKEN inside live PTY (leaks=0)', async () => {
+  test('live real isolated herdr-core (hc) + real Projects RPC socket probe: finished Main resume + Desktop controller restart preserves working VELA_PROJECT_TOKEN inside live PTY (leaks=0)', async () => {
     const scratch = makeTempDir('vpt-live-state-')
     const agentDir = join(scratch, 'a')
     const userDataDir = join(scratch, 'ud')
@@ -1489,35 +1472,53 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     writeFileSync(
       liveClaudeBin,
       `#!${process.execPath}
-import { spawnSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
+import { join } from 'node:path'
 const args = process.argv.slice(2)
 const mode = args.includes('--resume') ? 'resumed' : 'initial'
-const runProbe = (tag) => {
-  const res = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(VELA_CLI_ENTRY)}, 'project', 'info', '--json'], {
-    env: { ...process.env, VELA_AGENT_DIR: ${JSON.stringify(agentDir)} },
-    encoding: 'utf8',
+const runProbe = async (tag) => {
+  const token = (process.env.VELA_PROJECT_TOKEN || '').trim()
+  if (!token) {
+    appendFileSync(${JSON.stringify(probeOutFile)}, JSON.stringify({
+      tag, argv: args, status: 3, stdout: '', stderr: 'Missing VELA_PROJECT_TOKEN',
+    }) + '\\n')
+    return
+  }
+  const sock = (process.env.VELA_PROJECT_SOCK || '').trim() || join(${JSON.stringify(agentDir)}, 'projects.sock')
+  const res = await new Promise((resolve) => {
+    const conn = createConnection(sock)
+    let buf = ''
+    conn.on('connect', () => {
+      conn.write(JSON.stringify({ id: 'p1', token, request: { method: 'info' } }) + '\\n')
+    })
+    conn.on('data', (chunk) => {
+      buf += chunk.toString('utf8')
+      const nl = buf.indexOf('\\n')
+      if (nl !== -1) {
+        const line = buf.slice(0, nl)
+        conn.end()
+        try {
+          const parsed = JSON.parse(line)
+          resolve(parsed.ok ? { status: 0, stdout: JSON.stringify(parsed.data), stderr: '' } : { status: parsed.status === 401 ? 3 : 1, stdout: '', stderr: parsed.error?.message || 'rpc error' })
+        } catch (e) {
+          resolve({ status: 1, stdout: '', stderr: String(e) })
+        }
+      }
+    })
+    conn.on('error', (err) => resolve({ status: 1, stdout: '', stderr: String(err) }))
   })
-  appendFileSync(${JSON.stringify(probeOutFile)}, JSON.stringify({
-    tag,
-    argv: args,
-    status: res.status,
-    stdout: (res.stdout || '').trim(),
-    stderr: (res.stderr || '').trim(),
-  }) + '\\n')
+  appendFileSync(${JSON.stringify(probeOutFile)}, JSON.stringify({ tag, argv: args, ...res }) + '\\n')
 }
-runProbe(mode + ':boot')
-if (mode === 'initial') {
-  process.exit(0)
-}
+await runProbe(mode + ':boot')
+if (mode === 'initial') process.exit(0)
 process.stdout.write('\\x1b]7501;state=idle:app=claude-code\\x1b\\\\ready> ')
 process.stdin.setEncoding('utf8')
 let inputBuf = ''
 process.stdin.on('data', (chunk) => {
   inputBuf += chunk
   if (inputBuf.includes('PROBE_AFTER_RESTART')) {
-    runProbe('resumed:after_restart')
-    process.exit(0)
+    void runProbe('resumed:after_restart').then(() => process.exit(0))
   }
 })
 setInterval(() => {}, 5_000)

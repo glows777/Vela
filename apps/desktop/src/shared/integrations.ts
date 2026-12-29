@@ -21,7 +21,7 @@ import type { TerminalAction, TerminalStatus } from './terminal.ts'
 
 export { INTEGRATIONS_REQUEST } from './protocol/methods.ts'
 
-export type ManagedSkillId = 'intelligent-ui' | 'vela-project'
+export type ManagedSkillId = 'intelligent-ui'
 export type IntelligentUiEngineId = 'vela' | 'codex' | 'claude' | 'agy' | 'pi'
 export type IntelligentUiSkillTarget = 'shared' | IntelligentUiEngineId
 export type IntelligentUiSkillAction =
@@ -131,11 +131,7 @@ export type ManagedInternalScriptItem = {
   sizeBytes: number | null
 }
 
-type IntegrationBadgeCategory =
-  | 'intelligent-ui'
-  | 'vela-project'
-  | 'hooks'
-  | 'open-artifacts'
+type IntegrationBadgeCategory = 'intelligent-ui' | 'hooks' | 'open-artifacts'
 
 export type IntegrationsBadgeItem = {
   id: string
@@ -151,7 +147,6 @@ export type IntegrationsBadgeSummary = {
 
 export type IntegrationsSnapshot = {
   intelligentUi: IntelligentUiSkillSnapshot
-  velaProject: IntelligentUiSkillSnapshot
   hooks: DesktopEngineHooksSnapshot
   openArtifacts: OpenArtifactsAgentIntegrationsSnapshot
   cliLauncher: TerminalStatus | null

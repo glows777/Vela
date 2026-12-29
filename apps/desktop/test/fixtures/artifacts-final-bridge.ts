@@ -377,7 +377,6 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     }
     return {
       intelligentUi: makeAbsentSkill('intelligent-ui', '0123456789abcdef'),
-      velaProject: makeAbsentSkill('vela-project', 'fedcba9876543210'),
       hooks: {
         agy: {
           state: 'absent' as const,

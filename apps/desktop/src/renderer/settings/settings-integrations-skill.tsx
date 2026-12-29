@@ -80,21 +80,13 @@ export function formatUpdateItemLabel(
 ): string {
   const sep = entry.id.indexOf(':')
   const suffix = sep >= 0 ? entry.id.slice(sep + 1) : entry.id
-  if (
-    entry.category === 'intelligent-ui' ||
-    entry.category === 'vela-project'
-  ) {
-    const skillSnapshot =
-      entry.category === 'vela-project'
-        ? snapshot.velaProject
-        : snapshot.intelligentUi
+  if (entry.category === 'intelligent-ui') {
     if (suffix === 'shared') {
-      return entry.category === 'vela-project'
-        ? t('settings.integrations.projectSkill.sharedLabel')
-        : t('settings.integrations.skill.sharedTitle')
+      return t('settings.integrations.skill.sharedTitle')
     }
     return (
-      skillSnapshot.engines.find((item) => item.id === suffix)?.title ?? suffix
+      snapshot.intelligentUi.engines.find((item) => item.id === suffix)
+        ?.title ?? suffix
     )
   }
   if (entry.category === 'hooks') {
@@ -344,16 +336,9 @@ export function ManagedSkillSection({
   ) => void
   t: TranslateFn
 }) {
-  const isProjectSkill = skillId === 'vela-project'
-  const groupTitle = isProjectSkill
-    ? t('settings.integrations.projectSkill.group')
-    : t('settings.integrations.skill.group')
-  const groupDesc = isProjectSkill
-    ? t('settings.integrations.projectSkill.desc')
-    : t('settings.integrations.skill.desc')
-  const unavailableText = isProjectSkill
-    ? t('settings.integrations.projectSkill.unavailable')
-    : t('settings.integrations.skill.unavailable')
+  const groupTitle = t('settings.integrations.skill.group')
+  const groupDesc = t('settings.integrations.skill.desc')
+  const unavailableText = t('settings.integrations.skill.unavailable')
   const sharedBadge = describeSkillBadge(snapshot.shared.state, t)
   const sharedReason =
     describeSkillReason(snapshot.shared.reasonCode, skillId, t) ??
@@ -367,9 +352,6 @@ export function ManagedSkillSection({
         data-integrations-skill={skillId}
         data-integrations-intelligent-ui={
           skillId === 'intelligent-ui' ? 'true' : undefined
-        }
-        data-integrations-vela-project={
-          skillId === 'vela-project' ? 'true' : undefined
         }
         className={styles.card}
       >

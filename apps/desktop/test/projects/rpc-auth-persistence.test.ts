@@ -13,7 +13,6 @@ import {
 import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runProjectCommand } from '../../../../packages/vela/src/cli/project/command.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { registerProjectsDomain } from '../../src/main/projects/router-domain.ts'
@@ -490,31 +489,19 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
     expect(inst2.runtime.rpcAuth.verifyToken(remoteLiveToken)).not.toBeNull()
     expect(inst2.runtime.rpcAuth.verifyToken(remoteDeadToken)).toBeNull()
 
-    // 4. Real `vela project info` CLI works with persisted VELA_PROJECT_TOKEN after restart!
-    const stdout: string[] = []
-    const stderr: string[] = []
-    const exitCode = await runProjectCommand({
-      command: { subcommand: 'info', json: true },
-      agentDir,
-      hostEnv: {
-        VELA_PROJECT_SOCK: inst2.sockServer.socketPath,
-        VELA_PROJECT_TOKEN: mainToken,
-        VELA_PROJECT_SLUG: 'proj-a',
-        VELA_PROJECT_ROLE: 'main',
-      },
-      writeOut: (chunk) => {
-        stdout.push(chunk)
-      },
-      writeErr: (chunk) => {
-        stderr.push(chunk)
-      },
+    // 4. Scoped Unix-socket RPC `info` works with persisted VELA_PROJECT_TOKEN after restart!
+    const afterRestartInfo = await sendProjectsSocketRequest({
+      socketPath: inst2.sockServer.socketPath,
+      token: mainToken,
+      request: { method: 'info' },
     })
-    expect(stderr.join('')).toBe('')
-    expect(exitCode).toBe(0)
-    const parsedInfo = JSON.parse(stdout.join('')) as {
-      project: { slug: string }
+    expect(afterRestartInfo.ok).toBe(true)
+    if (afterRestartInfo.ok) {
+      const parsedInfo = afterRestartInfo.data as {
+        project: { slug: string }
+      }
+      expect(parsedInfo.project.slug).toBe('proj-a')
     }
-    expect(parsedInfo.project.slug).toBe('proj-a')
 
     // 5. Crash survival (NO runtime.dispose()): spawn worker, kill servers/lock only, restart runtime3
     const crashWorker = await inst2.runtime.spawnThread('proj-a', {

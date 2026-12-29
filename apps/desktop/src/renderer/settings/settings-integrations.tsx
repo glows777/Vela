@@ -1,8 +1,8 @@
 /**
  * `Settings › Integrations` hub: unified inspection and explicit management of
- * local skills (`intelligent-ui`, `vela-project`), host context & external
- * engine hooks, shared artifact agent plugins, the packaged CLI launcher, and
- * read-only Vela-managed internal scripts. Nothing is ever installed automatically.
+ * the local `intelligent-ui` skill, host context & external engine hooks,
+ * shared artifact agent plugins, the packaged CLI launcher, and read-only
+ * Vela-managed internal scripts. Nothing is ever installed automatically.
  */
 
 import { RefreshCw } from 'lucide-react'
@@ -337,24 +337,6 @@ export function SettingsIntegrations({
             onRequestReplace={(target, path, trigger) =>
               setPendingReplace({
                 skillId: 'intelligent-ui',
-                target,
-                path,
-                trigger,
-              })
-            }
-            t={t}
-          />
-          <ManagedSkillSection
-            skillId="vela-project"
-            snapshot={snapshot.velaProject}
-            busyKey={busyKey}
-            anyBusy={anyBusy}
-            onAction={(target, action) =>
-              handleSkillAction('vela-project', target, action)
-            }
-            onRequestReplace={(target, path, trigger) =>
-              setPendingReplace({
-                skillId: 'vela-project',
                 target,
                 path,
                 trigger,

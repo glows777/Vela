@@ -153,7 +153,7 @@ export function hasUnsafeParentChain(
  * Resolves the bundled `examples/skills/<skillId>/SKILL.md` path in packaged
  * `Vela.app` (`<resourcesPath>/examples/...`) or dev checkouts.
  */
-export function resolveBundledManagedSkillPath(
+function resolveBundledManagedSkillPath(
   skillId: ManagedSkillId,
   options?: IntelligentUiSkillFsOptions,
 ): string | null {

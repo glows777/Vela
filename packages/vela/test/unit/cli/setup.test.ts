@@ -108,6 +108,18 @@ test('parseArgs reads pi-style flags and rejects unknown ones', () => {
   expect(parseArgs(['mock', 'serve'])).toMatchObject({
     messages: ['mock', 'serve'],
   })
+  expect(() => parseArgs(['project'])).toThrow(RetiredCommandError)
+  expect(() => parseArgs(['project', 'threads', '--json'])).toThrow(
+    '`vela project` was retired',
+  )
+  expect(() =>
+    parseArgs(['--agent-dir', '/tmp/vela', 'project', 'info']),
+  ).toThrow(RetiredCommandError)
+  expect(parseArgs(['mock', 'project'])).toMatchObject({
+    messages: ['mock', 'project'],
+  })
+  expect(USAGE).not.toContain('vela project')
+  expect(HELP).not.toContain('vela project')
 })
 
 test('the untrusted-project notice names the real vela.db under VELA_DIR', async () => {

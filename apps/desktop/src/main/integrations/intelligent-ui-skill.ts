@@ -1,6 +1,5 @@
 /**
- * Opt-in cross-engine managed skill engine (Decision 2A), shared by
- * `intelligent-ui` and `vela-project`.
+ * Opt-in cross-engine managed skill engine (Decision 2A) for `intelligent-ui`.
  *
  * Uses `~/.agents/skills/<skillId>/` as the canonical shared source (`vela` and
  * `codex` discover `~/.agents/skills` natively) and symlinks `claude`, `agy`,
@@ -37,17 +36,12 @@ import {
   realpathOrNull,
   removeManagedLinksTo,
   resolveBundledIntelligentUiSkillPath,
-  resolveBundledManagedSkillPath,
   resolveEngineSpecs,
   resolveUserHome,
   writeManagedSkillDirAtomic,
 } from './intelligent-ui-skill-fs.ts'
 
-export {
-  INTELLIGENT_UI_SKILL_META_FILE,
-  resolveBundledIntelligentUiSkillPath,
-  resolveBundledManagedSkillPath,
-}
+export { INTELLIGENT_UI_SKILL_META_FILE, resolveBundledIntelligentUiSkillPath }
 
 type IntelligentUiSkillManageResult = {
   ok: boolean
@@ -321,7 +315,7 @@ function inspectEngineSkill(
   )
 }
 
-export function resolveSharedManagedSkillDir(
+function resolveSharedManagedSkillDir(
   skillId: ManagedSkillId,
   options?: IntelligentUiSkillOptions,
 ): string {
@@ -335,8 +329,8 @@ export function resolveSharedIntelligentUiSkillDir(
 }
 
 /**
- * Pure read-only `< 5ms` inspection of a shared Vela skill (`intelligent-ui`
- * or `vela-project`) and all 5 engines (`vela`, `codex`, `claude`, `agy`, `pi`).
+ * Pure read-only `< 5ms` inspection of a shared Vela skill (`intelligent-ui`)
+ * and all 5 engines (`vela`, `codex`, `claude`, `agy`, `pi`).
  */
 export function inspectManagedSkill(
   skillId: ManagedSkillId,
@@ -711,8 +705,8 @@ function handleEngineAction(
 
 /**
  * Installs, updates, explicitly replaces, or removes a Vela-managed skill
- * (`intelligent-ui` or `vela-project`) for either the shared
- * `~/.agents/skills/<skillId>` source or a specific engine.
+ * (`intelligent-ui`) for either the shared `~/.agents/skills/<skillId>` source
+ * or a specific engine.
  */
 export function manageManagedSkill(
   skillId: ManagedSkillId,

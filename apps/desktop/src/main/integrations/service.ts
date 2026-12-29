@@ -2,7 +2,7 @@
  * Electron-free unified orchestrator for Vela Desktop's Local Integrations hub.
  *
  * Aggregates:
- * 1. `intelligent-ui` and `vela-project` cross-engine skill managers (Decision 2A).
+ * 1. `intelligent-ui` cross-engine skill manager (Decision 2A).
  * 2. Engine hooks (`agy` `vela-desktop-host` v1.4.0 + external Claude/Codex Herdr hooks).
  * 3. Open Artifacts 5-engine integrations (delegating to `OpenArtifactsAgentBridge`).
  * 4. Packaged Vela CLI launcher (`~/.local/bin/vela`).
@@ -72,10 +72,7 @@ const EMPTY_OPEN_ARTIFACTS_SNAPSHOT: OpenArtifactsAgentIntegrationsSnapshot = {
 }
 
 const SERIAL_QUEUE_KEY = 'integrations'
-const MANAGED_SKILL_IDS: readonly ManagedSkillId[] = [
-  'intelligent-ui',
-  'vela-project',
-]
+const MANAGED_SKILL_IDS: readonly ManagedSkillId[] = ['intelligent-ui']
 
 export type IntegrationsServiceOptions = {
   home?: string
@@ -85,7 +82,6 @@ export type IntegrationsServiceOptions = {
   resourcesPath?: string
   devSearchFrom?: string
   bundledSkillPath?: string
-  bundledSkillPaths?: Partial<Record<ManagedSkillId, string>>
   appVersion?: string
   claudeSettingsPath?: string
   codexHooksPath?: string
@@ -120,8 +116,7 @@ export class IntegrationsService implements IntegrationsBridge {
 
   private skillOptions(skillId: ManagedSkillId): IntelligentUiSkillOptions {
     const bundledSkillPath =
-      this.options.bundledSkillPaths?.[skillId] ??
-      (skillId === 'intelligent-ui' ? this.options.bundledSkillPath : undefined)
+      skillId === 'intelligent-ui' ? this.options.bundledSkillPath : undefined
     return {
       home: this.homeDir,
       env: this.env,
@@ -168,10 +163,6 @@ export class IntegrationsService implements IntegrationsBridge {
       'intelligent-ui',
       this.skillOptions('intelligent-ui'),
     )
-    const velaProject = inspectManagedSkill(
-      'vela-project',
-      this.skillOptions('vela-project'),
-    )
     const hooks = inspectDesktopEngineHooks(this.hookOptions())
     const openArtifacts =
       preloadedOpenArtifacts ??
@@ -185,13 +176,11 @@ export class IntegrationsService implements IntegrationsBridge {
     })
     const badge = summarizeBadge([
       ...collectManagedSkillBadgeItems('intelligent-ui', intelligentUi),
-      ...collectManagedSkillBadgeItems('vela-project', velaProject),
       ...collectHookBadgeItems(hooks),
       ...collectOpenArtifactsBadgeFromSnapshot(openArtifacts),
     ])
     return {
       intelligentUi,
-      velaProject,
       hooks,
       openArtifacts,
       cliLauncher,
@@ -210,10 +199,6 @@ export class IntegrationsService implements IntegrationsBridge {
       'intelligent-ui',
       this.skillOptions('intelligent-ui'),
     )
-    const velaProject = inspectManagedSkill(
-      'vela-project',
-      this.skillOptions('vela-project'),
-    )
     const hooks = inspectDesktopEngineHooks(this.hookOptions())
     const openArtifactsItems = inspectOpenArtifactsBadgeFast({
       homeDir: this.homeDir,
@@ -224,7 +209,6 @@ export class IntegrationsService implements IntegrationsBridge {
     })
     return summarizeBadge([
       ...collectManagedSkillBadgeItems('intelligent-ui', intelligentUi),
-      ...collectManagedSkillBadgeItems('vela-project', velaProject),
       ...collectHookBadgeItems(hooks),
       ...openArtifactsItems,
     ])
@@ -379,7 +363,7 @@ export class IntegrationsService implements IntegrationsBridge {
       const results: IntegrationsUpdateItemResult[] = []
       const hookOpts = this.hookOptions()
 
-      // 1. Update Vela-managed outdated skills (`intelligent-ui`, `vela-project`)
+      // 1. Update Vela-managed outdated skills (`intelligent-ui`)
       //    — shared first, then only standalone copies (never re-attempting symlinks).
       for (const skillId of MANAGED_SKILL_IDS) {
         this.updateOutdatedSkill(skillId, results)

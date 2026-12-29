@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
 import { INTEGRATIONS_REQUEST } from './methods.ts'
 
-const ManagedSkillIdSchema = z.enum(['intelligent-ui', 'vela-project'], {
+const ManagedSkillIdSchema = z.enum(['intelligent-ui'], {
   error: 'Invalid integrations skill id',
 })
 

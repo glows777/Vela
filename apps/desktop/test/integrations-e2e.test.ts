@@ -94,46 +94,6 @@ function seedOutdatedHostState(home: string) {
     'utf8',
   )
 
-  // 3b. Outdated Vela-managed shared vela-project skill + external unmanaged Pi copy
-  const sharedProjectSkillDir = join(home, '.agents', 'skills', 'vela-project')
-  mkdirSync(sharedProjectSkillDir, { recursive: true })
-  const oldProjectSkillContent =
-    '---\nname: vela-project\ndescription: Old project version\n---\nold project body\n'
-  writeFileSync(
-    join(sharedProjectSkillDir, 'SKILL.md'),
-    oldProjectSkillContent,
-    'utf8',
-  )
-  writeFileSync(
-    join(sharedProjectSkillDir, '.vela-skill-meta.json'),
-    `${JSON.stringify(
-      {
-        managedBy: 'vela-desktop',
-        skill: 'vela-project',
-        sha256: createHash('sha256')
-          .update(oldProjectSkillContent, 'utf8')
-          .digest('hex'),
-        appVersion: '0.14.28',
-      },
-      null,
-      2,
-    )}\n`,
-    'utf8',
-  )
-  const externalPiProjectDir = join(
-    home,
-    '.pi',
-    'agent',
-    'skills',
-    'vela-project',
-  )
-  mkdirSync(externalPiProjectDir, { recursive: true })
-  writeFileSync(
-    join(externalPiProjectDir, 'SKILL.md'),
-    '---\nname: vela-project\ndescription: Custom pi skill\n---\npi custom project\n',
-    'utf8',
-  )
-
   // 4. Empty Claude settings.json so external hook shows clean install diff
   writeFileSync(join(home, '.claude', 'settings.json'), '{}\n', 'utf8')
 
@@ -153,14 +113,12 @@ async function buildIntegrationsHarness(
   home: string,
   userDataDir: string,
 ) {
-  for (const skillId of ['intelligent-ui', 'vela-project'] as const) {
-    const bundledSkillDest = join(outDir, 'examples', 'skills', skillId)
-    mkdirSync(bundledSkillDest, { recursive: true })
-    copyFileSync(
-      resolve(desktop, `../../examples/skills/${skillId}/SKILL.md`),
-      join(bundledSkillDest, 'SKILL.md'),
-    )
-  }
+  const bundledSkillDest = join(outDir, 'examples', 'skills', 'intelligent-ui')
+  mkdirSync(bundledSkillDest, { recursive: true })
+  copyFileSync(
+    resolve(desktop, '../../examples/skills/intelligent-ui/SKILL.md'),
+    join(bundledSkillDest, 'SKILL.md'),
+  )
 
   const mainEntrySrc = join(outDir, 'integrations-main.ts')
   const preloadEntrySrc = join(outDir, 'integrations-preload.ts')
@@ -452,10 +410,10 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   await settingsBtn.waitFor()
   await settingsBtn.locator('[data-settings-integrations-dot="true"]').waitFor()
 
-  // 2. Open Settings -> Integrations nav badge shows "3" (intelligent-ui + vela-project + agy 1.0.0; external copies excluded).
+  // 2. Open Settings -> Integrations nav badge shows "2" (intelligent-ui + agy 1.0.0; external copies excluded).
   await settingsBtn.click()
   const nav = page.getByRole('navigation', { name: 'Settings sections' })
-  await nav.locator('[data-integrations-nav-badge="3"]').waitFor()
+  await nav.locator('[data-integrations-nav-badge="2"]').waitFor()
 
   // 3. General -> Manage in Integrations jump works.
   await page
@@ -502,15 +460,12 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   await claudeHookRow.getByRole('button', { name: 'Remove' }).click()
   await claudeHookRow.locator('[data-hook-state="absent"]').waitFor()
 
-  // 6. Managed-only Update all (3): upgrades agy 1.0.0 -> 1.4.0 and both managed shared skills, leaving external skills untouched.
+  // 6. Managed-only Update all (2): upgrades agy 1.0.0 -> 1.4.0 and managed intelligent-ui skill, leaving external skill untouched.
   const intelligentUiCard = panel.locator(
     '[data-integrations-intelligent-ui="true"]',
   )
-  const velaProjectCard = panel.locator(
-    '[data-integrations-vela-project="true"]',
-  )
   const updateAllBtn = panel.locator('[data-integrations-update-all="true"]')
-  expect(await updateAllBtn.innerText()).toContain('Update all (3)')
+  expect(await updateAllBtn.innerText()).toContain('Update all (2)')
   await updateAllBtn.click()
   await panel
     .locator('[data-integration-hook="agy"] [data-hook-state="installed"]')
@@ -518,11 +473,8 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   await intelligentUiCard
     .locator('[data-skill-target="shared"] [data-skill-state="installed"]')
     .waitFor()
-  await velaProjectCard
-    .locator('[data-skill-target="shared"] [data-skill-state="installed"]')
-    .waitFor()
 
-  // Verify real disk upgrades & non-destructive external skill preservation for both skills.
+  // Verify real disk upgrades & non-destructive external skill preservation.
   const agyManifest = JSON.parse(
     readFileSync(
       join(
@@ -544,12 +496,6 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     ),
   ).toContain('manual content')
   expect(
-    readFileSync(
-      join(fakeHome, '.pi', 'agent', 'skills', 'vela-project', 'SKILL.md'),
-      'utf8',
-    ),
-  ).toContain('pi custom project')
-  expect(
     await intelligentUiCard
       .locator(
         '[data-skill-target="claude"] [data-skill-state="external_outdated"]',
@@ -557,12 +503,8 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
       .count(),
   ).toBe(1)
   expect(
-    await velaProjectCard
-      .locator(
-        '[data-skill-target="pi"] [data-skill-state="external_outdated"]',
-      )
-      .count(),
-  ).toBe(1)
+    await panel.locator('[data-integrations-vela-project="true"]').count(),
+  ).toBe(0)
 
   // Both Sidebar quiet dot and Settings nav badge clear immediately.
   expect(
@@ -588,28 +530,16 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   expect(replacedContent).not.toContain('manual content')
   expect(existsSync(join(claudeSkillPath, '.vela-skill-meta.json'))).toBe(true)
 
-  // Fresh install on absent non-native engine (Antigravity) creates symlink for both intelligent-ui and vela-project.
+  // Fresh install on absent non-native engine (Antigravity) creates symlink for intelligent-ui.
   const agySkillRow = intelligentUiCard.locator('[data-skill-target="agy"]')
   await agySkillRow.getByRole('button', { name: 'Install' }).click()
   await agySkillRow
-    .locator('[data-skill-state="linked"], [data-skill-state="installed"]')
-    .waitFor()
-  const agyProjectSkillRow = velaProjectCard.locator(
-    '[data-skill-target="agy"]',
-  )
-  await agyProjectSkillRow.getByRole('button', { name: 'Install' }).click()
-  await agyProjectSkillRow
     .locator('[data-skill-state="linked"], [data-skill-state="installed"]')
     .waitFor()
   if (process.platform !== 'win32') {
     expect(
       lstatSync(
         join(fakeHome, '.gemini', 'config', 'skills', 'intelligent-ui'),
-      ).isSymbolicLink(),
-    ).toBe(true)
-    expect(
-      lstatSync(
-        join(fakeHome, '.gemini', 'config', 'skills', 'vela-project'),
       ).isSymbolicLink(),
     ).toBe(true)
   }
@@ -648,7 +578,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   const zhText = await panel.innerText()
   expect(zhText).toContain('本地集成')
   expect(zhText).toContain('Intelligent UI 技能')
-  expect(zhText).toContain('Vela Project 技能')
+  expect(zhText).not.toContain('Vela Project 技能')
   expect(zhText).toContain('宿主上下文与引擎钩子')
   expect(zhText).toContain('Vela 内部托管脚本')
   for (const forbidden of FINAL_PLUMBING_DENYLIST) {
