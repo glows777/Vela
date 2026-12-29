@@ -955,7 +955,7 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     }
   })
 
-  test('projects.report enforces fail-closed ACL (role, projectSlug, threadId, archived), rate-limit + double-wake suppression, and real vela CLI subprocess over live projects.sock', async () => {
+  test('projects.report enforces fail-closed ACL (role, projectSlug, threadId, archived), rate-limit + double-wake suppression over live projects.sock, and retired vela project CLI exits 2', async () => {
     const cliMain = resolve(
       import.meta.dir,
       '../../../../packages/vela/src/cli/main.ts',
@@ -1132,93 +1132,84 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     await runtime.flushPendingWakes('proj-a')
     expect(harness.sent).toHaveLength(0)
 
-    // 3. Real `vela` CLI binary over live `projects.sock`:
-    //    - `spawn --notify-main`, `propose --notify-main`, `steer --no-notify-main` & `--notify-main`
-    const mainCliEnv = {
-      VELA_PROJECT_SOCK: sockServer.socketPath,
-      VELA_PROJECT_TOKEN: mainAToken,
-      VELA_PROJECT_SLUG: 'proj-a',
-      VELA_THREAD_ID: mainA.threadId,
-      VELA_PROJECT_ROLE: 'main',
-    }
-    const cliSpawn = await runRealCli(
-      [
-        'project',
-        'spawn',
-        '--title',
-        'CLI Armed Thread',
-        '--repo',
-        'repo-a',
-        '--notify-main',
-        '--no-setup-script',
-        '--json',
-      ],
-      mainCliEnv,
-    )
-    expect(cliSpawn.exitCode, cliSpawn.stderr).toBe(0)
+    // 3. Live `projects.sock` RPC: `spawn --notify-main`, `propose --notify-main`, `steer` disarm & re-arm
+    const rpcSpawn = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'spawn',
+        title: 'RPC Armed Thread',
+        repoId: 'repo-a',
+        notifyMain: true,
+        runSetupScript: false,
+      },
+    })
+    expect(rpcSpawn.ok).toBe(true)
     const spawnedThread = (
-      JSON.parse(cliSpawn.stdout) as {
-        thread: { id: string; origin?: string; notifyMainOnComplete?: boolean }
+      rpcSpawn as {
+        ok: true
+        data: {
+          thread: {
+            id: string
+            origin?: string
+            notifyMainOnComplete?: boolean
+          }
+        }
       }
-    ).thread
+    ).data.thread
     expect(spawnedThread.origin).toBe('main_spawn')
     expect(spawnedThread.notifyMainOnComplete).toBe(true)
 
-    const cliPropose = await runRealCli(
-      [
-        'project',
-        'propose',
-        '--item',
-        'Batch A',
-        '--item',
-        'Batch B',
-        '--notify-main',
-        '--json',
-      ],
-      mainCliEnv,
-    )
-    expect(cliPropose.exitCode, cliPropose.stderr).toBe(0)
+    const rpcPropose = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'propose',
+        proposals: [{ title: 'Batch A' }, { title: 'Batch B' }],
+        notifyMain: true,
+      },
+    })
+    expect(rpcPropose.ok).toBe(true)
     expect(
-      (JSON.parse(cliPropose.stdout) as { notifyMain?: boolean }).notifyMain,
+      (rpcPropose as { ok: true; data: { notifyMain?: boolean } }).data
+        .notifyMain,
     ).toBe(true)
 
-    const cliSteerDisarm = await runRealCli(
-      [
-        'project',
-        'steer',
-        spawnedThread.id,
-        'Stay quiet while iterating',
-        '--no-notify-main',
-        '--json',
-      ],
-      mainCliEnv,
-    )
-    expect(cliSteerDisarm.exitCode, cliSteerDisarm.stderr).toBe(0)
+    const rpcSteerDisarm = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'steer',
+        threadId: spawnedThread.id,
+        text: 'Stay quiet while iterating',
+        notifyMain: false,
+      },
+    })
+    expect(rpcSteerDisarm.ok).toBe(true)
     expect(
       (await runtime.listThreads('proj-a')).find(
         (t) => t.id === spawnedThread.id,
       )?.notifyMainOnComplete,
     ).toBe(false)
 
-    const cliSteerRearm = await runRealCli(
-      [
-        'project',
-        'steer',
-        spawnedThread.id,
-        'Wake Main when finished',
-        '--notify-main',
-        '--json',
-      ],
-      mainCliEnv,
-    )
-    expect(cliSteerRearm.exitCode, cliSteerRearm.stderr).toBe(0)
+    const rpcSteerRearm = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'steer',
+        threadId: spawnedThread.id,
+        text: 'Wake Main when finished',
+        notifyMain: true,
+      },
+    })
+    expect(rpcSteerRearm.ok).toBe(true)
     expect(
       (await runtime.listThreads('proj-a')).find(
         (t) => t.id === spawnedThread.id,
       )?.notifyMainOnComplete,
     ).toBe(true)
 
-    // 4. Real `vela project report` subprocess over live `projects.sock`:
+    // 4. Live `projects.sock` `report` RPC:
     //    Set threadA1 working on turn 1 so report clears notifyMainOnComplete, wakes Main once,
     //    rate-limits duplicate same-turn reports, AND suppresses subsequent reconciler completion double-wake.
     const tA1 = harness.terminals.get(threadA1.terminal.address)!
@@ -1230,24 +1221,19 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     await runtime.reconcileNow()
     const sentBeforeReport = harness.sent.length
 
-    const threadCliEnv = {
-      VELA_PROJECT_SOCK: sockServer.socketPath,
-      VELA_PROJECT_TOKEN: threadA1Token,
-      VELA_PROJECT_SLUG: 'proj-a',
-      VELA_THREAD_ID: threadA1.thread.id,
-      VELA_PROJECT_ROLE: 'thread',
+    const rpcReportOk = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: threadA1Token,
+      request: {
+        method: 'report',
+        summary:
+          'Discovered shared OAuth token schema mismatch affecting sibling threads.',
+      },
+    })
+    expect(rpcReportOk.ok).toBe(true)
+    if (rpcReportOk.ok) {
+      expect(rpcReportOk.data).toEqual({ accepted: true })
     }
-    const cliReportOk = await runRealCli(
-      [
-        'project',
-        'report',
-        'Discovered shared OAuth token schema mismatch affecting sibling threads.',
-        '--json',
-      ],
-      threadCliEnv,
-    )
-    expect(cliReportOk.exitCode, cliReportOk.stderr).toBe(0)
-    expect(JSON.parse(cliReportOk.stdout)).toEqual({ accepted: true })
     await runtime.flushPendingWakes('proj-a')
     expect(harness.sent.length).toBe(sentBeforeReport + 1)
     expect(harness.sent.at(-1)!.terminal).toBe(mainA.terminal.address)
@@ -1256,12 +1242,21 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     )
 
     // Duplicate report in same working turn returns rate_limited without waking Main again
-    const cliReportDup = await runRealCli(
-      ['project', 'report', 'Duplicate escalation in same turn'],
-      threadCliEnv,
-    )
-    expect(cliReportDup.exitCode, cliReportDup.stderr).toBe(0)
-    expect(cliReportDup.stdout).toContain('rate_limited')
+    const rpcReportDup = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: threadA1Token,
+      request: {
+        method: 'report',
+        summary: 'Duplicate escalation in same turn',
+      },
+    })
+    expect(rpcReportDup.ok).toBe(true)
+    if (rpcReportDup.ok) {
+      expect(rpcReportDup.data).toMatchObject({
+        accepted: false,
+        reason: 'rate_limited',
+      })
+    }
     await runtime.flushPendingWakes('proj-a')
     expect(harness.sent.length).toBe(sentBeforeReport + 1)
 
@@ -1275,74 +1270,38 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     await runtime.flushPendingWakes('proj-a')
     expect(harness.sent.length).toBe(sentBeforeReport + 1)
 
-    // Next turn (turn 2) allows a fresh --stdin report cleanly
+    // Next turn (turn 2) allows a fresh report cleanly
     harness.terminals.set(tA1.address, {
       ...harness.terminals.get(tA1.address)!,
       turn: 2,
       status: { state: 'working' },
     })
     await runtime.reconcileNow()
-    const cliReportStdin = await runRealCli(
-      ['project', 'report', '--stdin', '--json'],
-      threadCliEnv,
-      'Turn 2 handoff summary delivered via stdin.\n',
-    )
-    expect(cliReportStdin.exitCode, cliReportStdin.stderr).toBe(0)
-    expect(JSON.parse(cliReportStdin.stdout)).toEqual({ accepted: true })
+    const rpcReportTurn2 = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: threadA1Token,
+      request: {
+        method: 'report',
+        summary: 'Turn 2 handoff summary delivered cleanly.',
+      },
+    })
+    expect(rpcReportTurn2.ok).toBe(true)
+    if (rpcReportTurn2.ok) {
+      expect(rpcReportTurn2.data).toEqual({ accepted: true })
+    }
     await runtime.flushPendingWakes('proj-a')
     expect(harness.sent.length).toBe(sentBeforeReport + 2)
     expect(harness.sent.at(-1)!.text).toContain(
-      'Turn 2 handoff summary delivered via stdin.',
+      'Turn 2 handoff summary delivered cleanly.',
     )
 
-    // 5. Real CLI negative ACL & input checks:
-    //    - Spoofed --thread / VELA_THREAD_ID -> exit 4 (403 Forbidden)
-    //    - Cross-project --project proj-b -> exit 4 (403 Forbidden)
-    //    - role=main calling report -> exit 4 (403 Forbidden)
-    //    - Empty or >2000-char summary -> exit 2 (usage error)
-    const cliSpoofFlag = await runRealCli(
-      ['project', 'report', '--thread', threadA2.thread.id, 'Spoof via flag'],
-      threadCliEnv,
-    )
-    expect(cliSpoofFlag.exitCode).toBe(4)
-    expect(cliSpoofFlag.stderr).toContain('[403 Forbidden]')
-
-    const cliSpoofEnv = await runRealCli(
-      ['project', 'report', 'Spoof via env'],
-      {
-        ...threadCliEnv,
-        VELA_THREAD_ID: threadA2.thread.id,
-      },
-    )
-    expect(cliSpoofEnv.exitCode).toBe(4)
-    expect(cliSpoofEnv.stderr).toContain('[403 Forbidden]')
-
-    const cliCrossProj = await runRealCli(
-      ['project', 'report', '--project', 'proj-b', 'Cross project attempt'],
-      threadCliEnv,
-    )
-    expect(cliCrossProj.exitCode).toBe(4)
-    expect(cliCrossProj.stderr).toContain('[403 Forbidden]')
-
-    const cliMainReport = await runRealCli(
-      ['project', 'report', 'Main attempting report'],
-      mainCliEnv,
-    )
-    expect(cliMainReport.exitCode).toBe(4)
-    expect(cliMainReport.stderr).toContain('[403 Forbidden]')
-
-    const cliEmpty = await runRealCli(
-      ['project', 'report', '   '],
-      threadCliEnv,
-    )
-    expect(cliEmpty.exitCode).toBe(2)
-
-    const cliTooLong = await runRealCli(
-      ['project', 'report', '--stdin'],
-      threadCliEnv,
-      'y'.repeat(2_001),
-    )
-    expect(cliTooLong.exitCode).toBe(2)
+    // 5. Real `vela project` CLI invocation fails closed with RetiredCommandError (exit code 2)
+    const retiredCli = await runRealCli(['project', 'report', 'Retired CLI'], {
+      VELA_PROJECT_SOCK: sockServer.socketPath,
+      VELA_PROJECT_TOKEN: threadA1Token,
+    })
+    expect(retiredCli.exitCode).toBe(2)
+    expect(retiredCli.stderr).toContain('`vela project` was retired')
 
     // 6. Archived project rejection (both direct store archive for scoped token AND local controller token)
     await runtime.store.archiveProject('proj-a')
