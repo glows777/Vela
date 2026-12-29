@@ -333,6 +333,7 @@ export function createHerdrRuntime(
     emitSnapshot(snapshot)
     queueService.observeSnapshot(snapshot)
     scheduledSendService.observeSnapshot(snapshot)
+    archiveService.observeSnapshot(snapshot)
   })
 
   client.start()
@@ -439,6 +440,7 @@ export function createHerdrRuntime(
         activeSubagentsService.setPaused(true)
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
+        archiveService.setPaused(true)
         presence.clearActive()
         services.syncNotificationActiveTerminals()
         return
@@ -451,6 +453,7 @@ export function createHerdrRuntime(
         activeSubagentsService.setPaused(false)
         transcriptService.setPaused(false)
         sessionTitleService.setPaused(false)
+        archiveService.setPaused(false)
       }
       const snap = client.getSnapshot()
       if (

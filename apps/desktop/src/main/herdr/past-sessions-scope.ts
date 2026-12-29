@@ -1,0 +1,557 @@
+/**
+ * Approved `2A` workspace scoping, path exclusions, active-session deduplication,
+ * and bounded 64 KiB JSONL head parsers for past CLI session discovery.
+ * Strictly Electron-free.
+ */
+
+import { realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path'
+import {
+  findHerdrDocEntry,
+  HERDR_SPACE_LABEL,
+  type HerdrArchivedChat,
+  type HerdrSnapshot,
+  terminalMachineOf,
+} from '../../shared/herdr.ts'
+import { pathBasename } from '../../shared/herdr-projectors/terminal-classify.ts'
+import { extractPiTitleFromHead } from './adapters/pi/index.ts'
+import {
+  normalizePastSessionId,
+  oneLinePastTitle,
+  type PastWorkspaceSeed,
+  pastSessionKey,
+} from './archive-store.ts'
+import {
+  asRecord,
+  extractTextContent,
+  isValidSessionId,
+} from './parsers/normalize.ts'
+import type { SessionBinding } from './parsers/types.ts'
+import {
+  collectStaticIdentityClaims,
+  resolveTerminalSessionIdentity,
+} from './session-identity.ts'
+import { safeJsonParse } from './vela-direct-read.ts'
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in workspace paths
+const PATH_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+const CLAUDE_IMAGE_TAG_RE = /\[Image #\d+\]/g
+const CLAUDE_ENTRYPOINT_RE = /"entrypoint"\s*:\s*"([^"]*)"/
+const CLAUDE_CUT_TEXT_RE = /"text"\s*:\s*("(?:[^"\\]|\\[^\n\r\u2028\u2029])*")/
+
+export function tryRealpathWithParent(
+  absPath: string,
+  resolveRealpath: (p: string) => string = realpathSync,
+): string {
+  try {
+    return resolveRealpath(absPath)
+  } catch {
+    const parent = dirname(absPath)
+    if (parent && parent !== absPath) {
+      try {
+        return join(resolveRealpath(parent), basename(absPath))
+      } catch {
+        // Parent does not exist either; return resolved path.
+      }
+    }
+    return absPath
+  }
+}
+
+export function stripTrailingSlashes(p: string): string {
+  return p.length > 1 ? p.replace(/\/+$/, '') : p
+}
+
+function matchesPrefixPath(candidate: string, prefix: string): boolean {
+  const cleanPrefix = stripTrailingSlashes(prefix)
+  const cleanCandidate = stripTrailingSlashes(candidate)
+  return (
+    cleanCandidate === cleanPrefix ||
+    cleanCandidate.startsWith(`${cleanPrefix}/`)
+  )
+}
+
+/**
+ * Excludes transient temp folders (`/tmp`, `/private/tmp`, `/var/folders`,
+ * `os.tmpdir()`) and Vela-managed internals (`~/.vela/herdr-worktrees`,
+ * `~/.vela/projects`), canonicalizing local realpaths to block symlink escapes.
+ */
+export function isExcludedWorkspacePath(
+  rawCwd: string,
+  options: {
+    isLocal: boolean
+    homeDir: string
+    velaAgentDir?: string
+    tmpDir?: string
+    resolveRealpath?: (p: string) => string
+  },
+): boolean {
+  const trimmed = rawCwd.trim()
+  if (!trimmed || PATH_CONTROL_CHARS_RE.test(trimmed)) return true
+  if (options.isLocal ? !isAbsolute(trimmed) : !trimmed.startsWith('/')) {
+    return true
+  }
+
+  const resolveRp = options.resolveRealpath ?? realpathSync
+  const rawNorm = options.isLocal
+    ? stripTrailingSlashes(resolve(trimmed))
+    : stripTrailingSlashes(posix.normalize(trimmed))
+  if (!rawNorm || rawNorm === '/') return true
+
+  const candidates = new Set<string>([rawNorm])
+  if (options.isLocal) {
+    const canonical = stripTrailingSlashes(
+      tryRealpathWithParent(rawNorm, resolveRp),
+    )
+    if (!canonical || canonical === '/') return true
+    candidates.add(canonical)
+  }
+
+  const excludedPrefixes = new Set<string>([
+    '/tmp',
+    '/private/tmp',
+    '/var/folders',
+    '/private/var/folders',
+  ])
+
+  const addLocalPrefix = (p: string | undefined) => {
+    if (!p?.trim()) return
+    const abs = stripTrailingSlashes(resolve(p.trim()))
+    excludedPrefixes.add(abs)
+    excludedPrefixes.add(
+      stripTrailingSlashes(tryRealpathWithParent(abs, resolveRp)),
+    )
+  }
+
+  if (options.isLocal) {
+    addLocalPrefix(options.tmpDir ?? tmpdir())
+    addLocalPrefix(join(options.homeDir, '.vela', 'herdr-worktrees'))
+    addLocalPrefix(join(options.homeDir, '.vela', 'projects'))
+    if (options.velaAgentDir) {
+      addLocalPrefix(join(options.velaAgentDir, 'herdr-worktrees'))
+      addLocalPrefix(join(options.velaAgentDir, 'projects'))
+    }
+  } else {
+    for (const cand of candidates) {
+      if (
+        cand.includes('/.vela/herdr-worktrees') ||
+        cand.includes('/.vela/projects')
+      ) {
+        return true
+      }
+    }
+  }
+
+  for (const cand of candidates) {
+    for (const prefix of excludedPrefixes) {
+      if (matchesPrefixPath(cand, prefix)) return true
+    }
+  }
+  return false
+}
+
+function cleanExplicitSpaceId(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed || trimmed.startsWith('folder:')) return undefined
+  return trimmed
+}
+
+/**
+ * Collects approved `2A` known workspaces from Herdr Spaces, live/sleeping
+ * terminals, manually archived chats, and optional extra providers (Projects v2).
+ */
+export function collectKnownWorkspaces(input: {
+  snapshot: HerdrSnapshot
+  manualChats: readonly HerdrArchivedChat[]
+  extraWorkspaces?: readonly PastWorkspaceSeed[]
+  homeDir: string
+  velaAgentDir?: string
+  tmpDir?: string
+}): {
+  local: PastWorkspaceSeed[]
+  remoteByMachine: Map<string, PastWorkspaceSeed[]>
+  signature: string
+} {
+  const localByKey = new Map<string, PastWorkspaceSeed>()
+  const remoteByMachine = new Map<string, Map<string, PastWorkspaceSeed>>()
+
+  const upsert = (seed: PastWorkspaceSeed) => {
+    const cwd = seed.cwd.trim()
+    if (!cwd) return
+    const isLocal = seed.machine === null
+    if (
+      isExcludedWorkspacePath(cwd, {
+        isLocal,
+        homeDir: input.homeDir,
+        velaAgentDir: input.velaAgentDir,
+        tmpDir: input.tmpDir,
+      })
+    ) {
+      return
+    }
+    const normalizedCwd = isLocal
+      ? stripTrailingSlashes(resolve(cwd))
+      : stripTrailingSlashes(posix.normalize(cwd))
+    const dedupKey = isLocal
+      ? stripTrailingSlashes(tryRealpathWithParent(normalizedCwd))
+      : normalizedCwd
+    const spaceId = cleanExplicitSpaceId(seed.spaceId)
+    const spaceName = seed.spaceName?.trim() || pathBasename(normalizedCwd)
+    const cleanSeed: PastWorkspaceSeed = {
+      cwd: normalizedCwd,
+      machine: seed.machine,
+      ...(spaceId ? { spaceId } : {}),
+      ...(spaceName ? { spaceName } : {}),
+    }
+
+    const bucket = isLocal
+      ? localByKey
+      : (() => {
+          let map = remoteByMachine.get(seed.machine!)
+          if (!map) {
+            map = new Map()
+            remoteByMachine.set(seed.machine!, map)
+          }
+          return map
+        })()
+
+    const prev = bucket.get(dedupKey)
+    if (!prev) {
+      bucket.set(dedupKey, cleanSeed)
+      return
+    }
+    if (!prev.spaceId && cleanSeed.spaceId) {
+      bucket.set(dedupKey, {
+        ...prev,
+        spaceId: cleanSeed.spaceId,
+        ...(cleanSeed.spaceName ? { spaceName: cleanSeed.spaceName } : {}),
+      })
+    } else if (!prev.spaceName && cleanSeed.spaceName) {
+      bucket.set(dedupKey, { ...prev, spaceName: cleanSeed.spaceName })
+    }
+  }
+
+  for (const [docKey, doc] of Object.entries(input.snapshot.docs)) {
+    const machine = doc.machine ?? (docKey || null)
+    for (const space of doc.spaces) {
+      if (!space.folder?.trim()) continue
+      upsert({
+        cwd: space.folder,
+        machine,
+        spaceId: space.id,
+        spaceName: space.name,
+      })
+    }
+  }
+
+  const terminalsByAddr = new Map(
+    input.snapshot.terminals.map((t) => [t.address, t]),
+  )
+  for (const terminal of input.snapshot.terminals) {
+    const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
+    if (!cwd) continue
+    const docEntry = findHerdrDocEntry(
+      terminal.address,
+      terminal.machine,
+      input.snapshot.docs,
+    )
+    upsert({
+      cwd,
+      machine: terminal.machine,
+      spaceId: docEntry?.space.id ?? terminal.labels[HERDR_SPACE_LABEL],
+      spaceName: docEntry?.space.name,
+    })
+  }
+  for (const [address, sleep] of Object.entries(
+    input.snapshot.sleeping ?? {},
+  )) {
+    if (!sleep.cwd?.trim()) continue
+    const machine =
+      terminalsByAddr.get(address)?.machine ?? terminalMachineOf(address)
+    upsert({ cwd: sleep.cwd, machine })
+  }
+
+  for (const chat of input.manualChats) {
+    if (!chat.cwd?.trim()) continue
+    upsert({
+      cwd: chat.cwd,
+      machine: chat.machine,
+      spaceId: chat.spaceId,
+      spaceName: chat.spaceName,
+    })
+  }
+
+  for (const extra of input.extraWorkspaces ?? []) {
+    upsert(extra)
+  }
+
+  const local = [...localByKey.values()]
+  const remoteMap = new Map<string, PastWorkspaceSeed[]>()
+  for (const [machine, map] of remoteByMachine.entries()) {
+    if (map.size > 0) remoteMap.set(machine, [...map.values()])
+  }
+
+  const sigParts: string[] = [
+    ...local.map((w) => `L:${w.cwd}:${w.spaceId ?? ''}`).sort(),
+  ]
+  for (const [machine, list] of [...remoteMap.entries()].sort((a, b) =>
+    a[0].localeCompare(b[0]),
+  )) {
+    for (const w of list.map((x) => `${x.cwd}:${x.spaceId ?? ''}`).sort()) {
+      sigParts.push(`R:${machine}:${w}`)
+    }
+  }
+  return { local, remoteByMachine: remoteMap, signature: sigParts.join('|') }
+}
+
+/** Collects all session keys and Projects v2 session IDs to suppress from `past:` results. */
+export function collectExcludedSessionKeys(input: {
+  snapshot: HerdrSnapshot
+  manualChats: readonly HerdrArchivedChat[]
+  hidden: readonly string[]
+  reopenedPast: Map<string, number>
+  nowMs: number
+  reopenedTtlMs: number
+  getCachedBinding?: (address: string) => SessionBinding | null
+  getManagedProjectSessionIds?: () => ReadonlySet<string>
+}): {
+  keys: Set<string>
+  managedSessionIds: Set<string>
+} {
+  const keys = new Set<string>()
+  const addKey = (
+    machine: string | null,
+    engine: string | null | undefined,
+    sessionId: string | null | undefined,
+  ) => {
+    if (!engine || !sessionId) return
+    keys.add(pastSessionKey(machine, engine, sessionId))
+  }
+
+  const sleeping = input.snapshot.sleeping ?? {}
+  const snoozed = input.snapshot.snoozed ?? {}
+  const disconnected = input.snapshot.disconnected ?? {}
+  const terminalsByAddr = new Map(
+    input.snapshot.terminals.map((t) => [t.address, t]),
+  )
+
+  for (const terminal of input.snapshot.terminals) {
+    const active =
+      terminal.state === 'live' ||
+      Boolean(sleeping[terminal.address]) ||
+      Boolean(snoozed[terminal.address]) ||
+      Boolean(disconnected[terminal.address])
+    if (!active) continue
+
+    const cachedBinding = input.getCachedBinding?.(terminal.address) ?? null
+    if (cachedBinding) {
+      if (cachedBinding.kind === 'file' || cachedBinding.kind === 'vela-rpc') {
+        addKey(terminal.machine, cachedBinding.engine, cachedBinding.sessionId)
+      } else if (cachedBinding.kind === 'pending' && cachedBinding.sessionId) {
+        addKey(terminal.machine, cachedBinding.engine, cachedBinding.sessionId)
+      }
+    }
+
+    const identity = resolveTerminalSessionIdentity({
+      terminal,
+      cachedBinding,
+    })
+    if (identity) {
+      addKey(terminal.machine, identity.engine, identity.sessionId)
+    }
+
+    for (const claim of collectStaticIdentityClaims(terminal)) {
+      addKey(terminal.machine, claim.engine, claim.sessionId)
+    }
+
+    const legacyClaudeId = terminal.labels['claude.session_id']?.trim()
+    if (legacyClaudeId && isValidSessionId(legacyClaudeId)) {
+      addKey(terminal.machine, 'claude', legacyClaudeId)
+    }
+  }
+
+  for (const [address, sleep] of Object.entries(sleeping)) {
+    const machine =
+      terminalsByAddr.get(address)?.machine ?? terminalMachineOf(address)
+    addKey(machine, sleep.agent, sleep.sessionId)
+  }
+
+  for (const [address, info] of Object.entries(disconnected)) {
+    const machine =
+      terminalsByAddr.get(address)?.machine ?? terminalMachineOf(address)
+    addKey(machine, info.agent, info.sessionId)
+  }
+
+  for (const chat of input.manualChats) {
+    addKey(chat.machine, chat.engine, chat.sessionId)
+  }
+
+  for (const hiddenKey of input.hidden) {
+    keys.add(hiddenKey)
+  }
+
+  for (const [key, openedAt] of [...input.reopenedPast.entries()]) {
+    if (input.nowMs - openedAt > input.reopenedTtlMs) {
+      input.reopenedPast.delete(key)
+    } else {
+      keys.add(key)
+    }
+  }
+
+  const managedSessionIds = new Set<string>()
+  const rawManaged = input.getManagedProjectSessionIds?.()
+  if (rawManaged) {
+    for (const rawId of rawManaged) {
+      if (!rawId) continue
+      managedSessionIds.add(rawId)
+      managedSessionIds.add(rawId.toLowerCase())
+    }
+  }
+
+  return { keys, managedSessionIds }
+}
+
+export function isSessionExcluded(
+  session: {
+    machine: string | null
+    engine: string
+    sessionId?: string
+  },
+  excluded: {
+    keys: ReadonlySet<string>
+    managedSessionIds: ReadonlySet<string>
+  },
+): boolean {
+  if (!session.sessionId) return false
+  if (
+    excluded.keys.has(
+      pastSessionKey(session.machine, session.engine, session.sessionId),
+    )
+  ) {
+    return true
+  }
+  const norm = normalizePastSessionId(session.engine, session.sessionId)
+  return (
+    excluded.managedSessionIds.has(session.sessionId) ||
+    excluded.managedSessionIds.has(norm)
+  )
+}
+
+function claudeUserText(rec: Record<string, unknown>): string | null {
+  if (rec.type !== 'user' || rec.isMeta || rec.isSidechain) return null
+  const msg = asRecord(rec.message)
+  const content = msg?.content
+  let text = ''
+  if (typeof content === 'string') {
+    text = content
+  } else if (Array.isArray(content)) {
+    for (const part of content) {
+      const p = asRecord(part)
+      if (!p) continue
+      if (p.type === 'tool_result') return null
+      if (p.type === 'text' && typeof p.text === 'string') {
+        text += `${p.text} `
+      }
+    }
+  }
+  const cleaned = text.replace(CLAUDE_IMAGE_TAG_RE, '').trim()
+  if (!cleaned || cleaned.startsWith('<')) return null
+  return cleaned
+}
+
+/**
+ * Parses the 64 KiB head of a Claude Code `.jsonl` session file.
+ * Skips `entrypoint: "sdk-*"` programmatic runs and empty/no-prompt shells.
+ * Title priority: `custom-title` → `summary` → first user prompt (<= 120 chars).
+ */
+export function parseClaudePastHead(
+  headText: string,
+): { title: string; ask: string } | null {
+  const ep = CLAUDE_ENTRYPOINT_RE.exec(headText)
+  if (ep?.[1]?.startsWith('sdk-')) return null
+
+  let customTitle = ''
+  let summary = ''
+  let ask = ''
+
+  for (const line of headText.split('\n')) {
+    if (!line.startsWith('{')) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      if (
+        !ask &&
+        line.includes('"type":"user"') &&
+        !line.includes('"isMeta":true') &&
+        !line.includes('"tool_result"')
+      ) {
+        const cut = CLAUDE_CUT_TEXT_RE.exec(line)
+        if (cut?.[1]) {
+          try {
+            const decoded = JSON.parse(cut[1])
+            if (typeof decoded === 'string') {
+              const cleaned = decoded.replace(CLAUDE_IMAGE_TAG_RE, '').trim()
+              if (cleaned && !cleaned.startsWith('<')) ask = cleaned
+            }
+          } catch {
+            // Ignore undecodable truncated fragment.
+          }
+        }
+      }
+      continue
+    }
+    const rec = asRecord(parsed)
+    if (!rec) continue
+    if (rec.type === 'custom-title' && typeof rec.customTitle === 'string') {
+      const t = rec.customTitle.trim()
+      if (t) customTitle = t
+    } else if (
+      rec.type === 'summary' &&
+      typeof rec.summary === 'string' &&
+      !summary
+    ) {
+      const s = rec.summary.trim()
+      if (s) summary = s
+    } else if (!ask) {
+      const userPrompt = claudeUserText(rec)
+      if (userPrompt) ask = userPrompt
+    }
+  }
+
+  if (!ask) return null
+  const finalTitle = oneLinePastTitle(customTitle || summary || ask)
+  const finalAsk = oneLinePastTitle(ask)
+  if (!finalTitle) return null
+  return { title: finalTitle, ask: finalAsk }
+}
+
+/**
+ * Parses the 64 KiB head of a `pi` `.jsonl` session file.
+ * Requires at least one real user prompt; title priority: `session_info.name`
+ * → `extractPiTitleFromHead`.
+ */
+export function parsePiPastHead(headText: string): { title: string } | null {
+  let hasUserPrompt = false
+  let sessionName = ''
+  for (const line of headText.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('{')) continue
+    const rec = asRecord(safeJsonParse(trimmed))
+    if (!rec) continue
+    if (rec.type === 'session_info' && typeof rec.name === 'string') {
+      const name = rec.name.trim()
+      if (name) sessionName = name
+    } else if (rec.type === 'message' && !hasUserPrompt) {
+      const msg = asRecord(rec.message)
+      if (msg?.role === 'user' && extractTextContent(msg.content).trim()) {
+        hasUserPrompt = true
+      }
+    }
+  }
+  if (!hasUserPrompt) return null
+  const rawTitle = sessionName || extractPiTitleFromHead(headText) || ''
+  const title = oneLinePastTitle(rawTitle)
+  return title ? { title } : null
+}

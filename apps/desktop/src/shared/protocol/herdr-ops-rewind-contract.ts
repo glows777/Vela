@@ -7,6 +7,7 @@ import { z } from 'zod'
 import {
   archiveIdSchema,
   HerdrArchivedChatSchema,
+  HerdrArchivedChatSourceSchema,
   HerdrScheduledSendSchema,
   HerdrSetScheduledSendInputSchema,
 } from './herdr-extras-schemas.ts'
@@ -288,5 +289,6 @@ export const HERDR_OPS_REWIND_MODELS = {
   HerdrBranchResult: HerdrBranchResultSchema,
   HerdrScheduledSend: HerdrScheduledSendSchema,
   HerdrSetScheduledSendInput: HerdrSetScheduledSendInputSchema,
+  HerdrArchivedChatSource: HerdrArchivedChatSourceSchema,
   HerdrArchivedChat: HerdrArchivedChatSchema,
 }

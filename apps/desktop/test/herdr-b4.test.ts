@@ -760,7 +760,7 @@ describe('B4 sidebar jump targets, terminal shortcut passthrough & scheduled/arc
       userDataDir: dir,
       homeDir: fakeHome,
     })
-    expect(svc2.listArchivedChats()).toHaveLength(1)
+    expect(await svc2.listArchivedChats()).toHaveLength(1)
     const preview = await svc2.getArchivedTranscript(archived.id)
     expect(preview.binding.kind).toBe('file')
     expect(preview.messages.length).toBeGreaterThanOrEqual(2)
@@ -768,14 +768,14 @@ describe('B4 sidebar jump targets, terminal shortcut passthrough & scheduled/arc
     const reopenRes = await svc1.reopenArchivedChat(archived.id)
     expect(reopenRes.resumed).toBe(true)
     expect(runCalls.length).toBe(1)
-    expect(svc1.listArchivedChats()).toHaveLength(0)
+    expect(await svc1.listArchivedChats()).toHaveLength(0)
 
     // Archive again and forget permanently.
     liveTerminals = [t1]
     const second = await svc1.archiveTerminal('t1')
-    expect(svc1.listArchivedChats()).toHaveLength(1)
-    expect(svc1.forgetArchivedChat(second.id)).toBe(true)
-    expect(svc1.listArchivedChats()).toHaveLength(0)
+    expect(await svc1.listArchivedChats()).toHaveLength(1)
+    expect(await svc1.forgetArchivedChat(second.id)).toBe(true)
+    expect(await svc1.listArchivedChats()).toHaveLength(0)
 
     // Custom agyDataDir is forwarded to assertUnderAllowedRoot during archived preview.
     const customAgyDir = join(dir, 'custom-agy-data')

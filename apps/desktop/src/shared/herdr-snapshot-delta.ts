@@ -68,6 +68,7 @@ type HerdrSnapshotScalarPatch = Partial<
     | 'features'
     | 'herdrAppAvailable'
     | 'ptyHeadroom'
+    | 'pastChatsCount'
     | 'error'
   >
 >
@@ -87,6 +88,7 @@ export type HerdrSnapshotDelta = {
     | 'activeSubagents'
     | 'disconnected'
     | 'archivedChats'
+    | 'pastChatsCount'
     | 'sidebarTree'
   >
   lists?: {
@@ -259,6 +261,14 @@ export function diffHerdrSnapshot(
       hasSet = true
     } else if (prev.ptyHeadroom) {
       unset.push('ptyHeadroom')
+    }
+  }
+  if (prev.pastChatsCount !== next.pastChatsCount) {
+    if (next.pastChatsCount !== undefined) {
+      set.pastChatsCount = next.pastChatsCount
+      hasSet = true
+    } else if (prev.pastChatsCount !== undefined) {
+      unset.push('pastChatsCount')
     }
   }
   if (prev.error !== next.error) {

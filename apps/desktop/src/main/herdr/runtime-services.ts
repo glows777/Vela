@@ -301,6 +301,8 @@ export function createHerdrRuntimeServices(params: {
     userDataDir: extras?.userDataDir,
     homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
     agyDataDir: extras?.transcriptOptions?.agyDataDir,
+    velaAgentDir: extras?.velaAgentDir,
+    env: options?.env,
     io: extras?.transcriptOptions?.io,
   })
   const transcriptHomeDir =

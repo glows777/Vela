@@ -601,6 +601,75 @@ struct WireModelsTests {
         #expect(try decoder.decode(BridgeInfo.self, from: bridgeData) == bridgeInfo)
     }
 
+    @Test("Decodes HerdrArchivedChat.source and HerdrSnapshot.pastChatsCount cleanly")
+    func decodePastChatsProtocolFields() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+
+        let json = #"""
+        {
+          "connection": "connected",
+          "socketPath": null,
+          "version": "0.1.24",
+          "coreName": "herdr-core",
+          "features": [],
+          "terminals": [],
+          "machines": [],
+          "docs": {},
+          "templates": [],
+          "herdrAppAvailable": true,
+          "sessionTitles": {},
+          "archivedChats": [
+            {
+              "id": "arch-1",
+              "title": "Manual chat",
+              "engine": "claude",
+              "machine": null,
+              "cwd": "/repo/vela",
+              "terminalAddress": "t1",
+              "archivedAt": 1766200000000,
+              "canReopen": true,
+              "source": "archived"
+            },
+            {
+              "id": "past:codex:0123456789abcdef01234567",
+              "title": "External CLI chat",
+              "engine": "codex",
+              "machine": "mbp",
+              "cwd": "/srv/vela",
+              "sessionId": "22222222-2222-4222-8222-222222222222",
+              "transcriptPath": ".codex/sessions/2026/12/28/rollout.jsonl",
+              "terminalAddress": "past:codex:0123456789abcdef01234567",
+              "archivedAt": 1766200005000,
+              "canReopen": true,
+              "source": "past"
+            },
+            {
+              "id": "arch-legacy",
+              "title": "Legacy archive without source",
+              "engine": "pi",
+              "machine": null,
+              "cwd": "/repo/vela",
+              "terminalAddress": "t2",
+              "archivedAt": 1766199999000,
+              "canReopen": false
+            }
+          ],
+          "pastChatsCount": 12
+        }
+        """#.data(using: .utf8)!
+
+        let decoded = try decoder.decode(HerdrSnapshot.self, from: json)
+        #expect(decoded.pastChatsCount == 12)
+        #expect(decoded.archivedChats?.count == 3)
+        #expect(decoded.archivedChats?[0].source == .archived)
+        #expect(decoded.archivedChats?[1].source == .past)
+        #expect(decoded.archivedChats?[2].source == nil)
+
+        let reencoded = try encoder.encode(decoded)
+        #expect(try decoder.decode(HerdrSnapshot.self, from: reencoded) == decoded)
+    }
+
     @Test("Normalizes Herdr engine names identically to Desktop shared/herdr.ts")
     func normalizeHerdrEngines() {
         #expect(HerdrEngine.normalize("claude-code") == "claude")

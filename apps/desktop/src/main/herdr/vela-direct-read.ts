@@ -108,11 +108,10 @@ function openImmutableVelaDb(dbPath: string): DatabaseSync {
   return new DatabaseSync(uri, { readOnly: true })
 }
 
-export function withReadonlyVelaDb<T>(
-  agentDir: string,
+export function withReadonlySqliteFile<T>(
+  dbPath: string,
   fn: (db: DatabaseSync) => T,
 ): T | undefined {
-  const dbPath = join(agentDir, 'vela.db')
   if (!existsSync(dbPath)) return undefined
   const hasWalSidecars = () =>
     existsSync(`${dbPath}-wal`) || existsSync(`${dbPath}-shm`)
@@ -150,6 +149,13 @@ export function withReadonlyVelaDb<T>(
       // Ignore close error.
     }
   }
+}
+
+export function withReadonlyVelaDb<T>(
+  agentDir: string,
+  fn: (db: DatabaseSync) => T,
+): T | undefined {
+  return withReadonlySqliteFile(join(agentDir, 'vela.db'), fn)
 }
 
 export function safeJsonParse(raw: string | null): unknown {
@@ -343,7 +349,7 @@ function readSessionNoticesDirect(
   return notices.reverse()
 }
 
-function readFirstUserPreviewDirect(
+export function readFirstUserPreviewDirect(
   db: DatabaseSync,
   sessionId: string,
 ): string | undefined {
