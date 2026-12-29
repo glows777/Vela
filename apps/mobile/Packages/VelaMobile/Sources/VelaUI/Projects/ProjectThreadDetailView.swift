@@ -35,6 +35,7 @@ public struct ProjectThreadDetailView: View {
     @State private var showInspectorSheet = false
     @State private var inspectorInitialTab: ProjectThreadInspectorTab = .workspace
     @State private var showTasksSheet = false
+    @State private var threadVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var hasUserScrolled = false
@@ -188,15 +189,15 @@ public struct ProjectThreadDetailView: View {
         }
         .task(id: "\(projectSlug)::\(threadId)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard session.connectionStatus.isConnected else { return }
-            if scenePhase == .active {
-                await projectsModel.updatePresenceForeground(true, slug: projectSlug)
-                await projectsModel.enterProjectThread(
+            let isActive = scenePhase == .active
+            if threadVisitToken == nil {
+                threadVisitToken = projectsModel.enterProjectThread(
                     slug: projectSlug,
                     threadId: threadId,
-                    forceEmit: true
+                    isForeground: isActive
                 )
             } else {
-                await projectsModel.updatePresenceForeground(false, slug: projectSlug)
+                projectsModel.updatePresenceForeground(isActive, slug: projectSlug)
             }
         }
         .task(id: "\(terminal?.address ?? "")::\(conversationMode.rawValue)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
@@ -217,11 +218,12 @@ public struct ProjectThreadDetailView: View {
             }
         }
         .onDisappear {
+            if let token = threadVisitToken {
+                threadVisitToken = nil
+                projectsModel.leaveProjectThread(slug: projectSlug, token: token)
+            }
             if let addr = terminal?.address {
                 chatController.teardown(address: addr, session: session)
-            }
-            Task {
-                await projectsModel.leaveProjectThread(slug: projectSlug, threadId: threadId)
             }
         }
         .sheet(isPresented: $showInspectorSheet) {

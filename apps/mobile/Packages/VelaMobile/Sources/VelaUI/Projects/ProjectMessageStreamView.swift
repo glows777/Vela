@@ -105,7 +105,8 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         return ProjectsMessagesHelpers.quotedRootMessage(
             for: currentThread,
             threadMessages: messages,
-            channelMessages: projectsModel.messages(for: projectSlug, target: ProjectsMessagesHelpers.channelTarget)
+            channelMessages: projectsModel.messages(for: projectSlug, target: ProjectsMessagesHelpers.channelTarget),
+            hasMoreThreadMessages: hasMore
         )
     }
 
@@ -188,6 +189,11 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             composerDock(colors: colors)
         }
         .background(colors.canvas)
+        .onAppear {
+            let nonEmpty = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            lastReportedDraftNonEmpty = nonEmpty
+            onDraftNonEmptyChanged?(nonEmpty)
+        }
         .onChange(of: draft) { _, newValue in
             let nonEmpty = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if nonEmpty != lastReportedDraftNonEmpty {

@@ -43,18 +43,20 @@ public struct ProjectPendingDecisions: Sendable, Equatable {
 
 /// Pure, cross-platform presence state machine for Projects v3 Wake suppression.
 /// Prevents SwiftUI `NavigationStack` push/pop `onAppear` / `onDisappear` race conditions from
-/// clobbering an active `.thread` presence with `.none` (or an active `.channel` with stale state).
+/// clobbering an active `.thread` presence with `.none`, guards against late async `onDisappear`
+/// via unique visit tokens, and ALWAYS emits an explicit `Bool` `hasMainDraft` so host presence
+/// never gets stuck in `active_conversation` when leaving Main or backgrounding.
 public struct ProjectPresenceSnapshot: Sendable, Equatable {
     public let slug: String
     public let view: ProjectPresenceViewKind
     public let threadId: String?
-    public let hasMainDraft: Bool?
+    public let hasMainDraft: Bool
 
     public init(
         slug: String,
         view: ProjectPresenceViewKind,
         threadId: String? = nil,
-        hasMainDraft: Bool? = nil
+        hasMainDraft: Bool = false
     ) {
         self.slug = slug
         self.view = view
@@ -64,37 +66,65 @@ public struct ProjectPresenceSnapshot: Sendable, Equatable {
 }
 
 public struct ProjectPresenceTracker: Sendable, Equatable {
-    private var activeChannelSlugs: Set<String> = []
-    private var activeThreadBySlug: [String: String] = [:]
+    private struct ThreadVisit: Sendable, Equatable {
+        let token: UInt64
+        let threadId: String
+    }
+
+    private var nextToken: UInt64 = 1
+    private var activeChannelTokensBySlug: [String: Set<UInt64>] = [:]
+    private var activeThreadStackBySlug: [String: [ThreadVisit]] = [:]
     private var hasMainDraftBySlug: [String: Bool] = [:]
     private var isForeground = true
     private var lastEmittedBySlug: [String: ProjectPresenceSnapshot] = [:]
 
     public init() {}
 
-    public mutating func enterChannel(slug: String, forceEmit: Bool = false) -> ProjectPresenceSnapshot? {
-        activeChannelSlugs.insert(slug)
-        return resolve(slug: slug, forceEmit: forceEmit)
+    public mutating func beginChannelVisit(
+        slug: String,
+        isForeground: Bool = true,
+        forceEmit: Bool = false
+    ) -> (token: UInt64, snapshot: ProjectPresenceSnapshot?) {
+        let token = allocateToken()
+        self.isForeground = isForeground
+        activeChannelTokensBySlug[slug, default: []].insert(token)
+        return (token, resolve(slug: slug, forceEmit: forceEmit))
     }
 
-    public mutating func leaveChannel(slug: String) -> ProjectPresenceSnapshot? {
-        activeChannelSlugs.remove(slug)
-        hasMainDraftBySlug.removeValue(forKey: slug)
+    public mutating func endChannelVisit(slug: String, token: UInt64) -> ProjectPresenceSnapshot? {
+        guard var tokens = activeChannelTokensBySlug[slug], tokens.remove(token) != nil else {
+            return nil
+        }
+        if tokens.isEmpty {
+            activeChannelTokensBySlug.removeValue(forKey: slug)
+            hasMainDraftBySlug.removeValue(forKey: slug)
+        } else {
+            activeChannelTokensBySlug[slug] = tokens
+        }
         return resolve(slug: slug, forceEmit: false)
     }
 
-    public mutating func enterThread(
+    public mutating func beginThreadVisit(
         slug: String,
         threadId: String,
+        isForeground: Bool = true,
         forceEmit: Bool = false
-    ) -> ProjectPresenceSnapshot? {
-        activeThreadBySlug[slug] = threadId
-        return resolve(slug: slug, forceEmit: forceEmit)
+    ) -> (token: UInt64, snapshot: ProjectPresenceSnapshot?) {
+        let token = allocateToken()
+        self.isForeground = isForeground
+        activeThreadStackBySlug[slug, default: []].append(ThreadVisit(token: token, threadId: threadId))
+        return (token, resolve(slug: slug, forceEmit: forceEmit))
     }
 
-    public mutating func leaveThread(slug: String, threadId: String) -> ProjectPresenceSnapshot? {
-        if activeThreadBySlug[slug] == threadId {
-            activeThreadBySlug.removeValue(forKey: slug)
+    public mutating func endThreadVisit(slug: String, token: UInt64) -> ProjectPresenceSnapshot? {
+        guard var stack = activeThreadStackBySlug[slug],
+            let index = stack.firstIndex(where: { $0.token == token })
+        else { return nil }
+        stack.remove(at: index)
+        if stack.isEmpty {
+            activeThreadStackBySlug.removeValue(forKey: slug)
+        } else {
+            activeThreadStackBySlug[slug] = stack
         }
         return resolve(slug: slug, forceEmit: false)
     }
@@ -118,27 +148,40 @@ public struct ProjectPresenceTracker: Sendable, Equatable {
     }
 
     public mutating func clearProject(slug: String) {
-        activeChannelSlugs.remove(slug)
-        activeThreadBySlug.removeValue(forKey: slug)
+        activeChannelTokensBySlug.removeValue(forKey: slug)
+        activeThreadStackBySlug.removeValue(forKey: slug)
         hasMainDraftBySlug.removeValue(forKey: slug)
         lastEmittedBySlug.removeValue(forKey: slug)
     }
 
     public func effectiveSnapshot(for slug: String) -> ProjectPresenceSnapshot {
         guard isForeground else {
-            return ProjectPresenceSnapshot(slug: slug, view: .none)
+            return ProjectPresenceSnapshot(slug: slug, view: .none, threadId: nil, hasMainDraft: false)
         }
-        if let threadId = activeThreadBySlug[slug] {
-            return ProjectPresenceSnapshot(slug: slug, view: .thread, threadId: threadId)
+        if let activeThread = activeThreadStackBySlug[slug]?.last {
+            return ProjectPresenceSnapshot(
+                slug: slug,
+                view: .thread,
+                threadId: activeThread.threadId,
+                hasMainDraft: false
+            )
         }
-        if activeChannelSlugs.contains(slug) {
+        if activeChannelTokensBySlug[slug]?.isEmpty == false {
             return ProjectPresenceSnapshot(
                 slug: slug,
                 view: .channel,
-                hasMainDraft: hasMainDraftBySlug[slug]
+                threadId: nil,
+                hasMainDraft: hasMainDraftBySlug[slug] ?? false
             )
         }
-        return ProjectPresenceSnapshot(slug: slug, view: .none)
+        return ProjectPresenceSnapshot(slug: slug, view: .none, threadId: nil, hasMainDraft: false)
+    }
+
+    private mutating func allocateToken() -> UInt64 {
+        let token = nextToken
+        nextToken &+= 1
+        if nextToken == 0 { nextToken = 1 }
+        return token
     }
 
     private mutating func resolve(slug: String, forceEmit: Bool) -> ProjectPresenceSnapshot? {
@@ -263,22 +306,45 @@ public enum ProjectsMessagesHelpers {
     }
 
     /// Resolves the verbatim quoted user root message for a Thread header:
-    /// 1. Leading thread message's embedded `quotedMessage` snapshot;
-    /// 2. Lookup of `thread.rootMessageId` (or leading message's `quotedMessageId`) in channel messages;
-    /// 3. `nil` when the thread was not spawned from a quoted channel message.
+    /// 1. When `thread.rootMessageId` is non-empty, matches ONLY that exact `rootId`
+    ///    (embedded `quotedMessage.id == rootId` first, then `channelMessages` lookup — never
+    ///    substituting a later mid-thread quote).
+    /// 2. When `thread.rootMessageId` is nil/empty AND `!hasMoreThreadMessages`, falls back ONLY
+    ///    to `threadMessages.first` (embedded quote or channel lookup for `first.quotedMessageId`).
+    /// 3. Otherwise returns `nil`.
     public static func quotedRootMessage(
         for thread: ProjectThreadRef?,
         threadMessages: [ProjectMessage],
-        channelMessages: [ProjectMessage]
+        channelMessages: [ProjectMessage],
+        hasMoreThreadMessages: Bool = false
     ) -> ProjectQuotedMessageSnapshot? {
-        if let embedded = threadMessages.first(where: { $0.quotedMessage != nil })?.quotedMessage {
+        let explicitRootId = thread?.rootMessageId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rootId = explicitRootId, !rootId.isEmpty {
+            if let embedded = threadMessages.first(where: { $0.quotedMessage?.id == rootId })?.quotedMessage {
+                return embedded
+            }
+            return quotedSnapshotFromChannel(messageId: rootId, channelMessages: channelMessages)
+        }
+
+        guard !hasMoreThreadMessages, let firstMessage = threadMessages.first else {
+            return nil
+        }
+        if let embedded = firstMessage.quotedMessage {
             return embedded
         }
-        let candidateId =
-            thread?.rootMessageId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? threadMessages.first?.quotedMessageId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let candidateId, !candidateId.isEmpty else { return nil }
-        guard let channelMatch = channelMessages.first(where: { $0.id == candidateId }) else {
+        if let fallbackId = firstMessage.quotedMessageId?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !fallbackId.isEmpty
+        {
+            return quotedSnapshotFromChannel(messageId: fallbackId, channelMessages: channelMessages)
+        }
+        return nil
+    }
+
+    private static func quotedSnapshotFromChannel(
+        messageId: String,
+        channelMessages: [ProjectMessage]
+    ) -> ProjectQuotedMessageSnapshot? {
+        guard let channelMatch = channelMessages.first(where: { $0.id == messageId }) else {
             return nil
         }
         let authorKind: String = switch channelMatch.author {
@@ -396,7 +462,7 @@ public enum ProjectsMessagesHelpers {
     }
 
     /// Builds a `ProjectLibraryNode` target for previewable `.artifact` / library `.file` outputs,
-    /// rejecting path traversal (`..`) and absolute host paths.
+    /// rejecting path traversal (`..`), `.`, backslashes, NUL bytes, empty segments, and absolute host paths.
     public static func libraryPreviewNode(for output: ProjectAttachedOutput) -> ProjectLibraryNode? {
         guard output.kind == .artifact || output.kind == .file else { return nil }
         var normalized = output.pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -409,10 +475,14 @@ public enum ProjectsMessagesHelpers {
         guard !normalized.isEmpty,
             !normalized.hasPrefix("/"),
             !normalized.hasPrefix("~"),
-            !normalized.contains("://")
+            !normalized.contains("://"),
+            !normalized.contains("\\"),
+            !normalized.contains("\0")
         else { return nil }
         let components = normalized.split(separator: "/", omittingEmptySubsequences: false)
-        guard !components.contains("..") else { return nil }
+        guard !components.isEmpty,
+            !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
+        else { return nil }
         let fileName = components.last.map(String.init) ?? output.label
         return ProjectLibraryNode(
             path: normalized,

@@ -36,6 +36,7 @@ public struct ProjectMainView: View {
     @State private var showPendingDockExpanded = true
     @State private var inlineCardIds = ProjectInlineCardIds()
     @State private var hasMainDraft = false
+    @State private var channelVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
 
     public init(
@@ -191,9 +192,7 @@ public struct ProjectMainView: View {
                     onOpenLibraryNode: { node in previewLibraryNode = node },
                     onDraftNonEmptyChanged: { nonEmpty in
                         hasMainDraft = nonEmpty
-                        Task {
-                            await projectsModel.updateMainDraftPresence(nonEmpty, slug: projectSlug)
-                        }
+                        projectsModel.updateMainDraftPresence(nonEmpty, slug: projectSlug)
                     }
                 )
             } else if let terminal = mainTerminal {
@@ -244,11 +243,14 @@ public struct ProjectMainView: View {
         }
         .task(id: "\(projectSlug)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard session.connectionStatus.isConnected else { return }
-            if scenePhase == .active {
-                await projectsModel.updatePresenceForeground(true, slug: projectSlug)
-                await projectsModel.enterProjectChannel(slug: projectSlug, forceEmit: true)
+            let isActive = scenePhase == .active
+            if channelVisitToken == nil {
+                channelVisitToken = projectsModel.enterProjectChannel(
+                    slug: projectSlug,
+                    isForeground: isActive
+                )
             } else {
-                await projectsModel.updatePresenceForeground(false, slug: projectSlug)
+                projectsModel.updatePresenceForeground(isActive, slug: projectSlug)
             }
         }
         .task(id: "\(mainTerminal?.address ?? "")::\(conversationMode.rawValue)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
@@ -265,7 +267,7 @@ public struct ProjectMainView: View {
                 Task { await session.setActiveTerminal(nil) }
             } else if hasMainDraft {
                 hasMainDraft = false
-                Task { await projectsModel.updateMainDraftPresence(false, slug: projectSlug) }
+                projectsModel.updateMainDraftPresence(false, slug: projectSlug)
             }
         }
         .onChange(of: stageMode) { _, mode in
@@ -277,9 +279,12 @@ public struct ProjectMainView: View {
             inlineCardIds = ProjectInlineCardIds()
         }
         .onDisappear {
+            if let token = channelVisitToken {
+                channelVisitToken = nil
+                projectsModel.leaveProjectChannel(slug: projectSlug, token: token)
+            }
             Task {
                 await session.setActiveTerminal(nil)
-                await projectsModel.leaveProjectChannel(slug: projectSlug)
             }
         }
         .sheet(isPresented: $showOverviewSheet) {

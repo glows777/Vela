@@ -116,10 +116,35 @@ struct ProjectsV3MessagesTests {
         // Load earlier page merges chronologically and flips hasMore
         state.setMessagesPage(
             ProjectMessagesPageResult(projectSlug: "apollo", target: "channel", messages: [m1, m2], hasMore: false),
-            mergeExisting: true
+            loadEarlier: true
         )
         #expect(state.messages(for: "apollo", target: "channel").map(\.id) == ["m1", "m2", "m3"])
         #expect(state.hasMoreMessages(for: "apollo", target: "channel") == false)
+
+        // Pull-to-refresh latest page with page.hasMore == true MUST NOT resurrect dead Load Earlier
+        // when existing contiguous history already reached the beginning (hasMore == false)
+        let m4 = Self.makeMessage(id: "m4", author: .human, content: "Follow-up", timestamp: 4_000)
+        state.setMessagesPage(
+            ProjectMessagesPageResult(projectSlug: "apollo", target: "channel", messages: [m2, m3, m4], hasMore: true),
+            loadEarlier: false
+        )
+        #expect(state.messages(for: "apollo", target: "channel").map(\.id) == ["m1", "m2", "m3", "m4"])
+        #expect(state.hasMoreMessages(for: "apollo", target: "channel") == false)
+
+        // Reconnect offline gap (> page size): even if a live message overlapping the page tail
+        // arrived mid-fetch (`m91`), `pageFirst` (`m90`) is missing from existing -> drops
+        // disconnected older prefix so Load Earlier fills the gap, while preserving `m100` live tail
+        let m91Live = Self.makeMessage(id: "m91", author: .coordinator(threadId: "main_1"), content: "After gap 2", timestamp: 91_000)
+        let m100 = Self.makeMessage(id: "m100", author: .human, content: "Mid-fetch live", timestamp: 100_000)
+        state.apply(.projectMessageAppended(projectSlug: "apollo", target: "channel", message: m91Live))
+        state.apply(.projectMessageAppended(projectSlug: "apollo", target: "channel", message: m100))
+        let m90 = Self.makeMessage(id: "m90", author: .human, content: "After gap 1", timestamp: 90_000)
+        state.setMessagesPage(
+            ProjectMessagesPageResult(projectSlug: "apollo", target: "channel", messages: [m90, m91Live], hasMore: true),
+            loadEarlier: false
+        )
+        #expect(state.messages(for: "apollo", target: "channel").map(\.id) == ["m90", "m91", "m100"])
+        #expect(state.hasMoreMessages(for: "apollo", target: "channel") == true)
 
         // Thread messages stay isolated from channel messages
         let tm1 = Self.makeMessage(
@@ -259,38 +284,97 @@ struct ProjectsV3MessagesTests {
 
     @Test("Quoted root resolution, [[thread:id]] pill parsing, attachedOutput safety, and v3 RPC encoding")
     func quotedRootPillsAttachmentsAndRpcEncoding() throws {
-        // 1. Quoted root resolves inline snapshot first, then falls back to rootMessageId in channelMessages
+        // 1. Quoted root matches ONLY thread.rootMessageId when present (never hijacks later mid-thread quotes)
         let channelMsg = Self.makeMessage(id: "msg_root", author: .human, content: "Exact user intent", timestamp: 1_000)
         let threadWithRoot = Self.makeThread(id: "thr_1", title: "Audit", rootMessageId: "msg_root")
+        let laterQuoteSnapshot = ProjectQuotedMessageSnapshot(
+            id: "msg_followup",
+            authorKind: "human",
+            content: "Later follow-up quote",
+            timestamp: 5_000
+        )
+        let laterRelay = Self.makeMessage(
+            id: "tm_85",
+            target: "thr_1",
+            author: .coordinator(threadId: "main_1"),
+            content: "Relay follow-up",
+            timestamp: 5_100,
+            quotedMessageId: "msg_followup",
+            quotedMessage: laterQuoteSnapshot
+        )
+        // Even if threadMessages contains a later quote for msg_followup, rootMessageId == msg_root resolves msg_root
         let resolvedFromChannel = ProjectsMessagesHelpers.quotedRootMessage(
             for: threadWithRoot,
-            threadMessages: [],
-            channelMessages: [channelMsg]
+            threadMessages: [laterRelay],
+            channelMessages: [channelMsg],
+            hasMoreThreadMessages: true
         )
         #expect(resolvedFromChannel?.id == "msg_root")
         #expect(resolvedFromChannel?.content == "Exact user intent")
 
-        let embeddedSnapshot = ProjectQuotedMessageSnapshot(
-            id: "msg_inline",
-            authorKind: "human",
-            content: "Verbatim inline quote",
-            timestamp: 1_200
+        // If rootMessageId is not found in embedded quotes or channelMessages, MUST return nil (no hijacking!)
+        let unresolvedRootThread = Self.makeThread(id: "thr_missing", title: "Old", rootMessageId: "msg_archived")
+        #expect(
+            ProjectsMessagesHelpers.quotedRootMessage(
+                for: unresolvedRootThread,
+                threadMessages: [laterRelay],
+                channelMessages: [channelMsg],
+                hasMoreThreadMessages: true
+            ) == nil
         )
-        let relayMsg = Self.makeMessage(
+
+        // When rootMessageId == nil, only threadMessages.first with !hasMoreThreadMessages may supply root quote
+        let noRootThread = Self.makeThread(id: "thr_noroot", title: "No root", rootMessageId: nil)
+        let plainFirst = Self.makeMessage(id: "tm_0", target: "thr_noroot", author: .human, content: "Start", timestamp: 1_000)
+        #expect(
+            ProjectsMessagesHelpers.quotedRootMessage(
+                for: noRootThread,
+                threadMessages: [plainFirst, laterRelay],
+                channelMessages: [channelMsg],
+                hasMoreThreadMessages: false
+            ) == nil
+        )
+        #expect(
+            ProjectsMessagesHelpers.quotedRootMessage(
+                for: noRootThread,
+                threadMessages: [laterRelay],
+                channelMessages: [channelMsg],
+                hasMoreThreadMessages: true
+            ) == nil
+        )
+        #expect(
+            ProjectsMessagesHelpers.quotedRootMessage(
+                for: noRootThread,
+                threadMessages: [laterRelay],
+                channelMessages: [channelMsg],
+                hasMoreThreadMessages: false
+            ) == laterQuoteSnapshot
+        )
+
+        // Embedded quote matching rootMessageId wins cleanly
+        let embeddedRootSnapshot = ProjectQuotedMessageSnapshot(
+            id: "msg_root",
+            authorKind: "human",
+            content: "Verbatim embedded root",
+            timestamp: 1_000
+        )
+        let rootRelay = Self.makeMessage(
             id: "tm_1",
             target: "thr_1",
             author: .coordinator(threadId: "main_1"),
             content: "Start here",
             timestamp: 1_300,
-            quotedMessageId: "msg_inline",
-            quotedMessage: embeddedSnapshot
+            quotedMessageId: "msg_root",
+            quotedMessage: embeddedRootSnapshot
         )
-        let resolvedEmbedded = ProjectsMessagesHelpers.quotedRootMessage(
-            for: threadWithRoot,
-            threadMessages: [relayMsg],
-            channelMessages: [channelMsg]
+        #expect(
+            ProjectsMessagesHelpers.quotedRootMessage(
+                for: threadWithRoot,
+                threadMessages: [rootRelay, laterRelay],
+                channelMessages: [channelMsg],
+                hasMoreThreadMessages: false
+            ) == embeddedRootSnapshot
         )
-        #expect(resolvedEmbedded == embeddedSnapshot)
 
         // 2. [[thread:<id>]] pill parsing preserves prose, supports custom labels, and skips code spans/fences
         let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(
@@ -356,13 +440,13 @@ struct ProjectsV3MessagesTests {
         )
         #expect(ProjectsMessagesHelpers.subscriptionExternalURL(for: xssSub) == nil)
 
-        // 3. attachedOutputs rejects traversal/absolute paths and javascript: URLs
+        // 3. attachedOutputs rejects traversal, dot/empty segments, backslash/NUL, absolute paths, and javascript: URLs
         let validArtifact = ProjectAttachedOutput(kind: .artifact, label: "Report", pathOrUrl: "library/Artifacts/report.md")
         #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: validArtifact)?.path == "Artifacts/report.md")
-        let traversal = ProjectAttachedOutput(kind: .file, label: "Bad", pathOrUrl: "../etc/passwd")
-        #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: traversal) == nil)
-        let absolute = ProjectAttachedOutput(kind: .file, label: "Abs", pathOrUrl: "/etc/passwd")
-        #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: absolute) == nil)
+        for badPath in ["../etc/passwd", "/etc/passwd", "a\\b.md", "a\0b.md", "a/./b.md", "a//b.md", "a/"] {
+            let bad = ProjectAttachedOutput(kind: .file, label: "Bad", pathOrUrl: badPath)
+            #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: bad) == nil)
+        }
         let okUrl = ProjectAttachedOutput(kind: .url, label: "PR", pathOrUrl: "https://github.com/glows777/Vela/pull/1353")
         #expect(ProjectsMessagesHelpers.safeExternalURL(for: okUrl)?.host == "github.com")
         let badUrl = ProjectAttachedOutput(kind: .url, label: "XSS", pathOrUrl: "javascript:alert(1)")
@@ -400,51 +484,66 @@ struct ProjectsV3MessagesTests {
         #expect(sendObj["quoteMessageId"] as? String == "msg_root")
     }
 
-    @Test("ProjectPresenceTracker prevents NavigationStack push/pop/thread-switch races and handles background/draft/reconnect")
+    @Test("ProjectPresenceTracker emits explicit hasMainDraft Bool, guards visit tokens, and prevents push/pop/background races")
     func presenceTrackerRaceSafety() {
         var tracker = ProjectPresenceTracker()
 
-        // Enter channel -> emits .channel
-        let enterCh = tracker.enterChannel(slug: "apollo")
-        #expect(enterCh == ProjectPresenceSnapshot(slug: "apollo", view: .channel))
+        // First open atomically sets foreground + channel (single RPC, explicit hasMainDraft: false)
+        let (chTok1, enterCh) = tracker.beginChannelVisit(slug: "apollo", isForeground: true)
+        #expect(enterCh == ProjectPresenceSnapshot(slug: "apollo", view: .channel, hasMainDraft: false))
 
         // Typing draft emits hasMainDraft: true
         let draftOn = tracker.setMainDraft(true, slug: "apollo")
         #expect(draftOn == ProjectPresenceSnapshot(slug: "apollo", view: .channel, hasMainDraft: true))
 
-        // Push race: Thread appears BEFORE Main disappears -> Main's leaveChannel must NOT clobber .thread with .none
-        let enterT1 = tracker.enterThread(slug: "apollo", threadId: "thr_1")
-        #expect(enterT1 == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_1"))
-        let lateMainDisappear = tracker.leaveChannel(slug: "apollo")
+        // Backgrounding while draft is non-empty MUST emit explicit hasMainDraft: false (never nil!)
+        let bgWithDraft = tracker.setForeground(false, slug: "apollo")
+        #expect(bgWithDraft == ProjectPresenceSnapshot(slug: "apollo", view: .none, hasMainDraft: false))
+        // Returning to foreground restores .channel with active draft preserved
+        let fgWithDraft = tracker.setForeground(true, slug: "apollo")
+        #expect(fgWithDraft == ProjectPresenceSnapshot(slug: "apollo", view: .channel, hasMainDraft: true))
+
+        // Push race: Thread appears BEFORE Main disappears -> MUST emit hasMainDraft: false and Main leave must NOT clobber
+        let (t1Tok, enterT1) = tracker.beginThreadVisit(slug: "apollo", threadId: "thr_1", isForeground: true)
+        #expect(enterT1 == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_1", hasMainDraft: false))
+        let lateMainDisappear = tracker.endChannelVisit(slug: "apollo", token: chTok1)
         #expect(lateMainDisappear == nil)
         #expect(tracker.effectiveSnapshot(for: "apollo").view == .thread)
 
         // Thread switch race: Thread 2 appears BEFORE Thread 1 disappears -> Thread 1 leave is ignored
-        let enterT2 = tracker.enterThread(slug: "apollo", threadId: "thr_2")
-        #expect(enterT2 == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_2"))
-        let lateT1Disappear = tracker.leaveThread(slug: "apollo", threadId: "thr_1")
+        let (t2Tok, enterT2) = tracker.beginThreadVisit(slug: "apollo", threadId: "thr_2", isForeground: true)
+        #expect(enterT2 == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_2", hasMainDraft: false))
+        let lateT1Disappear = tracker.endThreadVisit(slug: "apollo", token: t1Tok)
         #expect(lateT1Disappear == nil)
         #expect(tracker.effectiveSnapshot(for: "apollo").threadId == "thr_2")
 
-        // Backgrounding emits .none; returning to foreground restores active .thread(thr_2)
+        // Backgrounding emits .none (hasMainDraft: false); returning to foreground restores .thread(thr_2)
         let bg = tracker.setForeground(false, slug: "apollo")
-        #expect(bg == ProjectPresenceSnapshot(slug: "apollo", view: .none))
+        #expect(bg == ProjectPresenceSnapshot(slug: "apollo", view: .none, hasMainDraft: false))
         let fg = tracker.setForeground(true, slug: "apollo")
-        #expect(fg == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_2"))
+        #expect(fg == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_2", hasMainDraft: false))
 
         // Pop race: Main appears BEFORE Thread 2 disappears -> once Thread 2 disappears, channel is restored
-        let earlyMainAppear = tracker.enterChannel(slug: "apollo")
+        let (chTok2, earlyMainAppear) = tracker.beginChannelVisit(slug: "apollo", isForeground: true)
         #expect(earlyMainAppear == nil)
-        let t2Leave = tracker.leaveThread(slug: "apollo", threadId: "thr_2")
-        #expect(t2Leave == ProjectPresenceSnapshot(slug: "apollo", view: .channel))
+        let t2Leave = tracker.endThreadVisit(slug: "apollo", token: t2Tok)
+        #expect(t2Leave == ProjectPresenceSnapshot(slug: "apollo", view: .channel, hasMainDraft: false))
 
-        // Disconnect clears emitted cache so reconnect re-announces .channel
+        // Quick re-entry race: new channel visit starts before stale old token ends -> stale leave MUST NOT clobber
+        let (chTok3, reentry) = tracker.beginChannelVisit(slug: "apollo", isForeground: true)
+        #expect(reentry == nil)
+        let staleLeave = tracker.endChannelVisit(slug: "apollo", token: chTok2)
+        #expect(staleLeave == nil)
+        #expect(tracker.effectiveSnapshot(for: "apollo").view == .channel)
+
+        // Disconnect clears emitted cache so reconnect re-announces .channel in 1 RPC
         tracker.clearEmittedCache()
-        let reconnectEmit = tracker.enterChannel(slug: "apollo")
-        #expect(reconnectEmit == ProjectPresenceSnapshot(slug: "apollo", view: .channel))
+        let reconnectEmit = tracker.setForeground(true, slug: "apollo")
+        #expect(reconnectEmit == ProjectPresenceSnapshot(slug: "apollo", view: .channel, hasMainDraft: false))
 
-        // Leaving channel back to Projects list emits .none
-        let leaveCh = tracker.leaveChannel(slug: "apollo")
-        #expect(leaveCh == ProjectPresenceSnapshot(slug: "apollo", view: .none))
+        // Leaving channel with active draft MUST emit explicit hasMainDraft: false
+        _ = tracker.setMainDraft(true, slug: "apollo")
+        let leaveCh = tracker.endChannelVisit(slug: "apollo", token: chTok3)
+        #expect(leaveCh == ProjectPresenceSnapshot(slug: "apollo", view: .none, hasMainDraft: false))
     }
 }

@@ -148,8 +148,8 @@ extension ProjectsSessionModel {
                 limit: limit,
                 beforeMessageId: beforeMessageId
             )
-            // Merge with existing so live `project_message_appended` messages arriving mid-fetch are never dropped.
-            liveState.setMessagesPage(page, mergeExisting: true)
+            // Reconcile gap-safely: preserves mid-fetch live messages and avoids resurrecting dead Load Earlier.
+            liveState.setMessagesPage(page, loadEarlier: loadEarlier)
             messagesState.loadedKeys.insert(key)
             messagesState.errorsByKey.removeValue(forKey: key)
         } catch is CancellationError {
@@ -208,59 +208,88 @@ extension ProjectsSessionModel {
         }
     }
 
-    public func enterProjectChannel(slug: String, forceEmit: Bool = false) async {
-        guard let next = messagesState.presenceTracker.enterChannel(slug: slug, forceEmit: forceEmit) else {
-            return
+    @discardableResult
+    public func enterProjectChannel(
+        slug: String,
+        isForeground: Bool = true,
+        forceEmit: Bool = false
+    ) -> UInt64 {
+        let (token, next) = messagesState.presenceTracker.beginChannelVisit(
+            slug: slug,
+            isForeground: isForeground,
+            forceEmit: forceEmit
+        )
+        if let next {
+            scheduleEmitPresence(next)
         }
-        await emitPresence(next)
+        return token
     }
 
-    public func leaveProjectChannel(slug: String) async {
-        guard let next = messagesState.presenceTracker.leaveChannel(slug: slug) else {
+    public func leaveProjectChannel(slug: String, token: UInt64) {
+        guard let next = messagesState.presenceTracker.endChannelVisit(slug: slug, token: token) else {
             return
         }
-        await emitPresence(next)
+        scheduleEmitPresence(next)
     }
 
-    public func enterProjectThread(slug: String, threadId: String, forceEmit: Bool = false) async {
-        guard let next = messagesState.presenceTracker.enterThread(
+    @discardableResult
+    public func enterProjectThread(
+        slug: String,
+        threadId: String,
+        isForeground: Bool = true,
+        forceEmit: Bool = false
+    ) -> UInt64 {
+        let (token, next) = messagesState.presenceTracker.beginThreadVisit(
             slug: slug,
             threadId: threadId,
+            isForeground: isForeground,
+            forceEmit: forceEmit
+        )
+        if let next {
+            scheduleEmitPresence(next)
+        }
+        return token
+    }
+
+    public func leaveProjectThread(slug: String, token: UInt64) {
+        guard let next = messagesState.presenceTracker.endThreadVisit(slug: slug, token: token) else {
+            return
+        }
+        scheduleEmitPresence(next)
+    }
+
+    public func updatePresenceForeground(_ active: Bool, slug: String, forceEmit: Bool = false) {
+        guard let next = messagesState.presenceTracker.setForeground(
+            active,
+            slug: slug,
             forceEmit: forceEmit
         ) else {
             return
         }
-        await emitPresence(next)
+        scheduleEmitPresence(next)
     }
 
-    public func leaveProjectThread(slug: String, threadId: String) async {
-        guard let next = messagesState.presenceTracker.leaveThread(slug: slug, threadId: threadId) else {
-            return
-        }
-        await emitPresence(next)
-    }
-
-    public func updatePresenceForeground(_ active: Bool, slug: String, forceEmit: Bool = false) async {
-        guard let next = messagesState.presenceTracker.setForeground(active, slug: slug, forceEmit: forceEmit) else {
-            return
-        }
-        await emitPresence(next)
-    }
-
-    public func updateMainDraftPresence(_ hasDraft: Bool, slug: String) async {
+    public func updateMainDraftPresence(_ hasDraft: Bool, slug: String) {
         guard let next = messagesState.presenceTracker.setMainDraft(hasDraft, slug: slug) else {
             return
         }
-        await emitPresence(next)
+        scheduleEmitPresence(next)
     }
 
-    private func emitPresence(_ snapshot: ProjectPresenceSnapshot) async {
-        await updatePresenceView(
-            slug: snapshot.slug,
-            view: snapshot.view,
-            threadId: snapshot.threadId,
-            hasMainDraft: snapshot.hasMainDraft
-        )
+    private func scheduleEmitPresence(_ snapshot: ProjectPresenceSnapshot) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Coalesce stale transitions if a newer synchronous visit update already superseded this snapshot.
+            guard self.messagesState.presenceTracker.effectiveSnapshot(for: snapshot.slug) == snapshot else {
+                return
+            }
+            await self.updatePresenceView(
+                slug: snapshot.slug,
+                view: snapshot.view,
+                threadId: snapshot.threadId,
+                hasMainDraft: snapshot.hasMainDraft
+            )
+        }
     }
 
     public func updatePresenceView(
