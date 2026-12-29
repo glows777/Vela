@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Command Palette (`⌘K`) highlight flicker, scroll sawtooth jump, and missing initial highlight**: removed conflicting `hover:bg-fill-quiet` row fills from `CommandPalette` so only the single `bg-nav-selected` highlight layer paints active selection; switched `useListboxHighlight` (shared with `ComposerListbox` Slash/Mention menus) and `CommandPalette` frame sizing to callback-ref container elements so Radix Portal mounts immediately place the initial highlight on option 0 (`opacity: 1`) and reset cleanly on reopen; preserved live spring velocity across rapid retargets instead of calling `control.stop()` on every step; and compensated synchronous `scrollIntoView` scroll deltas so rapid keyboard scrolling tracks monotonically without backward viewport jumps. [#1318](https://github.com/glows777/Vela/issues/1318)
+
 ## [0.16.1] - 2026-12-28
 
 ### Added

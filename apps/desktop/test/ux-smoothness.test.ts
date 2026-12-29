@@ -748,3 +748,271 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
     page.off('pageerror', onPageError)
   }
 }, 45_000)
+
+test('CommandPalette initial highlight, zero hover flicker, and monotonic scroll tracking (#1318)', async () => {
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  const terminals = Array.from({ length: 30 }, (_, idx) =>
+    makeTerm({
+      address: `remote/t-${idx}`,
+      machine: 'gpu-box',
+      title: `Session ${idx}`,
+      labels: { 'vela.gui': '1' },
+      status: { state: idx < 3 ? 'running' : 'idle', app: 'claude-code' },
+      status_ms: 1734480100000 - idx * 1000,
+    }),
+  )
+  const herdrSnapshot: HerdrSnapshot = {
+    connection: 'connected',
+    socketPath: '/tmp/isolated-herdr.sock',
+    version: '0.1.23',
+    coreName: 'herdr-core',
+    features: ['docs', 'transcripts'],
+    terminals,
+    machines: [
+      { name: 'gpu-box', state: 'connected', version: '0.1.23', error: null },
+    ],
+    docs: {},
+    templates: [],
+    herdrAppAvailable: true,
+    sessionTitles: {},
+  }
+
+  const script = await page.addInitScript(
+    ({ settings, herdr }) => {
+      const noop = () => () => {}
+      window.vela = {
+        ...window.vela,
+        settings: async () => ({
+          ...settings,
+          theme: 'light',
+          themePreset: 'mono',
+        }),
+        savePreferences: async (patch: Record<string, unknown>) => ({
+          ...settings,
+          ...patch,
+        }),
+        saveModel: async () => settings,
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        connection: async () => ({ connected: true }),
+        onEvent: noop,
+        onNavigateSession: noop,
+        onOpenSettings: noop,
+        onUpdate: noop,
+        onUpdateSnapshot: noop,
+        restoreUpdate: async () => undefined,
+        update: async () => ({
+          version: '0.16.1',
+          core: '0.14.0',
+          automatic: false,
+          phase: 'idle',
+          disabled: true,
+          message: '',
+        }),
+        showContextMenu: async () => null,
+        projects: { list: async () => [], onChanged: noop, onEvent: noop },
+        herdr: {
+          getSnapshot: async () => herdr,
+          onSnapshot: noop,
+          onNavigateTerminal: noop,
+          getTranscript: async () => null,
+          onTranscriptUpdate: noop,
+          onLivePreview: noop,
+          unwatchTranscript: async () => undefined,
+          getModelControl: async () => null,
+          listCommands: async () => [],
+          setActiveTerminal: async () => undefined,
+          markSeen: async () => undefined,
+          getSettings: async () => ({}),
+          onSettings: noop,
+        },
+      } as unknown as DesktopBridge
+    },
+    { settings: initialSettings, herdr: herdrSnapshot },
+  )
+
+  try {
+    await openRenderer()
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    const dialog = page.getByRole('dialog')
+    const options = page.locator(
+      '[role="dialog"] [role="listbox"] [role="option"]',
+    )
+
+    // 1. Opening Cmd+K immediately paints the active highlight aligned on option 0.
+    await page.keyboard.press(`${mod}+k`)
+    await dialog.waitFor()
+    await options.first().waitFor()
+    const initial = await page.evaluate(() => {
+      const listbox = document.querySelector<HTMLElement>(
+        '[role="dialog"] [role="listbox"]',
+      )!
+      const content = listbox.firstElementChild as HTMLElement
+      const highlight = content.firstElementChild as HTMLElement
+      const firstOpt = listbox.querySelector<HTMLElement>('[role="option"]')!
+      const hlRect = highlight.getBoundingClientRect()
+      const optRect = firstOpt.getBoundingClientRect()
+      return {
+        opacity: Number(getComputedStyle(highlight).opacity),
+        height: Math.round(hlRect.height),
+        topDelta: Math.abs(hlRect.top - optRect.top),
+      }
+    })
+    expect(initial.opacity).toBe(1)
+    expect(initial.height).toBeGreaterThanOrEqual(28)
+    expect(initial.topDelta).toBeLessThanOrEqual(1.5)
+
+    // Helper: sample every rAF frame while driving pointer/keyboard navigation.
+    const samplePaletteFrames = async (drive: () => Promise<void>) => {
+      await page.evaluate(() => {
+        const listbox = document.querySelector<HTMLElement>(
+          '[role="dialog"] [role="listbox"]',
+        )!
+        const content = listbox.firstElementChild as HTMLElement
+        const highlight = content.firstElementChild as HTMLElement
+        const frames: Array<{
+          scrollTop: number
+          hlTop: number
+          hlHeight: number
+          hlOpacity: number
+          hoveredBg: string | null
+          activeBg: string | null
+        }> = []
+        let active = true
+        const tick = () => {
+          const hovered = listbox.querySelector<HTMLElement>(
+            '[role="option"]:hover',
+          )
+          const selected = listbox.querySelector<HTMLElement>(
+            '[role="option"][aria-selected="true"]',
+          )
+          const hlRect = highlight.getBoundingClientRect()
+          frames.push({
+            scrollTop: listbox.scrollTop,
+            hlTop: hlRect.top,
+            hlHeight: hlRect.height,
+            hlOpacity: Number(getComputedStyle(highlight).opacity),
+            hoveredBg: hovered
+              ? getComputedStyle(hovered).backgroundColor
+              : null,
+            activeBg: selected
+              ? getComputedStyle(selected).backgroundColor
+              : null,
+          })
+          if (active) requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+        ;(
+          window as unknown as { __stopPaletteSample?: () => typeof frames }
+        ).__stopPaletteSample = () => {
+          active = false
+          return frames
+        }
+      })
+      await drive()
+      return page.evaluate(() =>
+        (
+          window as unknown as {
+            __stopPaletteSample: () => Array<{
+              scrollTop: number
+              hlTop: number
+              hlHeight: number
+              hlOpacity: number
+              hoveredBg: string | null
+              activeBg: string | null
+            }>
+          }
+        ).__stopPaletteSample(),
+      )
+    }
+
+    // 2. Smooth pointer sweep across rows produces zero secondary :hover backgrounds or opacity drops.
+    const b0 = (await options.nth(0).boundingBox())!
+    const b7 = (await options.nth(7).boundingBox())!
+    const sweepFrames = await samplePaletteFrames(async () => {
+      await page.mouse.move(b0.x + 120, b0.y + 16)
+      await page.mouse.move(b0.x + 120, b7.y + 16, { steps: 20 })
+      await page.waitForTimeout(200)
+    })
+    expect(sweepFrames.length).toBeGreaterThan(5)
+    expect(
+      sweepFrames.filter(
+        (f) => f.hoveredBg !== null && f.hoveredBg !== 'rgba(0, 0, 0, 0)',
+      ),
+    ).toEqual([])
+    expect(
+      sweepFrames.filter(
+        (f) => f.activeBg !== null && f.activeBg !== 'rgba(0, 0, 0, 0)',
+      ),
+    ).toEqual([])
+    expect(sweepFrames.some((f) => f.hlOpacity < 0.99 || f.hlHeight < 20)).toBe(
+      false,
+    )
+
+    // 3. Rapid ArrowDown scrolling while pointer rests inside the palette keeps zero :hover flash
+    // and zero backward viewport sawtooth jumps across scroll boundaries.
+    const b4 = (await options.nth(4).boundingBox())!
+    await page.mouse.move(b4.x + 120, b4.y + 16)
+    await page.waitForTimeout(160)
+    const scrollFrames = await samplePaletteFrames(async () => {
+      for (let i = 0; i < 16; i++) {
+        await page.keyboard.press('ArrowDown')
+        await page.waitForTimeout(30)
+      }
+      await page.waitForTimeout(200)
+    })
+    const maxScrollTop = Math.max(...scrollFrames.map((f) => f.scrollTop))
+    expect(maxScrollTop).toBeGreaterThan(100)
+    expect(
+      scrollFrames.filter(
+        (f) => f.hoveredBg !== null && f.hoveredBg !== 'rgba(0, 0, 0, 0)',
+      ),
+    ).toEqual([])
+    let maxBackwardJump = 0
+    for (let i = 1; i < scrollFrames.length; i++) {
+      const prev = scrollFrames[i - 1]!
+      const cur = scrollFrames[i]!
+      if (cur.scrollTop > prev.scrollTop) {
+        maxBackwardJump = Math.max(maxBackwardJump, prev.hlTop - cur.hlTop)
+      }
+    }
+    expect(maxBackwardJump).toBeLessThanOrEqual(2)
+
+    // 4. Closing while scrolled & reopening immediately resets to option 0 at scrollTop 0 with highlight aligned.
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+    await page.keyboard.press(`${mod}+k`)
+    await dialog.waitFor()
+    await options.first().waitFor()
+    const reopened = await page.evaluate(() => {
+      const listbox = document.querySelector<HTMLElement>(
+        '[role="dialog"] [role="listbox"]',
+      )!
+      const content = listbox.firstElementChild as HTMLElement
+      const highlight = content.firstElementChild as HTMLElement
+      const firstOpt = listbox.querySelector<HTMLElement>('[role="option"]')!
+      return {
+        scrollTop: listbox.scrollTop,
+        firstSelected: firstOpt.getAttribute('aria-selected'),
+        opacity: Number(getComputedStyle(highlight).opacity),
+        topDelta: Math.abs(
+          highlight.getBoundingClientRect().top -
+            firstOpt.getBoundingClientRect().top,
+        ),
+      }
+    })
+    expect(reopened.scrollTop).toBe(0)
+    expect(reopened.firstSelected).toBe('true')
+    expect(reopened.opacity).toBe(1)
+    expect(reopened.topDelta).toBeLessThanOrEqual(1.5)
+
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+    expect(pageErrors).toEqual([])
+  } finally {
+    await script.dispose()
+    page.off('pageerror', onPageError)
+  }
+}, 45_000)

@@ -14,10 +14,9 @@ export const styles = {
     'pointer-events-none absolute top-0 right-0 left-0 z-0 rounded-[var(--vela-radius-md)] bg-nav-selected dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)]',
   groupLabel:
     'relative z-[1] mt-2 mx-[10px] mb-[3px] text-subtle text-[11px] font-semibold',
-  item: 'group/palette relative z-[1] flex items-center justify-between gap-[10px] w-full min-h-[32px] py-[5px] px-[10px] border-0 rounded-[var(--vela-radius-md)] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:color_80ms_var(--vela-ease-standard)] hover:bg-fill-quiet',
-  /* The keyboard selection takes the mint selection used across the app (painted by the gliding highlight). */
-  active:
-    'vela-palette-active bg-transparent hover:bg-transparent text-on-nav-selected',
+  item: 'group/palette relative z-[1] flex items-center justify-between gap-[10px] w-full min-h-[32px] py-[5px] px-[10px] border-0 rounded-[var(--vela-radius-md)] bg-transparent text-ink text-[length:var(--vela-text-sm)] text-left cursor-default [transition:color_80ms_var(--vela-ease-standard)]',
+  /* The selection takes the app nav-selected fill (painted exclusively by the gliding highlight). */
+  active: 'vela-palette-active text-on-nav-selected',
   itemLeft: 'flex items-center gap-[9px] min-w-0 flex-1',
   itemBody: 'flex flex-col min-w-0 flex-1 gap-[1px]',
   itemTopRow: 'flex items-center gap-[7px] min-w-0',
