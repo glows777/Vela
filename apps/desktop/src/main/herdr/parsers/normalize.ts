@@ -13,6 +13,7 @@ import {
   unwrapHerdrShellArgv,
 } from '../../../shared/herdr.ts'
 import { stripHerdrAttachmentsForTitle } from '../../../shared/herdr-attachments.ts'
+import { stripPlainMark } from '../../../shared/herdr-plain-prompt.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../safe-fs.ts'
 import type {
   BindingTerminal,
@@ -340,7 +341,7 @@ export function sanitizeText(
   maxChars?: number,
   maxDataUriBytes = DEFAULT_MAX_DATA_URI_BYTES,
 ): string {
-  const cleaned = stripLargeDataUris(text, maxDataUriBytes)
+  const cleaned = stripPlainMark(stripLargeDataUris(text, maxDataUriBytes))
   if (maxChars === undefined || cleaned.length <= maxChars) return cleaned
   return `${truncateUtf16(cleaned, maxChars)}\n… [truncated]`
 }

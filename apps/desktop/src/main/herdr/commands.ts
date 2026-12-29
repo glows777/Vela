@@ -23,6 +23,7 @@ import {
   type HerdrTerminal,
   terminalMachineOf,
 } from '../../shared/herdr.ts'
+import { plainPrompt } from '../../shared/herdr-plain-prompt.ts'
 import { ChunkCoalescer } from './coalesce.ts'
 import {
   normalizeMachine,
@@ -308,7 +309,7 @@ export function deliverTerminalPrompt(
   text: string,
   options?: DeliverHardenedPromptOptions,
 ): Promise<HerdrSendResult> {
-  return deliverHardenedPrompt(client, terminal, text, options)
+  return deliverHardenedPrompt(client, terminal, plainPrompt(text), options)
 }
 
 export async function keysTerminal(
