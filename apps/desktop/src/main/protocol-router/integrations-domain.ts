@@ -24,10 +24,14 @@ export function dispatchValidatedIntegrationsRequest(
       return bridge.getSnapshot()
     case 'manageSkill':
       return bridge.manageSkill(valid.target, valid.action, valid.skillId)
+    case 'installMissingSkill':
+      return bridge.installMissingSkill(valid.skillId)
     case 'manageHook':
       return bridge.manageHook(valid.id, valid.action)
     case 'manageOpenArtifacts':
       return bridge.manageOpenArtifacts(valid.id, valid.action)
+    case 'installMissingOpenArtifacts':
+      return bridge.installMissingOpenArtifacts()
     case 'manageCliLauncher':
       return bridge.manageCliLauncher(valid.action)
     case 'updateAll':

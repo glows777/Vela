@@ -114,6 +114,8 @@ export async function prepareProjectSessionLaunch(input: {
   initialPrompt?: string
   bypassPermissions?: boolean
   injectHostContext?: boolean
+  home?: string
+  env?: Record<string, string | undefined>
   explicitRemoteApi?: ProjectRemoteApiCredentials | null
   resolveRemoteApi?: () =>
     | Promise<ProjectRemoteApiCredentials | null>
@@ -157,6 +159,8 @@ export async function prepareProjectSessionLaunch(input: {
         mcpUrl: creds.url,
         token: creds.token,
         injectHostContext: input.injectHostContext,
+        home: input.home,
+        env: input.env,
         now: input.now,
       })
       mcpToken = creds.token
@@ -631,6 +635,8 @@ export async function buildProjectWakeEnv(input: {
   projectsSockFile: string
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   injectHostContext?: boolean
+  home?: string
+  env?: Record<string, string | undefined>
   remoteApiProvider?:
     | ((ctx: {
         project: ProjectRecord
@@ -675,6 +681,8 @@ export async function buildProjectWakeEnv(input: {
         token: creds.token,
         sessionId: creds.sessionId,
         injectHostContext: input.injectHostContext,
+        home: input.home,
+        env: input.env,
         now: input.now,
       })
       input.onBundleReady?.(bundle)

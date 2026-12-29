@@ -18,6 +18,10 @@ import type { ProjectEngineId, ProjectRole } from '../../shared/projects.ts'
 import { mergeClaudeSettingsWithTelemetry } from '../herdr/adapters/claude/launch.ts'
 import { VELA_DESKTOP_HOST_CONTEXT } from '../herdr/host-context.ts'
 import {
+  encodeTomlBasicString,
+  mergeLocalUserPromptOverlay,
+} from '../herdr/host-context-merge.ts'
+import {
   ensurePrivateDir,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
@@ -67,6 +71,8 @@ export type MaterializeProjectSessionBundleInput = {
   mcpUrl: string
   token: string
   injectHostContext?: boolean
+  home?: string
+  env?: Record<string, string | undefined>
   initialTurnState?: ProjectSessionTurnState
   preserveExistingTurnState?: boolean
   now?: () => number
@@ -163,6 +169,8 @@ export async function refreshProjectWakeSessionBundle(input: {
   token: string
   sessionId?: string
   injectHostContext?: boolean
+  home?: string
+  env?: Record<string, string | undefined>
   now?: () => number
 }): Promise<{
   bundle: MaterializedProjectSessionBundle
@@ -181,6 +189,8 @@ export async function refreshProjectWakeSessionBundle(input: {
     mcpUrl: input.mcpUrl,
     token: input.token,
     injectHostContext: input.injectHostContext,
+    home: input.home,
+    env: input.env,
     preserveExistingTurnState: true,
     now: input.now,
   })
@@ -214,9 +224,10 @@ export async function materializeProjectSessionBundle(
     mode: PRIVATE_DIR_MODE,
   })
 
-  const rolePromptText = buildStaticRolePrompt(
-    input.role,
-    input.injectHostContext === true,
+  const rolePromptText = mergeLocalUserPromptOverlay(
+    input.engine,
+    buildStaticRolePrompt(input.role, input.injectHostContext === true),
+    { home: input.home, env: input.env, velaAgentDir: input.agentDir },
   )
   const rolePromptFile = resolveContainedPath(sessionDir, 'role-prompt.md')
   await writeFileAtomic(rolePromptFile, `${rolePromptText}\n`, {
@@ -638,7 +649,7 @@ export function buildProjectSessionBundleCliFlags(
     const safeUrl = assertSafeBundleCliArg(sessionBundle.mcpUrl, 'mcpUrl')
     flags.push(
       '-c',
-      `developer_instructions=${JSON.stringify(sessionBundle.rolePromptText)}`,
+      `developer_instructions=${encodeTomlBasicString(sessionBundle.rolePromptText)}`,
       '-c',
       `mcp_servers.vela_project={url=${JSON.stringify(safeUrl)},bearer_token_env_var="VELA_PROJECT_TOKEN"}`,
     )

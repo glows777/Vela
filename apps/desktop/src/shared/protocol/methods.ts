@@ -93,8 +93,10 @@ export const INTEGRATIONS_METHODS = [
   'getBadge',
   'getSnapshot',
   'manageSkill',
+  'installMissingSkill',
   'manageHook',
   'manageOpenArtifacts',
+  'installMissingOpenArtifacts',
   'manageCliLauncher',
   'updateAll',
 ] as const

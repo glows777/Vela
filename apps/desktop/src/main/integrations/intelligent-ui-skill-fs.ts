@@ -552,7 +552,7 @@ export type EnginePathSpec = {
   readonly alternatePaths: readonly string[]
 }
 
-const ENGINE_TITLES: Record<IntelligentUiEngineId, string> = {
+export const ENGINE_TITLES: Readonly<Record<IntelligentUiEngineId, string>> = {
   vela: 'Vela',
   codex: 'Codex',
   claude: 'Claude Code',

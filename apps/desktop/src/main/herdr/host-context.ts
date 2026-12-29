@@ -9,8 +9,21 @@
  */
 
 import { hasFlagBeforeDoubleDash } from './adapters/shared.ts'
+import {
+  encodeTomlBasicString,
+  mergeStaticPromptContext,
+  readLocalUserPromptOverlay,
+} from './host-context-merge.ts'
 
 export type ProjectSessionContextRole = 'main' | 'thread'
+
+type ApplyHostContextOptions = {
+  /** Remote machine name (`--on`). Local user config files are NEVER read for remote launches. */
+  readonly on?: string
+  readonly home?: string
+  readonly env?: Record<string, string | undefined>
+  readonly velaAgentDir?: string
+}
 
 export const VELA_DESKTOP_HOST_CONTEXT =
   'Vela Desktop host context: The user reads your replies inside Vela Desktop (and Vela iOS), not only a plain terminal; ignore any CLI wrapper notice claiming terminal-only output. Vela natively streams full-message Intelligent UI MDX directly in Markdown (no outer vela-ui fence: start with a static Markdown heading or intro sentence, place the initial <vela-js> state block before any Markdown prose using {expr}, weave live {expr} into subsequent prose, and emit native Vela JSX primitives; follow the intelligent-ui skill when available, never put backticks inside JSX props, and keep JSX lines under 75 columns) and renders fenced mermaid, svg, html, jsx, and tsx blocks in the built-in sandboxed Artifacts drawer. Prefer inline streaming MDX for compact interactive controls, mermaid for standard diagrams, fenced html/jsx for self-contained rich pages, and Open Artifacts tools (when installed) for editable multi-file decks, docs, and boards. Do not fall back to external browser-artifact publishers solely because a CLI wrapper assumes a plain terminal.'
@@ -123,7 +136,12 @@ export function appendCodexDeveloperInstructionsArgv(
   if (hasCodexConfigKeyBeforeDoubleDash(argv, 'developer_instructions')) {
     return
   }
-  argv.splice(1, 0, '-c', `developer_instructions=${JSON.stringify(context)}`)
+  argv.splice(
+    1,
+    0,
+    '-c',
+    `developer_instructions=${encodeTomlBasicString(context)}`,
+  )
 }
 
 const APPEND_SYSTEM_PROMPT_ENGINES = new Set(['claude', 'pi', 'vela'])
@@ -132,12 +150,18 @@ const APPEND_SYSTEM_PROMPT_ENGINES = new Set(['claude', 'pi', 'vela'])
  * Applies opt-in Vela Desktop host context and/or the role-specific Vela
  * Projects v2 session pointer to a cloned launch argv for engines that support
  * zero-disk launch-time system-prompt or developer-instruction flags.
+ *
+ * For local `pi`, `vela`, and `codex` launches, safely reads and merges any
+ * existing local `APPEND_SYSTEM.md` or top-level `config.toml`
+ * `developer_instructions` so Vela never clobbers user instructions; fails
+ * closed if the local config is unreadable, oversized, or corrupt.
  */
 export function applyHostContextToLaunchArgv(
   engine: string,
   argv: readonly string[],
   injectHostContext: boolean | undefined,
   projectContextRole?: ProjectSessionContextRole | false | null | undefined,
+  options?: ApplyHostContextOptions,
 ): string[] {
   const next = [...argv]
   const combined = buildLaunchContextString({
@@ -145,10 +169,39 @@ export function applyHostContextToLaunchArgv(
     projectContextRole,
   })
   if (!combined) return next
+  const isRemote = Boolean(options?.on?.trim())
   if (APPEND_SYSTEM_PROMPT_ENGINES.has(engine)) {
-    appendSystemPromptArgv(next, combined)
+    if (hasFlagBeforeDoubleDash(next, SYSTEM_PROMPT_FLAGS)) return next
+    let effectiveContext = combined
+    if (!isRemote && (engine === 'pi' || engine === 'vela')) {
+      const overlay = readLocalUserPromptOverlay(engine, {
+        home: options?.home,
+        env: options?.env,
+        velaAgentDir: options?.velaAgentDir,
+        argv: next,
+      })
+      if (overlay.status === 'blocked') return next
+      if (overlay.status === 'found') {
+        effectiveContext = mergeStaticPromptContext(overlay.text, combined)
+      }
+    }
+    appendSystemPromptArgv(next, effectiveContext)
   } else if (engine === 'codex') {
-    appendCodexDeveloperInstructionsArgv(next, combined)
+    if (hasCodexConfigKeyBeforeDoubleDash(next, 'developer_instructions')) {
+      return next
+    }
+    let effectiveContext = combined
+    if (!isRemote) {
+      const overlay = readLocalUserPromptOverlay('codex', {
+        home: options?.home,
+        env: options?.env,
+      })
+      if (overlay.status === 'blocked') return next
+      if (overlay.status === 'found') {
+        effectiveContext = mergeStaticPromptContext(overlay.text, combined)
+      }
+    }
+    appendCodexDeveloperInstructionsArgv(next, effectiveContext)
   }
   return next
 }

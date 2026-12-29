@@ -36,6 +36,11 @@ export function prepareEngineLaunch(
     input.argv,
     input.injectHostContext,
     input.projectContextRole,
+    {
+      on: input.on,
+      home: input.home,
+      env: input.env,
+    },
   )
   return prepare({ ...input, argv })
 }

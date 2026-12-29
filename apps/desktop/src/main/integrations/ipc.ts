@@ -8,35 +8,38 @@
 
 import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { INTEGRATIONS_REQUEST } from '../../shared/integrations.ts'
-import type { OpenArtifactsAgentBridge } from '../../shared/open-artifacts.ts'
-import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
 import { getAppInfo } from '../app-identity.ts'
 import { isArtifactPopoutWindow } from '../artifacts/popout-model.ts'
 import { isAuthorizedMainFrameSender } from '../contract-ipc.ts'
+import { loadHerdrSettings } from '../herdr/preferences.ts'
 import {
   createHostServiceRouter,
   type HostServiceRouter,
 } from '../protocol-router/index.ts'
 import { registerIntegrationsDomain } from '../protocol-router/integrations-domain.ts'
 import { handleTerminal } from '../terminal-request.ts'
-import { IntegrationsService } from './service.ts'
+import {
+  IntegrationsService,
+  type IntegrationsServiceOptions,
+} from './service.ts'
 
 export type IntegrationsIpcController = {
   readonly service: IntegrationsService
   dispose(): void
 }
 
-export type SetupIntegrationsIpcOptions = {
-  home?: string
-  env?: Record<string, string | undefined>
-  velaAgentDir?: string
-  userDataDir?: string
-  openArtifactsHome?: string
-  openArtifactsRuntimeVersion?: string | null
-  openArtifactsAgents?: OpenArtifactsAgentBridge | null
-  runTerminalAction?:
-    | ((action: TerminalAction) => TerminalStatus | undefined)
-    | null
+export type SetupIntegrationsIpcOptions = Pick<
+  IntegrationsServiceOptions,
+  | 'home'
+  | 'env'
+  | 'velaAgentDir'
+  | 'userDataDir'
+  | 'openArtifactsHome'
+  | 'openArtifactsRuntimeVersion'
+  | 'openArtifactsAgents'
+  | 'getInjectHostContext'
+  | 'runTerminalAction'
+> & {
   router?: HostServiceRouter
 }
 
@@ -63,6 +66,12 @@ export function setupIntegrationsIpc(
     openArtifactsHome: options.openArtifactsHome,
     openArtifactsRuntimeVersion: options.openArtifactsRuntimeVersion,
     openArtifactsAgents: options.openArtifactsAgents,
+    getInjectHostContext:
+      options.getInjectHostContext !== undefined
+        ? options.getInjectHostContext
+        : options.userDataDir
+          ? () => loadHerdrSettings(options.userDataDir).injectHostContext
+          : null,
     runTerminalAction:
       options.runTerminalAction !== undefined
         ? options.runTerminalAction
