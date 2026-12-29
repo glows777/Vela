@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Cross-Machine Remote Projects (`Settings → Devices & Mobile › Remote Hosts`, Multi-Host Bridge Client, & `bridge:<hostId>:` Virtualization)**: added the Electron-free `RemoteHostBridgeClient` (`GET /v1/ws?delta=1`, binary PTY frames, `15s` heartbeat / `45s` read timeout, bounded `1s → 30s` reconnect, HTTP `401` / WS `4001` immediate halt to `auth_required`, and fail-closed `https://` / Tailscale `100.64.0.0/10` / loopback outbound URL policy), `safeStorage`/`0600` encrypted `remote-hosts.json` registry (zero tokens across IPC or errors), shell-free read-only `hc` Host Bridge auto-discovery (`BRIDGE_DEFAULT_PORT = 4747`, `O_NOFOLLOW` + `0600` validation, live `/v1/health` + `serverId` check), main-process multi-host `projects`/`herdr`/`workspace` routing with `bridge:<hostId>:` terminal virtualization and `vela.project`-only snapshot overlays, embedded Desktop Bridge `setRemoteApiBaseUrl` synchronization, and the bilingual (`en` / `zh-Hans`) **Settings → Devices & Mobile › Remote Hosts** management UI (`#row-remote-hosts`, `⌘F` instant search, one-click `hc` import with copyable headless setup hint, progressive-disclosure `vela://pair?...` paste, inline `Re-authenticate` / `Re-import from hc`, `Reconnect`, and `Remove` confirmation). [#1354](https://github.com/glows777/Vela/issues/1354)
+
 ## [0.17.0] - 2026-12-29
 
 ### Added
