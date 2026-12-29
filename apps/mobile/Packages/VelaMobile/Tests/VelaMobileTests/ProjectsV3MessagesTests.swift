@@ -546,4 +546,32 @@ struct ProjectsV3MessagesTests {
         let leaveCh = tracker.endChannelVisit(slug: "apollo", token: chTok3)
         #expect(leaveCh == ProjectPresenceSnapshot(slug: "apollo", view: .none, hasMainDraft: false))
     }
+
+    @Test("ProjectMessageDraftStore preserves channel/thread drafts across view mode switches and clears on delete")
+    func messageDraftPersistenceAcrossModes() {
+        var drafts = ProjectMessageDraftStore()
+        #expect(drafts.draft(slug: "apollo") == "")
+        #expect(!drafts.hasNonEmptyDraft(slug: "apollo"))
+
+        // Channel and thread drafts stay isolated and survive view destruction/recreation
+        drafts.setDraft("Ship auth fix", slug: "apollo", target: "channel")
+        drafts.setDraft("Focus on token refresh", slug: "apollo", target: "thr_1")
+        drafts.setDraft("   ", slug: "beacon", target: "channel")
+
+        #expect(drafts.draft(slug: "apollo", target: "channel") == "Ship auth fix")
+        #expect(drafts.hasNonEmptyDraft(slug: "apollo", target: "channel"))
+        #expect(drafts.draft(slug: "apollo", target: "thr_1") == "Focus on token refresh")
+        #expect(!drafts.hasNonEmptyDraft(slug: "beacon", target: "channel"))
+
+        // Clearing single target leaves sibling targets intact
+        drafts.setDraft("", slug: "apollo", target: "channel")
+        #expect(drafts.draft(slug: "apollo", target: "channel") == "")
+        #expect(drafts.draft(slug: "apollo", target: "thr_1") == "Focus on token refresh")
+
+        // Deleting project clears all drafts for that project without touching other projects
+        drafts.setDraft("Keep me", slug: "beacon", target: "channel")
+        drafts.clearProject(slug: "apollo")
+        #expect(drafts.draft(slug: "apollo", target: "thr_1") == "")
+        #expect(drafts.draft(slug: "beacon", target: "channel") == "Keep me")
+    }
 }

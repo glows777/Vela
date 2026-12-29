@@ -22,7 +22,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
-    @State private var draft = ""
     @State private var lastReportedDraftNonEmpty = false
     @State private var isPinnedToBottom = true
     @State private var scrollPhase: ScrollPhase = .idle
@@ -52,6 +51,17 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
     private var projectsModel: ProjectsSessionModel {
         session.projects
+    }
+
+    private var draft: String {
+        projectsModel.messageDraft(for: projectSlug, target: target)
+    }
+
+    private var draftBinding: Binding<String> {
+        Binding(
+            get: { projectsModel.messageDraft(for: projectSlug, target: target) },
+            set: { projectsModel.setMessageDraft($0, slug: projectSlug, target: target) }
+        )
     }
 
     private var isChannel: Bool {
@@ -500,7 +510,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             : VelaL10n.r("Message thread…", locale: locale)
 
         return HStack(alignment: .bottom, spacing: 8) {
-            TextField(placeholder, text: $draft, axis: .vertical)
+            TextField(placeholder, text: draftBinding, axis: .vertical)
                 .font(.callout)
                 .lineLimit(1...4)
                 .padding(.horizontal, 12)
@@ -542,13 +552,13 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return }
         let previous = draft
-        draft = ""
+        projectsModel.setMessageDraft("", slug: projectSlug, target: target)
         isPinnedToBottom = true
         do {
             _ = try await projectsModel.sendMessage(slug: projectSlug, target: target, content: trimmed)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            draft = previous
+            projectsModel.setMessageDraft(previous, slug: projectSlug, target: target)
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }

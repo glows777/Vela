@@ -194,6 +194,40 @@ public struct ProjectPresenceTracker: Sendable, Equatable {
     }
 }
 
+/// Persistent unsent message draft store keyed by `(projectSlug, target)` so switching
+/// between `[ Messages | Session ]` or navigating to a Thread never discards typed user input.
+public struct ProjectMessageDraftStore: Sendable, Equatable {
+    private var draftsByKey: [String: String] = [:]
+
+    public init() {}
+
+    public func draft(slug: String, target: String = ProjectsMessagesHelpers.channelTarget) -> String {
+        draftsByKey[ProjectsMessagesHelpers.streamKey(slug: slug, target: target)] ?? ""
+    }
+
+    public func hasNonEmptyDraft(slug: String, target: String = ProjectsMessagesHelpers.channelTarget) -> Bool {
+        !draft(slug: slug, target: target).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public mutating func setDraft(
+        _ text: String,
+        slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) {
+        let key = ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
+        if text.isEmpty {
+            draftsByKey.removeValue(forKey: key)
+        } else {
+            draftsByKey[key] = text
+        }
+    }
+
+    public mutating func clearProject(slug: String) {
+        let prefix = "\(slug)::"
+        draftsByKey = draftsByKey.filter { !$0.key.hasPrefix(prefix) }
+    }
+}
+
 /// Pure, cross-platform helpers for Projects v3 message log merging, subscriptions,
 /// quoted root message resolution, `attachedOutputs` targets, and Pending Decisions.
 public enum ProjectsMessagesHelpers {

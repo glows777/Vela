@@ -113,6 +113,10 @@ public struct ProjectThreadDetailView: View {
         let engine = thread?.engine.rawValue ?? terminal?.normalizedEngine
 
         VStack(spacing: 0) {
+            if let steerError {
+                threadActionErrorBar(steerError, colors: colors)
+            }
+
             VStack(spacing: 0) {
                 Picker(VelaL10n.r("Conversation view", locale: locale), selection: $conversationMode) {
                     Text(VelaL10n.r("Messages", locale: locale)).tag(ProjectConversationMode.messages)
@@ -477,22 +481,29 @@ public struct ProjectThreadDetailView: View {
 
     // MARK: - Bottom Dock (Unified `Ask` Approval Card + `Steer this thread…` Composer)
 
+    private func threadActionErrorBar(_ message: String, colors: VelaMonoColors) -> some View {
+        HStack(spacing: 8) {
+            VelaStatusDot(state: .blocked, size: 7)
+            Text(verbatim: message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(colors.blocked)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button(VelaL10n.r("Dismiss", locale: locale)) {
+                steerError = nil
+            }
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(colors.ink)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(colors.blockedSoft)
+        .accessibilityIdentifier("threadActionErrorBanner")
+    }
+
     private func bottomDock(colors: VelaMonoColors) -> some View {
         VStack(spacing: 8) {
             approvalBannerAndCard(colors: colors)
-
-            if let steerError {
-                HStack(spacing: 6) {
-                    VelaStatusDot(state: .blocked, size: 6)
-                    Text(verbatim: steerError)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(colors.blocked)
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
 
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(

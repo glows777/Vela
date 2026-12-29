@@ -19,6 +19,7 @@ internal struct ProjectsMessagesUIState: Sendable, Equatable {
     var sendingKeys: Set<String> = []
     var errorsByKey: [String: String] = [:]
     var subscriptionsErrorBySlug: [String: String] = [:]
+    var drafts = ProjectMessageDraftStore()
     var presenceTracker = ProjectPresenceTracker()
 }
 
@@ -84,6 +85,21 @@ extension ProjectsSessionModel {
         )
     }
 
+    public func messageDraft(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> String {
+        messagesState.drafts.draft(slug: slug, target: target)
+    }
+
+    public func setMessageDraft(
+        _ text: String,
+        slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) {
+        messagesState.drafts.setDraft(text, slug: slug, target: target)
+    }
+
     public func subscriptions(for slug: String, threadId: String? = nil) -> [ProjectSubscriptionSummary] {
         liveState.subscriptions(for: slug, threadId: threadId)
     }
@@ -104,6 +120,7 @@ extension ProjectsSessionModel {
         messagesState.sendingKeys = messagesState.sendingKeys.filter { !$0.hasPrefix(prefix) }
         messagesState.errorsByKey = messagesState.errorsByKey.filter { !$0.key.hasPrefix(prefix) }
         messagesState.subscriptionsErrorBySlug.removeValue(forKey: slug)
+        messagesState.drafts.clearProject(slug: slug)
         messagesState.presenceTracker.clearProject(slug: slug)
     }
 
