@@ -199,6 +199,11 @@ public enum HerdrSidebarQueries {
         snapshot?.scheduledSends?[address]
     }
 
+    public static func queueState(for address: String, in snapshot: HerdrSnapshot?) -> HerdrTerminalQueueState? {
+        guard let queue = snapshot?.queues?[address], !queue.items.isEmpty else { return nil }
+        return queue
+    }
+
     public static func snoozeState(for address: String, in snapshot: HerdrSnapshot?) -> HerdrSnoozeState? {
         snapshot?.snoozed?[address]
     }

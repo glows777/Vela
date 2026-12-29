@@ -49,6 +49,7 @@ import {
 } from './herdr-attachment-chips.tsx'
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
+import { readHerdrTerminalStatusState } from './herdr-store.ts'
 import { detectHerdrUsageLimit } from './herdr-usage-limit.tsx'
 import { tryInterceptHerdrRewindSlash } from './use-herdr-commands.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
@@ -429,12 +430,35 @@ export function useHerdrQueueDockActions({
   const queueRef = useRef(queue)
   queueRef.current = queue
 
+  const runBusy = useCallback((targetAddress: string, task: Promise<void>) => {
+    setBusyCounts((prev) => ({
+      ...prev,
+      [targetAddress]: (prev[targetAddress] ?? 0) + 1,
+    }))
+    void task.finally(() => {
+      setBusyCounts((prev) => {
+        const nextCount = (prev[targetAddress] ?? 0) - 1
+        if (nextCount > 0) return { ...prev, [targetAddress]: nextCount }
+        if (!(targetAddress in prev)) return prev
+        const next = { ...prev }
+        delete next[targetAddress]
+        return next
+      })
+    })
+  }, [])
+
   const handleSendNow = useCallback(
     (id?: string) => {
       const targetAddress = address
       setNotice(null)
       const items = queueRef.current?.items ?? []
-      const target = id ? items.find((item) => item.id === id) : items[0]
+      const isWorking =
+        readHerdrTerminalStatusState(targetAddress) === 'working'
+      const target = id
+        ? items.find((item) => item.id === id)
+        : isWorking
+          ? items[0]
+          : (items.find((item) => !item.native) ?? items[0])
       const optimisticAttachments: HerdrMessageAttachment[] =
         target?.attachments.map((att) => ({
           name: att.name,
@@ -442,6 +466,7 @@ export function useHerdrQueueDockActions({
         })) ?? []
       const skipOptimistic =
         !target ||
+        target.native === true ||
         (optimisticAttachments.length === 0 &&
           shouldSkipOptimisticBubble(target.text))
       const optId =
@@ -450,40 +475,29 @@ export function useHerdrQueueDockActions({
           : null
       if (optId) conversationRef.current?.jumpToBottom()
 
-      setBusyCounts((prev) => ({
-        ...prev,
-        [targetAddress]: (prev[targetAddress] ?? 0) + 1,
-      }))
-      void vela.herdr
-        .sendQueuedNow({
-          terminal: targetAddress,
-          ...(id !== undefined ? { id } : {}),
-        })
-        .then((res) => {
-          if (
-            !res.dispatched &&
-            optId &&
-            activeAddressRef.current === targetAddress
-          ) {
-            rollbackOptimistic(optId)
-          }
-        })
-        .catch((cause) => {
-          if (activeAddressRef.current === targetAddress) {
-            if (optId) rollbackOptimistic(optId)
-            setNotice(errorMessage(cause))
-          }
-        })
-        .finally(() => {
-          setBusyCounts((prev) => {
-            const nextCount = (prev[targetAddress] ?? 0) - 1
-            if (nextCount > 0) return { ...prev, [targetAddress]: nextCount }
-            if (!(targetAddress in prev)) return prev
-            const next = { ...prev }
-            delete next[targetAddress]
-            return next
+      runBusy(
+        targetAddress,
+        vela.herdr
+          .sendQueuedNow({
+            terminal: targetAddress,
+            ...(id !== undefined ? { id } : {}),
           })
-        })
+          .then((res) => {
+            if (
+              !res.dispatched &&
+              optId &&
+              activeAddressRef.current === targetAddress
+            ) {
+              rollbackOptimistic(optId)
+            }
+          })
+          .catch((cause) => {
+            if (activeAddressRef.current === targetAddress) {
+              if (optId) rollbackOptimistic(optId)
+              setNotice(errorMessage(cause))
+            }
+          }),
+      )
     },
     [
       address,
@@ -492,6 +506,7 @@ export function useHerdrQueueDockActions({
       rollbackOptimistic,
       shouldSkipOptimisticBubble,
       conversationRef,
+      runBusy,
       setNotice,
     ],
   )
@@ -500,41 +515,55 @@ export function useHerdrQueueDockActions({
     (id: string) => {
       const targetAddress = address
       setNotice(null)
-      void vela.herdr
-        .takeQueuedMessage({ terminal: targetAddress, id })
-        .then((taken) => {
-          if (!taken) return
-          const draft = composerDraft(`herdr:${targetAddress}`)
-          if (taken.text) {
-            draft.write(
-              draft.text ? restoreDraft(taken.text, draft.text) : taken.text,
-            )
-          }
-          if (taken.attachments.length > 0) {
-            draft.add(
-              taken.attachments.map((att) =>
-                readyFile({
-                  id: crypto.randomUUID(),
-                  name: att.name,
-                  mimeType: att.mimeType ?? attachmentMimeType(att.name),
-                  size: att.size,
-                  isImage: att.isImage,
-                  dataBase64: att.dataBase64,
-                }),
-              ),
-            )
-          }
-          if (activeAddressRef.current === targetAddress) {
-            focusComposer()
-          }
-        })
-        .catch((cause) => {
-          if (activeAddressRef.current === targetAddress) {
-            setNotice(errorMessage(cause))
-          }
-        })
+      runBusy(
+        targetAddress,
+        vela.herdr
+          .takeQueuedMessage({ terminal: targetAddress, id })
+          .then((taken) => {
+            if (!taken) return
+            const draft = composerDraft(`herdr:${targetAddress}`)
+            if (taken.text) {
+              draft.write(
+                draft.text ? restoreDraft(taken.text, draft.text) : taken.text,
+              )
+            }
+            if (taken.attachments.length > 0) {
+              draft.add(
+                taken.attachments.map((att) =>
+                  readyFile({
+                    id: crypto.randomUUID(),
+                    name: att.name,
+                    mimeType: att.mimeType ?? attachmentMimeType(att.name),
+                    size: att.size,
+                    isImage: att.isImage,
+                    dataBase64: att.dataBase64,
+                  }),
+                ),
+                { prepend: true },
+              )
+            }
+            if (activeAddressRef.current === targetAddress) {
+              if (taken.warning) setNotice(taken.warning)
+              focusComposer()
+            }
+          })
+          .catch((cause) => {
+            if (activeAddressRef.current === targetAddress) {
+              setNotice(errorMessage(cause))
+            }
+          }),
+      )
     },
-    [address, activeAddressRef, focusComposer, setNotice],
+    [address, activeAddressRef, focusComposer, runBusy, setNotice],
+  )
+
+  const notifyIfActive = useCallback(
+    (targetAddress: string, cause: unknown) => {
+      if (activeAddressRef.current === targetAddress) {
+        setNotice(errorMessage(cause))
+      }
+    },
+    [activeAddressRef, setNotice],
   )
 
   const handleRemove = useCallback(
@@ -543,39 +572,23 @@ export function useHerdrQueueDockActions({
       setNotice(null)
       void vela.herdr
         .removeQueuedMessage({ terminal: targetAddress, id })
-        .catch((cause) => {
-          if (activeAddressRef.current === targetAddress) {
-            setNotice(errorMessage(cause))
-          }
-        })
+        .catch((cause) => notifyIfActive(targetAddress, cause))
     },
-    [address, activeAddressRef, setNotice],
+    [address, notifyIfActive, setNotice],
   )
 
   const handleClear = useCallback(() => {
     const targetAddress = address
     setNotice(null)
-    void vela.herdr.clearQueue(targetAddress).catch((cause) => {
-      if (activeAddressRef.current === targetAddress) {
-        setNotice(errorMessage(cause))
-      }
-    })
-  }, [address, activeAddressRef, setNotice])
+    void vela.herdr
+      .clearQueue(targetAddress)
+      .catch((cause) => notifyIfActive(targetAddress, cause))
+  }, [address, notifyIfActive, setNotice])
 
-  return {
-    busy,
-    handleSendNow,
-    handleEdit,
-    handleRemove,
-    handleClear,
-  }
+  return { busy, handleSendNow, handleEdit, handleRemove, handleClear }
 }
 
-/**
- * Lazy-mounts `HerdrTerminalStage` on first Terminal entry for the current live GUI session,
- * keeping it mounted (hidden) across `Chat <-> Terminal` toggles and immediately unmounting
- * when the session address changes, exits, leaves GUI chat, or its hidden tab falls back.
- */
+/** Lazy-mounts `HerdrTerminalStage` on first Terminal entry and unmounts on address/exit changes. */
 export function useHerdrTerminalKeepAlive({
   canKeep,
   isTerminalMode,
@@ -597,29 +610,24 @@ export function useHerdrTerminalKeepAlive({
       setMountedTarget(null)
       return
     }
-    if (isTerminalMode) {
-      setMountedTarget((prev) =>
+    setMountedTarget((prev) => {
+      const same =
         prev?.session === sessionAddress &&
         prev.active === activeTerminalAddress
+      if (isTerminalMode) {
+        return same
           ? prev
-          : { session: sessionAddress, active: activeTerminalAddress },
-      )
-      return
-    }
-    setMountedTarget((prev) =>
-      prev &&
-      prev.session === sessionAddress &&
-      prev.active === activeTerminalAddress
-        ? prev
-        : null,
-    )
+          : { session: sessionAddress, active: activeTerminalAddress }
+      }
+      return same ? prev : null
+    })
   }, [canKeep, isTerminalMode, sessionAddress, activeTerminalAddress])
 
-  if (!canKeep) return false
   return (
-    isTerminalMode ||
-    (mountedTarget?.session === sessionAddress &&
-      mountedTarget.active === activeTerminalAddress)
+    canKeep &&
+    (isTerminalMode ||
+      (mountedTarget?.session === sessionAddress &&
+        mountedTarget.active === activeTerminalAddress))
   )
 }
 

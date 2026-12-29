@@ -182,9 +182,16 @@ export async function dispatchHerdrCoreRequest(
       const preEcho = transcriptService
         ? await captureSlashEchoBeforeSend(client, targetAddress, text)
         : null
-      const result = await deliverTerminalPrompt(client, targetAddress, text, {
-        sendOpts: req.opts,
-      })
+      // Gate the final wire text (after wake, piggyback and mention close) so native
+      // CLI queue take-back never collides with it and can match what the CLI stores.
+      const deliver = () =>
+        deliverTerminalPrompt(client, targetAddress, text, {
+          sendOpts: req.opts,
+        })
+      const queue = extras?.queueService
+      const result = queue?.withPromptSend
+        ? await queue.withPromptSend(targetAddress, text, deliver)
+        : await deliver()
       piggyback?.onDelivered()
       if (preEcho) transcriptService?.scheduleSlashEcho(targetAddress, preEcho)
       transcriptService?.notifySent(targetAddress)
