@@ -241,9 +241,10 @@ export function PastArchivedDialog({
   const handleReopen = useCallback(
     async (chat: HerdrArchivedChat) => {
       const bridge = getHerdrBridge()
-      if (!bridge?.reopenArchivedChat || !chat.canReopen || busyId) return
+      const reopen = bridge?.reopenArchivedChat
+      if (!bridge || !reopen || !chat.canReopen || busyId) return
       await runRowAction(chat.id, async (isStillCurrent) => {
-        const result = await bridge.reopenArchivedChat(chat.id)
+        const result = await reopen.call(bridge, chat.id)
         if (result.resumed) {
           commitArchivedChatRemoved(chat.id)
           if (isStillCurrent()) {
@@ -261,12 +262,13 @@ export function PastArchivedDialog({
   const handleRemove = useCallback(
     async (chat: HerdrArchivedChat) => {
       const bridge = getHerdrBridge()
-      if (!bridge?.forgetArchivedChat || busyId) return
+      const forget = bridge?.forgetArchivedChat
+      if (!bridge || !forget || busyId) return
       const optimistic = optimisticallyRemoveArchivedChat(chat.id)
       await runRowAction(
         chat.id,
         async () => {
-          await bridge.forgetArchivedChat(chat.id)
+          await forget.call(bridge, chat.id)
           optimistic.commit()
           onForgotten?.(chat.id)
         },
