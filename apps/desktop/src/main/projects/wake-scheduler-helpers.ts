@@ -181,6 +181,7 @@ export type ActiveWakeState = {
   sentAt: number
   turnClosed: boolean
   nudgeCount: number
+  nudging: boolean
   items: QueuedWakeItem[]
 }
 
@@ -195,8 +196,7 @@ export type SessionWakeSlot = {
 export type ProjectHoldState = {
   heldSince: number
   heldUpdateCount: number
-  lastTimeLimitWakeAt: number | null
-  lastCatchUpWakeAt: number | null
+  lastFollowUpWakeAt: number | null
   timers: Partial<Record<FollowUpWakeReason, WakeTimerHandle>>
 }
 
@@ -291,10 +291,8 @@ export function shouldFireFollowUpTimer(
   reason: FollowUpWakeReason,
   presenceState: ProjectUserPresenceState,
 ): boolean {
-  if (reason === 'quiet_wake' || reason === 'time_limit_wake') {
-    return presenceState === 'present'
-  }
-  return presenceState !== 'active_conversation'
+  if (reason === 'catch_up_wake') return presenceState === 'away'
+  return presenceState === 'present'
 }
 
 /** Computes which Follow-up Wake timers and delays to arm for a held project under current presence. */
@@ -302,14 +300,14 @@ export function computeFollowUpTimerPlan(input: {
   snapshot: ProjectPresenceSnapshot
   nowMs: number
   heldSince: number
-  lastTimeLimitWakeAt: number | null
-  lastCatchUpWakeAt: number | null
+  lastFollowUpWakeAt: number | null
   timeLimitMs: number
   quietWindowMs: number
   quietDraftPollMs: number
   catchUpMs: number
 }): Array<{ reason: FollowUpWakeReason; delayMs: number }> {
   const { snapshot, nowMs } = input
+  const baseAt = input.lastFollowUpWakeAt ?? input.heldSince
   if (snapshot.state === 'active_conversation') {
     const quietDelay = snapshot.hasMainDraft
       ? input.quietDraftPollMs
@@ -324,18 +322,10 @@ export function computeFollowUpTimerPlan(input: {
     return [{ reason: 'quiet_wake', delayMs: quietDelay }]
   }
   if (snapshot.state === 'present') {
-    const timeLimitDelay = Math.max(
-      1,
-      (input.lastTimeLimitWakeAt ?? input.heldSince) +
-        input.timeLimitMs -
-        nowMs,
-    )
+    const timeLimitDelay = Math.max(1, baseAt + input.timeLimitMs - nowMs)
     return [{ reason: 'time_limit_wake', delayMs: timeLimitDelay }]
   }
-  const catchUpDelay = Math.max(
-    1,
-    (input.lastCatchUpWakeAt ?? input.heldSince) + input.catchUpMs - nowMs,
-  )
+  const catchUpDelay = Math.max(1, baseAt + input.catchUpMs - nowMs)
   return [{ reason: 'catch_up_wake', delayMs: catchUpDelay }]
 }
 

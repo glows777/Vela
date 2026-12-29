@@ -108,6 +108,23 @@ export class ProjectWakeScheduler {
     return Boolean(this.coordSlot(slug)?.inFlight)
   }
 
+  private isSlotAlive(slot: SessionWakeSlot): boolean {
+    return (
+      !this.disposed &&
+      this.slots.get(sessionSlotKey(slot.projectSlug, slot.target)) === slot
+    )
+  }
+
+  private async rearmHoldIfIdle(projectSlug: string): Promise<void> {
+    if (
+      !this.disposed &&
+      this.holds.has(projectSlug) &&
+      !this.isCoordinatorInFlight(projectSlug)
+    ) {
+      await this.armFollowUpWakes(projectSlug)
+    }
+  }
+
   private cancelHoldTimers(hold: ProjectHoldState): void {
     for (const reason of Object.keys(hold.timers) as FollowUpWakeReason[]) {
       const handle = hold.timers[reason]
@@ -259,6 +276,9 @@ export class ProjectWakeScheduler {
         ? { absorbedHeldSinceMs, absorbedHeldUpdateCount }
         : {}),
     })
+    if (input.target.role === 'thread') {
+      await this.rearmHoldIfIdle(input.projectSlug)
+    }
   }
 
   async enqueueThreadMessageWake(
@@ -335,7 +355,7 @@ export class ProjectWakeScheduler {
           slot.projectSlug,
           { nowMs },
         )
-        if (this.disposed) return
+        if (!this.isSlotAlive(slot)) return
 
         const hold =
           slot.target.role === 'coordinator'
@@ -351,6 +371,7 @@ export class ProjectWakeScheduler {
           sentAt: nowMs,
           turnClosed: false,
           nudgeCount: 0,
+          nudging: false,
           items,
         }
         const packet = buildWakePacket({
@@ -372,6 +393,9 @@ export class ProjectWakeScheduler {
         } catch (cause) {
           if (slot.inFlight === active) slot.inFlight = null
           this.reportError(cause, slot.projectSlug)
+          if (slot.target.role === 'coordinator') {
+            await this.rearmHoldIfIdle(slot.projectSlug)
+          }
           break
         }
       }
@@ -403,8 +427,7 @@ export class ProjectWakeScheduler {
             this.holds.set(projectSlug, {
               heldSince: this.cfg.now(),
               heldUpdateCount: 0,
-              lastTimeLimitWakeAt: null,
-              lastCatchUpWakeAt: null,
+              lastFollowUpWakeAt: null,
               timers: {},
             })
           }
@@ -422,13 +445,8 @@ export class ProjectWakeScheduler {
     if (slot && slot.inFlight === null && slot.pending.length > 0) {
       await this.drainSlot(slot)
     }
-    if (
-      target.role === 'coordinator' &&
-      !this.disposed &&
-      this.holds.has(projectSlug) &&
-      !this.isCoordinatorInFlight(projectSlug)
-    ) {
-      await this.armFollowUpWakes(projectSlug)
+    if (target.role === 'coordinator') {
+      await this.rearmHoldIfIdle(projectSlug)
     }
     return { turnClosed: closesTurn, holdArmed }
   }
@@ -444,8 +462,7 @@ export class ProjectWakeScheduler {
       snapshot,
       nowMs,
       heldSince: hold.heldSince,
-      lastTimeLimitWakeAt: hold.lastTimeLimitWakeAt,
-      lastCatchUpWakeAt: hold.lastCatchUpWakeAt,
+      lastFollowUpWakeAt: hold.lastFollowUpWakeAt,
       timeLimitMs: this.cfg.timeLimitMs,
       quietWindowMs: this.cfg.quietWindowMs,
       quietDraftPollMs: this.cfg.quietDraftPollMs,
@@ -474,8 +491,7 @@ export class ProjectWakeScheduler {
     if (!hold || this.disposed) return
     const nowMs = this.cfg.now()
     this.cancelHoldTimers(hold)
-    if (reason === 'time_limit_wake') hold.lastTimeLimitWakeAt = nowMs
-    if (reason === 'catch_up_wake') hold.lastCatchUpWakeAt = nowMs
+    hold.lastFollowUpWakeAt = nowMs
     await this.enqueueWake(projectSlug, COORDINATOR_TARGET, {
       reason,
       timestamp: nowMs,
@@ -518,8 +534,8 @@ export class ProjectWakeScheduler {
       nowMs: this.cfg.now(),
     })
     if (this.disposed || this.holds.get(projectSlug) !== hold) return false
-    if (snap.state === 'active_conversation') {
-      await this.armFollowUpWakes(projectSlug)
+    if (snap.state !== 'away') {
+      await this.rearmHoldIfIdle(projectSlug)
       return false
     }
     await this.fireFollowUpWake(projectSlug, 'catch_up_wake')
@@ -553,78 +569,93 @@ export class ProjectWakeScheduler {
   ): Promise<SessionIdleGuardResult> {
     this.assertUsable()
     const slot = this.slots.get(sessionSlotKey(projectSlug, target))
-    if (!slot?.inFlight || slot.inFlight.turnClosed) return { action: 'noop' }
+    if (!slot?.inFlight || slot.inFlight.turnClosed || slot.inFlight.nudging) {
+      return { action: 'noop' }
+    }
 
     const active = slot.inFlight
     const nowMs = this.cfg.now()
-    if (active.nudgeCount < this.cfg.maxUnclosedTurnNudges) {
-      active.nudgeCount++
-      const presence = await this.presence.getPresenceSnapshot(projectSlug, {
-        nowMs,
-      })
-      if (this.disposed || slot.inFlight !== active || active.turnClosed)
-        return { action: 'noop' }
-      const hold =
-        target.role === 'coordinator' ? this.holds.get(projectSlug) : undefined
-      const packet = buildWakePacket({
-        wakeId: active.wakeId,
+    active.nudging = true
+    try {
+      if (active.nudgeCount < this.cfg.maxUnclosedTurnNudges) {
+        const attempt = ++active.nudgeCount
+        const presence = await this.presence.getPresenceSnapshot(projectSlug, {
+          nowMs,
+        })
+        if (
+          !this.isSlotAlive(slot) ||
+          slot.inFlight !== active ||
+          active.turnClosed
+        ) {
+          return { action: 'noop' }
+        }
+        const hold =
+          target.role === 'coordinator'
+            ? this.holds.get(projectSlug)
+            : undefined
+        const packet = buildWakePacket({
+          wakeId: active.wakeId,
+          projectSlug,
+          target,
+          reason: 'turn_unclosed_nudge',
+          nowMs,
+          presence,
+          items: active.items,
+          heldSinceMs: hold?.heldSince ?? null,
+          heldUpdateCount: hold?.heldUpdateCount,
+          nudgeAttempt: attempt,
+          maxNudges: this.cfg.maxUnclosedTurnNudges,
+        })
+        try {
+          await this.cfg.deliverWake(packet)
+        } catch (cause) {
+          this.reportError(cause, projectSlug)
+        }
+        return { action: 'nudged', wakeId: active.wakeId, attempt }
+      }
+
+      slot.inFlight = null
+      const failure: UnrecoverableTurnFailure = {
         projectSlug,
         target,
-        reason: 'turn_unclosed_nudge',
-        nowMs,
-        presence,
-        items: active.items,
-        heldSinceMs: hold?.heldSince ?? null,
-        heldUpdateCount: hold?.heldUpdateCount,
-        nudgeAttempt: active.nudgeCount,
-        maxNudges: this.cfg.maxUnclosedTurnNudges,
-      })
+        wakeId: active.wakeId,
+        reason: active.reason,
+        nudgeCount: active.nudgeCount,
+        failedAt: nowMs,
+      }
       try {
-        await this.cfg.deliverWake(packet)
+        await this.cfg.onUnrecoverableTurnFailure?.(failure)
       } catch (cause) {
         this.reportError(cause, projectSlug)
       }
-      return {
-        action: 'nudged',
-        wakeId: active.wakeId,
-        attempt: active.nudgeCount,
-      }
-    }
 
-    slot.inFlight = null
-    const failure: UnrecoverableTurnFailure = {
-      projectSlug,
-      target,
-      wakeId: active.wakeId,
-      reason: active.reason,
-      nudgeCount: active.nudgeCount,
-      failedAt: nowMs,
-    }
-    try {
-      await this.cfg.onUnrecoverableTurnFailure?.(failure)
-    } catch (cause) {
-      this.reportError(cause, projectSlug)
-    }
-
-    if (!this.disposed) {
-      if (target.role === 'thread') {
-        await this.enqueueWake(projectSlug, COORDINATOR_TARGET, {
-          reason: 'thread_message',
-          timestamp: nowMs,
-          threadId: target.threadId,
-          content: `Thread "${target.threadId}" became idle without closing wake "${active.wakeId}" after ${active.nudgeCount} unclosed-turn reminders and appears failed/stalled.`,
-        })
-      } else {
-        this.reportError(
-          new Error(
-            `Coordinator for project "${projectSlug}" failed to close wake "${active.wakeId}" after ${active.nudgeCount} reminders.`,
-          ),
-          projectSlug,
-        )
+      if (this.isSlotAlive(slot)) {
+        if (target.role === 'thread') {
+          await this.enqueueWake(projectSlug, COORDINATOR_TARGET, {
+            reason: 'thread_message',
+            timestamp: nowMs,
+            threadId: target.threadId,
+            content: `Thread "${target.threadId}" became idle without closing wake "${active.wakeId}" after ${active.nudgeCount} unclosed-turn reminders and appears failed/stalled.`,
+          })
+        } else {
+          this.reportError(
+            new Error(
+              `Coordinator for project "${projectSlug}" failed to close wake "${active.wakeId}" after ${active.nudgeCount} reminders.`,
+            ),
+            projectSlug,
+          )
+        }
+        if (slot.pending.length > 0 && this.isSlotAlive(slot)) {
+          await this.drainSlot(slot)
+        }
+        if (target.role === 'coordinator') {
+          await this.rearmHoldIfIdle(projectSlug)
+        }
       }
-      if (slot.pending.length > 0 && !this.disposed) await this.drainSlot(slot)
+      return { action: 'failed', failure }
+    } finally {
+      active.nudging = false
     }
-    return { action: 'failed', failure }
   }
 
   clearProject(projectSlug: string): void {

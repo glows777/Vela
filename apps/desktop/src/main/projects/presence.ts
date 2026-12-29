@@ -300,10 +300,9 @@ export class ProjectPresenceTracker {
         bindings?.mainTerminalAddress &&
         cp.hasGuiDraft(bindings.mainTerminalAddress),
     )
-    let userActiveThreadId = live?.explicitActiveThreadId ?? null
-    if (cp && bindings) {
-      userActiveThreadId = null
-      if ((this.opts.isWindowFocused ?? (() => true))()) {
+    let userActiveThreadId: string | null = null
+    if ((this.opts.isWindowFocused ?? (() => true))()) {
+      if (cp && bindings) {
         const byAddr = new Map(
           bindings.threads.map((t) => [t.terminalAddress, t.id]),
         )
@@ -315,6 +314,7 @@ export class ProjectPresenceTracker {
           }
         }
       }
+      userActiveThreadId ??= live?.explicitActiveThreadId ?? null
     }
     return {
       hasMainDraft: clientDraft || Boolean(live?.explicitMainDraft),
