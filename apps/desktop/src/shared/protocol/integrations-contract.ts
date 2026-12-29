@@ -69,6 +69,14 @@ export const integrationsRpcContract = defineRpcContract({
       }),
       result: z.unknown(),
     },
+    installMissingSkill: {
+      exposure: 'local-electron-only' as const,
+      params: z.object({
+        method: z.literal('installMissingSkill'),
+        skillId: ManagedSkillIdSchema.optional(),
+      }),
+      result: z.unknown(),
+    },
     manageHook: {
       exposure: 'local-electron-only' as const,
       params: z.object({
@@ -85,6 +93,11 @@ export const integrationsRpcContract = defineRpcContract({
         id: OpenArtifactsInstallableAgentIdSchema,
         action: OpenArtifactsAgentActionSchema,
       }),
+      result: z.unknown(),
+    },
+    installMissingOpenArtifacts: {
+      exposure: 'local-electron-only' as const,
+      params: z.object({ method: z.literal('installMissingOpenArtifacts') }),
       result: z.unknown(),
     },
     manageCliLauncher: {

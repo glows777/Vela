@@ -392,6 +392,16 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
         available: true,
         agents: oaAgents.map((a) => ({ ...a, actions: [...a.actions] })),
       },
+      projectMcp: {
+        id: 'vela-project-mcp' as const,
+        isolationMode: 'per-session' as const,
+        sessionDirMode: '0700' as const,
+        secretFileMode: '0600' as const,
+        sessionRootPath: '/Users/test/.vela/projects-sessions',
+        touchesGlobalConfig: false as const,
+        engines: [],
+      },
+      hostContextPreview: 'Vela Desktop host context preview',
       cliLauncher: null,
       managedScripts: [
         {
@@ -418,6 +428,12 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
       getBadge: async () => buildIntegrationsSnapshot().badge,
       getSnapshot: async () => buildIntegrationsSnapshot(),
       manageSkill: okIntegration,
+      installMissingSkill: async () => ({
+        ok: true,
+        appliedCount: 0,
+        results: [],
+        snapshot: buildIntegrationsSnapshot(),
+      }),
       manageHook: okIntegration,
       manageOpenArtifacts: async (id: string, action: string) => {
         log.oaAgentManageCalls.push({ id, action })
@@ -435,6 +451,12 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
         }
         return { ok: true, snapshot: buildIntegrationsSnapshot() }
       },
+      installMissingOpenArtifacts: async () => ({
+        ok: true,
+        appliedCount: 0,
+        results: [],
+        snapshot: buildIntegrationsSnapshot(),
+      }),
       manageCliLauncher: async () => ({
         ok: true,
         snapshot: buildIntegrationsSnapshot(),

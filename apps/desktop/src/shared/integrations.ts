@@ -145,10 +145,32 @@ export type IntegrationsBadgeSummary = {
   items: IntegrationsBadgeItem[]
 }
 
+export type ProjectMcpIntegrationMetadata = {
+  id: 'vela-project-mcp'
+  isolationMode: 'per-session'
+  sessionDirMode: '0700'
+  secretFileMode: '0600'
+  sessionRootPath: string
+  touchesGlobalConfig: false
+  engines: Array<{
+    id: 'claude' | 'agy' | 'codex' | 'pi' | 'vela'
+    title: string
+    mechanism:
+      | 'claude-mcp-config'
+      | 'agy-add-dir'
+      | 'codex-config-override'
+      | 'extension-mcp-ts'
+    flagSummary: string
+    touchesGlobalConfig: false
+  }>
+}
+
 export type IntegrationsSnapshot = {
   intelligentUi: IntelligentUiSkillSnapshot
   hooks: DesktopEngineHooksSnapshot
   openArtifacts: OpenArtifactsAgentIntegrationsSnapshot
+  projectMcp: ProjectMcpIntegrationMetadata
+  hostContextPreview: string
   cliLauncher: TerminalStatus | null
   cliLauncherError?: string
   managedScripts: ManagedInternalScriptItem[]
@@ -175,6 +197,14 @@ export type IntegrationsUpdateAllResult = {
   snapshot: IntegrationsSnapshot
 }
 
+export type IntegrationsBatchResult = {
+  ok: boolean
+  appliedCount: number
+  results: IntegrationsUpdateItemResult[]
+  snapshot: IntegrationsSnapshot
+  error?: string
+}
+
 /** Single source of truth: derived via `z.infer` from `shared/protocol/integrations-contract.ts`. */
 export type IntegrationsRequest = IntegrationsContractRequest
 
@@ -186,6 +216,9 @@ export interface IntegrationsBridge {
     action: IntelligentUiSkillAction,
     skillId?: ManagedSkillId,
   ): Promise<IntegrationsActionResult>
+  installMissingSkill(
+    skillId?: ManagedSkillId,
+  ): Promise<IntegrationsBatchResult>
   manageHook(
     id: DesktopEngineHookId,
     action: DesktopEngineHookAction,
@@ -194,6 +227,7 @@ export interface IntegrationsBridge {
     id: OpenArtifactsInstallableAgentId,
     action: OpenArtifactsAgentAction,
   ): Promise<IntegrationsActionResult>
+  installMissingOpenArtifacts(): Promise<IntegrationsBatchResult>
   manageCliLauncher(action: TerminalAction): Promise<IntegrationsActionResult>
   updateAll(): Promise<IntegrationsUpdateAllResult>
 }

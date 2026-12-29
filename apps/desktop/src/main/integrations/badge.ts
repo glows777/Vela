@@ -11,6 +11,7 @@ import type {
   IntelligentUiSkillSnapshot,
   ManagedInternalScriptItem,
   ManagedSkillId,
+  ProjectMcpIntegrationMetadata,
 } from '../../shared/integrations.ts'
 import {
   OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
@@ -20,6 +21,7 @@ import {
 import { isOpenArtifactsDisabled } from '../artifacts/open-artifacts-security.ts'
 import { readLocalBoundedNoFollow } from '../herdr/safe-fs.ts'
 import {
+  ENGINE_TITLES,
   hasUnsafeParentChain,
   lstatSafe,
   realpathOrNull,
@@ -139,12 +141,38 @@ export function collectManagedSkillBadgeItems(
   return items
 }
 
+/**
+ * Pure-fs `< 0.5 ms` check for whether Antigravity (`agy`) has an existing local
+ * installation directory/config file on this machine so `injectHostContext` never
+ * false-alerts users who have never installed Antigravity (and never self-triggers
+ * on bare `~/.gemini/config/skills/` created by Vela's skill linker).
+ */
+export function isAgyDetectedLocally(homeDir: string): boolean {
+  const geminiRoot = join(resolve(homeDir), '.gemini')
+  if (!isNonSymlinkDir(geminiRoot)) return false
+  return (
+    isNonSymlinkDir(join(geminiRoot, 'antigravity-cli')) ||
+    isNonSymlinkDir(join(geminiRoot, 'antigravity')) ||
+    isNonSymlinkFile(join(geminiRoot, 'config', 'config.json'))
+  )
+}
+
 export function collectHookBadgeItems(
   hooks: DesktopEngineHooksSnapshot,
+  options?: {
+    injectHostContext?: boolean
+    agyDetected?: boolean
+  },
 ): IntegrationsBadgeItem[] {
   const items: IntegrationsBadgeItem[] = []
   if (hooks.agy.state === 'outdated') {
     items.push({ id: 'hooks:agy', category: 'hooks', state: 'outdated' })
+  } else if (
+    hooks.agy.state === 'absent' &&
+    options?.injectHostContext === true &&
+    options?.agyDetected === true
+  ) {
+    items.push({ id: 'hooks:agy', category: 'hooks', state: 'broken' })
   }
   for (const ext of hooks.external) {
     if (ext.state === 'outdated') {
@@ -156,6 +184,61 @@ export function collectHookBadgeItems(
     }
   }
   return items
+}
+
+/**
+ * Single-source read-only isolation descriptor for `vela-project-mcp` across all
+ * 5 supported engines (matches `main/projects/session-bundle.ts` verbatim).
+ */
+export function buildProjectMcpMetadata(
+  velaAgentDir: string,
+): ProjectMcpIntegrationMetadata {
+  return {
+    id: 'vela-project-mcp',
+    isolationMode: 'per-session',
+    sessionDirMode: '0700',
+    secretFileMode: '0600',
+    sessionRootPath: join(resolve(velaAgentDir), 'projects-sessions'),
+    touchesGlobalConfig: false,
+    engines: [
+      {
+        id: 'claude',
+        title: ENGINE_TITLES.claude,
+        mechanism: 'claude-mcp-config',
+        flagSummary: '--mcp-config <session>/claude-mcp.json',
+        touchesGlobalConfig: false,
+      },
+      {
+        id: 'agy',
+        title: ENGINE_TITLES.agy,
+        mechanism: 'agy-add-dir',
+        flagSummary: '--add-dir <session>/.agents/plugins/vela-project',
+        touchesGlobalConfig: false,
+      },
+      {
+        id: 'codex',
+        title: ENGINE_TITLES.codex,
+        mechanism: 'codex-config-override',
+        flagSummary:
+          '-c mcp_servers.vela_project={url=...,bearer_token_env_var="VELA_PROJECT_TOKEN"}',
+        touchesGlobalConfig: false,
+      },
+      {
+        id: 'pi',
+        title: ENGINE_TITLES.pi,
+        mechanism: 'extension-mcp-ts',
+        flagSummary: '-e <session>/mcp.ts (0600 mcp-config.json)',
+        touchesGlobalConfig: false,
+      },
+      {
+        id: 'vela',
+        title: ENGINE_TITLES.vela,
+        mechanism: 'extension-mcp-ts',
+        flagSummary: '-e <session>/mcp.ts (0600 mcp-config.json)',
+        touchesGlobalConfig: false,
+      },
+    ],
+  }
 }
 
 export function collectOpenArtifactsBadgeFromSnapshot(

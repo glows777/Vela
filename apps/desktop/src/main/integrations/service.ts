@@ -10,9 +10,10 @@
  *    `vela-rest.sh`).
  *
  * Startup badge checks (`getBadge`) are strictly pure-filesystem read-only (< 10 ms,
- * zero writes, zero subprocesses). `updateAll` strictly updates ONLY Vela-managed
- * outdated (and Open Artifacts outdated/broken) entries — never auto-installing absent
- * items or modifying unmanaged / externally maintained files.
+ * zero writes, zero subprocesses). `updateAll` updates Vela-managed outdated (and
+ * Open Artifacts outdated/broken) entries, and installs the Antigravity
+ * `vela-desktop-host` plugin when `injectHostContext` is enabled and Antigravity is
+ * detected locally — never modifying unmanaged or externally maintained files.
  */
 
 import type {
@@ -20,6 +21,7 @@ import type {
   DesktopEngineHookId,
   IntegrationsActionResult,
   IntegrationsBadgeSummary,
+  IntegrationsBatchResult,
   IntegrationsBridge,
   IntegrationsRequest,
   IntegrationsSnapshot,
@@ -40,13 +42,16 @@ import { integrationsRpcContract } from '../../shared/protocol/integrations-cont
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
 import { KeyedSerialQueue } from '../artifacts/open-artifacts-runtime.ts'
+import { VELA_DESKTOP_HOST_CONTEXT } from '../herdr/host-context.ts'
 import { dispatchValidatedIntegrationsRequest } from '../protocol-router/integrations-domain.ts'
 import {
+  buildProjectMcpMetadata,
   collectHookBadgeItems,
   collectManagedSkillBadgeItems,
   collectOpenArtifactsBadgeFromSnapshot,
   inspectManagedScripts,
   inspectOpenArtifactsBadgeFast,
+  isAgyDetectedLocally,
   summarizeBadge,
 } from './badge.ts'
 import {
@@ -90,6 +95,7 @@ export type IntegrationsServiceOptions = {
   openArtifactsHome?: string
   openArtifactsRuntimeVersion?: string | null
   openArtifactsAgents?: OpenArtifactsAgentBridge | null
+  getInjectHostContext?: (() => boolean) | null
   runTerminalAction?:
     | ((action: TerminalAction) => TerminalStatus | undefined)
     | null
@@ -156,6 +162,19 @@ export class IntegrationsService implements IntegrationsBridge {
     }
   }
 
+  private hookBadgeOptions(): {
+    injectHostContext: boolean
+    agyDetected: boolean
+  } {
+    const injectHostContext = this.options.getInjectHostContext?.() === true
+    return {
+      injectHostContext,
+      agyDetected: injectHostContext
+        ? isAgyDetectedLocally(this.homeDir)
+        : false,
+    }
+  }
+
   private async buildSnapshot(
     preloadedOpenArtifacts?: OpenArtifactsAgentIntegrationsSnapshot,
   ): Promise<IntegrationsSnapshot> {
@@ -176,13 +195,15 @@ export class IntegrationsService implements IntegrationsBridge {
     })
     const badge = summarizeBadge([
       ...collectManagedSkillBadgeItems('intelligent-ui', intelligentUi),
-      ...collectHookBadgeItems(hooks),
+      ...collectHookBadgeItems(hooks, this.hookBadgeOptions()),
       ...collectOpenArtifactsBadgeFromSnapshot(openArtifacts),
     ])
     return {
       intelligentUi,
       hooks,
       openArtifacts,
+      projectMcp: buildProjectMcpMetadata(this.velaAgentDir),
+      hostContextPreview: VELA_DESKTOP_HOST_CONTEXT,
       cliLauncher,
       ...(cliLauncherError ? { cliLauncherError } : {}),
       managedScripts,
@@ -209,7 +230,7 @@ export class IntegrationsService implements IntegrationsBridge {
     })
     return summarizeBadge([
       ...collectManagedSkillBadgeItems('intelligent-ui', intelligentUi),
-      ...collectHookBadgeItems(hooks),
+      ...collectHookBadgeItems(hooks, this.hookBadgeOptions()),
       ...openArtifactsItems,
     ])
   }
@@ -235,6 +256,92 @@ export class IntegrationsService implements IntegrationsBridge {
         ok: res.ok,
         snapshot,
         ...(res.error ? { error: res.error } : {}),
+      }
+    })
+  }
+
+  /**
+   * Installs the canonical shared source (if absent) and symlinks all missing
+   * non-native engines in one serialized action while strictly refusing to
+   * overwrite unmanaged or externally maintained files.
+   */
+  installMissingSkill(
+    skillId: ManagedSkillId = 'intelligent-ui',
+  ): Promise<IntegrationsBatchResult> {
+    return this.queue.run(SERIAL_QUEUE_KEY, async () => {
+      const skillOpts = this.skillOptions(skillId)
+      const before = inspectManagedSkill(skillId, skillOpts)
+      if (!before.available) {
+        return {
+          ok: false,
+          appliedCount: 0,
+          results: [],
+          snapshot: await this.buildSnapshot(),
+          error: before.error || `Bundled ${skillId} skill is unavailable.`,
+        }
+      }
+      if (
+        before.shared.state === 'external_outdated' ||
+        before.shared.state === 'unmanaged'
+      ) {
+        return {
+          ok: false,
+          appliedCount: 0,
+          results: [],
+          snapshot: await this.buildSnapshot(),
+          error: `Shared ~/.agents/skills/${skillId} is unmanaged or differs from bundled; replace or resolve it first.`,
+        }
+      }
+
+      const results: IntegrationsUpdateItemResult[] = []
+      if (before.shared.state === 'absent') {
+        const sharedRes = manageManagedSkill(
+          skillId,
+          'shared',
+          'install',
+          skillOpts,
+        )
+        results.push({
+          id: `${skillId}:shared`,
+          category: skillId,
+          ok: sharedRes.ok,
+          ...(sharedRes.error ? { error: sharedRes.error } : {}),
+        })
+        if (!sharedRes.ok) {
+          return {
+            ok: false,
+            appliedCount: 0,
+            results,
+            snapshot: await this.buildSnapshot(),
+            ...(sharedRes.error ? { error: sharedRes.error } : {}),
+          }
+        }
+      }
+
+      const afterShared = inspectManagedSkill(skillId, skillOpts)
+      for (const engine of afterShared.engines) {
+        if (
+          engine.nativeShared ||
+          engine.state !== 'absent' ||
+          !engine.actions.includes('install')
+        ) {
+          continue
+        }
+        const res = manageManagedSkill(skillId, engine.id, 'install', skillOpts)
+        results.push({
+          id: `${skillId}:${engine.id}`,
+          category: skillId,
+          ok: res.ok,
+          ...(res.error ? { error: res.error } : {}),
+        })
+      }
+
+      const snapshot = await this.buildSnapshot()
+      return {
+        ok: results.every((item) => item.ok),
+        appliedCount: results.filter((item) => item.ok).length,
+        results,
+        snapshot,
       }
     })
   }
@@ -275,6 +382,81 @@ export class IntegrationsService implements IntegrationsBridge {
         ok: res.ok,
         snapshot,
         ...(res.error ? { error: res.error } : {}),
+      }
+    })
+  }
+
+  private async runOpenArtifactsBatchAction(
+    id: OpenArtifactsInstallableAgentId,
+    action: OpenArtifactsAgentAction,
+    results: IntegrationsUpdateItemResult[],
+  ): Promise<OpenArtifactsAgentIntegrationsSnapshot> {
+    const res = await this.options.openArtifactsAgents!.manageAgentIntegration(
+      id,
+      action,
+    )
+    results.push({
+      id: `open-artifacts:${id}`,
+      category: 'open-artifacts',
+      ok: res.ok,
+      ...(res.error ? { error: res.error } : {}),
+    })
+    return res.snapshot
+  }
+
+  /**
+   * Installs Open Artifacts plugins strictly for detected engines currently in
+   * `not_installed` state with an `install` action — never touching engines
+   * that are already installed, outdated, broken, or unavailable.
+   */
+  installMissingOpenArtifacts(): Promise<IntegrationsBatchResult> {
+    return this.queue.run(SERIAL_QUEUE_KEY, async () => {
+      if (!this.options.openArtifactsAgents) {
+        return {
+          ok: false,
+          appliedCount: 0,
+          results: [],
+          snapshot: await this.buildSnapshot(),
+          error: 'Shared artifact service integration manager is unavailable.',
+        }
+      }
+      const oaBefore =
+        await this.options.openArtifactsAgents.listAgentIntegrations()
+      if (!oaBefore.available) {
+        return {
+          ok: false,
+          appliedCount: 0,
+          results: [],
+          snapshot: await this.buildSnapshot(oaBefore),
+          error:
+            oaBefore.error ||
+            'Shared artifact service integration manager is unavailable.',
+        }
+      }
+
+      const results: IntegrationsUpdateItemResult[] = []
+      let latestOpenArtifacts: OpenArtifactsAgentIntegrationsSnapshot = oaBefore
+      for (const agent of oaBefore.agents) {
+        if (
+          !agent.found ||
+          agent.state !== 'not_installed' ||
+          !agent.actions.includes('install')
+        ) {
+          continue
+        }
+        latestOpenArtifacts = await this.runOpenArtifactsBatchAction(
+          agent.id,
+          'install',
+          results,
+        )
+      }
+
+      const snapshot = await this.buildSnapshot(latestOpenArtifacts)
+      return {
+        ok: results.every((item) => item.ok),
+        appliedCount: results.filter((item) => item.ok).length,
+        results,
+        snapshot,
       }
     })
   }
@@ -354,9 +536,11 @@ export class IntegrationsService implements IntegrationsBridge {
   }
 
   /**
-   * Serially updates ONLY Vela-managed outdated skills/hooks and updatable
-   * outdated/broken Open Artifacts plugins. Never auto-installs absent items
-   * and never modifies unmanaged or externally maintained files.
+   * Serially updates Vela-managed outdated skills/hooks and updatable
+   * outdated/broken Open Artifacts plugins, and installs an absent Antigravity
+   * `vela-desktop-host` plugin when `injectHostContext` is enabled and
+   * Antigravity is detected locally. Never modifies unmanaged or externally
+   * maintained files.
    */
   updateAll(): Promise<IntegrationsUpdateAllResult> {
     return this.queue.run(SERIAL_QUEUE_KEY, async () => {
@@ -369,10 +553,25 @@ export class IntegrationsService implements IntegrationsBridge {
         this.updateOutdatedSkill(skillId, results)
       }
 
-      // 2. Update Vela-managed outdated hooks (agy + external claude/codex).
+      // 2. Update Vela-managed outdated hooks (agy + external claude/codex),
+      //    and install missing agy plugin when host-context injection is enabled
+      //    and Antigravity is detected locally.
       const hooksBefore = inspectDesktopEngineHooks(hookOpts)
+      const hookBadgeOpts = this.hookBadgeOptions()
       if (hooksBefore.agy.state === 'outdated') {
         const res = manageDesktopEngineHook('agy', 'update', hookOpts)
+        results.push({
+          id: 'hooks:agy',
+          category: 'hooks',
+          ok: res.ok,
+          ...(res.error ? { error: res.error } : {}),
+        })
+      } else if (
+        hooksBefore.agy.state === 'absent' &&
+        hookBadgeOpts.injectHostContext &&
+        hookBadgeOpts.agyDetected
+      ) {
+        const res = manageDesktopEngineHook('agy', 'install', hookOpts)
         results.push({
           id: 'hooks:agy',
           category: 'hooks',
@@ -407,18 +606,11 @@ export class IntegrationsService implements IntegrationsBridge {
             ) {
               continue
             }
-            const res =
-              await this.options.openArtifactsAgents.manageAgentIntegration(
-                agent.id,
-                'update',
-              )
-            latestOpenArtifacts = res.snapshot
-            results.push({
-              id: `open-artifacts:${agent.id}`,
-              category: 'open-artifacts',
-              ok: res.ok,
-              ...(res.error ? { error: res.error } : {}),
-            })
+            latestOpenArtifacts = await this.runOpenArtifactsBatchAction(
+              agent.id,
+              'update',
+              results,
+            )
           }
         }
       }

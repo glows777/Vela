@@ -23,8 +23,10 @@ const INTEGRATIONS_PROXY_METHODS: Readonly<
   getBadge: [],
   getSnapshot: [],
   manageSkill: ['target', 'action', 'skillId'],
+  installMissingSkill: ['skillId'],
   manageHook: ['id', 'action'],
   manageOpenArtifacts: ['id', 'action'],
+  installMissingOpenArtifacts: [],
   manageCliLauncher: ['action'],
   updateAll: [],
 }

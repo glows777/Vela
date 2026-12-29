@@ -679,7 +679,9 @@ export async function launchHerdrTerminal(
         telemetry: false,
         allowProjectContext: false,
       })
-    : await client.run(fallbackInput)
+    : preparedArgv
+      ? await client.run(fallbackInput, { allowProjectContext: false })
+      : await client.run(fallbackInput)
   if (launchEngine === 'agy' || launchEngine === 'pi') {
     markTerminalAgentStarted(created.address)
   }

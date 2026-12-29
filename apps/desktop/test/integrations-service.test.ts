@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, mock } from 'bun:test'
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -35,6 +36,9 @@ const { manageAgyHostContextHook, resolveAgyHostContextPluginDir } =
 
 const { manageIntelligentUiSkill, resolveSharedIntelligentUiSkillDir } =
   await import('../src/main/integrations/intelligent-ui-skill.ts')
+const { VELA_DESKTOP_HOST_CONTEXT } = await import(
+  '../src/main/herdr/host-context.ts'
+)
 
 const tempDirs: string[] = []
 
@@ -476,6 +480,7 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
         action: 'install',
         skillId: 'vela-project',
       },
+      { method: 'installMissingSkill', skillId: 'unknown-skill' },
       { method: 'manageHook', id: 'pi', action: 'install' },
       { method: 'manageHook', id: 'agy', action: 'replace' },
       { method: 'manageOpenArtifacts', id: 'cursor', action: 'install' },
@@ -487,6 +492,13 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
         TypeError,
       )
     }
+
+    // Valid batch remediation methods dispatch cleanly over local-electron-only IPC.
+    const batchOa = (await dispatchIntegrationsRequest(service, {
+      method: 'installMissingOpenArtifacts',
+    })) as { ok: boolean; error?: string }
+    expect(batchOa.ok).toBe(false)
+    expect(batchOa.error).toContain('unavailable')
 
     // Verify `vela:integrations:request` is strictly absent from Mobile Bridge sources
     // (both main/mobile-bridge/ and the remote bridge/ server).
@@ -709,5 +721,353 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       'start:vela:uninstall',
       'end:vela:uninstall',
     ])
+  })
+
+  it('supports batch intelligent-ui skill linking while strictly protecting unmanaged regular files and directories', async () => {
+    const bundledDir = makeTempDir('vela-int-batch-skill-bundled-')
+    const bundledFile = join(bundledDir, 'SKILL.md')
+    writeFileSync(
+      bundledFile,
+      '---\nname: intelligent-ui\ndescription: v1\n---\n# v1\n',
+    )
+
+    // 1. Fresh home: installs canonical shared source + symlinks claude, agy, pi; enables native vela & codex.
+    const freshHome = makeTempDir('vela-int-batch-fresh-')
+    const freshService = new IntegrationsService({
+      home: freshHome,
+      env: { HOME: freshHome },
+      platform: 'darwin',
+      bundledSkillPath: bundledFile,
+      appVersion: '0.16.1',
+    })
+    const freshRes = await freshService.installMissingSkill()
+    expect(freshRes.ok).toBe(true)
+    expect(freshRes.appliedCount).toBe(4)
+    expect(freshRes.results.map((r) => r.id)).toEqual([
+      'intelligent-ui:shared',
+      'intelligent-ui:claude',
+      'intelligent-ui:agy',
+      'intelligent-ui:pi',
+    ])
+    expect(freshRes.snapshot.intelligentUi.shared.state).toBe('installed')
+    expect(
+      freshRes.snapshot.intelligentUi.engines.map((e) => [e.id, e.state]),
+    ).toEqual([
+      ['vela', 'native'],
+      ['codex', 'native'],
+      ['claude', 'linked'],
+      ['agy', 'linked'],
+      ['pi', 'linked'],
+    ])
+    if (process.platform !== 'win32') {
+      expect(
+        lstatSync(
+          join(freshHome, '.claude', 'skills', 'intelligent-ui'),
+        ).isSymbolicLink(),
+      ).toBe(true)
+      expect(
+        lstatSync(
+          join(freshHome, '.gemini', 'config', 'skills', 'intelligent-ui'),
+        ).isSymbolicLink(),
+      ).toBe(true)
+      expect(
+        lstatSync(
+          join(freshHome, '.pi', 'agent', 'skills', 'intelligent-ui'),
+        ).isSymbolicLink(),
+      ).toBe(true)
+    }
+
+    // Re-running when all engines are already present is a clean no-op.
+    const noopRes = await freshService.installMissingSkill()
+    expect(noopRes.ok).toBe(true)
+    expect(noopRes.appliedCount).toBe(0)
+    expect(noopRes.results).toEqual([])
+
+    // 2. Unmanaged regular file & external manual skill dir are strictly protected (NEVER overwritten).
+    const guardedHome = makeTempDir('vela-int-batch-guarded-')
+    mkdirSync(join(guardedHome, '.claude', 'skills'), { recursive: true })
+    writeFileSync(
+      join(guardedHome, '.claude', 'skills', 'intelligent-ui'),
+      'DO_NOT_OVERWRITE_REGULAR_FILE',
+    )
+    mkdirSync(
+      join(guardedHome, '.gemini', 'config', 'skills', 'intelligent-ui'),
+      {
+        recursive: true,
+      },
+    )
+    writeFileSync(
+      join(
+        guardedHome,
+        '.gemini',
+        'config',
+        'skills',
+        'intelligent-ui',
+        'SKILL.md',
+      ),
+      '# User manual agy skill\n',
+    )
+
+    const guardedService = new IntegrationsService({
+      home: guardedHome,
+      env: { HOME: guardedHome },
+      platform: 'darwin',
+      bundledSkillPath: bundledFile,
+      appVersion: '0.16.1',
+    })
+    const guardedRes =
+      await guardedService.installMissingSkill('intelligent-ui')
+    expect(guardedRes.ok).toBe(true)
+    expect(guardedRes.appliedCount).toBe(2)
+    expect(guardedRes.results.map((r) => r.id)).toEqual([
+      'intelligent-ui:shared',
+      'intelligent-ui:pi',
+    ])
+    // Verify unmanaged regular file and manual directory survived untouched.
+    expect(
+      readFileSync(
+        join(guardedHome, '.claude', 'skills', 'intelligent-ui'),
+        'utf8',
+      ),
+    ).toBe('DO_NOT_OVERWRITE_REGULAR_FILE')
+    expect(
+      readFileSync(
+        join(
+          guardedHome,
+          '.gemini',
+          'config',
+          'skills',
+          'intelligent-ui',
+          'SKILL.md',
+        ),
+        'utf8',
+      ),
+    ).toBe('# User manual agy skill\n')
+    expect(
+      guardedRes.snapshot.intelligentUi.engines.find((e) => e.id === 'pi')
+        ?.state,
+    ).toBe('linked')
+
+    // 3. Blocked shared directory (external_outdated) refuses batch linking cleanly.
+    const blockedHome = makeTempDir('vela-int-batch-blocked-')
+    const blockedShared = join(
+      blockedHome,
+      '.agents',
+      'skills',
+      'intelligent-ui',
+    )
+    mkdirSync(blockedShared, { recursive: true })
+    writeFileSync(
+      join(blockedShared, 'SKILL.md'),
+      '# custom differing shared\n',
+    )
+    const blockedService = new IntegrationsService({
+      home: blockedHome,
+      env: { HOME: blockedHome },
+      platform: 'darwin',
+      bundledSkillPath: bundledFile,
+    })
+    const blockedRes = await blockedService.installMissingSkill()
+    expect(blockedRes.ok).toBe(false)
+    expect(blockedRes.appliedCount).toBe(0)
+    expect(readFileSync(join(blockedShared, 'SKILL.md'), 'utf8')).toBe(
+      '# custom differing shared\n',
+    )
+    expect(
+      existsSync(join(blockedHome, '.pi', 'agent', 'skills', 'intelligent-ui')),
+    ).toBe(false)
+  })
+
+  it('supports batch Open Artifacts install-missing without touching installed, outdated, broken, or not_found engines', async () => {
+    const home = makeTempDir('vela-int-batch-oa-')
+    const oaMock = makeOpenArtifactsBridge(
+      [
+        {
+          id: 'vela',
+          title: 'Vela',
+          found: true,
+          state: 'not_installed',
+          version: null,
+          actions: ['install'],
+        },
+        {
+          id: 'claude-code',
+          title: 'Claude Code',
+          found: true,
+          state: 'installed',
+          version: '0.32.1',
+          actions: ['uninstall'],
+        },
+        {
+          id: 'codex',
+          title: 'Codex',
+          found: true,
+          state: 'outdated',
+          version: '0.31.0',
+          actions: ['update', 'uninstall'],
+        },
+        {
+          id: 'antigravity',
+          title: 'Antigravity',
+          found: false,
+          state: 'not_found',
+          version: null,
+          actions: [],
+        },
+        {
+          id: 'pi',
+          title: 'Pi',
+          found: true,
+          state: 'not_installed',
+          version: null,
+          actions: ['install'],
+        },
+      ],
+      '0.32.1',
+      new Set(['pi']),
+    )
+
+    const service = new IntegrationsService({
+      home,
+      env: { HOME: home },
+      openArtifactsAgents: oaMock.bridge,
+    })
+    const res = await service.installMissingOpenArtifacts()
+    expect(res.ok).toBe(false)
+    expect(res.appliedCount).toBe(1)
+    expect(res.results).toEqual([
+      { id: 'open-artifacts:vela', category: 'open-artifacts', ok: true },
+      {
+        id: 'open-artifacts:pi',
+        category: 'open-artifacts',
+        ok: false,
+        error: 'Simulated failure for pi',
+      },
+    ])
+    expect(
+      oaMock.calls
+        .filter((c) => c.method === 'manage')
+        .map((c) => [c.id, c.action]),
+    ).toEqual([
+      ['vela', 'install'],
+      ['pi', 'install'],
+    ])
+    // Installed / outdated / not_found were never touched.
+    expect(
+      res.snapshot.openArtifacts.agents.find((a) => a.id === 'codex')?.state,
+    ).toBe('outdated')
+  })
+
+  it('exposes single-source vela-project-mcp isolation metadata, hostContextPreview, and injectHostContext-aware agy badge', async () => {
+    const home = makeTempDir('vela-int-meta-home-')
+    const env = { HOME: home }
+    let injectEnabled = true
+
+    // 1. Without Antigravity installed, injectHostContext=true does NOT false-alert —
+    //    even after installMissingSkill() creates ~/.gemini/config/skills/intelligent-ui!
+    const bundledDir = makeTempDir('vela-int-meta-bundled-')
+    const bundledFile = join(bundledDir, 'SKILL.md')
+    writeFileSync(
+      bundledFile,
+      '---\nname: intelligent-ui\ndescription: v1\n---\n# v1\n',
+    )
+    const service = new IntegrationsService({
+      home,
+      env,
+      platform: 'darwin',
+      bundledSkillPath: bundledFile,
+      getInjectHostContext: () => injectEnabled,
+    })
+    const noAgyBadge = await service.getBadge()
+    expect(noAgyBadge).toEqual({ outdatedCount: 0, brokenCount: 0, items: [] })
+
+    const linkedFresh = await service.installMissingSkill()
+    expect(linkedFresh.ok).toBe(true)
+    expect(linkedFresh.snapshot.badge).toEqual({
+      outdatedCount: 0,
+      brokenCount: 0,
+      items: [],
+    })
+    expect(await service.getBadge()).toEqual({
+      outdatedCount: 0,
+      brokenCount: 0,
+      items: [],
+    })
+    const noopUpdate = await service.updateAll()
+    expect(noopUpdate.ok).toBe(true)
+    expect(noopUpdate.updatedCount).toBe(0)
+    expect(noopUpdate.snapshot.hooks.agy.state).toBe('absent')
+
+    // 2. Genuine Antigravity config file (~/.gemini/config/config.json) IS detected cleanly.
+    const cfgOnlyHome = makeTempDir('vela-int-agy-cfg-')
+    mkdirSync(join(cfgOnlyHome, '.gemini', 'config'), { recursive: true })
+    writeFileSync(join(cfgOnlyHome, '.gemini', 'config', 'config.json'), '{}\n')
+    const cfgOnlySvc = new IntegrationsService({
+      home: cfgOnlyHome,
+      env: { HOME: cfgOnlyHome },
+      platform: 'darwin',
+      getInjectHostContext: () => true,
+    })
+    expect(await cfgOnlySvc.getBadge()).toEqual({
+      outdatedCount: 0,
+      brokenCount: 1,
+      items: [{ id: 'hooks:agy', category: 'hooks', state: 'broken' }],
+    })
+
+    // 3. Snapshot surfaces exact 5-engine vela-project-mcp per-session metadata and static hostContextPreview.
+    const snap = await service.getSnapshot()
+    expect(snap.hostContextPreview).toBe(VELA_DESKTOP_HOST_CONTEXT)
+    expect(snap.projectMcp.id).toBe('vela-project-mcp')
+    expect(snap.projectMcp.isolationMode).toBe('per-session')
+    expect(snap.projectMcp.sessionDirMode).toBe('0700')
+    expect(snap.projectMcp.secretFileMode).toBe('0600')
+    expect(snap.projectMcp.touchesGlobalConfig).toBe(false)
+    expect(snap.projectMcp.sessionRootPath).toBe(
+      join(home, '.vela', 'projects-sessions'),
+    )
+    expect(snap.projectMcp.engines.map((e) => [e.id, e.mechanism])).toEqual([
+      ['claude', 'claude-mcp-config'],
+      ['agy', 'agy-add-dir'],
+      ['codex', 'codex-config-override'],
+      ['pi', 'extension-mcp-ts'],
+      ['vela', 'extension-mcp-ts'],
+    ])
+    expect(snap.projectMcp.engines.every((e) => !e.touchesGlobalConfig)).toBe(
+      true,
+    )
+
+    // 3. When Antigravity is detected locally and injectHostContext=true, absent agy plugin surfaces in badge and updateAll installs it.
+    mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
+    const beforeEntries = readdirSync(join(home, '.gemini'))
+    const agyMissingBadge = await service.getBadge()
+    expect(readdirSync(join(home, '.gemini'))).toEqual(beforeEntries)
+    expect(agyMissingBadge).toEqual({
+      outdatedCount: 0,
+      brokenCount: 1,
+      items: [{ id: 'hooks:agy', category: 'hooks', state: 'broken' }],
+    })
+
+    // Disabling injectHostContext clears the missing-agy badge immediately.
+    injectEnabled = false
+    expect(await service.getBadge()).toEqual({
+      outdatedCount: 0,
+      brokenCount: 0,
+      items: [],
+    })
+
+    // Re-enabling and running updateAll installs agy plugin and clears the badge.
+    injectEnabled = true
+    const fixed = await service.updateAll()
+    expect(fixed.ok).toBe(true)
+    expect(fixed.updatedCount).toBe(1)
+    expect(fixed.results).toEqual([
+      { id: 'hooks:agy', category: 'hooks', ok: true },
+    ])
+    expect(fixed.snapshot.hooks.agy.state).toBe('installed')
+    expect(fixed.snapshot.badge).toEqual({
+      outdatedCount: 0,
+      brokenCount: 0,
+      items: [],
+    })
   })
 })

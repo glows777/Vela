@@ -368,6 +368,8 @@ export class ProjectLauncher {
       initialPrompt: input.initialPrompt,
       bypassPermissions: input.bypassPermissions,
       injectHostContext: input.injectHostContext,
+      home: this.launchOptions?.home,
+      env: this.launchOptions?.env,
       explicitRemoteApi: input.explicitRemoteApi,
       resolveRemoteApi: () =>
         this.resolveRemoteApi(undefined, {

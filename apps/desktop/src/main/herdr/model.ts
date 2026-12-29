@@ -640,6 +640,14 @@ export function prepareRunParams(
       (rawProjectRole === 'main' || rawProjectRole === 'thread')
         ? rawProjectRole
         : undefined
+    const effectiveEnv =
+      options?.env !== undefined
+        ? input.env
+          ? { ...options.env, ...input.env }
+          : options.env
+        : input.env
+          ? { ...process.env, ...input.env }
+          : undefined
     const prepared = prepareEngineLaunch(engine, {
       argv,
       labels,
@@ -649,7 +657,7 @@ export function prepareRunParams(
       ...(projectContextRole ? { projectContextRole } : {}),
       ...(input.on !== undefined ? { on: input.on } : {}),
       ...(options?.home !== undefined ? { home: options.home } : {}),
-      ...(options?.env !== undefined ? { env: options.env } : {}),
+      ...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),
       ...(options?.piTelemetryExtensionPath !== undefined
         ? { piTelemetryExtensionPath: options.piTelemetryExtensionPath }
         : {}),
