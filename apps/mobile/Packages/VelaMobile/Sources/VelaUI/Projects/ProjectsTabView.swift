@@ -173,6 +173,9 @@ public struct ProjectsTabView: View {
                         session: session,
                         projectSlug: slug,
                         threadId: threadId,
+                        onOpenThread: { nextThreadId in
+                            path.append(ProjectNavRoute.projectThread(projectSlug: slug, threadId: nextThreadId))
+                        },
                         onNewAgentHere: { onTapNewAgent($0) }
                     )
                 case .readOnlySession(let address):

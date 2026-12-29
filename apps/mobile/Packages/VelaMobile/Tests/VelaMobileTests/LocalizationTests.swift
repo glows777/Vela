@@ -394,6 +394,19 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("Steer", locale: zh, bundle: bundle) == "插话")
             #expect(VelaL10n.tr("Edit queued message", locale: zh, bundle: bundle) == "撤回并编辑待发消息")
             #expect(VelaL10n.tr("Remove queued message", locale: zh, bundle: bundle) == "移除待发消息")
+
+            // Epic #1327 Slice 4b Projects v3 Pure Message Log & Pending Decisions in en + zh-Hans
+            #expect(VelaL10n.tr("Messages", locale: en, bundle: bundle) == "Messages")
+            #expect(VelaL10n.tr("Messages", locale: zh, bundle: bundle) == "消息")
+            #expect(VelaL10n.tr("Session", locale: zh, bundle: bundle) == "会话")
+            #expect(VelaL10n.tr("Pending Decisions", locale: zh, bundle: bundle) == "待办决策")
+            #expect(VelaL10n.tr("Message Coordinator…", locale: zh, bundle: bundle) == "向协调者发消息…")
+            #expect(VelaL10n.tr("Message thread…", locale: zh, bundle: bundle) == "向线程发消息…")
+            #expect(VelaL10n.tr("Quoted from Project Chat", locale: zh, bundle: bundle) == "引用自项目对话")
+            #expect(VelaL10n.tr("Silent", locale: zh, bundle: bundle) == "静默")
+            #expect(VelaL10n.tr("Open Session", locale: zh, bundle: bundle) == "查看会话")
+            #expect(VelaL10n.tr("Needs your attention", locale: zh, bundle: bundle) == "等待你处理")
+            #expect(VelaL10n.tr("Watched URL", locale: zh, bundle: bundle) == "监听链接")
         }
     }
 

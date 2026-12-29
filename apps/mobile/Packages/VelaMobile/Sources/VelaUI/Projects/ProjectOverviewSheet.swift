@@ -60,6 +60,38 @@ public struct ProjectOverviewSheet: View {
         ProjectsHelpers.groupedThreads(threads, snapshot: session.snapshot, searchQuery: searchText)
     }
 
+    private var pendingDecisions: ProjectPendingDecisions {
+        projectsModel.pendingDecisions(for: projectSlug)
+    }
+
+    private var decisionHandlers: ProjectInlineActionHandlers {
+        ProjectInlineActionHandlers(
+            liveThreadStatus: { threadId in
+                guard let thread = threads.first(where: { $0.id == threadId }) else { return nil }
+                return ProjectsHelpers.effectiveThreadStatus(for: thread, snapshot: session.snapshot)
+            },
+            liveProposal: { proposalId in projectsModel.liveProposal(for: proposalId) },
+            liveP2PApproval: { requestId in projectsModel.liveP2PApproval(for: requestId) },
+            isProposalBusy: { proposalId, itemId in
+                projectsModel.isProposalBusy(proposalId: proposalId, itemId: itemId)
+            },
+            isP2PBusy: { requestId in projectsModel.busyP2PApprovalIds.contains(requestId) },
+            onSelectThread: onSelectThread,
+            onStartProposedItem: { proposalId, itemId in
+                Task { await projectsModel.startProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId) }
+            },
+            onDismissProposedItem: { proposalId, itemId in
+                Task { await projectsModel.dismissProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId) }
+            },
+            onStartAllProposed: { proposalId in
+                Task { await projectsModel.startAllProposed(slug: projectSlug, proposalId: proposalId) }
+            },
+            onResolveP2P: { requestId, decision in
+                Task { await projectsModel.resolveP2PApproval(approvalId: requestId, decision: decision) }
+            }
+        )
+    }
+
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
@@ -206,6 +238,14 @@ public struct ProjectOverviewSheet: View {
                     }
                     .padding(10)
                     .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if !pendingDecisions.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ProjectPendingDecisionsSection(
+                        decisions: pendingDecisions,
+                        handlers: decisionHandlers,
+                        onSelectThread: onSelectThread
+                    )
                 }
 
                 if threads.isEmpty && !projectsModel.isLoadingActiveProject {
