@@ -96,11 +96,38 @@ function countTranscriptUserMessages(
   return count
 }
 
+export type TranscriptIdMode = 'byte' | 'line'
+
 export type ResolvedActiveBinding = {
   terminal: HerdrTerminal
   binding: SessionBinding
   homeDir: string
   agyDataDir?: string
+  idMode?: TranscriptIdMode
+}
+
+export function buildResolvedActiveBinding(
+  terminal: HerdrTerminal,
+  binding: SessionBinding,
+  cached:
+    | { bindingKey: string; reader?: { getIdMode(): TranscriptIdMode } }
+    | undefined,
+  io: Pick<TranscriptIO, 'homeDir' | 'agyDataDir' | 'isLocal'>,
+): ResolvedActiveBinding {
+  let idMode: TranscriptIdMode | undefined
+  if (binding.kind === 'file') {
+    idMode = io.isLocal(terminal.machine) ? 'byte' : 'line'
+    if (cached?.reader && cached.bindingKey === bindingKeyOf(binding)) {
+      idMode = cached.reader.getIdMode()
+    }
+  }
+  return {
+    terminal,
+    binding,
+    homeDir: io.homeDir,
+    ...(io.agyDataDir ? { agyDataDir: io.agyDataDir } : {}),
+    ...(idMode ? { idMode } : {}),
+  }
 }
 
 export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
