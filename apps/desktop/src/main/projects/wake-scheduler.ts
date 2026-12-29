@@ -16,14 +16,22 @@ import type {
 } from './presence.ts'
 import {
   type ActiveWakeState,
+  buildCoordinatorStalledError,
+  buildRelayWakeItem,
+  buildThreadStalledWakeItem,
+  buildUserMessageWakeItem,
   buildWakePacket,
   COORDINATOR_TARGET,
   computeFollowUpTimerPlan,
+  computeHoldRetryDelayMs,
+  createInitialHoldState,
+  createSessionSlot,
   type EnqueueEventWakeInput,
   type EnqueueRelayWakeInput,
   type EnqueueThreadMessageWakeInput,
   type EnqueueUserMessageWakeInput,
   type FollowUpWakeReason,
+  hasActiveOrPendingCatchUp,
   isFollowUpWakeReason,
   type ProjectHoldState,
   type ProjectTurnCloseEvent,
@@ -88,13 +96,7 @@ export class ProjectWakeScheduler {
     const key = sessionSlotKey(slug, target)
     let slot = this.slots.get(key)
     if (!slot) {
-      slot = {
-        projectSlug: slug,
-        target,
-        inFlight: null,
-        pending: [],
-        draining: false,
-      }
+      slot = createSessionSlot(slug, target)
       this.slots.set(key, slot)
     }
     return slot
@@ -113,6 +115,30 @@ export class ProjectWakeScheduler {
       !this.disposed &&
       this.slots.get(sessionSlotKey(slot.projectSlug, slot.target)) === slot
     )
+  }
+
+  private scheduleFollowUpTimer(
+    projectSlug: string,
+    hold: ProjectHoldState,
+    reason: FollowUpWakeReason,
+    delayMs: number,
+  ): void {
+    const prev = hold.timers[reason]
+    if (prev !== undefined) {
+      this.cfg.timers.clearTimeout(prev)
+      this.activeTimers.delete(prev)
+    }
+    let handle!: WakeTimerHandle
+    handle = this.cfg.timers.setTimeout(
+      () => {
+        this.activeTimers.delete(handle)
+        if (!this.disposed)
+          void this.handleFollowUpTimerFired(projectSlug, reason)
+      },
+      Math.max(0, Math.floor(delayMs)),
+    )
+    this.activeTimers.add(handle)
+    hold.timers[reason] = handle
   }
 
   private async rearmHoldIfIdle(projectSlug: string): Promise<void> {
@@ -254,28 +280,22 @@ export class ProjectWakeScheduler {
       messageId: input.messageId,
       timestamp,
     })
-    let absorbedHeldSinceMs: number | undefined
-    let absorbedHeldUpdateCount: number | undefined
+    let absorbed: { heldSince: number; heldUpdateCount: number } | undefined
     if (input.target.role === 'coordinator') {
       const existing = this.holds.get(input.projectSlug)
       if (existing) {
-        absorbedHeldSinceMs = existing.heldSince
-        absorbedHeldUpdateCount = existing.heldUpdateCount
+        absorbed = {
+          heldSince: existing.heldSince,
+          heldUpdateCount: existing.heldUpdateCount,
+        }
         this.clearHoldState(input.projectSlug)
       }
     }
-    await this.enqueueWake(input.projectSlug, input.target, {
-      reason: 'user_message',
-      timestamp,
-      messageId: input.messageId,
-      content: input.content,
-      ...(input.quotedMessageId
-        ? { quotedMessageId: input.quotedMessageId }
-        : {}),
-      ...(absorbedHeldSinceMs !== undefined
-        ? { absorbedHeldSinceMs, absorbedHeldUpdateCount }
-        : {}),
-    })
+    await this.enqueueWake(
+      input.projectSlug,
+      input.target,
+      buildUserMessageWakeItem(input, timestamp, absorbed),
+    )
     if (input.target.role === 'thread') {
       await this.rearmHoldIfIdle(input.projectSlug)
     }
@@ -309,18 +329,7 @@ export class ProjectWakeScheduler {
       input.threadId,
       input.messageId,
       { role: 'thread', threadId: input.threadId },
-      {
-        reason: 'relay',
-        timestamp: input.timestamp,
-        content: input.content,
-        ...(input.quotedMessageId
-          ? { quotedMessageId: input.quotedMessageId }
-          : {}),
-        ...(input.quotedMessage ? { quotedMessage: input.quotedMessage } : {}),
-        ...(input.attachedOutputs?.length
-          ? { attachedOutputs: input.attachedOutputs }
-          : {}),
-      },
+      buildRelayWakeItem(input),
     )
   }
 
@@ -393,6 +402,7 @@ export class ProjectWakeScheduler {
         } catch (cause) {
           if (slot.inFlight === active) slot.inFlight = null
           this.reportError(cause, slot.projectSlug)
+          if (slot.pending.length > 0 && this.isSlotAlive(slot)) continue
           if (slot.target.role === 'coordinator') {
             await this.rearmHoldIfIdle(slot.projectSlug)
           }
@@ -424,12 +434,7 @@ export class ProjectWakeScheduler {
       if (target.role === 'coordinator') {
         if (event.reason === 'holding_updates') {
           if (!this.holds.has(projectSlug)) {
-            this.holds.set(projectSlug, {
-              heldSince: this.cfg.now(),
-              heldUpdateCount: 0,
-              lastFollowUpWakeAt: null,
-              timers: {},
-            })
+            this.holds.set(projectSlug, createInitialHoldState(this.cfg.now()))
           }
           holdArmed = true
         } else {
@@ -457,6 +462,7 @@ export class ProjectWakeScheduler {
     const nowMs = this.cfg.now()
     const snapshot = await this.getIdleHoldSnapshot(projectSlug, hold, nowMs)
     if (!snapshot) return
+    hold.retryCount = 0
     this.cancelHoldTimers(hold)
     const plan = computeFollowUpTimerPlan({
       snapshot,
@@ -469,17 +475,7 @@ export class ProjectWakeScheduler {
       catchUpMs: this.cfg.catchUpMs,
     })
     for (const { reason, delayMs } of plan) {
-      let handle!: WakeTimerHandle
-      handle = this.cfg.timers.setTimeout(
-        () => {
-          this.activeTimers.delete(handle)
-          if (!this.disposed)
-            void this.handleFollowUpTimerFired(projectSlug, reason)
-        },
-        Math.max(0, Math.floor(delayMs)),
-      )
-      this.activeTimers.add(handle)
-      hold.timers[reason] = handle
+      this.scheduleFollowUpTimer(projectSlug, hold, reason, delayMs)
     }
   }
 
@@ -491,6 +487,7 @@ export class ProjectWakeScheduler {
     if (!hold || this.disposed) return
     const nowMs = this.cfg.now()
     this.cancelHoldTimers(hold)
+    hold.retryCount = 0
     hold.lastFollowUpWakeAt = nowMs
     await this.enqueueWake(projectSlug, COORDINATOR_TARGET, {
       reason,
@@ -502,44 +499,66 @@ export class ProjectWakeScheduler {
     projectSlug: string,
     reason: FollowUpWakeReason,
   ): Promise<void> {
+    const hold = this.holds.get(projectSlug)
+    if (!hold) return
+    delete hold.timers[reason]
     try {
-      const hold = this.holds.get(projectSlug)
-      if (!hold) return
-      delete hold.timers[reason]
       const snap = await this.getIdleHoldSnapshot(projectSlug, hold)
       if (!snap) return
+      hold.retryCount = 0
       if (shouldFireFollowUpTimer(reason, snap.state))
         await this.fireFollowUpWake(projectSlug, reason)
       else await this.armFollowUpWakes(projectSlug)
     } catch (cause) {
       this.reportError(cause, projectSlug)
+      if (
+        !this.disposed &&
+        this.holds.get(projectSlug) === hold &&
+        !this.isCoordinatorInFlight(projectSlug) &&
+        Object.keys(hold.timers).length === 0
+      ) {
+        const delayMs = computeHoldRetryDelayMs(
+          hold.retryCount,
+          this.cfg.quietDraftPollMs,
+          this.cfg.timeLimitMs,
+        )
+        hold.retryCount = Math.min(hold.retryCount + 1, 10)
+        this.scheduleFollowUpTimer(projectSlug, hold, reason, delayMs)
+      }
     }
   }
 
   async onUserReturnedToProject(projectSlug: string): Promise<boolean> {
     this.assertUsable()
     const hold = this.holds.get(projectSlug)
-    if (!hold) return false
-    const coord = this.coordSlot(projectSlug)
     if (
-      coord?.inFlight?.reason === 'catch_up_wake' ||
-      coord?.inFlight?.reason === 'user_message' ||
-      coord?.pending.some(
-        (it) => it.reason === 'catch_up_wake' || it.reason === 'user_message',
-      )
+      !hold ||
+      hold.returningCheckInFlight ||
+      hasActiveOrPendingCatchUp(this.coordSlot(projectSlug))
     ) {
       return false
     }
-    const snap = await this.presence.getPresenceSnapshot(projectSlug, {
-      nowMs: this.cfg.now(),
-    })
-    if (this.disposed || this.holds.get(projectSlug) !== hold) return false
-    if (snap.state !== 'away') {
-      await this.rearmHoldIfIdle(projectSlug)
-      return false
+    hold.returningCheckInFlight = true
+    try {
+      const snap = await this.presence.getPresenceSnapshot(projectSlug, {
+        nowMs: this.cfg.now(),
+      })
+      if (
+        this.disposed ||
+        this.holds.get(projectSlug) !== hold ||
+        hasActiveOrPendingCatchUp(this.coordSlot(projectSlug))
+      ) {
+        return false
+      }
+      if (snap.state !== 'away') {
+        await this.rearmHoldIfIdle(projectSlug)
+        return false
+      }
+      await this.fireFollowUpWake(projectSlug, 'catch_up_wake')
+      return true
+    } finally {
+      hold.returningCheckInFlight = false
     }
-    await this.fireFollowUpWake(projectSlug, 'catch_up_wake')
-    return true
   }
 
   async onMainDraftChanged(
@@ -631,17 +650,14 @@ export class ProjectWakeScheduler {
 
       if (this.isSlotAlive(slot)) {
         if (target.role === 'thread') {
-          await this.enqueueWake(projectSlug, COORDINATOR_TARGET, {
-            reason: 'thread_message',
-            timestamp: nowMs,
-            threadId: target.threadId,
-            content: `Thread "${target.threadId}" became idle without closing wake "${active.wakeId}" after ${active.nudgeCount} unclosed-turn reminders and appears failed/stalled.`,
-          })
+          await this.enqueueWake(
+            projectSlug,
+            COORDINATOR_TARGET,
+            buildThreadStalledWakeItem(target.threadId, active, nowMs),
+          )
         } else {
           this.reportError(
-            new Error(
-              `Coordinator for project "${projectSlug}" failed to close wake "${active.wakeId}" after ${active.nudgeCount} reminders.`,
-            ),
+            buildCoordinatorStalledError(projectSlug, active),
             projectSlug,
           )
         }

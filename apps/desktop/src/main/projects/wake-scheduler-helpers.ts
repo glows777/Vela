@@ -197,7 +197,112 @@ export type ProjectHoldState = {
   heldSince: number
   heldUpdateCount: number
   lastFollowUpWakeAt: number | null
+  retryCount: number
+  returningCheckInFlight: boolean
   timers: Partial<Record<FollowUpWakeReason, WakeTimerHandle>>
+}
+
+export function createInitialHoldState(heldSince: number): ProjectHoldState {
+  return {
+    heldSince,
+    heldUpdateCount: 0,
+    lastFollowUpWakeAt: null,
+    retryCount: 0,
+    returningCheckInFlight: false,
+    timers: {},
+  }
+}
+
+export function createSessionSlot(
+  projectSlug: string,
+  target: ProjectWakeTarget,
+): SessionWakeSlot {
+  return { projectSlug, target, inFlight: null, pending: [], draining: false }
+}
+
+export function hasActiveOrPendingCatchUp(
+  coord: SessionWakeSlot | undefined,
+): boolean {
+  return Boolean(
+    coord?.inFlight?.reason === 'catch_up_wake' ||
+      coord?.inFlight?.reason === 'user_message' ||
+      coord?.pending.some(
+        (it) => it.reason === 'catch_up_wake' || it.reason === 'user_message',
+      ),
+  )
+}
+
+export function buildThreadStalledWakeItem(
+  threadId: string,
+  active: ActiveWakeState,
+  nowMs: number,
+): QueuedWakeItem {
+  return {
+    reason: 'thread_message',
+    timestamp: nowMs,
+    threadId,
+    content: `Thread "${threadId}" became idle without closing wake "${active.wakeId}" after ${active.nudgeCount} unclosed-turn reminders and appears failed/stalled.`,
+  }
+}
+
+export function buildCoordinatorStalledError(
+  projectSlug: string,
+  active: ActiveWakeState,
+): Error {
+  return new Error(
+    `Coordinator for project "${projectSlug}" failed to close wake "${active.wakeId}" after ${active.nudgeCount} reminders.`,
+  )
+}
+
+export function buildUserMessageWakeItem(
+  input: EnqueueUserMessageWakeInput,
+  timestamp: number,
+  absorbed?: { heldSince: number; heldUpdateCount: number },
+): QueuedWakeItem {
+  return {
+    reason: 'user_message',
+    timestamp,
+    messageId: input.messageId,
+    content: input.content,
+    ...(input.quotedMessageId
+      ? { quotedMessageId: input.quotedMessageId }
+      : {}),
+    ...(absorbed
+      ? {
+          absorbedHeldSinceMs: absorbed.heldSince,
+          absorbedHeldUpdateCount: absorbed.heldUpdateCount,
+        }
+      : {}),
+  }
+}
+
+export function buildRelayWakeItem(input: EnqueueRelayWakeInput): Omit<
+  QueuedWakeItem,
+  'timestamp' | 'messageId' | 'threadId'
+> & {
+  timestamp?: number
+} {
+  return {
+    reason: 'relay',
+    timestamp: input.timestamp,
+    content: input.content,
+    ...(input.quotedMessageId
+      ? { quotedMessageId: input.quotedMessageId }
+      : {}),
+    ...(input.quotedMessage ? { quotedMessage: input.quotedMessage } : {}),
+    ...(input.attachedOutputs?.length
+      ? { attachedOutputs: input.attachedOutputs }
+      : {}),
+  }
+}
+
+export function computeHoldRetryDelayMs(
+  retryCount: number,
+  quietDraftPollMs: number,
+  timeLimitMs: number,
+): number {
+  const backoff = quietDraftPollMs * 2 ** Math.min(retryCount, 10)
+  return Math.max(1, Math.min(timeLimitMs, backoff))
 }
 
 export type ResolvedWakeSchedulerConfig = {

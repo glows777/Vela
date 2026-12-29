@@ -1107,4 +1107,185 @@ describe('ProjectWakeScheduler', () => {
     const snapBlurred = await tracker.getPresenceSnapshot('demo')
     expect(snapBlurred.userActiveThreadId).toBeNull()
   })
+
+  test('drains pending wakes queued during a failed async deliverWake (Codex P2 #1)', async () => {
+    const clock = new FakeClock()
+    let rejectFirst!: (err: Error) => void
+    const delivered: ProjectWakePacket[] = []
+    const errors: Error[] = []
+    let call = 0
+
+    const scheduler = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      onError: (err) => errors.push(err),
+      deliverWake: (packet) => {
+        call++
+        if (call === 1) {
+          return new Promise<void>((_, reject) => {
+            rejectFirst = reject
+          })
+        }
+        delivered.push(packet)
+      },
+    })
+    activeSchedulers.push(scheduler)
+
+    // Event 1 starts async deliverWake; Event 2 arrives while slot.draining === true
+    const p1 = scheduler.enqueueThreadMessageWake({
+      projectSlug: 'demo',
+      threadId: 'thr_1',
+      messageId: 'msg_fail_1',
+      content: 'First delivery will fail',
+    })
+    // Yield so p1 passes getPresenceSnapshot and enters deliverWake
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const p2 = scheduler.enqueueThreadMessageWake({
+      projectSlug: 'demo',
+      threadId: 'thr_2',
+      messageId: 'msg_ok_2',
+      content: 'Queued while first delivery is in flight',
+    })
+    rejectFirst(new Error('transient send failure'))
+    await Promise.all([p1, p2])
+
+    expect(errors).toHaveLength(1)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.text).toContain(
+      'Queued while first delivery is in flight',
+    )
+  })
+
+  test('re-arms bounded retry timer when follow-up presence lookup throws transiently (Codex P2 #2)', async () => {
+    const clock = new FakeClock()
+    let failPresence = false
+    const delivered: ProjectWakePacket[] = []
+    const errors: Error[] = []
+
+    const presence = new ProjectPresenceTracker({
+      now: clock.now,
+      resolveProjectBindings: async () => {
+        if (failPresence) throw new Error('EIO reading channel log')
+        return null
+      },
+    })
+    const scheduler = new ProjectWakeScheduler({
+      presenceTracker: presence,
+      now: clock.now,
+      timers: clock.timers,
+      timeLimitMs: 10 * 60_000,
+      quietDraftPollMs: 5_000,
+      onError: (err) => errors.push(err),
+      deliverWake: (p) => {
+        delivered.push(p)
+      },
+    })
+    activeSchedulers.push(scheduler)
+
+    // User present -> Coordinator holds updates
+    await scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: { role: 'coordinator' },
+      messageId: 'msg_retry_u1',
+      content: 'Work on it',
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'post_message', target: 'channel', lastMessage: true },
+    )
+    await clock.advance(2 * 60_000)
+    await scheduler.enqueueThreadMessageWake({
+      projectSlug: 'demo',
+      threadId: 'thr_retry',
+      messageId: 'msg_retry_t1',
+      content: 'Held update',
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'holding_updates' },
+    )
+
+    // Fail presence lookup when 10m time_limit_wake fires
+    failPresence = true
+    await clock.advance(10 * 60_000)
+    expect(errors).toHaveLength(1)
+    expect(delivered).toHaveLength(2)
+    expect(scheduler.getHoldState('demo')).not.toBeNull()
+    expect(scheduler.pendingTimerCount()).toBe(1)
+
+    // Once presence lookup recovers, bounded retry fires time_limit_wake cleanly
+    failPresence = false
+    await clock.advance(5_000)
+    expect(delivered).toHaveLength(3)
+    expect(delivered[2]!.reason).toBe('time_limit_wake')
+  })
+
+  test('overlapping onUserReturnedToProject calls deduplicate catch_up_wake cleanly (Codex P2 #3)', async () => {
+    const clock = new FakeClock()
+    let releasePresence!: () => void
+    let gatePresence = false
+    const delivered: ProjectWakePacket[] = []
+
+    const presence = new ProjectPresenceTracker({
+      now: clock.now,
+      resolveProjectBindings: async () => {
+        if (gatePresence) {
+          gatePresence = false
+          await new Promise<void>((resolve) => {
+            releasePresence = resolve
+          })
+        }
+        return null
+      },
+    })
+    const scheduler = new ProjectWakeScheduler({
+      presenceTracker: presence,
+      now: clock.now,
+      timers: clock.timers,
+      deliverWake: (p) => {
+        delivered.push(p)
+      },
+    })
+    activeSchedulers.push(scheduler)
+
+    // User is away -> Coordinator holds update
+    await scheduler.enqueueThreadMessageWake({
+      projectSlug: 'demo',
+      threadId: 'thr_ret',
+      messageId: 'msg_ret_1',
+      content: 'Update while away',
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'holding_updates' },
+    )
+
+    // Two concurrent onUserReturnedToProject calls arrive while first presence lookup awaits
+    gatePresence = true
+    const r1Promise = scheduler.onUserReturnedToProject('demo')
+    const r2Promise = scheduler.onUserReturnedToProject('demo')
+    releasePresence()
+    const [r1, r2] = await Promise.all([r1Promise, r2Promise])
+
+    expect([r1, r2]).toEqual([true, false])
+    expect(delivered.filter((p) => p.reason === 'catch_up_wake')).toHaveLength(
+      1,
+    )
+
+    // Concluding with holding_updates must NOT immediately flush a duplicate catch_up_wake
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'holding_updates' },
+    )
+    expect(delivered.filter((p) => p.reason === 'catch_up_wake')).toHaveLength(
+      1,
+    )
+  })
 })
