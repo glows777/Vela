@@ -546,6 +546,7 @@ export class VelaDriver {
           this.emit({ type: 'message_end', message: hostedMsg })
         }
 
+        let stepTerminatedTurn = false
         if (terminalError && pendingClientCalls.length > 0) {
           const allRows = loadStepToolCallRows(db, sessionId, assistantEntry.id)
           for (const row of allRows) {
@@ -626,6 +627,13 @@ export class VelaDriver {
               return { reason: 'waiting_human' }
             }
             emitUsage()
+            if (
+              execResult.terminateTurn &&
+              sdkErrorMap.size === 0 &&
+              pendingClientCalls.length === clientCalls.length
+            ) {
+              stepTerminatedTurn = true
+            }
           }
           const finalRows = loadStepToolCallRows(
             db,
@@ -681,7 +689,8 @@ export class VelaDriver {
           throw new Error(CONTENT_FILTER_ERROR)
         }
 
-        const needAnotherStep = pausedHosted || clientCalls.length > 0
+        const needAnotherStep =
+          pausedHosted || (clientCalls.length > 0 && !stepTerminatedTurn)
         if (options.isDraining?.()) {
           this.emit({
             type: 'turn_end',
