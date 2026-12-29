@@ -15,6 +15,10 @@ import {
 import { errorMessage } from '../errors.ts'
 import type { View } from '../frame/view-history.ts'
 import { getHerdrSnapshot, useHerdrSelector } from '../herdr/herdr-store.ts'
+import {
+  reportProjectPresenceView,
+  setProjectMainMessagesDraft,
+} from './project-messages-store.ts'
 import type { ProjectSettingsV2Tab } from './project-settings-dialog.tsx'
 import { handoffProjectMain } from './projects-actions.ts'
 import type { ProjectsV2PaletteContext } from './projects-palette.ts'
@@ -54,8 +58,28 @@ export function useAppProjectsV2({
   } | null>(null)
 
   useEffect(() => {
-    if (hasBridge) startProjectsStore()
+    if (hasBridge) {
+      startProjectsStore()
+    }
   }, [hasBridge])
+
+  const prevProjectSlugRef = useRef<string | null>(
+    view.name === 'project-v2' ? view.slug : null,
+  )
+  useEffect(() => {
+    if (!hasBridge) return
+    const nextSlug = view.name === 'project-v2' ? view.slug : null
+    const prevSlug = prevProjectSlugRef.current
+    if (prevSlug && prevSlug !== nextSlug) {
+      setProjectMainMessagesDraft(prevSlug, null, false)
+      reportProjectPresenceView(prevSlug, {
+        view: 'none',
+        threadId: null,
+        hasMainDraft: false,
+      })
+    }
+    prevProjectSlugRef.current = nextSlug
+  }, [hasBridge, view])
 
   const projectsCore = useProjectsSelector(
     (snap) =>

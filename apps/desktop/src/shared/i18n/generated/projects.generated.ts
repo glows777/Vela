@@ -161,7 +161,23 @@ export type SimpleMessageKey =
   | "projects.v2.worktreeCleanup.errorDirty" | "projects.v2.worktreeCleanup.errorInUse"
   | "projects.v2.worktreeCleanup.errorNotDone" | "projects.v2.worktreeCleanup.errorUnmanaged"
   | "projects.v2.worktreeCleanup.errorUnmerged" | "projects.v2.worktreeCleanup.inspectUnavailable"
-  | "projects.v2.worktreeCleanup.title"
+  | "projects.v2.worktreeCleanup.title" | "projects.v3.author.coordinator"
+  | "projects.v3.author.system" | "projects.v3.author.you" | "projects.v3.decisions.dismissAll"
+  | "projects.v3.decisions.heading" | "projects.v3.decisions.needsYouBadge"
+  | "projects.v3.decisions.openThread" | "projects.v3.decisions.p2pBadge"
+  | "projects.v3.decisions.proposalBadge" | "projects.v3.messages.emptyChannel"
+  | "projects.v3.messages.emptyThread" | "projects.v3.messages.jumpToBottom"
+  | "projects.v3.messages.legacyMainHint" | "projects.v3.messages.legacyThreadHint"
+  | "projects.v3.messages.loadEarlier" | "projects.v3.messages.loading"
+  | "projects.v3.messages.openSession" | "projects.v3.messages.quotedReply"
+  | "projects.v3.messages.sendAria" | "projects.v3.messages.sendPlaceholderChannel"
+  | "projects.v3.messages.sendPlaceholderThread" | "projects.v3.mode.aria"
+  | "projects.v3.mode.messages" | "projects.v3.mode.session" | "projects.v3.mode.sessionUnavailable"
+  | "projects.v3.outputs.artifactKind" | "projects.v3.outputs.fileKind"
+  | "projects.v3.outputs.invalidPath" | "projects.v3.outputs.invalidUrl"
+  | "projects.v3.outputs.urlKind" | "projects.v3.subscriptions.aria"
+  | "projects.v3.thread.quotedRootLabel" | "projects.v3.thread.showLess"
+  | "projects.v3.thread.showMore"
 
 export interface ParameterizedMessageParams {
   readonly "projects.memory.editor.deletedUndo": { readonly name: string | number }
@@ -221,4 +237,10 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.threads.todoPillTitle": { readonly done: string | number; readonly total: string | number }
   readonly "projects.v2.worktreeCleanup.desc": { readonly title: string | number }
   readonly "projects.v2.worktreeCleanup.errorGeneric": { readonly reason: string | number }
+  readonly "projects.v3.decisions.moreItems": { readonly count: string | number }
+  readonly "projects.v3.outputs.openArtifact": { readonly label: string | number }
+  readonly "projects.v3.outputs.openUrl": { readonly label: string | number }
+  readonly "projects.v3.outputs.revealFile": { readonly label: string | number }
+  readonly "projects.v3.subscriptions.prTitle": { readonly number: string | number; readonly repo: string | number; readonly state: string | number }
+  readonly "projects.v3.subscriptions.urlTitle": { readonly url: string | number }
 }

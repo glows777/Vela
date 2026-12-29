@@ -51,6 +51,7 @@ const persistedReplyQuotes = loadPersistedDraftQuotes()
 const composers = new Map<string, ComposerDraft>()
 const draftPresenceListeners = new Set<() => void>()
 const presentDraftKeys = new Set<string>()
+const ephemeralHerdrDraftByOwner = new Map<string, string>()
 let draftPresenceRevision = 0
 let nextOrder = 0
 let persistTimer: ReturnType<typeof setTimeout> | undefined
@@ -91,14 +92,42 @@ export function getComposerDraftPresenceRevision(): number {
 const HERDR_DRAFT_PREFIX = 'herdr:'
 
 export function listHerdrDraftAddresses(): string[] {
-  const out: string[] = []
+  const seen = new Set<string>()
   for (const key of presentDraftKeys) {
     if (!key.startsWith(HERDR_DRAFT_PREFIX)) continue
     const address = key.slice(HERDR_DRAFT_PREFIX.length)
-    if (address) out.push(address)
+    if (address) seen.add(address)
   }
-  out.sort()
-  return out
+  for (const address of ephemeralHerdrDraftByOwner.values()) {
+    if (address) seen.add(address)
+  }
+  return Array.from(seen).sort()
+}
+
+/**
+ * Registers or clears a non-persisted Herdr draft terminal address (e.g. a
+ * Project Main Messages-mode composer draft) so `listHerdrDraftAddresses()`
+ * and `useHerdrDraftPresenceSync()` remain the single authoritative writer
+ * to main-process `HerdrClientPresence.setDraftTerminals`.
+ */
+export function setEphemeralHerdrDraftAddress(
+  ownerKey: string,
+  address: string | null,
+): void {
+  const normalized = address?.trim() || null
+  const prev = ephemeralHerdrDraftByOwner.get(ownerKey) ?? null
+  if (prev === normalized) return
+  if (normalized) ephemeralHerdrDraftByOwner.set(ownerKey, normalized)
+  else ephemeralHerdrDraftByOwner.delete(ownerKey)
+  draftPresenceRevision += 1
+  for (const listener of draftPresenceListeners) listener()
+}
+
+export function clearEphemeralHerdrDraftAddresses(): void {
+  if (ephemeralHerdrDraftByOwner.size === 0) return
+  ephemeralHerdrDraftByOwner.clear()
+  draftPresenceRevision += 1
+  for (const listener of draftPresenceListeners) listener()
 }
 
 const PERSIST_DEBOUNCE_MS = 120

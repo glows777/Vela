@@ -471,16 +471,31 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
       }),
     )
 
-    // Breadcrumb `Threads › Audit Security` + compact steer composer + Full session button
+    // Breadcrumb `Threads › Audit Security` + Messages composer + [Messages | Session] + Full session button
     expect(html).toContain('data-thread-drilldown-back="true"')
     expect(html).toContain('Audit Security')
-    expect(html).toContain('Steer this thread…')
+    expect(html).toContain('Message this thread…')
+    expect(html).toContain('data-project-mode-switch="thread:t-drill"')
     expect(html).toContain('Full session')
     // Anti-Regression #3: ZERO engine · host · branch or [Chat | Diff | Terminal] sub-bar!
     expect(html).not.toContain('feat/audit-sec')
     expect(html).not.toContain('>Diff<')
     expect(html).not.toContain('>Terminal<')
     expect(html).not.toContain('data-thread-native-todo')
+
+    const sessionHtml = renderToStaticMarkup(
+      createElement(ThreadDrilldown, {
+        projectSlug: 'vela-core',
+        thread,
+        todoSummary: null,
+        fullscreenOpen: false,
+        initialViewMode: 'session',
+        onBack: () => {},
+        onCloseOverview: () => {},
+        onOpenFullscreen: () => {},
+      }),
+    )
+    expect(sessionHtml).toContain('Steer this thread…')
   })
 
   test('OverviewCard renders strictly 3 underline tabs (Threads, Library, Routines) with E3 mount slots', () => {

@@ -5,7 +5,6 @@
  * via `useSyncExternalStore`.
  */
 
-import { useRef, useSyncExternalStore } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   P2PApprovalRequest,
@@ -23,6 +22,11 @@ import type {
 } from '../../shared/projects-bridge.ts'
 import { shallowEqual } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
+import {
+  applyProjectMessageEvent,
+  resetProjectMessagesStoreForTest,
+  useCachedExternalStore,
+} from './project-messages-store.ts'
 
 export { shallowEqual }
 
@@ -192,6 +196,7 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
       return
     }
     case 'project_deleted': {
+      applyProjectMessageEvent(event)
       updateProjectsStoreState((prev) => {
         const nextDetails = { ...prev.detailsBySlug }
         delete nextDetails[event.slug]
@@ -410,6 +415,7 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
     }
     case 'project_message_appended':
     case 'project_subscriptions_changed':
+      applyProjectMessageEvent(event)
       return
     default:
       return
@@ -548,6 +554,7 @@ export function stopProjectsStore(): void {
 
 export function resetProjectsStoreForTest(): void {
   stopProjectsStore()
+  resetProjectMessagesStoreForTest()
   state = INITIAL_STATE
   listeners.clear()
 }
@@ -571,42 +578,13 @@ export function useProjectsSelector<T>(
   selector: (snap: ProjectsV2StoreState) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
 ): T {
-  const cacheRef = useRef<{
-    hasValue: boolean
-    snap: ProjectsV2StoreState
-    selector: (snap: ProjectsV2StoreState) => T
-    isEqual: (a: T, b: T) => boolean
-    value: T
-  }>({
-    hasValue: false,
-    snap: INITIAL_STATE,
+  return useCachedExternalStore(
+    subscribe,
+    () => state,
+    INITIAL_STATE,
     selector,
     isEqual,
-    value: undefined as T,
-  })
-  const getSnap = () => {
-    const nextSnap = state
-    const cache = cacheRef.current
-    if (
-      cache.hasValue &&
-      cache.snap === nextSnap &&
-      cache.selector === selector &&
-      cache.isEqual === isEqual
-    ) {
-      return cache.value
-    }
-    const nextValue = selector(nextSnap)
-    cache.snap = nextSnap
-    cache.selector = selector
-    cache.isEqual = isEqual
-    if (cache.hasValue && isEqual(cache.value, nextValue)) {
-      return cache.value
-    }
-    cache.value = nextValue
-    cache.hasValue = true
-    return nextValue
-  }
-  return useSyncExternalStore(subscribe, getSnap, getSnap)
+  )
 }
 
 export function setProjectOverviewOpen(slug: string, open: boolean): void {

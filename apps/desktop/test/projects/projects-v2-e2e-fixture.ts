@@ -5,6 +5,8 @@ import type {
   SettingsState,
 } from '../../src/shared/bridge.ts'
 import type {
+  HerdrApprovalAction,
+  HerdrApprovalSnapshot,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
@@ -16,7 +18,11 @@ import type {
 import type {
   P2PApprovalDecision,
   P2PApprovalRequest,
+  ProjectAttachedOutput,
+  ProjectMessage,
+  ProjectPresenceView,
   ProjectRecord,
+  ProjectSubscriptionSummary,
   ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadTodoSummary,
@@ -36,8 +42,36 @@ export type ProjectsE2EHarness = {
     thread: ProjectThreadRef,
     offlineMessages?: Message[],
   ) => void
+  pushMessage: (slug: string, target: string, message: ProjectMessage) => void
+  pushSubscriptions: (
+    slug: string,
+    subscriptions: ProjectSubscriptionSummary[],
+  ) => void
+  seedLibraryFile: (path: string, content: string, mimeType?: string) => void
+  setTerminalApproval: (
+    address: string,
+    snapshot: HerdrApprovalSnapshot | null,
+  ) => void
   setNextContextMenuAction: (action: string | null) => void
   steered: Array<{ projectSlug: string; threadId: string; text: string }>
+  sentMessages: Array<{
+    projectSlug: string
+    target: string
+    content: string
+  }>
+  presenceViews: Array<{
+    projectSlug: string
+    view: ProjectPresenceView
+    threadId?: string | null
+    hasMainDraft?: boolean
+  }>
+  draftTerminals: string[][]
+  herdrApprovalResolves: Array<{
+    terminal: string
+    action: HerdrApprovalAction
+  }>
+  openedLinks: string[]
+  revealedPaths: string[]
   adopted: Array<{ projectSlug: string; terminalAddress: string }>
   p2pDecisions: Array<{ approvalId: string; decision: P2PApprovalDecision }>
   approvalResolves: Array<{ version: number; actionKind: string }>
@@ -84,6 +118,9 @@ export function installProjectsV2E2EBridge({
   const threadsBySlug = slugMap<ProjectThreadRef>()
   const proposalsBySlug = slugMap<ProjectThreadProposal>()
   const p2pBySlug = slugMap<P2PApprovalRequest>()
+  const messagesByKey = new Map<string, ProjectMessage[]>()
+  const subscriptionsBySlug = slugMap<ProjectSubscriptionSummary>()
+  const libraryFiles = new Map<string, { content: string; mimeType: string }>()
   const todosByThread = new Map<string, ProjectThreadTodoSummary | null>()
   const projectListeners = new Set<(ev: ProjectsBridgeEvent) => void>()
   const emitProjectEvent = (ev: ProjectsBridgeEvent) => {
@@ -130,7 +167,14 @@ export function installProjectsV2E2EBridge({
 
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
   const offlineMessagesByAddr = new Map<string, Message[]>()
+  const herdrApprovals = new Map<string, HerdrApprovalSnapshot>()
   const steered: ProjectsE2EHarness['steered'] = []
+  const sentMessages: ProjectsE2EHarness['sentMessages'] = []
+  const presenceViews: ProjectsE2EHarness['presenceViews'] = []
+  const draftTerminals: string[][] = []
+  const herdrApprovalResolves: ProjectsE2EHarness['herdrApprovalResolves'] = []
+  const openedLinks: string[] = []
+  const revealedPaths: string[] = []
   const adopted: ProjectsE2EHarness['adopted'] = []
   const p2pDecisions: ProjectsE2EHarness['p2pDecisions'] = []
   const approvalResolves: ProjectsE2EHarness['approvalResolves'] = []
@@ -139,6 +183,7 @@ export function installProjectsV2E2EBridge({
   let nextContextMenuAction: string | null = null
   let lastContextMenuItems: ContextMenuItem[] = []
   let askVersion = 1
+  let msgSeq = 0
 
   const pushTo = <T>(map: Map<string, T[]>, slug: string, item: T) => {
     const list = map.get(slug) ?? []
@@ -626,6 +671,125 @@ export function installProjectsV2E2EBridge({
       }
       return { status: 'pending_approval' }
     },
+    listMessages: async (input: { projectSlug: string; target?: string }) => {
+      const target = input.target ?? 'channel'
+      const list = messagesByKey.get(`${input.projectSlug}:${target}`) ?? []
+      return {
+        projectSlug: input.projectSlug,
+        target,
+        messages: structuredClone(list),
+        hasMore: false,
+      }
+    },
+    sendMessage: async (input: {
+      projectSlug: string
+      target?: string
+      content: string
+      quoteMessageId?: string
+      attachedOutputs?: ProjectAttachedOutput[]
+    }) => {
+      const target = input.target ?? 'channel'
+      sentMessages.push({
+        projectSlug: input.projectSlug,
+        target,
+        content: input.content,
+      })
+      const key = `${input.projectSlug}:${target}`
+      const list = messagesByKey.get(key) ?? []
+      const msg: ProjectMessage = {
+        id: `msg_e2e_${++msgSeq}`,
+        projectSlug: input.projectSlug,
+        target,
+        author: { kind: 'human' },
+        content: input.content,
+        timestamp: nowMs + msgSeq * 1_000,
+        ...(input.quoteMessageId
+          ? { quotedMessageId: input.quoteMessageId }
+          : {}),
+        ...(input.attachedOutputs
+          ? { attachedOutputs: structuredClone(input.attachedOutputs) }
+          : {}),
+      }
+      list.push(msg)
+      messagesByKey.set(key, list)
+      emitProjectEvent({
+        type: 'project_message_appended',
+        projectSlug: input.projectSlug,
+        target,
+        message: structuredClone(msg),
+      })
+      if (target === 'channel') {
+        const proj = projects.find((p) => p.slug === input.projectSlug)
+        if (proj && !proj.mainTerminalAddress) {
+          await projectsBridge.launchMain({
+            projectSlug: input.projectSlug,
+            initialPrompt: input.content,
+          })
+        }
+      }
+      return {
+        projectSlug: input.projectSlug,
+        target,
+        message: structuredClone(msg),
+      }
+    },
+    listSubscriptions: async (input: {
+      projectSlug: string
+      threadId?: string
+    }) => {
+      const all = subscriptionsBySlug.get(input.projectSlug) ?? []
+      const filtered = input.threadId
+        ? all.filter((s) => s.threadId === input.threadId)
+        : all
+      return {
+        projectSlug: input.projectSlug,
+        subscriptions: structuredClone(filtered),
+      }
+    },
+    setPresenceView: async (input: {
+      projectSlug: string
+      view: ProjectPresenceView
+      threadId?: string | null
+      hasMainDraft?: boolean
+    }) => {
+      presenceViews.push(structuredClone(input))
+      return { projectSlug: input.projectSlug, ok: true }
+    },
+    library: async (input: {
+      action: string
+      path?: string
+      targetPath?: string
+    }) => {
+      const targetPath = input.targetPath ?? input.path
+      if (input.action === 'readFile' && targetPath) {
+        const file = libraryFiles.get(targetPath)
+        const content = file?.content ?? `# ${targetPath}`
+        return {
+          path: targetPath,
+          name: targetPath.split('/').pop() ?? targetPath,
+          source: 'managed',
+          mimeType: file?.mimeType ?? 'text/markdown',
+          isBinary: false,
+          encoding: 'utf8',
+          content,
+          offset: 0,
+          bytesRead: content.length,
+          totalBytes: content.length,
+          nextOffset: content.length,
+          hasMore: false,
+          truncated: false,
+          updatedAt: nowMs,
+        }
+      }
+      return {
+        rootPath: '/fixture/library',
+        totalFiles: libraryFiles.size,
+        totalFolders: 0,
+        linkedFolderCount: 0,
+        brokenLinkedFolders: 0,
+        nodes: [],
+      }
+    },
     onEvent: (cb: (ev: ProjectsBridgeEvent) => void) => {
       projectListeners.add(cb)
       return () => projectListeners.delete(cb)
@@ -652,8 +816,29 @@ export function installProjectsV2E2EBridge({
     unwatchTranscript: noopAsync,
     onTranscriptUpdate: noopUnsub,
     onLivePreview: noopUnsub,
-    getApproval: async () => null,
+    getApproval: async (addr: string) =>
+      structuredClone(herdrApprovals.get(addr) ?? null),
+    resolveApproval: async (input: {
+      terminal: string
+      action: HerdrApprovalAction
+    }) => {
+      herdrApprovalResolves.push({
+        terminal: input.terminal,
+        action: structuredClone(input.action),
+      })
+      herdrApprovals.delete(input.terminal)
+      const term = herdrSnap.terminals.find((t) => t.address === input.terminal)
+      if (term) {
+        term.status = { state: 'working', app: term.engine ?? 'claude' }
+        term.status_ms = Date.now()
+        emitHerdr()
+      }
+      return { ok: true }
+    },
     setActiveTerminal: noopAsync,
+    setDraftTerminals: async (terminals: string[]) => {
+      draftTerminals.push([...terminals])
+    },
     markSeen: noopAsync,
     setLabel: noopAsync,
     getModelControl: async () => null,
@@ -730,6 +915,12 @@ export function installProjectsV2E2EBridge({
     listEnvironments: emptyList,
     searchMessages: emptyList,
     chooseFolder: async () => '/fixture/vela-core',
+    openMessageLink: async (url: string) => {
+      openedLinks.push(url)
+    },
+    revealPath: async (p: string) => {
+      revealedPaths.push(p)
+    },
     showContextMenu: async (items: ContextMenuItem[]) => {
       lastContextMenuItems = structuredClone(items)
       const next = nextContextMenuAction
@@ -774,10 +965,55 @@ export function installProjectsV2E2EBridge({
         thread: structuredClone(thread),
       })
     },
+    pushMessage: (slug, target, message) => {
+      const key = `${slug}:${target}`
+      const list = messagesByKey.get(key) ?? []
+      list.push(structuredClone(message))
+      messagesByKey.set(key, list)
+      emitProjectEvent({
+        type: 'project_message_appended',
+        projectSlug: slug,
+        target,
+        message: structuredClone(message),
+      })
+    },
+    pushSubscriptions: (slug, subscriptions) => {
+      subscriptionsBySlug.set(slug, structuredClone(subscriptions))
+      emitProjectEvent({
+        type: 'project_subscriptions_changed',
+        projectSlug: slug,
+        subscriptions: structuredClone(subscriptions),
+      })
+    },
+    seedLibraryFile: (path, content, mimeType = 'text/markdown') => {
+      libraryFiles.set(path, { content, mimeType })
+    },
+    setTerminalApproval: (address, snapshot) => {
+      if (snapshot) herdrApprovals.set(address, structuredClone(snapshot))
+      else herdrApprovals.delete(address)
+      const term = herdrSnap.terminals.find((t) => t.address === address)
+      if (term) {
+        term.status = snapshot
+          ? {
+              state: 'blocked',
+              kind: snapshot.statusKind ?? 'permission',
+              app: term.engine ?? 'claude',
+            }
+          : { state: 'idle', app: term.engine ?? 'claude' }
+        term.status_ms = Date.now()
+        emitHerdr()
+      }
+    },
     setNextContextMenuAction: (action) => {
       nextContextMenuAction = action
     },
     steered,
+    sentMessages,
+    presenceViews,
+    draftTerminals,
+    herdrApprovalResolves,
+    openedLinks,
+    revealedPaths,
     adopted,
     p2pDecisions,
     approvalResolves,

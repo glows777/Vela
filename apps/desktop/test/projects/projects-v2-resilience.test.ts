@@ -599,6 +599,7 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     expect(inspectCalls).toBe(1)
 
     // ThreadDrilldown: cleaned Done renders Reopen + calm hint (NO Resolve, NO Cleanup button)
+    delete (globalThis as { window?: unknown }).window
     applyLocalePreference('en', undefined, false)
     const drillCleanedEn = renderToStaticMarkup(
       createElement(ThreadDrilldown, {

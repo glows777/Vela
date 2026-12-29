@@ -12,6 +12,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Changed
 
+- Switch Vela Desktop Projects Main, Thread drill-down, and Thread fullscreen views to the pure **Channel / Thread Message Log** (`Messages`) by default — with `attached_outputs`, collapsible **Quoted Root** banners, PR/URL subscription badges, **Overview → Pending decisions**, presence-aware draft sync, actionable Main Coordinator approval prompts in `Messages` mode, and an explicit **`[ Messages | Session ]`** switcher moving the underlying Herdr transcript and `[ Chat | Terminal ]` workspace behind **`Session`** (with a one-click **View Session** link for legacy sessions). [#1327](https://github.com/glows777/Vela/issues/1327)
 - Retire the bundled `vela-project` skill (`examples/skills/vela-project/SKILL.md`), the **Vela Project Skill** card in **Settings → Integrations**, and the 12-subcommand `vela project` CLI (now exiting with code `2` and migration guidance pointing to Desktop Projects v3's per-session `vela-project-mcp` server). [#1327](https://github.com/glows777/Vela/issues/1327)
 
 ### Fixed

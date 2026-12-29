@@ -169,4 +169,51 @@ export const projectStyles = {
     'fixed inset-0 z-51 p-[14px] flex items-center justify-center pointer-events-none',
   fullscreenDialog:
     'vela-dialog-content data-[state=open]:pointer-events-auto w-[calc(100vw-28px)] h-[calc(100vh-28px)] max-w-[1520px] rounded-[16px] bg-canvas border border-paper-edge shadow-dialog flex flex-col overflow-hidden',
+
+  // Projects v3 Pure Message Log, Quoted Root, Subscriptions, Attached Outputs & Pending Decisions
+  msgTimestamp: 'text-subtle text-[11px] tabular-nums select-none',
+  systemMessageRow:
+    'flex items-center justify-center gap-2 py-1.5 px-3 rounded-[9px] bg-surface-subtle text-[12px] text-muted',
+  legacyHintCard:
+    'flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] bg-surface-subtle border border-hairline text-[12.5px] text-muted',
+  quotedRootBanner:
+    'flex flex-col gap-1 px-3 py-2 rounded-r-[10px] rounded-l-[3px] bg-surface-subtle border-l-2 border-l-border-strong',
+  quotedRootHead:
+    'flex items-center justify-between gap-2 text-[11px] font-medium text-subtle',
+  quotedRootText:
+    'm-0 text-[12.5px] leading-[1.5] text-ink whitespace-pre-wrap break-words selectable',
+  quotedRootToggle:
+    'vela-tactile self-start inline-flex items-center gap-1 mt-0.5 px-1 py-0.5 border-0 rounded-[5px] bg-transparent text-[11px] font-medium text-muted cursor-default hover:text-ink hover:bg-fill-quiet',
+  subscriptionBar: 'flex items-center flex-wrap gap-1.5',
+  subscriptionBadge:
+    'vela-tactile inline-flex items-center gap-1 h-[22px] px-[7px] border border-hairline rounded-full bg-paper text-ink font-mono text-[11px] tabular-nums cursor-default hover:border-border-strong hover:bg-surface-subtle',
+  attachedList: 'flex flex-col gap-1.5 pt-1',
+  attachedCard:
+    'vela-tactile w-full flex items-start gap-2.5 px-3 py-2 rounded-[11px] border border-hairline bg-paper text-left cursor-default [transition:border-color_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)] hover:border-border-strong hover:bg-surface-subtle',
+  attachedIcon:
+    'grid place-items-center size-[24px] rounded-[7px] bg-fill-quiet text-muted flex-none mt-0.5',
+  attachedInfo: 'flex-1 min-w-0 flex flex-col gap-0.5',
+  attachedTitleRow: 'flex items-center gap-1.5 min-w-0',
+  attachedLabel: 'text-[12.5px] font-semibold text-ink truncate',
+  attachedKindPill:
+    'px-1.5 py-px rounded-[5px] bg-fill-quiet text-[10px] font-medium text-subtle flex-none',
+  attachedDesc: 'text-[12px] text-muted leading-[1.4] line-clamp-2',
+  attachedMeta: 'font-mono text-[11px] text-subtle truncate',
+  drilldownModeBar:
+    'flex flex-none items-center justify-between gap-2 flex-wrap px-3.5 py-1.5 border-b border-b-hairline bg-paper',
+  decisionCard:
+    'rounded-[10px] border border-hairline bg-paper px-3 py-2.5 flex flex-col gap-1.5',
+  decisionHead: 'flex items-center justify-between gap-2 text-[12px]',
+  decisionBadge:
+    'px-1.5 py-px rounded-[5px] bg-fill-quiet text-[10.5px] font-medium text-muted flex-none',
+  decisionSmallBtn:
+    'vela-tactile inline-flex items-center justify-center h-[24px] px-2 border border-paper-edge rounded-[6px] bg-paper text-ink text-[11.5px] font-medium flex-none cursor-default hover:bg-fill-quiet disabled:opacity-45',
+  decisionSmallPrimary:
+    'vela-tactile inline-flex items-center justify-center h-[24px] px-2.5 border-0 rounded-[6px] bg-button text-on-button text-[11.5px] font-semibold flex-none cursor-default hover:bg-button-hover disabled:opacity-45',
+  decisionSmallGhost:
+    'vela-tactile inline-flex items-center justify-center h-[24px] px-2 border-0 rounded-[6px] bg-transparent text-muted text-[11.5px] font-medium flex-none cursor-default hover:bg-fill-quiet hover:text-ink disabled:opacity-45',
+  decisionSmallDanger:
+    'vela-tactile inline-flex items-center justify-center h-[24px] px-2 border-0 rounded-[6px] bg-transparent text-muted text-[11.5px] font-medium flex-none cursor-default hover:bg-accent-soft hover:text-accent-ink disabled:opacity-45',
+  decisionThreadRow:
+    'vela-tactile w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] border border-need-ring/60 bg-paper cursor-default hover:bg-menu-hover',
 } as const

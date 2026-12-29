@@ -1,20 +1,18 @@
 /**
  * In-place right-panel Thread drill-down (`Threads › <Title>`).
  *
- * Strictly adheres to Anti-Regression #3 (`projects-v2-design.md` §2.3A & §4):
- * - Header is strictly `Threads › <Title>` breadcrumb + `Pin` / `Resolve` / `⤢` / `×`.
- * - ZERO `engine · host · branch` or `[Chat | Diff | Terminal]` sub-bar!
- * - Pure conversation stream powered by `HerdrTranscriptBody` (`useHerdrConversationSource`
- *   + `ConversationStage` + `AssistantImageContext`) for both live Herdr transcripts and
- *   sleeping/offline `projects.read` fallbacks, preserving `1 message forwarded from project
- *   chat ›`, native Todo card ONLY when `todoSummary !== null`, unified `Ask` card with `409`
- *   optimistic lock refresh, and compact `Steer this thread…` composer with `⤢ Full session`.
+ * Projects v3 (`1A`):
+ * - Breadcrumb header remains strictly `Threads › <Title>` + `Pin` / `Resolve` / `⤢` / `×`.
+ * - Quiet `[ Messages | Session ]` segmented toggle + active PR/URL Subscription badges
+ *   (ZERO `engine · host · branch` or `[Chat | Diff | Terminal]` sub-bar).
+ * - Defaults to `Messages`: verbatim Quoted Root Message banner, native Todo card,
+ *   pure `Thread Message Log` (`ProjectMessageStream`), unified `Ask` card, and clean
+ *   Message Composer wired to `sendMessage`.
+ * - `Session` mode: existing `HerdrTranscriptBody` + `Steer` composer.
  */
 
 import {
   CheckCircle2,
-  Circle,
-  CircleDashed,
   CornerDownLeft,
   Maximize2,
   Pin,
@@ -24,14 +22,8 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
-  HerdrTerminal,
-  HerdrTranscriptBinding,
-  HerdrTranscriptState,
-} from '../../shared/herdr.ts'
-import { projectCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
-import type {
-  ProjectEngineId,
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
@@ -43,10 +35,17 @@ import {
   useHerdrTranscript,
 } from '../herdr/herdr-transcript.tsx'
 import { useI18n } from '../i18n.tsx'
-import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
+import {
+  type ProjectConversationViewMode,
+  ProjectMessageComposer,
+  ProjectMessageModeSwitch,
+  ProjectSubscriptionBadges,
+} from './project-message-controls.tsx'
+import { ProjectMessageStream } from './project-message-stream.tsx'
+import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
 import {
@@ -59,161 +58,15 @@ import {
 import { getProjectsBridge, setThreadTodoSummary } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
 import {
+  buildDrilldownTranscriptView,
+  NativeTodoList,
+} from './thread-drilldown-helpers.tsx'
+import {
   buildFallbackThreadTerminal,
   shouldAutoWakeProjectThread,
 } from './thread-fullscreen-dialog.tsx'
 
-export type DrilldownTranscriptView = {
-  forwardedPrompt: string | null
-  transcriptState: HerdrTranscriptState<Message>
-  baseMessages: readonly Message[]
-}
-
-function fallbackBindingForThread(
-  engine: ProjectEngineId,
-  sessionId: string,
-): HerdrTranscriptBinding {
-  if (engine === 'vela') {
-    return { kind: 'vela-rpc', engine: 'vela', sessionId, source: 'label' }
-  }
-  return { kind: 'file', engine, sessionId, source: 'label' }
-}
-
-/**
- * Projects live Herdr transcript state or offline `projects.read` messages into one
- * canonical `HerdrTranscriptState<Message>` so multi-step assistant turns merge cleanly
- * in both live and sleeping/offline threads while folding the leading forwarded prompt.
- */
-export function buildDrilldownTranscriptView(
-  thread: Pick<ProjectThreadRef, 'id' | 'terminalAddress' | 'engine'>,
-  liveState: HerdrTranscriptState<Message> | null,
-  readMessages: readonly Message[],
-): DrilldownTranscriptView {
-  const defaultBinding = fallbackBindingForThread(thread.engine, thread.id)
-  const hasLiveMessages = Boolean(liveState && liveState.messages.length > 0)
-
-  if (hasLiveMessages && liveState) {
-    const first = liveState.messages[0]
-    const forwardedPrompt =
-      !liveState.hasEarlier && first?.role === 'user' && first.text.trim()
-        ? first.text.trim()
-        : null
-    const slicedMessages = forwardedPrompt
-      ? liveState.messages.slice(1)
-      : liveState.messages
-    const existingTurns = liveState.canonicalTurns
-    const canonicalTurns = forwardedPrompt
-      ? existingTurns &&
-        existingTurns.length > 0 &&
-        existingTurns[0]?.message.role === 'user' &&
-        existingTurns[0].id === first!.id
-        ? existingTurns.slice(1)
-        : projectCanonicalTurns(slicedMessages)
-      : (existingTurns ?? projectCanonicalTurns(slicedMessages))
-    const binding: HerdrTranscriptBinding =
-      liveState.binding.engine && liveState.binding.kind !== 'unbound'
-        ? liveState.binding
-        : defaultBinding
-    return {
-      forwardedPrompt,
-      baseMessages: liveState.messages,
-      transcriptState: {
-        ...liveState,
-        binding,
-        messages: slicedMessages,
-        canonicalTurns,
-      },
-    }
-  }
-
-  if (readMessages.length > 0) {
-    const first = readMessages[0]
-    const forwardedPrompt =
-      first?.role === 'user' && first.text.trim() ? first.text.trim() : null
-    const slicedMessages = forwardedPrompt
-      ? readMessages.slice(1)
-      : [...readMessages]
-    const canonicalTurns = projectCanonicalTurns(slicedMessages)
-    const binding: HerdrTranscriptBinding =
-      liveState?.binding &&
-      liveState.binding.kind !== 'unbound' &&
-      liveState.binding.engine
-        ? liveState.binding
-        : defaultBinding
-    return {
-      forwardedPrompt,
-      baseMessages: readMessages,
-      transcriptState: {
-        terminal: thread.terminalAddress,
-        binding,
-        messages: slicedMessages,
-        canonicalTurns,
-        hasEarlier: false,
-        totalLines: slicedMessages.length,
-        ...(liveState?.model ? { model: liveState.model } : {}),
-        ...(liveState?.effort ? { effort: liveState.effort } : {}),
-      },
-    }
-  }
-
-  const fallbackState: HerdrTranscriptState<Message> = liveState
-    ? {
-        ...liveState,
-        binding:
-          liveState.binding.engine && liveState.binding.kind !== 'unbound'
-            ? liveState.binding
-            : defaultBinding,
-        canonicalTurns: liveState.canonicalTurns ?? [],
-      }
-    : {
-        terminal: thread.terminalAddress,
-        binding: defaultBinding,
-        messages: [],
-        canonicalTurns: [],
-        hasEarlier: false,
-        totalLines: 0,
-      }
-
-  return {
-    forwardedPrompt: null,
-    baseMessages: [],
-    transcriptState: fallbackState,
-  }
-}
-
-export function NativeTodoList({ todo }: { todo: ProjectThreadTodoSummary }) {
-  return (
-    <>
-      {todo.items.map((item, idx) => {
-        const isDone = item.status === 'completed'
-        const isActive = item.status === 'in_progress'
-        return (
-          <div
-            key={item.id ?? `${idx}:${item.text}`}
-            className={cn(
-              styles.taskItem,
-              isActive && styles.taskItemActive,
-              !isDone && !isActive && styles.taskItemPending,
-            )}
-          >
-            <span className="mt-[2px] flex-none" aria-hidden="true">
-              {isDone ? (
-                <CheckCircle2 size={13} className="text-done" />
-              ) : isActive ? (
-                <Circle size={13} className="text-ink" />
-              ) : (
-                <CircleDashed size={13} className="text-subtle opacity-70" />
-              )}
-            </span>
-            <span>
-              {isActive && item.activeForm ? item.activeForm : item.text}
-            </span>
-          </div>
-        )
-      })}
-    </>
-  )
-}
+export { buildDrilldownTranscriptView, NativeTodoList }
 
 export function ThreadDrilldown({
   projectSlug,
@@ -222,6 +75,7 @@ export function ThreadDrilldown({
   sleeping = false,
   todoSummary,
   fullscreenOpen,
+  initialViewMode = 'messages',
   onBack,
   onCloseOverview,
   onOpenFullscreen,
@@ -232,11 +86,15 @@ export function ThreadDrilldown({
   sleeping?: boolean
   todoSummary: ProjectThreadTodoSummary | null
   fullscreenOpen: boolean
+  initialViewMode?: ProjectConversationViewMode
   onBack: () => void
   onCloseOverview: () => void
   onOpenFullscreen: () => void
 }) {
   const { t } = useI18n()
+  const [viewMode, setViewMode] =
+    useState<ProjectConversationViewMode>(initialViewMode)
+  const [trackedThreadId, setTrackedThreadId] = useState(thread.id)
   const [steerText, setSteerText] = useState('')
   const [sending, setSending] = useState(false)
   const [waking, setWaking] = useState(false)
@@ -248,6 +106,16 @@ export function ThreadDrilldown({
   const [loadingRead, setLoadingRead] = useState(false)
   const [optimisticSteers, setOptimisticSteers] = useState<Message[]>([])
   const [readSeq, setReadSeq] = useState(0)
+
+  if (trackedThreadId !== thread.id) {
+    setTrackedThreadId(thread.id)
+    setViewMode(initialViewMode)
+    setSteerText('')
+    setActionError(null)
+    setOptimisticSteers([])
+    setReadMessages([])
+    setReadError(null)
+  }
   const settledOpenWakeKeyRef = useRef<string | null>(null)
   const currentKeyRef = useRef<string | null>(null)
   const resolvedLocallyRef = useRef(false)
@@ -260,6 +128,8 @@ export function ThreadDrilldown({
     }
   }, [])
 
+  const threadMessages = useProjectThreadMessages(projectSlug, thread, true)
+
   const fallbackTerminal = useMemo(
     () => buildFallbackThreadTerminal(thread),
     [thread],
@@ -268,13 +138,10 @@ export function ThreadDrilldown({
   const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
   const terminalState = terminal?.state
 
-  // Clear stale wake/reopen errors once the thread becomes live again (e.g. reopened from Fullscreen).
   useEffect(() => {
     if (isLiveTerminal) setActionError(null)
   }, [isLiveTerminal])
 
-  // Auto-resume closed/sleeping/done threads once on open without re-waking after local Resolve
-  // or recreating a cleaned Done worktree (cleaned Done threads open history read-only).
   const threadId = thread.id
   const threadStatus = thread.status
   const threadWorktreeCleanedAt = thread.worktreeCleanedAt
@@ -326,9 +193,11 @@ export function ThreadDrilldown({
     sleeping,
   ])
 
-  const liveTranscript = useHerdrTranscript(effectiveTerminal, isLiveTerminal)
+  const liveTranscript = useHerdrTranscript(
+    effectiveTerminal,
+    isLiveTerminal && viewMode === 'session',
+  )
 
-  // Hydrate messages & native todo summary via `projects.read` (covers sleeping/offline threads).
   useEffect(() => {
     void readSeq
     const bridge = getProjectsBridge()
@@ -357,7 +226,6 @@ export function ThreadDrilldown({
     }
   }, [projectSlug, thread.id, thread.updatedAt, readSeq])
 
-  // Layered Escape: retreats from drilled-in Thread back to Threads list when no modal is open.
   useOverlayLayer({
     id: `project-thread-drilldown-${projectSlug}-${thread.id}`,
     kind: 'inline-edit',
@@ -380,10 +248,18 @@ export function ThreadDrilldown({
     return optimisticSteers.filter((m) => !baseTexts.has(m.text.trim()))
   }, [drilldownView.baseMessages, optimisticSteers])
 
-  const handleLoadEarlier = useCallback(async () => {
+  const handleLoadEarlierTranscript = useCallback(async () => {
     if (!isLiveTerminal) return
     await liveTranscript.loadEarlier()
   }, [isLiveTerminal, liveTranscript])
+
+  const handleSendThreadMessage = useCallback(
+    async (text: string) => {
+      setActionError(null)
+      await threadMessages.sendMessage(text)
+    },
+    [threadMessages],
+  )
 
   const handleSteer = useCallback(async () => {
     const trimmed = steerText.trim()
@@ -445,14 +321,6 @@ export function ThreadDrilldown({
     }
   }
 
-  const leadingForwarded = useMemo(
-    () =>
-      drilldownView.forwardedPrompt
-        ? classifyLeadingThreadForwardedMessage(drilldownView.forwardedPrompt)
-        : null,
-    [drilldownView.forwardedPrompt],
-  )
-
   const handleReopen = async () => {
     if (reopening) return
     setReopening(true)
@@ -467,6 +335,14 @@ export function ThreadDrilldown({
     }
   }
 
+  const leadingForwarded = useMemo(
+    () =>
+      drilldownView.forwardedPrompt
+        ? classifyLeadingThreadForwardedMessage(drilldownView.forwardedPrompt)
+        : null,
+    [drilldownView.forwardedPrompt],
+  )
+
   const isDone = thread.status === 'done'
   const isWorktreeCleaned = isDone && Boolean(thread.worktreeCleanedAt)
   const canCleanupWorktree =
@@ -480,7 +356,7 @@ export function ThreadDrilldown({
   const leadingMessageId = drilldownView.forwardedPrompt
     ? drilldownView.baseMessages[0]?.id
     : undefined
-  const leadSlots = hasLeadContent ? (
+  const sessionLeadSlots = hasLeadContent ? (
     <div className="flex flex-col gap-3 -mb-2.5">
       {leadingForwarded ? (
         <ProjectForwardedTurn
@@ -516,7 +392,7 @@ export function ThreadDrilldown({
     (isLiveTerminal &&
       liveTranscript.loading &&
       drilldownView.baseMessages.length === 0)
-  const emptyContent =
+  const emptySessionContent =
     showReadError || hydrating ? null : (
       <p className="m-0 py-6 text-center text-[12.5px] text-subtle">
         {t('projects.v2.thread.emptyConversation')}
@@ -526,10 +402,72 @@ export function ThreadDrilldown({
   const modelLabel =
     liveTranscript.state?.model || agentDisplayName(thread.engine)
 
+  const composerFooterLeft = (
+    <span className="inline-flex items-center gap-1.5 min-w-0">
+      <AgentIcon engine={thread.engine} size={12} />
+      <span className="font-mono text-[11px] truncate">{modelLabel}</span>
+    </span>
+  )
+  const composerFooterRight = (
+    <button
+      type="button"
+      className="vela-tactile inline-flex items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-transparent text-muted text-[11px] cursor-default hover:bg-fill-quiet hover:text-ink"
+      data-thread-full-session-link={thread.id}
+      onClick={onOpenFullscreen}
+    >
+      <Maximize2 size={11} aria-hidden="true" />
+      <span>{t('projects.v2.thread.fullSession')}</span>
+    </button>
+  )
+
+  const composerStatusBanner = (
+    <>
+      {waking || reopening ? (
+        <p
+          className="m-0 px-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted"
+          role="status"
+          data-thread-waking={thread.id}
+        >
+          <StatusMark state="loading" size={11} />
+          <span>
+            {reopening
+              ? t('projects.v2.thread.reopening')
+              : t('projects.v2.thread.waking')}
+          </span>
+        </p>
+      ) : isWorktreeCleaned ? (
+        <div
+          className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-muted"
+          data-thread-worktree-cleaned-hint={thread.id}
+        >
+          <span className="truncate">
+            {t('projects.v2.thread.worktreeCleanedHint')}
+          </span>
+          <button
+            type="button"
+            className="vela-tactile inline-flex flex-none items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-fill-quiet text-ink text-[11px] font-medium cursor-default hover:bg-sidebar-hover disabled:opacity-45"
+            disabled={reopening || sending}
+            data-thread-reopen-inline={thread.id}
+            onClick={() => void handleReopen()}
+          >
+            <RotateCcw size={10.5} aria-hidden="true" />
+            <span>{t('projects.v2.thread.reopen')}</span>
+          </button>
+        </div>
+      ) : null}
+      {actionError ? (
+        <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
+          {actionError}
+        </p>
+      ) : null}
+    </>
+  )
+
   return (
     <div
       className="flex flex-1 flex-col min-h-0"
       data-project-thread-drilldown={thread.id}
+      data-thread-drilldown-mode={viewMode}
     >
       <header className={styles.rightHead}>
         <div className={styles.breadcrumb}>
@@ -632,31 +570,83 @@ export function ThreadDrilldown({
         </div>
       </header>
 
-      <div
-        className="flex flex-1 flex-col min-h-0 [--vela-fade-bg:var(--vela-paper)]"
-        data-thread-drilldown-stream="true"
-      >
-        <HerdrTranscriptBody
-          terminal={effectiveTerminal}
-          title={thread.title}
-          state={drilldownView.transcriptState}
-          place={`project-thread:${projectSlug}:${thread.id}`}
+      <div className={styles.drilldownModeBar}>
+        <ProjectMessageModeSwitch
+          value={viewMode}
+          onChange={setViewMode}
           compact
-          foldLeadingForwardedPrompt={false}
-          leadSlots={leadSlots}
-          emptyContent={emptyContent}
-          livePreview={isLiveTerminal ? liveTranscript.livePreview : null}
-          loading={hydrating}
-          revalidating={isLiveTerminal && liveTranscript.revalidating}
-          silentSyncSeq={isLiveTerminal ? liveTranscript.silentSyncSeq : 0}
-          optimisticMessages={pendingOptimisticMessages}
-          loadingEarlier={isLiveTerminal && liveTranscript.loadingEarlier}
-          loadEarlierError={
-            isLiveTerminal ? liveTranscript.loadEarlierError : null
-          }
-          onLoadEarlier={handleLoadEarlier}
+          dataAttr={`thread:${thread.id}`}
+        />
+        <ProjectSubscriptionBadges
+          threadId={thread.id}
+          subscriptions={threadMessages.subscriptions}
         />
       </div>
+
+      {viewMode === 'messages' ? (
+        <div
+          className="flex flex-1 flex-col min-h-0 bg-paper"
+          data-thread-drilldown-stream="true"
+        >
+          <ProjectMessageStream
+            projectSlug={projectSlug}
+            target={thread.id}
+            messages={threadMessages.feed.messages}
+            hasMore={threadMessages.feed.hasMore}
+            loading={threadMessages.feed.loading}
+            loadingEarlier={threadMessages.feed.loadingEarlier}
+            loaded={threadMessages.feed.loaded}
+            error={threadMessages.feed.error}
+            compact
+            quotedRoot={threadMessages.quotedRoot}
+            leadSlot={
+              todoSummary && todoSummary.total > 0 ? (
+                <div
+                  className={styles.inlineTasksCard}
+                  data-thread-native-todo={thread.id}
+                >
+                  <NativeTodoList todo={todoSummary} />
+                </div>
+              ) : undefined
+            }
+            legacySessionHint={
+              threadMessages.feed.loaded &&
+              threadMessages.feed.messages.length === 0
+                ? t('projects.v3.messages.legacyThreadHint')
+                : null
+            }
+            onOpenSession={() => setViewMode('session')}
+            onLoadEarlier={threadMessages.loadEarlier}
+            onSendFollowUp={handleSendThreadMessage}
+          />
+        </div>
+      ) : (
+        <div
+          className="flex flex-1 flex-col min-h-0 [--vela-fade-bg:var(--vela-paper)]"
+          data-thread-drilldown-stream="true"
+        >
+          <HerdrTranscriptBody
+            terminal={effectiveTerminal}
+            title={thread.title}
+            state={drilldownView.transcriptState}
+            place={`project-thread:${projectSlug}:${thread.id}`}
+            compact
+            foldLeadingForwardedPrompt={false}
+            leadSlots={sessionLeadSlots}
+            emptyContent={emptySessionContent}
+            livePreview={isLiveTerminal ? liveTranscript.livePreview : null}
+            loading={hydrating}
+            revalidating={isLiveTerminal && liveTranscript.revalidating}
+            silentSyncSeq={isLiveTerminal ? liveTranscript.silentSyncSeq : 0}
+            optimisticMessages={pendingOptimisticMessages}
+            loadingEarlier={isLiveTerminal && liveTranscript.loadingEarlier}
+            loadEarlierError={
+              isLiveTerminal ? liveTranscript.loadEarlierError : null
+            }
+            onLoadEarlier={handleLoadEarlierTranscript}
+          />
+        </div>
+      )}
 
       <div className="flex-none px-3 pb-2 max-h-[45%] overflow-y-auto empty:hidden">
         <ThreadAskCard
@@ -671,95 +661,64 @@ export function ThreadDrilldown({
         />
       </div>
 
-      <div className={styles.threadComposerWrap}>
-        {waking || reopening ? (
-          <p
-            className="m-0 px-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted"
-            role="status"
-            data-thread-waking={thread.id}
-          >
-            <StatusMark state="loading" size={11} />
-            <span>
-              {reopening
-                ? t('projects.v2.thread.reopening')
-                : t('projects.v2.thread.waking')}
-            </span>
-          </p>
-        ) : isWorktreeCleaned ? (
-          <div
-            className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-muted"
-            data-thread-worktree-cleaned-hint={thread.id}
-          >
-            <span className="truncate">
-              {t('projects.v2.thread.worktreeCleanedHint')}
-            </span>
+      {viewMode === 'messages' ? (
+        <ProjectMessageComposer
+          key={`thread:${thread.id}`}
+          draftKey={`${projectSlug}:${thread.id}`}
+          placeholder={t('projects.v3.messages.sendPlaceholderThread')}
+          sendAria={t('projects.v3.messages.sendAria')}
+          disabled={reopening}
+          compact
+          inputDataAttr={`thread:${thread.id}`}
+          sendDataAttr={`thread:${thread.id}`}
+          statusSlot={composerStatusBanner}
+          onSend={handleSendThreadMessage}
+          footerLeft={composerFooterLeft}
+          footerRight={composerFooterRight}
+        />
+      ) : (
+        <div className={styles.threadComposerWrap}>
+          {composerStatusBanner}
+          <div className={styles.threadComposerBox}>
+            <textarea
+              rows={1}
+              className={styles.threadComposerInput}
+              aria-label={t('projects.v2.thread.steerPlaceholder')}
+              placeholder={t('projects.v2.thread.steerPlaceholder')}
+              value={steerText}
+              disabled={sending || reopening}
+              data-thread-steer-input={thread.id}
+              onChange={(e) => setSteerText(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault()
+                  void handleSteer()
+                }
+              }}
+            />
             <button
               type="button"
-              className="vela-tactile inline-flex flex-none items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-fill-quiet text-ink text-[11px] font-medium cursor-default hover:bg-sidebar-hover disabled:opacity-45"
-              disabled={reopening || sending}
-              data-thread-reopen-inline={thread.id}
-              onClick={() => void handleReopen()}
+              className={styles.sendBtn}
+              data-ready={steerText.trim().length > 0 ? 'true' : undefined}
+              disabled={sending || reopening || steerText.trim().length === 0}
+              aria-label={t('projects.v2.thread.steerSend')}
+              title={t('projects.v2.thread.steerSend')}
+              data-thread-steer-send={thread.id}
+              onClick={() => void handleSteer()}
             >
-              <RotateCcw size={10.5} aria-hidden="true" />
-              <span>{t('projects.v2.thread.reopen')}</span>
+              <CornerDownLeft size={14} aria-hidden="true" />
             </button>
           </div>
-        ) : null}
-        {actionError ? (
-          <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
-            {actionError}
-          </p>
-        ) : null}
-        <div className={styles.threadComposerBox}>
-          <textarea
-            rows={1}
-            className={styles.threadComposerInput}
-            aria-label={t('projects.v2.thread.steerPlaceholder')}
-            placeholder={t('projects.v2.thread.steerPlaceholder')}
-            value={steerText}
-            disabled={sending || reopening}
-            data-thread-steer-input={thread.id}
-            onChange={(e) => setSteerText(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === 'Enter' &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault()
-                void handleSteer()
-              }
-            }}
-          />
-          <button
-            type="button"
-            className={styles.sendBtn}
-            data-ready={steerText.trim().length > 0 ? 'true' : undefined}
-            disabled={sending || reopening || steerText.trim().length === 0}
-            aria-label={t('projects.v2.thread.steerSend')}
-            title={t('projects.v2.thread.steerSend')}
-            data-thread-steer-send={thread.id}
-            onClick={() => void handleSteer()}
-          >
-            <CornerDownLeft size={14} aria-hidden="true" />
-          </button>
+          <div className="flex items-center justify-between px-1 text-[11.5px] text-subtle">
+            {composerFooterLeft}
+            {composerFooterRight}
+          </div>
         </div>
-        <div className="flex items-center justify-between px-1 text-[11.5px] text-subtle">
-          <span className="inline-flex items-center gap-1.5 min-w-0">
-            <AgentIcon engine={thread.engine} size={12} />
-            <span className="font-mono text-[11px] truncate">{modelLabel}</span>
-          </span>
-          <button
-            type="button"
-            className="vela-tactile inline-flex items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-transparent text-muted text-[11px] cursor-default hover:bg-fill-quiet hover:text-ink"
-            data-thread-full-session-link={thread.id}
-            onClick={onOpenFullscreen}
-          >
-            <Maximize2 size={11} aria-hidden="true" />
-            <span>{t('projects.v2.thread.fullSession')}</span>
-          </button>
-        </div>
-      </div>
+      )}
 
       <ProjectThreadWorktreeCleanupDialog
         projectSlug={projectSlug}

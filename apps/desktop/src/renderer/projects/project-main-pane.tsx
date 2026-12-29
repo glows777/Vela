@@ -1,26 +1,25 @@
 /**
- * Center Main Conversation pane for Vela Projects v2:
+ * Center Main Conversation pane for Vela Projects v3 (`1A`):
  * - Minimal `52px` topbar: project name (`15px/600`), primary repo monospace
- *   subtitle (auto-hidden narrow), `[Chat | Terminal]` (`⌘J`), `Overview` pill
- *   toggle (quiet red accent dot when collapsed & `Waiting on you > 0`), `⚙`
- *   Settings button (clean slot for E3), and `⋯` menu (`Handoff Main`,
- *   `Previous main sessions`, `Message another project…`).
- * - Mounts REAL `<HerdrChatView />` directly for the live Main Coordinator
- *   terminal (full `HerdrChatComposerDock`, `TerminalPane`, `HerdrApprovalCard`,
- *   and host-projected `CanonicalDisplaySegment` inline pills/cards).
- * - For newly created empty Projects whose Main Coordinator has not launched
- *   yet, provides a calm first-message composer that starts Main on send.
+ *   subtitle (auto-hidden narrow), restrained `[ Messages | Session ]` switcher
+ *   (defaulting to `Messages`), conditional `[ Chat | Terminal ]` in `Session`
+ *   mode, `Overview` pill toggle (quiet vermilion dot when collapsed &
+ *   `Waiting on you > 0`), `⚙` Settings button, and `⋯` menu.
+ * - `Messages` mode (default): renders ONLY the pure `Channel Message Log`
+ *   (`ProjectMessageStream`) with clean composer wired to `sendMessage` and
+ *   draft presence sync for `Quiet Wake`.
+ * - `Session` mode: mounts REAL `<HerdrChatView />` directly for live Main
+ *   debugging / terminal access.
  */
 
 import {
-  CornerDownLeft,
   Folder,
   MoreVertical,
   PanelLeft,
   PanelRight,
   Settings,
 } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   P2PApprovalRequest,
@@ -28,24 +27,39 @@ import type {
   ProjectThreadProposal,
 } from '../../shared/projects.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
-import { errorMessage } from '../errors.ts'
+import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { HerdrViewModeSwitch } from '../herdr/herdr-topbar.tsx'
 import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
-import { StatusMark } from '../ui/status-mark.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
 import type { ProjectCardCallbacks } from './project-inline-context.tsx'
+import {
+  type ProjectConversationViewMode,
+  ProjectMessageComposer,
+  ProjectMessageModeSwitch,
+} from './project-message-controls.tsx'
+import { collectProjectMessagesInlineCardIds } from './project-message-helpers.ts'
+import { ProjectMessageStream } from './project-message-stream.tsx'
+import {
+  EMPTY_MESSAGE_FEED,
+  loadProjectMessages,
+  projectMessageFeedKey,
+  sendProjectMessageV3,
+  useProjectMessagesSelector,
+} from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
-import { launchProjectMain } from './projects-actions.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
 
 function ProjectMainTopbar({
   project,
   sidebarCollapsed,
   isMac,
+  paneMode,
+  onChangePaneMode,
+  canInspectSession,
   canToggleViewMode,
   viewMode,
   onChangeViewMode,
@@ -64,6 +78,9 @@ function ProjectMainTopbar({
   project: ProjectRecord
   sidebarCollapsed: boolean
   isMac: boolean
+  paneMode: ProjectConversationViewMode
+  onChangePaneMode: (mode: ProjectConversationViewMode) => void
+  canInspectSession: boolean
   canToggleViewMode: boolean
   viewMode: HerdrViewMode
   onChangeViewMode: (mode: HerdrViewMode) => void
@@ -117,7 +134,14 @@ function ProjectMainTopbar({
       </div>
 
       <div className={styles.headerRight}>
-        {canToggleViewMode ? (
+        <ProjectMessageModeSwitch
+          value={paneMode}
+          onChange={onChangePaneMode}
+          sessionDisabled={!canInspectSession}
+          dataAttr={`main:${project.slug}`}
+        />
+
+        {paneMode === 'session' && canToggleViewMode ? (
           <HerdrViewModeSwitch
             viewMode={viewMode}
             onChangeViewMode={onChangeViewMode}
@@ -234,6 +258,43 @@ function ProjectMainTopbar({
   )
 }
 
+const NOOP_NOTICE = () => {}
+
+function ProjectMainApprovalSlot({
+  projectSlug,
+  terminal,
+  queue,
+  onOpenSessionTerminal,
+  onFocusComposer,
+}: {
+  projectSlug: string
+  terminal: HerdrTerminal
+  queue?: { paused?: boolean; pausedReason?: string | null }
+  onOpenSessionTerminal: () => void
+  onFocusComposer: () => void
+}) {
+  const approval = useHerdrApprovalSlot({
+    approvalSlot: undefined,
+    terminal,
+    isAgent: true,
+    isGuiChat: true,
+    isTerminalMode: false,
+    queue,
+    setNotice: NOOP_NOTICE,
+    onExpandTerminal: onOpenSessionTerminal,
+    onFocusComposer,
+  })
+  if (!approval.node) return null
+  return (
+    <div
+      className="flex-none max-w-[720px] w-full mx-auto px-6 pb-2 max-h-[45%] overflow-y-auto"
+      data-project-main-approval={projectSlug}
+    >
+      {approval.node}
+    </div>
+  )
+}
+
 export function ProjectMainPane({
   project,
   mainTerminal,
@@ -255,6 +316,7 @@ export function ProjectMainPane({
   onHandoffMain,
   onOpenPreviousMains,
   onOpenSendP2P,
+  onMainDraftChange,
   onOpenThread,
   onStartProposalItem,
   onDismissProposalItem,
@@ -281,34 +343,78 @@ export function ProjectMainPane({
   onHandoffMain: () => void
   onOpenPreviousMains: () => void
   onOpenSendP2P: () => void
+  onMainDraftChange?: (hasDraft: boolean) => void
 }) {
   const { t } = useI18n()
-  const [draft, setDraft] = useState('')
-  const [launching, setLaunching] = useState(false)
-  const [launchError, setLaunchError] = useState<string | null>(null)
+  const mainRef = useRef<HTMLElement | null>(null)
+  const [paneMode, setPaneMode] =
+    useState<ProjectConversationViewMode>('messages')
+  const [sessionInitialView, setSessionInitialView] =
+    useState<HerdrViewMode>('chat')
+  const [trackedSlug, setTrackedSlug] = useState(project.slug)
+  if (trackedSlug !== project.slug) {
+    setTrackedSlug(project.slug)
+    setPaneMode('messages')
+    setSessionInitialView('chat')
+  }
+
+  const handleChangePaneMode = useCallback(
+    (next: ProjectConversationViewMode) => {
+      if (next === 'session') setSessionInitialView('chat')
+      setPaneMode(next)
+    },
+    [],
+  )
+
+  const handleOpenSessionTerminal = useCallback(() => {
+    setSessionInitialView('terminal')
+    setPaneMode('session')
+  }, [])
+
+  const handleFocusMainComposer = useCallback(() => {
+    mainRef.current
+      ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
+      ?.focus()
+  }, [])
+
+  const feedKey = projectMessageFeedKey(project.slug, 'channel')
+  const feed = useProjectMessagesSelector(
+    (snap) => snap.feedsByKey[feedKey] ?? EMPTY_MESSAGE_FEED,
+  )
+
+  useEffect(() => {
+    void loadProjectMessages(project.slug, 'channel')
+  }, [project.slug])
+
+  const effectivePaneMode: ProjectConversationViewMode =
+    paneMode === 'session' && mainTerminal ? 'session' : 'messages'
   const previousMainCount = project.previousMainSessions?.length ?? 0
 
-  const handleLaunchFirstPrompt = useCallback(async () => {
-    const trimmed = draft.trim()
-    if (launching) return
-    setLaunching(true)
-    setLaunchError(null)
-    try {
-      await launchProjectMain(project.slug, {
-        ...(trimmed ? { initialPrompt: trimmed } : {}),
-      })
-      setDraft('')
-    } catch (cause) {
-      setLaunchError(errorMessage(cause))
-    } finally {
-      setLaunching(false)
-    }
-  }, [draft, launching, project.slug])
+  const handleSendChannelMessage = useCallback(
+    async (text: string) => {
+      await sendProjectMessageV3(project.slug, 'channel', text)
+    },
+    [project.slug],
+  )
+
+  const handleLoadEarlier = useCallback(() => {
+    const first = feed.messages[0]
+    if (!first || feed.loadingEarlier) return
+    void loadProjectMessages(project.slug, 'channel', {
+      beforeMessageId: first.id,
+    })
+  }, [feed.messages, feed.loadingEarlier, project.slug])
+
+  const inlineCardIds = useMemo(
+    () => collectProjectMessagesInlineCardIds(feed.messages),
+    [feed.messages],
+  )
 
   const renderLiveCards = useCallback(
     (
       excludeProposalIds?: ReadonlySet<string>,
       excludeP2PIds?: ReadonlySet<string>,
+      padded = false,
     ) => {
       const extraProposals = excludeProposalIds
         ? proposals.filter((p) => !excludeProposalIds.has(p.id))
@@ -319,7 +425,10 @@ export function ProjectMainPane({
       if (extraProposals.length === 0 && extraP2P.length === 0) return null
       return (
         <div
-          className="w-full max-w-[720px] mx-auto px-6 pb-2 flex flex-col gap-2"
+          className={cn(
+            'w-full flex flex-col gap-2',
+            padded && 'max-w-[720px] mx-auto px-6 pb-2',
+          )}
           data-project-main-cards="true"
         >
           {extraProposals.map((proposal) => (
@@ -363,11 +472,13 @@ export function ProjectMainPane({
     ],
   )
 
-  const combinedError = bannerError || launchError
   const sharedTopbarProps = {
     project,
     sidebarCollapsed,
     isMac,
+    paneMode: effectivePaneMode,
+    onChangePaneMode: handleChangePaneMode,
+    canInspectSession: Boolean(mainTerminal),
     overviewOpen,
     waitingCount,
     previousMainCount,
@@ -381,9 +492,13 @@ export function ProjectMainPane({
     onOpenSendP2P,
   }
 
-  if (mainTerminal) {
+  if (effectivePaneMode === 'session' && mainTerminal) {
     return (
-      <div className={styles.mainCol} data-project-main-pane={project.slug}>
+      <div
+        className={styles.mainCol}
+        data-project-main-pane={project.slug}
+        data-project-main-mode="session"
+      >
         <HerdrChatView
           terminal={mainTerminal}
           snapshot={herdrSnapshot}
@@ -391,15 +506,16 @@ export function ProjectMainPane({
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}
           onToggleSidebar={onToggleSidebar}
+          initialViewMode={sessionInitialView}
           disableDrawer
           shortcutsDisabled={shortcutsDisabled}
           bannerSlot={
-            combinedError ? (
+            bannerError ? (
               <div
                 className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
                 role="alert"
               >
-                {combinedError}
+                {bannerError}
               </div>
             ) : undefined
           }
@@ -412,7 +528,7 @@ export function ProjectMainPane({
             />
           )}
           streamFooterSlot={({ inlineProposalIds, inlineP2PIds }) =>
-            renderLiveCards(inlineProposalIds, inlineP2PIds)
+            renderLiveCards(inlineProposalIds, inlineP2PIds, true)
           }
         />
       </div>
@@ -420,9 +536,26 @@ export function ProjectMainPane({
   }
 
   const coordEngine = project.engineDefaults.coordinator.engine
+  const hasLegacyMain = Boolean(
+    mainTerminal ||
+      project.mainTerminalAddress ||
+      (project.previousMainSessions?.length ?? 0) > 0,
+  )
+  const isFreshEmptyProject =
+    feed.loaded && feed.messages.length === 0 && !hasLegacyMain
+  const liveCards = renderLiveCards(
+    inlineCardIds.inlineProposalIds,
+    inlineCardIds.inlineP2PIds,
+    false,
+  )
 
   return (
-    <main className={styles.mainCol} data-project-main-pane={project.slug}>
+    <main
+      ref={mainRef}
+      className={styles.mainCol}
+      data-project-main-pane={project.slug}
+      data-project-main-mode="messages"
+    >
       <ProjectMainTopbar
         {...sharedTopbarProps}
         canToggleViewMode={false}
@@ -430,108 +563,108 @@ export function ProjectMainPane({
         onChangeViewMode={() => {}}
       />
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
-        <div className="w-full max-w-[720px] mx-auto my-auto flex flex-col gap-5">
-          {combinedError ? (
-            <div
-              className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-              role="alert"
-            >
-              {combinedError}
-            </div>
-          ) : null}
-
-          <div className="flex flex-col gap-2">
-            <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-ink">
-              {project.name}
-            </h2>
-            <p className="m-0 text-[13.5px] text-muted leading-[1.55]">
-              {project.goal || t('projects.v2.main.emptySubtitle')}
-            </p>
-            {project.repos.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {project.repos.map((repo) => (
-                  <span
-                    key={repo.id}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-fill-quiet text-muted font-mono text-[11.5px]"
-                  >
-                    <Folder size={12} aria-hidden="true" />
-                    <span>{formatHerdrCwd(repo.path)}</span>
-                    {repo.machine ? (
-                      <span className="text-subtle">
-                        {t('projects.v2.main.sshRepoTag', {
-                          machine: repo.machine,
-                        })}
-                      </span>
-                    ) : null}
-                  </span>
-                ))}
+      {isFreshEmptyProject ? (
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
+          <div className="w-full max-w-[720px] mx-auto my-auto flex flex-col gap-5">
+            {bannerError || feed.error ? (
+              <div
+                className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
+                role="alert"
+              >
+                {bannerError || feed.error}
               </div>
             ) : null}
-          </div>
 
-          {renderLiveCards() ? (
-            <div className="-mx-6">{renderLiveCards()}</div>
-          ) : null}
+            <div className="flex flex-col gap-2">
+              <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-ink">
+                {project.name}
+              </h2>
+              <p className="m-0 text-[13.5px] text-muted leading-[1.55]">
+                {project.goal || t('projects.v2.main.emptySubtitle')}
+              </p>
+              {project.repos.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {project.repos.map((repo) => (
+                    <span
+                      key={repo.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-fill-quiet text-muted font-mono text-[11.5px]"
+                    >
+                      <Folder size={12} aria-hidden="true" />
+                      <span>{formatHerdrCwd(repo.path)}</span>
+                      {repo.machine ? (
+                        <span className="text-subtle">
+                          {t('projects.v2.main.sshRepoTag', {
+                            machine: repo.machine,
+                          })}
+                        </span>
+                      ) : null}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            {liveCards}
+          </div>
         </div>
-      </div>
+      ) : (
+        <ProjectMessageStream
+          projectSlug={project.slug}
+          target="channel"
+          messages={feed.messages}
+          hasMore={feed.hasMore}
+          loading={feed.loading}
+          loadingEarlier={feed.loadingEarlier}
+          loaded={feed.loaded}
+          error={bannerError || feed.error}
+          legacySessionHint={
+            hasLegacyMain && mainTerminal
+              ? t('projects.v3.messages.legacyMainHint')
+              : null
+          }
+          onOpenSession={
+            mainTerminal ? () => handleChangePaneMode('session') : undefined
+          }
+          onLoadEarlier={handleLoadEarlier}
+          onSendFollowUp={handleSendChannelMessage}
+          footerSlot={liveCards}
+        />
+      )}
 
-      <div className="flex-none px-6 pb-4 pt-2">
-        <div className="max-w-[720px] mx-auto flex flex-col gap-2">
-          <div className="flex items-end gap-2 py-2.5 pr-3 pl-4 rounded-[16px] bg-paper border border-paper-edge shadow-paper focus-within:border-border-strong focus-within:shadow-[0_0_0_3px_var(--vela-focus-ring)]">
-            <textarea
-              rows={1}
-              className="flex-1 min-w-0 border-0 outline-none bg-transparent text-ink text-[14px] leading-[1.45] resize-none max-h-[120px] py-px placeholder:text-subtle"
-              aria-label={t('projects.v2.main.composerPlaceholder')}
-              placeholder={t('projects.v2.main.composerPlaceholder')}
-              value={draft}
-              disabled={launching}
-              data-project-initial-composer={project.slug}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === 'Enter' &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing
-                ) {
-                  e.preventDefault()
-                  void handleLaunchFirstPrompt()
-                }
-              }}
-            />
-            <button
-              type="button"
-              className={styles.sendBtn}
-              data-ready={draft.trim().length > 0 ? 'true' : undefined}
-              disabled={launching}
-              aria-label={t('projects.v2.main.startCoordinator')}
-              title={t('projects.v2.main.startCoordinator')}
-              data-project-launch-main-btn={project.slug}
-              onClick={() => void handleLaunchFirstPrompt()}
-            >
-              {launching ? (
-                <StatusMark
-                  state="loading"
-                  size={14}
-                  className="text-current"
-                />
-              ) : (
-                <CornerDownLeft size={15} aria-hidden="true" />
-              )}
-            </button>
-          </div>
-          <div className="flex items-center justify-between px-1.5 text-[12px] text-subtle">
+      {mainTerminal && mainTerminal.state === 'live' ? (
+        <ProjectMainApprovalSlot
+          projectSlug={project.slug}
+          terminal={mainTerminal}
+          queue={herdrSnapshot?.queues?.[mainTerminal.address]}
+          onOpenSessionTerminal={handleOpenSessionTerminal}
+          onFocusComposer={handleFocusMainComposer}
+        />
+      ) : null}
+
+      <ProjectMessageComposer
+        key={`channel:${project.slug}`}
+        draftKey={`${project.slug}:channel`}
+        placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
+        sendAria={t('projects.v3.messages.sendAria')}
+        inputDataAttr={`channel:${project.slug}`}
+        sendDataAttr={`channel:${project.slug}`}
+        onSend={handleSendChannelMessage}
+        onDraftChange={onMainDraftChange}
+        footerLeft={
+          !mainTerminal ? (
             <span>{t('projects.v2.main.startHint')}</span>
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-muted">
-              <AgentIcon engine={coordEngine} size={12} />
-              <span>
-                {project.engineDefaults.coordinator.model ||
-                  agentDisplayName(coordEngine)}
-              </span>
+          ) : undefined
+        }
+        footerRight={
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-muted">
+            <AgentIcon engine={coordEngine} size={12} />
+            <span>
+              {project.engineDefaults.coordinator.model ||
+                agentDisplayName(coordEngine)}
             </span>
-          </div>
-        </div>
-      </div>
+          </span>
+        }
+      />
     </main>
   )
 }

@@ -415,6 +415,16 @@ test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cle
       '[data-project-thread-drilldown="th-cleaned"]',
     )
     await drillCleaned.waitFor()
+    expect(
+      await page
+        .locator('[data-thread-worktree-cleaned-hint="th-cleaned"]')
+        .isVisible(),
+    ).toBe(true)
+    await drillCleaned
+      .locator('[data-project-mode-switch="thread:th-cleaned"] label', {
+        hasText: 'Session',
+      })
+      .click()
     await waitUntil(
       async () =>
         (await drillCleaned.innerText()).includes(

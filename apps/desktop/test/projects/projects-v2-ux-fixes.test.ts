@@ -306,8 +306,8 @@ describe('Fix 1: ThreadDrilldown canonical Herdr pipeline (live & offline projec
     expect(html).toContain('data-conversation-scroll="true"')
     expect(html).toContain('px-4')
 
-    // 5. ThreadDrilldown wraps HerdrTranscriptBody with compact paper fade & zero sub-bar regressions
-    const drillHtml = renderToStaticMarkup(
+    // 5. ThreadDrilldown defaults to pure Messages stream and wraps HerdrTranscriptBody in Session mode
+    const drillMessagesHtml = renderToStaticMarkup(
       createElement(ThreadDrilldown, {
         projectSlug: 'vela-core',
         thread,
@@ -318,9 +318,26 @@ describe('Fix 1: ThreadDrilldown canonical Herdr pipeline (live & offline projec
         onOpenFullscreen: () => {},
       }),
     )
-    expect(drillHtml).toContain('data-conversation-scroll="true"')
-    expect(drillHtml).toContain('[--vela-fade-bg:var(--vela-paper)]')
-    expect(drillHtml).not.toContain('feat/audit')
+    expect(drillMessagesHtml).toContain(
+      'data-project-message-stream="vela-core:th-agy-1"',
+    )
+    expect(drillMessagesHtml).not.toContain('feat/audit')
+
+    const drillSessionHtml = renderToStaticMarkup(
+      createElement(ThreadDrilldown, {
+        projectSlug: 'vela-core',
+        thread,
+        todoSummary: null,
+        fullscreenOpen: false,
+        initialViewMode: 'session',
+        onBack: () => {},
+        onCloseOverview: () => {},
+        onOpenFullscreen: () => {},
+      }),
+    )
+    expect(drillSessionHtml).toContain('data-conversation-scroll="true"')
+    expect(drillSessionHtml).toContain('[--vela-fade-bg:var(--vela-paper)]')
+    expect(drillSessionHtml).not.toContain('feat/audit')
   })
 })
 

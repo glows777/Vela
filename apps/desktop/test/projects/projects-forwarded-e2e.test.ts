@@ -464,6 +464,11 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
     await page.locator('[data-sidebar-project-v2="duplex-gateway"]').click()
 
     const mainPane = page.locator('[data-project-main-pane="duplex-gateway"]')
+    await mainPane
+      .locator('[data-project-mode-switch="main:duplex-gateway"] label', {
+        hasText: 'Session',
+      })
+      .click()
     const mainFolded = mainPane.locator('[data-project-forwarded]')
     await waitUntil(
       async () => (await mainFolded.count()) === 5,
@@ -548,10 +553,15 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
       'PreviousMainSessionsDialog closed',
     )
 
-    // Right-panel ThreadDrilldown folds leading forwarded prompt while keeping human steer as user bubble.
+    // Right-panel ThreadDrilldown folds leading forwarded prompt in Session mode while keeping human steer as user bubble.
     await page.locator('[data-thread-row="th-1"]').click()
     const drilldown = page.locator('[data-project-thread-drilldown="th-1"]')
     await drilldown.waitFor()
+    await drilldown
+      .locator('[data-project-mode-switch="thread:th-1"] label', {
+        hasText: 'Session',
+      })
+      .click()
     const drilldownToggle = drilldown.locator(
       '[data-project-forwarded-toggle="forwarded_prompt"]',
     )
@@ -567,10 +577,15 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
     )
     expect(await drilldownUsers.first().innerText()).toContain(humanSteerText)
 
-    // Fullscreen Thread Dialog (`⤢`) also folds leading forwarded prompt by default and expands on click.
+    // Fullscreen Thread Dialog (`⤢`) also folds leading forwarded prompt by default in Session mode and expands on click.
     await page.locator('[data-thread-fullscreen-btn="th-1"]').click()
     const fullscreen = page.locator('[data-thread-fullscreen-dialog="th-1"]')
     await fullscreen.waitFor()
+    await fullscreen
+      .locator('[data-project-mode-switch="fullscreen:th-1"] label', {
+        hasText: 'Session',
+      })
+      .click()
     const fsToggle = fullscreen.locator(
       '[data-project-forwarded-toggle="forwarded_prompt"]',
     )
