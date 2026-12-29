@@ -42,6 +42,7 @@ export function AppStage({
   activePendingLaunch,
   activeAgent,
   activeArchivedChat,
+  resolvingArchivedChat = false,
   sidebarCollapsed,
   isMac,
   headerBar,
@@ -69,6 +70,7 @@ export function AppStage({
   activePendingLaunch: ActiveHerdrStartup | null
   activeAgent: HerdrTerminal | undefined
   activeArchivedChat: HerdrArchivedChat | undefined
+  resolvingArchivedChat?: boolean
   sidebarCollapsed: boolean
   isMac: boolean
   headerBar: ReactNode
@@ -124,7 +126,10 @@ export function AppStage({
         onClose={onNavigateHome}
       />
     ) : (
-      <div className={styles.main} aria-busy={!herdrReady}>
+      <div
+        className={styles.main}
+        aria-busy={!herdrReady || resolvingArchivedChat}
+      >
         {headerBar}
       </div>
     )

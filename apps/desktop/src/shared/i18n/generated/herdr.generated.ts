@@ -12,12 +12,14 @@ export type SimpleMessageKey =
   | "herdr.approval.sectionAria" | "herdr.approval.send" | "herdr.approval.showLess"
   | "herdr.approval.staleNotice" | "herdr.approval.submit" | "herdr.approval.typeSomethingAria"
   | "herdr.approval.typeSomethingPlaceholder" | "herdr.archive.findInChat" | "herdr.archive.forget"
-  | "herdr.archive.previewEmpty" | "herdr.archive.previewFailed"
-  | "herdr.archive.previewUnavailable" | "herdr.archive.readOnlyBadge" | "herdr.archive.reopen"
-  | "herdr.archive.reopenFailed" | "herdr.archive.shelfTitle" | "herdr.bind.button"
-  | "herdr.bind.loadingSessions" | "herdr.bind.time.justNow" | "herdr.branch.branching"
-  | "herdr.branch.createAction" | "herdr.branch.failed" | "herdr.compacted.label"
-  | "herdr.composer.attachAria" | "herdr.composer.attachTitle" | "herdr.composer.queueFollowUp"
+  | "herdr.archive.forgetTooltip" | "herdr.archive.hide" | "herdr.archive.hideTooltip"
+  | "herdr.archive.pastBadge" | "herdr.archive.pastSessionBadge" | "herdr.archive.previewEmpty"
+  | "herdr.archive.previewFailed" | "herdr.archive.previewUnavailable"
+  | "herdr.archive.readOnlyBadge" | "herdr.archive.reopen" | "herdr.archive.reopenFailed"
+  | "herdr.archive.shelfTitle" | "herdr.bind.button" | "herdr.bind.loadingSessions"
+  | "herdr.bind.time.justNow" | "herdr.branch.branching" | "herdr.branch.createAction"
+  | "herdr.branch.failed" | "herdr.compacted.label" | "herdr.composer.attachAria"
+  | "herdr.composer.attachTitle" | "herdr.composer.queueFollowUp"
   | "herdr.composer.queueFollowUpTitle" | "herdr.composer.send" | "herdr.composer.sendTitle"
   | "herdr.composer.steerNow" | "herdr.composer.steerTitleMac" | "herdr.composer.steerTitleOther"
   | "herdr.composer.suggestionEditTitle" | "herdr.composer.suggestionHint"
@@ -76,7 +78,13 @@ export type SimpleMessageKey =
   | "herdr.ongoing.sidebarTooltipLoop" | "herdr.ongoing.status.active"
   | "herdr.ongoing.status.blocked" | "herdr.ongoing.status.budget_limited"
   | "herdr.ongoing.status.complete" | "herdr.ongoing.status.failed" | "herdr.ongoing.status.met"
-  | "herdr.ongoing.status.paused" | "herdr.ongoing.status.usage_limited"
+  | "herdr.ongoing.status.paused" | "herdr.ongoing.status.usage_limited" | "herdr.past.allEngines"
+  | "herdr.past.clearFilters" | "herdr.past.clearSearchAria" | "herdr.past.description"
+  | "herdr.past.emptyHint" | "herdr.past.emptyTitle" | "herdr.past.filterEnginesAria"
+  | "herdr.past.footerHints" | "herdr.past.listAria" | "herdr.past.loadFailed"
+  | "herdr.past.loading" | "herdr.past.noMatches" | "herdr.past.refreshAria"
+  | "herdr.past.searchArchivedKeywords" | "herdr.past.searchAria" | "herdr.past.searchLocalKeywords"
+  | "herdr.past.searchPastKeywords" | "herdr.past.searchPlaceholder" | "herdr.past.title"
   | "herdr.permission.askDetail" | "herdr.permission.askLabel" | "herdr.permission.autoDetail"
   | "herdr.permission.autoLabel" | "herdr.permission.bypassDetail" | "herdr.permission.bypassLabel"
   | "herdr.permission.heading" | "herdr.permission.lazyEmptyNote" | "herdr.permission.lazyNote"
@@ -267,6 +275,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.ongoing.runs": { readonly count: number }
   readonly "herdr.ongoing.sidebarTooltipGoalObjective": { readonly objective: string | number }
   readonly "herdr.ongoing.sidebarTooltipLoopNext": { readonly when: string | number }
+  readonly "herdr.past.countSummary": { readonly count: number }
   readonly "herdr.permission.restartNote": { readonly engine: string | number }
   readonly "herdr.permission.tipReadOnly": { readonly tier: string | number }
   readonly "herdr.prCheckout.directGitFallback": { readonly number: string | number }

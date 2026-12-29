@@ -33,6 +33,7 @@ import {
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useDesktopB5Controllers } from './frame/use-desktop-b5-controllers.ts'
 import { sameView } from './frame/view-history.ts'
+import { useAppArchivedChats } from './herdr/herdr-archived-cache.ts'
 import { dispatchHerdrInterrupted } from './herdr/herdr-composer-hints.ts'
 import {
   pendingHerdrLaunchForAddress,
@@ -137,10 +138,19 @@ export function App({ resume }: { resume?: Resume }) {
       herdrSnapshot?.terminals,
       herdrLaunch.launchedAgent,
     )
-  const activeArchivedChat =
-    view.name === 'archived-agent'
-      ? herdrSnapshot?.archivedChats?.find((c) => c.id === view.archiveId)
-      : undefined
+  const navGenRef = useRef({ view, gen: 0 })
+  if (!sameView(navGenRef.current.view, view)) {
+    navGenRef.current = { view, gen: navGenRef.current.gen + 1 }
+  }
+  const archived = useAppArchivedChats({
+    view,
+    paletteOpen,
+    herdrReady,
+    herdrSnapshot,
+    navigate,
+    getNavGen: () => navGenRef.current.gen,
+    openResumedAgent: herdrLaunch.openResumedAgent,
+  })
 
   useEffect(() => {
     void start()
@@ -164,7 +174,11 @@ export function App({ resume }: { resume?: Resume }) {
 
   useEffect(() => {
     if (!herdrReady) return
-    if (view.name === 'archived-agent' && !activeArchivedChat) {
+    if (
+      view.name === 'archived-agent' &&
+      !archived.activeArchivedChat &&
+      !archived.resolvingArchivedChat
+    ) {
       navigate({ name: 'home' })
       return
     }
@@ -183,7 +197,8 @@ export function App({ resume }: { resume?: Resume }) {
     view.name,
     activeAgent,
     activePendingLaunch,
-    activeArchivedChat,
+    archived.activeArchivedChat,
+    archived.resolvingArchivedChat,
     herdrConnection,
     navigate,
   ])
@@ -204,15 +219,6 @@ export function App({ resume }: { resume?: Resume }) {
       herdrLaunch.setLaunchFindQuery,
     ],
   )
-  const openArchivedChat = useCallback(
-    (archiveId: string) => navigate({ name: 'archived-agent', archiveId }),
-    [navigate],
-  )
-  const navGenRef = useRef({ view, gen: 0 })
-  if (!sameView(navGenRef.current.view, view)) {
-    navGenRef.current = { view, gen: navGenRef.current.gen + 1 }
-  }
-
   const openNewAgent = useCallback((prefill?: NewAgentPrefill) => {
     setCreatingFastAgent(false)
     setCheckingOutPr(false)
@@ -300,6 +306,7 @@ export function App({ resume }: { resume?: Resume }) {
       creatingAgent ||
       creatingFastAgent ||
       checkingOutPr ||
+      archived.pastArchivedOpen ||
       projectsV2.hasModalOpen,
   })
 
@@ -350,6 +357,7 @@ export function App({ resume }: { resume?: Resume }) {
         locale,
         projectsV2: projectsV2.paletteContext,
         herdrSnapshot,
+        ...archived.paletteProps,
         activeAgent,
         sidebarCollapsed,
         mod: isMac ? '⌘' : 'Ctrl+',
@@ -447,8 +455,7 @@ export function App({ resume }: { resume?: Resume }) {
               onSelectAgent={openAgent}
               onNewAgent={openNewAgent}
               onMoveToProject={projectsV2.openMoveToProject}
-              onSelectArchivedChat={openArchivedChat}
-              onReopenArchivedTerminal={herdrLaunch.openResumedAgent}
+              onOpenPastArchived={archived.openPastArchived}
             />
           }
           footerExtra={
@@ -470,7 +477,8 @@ export function App({ resume }: { resume?: Resume }) {
           herdrLaunch={herdrLaunch}
           activePendingLaunch={activePendingLaunch}
           activeAgent={activeAgent}
-          activeArchivedChat={activeArchivedChat}
+          activeArchivedChat={archived.activeArchivedChat}
+          resolvingArchivedChat={archived.resolvingArchivedChat}
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}
           headerBar={headerBar}
@@ -515,6 +523,7 @@ export function App({ resume }: { resume?: Resume }) {
           creatingAgent={creatingAgent}
           creatingFastAgent={creatingFastAgent}
           checkingOutPr={checkingOutPr}
+          pastArchived={archived.dialogsProps}
           prCheckoutPrefill={prCheckoutPrefill}
           defaultHerdrAgent={b5.herdrSettings.defaultAgent ?? undefined}
           bypassPermissionsByDefault={
@@ -524,6 +533,7 @@ export function App({ resume }: { resume?: Resume }) {
           onCreatingAgentChange={setCreatingAgent}
           onCreatingFastAgentChange={setCreatingFastAgent}
           onCheckingOutPrChange={setCheckingOutPr}
+          onReopenArchivedChat={herdrLaunch.openResumedAgent}
           onOpenFullAgentDialog={openNewAgent}
           onLaunchAgent={herdrLaunch.startLaunch}
         />

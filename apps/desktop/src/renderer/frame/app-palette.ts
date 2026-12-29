@@ -5,6 +5,7 @@ import type {
   ThemePreference,
 } from '../../shared/bridge.ts'
 import type {
+  HerdrArchivedChat,
   HerdrSettings,
   HerdrSnapshot,
   HerdrTerminal,
@@ -19,6 +20,11 @@ import {
   herdrTerminalTone,
 } from '../herdr/herdr-sidebar-model.ts'
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
+import {
+  buildPastArchivedSearchText,
+  isPastSessionChat,
+  workspaceLabelForArchivedChat,
+} from '../herdr/past-archived-model.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { getLocaleState } from '../i18n.tsx'
 import {
@@ -79,12 +85,16 @@ export function buildAppPaletteItems({
   locale = getLocaleState().locale,
   projectsV2,
   herdrSnapshot,
+  archivedChats,
   activeAgent,
   sidebarCollapsed,
   mod,
   shiftMod,
   openAgent,
   resumeAgent,
+  openPastArchived,
+  openArchivedChat,
+  reopenArchivedChat,
   openNewAgent,
   openCheckoutPr,
   switchPreviousWorktree,
@@ -113,12 +123,16 @@ export function buildAppPaletteItems({
   locale?: SupportedLocale
   projectsV2?: ProjectsV2PaletteContext
   herdrSnapshot?: HerdrSnapshot
+  archivedChats?: readonly HerdrArchivedChat[]
   activeAgent?: HerdrTerminal
   sidebarCollapsed: boolean
   mod: string
   shiftMod: string
   openAgent?: (address: string) => void
   resumeAgent?: (address: string) => void
+  openPastArchived?: () => void
+  openArchivedChat?: (archiveId: string) => void
+  reopenArchivedChat?: (archiveId: string) => void
   openNewAgent?: () => void
   openCheckoutPr?: () => void
   switchPreviousWorktree?: () => void
@@ -222,6 +236,41 @@ export function buildAppPaletteItems({
         })()
       : []
 
+  const pastArchivedItems: CommandPaletteItem[] =
+    openArchivedChat && archivedChats && archivedChats.length > 0
+      ? archivedChats.map((chat) => {
+          const isPast = isPastSessionChat(chat)
+          const detail = [
+            workspaceLabelForArchivedChat(chat),
+            chat.machine ?? undefined,
+            agentDisplayName(chat.engine),
+            formatHerdrCwd(chat.cwd),
+          ]
+            .filter(Boolean)
+            .join(' · ')
+          return {
+            id: `past-archived:${chat.id}`,
+            group: 'PastArchived' as const,
+            label: chat.title,
+            badge: isPast ? t('herdr.archive.pastBadge') : undefined,
+            detail,
+            iconKind: 'agent' as const,
+            agentEngine: chat.engine,
+            keywords: buildPastArchivedSearchText(chat, locale),
+            onSelect: () => openArchivedChat(chat.id),
+            ...(chat.canReopen && reopenArchivedChat
+              ? {
+                  secondaryAction: {
+                    label: t('herdr.archive.reopen'),
+                    shortcutHint: '⇧↵',
+                    onSelect: () => reopenArchivedChat(chat.id),
+                  },
+                }
+              : {}),
+          }
+        })
+      : []
+
   const activeAgentTitle =
     activeAgent && herdrSnapshot
       ? herdrDisplayTitle(activeAgent, herdrSnapshot)
@@ -254,6 +303,24 @@ export function buildAppPaletteItems({
   const commands: CommandPaletteItem[] = [
     ...pv2.contextualCommands,
     ...agentContextualCommands,
+    ...(openPastArchived &&
+    (herdrSnapshot?.connection !== 'disabled' ||
+      (archivedChats && archivedChats.length > 0))
+      ? [
+          {
+            id: 'cmd:past-archived',
+            group: 'Commands' as const,
+            label: t('nav.palette.cmd.openPastArchived'),
+            iconKind: 'archive' as const,
+            keywords: bi(
+              tEn('nav.palette.cmd.openPastArchived'),
+              tEn('nav.palette.cmd.openPastArchivedKeywords'),
+              t('nav.palette.cmd.openPastArchivedKeywords'),
+            ),
+            onSelect: openPastArchived,
+          },
+        ]
+      : []),
     ...(herdrConnected && openNewAgent
       ? [
           {
@@ -586,6 +653,7 @@ export function buildAppPaletteItems({
     ...pv2.projectItems,
     ...agentItems,
     ...pv2.threadItems,
+    ...pastArchivedItems,
     ...inlineItems,
     ...commands,
   ]

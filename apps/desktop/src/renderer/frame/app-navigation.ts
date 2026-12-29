@@ -4,6 +4,7 @@ import {
   type SupportedLocale,
 } from '../../shared/i18n/index.ts'
 import { type DesktopSnapshot, setErrorView } from '../desktop-store.ts'
+import { findCachedArchivedChat } from '../herdr/herdr-archived-cache.ts'
 import { getHerdrSnapshot } from '../herdr/herdr-store.ts'
 import { getLocaleState } from '../i18n.tsx'
 import { getProjectsStoreSnapshot } from '../projects/projects-store.ts'
@@ -85,10 +86,7 @@ function isHistoryEntryValid(entry: HistoryEntry): boolean {
   }
   if (entry.view.name === 'archived-agent') {
     const { archiveId } = entry.view
-    return (
-      getHerdrSnapshot().archivedChats?.some((chat) => chat.id === archiveId) ??
-      false
-    )
+    return Boolean(findCachedArchivedChat(archiveId, getHerdrSnapshot()))
   }
   return true
 }
