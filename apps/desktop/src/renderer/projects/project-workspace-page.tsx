@@ -17,8 +17,11 @@ import {
 } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
+  LibraryNode,
   P2PApprovalDecision,
   P2PApprovalRequest,
+  ProjectAttachedOutput,
+  ProjectPresenceView,
   ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadStatus,
@@ -26,6 +29,7 @@ import type {
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
+import { LibraryPreviewDialog } from './library-preview-dialog.tsx'
 import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
 import { OverviewLibraryTab } from './overview-library.tsx'
 import { OverviewRoutinesTab } from './overview-routines.tsx'
@@ -34,6 +38,13 @@ import {
   type ProjectInlineContextValue,
 } from './project-inline-context.tsx'
 import { ProjectMainPane } from './project-main-pane.tsx'
+import { buildLibraryNodeForAttachedArtifact } from './project-message-helpers.ts'
+import {
+  loadProjectMessages,
+  loadProjectSubscriptions,
+  reportProjectPresenceView,
+  setProjectMainMessagesDraft,
+} from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   NewThreadDialog,
@@ -117,6 +128,14 @@ export function ProjectWorkspacePage({
   const [sendP2POpen, setSendP2POpen] = useState(false)
   const [handoffBusy, setHandoffBusy] = useState(false)
   const [bannerError, setBannerError] = useState<string | null>(null)
+  const [hasMainDraft, setHasMainDraft] = useState(false)
+  const [windowFocused, setWindowFocused] = useState(() =>
+    typeof document === 'undefined'
+      ? true
+      : document.visibilityState !== 'hidden',
+  )
+  const [previewArtifactNode, setPreviewArtifactNode] =
+    useState<LibraryNode | null>(null)
   const [trackedSlug, setTrackedSlug] = useState(slug)
 
   if (trackedSlug !== slug) {
@@ -129,6 +148,8 @@ export function ProjectWorkspacePage({
     setPrevMainsOpen(false)
     setSendP2POpen(false)
     setBannerError(null)
+    setHasMainDraft(false)
+    setPreviewArtifactNode(null)
   }
 
   useEffect(() => {
@@ -151,6 +172,8 @@ export function ProjectWorkspacePage({
 
   useEffect(() => {
     void loadProjectDetail(slug)
+    void loadProjectMessages(slug, 'channel')
+    void loadProjectSubscriptions(slug)
   }, [slug])
 
   const project =
@@ -162,6 +185,76 @@ export function ProjectWorkspacePage({
     storeSlice.overviewOpen ??
     (threads.length > 0 ||
       (storeSlice.detail?.pendingProposals.length ?? 0) > 0)
+
+  const presenceThreadId =
+    fullscreenThreadId ?? (overviewOpen ? activeThreadId : null)
+  const presenceView: ProjectPresenceView = presenceThreadId
+    ? 'thread'
+    : 'channel'
+  const effectiveMainDraft =
+    windowFocused && !fullscreenThreadId && hasMainDraft
+
+  // Sync Main Messages-mode composer draft with `HerdrClientPresence` (`setDraftTerminals`).
+  const mainTerminalAddress = project?.mainTerminalAddress ?? null
+  useEffect(() => {
+    setProjectMainMessagesDraft(slug, mainTerminalAddress, effectiveMainDraft)
+    return () => {
+      setProjectMainMessagesDraft(slug, null, false)
+    }
+  }, [slug, mainTerminalAddress, effectiveMainDraft])
+
+  // Report live presence view on project entry, thread drill-in/out, draft changes, and focus transitions.
+  useEffect(() => {
+    reportProjectPresenceView(slug, {
+      view: windowFocused ? presenceView : 'none',
+      threadId: windowFocused ? presenceThreadId : null,
+      hasMainDraft: effectiveMainDraft,
+    })
+  }, [slug, windowFocused, presenceView, presenceThreadId, effectiveMainDraft])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onFocusReturn = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        setWindowFocused(false)
+        return
+      }
+      setWindowFocused(true)
+      reportProjectPresenceView(
+        slug,
+        {
+          view: presenceView,
+          threadId: presenceThreadId,
+          hasMainDraft: !fullscreenThreadId && hasMainDraft,
+        },
+        { force: true },
+      )
+    }
+    const onBlur = () => setWindowFocused(false)
+    window.addEventListener('focus', onFocusReturn)
+    window.addEventListener('blur', onBlur)
+    document?.addEventListener('visibilitychange', onFocusReturn)
+    return () => {
+      window.removeEventListener('focus', onFocusReturn)
+      window.removeEventListener('blur', onBlur)
+      document?.removeEventListener('visibilitychange', onFocusReturn)
+    }
+  }, [slug, presenceView, presenceThreadId, fullscreenThreadId, hasMainDraft])
+
+  useEffect(
+    () => () => {
+      setProjectMainMessagesDraft(slug, null, false)
+      reportProjectPresenceView(slug, {
+        view: 'none',
+        threadId: null,
+        hasMainDraft: false,
+      })
+    },
+    [slug],
+  )
 
   const terminalsByAddress = useMemo(() => {
     const map = new Map<string, HerdrTerminal>()
@@ -251,6 +344,14 @@ export function ProjectWorkspacePage({
     [slug],
   )
 
+  const handleOpenArtifact = useCallback(
+    (output: ProjectAttachedOutput, sourceThreadId?: string) => {
+      const node = buildLibraryNodeForAttachedArtifact(output, sourceThreadId)
+      if (node) setPreviewArtifactNode(node)
+    },
+    [],
+  )
+
   const handleHandoffMain = useCallback(async () => {
     if (handoffBusy) return
     setHandoffBusy(true)
@@ -295,6 +396,7 @@ export function ProjectWorkspacePage({
       onDismissProposalItem: handleDismissProposalItem,
       onStartAllProposal: handleStartAllProposal,
       onResolveP2P: handleResolveP2P,
+      onOpenArtifact: handleOpenArtifact,
     }
   }, [
     threads,
@@ -311,6 +413,7 @@ export function ProjectWorkspacePage({
     handleDismissProposalItem,
     handleStartAllProposal,
     handleResolveP2P,
+    handleOpenArtifact,
   ])
 
   const loadError = storeSlice.listError || storeSlice.detailError
@@ -392,6 +495,7 @@ export function ProjectWorkspacePage({
           onHandoffMain={() => void handleHandoffMain()}
           onOpenPreviousMains={() => setPrevMainsOpen(true)}
           onOpenSendP2P={() => setSendP2POpen(true)}
+          onMainDraftChange={setHasMainDraft}
           onOpenThread={openThread}
           onStartProposalItem={handleStartProposalItem}
           onDismissProposalItem={handleDismissProposalItem}
@@ -412,6 +516,9 @@ export function ProjectWorkspacePage({
           sleepingByAddress={herdrSnapshot?.sleeping}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
+          pendingProposals={storeSlice.detail?.pendingProposals ?? []}
+          pendingP2PApprovals={storeSlice.detail?.pendingP2PApprovals ?? []}
+          projectNameBySlug={projectNameBySlug}
           shellRef={shellRef}
           librarySlot={
             librarySlot ?? (
@@ -430,6 +537,18 @@ export function ProjectWorkspacePage({
           onOpenNewThread={() => setNewThreadOpen(true)}
           onOpenFullscreen={(threadId) => setFullscreenThreadId(threadId)}
           onClose={() => setProjectOverviewOpen(slug, false)}
+          onStartProposalItem={handleStartProposalItem}
+          onDismissProposalItem={handleDismissProposalItem}
+          onStartAllProposal={handleStartAllProposal}
+          onResolveP2P={handleResolveP2P}
+        />
+
+        <LibraryPreviewDialog
+          projectSlug={project.slug}
+          node={previewArtifactNode}
+          threads={threads}
+          onClose={() => setPreviewArtifactNode(null)}
+          onOpenThread={openThread}
         />
 
         <ThreadFullscreenDialog

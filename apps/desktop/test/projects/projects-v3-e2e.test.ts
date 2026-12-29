@@ -1,0 +1,649 @@
+import { expect, test } from 'bun:test'
+import type { Page } from 'playwright'
+import { PROJECT_LABEL_KEY } from '../../src/shared/projects.ts'
+import {
+  initialSettings,
+  setupRendererHarness,
+} from '../renderer-test-harness.ts'
+import { installProjectsV2E2EBridge } from './projects-v2-e2e-fixture.ts'
+
+async function waitUntil(
+  check: () => Promise<boolean>,
+  label: string,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await check()) return
+    await Bun.sleep(40)
+  }
+  throw new Error(`Timed out waiting for: ${label}`)
+}
+
+let page: Page
+const { openRenderer } = setupRendererHarness((p) => {
+  page = p
+})
+
+test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Messages | Session], Quoted Root, Subscriptions, Overview Pending Decisions, presence & draft sync', async () => {
+  const now = Date.UTC(2026, 11, 29, 14, 20, 0)
+
+  const script = await page.addInitScript(installProjectsV2E2EBridge, {
+    settingsArg: initialSettings,
+    nowMs: now,
+    projLabelKey: PROJECT_LABEL_KEY,
+    baseProject: {
+      schemaVersion: 1,
+      id: 'proj-vela-core',
+      slug: 'vela-core',
+      name: 'Vela Core',
+      goal: 'Ship Projects v3 pure Channel/Thread Message Log',
+      repos: [
+        {
+          id: 'r-core',
+          path: '/Users/dev/codes/Vela',
+          machine: null,
+          defaultBranch: 'main',
+        },
+      ],
+      engineDefaults: {
+        coordinator: { engine: 'claude', model: 'claude-sonnet-4-6' },
+        defaultThread: { engine: 'codex', model: 'gpt-5.4' },
+      },
+      useAccountMemory: true,
+      p2pEnabled: true,
+      autoSleepIdleThreads: true,
+      worktreeSetupScript: '',
+      pinned: true,
+      archived: false,
+      mainTerminalAddress: null,
+      createdAt: now - 300_000,
+      updatedAt: now - 60_000,
+    },
+    baseTerminal: {
+      address: 'base',
+      machine: null,
+      engine: 'claude',
+      name: 'base',
+      title: 'base',
+      labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
+      argv: ['claude'],
+      cwd: '/Users/dev/codes/Vela',
+      state: 'live',
+      created_ms: now - 60_000,
+      finished_ms: null,
+      pid: 100,
+      parent: null,
+      cols: 120,
+      rows: 36,
+      keep: true,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: true,
+      status: { state: 'idle', app: 'claude' },
+      status_ms: now - 5_000,
+      records: {},
+      foreground: {
+        pid: 101,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/Users/dev/codes/Vela',
+      },
+      first_message: null,
+      template: null,
+      identity: 'id-base',
+    },
+    dirtyInspection: {
+      machine: null,
+      isGitRepo: true,
+      isWorktree: true,
+      repoRoot: '/Users/dev/codes/Vela',
+      worktreePath: '/fixture/wt/vela-core/th-1',
+      branchName: 'feat/auth-hardening',
+      detached: false,
+      defaultBranch: 'main',
+      headSha: 'abc1234',
+      dirty: false,
+      dirtyCount: 0,
+      stagedCount: 0,
+      unstagedCount: 0,
+      untrackedCount: 0,
+      dirtyFiles: [],
+      unpushedCount: 0,
+      aheadOfDefaultCount: 1,
+      landed: false,
+      landedState: {
+        landed: false,
+        reason: 'unmerged',
+        headSha: 'abc1234',
+        baseRef: 'main',
+        baseSha: 'def5678',
+        cached: false,
+      },
+      safeToRemove: true,
+      warnings: [],
+    },
+    prStatus: {
+      available: true,
+      branch: 'feat/auth-hardening',
+      pr: {
+        number: 1353,
+        title: 'Projects v3 single-core harness',
+        state: 'OPEN',
+        isDraft: false,
+        url: 'https://github.com/glows777/Vela/pull/1353',
+        ci: 'passing',
+        headRefName: 'feat/auth-hardening',
+        baseRefName: 'main',
+      },
+      checkedAtMs: now,
+      cached: false,
+    },
+    gitStatus: {
+      isRepo: true,
+      branch: 'feat/auth-hardening',
+      ahead: 1,
+      behind: 0,
+      files: [
+        {
+          path: 'apps/desktop/src/renderer/projects/project-message-stream.tsx',
+          status: 'M',
+          staged: false,
+          additions: 48,
+          deletions: 4,
+          binary: false,
+        },
+      ],
+      totalAdditions: 48,
+      totalDeletions: 4,
+    },
+  })
+
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  try {
+    await openRenderer()
+
+    // 1. Seed a legacy pre-v3 project (active Main session, 0 Channel Messages) & verify quiet legacy Session hint
+    await page.locator('[data-sidebar-new-project-v2="true"]').click()
+    await page.locator('#proj-v2-name').fill('Legacy Alpha')
+    await page
+      .locator('[data-new-project-repo-row="0"] input')
+      .fill('/Users/dev/codes/legacy-alpha')
+    await page.locator('[data-new-project-submit="true"]').click()
+    await page.locator('[data-project-workspace="legacy-alpha"]').waitFor()
+    await page.evaluate(async () => {
+      await window.vela.projects.launchMain({ projectSlug: 'legacy-alpha' })
+    })
+    await page
+      .locator('[data-project-legacy-history-hint="legacy-alpha"]')
+      .waitFor()
+    await page.locator('[data-project-legacy-open-session="true"]').click()
+    await page
+      .locator(
+        '[data-project-main-pane="legacy-alpha"][data-project-main-mode="session"]',
+      )
+      .waitFor()
+
+    // 2. Open `vela-core`, seed pure v3 messages, threads, subscriptions, proposals, P2P approvals, and artifact file
+    await page.locator('[data-sidebar-project-v2="vela-core"]').click()
+    await page.locator('[data-project-workspace="vela-core"]').waitFor()
+
+    // Presence view reported on project entry
+    await waitUntil(
+      () =>
+        page.evaluate(() =>
+          window.__projectsE2E!.presenceViews.some(
+            (v) => v.projectSlug === 'vela-core' && v.view === 'channel',
+          ),
+        ),
+      'setPresenceView reported channel view on project entry',
+    )
+
+    // Launch Main & seed rich pure v3 channel + thread state
+    await page.evaluate(async (ts) => {
+      const e2e = window.__projectsE2E!
+      await window.vela.projects.launchMain({ projectSlug: 'vela-core' })
+      e2e.seedLibraryFile(
+        'Artifacts/projects-v3-audit.md',
+        '# Projects v3 Verification Report\n\nAll **5 engines** verified with zero global config drift and `leaks=0`.',
+      )
+
+      e2e.pushThread('vela-core', {
+        id: 'th-1',
+        title: 'Auth Hardening',
+        rootMessageId: 'msg_root_human',
+        terminalAddress: 'local/proj-vela-core-th-1',
+        machine: null,
+        engine: 'claude',
+        status: 'waiting_human',
+        pinned: false,
+        branch: 'feat/auth-hardening',
+        worktreePath: '/fixture/wt/vela-core/th-1',
+        createdAt: ts - 100_000,
+        updatedAt: ts - 40_000,
+      })
+      await window.vela.projects.spawn({
+        projectSlug: 'vela-core',
+        title: 'Desktop Pure Messages UI',
+        engineOverride: { engine: 'codex' },
+      })
+
+      e2e.pushMessage('vela-core', 'channel', {
+        id: 'msg_root_human',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        author: { kind: 'human' },
+        content:
+          'Audit token rotation and ship the pure Channel Message Log with attached deliverables.',
+        timestamp: ts - 120_000,
+      })
+      e2e.pushMessage('vela-core', 'channel', {
+        id: 'msg_coord_report',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        author: { kind: 'coordinator' },
+        content:
+          'Completed security review in [[thread:th-1|Auth Hardening]] while [[thread:th-2|Desktop Pure Messages UI]] finishes UI verification.\n\n- Zero thinking or tool-call noise exposed in channel log\n- Ready for final sign-off on the attached deliverables',
+        timestamp: ts - 60_000,
+        attachedOutputs: [
+          {
+            kind: 'artifact',
+            label: 'Projects v3 Verification Report',
+            pathOrUrl: 'Artifacts/projects-v3-audit.md',
+            description: 'Five-engine parity & OCC verification summary',
+          },
+          {
+            kind: 'file',
+            label: 'project-message-stream.tsx',
+            pathOrUrl:
+              '/Users/dev/codes/Vela/apps/desktop/src/renderer/projects/project-message-stream.tsx',
+            description: 'Pure message stream renderer',
+          },
+          {
+            kind: 'url',
+            label: 'PR #1353 · Single-Core Harness',
+            pathOrUrl: 'https://github.com/glows777/Vela/pull/1353',
+            description: '25/25 CI checks green',
+          },
+        ],
+      })
+
+      e2e.pushMessage('vela-core', 'th-1', {
+        id: 'msg_th1_relay',
+        projectSlug: 'vela-core',
+        target: 'th-1',
+        author: { kind: 'coordinator' },
+        content:
+          'Verify token replay guards and confirm whether scoped Bearer rotation needs a migration.',
+        timestamp: ts - 90_000,
+        quotedMessageId: 'msg_root_human',
+        quotedMessage: {
+          id: 'msg_root_human',
+          authorKind: 'human',
+          content:
+            'Audit token rotation and ship the pure Channel Message Log with attached deliverables.',
+          timestamp: ts - 120_000,
+        },
+      })
+      e2e.pushMessage('vela-core', 'th-1', {
+        id: 'msg_th1_reply',
+        projectSlug: 'vela-core',
+        target: 'th-1',
+        author: {
+          kind: 'thread',
+          threadId: 'th-1',
+          threadTitle: 'Auth Hardening',
+        },
+        content:
+          'Verified constant-time token comparison and `0600` file permissions. Waiting on your confirmation to enable strict rotation.',
+        timestamp: ts - 45_000,
+        attachedOutputs: [
+          {
+            kind: 'artifact',
+            label: 'Projects v3 Verification Report',
+            pathOrUrl: 'Artifacts/projects-v3-audit.md',
+          },
+        ],
+      })
+
+      e2e.pushSubscriptions('vela-core', [
+        {
+          id: 'sub_pr_1353',
+          kind: 'pr',
+          projectSlug: 'vela-core',
+          threadId: 'th-1',
+          repo: 'glows777/Vela',
+          prNumber: 1353,
+          events: ['ci_status', 'review_state', 'merged'],
+          intervalSec: 60,
+          createdAt: ts - 80_000,
+          lastPolledAt: ts - 10_000,
+          state: 'open',
+          merged: false,
+          title: 'Projects v3 wiring',
+          ciStatus: 'passing',
+          reviewState: 'approved',
+        },
+        {
+          id: 'sub_url_ci',
+          kind: 'url',
+          projectSlug: 'vela-core',
+          threadId: 'th-1',
+          url: 'https://status.vela.dev/ci/projects-v3',
+          intervalSec: 60,
+          createdAt: ts - 70_000,
+          lastPolledAt: ts - 15_000,
+          lastStatus: 200,
+          lastHash: 'e2e1',
+        },
+      ])
+
+      e2e.pushProposal('vela-core', {
+        id: 'prop-v3-1',
+        projectSlug: 'vela-core',
+        summary: 'Follow-up release polish',
+        status: 'pending',
+        items: [
+          {
+            id: 'pi-docs',
+            title: 'Sync website docs',
+            prompt: 'Update vela-website docs for Projects v3',
+            engine: { engine: 'codex' },
+            status: 'pending',
+          },
+        ],
+        createdAt: ts - 30_000,
+        updatedAt: ts - 30_000,
+      })
+
+      e2e.pushP2PApproval('vela-core', {
+        id: 'p2p-v3-1',
+        fromProjectSlug: 'vela-core',
+        toProjectSlug: 'legacy-alpha',
+        mode: 'ask',
+        body: 'Confirm whether Legacy Alpha needs Projects v3 migration notes.',
+        correlationId: 'corr-v3-1',
+        hop: 1,
+        status: 'pending',
+        createdAt: ts - 20_000,
+      })
+    }, now)
+
+    // 3. Verify pure Channel Message Log defaults to `Messages`, renders human timestamp + Coordinator post_message + attached_outputs + Overview Pending Decisions
+    const mainPane = page.locator(
+      '[data-project-main-pane="vela-core"][data-project-main-mode="messages"]',
+    )
+    await mainPane.waitFor()
+    await mainPane.locator('[data-project-message="msg_root_human"]').waitFor()
+    await mainPane
+      .locator('[data-project-message-time="msg_root_human"]')
+      .waitFor()
+    await mainPane
+      .locator('[data-project-message="msg_coord_report"]')
+      .waitFor()
+    await mainPane.locator('[data-project-thread-pill="th-1"]').waitFor()
+    expect(
+      await mainPane.locator('[data-attached-output-kind="artifact"]').count(),
+    ).toBe(1)
+    expect(
+      await mainPane.locator('[data-attached-output-kind="file"]').count(),
+    ).toBe(1)
+    expect(
+      await mainPane.locator('[data-attached-output-kind="url"]').count(),
+    ).toBe(1)
+    const mainText = await mainPane.innerText()
+    expect(mainText).not.toContain('no_reply_needed')
+    expect(mainText).not.toContain('Thought for')
+
+    // Overview has strictly 3 tabs + Pending Decisions block aggregating Proposal, P2P, and Needs you thread
+    const overview = page.locator('[data-project-overview="true"]')
+    await overview.waitFor()
+    expect(await overview.locator('[data-overview-tab]').count()).toBe(3)
+    const decisions = overview.locator(
+      '[data-overview-pending-decisions="true"]',
+    )
+    await decisions.waitFor()
+    await decisions.locator('[data-decision-proposal="prop-v3-1"]').waitFor()
+    await decisions.locator('[data-decision-p2p="p2p-v3-1"]').waitFor()
+    await decisions.locator('[data-decision-waiting-thread="th-1"]').waitFor()
+
+    // Verify default 1280x800 viewport geometry & zero horizontal overflow across Main & Overview
+    const overflowCheck = await page.evaluate(() => {
+      const main = document.querySelector<HTMLElement>(
+        '[data-project-message-stream="vela-core:channel"]',
+      )
+      const overviewEl = document.querySelector<HTMLElement>(
+        '[data-project-overview="true"]',
+      )
+      return {
+        mainOverflow: main ? main.scrollWidth - main.clientWidth : -1,
+        overviewWidth: overviewEl
+          ? Math.round(overviewEl.getBoundingClientRect().width)
+          : -1,
+      }
+    })
+    expect(overflowCheck.mainOverflow).toBeLessThanOrEqual(1)
+    expect(overflowCheck.overviewWidth).toBe(440)
+
+    // 4. Click all 3 `attached_outputs` kinds (`artifact` -> LibraryPreviewDialog, `file` -> revealPath, `url` -> openMessageLink)
+    await mainPane.locator('[data-attached-output-kind="artifact"]').click()
+    const preview = page.locator(
+      '[data-library-preview-dialog="Artifacts/projects-v3-audit.md"]',
+    )
+    await preview.waitFor()
+    expect(await preview.innerText()).toContain(
+      'Projects v3 Verification Report',
+    )
+    await page.locator('[data-library-preview-close="true"]').click()
+    await waitUntil(
+      async () => (await preview.count()) === 0,
+      'artifact preview closed',
+    )
+
+    await mainPane.locator('[data-attached-output-kind="file"]').click()
+    await mainPane.locator('[data-attached-output-kind="url"]').click()
+    expect(
+      await page.evaluate(() => window.__projectsE2E!.revealedPaths),
+    ).toEqual([
+      '/Users/dev/codes/Vela/apps/desktop/src/renderer/projects/project-message-stream.tsx',
+    ])
+    expect(
+      await page.evaluate(() => window.__projectsE2E!.openedLinks),
+    ).toEqual(['https://github.com/glows777/Vela/pull/1353'])
+
+    // 5. Draft sync in Main Messages mode updates BOTH setPresenceView(hasMainDraft:true) & herdr.setDraftTerminals
+    const mainInput = mainPane.locator(
+      '[data-project-msg-input="channel:vela-core"]',
+    )
+    await mainInput.fill('Enable strict token rotation')
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () =>
+            window.__projectsE2E!.presenceViews.some(
+              (v) =>
+                v.projectSlug === 'vela-core' &&
+                v.view === 'channel' &&
+                v.hasMainDraft === true,
+            ) &&
+            window.__projectsE2E!.draftTerminals.some((list) =>
+              list.includes('local/main-vela-core'),
+            ),
+        ),
+      'Main Messages draft synced to setPresenceView & setDraftTerminals',
+    )
+
+    // Window blur clears active main draft so Quiet/Away wakes are never pinned; focus restores it
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    await waitUntil(
+      () =>
+        page.evaluate(() => {
+          const last =
+            window.__projectsE2E!.presenceViews[
+              window.__projectsE2E!.presenceViews.length - 1
+            ]
+          return last?.view === 'none' && last?.hasMainDraft === false
+        }),
+      'window blur cleared presence view and main draft',
+    )
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await waitUntil(
+      () =>
+        page.evaluate(() => {
+          const last =
+            window.__projectsE2E!.presenceViews[
+              window.__projectsE2E!.presenceViews.length - 1
+            ]
+          return last?.view === 'channel' && last?.hasMainDraft === true
+        }),
+      'window focus restored channel view and main draft',
+    )
+
+    // Sending clears draft and appends message cleanly
+    await mainPane
+      .locator('[data-project-msg-send="channel:vela-core"]')
+      .click()
+    await waitUntil(
+      async () =>
+        (await mainPane.innerText()).includes('Enable strict token rotation'),
+      'sent channel message rendered in stream',
+    )
+    await waitUntil(
+      () =>
+        page.evaluate(() => {
+          const lastDraft =
+            window.__projectsE2E!.draftTerminals[
+              window.__projectsE2E!.draftTerminals.length - 1
+            ]
+          return Array.isArray(lastDraft) && lastDraft.length === 0
+        }),
+      'Main Messages draft cleared after send',
+    )
+
+    // 6. Resolve P2P approval straight from Overview Pending Decisions
+    await decisions
+      .locator(
+        '[data-decision-p2p="p2p-v3-1"] [data-decision-p2p-action="allow_once"]',
+      )
+      .click()
+    await waitUntil(
+      async () =>
+        (await decisions.locator('[data-decision-p2p="p2p-v3-1"]').count()) ===
+        0,
+      'P2P approval removed from Pending Decisions after Allow once',
+    )
+
+    // 7. Toggle Main [Messages | Session] -> Session renders HerdrChatView -> toggle back to Messages
+    await mainPane
+      .locator('[data-project-mode-switch="main:vela-core"] label', {
+        hasText: 'Session',
+      })
+      .click()
+    await page
+      .locator(
+        '[data-project-main-pane="vela-core"][data-project-main-mode="session"]',
+      )
+      .waitFor()
+    await page
+      .locator('[data-project-mode-switch="main:vela-core"] label', {
+        hasText: 'Messages',
+      })
+      .click()
+    await mainPane.waitFor()
+
+    // 8. Click `[[thread:th-1]]` pill -> ThreadDrilldown defaults to Messages with Quoted Root + Subscriptions + presence view
+    await mainPane.locator('[data-project-thread-pill="th-1"]').click()
+    const drill = page.locator(
+      '[data-project-thread-drilldown="th-1"][data-thread-drilldown-mode="messages"]',
+    )
+    await drill.waitFor()
+    await drill.locator('[data-thread-quoted-root="msg_root_human"]').waitFor()
+    expect(
+      await drill
+        .locator('[data-thread-quoted-root="msg_root_human"]')
+        .innerText(),
+    ).toContain('Audit token rotation')
+    await drill.locator('[data-thread-sub-pr="glows777/Vela#1353"]').waitFor()
+    await drill.locator('[data-thread-sub-url="sub_url_ci"]').waitFor()
+    await waitUntil(
+      () =>
+        page.evaluate(() =>
+          window.__projectsE2E!.presenceViews.some(
+            (v) =>
+              v.projectSlug === 'vela-core' &&
+              v.view === 'thread' &&
+              v.threadId === 'th-1',
+          ),
+        ),
+      'setPresenceView updated to thread th-1 on drill-down',
+    )
+
+    // Send a thread message in Messages mode
+    await drill
+      .locator('[data-project-msg-input="thread:th-1"]')
+      .fill('Proceed with strict rotation')
+    await drill.locator('[data-project-msg-send="thread:th-1"]').click()
+    await waitUntil(
+      async () =>
+        (await drill.innerText()).includes('Proceed with strict rotation'),
+      'thread message appended in pure Thread Message Log',
+    )
+
+    // 9. Open Fullscreen Thread Dialog -> defaults to Messages -> switch to Session -> Changes inspector
+    await drill.locator('[data-thread-fullscreen-btn="th-1"]').click()
+    const fullscreen = page.locator(
+      '[data-thread-fullscreen-dialog="th-1"][data-fullscreen-mode="messages"]',
+    )
+    await fullscreen.waitFor()
+    await fullscreen
+      .locator('[data-thread-quoted-root="msg_root_human"]')
+      .waitFor()
+    await fullscreen
+      .locator('[data-thread-sub-pr="glows777/Vela#1353"]')
+      .waitFor()
+    await fullscreen
+      .locator('[data-project-mode-switch="fullscreen:th-1"] label', {
+        hasText: 'Session',
+      })
+      .click()
+    await page
+      .locator(
+        '[data-thread-fullscreen-dialog="th-1"][data-fullscreen-mode="session"]',
+      )
+      .waitFor()
+    await page.keyboard.press('Escape')
+    await waitUntil(
+      async () =>
+        (await page
+          .locator('[data-thread-fullscreen-dialog="th-1"]')
+          .count()) === 0,
+      'fullscreen closed cleanly',
+    )
+
+    // 10. Window focus return re-emits setPresenceView for Catch-up Wake
+    const beforeFocusCount = await page.evaluate(
+      () => window.__projectsE2E!.presenceViews.length,
+    )
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await waitUntil(
+      () =>
+        page.evaluate(
+          (n) => window.__projectsE2E!.presenceViews.length > n,
+          beforeFocusCount,
+        ),
+      'window focus re-emitted setPresenceView',
+    )
+
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 45_000)

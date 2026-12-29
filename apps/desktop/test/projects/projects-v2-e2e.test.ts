@@ -186,13 +186,21 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     await page.locator('[data-project-workspace="vela-core"]').waitFor()
     expect(await page.locator('[data-project-overview="true"]').count()).toBe(0)
 
-    // 3. Launch Main Coordinator from initial composer
+    // 3. Send first message in Main Messages mode -> auto-launches Main & renders inline `• Thread` pill
     await page
-      .locator('[data-project-initial-composer="vela-core"]')
+      .locator('[data-project-msg-input="channel:vela-core"]')
       .fill('Split Projects v2 slices cleanly')
-    await page.locator('[data-project-launch-main-btn="vela-core"]').click()
-
-    // Main mounts real HerdrChatView & host-projected H1 inline `• Thread` pill
+    await page.locator('[data-project-msg-send="channel:vela-core"]').click()
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.pushMessage('vela-core', 'channel', {
+        id: 'msg-coord-1',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        author: { kind: 'coordinator' },
+        content: 'Tracking [[thread:th-1|Auth Policy]] cleanly.',
+        timestamp: ts + 500,
+      })
+    }, now)
     await page.locator('[data-project-thread-pill="th-1"]').waitFor()
 
     // 4. Push `Start new threads` batch proposal -> launch 2-engine Threads -> Overview auto-expands
@@ -242,10 +250,22 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
       'Auth Policy',
     )
 
-    // 5. Click inline `• Thread` pill in Main -> drills into right pure-conversation view
+    // 5. Click inline `• Thread` pill in Main -> drills into right view (Messages default -> switch to Session)
     await page.locator('[data-project-thread-pill="th-1"]').click()
     await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
     const drillLocator = page.locator('[data-project-thread-drilldown="th-1"]')
+    await drillLocator
+      .locator('[data-project-mode-switch="thread:th-1"] label', {
+        hasText: 'Session',
+      })
+      .click()
+    await waitUntil(
+      async () =>
+        (await drillLocator.innerText()).includes(
+          'Executing Auth Policy inside isolated worktree.',
+        ),
+      'Session transcript visible in ThreadDrilldown',
+    )
     const drillText = await drillLocator.innerText()
     expect(drillText).toContain('Auth Policy')
     expect(drillText).toContain(
@@ -338,9 +358,15 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
       'steer message delivered',
     )
 
-    // 8. Click `⤢` to open Fullscreen `<HerdrChatView />` Session Dialog
+    // 8. Click `⤢` to open Fullscreen Thread Dialog -> switch to Session -> `<HerdrChatView />` Changes drawer
     await page.locator('[data-thread-fullscreen-btn="th-1"]').click()
     await page.locator('[data-thread-fullscreen-dialog="th-1"]').waitFor()
+    await page
+      .locator(
+        '[data-thread-fullscreen-dialog="th-1"] [data-project-mode-switch="fullscreen:th-1"] label',
+        { hasText: 'Session' },
+      )
+      .click()
     await page
       .locator(
         '[data-thread-fullscreen-dialog="th-1"] [data-inspector-trigger="change"]',
@@ -423,6 +449,11 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     await page.locator('[data-thread-row="th-done"]').click()
     const doneDrill = page.locator('[data-project-thread-drilldown="th-done"]')
     await doneDrill.waitFor()
+    await doneDrill
+      .locator('[data-project-mode-switch="thread:th-done"] label', {
+        hasText: 'Session',
+      })
+      .click()
     await waitUntil(
       async () =>
         (await doneDrill.innerText()).includes('Offline migration verified.'),

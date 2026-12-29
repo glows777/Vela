@@ -26,6 +26,10 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { useDialogPresence, usePopoverDismiss } from '../ui/dialog.tsx'
 import { velaFadeSlide } from '../ui/motion.ts'
+import {
+  type OverviewDecisionProps,
+  OverviewPendingDecisions,
+} from './overview-pending-decisions.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { resolveEffectiveThreadStatus } from './projects-store.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
@@ -139,12 +143,19 @@ export function OverviewThreadsTab({
   terminalsByAddress,
   todosByThreadId,
   worktreeMetaById,
+  pendingProposals = [],
+  pendingP2PApprovals = [],
+  projectNameBySlug,
   searchOpen,
   searchQuery,
   onSearchQueryChange,
   onOpenThread,
   onCleanupWorktree,
-}: {
+  onStartProposalItem,
+  onDismissProposalItem,
+  onStartAllProposal,
+  onResolveP2P,
+}: OverviewDecisionProps & {
   threads: readonly ProjectThreadRef[]
   terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
   todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
@@ -249,6 +260,14 @@ export function OverviewThreadsTab({
     grouped.working.length +
     grouped.ready_for_review.length +
     grouped.done.length
+  const hasPendingDecisions =
+    pendingProposals.some(
+      (p) =>
+        p.status === 'pending' &&
+        p.items.some((item) => item.status === 'pending'),
+    ) ||
+    pendingP2PApprovals.some((r) => r.status === 'pending') ||
+    grouped.waiting_human.length > 0
 
   return (
     <div className="flex flex-col gap-3" data-overview-threads-list="true">
@@ -291,7 +310,22 @@ export function OverviewThreadsTab({
         </button>
       </div>
 
-      {totalMatches === 0 ? (
+      <OverviewPendingDecisions
+        pendingProposals={pendingProposals}
+        pendingP2PApprovals={pendingP2PApprovals}
+        waitingThreads={grouped.waiting_human.map(({ thread, step }) => ({
+          thread,
+          step,
+        }))}
+        projectNameBySlug={projectNameBySlug}
+        onOpenThread={onOpenThread}
+        onStartProposalItem={onStartProposalItem}
+        onDismissProposalItem={onDismissProposalItem}
+        onStartAllProposal={onStartAllProposal}
+        onResolveP2P={onResolveP2P}
+      />
+
+      {totalMatches === 0 && !hasPendingDecisions ? (
         <p className="m-0 py-8 px-2 text-center text-[12.5px] text-subtle">
           {searchQuery.trim()
             ? t('projects.v2.threads.noMatches')

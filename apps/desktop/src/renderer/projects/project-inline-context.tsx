@@ -14,6 +14,7 @@ import type {
 import type {
   P2PApprovalDecision,
   P2PApprovalRequest,
+  ProjectAttachedOutput,
   ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadStatus,
@@ -43,6 +44,10 @@ export type ProjectInlineContextValue = ProjectCardCallbacks & {
   effectiveStatusById: ReadonlyMap<string, ProjectThreadStatus>
   proposalsById: ReadonlyMap<string, ProjectThreadProposal>
   p2pById: ReadonlyMap<string, P2PApprovalRequest>
+  onOpenArtifact?: (
+    output: ProjectAttachedOutput,
+    sourceThreadId?: string,
+  ) => void
 }
 
 export const ProjectInlineContext =

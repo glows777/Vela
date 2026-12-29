@@ -36,6 +36,7 @@ import {
 import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { velaFadeSlide, velaMotion } from '../ui/motion.ts'
+import type { OverviewDecisionProps } from './overview-pending-decisions.tsx'
 import { OverviewThreadsTab } from './overview-threads.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
@@ -150,6 +151,9 @@ export function OverviewCard({
   sleepingByAddress,
   todosByThreadId,
   worktreeMetaById,
+  pendingProposals = [],
+  pendingP2PApprovals = [],
+  projectNameBySlug,
   librarySlot,
   routinesSlot,
   shellRef,
@@ -158,7 +162,11 @@ export function OverviewCard({
   onOpenNewThread,
   onOpenFullscreen,
   onClose,
-}: {
+  onStartProposalItem,
+  onDismissProposalItem,
+  onStartAllProposal,
+  onResolveP2P,
+}: OverviewDecisionProps & {
   project: ProjectRecord
   open: boolean
   activeTab: OverviewTabId
@@ -457,6 +465,9 @@ export function OverviewCard({
                             terminalsByAddress={terminalsByAddress}
                             todosByThreadId={todosByThreadId}
                             worktreeMetaById={worktreeMetaById}
+                            pendingProposals={pendingProposals}
+                            pendingP2PApprovals={pendingP2PApprovals}
+                            projectNameBySlug={projectNameBySlug}
                             searchOpen={searchOpen}
                             searchQuery={searchQuery}
                             onSearchQueryChange={setSearchQuery}
@@ -464,6 +475,10 @@ export function OverviewCard({
                             onCleanupWorktree={(thread) =>
                               setCleanupTargetThreadId(thread.id)
                             }
+                            onStartProposalItem={onStartProposalItem}
+                            onDismissProposalItem={onDismissProposalItem}
+                            onStartAllProposal={onStartAllProposal}
+                            onResolveP2P={onResolveP2P}
                           />
                         </div>
                       ) : activeTab === 'library' ? (
