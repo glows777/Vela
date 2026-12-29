@@ -281,7 +281,7 @@ struct ChatAssistantTurnView: View {
         _ group: CanonicalTurnStepGroup
     ) -> (remainingGroup: CanonicalTurnStepGroup?, askCards: [HerdrAskCardData]) {
         var askCards: [HerdrAskCardData] = []
-        var keptItems: [CanonicalTurnStepItem] = []
+        var keptItems: [CanonicalStepItem] = []
         var removedTools = 0
         var removedRunning = 0
         var removedErrors = 0
@@ -311,10 +311,10 @@ struct ChatAssistantTurnView: View {
             id: group.id,
             items: keptItems,
             thoughtCount: group.thoughtCount,
-            toolCount: max(0, group.toolCount - removedTools),
+            commandCount: max(0, group.commandCount - removedTools),
             runningCount: max(0, group.runningCount - removedRunning),
             errorCount: max(0, group.errorCount - removedErrors),
-            durationMs: group.durationMs,
+            summaryLabel: group.summaryLabel,
             segmentKey: group.segmentKey,
             localizedSummary: group.localizedSummary
         )
