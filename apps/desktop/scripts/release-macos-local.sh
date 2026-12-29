@@ -41,10 +41,12 @@ version=${TAG#desktop-v}
 prerelease=false
 if [[ "$version" == *-rc.* ]]; then prerelease=true; fi
 
+tmp_base="${TMPDIR:-/tmp}"
+
 # Prints: "published", "draft", or "missing"; fails loudly on API/auth errors or channel mismatch.
 inspect_release_state() {
   local err_file out status err
-  err_file=$(mktemp "${TMPDIR%/}/vela-gh-err.XXXXXXXX")
+  err_file=$(mktemp "${tmp_base%/}/vela-gh-err.XXXXXXXX")
   set +e
   out=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft,isPrerelease --jq '"\(.isDraft):\(.isPrerelease)"' 2>"$err_file")
   status=$?
@@ -71,7 +73,8 @@ inspect_release_state() {
   return 1
 }
 
-if [[ "$(inspect_release_state)" == published ]]; then
+initial_state=$(inspect_release_state)
+if [[ "$initial_state" == published ]]; then
   echo "Release $TAG is already published; skipping local macOS upload."
   exit 0
 fi
@@ -81,7 +84,6 @@ if [[ -e assets || -L assets ]]; then
   exit 1
 fi
 
-tmp_base="${TMPDIR:-/tmp}"
 work=$(mktemp -d "${tmp_base%/}/vela-macos-release.XXXXXXXX")
 cleanup() {
   rm -rf assets "$work"
