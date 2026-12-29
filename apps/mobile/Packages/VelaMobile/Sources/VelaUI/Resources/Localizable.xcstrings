@@ -3783,6 +3783,22 @@
         }
       }
     },
+    "Could not update session list. Please try again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not update session list. Please try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新会话列表，请重试。"
+          }
+        }
+      }
+    },
     "Couldn't load subagent transcript": {
       "localizations": {
         "en": {
@@ -4419,6 +4435,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已断开：%@"
+          }
+        }
+      }
+    },
+    "Discovered CLI sessions and manually archived chats appear here for read-only review and one-tap reopening.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discovered CLI sessions and manually archived chats appear here for read-only review and one-tap reopening."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动发现的外部 CLI 会话和手动归档的对话会显示在此处，支持只读回顾与一键重新打开。"
           }
         }
       }
@@ -5363,6 +5395,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "隐藏查找"
+          }
+        }
+      }
+    },
+    "Hide past session": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide past session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏历史会话"
           }
         }
       }
@@ -6483,6 +6531,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在加载通知设置…"
+          }
+        }
+      }
+    },
+    "Loading past & archived sessions…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading past & archived sessions…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载历史与归档会话…"
           }
         }
       }
@@ -7767,6 +7831,22 @@
         }
       }
     },
+    "No Matching Past or Archived Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Matching Past or Archived Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到匹配的历史或归档会话"
+          }
+        }
+      }
+    },
     "No Matching Sessions": {
       "localizations": {
         "en": {
@@ -7795,6 +7875,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到匹配的对话记录"
+          }
+        }
+      }
+    },
+    "No Past or Archived Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Past or Archived Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无历史或已归档会话"
           }
         }
       }
@@ -8755,6 +8851,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "分屏"
+          }
+        }
+      }
+    },
+    "Past": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Past"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史"
+          }
+        }
+      }
+    },
+    "Past & Archived": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Past & Archived"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史与归档"
           }
         }
       }
@@ -10757,6 +10885,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "运行配置"
+          }
+        }
+      }
+    },
+    "Search title, workspace, path, engine…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search title, workspace, path, engine…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索标题、工作区、路径或引擎…"
           }
         }
       }
@@ -12943,6 +13087,22 @@
         }
       }
     },
+    "This past session has no readable transcript messages.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This past session has no readable transcript messages."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此历史会话暂无可读取的消息记录。"
+          }
+        }
+      }
+    },
     "This permanently discards unstaged edits in %@.": {
       "localizations": {
         "en": {
@@ -13279,6 +13439,22 @@
         }
       }
     },
+    "Try a different search term or reset your engine filter.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try a different search term or reset your engine filter."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请尝试其他关键词或重置引擎筛选。"
+          }
+        }
+      }
+    },
     "Turn Changes": {
       "localizations": {
         "en": {
@@ -13467,6 +13643,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载实时配额"
+          }
+        }
+      }
+    },
+    "Unable to Load Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to Load Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载历史与归档会话"
           }
         }
       }
