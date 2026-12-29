@@ -74,7 +74,9 @@ export type ProjectP2PGatewayEvent =
   | { type: 'p2p_grants_revoked'; projectSlug: string; removedGrants: number }
 
 export type P2PWakeDeliveryFn = (
-  deps: Parameters<typeof deliverP2PMessageToMain>[0],
+  deps: Parameters<typeof deliverP2PMessageToMain>[0] & {
+    onQueuedDeliveryFailed?: (error: Error) => void
+  },
 ) => Promise<P2PDeliveryReceipt & { queuedForTurn?: boolean }>
 
 export type ProjectP2PGatewayOptions = {
@@ -185,6 +187,11 @@ export class ProjectP2PGateway {
         onSendAttemptFailed: askKey
           ? () => {
               this.pendingAsks.markUnapproved(askKey, approvalId)
+            }
+          : undefined,
+        onQueuedDeliveryFailed: askKey
+          ? (error) => {
+              this.pendingAsks.reject(askKey, approvalId, error)
             }
           : undefined,
         now: this.now,

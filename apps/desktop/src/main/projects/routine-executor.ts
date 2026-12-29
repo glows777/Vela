@@ -115,11 +115,17 @@ function waitForRoutineCompletion(options: {
   activeAborts: Set<() => void>
   mcpOutcomePromise: Promise<{
     output: string
+    alreadyPostedToChannel: boolean
     viaMcp: boolean
     terminalAddress?: string
   }>
 }): Promise<
-  | { kind: 'mcp'; output: string; terminalAddress?: string }
+  | {
+      kind: 'mcp'
+      output: string
+      alreadyPostedToChannel: boolean
+      terminalAddress?: string
+    }
   | { kind: 'terminal'; terminal: HerdrTerminal }
 > {
   const {
@@ -155,7 +161,12 @@ function waitForRoutineCompletion(options: {
 
     const finish = (outcome: {
       value?:
-        | { kind: 'mcp'; output: string; terminalAddress?: string }
+        | {
+            kind: 'mcp'
+            output: string
+            alreadyPostedToChannel: boolean
+            terminalAddress?: string
+          }
         | { kind: 'terminal'; terminal: HerdrTerminal }
       error?: Error
     }) => {
@@ -203,6 +214,7 @@ function waitForRoutineCompletion(options: {
           value: {
             kind: 'mcp',
             output: res.output,
+            alreadyPostedToChannel: res.alreadyPostedToChannel,
             ...(res.terminalAddress
               ? { terminalAddress: res.terminalAddress }
               : {}),
@@ -403,7 +415,12 @@ export function createDesktopRoutineExecutor(deps: {
     }
 
     let completion:
-      | { kind: 'mcp'; output: string; terminalAddress?: string }
+      | {
+          kind: 'mcp'
+          output: string
+          alreadyPostedToChannel: boolean
+          terminalAddress?: string
+        }
       | { kind: 'terminal'; terminal: HerdrTerminal }
     try {
       completion = await waitForRoutineCompletion({
@@ -444,6 +461,7 @@ export function createDesktopRoutineExecutor(deps: {
     if (completion.kind === 'mcp') {
       return {
         output: completion.output,
+        alreadyPostedToChannel: completion.alreadyPostedToChannel,
         ...(threadId ? { threadId } : {}),
         ...(resolvedTerminalAddress
           ? { terminalAddress: resolvedTerminalAddress }
@@ -460,6 +478,7 @@ export function createDesktopRoutineExecutor(deps: {
     if (mcpOutput) {
       return {
         output: mcpOutput,
+        alreadyPostedToChannel: routineWake.wasPostedToChannel(),
         ...(threadId ? { threadId } : {}),
         ...(resolvedTerminalAddress
           ? { terminalAddress: resolvedTerminalAddress }

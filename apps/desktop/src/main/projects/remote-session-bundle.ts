@@ -3,13 +3,13 @@
  * (`codex`, `claude`, `pi`, `vela`, `agy`).
  *
  * Security & prompt-cache invariants:
- * - `codex` & `claude` are 100% inline-configured via Streamable HTTP
- *   (`${base}/v1/projects/mcp`) with zero remote disk writes.
- * - `pi`, `vela`, & `agy` stage strictly inside `0700`
+ * - `codex` uses inline `-c` Streamable HTTP (`bearer_token_env_var="VELA_PROJECT_TOKEN"`)
+ *   with zero remote disk writes and zero Bearer tokens on `argv`.
+ * - `claude`, `pi`, `vela`, & `agy` stage strictly inside `0700`
  *   `${VELA_DIR:-$HOME/.vela}/projects-sessions/<sessionId>/` on the remote host
  *   over `herdr-core` `machine.exec` (`hc exec --on <machine>`) with `umask 077`,
  *   symlink checks, atomic temp-file renames, and stdin-only base64 transfer
- *   (zero Bearer tokens or prompts on remote shell argv / `ps`).
+ *   (zero Bearer tokens or prompts on remote shell argv / `ps` / `HerdrSnapshot`).
  */
 
 import { randomBytes } from 'node:crypto'
@@ -184,12 +184,50 @@ async function stageFilesOnRemoteMachine(params: {
   return remoteDir
 }
 
+async function stageRemoteRoleBundle(params: {
+  input: MaterializeRemoteProjectSessionBundleInput
+  sessionId: string
+  mcpUrl: string
+  rolePromptText: string
+  extraFiles: readonly StagedFileSpec[]
+}): Promise<MaterializedProjectSessionBundle | null> {
+  if (!params.input.machineExec) return null
+  const remoteDir = await stageFilesOnRemoteMachine({
+    machine: params.input.machine,
+    sessionId: params.sessionId,
+    machineExec: params.input.machineExec,
+    timeoutSec: params.input.timeoutSec,
+    files: [
+      {
+        relPath: 'role-prompt.md',
+        mode: '600',
+        content: `${params.rolePromptText}\n`,
+      },
+      ...params.extraFiles,
+    ],
+  })
+  return {
+    sessionId: params.sessionId,
+    engine: params.input.engine,
+    role: params.input.role,
+    remote: true,
+    sessionsRoot: remoteDir.slice(0, remoteDir.lastIndexOf('/')),
+    sessionDir: remoteDir,
+    rolePromptFile: `${remoteDir}/role-prompt.md`,
+    rolePromptText: params.rolePromptText,
+    turnStateFile: '',
+    mcpUrl: params.mcpUrl,
+  }
+}
+
 /**
  * Builds a remote-safe Projects v3 session bundle for SSH workers (`machine !== null`).
- * - `codex` & `claude` require zero remote disk writes (pure Streamable HTTP inline config).
- * - `pi`, `vela`, & `agy` stage a `0700` remote session bundle over `machineExec`
- *   (`hc exec --on <machine>`); returns `null` when `machineExec` is unavailable
- *   for file-staged engines so callers never pass invalid local paths remotely.
+ * - `codex` uses `-c` Streamable HTTP with `bearer_token_env_var="VELA_PROJECT_TOKEN"`
+ *   (zero remote disk writes, zero Bearer token on `argv`).
+ * - `claude`, `pi`, `vela`, & `agy` stage a `0700` remote session bundle (`0600`
+ *   auth/prompt files) over `machineExec` (`hc exec --on <machine>`) so Bearer
+ *   tokens never appear on process `argv`, `/proc/<pid>/cmdline`, or `HerdrSnapshot`;
+ *   returns `null` when `machineExec` is unavailable.
  */
 export async function materializeRemoteProjectSessionBundle(
   input: MaterializeRemoteProjectSessionBundleInput,
@@ -208,7 +246,6 @@ export async function materializeRemoteProjectSessionBundle(
       engine: 'codex',
       role: input.role,
       remote: true,
-      useInlineRolePrompt: true,
       sessionsRoot: '',
       sessionDir: '',
       rolePromptFile: '',
@@ -219,37 +256,36 @@ export async function materializeRemoteProjectSessionBundle(
   }
 
   if (input.engine === 'claude') {
-    const claudeInlineMcpConfig = JSON.stringify({
-      mcpServers: {
-        vela_project: {
-          type: 'http',
-          url: mcpUrl,
-          headers: {
-            Authorization: `Bearer ${token}`,
+    const claudeMcpJson = `${JSON.stringify(
+      {
+        mcpServers: {
+          vela_project: {
+            type: 'http',
+            url: mcpUrl,
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
           },
         },
       },
-    })
-    return {
+      null,
+      2,
+    )}\n`
+    const base = await stageRemoteRoleBundle({
+      input,
       sessionId,
-      engine: 'claude',
-      role: input.role,
-      remote: true,
-      useInlineRolePrompt: true,
-      sessionsRoot: '',
-      sessionDir: '',
-      rolePromptFile: '',
-      rolePromptText,
-      turnStateFile: '',
       mcpUrl,
-      claudeInlineMcpConfig,
-    }
+      rolePromptText,
+      extraFiles: [
+        { relPath: 'claude-mcp.json', mode: '600', content: claudeMcpJson },
+      ],
+    })
+    return base
+      ? { ...base, claudeMcpConfigFile: `${base.sessionDir}/claude-mcp.json` }
+      : null
   }
 
   if (input.engine === 'pi' || input.engine === 'vela') {
-    if (!input.machineExec) {
-      return null
-    }
     const mcpConfigJson = `${JSON.stringify(
       {
         url: mcpUrl,
@@ -262,17 +298,12 @@ export async function materializeRemoteProjectSessionBundle(
       null,
       2,
     )}\n`
-    const remoteDir = await stageFilesOnRemoteMachine({
-      machine: input.machine,
+    const base = await stageRemoteRoleBundle({
+      input,
       sessionId,
-      machineExec: input.machineExec,
-      timeoutSec: input.timeoutSec,
-      files: [
-        {
-          relPath: 'role-prompt.md',
-          mode: '600',
-          content: `${rolePromptText}\n`,
-        },
+      mcpUrl,
+      rolePromptText,
+      extraFiles: [
         { relPath: 'mcp-config.json', mode: '600', content: mcpConfigJson },
         {
           relPath: 'mcp.ts',
@@ -281,21 +312,13 @@ export async function materializeRemoteProjectSessionBundle(
         },
       ],
     })
-    const sessionsRoot = remoteDir.slice(0, remoteDir.lastIndexOf('/'))
-    return {
-      sessionId,
-      engine: input.engine,
-      role: input.role,
-      remote: true,
-      sessionsRoot,
-      sessionDir: remoteDir,
-      rolePromptFile: `${remoteDir}/role-prompt.md`,
-      rolePromptText,
-      turnStateFile: '',
-      mcpUrl,
-      mcpConfigFile: `${remoteDir}/mcp-config.json`,
-      mcpExtensionFile: `${remoteDir}/mcp.ts`,
-    }
+    return base
+      ? {
+          ...base,
+          mcpConfigFile: `${base.sessionDir}/mcp-config.json`,
+          mcpExtensionFile: `${base.sessionDir}/mcp.ts`,
+        }
+      : null
   }
 
   // `agy`: stage remote 0700 `--add-dir` plugin with self-locating SessionStart hook + Streamable HTTP MCP

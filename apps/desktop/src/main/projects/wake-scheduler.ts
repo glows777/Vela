@@ -392,6 +392,7 @@ export class ProjectWakeScheduler {
       )
       active = turn.active
       slot.inFlight = active
+      item.onDispatchStart?.({ wakeId: active.wakeId })
       const result = await deliver(turn.packet)
       item.onDispatched?.({ wakeId: active.wakeId })
       return { mode: 'delivered', result }
@@ -435,6 +436,9 @@ export class ProjectWakeScheduler {
           presence,
         )
         slot.inFlight = turn.active
+        for (const it of items) {
+          it.onDispatchStart?.({ wakeId: turn.active.wakeId })
+        }
         try {
           const delivered = await this.cfg.deliverWake(turn.packet)
           const terminalAddress = delivered?.terminalAddress

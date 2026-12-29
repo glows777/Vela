@@ -580,10 +580,6 @@ export class ProjectV3Harness {
     record: ProjectRoutineRunRecord,
   ): Promise<void> {
     if (this.deps.isDisposed() || project.archived) return
-    const alreadyPosted = this.routineCoordinator.consumeAlreadyPostedToChannel(
-      routine.id,
-    )
-    if (alreadyPosted && record.status === 'ok') return
     const body = record.error?.trim() || record.output?.trim()
     if (!body) return
     this.emitChannelNotification(project, {

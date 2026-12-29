@@ -16,6 +16,7 @@ import {
 } from '../../src/main/projects/launcher.ts'
 import { buildProjectWakeEnv } from '../../src/main/projects/launcher-argv.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
+import { materializeRemoteProjectSessionBundle } from '../../src/main/projects/remote-session-bundle.ts'
 import { redactProjectRpcSecrets } from '../../src/main/projects/router-domain.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import type {
@@ -219,6 +220,9 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       expect(spawned.env.VELA_PROJECT_ROLE, engine).toBe('thread')
       expect(spawned.sessionBundle?.remote, engine).toBe(true)
       expect(spawned.sessionBundle?.mcpUrl, engine).toBe(expectedMcpUrl)
+      // Security invariant: Bearer token MUST NEVER appear on process argv for ANY remote engine
+      expect(spawned.argv.join(' '), engine).not.toContain(expectedToken)
+      expect(spawned.argv.join(' '), engine).not.toContain('vpt_')
 
       if (engine === 'codex') {
         expect(spawned.env.VELA_PROJECT_TOKEN).toBe(expectedToken)
@@ -237,10 +241,18 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       }
 
       if (engine === 'claude') {
-        expect(spawned.argv).toContain('--append-system-prompt')
+        const sessionDir = spawned.sessionBundle!.sessionDir
+        const rolePromptFile = spawned.sessionBundle!.rolePromptFile
+        const claudeMcpFile = spawned.sessionBundle!.claudeMcpConfigFile!
+        expect(statSync(sessionDir).mode & 0o777).toBe(0o700)
+        expect(statSync(rolePromptFile).mode & 0o777).toBe(0o600)
+        expect(statSync(claudeMcpFile).mode & 0o777).toBe(0o600)
+        expect(spawned.argv).toContain('--append-system-prompt-file')
+        expect(spawned.argv).toContain(rolePromptFile)
         const mcpIdx = spawned.argv.indexOf('--mcp-config')
         expect(mcpIdx).toBeGreaterThan(-1)
-        const cfg = JSON.parse(spawned.argv[mcpIdx + 1]!) as {
+        expect(spawned.argv[mcpIdx + 1]).toBe(claudeMcpFile)
+        const cfg = JSON.parse(readFileSync(claudeMcpFile, 'utf8')) as {
           mcpServers: {
             vela_project: {
               type: string
@@ -255,9 +267,13 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
           headers: { Authorization: `Bearer ${expectedToken}` },
         })
         expect(spawned.argv.at(-1)).toBe('--')
-        const redacted = redactProjectRpcSecrets(spawned) as { argv: string[] }
-        expect(redacted.argv.join(' ')).not.toContain(expectedToken)
-        expect(redacted.argv.join(' ')).toContain('[redacted]')
+        expect(
+          (
+            redactProjectRpcSecrets({
+              header: `Bearer ${expectedToken}`,
+            }) as { header: string }
+          ).header,
+        ).toBe('Bearer [redacted]')
       }
 
       if (engine === 'pi' || engine === 'vela') {
@@ -357,5 +373,19 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       readFileSync(wakeBundle!.mcpConfigFile!, 'utf8'),
     ) as { token: string }
     expect(refreshedCfg.token).toBe('vpt_refreshed_remote_pi')
+
+    // Remote claude returns null when machineExec is unavailable (never falls back to argv token)
+    const noExecClaude = await materializeRemoteProjectSessionBundle({
+      machine: 'ssh-box',
+      sessionId: 'no-exec-claude',
+      engine: 'claude',
+      role: 'thread',
+      projectSlug: proj.slug,
+      threadId: 'thr_noexec',
+      mcpUrl: `${bridgeBaseUrl}/v1/projects/mcp`,
+      token: 'vpt_never_on_argv',
+      machineExec: null,
+    })
+    expect(noExecClaude).toBeNull()
   })
 })

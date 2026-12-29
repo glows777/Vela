@@ -165,6 +165,9 @@ function createV3FakeHost(home: string) {
   const terminals = new Map<string, HerdrTerminal>()
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const sent: Array<{ terminal: string; text: string }> = []
+  let onSendHook:
+    | ((address: string, text: string) => Promise<void> | void)
+    | null = null
   const worktreeService = new GitWorktreeService({ home })
 
   const buildSnapshot = (): HerdrSnapshot => ({
@@ -239,6 +242,7 @@ function createV3FakeHost(home: string) {
         return next
       },
       async send(address, text) {
+        if (onSendHook) await onSendHook(address, text)
         sent.push({ terminal: address, text })
         const cur = terminals.get(address)
         if (cur) terminals.set(address, { ...cur, turn: cur.turn + 1 })
@@ -271,6 +275,11 @@ function createV3FakeHost(home: string) {
     host,
     terminals,
     sent,
+    setOnSend(
+      fn: ((address: string, text: string) => Promise<void> | void) | null,
+    ) {
+      onSendHook = fn
+    },
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
       const cur = terminals.get(address)!
       terminals.set(address, { ...cur, ...patch })
@@ -513,6 +522,11 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
       'glows777/Vela',
     )
     expect(parseGitRemoteOwnerRepo('not a url')).toBeNull()
+    expect(parseGitRemoteOwnerRepo('./repo')).toBeNull()
+    expect(parseGitRemoteOwnerRepo('../repo')).toBeNull()
+    expect(parseGitRemoteOwnerRepo('acme/..')).toBeNull()
+    expect(parseGitRemoteOwnerRepo('git@github.com:../evil.git')).toBeNull()
+    expect(parseGitRemoteOwnerRepo('https://github.com/acme/..')).toBeNull()
 
     const agentDir = makeTempDir('vela-p135-agent-')
     const home = makeTempDir('vela-p135-home-')
@@ -895,5 +909,115 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
     expect(quietRes.status).toBe('no_output')
     expect(quietRes.silent).toBe(true)
     expect(quietRes.output).toBeUndefined()
+  })
+
+  test('Concurrency regressions: fast routine MCP response during deliverWake + queued P2P ask immediate rejection on grant revocation or send failure', async () => {
+    const agentDir = makeTempDir('vela-conc-agent-')
+    const home = makeTempDir('vela-conc-home-')
+    const harness = createV3FakeHost(home)
+    cleanupFns.push(() => harness.dispose())
+
+    const runtime = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupFns.push(() => runtime.dispose())
+    await runtime.start()
+
+    const alpha = await runtime.createProject({
+      name: 'Conc Alpha',
+      p2pEnabled: true,
+    })
+    const beta = await runtime.createProject({
+      name: 'Conc Beta',
+      p2pEnabled: true,
+    })
+    await runtime.store.grantP2PAlwaysAllow(alpha.slug, beta.slug)
+    const alphaMain = await runtime.launchMain(alpha.slug)
+    const betaMain = await runtime.launchMain(beta.slug)
+    const mcpUrl = runtime.getMcpServerUrl()!
+    const alphaTok = readTokenFromLaunch(alphaMain)!
+    const betaTok = readTokenFromLaunch(betaMain)!
+
+    // 1. Fast MCP `post_message(last_message=true)` arriving DURING `herdr.client.send`
+    //    (before `deliverWake` resolves!) must be captured cleanly without hanging.
+    let firedDuringSend = false
+    harness.setOnSend(async (addr, text) => {
+      if (
+        addr === alphaMain.terminal.address &&
+        text.includes('wake_reason: routine') &&
+        !firedDuringSend
+      ) {
+        firedDuringSend = true
+        const posted = await callMcpTool(mcpUrl, alphaTok, 'post_message', {
+          target: 'channel',
+          content: 'Fast reply before send ack',
+          last_message: true,
+        })
+        expect(posted.isError).toBe(false)
+      }
+    })
+    const routineWake = await runtime.dispatchRoutineWake({
+      projectSlug: alpha.slug,
+      target: 'main',
+      routineId: 'rtn_fast',
+      prompt: 'Check status fast',
+    })
+    const fastOutcome = await routineWake.promise
+    expect(firedDuringSend).toBe(true)
+    expect(fastOutcome.viaMcp).toBe(true)
+    expect(fastOutcome.alreadyPostedToChannel).toBe(true)
+    expect(fastOutcome.output).toBe('Fast reply before send ack')
+    harness.setOnSend(null)
+
+    // 2. Queued P2P `ask` when grant is revoked before drain rejects IMMEDIATELY (not ask_timeout!)
+    // Occupy Beta Main with an open human turn first
+    await runtime.sendChannelMessage(beta.slug, 'Busy turn 1')
+    const revokeStart = Date.now()
+    const revokedAskPromise = callMcpTool(mcpUrl, alphaTok, 'message_ask', {
+      to_project_slug: beta.slug,
+      correlation_id: 'corr-revoked-queued',
+      body: 'Will be revoked while queued',
+      timeout_ms: 10_000,
+    })
+    await Bun.sleep(30)
+    await runtime.store.revokeP2PGrant(alpha.slug, beta.slug)
+    await callMcpTool(mcpUrl, betaTok, 'no_reply_needed', {
+      reason: 'nothing_to_add',
+    })
+    const revokedAskRes = await revokedAskPromise
+    expect(Date.now() - revokeStart).toBeLessThan(2_000)
+    expect(revokedAskRes.isError).toBe(true)
+    expect(revokedAskRes.rawText).toMatch(/revoked|unauthorized/i)
+
+    // 3. Queued P2P `ask` when queued `herdrClient.send` fails rejects IMMEDIATELY (not ask_timeout!)
+    await runtime.store.grantP2PAlwaysAllow(alpha.slug, beta.slug)
+    await runtime.sendChannelMessage(beta.slug, 'Busy turn 2')
+    const failStart = Date.now()
+    const failedAskPromise = callMcpTool(mcpUrl, alphaTok, 'message_ask', {
+      to_project_slug: beta.slug,
+      correlation_id: 'corr-sendfail-queued',
+      body: 'Will fail on queued send',
+      timeout_ms: 10_000,
+    })
+    await Bun.sleep(30)
+    harness.setOnSend((addr) => {
+      if (addr === betaMain.terminal.address) {
+        throw new Error('simulated remote PTY write failure')
+      }
+    })
+    await callMcpTool(mcpUrl, betaTok, 'no_reply_needed', {
+      reason: 'nothing_to_add',
+    })
+    const failedAskRes = await failedAskPromise
+    harness.setOnSend(null)
+    expect(Date.now() - failStart).toBeLessThan(2_000)
+    expect(failedAskRes.isError).toBe(true)
+    expect(failedAskRes.rawText).toMatch(
+      /simulated remote PTY write failure|Failed to deliver queued/i,
+    )
   })
 })

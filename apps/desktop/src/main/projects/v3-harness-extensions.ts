@@ -27,6 +27,7 @@ import type { ProjectMcpTurnCloseEvent } from './mcp-tools.ts'
 import {
   deliverP2PMessageToMain,
   formatP2PDeliveryMessage,
+  ProjectP2PError,
   validateP2PProjectsPair,
 } from './p2p-delivery.ts'
 import type { P2PWakeDeliveryFn } from './p2p-gateway.ts'
@@ -248,7 +249,6 @@ type ActiveRoutineWaiter = {
  */
 export class ProjectRoutineWakeCoordinator {
   private readonly waiters = new Map<string, ActiveRoutineWaiter>()
-  private readonly channelPostedRoutineIds = new Set<string>()
 
   constructor(
     private readonly deps: {
@@ -271,6 +271,7 @@ export class ProjectRoutineWakeCoordinator {
     getWakeId: () => string | null
     getTerminalAddress: () => string | undefined
     getCollectedOutput: () => string
+    wasPostedToChannel: () => boolean
     cancel: () => void
   }> {
     const routineRunId = `rrwake_${this.deps.idGenerator()}`
@@ -321,11 +322,18 @@ export class ProjectRoutineWakeCoordinator {
             ? { engineOverride: params.engineOverride }
             : {}),
           beforeDeliver: async () => !waiter.settled,
+          onDispatchStart: ({ wakeId }) => {
+            waiter.wakeId = wakeId
+          },
+          onBeforeSend: (terminalAddress) => {
+            waiter.terminalAddress = terminalAddress
+          },
           onDispatched: ({ wakeId, terminalAddress }) => {
             waiter.wakeId = wakeId
             if (terminalAddress) waiter.terminalAddress = terminalAddress
           },
           onDeliveryError: (error) => {
+            waiter.wakeId = null
             if (waiter.settled) return
             waiter.settled = true
             this.waiters.delete(routineRunId)
@@ -344,6 +352,7 @@ export class ProjectRoutineWakeCoordinator {
       getWakeId: () => waiter.wakeId,
       getTerminalAddress: () => waiter.terminalAddress,
       getCollectedOutput: () => waiter.postedMessages.join('\n\n').trim(),
+      wasPostedToChannel: () => waiter.postedToChannel,
       cancel,
     }
   }
@@ -395,9 +404,6 @@ export class ProjectRoutineWakeCoordinator {
     if (!waiter) return
     waiter.settled = true
     this.waiters.delete(waiter.routineRunId)
-    if (waiter.postedToChannel) {
-      this.channelPostedRoutineIds.add(waiter.routineId)
-    }
     waiter.resolve({
       output: waiter.postedMessages.join('\n\n').trim(),
       alreadyPostedToChannel: waiter.postedToChannel,
@@ -408,10 +414,6 @@ export class ProjectRoutineWakeCoordinator {
     })
   }
 
-  consumeAlreadyPostedToChannel(routineId: string): boolean {
-    return this.channelPostedRoutineIds.delete(routineId)
-  }
-
   dispose(): void {
     for (const waiter of [...this.waiters.values()]) {
       if (waiter.settled) continue
@@ -419,7 +421,6 @@ export class ProjectRoutineWakeCoordinator {
       waiter.reject(new Error('ProjectV3Harness disposed during routine run.'))
     }
     this.waiters.clear()
-    this.channelPostedRoutineIds.clear()
   }
 }
 
@@ -463,20 +464,22 @@ export function createSerializedP2PWakeDeliverer(ctx: {
         timestamp: deps.now(),
         content: formattedBody,
         beforeDeliver: async () => {
-          if (deps.isDisposed()) return false
-          try {
-            await validateP2PProjectsPair(
-              deps.store,
-              deps.input.fromProject.slug,
-              deps.input.toProject.slug,
+          if (deps.isDisposed()) {
+            throw new ProjectP2PError(
+              'disposed',
+              'ProjectP2PGateway is disposed.',
+              { correlationId: deps.input.correlationId },
             )
-            if (deps.assertCanStillDeliverWhenQueued) {
-              await deps.assertCanStillDeliverWhenQueued()
-            }
-            return true
-          } catch {
-            return false
           }
+          await validateP2PProjectsPair(
+            deps.store,
+            deps.input.fromProject.slug,
+            deps.input.toProject.slug,
+          )
+          if (deps.assertCanStillDeliverWhenQueued) {
+            await deps.assertCanStillDeliverWhenQueued()
+          }
+          return true
         },
         onBeforeSend: (terminalAddress) => {
           deps.onSendDispatch?.({
@@ -488,6 +491,17 @@ export function createSerializedP2PWakeDeliverer(ctx: {
         },
         onSendFailed: () => {
           deps.onSendAttemptFailed?.()
+        },
+        onDeliveryError: (error) => {
+          const p2pErr =
+            error instanceof ProjectP2PError
+              ? error
+              : new ProjectP2PError(
+                  'delivery_failed',
+                  `Failed to deliver queued cross-project message from "${deps.input.fromProject.slug}" to "${deps.input.toProject.slug}": ${error.message}`,
+                  { correlationId: deps.input.correlationId },
+                )
+          deps.onQueuedDeliveryFailed?.(p2pErr)
         },
       },
       async (packet): Promise<P2PDeliveryReceipt> => {

@@ -76,7 +76,6 @@ export type MaterializedProjectSessionBundle = {
   readonly engine: ProjectEngineId
   readonly role: ProjectRole
   readonly remote?: boolean
-  readonly useInlineRolePrompt?: boolean
   readonly sessionsRoot: string
   readonly sessionDir: string
   readonly rolePromptFile: string
@@ -86,7 +85,6 @@ export type MaterializedProjectSessionBundle = {
   readonly mcpUrl: string
   readonly mcpConfigFile?: string
   readonly claudeMcpConfigFile?: string
-  readonly claudeInlineMcpConfig?: string
   readonly claudeSettingsFile?: string
   readonly agyPluginDir?: string
   readonly mcpExtensionFile?: string
@@ -585,17 +583,10 @@ export function buildProjectSessionBundleCliFlags(
   const flags: string[] = []
   let needsClaudeOptionTerminator = false
   if (engine === 'claude') {
-    if (sessionBundle.useInlineRolePrompt) {
-      if (sessionBundle.rolePromptText.includes('\0')) {
-        throw new Error('Invalid Claude inline role prompt: NUL byte rejected.')
-      }
-      flags.push('--append-system-prompt', sessionBundle.rolePromptText)
-    } else {
-      flags.push(
-        '--append-system-prompt-file',
-        assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile'),
-      )
-    }
+    flags.push(
+      '--append-system-prompt-file',
+      assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile'),
+    )
     if (sessionBundle.claudeSettingsFile) {
       flags.push(
         '--settings',
@@ -605,10 +596,14 @@ export function buildProjectSessionBundleCliFlags(
         ),
       )
     }
-    const mcpArg =
-      sessionBundle.claudeInlineMcpConfig ?? sessionBundle.claudeMcpConfigFile
-    if (mcpArg) {
-      flags.push('--mcp-config', assertSafeBundleCliArg(mcpArg, 'claudeMcp'))
+    if (sessionBundle.claudeMcpConfigFile) {
+      flags.push(
+        '--mcp-config',
+        assertSafeBundleCliArg(
+          sessionBundle.claudeMcpConfigFile,
+          'claudeMcpConfigFile',
+        ),
+      )
       needsClaudeOptionTerminator = true
     }
   } else if (engine === 'codex') {
@@ -631,10 +626,10 @@ export function buildProjectSessionBundleCliFlags(
     )
   } else if (engine === 'pi' || engine === 'vela') {
     if (!sessionBundle.promptOverlayBlocked) {
-      const promptArg = sessionBundle.useInlineRolePrompt
-        ? sessionBundle.rolePromptText
-        : assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile')
-      flags.push('--append-system-prompt', promptArg)
+      flags.push(
+        '--append-system-prompt',
+        assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile'),
+      )
     }
     if (sessionBundle.mcpExtensionFile) {
       flags.push(
@@ -661,8 +656,6 @@ function stripExistingBundleFlags(
     if (engine === 'claude') {
       if (
         (tok === '--append-system-prompt-file' ||
-          (sessionBundle.useInlineRolePrompt &&
-            tok === '--append-system-prompt') ||
           tok === '--settings' ||
           tok === '--mcp-config') &&
         next !== undefined
@@ -672,8 +665,6 @@ function stripExistingBundleFlags(
       }
       if (
         tok.startsWith('--append-system-prompt-file=') ||
-        (sessionBundle.useInlineRolePrompt &&
-          tok.startsWith('--append-system-prompt=')) ||
         tok.startsWith('--settings=') ||
         tok.startsWith('--mcp-config=')
       ) {

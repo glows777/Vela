@@ -26,6 +26,18 @@ function okResult(payload: unknown): McpToolCallResult {
   }
 }
 
+function isValidOwnerRepoSlug(candidate: string): boolean {
+  if (!GITHUB_REPO_RE.test(candidate)) return false
+  const [owner, repo] = candidate.split('/')
+  return (
+    Boolean(owner && repo) &&
+    owner !== '.' &&
+    owner !== '..' &&
+    repo !== '.' &&
+    repo !== '..'
+  )
+}
+
 /**
  * Extracts a GitHub `"owner/repo"` slug from common HTTPS, SSH, or `ssh://`
  * Git remote URLs (stripping trailing `.git` and slashes).
@@ -33,13 +45,13 @@ function okResult(payload: unknown): McpToolCallResult {
 export function parseGitRemoteOwnerRepo(rawUrl: string): string | null {
   const trimmed = rawUrl.trim()
   if (!trimmed) return null
-  if (GITHUB_REPO_RE.test(trimmed)) return trimmed
+  if (isValidOwnerRepoSlug(trimmed)) return trimmed
 
   // SCP-style SSH: git@github.com:owner/repo(.git)
   const scpMatch = /^[^@\s]+@[^:\s/]+:([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(
     trimmed,
   )
-  if (scpMatch?.[1] && GITHUB_REPO_RE.test(scpMatch[1])) {
+  if (scpMatch?.[1] && isValidOwnerRepoSlug(scpMatch[1])) {
     return scpMatch[1]
   }
 
@@ -53,7 +65,7 @@ export function parseGitRemoteOwnerRepo(rawUrl: string): string | null {
       .filter(Boolean)
     if (segs.length === 2) {
       const candidate = `${segs[0]}/${segs[1]}`
-      if (GITHUB_REPO_RE.test(candidate)) return candidate
+      if (isValidOwnerRepoSlug(candidate)) return candidate
     }
   } catch {
     // Not a standard URL; fall through to null.
@@ -77,7 +89,7 @@ export async function resolveProjectPrRepo(params: {
   ) => Promise<string | null>
 }): Promise<string> {
   const trimmed = params.repoOrId.trim()
-  if (GITHUB_REPO_RE.test(trimmed)) return trimmed
+  if (isValidOwnerRepoSlug(trimmed)) return trimmed
 
   const project = await params.store.getProject(params.projectSlug)
   const matched = project?.repos.find((r) => r.id === trimmed)
@@ -124,7 +136,7 @@ export async function resolveProjectPrRepo(params: {
   const fromRemote = remoteUrl ? parseGitRemoteOwnerRepo(remoteUrl) : null
   if (fromRemote) return fromRemote
 
-  if (matched.label && GITHUB_REPO_RE.test(matched.label.trim())) {
+  if (matched.label && isValidOwnerRepoSlug(matched.label.trim())) {
     return matched.label.trim()
   }
 

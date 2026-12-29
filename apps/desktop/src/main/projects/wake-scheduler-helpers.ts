@@ -92,6 +92,7 @@ export type QueuedWakeItem = {
   routineRunId?: string
   engineOverride?: Partial<ProjectEngineTarget>
   beforeDeliver?: () => Promise<boolean>
+  onDispatchStart?: (info: { wakeId: string }) => void
   onBeforeSend?: (terminalAddress: string) => void
   onSendFailed?: () => void
   onDispatched?: (info: { wakeId: string; terminalAddress?: string }) => void
