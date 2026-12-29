@@ -30,6 +30,7 @@ const EMPTY_ITEMS: readonly HerdrArchivedChat[] = []
 
 let rawItems: HerdrArchivedChat[] = []
 let pendingRemovedIds = new Set<string>()
+let pendingRemovedSnapshots = new Map<string, HerdrArchivedChat>()
 let committedRemovedAtSeq = new Map<string, number>()
 let mutationSeq = 0
 let inFlight: Promise<readonly HerdrArchivedChat[]> | null = null
@@ -150,8 +151,9 @@ export function refreshArchivedChats(options?: {
 }
 
 /**
- * Optimistically removes an item from the cached merged list while `Hide`/`Forget`
- * or `Reopen` is in flight, returning `commit()` and `rollback()` handles.
+ * Optimistically removes an item from list views while `Hide`/`Forget` or
+ * `Cmd+K` `Reopen` is in flight, keeping it resolvable for the active preview
+ * until `commit()` completes (or restoring it to lists on `rollback()`).
  */
 export function optimisticallyRemoveArchivedChat(archiveId: string): {
   commit: () => void
@@ -159,6 +161,10 @@ export function optimisticallyRemoveArchivedChat(archiveId: string): {
 } {
   let settled = false
   mutationSeq += 1
+  const snapshotCopy =
+    rawItems.find((item) => item.id === archiveId) ??
+    getHerdrSnapshot().archivedChats?.find((item) => item.id === archiveId)
+  if (snapshotCopy) pendingRemovedSnapshots.set(archiveId, snapshotCopy)
   pendingRemovedIds.add(archiveId)
   updateState({ items: computeVisibleItems() })
 
@@ -166,19 +172,29 @@ export function optimisticallyRemoveArchivedChat(archiveId: string): {
     commit() {
       if (settled) return
       settled = true
-      mutationSeq += 1
-      committedRemovedAtSeq.set(archiveId, mutationSeq)
-      pendingRemovedIds.delete(archiveId)
-      rawItems = rawItems.filter((item) => item.id !== archiveId)
-      updateState({ items: computeVisibleItems() })
+      commitArchivedChatRemoved(archiveId)
     },
     rollback() {
       if (settled) return
       settled = true
       pendingRemovedIds.delete(archiveId)
+      pendingRemovedSnapshots.delete(archiveId)
       updateState({ items: computeVisibleItems() })
     },
   }
+}
+
+/**
+ * Commits removal of an archived/past item after an RPC succeeds (used when
+ * the caller keeps the row visible with a loading spinner while in flight).
+ */
+export function commitArchivedChatRemoved(archiveId: string): void {
+  mutationSeq += 1
+  committedRemovedAtSeq.set(archiveId, mutationSeq)
+  pendingRemovedIds.delete(archiveId)
+  pendingRemovedSnapshots.delete(archiveId)
+  rawItems = rawItems.filter((item) => item.id !== archiveId)
+  updateState({ items: computeVisibleItems() })
 }
 
 function findArchivedChatIn(
@@ -186,12 +202,21 @@ function findArchivedChatIn(
   snapshot: HerdrSnapshot | undefined,
   cachedItems: readonly HerdrArchivedChat[],
 ): HerdrArchivedChat | undefined {
-  if (!archiveId || pendingRemovedIds.has(archiveId)) return undefined
+  if (!archiveId) return undefined
   const live = (snapshot ?? getHerdrSnapshot()).archivedChats?.find(
     (chat) => chat.id === archiveId,
   )
   if (live) return live
-  return cachedItems.find((chat) => chat.id === archiveId)
+  const visible = cachedItems.find((chat) => chat.id === archiveId)
+  if (visible) return visible
+  // Keep in-flight pending removals resolvable for the active preview until commit().
+  if (pendingRemovedIds.has(archiveId)) {
+    return (
+      rawItems.find((chat) => chat.id === archiveId) ??
+      pendingRemovedSnapshots.get(archiveId)
+    )
+  }
+  return undefined
 }
 
 /**
@@ -206,9 +231,41 @@ export function findCachedArchivedChat(
 }
 
 /**
+ * Pure cold-start resolution predicate for `archived-agent` views: holds while
+ * `HerdrStore` is initializing or `HerdrClient` is completing its initial Unix
+ * socket handshake (`connection === 'disconnected' && !error`), while letting
+ * genuine offline/unavailable/errored states attempt one lookup and settle.
+ */
+export function evaluateArchivedChatResolution(args: {
+  archiveId: string | null
+  herdrReady: boolean
+  herdrSnapshot: HerdrSnapshot | undefined
+  chat: HerdrArchivedChat | undefined
+  attemptedArchiveId: string | null
+}): {
+  needsColdLookup: boolean
+  resolving: boolean
+} {
+  const { archiveId, herdrReady, herdrSnapshot, chat, attemptedArchiveId } =
+    args
+  if (!archiveId || chat) {
+    return { needsColdLookup: false, resolving: false }
+  }
+  const herdrConnecting = Boolean(
+    herdrSnapshot?.connection === 'disconnected' && !herdrSnapshot.error,
+  )
+  const needsColdLookup = Boolean(
+    herdrReady && !herdrConnecting && attemptedArchiveId !== archiveId,
+  )
+  const resolving = Boolean(!herdrReady || herdrConnecting || needsColdLookup)
+  return { needsColdLookup, resolving }
+}
+
+/**
  * Resolves `archived-agent` route targets across live manual archives and the
- * cached merged list, attempting one async `listArchivedChats()` lookup on cold
- * navigation before letting `App` fall back to `home`.
+ * cached merged list, holding while Herdr connects and attempting one async
+ * `listArchivedChats()` lookup on cold navigation before letting `App` fall
+ * back to `home`.
  */
 function useResolvedArchivedChat(
   archiveId: string | null,
@@ -230,13 +287,13 @@ function useResolvedArchivedChat(
   const chat = archiveId
     ? findArchivedChatIn(archiveId, herdrSnapshot, cache.items)
     : undefined
-  const needsColdLookup = Boolean(
-    archiveId &&
-      herdrReady &&
-      !chat &&
-      !pendingRemovedIds.has(archiveId) &&
-      attemptedArchiveId !== archiveId,
-  )
+  const { needsColdLookup, resolving } = evaluateArchivedChatResolution({
+    archiveId,
+    herdrReady,
+    herdrSnapshot,
+    chat,
+    attemptedArchiveId,
+  })
 
   useEffect(() => {
     if (!archiveId || !needsColdLookup) return
@@ -248,13 +305,6 @@ function useResolvedArchivedChat(
       cancelled = true
     }
   }, [archiveId, needsColdLookup])
-
-  const resolving = Boolean(
-    archiveId &&
-      !chat &&
-      !pendingRemovedIds.has(archiveId) &&
-      (!herdrReady || needsColdLookup),
-  )
 
   return { chat, resolving }
 }
@@ -380,6 +430,7 @@ export function useAppArchivedChats({
 export function resetArchivedChatsCacheForTest(): void {
   rawItems = []
   pendingRemovedIds = new Set()
+  pendingRemovedSnapshots = new Map()
   committedRemovedAtSeq = new Map()
   mutationSeq = 0
   inFlight = null

@@ -7,7 +7,10 @@ import {
   type HerdrArchivedChat,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
-import type { SupportedLocale } from '../../shared/i18n/index.ts'
+import {
+  createTranslator,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { formatHerdrCwd, pathBasename } from './view-helpers.ts'
 
@@ -77,19 +80,15 @@ export function buildPastArchivedSearchText(
   chat: HerdrArchivedChat,
   locale: SupportedLocale = 'en',
 ): string {
+  const t = createTranslator(locale)
   const normalizedEngine = normalizeArchivedEngine(chat.engine)
   const shortEngine = pastArchivedEngineShortLabel(chat.engine)
   const workspace = workspaceLabelForArchivedChat(chat)
   const formattedCwd = formatHerdrCwd(chat.cwd)
-  const hostTokens =
-    chat.machine ?? (locale === 'en' ? 'local' : 'local 本地 本机')
+  const hostTokens = chat.machine ?? t('herdr.past.searchLocalKeywords')
   const sourceTokens = isPastSessionChat(chat)
-    ? locale === 'en'
-      ? 'past cli external history'
-      : 'past cli external history 历史 外部'
-    : locale === 'en'
-      ? 'archived'
-      : 'archived 归档 已归档'
+    ? t('herdr.past.searchPastKeywords')
+    : t('herdr.past.searchArchivedKeywords')
 
   return [
     chat.title,

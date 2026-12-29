@@ -32,7 +32,11 @@ import {
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
-import { isStaleOutsidePointer, useDialogPresence } from '../ui/dialog.tsx'
+import {
+  buildSearchDialogContentHandlers,
+  isImeComposingKeyEvent,
+  useDialogPresence,
+} from '../ui/dialog.tsx'
 import { useListboxHighlight } from '../ui/listbox-highlight.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
@@ -299,7 +303,7 @@ export function CommandPalette({
     kind: 'dialog',
     active: open,
     blocksAppShortcuts: true,
-    canDismiss: () => !composingRef.current,
+    canDismiss: (event) => !isImeComposingKeyEvent(event, composingRef.current),
     onDismiss: close,
   })
 
@@ -331,11 +335,7 @@ export function CommandPalette({
   }
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (
-      composingRef.current ||
-      event.nativeEvent.isComposing ||
-      event.key === 'Process'
-    ) {
+    if (isImeComposingKeyEvent(event, composingRef.current)) {
       return
     }
     if (
@@ -396,22 +396,12 @@ export function CommandPalette({
             data-overlay-layer="dialog"
             className={cn('vela-palette-content', styles.palette)}
             forceMount
-            onOpenAutoFocus={(event) => {
-              event.preventDefault()
-              inputRef.current?.focus()
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault()
-              restorePreviousFocus()
-            }}
-            onPointerDownOutside={(event) => {
-              if (isStaleOutsidePointer(event, openedAtRef.current)) {
-                event.preventDefault()
-              }
-            }}
-            onEscapeKeyDown={(event) => {
-              if (composingRef.current) event.preventDefault()
-            }}
+            {...buildSearchDialogContentHandlers({
+              inputRef,
+              openedAtRef,
+              composingRef,
+              onCloseAutoFocus: restorePreviousFocus,
+            })}
             onKeyDown={handleKeyDown}
           >
             <DialogPrimitive.Title className={styles.srOnly}>

@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Page } from 'playwright'
 import {
+  commitArchivedChatRemoved,
+  evaluateArchivedChatResolution,
   findCachedArchivedChat,
   getArchivedChatsCacheSnapshot,
   optimisticallyRemoveArchivedChat,
@@ -241,9 +243,10 @@ describe('Slice 2 Past & Archived static guardrails and pure model', () => {
     expect(findCachedArchivedChat(c1.id)).toBeUndefined()
     expect(findCachedArchivedChat(c2.id)?.id).toBe(c2.id)
 
-    // Optimistic rollback restores c2 cleanly.
+    // Optimistic removal hides from list views while keeping active preview resolvable until commit/rollback.
     const rollbackHandle = optimisticallyRemoveArchivedChat(c2.id)
     expect(getArchivedChatsCacheSnapshot().items).toHaveLength(0)
+    expect(findCachedArchivedChat(c2.id)?.id).toBe(c2.id)
     rollbackHandle.rollback()
     expect(getArchivedChatsCacheSnapshot().items.map((i) => i.id)).toEqual([
       c2.id,
@@ -254,6 +257,105 @@ describe('Slice 2 Past & Archived static guardrails and pure model', () => {
     const afterErr = getArchivedChatsCacheSnapshot()
     expect(afterErr.error).toBe('SSH timeout')
     expect(afterErr.items.map((i) => i.id)).toEqual([c2.id])
+
+    // commitArchivedChatRemoved drops the item from both list and preview resolution.
+    commitArchivedChatRemoved(c2.id)
+    expect(getArchivedChatsCacheSnapshot().items).toHaveLength(0)
+    expect(findCachedArchivedChat(c2.id)).toBeUndefined()
+  })
+
+  test('evaluateArchivedChatResolution holds during initial Herdr handshake and settles cleanly on unavailable or error', () => {
+    const baseSnap: HerdrSnapshot = {
+      connection: 'disconnected',
+      socketPath: null,
+      version: null,
+      coreName: null,
+      features: [],
+      terminals: [],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    const archiveId = 'past:claude:111111111111111111111111'
+
+    // 1. Before HerdrStore ready: hold without querying yet.
+    expect(
+      evaluateArchivedChatResolution({
+        archiveId,
+        herdrReady: false,
+        herdrSnapshot: baseSnap,
+        chat: undefined,
+        attemptedArchiveId: null,
+      }),
+    ).toEqual({ needsColdLookup: false, resolving: true })
+
+    // 2. Initial Unix socket handshake (`disconnected` with no error): defer cold lookup and hold.
+    expect(
+      evaluateArchivedChatResolution({
+        archiveId,
+        herdrReady: true,
+        herdrSnapshot: baseSnap,
+        chat: undefined,
+        attemptedArchiveId: null,
+      }),
+    ).toEqual({ needsColdLookup: false, resolving: true })
+
+    // 3. Connected without cached chat: perform one cold lookup and hold until it settles.
+    expect(
+      evaluateArchivedChatResolution({
+        archiveId,
+        herdrReady: true,
+        herdrSnapshot: { ...baseSnap, connection: 'connected' },
+        chat: undefined,
+        attemptedArchiveId: null,
+      }),
+    ).toEqual({ needsColdLookup: true, resolving: true })
+
+    // 4. After lookup fails to find the ID: stop resolving so App falls back to Home.
+    expect(
+      evaluateArchivedChatResolution({
+        archiveId,
+        herdrReady: true,
+        herdrSnapshot: { ...baseSnap, connection: 'connected' },
+        chat: undefined,
+        attemptedArchiveId: archiveId,
+      }),
+    ).toEqual({ needsColdLookup: false, resolving: false })
+
+    // 5. Genuine offline (`unavailable`) or errored `disconnected`: do NOT hang; attempt lookup & settle.
+    expect(
+      evaluateArchivedChatResolution({
+        archiveId,
+        herdrReady: true,
+        herdrSnapshot: { ...baseSnap, connection: 'unavailable' },
+        chat: undefined,
+        attemptedArchiveId: null,
+      }),
+    ).toEqual({ needsColdLookup: true, resolving: true })
+    expect(
+      evaluateArchivedChatResolution({
+        archiveId,
+        herdrReady: true,
+        herdrSnapshot: { ...baseSnap, connection: 'unavailable' },
+        chat: undefined,
+        attemptedArchiveId: archiveId,
+      }),
+    ).toEqual({ needsColdLookup: false, resolving: false })
+    expect(
+      evaluateArchivedChatResolution({
+        archiveId,
+        herdrReady: true,
+        herdrSnapshot: {
+          ...baseSnap,
+          connection: 'disconnected',
+          error: 'Socket ECONNREFUSED',
+        },
+        chat: undefined,
+        attemptedArchiveId: archiveId,
+      }),
+    ).toEqual({ needsColdLookup: false, resolving: false })
   })
 })
 
@@ -265,6 +367,10 @@ type PastArchivedUiHarness = {
   emitSnapshot: (next: HerdrSnapshot) => void
   setPastItems: (next: HerdrArchivedChat[]) => void
   setNextListError: (message: string | null) => void
+  setNextReopenBehavior: (
+    behavior: { error?: string; delayMs?: number } | null,
+  ) => void
+  setNextForgetError: (message: string | null) => void
 }
 
 declare global {
@@ -452,6 +558,8 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
       let liveSnap = structuredClone(snapshotArg)
       let allArchived = structuredClone(allArchivedArg)
       let nextListError: string | null = null
+      let nextReopenBehavior: { error?: string; delayMs?: number } | null = null
+      let nextForgetError: string | null = null
       const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
       const forgetCalls: string[] = []
       const reopenCalls: string[] = []
@@ -471,6 +579,12 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
         },
         setNextListError: (message) => {
           nextListError = message
+        },
+        setNextReopenBehavior: (behavior) => {
+          nextReopenBehavior = behavior
+        },
+        setNextForgetError: (message) => {
+          nextForgetError = message
         },
       }
 
@@ -611,6 +725,14 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
           structuredClone(transcriptsArg[archiveId]!),
         reopenArchivedChat: async (archiveId: string) => {
           reopenCalls.push(archiveId)
+          const behavior = nextReopenBehavior
+          nextReopenBehavior = null
+          if (behavior?.delayMs) {
+            await new Promise((r) => setTimeout(r, behavior.delayMs))
+          }
+          if (behavior?.error) {
+            throw new Error(behavior.error)
+          }
           const chat = allArchived.find((c) => c.id === archiveId)
           if (!chat) return { resumed: false as const, reason: 'not_found' }
           const resumedAddr = `resumed-${reopenCalls.length}`
@@ -646,6 +768,11 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
         },
         forgetArchivedChat: async (archiveId: string) => {
           forgetCalls.push(archiveId)
+          if (nextForgetError) {
+            const err = nextForgetError
+            nextForgetError = null
+            throw new Error(err)
+          }
           allArchived = allArchived.filter((c) => c.id !== archiveId)
           liveSnap = {
             ...liveSnap,
@@ -843,6 +970,23 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   expect(await dialog.locator('[data-past-archived-item]').count()).toBe(1)
 
   // First Escape clears query without closing dialog!
+  // CJK IME keyCode 229 on Enter & Escape must NOT activate rows, clear query, or close dialog.
+  await searchInput.evaluate((el) => {
+    const mk = (key: string) => {
+      const ev = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(ev, 'keyCode', { value: 229 })
+      el.dispatchEvent(ev)
+    }
+    mk('Enter')
+    mk('Escape')
+  })
+  expect(await searchInput.inputValue()).toBe('CUDA gpu-box')
+  expect(await dialog.isVisible()).toBe(true)
+
   await searchInput.press('Escape')
   expect(await searchInput.inputValue()).toBe('')
   expect(await dialog.isVisible()).toBe(true)
@@ -900,7 +1044,72 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   await page.waitForTimeout(150)
   expect(await preview.isVisible()).toBe(true)
 
-  // 5. Open dialog while preview is active -> Hide a `past:` item non-destructively (pastVela).
+  // Blocking Fix #1 regression: Preview Reopen & Hide failures must keep HerdrArchivedPreview mounted and render inline alert + rollback!
+  await page.evaluate(() => {
+    window.__pastArchivedUiTest?.setNextReopenBehavior({
+      delayMs: 60,
+      error: 'SSH remote unreachable',
+    })
+  })
+  await preview.locator('[data-archived-preview-action="reopen"]').click()
+  const previewAlert = preview.getByRole('alert')
+  await previewAlert.waitFor({ state: 'visible' })
+  expect(await previewAlert.textContent()).toContain('SSH remote unreachable')
+  expect(await preview.isVisible()).toBe(true)
+
+  await page.evaluate(() => {
+    window.__pastArchivedUiTest?.setNextForgetError('Disk locked')
+  })
+  await hidePreviewBtn.click()
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector(
+          `[data-herdr-archived-preview="${CSS.escape('past:claude:111111111111111111111111')}"] [role="alert"]`,
+        )
+        ?.textContent?.includes('Disk locked') ?? false,
+  )
+  expect(await preview.isVisible()).toBe(true)
+
+  // Blocking Fix #1 regression: Cmd+K Shift+Enter Reopen on the CURRENTLY previewed session (with delayed RPC) must NOT bounce Home or drop navigation!
+  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await page.evaluate(() => {
+    window.__pastArchivedUiTest?.setNextReopenBehavior({ delayMs: 120 })
+  })
+  await page.keyboard.press(`${modKey}+k`)
+  const paletteInput = page.getByRole('combobox', {
+    name: 'Command palette search',
+  })
+  await paletteInput.waitFor({ state: 'visible' })
+  await paletteInput.fill('External Claude auth')
+  await page
+    .getByRole('option', { name: /External Claude auth refactor/ })
+    .waitFor({ state: 'visible' })
+  // CJK IME keyCode 229 on Enter & Escape inside CommandPalette must not fire action or close palette!
+  await paletteInput.evaluate((el) => {
+    const mk = (key: string) => {
+      const ev = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(ev, 'keyCode', { value: 229 })
+      el.dispatchEvent(ev)
+    }
+    mk('Enter')
+    mk('Escape')
+  })
+  expect(await paletteInput.isVisible()).toBe(true)
+  await paletteInput.press('Shift+Enter')
+  // Wait for delayed reopen -> navigates straight into the resumed live terminal!
+  await page
+    .locator('[data-herdr-row="resumed-2"] [aria-current="page"]')
+    .waitFor({ state: 'visible' })
+  await page
+    .getByText('Live resumed terminal resumed-2')
+    .waitFor({ state: 'visible' })
+
+  // 5. Open dialog -> Hide a `past:` item non-destructively (pastVela).
   await toggle.click()
   await dialog.waitFor({ state: 'visible' })
   const velaRow = dialog.locator(`[data-past-archived-item="${pastVela.id}"]`)
@@ -911,18 +1120,14 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   await velaRow.waitFor({ state: 'detached' })
   expect(
     await page.evaluate(() => window.__pastArchivedUiTest?.forgetCalls),
-  ).toEqual([pastVela.id])
+  ).toEqual([pastClaude.id, pastVela.id])
 
   // Close dialog via Close button.
   await dialog.locator('[data-past-archived-close="true"]').click()
   await dialog.waitFor({ state: 'hidden' })
 
   // 6. Cmd+K integration: Open Past & Archived command + Past & Archived group Enter preview & Shift+Enter Reopen!
-  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
   await page.keyboard.press(`${modKey}+k`)
-  const paletteInput = page.getByRole('combobox', {
-    name: 'Command palette search',
-  })
   await paletteInput.waitFor({ state: 'visible' })
 
   // Search for "Open Past & Archived" command and open the dialog directly from Cmd+K.
@@ -936,7 +1141,10 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'hidden' })
 
-  // Reopen Cmd+K -> search for Remote Codex CUDA profiler -> Enter opens read-only preview (0 reopen calls!).
+  // Reopen Cmd+K -> search for Remote Codex CUDA profiler -> Enter opens read-only preview (no extra reopen calls!).
+  const reopensBeforePreview = await page.evaluate(
+    () => window.__pastArchivedUiTest?.reopenCalls.length ?? 0,
+  )
   await page.keyboard.press(`${modKey}+k`)
   await paletteInput.waitFor({ state: 'visible' })
   await paletteInput.fill('CUDA profiler')
@@ -954,7 +1162,7 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
     .waitFor({ state: 'visible' })
   expect(
     await page.evaluate(() => window.__pastArchivedUiTest?.reopenCalls.length),
-  ).toBe(0)
+  ).toBe(reopensBeforePreview)
 
   // Reopen Cmd+K -> search for Agy Mono palette audit -> Shift+Enter triggers direct Reopen!
   await page.keyboard.press(`${modKey}+k`)
@@ -966,19 +1174,18 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   await paletteInput.press('Shift+Enter')
 
   await page.waitForFunction(
-    () => (window.__pastArchivedUiTest?.reopenCalls.length ?? 0) === 1,
+    (expected) =>
+      (window.__pastArchivedUiTest?.reopenCalls.length ?? 0) === expected,
+    reopensBeforePreview + 1,
   )
-  expect(
-    await page.evaluate(() => window.__pastArchivedUiTest?.reopenCalls),
-  ).toEqual([pastAgy.id])
   if (pageErrors.length > 0) {
     throw new Error(`Renderer pageerror: ${pageErrors.join(' | ')}`)
   }
   await page
-    .locator('[data-herdr-row="resumed-1"] [aria-current="page"]')
+    .locator('[data-herdr-row="resumed-3"] [aria-current="page"]')
     .waitFor({ state: 'visible' })
   await page
-    .getByText('Live resumed terminal resumed-1')
+    .getByText('Live resumed terminal resumed-3')
     .waitFor({ state: 'visible' })
 
   // 7. Back navigation (Cmd+[ / Alt+Left) returns cleanly to the previously previewed `past:` session!
@@ -996,7 +1203,7 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   }, process.platform === 'darwin')
   await codexPreview.waitFor({ state: 'visible' })
 
-  // 8. Refresh error surfaces inline error + Retry recovers cleanly, then Reopen directly from dialog.
+  // 8. Refresh error surfaces inline error + Retry recovers cleanly, then Reopen keeps row visible with loading spinner before switching!
   await page.evaluate(() => {
     window.__pastArchivedUiTest?.setNextListError(
       'Temporary remote SSH timeout',
@@ -1012,20 +1219,23 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   await inlineError.getByRole('button', { name: 'Retry' }).click()
   await inlineError.waitFor({ state: 'hidden' })
 
+  await page.evaluate(() => {
+    window.__pastArchivedUiTest?.setNextReopenBehavior({ delayMs: 180 })
+  })
   const codexRow = dialog.locator(
     `[data-past-archived-item="${pastCodexRemote.id}"]`,
   )
   await codexRow.hover()
   await codexRow.locator('[data-past-archived-action="reopen"]').click()
+  // Row stays visible with StatusMark loading spinner while Reopen is in flight!
+  await codexRow
+    .locator(
+      '[data-past-archived-action="reopen"] [data-status-mark="loading"]',
+    )
+    .waitFor({ state: 'visible' })
   await dialog.waitFor({ state: 'hidden' })
-  await page.waitForFunction(
-    () => (window.__pastArchivedUiTest?.reopenCalls.length ?? 0) === 2,
-  )
-  expect(
-    await page.evaluate(() => window.__pastArchivedUiTest?.reopenCalls),
-  ).toEqual([pastAgy.id, pastCodexRemote.id])
   await page
-    .locator('[data-herdr-row="resumed-2"] [aria-current="page"]')
+    .locator('[data-herdr-row="resumed-4"] [aria-current="page"]')
     .waitFor({ state: 'visible' })
 
   expect(pageErrors).toEqual([])

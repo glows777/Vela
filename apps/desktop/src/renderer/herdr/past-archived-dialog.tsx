@@ -23,12 +23,14 @@ import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import {
-  isStaleOutsidePointer,
-  useRetainedDialogPresence,
+  buildSearchDialogContentHandlers,
+  isImeComposingKeyEvent,
+  useDialogPresence,
 } from '../ui/dialog.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import {
+  commitArchivedChatRemoved,
   optimisticallyRemoveArchivedChat,
   refreshArchivedChats,
   selectMergedArchivedChats,
@@ -61,6 +63,8 @@ export function PastArchivedDialog({
   const composingRef = useRef(false)
   const openedAtRef = useRef(0)
   const wasOpenRef = useRef(false)
+  const mountedRef = useRef(true)
+  const openSessionRef = useRef(0)
 
   const [query, setQuery] = useState('')
   const queryRef = useRef('')
@@ -76,13 +80,21 @@ export function PastArchivedDialog({
   const [nowMs, setNowMs] = useState(Date.now)
 
   const cache = useArchivedChatsCache()
-  const { present, contentRef } = useRetainedDialogPresence(
-    open ? true : null,
-    125,
-  )
+  const { present, contentRef } = useDialogPresence(open, 125)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      openSessionRef.current += 1
+    }
+  }, [])
 
   if (open && !wasOpenRef.current) {
     openedAtRef.current = performance.now()
+    openSessionRef.current += 1
+  } else if (!open && wasOpenRef.current) {
+    openSessionRef.current += 1
   }
   wasOpenRef.current = open
 
@@ -176,7 +188,9 @@ export function PastArchivedDialog({
     active: open,
     blocksAppShortcuts: true,
     canDismiss: (event) => {
-      if (composingRef.current) return false
+      if (isImeComposingKeyEvent(event, composingRef.current)) {
+        return false
+      }
       if (queryRef.current.length > 0) {
         event.preventDefault()
         event.stopPropagation()
@@ -201,24 +215,28 @@ export function PastArchivedDialog({
     async (chat: HerdrArchivedChat) => {
       const bridge = getHerdrBridge()
       if (!bridge?.reopenArchivedChat || !chat.canReopen || busyId) return
+      const session = openSessionRef.current
       setBusyId(chat.id)
       setActionError(null)
-      const optimistic = optimisticallyRemoveArchivedChat(chat.id)
       try {
         const result = await bridge.reopenArchivedChat(chat.id)
+        const stillCurrent =
+          mountedRef.current && openSessionRef.current === session
         if (result.resumed) {
-          optimistic.commit()
-          onOpenChange(false)
-          onReopened(result.terminal, result.reused)
-        } else {
-          optimistic.rollback()
+          commitArchivedChatRemoved(chat.id)
+          if (stillCurrent) {
+            onOpenChange(false)
+            onReopened(result.terminal, result.reused)
+          }
+        } else if (stillCurrent) {
           setActionError(t('herdr.archive.reopenFailed'))
         }
       } catch (cause) {
-        optimistic.rollback()
-        setActionError(errorMessage(cause))
+        if (mountedRef.current && openSessionRef.current === session) {
+          setActionError(errorMessage(cause))
+        }
       } finally {
-        setBusyId(null)
+        if (mountedRef.current) setBusyId(null)
       }
     },
     [busyId, onOpenChange, onReopened, t],
@@ -228,6 +246,7 @@ export function PastArchivedDialog({
     async (chat: HerdrArchivedChat) => {
       const bridge = getHerdrBridge()
       if (!bridge?.forgetArchivedChat || busyId) return
+      const session = openSessionRef.current
       setBusyId(chat.id)
       setActionError(null)
       const optimistic = optimisticallyRemoveArchivedChat(chat.id)
@@ -237,20 +256,18 @@ export function PastArchivedDialog({
         onForgotten?.(chat.id)
       } catch (cause) {
         optimistic.rollback()
-        setActionError(errorMessage(cause))
+        if (mountedRef.current && openSessionRef.current === session) {
+          setActionError(errorMessage(cause))
+        }
       } finally {
-        setBusyId(null)
+        if (mountedRef.current) setBusyId(null)
       }
     },
     [busyId, onForgotten],
   )
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (
-      composingRef.current ||
-      event.nativeEvent.isComposing ||
-      event.key === 'Process'
-    ) {
+    if (isImeComposingKeyEvent(event, composingRef.current)) {
       return
     }
     if (visibleRows.length === 0) return
@@ -324,26 +341,18 @@ export function PastArchivedDialog({
             data-past-archived-dialog="true"
             className="vela-dialog-content fixed top-1/2 left-1/2 z-51 flex h-[min(580px,calc(100dvh-56px))] w-[min(660px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-dialog border border-paper-edge bg-paper text-ink shadow-dialog focus:outline-none"
             forceMount
-            onOpenAutoFocus={(event) => {
-              event.preventDefault()
-              searchInputRef.current?.focus()
-            }}
-            onPointerDownOutside={(event) => {
-              if (isStaleOutsidePointer(event, openedAtRef.current)) {
-                event.preventDefault()
-              }
-            }}
-            onEscapeKeyDown={(event) => {
-              if (composingRef.current) {
-                event.preventDefault()
-                return
-              }
-              if (queryRef.current.length > 0) {
-                event.preventDefault()
-                setQuery('')
-                searchInputRef.current?.focus({ preventScroll: true })
-              }
-            }}
+            {...buildSearchDialogContentHandlers({
+              inputRef: searchInputRef,
+              openedAtRef,
+              composingRef,
+              onEscape: (event) => {
+                if (queryRef.current.length > 0) {
+                  event.preventDefault()
+                  setQuery('')
+                  searchInputRef.current?.focus({ preventScroll: true })
+                }
+              },
+            })}
             onKeyDown={handleKeyDown}
           >
             <DialogPrimitive.Description className="sr-only">

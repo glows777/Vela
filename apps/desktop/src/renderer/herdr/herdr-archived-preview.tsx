@@ -155,6 +155,9 @@ export function HerdrArchivedPreview({
 }) {
   const { t } = useI18n()
   const mainRef = useRef<HTMLElement>(null)
+  const mountedRef = useRef(true)
+  const activeChatIdRef = useRef(chat.id)
+  activeChatIdRef.current = chat.id
   const [state, setState] = useState<HerdrTranscriptState<Message> | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -164,6 +167,13 @@ export function HerdrArchivedPreview({
   const [reloadSeq, setReloadSeq] = useState(0)
   const previewTerminal = useMemo(() => makePreviewTerminal(chat), [chat])
   const isPast = isPastSessionChat(chat)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const { findOpen, findFocusSeq, closeFind } = useConversationFind(
     mainRef,
@@ -236,40 +246,52 @@ export function HerdrArchivedPreview({
   const handleReopen = async () => {
     const bridge = getHerdrBridge()
     if (!bridge?.reopenArchivedChat || actionBusy) return
+    const targetId = chat.id
     setActionBusy('reopen')
     setActionError(null)
-    const optimistic = optimisticallyRemoveArchivedChat(chat.id)
+    const optimistic = optimisticallyRemoveArchivedChat(targetId)
     try {
-      const result = await bridge.reopenArchivedChat(chat.id)
+      const result = await bridge.reopenArchivedChat(targetId)
+      const stillActive =
+        mountedRef.current && activeChatIdRef.current === targetId
       if (result.resumed) {
         optimistic.commit()
-        onReopened(result.terminal, result.reused)
+        if (stillActive) onReopened(result.terminal, result.reused)
       } else {
         optimistic.rollback()
-        setActionError(t('herdr.archive.reopenFailed'))
+        if (stillActive) setActionError(t('herdr.archive.reopenFailed'))
       }
     } catch (cause) {
       optimistic.rollback()
-      setActionError(errorMessage(cause))
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        setActionError(errorMessage(cause))
+      }
     } finally {
-      setActionBusy(null)
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        setActionBusy(null)
+      }
     }
   }
 
   const handleForget = async () => {
     const bridge = getHerdrBridge()
     if (!bridge?.forgetArchivedChat || actionBusy) return
+    const targetId = chat.id
     setActionBusy('forget')
     setActionError(null)
-    const optimistic = optimisticallyRemoveArchivedChat(chat.id)
+    const optimistic = optimisticallyRemoveArchivedChat(targetId)
     try {
-      await bridge.forgetArchivedChat(chat.id)
+      await bridge.forgetArchivedChat(targetId)
       optimistic.commit()
-      onClose()
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        onClose()
+      }
     } catch (cause) {
       optimistic.rollback()
-      setActionError(errorMessage(cause))
-      setActionBusy(null)
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        setActionError(errorMessage(cause))
+        setActionBusy(null)
+      }
     }
   }
 
