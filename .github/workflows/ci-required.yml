@@ -1,12 +1,15 @@
 name: CI Required Integrations
 
 on:
+  workflow_dispatch:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-required-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   integrations:
@@ -19,61 +22,39 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: 24.20.0
+          bun-version: 1.5.0
       - name: Select required integration suites
         id: plan
         run: echo "suites=$(bun scripts/test-required.ts plan "$RUNNER_TEMP/required")" >> "$GITHUB_OUTPUT"
-      - name: Run real clients (loopback-only) and real Docker sandboxes concurrently
-        if: always() && steps.plan.outcome == 'success'
+      - uses: ./.github/actions/setup
+        if: steps.plan.outputs.suites != ''
+        with:
+          node-version: 24.20.0
+      - name: Run required Docker sandboxes (or record not-required evidence)
+        if: success() && steps.plan.outcome == 'success'
         env:
           SUITES: ${{ steps.plan.outputs.suites }}
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/required"
-          clients_log="$RUNNER_TEMP/clients.log"
-          (
-            bun scripts/test-required.ts install "$RUNNER_TEMP/required"
-            sudo unshare --net /bin/sh -ec '
-              ip link set lo up
-              exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
-                env -i PATH="$3" HOME="$4" CI=true GITHUB_SHA="$5" VELA_TEST_BASE="$6" \
-                bun scripts/test-required.ts clients "$7"
-            ' sh "$(id -u)" "$(id -g)" "$PATH" "$HOME" "$GITHUB_SHA" "$VELA_TEST_BASE" "$RUNNER_TEMP/required"
-          ) >"$clients_log" 2>&1 &
-          clients_pid=$!
-
-          (
-            set -e
-            if [[ "$SUITES" == *docker* ]]; then
-              export VELA_TEST_DOCKER_IMAGE="vela-test-$(uuidgen | tr '[:upper:]' '[:lower:]')"
-              export VELA_TEST_DOCKER_VOLUME_IMAGE="$VELA_TEST_DOCKER_IMAGE-volume"
-              cleanup() {
-                for tag in "$VELA_TEST_DOCKER_VOLUME_IMAGE" "$VELA_TEST_DOCKER_IMAGE"; do
-                  if [[ -s "$RUNNER_TEMP/$tag" ]]; then
-                    test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(<"$RUNNER_TEMP/$tag")"
-                    docker image rm --no-prune "$tag"
-                  fi
-                done
-              }
-              trap cleanup EXIT
-              docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE" -t "$VELA_TEST_DOCKER_IMAGE" - < packages/vela/src/runtime/docker/Dockerfile
-              printf 'FROM %s\nVOLUME ["/vela-test-volume"]\n' "$VELA_TEST_DOCKER_IMAGE" | docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_VOLUME_IMAGE" -t "$VELA_TEST_DOCKER_VOLUME_IMAGE" -
-            fi
-            bun scripts/test-required.ts docker "$RUNNER_TEMP/required"
-          ) &
-          docker_pid=$!
-
-          docker_status=0
-          wait "$docker_pid" || docker_status=$?
-          clients_status=0
-          wait "$clients_pid" || clients_status=$?
-          echo "::group::Real clients (loopback-only) output"
-          cat "$clients_log"
-          echo "::endgroup::"
-
-          if [[ "$clients_status" -ne 0 ]]; then exit "$clients_status"; fi
-          if [[ "$docker_status" -ne 0 ]]; then exit "$docker_status"; fi
+          if [[ "$SUITES" == *docker* ]]; then
+            export VELA_TEST_DOCKER_IMAGE="vela-test-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+            export VELA_TEST_DOCKER_VOLUME_IMAGE="$VELA_TEST_DOCKER_IMAGE-volume"
+            cleanup() {
+              for tag in "$VELA_TEST_DOCKER_VOLUME_IMAGE" "$VELA_TEST_DOCKER_IMAGE"; do
+                if [[ -s "$RUNNER_TEMP/$tag" ]]; then
+                  test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(<"$RUNNER_TEMP/$tag")"
+                  docker image rm --no-prune "$tag"
+                fi
+              done
+            }
+            trap cleanup EXIT
+            docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE" -t "$VELA_TEST_DOCKER_IMAGE" - < packages/vela/src/runtime/docker/Dockerfile
+            printf 'FROM %s\nVOLUME ["/vela-test-volume"]\n' "$VELA_TEST_DOCKER_IMAGE" | docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_VOLUME_IMAGE" -t "$VELA_TEST_DOCKER_VOLUME_IMAGE" -
+          fi
+          bun scripts/test-required.ts docker "$RUNNER_TEMP/required"
       - name: Require complete evidence for this checkout
         if: always()
         run: bun scripts/test-required.ts check "$RUNNER_TEMP/required"

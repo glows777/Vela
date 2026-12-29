@@ -206,6 +206,28 @@ test('the npm release runs both component checks and Desktop releases use their 
       ).trim(),
     ).toBe('- Download the app.')
 
+    await mkdir(join(repo, 'apps/desktop/scripts'), { recursive: true })
+    await Bun.write(
+      join(repo, 'apps/desktop/scripts/release-macos-local.sh'),
+      '#!/bin/bash\necho "uploaded:$TAG" >> upload.log\n',
+    )
+    await run`bun scripts/release.ts desktop --upload-macos`.quiet()
+    await run`bun scripts/release.ts --upload-macos desktop`.quiet()
+    expect(await Bun.file(join(repo, 'upload.log')).text()).toBe(
+      `uploaded:${desktopTag}\nuploaded:${desktopTag}\n`,
+    )
+    const wrongCoreUpload =
+      await run`bun scripts/release.ts core --upload-macos`.quiet().nothrow()
+    expect(wrongCoreUpload.exitCode).not.toBe(0)
+    expect(wrongCoreUpload.stderr.toString()).toContain(
+      '--upload-macos is only supported for desktop',
+    )
+    await rm(join(repo, 'apps/desktop/scripts'), {
+      recursive: true,
+      force: true,
+    })
+    await rm(join(repo, 'upload.log'), { force: true })
+
     await run`bun scripts/release.ts patch`.quiet()
     expect(await Bun.file(join(repo, 'checks.log')).text()).toBe(
       'desktop:check\ncore:check\ncli:check\n',
