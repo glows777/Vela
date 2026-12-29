@@ -331,7 +331,7 @@ function parseNumberedMenu(
 
   if (!best) return null
   if (best.options.some((o) => !o.label)) return null
-  if (inputBoxBelow(lines, best.end)) return null
+  if (inputBoxBelow(raw, best.end)) return null
 
   // Reject ambiguous screens with multiple cursor markers (`> 1. One\n> 2. Two`).
   const cursorCount = best.options.filter((o) => o.cursorMarker).length

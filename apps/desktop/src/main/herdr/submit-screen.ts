@@ -106,7 +106,9 @@ function collectNonEmptyRows(
  * (with no `┃` subagent approval bar and no modal/trust dialog replacing the box).
  */
 export function isAgyInputBoxShows(screen: string): boolean {
-  return Boolean(screen) && inputBoxShows(screen)
+  return (
+    Boolean(screen) && inputBoxShows(screen, { allowBorderlessCodex: false })
+  )
 }
 
 function hasCorePickerCue(
@@ -141,7 +143,8 @@ export function isPickerOpen(screen: string): boolean {
     if (
       MODAL_OVERLAY_RE.test(row.text.replace(PAREN_RE, '')) &&
       !underInputBox(allRows, row.index) &&
-      !inputBoxBelow(allRows, row.index)
+      !inputBoxBelow(allRows, row.index) &&
+      !isInsideLiveInputBox(allRows, row.index, row.index, -1)
     ) {
       return true
     }
