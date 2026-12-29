@@ -49,7 +49,7 @@ import {
 import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
 export const AGY_HOST_CONTEXT_PLUGIN_NAME = 'vela-desktop-host'
-export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.4.0'
+export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.5.0'
 
 const MAX_PLUGIN_FILE_BYTES = 64 * 1024
 const MANAGED_SH_MARKER = '# managed-by: vela-desktop-host'
@@ -174,6 +174,10 @@ if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
       ;;
   esac
 fi
+if [ "\${VELA_PROJECT_V3:-}" = "1" ]; then
+  printf '{}\\n'
+  exit 0
+fi
 if [ "\${VELA_DESKTOP:-}" = "1" ] || [ -n "\${HC_TERMINAL_ID:-}" ] || [ -n "\${HERDR_PANE_ID:-}" ] || [ -n "\${HERDR_ENV:-}" ]; then
   case "\${VELA_PROJECT_ROLE:-}" in
     main)
@@ -264,6 +268,10 @@ try {
         windowsHide: true,
       })
     } catch {}
+  }
+  if (process.env.VELA_PROJECT_V3 === '1') {
+    process.stdout.write('{}\\n')
+    process.exit(0)
   }
   const inVelaOrHerdr =
     process.env.VELA_DESKTOP === '1' ||

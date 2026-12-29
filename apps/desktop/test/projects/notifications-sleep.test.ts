@@ -11,7 +11,6 @@ import {
   ProjectLauncher,
 } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
-import { ProjectNotificationCoalescer } from '../../src/main/projects/notifications.ts'
 import { ProjectOrchestrator } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import {
@@ -35,7 +34,6 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
-  type ProjectNotificationEvent,
 } from '../../src/shared/projects.ts'
 
 const scratchDirs: string[] = []
@@ -101,89 +99,6 @@ afterEach(async () => {
   while (scratchDirs.length > 0) {
     rmSync(scratchDirs.pop()!, { recursive: true, force: true })
   }
-})
-
-describe('ProjectNotificationCoalescer', () => {
-  test('coalesces burst updates per project into one structured event ranked by urgency', async () => {
-    const emitted: ProjectNotificationEvent[] = []
-    const coalescer = new ProjectNotificationCoalescer({
-      coalesceWindowMs: 30,
-      onEmit: (ev) => emitted.push(ev),
-    })
-    cleanupCallbacks.push(() => coalescer.dispose())
-
-    coalescer.enqueue({
-      projectSlug: 'alpha',
-      projectId: 'proj_a',
-      projectName: 'Alpha',
-      item: {
-        threadId: 'thr_1',
-        threadTitle: 'Auth refactor',
-        kind: 'completed',
-        summary: 'Ready for review',
-        observedAt: 100,
-      },
-    })
-    coalescer.enqueue({
-      projectSlug: 'alpha',
-      projectId: 'proj_a',
-      projectName: 'Alpha',
-      item: {
-        threadId: 'thr_2',
-        threadTitle: 'DB migration',
-        kind: 'waiting_human',
-        summary: 'Approve migration command',
-        observedAt: 105,
-      },
-    })
-    coalescer.enqueue({
-      projectSlug: 'alpha',
-      projectId: 'proj_a',
-      projectName: 'Alpha',
-      item: {
-        threadId: 'thr_3',
-        threadTitle: 'Benchmarks',
-        kind: 'failed',
-        summary: 'Exit code 1',
-        observedAt: 110,
-      },
-    })
-    // Separate project coalesces into its own event
-    coalescer.enqueue({
-      projectSlug: 'beta',
-      projectId: 'proj_b',
-      projectName: 'Beta',
-      item: {
-        threadId: 'thr_b1',
-        threadTitle: 'Docs sync',
-        kind: 'completed',
-        summary: 'Synced docs',
-        observedAt: 112,
-      },
-    })
-
-    const deadline = Date.now() + 1_500
-    while (emitted.length < 2 && Date.now() < deadline) {
-      await Bun.sleep(10)
-    }
-
-    expect(emitted).toHaveLength(2)
-    const alpha = emitted.find((e) => e.projectSlug === 'alpha')!
-    expect(alpha.kind).toBe('waiting_human')
-    expect(alpha.count).toBe(3)
-    expect(alpha.waitingCount).toBe(1)
-    expect(alpha.completedCount).toBe(1)
-    expect(alpha.failedCount).toBe(1)
-    expect(alpha.title).toBe('Alpha: 3 updates')
-    expect(alpha.body).toContain('1 waiting on you')
-    expect(alpha.body).toContain('1 failed')
-    expect(alpha.body).toContain('1 completed')
-
-    const beta = emitted.find((e) => e.projectSlug === 'beta')!
-    expect(beta.kind).toBe('completed')
-    expect(beta.count).toBe(1)
-    expect(beta.title).toBe('Beta: Docs sync')
-  })
 })
 
 describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-Sleep', () => {

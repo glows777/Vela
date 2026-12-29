@@ -205,7 +205,6 @@ export async function upsertProjectRoutine(
     trigger: ProjectRoutineTrigger
     engine?: ProjectEngineTarget
     target?: ProjectRoutineTarget
-    notifyMain?: boolean
   },
 ): Promise<ProjectRoutine> {
   const bridge = requireProjectsBridge()
@@ -229,9 +228,6 @@ export function toggleProjectRoutineEnabled(
     trigger: routine.trigger,
     ...(routine.engine ? { engine: routine.engine } : {}),
     ...(routine.target ? { target: routine.target } : {}),
-    ...(routine.notifyMain !== undefined && routine.target !== 'main'
-      ? { notifyMain: routine.notifyMain }
-      : {}),
   })
 }
 

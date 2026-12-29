@@ -241,8 +241,10 @@ export class HerdrNotificationController {
 
     const seenAddresses = new Set<string>()
     for (const terminal of snapshot.terminals) {
-      // Worker threads and archived mains are coalesced per-project by ProjectNotificationCoalescer;
-      // live project Main Coordinators (`vela.role === 'main'`) keep direct HUD alerts.
+      // Worker threads and archived mains are managed by ProjectRuntime;
+      // live project Main Coordinators (`vela.role === 'main'`) keep physical
+      // `blocked`/`error` fallback alerts while suppressing raw turn-complete
+      // alerts so silent `no_reply_needed` turns never pop noisy HUD cards.
       const projectSlug = terminal.labels[PROJECT_LABEL_KEY]?.trim()
       const projectRole = terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
       if (projectSlug && projectRole !== 'main') continue
@@ -331,6 +333,7 @@ export class HerdrNotificationController {
 
       const completedTurn =
         !isBaseline &&
+        !projectSlug &&
         settings.notifyOnTurnComplete &&
         terminal.state === 'live' &&
         prev?.state === 'working' &&

@@ -75,6 +75,14 @@ const RELAUNCH_ALIAS_TTL_MS = 60_000
 const POLL_STEP_MS = 150
 const SLEEP_FILE_NAME = 'herdr-sleeping.json'
 
+type HerdrWakeTerminalOptions = {
+  env?: Record<string, string>
+  transformResumeArgv?: (
+    argv: readonly string[],
+    agent: StoredSleepRecord['agent'],
+  ) => string[]
+}
+
 export type HerdrSleepServiceOptions = {
   client: HerdrSleepClient
   launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
@@ -453,7 +461,7 @@ export class HerdrSleepService {
 
   private runTrackedWake(
     address: string,
-    options?: { env?: Record<string, string> },
+    options?: HerdrWakeTerminalOptions,
   ): Promise<HerdrWakeTerminalResult> {
     const existingWake = this.wakeOps.get(address)
     if (existingWake) return existingWake
@@ -474,7 +482,7 @@ export class HerdrSleepService {
 
   async wakeTerminal(
     address: string,
-    options?: { env?: Record<string, string> },
+    options?: HerdrWakeTerminalOptions,
   ): Promise<HerdrWakeTerminalResult> {
     if (this.disposed) return { woken: false, reason: 'disposed' }
     if (!options?.env && this.wakeDelegate) {
@@ -706,7 +714,7 @@ export class HerdrSleepService {
 
   private async runWake(
     address: string,
-    options?: { env?: Record<string, string> },
+    options?: HerdrWakeTerminalOptions,
   ): Promise<HerdrWakeTerminalResult> {
     const pendingSleep = this.sleepOps.get(address)
     if (pendingSleep) await pendingSleep
@@ -732,6 +740,7 @@ export class HerdrSleepService {
         this.opts.wakeReadyTimeoutMs ?? DEFAULT_WAKE_READY_TIMEOUT_MS,
       injectHostContext: this.opts.getInjectHostContext?.(),
       env: options?.env,
+      transformResumeArgv: options?.transformResumeArgv,
       sleep: this.sleepFn,
       client: this.opts.client,
       launchTerminal: this.opts.launchTerminal,

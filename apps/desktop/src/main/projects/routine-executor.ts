@@ -12,14 +12,28 @@
 
 import type { Message } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  ProjectRecord,
+  ProjectRoutine,
+  ProjectRoutineTarget,
+} from '../../shared/projects.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import type { ProjectRoutineExecutor } from './routines-service.ts'
 import type { ProjectRuntime } from './runtime.ts'
 import { isErroredFinishedTerminal } from './thread-status.ts'
 import { extractThreadOutputExcerpt } from './truncation.ts'
-import { resolveProjectRoutineTarget } from './wake-router.ts'
 
 const DEFAULT_ROUTINE_TIMEOUT_MS = 15 * 60_000
+
+function resolveProjectRoutineTarget(
+  routine: Pick<ProjectRoutine, 'target'>,
+  project: Pick<ProjectRecord, 'repos'>,
+): ProjectRoutineTarget {
+  if (routine.target === 'main' || routine.target === 'thread') {
+    return routine.target
+  }
+  return project.repos.length > 0 ? 'thread' : 'main'
+}
 
 function buildDesktopRoutinePrompt(
   ctx: Parameters<ProjectRoutineExecutor>[0],
@@ -273,7 +287,6 @@ export function createDesktopRoutineExecutor(deps: {
         title: ctx.routine.name,
         initialPrompt: prompt,
         origin: 'routine',
-        notifyMain: false,
         ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
       })
       terminalAddress = launched.terminal.address

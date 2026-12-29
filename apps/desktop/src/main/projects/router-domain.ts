@@ -18,7 +18,6 @@ import type {
 import {
   handleProjectsLibraryRpc,
   handleProjectsMemoryRpc,
-  handleProjectsPendingMainUpdatesRpc,
   handleProjectsRoutinesRpc,
   resolveScopedProjectSlug,
 } from './router-domain-resources.ts'
@@ -173,7 +172,6 @@ async function dispatchProjectsRequest(
         pendingProposals,
         pendingP2PApprovals,
         p2pGrants,
-        pendingMainUpdates: runtime.listPendingMainUpdates(slug),
         ...(memoryOverview
           ? memoryOverview.ok
             ? { memoryFiles: memoryOverview.files }
@@ -232,7 +230,7 @@ async function dispatchProjectsRequest(
       return await runtime.proposeThreads(slug, req.proposals, {
         summary: req.summary,
         createdByThreadId: claims ? claims.threadId : req.createdByThreadId,
-        notifyMain: req.notifyMain,
+        quoteMessageId: req.quoteMessageId,
       })
     }
     case 'startProposedThread':
@@ -265,8 +263,8 @@ async function dispatchProjectsRequest(
         baseRef: req.baseRef,
         engineOverride: req.engineOverride,
         initialPrompt: req.initialPrompt,
+        rootMessageId: req.rootMessageId,
         origin: claims?.role === 'main' ? 'main_spawn' : 'manual',
-        notifyMain: req.notifyMain,
         runSetupScript: req.runSetupScript,
         bypassPermissions: req.bypassPermissions,
       })
@@ -285,55 +283,11 @@ async function dispatchProjectsRequest(
         text: req.text,
         force: req.force,
         wakeIfSleeping: req.wakeIfSleeping,
-        notifyMain: req.notifyMain,
       })
     }
     case 'resolve': {
       const slug = resolveScopedProjectSlug(req.projectSlug, claims)
-      return await runtime.resolveThread(slug, req.threadId, {
-        skipPendingUpdate: claims?.role === 'main',
-      })
-    }
-    case 'report': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
-      let threadId: string
-      if (claims) {
-        if (claims.role !== 'thread') {
-          throw new ProjectRpcAuthError(
-            403,
-            `Project token with role "${claims.role}" is not authorized to invoke "projects.report".`,
-          )
-        }
-        if (req.threadId !== undefined && req.threadId !== claims.threadId) {
-          throw new ProjectRpcAuthError(
-            403,
-            `Project token scoped to thread "${claims.threadId}" cannot report for thread "${req.threadId}".`,
-          )
-        }
-        threadId = claims.threadId
-      } else {
-        if (!req.threadId) {
-          throw new BridgeRpcError(
-            'invalid_request',
-            'threadId is required for this request.',
-          )
-        }
-        threadId = req.threadId
-      }
-      const project = await runtime.getProject(slug)
-      if (!project) {
-        throw new BridgeRpcError(
-          'invalid_request',
-          `Project "${slug}" does not exist.`,
-        )
-      }
-      if (project.archived) {
-        throw new BridgeRpcError(
-          'invalid_request',
-          `Project "${project.slug}" is archived. Unarchive it before reporting to Main.`,
-        )
-      }
-      return await runtime.reportThreadToMain(slug, threadId, req.summary)
+      return await runtime.resolveThread(slug, req.threadId)
     }
     case 'reopen': {
       const slug = resolveScopedProjectSlug(req.projectSlug, claims)
@@ -414,8 +368,35 @@ async function dispatchProjectsRequest(
       await runtime.store.writeInstructions(slug, req.content)
       return { projectSlug: slug, saved: true, length: req.content.length }
     }
-    case 'pendingMainUpdates':
-      return await handleProjectsPendingMainUpdatesRpc(runtime, req)
+    case 'listMessages':
+      return await runtime.listMessages(req.projectSlug, req.target, {
+        limit: req.limit,
+        beforeMessageId: req.beforeMessageId,
+        aroundMessageId: req.aroundMessageId,
+      })
+    case 'sendMessage':
+      return req.target === 'channel'
+        ? await runtime.sendChannelMessage(req.projectSlug, req.content, {
+            quoteMessageId: req.quoteMessageId,
+            attachedOutputs: req.attachedOutputs,
+          })
+        : await runtime.sendThreadMessage(
+            req.projectSlug,
+            req.target,
+            req.content,
+            {
+              quoteMessageId: req.quoteMessageId,
+              attachedOutputs: req.attachedOutputs,
+            },
+          )
+    case 'listSubscriptions':
+      return await runtime.listSubscriptions(req.projectSlug, req.threadId)
+    case 'setPresenceView':
+      return await runtime.setPresenceView(req.projectSlug, {
+        view: req.view,
+        threadId: req.threadId,
+        hasMainDraft: req.hasMainDraft,
+      })
   }
 }
 
@@ -478,6 +459,12 @@ function assertBridgeAllowedProjectsRequest(
  * so spawned Worker or handed-off Main credentials can never leak over the wire.
  */
 export function redactProjectRpcSecrets<T>(value: T): T {
+  if (typeof value === 'string') {
+    if (value.startsWith('mcp_servers.vela_project=')) {
+      return 'mcp_servers.vela_project=[redacted]' as T
+    }
+    return value
+  }
   if (value === null || typeof value !== 'object') return value
   if (Array.isArray(value)) {
     return value.map((item) => redactProjectRpcSecrets(item)) as T

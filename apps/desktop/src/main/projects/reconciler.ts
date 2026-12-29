@@ -114,6 +114,12 @@ export type ReconcileProjectsOptions = {
   ) => Promise<unknown>
   /** Shared write-through dedup set for H2 `ensurePersistedSessionIdentity`. */
   persistedSessionLabels?: Set<string>
+  /** Optional predicate preserving `waiting_human` for idle threads stalled by Unclosed Turn Guard. */
+  isThreadTurnStalled?: (
+    projectSlug: string,
+    threadId: string,
+    terminal: HerdrTerminal,
+  ) => boolean
   /** Clock override for deterministic tests. */
   now?: () => number
 }
@@ -473,10 +479,14 @@ async function reconcileSingleProject(ctx: {
       const idx = current.findIndex((item) => item.id === stored.id)
       if (idx < 0) return { result: null }
       const cur = current[idx]!
-      const derived = deriveProjectThreadStatus(activeTerminal, cur.status, {
-        isSleeping,
-        catchUpAttention: options.catchUpAttention,
-      })
+      const derived =
+        cur.status === 'waiting_human' &&
+        options.isThreadTurnStalled?.(project.slug, cur.id, activeTerminal)
+          ? { status: 'waiting_human' as const, wakeKind: null }
+          : deriveProjectThreadStatus(activeTerminal, cur.status, {
+              isSleeping,
+              catchUpAttention: options.catchUpAttention,
+            })
       const nextPinned = hasPinnedLabel
         ? isPinnedOf(activeTerminal)
         : cur.pinned

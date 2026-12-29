@@ -43,6 +43,7 @@ import {
   makeTerminalRecord,
   waitFor,
 } from '../herdr-fake-core.ts'
+import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
@@ -132,7 +133,8 @@ async function execProjectCli(
   agentDir: string,
   env: Record<string, string | undefined>,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const token = env.VELA_PROJECT_TOKEN?.trim()
+  const token =
+    env.__TEST_CAPTURED_TOKEN?.trim() || env.VELA_PROJECT_TOKEN?.trim()
   if (!token) {
     return { exitCode: 3, stdout: '', stderr: 'Missing VELA_PROJECT_TOKEN' }
   }
@@ -247,6 +249,10 @@ function createFakeReplacementFixture() {
           )) {
             if (typeof v === 'string') env[k] = v
           }
+        }
+        const capturedToken = readProjectSessionToken({ env, argv, agentDir })
+        if (capturedToken) {
+          env.__TEST_CAPTURED_TOKEN = capturedToken
         }
         if (failNextRunMessage !== null) {
           const msg = failNextRunMessage
@@ -459,7 +465,8 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
         .exitCode,
     ).toBe(3)
     const rewoundMainEnv = fx.runEnvsByAddress.get(mainAfterRewind.address)!
-    expect(rewoundMainEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(rewoundMainEnv.VELA_PROJECT_TOKEN).toBeUndefined()
+    expect(rewoundMainEnv.__TEST_CAPTURED_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
     expect(
       (await execProjectCli(['info', '--json'], fx.agentDir, rewoundMainEnv))
         .exitCode,
@@ -532,9 +539,11 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     expect(workerRewind.ok).toBe(true)
     if (!workerRewind.ok) throw new Error(workerRewind.message)
     const workerAfterRewind = workerRewind.terminal
+    const libraryDir = stack.wiring.runtime.store.layoutFor('alpha').libraryDir
     expect(workerAfterRewind.cwd).toBe(workerLaunched.thread.worktreePath)
     expect(workerAfterRewind.argv).toContain('--add-dir')
-    expect(workerAfterRewind.argv).toContain(projectDir)
+    expect(workerAfterRewind.argv).toContain(libraryDir)
+    expect(workerAfterRewind.argv).not.toContain(projectDir)
     const rewoundWorkerEnv = fx.runEnvsByAddress.get(workerAfterRewind.address)!
     expect(
       (await execProjectCli(['info', '--json'], fx.agentDir, rewoundWorkerEnv))
@@ -1465,20 +1474,33 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     const liveSessionId = '77777777-7777-4777-8777-777777777777'
     writeClaudeTranscript({
       homeDir: isoHc.home,
-      cwd: join(agentDir, 'projects', 'live-proj'),
+      cwd: join(agentDir, 'projects', 'live-proj', 'workspace'),
       sessionId: liveSessionId,
       turns: [{ userUuid: 'l1', userText: 'Live probe', reply: 'OK' }],
     })
     writeFileSync(
       liveClaudeBin,
       `#!${process.execPath}
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 const args = process.argv.slice(2)
 const mode = args.includes('--resume') ? 'resumed' : 'initial'
+const readSessionToken = () => {
+  const fromEnv = (process.env.VELA_PROJECT_TOKEN || '').trim()
+  if (fromEnv) return fromEnv
+  const idx = args.indexOf('--mcp-config')
+  if (idx >= 0 && args[idx + 1] && existsSync(args[idx + 1])) {
+    try {
+      const cfg = JSON.parse(readFileSync(args[idx + 1], 'utf8'))
+      const auth = cfg?.mcpServers?.vela_project?.headers?.Authorization || ''
+      if (auth.startsWith('Bearer ')) return auth.slice(7).trim()
+    } catch {}
+  }
+  return ''
+}
 const runProbe = async (tag) => {
-  const token = (process.env.VELA_PROJECT_TOKEN || '').trim()
+  const token = readSessionToken()
   if (!token) {
     appendFileSync(${JSON.stringify(probeOutFile)}, JSON.stringify({
       tag, argv: args, status: 3, stdout: '', stderr: 'Missing VELA_PROJECT_TOKEN',

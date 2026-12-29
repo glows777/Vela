@@ -13,7 +13,6 @@ import {
   PROJECT_GOAL_MAX_CHARS,
   PROJECT_INSTRUCTIONS_MAX_CHARS,
   PROJECT_MEMORY_MAX_NOTE_CHARS,
-  PROJECT_REPORT_SUMMARY_MAX_CHARS,
 } from '../projects.ts'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
 
@@ -85,6 +84,7 @@ export const ProposeThreadItemSchema = z.object({
   id: NonEmptyIdentifierSchema.optional(),
   title: NonEmptyTextSchema('proposal title', 512),
   prompt: SafeTextSchema('proposal prompt', 64_000).optional(),
+  quoteMessageId: NonEmptyIdentifierSchema.optional(),
   repoId: NonEmptyIdentifierSchema.optional(),
   repoPath: NonEmptyTextSchema('repoPath', 4_096).optional(),
   machine: NonEmptyIdentifierSchema.nullable().optional(),
@@ -98,7 +98,6 @@ export const StartProposedOverridesSchema = z.object({
   branchName: NonEmptyIdentifierSchema.optional(),
   baseRef: NonEmptyIdentifierSchema.optional(),
   engineOverride: ProjectEngineTargetPatchSchema.optional(),
-  notifyMain: z.boolean().optional(),
   runSetupScript: z.boolean().optional(),
   bypassPermissions: z.boolean().optional(),
 })
@@ -381,7 +380,6 @@ export const ProjectRoutinesParamsSchema = z.discriminatedUnion('action', [
       trigger: ProjectRoutineTriggerSchema,
       engine: ProjectEngineTargetSchema.optional(),
       target: z.enum(['main', 'thread']).optional(),
-      notifyMain: z.boolean().optional(),
     }),
   }),
   z.object({
@@ -412,33 +410,16 @@ export const ProjectInstructionsParamsSchema = z.discriminatedUnion('action', [
   }),
 ])
 
-export const ProjectPendingMainUpdatesParamsSchema = z.discriminatedUnion(
-  'action',
-  [
-    z.object({
-      method: z.literal('pendingMainUpdates'),
-      action: z.literal('list'),
-      projectSlug: ProjectSlugSchema,
-    }),
-    z.object({
-      method: z.literal('pendingMainUpdates'),
-      action: z.literal('sync'),
-      projectSlug: ProjectSlugSchema,
-    }),
-    z.object({
-      method: z.literal('pendingMainUpdates'),
-      action: z.literal('dismiss'),
-      projectSlug: ProjectSlugSchema,
-    }),
-  ],
-)
+export const ProjectAttachedOutputParamSchema = z.object({
+  kind: z.enum(['artifact', 'file', 'url']),
+  label: NonEmptyTextSchema('attached output label', 256),
+  pathOrUrl: NonEmptyTextSchema('attached output pathOrUrl', 4_096),
+  description: SafeTextSchema('attached output description', 1_000).optional(),
+})
+
+export const ProjectPresenceViewSchema = z.enum(['channel', 'thread', 'none'])
 
 export const PROJECT_GOAL_SCHEMA = SafeTextSchema(
   'goal',
   PROJECT_GOAL_MAX_CHARS,
-)
-
-export const PROJECT_REPORT_SUMMARY_SCHEMA = NonEmptyTextSchema(
-  'report summary',
-  PROJECT_REPORT_SUMMARY_MAX_CHARS,
 )

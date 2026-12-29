@@ -373,14 +373,12 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
         )
       }
 
-      // Concise pointer-based handoff message: directs Main to `vela project info` / `memory` / `library`
+      // Concise pointer-based handoff message: directs Main to v3 MCP tools (`memory_list`, `read_channel_messages`, `list_threads`)
       // and carries compact `[[thread:<id>]]` refs WITHOUT pasting verbatim instructions.md or MEMORY.md.
-      expect(result.bootstrapMessage).toContain('vela project info')
-      expect(result.bootstrapMessage).toContain('vela project memory list')
-      expect(result.bootstrapMessage).toContain('vela project library list')
-      expect(result.bootstrapMessage).toContain(
-        'shared project + account memory',
-      )
+      expect(result.bootstrapMessage).toContain('memory_list')
+      expect(result.bootstrapMessage).toContain('read_channel_messages')
+      expect(result.bootstrapMessage).toContain('list_threads')
+      expect(result.bootstrapMessage).toContain('read_thread_messages')
       expect(result.bootstrapMessage).toContain(
         `[[thread:${worker.thread.id}]]`,
       )
@@ -433,9 +431,7 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
       engine: 'claude',
       deliveryMode: 'send',
     })
-    expect(sendHandoff.bootstrapMessage).toContain(
-      'project memory (account memory disabled)',
-    )
+    expect(sendHandoff.bootstrapMessage).toContain('account memory disabled')
     expect(sendHandoff.bootstrapMessage).not.toContain('User Style')
     expect(h.sentMessages).toHaveLength(1)
     expect(h.sentMessages[0]!.terminal).toBe(

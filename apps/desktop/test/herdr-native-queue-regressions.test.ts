@@ -393,7 +393,7 @@ describe('Round 1 review regressions: truncation ambiguity, partial popAll, note
           text: '<task-notification><summary>Build green</summary></task-notification>',
         })
 
-        // 2. `dispatchHerdrCoreRequest` (`send`) records expanded piggyback + closeMention wire text in AskedRingBuffer!
+        // 2. `dispatchHerdrCoreRequest` (`send`) records expanded closeMention wire text in AskedRingBuffer!
         clock += 1_000
         await dispatchHerdrCoreRequest(
           client as never,
@@ -412,10 +412,6 @@ describe('Round 1 review regressions: truncation ambiguity, partial popAll, note
           undefined,
           {
             queueService: service,
-            prepareProjectMainSend: (_addr, raw) => ({
-              wireText: `[Project Thread Update]\n- thr_1 done\n\n${raw}`,
-              onDelivered: () => {},
-            }),
           },
         )
         writeJsonl([
@@ -423,8 +419,7 @@ describe('Round 1 review regressions: truncation ambiguity, partial popAll, note
             type: 'queue-operation',
             operation: 'enqueue',
             timestamp: '20',
-            content:
-              '[Project Thread Update]\n- thr_1 done\n\nCheck @README.md \n[Image #1]',
+            content: 'Check @README.md \n[Image #1]',
           },
         ])
         clock += 6_000

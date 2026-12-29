@@ -53,7 +53,6 @@ import {
   takeStoredQueueItem,
   upsertRestoredQueueItem,
 } from './queue-dispatch.ts'
-import type { HerdrMainSendDecorator } from './submit-guard.ts'
 
 export type HerdrQueueClient = Pick<
   HerdrClient,
@@ -68,7 +67,6 @@ export type HerdrQueueServiceOptions = {
   client: HerdrQueueClient
   bindings?: HerdrNativeQueueBindings
   notifySent?: (address: string) => void
-  prepareProjectMainSend?: HerdrMainSendDecorator
   homeDir?: string
   env?: Record<string, string | undefined>
   now?: () => number
@@ -99,7 +97,6 @@ type ActiveSendTracker = {
 export class HerdrQueueService {
   private readonly client: HerdrQueueClient
   private readonly notifySent?: (address: string) => void
-  private readonly prepareProjectMainSend?: HerdrMainSendDecorator
   private readonly now: () => number
   private readonly maxItemsPerTerminal: number
   private readonly maxAttachmentsPerItem: number
@@ -120,7 +117,6 @@ export class HerdrQueueService {
   constructor(options: HerdrQueueServiceOptions) {
     this.client = options.client
     this.notifySent = options.notifySent
-    this.prepareProjectMainSend = options.prepareProjectMainSend
     this.now = options.now ?? (() => Date.now())
     this.maxItemsPerTerminal = Math.max(
       1,
@@ -239,7 +235,6 @@ export class HerdrQueueService {
           {
             steerIfWorking: true,
             notifySent: this.notifySent,
-            prepareProjectMainSend: this.prepareProjectMainSend,
             withPromptSend: (addr, wire, fn) =>
               this.withPromptSend(addr, wire, fn),
             onBeforeSend: () =>
@@ -337,7 +332,6 @@ export class HerdrQueueService {
               steerIfWorking: wasWorking,
               beforeTerminal: live,
               notifySent: this.notifySent,
-              prepareProjectMainSend: this.prepareProjectMainSend,
               withPromptSend: (addr, wire, fn) =>
                 this.withPromptSend(addr, wire, fn),
               onBeforeSend: () =>
@@ -750,7 +744,6 @@ export class HerdrQueueService {
             steerIfWorking: false,
             beforeTerminal: snapshotTerminal,
             notifySent: this.notifySent,
-            prepareProjectMainSend: this.prepareProjectMainSend,
             withPromptSend: (addr, wire, fn) =>
               this.withPromptSend(addr, wire, fn),
             onBeforeSend: () => {

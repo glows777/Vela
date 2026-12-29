@@ -121,7 +121,6 @@ export const ProjectThreadRefSchema = z
     baseRef: z.string().optional(),
     origin: ProjectThreadOriginSchema.optional(),
     proposalId: z.string().optional(),
-    notifyMainOnComplete: z.boolean().optional(),
     status: ProjectThreadStatusSchema,
     pinned: z.boolean(),
     createdAt: z.number().int(),
@@ -131,22 +130,104 @@ export const ProjectThreadRefSchema = z
   })
   .meta({ id: 'ProjectThreadRef' })
 
-const ProjectPendingMainUpdateKindSchema = z
-  .enum(['completed', 'routine', 'resolved'])
-  .meta({ id: 'ProjectPendingMainUpdateKind' })
+const ProjectAttachedOutputKindSchema = z
+  .enum(['artifact', 'file', 'url'])
+  .meta({ id: 'ProjectAttachedOutputKind' })
 
-export const ProjectPendingMainUpdateSchema = z
+const ProjectAttachedOutputSchema = z
   .object({
-    seq: z.number().int(),
-    projectSlug: z.string(),
-    threadId: z.string(),
-    threadTitle: z.string(),
-    status: ProjectThreadStatusSchema,
-    kind: ProjectPendingMainUpdateKindSchema,
-    summary: z.string(),
-    updatedAt: z.number().int(),
+    kind: ProjectAttachedOutputKindSchema,
+    label: z.string(),
+    pathOrUrl: z.string(),
+    description: z.string().optional(),
   })
-  .meta({ id: 'ProjectPendingMainUpdate' })
+  .meta({ id: 'ProjectAttachedOutput' })
+
+const ProjectMessageAuthorSchema = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('human') }),
+    z.object({
+      kind: z.literal('coordinator'),
+      threadId: z.string().optional(),
+    }),
+    z.object({
+      kind: z.literal('thread'),
+      threadId: z.string(),
+      threadTitle: z.string().optional(),
+    }),
+    z.object({ kind: z.literal('system') }),
+  ])
+  .meta({ id: 'ProjectMessageAuthor' })
+
+const ProjectQuotedMessageSnapshotSchema = z
+  .object({
+    id: z.string(),
+    authorKind: z.enum(['human', 'coordinator', 'thread', 'system']),
+    content: z.string(),
+    timestamp: z.number().int(),
+  })
+  .meta({ id: 'ProjectQuotedMessageSnapshot' })
+
+export const ProjectMessageSchema = z
+  .object({
+    id: z.string(),
+    projectSlug: z.string(),
+    target: z.string(),
+    author: ProjectMessageAuthorSchema,
+    content: z.string(),
+    timestamp: z.number().int(),
+    quotedMessageId: z.string().optional(),
+    quotedMessage: ProjectQuotedMessageSnapshotSchema.optional(),
+    attachedOutputs: z.array(ProjectAttachedOutputSchema).optional(),
+    notify: z.boolean().optional(),
+  })
+  .meta({ id: 'ProjectMessage' })
+
+const PrActivityEventKindWireSchema = z
+  .enum([
+    'ci_status',
+    'review_comment',
+    'issue_comment',
+    'review_state',
+    'merged',
+    'closed',
+  ])
+  .meta({ id: 'PrActivityEventKind' })
+
+export const ProjectSubscriptionSummarySchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      id: z.string(),
+      kind: z.literal('pr'),
+      projectSlug: z.string(),
+      threadId: z.string(),
+      repo: z.string(),
+      prNumber: z.number().int(),
+      events: z.array(PrActivityEventKindWireSchema),
+      intervalSec: z.number().int(),
+      createdAt: z.number().int(),
+      lastPolledAt: z.number().int().nullable(),
+      state: z.string(),
+      merged: z.boolean(),
+      title: z.string(),
+      ciStatus: z.string().nullable(),
+      reviewState: z.string().nullable(),
+    }),
+    z.object({
+      id: z.string(),
+      kind: z.literal('url'),
+      projectSlug: z.string(),
+      threadId: z.string(),
+      url: z.string(),
+      intervalSec: z.number().int(),
+      matchHint: z.string().optional(),
+      createdAt: z.number().int(),
+      lastPolledAt: z.number().int().nullable(),
+      lastStatus: z.number().int(),
+      lastHash: z.string(),
+    }),
+  ])
+  .meta({ id: 'ProjectSubscriptionSummary' })
 
 const ProjectThreadProposalItemStatusSchema = z
   .enum(['pending', 'started', 'dismissed', 'failed'])
@@ -157,6 +238,7 @@ export const ProjectThreadProposalItemSchema = z
     id: z.string(),
     title: z.string(),
     prompt: z.string().optional(),
+    quoteMessageId: z.string().optional(),
     repoId: z.string().optional(),
     repoPath: z.string().optional(),
     machine: z.string().nullable().optional(),
@@ -181,7 +263,7 @@ export const ProjectThreadProposalSchema = z
     projectSlug: z.string(),
     summary: z.string().optional(),
     createdByThreadId: z.string().optional(),
-    notifyMain: z.boolean().optional(),
+    quoteMessageId: z.string().optional(),
     status: ProjectThreadProposalStatusSchema,
     items: z.array(ProjectThreadProposalItemSchema),
     createdAt: z.number().int(),
@@ -226,7 +308,6 @@ const ProjectRoutineSchema = z
     trigger: ProjectRoutineTriggerWireSchema,
     engine: ProjectEngineTargetWireSchema.optional(),
     target: ProjectRoutineTargetSchema.optional(),
-    notifyMain: z.boolean().optional(),
     lastRunAt: z.number().int().optional(),
     lastRunStatus: ProjectRoutineRunStatusSchema.optional(),
     lastRunSummary: z.string().optional(),
@@ -396,8 +477,13 @@ export const PROJECTS_CORE_MODELS = {
   ProjectThreadTodoSummary: ProjectThreadTodoSummarySchema,
   ProjectThreadOrigin: ProjectThreadOriginSchema,
   ProjectThreadRef: ProjectThreadRefSchema,
-  ProjectPendingMainUpdateKind: ProjectPendingMainUpdateKindSchema,
-  ProjectPendingMainUpdate: ProjectPendingMainUpdateSchema,
+  ProjectAttachedOutputKind: ProjectAttachedOutputKindSchema,
+  ProjectAttachedOutput: ProjectAttachedOutputSchema,
+  ProjectMessageAuthor: ProjectMessageAuthorSchema,
+  ProjectQuotedMessageSnapshot: ProjectQuotedMessageSnapshotSchema,
+  ProjectMessage: ProjectMessageSchema,
+  PrActivityEventKind: PrActivityEventKindWireSchema,
+  ProjectSubscriptionSummary: ProjectSubscriptionSummarySchema,
   ProjectThreadProposalItemStatus: ProjectThreadProposalItemStatusSchema,
   ProjectThreadProposalItem: ProjectThreadProposalItemSchema,
   ProjectThreadProposalStatus: ProjectThreadProposalStatusSchema,

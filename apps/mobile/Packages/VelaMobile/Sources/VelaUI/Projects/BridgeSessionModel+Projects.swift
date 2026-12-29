@@ -645,30 +645,75 @@ extension BridgeSessionModel {
         )
     }
 
-    // MARK: - Pending Main Updates
+    // MARK: - Projects v3 Channel Messages, Subscriptions & Presence
 
-    public func listPendingMainUpdates(slug: String) async throws -> [ProjectPendingMainUpdate] {
+    public func listProjectMessages(
+        slug: String,
+        target: String? = nil,
+        limit: Int? = nil,
+        beforeMessageId: String? = nil,
+        aroundMessageId: String? = nil
+    ) async throws -> ProjectMessagesPageResult {
         try await client.sendRequest(
             scope: .projects,
-            payload: ProjectsScopeRequest.pendingMainUpdatesList(projectSlug: slug),
-            as: [ProjectPendingMainUpdate].self
+            payload: ProjectsScopeRequest.listMessages(
+                projectSlug: slug,
+                target: target,
+                limit: limit,
+                beforeMessageId: beforeMessageId,
+                aroundMessageId: aroundMessageId
+            ),
+            as: ProjectMessagesPageResult.self
         )
     }
 
-    public func syncPendingMainUpdates(slug: String) async throws -> ProjectSyncPendingMainUpdatesResult {
+    public func sendProjectMessage(
+        slug: String,
+        target: String? = nil,
+        content: String,
+        quoteMessageId: String? = nil,
+        attachedOutputs: [ProjectAttachedOutput]? = nil
+    ) async throws -> ProjectSendMessageResult {
         try await client.sendRequest(
             scope: .projects,
-            payload: ProjectsScopeRequest.pendingMainUpdatesSync(projectSlug: slug),
-            as: ProjectSyncPendingMainUpdatesResult.self,
+            payload: ProjectsScopeRequest.sendMessage(
+                projectSlug: slug,
+                target: target,
+                content: content,
+                quoteMessageId: quoteMessageId,
+                attachedOutputs: attachedOutputs
+            ),
+            as: ProjectSendMessageResult.self,
             timeoutSeconds: Self.projectLaunchTimeoutSeconds
         )
     }
 
-    public func dismissPendingMainUpdates(slug: String) async throws -> ProjectDismissPendingMainUpdatesResult {
+    public func listProjectSubscriptions(
+        slug: String,
+        threadId: String? = nil
+    ) async throws -> ProjectSubscriptionsListResult {
         try await client.sendRequest(
             scope: .projects,
-            payload: ProjectsScopeRequest.pendingMainUpdatesDismiss(projectSlug: slug),
-            as: ProjectDismissPendingMainUpdatesResult.self
+            payload: ProjectsScopeRequest.listSubscriptions(projectSlug: slug, threadId: threadId),
+            as: ProjectSubscriptionsListResult.self
+        )
+    }
+
+    public func setProjectPresenceView(
+        slug: String,
+        view: ProjectPresenceViewKind,
+        threadId: String? = nil,
+        hasMainDraft: Bool? = nil
+    ) async throws -> ProjectPresenceViewResult {
+        try await client.sendRequest(
+            scope: .projects,
+            payload: ProjectsScopeRequest.setPresenceView(
+                projectSlug: slug,
+                view: view,
+                threadId: threadId,
+                hasMainDraft: hasMainDraft
+            ),
+            as: ProjectPresenceViewResult.self
         )
     }
 

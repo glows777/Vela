@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { VELA_PROJECT_MAIN_CONTEXT } from '../../src/main/herdr/host-context.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectConflictError } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
@@ -236,8 +235,6 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
       paths: { agentDir, env: {} },
       controllerOwner: 'c2-e2e',
       launchOptions: { home: fakeHome, env: {} },
-      wakeBatchWindowMs: 35,
-      notificationOptions: { coalesceWindowMs: 25 },
       routinePollIntervalMs: 0,
       sleepPolicyOptions: { sweepIntervalMs: 0, doneIdleMs: 0 },
     })
@@ -297,20 +294,18 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
 
     expect(controllable.sentToMain).toHaveLength(1)
     expect(controllable.sentToMain[0]!.terminal).toBe(main.terminal.address)
-    // tA (`waiting_human`) wakes Main immediately; default tB (`notifyMain: false`) records in pendingMainUpdates
+    // tA (`blocked`) synthesizes a v3 system Wake to Main; tB finishing cleanly stays silent unless it calls post_message
     expect(controllable.sentToMain[0]!.text).toContain(
-      `[[thread:${tA!.thread.id}]]`,
+      `thread_id=${tA!.thread.id}`,
     )
-    expect(controllable.sentToMain[0]!.text).not.toContain(
-      `[[thread:${tB!.thread.id}]]`,
-    )
-    expect(
-      runtime.listPendingMainUpdates(proj.slug).map((u) => u.threadId),
-    ).toEqual([tB!.thread.id])
-    // Human notification channel stays decoupled and coalesces BOTH waiting_human + silent completion!
+    expect(controllable.sentToMain[0]!.text).toContain('Run bun test?')
+    expect(controllable.sentToMain[0]!.text).not.toContain(tB!.thread.id)
     expect(
       events.some(
-        (e) => e.type === 'project_notification' && e.notification.count === 2,
+        (e) =>
+          e.type === 'project_notification' &&
+          e.notification.kind === 'waiting_human' &&
+          e.notification.items[0]?.threadId === tA!.thread.id,
       ),
     ).toBe(true)
 
@@ -366,11 +361,12 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     })
     expect(handedOff.launched.engine).toBe('codex')
     expect(handedOff.previousMain?.readOnly).toBe(true)
-    expect(handedOff.bootstrapMessage).toContain('vela project info')
+    expect(handedOff.bootstrapMessage).toContain('memory_list')
+    expect(handedOff.bootstrapMessage).toContain('read_channel_messages')
     expect(handedOff.bootstrapMessage).not.toContain('Never skip tests.')
     expect(handedOff.activeWorkMarkdown).toContain('## Active work')
     expect(handedOff.launched.terminal.argv.join(' ')).toContain(
-      VELA_PROJECT_MAIN_CONTEXT,
+      'developer_instructions=',
     )
 
     // Routine `(no output)` stays completely silent
@@ -391,7 +387,7 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     })
     expect(runs).toHaveLength(1)
     expect(runs[0]!.silent).toBe(true)
-    await runtime.flushPendingWakes(proj.slug)
+    await Bun.sleep(25)
     expect(controllable.sentToMain.length).toBe(sentBeforeRoutine)
 
     // Resolve thread vs concurrent reconcileProjects NEVER reverts 'done' -> 'ready_for_review'
@@ -421,13 +417,14 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     if (woken.woken) {
       expect(woken.mode).toBe('zero_pty_resume')
       expect(woken.terminal.argv[0]).toBe('claude')
+      expect(woken.terminal.argv).toContain('--mcp-config')
       expect(woken.terminal.argv.slice(-2)).toEqual(['--resume', sessId])
     }
 
     await runtime.dispose()
   })
 
-  test('retains wake events across transient hc disconnects until reconnect and rejects proposal dismissal while launching', async () => {
+  test('rejects proposal dismissal while launching and preserves sibling dismissal', async () => {
     const agentDir = makeTempDir('vela-rt-c2-disc-')
     const fakeHome = makeTempDir('vela-rt-c2-disc-home-')
     const repo = initGitRepo('rt-c2-disc')
@@ -438,8 +435,6 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
       herdr: controllable.host,
       paths: { agentDir, env: {} },
       launchOptions: { home: fakeHome, env: {} },
-      wakeBatchWindowMs: 600,
-      notificationOptions: { coalesceWindowMs: 25 },
     })
     cleanupCallbacks.push(() => runtime.dispose())
     await runtime.start()
@@ -448,40 +443,9 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
       name: 'Disconnect & Proposal Race',
       repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
     })
-    const main = await runtime.launchMain(proj.slug)
-    const worker = await runtime.spawnThread(proj.slug, {
-      title: 'Ready Worker',
-      notifyMain: true,
-    })
+    await runtime.launchMain(proj.slug)
 
-    // 1. Worker finishes -> reconcile enqueues ready_for_review wake -> hc disconnects
-    //    during batching window -> flush returns herdr_disconnected AND retains the wake!
-    controllable.updateTerminal(worker.terminal.address, {
-      state: 'finished',
-      exit_code: 0,
-      status: { state: 'idle' },
-    })
-    await runtime.reconcileNow()
-    controllable.setConnection('disconnected')
-    const offlineFlush = await runtime.flushPendingWakes(proj.slug)
-    expect(offlineFlush).toHaveLength(1)
-    expect(offlineFlush[0]!.delivered).toBe(false)
-    expect(offlineFlush[0]!.reason).toBe('herdr_disconnected')
-    expect(controllable.sentToMain).toHaveLength(0)
-
-    // Reconnect -> retained wake dispatches automatically to Main without losing the event!
-    controllable.setConnection('connected')
-    const deadline = Date.now() + 2_000
-    while (controllable.sentToMain.length === 0 && Date.now() < deadline) {
-      await Bun.sleep(15)
-    }
-    expect(controllable.sentToMain).toHaveLength(1)
-    expect(controllable.sentToMain[0]!.terminal).toBe(main.terminal.address)
-    expect(controllable.sentToMain[0]!.text).toContain(
-      `[[thread:${worker.thread.id}]]`,
-    )
-
-    // 2. Reject dismissing a proposal item (or whole proposal) while it is actively launching
+    // Reject dismissing a proposal item (or whole proposal) while it is actively launching
     const proposal = await runtime.proposeThreads(proj.slug, [
       { title: 'Launching Item' },
       { title: 'Sibling Pending Item' },

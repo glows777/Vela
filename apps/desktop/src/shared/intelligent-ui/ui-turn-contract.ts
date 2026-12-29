@@ -44,7 +44,7 @@ export function hasUiTurnContract(text: string): boolean {
 }
 
 /** Strips a trailing mid-prefix truncated hidden turn trailer (e.g. bounded SQLite/search previews). */
-export function stripTruncatedTrailerPrefix(
+function stripTruncatedTrailerPrefix(
   text: string,
   sentinel: string,
   fullPrefix: string,

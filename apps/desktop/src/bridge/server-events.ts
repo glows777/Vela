@@ -172,12 +172,21 @@ function toProjectBridgeEvents(
       return [
         { type: 'project_notification', notification: event.notification },
       ]
-    case 'pending_main_updates_changed':
+    case 'project_message_appended':
       return [
         {
-          type: 'pending_main_updates_changed',
+          type: 'project_message_appended',
           projectSlug: event.projectSlug,
-          updates: event.updates,
+          target: event.target,
+          message: event.message,
+        },
+      ]
+    case 'project_subscriptions_changed':
+      return [
+        {
+          type: 'project_subscriptions_changed',
+          projectSlug: event.projectSlug,
+          subscriptions: event.subscriptions,
         },
       ]
     case 'reconciled': {
@@ -209,7 +218,6 @@ function toProjectBridgeEvents(
     case 'disposed':
     case 'reconcile_error':
     case 'wake_events':
-    case 'main_wake_dispatched':
       return []
   }
 }

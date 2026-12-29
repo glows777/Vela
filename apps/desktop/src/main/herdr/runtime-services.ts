@@ -58,7 +58,6 @@ import {
 } from './snooze-wiring.ts'
 import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import { HerdrSubagentTranscriptService } from './subagent-transcript.ts'
-import type { HerdrMainSendDecorator } from './submit-guard.ts'
 import { HerdrTranscriptSearchService } from './transcript-search.ts'
 import {
   HerdrTranscriptService,
@@ -142,7 +141,6 @@ export type HerdrRuntimeServices = {
   readonly worktreeService: GitWorktreeService
   readonly notificationController?: HerdrNotificationController
   readonly dispatchExtras: HerdrDispatchExtras
-  setProjectMainSendDecorator(decorator: HerdrMainSendDecorator | null): void
   setProjectTerminalReplacer(
     replacer: HerdrProjectTerminalReplacer | null,
   ): void
@@ -219,9 +217,6 @@ export function createHerdrRuntimeServices(params: {
   const slashCommandService = new HerdrSlashCommandService({
     homeDir: options?.home,
   })
-  let projectMainSendDecorator: HerdrMainSendDecorator | null = null
-  const prepareProjectMainSend: HerdrMainSendDecorator = (address, text) =>
-    projectMainSendDecorator?.(address, text) ?? null
   let projectTerminalReplacer: HerdrProjectTerminalReplacer | null = null
   const replaceProjectTerminal: HerdrProjectTerminalReplacer = (input) =>
     projectTerminalReplacer
@@ -231,7 +226,6 @@ export function createHerdrRuntimeServices(params: {
     client,
     bindings: transcriptService,
     notifySent,
-    prepareProjectMainSend,
     homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
     env: options?.env,
   })
@@ -262,7 +256,6 @@ export function createHerdrRuntimeServices(params: {
     client,
     userDataDir: extras?.userDataDir,
     notifySent,
-    prepareProjectMainSend,
     withPromptSend,
   })
   const attachmentImageReader = createHerdrAttachmentImageReader({
@@ -457,7 +450,6 @@ export function createHerdrRuntimeServices(params: {
     transportRetryService,
     launchTerminal: launchTerminalWithReclamation,
     withPtyReclamation,
-    prepareProjectMainSend,
     replaceProjectTerminal,
     onTerminalRelaunched: handleRelaunched,
   }
@@ -483,9 +475,6 @@ export function createHerdrRuntimeServices(params: {
     worktreeService,
     notificationController,
     dispatchExtras,
-    setProjectMainSendDecorator(decorator) {
-      projectMainSendDecorator = decorator
-    },
     setProjectTerminalReplacer(replacer) {
       projectTerminalReplacer = replacer
     },
@@ -497,7 +486,6 @@ export function createHerdrRuntimeServices(params: {
     },
     syncNotificationActiveTerminals,
     dispose() {
-      projectMainSendDecorator = null
       projectTerminalReplacer = null
       sleepService.dispose()
       snoozeService.dispose()

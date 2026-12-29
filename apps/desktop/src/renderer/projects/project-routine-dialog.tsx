@@ -15,7 +15,6 @@ import type {
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { useI18n } from '../i18n.tsx'
-import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
@@ -56,7 +55,7 @@ export function resolveSubmittedRoutineEngine(
   return { engine: selectedEngine as ProjectEngineId }
 }
 
-export function resolveInitialRoutineTarget(
+function resolveInitialRoutineTarget(
   routineTarget: ProjectRoutineTarget | undefined,
   hasRepos: boolean,
 ): ProjectRoutineTarget {
@@ -106,7 +105,6 @@ export function ProjectRoutineDialog({
   const [routineTarget, setRoutineTarget] =
     useState<ProjectRoutineTarget>('thread')
   const [targetTouched, setTargetTouched] = useState(false)
-  const [notifyMain, setNotifyMain] = useState(false)
   const [enabled, setEnabled] = useState(true)
   const action = useProjectDialogAsync()
   const initializedKeyRef = useRef<string | null>(null)
@@ -176,7 +174,6 @@ export function ProjectRoutineDialog({
     setInitialEngineTarget(target?.engine)
     setRoutineTarget(resolveInitialRoutineTarget(target?.target, nextHasRepos))
     setTargetTouched(false)
-    setNotifyMain(Boolean(target?.notifyMain))
     setEnabled(target?.enabled ?? true)
     action.reset()
   }, [sessionKey, action.reset])
@@ -239,7 +236,6 @@ export function ProjectRoutineDialog({
         enabled,
         trigger,
         target: effectiveTarget,
-        ...(effectiveTarget === 'thread' ? { notifyMain } : {}),
         ...(resolvedEngine ? { engine: resolvedEngine } : {}),
       }),
     )
@@ -468,30 +464,6 @@ export function ProjectRoutineDialog({
                 {t('projects.v2.routines.targetThreadRequiresRepo')}
               </p>
             ) : null}
-            <Collapsible open={effectiveTarget === 'thread'}>
-              <div
-                className="flex items-center justify-between gap-3 pt-2"
-                data-routine-notify-main-row="true"
-              >
-                <div className="min-w-0 flex-1">
-                  <label
-                    htmlFor="routine-notify-main-switch"
-                    className="block text-[12.5px] font-medium text-ink select-none"
-                  >
-                    {t('projects.v2.routines.notifyMainLabel')}
-                  </label>
-                  <p className="m-0 mt-0.5 text-[11.5px] text-subtle">
-                    {t('projects.v2.routines.notifyMainHint')}
-                  </p>
-                </div>
-                <Switch
-                  id="routine-notify-main-switch"
-                  checked={notifyMain}
-                  onCheckedChange={setNotifyMain}
-                  data-routine-notify-main-switch="true"
-                />
-              </div>
-            </Collapsible>
           </div>
 
           <div className="flex items-center justify-between gap-3">

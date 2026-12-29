@@ -688,10 +688,6 @@ public struct ChatStageView: View {
                 }
             )
 
-            if let pending = projectInlineHandlers?.pendingUpdates, !pending.updates.isEmpty {
-                ProjectPendingUpdatesBar(state: pending)
-            }
-
             if let queueState {
                 ChatQueueBarView(
                     queue: queueState,

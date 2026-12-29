@@ -245,6 +245,20 @@ export function buildThreadStalledWakeItem(
   }
 }
 
+export function buildThreadExitedWakeItem(
+  threadId: string,
+  active: ActiveWakeState,
+  exitDetail: string,
+  nowMs: number,
+): QueuedWakeItem {
+  return {
+    reason: 'thread_message',
+    timestamp: nowMs,
+    threadId,
+    content: `Thread "${threadId}" exited mid-turn without closing wake "${active.wakeId}" (${exitDetail}).`,
+  }
+}
+
 export function buildCoordinatorStalledError(
   projectSlug: string,
   active: ActiveWakeState,

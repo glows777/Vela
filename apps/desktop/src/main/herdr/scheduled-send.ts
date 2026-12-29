@@ -25,7 +25,6 @@ import type {
 import type { HerdrClient } from './client.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
-import type { HerdrMainSendDecorator } from './submit-guard.ts'
 
 const MAX_SCHEDULED_ENTRIES = 128
 const MAX_TIMER_DELAY_MS = 60_000
@@ -41,7 +40,6 @@ export type HerdrScheduledSendServiceOptions = {
   client: HerdrScheduledSendClient
   userDataDir?: string
   notifySent?: (address: string) => void
-  prepareProjectMainSend?: HerdrMainSendDecorator
   withPromptSend?: <T>(
     address: string,
     wireText: string,
@@ -158,16 +156,13 @@ export class HerdrScheduledSendService {
     this.deliver =
       options.deliver ??
       (async (address, text) => {
-        const piggyback = options.prepareProjectMainSend?.(address, text)
-        const withUpdates = piggyback ? piggyback.wireText : text
         const wireText = shouldCloseMentionForAddress(this.client, address)
-          ? closeMention(withUpdates)
-          : withUpdates
+          ? closeMention(text)
+          : text
         const send = () => deliverTerminalPrompt(this.client, address, wireText)
         await (options.withPromptSend
           ? options.withPromptSend(address, wireText, send)
           : send())
-        piggyback?.onDelivered()
       })
     this.entries = loadEntries(this.filePath)
     if (this.entries.size > 0) {

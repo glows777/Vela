@@ -13,22 +13,23 @@ import type {
 import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
-  type ProjectNotificationEvent,
-  type ProjectPendingMainUpdate,
   type ProjectRecord,
-  type ProjectRoutineRunRecord,
+  type ProjectThreadRef,
   type ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
+import type { HerdrClientPresence } from '../herdr/client-presence.ts'
 import type { HerdrLaunchOptions } from '../herdr/launch.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
 import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
-import type { HerdrMainSendDecorator } from '../herdr/submit-guard.ts'
 import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
+import type { ProjectEventWatcherOptions } from './event-watcher.ts'
 import type { HandoffMainResult } from './handoff.ts'
 import type {
   AdoptTerminalResult,
   LaunchMainResult,
+  LaunchWorkerThreadInput,
   LaunchWorkerThreadResult,
   ProjectHerdrClient,
   ProjectRemoteApiProvider,
@@ -41,10 +42,12 @@ import type {
   ProjectMemoryService,
   ProjectMemoryServiceOptions,
 } from './memory-service.ts'
-import type { ProjectNotificationCoalescerOptions } from './notifications.ts'
 import type {
   ProjectApprovalAdapter,
+  ProjectOrchestrator,
   ProjectOrchestratorEvent,
+  ProposeThreadItemInput,
+  ProposeThreadsOptions,
 } from './orchestrator.ts'
 import type {
   ProjectP2PGatewayEvent,
@@ -72,11 +75,53 @@ import {
   projectThreadTodoSummary,
   projectTranscriptTodoSummary,
 } from './todo-projector.ts'
+import type { ProjectWakeSchedulerOptions } from './wake-scheduler.ts'
 import type { ProjectWorktreeGcEvent } from './worktree-gc.ts'
+
+export type ProjectV3HarnessOptions = {
+  mcpServer?: { enabled?: boolean; port?: number }
+  eventWatcher?: Omit<
+    ProjectEventWatcherOptions,
+    'root' | 'onEvent' | 'onChanged' | 'onError' | 'now'
+  >
+  wakeScheduler?: Pick<
+    ProjectWakeSchedulerOptions,
+    | 'timeLimitMs'
+    | 'quietWindowMs'
+    | 'quietDraftPollMs'
+    | 'catchUpMs'
+    | 'maxUnclosedTurnNudges'
+    | 'timers'
+  >
+  presence?: {
+    activeWindowMs?: number
+    awayThresholdMs?: number
+    recentWindowMs?: number
+  }
+}
+
+export type ProjectHarnessCallbacks = {
+  launchMain: (slug: string) => Promise<LaunchMainResult>
+  spawnThread: (
+    slug: string,
+    input: LaunchWorkerThreadInput,
+  ) => Promise<LaunchWorkerThreadResult>
+  proposeThreads: (
+    slug: string,
+    proposals: readonly ProposeThreadItemInput[],
+    opts?: ProposeThreadsOptions,
+  ) => ReturnType<ProjectOrchestrator['proposeThreads']>
+  resolveThread: (slug: string, threadId: string) => Promise<ProjectThreadRef>
+}
 
 export type ProjectRuntimeHerdrHost = {
   readonly client: ProjectHerdrClient
   readonly worktreeService: GitWorktreeService
+  readonly clientPresence?: Pick<
+    HerdrClientPresence,
+    'activeTerminals' | 'hasGuiDraft'
+  > | null
+  readonly isMainWindowFocused?: () => boolean
   readonly transcriptService?: Pick<
     HerdrTranscriptService,
     'getTranscript' | 'onUpdate'
@@ -101,7 +146,6 @@ export type ProjectRuntimeHerdrHost = {
     checkHasActiveSubagentsFresh(address: string): Promise<boolean>
   } | null
   readonly approval?: ProjectApprovalAdapter | null
-  setProjectMainSendDecorator?(decorator: HerdrMainSendDecorator | null): void
   setProjectTerminalReplacer?(
     replacer: HerdrProjectTerminalReplacer | null,
   ): void
@@ -121,13 +165,16 @@ export type ProjectRuntimeEvent =
   | { type: 'reconciled'; result: ReconcileResult }
   | { type: 'reconcile_error'; error: Error }
   | { type: 'wake_events'; events: ReconcileWakeEvent[] }
-  | { type: 'routine_run'; record: ProjectRoutineRunRecord }
-  | { type: 'project_notification'; notification: ProjectNotificationEvent }
-  | {
-      type: 'pending_main_updates_changed'
-      projectSlug: string
-      updates: ProjectPendingMainUpdate[]
-    }
+  | Extract<
+      ProjectsBridgeEvent,
+      {
+        type:
+          | 'routine_run'
+          | 'project_notification'
+          | 'project_message_appended'
+          | 'project_subscriptions_changed'
+      }
+    >
   | ProjectOrchestratorEvent
   | ProjectSleepPolicyEvent
   | ProjectWorktreeGcEvent
@@ -160,6 +207,8 @@ export type ProjectRuntimeOptions = {
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   /** Default permission bypass policy (inherited from `HerdrSettings.bypassPermissionsByDefault`). */
   getDefaultBypassPermissions?: () => boolean
+  /** Default host-context injection policy (inherited from `HerdrSettings.injectHostContext`). */
+  getDefaultInjectHostContext?: () => boolean
   remoteApiProvider?: ProjectRemoteApiProvider | null
   remoteApiBaseUrl?: string | null
   rpcAuth?: ProjectRpcAuthService
@@ -168,12 +217,7 @@ export type ProjectRuntimeOptions = {
     'defaultAskTimeoutMs' | 'sendRetryDelaysMs'
   >
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
-  wakeBatchWindowMs?: number
-  wakeExcerptMaxChars?: number
-  notificationOptions?: Pick<
-    ProjectNotificationCoalescerOptions,
-    'coalesceWindowMs'
-  >
+  v3Options?: ProjectV3HarnessOptions
   routineExecutor?: ProjectRoutineExecutor | null
   routinePollIntervalMs?: number
   sleepPolicyOptions?: {

@@ -11,6 +11,7 @@ import {
   HERDR_PINNED_LABEL,
   HERDR_TITLE_LABEL,
   type HerdrRunInput,
+  type HerdrSnapshot,
   type HerdrTerminal,
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
@@ -45,8 +46,9 @@ import {
 } from '../herdr/session-identity.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { ManagedTrustPolicy } from '../herdr/worktree-trust.ts'
-import { buildProjectEnv } from './launcher-argv.ts'
+import { attachProjectSessionBundleToArgv } from './launcher-argv.ts'
 import { isTerminalNotFoundError } from './send-retry.ts'
+import type { MaterializedProjectSessionBundle } from './session-bundle.ts'
 import type { ProjectStore } from './store.ts'
 
 const VALID_PROJECT_ENGINES = new Set<ProjectEngineId>([
@@ -241,7 +243,7 @@ export function buildProjectThreadLabels(
   }
 }
 
-export async function gracefulQuitRemoteTerminal(
+async function gracefulQuitRemoteTerminal(
   client: {
     get(address: string): Promise<HerdrTerminal>
     keys?(address: string, keys: string[]): Promise<unknown>
@@ -460,6 +462,32 @@ export async function reclaimProjectTerminalZeroPty(
   return null
 }
 
+/** Gracefully quits (when remote live) and reclaims a terminal's PTY. */
+export async function reclaimProjectTerminalForSleep(
+  client: {
+    get(address: string): Promise<HerdrTerminal>
+    keys?(address: string, keys: string[]): Promise<unknown>
+    kill?(address: string): Promise<unknown>
+    rm?(address: string): Promise<void>
+  },
+  address: string,
+  terminal: HerdrTerminal | null,
+  isRemote: boolean,
+): Promise<string | null> {
+  if (!terminal) return null
+  if (terminal.state !== 'live') {
+    return await reclaimProjectTerminalZeroPty(client, address, false)
+  }
+  const latest = isRemote
+    ? await gracefulQuitRemoteTerminal(client, address)
+    : terminal
+  return await reclaimProjectTerminalZeroPty(
+    client,
+    address,
+    latest === null || latest.state === 'live',
+  )
+}
+
 /**
  * Resolves effective `bypassPermissions` when waking a thread: preserves any
  * explicit permission mode observed on the prior terminal (`ask` or `bypass` /
@@ -653,39 +681,31 @@ export async function mutateProjectThreadById(
   })
 }
 
-/** Builds per-wake environment variables (with optional fresh scoped remote API token). */
-export async function buildProjectWakeEnv(input: {
-  project: ProjectRecord
-  threadId: string
-  role: 'main' | 'thread'
-  machine?: string | null
-  projectsSockFile: string
-  remoteApiProvider?:
-    | ((ctx: {
-        project: ProjectRecord
-        threadId: string
-        role: 'main' | 'thread'
-        machine: string | null
-      }) =>
-        | Promise<Parameters<typeof buildProjectEnv>[0]['remoteApi']>
-        | Parameters<typeof buildProjectEnv>[0]['remoteApi'])
-    | null
-}): Promise<Record<string, string>> {
-  const remoteApi = input.remoteApiProvider
-    ? await input.remoteApiProvider({
-        project: input.project,
-        threadId: input.threadId,
-        role: input.role,
-        machine: input.machine ?? null,
-      })
-    : null
-  return buildProjectEnv({
-    project: input.project,
-    threadId: input.threadId,
-    role: input.role,
-    projectsSockFile: input.projectsSockFile,
-    remoteApi,
-  })
+/** Returns true when a project terminal is busy or protected from auto-sleep. */
+export function isTerminalActiveForProjectSleep(
+  snapshot: Pick<HerdrSnapshot, 'ongoing' | 'activeSubagents'>,
+  term: HerdrTerminal,
+): boolean {
+  return (
+    term.status?.state === 'working' ||
+    term.status?.state === 'blocked' ||
+    term.status?.state === 'error' ||
+    snapshot.ongoing?.[term.address]?.blocksAutoSleep === true ||
+    (snapshot.activeSubagents?.[term.address]?.count ?? 0) > 0
+  )
+}
+
+/** Resolves the actual engine for a sleeping project terminal before waking it. */
+export function resolveSleepingProjectEngine(
+  snapshot: Pick<HerdrSnapshot, 'sleeping'>,
+  addr: string,
+  terminal: HerdrTerminal | null,
+  fallback: ProjectEngineId,
+): ProjectEngineId {
+  const fromSleep = asProjectEngine(snapshot.sleeping?.[addr]?.agent)
+  if (fromSleep) return fromSleep
+  const fromTerm = terminal ? detectProjectEngineFromTerminal(terminal) : null
+  return fromTerm ?? fallback
 }
 
 /** Builds the `HerdrRunInput` and managed trust policy for 0-PTY thread resume. */
@@ -699,6 +719,7 @@ export function buildZeroPtyWakeLaunchSpec(input: {
   workspaceDir?: string
   projectsRoot: string
   env: Record<string, string>
+  sessionBundle?: MaterializedProjectSessionBundle | null
   defaultBypassPermissions: boolean | null | undefined
 }): {
   sessionLabel: string
@@ -715,11 +736,15 @@ export function buildZeroPtyWakeLaunchSpec(input: {
     input.identity.engine,
     sourceArgv,
   )
-  const resumeArgv = buildResumedEngineArgv(
+  const resumeArgv = attachProjectSessionBundleToArgv(
+    buildResumedEngineArgv(
+      input.identity.engine,
+      input.identity.sessionId,
+      allowedFlags,
+      input.identity.path,
+    ),
     input.identity.engine,
-    input.identity.sessionId,
-    allowedFlags,
-    input.identity.path,
+    input.sessionBundle,
   )
   const wakeCwd =
     input.thread.worktreePath?.trim() ||
@@ -727,6 +752,7 @@ export function buildZeroPtyWakeLaunchSpec(input: {
     input.currentTerm?.foreground?.cwd?.trim() ||
     input.currentTerm?.cwd?.trim() ||
     input.matchedRepoPath?.trim() ||
+    input.workspaceDir?.trim() ||
     input.projectDir
   const effectiveBypass = resolveWakeBypassPermissions(
     input.currentTerm,

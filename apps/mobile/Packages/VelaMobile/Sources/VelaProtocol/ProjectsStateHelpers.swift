@@ -305,7 +305,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
     public var proposalsById: [String: ProjectThreadProposal] = [:]
     public var p2pApprovalsById: [String: ProjectP2PApprovalRequest] = [:]
     public var routinesBySlug: [String: ProjectRoutinesListResult] = [:]
-    public var pendingMainUpdatesBySlug: [String: [ProjectPendingMainUpdate]] = [:]
+    public var subscriptionsBySlug: [String: [ProjectSubscriptionSummary]] = [:]
     public var lastNotification: ProjectNotificationEvent?
 
     public init() {}
@@ -323,9 +323,6 @@ public struct ProjectsLiveState: Sendable, Equatable {
         }
         for approval in info.pendingP2PApprovals {
             p2pApprovalsById[approval.id] = approval
-        }
-        if let pendingUpdates = info.pendingMainUpdates {
-            pendingMainUpdatesBySlug[slug] = pendingUpdates
         }
     }
 
@@ -373,7 +370,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
             projects.removeAll { $0.slug == slug }
             infoBySlug.removeValue(forKey: slug)
             routinesBySlug.removeValue(forKey: slug)
-            pendingMainUpdatesBySlug.removeValue(forKey: slug)
+            subscriptionsBySlug.removeValue(forKey: slug)
 
         case .mainLaunched(_, let project, _, _, _):
             upsertProject(project)
@@ -471,12 +468,11 @@ public struct ProjectsLiveState: Sendable, Equatable {
         case .projectNotification(let notification):
             lastNotification = notification
 
-        case .pendingMainUpdatesChanged(let slug, let updates):
-            pendingMainUpdatesBySlug[slug] = updates
-            if var info = infoBySlug[slug] {
-                info.pendingMainUpdates = updates
-                infoBySlug[slug] = info
-            }
+        case .projectMessageAppended:
+            break
+
+        case .projectSubscriptionsChanged(let slug, let subscriptions):
+            subscriptionsBySlug[slug] = subscriptions
 
         case .projectReconciled(
             let slug,

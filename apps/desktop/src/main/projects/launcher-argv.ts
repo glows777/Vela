@@ -21,10 +21,17 @@ import {
 import { validateHerdrAddress } from '../herdr/open-herdr.ts'
 import { type ProjectLayout, physicalPath } from './paths.ts'
 import {
+  attachProjectSessionBundleToArgv,
+  buildProjectSessionBundleCliFlags,
   disposeProjectSessionBundle,
   type MaterializedProjectSessionBundle,
   materializeProjectSessionBundle,
+  projectSessionIdFor,
+  refreshProjectWakeSessionBundle,
 } from './session-bundle.ts'
+
+export { attachProjectSessionBundleToArgv }
+
 import { assertNonEmptyString } from './store-schemas.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in CLI flags and paths
@@ -138,7 +145,8 @@ export async function prepareProjectSessionLaunch(input: {
           : null
     if (creds) {
       const sessionId =
-        creds.sessionId?.trim() || `${input.project.slug}-${input.threadId}`
+        creds.sessionId?.trim() ||
+        projectSessionIdFor(input.project.slug, input.threadId)
       sessionBundle = await materializeProjectSessionBundle({
         agentDir: input.agentDir,
         sessionId,
@@ -187,6 +195,7 @@ export async function prepareProjectSessionLaunch(input: {
       role: input.role,
       projectsSockFile: input.projectsSockFile,
       remoteApi: effectiveRemoteApi,
+      isV3Session: Boolean(sessionBundle),
     })
     return {
       argv: built.argv,
@@ -326,58 +335,12 @@ export function buildProjectEngineArgv(input: {
 
   let needsClaudeOptionTerminator = false
   if (sessionBundle) {
-    if (target.engine === 'claude') {
-      argv.push(
-        '--append-system-prompt-file',
-        assertSafeCliValue(sessionBundle.rolePromptFile, 'rolePromptFile'),
-      )
-      if (sessionBundle.claudeSettingsFile) {
-        argv.push(
-          '--settings',
-          assertSafeCliValue(
-            sessionBundle.claudeSettingsFile,
-            'claudeSettingsFile',
-          ),
-        )
-      }
-      if (sessionBundle.claudeMcpConfigFile) {
-        argv.push(
-          '--mcp-config',
-          assertSafeCliValue(
-            sessionBundle.claudeMcpConfigFile,
-            'claudeMcpConfigFile',
-          ),
-        )
-        needsClaudeOptionTerminator = true
-      }
-    } else if (target.engine === 'codex') {
-      if (sessionBundle.rolePromptText.includes('\0')) {
-        throw new Error(
-          'Invalid Codex developer_instructions: NUL byte rejected.',
-        )
-      }
-      const safeUrl = assertSafeCliValue(sessionBundle.mcpUrl, 'mcpUrl')
-      argv.push(
-        '-c',
-        `developer_instructions=${JSON.stringify(sessionBundle.rolePromptText)}`,
-        '-c',
-        `mcp_servers.vela_project={url=${JSON.stringify(safeUrl)},bearer_token_env_var="VELA_PROJECT_TOKEN"}`,
-      )
-    } else if (target.engine === 'pi' || target.engine === 'vela') {
-      argv.push(
-        '--append-system-prompt',
-        assertSafeCliValue(sessionBundle.rolePromptFile, 'rolePromptFile'),
-      )
-      if (sessionBundle.mcpExtensionFile) {
-        argv.push(
-          '-e',
-          assertSafeCliValue(
-            sessionBundle.mcpExtensionFile,
-            'mcpExtensionFile',
-          ),
-        )
-      }
-    }
+    const bundleCli = buildProjectSessionBundleCliFlags(
+      target.engine,
+      sessionBundle,
+    )
+    argv.push(...bundleCli.flags)
+    needsClaudeOptionTerminator = bundleCli.needsClaudeOptionTerminator
   }
 
   const prompt = input.initialPrompt?.trim()
@@ -402,6 +365,7 @@ export function buildProjectEnv(input: {
   role: ProjectRole
   projectsSockFile: string
   remoteApi?: ProjectRemoteApiCredentials | null
+  isV3Session?: boolean
 }): Record<string, string> {
   const env: Record<string, string> = {
     VELA_PROJECT_ID: input.project.id,
@@ -409,6 +373,7 @@ export function buildProjectEnv(input: {
     VELA_THREAD_ID: input.threadId,
     VELA_PROJECT_ROLE: input.role,
     VELA_PROJECT_SOCK: input.projectsSockFile,
+    ...(input.isV3Session ? { VELA_PROJECT_V3: '1' } : {}),
   }
   const apiUrl = input.remoteApi?.apiUrl?.trim()
   if (apiUrl) {
@@ -653,4 +618,90 @@ export function buildWorktreeBranchSuggestion(
     .replace(/-+$/g, '')
   const seg = titleSlug || 'thread'
   return `vela/${projectSlug}/${seg}-${suffix}`
+}
+
+/** Builds per-wake environment variables (refreshing local v3 session bundle when wired). */
+export async function buildProjectWakeEnv(input: {
+  project: ProjectRecord
+  threadId: string
+  role: 'main' | 'thread'
+  engine?: ProjectEngineId
+  machine?: string | null
+  agentDir?: string
+  projectsSockFile: string
+  mcpSessionProvider?: ProjectMcpSessionProvider | null
+  injectHostContext?: boolean
+  remoteApiProvider?:
+    | ((ctx: {
+        project: ProjectRecord
+        threadId: string
+        role: 'main' | 'thread'
+        machine: string | null
+      }) =>
+        | Promise<Parameters<typeof buildProjectEnv>[0]['remoteApi']>
+        | Parameters<typeof buildProjectEnv>[0]['remoteApi'])
+    | null
+  onTokenMinted?: (token: string) => void
+  onBundleReady?: (bundle: MaterializedProjectSessionBundle) => void
+  now?: () => number
+}): Promise<Record<string, string>> {
+  const { project, threadId, role, projectsSockFile } = input
+  const engine =
+    input.engine ??
+    (role === 'main'
+      ? project.engineDefaults.coordinator.engine
+      : project.engineDefaults.defaultThread.engine)
+  if (
+    (input.machine ?? null) === null &&
+    input.agentDir &&
+    input.mcpSessionProvider
+  ) {
+    const creds = await input.mcpSessionProvider({
+      project,
+      threadId,
+      role,
+      engine,
+      machine: null,
+    })
+    if (creds) {
+      input.onTokenMinted?.(creds.token)
+      const { bundle, codexToken } = await refreshProjectWakeSessionBundle({
+        agentDir: input.agentDir,
+        projectSlug: project.slug,
+        threadId,
+        role,
+        engine,
+        mcpUrl: creds.url,
+        token: creds.token,
+        sessionId: creds.sessionId,
+        injectHostContext: input.injectHostContext,
+        now: input.now,
+      })
+      input.onBundleReady?.(bundle)
+      return buildProjectEnv({
+        project,
+        threadId,
+        role,
+        projectsSockFile,
+        remoteApi: codexToken ? { token: codexToken } : null,
+        isV3Session: true,
+      })
+    }
+  }
+  const remoteApi = input.remoteApiProvider
+    ? await input.remoteApiProvider({
+        project,
+        threadId,
+        role,
+        machine: input.machine ?? null,
+      })
+    : null
+  if (remoteApi?.token) input.onTokenMinted?.(remoteApi.token)
+  return buildProjectEnv({
+    project,
+    threadId,
+    role,
+    projectsSockFile,
+    remoteApi,
+  })
 }

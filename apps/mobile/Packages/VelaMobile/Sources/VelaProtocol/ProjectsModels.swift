@@ -16,8 +16,13 @@ public typealias ProjectThreadTodoItem = GeneratedProtocol.ProjectThreadTodoItem
 public typealias ProjectThreadTodoSummary = GeneratedProtocol.ProjectThreadTodoSummary
 public typealias ProjectThreadOrigin = GeneratedProtocol.ProjectThreadOrigin
 public typealias ProjectThreadRef = GeneratedProtocol.ProjectThreadRef
-public typealias ProjectPendingMainUpdateKind = GeneratedProtocol.ProjectPendingMainUpdateKind
-public typealias ProjectPendingMainUpdate = GeneratedProtocol.ProjectPendingMainUpdate
+public typealias ProjectAttachedOutputKind = GeneratedProtocol.ProjectAttachedOutputKind
+public typealias ProjectAttachedOutput = GeneratedProtocol.ProjectAttachedOutput
+public typealias ProjectQuotedMessageSnapshot = GeneratedProtocol.ProjectQuotedMessageSnapshot
+public typealias ProjectMessageAuthor = GeneratedProtocol.ProjectMessageAuthor
+public typealias ProjectMessage = GeneratedProtocol.ProjectMessage
+public typealias PrActivityEventKind = GeneratedProtocol.PrActivityEventKind
+public typealias ProjectSubscriptionSummary = GeneratedProtocol.ProjectSubscriptionSummary
 public typealias ProjectThreadProposalItemStatus = GeneratedProtocol.ProjectThreadProposalItemStatus
 public typealias ProjectThreadProposalItem = GeneratedProtocol.ProjectThreadProposalItem
 public typealias ProjectThreadProposalStatus = GeneratedProtocol.ProjectThreadProposalStatus
@@ -69,7 +74,6 @@ public typealias ProjectThreadsWithProposalsResult = GeneratedProtocol.ProjectTh
 public typealias ProjectReadThreadTerminalSummary = GeneratedProtocol.ProjectReadThreadTerminalSummary
 public typealias ProjectReadThreadResult = GeneratedProtocol.ProjectReadThreadResult
 public typealias ProjectSteerThreadResult = GeneratedProtocol.ProjectSteerThreadResult
-public typealias ProjectReportThreadResult = GeneratedProtocol.ProjectReportThreadResult
 public typealias ProjectThreadApproval = GeneratedProtocol.ProjectThreadApproval
 public typealias ProjectResolveApprovalVia = GeneratedProtocol.ProjectResolveApprovalVia
 public typealias ProjectResolveApprovalResult = GeneratedProtocol.ProjectResolveApprovalResult
@@ -97,8 +101,10 @@ public typealias ProjectDeletedResult = GeneratedProtocol.ProjectDeletedResult
 public typealias ProjectCleanupWorktreeResult = GeneratedProtocol.ProjectCleanupWorktreeResult
 public typealias ProjectRemovedResult = GeneratedProtocol.ProjectRemovedResult
 public typealias ProjectRevokedResult = GeneratedProtocol.ProjectRevokedResult
-public typealias ProjectSyncPendingMainUpdatesResult = GeneratedProtocol.ProjectSyncPendingMainUpdatesResult
-public typealias ProjectDismissPendingMainUpdatesResult = GeneratedProtocol.ProjectDismissPendingMainUpdatesResult
+public typealias ProjectMessagesPageResult = GeneratedProtocol.ProjectMessagesPageResult
+public typealias ProjectSendMessageResult = GeneratedProtocol.ProjectSendMessageResult
+public typealias ProjectSubscriptionsListResult = GeneratedProtocol.ProjectSubscriptionsListResult
+public typealias ProjectPresenceViewResult = GeneratedProtocol.ProjectPresenceViewResult
 public typealias ProjectReconcileMainStatus = GeneratedProtocol.ProjectReconcileMainStatus
 public typealias ProjectBridgeEvent = GeneratedProtocol.ProjectBridgeEvent
 
@@ -112,13 +118,10 @@ extension ProjectRoutine: Identifiable {}
 extension ProjectRoutineRunRecord: Identifiable {}
 extension ProjectNotificationEvent: Identifiable {}
 extension ProjectP2PApprovalRequest: Identifiable {}
+extension ProjectMessage: Identifiable {}
 
 extension ProjectP2PGrant: Identifiable {
     public var id: String { key }
-}
-
-extension ProjectPendingMainUpdate: Identifiable {
-    public var id: String { "\(projectSlug):\(threadId):\(seq)" }
 }
 
 extension ProjectLibraryNode: Identifiable {

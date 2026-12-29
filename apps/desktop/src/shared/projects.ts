@@ -29,11 +29,7 @@ export const PROJECT_GIT_BRANCH_LABEL_KEY = 'git.branch'
 export const PROJECT_READONLY_LABEL_KEY = 'vela.readonly'
 export const PROJECT_MAIN_ARCHIVE_ROLE = 'main_archive'
 
-export const PROJECT_DEFAULT_WAKE_BATCH_MS = 8_000
 export const PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS = 1_200
-export const PROJECT_DEFAULT_NOTIFICATION_COALESCE_MS = 2_500
-export const PROJECT_PENDING_UPDATE_SUMMARY_MAX_CHARS = 240
-export const PROJECT_REPORT_SUMMARY_MAX_CHARS = 2_000
 
 export const P2P_MAX_HOPS = 3
 export const P2P_DEFAULT_ASK_TIMEOUT_MS = 120_000
@@ -173,7 +169,6 @@ export type ProjectThreadRef = {
   baseRef?: string
   origin?: ProjectThreadOrigin
   proposalId?: string
-  notifyMainOnComplete?: boolean
   status: ProjectThreadStatus
   pinned: boolean
   createdAt: number
@@ -183,16 +178,46 @@ export type ProjectThreadRef = {
   worktreeCleanedAt?: number
 }
 
-export type ProjectPendingMainUpdate = {
-  seq: number
-  projectSlug: string
-  threadId: string
-  threadTitle: string
-  status: ProjectThreadStatus
-  kind: 'completed' | 'routine' | 'resolved'
-  summary: string
-  updatedAt: number
-}
+export type ProjectPresenceView = 'channel' | 'thread' | 'none'
+
+export type ProjectSubscriptionSummary =
+  | {
+      id: string
+      kind: 'pr'
+      projectSlug: string
+      threadId: string
+      repo: string
+      prNumber: number
+      events: Array<
+        | 'ci_status'
+        | 'review_comment'
+        | 'issue_comment'
+        | 'review_state'
+        | 'merged'
+        | 'closed'
+      >
+      intervalSec: number
+      createdAt: number
+      lastPolledAt: number | null
+      state: string
+      merged: boolean
+      title: string
+      ciStatus: string | null
+      reviewState: string | null
+    }
+  | {
+      id: string
+      kind: 'url'
+      projectSlug: string
+      threadId: string
+      url: string
+      intervalSec: number
+      matchHint?: string
+      createdAt: number
+      lastPolledAt: number | null
+      lastStatus: number
+      lastHash: string
+    }
 
 export type ProjectThreadProposalItemStatus =
   | 'pending'
@@ -204,6 +229,7 @@ export type ProjectThreadProposalItem = {
   id: string
   title: string
   prompt?: string
+  quoteMessageId?: string
   repoId?: string
   repoPath?: string
   machine?: string | null
@@ -224,14 +250,12 @@ export type ProjectThreadProposal = {
   projectSlug: string
   summary?: string
   createdByThreadId?: string
-  notifyMain?: boolean
+  quoteMessageId?: string
   status: ProjectThreadProposalStatus
   items: ProjectThreadProposalItem[]
   createdAt: number
   updatedAt: number
 }
-
-export type ProjectWakeState = 'waiting_human' | 'completed' | 'failed'
 
 export type ProjectMemoryLayer = 'project' | 'account'
 
@@ -448,7 +472,6 @@ export type ProjectRoutine = {
   trigger: ProjectRoutineTrigger
   engine?: ProjectEngineTarget
   target?: ProjectRoutineTarget
-  notifyMain?: boolean
   lastRunAt?: number
   lastRunStatus?: ProjectRoutineRunStatus
   lastRunSummary?: string
@@ -482,13 +505,13 @@ export type ProjectGitHubWebhookEvent = {
   payload?: Record<string, unknown>
 }
 
-export type ProjectNotificationKind =
+type ProjectNotificationKind =
   | 'waiting_human'
   | 'completed'
   | 'failed'
   | 'routine'
 
-export type ProjectNotificationItem = {
+type ProjectNotificationItem = {
   threadId?: string
   threadTitle?: string
   terminalAddress?: string

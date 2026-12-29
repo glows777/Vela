@@ -18,6 +18,7 @@ import type {
 } from '../../src/shared/herdr.ts'
 import { FakeHerdrCore, waitFor } from '../herdr-fake-core.ts'
 import { openProjectsBridgeWs } from './bridge-projects-helper.ts'
+import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -319,9 +320,15 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
       projectSlug: 'apollo',
     })
     expect(launchedMain.ok).toBe(true)
-    expect(harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN).toMatch(
-      /^vpt_[0-9a-f]{64}$/,
-    )
+    const launchedMainEnv = harness.runEnvs.at(-1)!.env
+    expect(launchedMainEnv.VELA_PROJECT_V3).toBe('1')
+    expect(launchedMainEnv.VELA_PROJECT_TOKEN).toBeUndefined()
+    expect(
+      readProjectSessionToken({
+        env: launchedMainEnv,
+        agentDir: projectRuntime.root.agentDir,
+      }),
+    ).toMatch(/^vpt_[0-9a-f]{64}$/)
 
     const proposed = await ws.request('projects', {
       method: 'propose',

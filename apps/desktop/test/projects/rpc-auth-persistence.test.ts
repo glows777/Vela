@@ -32,6 +32,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -251,11 +252,21 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
     })
 
     const oldMain = await inst1.runtime.launchMain('proj-a')
-    const oldMainToken = oldMain.env.VELA_PROJECT_TOKEN!
+    const oldMainToken = readProjectSessionToken({
+      env: oldMain.env,
+      argv: oldMain.argv,
+      agentDir,
+      sessionBundle: oldMain.sessionBundle,
+    })!
     const currentMain = await inst1.runtime.handoffMain('proj-a', {
       reason: 'Rotate before restart',
     })
-    const mainToken = currentMain.launched.env.VELA_PROJECT_TOKEN!
+    const mainToken = readProjectSessionToken({
+      env: currentMain.launched.env,
+      argv: currentMain.launched.argv,
+      agentDir,
+      sessionBundle: currentMain.launched.sessionBundle,
+    })!
     expect(inst1.runtime.rpcAuth.verifyToken(oldMainToken)).toBeNull()
 
     const liveWorker = await inst1.runtime.spawnThread('proj-a', {
@@ -263,25 +274,45 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
       repoId: 'r1',
       runSetupScript: false,
     })
-    const liveWorkerToken = liveWorker.env.VELA_PROJECT_TOKEN!
+    const liveWorkerToken = readProjectSessionToken({
+      env: liveWorker.env,
+      argv: liveWorker.argv,
+      agentDir,
+      sessionBundle: liveWorker.sessionBundle,
+    })!
 
     const exitedWorker = await inst1.runtime.spawnThread('proj-a', {
       title: 'Offline exited worker',
       repoId: 'r1',
       runSetupScript: false,
     })
-    const exitedWorkerToken = exitedWorker.env.VELA_PROJECT_TOKEN!
+    const exitedWorkerToken = readProjectSessionToken({
+      env: exitedWorker.env,
+      argv: exitedWorker.argv,
+      agentDir,
+      sessionBundle: exitedWorker.sessionBundle,
+    })!
 
     const killedWorker = await inst1.runtime.spawnThread('proj-a', {
       title: 'Explicitly killed worker',
       repoId: 'r1',
       runSetupScript: false,
     })
-    const killedWorkerToken = killedWorker.env.VELA_PROJECT_TOKEN!
+    const killedWorkerToken = readProjectSessionToken({
+      env: killedWorker.env,
+      argv: killedWorker.argv,
+      agentDir,
+      sessionBundle: killedWorker.sessionBundle,
+    })!
     await inst1.runtime.killThread('proj-a', killedWorker.thread.id)
 
     const goneMain = await inst1.runtime.launchMain('proj-gone')
-    const goneMainToken = goneMain.env.VELA_PROJECT_TOKEN!
+    const goneMainToken = readProjectSessionToken({
+      env: goneMain.env,
+      argv: goneMain.argv,
+      agentDir,
+      sessionBundle: goneMain.sessionBundle,
+    })!
 
     // Register two remote SSH workers directly (one will stay live, one will finish offline)
     const remoteLiveTerm = await harness.host.client.run({
@@ -509,7 +540,12 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
       repoId: 'r1',
       runSetupScript: false,
     })
-    const crashWorkerToken = crashWorker.env.VELA_PROJECT_TOKEN!
+    const crashWorkerToken = readProjectSessionToken({
+      env: crashWorker.env,
+      argv: crashWorker.argv,
+      agentDir,
+      sessionBundle: crashWorker.sessionBundle,
+    })!
     await new Promise<void>((resolve) =>
       inst2.httpServer.close(() => resolve()),
     )
@@ -665,19 +701,39 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
       repoId: 'r1',
       runSetupScript: false,
     })
-    const liveWorkerToken = liveWorker.env.VELA_PROJECT_TOKEN!
+    const liveWorkerToken = readProjectSessionToken({
+      env: liveWorker.env,
+      argv: liveWorker.argv,
+      agentDir,
+      sessionBundle: liveWorker.sessionBundle,
+    })!
 
     const killRaceWorker = await inst1.runtime.spawnThread('race-proj', {
       title: 'Killed mid-dispose',
       repoId: 'r1',
       runSetupScript: false,
     })
-    const killRaceToken = killRaceWorker.env.VELA_PROJECT_TOKEN!
+    const killRaceToken = readProjectSessionToken({
+      env: killRaceWorker.env,
+      argv: killRaceWorker.argv,
+      agentDir,
+      sessionBundle: killRaceWorker.sessionBundle,
+    })!
 
     const recreatedMain = await inst1.runtime.launchMain('recreated')
-    const recreatedOldToken = recreatedMain.env.VELA_PROJECT_TOKEN!
+    const recreatedOldToken = readProjectSessionToken({
+      env: recreatedMain.env,
+      argv: recreatedMain.argv,
+      agentDir,
+      sessionBundle: recreatedMain.sessionBundle,
+    })!
     const archivedMain = await inst1.runtime.launchMain('arch-off')
-    const archivedOldToken = archivedMain.env.VELA_PROJECT_TOKEN!
+    const archivedOldToken = readProjectSessionToken({
+      env: archivedMain.env,
+      argv: archivedMain.argv,
+      agentDir,
+      sessionBundle: archivedMain.sessionBundle,
+    })!
 
     // Start killThread, wait until it is inside herdr.client.kill, then call runtime.dispose()
     holdNextKill = true

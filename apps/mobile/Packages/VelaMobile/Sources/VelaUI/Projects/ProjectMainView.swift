@@ -74,29 +74,6 @@ public struct ProjectMainView: View {
         projectsModel.pendingP2PApprovals(for: projectSlug)
     }
 
-    private var pendingMainUpdates: [ProjectPendingMainUpdate] {
-        projectsModel.pendingMainUpdates(for: projectSlug)
-    }
-
-    private var pendingUpdatesBarState: ProjectPendingUpdatesBarState? {
-        guard !pendingMainUpdates.isEmpty else { return nil }
-        return ProjectPendingUpdatesBarState(
-            projectSlug: projectSlug,
-            updates: pendingMainUpdates,
-            isBusy: projectsModel.isPendingUpdatesBusy(for: projectSlug),
-            onSync: {
-                Task {
-                    await projectsModel.syncPendingMainUpdates(slug: projectSlug, locale: locale)
-                }
-            },
-            onDismiss: {
-                Task {
-                    await projectsModel.dismissPendingMainUpdates(slug: projectSlug)
-                }
-            }
-        )
-    }
-
     private var dockPendingProposals: [ProjectThreadProposal] {
         pendingProposals.filter { !inlineCardIds.proposalIds.contains($0.id) }
     }
@@ -128,13 +105,12 @@ public struct ProjectMainView: View {
             onSelectThread: { threadId in
                 onOpenThread(threadId)
             },
-            onStartProposedItem: { proposalId, itemId, notifyMain in
+            onStartProposedItem: { proposalId, itemId in
                 Task {
                     await projectsModel.startProposedItem(
                         slug: projectSlug,
                         proposalId: proposalId,
-                        itemId: itemId,
-                        notifyMain: notifyMain
+                        itemId: itemId
                     )
                 }
             },
@@ -143,12 +119,11 @@ public struct ProjectMainView: View {
                     await projectsModel.dismissProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId)
                 }
             },
-            onStartAllProposed: { proposalId, notifyMain in
+            onStartAllProposed: { proposalId in
                 Task {
                     await projectsModel.startAllProposed(
                         slug: projectSlug,
-                        proposalId: proposalId,
-                        notifyMain: notifyMain
+                        proposalId: proposalId
                     )
                 }
             },
@@ -159,8 +134,7 @@ public struct ProjectMainView: View {
             },
             onInlineCardIdsChange: { ids in
                 inlineCardIds = ids
-            },
-            pendingUpdates: pendingUpdatesBarState
+            }
         )
     }
 
@@ -525,12 +499,6 @@ public struct ProjectMainView: View {
             }
 
             Divider()
-
-            if let pendingState = pendingUpdatesBarState {
-                ProjectPendingUpdatesBar(state: pendingState)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-            }
 
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(

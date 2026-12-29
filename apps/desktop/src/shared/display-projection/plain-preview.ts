@@ -8,117 +8,13 @@
 
 import { stripPlainMark } from '../herdr-plain-prompt.ts'
 import { extractMdxFallbackMarkdown } from '../intelligent-ui/mdx-scanner.ts'
-import {
-  stripTruncatedTrailerPrefix,
-  stripUiTurnContract,
-} from '../intelligent-ui/ui-turn-contract.ts'
-import type { ProjectPendingMainUpdate } from '../projects.ts'
+import { stripUiTurnContract } from '../intelligent-ui/ui-turn-contract.ts'
 import type {
   CanonicalDisplaySegment,
   UserTurnNormalizationResult,
 } from './types.ts'
 
 export const DEFAULT_PLAIN_PREVIEW_MAX_CHARS = 320
-
-const PROJECT_UPDATES_TRAILER_PREFIX =
-  '[Vela project updates since your last turn:'
-const PROJECT_UPDATES_TRAILER_SENTINEL = '[Vela project updates'
-const PROJECT_UPDATES_TRAILER_SUFFIX =
-  'Use `vela project read <threadId>` only if you need full details.]'
-
-function collapseSingleLine(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim()
-}
-
-/**
- * Formats the hidden per-turn piggyback delta trailer appended to user messages
- * sent to a Project Main Coordinator (0 Prompt Cache prefix drift).
- */
-export function formatProjectUpdatesTrailer(
-  entries: readonly Pick<
-    ProjectPendingMainUpdate,
-    'threadId' | 'threadTitle' | 'status' | 'summary'
-  >[],
-): string {
-  if (entries.length === 0) return ''
-  const lines: string[] = [PROJECT_UPDATES_TRAILER_PREFIX]
-  for (const entry of entries) {
-    const title = collapseSingleLine(entry.threadTitle) || entry.threadId
-    const summary = collapseSingleLine(entry.summary)
-    const detail = summary ? `${entry.status}: ${summary}` : entry.status
-    lines.push(`- [[thread:${entry.threadId}]] ${title} — ${detail}`)
-  }
-  lines.push(PROJECT_UPDATES_TRAILER_SUFFIX)
-  return lines.join('\n')
-}
-
-/** True when `text` already carries a piggyback project updates trailer. */
-export function hasProjectUpdatesTrailer(text: string): boolean {
-  return text.includes(PROJECT_UPDATES_TRAILER_PREFIX)
-}
-
-function findPrecedingSeparatorStart(text: string, blockStart: number): number {
-  let cut = blockStart
-  if (cut === 0) return 0
-  let lineBreaks = 0
-  while (cut > 0 && lineBreaks < 2) {
-    if (text[cut - 1] === '\n') {
-      cut -= 1
-      if (cut > 0 && text[cut - 1] === '\r') cut -= 1
-      lineBreaks += 1
-    } else if (text[cut - 1] === '\r') {
-      cut -= 1
-      lineBreaks += 1
-    } else {
-      break
-    }
-  }
-  if (lineBreaks > 0) return cut
-  while (cut > 0 && (text[cut - 1] === ' ' || text[cut - 1] === '\t')) {
-    cut -= 1
-  }
-  return cut
-}
-
-/**
- * Strips the hidden piggyback `[Vela project updates since your last turn: ...]`
- * trailer from a user message, session title, or bounded SQLite/search preview
- * while preserving the user's request, reply quotes, and any trailing attachments.
- */
-export function stripProjectUpdatesTrailer(text: string): string {
-  if (!text.includes(PROJECT_UPDATES_TRAILER_SENTINEL)) return text
-  let cleaned = text
-  let searchFrom = 0
-  while (searchFrom < cleaned.length) {
-    const startIdx = cleaned.indexOf(PROJECT_UPDATES_TRAILER_PREFIX, searchFrom)
-    if (startIdx < 0) break
-    if (startIdx > 0 && !/[\s\r\n]/.test(cleaned[startIdx - 1]!)) {
-      searchFrom = startIdx + PROJECT_UPDATES_TRAILER_PREFIX.length
-      continue
-    }
-    const cutStart = findPrecedingSeparatorStart(cleaned, startIdx)
-    const suffixIdx = cleaned.indexOf(
-      PROJECT_UPDATES_TRAILER_SUFFIX,
-      startIdx + PROJECT_UPDATES_TRAILER_PREFIX.length,
-    )
-    if (suffixIdx >= 0) {
-      const cutEnd = suffixIdx + PROJECT_UPDATES_TRAILER_SUFFIX.length
-      cleaned = `${cleaned.slice(0, cutStart)}${cleaned.slice(cutEnd)}`
-      searchFrom = cutStart
-    } else {
-      cleaned = cleaned.slice(0, cutStart)
-      break
-    }
-  }
-
-  // Handle bounded previews (e.g. 180-char SQLite slices or 78-char search excerpts) truncated mid-prefix.
-  cleaned = stripTruncatedTrailerPrefix(
-    cleaned,
-    PROJECT_UPDATES_TRAILER_SENTINEL,
-    PROJECT_UPDATES_TRAILER_PREFIX,
-  )
-  return cleaned === text ? text : cleaned.trim()
-}
 
 /** Truncates plain text cleanly by Unicode code points with a trailing ellipsis. */
 export function truncatePlainText(
@@ -170,15 +66,13 @@ export function stripMarkdownToPlain(raw: string, maxChars = 0): string {
 /**
  * Single-point user turn normalization: keeps full `wireText` intact for engines
  * (0 Prompt Cache drift) while computing clean `displayText` (via
- * `stripProjectUpdatesTrailer` + `stripUiTurnContract`) and bounded `plainSummary`.
+ * `stripUiTurnContract` + `stripPlainMark`) and bounded `plainSummary`.
  */
 export function normalizeUserTurnDisplay(
   wireText: string,
   maxSummaryChars = DEFAULT_PLAIN_PREVIEW_MAX_CHARS,
 ): UserTurnNormalizationResult {
-  const displayText = stripPlainMark(
-    stripUiTurnContract(stripProjectUpdatesTrailer(wireText)),
-  )
+  const displayText = stripPlainMark(stripUiTurnContract(wireText))
   const plainSummary = truncatePlainText(
     stripMarkdownToPlain(displayText, maxSummaryChars),
     maxSummaryChars,

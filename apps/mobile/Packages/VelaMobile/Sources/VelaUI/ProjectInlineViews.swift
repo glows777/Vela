@@ -14,12 +14,11 @@ public struct ProjectInlineActionHandlers {
     public var isProposalBusy: (String, String?) -> Bool
     public var isP2PBusy: (String) -> Bool
     public var onSelectThread: (String) -> Void
-    public var onStartProposedItem: (String, String, Bool?) -> Void
+    public var onStartProposedItem: (String, String) -> Void
     public var onDismissProposedItem: (String, String) -> Void
-    public var onStartAllProposed: (String, Bool?) -> Void
+    public var onStartAllProposed: (String) -> Void
     public var onResolveP2P: (String, ProjectP2PApprovalDecision) -> Void
     public var onInlineCardIdsChange: ((ProjectInlineCardIds) -> Void)?
-    public var pendingUpdates: ProjectPendingUpdatesBarState?
 
     public init(
         liveThreadStatus: @escaping (String) -> ProjectThreadStatus? = { _ in nil },
@@ -28,12 +27,11 @@ public struct ProjectInlineActionHandlers {
         isProposalBusy: @escaping (String, String?) -> Bool = { _, _ in false },
         isP2PBusy: @escaping (String) -> Bool = { _ in false },
         onSelectThread: @escaping (String) -> Void,
-        onStartProposedItem: @escaping (String, String, Bool?) -> Void = { _, _, _ in },
+        onStartProposedItem: @escaping (String, String) -> Void = { _, _ in },
         onDismissProposedItem: @escaping (String, String) -> Void = { _, _ in },
-        onStartAllProposed: @escaping (String, Bool?) -> Void = { _, _ in },
+        onStartAllProposed: @escaping (String) -> Void = { _ in },
         onResolveP2P: @escaping (String, ProjectP2PApprovalDecision) -> Void = { _, _ in },
-        onInlineCardIdsChange: ((ProjectInlineCardIds) -> Void)? = nil,
-        pendingUpdates: ProjectPendingUpdatesBarState? = nil
+        onInlineCardIdsChange: ((ProjectInlineCardIds) -> Void)? = nil
     ) {
         self.liveThreadStatus = liveThreadStatus
         self.liveProposal = liveProposal
@@ -46,7 +44,6 @@ public struct ProjectInlineActionHandlers {
         self.onStartAllProposed = onStartAllProposed
         self.onResolveP2P = onResolveP2P
         self.onInlineCardIdsChange = onInlineCardIdsChange
-        self.pendingUpdates = pendingUpdates
     }
 }
 
@@ -189,14 +186,10 @@ public struct ProjectProposalCardView: View {
     public let items: [DisplayItem]
     public let overallStatusLabel: String?
     public let isOverallStarted: Bool
-    public let initialNotifyMain: Bool
     public let handlers: ProjectInlineActionHandlers?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
-
-    @State private var notifyMain: Bool
-    @State private var userEditedNotifyMain = false
 
     public init(
         proposalId: String,
@@ -211,9 +204,6 @@ public struct ProjectProposalCardView: View {
         self.projectSlug = projectSlug
         self.title = title
         self.handlers = handlers
-        let defaultNotifyMain = liveProposal?.notifyMain ?? false
-        self.initialNotifyMain = defaultNotifyMain
-        _notifyMain = State(initialValue: defaultNotifyMain)
 
         if let liveProposal {
             self.items = liveProposal.items.map {
@@ -310,30 +300,8 @@ public struct ProjectProposalCardView: View {
 
             if let handlers, !pendingItems.isEmpty {
                 Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    userEditedNotifyMain = true
-                    notifyMain.toggle()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: notifyMain ? "checkmark.square.fill" : "square")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(notifyMain ? colors.ink : colors.inkTertiary)
-                        Text(VelaL10n.r("Report to Main when done", locale: locale))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(colors.inkSecondary)
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                    .padding(.vertical, 2)
-                }
-                .buttonStyle(.plain)
-                .disabled(allBusy)
-                .accessibilityAddTraits(notifyMain ? [.isSelected] : [])
-                .accessibilityIdentifier("projectProposalNotifyMain_\(proposalId)")
-
-                Button {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    handlers.onStartAllProposed(proposalId, notifyMain)
+                    handlers.onStartAllProposed(proposalId)
                 } label: {
                     HStack(spacing: 6) {
                         if allBusy {
@@ -351,11 +319,6 @@ public struct ProjectProposalCardView: View {
                 .buttonStyle(.plain)
                 .disabled(allBusy)
                 .accessibilityIdentifier("projectProposalStartAll_\(proposalId)")
-            }
-        }
-        .onChange(of: initialNotifyMain) { _, next in
-            if !userEditedNotifyMain {
-                notifyMain = next
             }
         }
         .padding(13)
@@ -433,7 +396,7 @@ public struct ProjectProposalCardView: View {
                 HStack(spacing: 5) {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        handlers.onStartProposedItem(proposalId, item.id, notifyMain)
+                        handlers.onStartProposedItem(proposalId, item.id)
                     } label: {
                         Group {
                             if busy {

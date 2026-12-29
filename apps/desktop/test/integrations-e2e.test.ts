@@ -488,7 +488,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
       'utf8',
     ),
   ) as { version: string }
-  expect(agyManifest.version).toBe('1.4.0')
+  expect(agyManifest.version).toBe('1.5.0')
   expect(
     readFileSync(
       join(fakeHome, '.claude', 'skills', 'intelligent-ui', 'SKILL.md'),

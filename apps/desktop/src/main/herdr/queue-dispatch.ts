@@ -19,11 +19,7 @@ import type { HerdrClient } from './client.ts'
 import { deliverTerminalPrompt, validatePutPayload } from './commands.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
-import {
-  buildNonResizingAttachOptions,
-  type HerdrMainSendDecorator,
-  isSlashCommand,
-} from './submit-guard.ts'
+import { buildNonResizingAttachOptions } from './submit-guard.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
 /** Kitty CSI `ctrl+enter` sequence verified on Claude Code to submit a queued turn immediately. */
@@ -408,7 +404,6 @@ export async function dispatchHerdrQueuePayload(
     notifySent?: (address: string) => void
     onBeforeSend?: () => boolean
     onSentToPty?: () => void
-    prepareProjectMainSend?: HerdrMainSendDecorator
     withPromptSend?: <T>(
       address: string,
       wireText: string,
@@ -467,14 +462,9 @@ export async function dispatchHerdrQueuePayload(
   if (before && before.state !== 'live') {
     throw new Error('Terminal is not live')
   }
-  const piggyback =
-    !isSlashCommand(trimmed) && !isSlashCommand(withContext)
-      ? options.prepareProjectMainSend?.(address, withContext)
-      : null
-  const withUpdates = piggyback ? piggyback.wireText : withContext
   const wire = shouldCloseMentionForAddress(client, address)
-    ? closeMention(withUpdates)
-    : withUpdates
+    ? closeMention(withContext)
+    : withContext
   const wasWorking =
     before?.state === 'live' && before.status?.state === 'working'
   const engine = resolveSteerEngine(before)
@@ -487,7 +477,6 @@ export async function dispatchHerdrQueuePayload(
   const sendResult = options.withPromptSend
     ? await options.withPromptSend(address, wire, doDeliver)
     : await doDeliver()
-  piggyback?.onDelivered()
   options.onSentToPty?.()
   options.notifySent?.(address)
 

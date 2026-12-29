@@ -86,6 +86,10 @@ const MAX_SUBSCRIPTIONS_FILE_BYTES = 1024 * 1024
 export type ProjectEventWatcherOptions = {
   root?: VelaProjectsRootLayout | ProjectPathsOptions
   onEvent?: (event: ProjectWatcherEvent) => void | Promise<void>
+  onChanged?: (
+    projectSlug: string,
+    subscriptions: ProjectSubscriptionRecord[],
+  ) => void
   onError?: (
     error: Error,
     context: { projectSlug: string; subscriptionId: string },
@@ -101,6 +105,7 @@ export type ProjectEventWatcherOptions = {
 export class ProjectEventWatcher {
   private readonly rootLayout: VelaProjectsRootLayout
   private readonly onEvent?: ProjectEventWatcherOptions['onEvent']
+  private readonly onChanged?: ProjectEventWatcherOptions['onChanged']
   private readonly onError?: ProjectEventWatcherOptions['onError']
   private readonly runGhApi: NonNullable<ProjectEventWatcherOptions['runGhApi']>
   private readonly fetchFn?: typeof fetch
@@ -120,6 +125,7 @@ export class ProjectEventWatcher {
         ? options.root
         : resolveProjectsRootLayout(options.root)
     this.onEvent = options.onEvent
+    this.onChanged = options.onChanged
     this.onError = options.onError
     this.runGhApi = options.runGhApi ?? defaultRunGhApi
     this.fetchFn = options.fetchFn
@@ -257,7 +263,7 @@ export class ProjectEventWatcher {
     if (this.disposed) {
       throw new Error('ProjectEventWatcher has been disposed.')
     }
-    const subscription = await this.withLockedSubs(
+    const { subscription, nextSubs } = await this.withLockedSubs(
       rawSlug,
       async (subs, write, projectSlug) => {
         if (this.disposed) {
@@ -266,16 +272,16 @@ export class ProjectEventWatcher {
         const existing = subs.find(match)
         assertSubscriptionCaps(subs, threadId, existing?.id)
         const record = build(existing, projectSlug)
-        await write(
-          existing
-            ? subs.map((s) => (s.id === existing.id ? record : s))
-            : [...subs, record],
-        )
-        return record
+        const updated = existing
+          ? subs.map((s) => (s.id === existing.id ? record : s))
+          : [...subs, record]
+        await write(updated)
+        return { subscription: record, nextSubs: updated }
       },
       { requireProjectDir: true },
     )
     this.scheduleTimer(subscription)
+    this.onChanged?.(subscription.projectSlug, nextSubs)
     return subscription
   }
 
@@ -462,12 +468,16 @@ export class ProjectEventWatcher {
             s.threadId === threadId &&
             s.kind === kind,
         )
-        if (!hit) return { removed: false, projectSlug }
-        await write(subs.filter((s) => s.id !== subscriptionId))
-        return { removed: true, projectSlug }
+        if (!hit) return { removed: false, projectSlug, remaining: subs }
+        const remaining = subs.filter((s) => s.id !== subscriptionId)
+        await write(remaining)
+        return { removed: true, projectSlug, remaining }
       },
     )
-    if (res.removed) this.clearTimer(res.projectSlug, subscriptionId)
+    if (res.removed) {
+      this.clearTimer(res.projectSlug, subscriptionId)
+      this.onChanged?.(res.projectSlug, res.remaining)
+    }
     return res.removed
   }
 
@@ -487,18 +497,19 @@ export class ProjectEventWatcher {
     rawThreadId: string,
   ): Promise<number> {
     const threadId = assertValidThreadId(rawThreadId)
-    const { ids, projectSlug } = await this.withLockedSubs(
+    const { ids, projectSlug, remaining } = await this.withLockedSubs(
       rawSlug,
       async (subs, write, slug) => {
         const matching = subs
           .filter((s) => s.threadId === threadId)
           .map((s) => s.id)
-        if (matching.length > 0)
-          await write(subs.filter((s) => s.threadId !== threadId))
-        return { ids: matching, projectSlug: slug }
+        const next = subs.filter((s) => s.threadId !== threadId)
+        if (matching.length > 0) await write(next)
+        return { ids: matching, projectSlug: slug, remaining: next }
       },
     )
     for (const id of ids) this.clearTimer(projectSlug, id)
+    if (ids.length > 0) this.onChanged?.(projectSlug, remaining)
     return ids.length
   }
 
@@ -512,6 +523,7 @@ export class ProjectEventWatcher {
       },
     )
     for (const id of ids) this.clearTimer(projectSlug, id)
+    if (ids.length > 0) this.onChanged?.(projectSlug, [])
     return ids.length
   }
 

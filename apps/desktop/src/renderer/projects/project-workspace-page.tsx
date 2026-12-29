@@ -95,10 +95,6 @@ export function ProjectWorkspacePage({
       overviewOpen: snap.overviewOpenBySlug[slug],
       resolvedProposalsById: snap.resolvedProposalsById,
       resolvedP2PById: snap.resolvedP2PById,
-      pendingMainUpdates:
-        snap.pendingMainUpdatesBySlug[slug] ??
-        snap.detailsBySlug[slug]?.pendingMainUpdates ??
-        [],
     }),
     shallowEqual,
   )
@@ -228,12 +224,8 @@ export function ProjectWorkspacePage({
   )
 
   const handleStartProposalItem = useCallback(
-    async (
-      proposalId: string,
-      itemId: string,
-      overrides?: { notifyMain?: boolean },
-    ) => {
-      await startProposedThreadV2(slug, proposalId, itemId, overrides)
+    async (proposalId: string, itemId: string) => {
+      await startProposedThreadV2(slug, proposalId, itemId)
     },
     [slug],
   )
@@ -246,8 +238,8 @@ export function ProjectWorkspacePage({
   )
 
   const handleStartAllProposal = useCallback(
-    async (proposalId: string, overrides?: { notifyMain?: boolean }) => {
-      await startAllProposedThreadsV2(slug, proposalId, overrides)
+    async (proposalId: string) => {
+      await startAllProposedThreadsV2(slug, proposalId)
     },
     [slug],
   )
@@ -385,7 +377,6 @@ export function ProjectWorkspacePage({
           herdrSnapshot={herdrSnapshot}
           proposals={allProposals}
           p2pApprovals={allP2PApprovals}
-          pendingMainUpdates={storeSlice.pendingMainUpdates}
           projectNameBySlug={projectNameBySlug}
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}

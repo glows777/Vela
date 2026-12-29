@@ -434,14 +434,6 @@ export function validateThreadRef(
     }
     origin = raw.origin as ProjectThreadOrigin
   }
-  if (
-    raw.notifyMainOnComplete !== undefined &&
-    typeof raw.notifyMainOnComplete !== 'boolean'
-  ) {
-    throw new Error(
-      `Invalid ${prefix}.notifyMainOnComplete in ${filePath}: expected boolean.`,
-    )
-  }
   const archivedAt =
     raw.archivedAt === undefined
       ? undefined
@@ -469,9 +461,6 @@ export function validateThreadRef(
     ...(baseRef !== undefined ? { baseRef } : {}),
     ...(origin !== undefined ? { origin } : {}),
     ...(proposalId !== undefined ? { proposalId } : {}),
-    ...(raw.notifyMainOnComplete !== undefined
-      ? { notifyMainOnComplete: raw.notifyMainOnComplete }
-      : {}),
     status: raw.status as ProjectThreadStatus,
     pinned: raw.pinned,
     createdAt,
@@ -573,11 +562,6 @@ export function validateRoutine(
     }
     target = raw.target as ProjectRoutineTarget
   }
-  if (raw.notifyMain !== undefined && typeof raw.notifyMain !== 'boolean') {
-    throw new Error(
-      `Invalid ${prefix}.notifyMain in ${filePath}: expected boolean.`,
-    )
-  }
   const lastRunAt =
     raw.lastRunAt === undefined
       ? undefined
@@ -619,7 +603,6 @@ export function validateRoutine(
     trigger,
     ...(engine !== undefined ? { engine } : {}),
     ...(target !== undefined ? { target } : {}),
-    ...(raw.notifyMain !== undefined ? { notifyMain: raw.notifyMain } : {}),
     ...(lastRunAt !== undefined ? { lastRunAt } : {}),
     ...(lastRunStatus !== undefined ? { lastRunStatus } : {}),
     ...(raw.lastRunSummary !== undefined

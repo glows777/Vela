@@ -21,11 +21,13 @@ import {
   ensurePrivateDir,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
+  readFileNoFollow,
   writeFileAtomic,
   writeJsonAtomic,
 } from './atomic-fs.ts'
 import {
   type ProjectSessionTurnState,
+  readProjectTurnState,
   writeProjectTurnState,
 } from './mcp-handlers.ts'
 import { listMcpToolsForRole } from './mcp-tools.ts'
@@ -66,6 +68,7 @@ export type MaterializeProjectSessionBundleInput = {
   token: string
   injectHostContext?: boolean
   initialTurnState?: ProjectSessionTurnState
+  preserveExistingTurnState?: boolean
   now?: () => number
 }
 
@@ -127,6 +130,66 @@ function resolveProjectSessionsRoot(agentDir: string): {
   }
 }
 
+/** Canonical session bundle identifier shared by launcher, wake delivery, and MCP hooks. */
+export function projectSessionIdFor(
+  projectSlug: string,
+  threadId: string,
+): string {
+  const raw = `${projectSlug}-${threadId}`.replace(/[^A-Za-z0-9._-]/g, '_')
+  return assertSafeSessionId(raw.slice(0, 128))
+}
+
+/** Resolves the contained `turn-state.json` path & boundary for a project session bundle. */
+export function projectTurnStateLocation(
+  agentDir: string,
+  projectSlug: string,
+  threadId: string,
+): { sessionId: string; filePath: string; rootBoundary: string } {
+  const sessionId = projectSessionIdFor(projectSlug, threadId)
+  const { sessionsRoot } = resolveProjectSessionsRoot(agentDir)
+  const sessionDir = resolveContainedPath(sessionsRoot, sessionId)
+  const filePath = resolveContainedPath(sessionDir, 'turn-state.json')
+  return { sessionId, filePath, rootBoundary: sessionDir }
+}
+
+/** Refreshes a local per-session bundle on sleep/0-PTY wake and returns the wake env credentials. */
+export async function refreshProjectWakeSessionBundle(input: {
+  agentDir: string
+  projectSlug: string
+  threadId: string
+  role: ProjectRole
+  engine: ProjectEngineId
+  mcpUrl: string
+  token: string
+  sessionId?: string
+  injectHostContext?: boolean
+  now?: () => number
+}): Promise<{
+  bundle: MaterializedProjectSessionBundle
+  codexToken: string | null
+}> {
+  const sessionId =
+    input.sessionId?.trim() ||
+    projectSessionIdFor(input.projectSlug, input.threadId)
+  const bundle = await materializeProjectSessionBundle({
+    agentDir: input.agentDir,
+    sessionId,
+    engine: input.engine,
+    role: input.role,
+    projectSlug: input.projectSlug,
+    threadId: input.threadId,
+    mcpUrl: input.mcpUrl,
+    token: input.token,
+    injectHostContext: input.injectHostContext,
+    preserveExistingTurnState: true,
+    now: input.now,
+  })
+  return {
+    bundle,
+    codexToken: input.engine === 'codex' ? input.token : null,
+  }
+}
+
 /**
  * Materializes a `0700` per-session engine bundle under
  * `<agentDir>/projects-sessions/<sessionId>/` without touching any global config
@@ -163,17 +226,23 @@ export async function materializeProjectSessionBundle(
 
   const turnStateFile = resolveContainedPath(sessionDir, 'turn-state.json')
   const now = input.now ?? Date.now
-  await writeProjectTurnState(
-    turnStateFile,
-    sessionDir,
-    input.initialTurnState ?? {
-      wakeId: null,
-      closed: true,
-      terminated: false,
-      reason: null,
-      updatedAt: now(),
-    },
-  )
+  const existingTurnState =
+    input.preserveExistingTurnState === true
+      ? await readProjectTurnState(turnStateFile, sessionDir)
+      : null
+  if (!existingTurnState) {
+    await writeProjectTurnState(
+      turnStateFile,
+      sessionDir,
+      input.initialTurnState ?? {
+        wakeId: null,
+        closed: true,
+        terminated: false,
+        reason: null,
+        updatedAt: now(),
+      },
+    )
+  }
 
   let mcpConfigFile: string | undefined
   let claudeMcpConfigFile: string | undefined
@@ -397,11 +466,11 @@ export async function materializeProjectSessionBundle(
   }
 }
 
-/** Securely deletes a materialized per-session bundle directory. */
-export async function disposeProjectSessionBundle(
+async function resolveExistingSessionDir(
   agentDir: string,
   sessionId: string,
-): Promise<boolean> {
+  action: string,
+): Promise<string | null> {
   const safeId = assertSafeSessionId(sessionId)
   const { sessionsRoot } = resolveProjectSessionsRoot(agentDir)
   const sessionDir = assertContainedPath(
@@ -412,12 +481,26 @@ export async function disposeProjectSessionBundle(
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
     throw error
   })
-  if (!info) return false
+  if (!info) return null
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new Error(
-      `Refusing to remove non-directory session bundle path: ${sessionDir}`,
+      `Refusing non-directory session bundle path during ${action}: ${sessionDir}`,
     )
   }
+  return sessionDir
+}
+
+/** Securely deletes a materialized per-session bundle directory. */
+export async function disposeProjectSessionBundle(
+  agentDir: string,
+  sessionId: string,
+): Promise<boolean> {
+  const sessionDir = await resolveExistingSessionDir(
+    agentDir,
+    sessionId,
+    'dispose',
+  )
+  if (!sessionDir) return false
   await rm(sessionDir, { recursive: true, force: false })
   return true
 }
@@ -448,4 +531,254 @@ export async function pruneProjectSessionBundles(
     }
   }
   return removed
+}
+
+export type ProjectSessionBundleConfigSnapshot = {
+  sessionDir: string
+  entries: Array<{ path: string; content: string }>
+}
+
+const RESTORABLE_BUNDLE_REL_PATHS = [
+  'claude-mcp.json',
+  'mcp-config.json',
+  '.agents/plugins/vela-project/mcp_config.json',
+  'role-prompt.md',
+  '.agents/plugins/vela-project/hooks/session-start-payload.json',
+] as const
+
+/**
+ * Symlink-safe (`O_NOFOLLOW`, contained within `sessionDir`) snapshot of a
+ * session bundle's mutable auth/prompt config files so a failed replacement
+ * spawn can roll back without touching a surviving process's live bundle.
+ */
+export async function snapshotProjectSessionBundleConfig(
+  agentDir: string,
+  sessionId: string,
+): Promise<ProjectSessionBundleConfigSnapshot | null> {
+  const sessionDir = await resolveExistingSessionDir(
+    agentDir,
+    sessionId,
+    'snapshot',
+  )
+  if (!sessionDir) return null
+  const entries: Array<{ path: string; content: string }> = []
+  for (const rel of RESTORABLE_BUNDLE_REL_PATHS) {
+    const filePath = resolveContainedPath(sessionDir, rel)
+    const content = await readFileNoFollow(filePath, {
+      rootBoundary: sessionDir,
+    }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      throw error
+    })
+    if (content !== null) {
+      entries.push({ path: filePath, content })
+    }
+  }
+  return { sessionDir, entries }
+}
+
+/** Restores previously snapshotted bundle files atomically (`0600`, contained). */
+export async function restoreProjectSessionBundleConfig(
+  snapshot: ProjectSessionBundleConfigSnapshot | null,
+): Promise<void> {
+  if (!snapshot) return
+  for (const entry of snapshot.entries) {
+    await writeFileAtomic(entry.path, entry.content, {
+      rootBoundary: snapshot.sessionDir,
+      mode: PRIVATE_FILE_MODE,
+    }).catch(() => {})
+  }
+}
+
+function assertSafeBundleCliArg(value: string, label: string): string {
+  const trimmed = value.trim()
+  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
+    throw new Error(`Invalid ${label}: control characters or empty value.`)
+  }
+  return trimmed
+}
+
+/** Builds per-engine CLI flags pointing to a materialized v3 session bundle. */
+export function buildProjectSessionBundleCliFlags(
+  engine: ProjectEngineId,
+  sessionBundle: MaterializedProjectSessionBundle,
+): { flags: string[]; needsClaudeOptionTerminator: boolean } {
+  const flags: string[] = []
+  let needsClaudeOptionTerminator = false
+  if (engine === 'claude') {
+    flags.push(
+      '--append-system-prompt-file',
+      assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile'),
+    )
+    if (sessionBundle.claudeSettingsFile) {
+      flags.push(
+        '--settings',
+        assertSafeBundleCliArg(
+          sessionBundle.claudeSettingsFile,
+          'claudeSettingsFile',
+        ),
+      )
+    }
+    if (sessionBundle.claudeMcpConfigFile) {
+      flags.push(
+        '--mcp-config',
+        assertSafeBundleCliArg(
+          sessionBundle.claudeMcpConfigFile,
+          'claudeMcpConfigFile',
+        ),
+      )
+      needsClaudeOptionTerminator = true
+    }
+  } else if (engine === 'codex') {
+    if (sessionBundle.rolePromptText.includes('\0')) {
+      throw new Error(
+        'Invalid Codex developer_instructions: NUL byte rejected.',
+      )
+    }
+    const safeUrl = assertSafeBundleCliArg(sessionBundle.mcpUrl, 'mcpUrl')
+    flags.push(
+      '-c',
+      `developer_instructions=${JSON.stringify(sessionBundle.rolePromptText)}`,
+      '-c',
+      `mcp_servers.vela_project={url=${JSON.stringify(safeUrl)},bearer_token_env_var="VELA_PROJECT_TOKEN"}`,
+    )
+  } else if (engine === 'pi' || engine === 'vela') {
+    flags.push(
+      '--append-system-prompt',
+      assertSafeBundleCliArg(sessionBundle.rolePromptFile, 'rolePromptFile'),
+    )
+    if (sessionBundle.mcpExtensionFile) {
+      flags.push(
+        '-e',
+        assertSafeBundleCliArg(
+          sessionBundle.mcpExtensionFile,
+          'mcpExtensionFile',
+        ),
+      )
+    }
+  }
+  return { flags, needsClaudeOptionTerminator }
+}
+
+function stripExistingBundleFlags(
+  prefix: readonly string[],
+  engine: ProjectEngineId,
+  sessionBundle: MaterializedProjectSessionBundle,
+): string[] {
+  const out: string[] = []
+  for (let i = 0; i < prefix.length; i++) {
+    const tok = prefix[i]!
+    const next = prefix[i + 1]
+    if (engine === 'claude') {
+      if (
+        (tok === '--append-system-prompt-file' ||
+          tok === '--settings' ||
+          tok === '--mcp-config') &&
+        next !== undefined
+      ) {
+        i++
+        continue
+      }
+      if (
+        tok.startsWith('--append-system-prompt-file=') ||
+        tok.startsWith('--settings=') ||
+        tok.startsWith('--mcp-config=')
+      ) {
+        continue
+      }
+    } else if (engine === 'codex') {
+      if (
+        (tok === '-c' || tok === '--config') &&
+        next !== undefined &&
+        (next.startsWith('developer_instructions=') ||
+          next.startsWith('mcp_servers.vela_project='))
+      ) {
+        i++
+        continue
+      }
+      if (
+        tok.startsWith('--config=developer_instructions=') ||
+        tok.startsWith('--config=mcp_servers.vela_project=') ||
+        tok.startsWith('-c=developer_instructions=') ||
+        tok.startsWith('-c=mcp_servers.vela_project=')
+      ) {
+        continue
+      }
+    } else if (engine === 'pi' || engine === 'vela') {
+      if (
+        tok === '--append-system-prompt' &&
+        next === sessionBundle.rolePromptFile
+      ) {
+        i++
+        continue
+      }
+      if (tok === '-e' && next === sessionBundle.mcpExtensionFile) {
+        i++
+        continue
+      }
+    }
+    out.push(tok)
+  }
+  return out
+}
+
+/**
+ * Attaches a materialized v3 session bundle's CLI flags onto an already-built
+ * fresh or resumed engine `argv`, deduplicating prior bundle flags and inserting
+ * strictly BEFORE `--`, Codex `resume`, or trailing `--resume`/`--session`.
+ */
+export function attachProjectSessionBundleToArgv(
+  argv: readonly string[],
+  engine: ProjectEngineId,
+  sessionBundle: MaterializedProjectSessionBundle | null | undefined,
+): string[] {
+  if (!sessionBundle || argv.length === 0) return [...argv]
+  const ddOrigIdx = argv.indexOf('--', 1)
+  const rawPrefix = ddOrigIdx >= 1 ? argv.slice(0, ddOrigIdx) : [...argv]
+  const tail = ddOrigIdx >= 1 ? argv.slice(ddOrigIdx) : []
+
+  const prefix = stripExistingBundleFlags(rawPrefix, engine, sessionBundle)
+  const extra: string[] = []
+  if (engine === 'agy') {
+    const safeDir = assertSafeBundleCliArg(
+      sessionBundle.sessionDir,
+      'sessionDir',
+    )
+    if (!prefix.includes(safeDir)) {
+      extra.push('--add-dir', safeDir)
+    }
+  }
+  const { flags, needsClaudeOptionTerminator } =
+    buildProjectSessionBundleCliFlags(engine, sessionBundle)
+  extra.push(...flags)
+  if (extra.length === 0) return [...prefix, ...tail]
+
+  // Codex global `-c` options must precede `resume` subcommand even when `--` follows.
+  if (engine === 'codex') {
+    const resumeIdx = prefix.indexOf('resume', 1)
+    if (resumeIdx >= 1) {
+      prefix.splice(resumeIdx, 0, ...extra)
+      return [...prefix, ...tail]
+    }
+  }
+
+  if (tail.length > 0) {
+    return [...prefix, ...extra, ...tail]
+  }
+
+  const hasTrailingResume =
+    prefix.length >= 3 &&
+    (prefix[prefix.length - 2] === '--resume' ||
+      prefix[prefix.length - 2] === 'resume' ||
+      prefix[prefix.length - 2] === '--session')
+  if (hasTrailingResume) {
+    prefix.splice(prefix.length - 2, 0, ...extra)
+    return prefix
+  }
+
+  prefix.push(...extra)
+  if (needsClaudeOptionTerminator) {
+    prefix.push('--')
+  }
+  return prefix
 }
