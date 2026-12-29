@@ -23,7 +23,6 @@ import {
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
-import type { HerdrWorktreePrInfo } from '../../shared/herdr-worktree.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { snapshot as storeSnapshot } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
@@ -38,6 +37,7 @@ import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
+import { buildHerdrAgentContextMenuItems } from './herdr-agent-context-menu.ts'
 import { buildNewSpaceShellInput } from './herdr-drawer-terminal-tabs.tsx'
 import {
   getHerdrSettingsSnapshot,
@@ -61,7 +61,8 @@ import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameFieldDialog } from './rename-field-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
-import { isSafeHttpUrl } from './use-sidebar-worktree-status.ts'
+
+export { buildHerdrAgentContextMenuItems }
 
 export type SidebarSpaceRef =
   HerdrSidebarModel['machines'][number]['spaces'][number]
@@ -75,86 +76,6 @@ export type ConfirmCloseSpaceTarget = {
   spaceName: string
   addresses: string[]
   trigger: HTMLButtonElement
-}
-
-export function buildHerdrAgentContextMenuItems({
-  herdrAppAvailable,
-  pinned,
-  isMuted,
-  canMarkUnread,
-  canArchive = false,
-  canMoveToProject = false,
-  pr = null,
-  canFixCi = false,
-  t = createTranslator(getLocaleState().locale),
-}: {
-  herdrAppAvailable: boolean
-  pinned: boolean
-  isMuted: boolean
-  canMarkUnread: boolean
-  canArchive?: boolean
-  canMoveToProject?: boolean
-  pr?: HerdrWorktreePrInfo | null
-  canFixCi?: boolean
-  t?: TranslateFn
-}): ContextMenuItem[] {
-  const hasOpenablePr = Boolean(pr && isSafeHttpUrl(pr.url))
-  const prItems: ContextMenuItem[] = pr
-    ? [
-        ...(hasOpenablePr
-          ? [
-              {
-                id: 'open-pr',
-                label: t('herdr.sidebar.menu.openPr', { number: pr.number }),
-              },
-            ]
-          : []),
-        ...(canFixCi
-          ? [{ id: 'fix-ci', label: t('herdr.sidebar.menu.fixCi') }]
-          : []),
-      ]
-    : []
-
-  return [
-    ...(herdrAppAvailable
-      ? [{ id: 'open-herdr', label: t('herdr.sidebar.menu.openHerdr') }]
-      : []),
-    ...(canMoveToProject
-      ? [
-          {
-            id: 'move-to-project',
-            label: t('herdr.sidebar.menu.moveToProject'),
-          },
-        ]
-      : []),
-    ...(prItems.length > 0 ? [...prItems, { type: 'separator' as const }] : []),
-    { id: 'rename', label: t('herdr.sidebar.menu.rename') },
-    {
-      id: 'pin',
-      label: pinned
-        ? t('herdr.sidebar.menu.unpin')
-        : t('herdr.sidebar.menu.pin'),
-    },
-    {
-      id: 'mute',
-      label: isMuted
-        ? t('herdr.sidebar.menu.unmute')
-        : t('herdr.sidebar.menu.mute'),
-    },
-    {
-      id: 'mark-unread',
-      label: t('herdr.sidebar.menu.markUnread'),
-      enabled: canMarkUnread,
-    },
-    { type: 'separator' },
-    { id: 'copy-address', label: t('herdr.sidebar.menu.copyAddress') },
-    { id: 'interrupt', label: t('herdr.sidebar.menu.interrupt') },
-    { type: 'separator' },
-    ...(canArchive
-      ? [{ id: 'archive', label: t('herdr.sidebar.menu.archive') }]
-      : []),
-    { id: 'kill', label: t('herdr.sidebar.menu.kill') },
-  ]
 }
 
 export async function handleHerdrSpaceContextMenu({

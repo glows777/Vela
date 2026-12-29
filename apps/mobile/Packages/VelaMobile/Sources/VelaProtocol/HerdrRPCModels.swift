@@ -8,6 +8,8 @@ public typealias HerdrLaunchAgentIntent = GeneratedProtocol.HerdrLaunchAgentInte
 public typealias HerdrAttachOptions = GeneratedProtocol.HerdrAttachOptions
 public typealias HerdrAttachInfo = GeneratedProtocol.HerdrAttachInfo
 public typealias HerdrInterruptResult = GeneratedProtocol.HerdrInterruptResult
+public typealias HerdrRestartTerminalErrorCode = GeneratedProtocol.HerdrRestartTerminalErrorCode
+public typealias HerdrRestartTerminalResult = GeneratedProtocol.HerdrRestartTerminalResult
 public typealias HerdrSendOptions = GeneratedProtocol.HerdrSendOptions
 public typealias HerdrSendResult = GeneratedProtocol.HerdrSendResult
 public typealias HerdrPutResult = GeneratedProtocol.HerdrPutResult
@@ -92,6 +94,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case launchAgent(intent: HerdrLaunchAgentIntent)
     case kill(terminal: String)
     case rm(terminal: String)
+    case restartTerminal(terminal: String)
     case rename(terminal: String, title: String)
     case markSeen(terminal: String, again: Bool? = nil)
     case markUnread(terminal: String)
@@ -199,6 +202,9 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode(terminal, forKey: .terminal)
         case .rm(let terminal):
             try container.encode("rm", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .restartTerminal(let terminal):
+            try container.encode("restartTerminal", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
         case .rename(let terminal, let title):
             try container.encode("rename", forKey: .method)

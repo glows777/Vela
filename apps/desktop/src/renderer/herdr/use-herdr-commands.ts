@@ -126,6 +126,7 @@ export function isHerdrTuiCommand(input: {
 const DEFAULT_IMMEDIATE_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   ...DEFAULT_TUI_OPENING_COMMANDS,
   ...DEFAULT_VELA_TUI_OPENING_COMMANDS,
+  'new',
   'clear',
   'compact',
   'model',
@@ -168,7 +169,7 @@ export function shouldSkipHerdrOptimisticBubble(
   text: string,
   engine: string | null | undefined,
 ): boolean {
-  if (isNonJsonlSlashCommand(text)) return true
+  if (isNonJsonlSlashCommand(text, engine)) return true
   if (normalizeHerdrEngine(engine) !== 'vela') return false
   const parsed = parseLeadingSlashCommand(text)
   if (!parsed) return false

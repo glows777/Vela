@@ -172,6 +172,7 @@ export const HERDR_METHODS = [
   'get',
   'kill',
   'rm',
+  'restartTerminal',
   'label',
   'rename',
   'markSeen',

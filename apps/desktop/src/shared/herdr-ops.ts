@@ -201,10 +201,28 @@ const MAX_ALLOWED_FLAGS_TOKENS = 64
 
 type EngineFlagAllowlist = {
   readonly binNames: readonly string[]
+  readonly packageFragments?: readonly string[]
   readonly boolean: ReadonlySet<string>
   readonly value: ReadonlySet<string>
   readonly variadic: ReadonlySet<string>
   readonly dropSubcommands?: ReadonlySet<string>
+  readonly validateValue?: (flagName: string, value: string) => boolean
+}
+
+const CODEX_CONFIG_PAIR_RE = /^([A-Za-z0-9_.-]+)\s*=\s*([\s\S]+)$/
+const UNSAFE_CODEX_CONFIG_KEY_RE =
+  /(?:api[_-]?key|secret|token|password|passwd|auth|credential|bearer|command|args|env)/i
+
+function isSafeCodexConfigOverride(raw: string): boolean {
+  const match = CODEX_CONFIG_PAIR_RE.exec(raw.trim())
+  if (!match?.[1] || !match[2]?.trim()) return false
+  return !UNSAFE_CODEX_CONFIG_KEY_RE.test(match[1])
+}
+
+function parseCodexConfigKey(raw: string): string | null {
+  const eq = raw.indexOf('=')
+  if (eq <= 0) return null
+  return raw.slice(0, eq).trim().toLowerCase() || null
 }
 
 const ENGINE_FLAG_ALLOWLISTS: Readonly<
@@ -212,6 +230,7 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
 > = {
   claude: {
     binNames: ['claude', 'claude-code'],
+    packageFragments: ['@anthropic-ai/claude-code/'],
     boolean: new Set([
       '--dangerously-skip-permissions',
       '--allow-dangerously-skip-permissions',
@@ -225,7 +244,9 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
     value: new Set([
       '--model',
       '--permission-mode',
+      '--settings',
       '--agent',
+      '--agents',
       '--fallback-model',
       '--setting-sources',
       '--plugin-dir',
@@ -245,6 +266,7 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
   },
   codex: {
     binNames: ['codex'],
+    packageFragments: ['@openai/codex/'],
     boolean: new Set([
       '--yolo',
       '--dangerously-bypass-approvals-and-sandbox',
@@ -253,10 +275,15 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '--oss',
       '--no-alt-screen',
       '--no-daemon',
+      '--approve-for-me',
+      '--strict-config',
+      '--cloud',
     ]),
     value: new Set([
       '-m',
       '--model',
+      '-c',
+      '--config',
       '-p',
       '--profile',
       '-s',
@@ -272,12 +299,21 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
     ]),
     variadic: new Set([]),
     dropSubcommands: new Set(['resume', 'fork']),
+    validateValue: (flagName, value) =>
+      flagName === '-c' || flagName === '--config'
+        ? isSafeCodexConfigOverride(value)
+        : true,
   },
   pi: {
     binNames: ['pi'],
+    packageFragments: ['@mariozechner/pi-coding-agent/'],
     boolean: new Set([
       '--no-tools',
       '--no-extensions',
+      '--no-mcp',
+      '--no-skills',
+      '--no-themes',
+      '--no-context-files',
       '--offline',
       '--verbose',
       '--approve',
@@ -294,14 +330,20 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '-n',
       '--name',
       '--tools',
+      '--use-theme',
+      '--tui-mode',
     ]),
     variadic: new Set(['--models']),
   },
   agy: {
     binNames: ['agy', 'antigravity', 'antigravity-cli'],
+    packageFragments: ['@google/antigravity-cli/', '/antigravity-cli/'],
     boolean: new Set([
       '--dangerously-skip-permissions',
       '--sandbox',
+      '--no-server',
+      '--remote-agent',
+      '--remote-control',
       '--disable-slash-commands',
     ]),
     value: new Set([
@@ -310,12 +352,14 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '--mode',
       '--model',
       '--project',
-      '--add-dir',
+      '--settings',
+      '--log-file',
     ]),
-    variadic: new Set([]),
+    variadic: new Set(['--add-dir']),
   },
   vela: {
     binNames: ['vela'],
+    packageFragments: ['packages/vela/src/cli/main', '@glows777/vela/'],
     boolean: new Set([
       '--verbose',
       '--offline',
@@ -381,25 +425,138 @@ function isFlagToken(token: string): boolean {
   return token.startsWith('-') && token !== '-'
 }
 
+function findEngineProgramIndex(
+  engine: ResumableEngineId,
+  argv: readonly string[],
+): number {
+  const allowlist = ENGINE_FLAG_ALLOWLISTS[engine]
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!
+    const norm = normalizeHerdrEngine(token)
+    if (norm === engine || (norm && allowlist.binNames.includes(norm))) {
+      return i
+    }
+    if (i < 6 && allowlist.packageFragments?.length) {
+      const slashNorm = token.replaceAll('\\', '/')
+      if (allowlist.packageFragments.some((frag) => slashNorm.includes(frag))) {
+        return i
+      }
+    }
+  }
+  return -1
+}
+
+/** True when `argv` (after unwrapping shell wrappers) names `engine`'s binary or CLI package entrypoint. */
+export function hasEngineProgramInArgv(
+  engine: ResumableEngineId,
+  argv: readonly string[],
+): boolean {
+  return findEngineProgramIndex(engine, unwrapHerdrShellArgv(argv)) >= 0
+}
+
 function locateEngineArgvTail(
   engine: ResumableEngineId,
   argv: readonly string[],
 ): readonly string[] {
   const unwrapped = unwrapHerdrShellArgv(argv)
-  const allowlist = ENGINE_FLAG_ALLOWLISTS[engine]
-  for (let i = 0; i < unwrapped.length; i++) {
-    const norm = normalizeHerdrEngine(unwrapped[i])
-    if (norm === engine || (norm && allowlist.binNames.includes(norm))) {
-      return unwrapped.slice(i + 1)
+  const idx = findEngineProgramIndex(engine, unwrapped)
+  return idx >= 0 ? unwrapped.slice(idx + 1) : []
+}
+
+const PERMISSION_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
+  '--dangerously-skip-permissions',
+  '--allow-dangerously-skip-permissions',
+  '--yolo',
+  '--dangerously-bypass-approvals-and-sandbox',
+  '--full-auto',
+  '--approve-for-me',
+  '--approve',
+  '--no-approve',
+  '-na',
+])
+
+const PERMISSION_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--permission-mode',
+  '--ask-for-approval',
+  '--mode',
+])
+
+/**
+ * Strips previous permission-tier launch flags from an extracted `flags` array
+ * before applying a new `Ask` or `Bypass` tier on restart-with-resume.
+ */
+export function stripPermissionLaunchFlags(
+  engine: ResumableEngineId,
+  flags: readonly string[],
+): string[] {
+  const out: string[] = []
+  for (let i = 0; i < flags.length; i++) {
+    const token = flags[i]!
+    const eqIdx = token.indexOf('=')
+    const flagName = eqIdx >= 0 ? token.slice(0, eqIdx) : token
+    const inlineVal = eqIdx >= 0 ? token.slice(eqIdx + 1) : undefined
+
+    if (PERMISSION_BOOLEAN_FLAGS.has(flagName)) {
+      continue
     }
+    if (flagName === '-a') {
+      if (
+        engine === 'codex' &&
+        inlineVal === undefined &&
+        i + 1 < flags.length &&
+        !isFlagToken(flags[i + 1]!)
+      ) {
+        i++
+      }
+      continue
+    }
+    if (PERMISSION_VALUE_FLAGS.has(flagName)) {
+      if ((engine === 'pi' || engine === 'vela') && flagName === '--mode') {
+        out.push(token)
+        if (
+          inlineVal === undefined &&
+          i + 1 < flags.length &&
+          !isFlagToken(flags[i + 1]!)
+        ) {
+          out.push(flags[++i]!)
+        }
+        continue
+      }
+      if (
+        inlineVal === undefined &&
+        i + 1 < flags.length &&
+        !isFlagToken(flags[i + 1]!)
+      ) {
+        i++
+      }
+      continue
+    }
+    if (engine === 'codex' && (flagName === '-c' || flagName === '--config')) {
+      const cfgVal =
+        inlineVal !== undefined
+          ? inlineVal
+          : i + 1 < flags.length && !isFlagToken(flags[i + 1]!)
+            ? flags[i + 1]!
+            : ''
+      const key = parseCodexConfigKey(cfgVal)
+      if (
+        key === 'approval_policy' ||
+        key === 'sandbox_mode' ||
+        key === 'features.guardian_approval'
+      ) {
+        if (inlineVal === undefined && cfgVal) i++
+        continue
+      }
+    }
+    out.push(token)
   }
-  return []
+  return out
 }
 
 /**
  * Extracts ONLY explicitly allowlisted safe CLI flags from a running/launched
  * agent's `argv`. Unknown flags, secret-bearing flags (`--api-key`, `--token`,
- * `--secret`, `-c`/`--config`), session-creating flags (`--session-id`,
+ * `--secret`, `-c api_key=...`), session-creating flags (`--session-id`,
  * `--resume`, `-c`/`--continue`, `--fork`), positional prompts, and tokens after
  * `--` are strictly dropped.
  */
@@ -410,6 +567,9 @@ export function extractAllowedLaunchFlags(
   const allowlist = ENGINE_FLAG_ALLOWLISTS[engine]
   const words = locateEngineArgvTail(engine, argv)
   const out: string[] = []
+  const isAllowedValue = (flagName: string, val: string): boolean =>
+    isSafeFlagValue(val) &&
+    (allowlist.validateValue ? allowlist.validateValue(flagName, val) : true)
 
   const pushSafe = (token: string): boolean => {
     if (out.length >= MAX_ALLOWED_FLAGS_TOKENS || !isSafeFlagValue(token)) {
@@ -442,14 +602,16 @@ export function extractAllowedLaunchFlags(
 
     if (allowlist.value.has(flagName)) {
       if (inlineVal !== undefined) {
-        if (isSafeFlagValue(inlineVal)) {
+        if (isAllowedValue(flagName, inlineVal)) {
           pushSafe(`${flagName}=${inlineVal}`)
         }
       } else if (i + 1 < words.length) {
         const next = words[i + 1]!
-        if (!isFlagToken(next) && isSafeFlagValue(next)) {
-          if (out.length + 2 <= MAX_ALLOWED_FLAGS_TOKENS) {
-            out.push(flagName, next)
+        if (!isFlagToken(next)) {
+          if (isAllowedValue(flagName, next)) {
+            if (out.length + 2 <= MAX_ALLOWED_FLAGS_TOKENS) {
+              out.push(flagName, next)
+            }
           }
           i++
         }

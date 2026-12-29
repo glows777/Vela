@@ -52,6 +52,7 @@
   "main.herdr.permission.notAvailable": "Terminal {address} is no longer available.",
   "main.herdr.permission.relaunchFailed": "Failed to relaunch agent with the new permission tier.",
   "main.herdr.permission.restartUnsupported": "Permission tier restart is not supported for {engine}.",
+  "main.herdr.permission.serviceUnavailable": "Herdr restart service is unavailable.",
   "main.herdr.permission.terminalNotRunning": "Terminal is no longer running.",
   "main.herdr.permission.unsupported": "Permission tier switching is not supported for {engine}.",
   "main.herdr.permission.velaManaged": "Vela CLI permissions are managed by project and environment settings.",

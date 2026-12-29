@@ -133,6 +133,7 @@ public struct TerminalContextMenuItems: View {
     let session: BridgeSessionModel
     let actions: TerminalActionState
     let onNewAgentHere: ((NewAgentSpacePrefill) -> Void)?
+    let onRestarted: ((HerdrTerminal) -> Void)?
 
     @Environment(\.locale) private var locale
 
@@ -140,12 +141,14 @@ public struct TerminalContextMenuItems: View {
         terminal: HerdrTerminal,
         session: BridgeSessionModel,
         actions: TerminalActionState,
-        onNewAgentHere: ((NewAgentSpacePrefill) -> Void)? = nil
+        onNewAgentHere: ((NewAgentSpacePrefill) -> Void)? = nil,
+        onRestarted: ((HerdrTerminal) -> Void)? = nil
     ) {
         self.terminal = terminal
         self.session = session
         self.actions = actions
         self.onNewAgentHere = onNewAgentHere
+        self.onRestarted = onRestarted
     }
 
     public var body: some View {
@@ -200,6 +203,27 @@ public struct TerminalContextMenuItems: View {
                 }
             } label: {
                 Label(VelaL10n.r("Interrupt (^C)"), systemImage: "stop.circle")
+            }
+
+            if HerdrSidebarQueries.kind(for: terminal, in: session.snapshot) == .agent {
+                Button {
+                    Task {
+                        do {
+                            let res = try await session.restartTerminal(terminal.address)
+                            switch res {
+                            case .true(let restarted, _):
+                                onRestarted?(restarted)
+                            case .false(_, let message):
+                                actions.actionError = message
+                            }
+                        } catch {
+                            actions.actionError = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Label(VelaL10n.r("Restart Agent", locale: locale), systemImage: "arrow.clockwise")
+                }
+                .accessibilityIdentifier("restartAgentMenuItem")
             }
 
             if !terminal.isProjectTerminal {

@@ -1,27 +1,35 @@
 /**
- * 2.5s terminal screen-echo fallback for non-JSONL Herdr slash commands
- * (`/cost`, `/status`, `/help`, `/usage`, `/context`).
+ * Terminal screen-echo & dynamic `AgyPanel` tracker for non-JSONL Herdr slash commands
+ * (`/cost`, `/status`, `/help`, `/usage`, `/context`, plus Antigravity `agy` local
+ * bottom-panel commands `/skills`, `/mcp`, `/memory`, `/agents`, etc.).
  *
- * After retiring Tier 2 PTY prose scraping in A1, built-in CLI commands that
- * print only to the TUI never append a JSONL turn. Right before sending one,
- * we capture `terminal.read({ lines: 0 })`; if no new JSONL assistant turn
- * arrives within 2500ms, we read `terminal.read({ lines: 0 })` again, diff out
- * unchanged scrollback and CLI composer chrome, and surface a synthetic
- * command-echo notice card in the Herdr transcript stream.
+ * - Standard CLI engines: captures `terminal.read({ lines: 0 })` pre-send and diffs
+ *   the screen after `2.5s` if no new JSONL turn arrived.
+ * - Antigravity (`agy`): extracts `extractAgyPanel(screen)` below the input box and
+ *   polls dynamically (`1.2s` interval up to `45s`) while the panel stays open,
+ *   updating the synthetic echo message in place as async `/usage` or `/skills` loads
+ *   and stopping immediately when the panel closes or a new turn begins.
  */
 
 import type { Message } from '../../shared/bridge.ts'
-import type {
-  HerdrReadResult,
-  HerdrTranscriptState,
+import {
+  type HerdrReadResult,
+  type HerdrSnapshot,
+  type HerdrTranscriptState,
+  normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import {
+  AGY_PANEL_INITIAL_WAIT_MS,
+  AGY_PANEL_MAX_TRACK_MS,
+  AGY_PANEL_POLL_INTERVAL_MS,
   buildSlashEchoMessage,
   HERDR_SLASH_ECHO_PREFIX,
   parseNonJsonlSlashCommand,
   SLASH_ECHO_WAIT_MS,
 } from '../../shared/herdr-slash-echo.ts'
+import { evaluateAgyPanelPollStep, extractAgyPanel } from './agy-panel.ts'
 import { stripAnsi } from './ansi.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
 import { projectTranscriptStateForTerminal } from './transcript-projection.ts'
 
 export { SLASH_ECHO_WAIT_MS }
@@ -38,6 +46,7 @@ const BOX_EDGE_LINE_RE = /^\s*[│┃║]\s?(.*?)\s?[│┃║]\s*$/
 
 export type SlashEchoScreenReader = {
   readScreen?: (terminal: string) => Promise<HerdrReadResult>
+  getSnapshot?: () => Pick<HerdrSnapshot, 'terminals'>
 }
 
 export type PreSendSlashEchoSnapshot = {
@@ -45,6 +54,7 @@ export type PreSendSlashEchoSnapshot = {
   commandName: string
   beforeScreen: string
   sentAtMs: number
+  engine?: string
 }
 
 function cleanScreenLines(raw: string): string[] {
@@ -167,6 +177,23 @@ function diffLinesFallback(
   return after.slice(prefix, aEnd)
 }
 
+function clampEchoText(text: string): string {
+  if (!text) return ''
+  const lines = text.split('\n')
+  let truncated = false
+  let limited = lines
+  if (limited.length > MAX_ECHO_LINES) {
+    limited = limited.slice(0, MAX_ECHO_LINES)
+    truncated = true
+  }
+  let joined = limited.join('\n')
+  if (joined.length > MAX_ECHO_CHARS) {
+    joined = joined.slice(0, MAX_ECHO_CHARS).trimEnd()
+    truncated = true
+  }
+  return truncated ? `${joined}\n…` : joined
+}
+
 function polishCapturedLines(
   rawLines: readonly string[],
   command: string,
@@ -199,19 +226,7 @@ function polishCapturedLines(
 
   while (out.length > 0 && out.at(-1)!.trim() === '') out.pop()
   if (out.length === 0) return ''
-
-  let truncated = false
-  let limited = out
-  if (limited.length > MAX_ECHO_LINES) {
-    limited = limited.slice(0, MAX_ECHO_LINES)
-    truncated = true
-  }
-  let joined = limited.join('\n')
-  if (joined.length > MAX_ECHO_CHARS) {
-    joined = joined.slice(0, MAX_ECHO_CHARS).trimEnd()
-    truncated = true
-  }
-  return truncated ? `${joined}\n…` : joined
+  return clampEchoText(out.join('\n'))
 }
 
 /**
@@ -244,13 +259,27 @@ export function diffTerminalScreenOutput(
     }
   }
 
-  // Fallback for full-screen overlays (e.g. Claude /status or /help modal) where
-  // bottom chrome stripping may differ between views.
   const primary = polishCapturedLines(candidate, command)
   if (primary) return primary
 
   const rawDiff = diffLinesFallback(beforeAll, afterAll)
   return polishCapturedLines(rawDiff, command)
+}
+
+function resolveTerminalEngineForEcho(
+  client: SlashEchoScreenReader,
+  address: string,
+  explicitEngine?: string | null,
+): string | undefined {
+  const normExplicit = normalizeHerdrEngine(explicitEngine)
+  if (normExplicit) return normExplicit
+  const term = client
+    .getSnapshot?.()
+    .terminals.find((item) => item.address === address)
+  if (!term) return undefined
+  const detected = detectTerminalEngine(term)
+  if (detected !== 'unknown' && detected !== 'shell') return detected
+  return normalizeHerdrEngine(term.engine) ?? undefined
 }
 
 /** Captures a pre-send `terminal.read({ lines: 0 })` snapshot when `text` is a non-JSONL slash command. */
@@ -259,8 +288,10 @@ export async function captureSlashEchoBeforeSend(
   address: string,
   text: string,
   now: () => number = Date.now,
+  engineOverride?: string | null,
 ): Promise<PreSendSlashEchoSnapshot | null> {
-  const parsed = parseNonJsonlSlashCommand(text)
+  const engine = resolveTerminalEngineForEcho(client, address, engineOverride)
+  const parsed = parseNonJsonlSlashCommand(text, engine)
   if (!parsed || typeof client.readScreen !== 'function') return null
   let beforeScreen = ''
   try {
@@ -274,6 +305,7 @@ export async function captureSlashEchoBeforeSend(
     commandName: parsed.name,
     beforeScreen,
     sentAtMs: now(),
+    ...(engine ? { engine } : {}),
   }
 }
 
@@ -281,6 +313,9 @@ type StoredSlashEcho = {
   message: Message
   bindingKey: string
   afterMessageId: string | null
+  command: string
+  output: string
+  createdAt: string
 }
 
 type PendingSlashEcho = {
@@ -288,42 +323,79 @@ type PendingSlashEcho = {
   seq: number
 }
 
-function countAssistantTurns(messages: readonly Message[]): {
-  count: number
-  lastId: string | null
-  lastTextLen: number
-} {
-  let count = 0
-  let lastId: string | null = null
-  let lastTextLen = 0
+type TranscriptBaseline = {
+  nonEchoCount: number
+  lastNonEchoId: string | null
+  assistantCount: number
+  lastAssistantId: string | null
+  lastAssistantTextLen: number
+}
+
+function captureTranscriptBaseline(
+  messages: readonly Message[],
+): TranscriptBaseline {
+  let nonEchoCount = 0
+  let lastNonEchoId: string | null = null
+  let assistantCount = 0
+  let lastAssistantId: string | null = null
+  let lastAssistantTextLen = 0
   for (const msg of messages) {
+    if (msg.id.startsWith(HERDR_SLASH_ECHO_PREFIX)) continue
+    nonEchoCount++
+    lastNonEchoId = msg.id
     if (msg.role === 'assistant') {
-      count++
-      lastId = msg.id
-      lastTextLen = msg.text.length
+      assistantCount++
+      lastAssistantId = msg.id
+      lastAssistantTextLen = msg.text.length
     }
   }
-  return { count, lastId, lastTextLen }
+  return {
+    nonEchoCount,
+    lastNonEchoId,
+    assistantCount,
+    lastAssistantId,
+    lastAssistantTextLen,
+  }
+}
+
+function didTranscriptAdvance(
+  baseline: TranscriptBaseline,
+  current: TranscriptBaseline,
+): boolean {
+  return (
+    current.nonEchoCount > baseline.nonEchoCount ||
+    current.lastNonEchoId !== baseline.lastNonEchoId ||
+    current.assistantCount > baseline.assistantCount ||
+    current.lastAssistantId !== baseline.lastAssistantId ||
+    current.lastAssistantTextLen > baseline.lastAssistantTextLen
+  )
 }
 
 export type SlashEchoTrackerDeps = {
   readScreen: (address: string) => Promise<string | null>
   getSnapshot: (address: string) => {
     bindingKey: string
+    engine?: string
     messages: readonly Message[]
   } | null
   onEchoReady: (address: string) => void
   waitMs?: number
+  agyInitialWaitMs?: number
+  agyPollIntervalMs?: number
+  agyMaxTrackMs?: number
   now?: () => number
 }
 
 /**
- * Per-terminal `2.5s` timer & synthetic message registry owned by `HerdrTranscriptService`.
+ * Per-terminal screen-echo & dynamic `AgyPanel` registry owned by `HerdrTranscriptService`.
  * Guarantees clean timer teardown on unwatch/rebind/dispose and never duplicates a turn
- * once JSONL appends a real assistant response.
+ * once JSONL appends a real user/system/assistant response.
  */
 export class HerdrSlashEchoTracker {
   private readonly waitMs: number
+  private readonly agyInitialWaitMs: number
+  private readonly agyPollIntervalMs: number
+  private readonly agyMaxTrackMs: number
   private readonly now: () => number
   private readonly pending = new Map<string, PendingSlashEcho>()
   private readonly echoes = new Map<string, StoredSlashEcho[]>()
@@ -332,6 +404,21 @@ export class HerdrSlashEchoTracker {
 
   constructor(private readonly deps: SlashEchoTrackerDeps) {
     this.waitMs = Math.max(0, deps.waitMs ?? SLASH_ECHO_WAIT_MS)
+    this.agyInitialWaitMs = Math.max(
+      0,
+      deps.agyInitialWaitMs ??
+        (deps.waitMs !== undefined
+          ? Math.min(deps.waitMs, AGY_PANEL_INITIAL_WAIT_MS)
+          : AGY_PANEL_INITIAL_WAIT_MS),
+    )
+    this.agyPollIntervalMs = Math.max(
+      50,
+      deps.agyPollIntervalMs ?? AGY_PANEL_POLL_INTERVAL_MS,
+    )
+    this.agyMaxTrackMs = Math.max(
+      this.agyPollIntervalMs,
+      deps.agyMaxTrackMs ?? AGY_PANEL_MAX_TRACK_MS,
+    )
     this.now = deps.now ?? Date.now
   }
 
@@ -340,17 +427,36 @@ export class HerdrSlashEchoTracker {
     this.cancelPending(address)
     const snap = this.deps.getSnapshot(address)
     if (!snap) return
-    const baseline = countAssistantTurns(snap.messages)
-    const afterMessageId =
-      [...snap.messages]
-        .reverse()
-        .find((m) => !m.id.startsWith(HERDR_SLASH_ECHO_PREFIX))?.id ?? null
+    const baseline = captureTranscriptBaseline(snap.messages)
+    const afterMessageId = baseline.lastNonEchoId
     const seq = ++this.seq
     const bindingKey = snap.bindingKey
-    const timer = setTimeout(() => {
-      const active = this.pending.get(address)
-      if (!active || active.seq !== seq) return
-      this.pending.delete(address)
+    const engine =
+      normalizeHerdrEngine(pre.engine) ??
+      normalizeHerdrEngine(snap.engine) ??
+      undefined
+
+    if (engine === 'agy') {
+      const deadlineMs = this.now() + this.agyMaxTrackMs
+      const echoId = `${HERDR_SLASH_ECHO_PREFIX}${this.now()}:${seq}:${pre.commandName}`
+      this.armTimer(address, seq, this.agyInitialWaitMs, () => {
+        void this.pollAgyPanel({
+          address,
+          seq,
+          pre,
+          bindingKey,
+          baseline,
+          afterMessageId,
+          echoId,
+          deadlineMs,
+          seenPanel: false,
+          emittedFallback: false,
+        })
+      })
+      return
+    }
+
+    this.armTimer(address, seq, this.waitMs, () => {
       void this.finishCapture(
         address,
         seq,
@@ -359,9 +465,7 @@ export class HerdrSlashEchoTracker {
         baseline,
         afterMessageId,
       )
-    }, this.waitMs)
-    timer.unref?.()
-    this.pending.set(address, { timer, seq })
+    })
   }
 
   /** Merges active synthetic echo notices for `bindingKey` at their original chronological position. */
@@ -432,6 +536,23 @@ export class HerdrSlashEchoTracker {
     this.echoes.clear()
   }
 
+  private armTimer(
+    address: string,
+    seq: number,
+    delayMs: number,
+    fn: () => void,
+  ): void {
+    if (this.disposed) return
+    const timer = setTimeout(() => {
+      const active = this.pending.get(address)
+      if (!active || active.seq !== seq) return
+      this.pending.delete(address)
+      fn()
+    }, delayMs)
+    timer.unref?.()
+    this.pending.set(address, { timer, seq })
+  }
+
   private cancelPending(address: string): void {
     const prev = this.pending.get(address)
     if (prev) {
@@ -440,23 +561,173 @@ export class HerdrSlashEchoTracker {
     }
   }
 
+  private upsertEcho(
+    address: string,
+    bindingKey: string,
+    afterMessageId: string | null,
+    echoId: string,
+    command: string,
+    output: string,
+  ): boolean {
+    const prevList = (this.echoes.get(address) ?? []).filter(
+      (entry) => entry.bindingKey === bindingKey,
+    )
+    const existingIdx = prevList.findIndex(
+      (entry) => entry.message.id === echoId,
+    )
+    if (existingIdx >= 0) {
+      const existing = prevList[existingIdx]!
+      if (existing.output === output) return false
+      const updated = buildSlashEchoMessage({
+        id: echoId,
+        sessionId: address,
+        command,
+        output,
+        createdAt: existing.createdAt,
+      })
+      prevList[existingIdx] = {
+        ...existing,
+        output,
+        message: updated,
+      }
+      this.echoes.set(address, prevList)
+      return true
+    }
+
+    const createdAt = new Date(this.now()).toISOString()
+    const message = buildSlashEchoMessage({
+      id: echoId,
+      sessionId: address,
+      command,
+      output,
+      createdAt,
+    })
+    prevList.push({
+      message,
+      bindingKey,
+      afterMessageId,
+      command,
+      output,
+      createdAt,
+    })
+    while (prevList.length > MAX_ECHOES_PER_TERMINAL) prevList.shift()
+    this.echoes.set(address, prevList)
+    return true
+  }
+
+  private removeEchoById(address: string, echoId: string): boolean {
+    const list = this.echoes.get(address)
+    if (!list) return false
+    const next = list.filter((entry) => entry.message.id !== echoId)
+    if (next.length === list.length) return false
+    if (next.length === 0) this.echoes.delete(address)
+    else this.echoes.set(address, next)
+    return true
+  }
+
+  private async pollAgyPanel(ctx: {
+    address: string
+    seq: number
+    pre: PreSendSlashEchoSnapshot
+    bindingKey: string
+    baseline: TranscriptBaseline
+    afterMessageId: string | null
+    echoId: string
+    deadlineMs: number
+    seenPanel: boolean
+    emittedFallback: boolean
+  }): Promise<void> {
+    if (this.disposed) return
+    const snap = this.deps.getSnapshot(ctx.address)
+    if (!snap || snap.bindingKey !== ctx.bindingKey) return
+    if (
+      didTranscriptAdvance(
+        ctx.baseline,
+        captureTranscriptBaseline(snap.messages),
+      )
+    ) {
+      if (this.removeEchoById(ctx.address, ctx.echoId)) {
+        this.deps.onEchoReady(ctx.address)
+      }
+      return
+    }
+
+    let screen: string | null = null
+    try {
+      screen = await this.deps.readScreen(ctx.address)
+    } catch {
+      screen = null
+    }
+    if (this.disposed || this.seq !== ctx.seq) return
+    const postSnap = this.deps.getSnapshot(ctx.address)
+    if (!postSnap || postSnap.bindingKey !== ctx.bindingKey) return
+    if (
+      didTranscriptAdvance(
+        ctx.baseline,
+        captureTranscriptBaseline(postSnap.messages),
+      )
+    ) {
+      if (this.removeEchoById(ctx.address, ctx.echoId)) {
+        this.deps.onEchoReady(ctx.address)
+      }
+      return
+    }
+
+    const nowMs = this.now()
+    const step = evaluateAgyPanelPollStep({
+      screen,
+      beforeScreen: ctx.pre.beforeScreen,
+      command: ctx.pre.command,
+      seenPanel: ctx.seenPanel,
+      emittedFallback: ctx.emittedFallback,
+      elapsedMs: nowMs - ctx.pre.sentAtMs,
+      fallbackWaitMs: this.waitMs,
+      nowMs,
+      deadlineMs: ctx.deadlineMs,
+      clamp: clampEchoText,
+      diffFallback: diffTerminalScreenOutput,
+    })
+
+    if (
+      step.upsertOutput !== null &&
+      this.upsertEcho(
+        ctx.address,
+        ctx.bindingKey,
+        ctx.afterMessageId,
+        ctx.echoId,
+        ctx.pre.command,
+        step.upsertOutput,
+      )
+    ) {
+      this.deps.onEchoReady(ctx.address)
+    }
+
+    if (!step.continuePolling) return
+    this.armTimer(ctx.address, ctx.seq, this.agyPollIntervalMs, () => {
+      void this.pollAgyPanel({
+        ...ctx,
+        seenPanel: step.seenPanel,
+        emittedFallback: step.emittedFallback,
+      })
+    })
+  }
+
   private async finishCapture(
     address: string,
     seq: number,
     pre: PreSendSlashEchoSnapshot,
     bindingKey: string,
-    baseline: { count: number; lastId: string | null; lastTextLen: number },
+    baseline: TranscriptBaseline,
     afterMessageId: string | null,
   ): Promise<void> {
     if (this.disposed) return
     const snap = this.deps.getSnapshot(address)
     if (!snap || snap.bindingKey !== bindingKey) return
-    const current = countAssistantTurns(snap.messages)
-    const assistantArrived =
-      current.count > baseline.count ||
-      current.lastId !== baseline.lastId ||
-      current.lastTextLen > baseline.lastTextLen
-    if (assistantArrived) return
+    if (
+      didTranscriptAdvance(baseline, captureTranscriptBaseline(snap.messages))
+    ) {
+      return
+    }
 
     let afterScreen: string | null = null
     try {
@@ -467,34 +738,36 @@ export class HerdrSlashEchoTracker {
     if (this.disposed) return
     const postSnap = this.deps.getSnapshot(address)
     if (!postSnap || postSnap.bindingKey !== bindingKey) return
-    const postCurrent = countAssistantTurns(postSnap.messages)
     if (
-      postCurrent.count > baseline.count ||
-      postCurrent.lastId !== baseline.lastId ||
-      postCurrent.lastTextLen > baseline.lastTextLen
+      didTranscriptAdvance(
+        baseline,
+        captureTranscriptBaseline(postSnap.messages),
+      )
     ) {
       return
     }
 
-    const output = afterScreen
-      ? diffTerminalScreenOutput(pre.beforeScreen, afterScreen, pre.command)
+    const agyPanel = afterScreen
+      ? clampEchoText(extractAgyPanel(afterScreen))
       : ''
-    const ts = this.now()
-    const message = buildSlashEchoMessage({
-      id: `${HERDR_SLASH_ECHO_PREFIX}${ts}:${seq}:${pre.commandName}`,
-      sessionId: address,
-      command: pre.command,
-      output,
-      createdAt: new Date(ts).toISOString(),
-    })
-
-    const prevList = (this.echoes.get(address) ?? []).filter(
-      (entry) => entry.bindingKey === bindingKey,
-    )
-    prevList.push({ message, bindingKey, afterMessageId })
-    while (prevList.length > MAX_ECHOES_PER_TERMINAL) prevList.shift()
-    this.echoes.set(address, prevList)
-    this.deps.onEchoReady(address)
+    const output =
+      agyPanel ||
+      (afterScreen
+        ? diffTerminalScreenOutput(pre.beforeScreen, afterScreen, pre.command)
+        : '')
+    const echoId = `${HERDR_SLASH_ECHO_PREFIX}${this.now()}:${seq}:${pre.commandName}`
+    if (
+      this.upsertEcho(
+        address,
+        bindingKey,
+        afterMessageId,
+        echoId,
+        pre.command,
+        output,
+      )
+    ) {
+      this.deps.onEchoReady(address)
+    }
   }
 }
 
