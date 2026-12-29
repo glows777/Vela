@@ -27,7 +27,6 @@ import {
   extractPromptContext,
   hasAgySubagentApprovalRow,
   hintRow,
-  inputBoxBelow,
   isRule,
   NUMBERED_ROW_EXT_RE,
   PAREN_RE,
@@ -37,8 +36,12 @@ import {
   QUESTION_HEADER_RE,
   SPACE_TOGGLE_RE,
   trimFrame,
-  underInputBox,
 } from './approval-prompt-helpers.ts'
+import {
+  inputBoxBelow,
+  PI_RULE_ROW_RE,
+  underInputBox,
+} from './live-input-box.ts'
 import { normalizeEngine, sanitizeText } from './parsers/normalize.ts'
 import type { ParsedApproval, ParsedApprovalOption } from './parsers/types.ts'
 
@@ -148,6 +151,7 @@ function promptWraps(raw: string, line: string): boolean {
     NUMBERED_ROW_EXT_RE.test(line) ||
     PROMPT_CLOSING_RE.test(line) ||
     isRule(line) ||
+    PI_RULE_ROW_RE.test(raw) ||
     allIn(line, '─━═╭╮╰╯')
   ) {
     return false

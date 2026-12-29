@@ -17,11 +17,14 @@ import {
   ESC_RE,
   hasAgySubagentApprovalRow,
   hintRow,
-  inputBoxBelow,
   stripFrameLeft,
   trimFrame,
-  underInputBox,
 } from './approval-prompt-helpers.ts'
+import {
+  inputBoxBelow,
+  isInsideLiveInputBox,
+  underInputBox,
+} from './live-input-box.ts'
 
 const BARE_CURSOR_RE = /^(\s*)([❯›→▶]|>)\s+(\S.*)$/u
 const BARE_MARK_RE = /^[✓✔]\s+/u
@@ -217,8 +220,11 @@ export function parseBarePromptAt(
     last = i
   }
 
-  // Wrapped prose above the agent's own input box is chat history, never a bare menu.
-  if (inputBoxBelow(raw, last)) return null
+  // Wrapped prose above the agent's own input box or a multi-line draft inside
+  // a live input box is never a bare choice menu.
+  if (inputBoxBelow(raw, last) || isInsideLiveInputBox(raw, first, last, h)) {
+    return null
+  }
 
   type BareRow = { i: number; label: string; marked: boolean }
   let rows: BareRow[] = []

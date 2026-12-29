@@ -29,8 +29,8 @@ import {
   extractPendingToolCalls,
   hasUnansweredAskUserQuestion,
 } from './approval-prompt-align.ts'
-import { inputBoxShows } from './approval-prompt-helpers.ts'
 import type { HerdrArbitratedStatusOverride } from './client-snapshot.ts'
+import { inputBoxShows } from './live-input-box.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
 
 export {

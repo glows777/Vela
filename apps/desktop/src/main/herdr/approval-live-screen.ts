@@ -23,7 +23,7 @@ import {
   isPromptShownOnScreen,
   type PendingApprovalToolCall,
 } from './approval-prompt-align.ts'
-import { inputBoxShows } from './approval-prompt-helpers.ts'
+import { inputBoxShows } from './live-input-box.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes before raw PTY write
