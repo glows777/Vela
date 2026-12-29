@@ -816,14 +816,42 @@ describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
     expect(eventDeliveries[0]!.text).toContain('glows777/Vela#42')
 
     // 3. Unclosed Turn Guard: woken Thread transitions working -> idle without calling post_message / no_reply_needed
-    //    -> nudges twice, then escalates to Coordinator + marks thread `waiting_human`!
+    //    -> nudges twice, then escalates to Coordinator + marks thread `waiting_human` (persisting across reconcileNow)!
     const wokenWorkerAddr = eventDeliveries[0]!.terminal
     const sentBeforeGuard = harness.sent.length
-    for (let i = 0; i < 3; i++) {
+    const countWorkerNudges = () =>
+      harness.sent
+        .slice(sentBeforeGuard)
+        .filter((s) => s.terminal === wokenWorkerAddr).length
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
       harness.updateTerminal(wokenWorkerAddr, { status: { state: 'working' } })
       harness.updateTerminal(wokenWorkerAddr, { status: { state: 'idle' } })
-      await Bun.sleep(25)
+      await waitUntil(
+        () => countWorkerNudges() >= attempt,
+        `Unclosed Turn Guard nudge #${attempt} delivered to woken worker`,
+      )
     }
+    // Simulate a prior finished terminal for the same thread still preceding the
+    // woken live terminal in Herdr's snapshot (e.g., before zero-PTY reclaim).
+    const wokenTerm = harness.terminals.get(wokenWorkerAddr)!
+    const priorFinishedAddr = 't_prior_finished'
+    const existingEntries = [...harness.terminals.entries()]
+    harness.terminals.clear()
+    harness.terminals.set(priorFinishedAddr, {
+      ...wokenTerm,
+      address: priorFinishedAddr,
+      state: 'finished',
+      exit_code: 0,
+      turn: 0,
+      status: { state: 'done' },
+    })
+    for (const [addr, term] of existingEntries) {
+      harness.terminals.set(addr, term)
+    }
+
+    harness.updateTerminal(wokenWorkerAddr, { status: { state: 'working' } })
+    harness.updateTerminal(wokenWorkerAddr, { status: { state: 'idle' } })
     await waitUntil(
       () =>
         harness.sent
@@ -836,14 +864,15 @@ describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
           ),
       'Unclosed Turn Guard escalated to Coordinator after 2 failed nudges',
     )
-    const nudges = harness.sent
-      .slice(sentBeforeGuard)
-      .filter((s) => s.terminal === wokenWorkerAddr)
-    expect(nudges).toHaveLength(2)
+    expect(countWorkerNudges()).toBe(2)
+    // A subsequent reconcile pass MUST preserve `waiting_human` on the woken live
+    // terminal even when a prior finished terminal for the same thread precedes it.
+    await runtime.reconcileNow()
     const threadAfterGuard = (await runtime.listThreads(proj.slug)).find(
       (t) => t.id === worker.thread.id,
     )!
     expect(threadAfterGuard.status).toBe('waiting_human')
+    harness.terminals.delete(priorFinishedAddr)
 
     // 4. `resolveThread` auto-clears subscriptions and emits `project_subscriptions_changed` ([])
     await runtime.resolveThread(proj.slug, worker.thread.id)
@@ -882,7 +911,10 @@ describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
     notifCtrl.observeSnapshot(makeSnap('done', 200))
     notifCtrl.observeSnapshot(makeSnap('working', 300))
     notifCtrl.observeSnapshot(makeSnap('blocked', 400))
-    await Bun.sleep(25)
+    await waitUntil(
+      () => hudPresented.length > 0,
+      'HUD blocked alert presented on Main',
+    )
     expect(hudPresented).toEqual([
       { address: main.terminal.address, state: 'blocked' },
     ])
