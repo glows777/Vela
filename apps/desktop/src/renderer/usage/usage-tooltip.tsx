@@ -77,13 +77,19 @@ export function UsageChartTooltip({
   children?: ReactNode
 }) {
   const tipRef = useRef<HTMLDivElement>(null)
+  const wasVisibleRef = useRef(false)
   const [coords, setCoords] = useState<{ x: number; y: number }>({
     x: EDGE_PAD,
     y: EDGE_PAD,
   })
+  const [snap, setSnap] = useState(true)
 
   useLayoutEffect(() => {
-    if (!point || !heading) return
+    const isVisible = Boolean(point?.visible && heading)
+    if (!isVisible || !point) {
+      wasVisibleRef.current = false
+      return
+    }
     const container = containerRef.current
     if (!container) return
     const cw = container.clientWidth || container.getBoundingClientRect().width
@@ -93,6 +99,9 @@ export function UsageChartTooltip({
     const tw = tip?.offsetWidth || FALLBACK_WIDTH
     const th = tip?.offsetHeight || FALLBACK_HEIGHT
     const next = clampTooltipCoords(point, cw, ch, tw, th)
+    const shouldSnap = !wasVisibleRef.current
+    wasVisibleRef.current = true
+    setSnap(shouldSnap)
     setCoords((cur) =>
       Math.round(cur.x) === Math.round(next.x) &&
       Math.round(cur.y) === Math.round(next.y)
@@ -107,6 +116,7 @@ export function UsageChartTooltip({
       className="vela-usage-tooltip"
       data-usage-tooltip="true"
       data-visible={point?.visible ? 'true' : 'false'}
+      data-snap={snap ? 'true' : undefined}
       style={
         point
           ? {

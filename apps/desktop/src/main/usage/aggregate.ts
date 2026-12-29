@@ -14,6 +14,7 @@ import type {
   UsageEngine,
   UsageEngineBreakdown,
   UsageFilterOptions,
+  UsageHourlyBucket,
   UsageMachineBreakdown,
   UsageModelBreakdown,
   UsagePeriod,
@@ -26,101 +27,18 @@ import type {
   UsageTokenMetrics,
 } from '../../shared/usage.ts'
 import { inferModelProvider, type UsagePricer } from './pricing.ts'
+import {
+  formatLocalDay,
+  formatLocalHour,
+  HEATMAP_DAYS,
+  heatmapQueryStartTsMs,
+  listIsoDays,
+  resolvePeriodWindow,
+  shiftIsoDay,
+} from './time-window.ts'
 import type { ProjectSlugResolver, UsageEventRow } from './types.ts'
 
-const DAY_MS = 24 * 60 * 60 * 1000
-const TIMEZONE_PAD_MS = 26 * 60 * 60 * 1000
-const HEATMAP_DAYS = 365
-
-const formatterCache = new Map<string, Intl.DateTimeFormat>()
-
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n)
-}
-
-/** Formats a UTC epoch millisecond timestamp as local `YYYY-MM-DD`. */
-export function formatLocalDay(tsMs: number, timeZone?: string): string {
-  const date = new Date(tsMs)
-  if (!timeZone) {
-    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
-  }
-  let fmt = formatterCache.get(timeZone)
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    })
-    formatterCache.set(timeZone, fmt)
-  }
-  return fmt.format(date)
-}
-
-/** Shifts a `YYYY-MM-DD` calendar date by `deltaDays` without DST drift. */
-function shiftIsoDay(isoDay: string, deltaDays: number): string {
-  const [y, m, d] = isoDay.split('-').map(Number)
-  const utc = Date.UTC(y!, m! - 1, d! + deltaDays)
-  const next = new Date(utc)
-  return `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`
-}
-
-function listIsoDays(startDay: string, endDay: string): string[] {
-  const days: string[] = []
-  let cur = startDay
-  while (cur <= endDay) {
-    days.push(cur)
-    cur = shiftIsoDay(cur, 1)
-  }
-  return days
-}
-
-export function resolvePeriodWindow(
-  period: UsagePeriod,
-  date: string | undefined,
-  nowMs: number,
-  timeZone?: string,
-): {
-  startDate: string | null
-  endDate: string | null
-  selectedDate: string | null
-  queryStartTsMs?: number
-  queryEndTsMs?: number
-} {
-  const today = formatLocalDay(nowMs, timeZone)
-  const anchor = date ?? today
-
-  if (period === 'all') {
-    return {
-      startDate: null,
-      endDate: null,
-      selectedDate: date ?? null,
-    }
-  }
-
-  let startDate: string
-  const endDate = anchor
-  if (period === 'day') {
-    startDate = anchor
-  } else if (period === 'week') {
-    startDate = shiftIsoDay(anchor, -6)
-  } else if (period === 'month') {
-    startDate = shiftIsoDay(anchor, -29)
-  } else {
-    startDate = shiftIsoDay(anchor, -364)
-  }
-
-  const startUtcMs = Date.parse(`${startDate}T00:00:00Z`)
-  const endUtcMs = Date.parse(`${endDate}T23:59:59.999Z`)
-
-  return {
-    startDate,
-    endDate,
-    selectedDate: date ?? null,
-    queryStartTsMs: startUtcMs - TIMEZONE_PAD_MS,
-    queryEndTsMs: endUtcMs + TIMEZONE_PAD_MS,
-  }
-}
+export { formatLocalDay, heatmapQueryStartTsMs, resolvePeriodWindow }
 
 type MutableMetrics = {
   inputTokens: number
@@ -148,6 +66,47 @@ function createMutableMetrics(): MutableMetrics {
     includedTurns: 0,
     unknownTurns: 0,
   }
+}
+
+function addEngineSlice(
+  byEngine: Record<string, UsageDailyEngineSlice>,
+  row: UsageEventRow,
+  costUsd: number,
+): void {
+  const slice = byEngine[row.engine] ?? {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    tokens: 0,
+    turns: 0,
+    costUsd: 0,
+  }
+  slice.inputTokens += row.inputTokens
+  slice.outputTokens += row.outputTokens
+  slice.cacheReadTokens += row.cacheReadTokens
+  slice.cacheWriteTokens += row.cacheWriteTokens
+  slice.tokens +=
+    row.inputTokens +
+    row.outputTokens +
+    row.cacheReadTokens +
+    row.cacheWriteTokens
+  slice.turns += 1
+  slice.costUsd += costUsd
+  byEngine[row.engine] = slice
+}
+
+function roundEngineSlices(
+  byEngine: Record<string, UsageDailyEngineSlice>,
+): Record<string, UsageDailyEngineSlice> {
+  const rounded: Record<string, UsageDailyEngineSlice> = {}
+  for (const [eng, slice] of Object.entries(byEngine)) {
+    rounded[eng] = {
+      ...slice,
+      costUsd: Math.round(slice.costUsd * 1_000_000) / 1_000_000,
+    }
+  }
+  return rounded
 }
 
 function addEventToMetrics(
@@ -277,6 +236,13 @@ export function buildUsageStatsResponse(input: {
       byEngine: Record<string, UsageDailyEngineSlice>
     }
   >()
+  const hourlyBuckets =
+    period === 'day'
+      ? Array.from({ length: 24 }, () => ({
+          metrics: createMutableMetrics(),
+          byEngine: {} as Record<string, UsageDailyEngineSlice>,
+        }))
+      : null
   const byEngineMap = new Map<UsageEngine, MutableMetrics>()
   const byProjectMap = new Map<string, MutableMetrics>()
   const byMachineMap = new Map<string, MutableMetrics>()
@@ -303,28 +269,14 @@ export function buildUsageStatsResponse(input: {
       byDateMap.set(day, dayEntry)
     }
     addEventToMetrics(dayEntry.metrics, row, priced.costUsd, priced.status)
+    addEngineSlice(dayEntry.byEngine, row, priced.costUsd)
 
-    const slice = dayEntry.byEngine[row.engine] ?? {
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      tokens: 0,
-      turns: 0,
-      costUsd: 0,
+    if (hourlyBuckets) {
+      const hourEntry =
+        hourlyBuckets[formatLocalHour(row.tsMs, input.timeZone)]!
+      addEventToMetrics(hourEntry.metrics, row, priced.costUsd, priced.status)
+      addEngineSlice(hourEntry.byEngine, row, priced.costUsd)
     }
-    slice.inputTokens += row.inputTokens
-    slice.outputTokens += row.outputTokens
-    slice.cacheReadTokens += row.cacheReadTokens
-    slice.cacheWriteTokens += row.cacheWriteTokens
-    slice.tokens +=
-      row.inputTokens +
-      row.outputTokens +
-      row.cacheReadTokens +
-      row.cacheWriteTokens
-    slice.turns += 1
-    slice.costUsd += priced.costUsd
-    dayEntry.byEngine[row.engine] = slice
 
     let engAcc = byEngineMap.get(row.engine)
     if (!engAcc) {
@@ -394,19 +346,20 @@ export function buildUsageStatsResponse(input: {
         byEngine: {},
       }
     }
-    const roundedByEngine: Record<string, UsageDailyEngineSlice> = {}
-    for (const [eng, slice] of Object.entries(entry.byEngine)) {
-      roundedByEngine[eng] = {
-        ...slice,
-        costUsd: Math.round(slice.costUsd * 1_000_000) / 1_000_000,
-      }
-    }
     return {
       date,
       ...finalizeMetrics(entry.metrics),
-      byEngine: roundedByEngine,
+      byEngine: roundEngineSlices(entry.byEngine),
     }
   })
+
+  const byHour: UsageHourlyBucket[] | undefined = hourlyBuckets?.map(
+    (entry, hour) => ({
+      hour,
+      ...finalizeMetrics(entry.metrics),
+      byEngine: roundEngineSlices(entry.byEngine),
+    }),
+  )
 
   // 52-week heatmap ending today in local timezone.
   const today = formatLocalDay(input.nowMs, input.timeZone)
@@ -497,6 +450,7 @@ export function buildUsageStatsResponse(input: {
     selectedDate: window.selectedDate,
     summary,
     byDate,
+    ...(byHour ? { byHour } : {}),
     activityData,
     byEngine,
     byProject,
@@ -505,8 +459,4 @@ export function buildUsageStatsResponse(input: {
     filters: input.filters,
     syncMeta: input.syncMeta,
   }
-}
-
-export function heatmapQueryStartTsMs(nowMs: number): number {
-  return nowMs - HEATMAP_DAYS * DAY_MS - TIMEZONE_PAD_MS
 }

@@ -174,13 +174,14 @@ struct UsageBreakdownsSection: View {
                             .foregroundStyle(colors.ink)
                             .lineLimit(1)
                         if let status = item.remoteStatus {
+                            let isHealthy = status == .ok || status == .syncing
                             Text(verbatim: VelaL10n.usageRemoteStatusLabel(status, locale: locale))
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(status == .ok ? colors.live : colors.blocked)
+                                .foregroundStyle(isHealthy ? colors.live : colors.blocked)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(
-                                    status == .ok ? colors.liveSoft : colors.blockedSoft,
+                                    isHealthy ? colors.liveSoft : colors.blockedSoft,
                                     in: Capsule()
                                 )
                         }

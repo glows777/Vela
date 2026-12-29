@@ -4,7 +4,7 @@
  */
 
 export const REMOTE_USAGE_PYTHON_SCRIPT = `
-import json, os, re, sqlite3, stat, sys
+import json, os, re, sqlite3, stat, sys, time
 from datetime import datetime
 from urllib.parse import quote
 
@@ -12,14 +12,17 @@ spec = json.loads(sys.stdin.read() or "{}")
 prev_wms = spec.get("watermarks", {})
 vela_last_rowid = int(spec.get("velaLastRowid", 0) or 0)
 vela_prev_ino = int(spec.get("velaIno", 0) or 0)
-max_delta = max(65536, int(spec.get("maxFileDeltaBytes", 16777216)))
-max_events = max(1, int(spec.get("maxEvents", 10000)))
+max_delta = max(65536, int(spec.get("maxFileDeltaBytes", 4194304)))
+max_events = max(1, int(spec.get("maxEvents", 2000)))
+time_budget_sec = float(spec.get("timeBudgetSec", 3.0) or 3.0)
+deadline = time.monotonic() + max(0.2, time_budget_sec)
 
 home = os.path.realpath(os.path.expanduser("~"))
 events = []
 out_wms = []
 reset_files = []
 purge_codex_fallback = []
+has_more_work = False
 
 FRAC_SEC_RE = re.compile(r"\\.(\\d+)")
 
@@ -86,7 +89,7 @@ def discover():
       if stat.S_ISDIR(est.st_mode):
         walk_rec(full, eng, depth + 1)
       elif stat.S_ISREG(est.st_mode) and name.endswith(".jsonl"):
-        found.append((eng, full))
+        found.append((eng, full, est))
 
   if is_safe_chain(home, [".claude", "projects"]):
     c_root = os.path.join(home, ".claude", "projects")
@@ -100,7 +103,7 @@ def discover():
         if not est or stat.S_ISLNK(est.st_mode):
           continue
         if stat.S_ISREG(est.st_mode) and ent.endswith(".jsonl"):
-          found.append(("claude", efull))
+          found.append(("claude", efull, est))
         elif stat.S_ISDIR(est.st_mode):
           sdir = os.path.join(efull, "subagents")
           if not is_safe_dir(sdir):
@@ -111,7 +114,7 @@ def discover():
             sfull = os.path.join(sdir, sent)
             sfst = safe_lstat(sfull)
             if sfst and not stat.S_ISLNK(sfst.st_mode) and stat.S_ISREG(sfst.st_mode):
-              found.append(("claude", sfull))
+              found.append(("claude", sfull, sfst))
 
   if is_safe_chain(home, [".codex"]):
     walk_rec(os.path.join(home, ".codex", "sessions"), "codex")
@@ -126,7 +129,7 @@ def discover():
       tpath = os.path.join(cfull, ".system_generated", "logs", "transcript.jsonl")
       tst = safe_lstat(tpath)
       if tst and not stat.S_ISLNK(tst.st_mode) and stat.S_ISREG(tst.st_mode):
-        found.append(("agy", tpath))
+        found.append(("agy", tpath, tst))
 
   if is_safe_chain(home, [".pi", "agent", "sessions"]):
     pi_root = os.path.join(home, ".pi", "agent", "sessions")
@@ -140,7 +143,9 @@ def discover():
         efull = os.path.join(bfull, ent)
         est = safe_lstat(efull)
         if est and not stat.S_ISLNK(est.st_mode) and stat.S_ISREG(est.st_mode):
-          found.append(("pi", efull))
+          found.append(("pi", efull, est))
+  # Prioritize newest modified transcripts so Today / 7D populate on the very first batch.
+  found.sort(key=lambda item: (-item[2].st_mtime, item[1]))
   return found
 
 def read_delta_lines(path, expected_st, offset, size):
@@ -196,11 +201,8 @@ def read_delta_lines(path, expected_st, offset, size):
   finally:
     os.close(fd)
 
-for eng, fpath in discover():
-  budget = max_events - len(events)
-  if budget <= 0:
-    break
-  st = safe_lstat(fpath)
+files_touched = 0
+for eng, fpath, st in discover():
   if not st or stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
     continue
   rel = os.path.relpath(fpath, home)
@@ -209,6 +211,13 @@ for eng, fpath in discover():
   mtime_ms = st.st_mtime * 1000.0
   if prev and prev.get("ino") == st.st_ino and prev.get("mtime_ms") == mtime_ms and prev.get("size") == st.st_size:
     continue
+  budget = max_events - len(events)
+  if budget <= 0:
+    has_more_work = True
+    break
+  if files_touched > 0 and time.monotonic() >= deadline:
+    has_more_work = True
+    break
   reset = bool(prev and (st.st_size < prev.get("offset", 0) or st.st_ino != prev.get("ino")))
   start_off = 0 if reset else int(prev.get("offset", 0) if prev else 0)
   carry = {"lastModel": None if reset else (prev.get("last_model") if prev else None), "cwd": None, "sessionId": None, "codexTotals": None}
@@ -225,6 +234,7 @@ for eng, fpath in discover():
     lines_with_end, full_next_off, has_more = read_delta_lines(fpath, st, start_off, st.st_size)
   except OSError:
     continue
+  files_touched += 1
 
   if reset:
     reset_files.append({"engine": eng, "filePath": rel})
@@ -446,6 +456,8 @@ for eng, fpath in discover():
         carry["lastModel"] = model
       consumed_off = end_off
 
+  if has_more:
+    has_more_work = True
   events.extend(file_events)
   if not budget_hit:
     consumed_off = full_next_off
@@ -462,6 +474,7 @@ for eng, fpath in discover():
     wm_size = consumed_off if (budget_hit or has_more) else st.st_size
     out_wms.append({"engine": eng, "filePath": rel, "ino": st.st_ino, "mtime_ms": mtime_ms, "size": wm_size, "offset": consumed_off, "last_model": carry["lastModel"], "last_total_json": json.dumps(c_payload) if c_payload else None})
   if budget_hit:
+    has_more_work = True
     break
 
 vela_meta = None
@@ -469,7 +482,7 @@ vela_error = None
 vela_dir = os.path.join(home, ".vela")
 vela_path = os.path.join(vela_dir, "vela.db")
 vst = safe_lstat(vela_path) if is_safe_dir(vela_dir) else None
-if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_under_home(vela_path) and len(events) < max_events:
+if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_under_home(vela_path) and (not has_more_work or (len(events) < max_events and time.monotonic() < deadline)):
   conn = None
   try:
     conn = sqlite3.connect(f"file:{quote(vela_path, safe='/')}?mode=ro", uri=True, timeout=1.5)
@@ -481,27 +494,33 @@ if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_un
       v_reset = bool((vela_prev_ino > 0 and vela_prev_ino != vst.st_ino) or max_rid < vela_last_rowid)
       since = 0 if v_reset else vela_last_rowid
       limit = max(0, max_events - len(events))
-      cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'")
-      has_sessions = bool(cur.fetchone())
-      q = (
-        "SELECT u.rowid, u.id, u.session_id, u.kind, u.model, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.created_at, s.location_json FROM usage_records u LEFT JOIN sessions s ON u.session_id = s.id WHERE u.rowid > ? ORDER BY u.rowid ASC LIMIT ?"
-        if has_sessions else
-        "SELECT rowid, id, session_id, kind, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at, NULL FROM usage_records WHERE rowid > ? ORDER BY rowid ASC LIMIT ?"
-      )
-      cur.execute(q, (since, limit))
-      last_seen = since
-      for row in cur.fetchall():
-        last_seen = max(last_seen, int(row[0]))
-        rcwd = None
-        if isinstance(row[11], str) and row[11]:
-          try:
-            loc = json.loads(row[11])
-            if isinstance(loc, dict) and isinstance(loc.get("cwd"), str) and loc["cwd"].strip():
-              rcwd = loc["cwd"].strip()
-          except Exception:
-            pass
-        events.append({"id": f"vela:{row[1]}", "engine": "vela", "sourceKind": row[3] or "main", "sessionId": row[2] or "vela", "filePath": None, "cwd": rcwd, "model": (row[4] or "unknown").strip(), "tsMs": parse_ts(row[10], vst.st_mtime * 1000.0), "inputTokens": non_neg_int(row[5]), "outputTokens": non_neg_int(row[6]), "cacheReadTokens": non_neg_int(row[7]), "cacheWriteTokens": non_neg_int(row[8]), "reasoningTokens": 0, "costUsdRaw": float(row[9]) if isinstance(row[9], (int, float)) and row[9] >= 0 else None})
-      vela_meta = {"ino": vst.st_ino, "lastRowid": last_seen, "reset": v_reset}
+      if limit == 0:
+        if v_reset or max_rid > since:
+          has_more_work = True
+      else:
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'")
+        has_sessions = bool(cur.fetchone())
+        q = (
+          "SELECT u.rowid, u.id, u.session_id, u.kind, u.model, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd, u.created_at, s.location_json FROM usage_records u LEFT JOIN sessions s ON u.session_id = s.id WHERE u.rowid > ? ORDER BY u.rowid ASC LIMIT ?"
+          if has_sessions else
+          "SELECT rowid, id, session_id, kind, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at, NULL FROM usage_records WHERE rowid > ? ORDER BY rowid ASC LIMIT ?"
+        )
+        cur.execute(q, (since, limit))
+        last_seen = since
+        for row in cur.fetchall():
+          last_seen = max(last_seen, int(row[0]))
+          rcwd = None
+          if isinstance(row[11], str) and row[11]:
+            try:
+              loc = json.loads(row[11])
+              if isinstance(loc, dict) and isinstance(loc.get("cwd"), str) and loc["cwd"].strip():
+                rcwd = loc["cwd"].strip()
+            except Exception:
+              pass
+          events.append({"id": f"vela:{row[1]}", "engine": "vela", "sourceKind": row[3] or "main", "sessionId": row[2] or "vela", "filePath": None, "cwd": rcwd, "model": (row[4] or "unknown").strip(), "tsMs": parse_ts(row[10], vst.st_mtime * 1000.0), "inputTokens": non_neg_int(row[5]), "outputTokens": non_neg_int(row[6]), "cacheReadTokens": non_neg_int(row[7]), "cacheWriteTokens": non_neg_int(row[8]), "reasoningTokens": 0, "costUsdRaw": float(row[9]) if isinstance(row[9], (int, float)) and row[9] >= 0 else None})
+        vela_meta = {"ino": vst.st_ino, "lastRowid": last_seen, "reset": v_reset}
+        if last_seen < max_rid:
+          has_more_work = True
   except Exception as exc:
     if os.path.exists(vela_path):
       vela_error = str(exc) or exc.__class__.__name__
@@ -512,5 +531,5 @@ if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_un
       except Exception:
         pass
 
-print(json.dumps({"events": events, "watermarks": out_wms, "resetFiles": reset_files, "purgeCodexFallback": purge_codex_fallback, "velaMeta": vela_meta, "velaError": vela_error}, separators=(",", ":")))
+print(json.dumps({"events": events, "watermarks": out_wms, "resetFiles": reset_files, "purgeCodexFallback": purge_codex_fallback, "velaMeta": vela_meta, "velaError": vela_error, "hasMore": has_more_work}, separators=(",", ":")))
 `.trim()

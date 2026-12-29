@@ -1,17 +1,19 @@
-import { useReducedMotion } from 'motion/react'
+import { animate, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import type { UsageSummary } from '../../shared/usage.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
+import { velaMotion } from '../ui/motion.ts'
 import {
   formatCompactTokens,
   formatCostByStatus,
   formatCount,
   formatPercent,
+  formatPeriodDelta,
 } from './usage-format.ts'
 import { styles } from './usage-styles.ts'
 
-const KPI_ROLL_MS = 220
+const KPI_ROLL_SEC = 0.24
 
 type KpiValues = {
   totalTokens: number
@@ -29,11 +31,7 @@ function useAnimatedKpiValues(target: KpiValues): KpiValues {
 
   useEffect(() => {
     const goal: KpiValues = { totalTokens, cacheHitRate, costUsd, turns }
-    if (
-      !mountedRef.current ||
-      reduced ||
-      typeof requestAnimationFrame !== 'function'
-    ) {
+    if (!mountedRef.current || reduced || typeof window === 'undefined') {
       mountedRef.current = true
       currentRef.current = goal
       setDisplayed(goal)
@@ -48,26 +46,22 @@ function useAnimatedKpiValues(target: KpiValues): KpiValues {
     ) {
       return
     }
-    let rafId = 0
-    const start = performance.now()
-    const step = (now: number) => {
-      const p = Math.min(1, (now - start) / KPI_ROLL_MS)
-      const k = 1 - (1 - p) ** 3
-      const next: KpiValues = {
-        totalTokens: from.totalTokens + (totalTokens - from.totalTokens) * k,
-        cacheHitRate:
-          from.cacheHitRate + (cacheHitRate - from.cacheHitRate) * k,
-        costUsd: from.costUsd + (costUsd - from.costUsd) * k,
-        turns: from.turns + (turns - from.turns) * k,
-      }
-      currentRef.current = next
-      setDisplayed(next)
-      if (p < 1) {
-        rafId = requestAnimationFrame(step)
-      }
-    }
-    rafId = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(rafId)
+    const controls = animate(0, 1, {
+      duration: KPI_ROLL_SEC,
+      ease: [...velaMotion.ease.out],
+      onUpdate: (k) => {
+        const next: KpiValues = {
+          totalTokens: from.totalTokens + (totalTokens - from.totalTokens) * k,
+          cacheHitRate:
+            from.cacheHitRate + (cacheHitRate - from.cacheHitRate) * k,
+          costUsd: from.costUsd + (costUsd - from.costUsd) * k,
+          turns: from.turns + (turns - from.turns) * k,
+        }
+        currentRef.current = next
+        setDisplayed(next)
+      },
+    })
+    return () => controls.stop()
   }, [totalTokens, cacheHitRate, costUsd, turns, reduced])
 
   return displayed
@@ -86,6 +80,7 @@ export function UsageKpiRibbon({
   onOpenPlanPricing: () => void
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
   const anim = useAnimatedKpiValues({
     totalTokens: summary.totalTokens,
     cacheHitRate: summary.cacheHitRate,
@@ -126,15 +121,25 @@ export function UsageKpiRibbon({
         <div className={styles.kpiLabel}>
           <span>{t('nav.usage.kpiTokens')}</span>
           {tokenDelta !== null ? (
-            <span
+            <motion.span
+              key={formatPeriodDelta(tokenDelta, summary.totalTokens)}
               className={
                 tokenDelta >= 0 ? styles.kpiPillGood : styles.kpiPillNeutral
               }
               data-kpi-delta="true"
+              initial={reduced ? false : { opacity: 0.4, scale: 0.94 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={
+                reduced
+                  ? velaMotion.instant
+                  : {
+                      duration: velaMotion.duration.fast,
+                      ease: [...velaMotion.ease.out],
+                    }
+              }
             >
-              {tokenDelta >= 0 ? '+' : ''}
-              {Math.round(tokenDelta * 100)}%
-            </span>
+              {formatPeriodDelta(tokenDelta, summary.totalTokens)}
+            </motion.span>
           ) : null}
         </div>
         <div className={styles.kpiValue} data-kpi-value="tokens">

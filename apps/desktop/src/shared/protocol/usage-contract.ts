@@ -46,7 +46,7 @@ const UsageCostStatusSchema = z
   .meta({ id: 'UsageCostStatus' })
 
 const UsageRemoteSyncStatusSchema = z
-  .enum(['ok', 'offline', 'no_python', 'error'])
+  .enum(['ok', 'syncing', 'timeout', 'offline', 'no_python', 'error'])
   .meta({ id: 'UsageRemoteSyncStatus' })
 
 const UsageQuotaEngineSchema = z
@@ -121,6 +121,14 @@ const UsageDailyBucketSchema = z
     byEngine: z.record(z.string(), UsageDailyEngineSliceSchema),
   })
   .meta({ id: 'UsageDailyBucket' })
+
+const UsageHourlyBucketSchema = z
+  .object({
+    hour: z.number().int().min(0).max(23),
+    ...TOKEN_METRICS_FIELDS,
+    byEngine: z.record(z.string(), UsageDailyEngineSliceSchema),
+  })
+  .meta({ id: 'UsageHourlyBucket' })
 
 const UsageActivityDaySchema = z
   .object({
@@ -203,6 +211,7 @@ const UsageStatsResponseSchema = z
     selectedDate: z.string().nullable(),
     summary: UsageSummarySchema,
     byDate: z.array(UsageDailyBucketSchema),
+    byHour: z.array(UsageHourlyBucketSchema).optional(),
     activityData: z.array(UsageActivityDaySchema),
     byEngine: z.array(UsageEngineBreakdownSchema),
     byProject: z.array(UsageProjectBreakdownSchema),
@@ -330,6 +339,7 @@ export const usageRpcContract = defineRpcContract({
     UsageSummary: UsageSummarySchema,
     UsageDailyEngineSlice: UsageDailyEngineSliceSchema,
     UsageDailyBucket: UsageDailyBucketSchema,
+    UsageHourlyBucket: UsageHourlyBucketSchema,
     UsageActivityDay: UsageActivityDaySchema,
     UsageEngineBreakdown: UsageEngineBreakdownSchema,
     UsageProjectBreakdown: UsageProjectBreakdownSchema,

@@ -97,9 +97,18 @@ export function UsageHeatmap({
     const markers: Array<{ x: number; label: string }> = []
     let lastMonth = -1
     let lastX = -40
+    const firstWeek = grouped[0]?.find(Boolean)
+    const thirdWeek = grouped[2]?.find(Boolean)
+    const skipLeadingStubMonth = Boolean(
+      firstWeek && thirdWeek && firstWeek.month !== thirdWeek.month,
+    )
     grouped.forEach((week, wi) => {
       const first = week.find(Boolean)
       if (!first) return
+      if (wi === 0 && skipLeadingStubMonth) {
+        lastMonth = first.month
+        return
+      }
       if (first.month !== lastMonth) {
         const x = wi * CELL_STEP
         if (x - lastX >= 34 && wi < grouped.length - 2) {

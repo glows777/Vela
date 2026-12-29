@@ -23,11 +23,14 @@ import {
   formatCostByStatus,
   formatCostUsd,
   formatPercent,
+  formatPeriodDelta,
   formatQuotaReset,
   formatRelativeSync,
   sortModelRows,
+  summarizeRemoteHosts,
 } from '../src/renderer/usage/usage-format.ts'
 import { UsageHeatmap } from '../src/renderer/usage/usage-heatmap.tsx'
+import { UsageHostsStatus } from '../src/renderer/usage/usage-hosts-popover.tsx'
 import { UsageKpiRibbon } from '../src/renderer/usage/usage-kpi-ribbon.tsx'
 import { UsageModelTable } from '../src/renderer/usage/usage-model-table.tsx'
 import { UsagePlanPopover } from '../src/renderer/usage/usage-plan-popover.tsx'
@@ -379,6 +382,40 @@ describe('Usage formatters, bucketing, and delta calculations', () => {
     const labels30 = computeVisibleLabelIndices(30)
     expect(labels30.has(25)).toBe(true)
     expect(labels30.has(29)).toBe(true)
+
+    // Issue #1315: Today hourly series produces 24 local hour buckets & non-zero negative delta clamps at -99%.
+    const byHour = Array.from({ length: 24 }, (_, hour) => ({
+      ...SAMPLE_SUMMARY,
+      hour,
+      totalTokens: hour === 9 ? 301_000 : 0,
+      turns: hour === 9 ? 2 : 0,
+      costUsd: hour === 9 ? 0.512 : 0,
+      byEngine: {},
+    }))
+    const hourlySeries = buildChartSeries([], 'day', 'en', byHour)
+    expect(hourlySeries).toHaveLength(24)
+    expect(hourlySeries[9]?.isHour).toBe(true)
+    expect(hourlySeries[9]?.label).toBe('09:00')
+    expect(hourlySeries[9]?.tooltipHeading).toBe('09:00–09:59')
+    expect(computeVisibleLabelIndices(24, true)).toEqual(
+      new Set([0, 4, 8, 12, 16, 20, 23]),
+    )
+    expect(formatPeriodDelta(-0.996, 301_000)).toBe('-99%')
+    expect(formatPeriodDelta(-1, 0)).toBe('-100%')
+    expect(formatPeriodDelta(0.184, 500)).toBe('+18%')
+    expect(
+      summarizeRemoteHosts([
+        { host: 'a', status: 'syncing', syncedAtMs: 1 },
+        { host: 'b', status: 'timeout', syncedAtMs: null },
+        { host: 'c', status: 'offline', syncedAtMs: null },
+        { host: 'd', status: 'no_python', syncedAtMs: null },
+      ]),
+    ).toEqual({
+      syncingCount: 1,
+      offlineCount: 1,
+      timeoutCount: 1,
+      issueCount: 1,
+    })
   })
 })
 
@@ -782,6 +819,86 @@ describe('Usage UI components markup & localization', () => {
     )
     expect(fallbackSummary?.totalTokens).toBe(1_250_000)
     expect(fallbackSummary?.turns).toBe(32)
+
+    // Issue #1315: UsageHostsStatus honestly distinguishes syncing/timeout/offline and UsageHeatmap preserves Jan after late-Dec week 0.
+    const hostsStatusHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageHostsStatus, {
+          lastSyncMs: Date.UTC(2026, 11, 29, 1, 0),
+          nowMs: Date.UTC(2026, 11, 29, 1, 0, 12),
+          scanning: false,
+          remoteHosts: [
+            {
+              host: 'mac-a',
+              status: 'syncing',
+              syncedAtMs: Date.UTC(2026, 11, 29, 1, 0),
+            },
+            {
+              host: 'mac-b',
+              status: 'timeout',
+              syncedAtMs: null,
+              error: 'Timed out after 15s',
+            },
+          ],
+          totalHosts: 3,
+          onRetrySync: () => {},
+        }),
+      ),
+    )
+    expect(hostsStatusHtml).toContain('1 syncing')
+    expect(hostsStatusHtml).toContain('1 timed out')
+    expect(hostsStatusHtml).not.toContain('offline')
+
+    const multiIssueHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageHostsStatus, {
+          lastSyncMs: 1_798_448_400_000,
+          nowMs: 1_798_448_410_000,
+          scanning: false,
+          remoteHosts: [
+            { host: 'b1', status: 'error', syncedAtMs: null, error: 'e1' },
+            { host: 'b2', status: 'no_python', syncedAtMs: null, error: 'e2' },
+          ],
+          totalHosts: 3,
+          onRetrySync: () => {},
+        }),
+      ),
+    )
+    expect(multiIssueHtml).toContain('2 sync issues')
+
+    // Verify both 1-week (Dec 30) and 2-week (Dec 21) leading stubs never drop Jan.
+    for (const startDay of [21, 30]) {
+      const decStartActivity: UsageActivityDay[] = Array.from(
+        { length: 365 },
+        (_, i) => {
+          const d = new Date(Date.UTC(2025, 11, startDay + i))
+          return {
+            date: d.toISOString().slice(0, 10),
+            totalTokens: i === 364 ? 301_000 : 0,
+            turns: i === 364 ? 2 : 0,
+            costUsd: 0,
+            level: i === 364 ? 4 : 0,
+          }
+        },
+      )
+      const decHeatHtml = renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(UsageHeatmap, {
+            activityData: decStartActivity,
+            selectedDate: null,
+            onSelectDate: () => {},
+          }),
+        ),
+      )
+      expect(decHeatHtml).toContain('>Jan<')
+      expect(decHeatHtml).toContain('>Feb<')
+    }
 
     // Verify zh-Hans localization renders cleanly.
     applyLocalePreference('zh-Hans', 'zh-Hans', false)

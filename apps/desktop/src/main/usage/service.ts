@@ -23,8 +23,9 @@ import {
   resolvePeriodWindow,
 } from './aggregate.ts'
 import { UsagePricer } from './pricing.ts'
+import { ProjectRootsCache } from './project-roots.ts'
 import { UsageQuotasService, type UsageQuotasServiceOptions } from './quotas.ts'
-import { RemoteUsageSyncer } from './remote-sync.ts'
+import { type RemoteKnownMachine, RemoteUsageSyncer } from './remote-sync.ts'
 import { scanLocalUsage } from './scanner.ts'
 import { recordAuxUsage, resolveUsageDbPath, UsageStore } from './store.ts'
 import type {
@@ -34,44 +35,8 @@ import type {
 } from './types.ts'
 
 const LAST_SYNC_MS_KEY = 'last_sync_ms'
-const PROJECT_ROOTS_TTL_MS = 10_000
-
-type CachedProjectRoot = {
-  slug: string
-  host: string
-  rootPath: string
-}
-
-function normalizePosixRoot(raw: string): string {
-  const trimmed = raw.trim().replace(/\\/g, '/')
-  if (!trimmed) return ''
-  return trimmed === '/' ? '/' : trimmed.replace(/\/+$/, '')
-}
-
-function matchProjectRoot(
-  cwd: string | null | undefined,
-  host: string,
-  roots: readonly CachedProjectRoot[],
-): string | null {
-  if (!cwd) return null
-  const norm = normalizePosixRoot(cwd)
-  if (!norm) return null
-  let bestSlug: string | null = null
-  let bestLen = -1
-  for (const item of roots) {
-    if (item.host !== host) continue
-    if (
-      norm === item.rootPath ||
-      (item.rootPath !== '/' && norm.startsWith(`${item.rootPath}/`))
-    ) {
-      if (item.rootPath.length > bestLen) {
-        bestLen = item.rootPath.length
-        bestSlug = item.slug
-      }
-    }
-  }
-  return bestSlug
-}
+const REMOTE_CATCHUP_DELAY_MS = 500
+const REMOTE_CATCHUP_MAX_ROUNDS = 60
 
 export type UsageServiceOptions = {
   dbPath?: string
@@ -84,9 +49,14 @@ export type UsageServiceOptions = {
   resolveProjectSlug?: ProjectSlugResolver
   remoteExec?: RemoteMachineExec
   getConnectedHosts?: () => string[]
+  getKnownMachines?: () => RemoteKnownMachine[] | null
   quotasOptions?: UsageQuotasServiceOptions
   remoteCooldownMs?: number
   remoteTimeoutSec?: number
+  remoteTimeBudgetSec?: number
+  remoteMaxFileDeltaBytes?: number
+  remoteCatchUpDelayMs?: number
+  remoteCatchUpMaxRounds?: number
   maxRemoteEventsPerHost?: number
   timeZone?: string
   now?: () => number
@@ -101,13 +71,12 @@ export class UsageService {
   private readonly pricer: UsagePricer
   private readonly quotas: UsageQuotasService
   private readonly remoteSyncer: RemoteUsageSyncer | null
-  private readonly getProjectRuntime?: () => ProjectRuntime | undefined
-  private readonly explicitResolver?: ProjectSlugResolver
+  private readonly projectRoots: ProjectRootsCache
   private readonly timeZone?: string
   private readonly now: () => number
+  private readonly remoteCatchUpDelayMs: number
+  private readonly remoteCatchUpMaxRounds: number
 
-  private cachedProjectRoots: CachedProjectRoot[] = []
-  private projectRootsFetchedAt = 0
   private lastScannedFiles = 0
   private activeRefresh: {
     promise: Promise<UsageRefreshResult>
@@ -115,10 +84,17 @@ export class UsageService {
     forceRemote: boolean
   } | null = null
   private pendingRemote: { forceRemote: boolean } | null = null
+  private catchUpTimer: ReturnType<typeof setTimeout> | null = null
+  private catchUpInFlight: Promise<void> | null = null
+  private catchUpRounds = 0
   private disposed = false
 
   constructor(options: UsageServiceOptions = {}) {
     this.now = options.now ?? Date.now
+    this.remoteCatchUpDelayMs =
+      options.remoteCatchUpDelayMs ?? REMOTE_CATCHUP_DELAY_MS
+    this.remoteCatchUpMaxRounds =
+      options.remoteCatchUpMaxRounds ?? REMOTE_CATCHUP_MAX_ROUNDS
     this.explicitHomeDir = options.homeDir
     this.homeDir = options.homeDir ?? homedir()
     this.agyDataDir = options.agyDataDir
@@ -129,8 +105,11 @@ export class UsageService {
         : '') ||
       join(this.homeDir, '.vela')
     this.timeZone = options.timeZone
-    this.getProjectRuntime = options.getProjectRuntime
-    this.explicitResolver = options.resolveProjectSlug
+    this.projectRoots = new ProjectRootsCache(
+      options.getProjectRuntime,
+      options.resolveProjectSlug,
+      this.now,
+    )
 
     const dbPath =
       options.dbPath ??
@@ -143,30 +122,45 @@ export class UsageService {
       ...options.quotasOptions,
     })
 
+    const herdrClient = options.herdrRuntime?.client
     const remoteExec: RemoteMachineExec | null =
       options.remoteExec ??
-      (options.herdrRuntime
-        ? (input) => options.herdrRuntime!.client.machineExec(input)
-        : null)
+      (herdrClient ? (input) => herdrClient.machineExec(input) : null)
     const getConnectedHosts =
       options.getConnectedHosts ??
-      (options.herdrRuntime
+      (herdrClient
         ? () => {
-            const snap = options.herdrRuntime!.client.getSnapshot()
+            const snap = herdrClient.getSnapshot()
             if (snap.connection !== 'connected') return []
             return snap.machines
               .filter((m) => m.state === 'connected')
               .map((m) => m.name)
           }
         : () => [])
+    const getKnownMachines =
+      options.getKnownMachines ??
+      (herdrClient
+        ? () => {
+            const snap = herdrClient.getSnapshot()
+            if (snap.connection !== 'connected') return null
+            return snap.machines.map((m) => ({
+              name: m.name,
+              state: m.state,
+              why: m.why,
+            }))
+          }
+        : undefined)
 
     this.remoteSyncer = remoteExec
       ? new RemoteUsageSyncer({
           exec: remoteExec,
           getConnectedHosts,
+          getKnownMachines,
           resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
           cooldownMs: options.remoteCooldownMs,
           timeoutSec: options.remoteTimeoutSec,
+          timeBudgetSec: options.remoteTimeBudgetSec,
+          maxFileDeltaBytes: options.remoteMaxFileDeltaBytes,
           maxEventsPerHost: options.maxRemoteEventsPerHost,
           now: this.now,
         })
@@ -183,39 +177,7 @@ export class UsageService {
     cwd: string | null | undefined,
     host = 'local',
   ): string | null {
-    if (this.explicitResolver) {
-      return this.explicitResolver(cwd, host)
-    }
-    return matchProjectRoot(cwd, host, this.cachedProjectRoots)
-  }
-
-  private async ensureProjectRootsFresh(force = false): Promise<void> {
-    if (this.explicitResolver || !this.getProjectRuntime) return
-    const nowMs = this.now()
-    if (!force && nowMs - this.projectRootsFetchedAt < PROJECT_ROOTS_TTL_MS) {
-      return
-    }
-    const runtime = this.getProjectRuntime()
-    if (!runtime) return
-    try {
-      const projects = await runtime.listProjects({ includeArchived: true })
-      const next: CachedProjectRoot[] = []
-      for (const proj of projects) {
-        for (const repo of proj.repos) {
-          const rootPath = normalizePosixRoot(repo.path)
-          if (!rootPath) continue
-          next.push({
-            slug: proj.slug,
-            host: repo.machine ?? 'local',
-            rootPath,
-          })
-        }
-      }
-      this.cachedProjectRoots = next
-      this.projectRootsFetchedAt = nowMs
-    } catch {
-      // Best-effort attribution; never block usage queries.
-    }
+    return this.projectRoots.resolve(cwd, host)
   }
 
   private getLastSyncMs(): number | null {
@@ -225,6 +187,80 @@ export class UsageService {
     return Number.isFinite(num) && num > 0 ? Math.trunc(num) : null
   }
 
+  private cancelRemoteCatchUp(): void {
+    if (this.catchUpTimer !== null) {
+      clearTimeout(this.catchUpTimer)
+      this.catchUpTimer = null
+    }
+  }
+
+  private hasSyncingRemoteHosts(): boolean {
+    return this.store
+      .getRemoteHostStatuses()
+      .some((host) => host.status === 'syncing')
+  }
+
+  private scheduleRemoteCatchUp(): void {
+    if (
+      this.disposed ||
+      !this.remoteSyncer ||
+      this.catchUpTimer !== null ||
+      this.catchUpInFlight !== null
+    ) {
+      return
+    }
+    if (this.catchUpRounds >= this.remoteCatchUpMaxRounds) {
+      this.pauseRemainingSyncingHosts()
+      return
+    }
+    this.catchUpTimer = setTimeout(() => {
+      this.catchUpTimer = null
+      if (this.disposed || this.activeRefresh || !this.remoteSyncer) return
+      this.catchUpRounds += 1
+      const syncer = this.remoteSyncer
+      let run: Promise<void> | null = null
+      run = (async () => {
+        try {
+          const res = await syncer.syncAll(this.store, {
+            force: false,
+            onlySyncing: true,
+            isDisposed: () => this.disposed,
+          })
+          if (this.disposed) return
+          if (res.addedEvents > 0 || res.hosts.length > 0) {
+            this.store.setMeta(LAST_SYNC_MS_KEY, String(Math.trunc(this.now())))
+          }
+          if (res.hasMore && !this.disposed && !this.activeRefresh) {
+            if (this.catchUpInFlight === run) this.catchUpInFlight = null
+            this.scheduleRemoteCatchUp()
+            return
+          }
+        } catch {
+          // Best-effort catch-up; errors are persisted per-host in remote_hosts_json.
+        } finally {
+          if (this.catchUpInFlight === run) this.catchUpInFlight = null
+        }
+      })()
+      this.catchUpInFlight = run
+    }, this.remoteCatchUpDelayMs)
+    this.catchUpTimer.unref?.()
+  }
+
+  private pauseRemainingSyncingHosts(): void {
+    const current = this.store.getRemoteHostStatuses()
+    let changed = false
+    const next = current.map((host) => {
+      if (host.status !== 'syncing') return host
+      changed = true
+      return {
+        ...host,
+        status: 'timeout' as const,
+        error: `Paused background catch-up after ${this.remoteCatchUpMaxRounds} batches; click Refresh to continue`,
+      }
+    })
+    if (changed) this.store.setRemoteHostStatuses(next)
+  }
+
   async refresh(options?: {
     includeRemote?: boolean
     forceRemote?: boolean
@@ -232,6 +268,10 @@ export class UsageService {
     this.assertUsable()
     const includeRemote = options?.includeRemote !== false
     const forceRemote = options?.forceRemote === true
+    if (includeRemote) {
+      this.cancelRemoteCatchUp()
+      this.catchUpRounds = 0
+    }
 
     if (this.activeRefresh) {
       const needsUpgrade =
@@ -272,8 +312,13 @@ export class UsageService {
     }
     const promise = this.performRefresh({ includeRemote, forceRemote }).finally(
       () => {
-        if (this.activeRefresh === entry) {
-          this.activeRefresh = null
+        if (this.activeRefresh === entry) this.activeRefresh = null
+        if (
+          !this.disposed &&
+          !this.pendingRemote &&
+          this.hasSyncingRemoteHosts()
+        ) {
+          this.scheduleRemoteCatchUp()
         }
       },
     )
@@ -282,23 +327,32 @@ export class UsageService {
     return promise
   }
 
+  private disposedRefreshResult(
+    startedMs: number,
+    local?: {
+      scannedFiles: number
+      addedEvents: number
+      velaAddedEvents: number
+    },
+  ): UsageRefreshResult {
+    return {
+      syncedAtMs: Math.trunc(this.now()),
+      scannedFiles: local?.scannedFiles ?? 0,
+      addedEvents: local?.addedEvents ?? 0,
+      velaAddedEvents: local?.velaAddedEvents ?? 0,
+      remoteHosts: [],
+      durationMs: Math.max(0, Math.trunc(this.now() - startedMs)),
+    }
+  }
+
   private async performRefresh(options: {
     includeRemote: boolean
     forceRemote: boolean
   }): Promise<UsageRefreshResult> {
     const startedMs = this.now()
     const isDisposed = () => this.disposed
-    await this.ensureProjectRootsFresh(true)
-    if (this.disposed) {
-      return {
-        syncedAtMs: Math.trunc(this.now()),
-        scannedFiles: 0,
-        addedEvents: 0,
-        velaAddedEvents: 0,
-        remoteHosts: [],
-        durationMs: Math.max(0, Math.trunc(this.now() - startedMs)),
-      }
-    }
+    await this.projectRoots.ensureFresh(true)
+    if (this.disposed) return this.disposedRefreshResult(startedMs)
 
     const local = await scanLocalUsage(this.store, {
       homeDir: this.explicitHomeDir,
@@ -309,20 +363,19 @@ export class UsageService {
       now: this.now,
     })
 
-    if (this.disposed) {
-      return {
-        syncedAtMs: Math.trunc(this.now()),
-        scannedFiles: local.scannedFiles,
-        addedEvents: local.addedEvents,
-        velaAddedEvents: local.velaAddedEvents,
-        remoteHosts: [],
-        durationMs: Math.max(0, Math.trunc(this.now() - startedMs)),
-      }
-    }
+    if (this.disposed) return this.disposedRefreshResult(startedMs, local)
 
     let remoteHosts: UsageRemoteHostMeta[] = this.store.getRemoteHostStatuses()
     let remoteAdded = 0
     if (options.includeRemote && this.remoteSyncer) {
+      if (this.catchUpInFlight) {
+        try {
+          await this.catchUpInFlight
+        } catch {
+          // Ignore settled catch-up error before running fresh sync.
+        }
+      }
+      if (this.disposed) return this.disposedRefreshResult(startedMs, local)
       const remote = await this.remoteSyncer.syncAll(this.store, {
         force: options.forceRemote,
         isDisposed,
@@ -352,7 +405,7 @@ export class UsageService {
     if (this.getLastSyncMs() === null) {
       await this.refresh({ includeRemote: false })
     } else {
-      await this.ensureProjectRootsFresh(false)
+      await this.projectRoots.ensureFresh(false)
     }
     this.assertUsable()
 
@@ -383,6 +436,9 @@ export class UsageService {
     })
 
     const includedEngines = this.store.getIncludedEngines()
+    if (!this.activeRefresh && this.hasSyncingRemoteHosts()) {
+      this.scheduleRemoteCatchUp()
+    }
     const remoteHosts = this.store.getRemoteHostStatuses()
     const filters = this.store.getDistinctFilters()
 
@@ -397,7 +453,10 @@ export class UsageService {
       resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
       syncMeta: {
         lastSyncMs: this.getLastSyncMs(),
-        scanning: this.activeRefresh !== null,
+        scanning:
+          this.activeRefresh !== null ||
+          this.catchUpInFlight !== null ||
+          this.catchUpTimer !== null,
         scannedFiles: this.lastScannedFiles,
         totalEvents: this.store.getTotalEventCount(),
         remoteHosts,
@@ -432,6 +491,7 @@ export class UsageService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.cancelRemoteCatchUp()
     this.store.close()
   }
 }

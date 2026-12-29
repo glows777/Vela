@@ -12479,6 +12479,22 @@
         }
       }
     },
+    "Syncing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Syncing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步中"
+          }
+        }
+      }
+    },
     "Syncing usage…": {
       "localizations": {
         "en": {
@@ -13051,6 +13067,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Threads"
+          }
+        }
+      }
+    },
+    "Timed out": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已超时"
           }
         }
       }

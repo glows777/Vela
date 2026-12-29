@@ -79,24 +79,28 @@ export type SimpleMessageKey =
   | "nav.usage.clickToInspect" | "nav.usage.colCachePct" | "nav.usage.colCacheRead"
   | "nav.usage.colCacheWrite" | "nav.usage.colCost" | "nav.usage.colEngine" | "nav.usage.colInput"
   | "nav.usage.colModel" | "nav.usage.colOutput" | "nav.usage.colTurns" | "nav.usage.dailyTrend"
-  | "nav.usage.dailyTrendDesc" | "nav.usage.dailyTrendDescMonthly" | "nav.usage.detailDesc"
-  | "nav.usage.detailTitle" | "nav.usage.emptyFiltered" | "nav.usage.emptyPeriodDesc"
-  | "nav.usage.emptyPeriodTitle" | "nav.usage.emptyTitle" | "nav.usage.emptyUnfiltered"
-  | "nav.usage.engineAux" | "nav.usage.filterEngineAria" | "nav.usage.filterMachineAria"
-  | "nav.usage.filterModelAria" | "nav.usage.heatmapDesc" | "nav.usage.heatmapTitle"
-  | "nav.usage.included" | "nav.usage.includedTip" | "nav.usage.kpiCache" | "nav.usage.kpiCost"
-  | "nav.usage.kpiTokens" | "nav.usage.kpiTurns" | "nav.usage.left" | "nav.usage.less"
-  | "nav.usage.liveQuotas" | "nav.usage.loading" | "nav.usage.localMachine" | "nav.usage.metricCost"
+  | "nav.usage.dailyTrendDesc" | "nav.usage.dailyTrendDescHourly"
+  | "nav.usage.dailyTrendDescMonthly" | "nav.usage.detailDesc" | "nav.usage.detailTitle"
+  | "nav.usage.emptyFiltered" | "nav.usage.emptyPeriodDesc" | "nav.usage.emptyPeriodTitle"
+  | "nav.usage.emptyTitle" | "nav.usage.emptyUnfiltered" | "nav.usage.engineAux"
+  | "nav.usage.filterEngineAria" | "nav.usage.filterMachineAria" | "nav.usage.filterModelAria"
+  | "nav.usage.heatmapDesc" | "nav.usage.heatmapTitle" | "nav.usage.hostCatchUpHint"
+  | "nav.usage.hostsStatusAria" | "nav.usage.hostsStatusTitle" | "nav.usage.included"
+  | "nav.usage.includedTip" | "nav.usage.kpiCache" | "nav.usage.kpiCost" | "nav.usage.kpiTokens"
+  | "nav.usage.kpiTurns" | "nav.usage.left" | "nav.usage.less" | "nav.usage.liveQuotas"
+  | "nav.usage.loading" | "nav.usage.localMachine" | "nav.usage.metricCost"
   | "nav.usage.metricTokens" | "nav.usage.metricTurns" | "nav.usage.more" | "nav.usage.noActivity"
   | "nav.usage.periodAll" | "nav.usage.periodAria" | "nav.usage.periodDay" | "nav.usage.periodMonth"
   | "nav.usage.periodWeek" | "nav.usage.periodYear" | "nav.usage.planDesc"
   | "nav.usage.planLoadError" | "nav.usage.planLoading" | "nav.usage.planPricing"
   | "nav.usage.planTitle" | "nav.usage.quotasLoadError" | "nav.usage.quotaSourceCli"
-  | "nav.usage.quotaSourceOauth" | "nav.usage.quotaSourceTranscript" | "nav.usage.remoteNoPython"
-  | "nav.usage.remoteOffline" | "nav.usage.resetFilters" | "nav.usage.scopeAria"
-  | "nav.usage.standaloneProject" | "nav.usage.synced" | "nav.usage.syncedJustNow"
-  | "nav.usage.syncing" | "nav.usage.tabMachines" | "nav.usage.tabProjects" | "nav.usage.title"
-  | "nav.usage.unknownTip" | "nav.worktree.noPreviousWorktree"
+  | "nav.usage.quotaSourceOauth" | "nav.usage.quotaSourceTranscript" | "nav.usage.remoteError"
+  | "nav.usage.remoteNoPython" | "nav.usage.remoteOffline" | "nav.usage.remoteOnline"
+  | "nav.usage.remoteSyncing" | "nav.usage.remoteTimeout" | "nav.usage.resetFilters"
+  | "nav.usage.scopeAria" | "nav.usage.standaloneProject" | "nav.usage.synced"
+  | "nav.usage.syncedJustNow" | "nav.usage.syncing" | "nav.usage.tabMachines"
+  | "nav.usage.tabProjects" | "nav.usage.title" | "nav.usage.unknownTip"
+  | "nav.worktree.noPreviousWorktree"
 
 export interface ParameterizedMessageParams {
   readonly "nav.accent.useSwatch": { readonly label: string | number }
@@ -123,7 +127,10 @@ export interface ParameterizedMessageParams {
   readonly "nav.usage.cacheShare": { readonly pct: string | number }
   readonly "nav.usage.heatmapTotal": { readonly tokens: string | number }
   readonly "nav.usage.hostCount": { readonly count: number }
+  readonly "nav.usage.hostIssue": { readonly count: number }
   readonly "nav.usage.hostOffline": { readonly count: string | number }
+  readonly "nav.usage.hostSyncing": { readonly count: string | number }
+  readonly "nav.usage.hostTimeout": { readonly count: string | number }
   readonly "nav.usage.inPlan": { readonly count: string | number }
   readonly "nav.usage.inspectingDay": { readonly date: string | number }
   readonly "nav.usage.kpiCacheFoot": { readonly read: string | number }

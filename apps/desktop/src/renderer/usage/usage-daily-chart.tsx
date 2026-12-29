@@ -123,13 +123,15 @@ export function UsageDailyChart({
   }, [series, metric])
 
   const isMonthly = useMemo(() => series.some((b) => b.isMonth), [series])
+  const isHourly = useMemo(() => series.some((b) => b.isHour), [series])
   const visibleLabels = useMemo(
-    () => computeVisibleLabelIndices(series.length),
-    [series.length],
+    () => computeVisibleLabelIndices(series.length, isHourly),
+    [series.length, isHourly],
   )
 
   const step = PLOT_W / Math.max(1, series.length)
   const barW = Math.max(8, Math.min(28, step * 0.62))
+  const hitW = Math.min(step, Math.max(barW + 16, 44))
 
   const updateTooltipPosition = (
     event: ReactPointerEvent<SVGRectElement>,
@@ -147,9 +149,11 @@ export function UsageDailyChart({
             <TurningText text={t('nav.usage.dailyTrend')} delayMs={45} />
           </h2>
           <p className={styles.cardSubtitle}>
-            {isMonthly
-              ? t('nav.usage.dailyTrendDescMonthly')
-              : t('nav.usage.dailyTrendDesc')}
+            {isHourly
+              ? t('nav.usage.dailyTrendDescHourly')
+              : isMonthly
+                ? t('nav.usage.dailyTrendDescMonthly')
+                : t('nav.usage.dailyTrendDesc')}
           </p>
         </div>
         <MacSegmented<UsageChartMetric>
@@ -240,7 +244,9 @@ export function UsageDailyChart({
               const colX = PAD_L + idx * step
               const cx = colX + step / 2
               const bx = cx - barW / 2
-              const isSelected = !bucket.isMonth && selectedDate === bucket.key
+              const hx = cx - hitW / 2
+              const isDrillable = !bucket.isMonth && !bucket.isHour
+              const isSelected = isDrillable && selectedDate === bucket.key
               const showLabel = visibleLabels.has(idx)
               const segments = computeStackedSegments(
                 bucket,
@@ -253,13 +259,14 @@ export function UsageDailyChart({
 
               return (
                 <g key={bucket.key}>
-                  {bucket.isMonth ? (
+                  {!isDrillable ? (
                     <rect
                       className="vela-usage-bar-hit"
                       data-usage-day-bar={bucket.key}
-                      x={colX}
+                      data-hoverable="true"
+                      x={hx}
                       y={PAD_T}
-                      width={step}
+                      width={hitW}
                       height={PLOT_H}
                       rx={4}
                       onPointerMove={(event) =>
@@ -273,9 +280,9 @@ export function UsageDailyChart({
                       data-usage-day-bar={bucket.key}
                       data-interactive="true"
                       data-selected={isSelected ? 'true' : undefined}
-                      x={colX}
+                      x={hx}
                       y={PAD_T}
-                      width={step}
+                      width={hitW}
                       height={PLOT_H}
                       rx={4}
                       role="button"
@@ -328,7 +335,7 @@ export function UsageDailyChart({
           <UsageChartTooltip
             containerRef={stageRef}
             point={tooltip?.point ?? null}
-            heading={tooltip?.bucket.key}
+            heading={tooltip?.bucket.tooltipHeading ?? tooltip?.bucket.key}
             value={
               tooltip
                 ? formatMetricValue(
@@ -371,7 +378,7 @@ export function UsageDailyChart({
                     <span>{t('nav.usage.noActivity')}</span>
                   </div>
                 )}
-                {!tooltip.bucket.isMonth ? (
+                {!tooltip.bucket.isMonth && !tooltip.bucket.isHour ? (
                   <div className={styles.ttHint}>
                     {t('nav.usage.clickToInspect')}
                   </div>

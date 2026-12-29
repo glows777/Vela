@@ -8,6 +8,7 @@ import type {
   UsageDailyBucket,
   UsageDailyEngineSlice,
   UsageEngine,
+  UsageHourlyBucket,
   UsagePeriod,
   UsageStatsQuery,
   UsageStatsResponse,
@@ -105,7 +106,9 @@ export type UsageChartMetric = 'tokens' | 'cost' | 'turns'
 export interface UsageChartBucket {
   readonly key: string
   readonly label: string
+  readonly tooltipHeading?: string
   readonly isMonth: boolean
+  readonly isHour?: boolean
   readonly totalTokens: number
   readonly costUsd: number
   readonly turns: number
@@ -131,12 +134,37 @@ function formatShortDayLabel(iso: string): string {
   return `${parts[1]}/${parts[2]}`
 }
 
-/** Groups long multi-month series (`year`/`all` with >45 active days) into monthly columns. */
+function padHour(hour: number): string {
+  return String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, '0')
+}
+
+/**
+ * Projects daily, monthly (>45 active days on year/all), or 24-hour local
+ * (`period === 'day'` with `byHour`) series for `UsageDailyChart`.
+ */
 export function buildChartSeries(
   byDate: readonly UsageDailyBucket[],
   period: UsagePeriod,
   locale: SupportedLocale,
+  byHour?: readonly UsageHourlyBucket[],
 ): UsageChartBucket[] {
+  if (period === 'day' && byHour && byHour.length === 24) {
+    return byHour.map((b) => {
+      const hh = padHour(b.hour)
+      return {
+        key: `hour-${hh}`,
+        label: `${hh}:00`,
+        tooltipHeading: `${hh}:00–${hh}:59`,
+        isMonth: false,
+        isHour: true,
+        totalTokens: b.totalTokens,
+        costUsd: b.costUsd,
+        turns: b.turns,
+        cacheHitRate: b.cacheHitRate,
+        byEngine: b.byEngine,
+      }
+    })
+  }
   const groupMonthly =
     (period === 'year' || period === 'all') && byDate.length > 45
   if (!groupMonthly) {
@@ -282,9 +310,16 @@ export function computeStackedSegments(
 }
 
 /** Picks evenly spaced X-axis tick indices without colliding on the trailing label. */
-export function computeVisibleLabelIndices(length: number): Set<number> {
+export function computeVisibleLabelIndices(
+  length: number,
+  isHourly = false,
+): Set<number> {
   const shown = new Set<number>()
   if (length <= 0) return shown
+  if (isHourly && length === 24) {
+    for (const idx of [0, 4, 8, 12, 16, 20, 23]) shown.add(idx)
+    return shown
+  }
   const labelEvery = length > 20 ? 5 : length > 12 ? 2 : 1
   let lastShown = -labelEvery
   for (let idx = 0; idx < length; idx++) {

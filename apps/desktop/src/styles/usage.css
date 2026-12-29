@@ -243,13 +243,31 @@
     transform: scale(1);
   }
 
+  .vela-usage-dot-syncing {
+    animation: vela-live-pulse var(--vela-duration-pulse)
+      var(--vela-ease-in-out) infinite;
+  }
+
+  .vela-usage-sort-arrow {
+    display: inline-flex;
+    align-items: center;
+    transition:
+      transform 160ms var(--vela-ease-spring),
+      opacity 120ms var(--vela-ease-standard);
+  }
+
+  .vela-usage-sort-arrow[data-dir="asc"] {
+    transform: rotate(180deg);
+  }
+
   /* Daily stacked bar chart: persistent keyed rects morphing in place at 220ms ease-out. */
   .vela-usage-bar-hit {
     fill: transparent;
     transition: fill 120ms var(--vela-ease-standard);
   }
 
-  .vela-usage-bar-hit[data-interactive="true"]:hover {
+  .vela-usage-bar-hit[data-interactive="true"]:hover,
+  .vela-usage-bar-hit[data-hoverable="true"]:hover {
     fill: var(--vela-fill-quiet);
   }
 
@@ -257,23 +275,19 @@
     fill: var(--vela-sidebar-selected);
   }
 
-  .vela-usage-bar-seg {
-    pointer-events: none;
-    transition:
-      y 220ms var(--vela-ease-out),
-      height 220ms var(--vela-ease-out),
-      opacity 160ms var(--vela-ease-standard);
-  }
-
-  .vela-usage-bar-seg[data-dim="true"] {
-    opacity: 0.2;
-  }
-
   .vela-usage-bar-fill {
-    transition: width 220ms var(--vela-ease-out);
+    transform-origin: left center;
+    transform: scaleX(1);
+    transition:
+      width 220ms var(--vela-ease-out),
+      transform 240ms var(--vela-ease-out);
+
+    @starting-style {
+      transform: scaleX(0);
+    }
   }
 
-  /* Smooth pointer-following chart & heatmap tooltip. */
+  /* Smooth pointer-following chart & heatmap tooltip (snaps on first reveal, glides while visible). */
   .vela-usage-tooltip {
     position: absolute;
     top: 0;
@@ -292,6 +306,10 @@
     transition:
       opacity 140ms var(--vela-ease-calm),
       transform 110ms var(--vela-ease-out);
+  }
+
+  .vela-usage-tooltip[data-snap="true"] {
+    transition: opacity 140ms var(--vela-ease-calm);
   }
 
   .vela-usage-tooltip[data-visible="true"] {
@@ -322,8 +340,9 @@
     .vela-usage-popover[data-state="closed"],
     .vela-usage-refresh-icon,
     .vela-usage-refresh-done,
+    .vela-usage-dot-syncing,
+    .vela-usage-sort-arrow,
     .vela-usage-bar-hit,
-    .vela-usage-bar-seg,
     .vela-usage-bar-fill,
     .vela-usage-tooltip,
     .vela-usage-heat-cell,
@@ -333,5 +352,38 @@
       transition: none;
       animation: none;
     }
+  }
+}
+
+/* Unlayered so Usage bars override unlayered `.vela-iui-chart-bar` in motion.css. */
+.vela-iui-chart-bar.vela-usage-bar-seg,
+.vela-usage-bar-seg {
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  transform: scaleY(1);
+  transition:
+    x 220ms var(--vela-ease-out),
+    width 220ms var(--vela-ease-out),
+    y 220ms var(--vela-ease-out),
+    height 220ms var(--vela-ease-out),
+    transform 240ms var(--vela-ease-out),
+    opacity 160ms var(--vela-ease-standard),
+    fill var(--vela-duration-fast) var(--vela-ease-standard);
+
+  @starting-style {
+    transform: scaleY(0);
+    opacity: 0.35;
+  }
+}
+
+.vela-usage-bar-seg[data-dim="true"] {
+  opacity: 0.2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vela-iui-chart-bar.vela-usage-bar-seg,
+  .vela-usage-bar-seg {
+    transition: none;
   }
 }
