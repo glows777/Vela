@@ -445,7 +445,7 @@ export function OverviewThreadsTab({
                               {canCleanupRow && onCleanupWorktree ? (
                                 <button
                                   type="button"
-                                  className="vela-tactile inline-flex items-center justify-center w-0 h-6 p-0 border-0 rounded-[6px] overflow-hidden bg-transparent text-subtle opacity-0 group-hover/row:w-6 group-hover/row:opacity-100 focus-visible:w-6 focus-visible:opacity-100 hover:bg-fill-quiet hover:text-ink cursor-default [transition:opacity_110ms_var(--vela-ease-standard),width_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)]"
+                                  className="vela-tactile inline-flex items-center justify-center w-0 h-6 p-0 border-0 rounded-[6px] overflow-hidden bg-transparent text-subtle opacity-0 group-hover/row:w-6 group-hover/row:opacity-100 focus-visible:w-6 focus-visible:opacity-100 hover:bg-fill-quiet hover:text-ink cursor-default [transition:opacity_110ms_var(--vela-ease-standard),width_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard),transform_90ms_var(--vela-ease-out)]"
                                   aria-label={t(
                                     'projects.v2.thread.cleanupWorktree',
                                   )}

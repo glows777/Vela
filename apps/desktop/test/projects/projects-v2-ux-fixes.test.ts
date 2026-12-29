@@ -553,6 +553,29 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
       pointerEvents: 'none',
       transition: velaMotion.instant,
     })
+
+    // Non-interactive overlays (e.g. Library drag banner) can opt out of inline pointerEvents
+    const nonInteractive = velaFadeSlide(false, {
+      y: 6,
+      exitY: 4,
+      withExit: true,
+      pointerEvents: false,
+    })
+    expect('pointerEvents' in nonInteractive.animate).toBe(false)
+    expect(
+      'exit' in nonInteractive &&
+        nonInteractive.exit &&
+        'pointerEvents' in nonInteractive.exit,
+    ).toBe(false)
+
+    // Settled open Collapsible must clear transform so popovers inside aren't trapped in a stacking context
+    const primitivesCss = readFileSync(
+      resolve(import.meta.dir, '../../src/styles/primitives.css'),
+      'utf8',
+    )
+    expect(primitivesCss).toMatch(
+      /\.vela-collapsible\[data-open="true"\]\[data-settled="true"\]\s*>\s*\.vela-collapsible-inner\s*\{[^}]*overflow:\s*visible;[^}]*transform:\s*none;/s,
+    )
   })
 
   test('renderer/projects uses shared Switch & Pack A StatusMark (0 bare SwitchPrimitive, 0 Loader2 spinners) and renders canonical motion markers', () => {

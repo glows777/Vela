@@ -370,10 +370,10 @@ export function ProjectMainPane({
 
   const combinedError = bannerError || launchError
   const pendingUpdatesBar = (
-    <AnimatePresence initial={false}>
+    <AnimatePresence key={project.slug} initial={false}>
       {pendingMainUpdates.length > 0 ? (
         <ProjectPendingUpdatesBar
-          key={project.slug}
+          key="pending-updates"
           projectSlug={project.slug}
           updates={pendingMainUpdates}
         />

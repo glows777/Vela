@@ -79,10 +79,16 @@ export function LibraryPreviewDialog({
   onReveal?: (node: LibraryNode) => void
 }) {
   const { t } = useI18n()
-  const [loaded, setLoaded] = useState<LibraryReadFileResult | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loadedState, setLoadedState] = useState<{
+    path: string
+    result: LibraryReadFileResult
+  } | null>(null)
+  const [loadingPath, setLoadingPath] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [errorState, setErrorState] = useState<{
+    path: string
+    message: string
+  } | null>(null)
 
   useOverlayLayer({
     id: 'project-library-preview-dialog',
@@ -115,28 +121,28 @@ export function LibraryPreviewDialog({
 
   useEffect(() => {
     setLoadingMore(false)
-    if (!nodePath) {
-      setError(null)
-      setLoading(false)
-      return
-    }
+    if (!nodePath) return
     let cancelled = false
-    setLoaded(null)
-    setError(null)
-    setLoading(true)
+    setLoadedState((prev) => (prev?.path === nodePath ? prev : null))
+    setErrorState(null)
+    setLoadingPath(nodePath)
     void readProjectLibraryFile(projectSlug, nodePath, {
       offset: 0,
       ...(isLikelyMedia ? { maxBytes: LIBRARY_MAX_READ_CHUNK_BYTES } : {}),
       ...(explicitLinkedId ? { linkedFolderId: explicitLinkedId } : {}),
     })
       .then((res) => {
-        if (!cancelled) setLoaded(res)
+        if (!cancelled) setLoadedState({ path: nodePath, result: res })
       })
       .catch((cause) => {
-        if (!cancelled) setError(errorMessage(cause))
+        if (!cancelled) {
+          setErrorState({ path: nodePath, message: errorMessage(cause) })
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          setLoadingPath((prev) => (prev === nodePath ? null : prev))
+        }
       })
     return () => {
       cancelled = true
@@ -144,10 +150,24 @@ export function LibraryPreviewDialog({
   }, [projectSlug, nodePath, explicitLinkedId, isLikelyMedia])
 
   useEffect(() => {
-    if (!open && !present) setLoaded(null)
+    if (open || present) return
+    setLoadedState(null)
+    setErrorState(null)
+    setLoadingPath(null)
+    setLoadingMore(false)
   }, [open, present])
 
   if (!present || !activeNode) return null
+
+  const loaded =
+    loadedState?.path === activeNode.path ? loadedState.result : null
+  const error = errorState?.path === activeNode.path ? errorState.message : null
+  const loading = Boolean(
+    !loaded &&
+      !error &&
+      (loadingPath === activeNode.path ||
+        (open && activeNode.path === nodePath)),
+  )
 
   const sourceThreadId = loaded?.sourceThreadId ?? activeNode.sourceThreadId
   const matchedThread = sourceThreadId
@@ -169,21 +189,24 @@ export function LibraryPreviewDialog({
         ...(explicitLinkedId ? { linkedFolderId: explicitLinkedId } : {}),
       })
       if (activePathRef.current !== requestPath) return
-      setLoaded((prev) =>
-        prev
+      setLoadedState((prev) =>
+        prev && prev.path === requestPath
           ? {
-              ...next,
-              content:
-                prev.encoding === 'utf8' && next.encoding === 'utf8'
-                  ? prev.content + next.content
-                  : prev.content,
-              bytesRead: prev.bytesRead + next.bytesRead,
+              path: requestPath,
+              result: {
+                ...next,
+                content:
+                  prev.result.encoding === 'utf8' && next.encoding === 'utf8'
+                    ? prev.result.content + next.content
+                    : prev.result.content,
+                bytesRead: prev.result.bytesRead + next.bytesRead,
+              },
             }
-          : next,
+          : { path: requestPath, result: next },
       )
     } catch (cause) {
       if (activePathRef.current === requestPath) {
-        setError(errorMessage(cause))
+        setErrorState({ path: requestPath, message: errorMessage(cause) })
       }
     } finally {
       if (activePathRef.current === requestPath) {

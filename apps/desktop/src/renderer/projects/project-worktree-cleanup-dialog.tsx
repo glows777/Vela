@@ -64,34 +64,52 @@ export function ProjectThreadWorktreeCleanupDialog({
 }) {
   const { t } = useI18n()
   const cancelBtnRef = useRef<HTMLButtonElement>(null)
-  const [loading, setLoading] = useState(false)
-  const [inspection, setInspection] = useState<HerdrWorktreeInspection | null>(
-    null,
-  )
-  const [inspectError, setInspectError] = useState<string | null>(null)
-  const [inspectUnavailable, setInspectUnavailable] = useState(false)
+  const [inspectState, setInspectState] = useState<{
+    threadId: string | null
+    loading: boolean
+    inspection: HerdrWorktreeInspection | null
+    inspectError: string | null
+    inspectUnavailable: boolean
+  }>({
+    threadId: null,
+    loading: false,
+    inspection: null,
+    inspectError: null,
+    inspectUnavailable: false,
+  })
   const [deleteBranch, setDeleteBranch] = useState(true)
   const [confirmForce, setConfirmForce] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
+  // Strictly outlive `<DialogContent>`'s internal `125ms` presence timer so the
+  // settled card never swaps to an unmanaged-error alert while fading out.
+  const {
+    open,
+    present,
+    activeValue: activeThread,
+  } = useRetainedDialogPresence(thread, 180)
   const threadId = thread?.id ?? null
   const threadStatus = thread?.status ?? null
   const worktreePath = thread?.worktreePath?.trim() ?? ''
   const machine = thread?.machine ?? null
 
   useEffect(() => {
-    if (threadStatus !== 'done') {
+    if (open && threadStatus !== 'done') {
       setConfirmForce(false)
     }
-  }, [threadStatus])
+  }, [open, threadStatus])
 
   useEffect(() => {
-    if (!threadId || !worktreePath) {
-      setLoading(false)
-      setInspection(null)
-      setInspectError(null)
-      setInspectUnavailable(false)
+    if (!threadId) return
+    if (!worktreePath) {
+      setInspectState({
+        threadId,
+        loading: false,
+        inspection: null,
+        inspectError: null,
+        inspectUnavailable: false,
+      })
       setDeleteBranch(true)
       setConfirmForce(false)
       setSubmitting(false)
@@ -99,10 +117,13 @@ export function ProjectThreadWorktreeCleanupDialog({
       return
     }
     let cancelled = false
-    setLoading(true)
-    setInspection(null)
-    setInspectError(null)
-    setInspectUnavailable(false)
+    setInspectState({
+      threadId,
+      loading: true,
+      inspection: null,
+      inspectError: null,
+      inspectUnavailable: false,
+    })
     setDeleteBranch(true)
     setConfirmForce(false)
     setSubmitting(false)
@@ -110,29 +131,65 @@ export function ProjectThreadWorktreeCleanupDialog({
 
     const inspect = getHerdrBridge()?.inspectWorktree
     if (!inspect) {
-      setLoading(false)
-      setInspectUnavailable(true)
+      setInspectState({
+        threadId,
+        loading: false,
+        inspection: null,
+        inspectError: null,
+        inspectUnavailable: true,
+      })
       return
     }
     void inspect({ machine, worktreePath })
       .then((res) => {
         if (cancelled) return
-        setInspection(res)
+        setInspectState({
+          threadId,
+          loading: false,
+          inspection: res,
+          inspectError: null,
+          inspectUnavailable: false,
+        })
         setDeleteBranch(Boolean(res.safeToRemove))
       })
       .catch((cause) => {
         if (cancelled) return
-        setInspectError(errorMessage(cause))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
+        setInspectState({
+          threadId,
+          loading: false,
+          inspection: null,
+          inspectError: errorMessage(cause),
+          inspectUnavailable: false,
+        })
       })
     return () => {
       cancelled = true
     }
   }, [threadId, worktreePath, machine])
 
-  const { open, activeValue: activeThread } = useRetainedDialogPresence(thread)
+  useEffect(() => {
+    if (open || present) return
+    setInspectState({
+      threadId: null,
+      loading: false,
+      inspection: null,
+      inspectError: null,
+      inspectUnavailable: false,
+    })
+    setDeleteBranch(true)
+    setConfirmForce(false)
+    setSubmitting(false)
+    setSubmitError(null)
+  }, [open, present])
+
+  const stateMatches =
+    activeThread !== null && inspectState.threadId === activeThread.id
+  const loading = stateMatches
+    ? inspectState.loading
+    : Boolean(open && worktreePath)
+  const inspection = stateMatches ? inspectState.inspection : null
+  const inspectError = stateMatches ? inspectState.inspectError : null
+  const inspectUnavailable = stateMatches && inspectState.inspectUnavailable
   const isThreadDone = activeThread?.status === 'done'
   const isAlreadyMissing = Boolean(
     inspectError && MISSING_WORKTREE_RE.test(inspectError),
@@ -172,7 +229,13 @@ export function ProjectThreadWorktreeCleanupDialog({
       )
       if (!res.cleaned) {
         if (res.inspection) {
-          setInspection(res.inspection)
+          setInspectState({
+            threadId: activeThread.id,
+            loading: false,
+            inspection: res.inspection,
+            inspectError: null,
+            inspectUnavailable: false,
+          })
           setConfirmForce(false)
           setDeleteBranch(Boolean(res.inspection.safeToRemove))
         }

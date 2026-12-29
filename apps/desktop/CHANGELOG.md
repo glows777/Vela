@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improved
+
+- **Projects v2 Desktop motion and UI primitive alignment (`app.md §3`)**: aligned Projects v2 Desktop surfaces onto Vela's global Paper & Ink motion tokens and shared primitives while preserving `0ms` project-to-project switching, `0ms` history guardrails, and `prefers-reduced-motion: reduce` (`0ms`)—wiring spring-animated floating/overlay `Overview` drawer enter/exit (`<ResizableRightDrawer animated>` + scrim), gliding underline tabs and directional drill-down / `Project Settings` transitions (`NavPill` + `velaFadeSlide`), retained-payload CSS modal transitions (`useRetainedDialogPresence` across `ProjectSettingsV2Dialog`, `ThreadFullscreenDialog`, `LibraryPreviewDialog`, and `ProjectThreadWorktreeCleanupDialog`), `<Collapsible>` disclosures with rotating chevrons and stacking-context-safe settled overflow, `.vela-dropdown` + `useDialogPresence` popovers, shared `<Switch>` (retiring duplicate `macSwitch` markup), `.vela-tactile` action feedback, `LiveMotionContext` live card entrances, and Pack A `<StatusMark state="loading" />` (eliminating all bare `Loader2` spinners across `renderer/projects/`). [#1314](https://github.com/glows777/Vela/issues/1314)
+
 ## [0.16.1] - 2026-12-28
 
 ### Added

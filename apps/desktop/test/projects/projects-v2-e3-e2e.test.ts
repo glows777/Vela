@@ -137,11 +137,83 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       'LibraryPreviewDialog exited cleanly',
     )
 
-    // Expand Artifacts -> Preview thread artifact -> click Open <Thread> -> jumps to Thread!
+    // Expand Artifacts -> verify settled Collapsible doesn't trap LibraryRowMenu under sibling rows
     await page.locator('[data-library-activate="Artifacts"]').click()
+    await waitUntil(
+      () =>
+        page.evaluate(() => {
+          const row = document.querySelector('[data-library-row="Artifacts"]')
+          const collapsible = row?.nextElementSibling
+          return (
+            collapsible?.classList.contains('vela-collapsible') === true &&
+            collapsible.getAttribute('data-settled') === 'true'
+          )
+        }),
+      'Artifacts collapsible settled open',
+    )
     await page
-      .locator('[data-library-activate="Artifacts/auth-review.md"]')
+      .locator('[data-library-row-menu="Artifacts/auth-review.md"]')
       .click()
+    const rowPopover = page.locator(
+      '[data-library-row-popover="Artifacts/auth-review.md"]',
+    )
+    await rowPopover.waitFor()
+    const hitCheck = await rowPopover.evaluate((pop) => {
+      const items = pop.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      const target = items[items.length - 1] ?? pop
+      const rect = target.getBoundingClientRect()
+      const hit = document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      )
+      const inner = pop.closest('.vela-collapsible-inner')
+      return {
+        inside: Boolean(hit && pop.contains(hit)),
+        hitTag: hit?.tagName ?? null,
+        hitData: hit?.outerHTML.slice(0, 140) ?? null,
+        rect: {
+          top: Math.round(rect.top),
+          bottom: Math.round(rect.bottom),
+          left: Math.round(rect.left),
+          right: Math.round(rect.right),
+        },
+        innerTransform: inner ? getComputedStyle(inner).transform : null,
+        innerOverflow: inner ? getComputedStyle(inner).overflow : null,
+        popState: pop.getAttribute('data-state'),
+        popZ: getComputedStyle(pop).zIndex,
+        popPe: getComputedStyle(pop).pointerEvents,
+      }
+    })
+    expect(hitCheck).toMatchObject({ inside: true })
+    await page.keyboard.press('Escape')
+    await waitUntil(
+      async () => (await rowPopover.count()) === 0,
+      'LibraryRowMenu closed',
+    )
+
+    // Rapid close (tokens.json) -> open (auth-review.md) must never flash File A under File B
+    await page
+      .locator('[data-library-activate="@linked/design-kit/tokens.json"]')
+      .click()
+    await previewDialog.waitFor()
+    await page.getByText('#fcfbfa').waitFor()
+    const flashedStaleFileA = await page.evaluate(async () => {
+      const closeBtn = document.querySelector<HTMLButtonElement>(
+        '[data-library-preview-close="true"]',
+      )
+      const nextFileBtn = document.querySelector<HTMLButtonElement>(
+        '[data-library-activate="Artifacts/auth-review.md"]',
+      )
+      closeBtn?.click()
+      await new Promise((r) => setTimeout(r, 20))
+      nextFileBtn?.click()
+      await new Promise((r) => requestAnimationFrame(r))
+      const dialog = document.querySelector<HTMLElement>(
+        '[data-library-preview-dialog="Artifacts/auth-review.md"]',
+      )
+      return dialog ? dialog.innerText.includes('#fcfbfa') : false
+    })
+    expect(flashedStaleFileA).toBe(false)
     await page
       .locator('[data-library-preview-dialog="Artifacts/auth-review.md"]')
       .waitFor()
@@ -369,8 +441,13 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     )
     expect(await setupInput.inputValue()).toBe('')
 
-    // Close Settings modal, verifying closing dialog immediately drops pointer-events before unmounting
-    const closingPointerEvents = await page.evaluate(async () => {
+    // Switch back to Memory -> drill into MEMORY.md -> close Settings and verify:
+    // 1. closing dialog immediately drops pointer-events before unmounting
+    // 2. activeMemoryFile stays mounted during fade-out (no mid-exit jump back to overview)
+    await page.locator('[data-settings-v2-tab="memory"]').click()
+    await page.locator('[data-settings-open-memory-file="MEMORY.md"]').click()
+    await page.locator('[data-settings-memory-drilldown="MEMORY.md"]').waitFor()
+    const closingSnapshot = await page.evaluate(async () => {
       const btn = document.querySelector<HTMLButtonElement>(
         '[data-settings-v2-close="true"]',
       )
@@ -383,12 +460,18 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
         ? {
             state: dialog.getAttribute('data-state'),
             pe: getComputedStyle(dialog).pointerEvents,
+            stillInMemoryDrilldown: Boolean(
+              dialog.querySelector(
+                '[data-settings-memory-drilldown="MEMORY.md"]',
+              ),
+            ),
           }
         : null
     })
-    if (closingPointerEvents) {
-      expect(closingPointerEvents.state).toBe('closed')
-      expect(closingPointerEvents.pe).toBe('none')
+    if (closingSnapshot) {
+      expect(closingSnapshot.state).toBe('closed')
+      expect(closingSnapshot.pe).toBe('none')
+      expect(closingSnapshot.stillInMemoryDrilldown).toBe(true)
     }
     await waitUntil(
       async () =>

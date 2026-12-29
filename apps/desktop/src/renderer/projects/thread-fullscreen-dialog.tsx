@@ -159,16 +159,13 @@ export function ThreadFullscreenDialog({
       attemptedWakeKeyRef.current = null
       currentKeyRef.current = null
       resolvedLocallyRef.current = false
-      setWaking(false)
-      setReopening(false)
-      setAwaitingReopenTerminal(false)
-      setWakeError(null)
       return
     }
     const attemptKey = `${projectSlug}:${threadId}`
     if (currentKeyRef.current !== attemptKey) {
       currentKeyRef.current = attemptKey
       resolvedLocallyRef.current = false
+      setWaking(false)
       setReopening(false)
       setAwaitingReopenTerminal(false)
       setWakeError(null)
@@ -214,6 +211,14 @@ export function ThreadFullscreenDialog({
     terminalState,
     isSleeping,
   ])
+
+  useEffect(() => {
+    if (open || present) return
+    setWaking(false)
+    setReopening(false)
+    setAwaitingReopenTerminal(false)
+    setWakeError(null)
+  }, [open, present])
 
   useEffect(() => {
     if (terminal) setAwaitingReopenTerminal(false)

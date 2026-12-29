@@ -612,7 +612,12 @@ export function OverviewLibraryTab({
             key="library-drag-banner"
             className={styles.libDragBanner}
             data-library-drag-banner="true"
-            {...velaFadeSlide(reduced, { y: 6, exitY: 4, withExit: true })}
+            {...velaFadeSlide(reduced, {
+              y: 6,
+              exitY: 4,
+              withExit: true,
+              pointerEvents: false,
+            })}
           >
             <Upload size={14} aria-hidden="true" />
             <span>{t('projects.v2.library.dropHint')}</span>

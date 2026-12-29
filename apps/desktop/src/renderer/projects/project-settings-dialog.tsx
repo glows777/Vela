@@ -74,12 +74,7 @@ export function ProjectSettingsV2Dialog({
   )
 
   useEffect(() => {
-    if (!slug) {
-      setActiveMemoryFile(null)
-      setDeleteTarget(null)
-      hasSwitchedTabRef.current = false
-      return
-    }
+    if (!slug) return
     setNav({ tab: initialTab, direction: 1 })
     hasSwitchedTabRef.current = false
     setActiveMemoryFile(null)
@@ -116,14 +111,33 @@ export function ProjectSettingsV2Dialog({
       slice.projects.find((item) => item.slug === slug) ??
       null)
     : null
+  const livePayload = useMemo(
+    () =>
+      liveProject
+        ? {
+            project: liveProject,
+            detail: slice.detail,
+          }
+        : null,
+    [liveProject, slice.detail],
+  )
   const {
     open,
     present,
-    activeValue: project,
+    activeValue: activePayload,
     contentRef,
-  } = useRetainedDialogPresence(liveProject)
-  const threads = slice.detail?.threads ?? []
-  const p2pGrants = slice.detail?.p2pGrants ?? []
+  } = useRetainedDialogPresence(livePayload)
+  const project = activePayload?.project ?? null
+  const activeDetail = activePayload?.detail
+  const threads = activeDetail?.threads ?? []
+  const p2pGrants = activeDetail?.p2pGrants ?? []
+
+  useEffect(() => {
+    if (open || present) return
+    setActiveMemoryFile(null)
+    setDeleteTarget(null)
+    hasSwitchedTabRef.current = false
+  }, [open, present])
 
   const projectNameBySlug = useMemo(() => {
     const map = new Map<string, string>()
@@ -246,7 +260,7 @@ export function ProjectSettingsV2Dialog({
                   {tab === 'memory' ? (
                     <ProjectSettingsMemoryTab
                       project={project}
-                      initialInstructions={slice.detail?.instructions ?? ''}
+                      initialInstructions={activeDetail?.instructions ?? ''}
                       isMac={isMac}
                       activeFile={activeMemoryFile}
                       onActiveFileChange={setActiveMemoryFile}

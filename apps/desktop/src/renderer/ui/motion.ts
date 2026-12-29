@@ -42,10 +42,13 @@ export function velaFadeSlide(
     animateEnter?: boolean
     /** Set `true` only on direct `<AnimatePresence>` children that animate out. */
     withExit?: boolean
+    /** Defaults to `withExit`. Set `false` for non-interactive overlays (`pointer-events-none`). */
+    pointerEvents?: boolean
   },
 ) {
   const animateEnter = options?.animateEnter ?? true
   const withExit = options?.withExit ?? false
+  const managePointerEvents = options?.pointerEvents ?? withExit
   const x = options?.x ?? 0
   const y = options?.y ?? 0
   const exitX = options?.exitX ?? x
@@ -62,21 +65,25 @@ export function velaFadeSlide(
       opacity: 1,
       ...(x ? { x: 0 } : {}),
       ...(y ? { y: 0 } : {}),
-      ...(withExit ? { pointerEvents: 'auto' as const } : {}),
+      ...(managePointerEvents ? { pointerEvents: 'auto' as const } : {}),
     },
     ...(withExit
       ? {
           exit: reduced
             ? {
                 opacity: 0,
-                pointerEvents: 'none' as const,
+                ...(managePointerEvents
+                  ? { pointerEvents: 'none' as const }
+                  : {}),
                 transition: velaMotion.instant,
               }
             : {
                 opacity: 0,
                 ...(exitX ? { x: exitX } : {}),
                 ...(exitY ? { y: exitY } : {}),
-                pointerEvents: 'none' as const,
+                ...(managePointerEvents
+                  ? { pointerEvents: 'none' as const }
+                  : {}),
                 transition: {
                   duration: exitDuration,
                   ease: velaMotion.ease.standard,
