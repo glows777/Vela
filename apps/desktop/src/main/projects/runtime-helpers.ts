@@ -101,7 +101,12 @@ export type ProjectV3HarnessOptions = {
 }
 
 export type ProjectHarnessCallbacks = {
-  launchMain: (slug: string) => Promise<LaunchMainResult>
+  launchMain: (
+    slug: string,
+    opts?: {
+      engineOverride?: Partial<ProjectRecord['engineDefaults']['coordinator']>
+    },
+  ) => Promise<LaunchMainResult>
   spawnThread: (
     slug: string,
     input: LaunchWorkerThreadInput,

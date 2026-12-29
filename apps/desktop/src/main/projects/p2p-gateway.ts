@@ -1,10 +1,7 @@
 /**
- * Cross-Project P2P Messaging Gateway for Vela Projects v2 (Slice C3 — REDLINE).
- *
- * Enforces bilateral master switch, canonical undirected `p2p-grants.json`,
- * 3-button approval workflow (`allow_once` | `always_allow` | `deny`),
- * `notify`/`ask`/`reply` (including multi-hop chained `ask`), auto-wake/cold-start,
- * and atomic in-flight `hop <= 3` + cycle protection.
+ * Cross-Project P2P Messaging Gateway for Vela Projects v3.
+ * Enforces bilateral master switch, undirected `p2p-grants.json`, 3-button
+ * approvals, `notify`/`ask`/`reply`, serialized wake delivery, and `hop <= 3` + cycle guard.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -21,9 +18,9 @@ import {
 } from '../../shared/projects.ts'
 import type { LaunchMainResult, ProjectHerdrClient } from './launcher.ts'
 import { askWaiterKey, PendingAskRegistry } from './p2p-ask-waiters.ts'
+import { P2PLoopGuard } from './p2p-coordination.ts'
 import {
   deliverP2PMessageToMain,
-  P2PLoopGuard,
   ProjectP2PError,
   type TargetMainReadyResult,
   validateP2PProjectsPair,
@@ -76,11 +73,16 @@ export type ProjectP2PGatewayEvent =
   | { type: 'p2p_message_delivered'; receipt: P2PDeliveryReceipt }
   | { type: 'p2p_grants_revoked'; projectSlug: string; removedGrants: number }
 
+export type P2PWakeDeliveryFn = (
+  deps: Parameters<typeof deliverP2PMessageToMain>[0],
+) => Promise<P2PDeliveryReceipt & { queuedForTurn?: boolean }>
+
 export type ProjectP2PGatewayOptions = {
   store: ProjectStore
   herdrClient: ProjectHerdrClient
   sleepPolicy?: ProjectSleepPolicy | null
   launchMain: (slug: string) => Promise<LaunchMainResult>
+  deliverViaWake?: P2PWakeDeliveryFn | null
   defaultAskTimeoutMs?: number
   sendRetryDelaysMs?: readonly number[]
   idGenerator?: () => string
@@ -151,40 +153,48 @@ export class ProjectP2PGateway {
     },
     hooks?: {
       assertCanStillDeliver?: () => Promise<void>
+      assertCanStillDeliverWhenQueued?: () => Promise<void>
       askKey?: string
       approvalId?: string
     },
-  ): Promise<P2PDeliveryReceipt> {
+  ): Promise<P2PDeliveryReceipt & { queuedForTurn?: boolean }> {
     const askKey = hooks?.askKey
     const approvalId = hooks?.approvalId
-    const receipt = await deliverP2PMessageToMain({
-      store: this.store,
-      herdrClient: this.opts.herdrClient,
-      sleepPolicy: this.opts.sleepPolicy ?? null,
-      launchMain: this.opts.launchMain,
-      wakingMainBySlug: this.wakingMainBySlug,
-      sendRetryDelaysMs: this.opts.sendRetryDelaysMs,
-      isDisposed: () => this.disposed,
-      assertCanStillDeliver: hooks?.assertCanStillDeliver,
-      onSendDispatch: askKey
-        ? (meta) => {
-            this.pendingAsks.markDelivered(askKey, approvalId, {
-              deliveredAt: meta.dispatchedAt,
-              targetMainTerminalAddress: meta.terminalAddress,
-              wokeTargetMain: meta.wokeTargetMain,
-              launchedTargetMain: meta.launchedTargetMain,
-            })
-          }
-        : undefined,
-      onSendAttemptFailed: askKey
-        ? () => {
-            this.pendingAsks.markUnapproved(askKey, approvalId)
-          }
-        : undefined,
-      now: this.now,
-      input,
+    const deliverFn = this.opts.deliverViaWake ?? deliverP2PMessageToMain
+    const receipt: P2PDeliveryReceipt & { queuedForTurn?: boolean } =
+      await deliverFn({
+        store: this.store,
+        herdrClient: this.opts.herdrClient,
+        sleepPolicy: this.opts.sleepPolicy ?? null,
+        launchMain: this.opts.launchMain,
+        wakingMainBySlug: this.wakingMainBySlug,
+        sendRetryDelaysMs: this.opts.sendRetryDelaysMs,
+        isDisposed: () => this.disposed,
+        assertCanStillDeliver: hooks?.assertCanStillDeliver,
+        assertCanStillDeliverWhenQueued: hooks?.assertCanStillDeliverWhenQueued,
+        onSendDispatch: askKey
+          ? (meta) => {
+              this.pendingAsks.markDelivered(askKey, approvalId, {
+                deliveredAt: meta.dispatchedAt,
+                targetMainTerminalAddress: meta.terminalAddress,
+                wokeTargetMain: meta.wokeTargetMain,
+                launchedTargetMain: meta.launchedTargetMain,
+              })
+            }
+          : undefined,
+        onSendAttemptFailed: askKey
+          ? () => {
+              this.pendingAsks.markUnapproved(askKey, approvalId)
+            }
+          : undefined,
+        now: this.now,
+        input,
+      })
+    const { queuedForTurn: _q, ...publicReceipt } = receipt
+    this.opts.onEvent?.({
+      type: 'p2p_message_delivered',
+      receipt: publicReceipt,
     })
-    this.opts.onEvent?.({ type: 'p2p_message_delivered', receipt })
     return receipt
   }
 
@@ -273,6 +283,7 @@ export class ProjectP2PGateway {
         try {
           const receipt = await this.deliverToTargetMain(payload, {
             assertCanStillDeliver: assertGrantStillActive,
+            assertCanStillDeliverWhenQueued: assertGrantStillActive,
           })
           reservation.commit()
           return receipt
@@ -294,22 +305,26 @@ export class ProjectP2PGateway {
       // `dispose()`, or `ask_timeout` never causes an unhandled rejection before
       // `return await askPromise` runs.
       askPromise.catch(() => {})
+      const assertGrantedAskActive = async () => {
+        await assertGrantStillActive()
+        if (!this.pendingAsks.has(key)) {
+          throw new ProjectP2PError(
+            'ask_timeout',
+            `Cross-project ask "${correlationId}" expired before delivery completed.`,
+            { correlationId },
+          )
+        }
+      }
       try {
         const delivery = await this.deliverToTargetMain(payload, {
           askKey: key,
-          assertCanStillDeliver: async () => {
-            await assertGrantStillActive()
-            if (!this.pendingAsks.has(key)) {
-              throw new ProjectP2PError(
-                'ask_timeout',
-                `Cross-project ask "${correlationId}" expired before delivery completed.`,
-                { correlationId },
-              )
-            }
-          },
+          assertCanStillDeliver: assertGrantedAskActive,
+          assertCanStillDeliverWhenQueued: assertGrantedAskActive,
         })
         reservation.commit()
-        this.pendingAsks.markDelivered(key, undefined, delivery)
+        if (!delivery.queuedForTurn) {
+          this.pendingAsks.markDelivered(key, undefined, delivery)
+        }
       } catch (error) {
         reservation.release()
         this.pendingAsks.cancel(key)
@@ -517,7 +532,7 @@ export class ProjectP2PGateway {
         requestedHop: existing.hop,
       })
 
-      let delivery: P2PDeliveryReceipt
+      let delivery: P2PDeliveryReceipt & { queuedForTurn?: boolean }
       try {
         delivery = await this.deliverToTargetMain(
           {
@@ -532,6 +547,21 @@ export class ProjectP2PGateway {
           {
             askKey: existing.mode === 'ask' ? askKey : undefined,
             approvalId: existing.mode === 'ask' ? existing.id : undefined,
+            assertCanStillDeliverWhenQueued:
+              existing.mode === 'ask'
+                ? async () => {
+                    if (!this.pendingAsks.has(askKey)) {
+                      throw new ProjectP2PError(
+                        'ask_timeout',
+                        `Cross-project ask "${existing.correlationId}" expired before delivery completed.`,
+                        {
+                          approvalId: existing.id,
+                          correlationId: existing.correlationId,
+                        },
+                      )
+                    }
+                  }
+                : undefined,
             assertCanStillDeliver: async () => {
               const latest = await readP2PApprovalRequest(
                 this.store.root,
@@ -597,8 +627,9 @@ export class ProjectP2PGateway {
       )
       const finalApproval = resolvedRecord ?? existing
       if (
-        finalApproval.status === 'always_allowed' ||
-        finalApproval.status === 'allowed_once'
+        !delivery.queuedForTurn &&
+        (finalApproval.status === 'always_allowed' ||
+          finalApproval.status === 'allowed_once')
       ) {
         this.pendingAsks.markDelivered(askKey, existing.id, delivery)
       }
@@ -607,10 +638,11 @@ export class ProjectP2PGateway {
         request: finalApproval,
         ...(grant ? { grant } : {}),
       })
+      const { queuedForTurn: _q, ...cleanDelivery } = delivery
       return {
         approval: finalApproval,
         ...(grant ? { grant } : {}),
-        delivery: { ...delivery, approvalRequest: finalApproval },
+        delivery: { ...cleanDelivery, approvalRequest: finalApproval },
       }
     } finally {
       this.resolvingApprovalIds.delete(cleanId)

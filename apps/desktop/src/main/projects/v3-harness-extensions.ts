@@ -1,0 +1,533 @@
+/**
+ * Serialized P2P-to-Main wake bridge and Projects v3 Routine wake coordinator
+ * extracted from `ProjectV3Harness` to keep every module cleanly under 800L.
+ */
+
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  type P2PDeliveryReceipt,
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  PROJECT_THREAD_LABEL_KEY,
+  type ProjectEngineTarget,
+  type ProjectMessage,
+  type ProjectRole,
+} from '../../shared/projects.ts'
+import {
+  PRIVATE_FILE_MODE,
+  readFileNoFollow,
+  writeFileAtomic,
+} from './atomic-fs.ts'
+import {
+  type ProjectMcpRuntimePorts,
+  type ProjectMcpServerHandle,
+  startProjectMcpServer,
+} from './mcp-server.ts'
+import type { ProjectMcpTurnCloseEvent } from './mcp-tools.ts'
+import {
+  deliverP2PMessageToMain,
+  formatP2PDeliveryMessage,
+  validateP2PProjectsPair,
+} from './p2p-delivery.ts'
+import type { P2PWakeDeliveryFn } from './p2p-gateway.ts'
+import { physicalPath, resolveContainedPath } from './paths.ts'
+import type { ProjectRpcAuthService } from './rpc-auth.ts'
+import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
+import type { ProjectRuntimeHerdrHost } from './runtime-helpers.ts'
+import type { ProjectSleepPolicy } from './sleep-policy.ts'
+import type { ProjectStore } from './store.ts'
+import { openWakeTurnStateLocked } from './v3-harness-helpers.ts'
+import type {
+  ProjectWakeScheduler,
+  ProjectWakeTarget,
+} from './wake-scheduler.ts'
+
+const MCP_PORT_FILENAME = 'projects-mcp.port'
+
+async function readPersistedMcpPort(agentDir: string): Promise<number | null> {
+  const canonicalDir = physicalPath(agentDir)
+  const portFile = resolveContainedPath(canonicalDir, MCP_PORT_FILENAME)
+  const raw = await readFileNoFollow(portFile, {
+    rootBoundary: canonicalDir,
+    maxBytes: 64,
+  }).catch(() => null)
+  if (!raw) return null
+  const parsed = Number.parseInt(raw.trim(), 10)
+  return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535
+    ? parsed
+    : null
+}
+
+/** Starts loopback `ProjectMcpServer`, rebinding `<agentDir>/projects-mcp.port` (`0600`). */
+export async function startPersistedProjectMcpServer(params: {
+  agentDir: string
+  rpcAuth: ProjectRpcAuthService
+  ports: ProjectMcpRuntimePorts
+  explicitPort?: number
+  onError?: (cause: unknown) => void
+}): Promise<ProjectMcpServerHandle> {
+  const base = {
+    rpcAuth: params.rpcAuth,
+    ports: params.ports,
+    onError: params.onError,
+  }
+  if (params.explicitPort !== undefined) {
+    return await startProjectMcpServer({ ...base, port: params.explicitPort })
+  }
+  const savedPort = await readPersistedMcpPort(params.agentDir)
+  let srv: ProjectMcpServerHandle
+  if (savedPort !== null) {
+    try {
+      srv = await startProjectMcpServer({ ...base, port: savedPort })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code !== 'EADDRINUSE' && code !== 'EACCES') throw error
+      srv = await startProjectMcpServer(base)
+    }
+  } else {
+    srv = await startProjectMcpServer(base)
+  }
+  if (srv.port !== savedPort) {
+    const canonicalDir = physicalPath(params.agentDir)
+    const portFile = resolveContainedPath(canonicalDir, MCP_PORT_FILENAME)
+    await writeFileAtomic(portFile, `${srv.port}\n`, {
+      rootBoundary: canonicalDir,
+      mode: PRIVATE_FILE_MODE,
+    }).catch(() => {})
+  }
+  return srv
+}
+
+export type PrevTerminalStateEntry = {
+  state: string
+  turn: number
+  slug: string
+  target: ProjectWakeTarget | null
+}
+
+/** Observes Herdr snapshot state transitions for idle guard, exit reset, and blocked fallback. */
+export function observeV3HarnessSnapshot(params: {
+  snapshot: HerdrSnapshot
+  prevTermStateByAddr: Map<string, PrevTerminalStateEntry>
+  stalledThreads: Map<string, { terminalAddress: string; turn: number }>
+  sleepPolicy: ProjectSleepPolicy
+  wakeScheduler: ProjectWakeScheduler
+  onSessionExited: (
+    slug: string,
+    target: ProjectWakeTarget,
+    term: Pick<HerdrTerminal, 'address' | 'exit_code' | 'signal' | 'reason'>,
+  ) => Promise<void>
+  onPhysicalThreadBlocked: (
+    slug: string,
+    threadId: string,
+    term: HerdrTerminal,
+  ) => Promise<void>
+  reportBackgroundError: (cause: unknown) => void
+}): void {
+  const { snapshot, prevTermStateByAddr, stalledThreads, wakeScheduler } =
+    params
+  if (snapshot.connection !== 'connected') {
+    prevTermStateByAddr.clear()
+    return
+  }
+  const seen = new Set<string>()
+  for (const term of snapshot.terminals) {
+    const slug = term.labels[PROJECT_LABEL_KEY]?.trim()
+    const role = term.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
+    if (!slug || (role !== 'main' && role !== 'thread')) continue
+    seen.add(term.address)
+    const threadId = term.labels[PROJECT_THREAD_LABEL_KEY]?.trim()
+    const target: ProjectWakeTarget | null =
+      role === 'main'
+        ? { role: 'coordinator' }
+        : threadId
+          ? { role: 'thread', threadId }
+          : null
+    const curState =
+      term.state === 'live' ? (term.status?.state ?? '') : 'finished'
+    const prev = prevTermStateByAddr.get(term.address)
+    prevTermStateByAddr.set(term.address, {
+      state: curState,
+      turn: term.turn,
+      slug,
+      target,
+    })
+    if (term.state !== 'live') {
+      if (
+        target &&
+        (prev === undefined || prev.state !== 'finished') &&
+        !params.sleepPolicy.isTerminalSleeping(term.address) &&
+        !snapshot.sleeping?.[term.address]
+      ) {
+        const inFlight = wakeScheduler.getInFlightWake(slug, target)
+        if (inFlight && !inFlight.turnClosed) {
+          void params
+            .onSessionExited(slug, target, term)
+            .catch(params.reportBackgroundError)
+        }
+      }
+      continue
+    }
+    if (role === 'thread' && threadId && curState === 'working') {
+      stalledThreads.delete(`${slug}:${threadId}`)
+    }
+    const becameIdle =
+      prev !== undefined &&
+      (curState === 'done' || curState === 'idle') &&
+      (prev.state === 'working' || term.turn > prev.turn)
+    if (becameIdle && target) {
+      const inFlight = wakeScheduler.getInFlightWake(slug, target)
+      if (inFlight && !inFlight.turnClosed) {
+        void wakeScheduler
+          .onSessionIdle(slug, target)
+          .catch(params.reportBackgroundError)
+      }
+    }
+    if (
+      role === 'thread' &&
+      threadId &&
+      curState === 'blocked' &&
+      prev?.state !== 'blocked'
+    ) {
+      void params
+        .onPhysicalThreadBlocked(slug, threadId, term)
+        .catch(params.reportBackgroundError)
+    }
+  }
+  for (const [addr, prev] of [...prevTermStateByAddr.entries()]) {
+    if (seen.has(addr)) continue
+    prevTermStateByAddr.delete(addr)
+    if (
+      prev.state !== 'finished' &&
+      prev.target &&
+      !params.sleepPolicy.isTerminalSleeping(addr) &&
+      !snapshot.sleeping?.[addr]
+    ) {
+      const inFlight = wakeScheduler.getInFlightWake(prev.slug, prev.target)
+      if (inFlight && !inFlight.turnClosed) {
+        void params
+          .onSessionExited(prev.slug, prev.target, {
+            address: addr,
+            exit_code: null,
+            signal: null,
+            reason: 'terminal_removed',
+          })
+          .catch(params.reportBackgroundError)
+      }
+    }
+  }
+}
+
+export type RoutineWakeOutcome = {
+  output: string
+  alreadyPostedToChannel: boolean
+  viaMcp: boolean
+  terminalAddress?: string
+}
+
+type ActiveRoutineWaiter = {
+  routineRunId: string
+  routineId: string
+  projectSlug: string
+  targetKind: 'main' | 'thread'
+  targetKey: 'channel' | string
+  wakeId: string | null
+  terminalAddress?: string
+  postedMessages: string[]
+  postedToChannel: boolean
+  settled: boolean
+  resolve: (outcome: RoutineWakeOutcome) => void
+  reject: (error: Error) => void
+}
+
+/**
+ * Coordinates v3 routine triggers delivered through `ProjectWakeScheduler`,
+ * capturing `ChannelStore` messages posted via `post_message` and resolving
+ * immediately on `post_message(last_message=true)` or `no_reply_needed(...)`
+ * without scraping raw transcripts on 0-trailing-text engines.
+ */
+export class ProjectRoutineWakeCoordinator {
+  private readonly waiters = new Map<string, ActiveRoutineWaiter>()
+  private readonly channelPostedRoutineIds = new Set<string>()
+
+  constructor(
+    private readonly deps: {
+      wakeScheduler: ProjectWakeScheduler
+      idGenerator: () => string
+      now: () => number
+    },
+  ) {}
+
+  async dispatchRoutineWake(params: {
+    projectSlug: string
+    target: 'main' | 'thread'
+    threadId?: string
+    routineId: string
+    prompt: string
+    engineOverride?: Partial<ProjectEngineTarget>
+  }): Promise<{
+    routineRunId: string
+    promise: Promise<RoutineWakeOutcome>
+    getWakeId: () => string | null
+    getTerminalAddress: () => string | undefined
+    getCollectedOutput: () => string
+    cancel: () => void
+  }> {
+    const routineRunId = `rrwake_${this.deps.idGenerator()}`
+    const wakeTarget: ProjectWakeTarget =
+      params.target === 'main'
+        ? { role: 'coordinator' }
+        : { role: 'thread', threadId: params.threadId! }
+    const targetKey = params.target === 'main' ? 'channel' : params.threadId!
+
+    let resolvePromise!: (outcome: RoutineWakeOutcome) => void
+    let rejectPromise!: (error: Error) => void
+    const promise = new Promise<RoutineWakeOutcome>((res, rej) => {
+      resolvePromise = res
+      rejectPromise = rej
+    })
+
+    const waiter: ActiveRoutineWaiter = {
+      routineRunId,
+      routineId: params.routineId,
+      projectSlug: params.projectSlug,
+      targetKind: params.target,
+      targetKey,
+      wakeId: null,
+      postedMessages: [],
+      postedToChannel: false,
+      settled: false,
+      resolve: resolvePromise,
+      reject: rejectPromise,
+    }
+    this.waiters.set(routineRunId, waiter)
+
+    const cancel = () => {
+      waiter.settled = true
+      this.waiters.delete(routineRunId)
+    }
+
+    try {
+      await this.deps.wakeScheduler.enqueueWake(
+        params.projectSlug,
+        wakeTarget,
+        {
+          reason: 'routine',
+          timestamp: this.deps.now(),
+          ...(params.threadId ? { threadId: params.threadId } : {}),
+          content: params.prompt,
+          routineRunId,
+          ...(params.engineOverride
+            ? { engineOverride: params.engineOverride }
+            : {}),
+          beforeDeliver: async () => !waiter.settled,
+          onDispatched: ({ wakeId, terminalAddress }) => {
+            waiter.wakeId = wakeId
+            if (terminalAddress) waiter.terminalAddress = terminalAddress
+          },
+          onDeliveryError: (error) => {
+            if (waiter.settled) return
+            waiter.settled = true
+            this.waiters.delete(routineRunId)
+            waiter.reject(error)
+          },
+        },
+      )
+    } catch (error) {
+      cancel()
+      throw error
+    }
+
+    return {
+      routineRunId,
+      promise,
+      getWakeId: () => waiter.wakeId,
+      getTerminalAddress: () => waiter.terminalAddress,
+      getCollectedOutput: () => waiter.postedMessages.join('\n\n').trim(),
+      cancel,
+    }
+  }
+
+  private findMatchingWaiter(
+    projectSlug: string,
+    role: ProjectRole,
+    threadId: string,
+  ): ActiveRoutineWaiter | null {
+    const target: ProjectWakeTarget =
+      role === 'main' ? { role: 'coordinator' } : { role: 'thread', threadId }
+    const activeWakeId =
+      this.deps.wakeScheduler.getInFlightWake(projectSlug, target)?.wakeId ??
+      null
+    if (!activeWakeId) return null
+    for (const waiter of this.waiters.values()) {
+      if (waiter.settled || waiter.projectSlug !== projectSlug) continue
+      if (waiter.wakeId !== activeWakeId) continue
+      if (role === 'main' && waiter.targetKind === 'main') return waiter
+      if (role === 'thread' && waiter.targetKey === threadId) return waiter
+    }
+    return null
+  }
+
+  observeMessagePosted(
+    claims: ProjectScopedTokenClaims,
+    message: ProjectMessage,
+  ): void {
+    const waiter = this.findMatchingWaiter(
+      claims.projectSlug,
+      claims.role,
+      claims.threadId,
+    )
+    if (!waiter) return
+    if (claims.role === 'main' && message.target === 'channel') {
+      waiter.postedMessages.push(message.content)
+      waiter.postedToChannel = true
+    } else if (claims.role === 'thread' && message.target === claims.threadId) {
+      waiter.postedMessages.push(message.content)
+    }
+  }
+
+  observeTurnClosed(event: ProjectMcpTurnCloseEvent): void {
+    const waiter = this.findMatchingWaiter(
+      event.projectSlug,
+      event.role,
+      event.threadId,
+    )
+    if (!waiter) return
+    waiter.settled = true
+    this.waiters.delete(waiter.routineRunId)
+    if (waiter.postedToChannel) {
+      this.channelPostedRoutineIds.add(waiter.routineId)
+    }
+    waiter.resolve({
+      output: waiter.postedMessages.join('\n\n').trim(),
+      alreadyPostedToChannel: waiter.postedToChannel,
+      viaMcp: true,
+      ...(waiter.terminalAddress
+        ? { terminalAddress: waiter.terminalAddress }
+        : {}),
+    })
+  }
+
+  consumeAlreadyPostedToChannel(routineId: string): boolean {
+    return this.channelPostedRoutineIds.delete(routineId)
+  }
+
+  dispose(): void {
+    for (const waiter of [...this.waiters.values()]) {
+      if (waiter.settled) continue
+      waiter.settled = true
+      waiter.reject(new Error('ProjectV3Harness disposed during routine run.'))
+    }
+    this.waiters.clear()
+    this.channelPostedRoutineIds.clear()
+  }
+}
+
+/**
+ * Routes cross-project P2P deliveries through `ProjectWakeScheduler` so they
+ * respect single-flight Coordinator serialization and open `turn-state.json`
+ * before `herdrClient.send` (avoiding A<->B deadlocks when target Main is busy).
+ */
+export function createSerializedP2PWakeDeliverer(ctx: {
+  store: ProjectStore
+  herdr: ProjectRuntimeHerdrHost
+  sleepPolicy: ProjectSleepPolicy
+  wakeScheduler: ProjectWakeScheduler
+  now: () => number
+}): P2PWakeDeliveryFn {
+  return async (deps) => {
+    const toSlug = deps.input.toProject.slug
+    const currentProject = await ctx.store.getProject(toSlug).catch(() => null)
+    const mainAddr = currentProject?.mainTerminalAddress ?? null
+    const snap = ctx.herdr.client.getSnapshot()
+    const liveMain = mainAddr
+      ? snap.terminals.find((t) => t.address === mainAddr && t.state === 'live')
+      : undefined
+    const mainSleeping = Boolean(
+      mainAddr &&
+        (ctx.sleepPolicy.isTerminalSleeping(mainAddr) ||
+          snap.sleeping?.[mainAddr]),
+    )
+    if (
+      (!liveMain || mainSleeping) &&
+      ctx.wakeScheduler.getInFlightWake(toSlug, { role: 'coordinator' })
+    ) {
+      await ctx.wakeScheduler.resetSession(toSlug, { role: 'coordinator' })
+    }
+
+    const formattedBody = formatP2PDeliveryMessage(deps.input)
+    const outcome = await ctx.wakeScheduler.runSerializedCoordinatorDelivery(
+      toSlug,
+      {
+        reason: 'p2p_message',
+        timestamp: deps.now(),
+        content: formattedBody,
+        beforeDeliver: async () => {
+          if (deps.isDisposed()) return false
+          try {
+            await validateP2PProjectsPair(
+              deps.store,
+              deps.input.fromProject.slug,
+              deps.input.toProject.slug,
+            )
+            if (deps.assertCanStillDeliverWhenQueued) {
+              await deps.assertCanStillDeliverWhenQueued()
+            }
+            return true
+          } catch {
+            return false
+          }
+        },
+        onBeforeSend: (terminalAddress) => {
+          deps.onSendDispatch?.({
+            terminalAddress,
+            wokeTargetMain: false,
+            launchedTargetMain: false,
+            dispatchedAt: ctx.now(),
+          })
+        },
+        onSendFailed: () => {
+          deps.onSendAttemptFailed?.()
+        },
+      },
+      async (packet): Promise<P2PDeliveryReceipt> => {
+        return await deliverP2PMessageToMain({
+          ...deps,
+          formattedTextOverride: packet.text,
+          openTurnState: async (terminalAddress) => {
+            const latestSnap = ctx.herdr.client.getSnapshot()
+            const term = latestSnap.terminals.find(
+              (t) => t.address === terminalAddress,
+            )
+            const sessionThreadId =
+              term?.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || 'main'
+            return await openWakeTurnStateLocked({
+              agentDir: ctx.store.root.agentDir,
+              projectSlug: toSlug,
+              sessionThreadId,
+              wakeId: packet.wakeId,
+              now: ctx.now,
+            })
+          },
+        })
+      },
+    )
+
+    if (outcome.mode === 'delivered') {
+      return outcome.result
+    }
+    return {
+      status: 'delivered',
+      mode: deps.input.mode,
+      fromProjectSlug: deps.input.fromProject.slug,
+      toProjectSlug: toSlug,
+      correlationId: deps.input.correlationId,
+      hop: deps.input.hop,
+      deliveredAt: ctx.now(),
+      targetMainTerminalAddress: liveMain?.address ?? mainAddr ?? undefined,
+      wokeTargetMain: false,
+      launchedTargetMain: false,
+      queuedForTurn: true,
+    }
+  }
+}

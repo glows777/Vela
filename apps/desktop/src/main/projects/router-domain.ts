@@ -463,6 +463,12 @@ export function redactProjectRpcSecrets<T>(value: T): T {
     if (value.startsWith('mcp_servers.vela_project=')) {
       return 'mcp_servers.vela_project=[redacted]' as T
     }
+    if (/Bearer\s+vpt_[A-Za-z0-9_-]+/i.test(value)) {
+      return value.replace(
+        /Bearer\s+vpt_[A-Za-z0-9_-]+/gi,
+        'Bearer [redacted]',
+      ) as T
+    }
     return value
   }
   if (value === null || typeof value !== 'object') return value

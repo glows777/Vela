@@ -145,17 +145,21 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
       expect(pointer.length).toBeGreaterThan(150)
       expect(pointer.length).toBeLessThan(850)
       expect(pointer).not.toMatch(/[`$'"\\\n\r]/)
-      expect(pointer).toContain('vela-project skill')
-      expect(pointer).toContain('vela project info')
+      expect(pointer).toContain('vela-project MCP tools')
+      expect(pointer).toContain('get_project_info')
+      expect(pointer).toContain('memory_list')
+      expect(pointer).toContain('post_message')
+      expect(pointer).toContain('no_reply_needed')
       expect(pointer).toContain('VELA_PROJECT_SLUG')
+      expect(pointer).not.toContain('vela-project skill')
+      expect(pointer).not.toContain('vela project info')
     }
     expect(VELA_PROJECT_MAIN_CONTEXT).not.toBe(VELA_PROJECT_THREAD_CONTEXT)
     expect(VELA_PROJECT_MAIN_CONTEXT).toContain('role is main')
-    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('directly here in Main')
-    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('memory index')
-    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('library overview')
+    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('create_thread')
+    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('message_notify')
     expect(VELA_PROJECT_THREAD_CONTEXT).toContain('role is thread')
-    expect(VELA_PROJECT_THREAD_CONTEXT).toContain('Main-only commands')
+    expect(VELA_PROJECT_THREAD_CONTEXT).toContain('Coordinator-only tools')
 
     const combinedMain = buildLaunchContextString({
       injectHostContext: true,
@@ -728,8 +732,8 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ),
     ).toEqual({})
 
-    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.5.0.
-    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.5.0')
+    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.5.1.
+    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.5.1')
     rmSync(join(expectedDir, 'hooks', 'session-bind.sh'))
     writeFileSync(
       join(expectedDir, 'plugin.json'),
@@ -747,8 +751,8 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       AGY_HOST_CONTEXT_PLUGIN_VERSION,
     )
 
-    // Previously installed v1.2.0, v1.3.0, and v1.4.0 dual-script managed bundles -> detected as outdated and cleanly updated to 1.5.0.
-    for (const oldVer of ['1.2.0', '1.3.0', '1.4.0'] as const) {
+    // Previously installed v1.2.0, v1.3.0, v1.4.0, and v1.5.0 dual-script managed bundles -> detected as outdated and cleanly updated to 1.5.1.
+    for (const oldVer of ['1.2.0', '1.3.0', '1.4.0', '1.5.0'] as const) {
       writeFileSync(
         join(expectedDir, 'plugin.json'),
         JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: oldVer }),
@@ -760,7 +764,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       const updatedPrior = manageAgyHostContextHook('update', opts)
       expect(updatedPrior.ok).toBe(true)
       expect(updatedPrior.status.state).toBe('installed')
-      expect(updatedPrior.status.installedVersion).toBe('1.5.0')
+      expect(updatedPrior.status.installedVersion).toBe('1.5.1')
     }
 
     // Clean removal restores absent state.

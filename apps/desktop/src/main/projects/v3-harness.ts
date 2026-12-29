@@ -3,17 +3,17 @@
  *
  * Composes `ProjectChannelStore`, `ProjectPresenceTracker`, `ProjectEventWatcher`,
  * `ProjectWakeScheduler`, and loopback `ProjectMcpServer` (`vela-project-mcp`)
- * for `ProjectRuntime`, wiring all 18 MCP tools, Wake delivery (`turn-state.json`
- * reset before `hc send`), Unclosed Turn Guard (`onSessionIdle`), physical
- * `blocked` approval fallback, and human Channel/Thread messaging.
+ * for `ProjectRuntime`, wiring all 25 MCP tools, Wake delivery (`turn-state.json`
+ * reset before `hc send`), P2P/Routine wake serialization, Unclosed Turn Guard,
+ * physical `blocked` approval fallback, and human Channel/Thread messaging.
  */
 
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
-  PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectAttachedOutput,
+  type ProjectEngineTarget,
   type ProjectMessage,
   type ProjectPresenceView,
   type ProjectRecord,
@@ -32,12 +32,14 @@ import type {
   LaunchWorkerThreadResult,
   ProjectMcpSessionProvider,
 } from './launcher.ts'
+import type { ProjectLibraryService } from './library-service.ts'
 import type {
   ProjectMcpRuntimePorts,
   ProjectMcpServerHandle,
 } from './mcp-server.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
 import type { ProjectOrchestrator } from './orchestrator.ts'
+import type { P2PWakeDeliveryFn, ProjectP2PGateway } from './p2p-gateway.ts'
 import { ProjectPresenceTracker } from './presence.ts'
 import type { ReconcileWakeEvent } from './reconciler.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
@@ -55,6 +57,13 @@ import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { mutateProjectThreadById } from './thread-status.ts'
 import {
+  createSerializedP2PWakeDeliverer,
+  observeV3HarnessSnapshot,
+  type PrevTerminalStateEntry,
+  ProjectRoutineWakeCoordinator,
+  startPersistedProjectMcpServer,
+} from './v3-harness-extensions.ts'
+import {
   appendAndEmitHumanProjectMessage,
   buildProjectChannelNotification,
   buildV3McpRuntimePorts,
@@ -64,7 +73,6 @@ import {
   forwardRemoteReconcileWakes,
   notifyPhysicalThreadBlocked,
   type ProjectChannelNotificationInput,
-  startPersistedProjectMcpServer,
   toProjectSubscriptionSummary,
   toQuotedSnapshot,
 } from './v3-harness-helpers.ts'
@@ -78,6 +86,8 @@ import {
 export type ProjectV3HarnessDeps = ProjectHarnessCallbacks & {
   store: ProjectStore
   memoryService: ProjectMemoryService
+  libraryService?: ProjectLibraryService
+  getP2PGateway?: () => ProjectP2PGateway | undefined
   rpcAuth: ProjectRpcAuthService
   herdr: ProjectRuntimeHerdrHost
   sleepPolicy: ProjectSleepPolicy
@@ -103,8 +113,10 @@ export class ProjectV3Harness {
   readonly eventWatcher: ProjectEventWatcher
   readonly wakeScheduler: ProjectWakeScheduler
   readonly mcpSessionProvider: ProjectMcpSessionProvider
+  readonly deliverP2PToMain: P2PWakeDeliveryFn
 
   private readonly deps: ProjectV3HarnessDeps
+  private readonly routineCoordinator: ProjectRoutineWakeCoordinator
   private readonly activeChannelViews = new Set<string>()
   private readonly autoLaunchingMainSlugs = new Set<string>()
   private readonly stalledThreads = new Map<
@@ -113,12 +125,7 @@ export class ProjectV3Harness {
   >()
   private readonly prevTermStateByAddr = new Map<
     string,
-    {
-      state: string
-      turn: number
-      slug: string
-      target: ProjectWakeTarget | null
-    }
+    PrevTerminalStateEntry
   >()
   private mcpServer: ProjectMcpServerHandle | null = null
   private mcpPorts: ProjectMcpRuntimePorts | null = null
@@ -188,6 +195,20 @@ export class ProjectV3Harness {
       now: deps.now,
     })
 
+    this.routineCoordinator = new ProjectRoutineWakeCoordinator({
+      wakeScheduler: this.wakeScheduler,
+      idGenerator: deps.idGenerator,
+      now: deps.now,
+    })
+
+    this.deliverP2PToMain = createSerializedP2PWakeDeliverer({
+      store: deps.store,
+      herdr: deps.herdr,
+      sleepPolicy: deps.sleepPolicy,
+      wakeScheduler: this.wakeScheduler,
+      now: deps.now,
+    })
+
     this.mcpSessionProvider = async (ctx) => {
       const url =
         ctx.machine === null
@@ -223,6 +244,11 @@ export class ProjectV3Harness {
       store: this.deps.store,
       channelStore: this.channelStore,
       memoryService: this.deps.memoryService,
+      libraryService: this.deps.libraryService,
+      getP2PGateway: this.deps.getP2PGateway,
+      machineExec: this.deps.herdr.client.machineExec
+        ? (opts) => this.deps.herdr.client.machineExec!(opts)
+        : undefined,
       eventWatcher: this.eventWatcher,
       presence: this.presence,
       wakeScheduler: this.wakeScheduler,
@@ -232,7 +258,10 @@ export class ProjectV3Harness {
       resolveThread: this.deps.resolveThread,
       deliverInitialThreadRelay: (input) =>
         this.deliverInitialThreadRelay(input),
-      isFocusedViewingChannel: (slug) => this.isFocusedViewingChannel(slug),
+      onRoutineMessagePosted: (claims, message) =>
+        this.routineCoordinator.observeMessagePosted(claims, message),
+      onRoutineTurnClosed: (event) =>
+        this.routineCoordinator.observeTurnClosed(event),
       emitNotification: (project, input) =>
         this.emitChannelNotification(project, input),
       emit: this.deps.emit,
@@ -298,6 +327,7 @@ export class ProjectV3Harness {
   }
 
   async dispose(): Promise<void> {
+    this.routineCoordinator.dispose()
     this.wakeScheduler.dispose()
     this.eventWatcher.dispose()
     const srv = this.mcpServer
@@ -313,27 +343,25 @@ export class ProjectV3Harness {
     threadId: string,
     terminal: HerdrTerminal,
   ): boolean {
-    const key = `${slug}:${threadId}`
-    const stalled = this.stalledThreads.get(key)
+    const stalled = this.stalledThreads.get(`${slug}:${threadId}`)
     if (!stalled) return false
-    if (
-      terminal.state !== 'live' ||
-      terminal.status?.state === 'working' ||
-      terminal.address !== stalled.terminalAddress ||
-      terminal.turn > stalled.turn
-    ) {
-      this.stalledThreads.delete(key)
-      return false
-    }
-    return true
+    return (
+      terminal.state === 'live' &&
+      terminal.address === stalled.terminalAddress &&
+      terminal.turn <= stalled.turn
+    )
   }
 
-  private isFocusedViewingChannel(slug: string): boolean {
+  isFocusedViewingChannel(slug: string): boolean {
     if (!this.activeChannelViews.has(slug)) return false
     return this.deps.herdr.isMainWindowFocused
       ? this.deps.herdr.isMainWindowFocused()
       : true
   }
+
+  dispatchRoutineWake: ProjectRoutineWakeCoordinator['dispatchRoutineWake'] = (
+    params,
+  ) => this.routineCoordinator.dispatchRoutineWake(params)
 
   private emitChannelNotification(
     project: ProjectRecord,
@@ -399,14 +427,15 @@ export class ProjectV3Harness {
     launched: LaunchWorkerThreadResult
   }): Promise<void> {
     const quoteMessageId =
-      info.item.quoteMessageId?.trim() || info.proposal.quoteMessageId?.trim()
-    if (!quoteMessageId) return
+      info.item.quoteMessageId?.trim() ||
+      info.proposal.quoteMessageId?.trim() ||
+      undefined
     await this.deliverInitialThreadRelay({
       projectSlug: info.projectSlug,
       threadId: info.launched.thread.id,
       coordinatorThreadId: info.proposal.createdByThreadId,
       prompt: info.item.prompt?.trim() || info.item.title,
-      quoteMessageId,
+      ...(quoteMessageId ? { quoteMessageId } : {}),
     })
   }
 
@@ -423,17 +452,25 @@ export class ProjectV3Harness {
     })
   }
 
-  private async deliverWake(packet: ProjectWakePacket): Promise<void> {
-    if (this.deps.isDisposed()) return
-    await deliverProjectWakePacket({
+  private async deliverWake(
+    packet: ProjectWakePacket,
+  ): Promise<{ terminalAddress: string } | undefined> {
+    if (this.deps.isDisposed()) return undefined
+    return await deliverProjectWakePacket({
       packet,
       herdr: this.deps.herdr,
       store: this.deps.store,
       sleepPolicy: this.deps.sleepPolicy,
-      launchMainAuto: async (slug) => {
+      launchMainAuto: async (
+        slug: string,
+        engineOverride?: Partial<ProjectEngineTarget>,
+      ) => {
         this.autoLaunchingMainSlugs.add(slug)
         try {
-          return await this.deps.launchMain(slug)
+          return await this.deps.launchMain(
+            slug,
+            engineOverride ? { engineOverride } : undefined,
+          )
         } finally {
           this.autoLaunchingMainSlugs.delete(slug)
         }
@@ -523,100 +560,18 @@ export class ProjectV3Harness {
 
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (this.deps.isDisposed()) return
-    if (snapshot.connection !== 'connected') {
-      this.prevTermStateByAddr.clear()
-      return
-    }
-    const seen = new Set<string>()
-    for (const term of snapshot.terminals) {
-      const slug = term.labels[PROJECT_LABEL_KEY]?.trim()
-      const role = term.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
-      if (!slug || (role !== 'main' && role !== 'thread')) continue
-      seen.add(term.address)
-      const threadId = term.labels[PROJECT_THREAD_LABEL_KEY]?.trim()
-      const target: ProjectWakeTarget | null =
-        role === 'main'
-          ? { role: 'coordinator' }
-          : threadId
-            ? { role: 'thread', threadId }
-            : null
-      const curState =
-        term.state === 'live' ? (term.status?.state ?? '') : 'finished'
-      const prev = this.prevTermStateByAddr.get(term.address)
-      this.prevTermStateByAddr.set(term.address, {
-        state: curState,
-        turn: term.turn,
-        slug,
-        target,
-      })
-      if (term.state !== 'live') {
-        if (
-          target &&
-          (prev === undefined || prev.state !== 'finished') &&
-          !this.deps.sleepPolicy.isTerminalSleeping(term.address) &&
-          !snapshot.sleeping?.[term.address]
-        ) {
-          const inFlight = this.wakeScheduler.getInFlightWake(slug, target)
-          if (inFlight && !inFlight.turnClosed) {
-            void this.handleSessionExited(slug, target, term).catch((err) =>
-              this.deps.reportBackgroundError(err),
-            )
-          }
-        }
-        continue
-      }
-
-      if (role === 'thread' && threadId && curState === 'working') {
-        this.stalledThreads.delete(`${slug}:${threadId}`)
-      }
-
-      const becameIdle =
-        prev !== undefined &&
-        (curState === 'done' || curState === 'idle') &&
-        (prev.state === 'working' || term.turn > prev.turn)
-      if (becameIdle && target) {
-        const inFlight = this.wakeScheduler.getInFlightWake(slug, target)
-        if (inFlight && !inFlight.turnClosed) {
-          void this.wakeScheduler
-            .onSessionIdle(slug, target)
-            .catch((err) => this.deps.reportBackgroundError(err))
-        }
-      }
-
-      if (
-        role === 'thread' &&
-        threadId &&
-        curState === 'blocked' &&
-        prev?.state !== 'blocked'
-      ) {
-        void this.handlePhysicalThreadBlocked(slug, threadId, term).catch(
-          (err) => this.deps.reportBackgroundError(err),
-        )
-      }
-    }
-    for (const [addr, prev] of [...this.prevTermStateByAddr.entries()]) {
-      if (seen.has(addr)) continue
-      this.prevTermStateByAddr.delete(addr)
-      if (
-        prev.state !== 'finished' &&
-        prev.target &&
-        !this.deps.sleepPolicy.isTerminalSleeping(addr) &&
-        !snapshot.sleeping?.[addr]
-      ) {
-        const inFlight = this.wakeScheduler.getInFlightWake(
-          prev.slug,
-          prev.target,
-        )
-        if (inFlight && !inFlight.turnClosed) {
-          void this.handleSessionExited(prev.slug, prev.target, {
-            address: addr,
-            exit_code: null,
-            signal: null,
-            reason: 'terminal_removed',
-          }).catch((err) => this.deps.reportBackgroundError(err))
-        }
-      }
-    }
+    observeV3HarnessSnapshot({
+      snapshot,
+      prevTermStateByAddr: this.prevTermStateByAddr,
+      stalledThreads: this.stalledThreads,
+      sleepPolicy: this.deps.sleepPolicy,
+      wakeScheduler: this.wakeScheduler,
+      onSessionExited: (slug, target, term) =>
+        this.handleSessionExited(slug, target, term),
+      onPhysicalThreadBlocked: (slug, threadId, term) =>
+        this.handlePhysicalThreadBlocked(slug, threadId, term),
+      reportBackgroundError: this.deps.reportBackgroundError,
+    })
   }
 
   async handleRoutineNonSilentRun(
@@ -625,6 +580,10 @@ export class ProjectV3Harness {
     record: ProjectRoutineRunRecord,
   ): Promise<void> {
     if (this.deps.isDisposed() || project.archived) return
+    const alreadyPosted = this.routineCoordinator.consumeAlreadyPostedToChannel(
+      routine.id,
+    )
+    if (alreadyPosted && record.status === 'ok') return
     const body = record.error?.trim() || record.output?.trim()
     if (!body) return
     this.emitChannelNotification(project, {

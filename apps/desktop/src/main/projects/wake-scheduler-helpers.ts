@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   ProjectAttachedOutput,
+  ProjectEngineTarget,
   ProjectMessage,
 } from '../../shared/projects.ts'
 import {
@@ -88,6 +89,13 @@ export type QueuedWakeItem = {
   details?: Record<string, unknown>
   absorbedHeldSinceMs?: number | null
   absorbedHeldUpdateCount?: number
+  routineRunId?: string
+  engineOverride?: Partial<ProjectEngineTarget>
+  beforeDeliver?: () => Promise<boolean>
+  onBeforeSend?: (terminalAddress: string) => void
+  onSendFailed?: () => void
+  onDispatched?: (info: { wakeId: string; terminalAddress?: string }) => void
+  onDeliveryError?: (error: Error) => void
 }
 
 export type ProjectWakePacket = {
@@ -121,7 +129,9 @@ export type SessionIdleGuardResult =
 
 export type ProjectWakeSchedulerOptions = {
   presenceTracker?: ProjectPresenceTracker
-  deliverWake: (packet: ProjectWakePacket) => Promise<void> | void
+  deliverWake: (
+    packet: ProjectWakePacket,
+  ) => Promise<{ terminalAddress?: string } | undefined> | Promise<void> | void
   onUnrecoverableTurnFailure?: (
     failure: UnrecoverableTurnFailure,
   ) => Promise<void> | void
@@ -211,6 +221,43 @@ export function createInitialHoldState(heldSince: number): ProjectHoldState {
     returningCheckInFlight: false,
     timers: {},
   }
+}
+
+function buildActiveWakeState(
+  wakeId: string,
+  reason: ProjectWakeReason,
+  sentAt: number,
+  items: QueuedWakeItem[],
+): ActiveWakeState {
+  return {
+    wakeId,
+    reason,
+    sentAt,
+    turnClosed: false,
+    nudgeCount: 0,
+    nudging: false,
+    items,
+  }
+}
+
+export async function filterDeliverableWakeItems(
+  rawItems: readonly QueuedWakeItem[],
+): Promise<QueuedWakeItem[]> {
+  const items: QueuedWakeItem[] = []
+  for (const candidate of rawItems) {
+    if (!candidate.beforeDeliver) {
+      items.push(candidate)
+      continue
+    }
+    try {
+      if (await candidate.beforeDeliver()) items.push(candidate)
+    } catch (cause) {
+      candidate.onDeliveryError?.(
+        cause instanceof Error ? cause : new Error(String(cause)),
+      )
+    }
+  }
+  return items
 }
 
 export function createSessionSlot(
@@ -364,8 +411,10 @@ export function resolveWakeSchedulerConfig(
 const WAKE_REASON_PRIORITY: Readonly<Record<ProjectWakeReason, number>> = {
   turn_unclosed_nudge: 100,
   user_message: 90,
+  p2p_message: 85,
   relay: 80,
   event: 75,
+  routine: 72,
   thread_message: 70,
   catch_up_wake: 40,
   quiet_wake: 30,
@@ -498,7 +547,7 @@ function followUpPromptLine(reason: ProjectWakeReason): string | null {
   }
 }
 
-export function buildWakePacket(input: {
+function buildWakePacket(input: {
   wakeId: string
   projectSlug: string
   target: ProjectWakeTarget
@@ -555,5 +604,92 @@ export function buildWakePacket(input: {
     ...(input.heldUpdateCount !== undefined
       ? { heldUpdateCount: input.heldUpdateCount }
       : {}),
+  }
+}
+
+export function buildWakeTurnState(params: {
+  slot: SessionWakeSlot
+  items: QueuedWakeItem[]
+  reason: ProjectWakeReason
+  nowMs: number
+  presence: ProjectPresenceSnapshot
+  hold: ProjectHoldState | undefined
+  wakeId: string
+}): { active: ActiveWakeState; packet: ProjectWakePacket } {
+  const absorbed = params.items.find((it) => it.absorbedHeldSinceMs != null)
+  const active = buildActiveWakeState(
+    params.wakeId,
+    params.reason,
+    params.nowMs,
+    params.items,
+  )
+  const packet = buildWakePacket({
+    wakeId: params.wakeId,
+    projectSlug: params.slot.projectSlug,
+    target: params.slot.target,
+    reason: params.reason,
+    nowMs: params.nowMs,
+    presence: params.presence,
+    items: params.items,
+    heldSinceMs:
+      absorbed?.absorbedHeldSinceMs ?? params.hold?.heldSince ?? null,
+    heldUpdateCount:
+      absorbed?.absorbedHeldUpdateCount ?? params.hold?.heldUpdateCount,
+  })
+  return { active, packet }
+}
+
+export function buildUnclosedTurnNudgePacket(params: {
+  projectSlug: string
+  target: ProjectWakeTarget
+  active: ActiveWakeState
+  nowMs: number
+  presence: ProjectPresenceSnapshot
+  hold: ProjectHoldState | undefined
+  attempt: number
+  maxNudges: number
+}): ProjectWakePacket {
+  return buildWakePacket({
+    wakeId: params.active.wakeId,
+    projectSlug: params.projectSlug,
+    target: params.target,
+    reason: 'turn_unclosed_nudge',
+    nowMs: params.nowMs,
+    presence: params.presence,
+    items: params.active.items,
+    heldSinceMs: params.hold?.heldSince ?? null,
+    heldUpdateCount: params.hold?.heldUpdateCount,
+    nudgeAttempt: params.attempt,
+    maxNudges: params.maxNudges,
+  })
+}
+
+export function buildEventWakeItem(
+  input: EnqueueEventWakeInput,
+  nowMs: number,
+): QueuedWakeItem {
+  return {
+    reason: 'event',
+    timestamp: input.timestamp ?? nowMs,
+    threadId: input.threadId,
+    eventKind: input.eventKind,
+    content: input.summary,
+    ...(input.details ? { details: input.details } : {}),
+  }
+}
+
+export function buildUnrecoverableTurnFailure(
+  projectSlug: string,
+  target: ProjectWakeTarget,
+  active: ActiveWakeState,
+  failedAt: number,
+): UnrecoverableTurnFailure {
+  return {
+    projectSlug,
+    target,
+    wakeId: active.wakeId,
+    reason: active.reason,
+    nudgeCount: active.nudgeCount,
+    failedAt,
   }
 }

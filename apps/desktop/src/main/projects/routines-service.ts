@@ -1,13 +1,13 @@
 /**
  * Standard 5-field Cron scheduler, GitHub Webhook trigger matcher, and
- * `(no output)` silent-sentinel gate for Vela Projects v2 Routines.
+ * quiet-completion (`no_reply_needed` / empty / `(no output)`) gate for
+ * Vela Projects v3 Routines.
  *
  * - Pure JS 5-field cron (`minute hour day-of-month month day-of-week`) with
  *   optional IANA timezone support and minute-slot deduplication.
  * - `unref()`ed scheduler timer with clean `dispose()` (`leaks=0`).
- * - Recognizes `(no output)` / empty-sentinel routine responses, marks run
- *   records `silent: true`, and suppresses BOTH Main wakeups and user
- *   notifications.
+ * - Recognizes empty `no_reply_needed` completions and legacy `(no output)`
+ *   sentinels, marks run records `silent: true`, and suppresses notifications.
  */
 
 import { randomUUID } from 'node:crypto'

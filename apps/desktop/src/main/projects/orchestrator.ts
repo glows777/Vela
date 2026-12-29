@@ -1,10 +1,9 @@
 /**
- * ProjectRuntime orchestration state machine (Wave 3.5 Slice C2):
+ * ProjectRuntime thread lifecycle & approval orchestrator (Projects v3):
  *
  * - Dual-mode launch: `proposeThreads` / `startProposedThread` / `dismissProposedThread` /
- *   parallel `startAllProposedThreads` + immediate `spawnThread` + `resolveThread`
- * - Delegates all-state Main wake-ups (`waiting_human`, `completed`, `failed`, routines)
- *   with Head 1/3 + Tail 2/3 truncation & 8s batching to `ProjectWakeBatcher`
+ *   parallel `startAllProposedThreads` + immediate `spawnThread` + `resolveThread` / `reopenThread`
+ * - Routes started proposed threads into `ProjectV3Harness` (`ChannelStore` + `WakeScheduler`)
  * - Delegates unified `Ask 409` optimistic-locked approvals to `ProjectApprovalLockManager`
  */
 
@@ -695,7 +694,9 @@ export class ProjectOrchestrator {
         ? { baseRef: overrides.baseRef ?? item.baseRef }
         : {}),
       ...(engineOverride ? { engineOverride } : {}),
-      ...(item.prompt && !rootMessageId ? { initialPrompt: item.prompt } : {}),
+      ...(item.prompt && !rootMessageId && !this.onProposedThreadStarted
+        ? { initialPrompt: item.prompt }
+        : {}),
       ...(overrides.runSetupScript !== undefined
         ? { runSetupScript: overrides.runSetupScript }
         : {}),

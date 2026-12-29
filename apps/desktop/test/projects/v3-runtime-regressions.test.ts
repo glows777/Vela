@@ -1052,5 +1052,8 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
         ),
       'Coordinator woken by remote SSH worker completion',
     )
+    const remoteWakeText = harness.sent.at(-1)!.text
+    expect(remoteWakeText).toContain('read_thread_messages')
+    expect(remoteWakeText).not.toMatch(/read_thread(?!_messages)/)
   })
 })

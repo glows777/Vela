@@ -1,15 +1,15 @@
 /**
- * Zod v4 Control Plane RPC contract for Vela Projects v2 (`scope: 'projects'`).
+ * Zod v4 Control Plane RPC contract for Vela Projects v3 (`scope: 'projects'`).
  *
  * Mounted once onto `HostServiceRouter` to drive:
- * - Local `~/.vela/projects.sock` (0600) for `vela project` CLI (D1)
+ * - Local `~/.vela/projects.sock` (0600) for local control-plane RPC
  * - Remote scoped Bearer Token `POST /v1/projects/rpc` on Host Bridge
  * - Mobile Bridge WebSocket (`scope: 'projects'`, paired device Bearer token)
- *   + generated Swift `ProjectsProtocol.generated.swift` (F2)
- * - Local Electron IPC (`local-electron-only`) for Desktop UI (E1-E3)
+ *   + generated Swift `ProjectsProtocol.generated.swift`
+ * - Local Electron IPC (`local-electron-only`) for Desktop UI
  *
  * Exposure policy:
- * - `ALL_CALLERS`: mobile-safe methods also callable by scoped CLI / Main / Thread tokens
+ * - `ALL_CALLERS`: mobile-safe methods also callable by scoped project tokens
  *   (with `ProjectRpcAuthService` enforcing role/project ACL on `project-token` and
  *   `assertBridgeAllowedProjectsRequest` blocking host-path `library` mutations on `bridge`).
  * - `LOCAL_AND_BRIDGE`: paired human controller operations (project CRUD, launching Main,

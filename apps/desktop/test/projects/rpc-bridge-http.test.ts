@@ -313,6 +313,27 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
       { caller: 'local-electron-only' },
     )
 
+    // Close proj-b's Coordinator turn after the approved `notify` wake so the
+    // serialized v3 Coordinator wake queue dispatches the next `ask` immediately.
+    const closeNotifyTurn = await fetch(`${bridge.baseUrl}/v1/projects/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${tokB}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'tools/call',
+        params: {
+          name: 'no_reply_needed',
+          arguments: { reason: 'nothing_to_add' },
+        },
+      }),
+    })
+    expect(closeNotifyTurn.status).toBe(200)
+
     const sentBeforeAsk = harness.sentMessages.length
     const askReqPromise = postHttpRpc(
       bridge.baseUrl,

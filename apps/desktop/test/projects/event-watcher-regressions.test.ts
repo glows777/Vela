@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -393,5 +393,60 @@ describe('ProjectEventWatcher Codex P2 regressions', () => {
       globalThis.clearInterval = origClearInterval
       console.error = origConsoleError
     }
+  })
+
+  test('start() isolates a corrupt subscriptions.json per project via onError without aborting healthy project startup', async () => {
+    const agentDir = createTempAgentDir()
+    mkdirSync(join(agentDir, 'projects', 'corrupt-proj'), { recursive: true })
+    mkdirSync(join(agentDir, 'projects', 'healthy-proj'), { recursive: true })
+    // Corrupt / schema-mismatched subscriptions.json in one project
+    writeFileSync(
+      join(agentDir, 'projects', 'corrupt-proj', 'subscriptions.json'),
+      '{not-valid-json',
+      'utf8',
+    )
+
+    // Seed a valid subscription in the healthy project first
+    const seedWatcher = new ProjectEventWatcher({
+      root: { agentDir },
+      dnsLookup: publicDns,
+      fetchFn: (async () =>
+        new Response('v1', { status: 200 })) as typeof fetch,
+    })
+    activeWatchers.push(seedWatcher)
+    const { subscription: healthySub } = await seedWatcher.watchUrl({
+      projectSlug: 'healthy-proj',
+      threadId: 'thr_ok',
+      url: 'https://public.example/healthy-feed',
+    })
+    seedWatcher.dispose()
+
+    // Restart a fresh watcher: corrupt-proj fails into onError, healthy-proj still restores cleanly!
+    const reportedErrors: Array<{ projectSlug?: string; message: string }> = []
+    const restarted = new ProjectEventWatcher({
+      root: { agentDir },
+      dnsLookup: publicDns,
+      fetchFn: (async () =>
+        new Response('v2', { status: 200 })) as typeof fetch,
+      onError: (err, ctx) => {
+        reportedErrors.push({
+          projectSlug: ctx?.projectSlug,
+          message: err.message,
+        })
+      },
+    })
+    activeWatchers.push(restarted)
+
+    await restarted.start()
+
+    expect(reportedErrors).toHaveLength(1)
+    expect(reportedErrors[0]!.projectSlug).toBe('corrupt-proj')
+    const restored = await restarted.listSubscriptions('healthy-proj')
+    expect(restored.map((s) => s.id)).toEqual([healthySub.id])
+    const change = await restarted.pollSubscriptionNow(
+      'healthy-proj',
+      healthySub.id,
+    )
+    expect(change?.kind).toBe('url_changed')
   })
 })

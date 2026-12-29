@@ -339,6 +339,15 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
     expect((await askAB).reply).toBe('B relays: C says green')
     expect(sentMessages).toHaveLength(2)
 
+    // Close B and C's prior chained-ask turns before launching concurrent fan-out.
+    for (const slug of ['proj-b', 'proj-c']) {
+      await runtime.wakeScheduler.recordToolTurnClose(
+        slug,
+        { role: 'coordinator' },
+        { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+      )
+    }
+
     let releaseSend!: () => void
     const sendBlocked = new Promise<void>((r) => {
       releaseSend = r
@@ -382,12 +391,12 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
         }),
       ).rejects.toMatchObject({ code: 'loop_detected', statusCode: 400 })
 
-      // In-flight cycle check: wait deterministically until A -> B enters send()
-      // (holding the reservation) before asserting B -> A rejects immediately.
+      // In-flight cycle check on a free target (`proj-e` is not held by `p1`..`p3` single-flight):
+      // wait deterministically until A -> E enters send() before asserting E -> A rejects immediately.
       const beforeCycle = getSendEnteredCount()
       const c1 = runtime.sendP2PMessage({
         fromProjectSlug: 'proj-a',
-        toProjectSlug: 'proj-b',
+        toProjectSlug: 'proj-e',
         correlationId: 'race-cycle',
         body: 'cycle 1',
       })
@@ -396,7 +405,7 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
 
       await expect(
         runtime.sendP2PMessage({
-          fromProjectSlug: 'proj-b',
+          fromProjectSlug: 'proj-e',
           toProjectSlug: 'proj-a',
           correlationId: 'race-cycle',
           body: 'cycle bounce',

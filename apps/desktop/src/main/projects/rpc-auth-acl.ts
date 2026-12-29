@@ -1,6 +1,6 @@
 /**
- * Stateless fail-closed Role & Project ACL enforcer for Vela Projects v2
- * scoped Bearer tokens (`project-token` caller).
+ * Stateless fail-closed Role & Project ACL enforcer for Vela Projects v3
+ * scoped Bearer tokens (`project-token` RPC & `vela-project-mcp` callers).
  */
 
 import { posix } from 'node:path'
@@ -441,6 +441,29 @@ export async function authorizeProjectMcpToolCall(
         )
       }
     }
+    return
+  }
+
+  if (toolName === 'register_artifact') {
+    if (args.source_path !== undefined || args.sourcePath !== undefined) {
+      throw new ProjectRpcAuthError(
+        403,
+        'Scoped project tokens cannot pass host sourcePath on register_artifact; send inline content instead.',
+      )
+    }
+    return
+  }
+
+  if (
+    toolName === 'message_notify' ||
+    toolName === 'message_ask' ||
+    toolName === 'message_reply'
+  ) {
+    assertOwnProjectSlug(
+      claims,
+      args.from_project_slug ?? args.fromProjectSlug,
+      'sender project',
+    )
     return
   }
 

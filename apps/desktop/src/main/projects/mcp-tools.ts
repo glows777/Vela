@@ -1,16 +1,20 @@
 /**
  * Canonical Zod input schemas, MCP `tools/list` JSON Schemas, and role-based
- * allowlists for all 18 `vela-project-mcp` (Hearthbot) tools (Projects v3).
+ * allowlists for all 25 `vela-project-mcp` (Hearthbot) tools (Projects v3).
  */
 
 import { basename, dirname } from 'node:path'
 import { z } from 'zod'
-import type {
-  ProjectAttachedOutput,
-  ProjectEngineId,
-  ProjectMessage,
-  ProjectRepo,
-  ProjectRole,
+import {
+  LIBRARY_MAX_READ_CHUNK_BYTES,
+  LIBRARY_MIN_READ_CHUNK_BYTES,
+  P2P_MAX_BODY_CHARS,
+  P2P_MAX_HOPS,
+  type ProjectAttachedOutput,
+  type ProjectEngineId,
+  type ProjectMessage,
+  type ProjectRepo,
+  type ProjectRole,
 } from '../../shared/projects.ts'
 import {
   PRIVATE_FILE_MODE,
@@ -88,6 +92,7 @@ export type McpProposeThreadsRequest = {
 export type McpResolveThreadRequest = {
   projectSlug: string
   threadId: string
+  resolvedByThreadId?: string
   summary?: string
 }
 
@@ -138,6 +143,7 @@ const PROPOSAL_ITEM_SCHEMA = z
   .strict()
 
 export const MCP_TOOL_SCHEMAS = {
+  get_project_info: z.object({}).strict(),
   post_message: z
     .object({
       target: z.string().trim().min(1).max(128).optional(),
@@ -269,6 +275,64 @@ export const MCP_TOOL_SCHEMAS = {
       if_version: z.string().trim().min(1).max(64),
     })
     .strict(),
+  library_list: z
+    .object({
+      type: z
+        .enum(['all', 'folders', 'markdown', 'json', 'code', 'image', 'other'])
+        .optional(),
+      sort_by: z.enum(['name', 'modifiedAt', 'size']).optional(),
+      sort_dir: z.enum(['asc', 'desc']).optional(),
+      include_linked_contents: z.boolean().optional(),
+      max_depth: z.number().int().min(1).max(20).optional(),
+    })
+    .strict(),
+  library_read: z
+    .object({
+      path: z.string().trim().min(1).max(1024),
+      offset: z.number().int().min(0).optional(),
+      max_bytes: z
+        .number()
+        .int()
+        .min(LIBRARY_MIN_READ_CHUNK_BYTES)
+        .max(LIBRARY_MAX_READ_CHUNK_BYTES)
+        .optional(),
+      linked_folder_id: z.string().trim().min(1).max(128).optional(),
+    })
+    .strict(),
+  register_artifact: z
+    .object({
+      relative_path: z.string().trim().min(1).max(512),
+      content: z
+        .string()
+        .max(4 * 1024 * 1024)
+        .optional(),
+      description: z.string().trim().min(1).max(2000).optional(),
+      overwrite: z.boolean().optional(),
+    })
+    .strict(),
+  message_notify: z
+    .object({
+      to_project_slug: z.string().trim().min(1).max(128),
+      body: z.string().trim().min(1).max(P2P_MAX_BODY_CHARS),
+      correlation_id: z.string().trim().min(1).max(128).optional(),
+      hop: z.number().int().min(1).max(P2P_MAX_HOPS).optional(),
+    })
+    .strict(),
+  message_ask: z
+    .object({
+      to_project_slug: z.string().trim().min(1).max(128),
+      body: z.string().trim().min(1).max(P2P_MAX_BODY_CHARS),
+      correlation_id: z.string().trim().min(1).max(128).optional(),
+      hop: z.number().int().min(1).max(P2P_MAX_HOPS).optional(),
+      timeout_ms: z.number().int().min(50).max(600_000).optional(),
+    })
+    .strict(),
+  message_reply: z
+    .object({
+      correlation_id: z.string().trim().min(1).max(128),
+      body: z.string().trim().min(1).max(P2P_MAX_BODY_CHARS),
+    })
+    .strict(),
 } as const satisfies Record<VelaProjectToolName, z.ZodType>
 
 const COORDINATOR_ONLY_MCP_TOOLS: ReadonlySet<VelaProjectToolName> =
@@ -276,6 +340,9 @@ const COORDINATOR_ONLY_MCP_TOOLS: ReadonlySet<VelaProjectToolName> =
     'create_thread',
     'propose_threads',
     'resolve_thread',
+    'message_notify',
+    'message_ask',
+    'message_reply',
   ])
 
 const THREAD_ONLY_MCP_TOOLS: ReadonlySet<VelaProjectToolName> =

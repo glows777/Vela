@@ -175,6 +175,7 @@ export function createProjectRuntimeSubsystems(
 
   let v3!: ProjectV3Harness
   let orchestrator!: ProjectOrchestrator
+  let p2pGateway!: ProjectP2PGateway
 
   const mcpSessionProvider: ProjectLauncher['mcpSessionProvider'] = (ctx) =>
     v3.mcpSessionProvider(ctx)
@@ -248,6 +249,8 @@ export function createProjectRuntimeSubsystems(
   v3 = new ProjectV3Harness({
     store,
     memoryService,
+    libraryService,
+    getP2PGateway: () => p2pGateway,
     rpcAuth,
     herdr,
     sleepPolicy,
@@ -312,11 +315,12 @@ export function createProjectRuntimeSubsystems(
     onError: reportBackgroundError,
   })
 
-  const p2pGateway = new ProjectP2PGateway({
+  p2pGateway = new ProjectP2PGateway({
     store,
     herdrClient: herdr.client,
     sleepPolicy,
     launchMain,
+    deliverViaWake: v3.deliverP2PToMain,
     ...options.p2pOptions,
     idGenerator,
     now,

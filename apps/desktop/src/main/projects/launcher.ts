@@ -1,14 +1,14 @@
 /**
  * Isolated Main Coordinator & Worker Thread launcher and `Move to Project…`
- * standalone terminal adoption for Vela Projects v2.
+ * standalone terminal adoption for Vela Projects v3.
  *
- * - Main Coordinator runs with `cwd = ~/.vela/projects/<slug>/` (physical separation
- *   from code repos) and mounts same-machine repos + live linked folders via verified
- *   `--add-dir` (`claude`, `codex`, `agy`), or returns `bootstrapContext` paths (`pi`,
- *   `vela`, and remote repos) to preserve Prompt Cache prefix stability.
+ * - Main Coordinator runs with `cwd = ~/.vela/projects/<slug>/workspace/` (OS/FS
+ *   isolation from `memory/` and project internals) and mounts same-machine repos,
+ *   live linked folders, and `library/` via `--add-dir` (`claude`, `codex`, `agy`).
  * - Worker Threads create isolated local or remote SSH worktrees via `GitWorktreeService`,
- *   run with `cwd = <worktreePath>`, mount `~/.vela/projects/<slug>` via `--add-dir` when
- *   local & supported, and persist reference-only `ProjectThreadRef`s into `threads.json`.
+ *   run with `cwd = <worktreePath>`, mount only `library/` when local & supported,
+ *   inject zero-pollution per-session `vela-project-mcp` bundles across all 5 engines
+ *   (local loopback or remote SSH `/v1/projects/mcp`), and persist `ProjectThreadRef`s.
  * - All project launches run headless (`background: true`, `keep: true`), bypassing
  *   `Herdr.app` and suppressing auto `herdr.space`.
  */
@@ -336,7 +336,7 @@ export class ProjectLauncher {
   private async disposeBundleQuietly(
     bundle: MaterializedProjectSessionBundle | null,
   ): Promise<void> {
-    if (!bundle) return
+    if (!bundle || bundle.remote) return
     await disposeProjectSessionBundle(
       this.store.root.agentDir,
       bundle.sessionId,
@@ -380,6 +380,9 @@ export class ProjectLauncher {
         }),
       explicitMcpSession: input.explicitMcpSession,
       mcpSessionProvider: this.mcpSessionProvider,
+      machineExec: this.herdrClient.machineExec
+        ? (opts) => this.herdrClient.machineExec!(opts)
+        : undefined,
       now: this.now,
     })
   }

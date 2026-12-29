@@ -53,6 +53,7 @@ import {
   collectHerdrLocalRoots,
   createDesktopProjectsWiring,
   type DesktopProjectsWiring,
+  shouldPresentProjectHudAlert,
 } from './desktop-wiring.ts'
 import type { ProjectRuntime } from './runtime.ts'
 
@@ -140,7 +141,12 @@ function setupProjectsIpc(options: {
     if (
       event.type === 'project_notification' &&
       options.presentAlert &&
-      options.isNotificationsDisabled?.() !== true
+      shouldPresentProjectHudAlert({
+        notification: event.notification,
+        notificationsDisabled: options.isNotificationsDisabled?.() === true,
+        isFocusedViewingChannel: (slug) =>
+          wiring.runtime.isFocusedViewingChannel(slug),
+      })
     ) {
       const hudInput = buildProjectHudAlertInput(event.notification, {
         locale: options.getLocale?.(),

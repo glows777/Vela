@@ -480,7 +480,7 @@ async function reconcileSingleProject(ctx: {
       if (idx < 0) return { result: null }
       const cur = current[idx]!
       const derived =
-        cur.status === 'waiting_human' &&
+        cur.status !== 'done' &&
         options.isThreadTurnStalled?.(project.slug, cur.id, activeTerminal)
           ? { status: 'waiting_human' as const, wakeKind: null }
           : deriveProjectThreadStatus(activeTerminal, cur.status, {

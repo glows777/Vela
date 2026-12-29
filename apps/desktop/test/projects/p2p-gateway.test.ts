@@ -336,6 +336,13 @@ describe('Cross-Project P2P Gateway (Slice C3)', () => {
     expect(denyRes.delivery?.status).toBe('denied')
     expect(harness.sentMessages).toHaveLength(1)
 
+    // Simulate Coordinator closing the first P2P turn before approving the next serialized wake.
+    await runtime.wakeScheduler.recordToolTurnClose(
+      'proj-b',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+    )
+
     // 5. Third A -> B message resolved with Always allow persists canonical undirected grant
     //    so BOTH A -> B and B -> A deliver immediately without prompting.
     const third = await runtime.sendP2PMessage({
@@ -353,6 +360,12 @@ describe('Cross-Project P2P Gateway (Slice C3)', () => {
     expect(alwaysRes.grant?.key).toBe('proj-a:proj-b')
     expect(alwaysRes.delivery?.status).toBe('delivered')
     expect(harness.sentMessages).toHaveLength(2)
+
+    await runtime.wakeScheduler.recordToolTurnClose(
+      'proj-b',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+    )
 
     // Immediate A -> B (no prompt)
     const directAB = await runtime.sendP2PMessage({

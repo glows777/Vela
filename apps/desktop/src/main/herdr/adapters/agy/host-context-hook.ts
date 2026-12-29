@@ -49,7 +49,7 @@ import {
 import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
 export const AGY_HOST_CONTEXT_PLUGIN_NAME = 'vela-desktop-host'
-export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.5.0'
+export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.5.1'
 
 const MAX_PLUGIN_FILE_BYTES = 64 * 1024
 const MANAGED_SH_MARKER = '# managed-by: vela-desktop-host'
@@ -70,7 +70,7 @@ export const AGY_HOST_CONTEXT_PLUGIN_JSON = `${JSON.stringify(
   {
     name: AGY_HOST_CONTEXT_PLUGIN_NAME,
     description:
-      'Injects Vela Desktop host and Projects v2 session context on SessionStart and keeps Herdr session labels synced inside Vela/Herdr sessions.',
+      'Injects Vela Desktop host and Projects v3 fallback context on SessionStart and keeps Herdr session labels synced inside Vela/Herdr sessions.',
     version: AGY_HOST_CONTEXT_PLUGIN_VERSION,
   },
   null,

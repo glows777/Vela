@@ -17,11 +17,14 @@ import type {
 import {
   type ActiveWakeState,
   buildCoordinatorStalledError,
+  buildEventWakeItem,
   buildRelayWakeItem,
   buildThreadExitedWakeItem,
   buildThreadStalledWakeItem,
+  buildUnclosedTurnNudgePacket,
+  buildUnrecoverableTurnFailure,
   buildUserMessageWakeItem,
-  buildWakePacket,
+  buildWakeTurnState,
   COORDINATOR_TARGET,
   computeFollowUpTimerPlan,
   computeHoldRetryDelayMs,
@@ -32,10 +35,12 @@ import {
   type EnqueueThreadMessageWakeInput,
   type EnqueueUserMessageWakeInput,
   type FollowUpWakeReason,
+  filterDeliverableWakeItems,
   hasActiveOrPendingCatchUp,
   isFollowUpWakeReason,
   type ProjectHoldState,
   type ProjectTurnCloseEvent,
+  type ProjectWakePacket,
   type ProjectWakeSchedulerOptions,
   type ProjectWakeTarget,
   pickPrimaryWakeReason,
@@ -46,7 +51,6 @@ import {
   type SessionWakeSlot,
   sessionSlotKey,
   shouldFireFollowUpTimer,
-  type UnrecoverableTurnFailure,
   type WakeTimerHandle,
 } from './wake-scheduler-helpers.ts'
 
@@ -170,7 +174,7 @@ export class ProjectWakeScheduler {
       this.holds.delete(projectSlug)
     }
     const coord = this.coordSlot(projectSlug)
-    if (coord && coord.pending.length > 0) {
+    if (coord?.pending.length) {
       coord.pending = coord.pending.filter(
         (item) => !isFollowUpWakeReason(item.reason),
       )
@@ -182,24 +186,15 @@ export class ProjectWakeScheduler {
     hold: ProjectHoldState,
     nowMs = this.cfg.now(),
   ): Promise<ProjectPresenceSnapshot | null> {
-    if (
-      this.disposed ||
-      this.holds.get(projectSlug) !== hold ||
-      this.isCoordinatorInFlight(projectSlug)
-    ) {
-      return null
-    }
+    const isIdleHold = () =>
+      !this.disposed &&
+      this.holds.get(projectSlug) === hold &&
+      !this.isCoordinatorInFlight(projectSlug)
+    if (!isIdleHold()) return null
     const snapshot = await this.presence.getPresenceSnapshot(projectSlug, {
       nowMs,
     })
-    if (
-      this.disposed ||
-      this.holds.get(projectSlug) !== hold ||
-      this.isCoordinatorInFlight(projectSlug)
-    ) {
-      return null
-    }
-    return snapshot
+    return isIdleHold() ? snapshot : null
   }
 
   private async enqueueRecordedThreadActivity(
@@ -338,15 +333,78 @@ export class ProjectWakeScheduler {
     await this.enqueueWake(
       input.projectSlug,
       { role: 'thread', threadId: input.threadId },
-      {
-        reason: 'event',
-        timestamp: input.timestamp ?? this.cfg.now(),
-        threadId: input.threadId,
-        eventKind: input.eventKind,
-        content: input.summary,
-        ...(input.details ? { details: input.details } : {}),
-      },
+      buildEventWakeItem(input, this.cfg.now()),
     )
+  }
+
+  private buildWakeTurn(
+    slot: SessionWakeSlot,
+    items: QueuedWakeItem[],
+    reason: ProjectWakeReason,
+    nowMs: number,
+    presence: ProjectPresenceSnapshot,
+  ): { active: ActiveWakeState; packet: ProjectWakePacket } {
+    const hold =
+      slot.target.role === 'coordinator'
+        ? this.holds.get(slot.projectSlug)
+        : undefined
+    if (hold) this.cancelHoldTimers(hold)
+    return buildWakeTurnState({
+      slot,
+      items,
+      reason,
+      nowMs,
+      presence,
+      hold,
+      wakeId: `wake_${this.cfg.idGenerator()}`,
+    })
+  }
+
+  /** Runs a custom Coordinator wake delivery atomically inside the single-flight slot when idle. */
+  async runSerializedCoordinatorDelivery<T>(
+    projectSlug: string,
+    item: QueuedWakeItem,
+    deliver: (packet: ProjectWakePacket) => Promise<T>,
+  ): Promise<{ mode: 'delivered'; result: T } | { mode: 'queued' }> {
+    this.assertUsable()
+    const slot = this.slotFor(projectSlug, COORDINATOR_TARGET)
+    if (slot.inFlight !== null || slot.draining || slot.pending.length > 0) {
+      slot.pending.push(item)
+      if (slot.inFlight === null && !slot.draining) await this.drainSlot(slot)
+      return { mode: 'queued' }
+    }
+    slot.draining = true
+    let active: ActiveWakeState | null = null
+    try {
+      const nowMs = this.cfg.now()
+      const presence = await this.presence.getPresenceSnapshot(projectSlug, {
+        nowMs,
+      })
+      if (!this.isSlotAlive(slot)) {
+        throw new Error(`Project "${projectSlug}" wake slot was cleared.`)
+      }
+      const turn = this.buildWakeTurn(
+        slot,
+        [item],
+        item.reason,
+        nowMs,
+        presence,
+      )
+      active = turn.active
+      slot.inFlight = active
+      const result = await deliver(turn.packet)
+      item.onDispatched?.({ wakeId: active.wakeId })
+      return { mode: 'delivered', result }
+    } catch (error) {
+      if (active && slot.inFlight === active) slot.inFlight = null
+      throw error
+    } finally {
+      slot.draining = false
+      if (slot.inFlight === null && this.isSlotAlive(slot)) {
+        if (slot.pending.length > 0) void this.drainSlot(slot)
+        else void this.rearmHoldIfIdle(projectSlug)
+      }
+    }
   }
 
   private async drainSlot(slot: SessionWakeSlot): Promise<void> {
@@ -358,51 +416,39 @@ export class ProjectWakeScheduler {
         slot.inFlight === null &&
         slot.pending.length > 0
       ) {
-        const items = slot.pending.splice(0)
+        const rawItems = slot.pending.splice(0)
+        const items = rawItems.some((it) => it.beforeDeliver)
+          ? await filterDeliverableWakeItems(rawItems)
+          : rawItems
+        if (items.length === 0) continue
         const nowMs = this.cfg.now()
-        const reason = pickPrimaryWakeReason(items)
         const presence = await this.presence.getPresenceSnapshot(
           slot.projectSlug,
           { nowMs },
         )
         if (!this.isSlotAlive(slot)) return
-
-        const hold =
-          slot.target.role === 'coordinator'
-            ? this.holds.get(slot.projectSlug)
-            : undefined
-        if (hold) this.cancelHoldTimers(hold)
-
-        const absorbed = items.find((it) => it.absorbedHeldSinceMs != null)
-        const wakeId = `wake_${this.cfg.idGenerator()}`
-        const active: ActiveWakeState = {
-          wakeId,
-          reason,
-          sentAt: nowMs,
-          turnClosed: false,
-          nudgeCount: 0,
-          nudging: false,
+        const turn = this.buildWakeTurn(
+          slot,
           items,
-        }
-        const packet = buildWakePacket({
-          wakeId,
-          projectSlug: slot.projectSlug,
-          target: slot.target,
-          reason,
+          pickPrimaryWakeReason(items),
           nowMs,
           presence,
-          items,
-          heldSinceMs: absorbed?.absorbedHeldSinceMs ?? hold?.heldSince ?? null,
-          heldUpdateCount:
-            absorbed?.absorbedHeldUpdateCount ?? hold?.heldUpdateCount,
-        })
-
-        slot.inFlight = active
+        )
+        slot.inFlight = turn.active
         try {
-          await this.cfg.deliverWake(packet)
+          const delivered = await this.cfg.deliverWake(turn.packet)
+          const terminalAddress = delivered?.terminalAddress
+          for (const it of items) {
+            it.onDispatched?.({
+              wakeId: turn.active.wakeId,
+              ...(terminalAddress ? { terminalAddress } : {}),
+            })
+          }
         } catch (cause) {
-          if (slot.inFlight === active) slot.inFlight = null
-          this.reportError(cause, slot.projectSlug)
+          if (slot.inFlight === turn.active) slot.inFlight = null
+          const err = cause instanceof Error ? cause : new Error(String(cause))
+          for (const it of items) it.onDeliveryError?.(err)
+          this.reportError(err, slot.projectSlug)
           if (slot.pending.length > 0 && this.isSlotAlive(slot)) continue
           if (slot.target.role === 'coordinator') {
             await this.rearmHoldIfIdle(slot.projectSlug)
@@ -613,17 +659,14 @@ export class ProjectWakeScheduler {
           target.role === 'coordinator'
             ? this.holds.get(projectSlug)
             : undefined
-        const packet = buildWakePacket({
-          wakeId: active.wakeId,
+        const packet = buildUnclosedTurnNudgePacket({
           projectSlug,
           target,
-          reason: 'turn_unclosed_nudge',
+          active,
           nowMs,
           presence,
-          items: active.items,
-          heldSinceMs: hold?.heldSince ?? null,
-          heldUpdateCount: hold?.heldUpdateCount,
-          nudgeAttempt: attempt,
+          hold,
+          attempt,
           maxNudges: this.cfg.maxUnclosedTurnNudges,
         })
         try {
@@ -635,14 +678,12 @@ export class ProjectWakeScheduler {
       }
 
       slot.inFlight = null
-      const failure: UnrecoverableTurnFailure = {
+      const failure = buildUnrecoverableTurnFailure(
         projectSlug,
         target,
-        wakeId: active.wakeId,
-        reason: active.reason,
-        nudgeCount: active.nudgeCount,
-        failedAt: nowMs,
-      }
+        active,
+        nowMs,
+      )
       try {
         await this.cfg.onUnrecoverableTurnFailure?.(failure)
       } catch (cause) {

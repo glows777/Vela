@@ -252,6 +252,14 @@ describe('Desktop routine executor (Codex #2)', () => {
       },
     })) as { id: string }
 
+    const liveMainSends = () =>
+      core.calls.filter(
+        (c) =>
+          c.method === 'terminal.send' &&
+          (c.params as { terminal?: string } | undefined)?.terminal ===
+            'live-main',
+      ).length
+
     let mainOkSettled = false
     const mainOkPromise = (
       wiring.dispatchLocalRequest({
@@ -264,7 +272,7 @@ describe('Desktop routine executor (Codex #2)', () => {
       mainOkSettled = true
     })
     await waitFor(
-      () => core.calls.filter((c) => c.method === 'terminal.send').length === 1,
+      () => liveMainSends() === 1,
       2_000,
       'first terminal.send on live-main',
     )
@@ -305,7 +313,7 @@ describe('Desktop routine executor (Codex #2)', () => {
       routineId: mainRoutine.id,
     }) as Promise<{ status: string; silent: boolean; output?: string }>
     await waitFor(
-      () => core.calls.filter((c) => c.method === 'terminal.send').length === 2,
+      () => liveMainSends() === 2,
       2_000,
       'silent live-main terminal.send',
     )
@@ -329,7 +337,7 @@ describe('Desktop routine executor (Codex #2)', () => {
       routineId: mainRoutine.id,
     }) as Promise<{ status: string; error?: string }>
     await waitFor(
-      () => core.calls.filter((c) => c.method === 'terminal.send').length === 3,
+      () => liveMainSends() === 3,
       2_000,
       'error terminal.send on live-main',
     )
@@ -352,7 +360,7 @@ describe('Desktop routine executor (Codex #2)', () => {
       routineId: mainRoutine.id,
     }) as Promise<{ status: string; error?: string }>
     await waitFor(
-      () => core.calls.filter((c) => c.method === 'terminal.send').length === 4,
+      () => liveMainSends() === 4,
       2_000,
       'abort terminal.send on live-main',
     )
