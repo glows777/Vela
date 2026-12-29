@@ -396,11 +396,13 @@ export async function resolveHerdrApproval(
     (input.action.kind !== 'keys' && input.action.kind !== 'text')
 
   let livePrompt: HerdrParsedApproval | null = null
+  let liveScreenText = ''
   if (needsLivePrompt) {
     let screenText: string
     try {
       const read = await client.readScreen(input.terminal)
       screenText = read.text
+      liveScreenText = screenText
     } catch {
       return { ok: false, stale: false, reason: 'screen_unreachable' }
     }
@@ -566,7 +568,10 @@ export async function resolveHerdrApproval(
         input.action.optionIndex,
         async ({ prompt, idx, option }) => {
           if (isAgyWriteInLabel(option.label)) {
-            if (!isWriteInOpenLabel(option.label)) {
+            if (
+              !isWriteInOpenLabel(option.label) &&
+              !isWriteInOpenOnScreen(liveScreenText)
+            ) {
               const moved = await moveToOptionAndPress(
                 client,
                 live,

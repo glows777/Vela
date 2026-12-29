@@ -237,26 +237,16 @@ export class HerdrAgyStatusArbitrator {
 
     if (this.disposed) return 'blocked'
 
-    if (!hasAsks && busy) {
-      // Still verify live screen does not already display an interactive dialog (`screenAsk` wins).
-      const read = await this.opts.client
-        .readScreen(terminal.address)
-        .catch(() => null)
-      if (this.disposed) return 'blocked'
-      if (!read || inputBoxShows(read.text)) {
-        this.applyOverride(terminal, 'working')
-        return 'false-blocked-busy'
-      }
-    }
-
-    if (!hasAsks && !hasPending) {
+    if (!hasAsks && (busy || !hasPending)) {
+      // Only a verified live input box (no interactive dialog on screen) proves a
+      // false `blocked`; an unreadable screen keeps the terminal `blocked`.
       const read = await this.opts.client
         .readScreen(terminal.address)
         .catch(() => null)
       if (this.disposed) return 'blocked'
       if (read && inputBoxShows(read.text)) {
-        this.applyOverride(terminal, 'done')
-        return 'false-blocked-done'
+        this.applyOverride(terminal, busy ? 'working' : 'done')
+        return busy ? 'false-blocked-busy' : 'false-blocked-done'
       }
     }
 
@@ -276,17 +266,25 @@ export class HerdrAgyStatusArbitrator {
         break
       }
     }
+    const prev = this.overrides.get(terminal.address)
     if (
       !latestRaw ||
       !isRawAgyBlocked(latestRaw) ||
       latestRaw.turn !== terminal.turn ||
       latestRaw.status_ms !== terminal.status_ms
     ) {
-      if (this.overrides.delete(terminal.address)) this.publish()
+      // Stale evaluation: only drop an override carrying this evaluation's own watermark.
+      if (
+        prev &&
+        prev.turn === terminal.turn &&
+        prev.statusMs === terminal.status_ms
+      ) {
+        this.overrides.delete(terminal.address)
+        this.publish()
+      }
       return
     }
 
-    const prev = this.overrides.get(terminal.address)
     if (nextState === null) {
       if (prev) {
         this.overrides.delete(terminal.address)

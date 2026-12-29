@@ -1627,9 +1627,38 @@ describe('Herdr approval service', () => {
     ].join('\n')
     expect(isWriteInOpenOnScreen(shutScreen)).toBe(false)
     expect(isWriteInOpenOnScreen(openScreen)).toBe(true)
+    // Real `agy 1.6.4` keeps the `Write-in...` label and opens a `Your answer:` row beneath it.
+    const agy164ShutScreen = [
+      'Question 1/2: Pick an accent color',
+      '  1. Red',
+      '  2. Blue',
+      '> 3. Write-in...',
+      '  ↑/↓ Navigate · → Next · enter Write-in · esc Skip',
+    ].join('\n')
+    const agy164OpenScreen = [
+      'Question 1/2: Pick an accent color',
+      '  1. Red',
+      '  2. Blue',
+      '> 3. Write-in...',
+      '  Your answer:',
+      '  enter Submit · esc Back',
+    ].join('\n')
+    expect(isWriteInOpenOnScreen(agy164ShutScreen)).toBe(false)
+    expect(isWriteInOpenOnScreen(agy164OpenScreen)).toBe(true)
+    expect(
+      isWriteInOpenOnScreen(
+        agy164OpenScreen.replace('Your answer:', 'Your answer: teal'),
+      ),
+    ).toBe(true)
+    expect(
+      isWriteInOpenOnScreen('  1. Red\n  Your answer: prose above a menu'),
+    ).toBe(false)
 
-    // 1. Opens after 2 screen polls -> moves down,down,enter, waits for Write-in reply, then writes "teal 2" + enter
-    const runTwoPhaseCase = async (opensAfterPolls: number) => {
+    // 1. Opens after 2 screen polls -> moves down,down,enter, waits for the open field, then writes "teal 2" + enter
+    const runTwoPhaseCase = async (
+      opensAfterPolls: number,
+      openText: string = openScreen,
+    ) => {
       const agyTerm = makeTerminal({
         engine: 'agy',
         status: { state: 'blocked', app: 'agy', kind: 'question' },
@@ -1652,7 +1681,7 @@ describe('Herdr approval service', () => {
             }
           }
           return {
-            text: fieldState === 'open' ? openScreen : shutScreen,
+            text: fieldState === 'open' ? openText : shutScreen,
             complete: true,
             how: 'screen',
             why: 'blocked',
@@ -1707,6 +1736,15 @@ describe('Herdr approval service', () => {
     const openedCase = await runTwoPhaseCase(2)
     expect(openedCase.res).toEqual({ ok: true, via: 'keys' })
     expect(openedCase.events).toEqual([
+      'keys:down,down,enter',
+      'write:teal 2',
+      'keys:enter',
+    ])
+
+    // 1b. Real `agy 1.6.4` open layout (`Write-in...` + `Your answer:` row) is detected as open
+    const agy164Case = await runTwoPhaseCase(1, agy164OpenScreen)
+    expect(agy164Case.res).toEqual({ ok: true, via: 'keys' })
+    expect(agy164Case.events).toEqual([
       'keys:down,down,enter',
       'write:teal 2',
       'keys:enter',
@@ -1995,5 +2033,104 @@ describe('Herdr approval service', () => {
     expect(statusOverrides.t1md).toBeUndefined()
 
     arbitrator.dispose()
+
+    // Unreadable screen while transcript is ChatBusy keeps 'blocked' (no unverified 'working')
+    const failingRaw = { ...rawAgy, status_ms: 18_000 }
+    let failingOverrides: Record<string, HerdrArbitratedStatusOverride> = {}
+    const failingArbitrator = new HerdrAgyStatusArbitrator({
+      client: {
+        getRawTerminals: () => [failingRaw],
+        readScreen: async () => {
+          throw new Error('screen unreachable')
+        },
+        setStatusOverrides: (next) => {
+          failingOverrides = { ...next }
+        },
+      },
+      transcriptService: {
+        getTranscript: async () => ({
+          terminal: 't1md',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: [userMsg],
+          hasEarlier: false,
+          totalLines: 1,
+        }),
+      },
+      now: () => now,
+    })
+    expect(await failingArbitrator.classifyBlockedTerminal(failingRaw)).toBe(
+      'blocked',
+    )
+    expect(failingOverrides.t1md).toBeUndefined()
+    failingArbitrator.dispose()
+
+    // A stale (older watermark) evaluation finishing late never deletes the newer override
+    const boxScreen = [
+      '1. Done',
+      '────────────────────────────────────────',
+      '> ',
+      '────────────────────────────────────────',
+      '? for shortcuts        Gemini 4 Neon · high',
+    ].join('\n')
+    const turn1 = { ...rawAgy, turn: 200, status_ms: 20_000 }
+    const turn2 = { ...rawAgy, turn: 201, status_ms: 21_000 }
+    let latestRaw = turn1
+    let releaseTurn1: (() => void) | undefined
+    let raceOverrides: Record<string, HerdrArbitratedStatusOverride> = {}
+    const raceArbitrator = new HerdrAgyStatusArbitrator({
+      client: {
+        getRawTerminals: () => [latestRaw],
+        readScreen: async () => {
+          if (latestRaw === turn1) {
+            await new Promise<void>((resolve) => {
+              releaseTurn1 = resolve
+            })
+          }
+          return { text: boxScreen, complete: true, how: 'screen', why: null }
+        },
+        setStatusOverrides: (next) => {
+          raceOverrides = { ...next }
+        },
+      },
+      transcriptService: {
+        getTranscript: async () => ({
+          terminal: 't1md',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: [userMsg, finalAnswerMsg],
+          hasEarlier: false,
+          totalLines: 2,
+        }),
+      },
+      now: () => now,
+    })
+    const staleEval = raceArbitrator.classifyBlockedTerminal(turn1)
+    while (!releaseTurn1) await Promise.resolve()
+    latestRaw = turn2
+    expect(await raceArbitrator.classifyBlockedTerminal(turn2)).toBe(
+      'false-blocked-done',
+    )
+    expect(raceOverrides.t1md).toEqual({
+      state: 'done',
+      turn: 201,
+      statusMs: 21_000,
+    })
+    releaseTurn1()
+    await staleEval
+    expect(raceOverrides.t1md).toEqual({
+      state: 'done',
+      turn: 201,
+      statusMs: 21_000,
+    })
+    raceArbitrator.dispose()
   })
 })

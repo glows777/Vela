@@ -52,9 +52,27 @@ export function isAgySubagentDenyChord(keys: readonly string[]): boolean {
   )
 }
 
-/** True when `screen` shows an open Antigravity `"Write-in reply"` text field. */
+const AGY_WRITE_IN_ROW_RE = /^\s*(?:[>❯›]\s*)?\d+\.\s*Write-in(?:\.\.\.|…)\s*$/u
+const AGY_YOUR_ANSWER_RE = /^\s*Your answer:/
+
+/**
+ * True when `screen` shows an open Antigravity write-in text field: either the
+ * older `"Write-in reply"` row label, or `agy 1.6.4`'s `"Your answer:"` row
+ * rendered directly beneath the `Write-in...` option.
+ */
 export function isWriteInOpenOnScreen(screen: string): boolean {
-  return stripAnsi(screen, 'basic').includes(AGY_WRITE_IN_OPEN_PREFIX)
+  const plain = stripAnsi(screen, 'basic')
+  if (plain.includes(AGY_WRITE_IN_OPEN_PREFIX)) return true
+  const lines = plain.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    if (!AGY_WRITE_IN_ROW_RE.test(lines[i]!)) continue
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j]!.trim()) continue
+      if (AGY_YOUR_ANSWER_RE.test(lines[j]!)) return true
+      break
+    }
+  }
+  return false
 }
 
 /**

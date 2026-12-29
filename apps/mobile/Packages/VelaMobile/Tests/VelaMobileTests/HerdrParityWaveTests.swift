@@ -664,6 +664,39 @@ struct HerdrParityWaveTests {
             )
         )
 
+        // Even an `.inlineTerminal` fallback snapshot (e.g. device-code auth screen) stays blocked during ChatBusy!
+        let inlineFallbackSnap = HerdrApprovalSnapshot(
+            address: "t1md",
+            foregroundPid: 100,
+            turn: 114,
+            statusKind: .auth,
+            parsed: HerdrParsedApproval(
+                kind: .auth,
+                mode: .inlineTerminal,
+                title: "Authenticate device",
+                screen: "Open https://example.com/device"
+            ),
+            observedAtMs: 9_000
+        )
+        #expect(
+            HerdrApprovalHelpers.isEffectivelyBlocked(
+                terminal: blockedAgy,
+                approvalSnapshot: inlineFallbackSnap,
+                approvalCheckedKey: nil,
+                messages: [userRecent],
+                now: now
+            )
+        )
+        #expect(
+            !HerdrApprovalHelpers.isEffectivelyWorking(
+                terminal: blockedAgy,
+                approvalSnapshot: inlineFallbackSnap,
+                approvalCheckedKey: nil,
+                messages: [userRecent],
+                now: now
+            )
+        )
+
         // When send was refused with `is blocked`, blocked wins immediately even if snapshot is nil!
         #expect(HerdrApprovalHelpers.isBlockedSendRefusal("t1md is blocked (permission)"))
         #expect(

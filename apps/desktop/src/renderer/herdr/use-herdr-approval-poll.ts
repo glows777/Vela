@@ -184,8 +184,8 @@ export function useHerdrApprovalSlotState(input: {
   })
 
   const activeSnapshot = rawBlocked ? blocked.snapshot : unreported.snapshot
-  const hasRecognizedScreenAsk =
-    activeSnapshot !== null && activeSnapshot.parsed.mode !== 'inline-terminal'
+  // Any live screen prompt (including interactive-terminal fallbacks) keeps `blocked`.
+  const hasRecognizedScreenAsk = activeSnapshot !== null
   const boxShows =
     rawBlocked &&
     blocked.checked &&

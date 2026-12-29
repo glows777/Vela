@@ -136,7 +136,8 @@ public enum HerdrApprovalHelpers {
         if sendRefusedBlocked {
             return true
         }
-        if let snap = approvalSnapshot, snap.parsed.mode != .inlineTerminal {
+        // Any live screen prompt (including interactive-terminal fallbacks) keeps `blocked`.
+        if approvalSnapshot != nil {
             return true
         }
         let boxShows =
@@ -168,7 +169,7 @@ public enum HerdrApprovalHelpers {
             return true
         }
         guard terminal.isBlocked, !sendRefusedBlocked else { return false }
-        if let snap = approvalSnapshot, snap.parsed.mode != .inlineTerminal {
+        if approvalSnapshot != nil {
             return false
         }
         let boxShows =
