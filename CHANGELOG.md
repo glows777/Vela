@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Add the built-in loopback Streamable HTTP `vela-project-mcp` server (`POST /mcp` and remote Bridge `POST /v1/projects/mcp`), fail-closed scoped ACL across all 18 canonical project tools, isolated Coordinator `workspace/` launches, and zero-pollution `0700`/`0600` per-session MCP/hook/extension bundles across all five Herdr engines (`claude`, `agy`, `codex`, `pi`, and `vela`). [#1327](https://github.com/glows777/Vela/issues/1327)
+
 ## [0.14.0] - 2026-12-27
 
 ### Breaking Changes
