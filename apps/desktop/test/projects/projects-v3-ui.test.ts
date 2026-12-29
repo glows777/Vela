@@ -15,6 +15,7 @@ import {
   type ProjectInlineContextValue,
 } from '../../src/renderer/projects/project-inline-context.tsx'
 import {
+  ProjectMessageComposer,
   ProjectMessageModeSwitch,
   ProjectQuotedRootBanner,
   ProjectSubscriptionBadges,
@@ -917,5 +918,30 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
     expect(zhHtml).toContain('待办决策')
     expect(zhHtml).toContain('线程提案')
     expect(zhHtml).toContain('待你介入')
+  })
+
+  test('ProjectMessageComposer reads and tracks shared drafts reactively by draftKey', () => {
+    setProjectMessageDraft('vela-core:th-1', 'Reactive draft v1')
+    const renderComposer = (attr: string) =>
+      renderToStaticMarkup(
+        createElement(ProjectMessageComposer, {
+          draftKey: 'vela-core:th-1',
+          placeholder: 'Reply',
+          sendAria: 'Send',
+          inputDataAttr: attr,
+          sendDataAttr: attr,
+          onSend: async () => {},
+        }),
+      )
+    expect(renderComposer('thread:th-1')).toContain('Reactive draft v1')
+    expect(renderComposer('fullscreen:th-1')).toContain('Reactive draft v1')
+
+    setProjectMessageDraft('vela-core:th-1', 'Updated from fullscreen')
+    expect(renderComposer('thread:th-1')).toContain('Updated from fullscreen')
+
+    setProjectMessageDraft('vela-core:th-1', '')
+    expect(renderComposer('thread:th-1')).not.toContain(
+      'Updated from fullscreen',
+    )
   })
 })

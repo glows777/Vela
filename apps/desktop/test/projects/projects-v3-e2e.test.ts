@@ -592,6 +592,61 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       .click()
     await mainPane.waitFor()
 
+    // 7b. Blocked Main Coordinator renders actionable approval card directly in Messages mode
+    await page.evaluate(() => {
+      window.__projectsE2E!.setTerminalApproval('local/main-vela-core', {
+        address: 'local/main-vela-core',
+        foregroundPid: 4242,
+        turn: 1,
+        statusKind: 'permission',
+        observedAtMs: Date.now(),
+        parsed: {
+          kind: 'permission',
+          mode: 'numbered',
+          title: 'Allow Coordinator to run git status?',
+          screen:
+            'Allow Coordinator to run git status?\n1. Yes, allow once\n2. No',
+          options: [
+            {
+              number: '1',
+              label: 'Yes, allow once',
+              keys: ['1'],
+              primary: true,
+            },
+            {
+              number: '2',
+              label: 'No',
+              keys: ['2'],
+            },
+          ],
+        },
+      })
+    })
+    const mainApproval = mainPane.locator(
+      '[data-project-main-approval="vela-core"]',
+    )
+    await mainApproval.waitFor()
+    expect(await mainApproval.innerText()).toContain(
+      'Allow Coordinator to run git status?',
+    )
+    await mainApproval.locator('button', { hasText: 'Yes, allow once' }).click()
+    await waitUntil(
+      () =>
+        page.evaluate(() =>
+          window.__projectsE2E!.herdrApprovalResolves.some(
+            (r) =>
+              r.terminal === 'local/main-vela-core' &&
+              r.action.kind === 'select' &&
+              r.action.optionIndex === 0,
+          ),
+        ),
+      'Main Coordinator approval resolved directly from Messages mode',
+    )
+    await waitUntil(
+      async () => (await mainApproval.count()) === 0,
+      'Main Coordinator approval slot cleared after resolution',
+    )
+
     // 8. Click `[[thread:th-1]]` pill -> ThreadDrilldown defaults to Messages with Quoted Root + Subscriptions + presence view
     await mainPane.locator('[data-project-thread-pill="th-1"]').click()
     const drill = page.locator(
@@ -654,7 +709,10 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       'thread message appended in pure Thread Message Log',
     )
 
-    // 9. Open Fullscreen Thread Dialog -> defaults to Messages -> switch to Session -> Changes inspector
+    // 9. Open Fullscreen Thread Dialog -> shares reactive draft with mounted Drilldown -> sending clears both -> Session switch
+    await drill
+      .locator('[data-project-msg-input="thread:th-1"]')
+      .fill('Shared draft from drilldown')
     await drill.locator('[data-thread-fullscreen-btn="th-1"]').click()
     const fullscreen = page.locator(
       '[data-thread-fullscreen-dialog="th-1"][data-fullscreen-mode="messages"]',
@@ -666,6 +724,23 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     await fullscreen
       .locator('[data-thread-sub-pr="glows777/Vela#1353"]')
       .waitFor()
+    const fullscreenInput = fullscreen.locator(
+      '[data-project-msg-input="fullscreen:th-1"]',
+    )
+    expect(await fullscreenInput.inputValue()).toBe(
+      'Shared draft from drilldown',
+    )
+    await fullscreenInput.fill('Edited and sent from fullscreen')
+    await fullscreen
+      .locator('[data-project-msg-send="fullscreen:th-1"]')
+      .click()
+    await waitUntil(
+      async () =>
+        (await fullscreen.innerText()).includes(
+          'Edited and sent from fullscreen',
+        ),
+      'fullscreen send appended to thread message log',
+    )
     await fullscreen
       .locator('[data-project-mode-switch="fullscreen:th-1"] label', {
         hasText: 'Session',
@@ -684,6 +759,11 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
           .count()) === 0,
       'fullscreen closed cleanly',
     )
+    expect(
+      await drill
+        .locator('[data-project-msg-input="thread:th-1"]')
+        .inputValue(),
+    ).toBe('')
 
     // 10. Window focus return re-emits setPresenceView for Catch-up Wake
     const beforeFocusCount = await page.evaluate(

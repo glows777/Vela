@@ -566,6 +566,14 @@ export function getProjectMessageDraft(draftKey: string): string {
   return state.draftsByKey[draftKey] ?? ''
 }
 
+/** Reactively subscribes to the shared per-stream draft text (`draftKey`). */
+export function useProjectMessageDraft(draftKey: string | undefined): string {
+  return useProjectMessagesSelector(
+    (snap) => (draftKey ? (snap.draftsByKey[draftKey] ?? '') : ''),
+    Object.is,
+  )
+}
+
 export function setProjectMessageDraft(draftKey: string, text: string): void {
   if (!draftKey) return
   updateState((prev) => {

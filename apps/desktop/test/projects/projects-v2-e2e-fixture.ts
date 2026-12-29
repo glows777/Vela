@@ -5,6 +5,8 @@ import type {
   SettingsState,
 } from '../../src/shared/bridge.ts'
 import type {
+  HerdrApprovalAction,
+  HerdrApprovalSnapshot,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
@@ -46,6 +48,10 @@ export type ProjectsE2EHarness = {
     subscriptions: ProjectSubscriptionSummary[],
   ) => void
   seedLibraryFile: (path: string, content: string, mimeType?: string) => void
+  setTerminalApproval: (
+    address: string,
+    snapshot: HerdrApprovalSnapshot | null,
+  ) => void
   setNextContextMenuAction: (action: string | null) => void
   steered: Array<{ projectSlug: string; threadId: string; text: string }>
   sentMessages: Array<{
@@ -60,6 +66,10 @@ export type ProjectsE2EHarness = {
     hasMainDraft?: boolean
   }>
   draftTerminals: string[][]
+  herdrApprovalResolves: Array<{
+    terminal: string
+    action: HerdrApprovalAction
+  }>
   openedLinks: string[]
   revealedPaths: string[]
   adopted: Array<{ projectSlug: string; terminalAddress: string }>
@@ -157,10 +167,12 @@ export function installProjectsV2E2EBridge({
 
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
   const offlineMessagesByAddr = new Map<string, Message[]>()
+  const herdrApprovals = new Map<string, HerdrApprovalSnapshot>()
   const steered: ProjectsE2EHarness['steered'] = []
   const sentMessages: ProjectsE2EHarness['sentMessages'] = []
   const presenceViews: ProjectsE2EHarness['presenceViews'] = []
   const draftTerminals: string[][] = []
+  const herdrApprovalResolves: ProjectsE2EHarness['herdrApprovalResolves'] = []
   const openedLinks: string[] = []
   const revealedPaths: string[] = []
   const adopted: ProjectsE2EHarness['adopted'] = []
@@ -804,7 +816,25 @@ export function installProjectsV2E2EBridge({
     unwatchTranscript: noopAsync,
     onTranscriptUpdate: noopUnsub,
     onLivePreview: noopUnsub,
-    getApproval: async () => null,
+    getApproval: async (addr: string) =>
+      structuredClone(herdrApprovals.get(addr) ?? null),
+    resolveApproval: async (input: {
+      terminal: string
+      action: HerdrApprovalAction
+    }) => {
+      herdrApprovalResolves.push({
+        terminal: input.terminal,
+        action: structuredClone(input.action),
+      })
+      herdrApprovals.delete(input.terminal)
+      const term = herdrSnap.terminals.find((t) => t.address === input.terminal)
+      if (term) {
+        term.status = { state: 'working', app: term.engine ?? 'claude' }
+        term.status_ms = Date.now()
+        emitHerdr()
+      }
+      return { ok: true }
+    },
     setActiveTerminal: noopAsync,
     setDraftTerminals: async (terminals: string[]) => {
       draftTerminals.push([...terminals])
@@ -958,6 +988,22 @@ export function installProjectsV2E2EBridge({
     seedLibraryFile: (path, content, mimeType = 'text/markdown') => {
       libraryFiles.set(path, { content, mimeType })
     },
+    setTerminalApproval: (address, snapshot) => {
+      if (snapshot) herdrApprovals.set(address, structuredClone(snapshot))
+      else herdrApprovals.delete(address)
+      const term = herdrSnap.terminals.find((t) => t.address === address)
+      if (term) {
+        term.status = snapshot
+          ? {
+              state: 'blocked',
+              kind: snapshot.statusKind ?? 'permission',
+              app: term.engine ?? 'claude',
+            }
+          : { state: 'idle', app: term.engine ?? 'claude' }
+        term.status_ms = Date.now()
+        emitHerdr()
+      }
+    },
     setNextContextMenuAction: (action) => {
       nextContextMenuAction = action
     },
@@ -965,6 +1011,7 @@ export function installProjectsV2E2EBridge({
     sentMessages,
     presenceViews,
     draftTerminals,
+    herdrApprovalResolves,
     openedLinks,
     revealedPaths,
     adopted,

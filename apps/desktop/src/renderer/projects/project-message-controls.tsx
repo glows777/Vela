@@ -32,6 +32,7 @@ import {
   getProjectMessageDraft,
   type QuotedRootSnapshot,
   setProjectMessageDraft,
+  useProjectMessageDraft,
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
@@ -250,9 +251,9 @@ export function ProjectMessageComposer({
   onSend: (text: string) => Promise<void>
   onDraftChange?: (hasDraft: boolean) => void
 }) {
-  const [text, setText] = useState(() =>
-    draftKey ? getProjectMessageDraft(draftKey) : '',
-  )
+  const sharedDraft = useProjectMessageDraft(draftKey)
+  const [localText, setLocalText] = useState('')
+  const text = draftKey ? sharedDraft : localText
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const onDraftChangeRef = useRef(onDraftChange)
@@ -260,8 +261,8 @@ export function ProjectMessageComposer({
 
   const updateText = useCallback(
     (next: string) => {
-      setText(next)
       if (draftKey) setProjectMessageDraft(draftKey, next)
+      else setLocalText(next)
     },
     [draftKey],
   )
@@ -287,12 +288,14 @@ export function ProjectMessageComposer({
     try {
       await onSend(trimmed)
     } catch (cause) {
-      updateText(trimmed)
+      if (!draftKey || getProjectMessageDraft(draftKey) === '') {
+        updateText(trimmed)
+      }
       setSendError(errorMessage(cause))
     } finally {
       setSending(false)
     }
-  }, [text, sending, disabled, onSend, updateText])
+  }, [draftKey, text, sending, disabled, onSend, updateText])
 
   return (
     <div

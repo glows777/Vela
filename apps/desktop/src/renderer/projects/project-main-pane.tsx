@@ -19,7 +19,7 @@ import {
   PanelRight,
   Settings,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   P2PApprovalRequest,
@@ -27,6 +27,7 @@ import type {
   ProjectThreadProposal,
 } from '../../shared/projects.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { HerdrViewModeSwitch } from '../herdr/herdr-topbar.tsx'
 import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
@@ -257,6 +258,43 @@ function ProjectMainTopbar({
   )
 }
 
+const NOOP_NOTICE = () => {}
+
+function ProjectMainApprovalSlot({
+  projectSlug,
+  terminal,
+  queue,
+  onOpenSessionTerminal,
+  onFocusComposer,
+}: {
+  projectSlug: string
+  terminal: HerdrTerminal
+  queue?: { paused?: boolean; pausedReason?: string | null }
+  onOpenSessionTerminal: () => void
+  onFocusComposer: () => void
+}) {
+  const approval = useHerdrApprovalSlot({
+    approvalSlot: undefined,
+    terminal,
+    isAgent: true,
+    isGuiChat: true,
+    isTerminalMode: false,
+    queue,
+    setNotice: NOOP_NOTICE,
+    onExpandTerminal: onOpenSessionTerminal,
+    onFocusComposer,
+  })
+  if (!approval.node) return null
+  return (
+    <div
+      className="flex-none max-w-[720px] w-full mx-auto px-6 pb-2 max-h-[45%] overflow-y-auto"
+      data-project-main-approval={projectSlug}
+    >
+      {approval.node}
+    </div>
+  )
+}
+
 export function ProjectMainPane({
   project,
   mainTerminal,
@@ -308,13 +346,36 @@ export function ProjectMainPane({
   onMainDraftChange?: (hasDraft: boolean) => void
 }) {
   const { t } = useI18n()
+  const mainRef = useRef<HTMLElement | null>(null)
   const [paneMode, setPaneMode] =
     useState<ProjectConversationViewMode>('messages')
+  const [sessionInitialView, setSessionInitialView] =
+    useState<HerdrViewMode>('chat')
   const [trackedSlug, setTrackedSlug] = useState(project.slug)
   if (trackedSlug !== project.slug) {
     setTrackedSlug(project.slug)
     setPaneMode('messages')
+    setSessionInitialView('chat')
   }
+
+  const handleChangePaneMode = useCallback(
+    (next: ProjectConversationViewMode) => {
+      if (next === 'session') setSessionInitialView('chat')
+      setPaneMode(next)
+    },
+    [],
+  )
+
+  const handleOpenSessionTerminal = useCallback(() => {
+    setSessionInitialView('terminal')
+    setPaneMode('session')
+  }, [])
+
+  const handleFocusMainComposer = useCallback(() => {
+    mainRef.current
+      ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
+      ?.focus()
+  }, [])
 
   const feedKey = projectMessageFeedKey(project.slug, 'channel')
   const feed = useProjectMessagesSelector(
@@ -416,7 +477,7 @@ export function ProjectMainPane({
     sidebarCollapsed,
     isMac,
     paneMode: effectivePaneMode,
-    onChangePaneMode: setPaneMode,
+    onChangePaneMode: handleChangePaneMode,
     canInspectSession: Boolean(mainTerminal),
     overviewOpen,
     waitingCount,
@@ -445,6 +506,7 @@ export function ProjectMainPane({
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}
           onToggleSidebar={onToggleSidebar}
+          initialViewMode={sessionInitialView}
           disableDrawer
           shortcutsDisabled={shortcutsDisabled}
           bannerSlot={
@@ -489,6 +551,7 @@ export function ProjectMainPane({
 
   return (
     <main
+      ref={mainRef}
       className={styles.mainCol}
       data-project-main-pane={project.slug}
       data-project-main-mode="messages"
@@ -560,13 +623,23 @@ export function ProjectMainPane({
               : null
           }
           onOpenSession={
-            mainTerminal ? () => setPaneMode('session') : undefined
+            mainTerminal ? () => handleChangePaneMode('session') : undefined
           }
           onLoadEarlier={handleLoadEarlier}
           onSendFollowUp={handleSendChannelMessage}
           footerSlot={liveCards}
         />
       )}
+
+      {mainTerminal && mainTerminal.state === 'live' ? (
+        <ProjectMainApprovalSlot
+          projectSlug={project.slug}
+          terminal={mainTerminal}
+          queue={herdrSnapshot?.queues?.[mainTerminal.address]}
+          onOpenSessionTerminal={handleOpenSessionTerminal}
+          onFocusComposer={handleFocusMainComposer}
+        />
+      ) : null}
 
       <ProjectMessageComposer
         key={`channel:${project.slug}`}
