@@ -470,7 +470,7 @@ export function resolveArchivedBinding(
   ) {
     const isLocal = chat.machine === null
     try {
-      const safePath = assertUnderAllowedRoot(
+      let safePath = assertUnderAllowedRoot(
         chat.engine,
         chat.transcriptPath,
         homeDir,
@@ -480,6 +480,29 @@ export function resolveArchivedBinding(
           ...(isLocal && codexHome ? { codexHome } : {}),
         },
       )
+      if (
+        chat.engine === 'codex' &&
+        isLocal &&
+        !existsSync(safePath) &&
+        safePath.endsWith('.jsonl')
+      ) {
+        try {
+          const zstPath = assertUnderAllowedRoot(
+            'codex',
+            `${safePath}.zst`,
+            homeDir,
+            {
+              verifyLocal: true,
+              ...(codexHome ? { codexHome } : {}),
+            },
+          )
+          if (existsSync(zstPath)) {
+            safePath = zstPath
+          }
+        } catch {
+          // Compressed fallback is absent or fails symlink/containment checks.
+        }
+      }
       let fullPath: string | undefined
       if (chat.engine === 'agy') {
         try {

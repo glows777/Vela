@@ -606,7 +606,8 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
 
   await openRenderer()
 
-  // 1. Compact 1-row sidebar trigger shows total count (1 manual + 4 past = 5).
+  // 1. Compact 1-row sidebar trigger shows total count (1 manual + 4 past = 5)
+  // and keeps z-index: auto (no stacking context) while spaceRow stays z-index: 1 so NavPill glides behind headers.
   const shelf = page.locator('[data-herdr-archived-shelf="true"]')
   await shelf.waitFor({ state: 'visible' })
   const toggle = page.locator('[data-herdr-archived-toggle="true"]')
@@ -614,6 +615,17 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   expect(
     await page.locator('[data-herdr-archived-count="true"]').textContent(),
   ).toBe('5')
+  const stackingInactive = await page.evaluate(() => {
+    const trigger = document.querySelector(
+      '[data-herdr-archived-toggle="true"]',
+    )
+    const spaceRow = document.querySelector('[data-space-row="true"]')
+    return {
+      triggerZ: trigger ? getComputedStyle(trigger).zIndex : null,
+      spaceRowZ: spaceRow ? getComputedStyle(spaceRow).zIndex : null,
+    }
+  })
+  expect(stackingInactive).toEqual({ triggerZ: 'auto', spaceRowZ: '1' })
 
   // Verify count updates live when snapshot.pastChatsCount changes even with 0 manual archives.
   await page.evaluate((snap) => {
@@ -728,6 +740,22 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
     `[data-herdr-archived-preview="${pastClaude.id}"]`,
   )
   await preview.waitFor({ state: 'visible' })
+  const stackingActive = await page.evaluate(() => {
+    const trigger = document.querySelector(
+      '[data-herdr-archived-toggle="true"]',
+    )
+    const spaceRow = document.querySelector('[data-space-row="true"]')
+    return {
+      ariaCurrent: trigger?.getAttribute('aria-current') ?? null,
+      triggerZ: trigger ? getComputedStyle(trigger).zIndex : null,
+      spaceRowZ: spaceRow ? getComputedStyle(spaceRow).zIndex : null,
+    }
+  })
+  expect(stackingActive).toEqual({
+    ariaCurrent: 'page',
+    triggerZ: 'auto',
+    spaceRowZ: '1',
+  })
   expect(await preview.getAttribute('data-archived-source')).toBe('past')
   expect(
     await preview
