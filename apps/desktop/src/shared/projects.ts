@@ -10,6 +10,8 @@ export const PROJECT_INSTRUCTIONS_MAX_CHARS = 16_000
 export const PROJECT_MEMORY_INDEX_FILE = 'MEMORY.md'
 export const PROJECT_MEMORY_MAX_INDEX_LINES = 200
 export const PROJECT_MEMORY_MAX_NOTE_CHARS = 16_000
+export const PROJECT_MEMORY_MAX_TOPIC_BYTES = 4_096
+export const PROJECT_MEMORY_MAX_DESCRIPTION_CHARS = 80
 export const DEFAULT_WORKTREE_SETUP_SCRIPT = '.vela/worktree-setup.sh'
 export const LIBRARY_ARTIFACTS_DIR = 'Artifacts'
 export const LIBRARY_MANIFEST_FILE = '.manifest.json'
@@ -121,9 +123,42 @@ export type ProjectThreadOrigin =
   | 'adopted'
   | 'routine'
 
+export type ProjectAttachedOutput = {
+  kind: 'artifact' | 'file' | 'url'
+  label: string
+  pathOrUrl: string
+  description?: string
+}
+
+export type ProjectMessageAuthor =
+  | { kind: 'human' }
+  | { kind: 'coordinator'; threadId?: string }
+  | { kind: 'thread'; threadId: string; threadTitle?: string }
+  | { kind: 'system' }
+
+export type ProjectMessage = {
+  id: string
+  projectSlug: string
+  target: 'channel' | string
+  author: ProjectMessageAuthor
+  content: string
+  timestamp: number
+  quotedMessageId?: string
+  quotedMessage?: {
+    id: string
+    authorKind: 'human' | 'coordinator' | 'thread' | 'system'
+    content: string
+    timestamp: number
+  }
+  attachedOutputs?: ProjectAttachedOutput[]
+  notify?: boolean
+}
+
 export type ProjectThreadRef = {
   id: string
   title: string
+  /** Root channel message id (`msg_...`) that originated this thread. */
+  rootMessageId?: string
   /** Canonical Herdr terminal address (`<pane>` for local, `<machine>/<pane>` for remote). */
   terminalAddress: string
   machine: string | null
@@ -246,12 +281,38 @@ export type ProjectMemorySearchHit = {
   score: number
 }
 
+export type ProjectMemoryConflictDetail = {
+  path: string
+  expectedVersion: string
+  currentVersion: string
+  currentContent: string
+}
+
+export type ProjectMemoryVirtualEntry = {
+  path: string
+  name: string
+  description: string
+  version: string
+  sizeBytes: number
+  readOnly: boolean
+  preview?: string
+}
+
+export type ProjectMemoryReadResult = {
+  path: string
+  content: string
+  version: string
+  sizeBytes: number
+  readOnly: boolean
+}
+
 type ProjectMemoryLintIssueKind =
   | 'stale_path'
   | 'duplicate_name'
   | 'orphan_index'
   | 'missing_index'
   | 'oversized_index'
+  | 'oversized_note'
   | 'malformed_frontmatter'
 
 export type ProjectMemoryLintIssue = {

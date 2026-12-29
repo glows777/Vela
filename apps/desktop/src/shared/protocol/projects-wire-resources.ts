@@ -79,6 +79,7 @@ const ProjectMemoryLintIssueKindSchema = z
     'orphan_index',
     'missing_index',
     'oversized_index',
+    'oversized_note',
     'malformed_frontmatter',
   ])
   .meta({ id: 'ProjectMemoryLintIssueKind' })

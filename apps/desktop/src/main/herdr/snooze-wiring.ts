@@ -24,12 +24,16 @@ import {
   createHerdrBranchService,
   type LocalVelaSessionForker,
 } from './branch.ts'
+import { HerdrAgyStatusArbitrator } from './chat-busy.ts'
 import type { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import { HerdrDisconnectedService } from './disconnected-service.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
-import type { HerdrNotificationControllerOptions } from './notifications.ts'
+import {
+  HerdrNotificationController,
+  type HerdrNotificationControllerOptions,
+} from './notifications.ts'
 import { HerdrOngoingService } from './ongoing-service.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { HerdrPermissionService } from './permission-service.ts'
@@ -102,6 +106,7 @@ export function createHerdrLifecycleServices(params: {
   sleepService: HerdrSleepService
   ongoingService: HerdrOngoingService
   activeSubagentsService: HerdrActiveSubagentsService
+  agyStatusArbitrator: HerdrAgyStatusArbitrator
   snoozeService: HerdrSnoozeService
   disconnectedService: HerdrDisconnectedService
   permissionService: HerdrPermissionService
@@ -159,6 +164,11 @@ export function createHerdrLifecycleServices(params: {
     homeDir: transcriptHomeDir ?? homeDir,
     agyDataDir,
     env,
+  })
+
+  const agyStatusArbitrator = new HerdrAgyStatusArbitrator({
+    client,
+    transcriptService,
   })
 
   let sleepService!: HerdrSleepService
@@ -330,6 +340,7 @@ export function createHerdrLifecycleServices(params: {
     sleepService,
     ongoingService,
     activeSubagentsService,
+    agyStatusArbitrator,
     snoozeService,
     disconnectedService,
     permissionService,
@@ -341,7 +352,7 @@ export function createHerdrLifecycleServices(params: {
   }
 }
 
-export function createHerdrNotificationPreviewResolver(
+function createHerdrNotificationPreviewResolver(
   client: HerdrClient,
   transcriptService: HerdrTranscriptService,
   renderMdxPreview?: MdxPreviewRenderer,
@@ -372,4 +383,50 @@ export function createHerdrNotificationPreviewResolver(
     }
     return undefined
   }
+}
+
+export function createHerdrNotificationController(params: {
+  client: HerdrClient
+  transcriptService: HerdrTranscriptService
+  renderMdxPreview?: MdxPreviewRenderer
+  notifications?: Omit<
+    HerdrNotificationControllerOptions,
+    'getSettings' | 'isDedupEnabled'
+  >
+  getSettings: () => HerdrSettings
+  snoozeService: HerdrSnoozeService
+  activeSubagentsService: HerdrActiveSubagentsService
+  agyStatusArbitrator: HerdrAgyStatusArbitrator
+}): HerdrNotificationController | undefined {
+  const {
+    client,
+    transcriptService,
+    renderMdxPreview,
+    notifications,
+    getSettings,
+    snoozeService,
+    activeSubagentsService,
+    agyStatusArbitrator,
+  } = params
+  if (!notifications) return undefined
+  const resolvePreview = createHerdrNotificationPreviewResolver(
+    client,
+    transcriptService,
+    renderMdxPreview,
+  )
+  return new HerdrNotificationController({
+    resolvePreview,
+    ...notifications,
+    isDedupEnabled: () => getSettings().suppressWhenHerdrFrontmost,
+    isTerminalSnoozed: (address) => snoozeService.isSnoozed(address),
+    awaitSnoozeCheck: (address) =>
+      snoozeService.awaitPendingEvaluation(address),
+    isTerminalActiveSubagents: (address) =>
+      activeSubagentsService.hasActiveSubagents(address),
+    awaitActiveSubagentsCheck: (address) =>
+      activeSubagentsService.checkHasActiveSubagentsFresh(address),
+    classifyBlockedAlert: (terminal, snapshot) =>
+      agyStatusArbitrator.classifyBlockedTerminal(terminal, snapshot),
+    getSettings,
+  })
 }

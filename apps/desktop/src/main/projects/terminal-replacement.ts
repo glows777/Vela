@@ -565,6 +565,7 @@ export function createProjectTerminalReplacer(deps: {
         matchedRepoPath,
         wakeCwd,
         projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
         projectsRoot: deps.store.root.projectsRoot,
       })
 

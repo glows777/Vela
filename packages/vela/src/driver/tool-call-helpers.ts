@@ -54,6 +54,11 @@ export interface ExecuteStepCallsOptions {
 
 export interface ExecuteStepCallsResult {
   waitingHuman: boolean
+  /**
+   * Internal-only early turn stop requested when every finalized client tool call
+   * in the step succeeds with `Symbol.for('vela.internal.terminateTurn') === true`.
+   */
+  terminateTurn?: boolean
 }
 
 export function outputPreviewText(output: ToolResultOutput): string {

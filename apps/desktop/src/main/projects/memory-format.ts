@@ -8,6 +8,7 @@ import { basename } from 'node:path'
 import {
   PROJECT_MEMORY_INDEX_FILE,
   PROJECT_MEMORY_MAX_INDEX_LINES,
+  PROJECT_MEMORY_MAX_TOPIC_BYTES,
   type ProjectMemoryEntry,
   type ProjectMemoryLayer,
   type ProjectMemoryLintIssue,
@@ -44,6 +45,110 @@ const INDEX_LINK_RE = /^\s*-\s+\[[^\]]*\]\(([^)]+)\)(?:\s|$)/
 const MAX_SOURCES = 10
 const BM25_K1 = 1.5
 const BM25_B = 0.75
+const DEFAULT_PREVIEW_MAX_CHARS = 240
+
+/** Normalizes UTF-8 BOM and CRLF/CR line endings into canonical LF text. */
+export function normalizeMemoryRaw(rawUtf8: string): string {
+  return rawUtf8
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+}
+
+/**
+ * Strips volatile `lastReadAt:` lines inside opening YAML frontmatter so
+ * read-timestamp touches (`touchReadAt`) never break OCC `if_version` checks.
+ */
+function stripVolatileReadAtFrontmatter(normalizedRaw: string): string {
+  if (!normalizedRaw.startsWith('---\n')) return normalizedRaw
+  const closeIdx = normalizedRaw.indexOf('\n---', 3)
+  if (closeIdx === -1) return normalizedRaw
+  const afterMarker = normalizedRaw.slice(closeIdx + 4)
+  if (afterMarker.length > 0 && !afterMarker.startsWith('\n')) {
+    return normalizedRaw
+  }
+  const headerLines = normalizedRaw
+    .slice(4, closeIdx)
+    .split('\n')
+    .filter((line) => !/^\s*lastReadAt\s*:/.test(line))
+  return `---\n${headerLines.join('\n')}\n---${afterMarker}`
+}
+
+/**
+ * Computes a deterministic 12-character hex OCC version token from raw memory UTF-8 text.
+ * Normalizes line endings (`CRLF -> LF`) and ignores volatile `lastReadAt` frontmatter lines.
+ */
+export function computeMemoryVersion(rawUtf8: string): string {
+  const canonical = stripVolatileReadAtFrontmatter(normalizeMemoryRaw(rawUtf8))
+  return createHash('sha256')
+    .update(canonical, 'utf8')
+    .digest('hex')
+    .slice(0, 12)
+}
+
+/**
+ * Patches ONLY `lastReadAt` in place inside opening YAML frontmatter while keeping
+ * every other frontmatter field, quoting style, and body verbatim so OCC
+ * `computeMemoryVersion` stays invariant and <= 4 KB topic files never overflow.
+ */
+export function patchMemoryFrontmatterReadAt(
+  rawUtf8: string,
+  lastReadAt: number,
+): { updatedRaw: string; modified: boolean } {
+  const bom = rawUtf8.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const withoutBom = bom ? rawUtf8.slice(1) : rawUtf8
+  const eol = withoutBom.includes('\r\n') ? '\r\n' : '\n'
+  const normalized = normalizeMemoryRaw(withoutBom)
+  if (!normalized.startsWith('---\n')) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  const closeIdx = normalized.indexOf('\n---', 3)
+  if (closeIdx === -1) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  const afterMarker = normalized.slice(closeIdx + 4)
+  if (afterMarker.length > 0 && !afterMarker.startsWith('\n')) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  const headerLines = normalized.slice(4, closeIdx).split('\n')
+  const readAtLine = `lastReadAt: ${lastReadAt}`
+  const existingIdx = headerLines.findIndex((line) =>
+    /^\s*lastReadAt\s*:/.test(line),
+  )
+  const nextHeaderLines =
+    existingIdx >= 0
+      ? headerLines.map((line, idx) =>
+          idx === existingIdx ? readAtLine : line,
+        )
+      : [...headerLines, readAtLine]
+  const nextNormalized = `---\n${nextHeaderLines.join('\n')}\n---${afterMarker}`
+  const candidate = `${bom}${eol === '\r\n' ? nextNormalized.replaceAll('\n', '\r\n') : nextNormalized}`
+
+  const origBytes = Buffer.byteLength(rawUtf8, 'utf8')
+  const nextBytes = Buffer.byteLength(candidate, 'utf8')
+  if (
+    origBytes <= PROJECT_MEMORY_MAX_TOPIC_BYTES &&
+    nextBytes > PROJECT_MEMORY_MAX_TOPIC_BYTES
+  ) {
+    return { updatedRaw: rawUtf8, modified: false }
+  }
+  return { updatedRaw: candidate, modified: candidate !== rawUtf8 }
+}
+
+/** Extracts a concise preview (<= `maxChars`, default 240) from raw memory Markdown. */
+export function buildMemoryPreview(
+  rawUtf8: string,
+  maxChars = DEFAULT_PREVIEW_MAX_CHARS,
+): string {
+  const parsed = parseMemoryFrontmatter(rawUtf8)
+  const source = parsed.ok
+    ? parsed.entry.content
+    : normalizeMemoryRaw(rawUtf8).trim()
+  const compact = source.trim()
+  if (compact.length <= maxChars) return compact
+  if (maxChars <= 3) return compact.slice(0, maxChars)
+  return `${compact.slice(0, maxChars - 3).trimEnd()}...`
+}
 
 /**
  * Generates a collision-safe filename slug for a memory entry name.
@@ -182,11 +287,11 @@ type ParsedFrontmatterResult =
   | { ok: false; error: string }
 
 /** Strictly parses Markdown + YAML frontmatter for a memory topic file. */
-export function parseMemoryFrontmatter(raw: string): ParsedFrontmatterResult {
-  const normalized = raw
-    .replace(/^\uFEFF/, '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
+export function parseMemoryFrontmatter(
+  raw: string,
+  options?: { defaultType?: ProjectMemoryType },
+): ParsedFrontmatterResult {
+  const normalized = normalizeMemoryRaw(raw)
   if (!normalized.startsWith('---\n')) {
     return { ok: false, error: 'Missing opening YAML frontmatter delimiter.' }
   }
@@ -247,14 +352,19 @@ export function parseMemoryFrontmatter(raw: string): ParsedFrontmatterResult {
   }
 
   const name = fields.get('name')?.trim() ?? ''
-  const type = fields.get('type')?.trim() ?? ''
+  const rawType = fields.get('type')?.trim()
   if (!name) {
     return { ok: false, error: 'Frontmatter is missing required "name" field.' }
   }
-  if (!VALID_MEMORY_TYPES.has(type as ProjectMemoryType)) {
+  let resolvedType: ProjectMemoryType
+  if (rawType === undefined || rawType === '') {
+    resolvedType = options?.defaultType ?? 'project'
+  } else if (VALID_MEMORY_TYPES.has(rawType as ProjectMemoryType)) {
+    resolvedType = rawType as ProjectMemoryType
+  } else {
     return {
       ok: false,
-      error: `Invalid memory type "${type}": expected user, feedback, project, or reference.`,
+      error: `Invalid memory type "${rawType}": expected user, feedback, project, or reference.`,
     }
   }
   const description = fields.get('description')?.trim() ?? ''
@@ -276,7 +386,7 @@ export function parseMemoryFrontmatter(raw: string): ParsedFrontmatterResult {
     entry: {
       name,
       description,
-      type: type as ProjectMemoryType,
+      type: resolvedType,
       content: body,
       ...(lastWriteAt !== undefined ? { lastWriteAt } : {}),
       ...(lastReadAt !== undefined ? { lastReadAt } : {}),
@@ -472,8 +582,16 @@ export async function buildMemoryLintReports(params: {
   malformed: ReadonlyArray<{ filename: string; error: string }>
   indexRaw: string | null
   checkPath: (candidate: string) => Promise<boolean>
+  sizeBytesByFilename?: ReadonlyMap<string, number>
 }): Promise<ProjectMemoryLintReport[]> {
-  const { layer, entries, malformed, indexRaw, checkPath } = params
+  const {
+    layer,
+    entries,
+    malformed,
+    indexRaw,
+    checkPath,
+    sizeBytesByFilename,
+  } = params
   const reports: ProjectMemoryLintReport[] = malformed.map((broken) => ({
     layer,
     filename: broken.filename,
@@ -495,6 +613,16 @@ export async function buildMemoryLintReports(params: {
 
   for (const entry of entries) {
     const issues: ProjectMemoryLintIssue[] = []
+    const sizeBytes =
+      sizeBytesByFilename?.get(entry.filename) ??
+      Buffer.byteLength(entry.content, 'utf8')
+    if (sizeBytes > PROJECT_MEMORY_MAX_TOPIC_BYTES) {
+      issues.push({
+        kind: 'oversized_note',
+        filename: entry.filename,
+        message: `Memory note "${entry.filename}" is ${sizeBytes} UTF-8 bytes (limit ${PROJECT_MEMORY_MAX_TOPIC_BYTES} bytes); split into smaller topic documents.`,
+      })
+    }
     for (const refPath of extractReferencedPaths(entry.content)) {
       if (!(await checkPath(refPath))) {
         issues.push({
@@ -524,7 +652,10 @@ export async function buildMemoryLintReports(params: {
 
   const indexIssues: ProjectMemoryLintIssue[] = []
   if (indexRaw !== null) {
-    const indexLineCount = indexRaw.trimEnd().split('\n').length
+    const normalizedIdx = normalizeMemoryRaw(indexRaw)
+    const indexLineCount = (
+      normalizedIdx.endsWith('\n') ? normalizedIdx.slice(0, -1) : normalizedIdx
+    ).split('\n').length
     if (indexLineCount > PROJECT_MEMORY_MAX_INDEX_LINES) {
       indexIssues.push({
         kind: 'oversized_index',

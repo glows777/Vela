@@ -28,11 +28,73 @@ import {
   type HerdrSnapshotDelta,
   reconcileHerdrSnapshot,
 } from '../../shared/herdr-snapshot-delta.ts'
-import { dropLeftStatus } from './model.ts'
+import {
+  dropLeftStatus,
+  normalizeMachine,
+  normalizeTemplate,
+  parseHerdrAppDoc,
+} from './model.ts'
 import {
   isResumableDisconnectedEngine,
   isValidDisconnectedSessionId,
 } from './pane-disconnected.ts'
+
+export type HerdrArbitratedStatusOverride = {
+  state: 'working' | 'done'
+  turn: number
+  statusMs: number | null
+}
+
+export async function fetchAndApplyHerdrDoc(params: {
+  call: <T>(method: string, args: Record<string, unknown>) => Promise<T>
+  docName: string
+  machine: string | null
+  gen: number
+  isCurrent: () => boolean
+  appliedDocGen: Map<string, number>
+  getDocs: () => Record<string, HerdrAppDoc>
+  setDocs: (next: Record<string, HerdrAppDoc>) => void
+  onApplied: () => void
+}): Promise<void> {
+  const key = params.machine ?? ''
+  const rpcArgs: Record<string, unknown> = { name: params.docName }
+  if (params.machine !== null) rpcArgs.on = params.machine
+  try {
+    const result = await params.call<{ value?: unknown; version?: number }>(
+      'doc.get',
+      rpcArgs,
+    )
+    if (!params.isCurrent()) return
+    if (params.gen < (params.appliedDocGen.get(key) ?? 0)) return
+    params.appliedDocGen.set(key, params.gen)
+    const version = typeof result?.version === 'number' ? result.version : 0
+    params.setDocs({
+      ...params.getDocs(),
+      [key]: parseHerdrAppDoc(params.machine, result?.value, version),
+    })
+    params.onApplied()
+  } catch {
+    // Reconnect refreshes everything; otherwise keep prior doc.
+  }
+}
+
+export function normalizeFetchedMachines(
+  raw: unknown[] | undefined,
+): HerdrMachine[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw
+    .map((entry) => normalizeMachine(entry))
+    .filter((m): m is HerdrMachine => m !== null)
+}
+
+export function normalizeFetchedTemplates(
+  raw: unknown[] | undefined,
+): HerdrTemplate[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw
+    .map((entry) => normalizeTemplate(entry))
+    .filter((t): t is HerdrTemplate => t !== null)
+}
 
 const DEFAULT_HERDR_CLIENT_CONFIG = {
   rpcTimeoutMs: 15_000,
@@ -116,6 +178,7 @@ export type HerdrClientOverlays = {
   ongoing: Record<string, HerdrOngoingState>
   activeSubagents: Record<string, HerdrActiveSubagentsState>
   disconnected: Record<string, HerdrDisconnectedInfo>
+  statusOverrides: Record<string, HerdrArbitratedStatusOverride>
   archivedChats: HerdrArchivedChat[]
   pastChatsCount?: number
 }
@@ -131,6 +194,7 @@ export function createEmptyHerdrOverlays(): HerdrClientOverlays {
     ongoing: {},
     activeSubagents: {},
     disconnected: {},
+    statusOverrides: {},
     archivedChats: [],
   }
 }
@@ -144,6 +208,7 @@ export function resetVolatileHerdrOverlays(
   overlays.ongoing = {}
   overlays.activeSubagents = {}
   overlays.disconnected = {}
+  overlays.statusOverrides = {}
 }
 
 export type HerdrMapOverlayKey =
@@ -156,6 +221,7 @@ export type HerdrMapOverlayKey =
   | 'ongoing'
   | 'activeSubagents'
   | 'disconnected'
+  | 'statusOverrides'
 
 export function applyHerdrMapOverlay<K extends HerdrMapOverlayKey>(
   overlays: HerdrClientOverlays,
@@ -215,6 +281,7 @@ export type HerdrSnapshotBuildState = {
   ongoing?: Readonly<Record<string, HerdrOngoingState>>
   activeSubagents?: Readonly<Record<string, HerdrActiveSubagentsState>>
   disconnected?: Readonly<Record<string, HerdrDisconnectedInfo>>
+  statusOverrides?: Readonly<Record<string, HerdrArbitratedStatusOverride>>
   archivedChats?: readonly HerdrArchivedChat[]
   pastChatsCount?: number
   lastError?: string
@@ -282,6 +349,28 @@ function overlayDisconnectedTerminal(
   }
 }
 
+function overlayArbitratedStatusTerminal(
+  terminal: HerdrTerminal,
+  override: HerdrArbitratedStatusOverride | undefined,
+): HerdrTerminal {
+  if (
+    !override ||
+    terminal.state !== 'live' ||
+    terminal.status?.state !== 'blocked' ||
+    override.turn !== terminal.turn ||
+    override.statusMs !== terminal.status_ms
+  ) {
+    return terminal
+  }
+  return {
+    ...terminal,
+    status: {
+      ...terminal.status,
+      state: override.state,
+    },
+  }
+}
+
 /**
  * Builds and structurally reconciles the next `HerdrSnapshot` against `prev`,
  * preserving object references for all unchanged terminals, records, and
@@ -297,10 +386,15 @@ export function buildReconciledHerdrSnapshot(
     const sleep = state.sleeping[cleaned.address]
     const projected = sleep
       ? overlaySleepingTerminal(cleaned, sleep)
-      : overlayDisconnectedTerminal(
-          cleaned,
-          state.disconnected?.[cleaned.address],
-        )
+      : state.disconnected?.[cleaned.address]
+        ? overlayDisconnectedTerminal(
+            cleaned,
+            state.disconnected[cleaned.address],
+          )
+        : overlayArbitratedStatusTerminal(
+            cleaned,
+            state.statusOverrides?.[cleaned.address],
+          )
     terminals.push(projected)
   }
   const hasQueues = Object.keys(state.queues).length > 0

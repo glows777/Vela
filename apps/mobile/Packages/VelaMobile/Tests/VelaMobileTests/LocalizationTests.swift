@@ -342,6 +342,23 @@ struct LocalizationTests {
                 ProjectForwardedFormatter.label(for: samplePrompt, locale: zh, bundle: bundle)
                     == "1 条来自项目主对话的转发消息"
             )
+
+            // Epic #1316 Slice 3 Past & Archived CLI sessions strings in en + zh-Hans
+            #expect(VelaL10n.tr("Past & Archived", locale: en, bundle: bundle) == "Past & Archived")
+            #expect(VelaL10n.tr("Past & Archived", locale: zh, bundle: bundle) == "历史与归档")
+            #expect(VelaL10n.tr("Past", locale: en, bundle: bundle) == "Past")
+            #expect(VelaL10n.tr("Past", locale: zh, bundle: bundle) == "历史")
+            #expect(VelaL10n.archivedChatRemovalLabel(.hide, locale: en, bundle: bundle) == "Hide")
+            #expect(VelaL10n.archivedChatRemovalLabel(.hide, locale: zh, bundle: bundle) == "隐藏")
+            #expect(VelaL10n.archivedChatRemovalLabel(.forget, locale: en, bundle: bundle) == "Forget")
+            #expect(VelaL10n.archivedChatRemovalLabel(.forget, locale: zh, bundle: bundle) == "移除")
+            #expect(VelaL10n.archivedChatRemovalAccessibilityLabel(.hide, locale: zh, bundle: bundle) == "隐藏历史会话")
+            #expect(VelaL10n.archivedChatRemovalAccessibilityLabel(.forget, locale: zh, bundle: bundle) == "移除已归档对话")
+            #expect(VelaL10n.tr("No Past or Archived Sessions", locale: zh, bundle: bundle) == "暂无历史或已归档会话")
+            #expect(VelaL10n.tr("No Matching Past or Archived Sessions", locale: zh, bundle: bundle) == "未找到匹配的历史或归档会话")
+            #expect(VelaL10n.tr("Search title, workspace, path, engine…", locale: zh, bundle: bundle) == "搜索标题、工作区、路径或引擎…")
+            #expect(VelaL10n.engineDisplayName("agy", locale: zh, bundle: bundle) == "Antigravity")
+            #expect(VelaL10n.engineDisplayName("shell", locale: zh, bundle: bundle) == "终端")
         }
     }
 

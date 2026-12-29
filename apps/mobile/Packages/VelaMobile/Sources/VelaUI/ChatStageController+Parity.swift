@@ -6,15 +6,60 @@ import VelaProtocol
 // MARK: - Wave A/B/C Parity Actions on ChatStageController (Auto-Sleep Wake, Scheduled Send, Branch, Follow-Up Approvals)
 
 extension ChatStageController {
+    static func blockedObservationKey(for terminal: HerdrTerminal) -> String {
+        HerdrApprovalHelpers.blockedObservationKey(for: terminal)
+    }
+
+    func noteBlockedSendRefusalIfNeeded(_ errorText: String) {
+        if HerdrApprovalHelpers.isBlockedSendRefusal(errorText) {
+            sendRefusedBlocked = true
+        }
+    }
+
+    /// Arbitrated blocked state (`G1`): suppresses false `isBlocked` locks when `getApproval`
+    /// confirmed `boxShows` (`nil` snapshot) or transcript `ChatBusy` is active, while keeping
+    /// `blocked` immediately when a recognized `screenAsk` dialog is present or send was refused.
+    public func isEffectivelyBlocked(terminal: HerdrTerminal, now: Date = Date()) -> Bool {
+        HerdrApprovalHelpers.isEffectivelyBlocked(
+            terminal: terminal,
+            approvalSnapshot: approvalSnapshot,
+            approvalCheckedKey: approvalCheckedKey,
+            approvalError: approvalError,
+            sendRefusedBlocked: sendRefusedBlocked,
+            messages: (transcriptState?.messages ?? []) + optimisticMessages,
+            now: now
+        )
+    }
+
+    /// Arbitrated working state (`G1`): treats raw `blocked` terminals whose transcript is
+    /// actively `ChatBusy` (with no recognized `screenAsk` dialog or send refusal) as working.
+    public func isEffectivelyWorking(terminal: HerdrTerminal, now: Date = Date()) -> Bool {
+        HerdrApprovalHelpers.isEffectivelyWorking(
+            terminal: terminal,
+            approvalSnapshot: approvalSnapshot,
+            approvalCheckedKey: approvalCheckedKey,
+            approvalError: approvalError,
+            sendRefusedBlocked: sendRefusedBlocked,
+            messages: (transcriptState?.messages ?? []) + optimisticMessages,
+            now: now
+        )
+    }
+
     func scheduleApprovalFollowUpRefresh(
         terminal: HerdrTerminal,
         generation: UInt64,
+        previousPrompt: HerdrParsedApproval? = nil,
+        resolving: Bool = true,
         session: BridgeSessionModel
     ) {
         let address = terminal.address
+        let delays = resolving
+            ? HerdrApprovalHelpers.followUpPollDelaysMs
+            : HerdrApprovalHelpers.inPlaceFollowUpPollDelaysMs
         approvalFollowUpTask?.cancel()
         approvalFollowUpTask = Task { @MainActor [weak self] in
-            for delayMs in [200, 520] {
+            var nullReads = 0
+            for delayMs in delays {
                 do {
                     try await Task.sleep(for: .milliseconds(delayMs))
                 } catch {
@@ -23,7 +68,23 @@ extension ChatStageController {
                 guard !Task.isCancelled, let self,
                     self.isCurrent(generation: generation, address: address)
                 else { return }
-                await self.refreshApproval(terminal: terminal, preserveError: true, session: session)
+                let (next, ok) = await self.refreshApproval(
+                    terminal: terminal,
+                    preserveError: true,
+                    session: session
+                )
+                guard ok, resolving else { continue }
+                if let next, !HerdrApprovalHelpers.isSameAskPrompt(next.parsed, previousPrompt) {
+                    return
+                }
+                if next == nil {
+                    nullReads += 1
+                    if nullReads >= 2 {
+                        return
+                    }
+                } else {
+                    nullReads = 0
+                }
             }
         }
     }
@@ -125,6 +186,7 @@ extension ChatStageController {
 
             _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
             guard isCurrent(generation: generation, address: address) else { return }
+            sendRefusedBlocked = false
             if let nextAddress = relaunchedAddress {
                 if !draft.isEmpty || !attachments.isEmpty {
                     stageCarryoverForTerminalSwitch(
@@ -145,6 +207,7 @@ extension ChatStageController {
             }
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
+            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
             if let optimisticId {
                 optimisticMessages.removeAll { $0.id == optimisticId }
             }
@@ -195,6 +258,7 @@ extension ChatStageController {
             return
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
+            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
             composerError = error.localizedDescription
         }
     }
@@ -221,6 +285,7 @@ extension ChatStageController {
             return
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
+            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
             composerError = error.localizedDescription
         }
     }
@@ -242,6 +307,7 @@ extension ChatStageController {
             return
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
+            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
             composerError = error.localizedDescription
         }
     }
@@ -266,6 +332,19 @@ extension ChatStageController {
             case .error(_, let message):
                 composerError = message
             }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
+        }
+    }
+
+    public func interruptAgent(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        do {
+            _ = try await session.interruptTerminal(address)
         } catch is CancellationError {
             return
         } catch {

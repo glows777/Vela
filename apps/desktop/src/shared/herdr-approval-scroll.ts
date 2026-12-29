@@ -1,14 +1,122 @@
 /**
- * Pure scrollable-menu merge, row indexing, and command display-row helpers
- * shared between `main/herdr/` and `renderer/herdr/`.
+ * Pure scrollable-menu merge, row indexing, write-in free-text detection,
+ * transcript-first `ChatBusy` arbitration, and command display-row helpers
+ * shared between `main/herdr/` and `renderer/{herdr,projects}/`.
  */
 
+import type { Message, MessageToolCall } from './bridge-messages.ts'
 import type {
   HerdrApprovalContext,
   HerdrApprovalKind,
   HerdrApprovalOption,
   HerdrParsedApproval,
 } from './herdr-interactions.ts'
+import { HERDR_SLASH_ECHO_PREFIX } from './herdr-slash-echo.ts'
+
+export const AGY_WRITE_IN_OPEN_PREFIX = 'Write-in reply'
+
+/** True when `label` is an open Antigravity write-in field (`"Write-in reply..."`). */
+export function isWriteInOpenLabel(label: string): boolean {
+  return label.startsWith(AGY_WRITE_IN_OPEN_PREFIX)
+}
+
+/** True when `label` is Antigravity's custom write-in row (`"Write-in..."`, `"Write-in…"`, or `"Write-in reply*"`). */
+export function isAgyWriteInLabel(label: string): boolean {
+  return (
+    label === 'Write-in...' ||
+    label === 'Write-in…' ||
+    isWriteInOpenLabel(label)
+  )
+}
+
+/** True when `label` is a placeholder label for a free-text option rather than pre-filled user text. */
+export function isFreeTextPlaceholderLabel(label: string): boolean {
+  return label.startsWith('Type something') || isAgyWriteInLabel(label)
+}
+
+/** Maximum age (`10m`) for a transcript message to still indicate active `ChatBusy` work. */
+export const CHAT_BUSY_STALE_MS = 10 * 60_000
+
+function isUnsettledToolCall(tool: MessageToolCall): boolean {
+  return tool.status === 'pending' || tool.status === 'running'
+}
+
+function isSyntheticTerminalEcho(msg: Pick<Message, 'id' | 'role'>): boolean {
+  return msg.role === 'system' && msg.id.startsWith(HERDR_SLASH_ECHO_PREFIX)
+}
+
+function isAssistantMessageBusy(msg: Message): boolean {
+  const tools = msg.tools ?? []
+  if (tools.some(isUnsettledToolCall)) return false
+
+  const blocks = msg.blocks ?? []
+  if (blocks.length > 0) {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const block = blocks[i]!
+      if (block.type === 'tool') return tools.length > 0
+      if (block.type === 'thinking') {
+        if (block.text.trim()) return true
+        continue
+      }
+      if (block.type === 'text') {
+        if (!block.text.trim()) continue
+        return block.commentary === true && tools.length > 0
+      }
+      if (block.type === 'image') return false
+    }
+  }
+
+  if (tools.length > 0) {
+    return !msg.text.trim()
+  }
+  return Boolean(msg.thinking?.trim()) && !msg.text.trim()
+}
+
+/**
+ * Transcript-first `ChatBusy` arbitration (matching Alma `chat_busy.go`):
+ * returns `true` when the newest non-echo transcript message is `< 10m` old,
+ * has `0` pending/running tool calls, and represents a user prompt, thinking step,
+ * or settled tool result rather than a finished assistant answer or system notice.
+ */
+export function isTranscriptChatBusy(
+  messages: readonly Message[] | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!messages || messages.length === 0) return false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!
+    if (isSyntheticTerminalEcho(msg)) continue
+    if (!msg.createdAt) return false
+    const ts = Date.parse(msg.createdAt)
+    if (!Number.isFinite(ts) || nowMs - ts > CHAT_BUSY_STALE_MS) return false
+    if (msg.role === 'user') return true
+    if (msg.role === 'assistant') return isAssistantMessageBusy(msg)
+    return false
+  }
+  return false
+}
+
+/**
+ * Milliseconds after `nowMs` when `isTranscriptChatBusy`'s answer could flip to `false`
+ * by clock aging alone (`0` when not currently busy).
+ */
+export function chatBusyForMs(
+  messages: readonly Message[] | undefined,
+  nowMs: number = Date.now(),
+): number {
+  if (!messages || messages.length === 0) return 0
+  if (!isTranscriptChatBusy(messages, nowMs)) return 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!
+    if (isSyntheticTerminalEcho(msg)) continue
+    if (!msg.createdAt) return 0
+    const ts = Date.parse(msg.createdAt)
+    if (!Number.isFinite(ts)) return 0
+    const remaining = ts + CHAT_BUSY_STALE_MS - nowMs
+    return remaining >= 0 ? remaining + 5 : 0
+  }
+  return 0
+}
 
 const WIDE_RANGES: readonly (readonly [number, number])[] = [
   [0x1100, 0x115f],
@@ -226,6 +334,38 @@ export function sameScrolledApprovalList(
     (b.moreBelow ?? 0)
   if (totalHidden === 0) return false
   return scrollUnion(a, b).ok
+}
+
+function normalizedOptionIdentity(o: HerdrApprovalOption): string {
+  const label = isAgyWriteInLabel(o.label) ? 'Write-in...' : o.label
+  return `${o.number ?? ''}\0${label}`
+}
+
+/**
+ * Compares two parsed approval prompts for question/subject identity while ignoring
+ * checkbox tick mutations and cursor-relative bare-menu movement keys, so post-answer
+ * follow-up polling detects `Question 1/2 -> 2/2` or queued permission advances immediately.
+ */
+export function isSameApprovalPromptIdentity(
+  a: HerdrParsedApproval | null,
+  b: HerdrParsedApproval | null,
+): boolean {
+  if (!a || !b) return a === b
+  const sameQuestion =
+    (a.title === b.title &&
+      (a.submit?.label ?? '') === (b.submit?.label ?? '') &&
+      (a.submit?.row ?? -1) === (b.submit?.row ?? -1) &&
+      (a.options ?? []).map(normalizedOptionIdentity).join('\x01') ===
+        (b.options ?? []).map(normalizedOptionIdentity).join('\x01')) ||
+    sameScrolledApprovalList(a, b)
+  if (!sameQuestion) return false
+  const qa = a.context?.queue ?? ''
+  const qb = b.context?.queue ?? ''
+  if (qa && qb && qa !== qb) return false
+  const cmdA = (a.context?.command ?? '').replace(/\s+/g, '')
+  const cmdB = (b.context?.command ?? '').replace(/\s+/g, '')
+  if (cmdA || cmdB) return cmdA === cmdB
+  return (a.context?.title ?? '') === (b.context?.title ?? '')
 }
 
 type SerializedPromptIdentity = {

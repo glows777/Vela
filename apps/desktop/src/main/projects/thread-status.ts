@@ -6,6 +6,7 @@
  */
 
 import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import {
   HERDR_PINNED_LABEL,
   HERDR_TITLE_LABEL,
@@ -485,18 +486,25 @@ export function resolveWakeBypassPermissions(
   return defaultBypass ?? undefined
 }
 
-/** Resolves managed trust policy for a waking Project thread (`worktree` vs `projectDir`). */
+/** Resolves managed trust policy for a waking Project thread (`worktree`, legacy `projectDir`, or isolated `workspaceDir`). */
 export function resolveProjectThreadWakeTrustPolicy(input: {
   worktreePath?: string
   matchedRepoPath?: string | null
   wakeCwd: string
   projectDir: string
+  workspaceDir?: string
   projectsRoot: string
 }): ManagedTrustPolicy | undefined {
   if (input.worktreePath?.trim() && input.matchedRepoPath?.trim()) {
     return { kind: 'inherit', parentRepoPath: input.matchedRepoPath.trim() }
   }
-  if (input.wakeCwd === input.projectDir) {
+  const effectiveWorkspaceDir =
+    input.workspaceDir?.trim() || join(input.projectDir, 'workspace')
+  const normalizedWakeCwd = resolve(input.wakeCwd)
+  if (
+    normalizedWakeCwd === resolve(input.projectDir) ||
+    normalizedWakeCwd === resolve(effectiveWorkspaceDir)
+  ) {
     return {
       kind: 'vela_owned_project_dir',
       projectsRoot: input.projectsRoot,
@@ -688,6 +696,7 @@ export function buildZeroPtyWakeLaunchSpec(input: {
   currentTerm: HerdrTerminal | null
   matchedRepoPath: string | null | undefined
   projectDir: string
+  workspaceDir?: string
   projectsRoot: string
   env: Record<string, string>
   defaultBypassPermissions: boolean | null | undefined
@@ -741,6 +750,7 @@ export function buildZeroPtyWakeLaunchSpec(input: {
     matchedRepoPath: input.matchedRepoPath,
     wakeCwd,
     projectDir: input.projectDir,
+    workspaceDir: input.workspaceDir,
     projectsRoot: input.projectsRoot,
   })
   return { sessionLabel, runInput, managedTrustPolicy }

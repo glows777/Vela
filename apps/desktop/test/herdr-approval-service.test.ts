@@ -2,7 +2,10 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseLiveScreenPrompt } from '../src/main/herdr/approval-live-screen.ts'
+import {
+  isWriteInOpenOnScreen,
+  parseLiveScreenPrompt,
+} from '../src/main/herdr/approval-live-screen.ts'
 import { parseApprovalScreen } from '../src/main/herdr/approval-parser.ts'
 import {
   alignApprovalPrompt,
@@ -19,7 +22,19 @@ import {
   resolveHerdrApproval,
 } from '../src/main/herdr/approval-service.ts'
 import { readLocalClaudeSubagentPendingCalls } from '../src/main/herdr/approval-subagent-calls.ts'
+import {
+  CHAT_BUSY_STALE_MS,
+  chatBusy,
+  chatBusyForMs,
+  HerdrAgyStatusArbitrator,
+  isTranscriptChatBusy,
+} from '../src/main/herdr/chat-busy.ts'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
+import {
+  buildReconciledHerdrSnapshot,
+  createEmptyHerdrOverlays,
+  type HerdrArbitratedStatusOverride,
+} from '../src/main/herdr/client-snapshot.ts'
 import {
   dispatchHerdrRequest,
   HerdrAttachRegistry,
@@ -1589,5 +1604,533 @@ describe('Herdr approval service', () => {
     expect(emptyRes).toEqual({ ok: false, stale: false, reason: 'empty_text' })
     expect(fakeEmpty.keyCalls).toEqual([])
     expect(fakeEmpty.attachWrites).toEqual([])
+  })
+
+  test('G2: resolves Agy Write-in... in two phases (open Write-in reply -> verify screen -> type + Enter) and fails loudly without typing if field stays shut', async () => {
+    const shutScreen = [
+      'Question 1/1: Which colour?',
+      '',
+      '> 1. Red',
+      '  2. Blue',
+      '  3. Write-in...',
+      '',
+      '  ↑/↓ Navigate · enter Select · esc Skip',
+    ].join('\n')
+    const openScreen = [
+      'Question 1/1: Which colour?',
+      '',
+      '  1. Red',
+      '  2. Blue',
+      '> 3. Write-in reply...',
+      '',
+      '  enter Submit · esc Cancel',
+    ].join('\n')
+    expect(isWriteInOpenOnScreen(shutScreen)).toBe(false)
+    expect(isWriteInOpenOnScreen(openScreen)).toBe(true)
+    // Real `agy 1.6.4` keeps the `Write-in...` label and opens a `Your answer:` row beneath it.
+    const agy164ShutScreen = [
+      'Question 1/2: Pick an accent color',
+      '  1. Red',
+      '  2. Blue',
+      '> 3. Write-in...',
+      '  ↑/↓ Navigate · → Next · enter Write-in · esc Skip',
+    ].join('\n')
+    const agy164OpenScreen = [
+      'Question 1/2: Pick an accent color',
+      '  1. Red',
+      '  2. Blue',
+      '> 3. Write-in...',
+      '  Your answer:',
+      '  enter Submit · esc Back',
+    ].join('\n')
+    expect(isWriteInOpenOnScreen(agy164ShutScreen)).toBe(false)
+    expect(isWriteInOpenOnScreen(agy164OpenScreen)).toBe(true)
+    expect(
+      isWriteInOpenOnScreen(
+        agy164OpenScreen.replace('Your answer:', 'Your answer: teal'),
+      ),
+    ).toBe(true)
+    expect(
+      isWriteInOpenOnScreen('  1. Red\n  Your answer: prose above a menu'),
+    ).toBe(false)
+
+    // 1. Opens after 2 screen polls -> moves down,down,enter, waits for the open field, then writes "teal 2" + enter
+    const runTwoPhaseCase = async (
+      opensAfterPolls: number,
+      openText: string = openScreen,
+    ) => {
+      const agyTerm = makeTerminal({
+        engine: 'agy',
+        status: { state: 'blocked', app: 'agy', kind: 'question' },
+      })
+      let fieldState: 'shut' | 'entered' | 'open' = 'shut'
+      let pollsAfterEnter = 0
+      const events: string[] = []
+      const base = makeFakeClient({
+        terminal: agyTerm,
+        screen: shutScreen,
+        features: [],
+      })
+      const client: HerdrApprovalClient = {
+        ...base.client,
+        async readScreen() {
+          if (fieldState === 'entered') {
+            pollsAfterEnter += 1
+            if (opensAfterPolls >= 0 && pollsAfterEnter >= opensAfterPolls) {
+              fieldState = 'open'
+            }
+          }
+          return {
+            text: fieldState === 'open' ? openText : shutScreen,
+            complete: true,
+            how: 'screen',
+            why: 'blocked',
+          }
+        },
+        async keys(_terminal, keys) {
+          events.push(`keys:${keys.join(',')}`)
+          if (fieldState === 'shut') fieldState = 'entered'
+          return { turn: 4, status: 'blocked' }
+        },
+        async attach(opts) {
+          const handle = await base.client.attach(opts)
+          return {
+            ...handle,
+            write(data) {
+              if (fieldState !== 'open') {
+                throw new Error(
+                  `Typed ${String(data)} while write-in field was ${fieldState}`,
+                )
+              }
+              events.push(`write:${String(data)}`)
+            },
+          }
+        },
+      }
+
+      const snap = (await getHerdrApproval(client, 't1'))!
+      expect(snap.parsed.options?.[2]).toMatchObject({
+        number: '3',
+        label: 'Write-in...',
+        freeText: true,
+      })
+
+      const res = await resolveHerdrApproval(
+        client,
+        {
+          terminal: 't1',
+          expectedForegroundPid: 500,
+          expectedTurn: 4,
+          expectedPromptKey: snap.promptKey,
+          action: { kind: 'inline-text', optionIndex: 2, text: 'teal 2' },
+        },
+        {
+          writeInPollMs: 1,
+          writeInMaxPolls: 12,
+          sleep: async () => {},
+        },
+      )
+      return { res, events, pollsAfterEnter }
+    }
+
+    const openedCase = await runTwoPhaseCase(2)
+    expect(openedCase.res).toEqual({ ok: true, via: 'keys' })
+    expect(openedCase.events).toEqual([
+      'keys:down,down,enter',
+      'write:teal 2',
+      'keys:enter',
+    ])
+
+    // 1b. Real `agy 1.6.4` open layout (`Write-in...` + `Your answer:` row) is detected as open
+    const agy164Case = await runTwoPhaseCase(1, agy164OpenScreen)
+    expect(agy164Case.res).toEqual({ ok: true, via: 'keys' })
+    expect(agy164Case.events).toEqual([
+      'keys:down,down,enter',
+      'write:teal 2',
+      'keys:enter',
+    ])
+
+    // 2. Stays shut for all 12 polls -> fails loudly (`ok: false, stale: false`) and NEVER types "teal 2"
+    const shutCase = await runTwoPhaseCase(-1)
+    expect(shutCase.pollsAfterEnter).toBe(12)
+    expect(shutCase.res).toEqual({
+      ok: false,
+      stale: false,
+      reason: 'The write-in field did not open. Your response was not sent.',
+    })
+    expect(shutCase.events).toEqual(['keys:down,down,enter'])
+
+    // 3. Already open (`Write-in reply...`) on live screen even when UI snapshot had `Write-in...` -> skips Phase 1 press
+    const agyTerm = makeTerminal({
+      engine: 'agy',
+      status: { state: 'blocked', app: 'agy', kind: 'question' },
+    })
+    const initialFake = makeFakeClient({
+      terminal: agyTerm,
+      screen: shutScreen,
+      features: [],
+    })
+    const initialSnap = (await getHerdrApproval(initialFake.client, 't1'))!
+    const alreadyOpenFake = makeFakeClient({
+      terminal: agyTerm,
+      screen: openScreen,
+      features: [],
+    })
+    const alreadyOpenRes = await resolveHerdrApproval(
+      alreadyOpenFake.client,
+      {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        expectedPromptKey: initialSnap.promptKey,
+        action: { kind: 'inline-text', optionIndex: 2, text: 'teal 2' },
+      },
+      { writeInPollMs: 0, sleep: async () => {} },
+    )
+    expect(alreadyOpenRes).toEqual({ ok: true, via: 'keys' })
+    expect(alreadyOpenFake.attachWrites.map((w) => w.data)).toEqual(['teal 2'])
+    expect(alreadyOpenFake.keyCalls).toEqual([
+      { terminal: 't1', keys: ['enter'] },
+    ])
+  })
+
+  test('G1: ChatBusy transcript arbitration and HerdrAgyStatusArbitrator normalize Agy false-blocked in host snapshots', async () => {
+    const now = Date.UTC(2026, 11, 29, 10, 0, 0)
+    const isoAgo = (ms: number) => new Date(now - ms).toISOString()
+
+    // 1. All 10 Alma ChatBusy & ChatBusyFor invariants
+    const userMsg = {
+      id: 'u1',
+      sessionId: 's1',
+      role: 'user' as const,
+      text: 'Check build',
+      createdAt: isoAgo(5_000),
+    }
+    expect(chatBusy([userMsg], now)).toBe(true)
+    expect(isTranscriptChatBusy([userMsg], now)).toBe(true)
+    expect(
+      chatBusy(
+        [
+          userMsg,
+          {
+            id: 'a-think',
+            sessionId: 's1',
+            role: 'assistant',
+            text: '',
+            thinking: 'Analyzing...',
+            blocks: [{ type: 'thinking', text: 'Analyzing...' }],
+            createdAt: isoAgo(1_000),
+          },
+        ],
+        now,
+      ),
+    ).toBe(true)
+    expect(
+      chatBusy(
+        [
+          userMsg,
+          {
+            id: 'a-settled-tool',
+            sessionId: 's1',
+            role: 'assistant',
+            text: 'Running check',
+            tools: [{ id: 'c1', name: 'Bash', status: 'done' }],
+            blocks: [
+              { type: 'text', text: 'Running check', commentary: true },
+              { type: 'tool', id: 'c1' },
+            ],
+            createdAt: isoAgo(2_000),
+          },
+        ],
+        now,
+      ),
+    ).toBe(true)
+
+    // Pending tool call -> NOT busy (waiting on permission or question!)
+    const pendingToolMsg = {
+      id: 'a-pending-tool',
+      sessionId: 's1',
+      role: 'assistant' as const,
+      text: '',
+      tools: [{ id: 'c2', name: 'Bash', status: 'pending' as const }],
+      blocks: [{ type: 'tool' as const, id: 'c2' }],
+      createdAt: isoAgo(2_000),
+    }
+    expect(chatBusy([userMsg, pendingToolMsg], now)).toBe(false)
+
+    // Final assistant answer -> NOT busy
+    const finalAnswerMsg = {
+      id: 'a-final',
+      sessionId: 's1',
+      role: 'assistant' as const,
+      text: '1. Option A\n2. Option B',
+      blocks: [{ type: 'text' as const, text: '1. Option A\n2. Option B' }],
+      createdAt: isoAgo(1_000),
+    }
+    expect(chatBusy([userMsg, finalAnswerMsg], now)).toBe(false)
+
+    // System interruption notice -> NOT busy
+    expect(
+      chatBusy(
+        [
+          userMsg,
+          {
+            id: 'sys-1',
+            sessionId: 's1',
+            role: 'system',
+            text: '[Request interrupted by user]',
+            createdAt: isoAgo(1_000),
+          },
+        ],
+        now,
+      ),
+    ).toBe(false)
+
+    // Synthetic slash echo (`herdr-slash-echo:*`) is skipped (`OnTerminal` parity)
+    expect(
+      chatBusy(
+        [
+          userMsg,
+          pendingToolMsg,
+          {
+            id: 'herdr-slash-echo:cost-1',
+            sessionId: 's1',
+            role: 'system',
+            text: '/cost\n\n$0.02',
+            createdAt: isoAgo(500),
+          },
+        ],
+        now,
+      ),
+    ).toBe(false)
+
+    // >10m old, missing timestamp, and empty -> NOT busy
+    expect(
+      chatBusy(
+        [{ ...userMsg, createdAt: isoAgo(CHAT_BUSY_STALE_MS + 1_000) }],
+        now,
+      ),
+    ).toBe(false)
+    expect(chatBusy([{ ...userMsg, createdAt: '' }], now)).toBe(false)
+    expect(chatBusy([], now)).toBe(false)
+
+    // chatBusyForMs computes exact clock expiry (+5ms)
+    const fourMinOld = [{ ...userMsg, createdAt: isoAgo(4 * 60_000) }]
+    const waitMs = chatBusyForMs(fourMinOld, now)
+    expect(waitMs).toBe(6 * 60_000 + 5)
+    expect(chatBusy(fourMinOld, now + waitMs - 10)).toBe(true)
+    expect(chatBusy(fourMinOld, now + waitMs)).toBe(false)
+
+    // 2. HerdrAgyStatusArbitrator + buildReconciledHerdrSnapshot host normalization
+    let rawAgy = makeTerminal({
+      address: 't1md',
+      engine: 'agy',
+      turn: 114,
+      status_ms: 9_000,
+      status: { state: 'blocked', app: 'agy', kind: 'permission' },
+    })
+    let currentScreen = [
+      '1. Confirm CI timeout',
+      '2. Merge workflow fix',
+      '────────────────────────────────────────',
+      '> ',
+      '────────────────────────────────────────',
+      '? for shortcuts        Gemini 4 Neon · high',
+    ].join('\n')
+    let transcriptMessages = [userMsg, finalAnswerMsg]
+    let statusOverrides: Record<string, HerdrArbitratedStatusOverride> = {}
+
+    const arbitrator = new HerdrAgyStatusArbitrator({
+      client: {
+        getRawTerminals: () => [rawAgy],
+        readScreen: async () => ({
+          text: currentScreen,
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        setStatusOverrides: (next) => {
+          statusOverrides = { ...next }
+        },
+      },
+      transcriptService: {
+        getTranscript: async () => ({
+          terminal: 't1md',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: transcriptMessages,
+          hasEarlier: false,
+          totalLines: transcriptMessages.length,
+        }),
+      },
+      now: () => now,
+    })
+
+    const classifiedDone = await arbitrator.classifyBlockedTerminal(rawAgy)
+    expect(classifiedDone).toBe('false-blocked-done')
+    expect(statusOverrides.t1md).toEqual({
+      state: 'done',
+      turn: 114,
+      statusMs: 9_000,
+    })
+
+    const projectedDone = buildReconciledHerdrSnapshot(null, {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [rawAgy],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      ...createEmptyHerdrOverlays(),
+      statusOverrides,
+    })
+    expect(projectedDone.terminals[0]?.status?.state).toBe('done')
+    expect(projectedDone.sidebarTree?.attentionAddresses).toEqual([])
+
+    // Watermark invalidation: a new blocked status_ms on turn 115 is NOT masked by turn 114's override!
+    const nextTurnBlocked = {
+      ...rawAgy,
+      turn: 115,
+      status_ms: 12_000,
+    }
+    const projectedNextTurn = buildReconciledHerdrSnapshot(projectedDone, {
+      connection: 'connected',
+      socketPath: '/tmp/fake.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [nextTurnBlocked],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      ...createEmptyHerdrOverlays(),
+      statusOverrides,
+    })
+    expect(projectedNextTurn.terminals[0]?.status?.state).toBe('blocked')
+
+    // Mid-turn ChatBusy false-blocked normalizes to 'working'
+    rawAgy = nextTurnBlocked
+    transcriptMessages = [userMsg]
+    expect(await arbitrator.classifyBlockedTerminal(rawAgy)).toBe(
+      'false-blocked-busy',
+    )
+    expect(statusOverrides.t1md?.state).toBe('working')
+
+    // Real command approval screen (`inputBoxShows === false` + pending tool call) stays 'blocked'
+    rawAgy = { ...rawAgy, status_ms: 15_000 }
+    transcriptMessages = [userMsg, pendingToolMsg]
+    currentScreen = 'Run this command?\n> 1. Yes\n  2. No\nesc to cancel'
+    expect(await arbitrator.classifyBlockedTerminal(rawAgy)).toBe('blocked')
+    expect(statusOverrides.t1md).toBeUndefined()
+
+    arbitrator.dispose()
+
+    // Unreadable screen while transcript is ChatBusy keeps 'blocked' (no unverified 'working')
+    const failingRaw = { ...rawAgy, status_ms: 18_000 }
+    let failingOverrides: Record<string, HerdrArbitratedStatusOverride> = {}
+    const failingArbitrator = new HerdrAgyStatusArbitrator({
+      client: {
+        getRawTerminals: () => [failingRaw],
+        readScreen: async () => {
+          throw new Error('screen unreachable')
+        },
+        setStatusOverrides: (next) => {
+          failingOverrides = { ...next }
+        },
+      },
+      transcriptService: {
+        getTranscript: async () => ({
+          terminal: 't1md',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: [userMsg],
+          hasEarlier: false,
+          totalLines: 1,
+        }),
+      },
+      now: () => now,
+    })
+    expect(await failingArbitrator.classifyBlockedTerminal(failingRaw)).toBe(
+      'blocked',
+    )
+    expect(failingOverrides.t1md).toBeUndefined()
+    failingArbitrator.dispose()
+
+    // A stale (older watermark) evaluation finishing late never deletes the newer override
+    const boxScreen = [
+      '1. Done',
+      '────────────────────────────────────────',
+      '> ',
+      '────────────────────────────────────────',
+      '? for shortcuts        Gemini 4 Neon · high',
+    ].join('\n')
+    const turn1 = { ...rawAgy, turn: 200, status_ms: 20_000 }
+    const turn2 = { ...rawAgy, turn: 201, status_ms: 21_000 }
+    let latestRaw = turn1
+    let releaseTurn1: (() => void) | undefined
+    let raceOverrides: Record<string, HerdrArbitratedStatusOverride> = {}
+    const raceArbitrator = new HerdrAgyStatusArbitrator({
+      client: {
+        getRawTerminals: () => [latestRaw],
+        readScreen: async () => {
+          if (latestRaw === turn1) {
+            await new Promise<void>((resolve) => {
+              releaseTurn1 = resolve
+            })
+          }
+          return { text: boxScreen, complete: true, how: 'screen', why: null }
+        },
+        setStatusOverrides: (next) => {
+          raceOverrides = { ...next }
+        },
+      },
+      transcriptService: {
+        getTranscript: async () => ({
+          terminal: 't1md',
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            sessionId: 'sess-agy',
+            source: 'lock',
+          },
+          messages: [userMsg, finalAnswerMsg],
+          hasEarlier: false,
+          totalLines: 2,
+        }),
+      },
+      now: () => now,
+    })
+    const staleEval = raceArbitrator.classifyBlockedTerminal(turn1)
+    while (!releaseTurn1) await Promise.resolve()
+    latestRaw = turn2
+    expect(await raceArbitrator.classifyBlockedTerminal(turn2)).toBe(
+      'false-blocked-done',
+    )
+    expect(raceOverrides.t1md).toEqual({
+      state: 'done',
+      turn: 201,
+      statusMs: 21_000,
+    })
+    releaseTurn1()
+    await staleEval
+    expect(raceOverrides.t1md).toEqual({
+      state: 'done',
+      turn: 201,
+      statusMs: 21_000,
+    })
+    raceArbitrator.dispose()
   })
 })
