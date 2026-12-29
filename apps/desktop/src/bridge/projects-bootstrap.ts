@@ -61,6 +61,10 @@ export type BridgeProjectBootstrapResult = {
   dispose(): Promise<void>
 }
 
+function toProjectsRpcUrl(baseUrl: string): string {
+  return `${baseUrl.trim().replace(/\/+$/, '')}/v1/projects/rpc`
+}
+
 export async function bootstrapBridgeProjectRuntime(options: {
   runtime: HerdrRuntime
   providedProjectRuntime?: ProjectRuntime
@@ -72,13 +76,30 @@ export async function bootstrapBridgeProjectRuntime(options: {
 }): Promise<BridgeProjectBootstrapResult> {
   if (options.providedProjectRuntime) {
     const provided = options.providedProjectRuntime
+    let appliedRpcUrl: string | null = null
+    let disposed = false
     return {
       projectRuntime: provided,
       ownsProjectRuntime: false,
       async startLocalSocket() {},
-      setBaseUrl() {},
+      setBaseUrl(baseUrl: string): void {
+        if (disposed) return
+        const nextUrl = baseUrl.trim() ? toProjectsRpcUrl(baseUrl) : null
+        appliedRpcUrl = nextUrl
+        provided.setRemoteApiBaseUrl(nextUrl)
+      },
       getSocketPath: () => null,
-      async dispose() {},
+      async dispose(): Promise<void> {
+        if (disposed) return
+        disposed = true
+        if (
+          appliedRpcUrl !== null &&
+          provided.getRemoteApiBaseUrl() === appliedRpcUrl
+        ) {
+          provided.setRemoteApiBaseUrl(null)
+        }
+        appliedRpcUrl = null
+      },
     }
   }
 
@@ -142,7 +163,7 @@ export async function bootstrapBridgeProjectRuntime(options: {
     },
     setBaseUrl(baseUrl: string): void {
       if (disposed) return
-      projectRuntime.setRemoteApiBaseUrl(`${baseUrl}/v1/projects/rpc`)
+      projectRuntime.setRemoteApiBaseUrl(toProjectsRpcUrl(baseUrl))
     },
     getSocketPath: () => socketServer?.socketPath ?? null,
     async dispose(): Promise<void> {
