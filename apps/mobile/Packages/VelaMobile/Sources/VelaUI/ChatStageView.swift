@@ -3,9 +3,6 @@ import SwiftUI
 import VelaProtocol
 
 /// Full structured Chat stage for any live or finished Herdr agent (`claude`, `codex`, `pi`, `agy`, `vela`).
-/// Renders directly from host-projected `CanonicalDisplaySegment`, integrates `AlignPrompt`,
-/// Rewind & Branch, Scheduled Send, Subagent Live Pill, Turn Changes Summary, Auto-Sleep Wake,
-/// `ByWord` Smooth Streaming Reveal, `/btw` side chat, and floating Liquid Glass composer.
 public struct ChatStageView: View {
     @Bindable private var session: BridgeSessionModel
     private let terminal: HerdrTerminal
@@ -610,6 +607,12 @@ public struct ChatStageView: View {
                         )
                     }
                 } : nil
+            )
+        } else if turn.message.role == .system {
+            ChatSystemNoticeTurnView(
+                turn: turn,
+                textSize: session.chatTextSize,
+                onSwitchToTerminal: terminal.isLive ? onSwitchToTerminal : nil
             )
         } else {
             ChatAssistantTurnView(

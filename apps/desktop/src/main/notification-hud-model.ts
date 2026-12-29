@@ -147,6 +147,7 @@ export type NotificationHudPushInput = {
   state: NotificationHudState
   stateLabel?: string
   durationMs?: number
+  dedupeKey?: string
 }
 
 export function resolveHudEngine(raw?: string | null): NotificationHudEngine {
@@ -475,6 +476,7 @@ export function computeHudBounds(
 
 type StoredHudCard = NotificationHudCardPayload & {
   lastTickMs: number
+  dedupeKey?: string
 }
 
 /** Pure state machine managing stacked HUD cards, max-3 eviction, and hover-pausing countdowns. */
@@ -517,9 +519,26 @@ export class NotificationHudStore {
       paused: false,
       createdAtMs: nowMs,
       lastTickMs: nowMs,
+      ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
+    }
+    const evicted: NotificationHudCardPayload[] = []
+    for (let i = this.items.length - 1; i >= 0; i -= 1) {
+      const existing = this.items[i]!
+      const matchesKey = Boolean(
+        input.dedupeKey && existing.dedupeKey === input.dedupeKey,
+      )
+      const matchesContent =
+        !input.dedupeKey &&
+        existing.title === input.title &&
+        existing.body === input.body &&
+        existing.subtitle === input.subtitle &&
+        existing.state === input.state
+      if (matchesKey || matchesContent) {
+        const [replaced] = this.items.splice(i, 1)
+        if (replaced) evicted.push(this.toPayload(replaced))
+      }
     }
     this.items.unshift(card)
-    const evicted: NotificationHudCardPayload[] = []
     while (this.items.length > MAX_HUD_CARDS) {
       const dropped = this.items.pop()
       if (dropped) evicted.push(this.toPayload(dropped))

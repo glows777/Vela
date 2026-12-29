@@ -15,6 +15,7 @@ import type {
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {
   'claude-code': 'claude',
   antigravity: 'agy',
+  'antigravity-cli': 'agy',
   'kimi-code': 'kimi',
   'qwen-code': 'qwen',
   'grok-build': 'grok',

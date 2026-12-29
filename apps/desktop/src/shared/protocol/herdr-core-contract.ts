@@ -137,6 +137,25 @@ export function validateAttachControlPayload(payload: unknown):
   }
 }
 
+const HerdrRestartTerminalErrorCodeSchema = z
+  .enum(['unsupported', 'not_found', 'no_session', 'failed'])
+  .meta({ id: 'HerdrRestartTerminalErrorCode' })
+
+const HerdrRestartTerminalResultSchema = z
+  .discriminatedUnion('ok', [
+    z.object({
+      ok: z.literal(true),
+      terminal: HerdrTerminalSchema,
+      sessionId: z.string().optional(),
+    }),
+    z.object({
+      ok: z.literal(false),
+      code: HerdrRestartTerminalErrorCodeSchema,
+      message: z.string(),
+    }),
+  ])
+  .meta({ id: 'HerdrRestartTerminalResult' })
+
 export const HERDR_CORE_METHODS = {
   getSnapshot: {
     exposure: 'bridge' as const,
@@ -187,6 +206,14 @@ export const HERDR_CORE_METHODS = {
       terminal: terminalSchema,
     }),
     result: z.void(),
+  },
+  restartTerminal: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('restartTerminal'),
+      terminal: terminalSchema,
+    }),
+    result: HerdrRestartTerminalResultSchema,
   },
   label: {
     exposure: 'bridge' as const,
@@ -426,4 +453,6 @@ export const HERDR_CORE_MODELS = {
   HerdrReadResult: HerdrReadResultSchema,
   HerdrPtyHeadroom: HerdrPtyHeadroomSchema,
   HerdrTransportRetryState: HerdrTransportRetryStateSchema,
+  HerdrRestartTerminalErrorCode: HerdrRestartTerminalErrorCodeSchema,
+  HerdrRestartTerminalResult: HerdrRestartTerminalResultSchema,
 }

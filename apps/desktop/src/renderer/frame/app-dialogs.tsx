@@ -6,6 +6,7 @@ import {
   NewAgentDialog,
   type NewAgentPrefill,
 } from '../herdr/new-agent-dialog.tsx'
+import { PastArchivedDialog } from '../herdr/past-archived-dialog.tsx'
 import {
   PrCheckoutDialog,
   type PrCheckoutPrefill,
@@ -40,6 +41,7 @@ export function AppDialogs({
   creatingAgent = false,
   creatingFastAgent = false,
   checkingOutPr = false,
+  pastArchived,
   prCheckoutPrefill,
   defaultHerdrAgent,
   bypassPermissionsByDefault,
@@ -47,6 +49,7 @@ export function AppDialogs({
   onCreatingAgentChange,
   onCreatingFastAgentChange,
   onCheckingOutPrChange,
+  onReopenArchivedChat,
   onOpenFullAgentDialog,
   onLaunchAgent,
 }: {
@@ -77,6 +80,12 @@ export function AppDialogs({
   creatingAgent?: boolean
   creatingFastAgent?: boolean
   checkingOutPr?: boolean
+  pastArchived?: {
+    open: boolean
+    onOpenChange: (open: boolean) => void
+    onOpenArchivedChat: (archiveId: string) => void
+    onForgottenArchivedChat?: (archiveId: string) => void
+  }
   prCheckoutPrefill?: PrCheckoutPrefill
   defaultHerdrAgent?: string
   bypassPermissionsByDefault?: boolean
@@ -84,6 +93,7 @@ export function AppDialogs({
   onCreatingAgentChange?: (open: boolean) => void
   onCreatingFastAgentChange?: (open: boolean) => void
   onCheckingOutPrChange?: (open: boolean) => void
+  onReopenArchivedChat?: (terminal: HerdrTerminal, reused: boolean) => void
   onOpenFullAgentDialog?: (prefill?: NewAgentPrefill) => void
   onLaunchAgent?: (request: HerdrLaunchRequest) => void
 }) {
@@ -160,6 +170,15 @@ export function AppDialogs({
           homeDir={settings.homeDir}
           onOpenChange={onCheckingOutPrChange}
           onLaunch={onLaunchAgent}
+        />
+      ) : null}
+      {pastArchived && onReopenArchivedChat ? (
+        <PastArchivedDialog
+          open={pastArchived.open}
+          onOpenChange={pastArchived.onOpenChange}
+          onPreview={pastArchived.onOpenArchivedChat}
+          onReopened={onReopenArchivedChat}
+          onForgotten={pastArchived.onForgottenArchivedChat}
         />
       ) : null}
       <UndoBar />

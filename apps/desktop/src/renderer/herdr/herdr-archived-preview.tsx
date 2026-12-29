@@ -1,14 +1,14 @@
 /**
- * `Archived chats` collapsible sidebar shelf and full-stage read-only
- * transcript preview (`HerdrArchivedPreview`) with one-click `Reopen` and
- * `Forget`, `⌘F` find-in-chat, and `Load earlier` without spawning a CLI.
+ * Compact 1-row sidebar `Past & Archived` trigger (`HerdrArchivedShelf`) and
+ * full-stage read-only transcript preview (`HerdrArchivedPreview`) with
+ * one-click `Reopen` and `Hide` / `Forget`, `⌘F` find-in-chat, and
+ * `Load earlier` without spawning a CLI.
  */
 
 import {
   Archive,
   ArchiveRestore,
-  ChevronRight,
-  Loader2,
+  EyeOff,
   MessageSquareDashed,
   PanelLeftOpen,
   RotateCcw,
@@ -32,29 +32,21 @@ import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
-import { Collapsible } from '../ui/collapsible.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
+import { optimisticallyRemoveArchivedChat } from './herdr-archived-cache.ts'
 import { chatStyles } from './herdr-chat-styles.ts'
-import { formatHerdrRelativeTime } from './herdr-sidebar-sort.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import {
   extractHerdrSubagents,
   HerdrSubagentPill,
 } from './herdr-subagent-pill.tsx'
 import { HerdrTranscriptBody } from './herdr-transcript.tsx'
+import { isPastSessionChat } from './past-archived-model.ts'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 import { formatHerdrCwd } from './view-helpers.ts'
 
 const ARCHIVED_PILL_ID = 'sidebar-nav-pill'
-const ARCHIVED_SHELF_KEY = 'vela:herdr-archived-shelf-open'
-
-function loadShelfOpen(): boolean {
-  try {
-    return localStorage.getItem(ARCHIVED_SHELF_KEY) === '1'
-  } catch {
-    return false
-  }
-}
 
 function makePreviewTerminal(chat: HerdrArchivedChat): HerdrTerminal {
   return {
@@ -89,203 +81,59 @@ function makePreviewTerminal(chat: HerdrArchivedChat): HerdrTerminal {
   }
 }
 
+/** Compact single-row sidebar trigger opening the `1A` `PastArchivedDialog`. */
 export function HerdrArchivedShelf({
-  archivedChats,
-  current,
-  onPreview,
-  onReopened,
-  onForgotten,
-  onError,
+  totalCount,
+  active = false,
+  onOpen,
 }: {
-  archivedChats: readonly HerdrArchivedChat[]
-  current: string
-  onPreview: (archiveId: string) => void
-  onReopened: (terminal: HerdrTerminal, reused: boolean) => void
-  onForgotten?: (archiveId: string) => void
-  onError: (message: string) => void
+  totalCount: number
+  active?: boolean
+  onOpen: () => void
 }) {
   const { t } = useI18n()
-  const [open, setOpen] = useState(loadShelfOpen)
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const [optimisticHidden, setOptimisticHidden] = useState<Set<string>>(
-    () => new Set(),
-  )
-
-  const visible = useMemo(
-    () => archivedChats.filter((chat) => !optimisticHidden.has(chat.id)),
-    [archivedChats, optimisticHidden],
-  )
-
-  useEffect(() => {
-    if (
-      current.startsWith('archived:') &&
-      visible.some((chat) => current === `archived:${chat.id}`)
-    ) {
-      setOpen(true)
-    }
-  }, [current, visible])
-
-  if (visible.length === 0) return null
-
-  const toggle = () => {
-    setOpen((prev) => {
-      const next = !prev
-      try {
-        localStorage.setItem(ARCHIVED_SHELF_KEY, next ? '1' : '0')
-      } catch {}
-      return next
-    })
-  }
-
-  const handleReopen = async (chat: HerdrArchivedChat) => {
-    const bridge = getHerdrBridge()
-    if (!bridge?.reopenArchivedChat || busyId) return
-    setBusyId(chat.id)
-    try {
-      const result = await bridge.reopenArchivedChat(chat.id)
-      if (result.resumed) {
-        onReopened(result.terminal, result.reused)
-      } else {
-        onError(t('herdr.archive.reopenFailed'))
-      }
-    } catch (cause) {
-      onError(errorMessage(cause))
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  const handleForget = async (chat: HerdrArchivedChat) => {
-    const bridge = getHerdrBridge()
-    if (!bridge?.forgetArchivedChat || busyId) return
-    setBusyId(chat.id)
-    setOptimisticHidden((prev) => new Set(prev).add(chat.id))
-    try {
-      await bridge.forgetArchivedChat(chat.id)
-      onForgotten?.(chat.id)
-    } catch (cause) {
-      setOptimisticHidden((prev) => {
-        const next = new Set(prev)
-        next.delete(chat.id)
-        return next
-      })
-      onError(errorMessage(cause))
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  const now = Date.now()
+  if (totalCount <= 0) return null
 
   return (
     <div className={styles.groupSection} data-herdr-archived-shelf="true">
       <button
         type="button"
-        className={styles.bucketBtn}
-        aria-expanded={open}
+        className={cn(
+          styles.bucketBtn,
+          'group/nav-row pl-[8px]',
+          active &&
+            'text-on-nav-selected font-medium hover:bg-transparent hover:text-on-nav-selected',
+        )}
+        aria-current={active ? 'page' : undefined}
+        aria-haspopup="dialog"
         data-herdr-archived-toggle="true"
-        onClick={toggle}
+        onClick={onOpen}
       >
-        <ChevronRight
-          size={12}
-          className={styles.chevron}
-          data-open={open}
-          aria-hidden="true"
-        />
+        {active ? (
+          <NavPill
+            layoutId={ARCHIVED_PILL_ID}
+            dependency={active ? 'archived' : ''}
+            className={sidebarStyles.navPill}
+          />
+        ) : null}
         <Archive
-          size={12}
-          className="flex-none text-subtle"
+          size={13}
+          className="relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint"
           aria-hidden="true"
         />
-        <span>{t('herdr.archive.shelfTitle')}</span>
-        <span className={styles.bucketCount}>{visible.length}</span>
+        <span className="relative z-[1] truncate">
+          {t('herdr.archive.shelfTitle')}
+        </span>
+        <span
+          className={cn(
+            styles.bucketCount,
+            'relative z-[1] group-aria-[current=page]/nav-row:text-on-nav-selected-hint group-aria-[current=page]/nav-row:opacity-100',
+          )}
+          data-herdr-archived-count="true"
+        >
+          {totalCount}
+        </span>
       </button>
-      <Collapsible
-        open={open}
-        className={styles.collapsible}
-        innerClassName={styles.collapsibleInner}
-      >
-        <ul className={styles.treeList}>
-          {visible.map((chat) => {
-            const isCurrent = current === `archived:${chat.id}`
-            const busy = busyId === chat.id
-            const rel = formatHerdrRelativeTime(chat.archivedAt, now, t)
-            return (
-              <li
-                key={chat.id}
-                className={styles.rowItem}
-                data-herdr-archived-item={chat.id}
-              >
-                <button
-                  type="button"
-                  className={cn(styles.agentRow, styles.agentRowHasActions)}
-                  aria-current={isCurrent ? 'page' : undefined}
-                  title={`${chat.title} · ${rel}`}
-                  onClick={() => onPreview(chat.id)}
-                >
-                  {isCurrent ? (
-                    <NavPill
-                      layoutId={ARCHIVED_PILL_ID}
-                      dependency={current}
-                      className={sidebarStyles.navPill}
-                    />
-                  ) : null}
-                  <AgentIcon
-                    engine={chat.engine}
-                    size={13}
-                    inactiveMuted
-                    className={styles.engineIcon}
-                  />
-                  <span className={styles.agentTitle}>{chat.title}</span>
-                  <span
-                    className={cn(
-                      styles.trailingSlot,
-                      styles.trailingHideOnHover,
-                    )}
-                  >
-                    <span className={styles.statusMeta}>{rel}</span>
-                  </span>
-                </button>
-                <span className={styles.rowHoverActions}>
-                  {chat.canReopen ? (
-                    <button
-                      type="button"
-                      className={styles.rowHoverActionBtn}
-                      disabled={busy}
-                      aria-label={t('herdr.archive.reopen')}
-                      title={t('herdr.archive.reopen')}
-                      data-archived-action="reopen"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        void handleReopen(chat)
-                      }}
-                    >
-                      <ArchiveRestore size={12} aria-hidden="true" />
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={cn(
-                      styles.rowHoverActionBtn,
-                      styles.rowHoverActionDanger,
-                    )}
-                    disabled={busy}
-                    aria-label={t('herdr.archive.forget')}
-                    title={t('herdr.archive.forget')}
-                    data-archived-action="forget"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      void handleForget(chat)
-                    }}
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
-                </span>
-              </li>
-            )
-          })}
-        </ul>
-      </Collapsible>
     </div>
   )
 }
@@ -307,6 +155,9 @@ export function HerdrArchivedPreview({
 }) {
   const { t } = useI18n()
   const mainRef = useRef<HTMLElement>(null)
+  const mountedRef = useRef(true)
+  const activeChatIdRef = useRef(chat.id)
+  activeChatIdRef.current = chat.id
   const [state, setState] = useState<HerdrTranscriptState<Message> | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -315,6 +166,14 @@ export function HerdrArchivedPreview({
   const [actionError, setActionError] = useState<string | null>(null)
   const [reloadSeq, setReloadSeq] = useState(0)
   const previewTerminal = useMemo(() => makePreviewTerminal(chat), [chat])
+  const isPast = isPastSessionChat(chat)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const { findOpen, findFocusSeq, closeFind } = useConversationFind(
     mainRef,
@@ -387,46 +246,77 @@ export function HerdrArchivedPreview({
   const handleReopen = async () => {
     const bridge = getHerdrBridge()
     if (!bridge?.reopenArchivedChat || actionBusy) return
+    const targetId = chat.id
     setActionBusy('reopen')
     setActionError(null)
+    const optimistic = optimisticallyRemoveArchivedChat(targetId)
     try {
-      const result = await bridge.reopenArchivedChat(chat.id)
+      const result = await bridge.reopenArchivedChat(targetId)
+      const stillActive =
+        mountedRef.current && activeChatIdRef.current === targetId
       if (result.resumed) {
-        onReopened(result.terminal, result.reused)
+        optimistic.commit()
+        if (stillActive) onReopened(result.terminal, result.reused)
       } else {
-        setActionError(t('herdr.archive.reopenFailed'))
+        optimistic.rollback()
+        if (stillActive) setActionError(t('herdr.archive.reopenFailed'))
       }
     } catch (cause) {
-      setActionError(errorMessage(cause))
+      optimistic.rollback()
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        setActionError(errorMessage(cause))
+      }
     } finally {
-      setActionBusy(null)
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        setActionBusy(null)
+      }
     }
   }
 
   const handleForget = async () => {
     const bridge = getHerdrBridge()
     if (!bridge?.forgetArchivedChat || actionBusy) return
+    const targetId = chat.id
     setActionBusy('forget')
     setActionError(null)
+    const optimistic = optimisticallyRemoveArchivedChat(targetId)
     try {
-      await bridge.forgetArchivedChat(chat.id)
-      onClose()
+      await bridge.forgetArchivedChat(targetId)
+      optimistic.commit()
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        onClose()
+      }
     } catch (cause) {
-      setActionError(errorMessage(cause))
-      setActionBusy(null)
+      optimistic.rollback()
+      if (mountedRef.current && activeChatIdRef.current === targetId) {
+        setActionError(errorMessage(cause))
+        setActionBusy(null)
+      }
     }
   }
 
   const subtitle = [
     chat.spaceName,
+    chat.machine ?? undefined,
     agentDisplayName(chat.engine),
     formatHerdrCwd(chat.cwd),
   ]
     .filter(Boolean)
     .join(' · ')
 
+  const removeLabel = isPast
+    ? t('herdr.archive.hide')
+    : t('herdr.archive.forget')
+  const removeTooltip = isPast
+    ? t('herdr.archive.hideTooltip')
+    : t('herdr.archive.forgetTooltip')
+
   return (
-    <div className={chatStyles.shell} data-herdr-archived-preview={chat.id}>
+    <div
+      className={chatStyles.shell}
+      data-herdr-archived-preview={chat.id}
+      data-archived-source={isPast ? 'past' : 'archived'}
+    >
       <main
         ref={mainRef}
         className={cn(chatStyles.main, 'vela-session-wrap')}
@@ -461,7 +351,9 @@ export function HerdrArchivedPreview({
                   className="inline-flex flex-none items-center rounded-[var(--vela-radius-pill)] border border-hairline bg-fill-quiet px-2 py-0.5 text-[11px] font-medium text-muted"
                   data-archived-readonly-badge="true"
                 >
-                  {t('herdr.archive.readOnlyBadge')}
+                  {isPast
+                    ? t('herdr.archive.pastSessionBadge')
+                    : t('herdr.archive.readOnlyBadge')}
                 </span>
               </div>
               {subtitle ? (
@@ -502,11 +394,16 @@ export function HerdrArchivedPreview({
               size="sm"
               loading={actionBusy === 'forget'}
               disabled={actionBusy !== null}
-              data-archived-preview-action="forget"
+              title={removeTooltip}
+              data-archived-preview-action={isPast ? 'hide' : 'forget'}
               onClick={() => void handleForget()}
             >
-              <Trash2 size={13} aria-hidden="true" />
-              <span>{t('herdr.archive.forget')}</span>
+              {isPast ? (
+                <EyeOff size={13} aria-hidden="true" />
+              ) : (
+                <Trash2 size={13} aria-hidden="true" />
+              )}
+              <span>{removeLabel}</span>
             </Button>
             <button
               type="button"
@@ -548,11 +445,7 @@ export function HerdrArchivedPreview({
                   role="status"
                   aria-busy="true"
                 >
-                  <Loader2
-                    size={15}
-                    className="animate-spin"
-                    aria-hidden="true"
-                  />
+                  <StatusMark state="loading" size={15} />
                   <span>{t('herdr.stage.loadingTranscript')}</span>
                 </div>
               ) : state?.error ? (

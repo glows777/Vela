@@ -192,6 +192,7 @@ export function sameHerdrSidebarSnapshot(
       a.sidebarTree === b.sidebarTree &&
       a.sleeping === b.sleeping &&
       a.archivedChats === b.archivedChats &&
+      a.pastChatsCount === b.pastChatsCount &&
       a.snoozed === b.snoozed &&
       a.ongoing === b.ongoing &&
       a.activeSubagents === b.activeSubagents &&

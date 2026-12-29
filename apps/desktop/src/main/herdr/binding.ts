@@ -11,6 +11,7 @@ import {
   validateTranscriptPath,
 } from './adapters/shared.ts'
 import type { LocalVelaCandidatesLister } from './adapters/types.ts'
+import { isExcludedCodexLeftSession } from './codex-left-session.ts'
 import {
   detectTerminalEngine,
   isValidSessionId,
@@ -309,10 +310,19 @@ export async function resolveSessionIdentityWithBinding(input: {
 
   // P3: Persisted `hc` labels (`vela.session`, `pi.session_file`, `alma.session`).
   // Skip disk/remote lookup only when a strictly higher-tier confirmed P1/P2 claim already won.
+  const codexLeft =
+    engine === 'codex' ? io.getCodexLeftSession?.(terminal.address) : undefined
   if (!hasConfirmedClaim(claims)) {
     for (const [labelKey, raw, fallback, fileOnly] of labelChecks) {
       const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
       if (!ref) continue
+      if (
+        codexLeft &&
+        ref.engine === 'codex' &&
+        isExcludedCodexLeftSession(codexLeft, ref.sessionId)
+      ) {
+        continue
+      }
       const bound = await resolveRef(
         ref,
         cwd,
@@ -323,6 +333,14 @@ export async function resolveSessionIdentityWithBinding(input: {
         remoteLook,
       )
       if (!bound) continue
+      const boundSessionId = 'sessionId' in bound ? bound.sessionId : undefined
+      if (
+        codexLeft &&
+        bound.engine === 'codex' &&
+        isExcludedCodexLeftSession(codexLeft, boundSessionId)
+      ) {
+        continue
+      }
       if (bound.kind === 'pending') {
         if (bound.sessionId) {
           claims.push({
@@ -406,8 +424,15 @@ export async function resolveSessionIdentityWithBinding(input: {
   }
 
   const identity = resolveSessionIdentity(claims, {
-    currentVelaSessionLabel,
+    currentVelaSessionLabel:
+      codexLeft && currentVelaSessionLabel ? '' : currentVelaSessionLabel,
   })
+  if (!identity && codexLeft && liveAgent) {
+    return {
+      identity: null,
+      binding: makePendingBinding('codex'),
+    }
+  }
   const unboundReason = !adapter
     ? 'unknown_engine'
     : engine === 'vela'

@@ -47,6 +47,7 @@ import {
   type LoadedRewindContext,
   loadRewindContext,
   type ResolvedCodeCheckpoint,
+  type ResolvedRewindBinding,
   resolveCodeCheckpointForPoint,
 } from './rewind-context.ts'
 import {
@@ -763,18 +764,29 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       checkpoints: this.checkpoints,
       homeDir: this.homeDir,
       agyDataDir: this.agyDataDir,
-      resolveBinding: (terminal) => this.resolveBinding(terminal),
+      resolveBinding: (terminal) => this.resolveActive(terminal),
       fetchVelaMessages: this.fetchVelaMessages,
     })
+  }
+
+  private async resolveActive(
+    terminal: HerdrTerminal,
+  ): Promise<ResolvedRewindBinding | null> {
+    if (!this.transcriptService) return null
+    const resolved = await this.transcriptService
+      .resolveActiveBinding(terminal.address)
+      .catch(() => null)
+    return resolved
+      ? {
+          binding: resolved.binding,
+          ...(resolved.idMode ? { idMode: resolved.idMode } : {}),
+        }
+      : null
   }
 
   private async resolveBinding(
     terminal: HerdrTerminal,
   ): Promise<SessionBinding | null> {
-    if (!this.transcriptService) return null
-    const resolved = await this.transcriptService
-      .resolveActiveBinding(terminal.address)
-      .catch(() => null)
-    return resolved?.binding ?? null
+    return (await this.resolveActive(terminal))?.binding ?? null
   }
 }

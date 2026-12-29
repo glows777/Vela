@@ -87,6 +87,7 @@ export async function dispatchValidatedHerdrRequest(
     case 'get':
     case 'kill':
     case 'rm':
+    case 'restartTerminal':
     case 'label':
     case 'rename':
     case 'markSeen':
@@ -215,6 +216,10 @@ export async function dispatchValidatedHerdrRequest(
         req.method,
         req as unknown as Record<string, unknown>,
       )
+    default: {
+      const _exhaustive: never = req
+      return _exhaustive
+    }
   }
 }
 

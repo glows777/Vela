@@ -20,7 +20,7 @@ const CLAUDE_SESSION_START_COMMAND = [
   'else hc label "$HC_TERMINAL_ID" "vela.phase=idle" >/dev/null 2>&1 || true; fi\'',
 ].join(' ')
 
-const CLAUDE_TELEMETRY_SETTINGS = {
+export const CLAUDE_TELEMETRY_SETTINGS = {
   hooks: {
     SessionStart: [
       {

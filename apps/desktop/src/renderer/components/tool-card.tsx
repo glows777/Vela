@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { parseAskCardData } from '../../shared/herdr-ask-card.ts'
 import { collapseLineDiff, computeLineDiff } from '../../shared/line-diff.ts'
 import {
   type EditHunk,
@@ -22,6 +23,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { vela } from '../vela.ts'
+import { AskQuestionCard } from './ask-question-card.tsx'
 import { TranscriptImage } from './image-preview.tsx'
 import { useLiveMotionScope } from './live-motion-context.ts'
 import { TodoCard } from './todo-card.tsx'
@@ -451,6 +453,11 @@ export function ToolCard({
         />
       )
     }
+  }
+
+  const askCard = parseAskCardData(tool)
+  if (askCard !== null) {
+    return <AskQuestionCard data={askCard} toolName={tool.name} />
   }
 
   const { kind, category, arg } = normalizeToolDisplay(tool, locale)

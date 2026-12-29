@@ -419,7 +419,13 @@ async function dispatchProjectsRequest(
   }
 }
 
-const REDACTED_RPC_ENV_KEYS = new Set(['VELA_PROJECT_TOKEN'])
+const REDACTED_RPC_ENV_KEYS = new Set([
+  'VELA_PROJECT_TOKEN',
+  'sessionBundle',
+  'mcpToken',
+  'authorization',
+  'Authorization',
+])
 const BRIDGE_RESTRICTED_LIBRARY_ACTIONS = new Set([
   'linkFolder',
   'unlinkFolder',
@@ -476,7 +482,8 @@ export function redactProjectRpcSecrets<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => redactProjectRpcSecrets(item)) as T
   }
-  if (Object.getPrototypeOf(value) !== Object.prototype) return value
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
   const sanitized: Record<string, unknown> = {}
   for (const [key, entry] of Object.entries(value)) {
     if (REDACTED_RPC_ENV_KEYS.has(key)) continue

@@ -22,7 +22,6 @@ import {
   launchHerdrTerminal,
 } from './launch.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
-import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { resolveExplicitSpaceIdForTerminal } from './resume-terminal.ts'
 import {
@@ -37,7 +36,10 @@ import {
   statTranscriptSize,
 } from './rewind-fork.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
-import { toBindingTerminal } from './transcript-watch.ts'
+import {
+  type ResolvedActiveBinding,
+  toBindingTerminal,
+} from './transcript-watch.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
 
 const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
@@ -84,12 +86,17 @@ function branchFail(
 async function resolveBindingForTerminal(
   deps: HerdrBranchServiceDeps,
   terminal: HerdrTerminal,
-): Promise<SessionBinding | null> {
+): Promise<Pick<ResolvedActiveBinding, 'binding' | 'idMode'> | null> {
   if (!deps.transcriptService) return null
   const resolved = await deps.transcriptService
     .resolveActiveBinding(terminal.address)
     .catch(() => null)
-  return resolved?.binding ?? null
+  return resolved
+    ? {
+        binding: resolved.binding,
+        ...(resolved.idMode ? { idMode: resolved.idMode } : {}),
+      }
+    : null
 }
 
 /**
@@ -116,7 +123,8 @@ export async function branchHerdrSession(
   }
 
   const detected = detectTerminalEngine(toBindingTerminal(terminal))
-  const binding = await resolveBindingForTerminal(deps, terminal)
+  const resolved = await resolveBindingForTerminal(deps, terminal)
+  const binding = resolved?.binding ?? null
   const resolvedEngine =
     binding && (binding.kind === 'file' || binding.kind === 'vela-rpc')
       ? binding.engine
@@ -179,6 +187,8 @@ export async function branchHerdrSession(
         sessionId: binding.sessionId,
         filePath: binding.path,
         homeDir,
+        idMode:
+          resolved?.idMode ?? (terminal.machine === null ? 'byte' : 'line'),
       })
     }
   } catch (error) {

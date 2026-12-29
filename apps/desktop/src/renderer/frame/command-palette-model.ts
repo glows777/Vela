@@ -2,6 +2,7 @@ export type CommandPaletteGroup =
   | 'Projects'
   | 'Agents'
   | 'Sessions'
+  | 'PastArchived'
   | 'Commands'
   | 'AgentChats'
   | 'Messages'
@@ -10,6 +11,7 @@ export type CommandPaletteIconKind =
   | 'local'
   | 'lark'
   | 'agent'
+  | 'archive'
   | 'session'
   | 'home'
   | 'usage'
@@ -43,10 +45,17 @@ export interface CommandPaletteItem {
   keepOpen?: boolean
   /** Optional inline live setting control rendered on the right of the palette row. */
   inlineControl?: CommandPaletteInlineControl
+  /** Optional secondary action invoked via `Shift+Enter` or inline action button. */
+  secondaryAction?: {
+    label: string
+    shortcutHint?: string
+    onSelect: () => void
+  }
   onSelect: () => void
 }
 
 const EMPTY_QUERY_SESSION_LIMIT = 12
+const EMPTY_QUERY_PAST_ARCHIVED_LIMIT = 6
 const MAX_RESULTS_PER_GROUP = 20
 
 /** Returns true when pressing ⌘K / Ctrl+K should toggle the command palette open or closed (#696). */
@@ -69,10 +78,17 @@ export function filterPaletteItems<
   const query = rawQuery.trim().toLowerCase()
   if (!query) {
     let sessionsSeen = 0
+    let pastArchivedSeen = 0
     return items.filter((item) => {
-      if (item.group !== 'Sessions') return true
-      sessionsSeen += 1
-      return sessionsSeen <= EMPTY_QUERY_SESSION_LIMIT
+      if (item.group === 'Sessions') {
+        sessionsSeen += 1
+        return sessionsSeen <= EMPTY_QUERY_SESSION_LIMIT
+      }
+      if (item.group === 'PastArchived') {
+        pastArchivedSeen += 1
+        return pastArchivedSeen <= EMPTY_QUERY_PAST_ARCHIVED_LIMIT
+      }
+      return true
     })
   }
 

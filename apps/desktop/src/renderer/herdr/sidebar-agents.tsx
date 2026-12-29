@@ -149,8 +149,7 @@ export function SidebarAgents(props: {
   onSelectAgent: (address: string) => void
   onNewAgent: (prefill?: NewAgentPrefill) => void
   onMoveToProject?: (terminal: HerdrTerminal, title: string) => void
-  onSelectArchivedChat?: (archiveId: string) => void
-  onReopenArchivedTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
+  onOpenPastArchived?: () => void
 }) {
   const { t } = useI18n()
   const storeSnapshot = useHerdrSelector(
@@ -163,8 +162,7 @@ export function SidebarAgents(props: {
     onSelectAgent,
     onNewAgent,
     onMoveToProject,
-    onSelectArchivedChat,
-    onReopenArchivedTerminal,
+    onOpenPastArchived,
   } = props
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -557,7 +555,8 @@ export function SidebarAgents(props: {
     ? (snapshot.terminals.find((t) => t.address === renameTarget.address) ??
       renameTarget)
     : null
-  const archivedChats = snapshot.archivedChats ?? []
+  const totalArchivedCount =
+    (snapshot.archivedChats?.length ?? 0) + (snapshot.pastChatsCount ?? 0)
 
   return (
     <section className={styles.section} aria-label={t('herdr.sidebar.agents')}>
@@ -715,19 +714,11 @@ export function SidebarAgents(props: {
         />
       )}
 
-      {archivedChats.length > 0 && onSelectArchivedChat && (
+      {totalArchivedCount > 0 && onOpenPastArchived && (
         <HerdrArchivedShelf
-          archivedChats={archivedChats}
-          current={current}
-          onPreview={onSelectArchivedChat}
-          onReopened={(terminal, reused) => {
-            if (onReopenArchivedTerminal) {
-              onReopenArchivedTerminal(terminal, reused)
-            } else {
-              onSelectAgent(terminal.address)
-            }
-          }}
-          onError={setActionError}
+          totalCount={totalArchivedCount}
+          active={current.startsWith('archived:')}
+          onOpen={onOpenPastArchived}
         />
       )}
 

@@ -737,17 +737,24 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
       },
     })
 
-    // 1. launchMain inherits bypassPermissionsByDefault (Codex gets --dangerously-bypass-approvals-and-sandbox, NOT -s workspace-write) & pre-trusts projectDir.
+    // 1. launchMain inherits bypassPermissionsByDefault (Codex gets --dangerously-bypass-approvals-and-sandbox, NOT -s workspace-write) & pre-trusts isolated workspaceDir (not projectDir).
     await launcher.launchMain(project.slug)
     const mainRun = herdrClient.runs[0]!
     expect(mainRun.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
     expect(mainRun.argv).not.toContain('-s')
+    const codexToml = readFileSync(codexFile, 'utf8')
     expect(
       isCodexProjectTrustedInToml(
-        readFileSync(codexFile, 'utf8'),
-        new Set([store.layoutFor(project.slug).projectDir]),
+        codexToml,
+        new Set([store.layoutFor(project.slug).workspaceDir]),
       ),
     ).toBe(true)
+    expect(
+      isCodexProjectTrustedInToml(
+        codexToml,
+        new Set([store.layoutFor(project.slug).projectDir]),
+      ),
+    ).toBe(false)
 
     // 2. launchWorkerThread inherits bypass + injects agy --settings trustedWorkspaces.
     const worker = await launcher.launchWorkerThread(project.slug, {

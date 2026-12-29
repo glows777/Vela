@@ -52,6 +52,7 @@
   "main.herdr.permission.notAvailable": "终端 {address} 已不可用。",
   "main.herdr.permission.relaunchFailed": "使用新权限级别重新启动 Agent 失败。",
   "main.herdr.permission.restartUnsupported": "{engine} 不支持通过重启切换权限级别。",
+  "main.herdr.permission.serviceUnavailable": "Herdr 重启服务不可用。",
   "main.herdr.permission.terminalNotRunning": "终端已停止运行。",
   "main.herdr.permission.unsupported": "{engine} 不支持切换权限级别。",
   "main.herdr.permission.velaManaged": "Vela CLI 权限由项目与环境设置管理。",
