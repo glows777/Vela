@@ -791,6 +791,90 @@ describe('Settings › Integrations UI & badge store', () => {
     )
     expect(unmanagedAgyHtml).toContain('Parent directory is a symlink.')
 
+    // Host-context Switch respects anyBusy, unavailable Open Artifacts surfaces snapshot.error,
+    // and disabled unmanaged skill chips omit misleading "click to replace" copy.
+    const busyPromptHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(HostContextPromptSection, {
+          injectHostContext: true,
+          onToggleHostContext: noop,
+          agy: SAMPLE_HOOKS_SNAPSHOT.agy,
+          hostContextPreview: 'Vela Desktop host context',
+          busyKey: 'skill:intelligent-ui:pi:install',
+          anyBusy: true,
+          onHookAction: noop,
+          t,
+        }),
+      ),
+    )
+    expect(busyPromptHtml).toMatch(
+      /data-host-context-switch="true"[^>]*disabled=""|disabled=""[^>]*data-host-context-switch="true"/,
+    )
+
+    const unavailableOaErrorHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ManagedMcpSection, {
+          serviceStatus: SAMPLE_SERVICE_STATUS,
+          syncedCardsCount: 0,
+          serviceBusyAction: null,
+          canReconnectService: true,
+          onReconnectService: noop,
+          openArtifacts: {
+            runtimeVersion: null,
+            available: false,
+            agents: [],
+            error: 'CLI inspection timed out after 5s',
+          },
+          projectMcp: SAMPLE_PROJECT_MCP,
+          busyKey: null,
+          anyBusy: false,
+          onOpenArtifactsAction: noop,
+          onInstallMissingOpenArtifacts: noop,
+          t,
+        }),
+      ),
+    )
+    expect(unavailableOaErrorHtml).toContain('role="alert"')
+    expect(unavailableOaErrorHtml).toContain(
+      'CLI inspection timed out after 5s',
+    )
+
+    const unmanagedNoReplaceHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(ManagedSkillSection, {
+          skillId: 'intelligent-ui',
+          snapshot: {
+            ...SAMPLE_SKILL_SNAPSHOT,
+            engines: [
+              {
+                id: 'claude',
+                title: 'Claude Code',
+                path: '/Users/test/.claude/skills/intelligent-ui',
+                nativeShared: false,
+                state: 'unmanaged',
+                managed: false,
+                actions: [],
+                reasonCode: 'unsafe_parent',
+              },
+            ],
+          },
+          busyKey: null,
+          anyBusy: false,
+          onAction: noop,
+          onRequestReplace: noop,
+          t,
+        }),
+      ),
+    )
+    expect(unmanagedNoReplaceHtml).toContain('title="Claude Code: Custom"')
+    expect(unmanagedNoReplaceHtml).not.toContain('click to replace')
+
     const cliConflictHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,

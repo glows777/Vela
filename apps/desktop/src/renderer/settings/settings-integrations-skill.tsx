@@ -181,13 +181,16 @@ function skillChipSpec(
     engine.state === 'unmanaged' ||
     (engine.state === 'external_current' && engine.actions.includes('replace'))
   ) {
+    const canReplace = engine.actions.includes('replace')
     return {
       chipState: engine.state === 'external_current' ? 'active' : 'drifted',
       pressed: engine.state === 'external_current',
-      title: t('settings.integrations.skill.chipReplaceTitle', {
-        engine: engine.title,
-      }),
-      action: engine.actions.includes('replace') ? 'replace' : undefined,
+      title: canReplace
+        ? t('settings.integrations.skill.chipReplaceTitle', {
+            engine: engine.title,
+          })
+        : `${engine.title}: ${describeSkillBadge(engine.state, t).label}`,
+      action: canReplace ? 'replace' : undefined,
       replacePath:
         engine.reasonCode === 'linked_external_outdated'
           ? sharedPath

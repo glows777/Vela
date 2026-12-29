@@ -93,6 +93,8 @@ export function SettingsIntegrations({
 
   const mountedRef = useRef(true)
   const requestGenRef = useRef(0)
+  const refreshGenRef = useRef(0)
+  const mutationGenRef = useRef(0)
   const toastSeqRef = useRef(0)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -145,6 +147,7 @@ export function SettingsIntegrations({
       const api = vela?.integrations
       if (!api || typeof api.getSnapshot !== 'function') return
       const gen = ++requestGenRef.current
+      const refGen = ++refreshGenRef.current
       setLoading(true)
       setPendingReplace(null)
       try {
@@ -162,7 +165,7 @@ export function SettingsIntegrations({
         if (!mountedRef.current || gen !== requestGenRef.current) return
         showToast('error', errorMessage(cause))
       } finally {
-        if (mountedRef.current && gen === requestGenRef.current) {
+        if (mountedRef.current && refGen === refreshGenRef.current) {
           setLoading(false)
         }
       }
@@ -181,6 +184,7 @@ export function SettingsIntegrations({
       execute: () => Promise<MutationOutcome>,
     ): Promise<void> => {
       const gen = ++requestGenRef.current
+      const mutGen = ++mutationGenRef.current
       setLoading(false)
       setBusyKey(key)
       setPendingReplace(null)
@@ -201,7 +205,7 @@ export function SettingsIntegrations({
         if (!mountedRef.current || gen !== requestGenRef.current) return
         showToast('error', errorMessage(cause))
       } finally {
-        if (mountedRef.current && gen === requestGenRef.current) {
+        if (mountedRef.current && mutGen === mutationGenRef.current) {
           setBusyKey(null)
         }
       }
@@ -403,6 +407,10 @@ export function SettingsIntegrations({
       if (!oaBridge || typeof oaBridge.reconnect !== 'function') return
       setServiceBusy(start ? 'start' : 'reconnect')
       void reconnectOpenArtifacts(start)
+        .then(() => {
+          showToast('notice', t('settings.integrations.refreshDone'))
+          void refresh(false)
+        })
         .catch((cause) => {
           showToast('error', errorMessage(cause))
         })
@@ -410,26 +418,25 @@ export function SettingsIntegrations({
           if (mountedRef.current) setServiceBusy(null)
         })
     },
-    [showToast],
+    [refresh, showToast, t],
   )
 
   const handleToggleHostContext = useCallback(
     (injectHostContext: boolean) => {
-      void updateHerdrSettings({ injectHostContext })
-        .then(() => {
-          showToast(
-            'notice',
-            injectHostContext
-              ? t('settings.integrations.prompt.enabledFeedback')
-              : t('settings.integrations.prompt.disabledFeedback'),
-          )
-          void refresh(false)
-        })
-        .catch((cause) => {
-          showToast('error', errorMessage(cause))
-        })
+      const api = vela?.integrations
+      if (!api || typeof api.getSnapshot !== 'function') return
+      void runMutation('host-context', async () => {
+        await updateHerdrSettings({ injectHostContext })
+        const nextSnapshot = await api.getSnapshot()
+        return {
+          snapshot: nextSnapshot,
+          notice: injectHostContext
+            ? t('settings.integrations.prompt.enabledFeedback')
+            : t('settings.integrations.prompt.disabledFeedback'),
+        }
+      })
     },
-    [refresh, showToast, t],
+    [runMutation, t],
   )
 
   const handleReveal = useCallback(

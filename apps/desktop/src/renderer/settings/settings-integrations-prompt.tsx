@@ -243,6 +243,7 @@ export function HostContextPromptSection({
             <Switch
               data-host-context-switch="true"
               checked={injectHostContext}
+              disabled={anyBusy}
               aria-label={t('settings.herdr.hostContextLabel')}
               onCheckedChange={onToggleHostContext}
             />

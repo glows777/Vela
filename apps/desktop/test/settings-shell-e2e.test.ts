@@ -660,6 +660,31 @@ describe('Global Settings Shell E2E', () => {
       await page.locator('#row-host-context[data-search-hit="true"]').waitFor()
       await page.locator('[data-integration-hook="agy"]').waitFor()
 
+      // Toggling host-context Switch during async snapshot refresh disables controls cleanly and never freezes busyKey.
+      const hostContextSwitch = page.locator(
+        '[data-host-context-switch="true"]',
+      )
+      await hostContextSwitch.click()
+      await page.locator('[data-integrations-toast="notice"]').waitFor()
+      await page.waitForFunction(
+        () =>
+          !(
+            document.querySelector<HTMLButtonElement>(
+              '[data-host-context-switch="true"]',
+            )?.disabled ?? true
+          ),
+      )
+      // Toggling a second time proves busyKey cleared cleanly without deadlock.
+      await hostContextSwitch.click()
+      await page.waitForFunction(
+        () =>
+          !(
+            document.querySelector<HTMLButtonElement>(
+              '[data-host-context-switch="true"]',
+            )?.disabled ?? true
+          ),
+      )
+
       // 9. Responsive collapse at <= 900px stacks cleanly without horizontal overflow
       await page.setViewportSize({ width: 820, height: 860 })
       const overflow = await page.evaluate(

@@ -232,6 +232,11 @@ function OpenArtifactsIntegrationsSection({
                 ? t('settings.artifacts.agentCheckFailed')
                 : t('settings.artifacts.statusNotInstalledDetail')}
             </span>
+            {snapshot.error ? (
+              <span className={styles.error} role="alert">
+                {snapshot.error}
+              </span>
+            ) : null}
           </div>
         </div>
       ) : (
