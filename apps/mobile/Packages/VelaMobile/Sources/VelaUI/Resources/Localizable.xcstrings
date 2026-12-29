@@ -3609,6 +3609,22 @@
         }
       }
     },
+    "Conversation view": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation view"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话视图"
+          }
+        }
+      }
+    },
     "Coordinator": {
       "localizations": {
         "en": {
@@ -6633,6 +6649,22 @@
         }
       }
     },
+    "Loading messages…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading messages…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载消息…"
+          }
+        }
+      }
+    },
     "Loading model controls…": {
       "localizations": {
         "en": {
@@ -7193,6 +7225,22 @@
         }
       }
     },
+    "Message Coordinator…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message Coordinator…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向协调者发消息…"
+          }
+        }
+      }
+    },
     "Message Project": {
       "localizations": {
         "en": {
@@ -7257,6 +7305,22 @@
         }
       }
     },
+    "Message thread…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message thread…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向线程发消息…"
+          }
+        }
+      }
+    },
     "Message to send later…": {
       "localizations": {
         "en": {
@@ -7269,6 +7333,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入要定时发送的消息…"
+          }
+        }
+      }
+    },
+    "Messages": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息"
           }
         }
       }
@@ -7605,6 +7685,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "需登录"
+          }
+        }
+      }
+    },
+    "Needs your attention": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs your attention"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待你处理"
           }
         }
       }
@@ -8185,6 +8281,22 @@
         }
       }
     },
+    "No channel messages yet.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No channel messages yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无频道消息。"
+          }
+        }
+      }
+    },
     "No chart data": {
       "localizations": {
         "en": {
@@ -8537,6 +8649,22 @@
         }
       }
     },
+    "No thread messages yet. Send a message below to guide this thread.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No thread messages yet. Send a message below to guide this thread."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无线程消息，在下方发消息即可引导此线程。"
+          }
+        }
+      }
+    },
     "No topic memory files yet. Add a note below to store shared project knowledge.": {
       "localizations": {
         "en": {
@@ -8809,6 +8937,22 @@
         }
       }
     },
+    "Open Session": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看会话"
+          }
+        }
+      }
+    },
     "Open Settings": {
       "localizations": {
         "en": {
@@ -8869,6 +9013,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "先打开终端 (>_)"
+          }
+        }
+      }
+    },
+    "Open attachment": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open attachment"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开交付物"
+          }
+        }
+      }
+    },
+    "Open link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open link"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开链接"
           }
         }
       }
@@ -9225,6 +9401,22 @@
         }
       }
     },
+    "Pending Decisions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending Decisions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待办决策"
+          }
+        }
+      }
+    },
     "Pending actions (%lld)": {
       "localizations": {
         "en": {
@@ -9477,6 +9669,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请对准 `bun run bridge:pair` 显示的二维码"
+          }
+        }
+      }
+    },
+    "Pre-v3 session history is available in Session view. New messages appear here.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pre-v3 session history is available in Session view. New messages appear here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版会话历史可在「会话」视图查看，新发送的消息将显示在此处。"
           }
         }
       }
@@ -9909,6 +10117,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "快捷回复：%@"
+          }
+        }
+      }
+    },
+    "Quoted from Project Chat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quoted from Project Chat"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引用自项目对话"
           }
         }
       }
@@ -12303,6 +12527,22 @@
         }
       }
     },
+    "Silent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静默"
+          }
+        }
+      }
+    },
     "Simulator Build": {
       "localizations": {
         "en": {
@@ -14653,6 +14893,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在唤醒会话…"
+          }
+        }
+      }
+    },
+    "Watched URL": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watched URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "监听链接"
           }
         }
       }

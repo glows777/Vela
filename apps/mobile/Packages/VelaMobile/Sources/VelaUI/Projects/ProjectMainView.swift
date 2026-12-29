@@ -19,6 +19,7 @@ public struct ProjectMainView: View {
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
 
+    @State private var conversationMode: ProjectConversationMode = .messages
     @State private var stageMode: AgentStageMode = .chat
     @State private var showOverviewSheet = false
     @State private var showSettingsSheet = false
@@ -34,6 +35,8 @@ public struct ProjectMainView: View {
     @State private var launchError: String?
     @State private var showPendingDockExpanded = true
     @State private var inlineCardIds = ProjectInlineCardIds()
+    @State private var hasMainDraft = false
+    @State private var previewLibraryNode: ProjectLibraryNode?
 
     public init(
         session: BridgeSessionModel,
@@ -146,11 +149,54 @@ public struct ProjectMainView: View {
                 inlineErrorBar(error, colors: colors)
             }
 
+            if project != nil {
+                conversationModeBar(colors: colors)
+            }
+
             if !dockPendingProposals.isEmpty || !dockPendingP2P.isEmpty {
                 livePendingCardsDock(colors: colors)
             }
 
-            if let terminal = mainTerminal {
+            if projectsModel.isLoadingActiveProject && project == nil {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text(VelaL10n.r("Loading project…", locale: locale))
+                        .font(.subheadline)
+                        .foregroundStyle(colors.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if project == nil, let loadErr = projectsModel.activeProjectError {
+                VStack(spacing: 12) {
+                    Text(verbatim: loadErr)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(colors.blocked)
+                        .multilineTextAlignment(.center)
+                    Button(VelaL10n.r("Retry", locale: locale)) {
+                        Task { await projectsModel.openProject(slug: projectSlug) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(colors.prominentFill)
+                    .foregroundStyle(colors.onProminent)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if conversationMode == .messages {
+                ProjectMessageStreamView(
+                    session: session,
+                    projectSlug: projectSlug,
+                    target: ProjectsMessagesHelpers.channelTarget,
+                    hasLegacySession: mainTerminal != nil,
+                    onOpenThread: onOpenThread,
+                    onSwitchToSession: { conversationMode = .session },
+                    onOpenLibraryNode: { node in previewLibraryNode = node },
+                    onDraftNonEmptyChanged: { nonEmpty in
+                        hasMainDraft = nonEmpty
+                        Task {
+                            await projectsModel.updateMainDraftPresence(nonEmpty, slug: projectSlug)
+                        }
+                    }
+                )
+            } else if let terminal = mainTerminal {
                 if stageMode == .terminal && terminal.isLive {
                     TerminalStageView(session: session, terminal: terminal, showSpaceStrip: false)
                 } else {
@@ -175,29 +221,6 @@ public struct ProjectMainView: View {
                         projectInlineHandlers: inlineHandlers
                     )
                 }
-            } else if projectsModel.isLoadingActiveProject && project == nil {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text(VelaL10n.r("Loading project…", locale: locale))
-                        .font(.subheadline)
-                        .foregroundStyle(colors.inkSecondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if project == nil, let loadErr = projectsModel.activeProjectError {
-                VStack(spacing: 12) {
-                    Text(verbatim: loadErr)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(colors.blocked)
-                        .multilineTextAlignment(.center)
-                    Button(VelaL10n.r("Retry", locale: locale)) {
-                        Task { await projectsModel.refreshProjectInfo(slug: projectSlug) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(colors.prominentFill)
-                    .foregroundStyle(colors.onProminent)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 emptyMainStarterView(colors: colors)
             }
@@ -219,12 +242,31 @@ public struct ProjectMainView: View {
             guard session.connectionStatus.isConnected else { return }
             await projectsModel.openProject(slug: projectSlug)
         }
-        .task(id: "\(mainTerminal?.address ?? "")::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+        .task(id: "\(projectSlug)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard session.connectionStatus.isConnected else { return }
+            if scenePhase == .active {
+                await projectsModel.updatePresenceForeground(true, slug: projectSlug)
+                await projectsModel.enterProjectChannel(slug: projectSlug, forceEmit: true)
+            } else {
+                await projectsModel.updatePresenceForeground(false, slug: projectSlug)
+            }
+        }
+        .task(id: "\(mainTerminal?.address ?? "")::\(conversationMode.rawValue)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard let addr = mainTerminal?.address,
+                conversationMode == .session,
                 scenePhase == .active,
                 session.connectionStatus.isConnected
             else { return }
             await session.setActiveTerminal(addr)
+        }
+        .onChange(of: conversationMode) { _, mode in
+            if mode == .messages {
+                inlineCardIds = ProjectInlineCardIds()
+                Task { await session.setActiveTerminal(nil) }
+            } else if hasMainDraft {
+                hasMainDraft = false
+                Task { await projectsModel.updateMainDraftPresence(false, slug: projectSlug) }
+            }
         }
         .onChange(of: stageMode) { _, mode in
             if mode == .terminal {
@@ -235,7 +277,10 @@ public struct ProjectMainView: View {
             inlineCardIds = ProjectInlineCardIds()
         }
         .onDisappear {
-            Task { await session.setActiveTerminal(nil) }
+            Task {
+                await session.setActiveTerminal(nil)
+                await projectsModel.leaveProjectChannel(slug: projectSlug)
+            }
         }
         .sheet(isPresented: $showOverviewSheet) {
             ProjectOverviewSheet(
@@ -258,7 +303,33 @@ public struct ProjectMainView: View {
         .sheet(isPresented: $showP2PComposeSheet) {
             ProjectP2PComposeSheet(session: session, fromProjectSlug: projectSlug)
         }
+        .sheet(item: $previewLibraryNode) { node in
+            ProjectLibraryPreviewSheet(
+                session: session,
+                projectSlug: projectSlug,
+                node: node,
+                onOpenSourceThread: { threadId in
+                    previewLibraryNode = nil
+                    onOpenThread(threadId)
+                }
+            )
+        }
         .accessibilityIdentifier("projectMainView_\(projectSlug)")
+    }
+
+    private func conversationModeBar(colors: VelaMonoColors) -> some View {
+        VStack(spacing: 0) {
+            Picker(VelaL10n.r("Conversation view", locale: locale), selection: $conversationMode) {
+                Text(VelaL10n.r("Messages", locale: locale)).tag(ProjectConversationMode.messages)
+                Text(VelaL10n.r("Session", locale: locale)).tag(ProjectConversationMode.session)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            .accessibilityIdentifier("projectMainModePicker")
+            Divider()
+        }
+        .background(colors.canvas)
     }
 
     // MARK: - Nav Bar Components
@@ -317,7 +388,7 @@ public struct ProjectMainView: View {
 
     private var overflowMenu: some View {
         Menu {
-            if let terminal = mainTerminal, terminal.isLive {
+            if conversationMode == .session, let terminal = mainTerminal, terminal.isLive {
                 Button {
                     stageMode = stageMode == .chat ? .terminal : .chat
                 } label: {
@@ -366,7 +437,9 @@ public struct ProjectMainView: View {
             Divider()
 
             Button {
-                Task { await projectsModel.refreshProjectInfo(slug: projectSlug) }
+                Task {
+                    await projectsModel.openProject(slug: projectSlug)
+                }
             } label: {
                 Label(VelaL10n.r("Refresh", locale: locale), systemImage: "arrow.clockwise")
             }

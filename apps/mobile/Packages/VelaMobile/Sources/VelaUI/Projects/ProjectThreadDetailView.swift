@@ -14,12 +14,14 @@ public struct ProjectThreadDetailView: View {
     @Bindable private var session: BridgeSessionModel
     private let projectSlug: String
     private let threadId: String
+    private let onOpenThread: ((String) -> Void)?
     private let onNewAgentHere: (NewAgentSpacePrefill) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
 
+    @State private var conversationMode: ProjectConversationMode = .messages
     @State private var chatController = ChatStageController()
     @State private var fallbackMessages: [ChatMessage] = []
     @State private var approval: ProjectThreadApproval?
@@ -33,6 +35,7 @@ public struct ProjectThreadDetailView: View {
     @State private var showInspectorSheet = false
     @State private var inspectorInitialTab: ProjectThreadInspectorTab = .workspace
     @State private var showTasksSheet = false
+    @State private var previewLibraryNode: ProjectLibraryNode?
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var hasUserScrolled = false
     @State private var isPinnedToBottom = true
@@ -42,11 +45,13 @@ public struct ProjectThreadDetailView: View {
         session: BridgeSessionModel,
         projectSlug: String,
         threadId: String,
+        onOpenThread: ((String) -> Void)? = nil,
         onNewAgentHere: @escaping (NewAgentSpacePrefill) -> Void
     ) {
         self.session = session
         self.projectSlug = projectSlug
         self.threadId = threadId
+        self.onOpenThread = onOpenThread
         self.onNewAgentHere = onNewAgentHere
     }
 
@@ -106,6 +111,157 @@ public struct ProjectThreadDetailView: View {
         let turns = renderedTurns
         let engine = thread?.engine.rawValue ?? terminal?.normalizedEngine
 
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Picker(VelaL10n.r("Conversation view", locale: locale), selection: $conversationMode) {
+                    Text(VelaL10n.r("Messages", locale: locale)).tag(ProjectConversationMode.messages)
+                    Text(VelaL10n.r("Session", locale: locale)).tag(ProjectConversationMode.session)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7)
+                .accessibilityIdentifier("projectThreadModePicker")
+                Divider()
+            }
+            .background(colors.canvas)
+
+            if conversationMode == .messages {
+                ProjectMessageStreamView(
+                    session: session,
+                    projectSlug: projectSlug,
+                    target: threadId,
+                    hasLegacySession: terminal != nil,
+                    onOpenThread: { targetThreadId in
+                        if targetThreadId != threadId {
+                            onOpenThread?(targetThreadId)
+                        }
+                    },
+                    onSwitchToSession: { conversationMode = .session },
+                    onOpenLibraryNode: { node in previewLibraryNode = node },
+                    bottomOverlay: {
+                        approvalOverlaySection(colors: colors)
+                    }
+                )
+            } else {
+                sessionTranscriptBody(colors: colors, turns: turns, engine: engine)
+            }
+        }
+        .background(colors.canvas.ignoresSafeArea())
+        .navigationTitle(thread?.title ?? threadId)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if effectiveStatus != .done {
+                    Button {
+                        Task { await resolveThread() }
+                    } label: {
+                        if isResolvingThread {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Text(VelaL10n.r("Resolve", locale: locale))
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .disabled(isResolvingThread || !session.connectionStatus.isConnected)
+                    .accessibilityIdentifier("threadResolveButton")
+                }
+
+                Button {
+                    inspectorInitialTab = .workspace
+                    showInspectorSheet = true
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .disabled(terminal == nil)
+                .accessibilityLabel(VelaL10n.r("Expand Diff, Files & Terminal Inspector", locale: locale))
+                .accessibilityIdentifier("threadInspectorToggle")
+            }
+        }
+        .task(id: "\(projectSlug)::\(threadId)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard session.connectionStatus.isConnected else { return }
+            async let msgTask: Void = projectsModel.loadMessages(slug: projectSlug, target: threadId)
+            async let subTask: Void = projectsModel.loadSubscriptions(slug: projectSlug, threadId: threadId)
+            async let readTask: Void = refreshThreadState()
+            _ = await (msgTask, subTask, readTask)
+        }
+        .task(id: "\(projectSlug)::\(threadId)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard session.connectionStatus.isConnected else { return }
+            if scenePhase == .active {
+                await projectsModel.updatePresenceForeground(true, slug: projectSlug)
+                await projectsModel.enterProjectThread(
+                    slug: projectSlug,
+                    threadId: threadId,
+                    forceEmit: true
+                )
+            } else {
+                await projectsModel.updatePresenceForeground(false, slug: projectSlug)
+            }
+        }
+        .task(id: "\(terminal?.address ?? "")::\(conversationMode.rawValue)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard conversationMode == .session,
+                let terminal,
+                scenePhase == .active,
+                session.connectionStatus.isConnected
+            else { return }
+            await chatController.watchTranscriptLifecycle(terminal: terminal, session: session)
+        }
+        .task(id: approvalWatchKey) {
+            guard session.connectionStatus.isConnected else { return }
+            if effectiveStatus == .waitingHuman || terminal?.isBlocked == true {
+                await refreshApproval(preserveConflictNotice: false)
+            } else {
+                approval = nil
+                approvalError = nil
+            }
+        }
+        .onDisappear {
+            if let addr = terminal?.address {
+                chatController.teardown(address: addr, session: session)
+            }
+            Task {
+                await projectsModel.leaveProjectThread(slug: projectSlug, threadId: threadId)
+            }
+        }
+        .sheet(isPresented: $showInspectorSheet) {
+            if let terminal {
+                ProjectThreadInspectorSheet(
+                    session: session,
+                    terminal: terminal,
+                    initialTab: inspectorInitialTab,
+                    onNewAgentHere: onNewAgentHere
+                )
+            }
+        }
+        .sheet(isPresented: $showTasksSheet) {
+            if let todo = todoSummary {
+                ProjectThreadTasksSheet(threadTitle: thread?.title ?? threadId, todo: todo)
+            }
+        }
+        .sheet(item: $previewLibraryNode) { node in
+            ProjectLibraryPreviewSheet(
+                session: session,
+                projectSlug: projectSlug,
+                node: node,
+                onOpenSourceThread: { sourceThreadId in
+                    previewLibraryNode = nil
+                    if sourceThreadId != threadId {
+                        onOpenThread?(sourceThreadId)
+                    }
+                }
+            )
+        }
+        .accessibilityIdentifier("projectThreadDetail_\(threadId)")
+    }
+
+    // MARK: - Session Mode Transcript Body & Approval Overlay
+
+    private func sessionTranscriptBody(
+        colors: VelaMonoColors,
+        turns: [CanonicalTurn],
+        engine: String?
+    ) -> some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -253,129 +409,75 @@ public struct ProjectThreadDetailView: View {
 
             bottomDock(colors: colors)
         }
-        .background(colors.canvas.ignoresSafeArea())
-        .navigationTitle(thread?.title ?? threadId)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if effectiveStatus != .done {
-                    Button {
-                        Task { await resolveThread() }
-                    } label: {
-                        if isResolvingThread {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Text(VelaL10n.r("Resolve", locale: locale))
-                                .font(.caption.weight(.semibold))
-                        }
-                    }
-                    .disabled(isResolvingThread || !session.connectionStatus.isConnected)
-                    .accessibilityIdentifier("threadResolveButton")
-                }
+    }
 
-                Button {
-                    inspectorInitialTab = .workspace
-                    showInspectorSheet = true
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .font(.subheadline.weight(.semibold))
+    @ViewBuilder
+    private func approvalOverlaySection(colors: VelaMonoColors) -> some View {
+        if conflictNotice != nil || approval != nil {
+            VStack(spacing: 8) {
+                approvalBannerAndCard(colors: colors)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .background(colors.canvas)
+        }
+    }
+
+    @ViewBuilder
+    private func approvalBannerAndCard(colors: VelaMonoColors) -> some View {
+        if let conflictNotice {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(colors.blocked)
+                Text(verbatim: conflictNotice)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(colors.blocked)
+                Spacer()
+                Button(VelaL10n.r("Dismiss", locale: locale)) {
+                    self.conflictNotice = nil
                 }
-                .disabled(terminal == nil)
-                .accessibilityLabel(VelaL10n.r("Expand Diff, Files & Terminal Inspector", locale: locale))
-                .accessibilityIdentifier("threadInspectorToggle")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(colors.ink)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityIdentifier("threadApprovalConflictBanner")
         }
-        .task(id: "\(projectSlug)::\(threadId)::\(session.connectionStatus.isConnected ? 1 : 0)") {
-            guard session.connectionStatus.isConnected else { return }
-            await refreshThreadState()
-        }
-        .task(id: "\(terminal?.address ?? "")::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
-            guard let terminal, scenePhase == .active, session.connectionStatus.isConnected else { return }
-            await chatController.watchTranscriptLifecycle(terminal: terminal, session: session)
-        }
-        .task(id: approvalWatchKey) {
-            guard session.connectionStatus.isConnected else { return }
-            if effectiveStatus == .waitingHuman || terminal?.isBlocked == true {
-                await refreshApproval(preserveConflictNotice: false)
-            } else {
-                approval = nil
-                approvalError = nil
-            }
-        }
-        .onDisappear {
-            if let addr = terminal?.address {
-                chatController.teardown(address: addr, session: session)
-            }
-        }
-        .sheet(isPresented: $showInspectorSheet) {
-            if let terminal {
-                ProjectThreadInspectorSheet(
-                    session: session,
-                    terminal: terminal,
-                    initialTab: inspectorInitialTab,
-                    onNewAgentHere: onNewAgentHere
+
+        if let approval {
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(verbatim: "v\(approval.version)")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(colors.inkTertiary)
+                    .padding(.horizontal, 6)
+
+                ChatApprovalCardView(
+                    snapshot: approval.snapshot,
+                    isResolving: isResolvingApproval,
+                    errorMessage: approvalError,
+                    onAction: { action in
+                        Task { await resolveApproval(action) }
+                    },
+                    onOpenTerminal: {
+                        inspectorInitialTab = .terminal
+                        showInspectorSheet = true
+                    },
+                    onRefresh: {
+                        Task { await refreshApproval(preserveConflictNotice: false) }
+                    }
                 )
             }
         }
-        .sheet(isPresented: $showTasksSheet) {
-            if let todo = todoSummary {
-                ProjectThreadTasksSheet(threadTitle: thread?.title ?? threadId, todo: todo)
-            }
-        }
-        .accessibilityIdentifier("projectThreadDetail_\(threadId)")
     }
 
     // MARK: - Bottom Dock (Unified `Ask` Approval Card + `Steer this thread…` Composer)
 
     private func bottomDock(colors: VelaMonoColors) -> some View {
         VStack(spacing: 8) {
-            if let conflictNotice {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(colors.blocked)
-                    Text(verbatim: conflictNotice)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(colors.blocked)
-                    Spacer()
-                    Button(VelaL10n.r("Dismiss", locale: locale)) {
-                        self.conflictNotice = nil
-                    }
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(colors.ink)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityIdentifier("threadApprovalConflictBanner")
-            }
-
-            if let approval {
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(verbatim: "v\(approval.version)")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(colors.inkTertiary)
-                        .padding(.horizontal, 6)
-
-                    ChatApprovalCardView(
-                        snapshot: approval.snapshot,
-                        isResolving: isResolvingApproval,
-                        errorMessage: approvalError,
-                        onAction: { action in
-                            Task { await resolveApproval(action) }
-                        },
-                        onOpenTerminal: {
-                            inspectorInitialTab = .terminal
-                            showInspectorSheet = true
-                        },
-                        onRefresh: {
-                            Task { await refreshApproval(preserveConflictNotice: false) }
-                        }
-                    )
-                }
-            }
+            approvalBannerAndCard(colors: colors)
 
             if let steerError {
                 HStack(spacing: 6) {

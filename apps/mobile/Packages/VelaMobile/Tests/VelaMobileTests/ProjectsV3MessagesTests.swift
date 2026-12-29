@@ -1,0 +1,450 @@
+import Foundation
+import Testing
+@testable import VelaProtocol
+@testable import VelaUI
+
+@Suite("Slice 4b: Projects v3 Pure Message Log, Subscriptions, Pending Decisions & Bilingual Localization")
+struct ProjectsV3MessagesTests {
+    private static func makeProject(slug: String = "apollo", name: String = "Apollo") -> ProjectRecord {
+        ProjectRecord(
+            schemaVersion: 1,
+            id: "proj_\(slug)",
+            slug: slug,
+            name: name,
+            goal: "Ship Projects v3",
+            repos: [ProjectRepo(id: "r1", path: "/repo", machine: nil, defaultBranch: "main")],
+            engineDefaults: ProjectEngineDefaults(
+                coordinator: ProjectEngineTarget(engine: .claude),
+                defaultThread: ProjectEngineTarget(engine: .claude)
+            ),
+            useAccountMemory: true,
+            p2pEnabled: true,
+            autoSleepIdleThreads: true,
+            worktreeSetupScript: "",
+            pinned: false,
+            archived: false,
+            mainTerminalAddress: "t-main",
+            createdAt: 1_000,
+            updatedAt: 2_000
+        )
+    }
+
+    private static func makeThread(
+        id: String,
+        title: String,
+        status: ProjectThreadStatus = .working,
+        rootMessageId: String? = nil,
+        updatedAt: Int64 = 2_000
+    ) -> ProjectThreadRef {
+        ProjectThreadRef(
+            id: id,
+            title: title,
+            rootMessageId: rootMessageId,
+            terminalAddress: "t-\(id)",
+            machine: nil,
+            engine: .claude,
+            status: status,
+            pinned: false,
+            createdAt: 1_000,
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func makeMessage(
+        id: String,
+        slug: String = "apollo",
+        target: String = "channel",
+        author: ProjectMessageAuthor = .human,
+        content: String,
+        timestamp: Int,
+        quotedMessageId: String? = nil,
+        quotedMessage: ProjectQuotedMessageSnapshot? = nil,
+        attachedOutputs: [ProjectAttachedOutput]? = nil,
+        notify: Bool? = nil
+    ) -> ProjectMessage {
+        ProjectMessage(
+            id: id,
+            projectSlug: slug,
+            target: target,
+            author: author,
+            content: content,
+            timestamp: timestamp,
+            quotedMessageId: quotedMessageId,
+            quotedMessage: quotedMessage,
+            attachedOutputs: attachedOutputs,
+            notify: notify
+        )
+    }
+
+    @Test("ProjectsLiveState deduplicates live project_message_appended, orders chronologically, merges pagination, and clears on delete")
+    func messageStoreDedupOrderingAndCleanup() {
+        var state = ProjectsLiveState()
+        let project = Self.makeProject()
+        state.setProjects([project])
+
+        let m2 = Self.makeMessage(id: "m2", author: .coordinator(threadId: "main_1"), content: "Working on it", timestamp: 2_000)
+        let m1 = Self.makeMessage(id: "m1", author: .human, content: "Ship auth fix", timestamp: 1_000)
+        let m3 = Self.makeMessage(
+            id: "m3",
+            author: .coordinator(threadId: "main_1"),
+            content: "Audit done",
+            timestamp: 3_000,
+            attachedOutputs: [ProjectAttachedOutput(kind: .url, label: "PR #42", pathOrUrl: "https://github.com/glows777/Vela/pull/42")],
+            notify: true
+        )
+
+        // Initial page fetch
+        state.setMessagesPage(
+            ProjectMessagesPageResult(projectSlug: "apollo", target: "channel", messages: [m3, m2], hasMore: true)
+        )
+        #expect(state.messages(for: "apollo", target: "channel").map(\.id) == ["m2", "m3"])
+        #expect(state.hasMoreMessages(for: "apollo", target: "channel") == true)
+
+        // Duplicate live event updates existing message in place without duplicating
+        let m3Updated = Self.makeMessage(
+            id: "m3",
+            author: .coordinator(threadId: "main_1"),
+            content: "Audit done (updated)",
+            timestamp: 3_000,
+            notify: false
+        )
+        state.apply(.projectMessageAppended(projectSlug: "apollo", target: "channel", message: m3Updated))
+        #expect(state.messages(for: "apollo", target: "channel").count == 2)
+        #expect(state.messages(for: "apollo", target: "channel").last?.content == "Audit done (updated)")
+        #expect(state.messages(for: "apollo", target: "channel").last?.notify == false)
+
+        // Load earlier page merges chronologically and flips hasMore
+        state.setMessagesPage(
+            ProjectMessagesPageResult(projectSlug: "apollo", target: "channel", messages: [m1, m2], hasMore: false),
+            mergeExisting: true
+        )
+        #expect(state.messages(for: "apollo", target: "channel").map(\.id) == ["m1", "m2", "m3"])
+        #expect(state.hasMoreMessages(for: "apollo", target: "channel") == false)
+
+        // Thread messages stay isolated from channel messages
+        let tm1 = Self.makeMessage(
+            id: "tm1",
+            target: "thr_1",
+            author: .thread(threadId: "thr_1", threadTitle: "Auth fix"),
+            content: "Fixed token expiry",
+            timestamp: 2_500
+        )
+        state.apply(.projectMessageAppended(projectSlug: "apollo", target: "thr_1", message: tm1))
+        #expect(state.messages(for: "apollo", target: "thr_1").map(\.id) == ["tm1"])
+        #expect(state.messages(for: "apollo", target: "channel").count == 3)
+
+        // Deleting project clears all cached message streams & subscriptions
+        state.apply(.projectDeleted(slug: "apollo"))
+        #expect(state.messages(for: "apollo", target: "channel").isEmpty)
+        #expect(state.messages(for: "apollo", target: "thr_1").isEmpty)
+        #expect(state.subscriptions(for: "apollo").isEmpty)
+    }
+
+    @Test("Live project_subscriptions_changed updates per-thread filters and badge formatting")
+    func liveSubscriptionsAndBadges() {
+        var state = ProjectsLiveState()
+        let prSub = ProjectSubscriptionSummary.pr(
+            id: "sub_pr_1",
+            projectSlug: "apollo",
+            threadId: "thr_1",
+            repo: "glows777/Vela",
+            prNumber: 1353,
+            events: [.ciStatus, .merged],
+            intervalSec: 45,
+            createdAt: 1_000,
+            lastPolledAt: 2_000,
+            state: "open",
+            merged: false,
+            title: "Projects v3",
+            ciStatus: "success",
+            reviewState: "APPROVED"
+        )
+        let urlSub = ProjectSubscriptionSummary.url(
+            id: "sub_url_1",
+            projectSlug: "apollo",
+            threadId: "thr_2",
+            url: "https://status.example.com/api/v1/health/check",
+            intervalSec: 60,
+            matchHint: "Wait for green",
+            createdAt: 1_100,
+            lastPolledAt: 2_100,
+            lastStatus: 200,
+            lastHash: "abc"
+        )
+
+        state.apply(.projectSubscriptionsChanged(projectSlug: "apollo", subscriptions: [prSub, urlSub]))
+        #expect(state.subscriptions(for: "apollo").count == 2)
+        #expect(state.subscriptions(for: "apollo", threadId: "thr_1").map(\.id) == ["sub_pr_1"])
+        #expect(state.subscriptions(for: "apollo", threadId: "thr_2").map(\.id) == ["sub_url_1"])
+        #expect(ProjectsMessagesHelpers.subscriptionBadgeLabel(for: prSub) == "Vela #1353")
+        #expect(ProjectsMessagesHelpers.subscriptionBadgeLabel(for: urlSub).hasPrefix("status.example.com/"))
+
+        // Clearing thread subscriptions removes them live
+        state.apply(.projectSubscriptionsChanged(projectSlug: "apollo", subscriptions: [urlSub]))
+        #expect(state.subscriptions(for: "apollo", threadId: "thr_1").isEmpty)
+        #expect(state.subscriptions(for: "apollo", threadId: "thr_2").count == 1)
+    }
+
+    @Test("Pending Decisions aggregates pending proposals, pending P2P approvals, and waiting_human threads")
+    func pendingDecisionsAggregation() {
+        var state = ProjectsLiveState()
+        let project = Self.makeProject()
+        let waiting = Self.makeThread(id: "thr_wait", title: "Need prod key", status: .waitingHuman, updatedAt: 5_000)
+        let working = Self.makeThread(id: "thr_work", title: "Running tests", status: .working, updatedAt: 4_000)
+        let done = Self.makeThread(id: "thr_done", title: "Merged PR", status: .done, updatedAt: 3_000)
+
+        let pendingProposal = ProjectThreadProposal(
+            id: "prop_1",
+            projectSlug: "apollo",
+            summary: "Split work",
+            status: .pending,
+            items: [
+                ProjectThreadProposalItem(id: "i1", title: "Backend", status: .pending),
+                ProjectThreadProposalItem(id: "i2", title: "Started item", status: .started),
+            ],
+            createdAt: 4_000,
+            updatedAt: 4_000
+        )
+        let resolvedProposal = ProjectThreadProposal(
+            id: "prop_done",
+            projectSlug: "apollo",
+            status: .resolved,
+            items: [ProjectThreadProposalItem(id: "i3", title: "Already done", status: .started)],
+            createdAt: 1_000,
+            updatedAt: 2_000
+        )
+        let pendingP2P = ProjectP2PApprovalRequest(
+            id: "p2p_1",
+            fromProjectSlug: "apollo",
+            toProjectSlug: "beacon",
+            mode: .ask,
+            body: "Share API contract?",
+            correlationId: "corr_1",
+            hop: 1,
+            createdAt: 4_500,
+            status: .pending
+        )
+        let deniedP2P = ProjectP2PApprovalRequest(
+            id: "p2p_denied",
+            fromProjectSlug: "apollo",
+            toProjectSlug: "beacon",
+            mode: .notify,
+            body: "Old request",
+            correlationId: "corr_2",
+            hop: 1,
+            createdAt: 1_000,
+            status: .denied
+        )
+
+        state.setInfo(
+            ProjectInfoResult(
+                project: project,
+                instructions: "",
+                activeWork: "",
+                threads: [waiting, working, done],
+                pendingProposals: [pendingProposal, resolvedProposal],
+                pendingP2PApprovals: [pendingP2P, deniedP2P],
+                p2pGrants: []
+            )
+        )
+
+        let decisions = state.pendingDecisions(for: "apollo", snapshot: nil)
+        #expect(!decisions.isEmpty)
+        #expect(decisions.proposals.map(\.id) == ["prop_1"])
+        #expect(decisions.pendingProposalItemCount == 1)
+        #expect(decisions.p2pApprovals.map(\.id) == ["p2p_1"])
+        #expect(decisions.waitingThreads.map(\.id) == ["thr_wait"])
+        #expect(decisions.totalCount == 3)
+    }
+
+    @Test("Quoted root resolution, [[thread:id]] pill parsing, attachedOutput safety, and v3 RPC encoding")
+    func quotedRootPillsAttachmentsAndRpcEncoding() throws {
+        // 1. Quoted root resolves inline snapshot first, then falls back to rootMessageId in channelMessages
+        let channelMsg = Self.makeMessage(id: "msg_root", author: .human, content: "Exact user intent", timestamp: 1_000)
+        let threadWithRoot = Self.makeThread(id: "thr_1", title: "Audit", rootMessageId: "msg_root")
+        let resolvedFromChannel = ProjectsMessagesHelpers.quotedRootMessage(
+            for: threadWithRoot,
+            threadMessages: [],
+            channelMessages: [channelMsg]
+        )
+        #expect(resolvedFromChannel?.id == "msg_root")
+        #expect(resolvedFromChannel?.content == "Exact user intent")
+
+        let embeddedSnapshot = ProjectQuotedMessageSnapshot(
+            id: "msg_inline",
+            authorKind: "human",
+            content: "Verbatim inline quote",
+            timestamp: 1_200
+        )
+        let relayMsg = Self.makeMessage(
+            id: "tm_1",
+            target: "thr_1",
+            author: .coordinator(threadId: "main_1"),
+            content: "Start here",
+            timestamp: 1_300,
+            quotedMessageId: "msg_inline",
+            quotedMessage: embeddedSnapshot
+        )
+        let resolvedEmbedded = ProjectsMessagesHelpers.quotedRootMessage(
+            for: threadWithRoot,
+            threadMessages: [relayMsg],
+            channelMessages: [channelMsg]
+        )
+        #expect(resolvedEmbedded == embeddedSnapshot)
+
+        // 2. [[thread:<id>]] pill parsing preserves prose, supports custom labels, and skips code spans/fences
+        let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(
+            "Started [[thread:thr_1]] and [[thread:thr_2|iOS UI]] (`[[thread:inline_ignore]]`).\n```\n[[thread:fence_ignore]]\n```"
+        )
+        #expect(blocks == [
+            .markdown("Started "),
+            .threadPill(threadId: "thr_1", label: nil),
+            .markdown(" and "),
+            .threadPill(threadId: "thr_2", label: "iOS UI"),
+            .markdown(" (`[[thread:inline_ignore]]`).\n```\n[[thread:fence_ignore]]\n```"),
+        ])
+
+        // 2b. Subscription external URLs build safe GitHub PR URLs and reject unsafe schemes/repos
+        let prSub = ProjectSubscriptionSummary.pr(
+            id: "sub_pr_url",
+            projectSlug: "apollo",
+            threadId: "thr_1",
+            repo: "glows777/Vela",
+            prNumber: 1353,
+            events: [.ciStatus],
+            intervalSec: 45,
+            createdAt: 1_000,
+            lastPolledAt: nil,
+            state: "open",
+            merged: false,
+            title: "v3",
+            ciStatus: "success",
+            reviewState: nil
+        )
+        #expect(
+            ProjectsMessagesHelpers.subscriptionExternalURL(for: prSub)?.absoluteString
+                == "https://github.com/glows777/Vela/pull/1353"
+        )
+        let badPrSub = ProjectSubscriptionSummary.pr(
+            id: "sub_pr_bad",
+            projectSlug: "apollo",
+            threadId: "thr_1",
+            repo: "../evil/repo",
+            prNumber: 1,
+            events: [.ciStatus],
+            intervalSec: 45,
+            createdAt: 1_000,
+            lastPolledAt: nil,
+            state: "open",
+            merged: false,
+            title: "bad",
+            ciStatus: nil,
+            reviewState: nil
+        )
+        #expect(ProjectsMessagesHelpers.subscriptionExternalURL(for: badPrSub) == nil)
+        let xssSub = ProjectSubscriptionSummary.url(
+            id: "sub_xss",
+            projectSlug: "apollo",
+            threadId: "thr_1",
+            url: "javascript:alert(1)",
+            intervalSec: 60,
+            matchHint: nil,
+            createdAt: 1_000,
+            lastPolledAt: nil,
+            lastStatus: 200,
+            lastHash: "h"
+        )
+        #expect(ProjectsMessagesHelpers.subscriptionExternalURL(for: xssSub) == nil)
+
+        // 3. attachedOutputs rejects traversal/absolute paths and javascript: URLs
+        let validArtifact = ProjectAttachedOutput(kind: .artifact, label: "Report", pathOrUrl: "library/Artifacts/report.md")
+        #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: validArtifact)?.path == "Artifacts/report.md")
+        let traversal = ProjectAttachedOutput(kind: .file, label: "Bad", pathOrUrl: "../etc/passwd")
+        #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: traversal) == nil)
+        let absolute = ProjectAttachedOutput(kind: .file, label: "Abs", pathOrUrl: "/etc/passwd")
+        #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: absolute) == nil)
+        let okUrl = ProjectAttachedOutput(kind: .url, label: "PR", pathOrUrl: "https://github.com/glows777/Vela/pull/1353")
+        #expect(ProjectsMessagesHelpers.safeExternalURL(for: okUrl)?.host == "github.com")
+        let badUrl = ProjectAttachedOutput(kind: .url, label: "XSS", pathOrUrl: "javascript:alert(1)")
+        #expect(ProjectsMessagesHelpers.safeExternalURL(for: badUrl) == nil)
+
+        // 4. ProjectsScopeRequest encodes setPresenceView & sendMessage cleanly
+        let presenceData = try JSONEncoder().encode(
+            ProjectsScopeRequest.setPresenceView(
+                projectSlug: "apollo",
+                view: .thread,
+                threadId: "thr_1",
+                hasMainDraft: false
+            )
+        )
+        let presenceObj = try #require(JSONSerialization.jsonObject(with: presenceData) as? [String: Any])
+        #expect(presenceObj["method"] as? String == "setPresenceView")
+        #expect(presenceObj["projectSlug"] as? String == "apollo")
+        #expect(presenceObj["view"] as? String == "thread")
+        #expect(presenceObj["threadId"] as? String == "thr_1")
+        #expect(presenceObj["hasMainDraft"] as? Bool == false)
+
+        let sendData = try JSONEncoder().encode(
+            ProjectsScopeRequest.sendMessage(
+                projectSlug: "apollo",
+                target: "channel",
+                content: "Check status",
+                quoteMessageId: "msg_root",
+                attachedOutputs: [okUrl]
+            )
+        )
+        let sendObj = try #require(JSONSerialization.jsonObject(with: sendData) as? [String: Any])
+        #expect(sendObj["method"] as? String == "sendMessage")
+        #expect(sendObj["target"] as? String == "channel")
+        #expect(sendObj["content"] as? String == "Check status")
+        #expect(sendObj["quoteMessageId"] as? String == "msg_root")
+    }
+
+    @Test("ProjectPresenceTracker prevents NavigationStack push/pop/thread-switch races and handles background/draft/reconnect")
+    func presenceTrackerRaceSafety() {
+        var tracker = ProjectPresenceTracker()
+
+        // Enter channel -> emits .channel
+        let enterCh = tracker.enterChannel(slug: "apollo")
+        #expect(enterCh == ProjectPresenceSnapshot(slug: "apollo", view: .channel))
+
+        // Typing draft emits hasMainDraft: true
+        let draftOn = tracker.setMainDraft(true, slug: "apollo")
+        #expect(draftOn == ProjectPresenceSnapshot(slug: "apollo", view: .channel, hasMainDraft: true))
+
+        // Push race: Thread appears BEFORE Main disappears -> Main's leaveChannel must NOT clobber .thread with .none
+        let enterT1 = tracker.enterThread(slug: "apollo", threadId: "thr_1")
+        #expect(enterT1 == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_1"))
+        let lateMainDisappear = tracker.leaveChannel(slug: "apollo")
+        #expect(lateMainDisappear == nil)
+        #expect(tracker.effectiveSnapshot(for: "apollo").view == .thread)
+
+        // Thread switch race: Thread 2 appears BEFORE Thread 1 disappears -> Thread 1 leave is ignored
+        let enterT2 = tracker.enterThread(slug: "apollo", threadId: "thr_2")
+        #expect(enterT2 == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_2"))
+        let lateT1Disappear = tracker.leaveThread(slug: "apollo", threadId: "thr_1")
+        #expect(lateT1Disappear == nil)
+        #expect(tracker.effectiveSnapshot(for: "apollo").threadId == "thr_2")
+
+        // Backgrounding emits .none; returning to foreground restores active .thread(thr_2)
+        let bg = tracker.setForeground(false, slug: "apollo")
+        #expect(bg == ProjectPresenceSnapshot(slug: "apollo", view: .none))
+        let fg = tracker.setForeground(true, slug: "apollo")
+        #expect(fg == ProjectPresenceSnapshot(slug: "apollo", view: .thread, threadId: "thr_2"))
+
+        // Pop race: Main appears BEFORE Thread 2 disappears -> once Thread 2 disappears, channel is restored
+        let earlyMainAppear = tracker.enterChannel(slug: "apollo")
+        #expect(earlyMainAppear == nil)
+        let t2Leave = tracker.leaveThread(slug: "apollo", threadId: "thr_2")
+        #expect(t2Leave == ProjectPresenceSnapshot(slug: "apollo", view: .channel))
+
+        // Disconnect clears emitted cache so reconnect re-announces .channel
+        tracker.clearEmittedCache()
+        let reconnectEmit = tracker.enterChannel(slug: "apollo")
+        #expect(reconnectEmit == ProjectPresenceSnapshot(slug: "apollo", view: .channel))
+
+        // Leaving channel back to Projects list emits .none
+        let leaveCh = tracker.leaveChannel(slug: "apollo")
+        #expect(leaveCh == ProjectPresenceSnapshot(slug: "apollo", view: .none))
+    }
+}

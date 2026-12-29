@@ -306,6 +306,8 @@ public struct ProjectsLiveState: Sendable, Equatable {
     public var p2pApprovalsById: [String: ProjectP2PApprovalRequest] = [:]
     public var routinesBySlug: [String: ProjectRoutinesListResult] = [:]
     public var subscriptionsBySlug: [String: [ProjectSubscriptionSummary]] = [:]
+    public var messagesByKey: [String: [ProjectMessage]] = [:]
+    public var hasMoreMessagesByKey: [String: Bool] = [:]
     public var lastNotification: ProjectNotificationEvent?
 
     public init() {}
@@ -361,6 +363,54 @@ public struct ProjectsLiveState: Sendable, Equatable {
         }
     }
 
+    public mutating func setMessagesPage(_ page: ProjectMessagesPageResult, mergeExisting: Bool = false) {
+        let key = ProjectsMessagesHelpers.streamKey(slug: page.projectSlug, target: page.target)
+        if mergeExisting, let existing = messagesByKey[key] {
+            messagesByKey[key] = ProjectsMessagesHelpers.mergeMessages(existing: existing, incoming: page.messages)
+        } else {
+            messagesByKey[key] = ProjectsMessagesHelpers.mergeMessages(existing: [], incoming: page.messages)
+        }
+        hasMoreMessagesByKey[key] = page.hasMore
+    }
+
+    public mutating func appendMessage(_ message: ProjectMessage, projectSlug: String, target: String) {
+        let key = ProjectsMessagesHelpers.streamKey(slug: projectSlug, target: target)
+        let current = messagesByKey[key] ?? []
+        messagesByKey[key] = ProjectsMessagesHelpers.appendMessage(existing: current, message: message)
+    }
+
+    public mutating func setSubscriptions(_ subscriptions: [ProjectSubscriptionSummary], for slug: String) {
+        subscriptionsBySlug[slug] = subscriptions
+    }
+
+    public func messages(for slug: String, target: String = ProjectsMessagesHelpers.channelTarget) -> [ProjectMessage] {
+        messagesByKey[ProjectsMessagesHelpers.streamKey(slug: slug, target: target)] ?? []
+    }
+
+    public func hasMoreMessages(for slug: String, target: String = ProjectsMessagesHelpers.channelTarget) -> Bool {
+        hasMoreMessagesByKey[ProjectsMessagesHelpers.streamKey(slug: slug, target: target)] ?? false
+    }
+
+    public func subscriptions(for slug: String, threadId: String? = nil) -> [ProjectSubscriptionSummary] {
+        ProjectsMessagesHelpers.filterSubscriptions(subscriptionsBySlug[slug] ?? [], threadId: threadId)
+    }
+
+    public func pendingDecisions(
+        for slug: String,
+        snapshot: HerdrSnapshot?,
+        extraPendingP2P: [ProjectP2PApprovalRequest] = []
+    ) -> ProjectPendingDecisions {
+        let info = infoBySlug[slug]
+        let projectP2P = (info?.pendingP2PApprovals ?? [])
+            + extraPendingP2P.filter { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
+        return ProjectsMessagesHelpers.pendingDecisions(
+            proposals: info?.pendingProposals ?? [],
+            p2pApprovals: projectP2P,
+            threads: info?.threads ?? [],
+            snapshot: snapshot
+        )
+    }
+
     public mutating func apply(_ event: ProjectBridgeEvent) {
         switch event {
         case .projectCreated(let project), .projectUpdated(let project):
@@ -371,6 +421,9 @@ public struct ProjectsLiveState: Sendable, Equatable {
             infoBySlug.removeValue(forKey: slug)
             routinesBySlug.removeValue(forKey: slug)
             subscriptionsBySlug.removeValue(forKey: slug)
+            let prefix = "\(slug)::"
+            messagesByKey = messagesByKey.filter { !$0.key.hasPrefix(prefix) }
+            hasMoreMessagesByKey = hasMoreMessagesByKey.filter { !$0.key.hasPrefix(prefix) }
 
         case .mainLaunched(_, let project, _, _, _):
             upsertProject(project)
@@ -468,8 +521,8 @@ public struct ProjectsLiveState: Sendable, Equatable {
         case .projectNotification(let notification):
             lastNotification = notification
 
-        case .projectMessageAppended:
-            break
+        case .projectMessageAppended(let slug, let target, let message):
+            appendMessage(message, projectSlug: slug, target: target)
 
         case .projectSubscriptionsChanged(let slug, let subscriptions):
             subscriptionsBySlug[slug] = subscriptions

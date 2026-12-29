@@ -120,6 +120,35 @@ extension ProjectNotificationEvent: Identifiable {}
 extension ProjectP2PApprovalRequest: Identifiable {}
 extension ProjectMessage: Identifiable {}
 
+extension ProjectSubscriptionSummary: Identifiable {
+    public var id: String {
+        switch self {
+        case .pr(let id, _, _, _, _, _, _, _, _, _, _, _, _, _):
+            return id
+        case .url(let id, _, _, _, _, _, _, _, _, _):
+            return id
+        }
+    }
+
+    public var projectSlug: String {
+        switch self {
+        case .pr(_, let projectSlug, _, _, _, _, _, _, _, _, _, _, _, _):
+            return projectSlug
+        case .url(_, let projectSlug, _, _, _, _, _, _, _, _):
+            return projectSlug
+        }
+    }
+
+    public var threadId: String {
+        switch self {
+        case .pr(_, _, let threadId, _, _, _, _, _, _, _, _, _, _, _):
+            return threadId
+        case .url(_, _, let threadId, _, _, _, _, _, _, _):
+            return threadId
+        }
+    }
+}
+
 extension ProjectP2PGrant: Identifiable {
     public var id: String { key }
 }

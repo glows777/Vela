@@ -49,6 +49,7 @@ public final class ProjectsSessionModel {
     public private(set) var busyP2PApprovalIds: Set<String> = []
     public private(set) var globalPendingP2PApprovals: [ProjectP2PApprovalRequest] = []
     public var lastActionError: String?
+    internal var messagesState = ProjectsMessagesUIState()
 
     public init() {}
 
@@ -89,6 +90,7 @@ public final class ProjectsSessionModel {
         busyP2PApprovalIds = []
         globalPendingP2PApprovals = []
         lastActionError = nil
+        messagesState = ProjectsMessagesUIState()
     }
 
     private func cancelBackgroundTasks() {
@@ -242,6 +244,7 @@ public final class ProjectsSessionModel {
             memoryBySlug.removeValue(forKey: slug)
             summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             globalPendingP2PApprovals.removeAll { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
+            clearMessagesState(for: slug)
             if activeProjectSlug == slug {
                 activeProjectSlug = nil
             }
@@ -257,6 +260,7 @@ public final class ProjectsSessionModel {
             scheduleReconnectRefresh()
         } else if !isNowConnected {
             lastConnectionWasConnected = false
+            resetPresenceEmittedCache()
             tasks.withLock { box in
                 box.reconnectRefreshTask?.cancel()
                 box.reconnectRefreshTask = nil
@@ -269,6 +273,7 @@ public final class ProjectsSessionModel {
         await refreshProjects()
         if let slug = activeProjectSlug {
             await refreshProjectInfo(slug: slug)
+            await refreshChannelAndSubscriptions(slug: slug)
         }
     }
 
@@ -348,7 +353,9 @@ public final class ProjectsSessionModel {
 
     public func openProject(slug: String) async {
         activeProjectSlug = slug
-        await refreshProjectInfo(slug: slug)
+        async let infoTask: Void = refreshProjectInfo(slug: slug)
+        async let v3Task: Void = refreshChannelAndSubscriptions(slug: slug)
+        _ = await (infoTask, v3Task)
     }
 
     public func refreshProjectInfo(slug: String) async {
