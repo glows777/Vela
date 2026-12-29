@@ -62,7 +62,7 @@ export function SettingsPage({
   requestedSection,
 }: {
   settings: SettingsState
-  requestedSection?: { section: SettingsSection; seq: number }
+  requestedSection?: { section: SettingsSection; rowId?: string; seq: number }
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
@@ -91,22 +91,27 @@ export function SettingsPage({
   } | null>(null)
   const highlightRowId = highlightTarget?.rowId ?? null
 
-  const selectSection = useCallback((nextRaw: SettingsSection) => {
-    const next = normalizeSettingsSection(nextRaw)
-    setSearch('')
-    setHighlightTarget(null)
-    if (pageRef.current) pageRef.current.scrollTop = 0
-    setNav((prev) => {
-      if (prev.section === next) return prev
-      const prevIndex = SETTINGS_SECTION_ORDER.indexOf(prev.section)
-      const nextIndex = SETTINGS_SECTION_ORDER.indexOf(next)
-      return { section: next, direction: nextIndex >= prevIndex ? 1 : -1 }
-    })
-  }, [])
+  const selectSection = useCallback(
+    (nextRaw: SettingsSection, rowId?: string) => {
+      const next = normalizeSettingsSection(nextRaw)
+      setSearch('')
+      setHighlightTarget(
+        rowId ? (prev) => ({ rowId, seq: (prev?.seq ?? 0) + 1 }) : null,
+      )
+      if (!rowId && pageRef.current) pageRef.current.scrollTop = 0
+      setNav((prev) => {
+        if (prev.section === next) return prev
+        const prevIndex = SETTINGS_SECTION_ORDER.indexOf(prev.section)
+        const nextIndex = SETTINGS_SECTION_ORDER.indexOf(next)
+        return { section: next, direction: nextIndex >= prevIndex ? 1 : -1 }
+      })
+    },
+    [],
+  )
 
   useEffect(() => {
     if (requestedSection && requestedSection.seq > 0) {
-      selectSection(requestedSection.section)
+      selectSection(requestedSection.section, requestedSection.rowId)
     }
   }, [requestedSection, selectSection])
 

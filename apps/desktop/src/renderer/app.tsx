@@ -496,7 +496,7 @@ export function App({ resume }: { resume?: Resume }) {
           onLaunchHerdrAgent={handleLaunchHerdrAgent}
           onOpenProjectV2={projectsV2.openProjectV2}
           onOpenProjectV2Settings={projectsV2.openV2Settings}
-          onOpenRemoteHostsSettings={() => settingsNav.openSection('devices')}
+          onOpenRemoteHostsSettings={settingsNav.openRemoteHosts}
           projectV2InitialThreadRequest={projectsV2.initialThreadRequestForView(
             view,
           )}

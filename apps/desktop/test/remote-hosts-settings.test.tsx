@@ -258,7 +258,10 @@ describe('Remote Hosts Settings helpers, SSR & bilingual search', () => {
 
 async function installRemoteHostsSettingsBridge(
   target: Page,
-  options?: { failInitialListOnce?: boolean },
+  options?: {
+    failInitialListOnce?: boolean
+    seedAuthRequiredProject?: boolean
+  },
 ) {
   const seed: SettingsState = {
     ...initialSettings,
@@ -271,10 +274,12 @@ async function installRemoteHostsSettingsBridge(
       initSettings,
       setupCmd,
       failInitialListOnce,
+      seedAuthRequiredProject,
     }: {
       initSettings: SettingsState
       setupCmd: string
       failInitialListOnce: boolean
+      seedAuthRequiredProject: boolean
     }) => {
       const copied: string[] = []
       const discoverCalls: string[] = []
@@ -308,7 +313,26 @@ async function installRemoteHostsSettingsBridge(
         sessionTitles: {},
       }
 
-      let hosts: RemoteHostSummary[] = []
+      let hosts: RemoteHostSummary[] = seedAuthRequiredProject
+        ? [
+            {
+              id: 'studio',
+              name: 'Studio Mac',
+              baseUrl: 'https://studio-mac.ts.net:8443',
+              serverId: 'srv-studio',
+              source: 'pair_uri',
+              addedAt: 1_000,
+              updatedAt: 1_000,
+              hasToken: true,
+              tokenStorage: 'safeStorage',
+              status: {
+                state: 'auth_required',
+                latencyMs: null,
+                lastConnectedAt: 1_000,
+              },
+            },
+          ]
+        : []
 
       const emitHosts = (next: RemoteHostSummary[]) => {
         failList = false
@@ -444,6 +468,82 @@ async function installRemoteHostsSettingsBridge(
           testNotification: async () => ({ ok: true }),
           onState: () => () => {},
         },
+        ...(seedAuthRequiredProject
+          ? {
+              projects: {
+                listProjects: async () => [
+                  {
+                    schemaVersion: 1,
+                    id: 'proj-alpha',
+                    slug: 'alpha',
+                    hostId: 'studio',
+                    hostName: 'Studio Mac',
+                    name: 'Alpha Remote',
+                    goal: '',
+                    repos: [],
+                    engineDefaults: {
+                      coordinator: { engine: 'claude' },
+                      defaultThread: { engine: 'claude' },
+                    },
+                    useAccountMemory: true,
+                    p2pEnabled: false,
+                    autoSleepIdleThreads: false,
+                    worktreeSetupScript: '',
+                    pinned: false,
+                    archived: false,
+                    mainTerminalAddress: null,
+                    createdAt: 1_000,
+                    updatedAt: 1_000,
+                  },
+                ],
+                info: async () => ({
+                  project: {
+                    schemaVersion: 1,
+                    id: 'proj-alpha',
+                    slug: 'alpha',
+                    hostId: 'studio',
+                    hostName: 'Studio Mac',
+                    name: 'Alpha Remote',
+                    goal: '',
+                    repos: [],
+                    engineDefaults: {
+                      coordinator: { engine: 'claude' },
+                      defaultThread: { engine: 'claude' },
+                    },
+                    useAccountMemory: true,
+                    p2pEnabled: false,
+                    autoSleepIdleThreads: false,
+                    worktreeSetupScript: '',
+                    pinned: false,
+                    archived: false,
+                    mainTerminalAddress: null,
+                    createdAt: 1_000,
+                    updatedAt: 1_000,
+                  },
+                  instructions: '',
+                  activeWork: '',
+                  threads: [],
+                  pendingProposals: [],
+                  pendingP2PApprovals: [],
+                  p2pGrants: [],
+                  memoryFiles: [],
+                }),
+                routines: async () => [],
+                listMessages: async () => ({
+                  projectSlug: 'alpha',
+                  target: 'channel',
+                  messages: [],
+                  hasMore: false,
+                }),
+                listSubscriptions: async () => ({
+                  projectSlug: 'alpha',
+                  subscriptions: [],
+                }),
+                setPresenceView: async () => ({ ok: true }),
+                onEvent: () => () => {},
+              } as unknown as DesktopBridge['projects'],
+            }
+          : {}),
         remoteHosts: {
           list: async () => {
             if (failList) {
@@ -585,6 +685,7 @@ async function installRemoteHostsSettingsBridge(
       initSettings: seed,
       setupCmd: HEADLESS_BRIDGE_COMMAND,
       failInitialListOnce: options?.failInitialListOnce === true,
+      seedAuthRequiredProject: options?.seedAuthRequiredProject === true,
     },
   )
 }
@@ -986,6 +1087,32 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
       })
       await loadAlert.waitFor({ state: 'hidden' })
       expect(await addBtn.isDisabled()).toBe(false)
+    } finally {
+      await init.dispose()
+    }
+  }, 25_000)
+
+  test('RemoteHostStrip Open Settings jumps directly to Devices & Mobile and highlights #row-remote-hosts', async () => {
+    const init = await installRemoteHostsSettingsBridge(page, {
+      seedAuthRequiredProject: true,
+    })
+    try {
+      await openRenderer()
+      const projectBtn = page.getByRole('button', { name: /Alpha Remote/ })
+      await projectBtn.waitFor()
+      await projectBtn.click()
+      const openSettingsBtn = page.locator(
+        '[data-remote-host-open-settings="studio"]',
+      )
+      await openSettingsBtn.waitFor()
+      await openSettingsBtn.click()
+      await page.locator('[data-settings-devices="true"]').waitFor()
+      await page.locator('#row-remote-hosts[data-search-hit="true"]').waitFor()
+      await page
+        .locator(
+          '[data-remote-host-row="studio"][data-remote-host-status="auth_required"]',
+        )
+        .waitFor()
     } finally {
       await init.dispose()
     }
