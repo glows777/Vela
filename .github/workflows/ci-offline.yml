@@ -1,9 +1,11 @@
 name: CI Full Offline
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/ci-offline.yml'
       - 'scripts/test*.ts'
@@ -16,19 +18,36 @@ on:
 permissions:
   contents: read
 
-# Queue whole runs across refs so overlapping matrices don't compete for runners.
 concurrency:
-  group: ci-full-offline
-  queue: max
+  group: ci-full-offline-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  plan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cache-key: ${{ steps.timings.outputs.cache-matched-key }}
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: timings
+        with:
+          path: ${{ runner.temp }}/offline-timings.json
+          key: offline-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            offline-timings-v1-
+          lookup-only: true
+
   shard:
+    needs: plan
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        index: [1, 2, 3, 4]
+        index: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +57,13 @@ jobs:
           electron: 'true'
       - run: sudo apt-get install -y ripgrep fd-find
       - run: bun run build
-      - run: bun scripts/test-offline.ts prepare "$RUNNER_TEMP/report" ${{ matrix.index }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.plan.outputs.cache-key != ''
+        with:
+          path: ${{ runner.temp }}/offline-timings.json
+          key: ${{ needs.plan.outputs.cache-key }}
+          fail-on-cache-miss: true
+      - run: bun scripts/test-offline.ts prepare "$RUNNER_TEMP/report" ${{ matrix.index }} 6 "$RUNNER_TEMP/offline-timings.json"
       - name: Run one isolated offline shard
         run: |
           REPORT="$RUNNER_TEMP/report"
@@ -46,7 +71,7 @@ jobs:
           status=0
           # uutils date 0.10.0 drops leading fractional zeros with %3N.
           start=$(node -p 'Date.now()')
-          env -u CLAUDECODE -u NO_COLOR bun run test --shard=${{ matrix.index }}/4 --parallel=3 \
+          env -u CLAUDECODE -u NO_COLOR bun run test --shard=${{ matrix.index }}/6 --parallel=3 \
             --timings="$REPORT/timings.json" --reporter-outfile="$REPORT/results.xml" || status=$?
           end=$(node -p 'Date.now()')
           echo "Shard wall time = $((end - start)) ms, start = $start, end = $end, exit = $status"
@@ -62,7 +87,7 @@ jobs:
 
   offline:
     needs: shard
-    if: always()
+    if: ${{ !cancelled() && (needs.shard.result == 'success' || needs.shard.result == 'failure') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -74,7 +99,12 @@ jobs:
         with:
           pattern: offline-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/offline
-      - name: Verify coverage, cleanup and elapsed time across all four shards
+      - name: Verify coverage, cleanup and elapsed time across the six shards
         run: |
-          bun scripts/test-offline.ts check "$RUNNER_TEMP/offline"
+          bun scripts/test-offline.ts check "$RUNNER_TEMP/offline" 6 "$RUNNER_TEMP/offline-timings.json"
           test '${{ needs.shard.result }}' = success
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          path: ${{ runner.temp }}/offline-timings.json
+          key: offline-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}

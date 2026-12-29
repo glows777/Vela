@@ -4,9 +4,9 @@ import { $ } from 'bun'
 import { z } from 'zod'
 import { testArgs } from './test-args.ts'
 
-// Coarse Linux --isolate wall-time weights (ms) measured from CI Full Offline runs.
-// Bun partitions the sorted manifest into four contiguous slices by cumulative weight,
-// so keep weights aligned with real isolated wall times (not summed concurrent test times).
+// Fallback Linux --isolate wall-time weights (ms) measured from CI Full Offline runs.
+// CI Full Offline also caches real JUnit timings across main runs so shards auto-balance;
+// FILE_WEIGHTS provides deterministic defaults on cold cache or newly added suites.
 export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'apps/desktop/test/renderer-herdr-and-mobile.test.ts': 45_000,
   'apps/desktop/test/workspace-inspector-ui.test.tsx': 78_000,
@@ -71,14 +71,19 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
 }
 
 // Keep heavy Electron, isolated-herdr, and Projects v2 suites spread across
-// 3-way macOS shards so two heavy suites never contend on 3-vCPU runners.
+// 3-way Linux Desktop shards so no single shard stalls behind a heavy suite.
 export const DESKTOP_WEIGHTS: Readonly<Record<string, number>> = {
+  'test/workspace-inspector-ui.test.tsx': 78_000,
   'test/renderer-herdr-and-mobile.test.ts': 45_000,
   'test/issue-961-962-965.test.ts': 38_000,
   'test/herdr-model-picker.test.ts': 28_000,
+  'test/terminal-xterm-ui.test.ts': 23_500,
   'test/herdr-resume-launch.test.ts': 18_000,
+  'test/artifacts-enhancements-ui.test.ts': 17_500,
   'test/herdr-cmd-context.test.ts': 14_000,
   'test/herdr-ops-sleep.test.ts': 14_000,
+  'test/inspector-state-preservation.test.ts': 13_000,
+  'test/herdr-approval-ux-coyote.test.ts': 12_500,
   'test/herdr-c4-search-perm.test.ts': 12_000,
   'test/herdr/session-identity.test.ts': 11_000,
   'test/projects/runtime.test.ts': 10_000,
@@ -88,6 +93,8 @@ export const DESKTOP_WEIGHTS: Readonly<Record<string, number>> = {
   'test/projects/projects-v2-ui.test.ts': 8_500,
   'test/projects/projects-v2-e3-ui.test.ts': 8_500,
 }
+
+export const DEFAULT_OFFLINE_SHARDS = 6
 
 const TEST_FILE_PATTERN = new Bun.Glob(
   '**/*{.test,.spec,_test,_spec}.{ts,js,tsx,jsx,mjs,cjs,mts,cts}',
@@ -163,7 +170,7 @@ async function listTrackedTestFiles(
     .sort()
 }
 
-function weight(file: string) {
+function fallbackWeight(file: string) {
   const known = FILE_WEIGHTS[file]
   if (known !== undefined) return known
   if (file.startsWith('test/e2e/')) return 1100
@@ -172,10 +179,45 @@ function weight(file: string) {
   return 300
 }
 
+const cachedTimingsSchema = z.object({
+  version: z.literal(1),
+  files: z.record(z.string(), z.number().finite().positive()),
+})
+
+async function loadCachedWeights(
+  cachePath?: string,
+): Promise<Readonly<Record<string, number>>> {
+  if (!cachePath || !existsSync(cachePath)) return {}
+  try {
+    const parsed = cachedTimingsSchema.parse(await Bun.file(cachePath).json())
+    return parsed.files
+  } catch (error) {
+    console.warn(
+      `[test-offline] Ignoring unreadable cached timings at ${cachePath}: ${String(error)}`,
+    )
+    return {}
+  }
+}
+
+export function buildTimingsPayload(
+  manifest: readonly string[],
+  cachedWeights: Readonly<Record<string, number>> = {},
+): string {
+  return JSON.stringify({
+    version: 1,
+    files: Object.fromEntries(
+      manifest.map((f) => [
+        f,
+        Math.max(100, Math.round(cachedWeights[f] ?? fallbackWeight(f))),
+      ]),
+    ),
+  })
+}
+
 const count = z.int().nonnegative()
 const report = z.object({
   run: z.string().min(1),
-  shard: z.int().min(1).max(4),
+  shard: z.int().min(1).max(16),
   start: count.positive(),
   end: count.positive(),
   status: count,
@@ -219,10 +261,15 @@ export function checkOffline(
   input: unknown[],
   run: string,
   manifest: string[],
+  expectedShards = DEFAULT_OFFLINE_SHARDS,
 ) {
   const reports = input.map((r) => report.parse(r))
-  if (reports.length !== 4 || new Set(reports.map((r) => r.shard)).size !== 4)
-    throw Error('Expected four distinct offline shards')
+  if (
+    reports.length !== expectedShards ||
+    new Set(reports.map((r) => r.shard)).size !== expectedShards ||
+    reports.some((r) => r.shard > expectedShards)
+  )
+    throw Error(`Expected ${expectedShards} distinct offline shards`)
   const wall = elapsed(reports)
   const remaining = new Set(manifest)
   let tests = 0
@@ -271,6 +318,14 @@ export function checkOffline(
   if (wall >= 180000)
     throw Error(`Offline wall time ${wall} ms exceeds the strict <180s budget`)
   return { files: manifest.length, tests, skipped, wall }
+}
+
+function parseShardCount(raw: string | undefined): number {
+  const total = raw ? Number(raw) : DEFAULT_OFFLINE_SHARDS
+  if (!Number.isInteger(total) || total < 1 || total > 16) {
+    throw Error(`Invalid offline shard count: ${raw}`)
+  }
+  return total
 }
 
 if (import.meta.main) {
@@ -326,7 +381,7 @@ if (import.meta.main) {
     )
     process.exit(0)
   }
-  const [dir, index] = rest
+  const [dir, arg2, arg3, arg4] = rest
   if (!dir) throw Error('Expected offline report directory')
   if (action === 'prepare-desktop') {
     const desktopManifest = (
@@ -349,17 +404,20 @@ if (import.meta.main) {
   const roots = (await testArgs('all', [])).selected
   const manifest = await listTrackedTestFiles(roots)
   validateWeightManifest(FILE_WEIGHTS, manifest, 'FILE_WEIGHTS')
-  const timings = JSON.stringify({
-    version: 1,
-    files: Object.fromEntries(manifest.map((f) => [f, weight(f)])),
-  })
-  const run = `${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${sha}/${Bun.SHA256.hash(timings, 'hex')}`
   if (action === 'prepare') {
-    const shard = report.shape.shard.parse(Number(index))
+    const expectedShards = parseShardCount(arg3)
+    const shard = report.shape.shard.parse(Number(arg2))
+    if (shard > expectedShards)
+      throw Error(`Shard ${shard} exceeds shard count ${expectedShards}`)
+    const cachedWeights = await loadCachedWeights(arg4)
+    const timings = buildTimingsPayload(manifest, cachedWeights)
+    const run = `${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${sha}/${Bun.SHA256.hash(timings, 'hex')}`
     mkdirSync(dir)
     await Bun.write(join(dir, 'timings.json'), timings)
     await Bun.write(join(dir, 'identity.json'), JSON.stringify({ run, shard }))
   } else if (action === 'check') {
+    const expectedShards = parseShardCount(arg2)
+    const measuredOutPath = arg3
     // A failed invocation can exit before producing XML or cleanup metrics.
     const runs = await Promise.all(
       readdirSync(dir).map(async (name) => {
@@ -368,16 +426,19 @@ if (import.meta.main) {
         return { name, file, start, end, status }
       }),
     )
-    if (runs.length === 4)
+    if (runs.length === expectedShards)
       console.log(`Offline wall time = ${elapsed(runs)} ms`)
+    let canonicalTimings: string | undefined
     const reports = await Promise.all(
       runs.map(async ({ name, file, start, end, status }) => {
         const { run: source, shard } = await file('identity.json').json()
+        const shardTimings = await file('timings.json').text()
+        if (canonicalTimings === undefined) canonicalTimings = shardTimings
         if (
           name !== `offline-${GITHUB_RUN_ATTEMPT}-${shard}` ||
-          (await file('timings.json').text()) !== timings
+          shardTimings !== canonicalTimings
         )
-          throw Error(`Unexpected artifact ${name}`)
+          throw Error(`Unexpected or mismatched timings artifact ${name}`)
         const { test, cleanup, leaks, junitHash } =
           await file('cleanup.json').json()
         return {
@@ -394,10 +455,23 @@ if (import.meta.main) {
         }
       }),
     )
+    if (canonicalTimings === undefined)
+      throw Error('No offline shard artifacts found')
+    const run = `${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${sha}/${Bun.SHA256.hash(canonicalTimings, 'hex')}`
     for (const r of reports)
       console.log(
         `Shard ${r.shard}: test=${r.test}ms cleanup=${r.cleanup}ms wall=${r.end - r.start}ms leaks=${r.leaks} exit=${r.status}`,
       )
-    console.log('Full offline coverage', checkOffline(reports, run, manifest))
+    console.log(
+      'Full offline coverage',
+      checkOffline(reports, run, manifest, expectedShards),
+    )
+    if (measuredOutPath) {
+      const measured = extractJunitFileTimings(reports.map((r) => r.junit))
+      const files = Object.fromEntries(
+        measured.map((entry) => [entry.file, Math.max(100, entry.ms)]),
+      )
+      await Bun.write(measuredOutPath, JSON.stringify({ version: 1, files }))
+    }
   } else throw Error(`Unknown offline command ${action}`)
 }

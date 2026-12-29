@@ -1,6 +1,9 @@
+import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const desktopRoot = resolve(import.meta.dir, '..')
+const tsBuildInfoDir = resolve(desktopRoot, '.cache/tsbuildinfo')
+mkdirSync(tsBuildInfoDir, { recursive: true })
 
 interface CheckCommand {
   label: string
@@ -25,6 +28,9 @@ const checks: CheckCommand[] = [
       'tsc',
       '-p',
       'tsconfig.main.json',
+      '--incremental',
+      '--tsBuildInfoFile',
+      resolve(tsBuildInfoDir, 'main.tsbuildinfo'),
     ],
   },
   {
@@ -36,11 +42,24 @@ const checks: CheckCommand[] = [
       'tsc',
       '-p',
       'tsconfig.bridge.json',
+      '--incremental',
+      '--tsBuildInfoFile',
+      resolve(tsBuildInfoDir, 'bridge.tsbuildinfo'),
     ],
   },
   {
     label: 'tsc renderer',
-    cmd: [process.execPath, 'x', '--no-install', 'tsc', '-p', 'tsconfig.json'],
+    cmd: [
+      process.execPath,
+      'x',
+      '--no-install',
+      'tsc',
+      '-p',
+      'tsconfig.json',
+      '--incremental',
+      '--tsBuildInfoFile',
+      resolve(tsBuildInfoDir, 'renderer.tsbuildinfo'),
+    ],
   },
   {
     label: 'tsc tools',
@@ -51,6 +70,9 @@ const checks: CheckCommand[] = [
       'tsc',
       '-p',
       'tsconfig.tools.json',
+      '--incremental',
+      '--tsBuildInfoFile',
+      resolve(tsBuildInfoDir, 'tools.tsbuildinfo'),
     ],
   },
   {
