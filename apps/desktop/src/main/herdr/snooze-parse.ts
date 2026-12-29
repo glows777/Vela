@@ -26,13 +26,13 @@ const MONTH_DAY_FUTURE_WINDOW_MS = 180 * 24 * 60 * 60_000
 const CLOCK_SKEW_PAST_TOLERANCE_MS = 2 * 60_000
 
 const USAGE_LIMIT_STRONG_RE =
-  /(?:^|[\s■⚠✕✗•·│:(])(?:you['’]ve hit your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+)?limit\b|you have hit your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+)?limit\b|you['’]ve reached your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+|quota\s+)?limit\b|you have reached your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+|quota\s+)?limit\b|(?:claude\s+|codex\s+|agy\s+|antigravity\s+)?(?:\d+-hour\s+)?usage limit (?:reached|exceeded)\b|\d+-hour limit (?:reached|exceeded)\b|(?:monthly|weekly|daily) limit (?:reached|exceeded)\b|usage_limit_reached\b|quota exceeded\b|too many requests\b|http\s*429\b|out of (?:its|your) allowance\b)/i
+  /(?:^|[\s■⚠✕✗•·│:(])(?:you(?:['’]ve|\s+have)\s+(?:hit|reached)\s+your\s+(?:(?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:(?:usage|quota)\s+)?|(?:[a-z0-9][a-z0-9.-]*\s+){1,4}(?:usage|quota)\s+)limit\b|(?:claude\s+|codex\s+|agy\s+|antigravity\s+)?(?:\d+-hour\s+)?usage limit (?:reached|exceeded)\b|\d+-hour limit (?:reached|exceeded)\b|(?:monthly|weekly|daily) limit (?:reached|exceeded)\b|usage_limit_reached\b|(?:(?:individual|model|daily|weekly|monthly|\d+-hour|session|usage)\s+quota\s+(?:reached|exceeded)|quota exceeded)\b|too many requests\b|http\s*429\b|out of (?:its|your) allowance\b)/i
 
 const USAGE_LIMIT_ERROR_RE =
-  /(?:usage_limit_reached|rate_limit_exceeded|rate_limit_error|usage limit (?:reached|exceeded)|hit your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+)?limit|reached your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+|quota\s+)?limit|(?:monthly|weekly|daily) limit (?:reached|exceeded)|out of (?:its|your) allowance|quota exceeded|insufficient_quota|resource_exhausted|too many requests|rate limit(?:ed|ing)?(?:\s+(?:exceeded|reached|hit|error))?|429\b.*(?:rate|limit|quota|rejected|too many|allowance|exhausted)|(?:rate|limit|quota|too many|exhausted).*\b429\b)/i
+  /(?:usage_limit_reached|rate_limit_exceeded|rate_limit_error|usage limit (?:reached|exceeded)|(?:hit|reached) your (?:(?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:(?:usage|quota)\s+)?|(?:[a-z0-9][a-z0-9.-]*\s+){1,4}(?:usage|quota)\s+)limit\b|(?:monthly|weekly|daily) limit (?:reached|exceeded)|out of (?:its|your) allowance|quota (?:exceeded|reached)\b|insufficient_quota|resource_exhausted|too many requests|rate limit(?:ed|ing)?(?:\s+(?:exceeded|reached|hit|error))?|429\b.*(?:rate|limit|quota|rejected|too many|allowance|exhausted)|(?:rate|limit|quota|too many|exhausted).*\b429\b)/i
 
 const SCREEN_LIMIT_MARK_RE =
-  /^(?:[■⚠✕✗!]\s*|(?:api\s+)?error:\s*)(?:.*(?:rate limit|usage limit|quota exceeded|resource_exhausted|too many requests|out of (?:its|your) allowance|429\b|hit your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+)?limit|reached your (?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:usage\s+|quota\s+)?limit).*)/i
+  /^(?:[■⚠✕✗!]\s*|(?:api\s+)?error:\s*)(?:.*(?:rate limit|usage limit|quota (?:exceeded|reached|limit)|resource_exhausted|too many requests|out of (?:its|your) allowance|429\b|(?:hit|reached) your (?:(?:(?:monthly|weekly|daily|\d+-hour|session)\s+)?(?:(?:usage|quota)\s+)?|(?:[a-z0-9][a-z0-9.-]*\s+){1,4}(?:usage|quota)\s+)limit\b).*)/i
 
 const BILLING_QUOTA_RE =
   /(?:insufficient[_\s]quota|out of credits|credit balance is too low|insufficient (?:balance|credits?)|billing hard limit|check your (?:plan and )?billing)/i
@@ -57,7 +57,7 @@ const JSON_RESETS_AT_ISO_RE = /"resets_?at"\s*:\s*"([^"]+)"/gi
 const JSON_RESETS_IN_SEC_RE =
   /"(?:resets_in_seconds|retry_after_seconds)"\s*:\s*(\d+(?:\.\d+)?)\b/gi
 const RESET_IN_RE =
-  /\b(?:try again|resets?|available again|retry)\s+in\s+(?:(\d+)\s*(?:days?|d)\b(?:\s*(?:,\s*and\b|,|\band\b)\s*|\s+)?)?(?:(\d+)\s*(?:hours?|hrs?|h)\b(?:\s*(?:,\s*and\b|,|\band\b)\s*|\s+)?)?(?:(\d+)\s*(?:minutes?|mins?|m)\b(?:\s*(?:,\s*and\b|,|\band\b)\s*|\s+)?)?(?:(\d+)\s*(?:seconds?|secs?|s)\b)?/gi
+  /\b(?:try again|resets?|available again|retry)\s+in\s+(?:(\d+)\s*(?:days?|d)(?=\b|\d)(?:\s*(?:,\s*and\b|,|\band\b)\s*|\s+)?)?(?:(\d+)\s*(?:hours?|hrs?|h)(?=\b|\d)(?:\s*(?:,\s*and\b|,|\band\b)\s*|\s+)?)?(?:(\d+)\s*(?:minutes?|mins?|m)(?=\b|\d)(?:\s*(?:,\s*and\b|,|\band\b)\s*|\s+)?)?(?:(\d+)\s*(?:seconds?|secs?|s)\b)?/gi
 
 const RESET_AT_RE =
   /\b(?:try again\s+(?:at|on|before|after)|not asked again\s+(?:before|until|after|at)|available again\s+(?:at|on|after|before)|resets?(?:\s+(?:at|on))?)\s+(\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*\d{4})?(?:,?\s+at)?,?\s+(?:\d{1,2}:\d{2}(?:\s*(?:am|pm))?|\d{1,2}\s*(?:am|pm))|\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2})(?:\s*(?:\(([^)]+)\)|((?:UTC|GMT)(?:[+-]\d{1,2}(?::?\d{2})?)?|Z)\b))?/gi
@@ -673,4 +673,40 @@ export function parseScreenRateLimit(
   }
 
   return null
+}
+
+/** Fast synchronous rate-limit parse over a terminal's OSC 7501 `status.msg` / `status.title`. */
+export function parseTerminalStatusRateLimit(
+  status: { state?: string; msg?: string; title?: string } | null | undefined,
+  nowMs = Date.now(),
+): ParsedRateLimit | null {
+  if (!status) return null
+  const text = [status.msg, status.title]
+    .filter((part): part is string => Boolean(part?.trim()))
+    .join(' — ')
+  if (!text) return null
+  return parseRateLimitText(
+    text,
+    nowMs,
+    status.state === 'error' || status.state === 'blocked',
+  )
+}
+
+const RELATIVE_DURATION_UNIT =
+  '\\d+\\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?=\\b|\\d)'
+const RELATIVE_DURATION_PHRASE_RE = new RegExp(
+  `\\b(try again|resets?|available again|retry)\\s+in\\s+${RELATIVE_DURATION_UNIT}(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+|\\s*)${RELATIVE_DURATION_UNIT})*`,
+  'gi',
+)
+
+/**
+ * Normalizes whitespace, casing, and ticking relative countdown phrases
+ * (e.g. `Resets in 1h54m5s` -> `resets in <duration>`) for stable incident deduplication.
+ */
+export function normalizeRelativeResetText(raw: string): string {
+  return raw
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(RELATIVE_DURATION_PHRASE_RE, '$1 in <duration>')
 }

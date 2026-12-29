@@ -43,6 +43,7 @@ import {
 } from './transcript-tail.ts'
 import {
   bindingKeyOf,
+  buildResolvedActiveBinding,
   emptyBindingState,
   failedBindingState,
   isReusableTranscriptCache,
@@ -573,12 +574,7 @@ export async function resolveActiveTerminalBinding(input: {
       persisted: persisted ?? new Set(),
     })
   }
-  return {
-    terminal,
-    binding,
-    homeDir: io.homeDir,
-    ...(io.agyDataDir ? { agyDataDir: io.agyDataDir } : {}),
-  }
+  return buildResolvedActiveBinding(terminal, binding, cached, io)
 }
 
 /** Best-effort unconditional write-through of `vela.session=<engine>:id:<sessionId>`. */

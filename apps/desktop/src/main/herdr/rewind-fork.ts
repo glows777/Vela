@@ -194,6 +194,7 @@ export function discoverFileRewindPoints(input: {
   filePath: string
   homeDir: string
   agyDataDir?: string
+  idMode?: 'byte' | 'line'
 }): DiscoveredTranscriptPoints {
   const safeFile = assertUnderAllowedRoot(
     input.engine,
@@ -206,9 +207,37 @@ export function discoverFileRewindPoints(input: {
   )
   const { buffer, rawLines, indexedLines, lineByteOffsets } =
     readTranscriptFileSafe(safeFile)
+  const idMode = input.idMode ?? 'line'
+  const parseLines: IndexedLine[] =
+    idMode === 'byte'
+      ? rawLines.map((text, i) => ({
+          lineNumber: lineByteOffsets[i]! + 1,
+          text,
+        }))
+      : indexedLines
+  const locationByIdNum = new Map<
+    number,
+    { lineNumber: number; byteOffset: number }
+  >()
+  for (let i = 0; i < rawLines.length; i++) {
+    const lineNumber = i + 1
+    const byteOffset = lineByteOffsets[i]!
+    locationByIdNum.set(idMode === 'byte' ? byteOffset + 1 : lineNumber, {
+      lineNumber,
+      byteOffset,
+    })
+  }
+  const resolveLocation = (id: string) => {
+    const idNum = extractLineNumberFromMessageId(id)
+    const loc = idNum > 0 ? locationByIdNum.get(idNum) : undefined
+    return {
+      lineNumber: loc?.lineNumber ?? -1,
+      byteOffset: loc?.byteOffset ?? -1,
+    }
+  }
 
   if (input.engine === 'claude') {
-    const parsed = parseClaudeTranscript(indexedLines, input.sessionId)
+    const parsed = parseClaudeTranscript(parseLines, input.sessionId)
     const uuidByLine = new Map<number, string>()
     for (const line of indexedLines) {
       const trimmed = line.text.trim()
@@ -223,9 +252,7 @@ export function discoverFileRewindPoints(input: {
       }
     }
     const points = buildPointsFromMessages(parsed.messages, (msg) => {
-      const lineNumber = extractLineNumberFromMessageId(msg.id)
-      const byteOffset =
-        lineNumber > 0 ? (lineByteOffsets[lineNumber - 1] ?? -1) : -1
+      const { lineNumber, byteOffset } = resolveLocation(msg.id)
       return {
         lineNumber,
         byteOffset,
@@ -244,14 +271,11 @@ export function discoverFileRewindPoints(input: {
   if (input.engine === 'codex' || input.engine === 'agy') {
     const parsed =
       input.engine === 'codex'
-        ? parseCodexTranscript(indexedLines, input.sessionId)
-        : parseAgyTranscript(indexedLines, input.sessionId)
-    const points = buildPointsFromMessages(parsed.messages, (msg) => {
-      const lineNumber = extractLineNumberFromMessageId(msg.id)
-      const byteOffset =
-        lineNumber > 0 ? (lineByteOffsets[lineNumber - 1] ?? -1) : -1
-      return { lineNumber, byteOffset }
-    })
+        ? parseCodexTranscript(parseLines, input.sessionId)
+        : parseAgyTranscript(parseLines, input.sessionId)
+    const points = buildPointsFromMessages(parsed.messages, (msg) =>
+      resolveLocation(msg.id),
+    )
     return {
       messages: parsed.messages,
       points,
@@ -261,7 +285,7 @@ export function discoverFileRewindPoints(input: {
     }
   }
 
-  const parsed = parsePiTranscript(indexedLines, input.sessionId)
+  const parsed = parsePiTranscript(parseLines, input.sessionId)
   const lineByEntryId = new Map<string, number>()
   for (const line of indexedLines) {
     const trimmed = line.text.trim()
@@ -278,15 +302,15 @@ export function discoverFileRewindPoints(input: {
   const prefix = `pi:${input.sessionId}:`
   const points = buildPointsFromMessages(parsed.messages, (msg) => {
     const suffix = msg.id.startsWith(prefix) ? msg.id.slice(prefix.length) : ''
-    let lineNumber = suffix ? (lineByEntryId.get(suffix) ?? -1) : -1
-    let entryId = suffix && lineNumber > 0 ? suffix : undefined
-    if (lineNumber < 0) {
-      lineNumber = extractLineNumberFromMessageId(msg.id)
-      entryId = undefined
+    const entryLine = suffix ? (lineByEntryId.get(suffix) ?? -1) : -1
+    if (entryLine > 0) {
+      return {
+        lineNumber: entryLine,
+        byteOffset: lineByteOffsets[entryLine - 1] ?? -1,
+        entryId: suffix,
+      }
     }
-    const byteOffset =
-      lineNumber > 0 ? (lineByteOffsets[lineNumber - 1] ?? -1) : -1
-    return { lineNumber, byteOffset, entryId }
+    return resolveLocation(msg.id)
   })
   return {
     messages: parsed.messages,

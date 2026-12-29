@@ -33,8 +33,13 @@ import {
   discoverFileRewindPoints,
   discoverVelaRewindPoints,
 } from './rewind-fork.ts'
-import { toBindingTerminal } from './transcript-watch.ts'
+import { type TranscriptIdMode, toBindingTerminal } from './transcript-watch.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
+
+export type ResolvedRewindBinding = {
+  binding: SessionBinding
+  idMode?: TranscriptIdMode
+}
 
 export type ResolvedCodeCheckpoint =
   | { kind: 'git-shadow'; tree: string }
@@ -102,7 +107,9 @@ export async function loadRewindContext(input: {
   checkpoints: HerdrCheckpointStore
   homeDir: string
   agyDataDir?: string
-  resolveBinding: (terminal: HerdrTerminal) => Promise<SessionBinding | null>
+  resolveBinding: (
+    terminal: HerdrTerminal,
+  ) => Promise<ResolvedRewindBinding | null>
   fetchVelaMessages?: VelaMessagesFetcher
 }): Promise<LoadRewindContextResult> {
   const t = getMainTranslator()
@@ -135,7 +142,8 @@ export async function loadRewindContext(input: {
     }
   }
 
-  const binding = await input.resolveBinding(terminal)
+  const resolved = await input.resolveBinding(terminal)
+  const binding = resolved?.binding ?? null
   const engine =
     binding && (binding.kind === 'file' || binding.kind === 'vela-rpc')
       ? binding.engine
@@ -184,6 +192,8 @@ export async function loadRewindContext(input: {
         filePath: binding.path,
         homeDir: input.homeDir,
         ...(input.agyDataDir ? { agyDataDir: input.agyDataDir } : {}),
+        idMode:
+          resolved?.idMode ?? (terminal.machine === null ? 'byte' : 'line'),
       })
     } else {
       return {

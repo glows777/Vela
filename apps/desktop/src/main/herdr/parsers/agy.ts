@@ -36,10 +36,13 @@ type AgyUsageSource = {
   topLevel: boolean
 }
 
+type GenericStatus = 'done' | 'running' | 'error'
+
 type ParsedAgyStep = {
   lineNumber: number
   stepIndex: number | null
   type: string
+  genericStatus: GenericStatus
   content: string
   thinking: string
   model: string | null
@@ -53,6 +56,7 @@ type ParsedAgyStep = {
 type PendingGeneric = {
   lineNumber: number
   stepIndex: number | null
+  genericStatus: GenericStatus
   content: string
   toolCallId: string | null
   createdAt: string
@@ -279,9 +283,21 @@ export function parseAgyTranscript(
   for (const line of lines) {
     const raw = parseIndexedLineRecord(line)
     if (!raw || typeof raw.type !== 'string') continue
-    if (typeof raw.status === 'string' && raw.status !== 'DONE') continue
-
     const type = raw.type
+    const genericStatus: GenericStatus =
+      type === 'GENERIC' && raw.status === 'RUNNING'
+        ? 'running'
+        : type === 'GENERIC' && raw.status === 'ERROR'
+          ? 'error'
+          : 'done'
+    if (
+      typeof raw.status === 'string' &&
+      raw.status !== 'DONE' &&
+      genericStatus === 'done'
+    ) {
+      continue
+    }
+
     const truncatedContent =
       (type === 'PLANNER_RESPONSE' || type === 'USER_INPUT') &&
       hasTruncatedContent(raw)
@@ -300,6 +316,7 @@ export function parseAgyTranscript(
       lineNumber: line.lineNumber,
       stepIndex,
       type,
+      genericStatus,
       content: typeof raw.content === 'string' ? raw.content : '',
       thinking: typeof raw.thinking === 'string' ? raw.thinking : '',
       model: stepModel,
@@ -325,7 +342,24 @@ export function parseAgyTranscript(
   let contextUsage: HerdrContextUsage | undefined
   let pendingBatch: PendingBatch | null = null
 
-  const emitStandaloneToolOutput = (item: PendingGeneric): void => {
+  const applyGenericStatus = (
+    call: MessageToolCall,
+    item: PendingGeneric,
+    settled: boolean,
+  ): void => {
+    if (item.genericStatus === 'error') {
+      call.status = 'error'
+      call.isError = true
+    } else {
+      call.status =
+        !settled && item.genericStatus === 'running' ? 'running' : 'done'
+    }
+  }
+
+  const emitStandaloneToolOutput = (
+    item: PendingGeneric,
+    settled: boolean,
+  ): void => {
     if (!item.content.trim()) return
     const id = `agy:${sessionId}:L${item.lineNumber}:out`
     const call: MessageToolCall = {
@@ -334,6 +368,7 @@ export function parseAgyTranscript(
       output: sanitizeToolOutput(item.content),
       status: 'done',
     }
+    applyGenericStatus(call, item, settled)
     messages.push({
       id: `agy:${sessionId}:L${item.lineNumber}`,
       sessionId,
@@ -345,7 +380,7 @@ export function parseAgyTranscript(
     })
   }
 
-  const flushBatch = (): void => {
+  const flushBatch = (settled: boolean): void => {
     const batch = pendingBatch
     pendingBatch = null
     if (!batch || batch.generics.length === 0) return
@@ -364,28 +399,33 @@ export function parseAgyTranscript(
 
     if (exactSequential || exactUnindexed) {
       for (let idx = 0; idx < calls.length; idx++) {
-        calls[idx]!.output = formatAgyToolOutput(
+        const item = generics[idx]!
+        calls[idx]!.output = formatAgyToolOutput(calls[idx]!, item.content)
+        applyGenericStatus(
           calls[idx]!,
-          generics[idx]!.content,
+          item,
+          settled || idx < generics.length - 1,
         )
-        calls[idx]!.status = 'done'
       }
       return
     }
 
     const byId = new Map(calls.map((call) => [call.id, call]))
-    for (const item of generics) {
+    for (let idx = 0; idx < generics.length; idx++) {
+      const item = generics[idx]!
+      const itemSettled = settled || idx < generics.length - 1
       const matched = item.toolCallId ? byId.get(item.toolCallId) : undefined
       if (matched) {
         matched.output = formatAgyToolOutput(matched, item.content)
-        matched.status = 'done'
+        applyGenericStatus(matched, item, itemSettled)
       } else {
-        emitStandaloneToolOutput(item)
+        emitStandaloneToolOutput(item, itemSettled)
       }
     }
   }
 
-  for (const step of steps) {
+  for (let stepIdx = 0; stepIdx < steps.length; stepIdx++) {
+    const step = steps[stepIdx]!
     if (step.model) model = step.model
     if (step.rawUsage) {
       const nextUsage = buildAgyUsage(step.rawUsage, step.model ?? model)
@@ -398,6 +438,7 @@ export function parseAgyTranscript(
       pendingBatch.generics.push({
         lineNumber: step.lineNumber,
         stepIndex: step.stepIndex,
+        genericStatus: step.genericStatus,
         content: step.content,
         toolCallId: step.toolCallId,
         createdAt: step.createdAt,
@@ -405,7 +446,7 @@ export function parseAgyTranscript(
       continue
     }
 
-    flushBatch()
+    flushBatch(true)
 
     if (step.type === 'USER_INPUT') {
       const text = formatHcText(
@@ -423,13 +464,17 @@ export function parseAgyTranscript(
     }
 
     if (step.type === 'GENERIC') {
-      emitStandaloneToolOutput({
-        lineNumber: step.lineNumber,
-        stepIndex: step.stepIndex,
-        content: step.content,
-        toolCallId: step.toolCallId,
-        createdAt: step.createdAt,
-      })
+      emitStandaloneToolOutput(
+        {
+          lineNumber: step.lineNumber,
+          stepIndex: step.stepIndex,
+          genericStatus: step.genericStatus,
+          content: step.content,
+          toolCallId: step.toolCallId,
+          createdAt: step.createdAt,
+        },
+        stepIdx < steps.length - 1,
+      )
       continue
     }
 
@@ -487,7 +532,7 @@ export function parseAgyTranscript(
     }
   }
 
-  flushBatch()
+  flushBatch(false)
 
   return {
     messages,
