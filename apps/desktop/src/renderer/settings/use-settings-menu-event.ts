@@ -25,15 +25,17 @@ export function useAppSettingsNavigation(
 ) {
   const [settingsRequest, setSettingsRequest] = useState<{
     section: CanonicalSettingsSection
+    rowId?: string
     seq: number
   }>({ section: 'general', seq: 0 })
 
   const openSection = useCallback(
-    (section: SettingsSection) => {
+    (section: SettingsSection, rowId?: string) => {
       const canonical = normalizeSettingsSection(section)
       navigateToSettings(() => {
         setSettingsRequest((prev) => ({
           section: canonical,
+          ...(rowId ? { rowId } : {}),
           seq: prev.seq + 1,
         }))
       })
@@ -49,6 +51,10 @@ export function useAppSettingsNavigation(
   )
   const openAgents = useCallback(() => openSection('agents'), [openSection])
   const openAbout = useCallback(() => openSection('about'), [openSection])
+  const openRemoteHosts = useCallback(
+    () => openSection('devices', 'row-remote-hosts'),
+    [openSection],
+  )
 
   return {
     settingsRequest,
@@ -57,5 +63,6 @@ export function useAppSettingsNavigation(
     openAppearance,
     openAgents,
     openAbout,
+    openRemoteHosts,
   }
 }

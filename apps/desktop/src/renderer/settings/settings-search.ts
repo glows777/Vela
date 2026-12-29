@@ -229,7 +229,15 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'settings.devices.mobileGroup',
     descKey: 'settings.mobile.note',
     keywords:
-      'mobile bridge iphone tailscale https qr pair token rotate 移动端 桥接 二维码 配对 令牌',
+      'mobile bridge host bridge iphone tailscale https qr pair token rotate 移动端 宿主桥接 桥接 二维码 配对 令牌',
+  },
+  {
+    rowId: 'row-remote-hosts',
+    section: 'devices',
+    titleKey: 'settings.remoteHosts.group',
+    descKey: 'settings.remoteHosts.searchDesc',
+    keywords:
+      'remote hosts remote projects host bridge cross-machine pair uri vela://pair hc import token reconnect 远程主机 远程项目 远端主机 跨机 配对 桥接',
   },
 
   // Integrations

@@ -194,6 +194,21 @@ export type SimpleMessageKey =
   | "settings.notifications.note" | "settings.notifications.pushGroup"
   | "settings.notifications.sounds" | "settings.notifications.soundsSub"
   | "settings.notifications.title" | "settings.page.sectionsAria" | "settings.page.title"
+  | "settings.remoteHosts.addButton" | "settings.remoteHosts.authRequiredHint"
+  | "settings.remoteHosts.connectButton" | "settings.remoteHosts.copiedSetupFeedback"
+  | "settings.remoteHosts.emptySub" | "settings.remoteHosts.emptyTitle"
+  | "settings.remoteHosts.errorEnterTokenOrUri" | "settings.remoteHosts.errorEnterUri"
+  | "settings.remoteHosts.group" | "settings.remoteHosts.hcImportButton"
+  | "settings.remoteHosts.hcImportSub" | "settings.remoteHosts.hcReadyBadge"
+  | "settings.remoteHosts.nameLabel" | "settings.remoteHosts.nameNote"
+  | "settings.remoteHosts.namePlaceholder" | "settings.remoteHosts.pairUriLabel"
+  | "settings.remoteHosts.pairUriPlaceholder" | "settings.remoteHosts.reauthButton"
+  | "settings.remoteHosts.reauthInputLabel" | "settings.remoteHosts.reauthInputPlaceholder"
+  | "settings.remoteHosts.reconnectButton" | "settings.remoteHosts.reimportFromHc"
+  | "settings.remoteHosts.removeConfirmTitle" | "settings.remoteHosts.searchDesc"
+  | "settings.remoteHosts.statusAuthRequired" | "settings.remoteHosts.statusConnected"
+  | "settings.remoteHosts.statusConnecting" | "settings.remoteHosts.statusDisconnected"
+  | "settings.remoteHosts.statusError" | "settings.remoteHosts.statusReconnecting"
   | "settings.search.aria" | "settings.search.clearAria" | "settings.search.empty"
   | "settings.search.jumpTo" | "settings.search.placeholder" | "settings.search.resultsTitle"
   | "settings.sections.about" | "settings.sections.agents" | "settings.sections.appearance"
@@ -306,6 +321,20 @@ export interface ParameterizedMessageParams {
   readonly "settings.models.providerNoKey": { readonly name: string | number }
   readonly "settings.notifications.configuredOn": { readonly host: string | number }
   readonly "settings.notifications.expandAria": { readonly channel: string | number }
+  readonly "settings.remoteHosts.addedFeedback": { readonly name: string | number }
+  readonly "settings.remoteHosts.hcImportedFeedback": { readonly name: string | number }
+  readonly "settings.remoteHosts.hcLinkedBadge": { readonly machine: string | number }
+  readonly "settings.remoteHosts.hcManualFallbackHint": { readonly addButton: string | number; readonly uri: string | number }
+  readonly "settings.remoteHosts.pairUriNote": { readonly cmd: string | number; readonly uri: string | number }
+  readonly "settings.remoteHosts.reauthenticatedFeedback": { readonly name: string | number }
+  readonly "settings.remoteHosts.reauthInputNote": { readonly name: string | number }
+  readonly "settings.remoteHosts.reconnectedFeedback": { readonly name: string | number }
+  readonly "settings.remoteHosts.removeAria": { readonly name: string | number }
+  readonly "settings.remoteHosts.removeConfirmDesc": { readonly endpoint: string | number; readonly name: string | number }
+  readonly "settings.remoteHosts.removedFeedback": { readonly name: string | number }
+  readonly "settings.remoteHosts.setupHintBridgeMissing": { readonly machine: string | number }
+  readonly "settings.remoteHosts.setupHintUnreachable": { readonly detail: string | number; readonly machine: string | number }
+  readonly "settings.remoteHosts.statusConnectedLatency": { readonly ms: string | number }
   readonly "settings.search.resultsSub": { readonly count: number }
   readonly "settings.terminal.appearanceMatchDefault": { readonly app: string | number }
   readonly "settings.terminal.autoOption": { readonly app: string | number }

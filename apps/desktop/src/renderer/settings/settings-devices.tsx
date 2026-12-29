@@ -18,6 +18,7 @@ import { Switch } from '../ui/switch.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
 import { vela } from '../vela.ts'
 import { HerdrMachinesSection } from './herdr-machines-section.tsx'
+import { RemoteHostsSection } from './remote-hosts-section.tsx'
 import { renderRichText, richToken } from './rich-text.tsx'
 import { MobilePairingStep } from './settings-mobile-pairing.tsx'
 import { styles } from './settings-page-styles.ts'
@@ -680,6 +681,13 @@ export function SettingsDevices({
           </MobileStepRow>
         </div>
       )}
+
+      <RemoteHostsSection
+        herdrSnapshot={herdrSnapshot}
+        copiedId={copiedId}
+        highlighted={highlightRowId === 'row-remote-hosts'}
+        onCopy={(id, val, msg) => void handleCopy(id, val, msg)}
+      />
     </div>
   )
 }

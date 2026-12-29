@@ -21,6 +21,7 @@ import {
   mapHerdrEngineToOpenArtifactsHarness,
   type OpenArtifactsNativeBinding,
 } from '../../shared/open-artifacts.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-controller.ts'
 import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
@@ -33,8 +34,8 @@ import {
   useSessionArtifacts,
 } from './use-session-artifacts.ts'
 
-function isRemoteHerdrAddress(address: string): boolean {
-  return terminalMachineOf(address) !== null
+export function isRemoteHerdrAddress(address: string): boolean {
+  return isBridgeTerminalAddress(address) || terminalMachineOf(address) !== null
 }
 
 /** Resolves a local Herdr terminal's bound transcript into its native Open Artifacts harness identity. */

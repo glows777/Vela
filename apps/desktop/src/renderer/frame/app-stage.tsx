@@ -77,7 +77,7 @@ export function AppStage({
   headerBar: ReactNode
   memoryScopeRequest: { scope: MemoryScopeFilter; seq: number }
   memoryNavigationGuard: RefObject<((proceed: () => void) => void) | undefined>
-  settingsRequest: { section: SettingsSection; seq: number }
+  settingsRequest: { section: SettingsSection; rowId?: string; seq: number }
   focusSignal: number
   onNavigateHome: () => void
   onOpenUsage?: () => void
