@@ -139,6 +139,7 @@ export type HerdrSnapshot = {
   activeSubagents?: Record<string, HerdrActiveSubagentsState>
   disconnected?: Record<string, HerdrDisconnectedInfo>
   archivedChats?: HerdrArchivedChat[]
+  pastChatsCount?: number
   error?: string
 }
 

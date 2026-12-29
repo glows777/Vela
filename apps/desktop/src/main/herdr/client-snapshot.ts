@@ -34,7 +34,7 @@ import {
   isValidDisconnectedSessionId,
 } from './pane-disconnected.ts'
 
-export const DEFAULT_HERDR_CLIENT_CONFIG = {
+const DEFAULT_HERDR_CLIENT_CONFIG = {
   rpcTimeoutMs: 15_000,
   helloTimeoutMs: 10_000,
   /** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
@@ -46,6 +46,23 @@ export const DEFAULT_HERDR_CLIENT_CONFIG = {
   attachMaxBytes: 64 * 1024,
   snapshotCoalesceMs: 16,
 } as const
+
+export type HerdrClientConfig = {
+  -readonly [K in keyof typeof DEFAULT_HERDR_CLIENT_CONFIG]: number
+}
+
+export function resolveHerdrClientConfig(
+  overrides: Partial<HerdrClientConfig>,
+): HerdrClientConfig {
+  const cfg: HerdrClientConfig = { ...DEFAULT_HERDR_CLIENT_CONFIG }
+  for (const key of Object.keys(
+    DEFAULT_HERDR_CLIENT_CONFIG,
+  ) as (keyof HerdrClientConfig)[]) {
+    const value = overrides[key]
+    if (value !== undefined) cfg[key] = value
+  }
+  return cfg
+}
 
 const COALESCED_EVENT_TYPES = new Set([
   'status',
@@ -100,6 +117,7 @@ export type HerdrClientOverlays = {
   activeSubagents: Record<string, HerdrActiveSubagentsState>
   disconnected: Record<string, HerdrDisconnectedInfo>
   archivedChats: HerdrArchivedChat[]
+  pastChatsCount?: number
 }
 
 export function createEmptyHerdrOverlays(): HerdrClientOverlays {
@@ -156,6 +174,26 @@ export function applyHerdrMapOverlay<K extends HerdrMapOverlayKey>(
   return true
 }
 
+export function applyHerdrArchivedChats(
+  overlays: HerdrClientOverlays,
+  next: readonly HerdrArchivedChat[],
+): boolean {
+  if (overlays.archivedChats.length === 0 && next.length === 0) return false
+  overlays.archivedChats = [...next]
+  return true
+}
+
+export function applyHerdrPastChatsCount(
+  overlays: HerdrClientOverlays,
+  count: number,
+): boolean {
+  const normalized =
+    Number.isFinite(count) && count > 0 ? Math.trunc(count) : undefined
+  if (overlays.pastChatsCount === normalized) return false
+  overlays.pastChatsCount = normalized
+  return true
+}
+
 export type HerdrSnapshotBuildState = {
   connection: HerdrConnectionState
   socketPath: string | null
@@ -178,6 +216,7 @@ export type HerdrSnapshotBuildState = {
   activeSubagents?: Readonly<Record<string, HerdrActiveSubagentsState>>
   disconnected?: Readonly<Record<string, HerdrDisconnectedInfo>>
   archivedChats?: readonly HerdrArchivedChat[]
+  pastChatsCount?: number
   lastError?: string
 }
 
@@ -308,6 +347,9 @@ export function buildReconciledHerdrSnapshot(
       : {}),
     ...(hasDisconnected ? { disconnected: { ...state.disconnected } } : {}),
     ...(hasArchivedChats ? { archivedChats: [...state.archivedChats!] } : {}),
+    ...(state.pastChatsCount !== undefined && state.pastChatsCount > 0
+      ? { pastChatsCount: state.pastChatsCount }
+      : {}),
     ...(state.lastError ? { error: state.lastError } : {}),
   }
   const candidate: HerdrSnapshot = {

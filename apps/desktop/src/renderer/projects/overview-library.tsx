@@ -18,6 +18,12 @@ import {
   Upload,
 } from 'lucide-react'
 import {
+  AnimatePresence,
+  LayoutGroup,
+  motion,
+  useReducedMotion,
+} from 'motion/react'
+import {
   type DragEvent as ReactDragEvent,
   useCallback,
   useEffect,
@@ -40,6 +46,8 @@ import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
+import { velaFadeSlide } from '../ui/motion.ts'
+import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
 import { LibraryPreviewDialog } from './library-preview-dialog.tsx'
 import {
@@ -90,6 +98,7 @@ export function OverviewLibraryTab({
   onOpenThread: (threadId: string) => void
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
   const [typeFilter, setTypeFilter] = useState<LibraryFileTypeFilter>('all')
   const [sortBy, setSortBy] = useState<LibrarySortField>('name')
   const [sortDir, setSortDir] = useState<LibrarySortDirection>('asc')
@@ -404,33 +413,47 @@ export function OverviewLibraryTab({
         </div>
 
         <div className={styles.libToolbarRight}>
-          <fieldset
-            className={cn(styles.libViewToggle, 'm-0')}
-            aria-label={t('projects.v2.library.viewModeAria')}
-          >
-            <button
-              type="button"
-              className={styles.libViewBtn}
-              data-active={viewMode === 'grid' ? 'true' : undefined}
-              data-library-view="grid"
-              aria-label={t('projects.v2.library.gridView')}
-              title={t('projects.v2.library.gridView')}
-              onClick={() => setViewMode('grid')}
+          <LayoutGroup id={`library-view-${project.slug}`}>
+            <fieldset
+              className={cn(styles.libViewToggle, 'm-0')}
+              aria-label={t('projects.v2.library.viewModeAria')}
             >
-              <LayoutGrid size={13} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={styles.libViewBtn}
-              data-active={viewMode === 'list' ? 'true' : undefined}
-              data-library-view="list"
-              aria-label={t('projects.v2.library.listView')}
-              title={t('projects.v2.library.listView')}
-              onClick={() => setViewMode('list')}
-            >
-              <List size={13} aria-hidden="true" />
-            </button>
-          </fieldset>
+              {(
+                [
+                  ['grid', t('projects.v2.library.gridView'), LayoutGrid],
+                  ['list', t('projects.v2.library.listView'), List],
+                ] as const
+              ).map(([mode, label, Icon]) => {
+                const active = viewMode === mode
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={styles.libViewBtn}
+                    data-active={active ? 'true' : undefined}
+                    data-library-view={mode}
+                    aria-pressed={active}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => setViewMode(mode)}
+                  >
+                    {active ? (
+                      <NavPill
+                        layoutId="library-view-pill"
+                        dependency={viewMode}
+                        className="bg-paper shadow-tab dark:bg-surface-active"
+                      />
+                    ) : null}
+                    <Icon
+                      size={13}
+                      className="relative z-[1]"
+                      aria-hidden="true"
+                    />
+                  </button>
+                )
+              })}
+            </fieldset>
+          </LayoutGroup>
 
           <div ref={addMenu.wrapRef} className={projectStyles.menuWrap}>
             <button
@@ -583,12 +606,24 @@ export function OverviewLibraryTab({
         </>
       )}
 
-      {dragging ? (
-        <div className={styles.libDragBanner} data-library-drag-banner="true">
-          <Upload size={14} aria-hidden="true" />
-          <span>{t('projects.v2.library.dropHint')}</span>
-        </div>
-      ) : null}
+      <AnimatePresence initial={false}>
+        {dragging ? (
+          <motion.div
+            key="library-drag-banner"
+            className={styles.libDragBanner}
+            data-library-drag-banner="true"
+            {...velaFadeSlide(reduced, {
+              y: 6,
+              exitY: 4,
+              withExit: true,
+              pointerEvents: false,
+            })}
+          >
+            <Upload size={14} aria-hidden="true" />
+            <span>{t('projects.v2.library.dropHint')}</span>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       <footer className={styles.libFooter} data-library-footer="true">
         <span>

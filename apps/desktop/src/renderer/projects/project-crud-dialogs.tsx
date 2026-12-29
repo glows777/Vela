@@ -5,7 +5,7 @@
  * - `MoveToProjectDialog`: adopts a standalone Herdr terminal into a Project v2
  */
 
-import { Folder, Loader2, Plus, Trash2 } from 'lucide-react'
+import { Folder, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrMachine, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
@@ -21,6 +21,7 @@ import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { MacCheckboxTile } from '../ui/mac-checkbox-tile.tsx'
 import { Select } from '../ui/select.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import {
   ProjectFormDialogFooter,
@@ -369,7 +370,7 @@ export function DeleteProjectV2Dialog({
       >
         {checking ? (
           <div className="flex items-center gap-2 text-[12.5px] text-muted py-2">
-            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+            <StatusMark state="loading" size={14} />
             <span>{t('projects.v2.delete.inspectingWorktrees')}</span>
           </div>
         ) : risky.length > 0 || failed.length > 0 ? (

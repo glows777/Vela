@@ -79,6 +79,7 @@ export function createByteWindowTailController(input: {
   const assertPath = (): string =>
     assertUnderAllowedRoot(binding.engine, binding.path, io.homeDir, {
       agyDataDir: io.isLocal(on) ? io.agyDataDir : undefined,
+      codexHome: io.isLocal(on) ? io.codexHome : undefined,
       verifyLocal: io.isLocal(on),
     })
 

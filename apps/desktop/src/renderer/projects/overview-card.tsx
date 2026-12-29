@@ -6,7 +6,19 @@
  */
 
 import { Plus, Search, X } from 'lucide-react'
-import { type ReactNode, type RefObject, useEffect, useState } from 'react'
+import {
+  AnimatePresence,
+  LayoutGroup,
+  motion,
+  useReducedMotion,
+} from 'motion/react'
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import type { HerdrSleepState, HerdrTerminal } from '../../shared/herdr.ts'
 import {
   createTranslator,
@@ -23,6 +35,7 @@ import {
 } from '../components/resizable-right-drawer.tsx'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
+import { velaFadeSlide, velaMotion } from '../ui/motion.ts'
 import { OverviewThreadsTab } from './overview-threads.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
@@ -167,11 +180,23 @@ export function OverviewCard({
   onClose: () => void
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [cleanupTargetThreadId, setCleanupTargetThreadId] = useState<
     string | null
   >(null)
+  const prevStateRef = useRef<{
+    slug: string
+    open: boolean
+    tab: OverviewTabId
+    threadId: string | null
+  }>({
+    slug: project.slug,
+    open,
+    tab: activeTab,
+    threadId: activeThreadId,
+  })
 
   useEffect(() => {
     void project.slug
@@ -202,8 +227,6 @@ export function OverviewCard({
     minWidth: (maxWidth) => Math.min(PROJECT_OVERVIEW_MIN_WIDTH, maxWidth),
   })
 
-  if (!open) return null
-
   const activeThread = activeThreadId
     ? (threads.find((item) => item.id === activeThreadId) ?? null)
     : null
@@ -215,176 +238,267 @@ export function OverviewCard({
         ) ?? null)
       : null
 
+  const prevState = prevStateRef.current
+  const sameOpenProject = prevState.slug === project.slug && prevState.open
+  const shouldAnimateDrillSwap =
+    !reduced &&
+    open &&
+    sameOpenProject &&
+    prevState.threadId !== (activeThread?.id ?? null)
+  const shouldAnimateTabSwap =
+    !reduced &&
+    open &&
+    sameOpenProject &&
+    !activeThread &&
+    prevState.threadId === null &&
+    prevState.tab !== activeTab
+
+  useEffect(() => {
+    prevStateRef.current = {
+      slug: project.slug,
+      open,
+      tab: activeTab,
+      threadId: activeThread?.id ?? null,
+    }
+  }, [project.slug, open, activeTab, activeThread?.id])
+
   return (
     <>
-      <div className={styles.rightScrim} aria-hidden="true" onClick={onClose} />
-      <ResizableRightDrawer
-        className={styles.rightWrap}
-        width={drawerResize.isOverlay ? undefined : drawerResize.width}
-        data-project-overview="true"
-        data-dragging={drawerResize.dragging ? 'true' : undefined}
-        aria-label={t('projects.v2.overview.aria')}
-        resizerHidden={drawerResize.resizerHidden}
-        resizerLabel={t('projects.v2.overview.resizerLabel')}
-        resizerClassName={styles.rightResizer}
-        resizerDraggingClassName={styles.rightResizerDragging}
-        dragging={drawerResize.dragging}
-        resizerProps={drawerResize.resizerProps}
-      >
-        <div className={styles.rightCard}>
-          {drawerResize.storageError ? (
-            <div
-              className="flex flex-none items-center justify-between gap-2 px-3.5 py-1.5 border-b border-b-need-ring bg-need-soft text-accent-ink text-[11.5px]"
-              role="alert"
-              data-overview-storage-error="true"
-            >
-              <span className="min-w-0 truncate">
-                {drawerResize.storageError}
-              </span>
-              <button
-                type="button"
-                className="grid flex-none place-items-center size-5 p-0 border-0 rounded-[5px] bg-transparent text-accent-ink hover:bg-accent-soft cursor-default"
-                aria-label={t('common.action.dismiss')}
-                title={t('common.action.dismiss')}
-                onClick={drawerResize.dismissStorageError}
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            </div>
-          ) : null}
-          {activeThread ? (
-            <ThreadDrilldown
-              key={activeThread.id}
-              projectSlug={project.slug}
-              thread={activeThread}
-              terminal={terminalsByAddress.get(activeThread.terminalAddress)}
-              sleeping={Boolean(
-                sleepingByAddress?.[activeThread.terminalAddress],
-              )}
-              todoSummary={todosByThreadId[activeThread.id] ?? null}
-              fullscreenOpen={fullscreenThreadId === activeThread.id}
-              onBack={onBackToThreads}
-              onCloseOverview={onClose}
-              onOpenFullscreen={() => onOpenFullscreen(activeThread.id)}
-            />
-          ) : (
-            <>
-              <header className={styles.rightHead}>
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div
+            key="project-overview-scrim"
+            className={styles.rightScrim}
+            aria-hidden="true"
+            {...velaFadeSlide(reduced, {
+              duration: velaMotion.duration.micro,
+              ease: velaMotion.ease.calm,
+              withExit: true,
+            })}
+            onClick={onClose}
+          />
+        ) : null}
+        {open ? (
+          <ResizableRightDrawer
+            key="project-overview-drawer"
+            animated
+            className={styles.rightWrap}
+            width={drawerResize.isOverlay ? undefined : drawerResize.width}
+            data-project-overview="true"
+            data-dragging={drawerResize.dragging ? 'true' : undefined}
+            aria-label={t('projects.v2.overview.aria')}
+            resizerHidden={drawerResize.resizerHidden}
+            resizerLabel={t('projects.v2.overview.resizerLabel')}
+            resizerClassName={styles.rightResizer}
+            resizerDraggingClassName={styles.rightResizerDragging}
+            dragging={drawerResize.dragging}
+            resizerProps={drawerResize.resizerProps}
+          >
+            <div className={styles.rightCard}>
+              {drawerResize.storageError ? (
                 <div
-                  className={styles.rightTabs}
-                  role="tablist"
-                  aria-label={t('projects.v2.overview.tabsAria')}
+                  className="flex flex-none items-center justify-between gap-2 px-3.5 py-1.5 border-b border-b-need-ring bg-need-soft text-accent-ink text-[11.5px]"
+                  role="alert"
+                  data-overview-storage-error="true"
                 >
-                  {(
-                    [
-                      ['threads', t('projects.v2.overview.tabThreads')],
-                      ['library', t('projects.v2.overview.tabLibrary')],
-                      ['routines', t('projects.v2.overview.tabRoutines')],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === id}
-                      data-active={activeTab === id ? 'true' : undefined}
-                      data-overview-tab={id}
-                      className={styles.rightTab}
-                      onClick={() => onTabChange(id)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className={styles.rightHeadActions}>
-                  {activeTab === 'threads' ? (
-                    <>
-                      <button
-                        type="button"
-                        className={styles.iconBtn}
-                        data-active={searchOpen ? 'true' : undefined}
-                        aria-label={t('projects.v2.threads.searchToggleAria')}
-                        title={t('projects.v2.threads.searchToggleAria')}
-                        data-overview-search-toggle="true"
-                        onClick={() => {
-                          setSearchOpen((prev) => {
-                            if (prev) setSearchQuery('')
-                            return !prev
-                          })
-                        }}
-                      >
-                        <Search size={14} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.iconBtn}
-                        aria-label={t('projects.v2.threads.newThreadAria')}
-                        title={t('projects.v2.threads.newThreadAria')}
-                        data-overview-new-thread="true"
-                        onClick={onOpenNewThread}
-                      >
-                        <Plus size={14} aria-hidden="true" />
-                      </button>
-                    </>
-                  ) : null}
+                  <span className="min-w-0 truncate">
+                    {drawerResize.storageError}
+                  </span>
                   <button
                     type="button"
-                    className={styles.iconBtn}
-                    aria-label={t('projects.v2.overview.closeAria')}
-                    title={t('projects.v2.overview.closeAria')}
-                    data-overview-close="true"
-                    onClick={onClose}
+                    className="vela-tactile grid flex-none place-items-center size-5 p-0 border-0 rounded-[5px] bg-transparent text-accent-ink hover:bg-accent-soft cursor-default"
+                    aria-label={t('common.action.dismiss')}
+                    title={t('common.action.dismiss')}
+                    onClick={drawerResize.dismissStorageError}
                   >
-                    <X size={14} aria-hidden="true" />
+                    <X size={12} aria-hidden="true" />
                   </button>
                 </div>
-              </header>
-
-              {activeTab === 'threads' ? (
-                <div className={styles.rightBody} data-overview-body="threads">
-                  <OverviewThreadsTab
-                    threads={threads}
-                    terminalsByAddress={terminalsByAddress}
-                    todosByThreadId={todosByThreadId}
-                    worktreeMetaById={worktreeMetaById}
-                    searchOpen={searchOpen}
-                    searchQuery={searchQuery}
-                    onSearchQueryChange={setSearchQuery}
-                    onOpenThread={onSelectThread}
-                    onCleanupWorktree={(thread) =>
-                      setCleanupTargetThreadId(thread.id)
-                    }
+              ) : null}
+              <motion.div
+                key={activeThread ? `thread:${activeThread.id}` : 'overview'}
+                className="flex flex-1 flex-col min-h-0"
+                {...velaFadeSlide(reduced, {
+                  x: activeThread ? 12 : -10,
+                  animateEnter: shouldAnimateDrillSwap,
+                })}
+              >
+                {activeThread ? (
+                  <ThreadDrilldown
+                    key={activeThread.id}
+                    projectSlug={project.slug}
+                    thread={activeThread}
+                    terminal={terminalsByAddress.get(
+                      activeThread.terminalAddress,
+                    )}
+                    sleeping={Boolean(
+                      sleepingByAddress?.[activeThread.terminalAddress],
+                    )}
+                    todoSummary={todosByThreadId[activeThread.id] ?? null}
+                    fullscreenOpen={fullscreenThreadId === activeThread.id}
+                    onBack={onBackToThreads}
+                    onCloseOverview={onClose}
+                    onOpenFullscreen={() => onOpenFullscreen(activeThread.id)}
                   />
-                </div>
-              ) : activeTab === 'library' ? (
-                (librarySlot ?? (
-                  <div
-                    className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-subtle"
-                    data-overview-slot="library"
-                  >
-                    <p className="m-0">
-                      {t('projects.v2.overview.librarySlotEmpty', {
-                        slug: project.slug,
+                ) : (
+                  <>
+                    <header className={styles.rightHead}>
+                      <LayoutGroup id={`overview-tabs-${project.slug}`}>
+                        <div
+                          className={styles.rightTabs}
+                          role="tablist"
+                          aria-label={t('projects.v2.overview.tabsAria')}
+                        >
+                          {(
+                            [
+                              ['threads', t('projects.v2.overview.tabThreads')],
+                              ['library', t('projects.v2.overview.tabLibrary')],
+                              [
+                                'routines',
+                                t('projects.v2.overview.tabRoutines'),
+                              ],
+                            ] as const
+                          ).map(([id, label]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              role="tab"
+                              aria-selected={activeTab === id}
+                              data-active={
+                                activeTab === id ? 'true' : undefined
+                              }
+                              data-overview-tab={id}
+                              className={styles.rightTab}
+                              onClick={() => onTabChange(id)}
+                            >
+                              <span>{label}</span>
+                              {activeTab === id ? (
+                                <motion.span
+                                  layoutId="project-overview-tab-underline"
+                                  layoutDependency={activeTab}
+                                  transition={
+                                    reduced
+                                      ? velaMotion.instant
+                                      : velaMotion.spring.morph
+                                  }
+                                  aria-hidden="true"
+                                  data-overview-tab-indicator="true"
+                                  className={styles.rightTabIndicator}
+                                />
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      </LayoutGroup>
+                      <div className={styles.rightHeadActions}>
+                        {activeTab === 'threads' ? (
+                          <>
+                            <button
+                              type="button"
+                              className={styles.iconBtn}
+                              data-active={searchOpen ? 'true' : undefined}
+                              aria-label={t(
+                                'projects.v2.threads.searchToggleAria',
+                              )}
+                              title={t('projects.v2.threads.searchToggleAria')}
+                              data-overview-search-toggle="true"
+                              onClick={() => {
+                                setSearchOpen((prev) => {
+                                  if (prev) setSearchQuery('')
+                                  return !prev
+                                })
+                              }}
+                            >
+                              <Search size={14} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.iconBtn}
+                              aria-label={t(
+                                'projects.v2.threads.newThreadAria',
+                              )}
+                              title={t('projects.v2.threads.newThreadAria')}
+                              data-overview-new-thread="true"
+                              onClick={onOpenNewThread}
+                            >
+                              <Plus size={14} aria-hidden="true" />
+                            </button>
+                          </>
+                        ) : null}
+                        <button
+                          type="button"
+                          className={styles.iconBtn}
+                          aria-label={t('projects.v2.overview.closeAria')}
+                          title={t('projects.v2.overview.closeAria')}
+                          data-overview-close="true"
+                          onClick={onClose}
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </header>
+
+                    <motion.div
+                      key={activeTab}
+                      className="flex flex-1 flex-col min-h-0"
+                      {...velaFadeSlide(reduced, {
+                        y: 4,
+                        duration: 0.14,
+                        animateEnter: shouldAnimateTabSwap,
                       })}
-                    </p>
-                  </div>
-                ))
-              ) : (
-                (routinesSlot ?? (
-                  <div
-                    className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-subtle"
-                    data-overview-slot="routines"
-                  >
-                    <p className="m-0">
-                      {t('projects.v2.overview.routinesSlotEmpty')}
-                    </p>
-                  </div>
-                ))
-              )}
-            </>
-          )}
-        </div>
-      </ResizableRightDrawer>
+                    >
+                      {activeTab === 'threads' ? (
+                        <div
+                          className={styles.rightBody}
+                          data-overview-body="threads"
+                        >
+                          <OverviewThreadsTab
+                            threads={threads}
+                            terminalsByAddress={terminalsByAddress}
+                            todosByThreadId={todosByThreadId}
+                            worktreeMetaById={worktreeMetaById}
+                            searchOpen={searchOpen}
+                            searchQuery={searchQuery}
+                            onSearchQueryChange={setSearchQuery}
+                            onOpenThread={onSelectThread}
+                            onCleanupWorktree={(thread) =>
+                              setCleanupTargetThreadId(thread.id)
+                            }
+                          />
+                        </div>
+                      ) : activeTab === 'library' ? (
+                        (librarySlot ?? (
+                          <div
+                            className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-subtle"
+                            data-overview-slot="library"
+                          >
+                            <p className="m-0">
+                              {t('projects.v2.overview.librarySlotEmpty', {
+                                slug: project.slug,
+                              })}
+                            </p>
+                          </div>
+                        ))
+                      ) : (
+                        (routinesSlot ?? (
+                          <div
+                            className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-subtle"
+                            data-overview-slot="routines"
+                          >
+                            <p className="m-0">
+                              {t('projects.v2.overview.routinesSlotEmpty')}
+                            </p>
+                          </div>
+                        ))
+                      )}
+                    </motion.div>
+                  </>
+                )}
+              </motion.div>
+            </div>
+          </ResizableRightDrawer>
+        ) : null}
+      </AnimatePresence>
       <ProjectThreadWorktreeCleanupDialog
         projectSlug={project.slug}
         thread={cleanupTargetThread}

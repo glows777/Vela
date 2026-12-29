@@ -30,8 +30,10 @@ $.cwd(ROOT)
 function fail(message: string): never {
   throw new Error(`release: ${message}`)
 }
-async function taggedCommit(expected: string) {
-  if (process.env.TAG !== expected) fail(`expected tag ${expected}`)
+async function taggedCommit(expected: string, requireTagEnv = true) {
+  if (requireTagEnv || process.env.TAG !== undefined) {
+    if (process.env.TAG !== expected) fail(`expected tag ${expected}`)
+  }
   const commit = (await $`git rev-parse HEAD`.quiet().text()).trim()
   const tagged = (
     await $`git rev-parse ${`refs/tags/${expected}^{commit}`}`.quiet().text()
@@ -44,16 +46,18 @@ async function main() {
   // A single bump retains the original Core release command.
   if (args.length === 1 && !args[0]?.startsWith('--')) args.unshift('core')
   const [first, second] = args
-  const internal = first?.startsWith('--')
-  const component = internal ? second : first
-  const command = internal ? first : second
+  const firstFlag = first?.startsWith('--')
+  const secondFlag = second?.startsWith('--')
+  const internal = Boolean(firstFlag || secondFlag)
+  const component = firstFlag ? second : first
+  const command = firstFlag ? first : second
   if (
     args.length !== 2 ||
     !command ||
     (component !== 'core' && component !== 'desktop')
   )
     fail(
-      'Usage: bun run release [core|desktop] <patch|minor|major|x.y.z|x.y.z-rc.N>',
+      'Usage: bun run release [core|desktop] <patch|minor|major|x.y.z|x.y.z-rc.N|--upload-macos>',
     )
   const { manifest, changelog, prefix } = releaseTargets[component]
   const text = await readFile(join(ROOT, manifest), 'utf8')
@@ -63,6 +67,13 @@ async function main() {
   if (sdk && sdk.version !== version) fail('root and SDK versions must match')
   if (internal) {
     const tag = `${prefix}${version}`
+    if (command === '--upload-macos') {
+      if (component !== 'desktop')
+        fail('--upload-macos is only supported for desktop')
+      await taggedCommit(tag, false)
+      await $`env TAG=${tag} bash apps/desktop/scripts/release-macos-local.sh`
+      return
+    }
     const commit = await taggedCommit(tag)
     if (command === '--notes') {
       console.log(releaseNotes(notes, version, tag, changelog))
@@ -143,5 +154,25 @@ async function main() {
   await $`git tag -a ${tag} -m ${tag}`
   await $`git push --atomic origin main ${tag}`
   console.log(`Pushed ${tag}`)
+  if (
+    component === 'desktop' &&
+    process.platform === 'darwin' &&
+    process.arch === 'arm64' &&
+    process.env.VELA_RELEASE_SKIP_MACOS_UPLOAD !== '1'
+  ) {
+    const remoteUrl = (
+      await $`git remote get-url origin`.quiet().nothrow().text()
+    ).trim()
+    if (/github\.com[:/]glows777\/Vela(?:\.git)?$/.test(remoteUrl)) {
+      try {
+        await $`env TAG=${tag} bash apps/desktop/scripts/release-macos-local.sh`
+      } catch (error) {
+        console.error(
+          `release: Tag ${tag} is already pushed to origin. Retry macOS upload with \`bun run release desktop --upload-macos\`, or dispatch Release Desktop with build_macos=true.`,
+        )
+        throw error
+      }
+    }
+  }
 }
 if (import.meta.main) await main()

@@ -5,14 +5,17 @@
  */
 
 import { CheckCircle2 } from 'lucide-react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useState } from 'react'
 import type {
   P2PApprovalDecision,
   P2PApprovalRequest,
 } from '../../shared/projects.ts'
+import { useLiveMotionScope } from '../components/live-motion-context.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
+import { velaFadeSlide } from '../ui/motion.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
 export function P2PApprovalCard({
@@ -30,6 +33,10 @@ export function P2PApprovalCard({
   ) => Promise<void>
 }) {
   const { t } = useI18n()
+  const reduced = useReducedMotion() ?? false
+  const liveMotion = useLiveMotionScope()
+  const animateEnter =
+    !reduced && liveMotion.claimToolEnter(`p2p:${request.id}`)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -51,11 +58,16 @@ export function P2PApprovalCard({
   }
 
   return (
-    <section
-      className={cn(styles.p2pCard, settled && styles.p2pCardSettled)}
+    <motion.section
+      className={cn(
+        styles.p2pCard,
+        '[transition:border-color_160ms_var(--vela-ease-standard)]',
+        settled && styles.p2pCardSettled,
+      )}
       data-p2p-approval-card={request.id}
       data-p2p-status={request.status}
       aria-label={t('projects.v2.p2p.heading')}
+      {...velaFadeSlide(reduced, { y: 6, animateEnter })}
     >
       <header className={styles.p2pHead}>
         {!settled ? (
@@ -133,6 +145,6 @@ export function P2PApprovalCard({
           {t('projects.v2.p2p.settledDenied')}
         </div>
       )}
-    </section>
+    </motion.section>
   )
 }

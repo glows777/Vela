@@ -1,0 +1,60 @@
+name: CI macOS
+
+on:
+  schedule:
+    # Daily off-peak verification of macOS-specific packaging, signing, and runner recovery.
+    - cron: '17 21 * * *'
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'apps/desktop/src/main/updates/macos.ts'
+      - 'apps/desktop/src/main/terminal-profile/parsers-macos.ts'
+      - 'apps/desktop/scripts/bridge-launchd.ts'
+      - 'apps/desktop/scripts/package-macos.sh'
+      - 'apps/desktop/scripts/verify-macos.ts'
+      - 'apps/desktop/scripts/verify-isolation.ts'
+      - 'apps/desktop/forge.config.*'
+      - 'apps/desktop/test/macos-update.test.ts'
+      - 'test/unit/managed-run.test.ts'
+      - 'test/unit/runner-recovery.test.ts'
+      - '.github/workflows/ci-macos.yml'
+      - '.github/workflows/release-desktop.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-desktop:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'true'
+      - run: bun run desktop:check ./test/macos-update.test.ts
+        env:
+          VELA_TEST_SKIP_STATIC: '1'
+      - run: bun run desktop:package
+      - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app
+
+  macos-core-cli:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: brew install ripgrep fd
+      - run: bun run test:core ./test/unit/managed-run.test.ts ./test/unit/runner-recovery.test.ts
+      - run: bun run test:cli ./test/e2e/cli.test.ts --max-concurrency=5

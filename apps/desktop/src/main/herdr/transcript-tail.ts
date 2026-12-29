@@ -231,6 +231,7 @@ export function createTranscriptTailReader(input: {
   const assertPathAllowed = (): void => {
     assertUnderAllowedRoot(binding.engine, binding.path, io.homeDir, {
       agyDataDir: io.isLocal(on) ? io.agyDataDir : undefined,
+      codexHome: io.isLocal(on) ? io.codexHome : undefined,
       verifyLocal: io.isLocal(on),
     })
   }

@@ -7,7 +7,30 @@ import { useCallback, useState } from 'react'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
-import { DialogClose } from '../ui/dialog.tsx'
+import { DialogClose, useDialogPresence } from '../ui/dialog.tsx'
+
+/**
+ * Retains the last non-null modal payload while `useDialogPresence` runs the
+ * `125ms` `[data-state="closed"]` CSS exit transition, clearing the snapshot
+ * immediately once unmounted.
+ */
+export function useRetainedDialogPresence<T>(value: T | null, exitMs = 125) {
+  const [retained, setRetained] = useState<T | null>(value)
+  if (value !== null && value !== retained) {
+    setRetained(value)
+  }
+  const open = value !== null
+  const { present, contentRef } = useDialogPresence(open, exitMs)
+  if (!open && !present && retained !== null) {
+    setRetained(null)
+  }
+  return {
+    open,
+    present,
+    activeValue: value ?? (present ? retained : null),
+    contentRef,
+  }
+}
 
 export function useProjectDialogAsync(onSuccess?: () => void) {
   const [pending, setPending] = useState(false)

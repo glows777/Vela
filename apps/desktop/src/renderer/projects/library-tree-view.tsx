@@ -3,13 +3,7 @@
  * for `OverviewLibraryTab` (keeps every module cleanly under 800 lines).
  */
 
-import {
-  ChevronDown,
-  ChevronRight,
-  FileText,
-  Folder,
-  MoreHorizontal,
-} from 'lucide-react'
+import { ChevronRight, FileText, Folder, MoreHorizontal } from 'lucide-react'
 import { Fragment, type RefObject, useEffect, useState } from 'react'
 import {
   LIBRARY_ARTIFACTS_DIR,
@@ -20,7 +14,8 @@ import { Field, Input } from '../components/field.tsx'
 import { localFileDragProps } from '../components/file-drag.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
-import { Dialog, DialogContent } from '../ui/dialog.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
+import { Dialog, DialogContent, useDialogPresence } from '../ui/dialog.tsx'
 import {
   ProjectFormDialogFooter,
   useProjectDialogAsync,
@@ -145,6 +140,116 @@ export function NewLibraryFolderDialog({
   )
 }
 
+function LibraryRowMenu({
+  open,
+  node,
+  folder,
+  isOpen,
+  revealPath,
+  canRemove,
+  onClose,
+  onToggleFolder,
+  onPreviewFile,
+  onOpenThread,
+  onRevealNode,
+  onRemoveNode,
+}: {
+  open: boolean
+  node: LibraryNode
+  folder: boolean
+  isOpen: boolean
+  revealPath: string | null
+  canRemove: boolean
+  onClose: () => void
+  onToggleFolder: (path: string) => void
+  onPreviewFile: (node: LibraryNode) => void
+  onOpenThread: (threadId: string) => void
+  onRevealNode: (node: LibraryNode) => void
+  onRemoveNode: (node: LibraryNode) => void
+}) {
+  const { t } = useI18n()
+  const { present, contentRef } = useDialogPresence(open, 105)
+  if (!present) return null
+
+  return (
+    <div
+      ref={contentRef}
+      role="menu"
+      data-overlay-layer="popover"
+      data-state={open ? 'open' : 'closed'}
+      aria-hidden={!open || undefined}
+      inert={!open}
+      className={cn(
+        'vela-dropdown origin-top-right',
+        projectStyles.dropdownMenu,
+        'min-w-[172px]',
+      )}
+      data-library-row-popover={node.path}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className={projectStyles.dropdownItem}
+        onClick={() => {
+          onClose()
+          if (folder) onToggleFolder(node.path)
+          else onPreviewFile(node)
+        }}
+      >
+        <span>
+          {folder
+            ? isOpen
+              ? t('projects.v2.library.collapseFolder')
+              : t('projects.v2.library.expandFolder')
+            : t('projects.v2.library.preview')}
+        </span>
+      </button>
+      {node.sourceThreadId ? (
+        <button
+          type="button"
+          role="menuitem"
+          className={projectStyles.dropdownItem}
+          data-library-menu-open-thread={node.sourceThreadId}
+          onClick={() => {
+            onClose()
+            onOpenThread(node.sourceThreadId!)
+          }}
+        >
+          <span>{t('projects.v2.library.openSourceThread')}</span>
+        </button>
+      ) : null}
+      {revealPath ? (
+        <button
+          type="button"
+          role="menuitem"
+          className={projectStyles.dropdownItem}
+          onClick={() => onRevealNode(node)}
+        >
+          <span>{t('projects.v2.library.revealInFinder')}</span>
+        </button>
+      ) : null}
+      {canRemove ? (
+        <>
+          <hr className={projectStyles.dropdownSep} />
+          <button
+            type="button"
+            role="menuitem"
+            className={cn(projectStyles.dropdownItem, 'text-accent-ink')}
+            data-library-menu-remove={node.path}
+            onClick={() => onRemoveNode(node)}
+          >
+            <span>
+              {node.kind === 'linked_folder'
+                ? t('projects.v2.library.unlink')
+                : t('projects.v2.library.remove')}
+            </span>
+          </button>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
 export function LibraryTreeRows({
   nodes,
   depth = 0,
@@ -232,11 +337,13 @@ export function LibraryTreeRows({
                 >
                   <span className={styles.libChevron} aria-hidden="true">
                     {folder ? (
-                      isOpen ? (
-                        <ChevronDown size={12} />
-                      ) : (
-                        <ChevronRight size={12} />
-                      )
+                      <ChevronRight
+                        size={12}
+                        className={cn(
+                          'transition-transform duration-[180ms] ease-vela-spring',
+                          isOpen && 'rotate-90',
+                        )}
+                      />
                     ) : null}
                   </span>
                   <span className={styles.libIcon} aria-hidden="true">
@@ -292,97 +399,44 @@ export function LibraryTreeRows({
                 >
                   <MoreHorizontal size={13} aria-hidden="true" />
                 </button>
-                {menuOpen ? (
-                  <div
-                    role="menu"
-                    className={cn(projectStyles.dropdownMenu, 'min-w-[172px]')}
-                    data-library-row-popover={node.path}
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={projectStyles.dropdownItem}
-                      onClick={() => {
-                        onToggleRowMenu(null)
-                        if (folder) onToggleFolder(node.path)
-                        else onPreviewFile(node)
-                      }}
-                    >
-                      <span>
-                        {folder
-                          ? isOpen
-                            ? t('projects.v2.library.collapseFolder')
-                            : t('projects.v2.library.expandFolder')
-                          : t('projects.v2.library.preview')}
-                      </span>
-                    </button>
-                    {node.sourceThreadId ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={projectStyles.dropdownItem}
-                        data-library-menu-open-thread={node.sourceThreadId}
-                        onClick={() => {
-                          onToggleRowMenu(null)
-                          onOpenThread(node.sourceThreadId!)
-                        }}
-                      >
-                        <span>{t('projects.v2.library.openSourceThread')}</span>
-                      </button>
-                    ) : null}
-                    {revealPath ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={projectStyles.dropdownItem}
-                        onClick={() => onRevealNode(node)}
-                      >
-                        <span>{t('projects.v2.library.revealInFinder')}</span>
-                      </button>
-                    ) : null}
-                    {canRemove ? (
-                      <>
-                        <hr className={projectStyles.dropdownSep} />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={cn(
-                            projectStyles.dropdownItem,
-                            'text-accent-ink',
-                          )}
-                          data-library-menu-remove={node.path}
-                          onClick={() => onRemoveNode(node)}
-                        >
-                          <span>
-                            {node.kind === 'linked_folder'
-                              ? t('projects.v2.library.unlink')
-                              : t('projects.v2.library.remove')}
-                          </span>
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
-                ) : null}
+                <LibraryRowMenu
+                  open={menuOpen}
+                  node={node}
+                  folder={folder}
+                  isOpen={isOpen}
+                  revealPath={revealPath}
+                  canRemove={canRemove}
+                  onClose={() => onToggleRowMenu(null)}
+                  onToggleFolder={onToggleFolder}
+                  onPreviewFile={onPreviewFile}
+                  onOpenThread={onOpenThread}
+                  onRevealNode={onRevealNode}
+                  onRemoveNode={onRemoveNode}
+                />
               </div>
             </div>
 
-            {folder && isOpen && node.children?.length ? (
-              <LibraryTreeRows
-                nodes={node.children}
-                depth={depth + 1}
-                rootPath={rootPath}
-                linkedHostById={resolvedLinkedMap}
-                threads={threads}
-                expandedPaths={expandedPaths}
-                rowMenuPath={rowMenuPath}
-                rowMenuRef={rowMenuRef}
-                onToggleFolder={onToggleFolder}
-                onPreviewFile={onPreviewFile}
-                onToggleRowMenu={onToggleRowMenu}
-                onOpenThread={onOpenThread}
-                onRevealNode={onRevealNode}
-                onRemoveNode={onRemoveNode}
-              />
+            {folder && node.children?.length ? (
+              <Collapsible open={isOpen}>
+                <div className="flex flex-col gap-px">
+                  <LibraryTreeRows
+                    nodes={node.children}
+                    depth={depth + 1}
+                    rootPath={rootPath}
+                    linkedHostById={resolvedLinkedMap}
+                    threads={threads}
+                    expandedPaths={expandedPaths}
+                    rowMenuPath={rowMenuPath}
+                    rowMenuRef={rowMenuRef}
+                    onToggleFolder={onToggleFolder}
+                    onPreviewFile={onPreviewFile}
+                    onToggleRowMenu={onToggleRowMenu}
+                    onOpenThread={onOpenThread}
+                    onRevealNode={onRevealNode}
+                    onRemoveNode={onRemoveNode}
+                  />
+                </div>
+              </Collapsible>
             ) : null}
           </Fragment>
         )

@@ -360,7 +360,8 @@ export function sameHerdrArchivedChat(
     a.transcriptPath === b.transcriptPath &&
     a.terminalAddress === b.terminalAddress &&
     a.archivedAt === b.archivedAt &&
-    a.canReopen === b.canReopen
+    a.canReopen === b.canReopen &&
+    a.source === b.source
   )
 }
 
@@ -733,6 +734,7 @@ export function reconcileHerdrSnapshot(
     activeSubagents === prev.activeSubagents &&
     disconnected === prev.disconnected &&
     archivedChats === prev.archivedChats &&
+    prev.pastChatsCount === next.pastChatsCount &&
     prev.error === next.error
   ) {
     return prev
@@ -769,6 +771,9 @@ export function reconcileHerdrSnapshot(
       ? { disconnected }
       : {}),
     ...(archivedChats && archivedChats.length > 0 ? { archivedChats } : {}),
+    ...(next.pastChatsCount !== undefined
+      ? { pastChatsCount: next.pastChatsCount }
+      : {}),
     ...(next.error ? { error: next.error } : {}),
   }
 }

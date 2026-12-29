@@ -203,9 +203,13 @@ export function allowedRootPath(
   engine: TranscriptEngine,
   homeDir: string,
   agyDataDir?: string,
+  codexHome?: string,
 ): string {
   if (engine === 'agy' && agyDataDir) {
     return resolve(agyDataDir, 'brain')
+  }
+  if (engine === 'codex' && codexHome) {
+    return resolve(codexHome, 'sessions')
   }
   return resolve(homeDir, allowedRootRelative(engine))
 }
@@ -257,7 +261,7 @@ export function assertUnderAllowedRoot(
   engine: TranscriptEngine,
   relOrAbsPath: string,
   homeDir: string,
-  options?: { agyDataDir?: string; verifyLocal?: boolean },
+  options?: { agyDataDir?: string; codexHome?: string; verifyLocal?: boolean },
 ): string {
   if (
     !relOrAbsPath ||
@@ -272,7 +276,12 @@ export function assertUnderAllowedRoot(
   if (relOrAbsPath.split('/').some((segment) => segment === '..')) {
     throw new Error(`Transcript path traversal is forbidden: ${relOrAbsPath}`)
   }
-  const root = allowedRootPath(engine, homeDir, options?.agyDataDir)
+  const root = allowedRootPath(
+    engine,
+    homeDir,
+    options?.agyDataDir,
+    options?.codexHome,
+  )
   const candidate = isAbsolute(relOrAbsPath)
     ? resolve(relOrAbsPath)
     : resolve(homeDir, relOrAbsPath)

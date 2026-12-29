@@ -66,7 +66,7 @@ const PI_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('help', 'Show available pi commands'),
 ]
 
-function piIdFromPath(filePath: string): string | null {
+export function piIdFromPath(filePath: string): string | null {
   const stem = jsonlStem(filePath)
   if (!stem) return null
   const idx = stem.lastIndexOf('_')
@@ -74,7 +74,7 @@ function piIdFromPath(filePath: string): string | null {
   return isValidUuidStem(id)
 }
 
-function extractPiTitleFromHead(headText: string): string | undefined {
+export function extractPiTitleFromHead(headText: string): string | undefined {
   return extractTitleFromJsonlHead(headText, (rec) => {
     if (rec.type === 'session_info' && typeof rec.name === 'string') {
       return rec.name

@@ -398,6 +398,7 @@ public typealias HerdrReconnectDisconnectedMode = GeneratedProtocol.HerdrReconne
 public typealias HerdrReconnectDisconnectedResult = GeneratedProtocol.HerdrReconnectDisconnectedResult
 public typealias HerdrScheduledSend = GeneratedProtocol.HerdrScheduledSend
 public typealias HerdrSetScheduledSendInput = GeneratedProtocol.HerdrSetScheduledSendInput
+public typealias HerdrArchivedChatSource = GeneratedProtocol.HerdrArchivedChatSource
 public typealias HerdrArchivedChat = GeneratedProtocol.HerdrArchivedChat
 public typealias HerdrRewindMode = GeneratedProtocol.HerdrRewindMode
 public typealias HerdrRewindCheckpointSource = GeneratedProtocol.HerdrRewindCheckpointSource
