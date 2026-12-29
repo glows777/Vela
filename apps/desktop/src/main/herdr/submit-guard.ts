@@ -32,13 +32,11 @@ import { closeClaudeLimitMenu, isClaudeLimitMenuOpen } from './limit-menu.ts'
 import {
   checkPiPromptLanded,
   closePiPickerIfOpen,
-  consumeTerminalFreshStart,
+  ensureTerminalStartupReady,
   isPiRetryingScreen,
   PI_DROPPED_MESSAGE,
   type PiSendTracker,
   preparePiSendTracker,
-  waitForAgyStartupInputBox,
-  waitForPiStartupReady,
   waitOutPiRetrying,
 } from './startup-readiness.ts'
 import {
@@ -418,24 +416,20 @@ export async function deliverHardenedPrompt(
       : { screen, closed: false }
 
   // 1. Freshly started / woken / restarted `agy` or `pi` input-box settle guard.
-  const isFreshStart =
-    !sendOpts?.force &&
-    terminal?.state !== 'finished' &&
-    Boolean(client.readScreen) &&
-    (options?.freshStart ?? consumeTerminalFreshStart(address, terminal, now()))
-  const startupIo = { readScreen: readCurrentScreen, sleep, now }
-  if (isFreshStart && engine === 'agy') {
-    await waitForAgyStartupInputBox(startupIo, {
-      waitMs: options?.startupWaitMs,
-      pollMs: options?.pollMs,
-    })
-  } else if (isFreshStart && guardEngine === 'pi') {
-    await waitForPiStartupReady(startupIo, {
-      readyMs: options?.piReadyMs,
-      stillMs: options?.piStillMs,
-      pollMs: options?.pollMs,
-    })
-  }
+  await ensureTerminalStartupReady({
+    address,
+    engine,
+    guardEngine,
+    terminal,
+    force: Boolean(sendOpts?.force),
+    hasReadScreen: Boolean(client.readScreen),
+    explicitFreshStart: options?.freshStart,
+    io: { readScreen: readCurrentScreen, sleep, now },
+    startupWaitMs: options?.startupWaitMs,
+    piReadyMs: options?.piReadyMs,
+    piStillMs: options?.piStillMs,
+    pollMs: options?.pollMs,
+  })
 
   // 2. Auto-close left-open `/model` or `/thinking` picker before normal prompts on `pi`.
   if (
@@ -443,6 +437,7 @@ export async function deliverHardenedPrompt(
     guardEngine === 'pi' &&
     deliveryMode === 'standard' &&
     terminal?.state !== 'finished' &&
+    terminal?.status?.state !== 'blocked' &&
     client.readScreen &&
     (client.attach || client.keys)
   ) {
@@ -546,6 +541,7 @@ export async function deliverHardenedPrompt(
           guardEngine === 'pi' && draft.startsWith('/'),
         )
         const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
+        let clearedDraft = false
         await writeViaAttach(client, address, terminal, async (handle) => {
           if (
             handle.terminal.state !== 'live' ||
@@ -554,6 +550,7 @@ export async function deliverHardenedPrompt(
           ) {
             return
           }
+          clearedDraft = true
           if (bytes.startsWith('\x1b') && bytes.length > 1) {
             handle.write('\x1b', handle.automaticInput)
             const escGapMs = Math.min(settleMs, PI_ESC_SPLIT_MS)
@@ -563,7 +560,11 @@ export async function deliverHardenedPrompt(
             handle.write(bytes, handle.automaticInput)
           }
         })
-        await sleep(settleMs)
+        if (clearedDraft) {
+          await sleep(settleMs)
+          preScreen = null
+          screenInspected = false
+        }
       }
     }
   }
@@ -622,6 +623,7 @@ export async function deliverHardenedPrompt(
   // 6. `pi` retry-backoff guard + drop tracker preparation before `terminal.send`.
   let piTracker: PiSendTracker | null = null
   if (
+    !options?.skipEnsureSubmitted &&
     !effectiveSendOpts?.force &&
     guardEngine === 'pi' &&
     !isSlashCommand(wireText) &&

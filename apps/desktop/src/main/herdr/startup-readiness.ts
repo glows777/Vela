@@ -16,9 +16,11 @@ import { getMainTranslator } from '../i18n.ts'
 import { stripAnsi } from './ansi.ts'
 import { isScreenDialog } from './approval-prompt-bare.ts'
 import {
+  composerDraft,
   extractPiComposer,
   isAgyInputBoxShows,
   isPickerOpen,
+  isPiDismissiblePickerOpen,
   PI_RULE_ROW_RE,
   waitsOnPerson,
 } from './submit-screen.ts'
@@ -62,6 +64,7 @@ export class HerdrAgentStartupBlockedError extends Error {
 
 const startedAtByAddress = new Map<string, number>()
 const consumedCreatedKeys = new Map<string, number>()
+const blockedStartupAddresses = new Set<string>()
 const piKeeperPidByAddress = new Map<string, number>()
 
 const TEST_RESET_HOOKS_KEY = Symbol.for('vela.test.afterEachResetHooks')
@@ -71,6 +74,7 @@ const testResetHooks = (
 testResetHooks?.add(() => {
   startedAtByAddress.clear()
   consumedCreatedKeys.clear()
+  blockedStartupAddresses.clear()
   piKeeperPidByAddress.clear()
 })
 
@@ -98,23 +102,22 @@ export function markTerminalAgentStarted(
 }
 
 /**
- * Consumes a one-shot fresh-start marker for `address` (either explicitly recorded
- * via `markTerminalAgentStarted` or a newly created `turn === 0` terminal within `15s`).
+ * Non-mutating check for whether `address` still owes a one-shot fresh-start
+ * readiness check (either via `markTerminalAgentStarted`, a prior blocked startup
+ * attempt, or a newly created `turn === 0` terminal within `15s`).
  */
-export function consumeTerminalFreshStart(
+function hasTerminalFreshStart(
   address: string,
   terminal?: Pick<HerdrTerminal, 'created_ms' | 'turn'> | null,
   nowMs = Date.now(),
 ): boolean {
+  if (blockedStartupAddresses.has(address)) return true
   const markedAt = startedAtByAddress.get(address)
   if (markedAt !== undefined) {
-    startedAtByAddress.delete(address)
     if (nowMs - markedAt <= FRESH_START_WINDOW_MS) {
-      if (terminal?.created_ms) {
-        consumedCreatedKeys.set(`${address}:${terminal.created_ms}`, nowMs)
-      }
       return true
     }
+    startedAtByAddress.delete(address)
   }
   if (
     terminal &&
@@ -129,12 +132,31 @@ export function consumeTerminalFreshStart(
       age <= FRESH_START_WINDOW_MS &&
       !consumedCreatedKeys.has(key)
     ) {
-      pruneMapByAge(consumedCreatedKeys, nowMs)
-      consumedCreatedKeys.set(key, nowMs)
       return true
     }
   }
   return false
+}
+
+/**
+ * Marks a terminal's fresh-start readiness check as completed after startup
+ * readiness succeeds (never before a blocked check throws).
+ */
+function commitTerminalFreshStart(
+  address: string,
+  terminal?: Pick<HerdrTerminal, 'created_ms' | 'turn'> | null,
+  nowMs = Date.now(),
+): void {
+  blockedStartupAddresses.delete(address)
+  startedAtByAddress.delete(address)
+  if (
+    terminal &&
+    typeof terminal.created_ms === 'number' &&
+    terminal.created_ms > 0
+  ) {
+    pruneMapByAge(consumedCreatedKeys, nowMs)
+    consumedCreatedKeys.set(`${address}:${terminal.created_ms}`, nowMs)
+  }
 }
 
 export type StartupScreenIO = {
@@ -148,7 +170,7 @@ export type StartupScreenIO = {
  * input box. Throws `HerdrAgentStartupBlockedError` immediately if a startup/trust
  * dialog stands in place of the input box on 2 consecutive reads.
  */
-export async function waitForAgyStartupInputBox(
+async function waitForAgyStartupInputBox(
   io: StartupScreenIO,
   options?: { waitMs?: number; pollMs?: number },
 ): Promise<string | null> {
@@ -184,7 +206,7 @@ export async function waitForAgyStartupInputBox(
  * Waits up to `readyMs` (`8s`) for a freshly started/woken `pi` terminal's composer box
  * to appear and stay still for `stillMs` (`800ms`), returning early if a dialog or picker opens.
  */
-export async function waitForPiStartupReady(
+async function waitForPiStartupReady(
   io: StartupScreenIO,
   options?: { readyMs?: number; stillMs?: number; pollMs?: number },
 ): Promise<string | null> {
@@ -219,6 +241,65 @@ export async function waitForPiStartupReady(
 }
 
 /**
+ * Runs one-shot startup/wake readiness for `agy` or `pi` terminals, preserving
+ * fresh-start markers whenever startup throws (e.g. `agy` Trust Folder dialog)
+ * and consuming them only once readiness completes.
+ */
+export async function ensureTerminalStartupReady(input: {
+  address: string
+  engine: string | null
+  guardEngine: string | null
+  terminal?: Pick<HerdrTerminal, 'state' | 'created_ms' | 'turn'>
+  force: boolean
+  hasReadScreen: boolean
+  explicitFreshStart?: boolean
+  io: StartupScreenIO
+  startupWaitMs?: number
+  piReadyMs?: number
+  piStillMs?: number
+  pollMs?: number
+}): Promise<void> {
+  if (
+    input.force ||
+    input.terminal?.state === 'finished' ||
+    !input.hasReadScreen
+  ) {
+    return
+  }
+  const now = input.io.now ?? Date.now
+  const autoFreshStart =
+    input.explicitFreshStart === undefined &&
+    hasTerminalFreshStart(input.address, input.terminal, now())
+  const isFreshStart = input.explicitFreshStart ?? autoFreshStart
+  if (!isFreshStart) return
+
+  try {
+    if (input.engine === 'agy') {
+      await waitForAgyStartupInputBox(input.io, {
+        waitMs: input.startupWaitMs,
+        pollMs: input.pollMs,
+      })
+    } else if (input.guardEngine === 'pi') {
+      await waitForPiStartupReady(input.io, {
+        readyMs: input.piReadyMs,
+        stillMs: input.piStillMs,
+        pollMs: input.pollMs,
+      })
+    }
+  } catch (error) {
+    if (autoFreshStart) {
+      blockedStartupAddresses.add(input.address)
+      markTerminalAgentStarted(input.address, now())
+    }
+    throw error
+  }
+
+  if (autoFreshStart) {
+    commitTerminalFreshStart(input.address, input.terminal, now())
+  }
+}
+
+/**
  * Automatically closes a left-open `pi` `/model` or `/thinking` picker by sending `Esc`
  * up to 3 times (`150ms` settle) before delivering a normal user prompt.
  */
@@ -245,7 +326,7 @@ export async function closePiPickerIfOpen(input: {
       screen = await input.readScreen()
       inspected = true
     }
-    if (screen === null || !isPickerOpen(screen)) break
+    if (screen === null || !isPiDismissiblePickerOpen(screen)) break
     await input.sendEsc()
     inspected = false
     screen = null
@@ -340,8 +421,8 @@ function countOccurrences(haystack: string, needle: string): number {
 function extractPiTalkRows(
   screen: string,
 ): { rows: string[]; box: string } | null {
-  const box = extractPiComposer(screen)
-  if (box === null) return null
+  if (extractPiComposer(screen) === null) return null
+  const box = composerDraft('pi', screen)
   const all = stripAnsi(screen, 'screen')
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
@@ -452,7 +533,13 @@ export async function checkPiPromptLanded(input: {
         extractLettersAndDigits(stripAnsi(screen, 'screen')),
         tracker.mark,
       )
-      if (nowMarks !== tracker.marksBefore) return true
+      if (
+        nowMarks !== tracker.marksBefore ||
+        (tracker.beforeScreen !== null &&
+          !isPiScreenUntouched(tracker.beforeScreen, screen))
+      ) {
+        return true
+      }
       if (waited >= dropWindowMs) return false
       await sleep(dropPollMs)
     }
