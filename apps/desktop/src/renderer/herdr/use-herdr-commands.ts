@@ -20,6 +20,7 @@ import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { localizedUiSlashCommand } from '../intelligent-ui/ui-command.ts'
+import { isHerdrNativeRewindEngine } from './herdr-message-actions.tsx'
 import { localizedHerdrSideChatSlashCommands } from './herdr-side-chat.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 import { detectHerdrTerminalEngine } from './view-helpers.ts'
@@ -286,6 +287,19 @@ function writeCached(
   }
 }
 
+/** True when a Herdr terminal supports native GUI `/rewind` in Composer and slash menu. */
+export function supportsHerdrRewindCommand(
+  terminal: Pick<HerdrTerminal, 'machine' | 'state'>,
+  engine: string | null | undefined,
+  enabled = true,
+): boolean {
+  return (
+    enabled &&
+    terminal.state === 'live' &&
+    isHerdrNativeRewindEngine(engine, terminal.machine === null)
+  )
+}
+
 export function useHerdrCommands(
   terminal: HerdrTerminal,
   enabled: boolean,
@@ -368,15 +382,7 @@ export function useHerdrCommands(
     }
   }, [enabled, inSnapshot, scopeKey, terminal.address])
 
-  const supportsRewind =
-    enabled &&
-    terminal.machine === null &&
-    terminal.state === 'live' &&
-    (engine === 'claude' ||
-      engine === 'codex' ||
-      engine === 'pi' ||
-      engine === 'agy' ||
-      engine === 'vela')
+  const supportsRewind = supportsHerdrRewindCommand(terminal, engine, enabled)
 
   const items = useMemo(() => {
     if (!enabled) return undefined
@@ -445,6 +451,7 @@ export function useHerdrCommands(
     items,
     skills,
     supportsCompact,
+    supportsRewind,
     isTuiCommand,
     isImmediateSlashCommand,
     shouldSkipOptimisticBubble,

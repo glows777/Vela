@@ -21,6 +21,7 @@ import {
   isHerdrConversationResendEngine,
   isHerdrNativeRewindEngine,
 } from '../src/renderer/herdr/herdr-message-actions.tsx'
+import { supportsHerdrRewindCommand } from '../src/renderer/herdr/use-herdr-commands.ts'
 
 describe('markdownToPlainText', () => {
   test('strips headings, emphasis, strikethrough, and preserves identifiers & math', () => {
@@ -247,23 +248,41 @@ describe('ComposerDraft replyQuote lifecycle', () => {
 })
 
 describe('Herdr 5-engine capability matrix & retry target mapping', () => {
-  test('gates native GUI rewind, resend, and branching honestly across all 5 engines', () => {
+  test('gates native GUI rewind, resend, and branching honestly across all 5 engines (local & remote SSH)', () => {
     for (const engine of ['claude', 'codex', 'pi']) {
       expect(isHerdrNativeRewindEngine(engine)).toBe(true)
+      expect(isHerdrNativeRewindEngine(engine, false)).toBe(true)
       expect(isHerdrConversationResendEngine(engine)).toBe(true)
       expect(isHerdrBranchableEngine(engine)).toBe(true)
     }
     expect(isHerdrNativeRewindEngine('agy')).toBe(true)
+    expect(isHerdrNativeRewindEngine('agy', false)).toBe(true)
     expect(isHerdrConversationResendEngine('agy')).toBe(true)
     expect(isHerdrBranchableEngine('agy')).toBe(false)
 
     expect(isHerdrNativeRewindEngine('vela')).toBe(true)
+    expect(isHerdrNativeRewindEngine('vela', false)).toBe(false)
     expect(isHerdrConversationResendEngine('vela')).toBe(false)
     expect(isHerdrBranchableEngine('vela')).toBe(false)
 
     expect(isHerdrNativeRewindEngine('unknown')).toBe(false)
+    expect(isHerdrNativeRewindEngine('unknown', false)).toBe(false)
     expect(isHerdrConversationResendEngine('unknown')).toBe(false)
     expect(isHerdrBranchableEngine('unknown')).toBe(false)
+
+    // Composer `/rewind` slash menu & interception matrix matches local/remote engine rules.
+    const liveLocal = { machine: null, state: 'live' as const }
+    const liveRemote = { machine: 'box', state: 'live' as const }
+    const finishedRemote = { machine: 'box', state: 'finished' as const }
+    for (const engine of ['claude', 'codex', 'pi', 'agy']) {
+      expect(supportsHerdrRewindCommand(liveLocal, engine)).toBe(true)
+      expect(supportsHerdrRewindCommand(liveRemote, engine)).toBe(true)
+    }
+    expect(supportsHerdrRewindCommand(liveLocal, 'vela')).toBe(true)
+    expect(supportsHerdrRewindCommand(liveRemote, 'vela')).toBe(false)
+    expect(supportsHerdrRewindCommand(liveRemote, 'shell')).toBe(false)
+    expect(supportsHerdrRewindCommand(finishedRemote, 'claude')).toBe(false)
+    expect(supportsHerdrRewindCommand(liveRemote, 'claude', false)).toBe(false)
   })
 
   test('gates Copy, Reply, Retry, Edit, Rewind, and Branch by engine, locality, terminal state, and role', () => {
@@ -294,7 +313,7 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     expect(claudeUser?.rewindLabel).toBe('Rewind to here')
     expect(claudeUser?.forkLabel).toBe('Create Branch')
 
-    // Remote Claude session omits local GUI Rewind, Retry, Edit, and Branch honestly (keeps Copy & Reply).
+    // Remote Claude session exposes full parity: Copy, Reply, Retry, Edit, Rewind, and Create Branch.
     const remoteClaude = buildHerdrMessageActions({
       message: { id: 'u1', role: 'user' },
       cleanText: 'Check logs',
@@ -308,10 +327,68 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     })
     expect(Boolean(remoteClaude?.copyMarkdown)).toBe(true)
     expect(Boolean(remoteClaude?.onReply)).toBe(true)
-    expect(remoteClaude?.onRetry).toBeUndefined()
-    expect(remoteClaude?.onEdit).toBeUndefined()
-    expect(remoteClaude?.onRewind).toBeUndefined()
-    expect(remoteClaude?.onFork).toBeUndefined()
+    expect(Boolean(remoteClaude?.onRetry)).toBe(true)
+    expect(Boolean(remoteClaude?.onEdit)).toBe(true)
+    expect(remoteClaude?.rewindLabel).toBe('Rewind to here')
+    expect(remoteClaude?.forkLabel).toBe('Create Branch')
+
+    // Remote AGY user message gets Copy, Reply, Retry, Edit, Rewind; omits Create Branch.
+    const remoteAgyUser = buildHerdrMessageActions({
+      message: { id: 'u1', role: 'user' },
+      cleanText: 'Check logs',
+      retryTarget: { messageId: 'u1', prompt: 'Check logs' },
+      assistantLabel: 'Antigravity',
+      engine: 'agy',
+      isLocal: false,
+      terminalState: 'live',
+      isWorking: false,
+      callbacks,
+    })
+    expect(Boolean(remoteAgyUser?.copyMarkdown)).toBe(true)
+    expect(Boolean(remoteAgyUser?.onReply)).toBe(true)
+    expect(Boolean(remoteAgyUser?.onRetry)).toBe(true)
+    expect(Boolean(remoteAgyUser?.onEdit)).toBe(true)
+    expect(remoteAgyUser?.rewindLabel).toBe('Rewind to here')
+    expect(remoteAgyUser?.onFork).toBeUndefined()
+
+    // Remote Vela honestly omits Rewind, Retry, Edit, and Branch while keeping Copy & Reply.
+    const remoteVelaUser = buildHerdrMessageActions({
+      message: { id: 'u1', role: 'user' },
+      cleanText: 'Run tests',
+      retryTarget: { messageId: 'u1', prompt: 'Run tests' },
+      assistantLabel: 'Vela',
+      engine: 'vela',
+      isLocal: false,
+      terminalState: 'live',
+      isWorking: false,
+      callbacks,
+    })
+    expect(Boolean(remoteVelaUser?.copyMarkdown)).toBe(true)
+    expect(Boolean(remoteVelaUser?.onReply)).toBe(true)
+    expect(remoteVelaUser?.onRetry).toBeUndefined()
+    expect(remoteVelaUser?.onEdit).toBeUndefined()
+    expect(remoteVelaUser?.onRewind).toBeUndefined()
+    expect(remoteVelaUser?.onFork).toBeUndefined()
+
+    // Blocked remote Claude omits destructive actions while keeping Copy & Reply.
+    const remoteBlocked = buildHerdrMessageActions({
+      message: { id: 'u1', role: 'user' },
+      cleanText: 'Check logs',
+      retryTarget: { messageId: 'u1', prompt: 'Check logs' },
+      assistantLabel: 'Claude',
+      engine: 'claude',
+      isLocal: false,
+      terminalState: 'live',
+      isWorking: false,
+      isBlocked: true,
+      callbacks,
+    })
+    expect(Boolean(remoteBlocked?.copyMarkdown)).toBe(true)
+    expect(Boolean(remoteBlocked?.onReply)).toBe(true)
+    expect(remoteBlocked?.onRetry).toBeUndefined()
+    expect(remoteBlocked?.onEdit).toBeUndefined()
+    expect(remoteBlocked?.onRewind).toBeUndefined()
+    expect(remoteBlocked?.onFork).toBeUndefined()
 
     // Live idle local AGY assistant message gets Copy, Reply, Retry, Rewind; omits Edit (assistant role) and Branch.
     const agyAsst = buildHerdrMessageActions({

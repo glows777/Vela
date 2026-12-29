@@ -405,37 +405,61 @@ struct HerdrParityWaveTests {
         #expect(SafeMarkdownGuard.sanitizeUnsafeImageSchemes("![ok](<https://example.com/a.png>)") == "![ok](<https://example.com/a.png>)")
     }
 
-    @Test("HerdrRewindGating honestly gates 5 engines, remote SSH, agy native both without Git snapshot, and vela code-only")
+    @Test("HerdrRewindGating honestly gates 5 engines across local & remote SSH, agy native both without Git snapshot, and vela local code-only")
     func rewindAndBranchHonestEngineGating() {
         for engine in ["claude", "codex", "pi"] {
             #expect(HerdrRewindGating.isNativeRewindEngine(engine))
+            #expect(HerdrRewindGating.isNativeRewindEngine(engine, isLocal: false))
             #expect(HerdrRewindGating.isConversationResendEngine(engine))
             #expect(HerdrRewindGating.isBranchableEngine(engine))
+            #expect(HerdrRewindGating.canOpenRewindSheet(engine: engine, isLocal: false, isLive: true))
+            #expect(HerdrRewindGating.canRewind(engine: engine, isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+            #expect(HerdrRewindGating.canConversationResend(engine: engine, isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+            #expect(HerdrRewindGating.canBranch(engine: engine, isLocal: false, isLive: true, isWorking: false, isBlocked: false))
         }
         #expect(HerdrRewindGating.isNativeRewindEngine("agy"))
+        #expect(HerdrRewindGating.isNativeRewindEngine("agy", isLocal: false))
         #expect(HerdrRewindGating.isNativeRewindEngine("Antigravity"))
+        #expect(HerdrRewindGating.isNativeRewindEngine("Antigravity", isLocal: false))
         #expect(HerdrRewindGating.isConversationResendEngine("agy"))
         #expect(!HerdrRewindGating.isBranchableEngine("agy"))
+        #expect(HerdrRewindGating.canOpenRewindSheet(engine: "agy", isLocal: false, isLive: true))
+        #expect(HerdrRewindGating.canRewind(engine: "agy", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        #expect(HerdrRewindGating.canConversationResend(engine: "agy", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canBranch(engine: "agy", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
 
+        // Vela stays local-only code rewind; remote SSH vela and unsupported shells stay omitted.
         #expect(HerdrRewindGating.isNativeRewindEngine("vela"))
+        #expect(!HerdrRewindGating.isNativeRewindEngine("vela", isLocal: false))
         #expect(!HerdrRewindGating.isConversationResendEngine("vela"))
         #expect(!HerdrRewindGating.isBranchableEngine("vela"))
+        #expect(HerdrRewindGating.canOpenRewindSheet(engine: "vela", isLocal: true, isLive: true))
+        #expect(!HerdrRewindGating.canOpenRewindSheet(engine: "vela", isLocal: false, isLive: true))
+        #expect(HerdrRewindGating.canRewind(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canRewind(engine: "vela", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canConversationResend(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canConversationResend(engine: "vela", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canBranch(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canBranch(engine: "vela", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
 
         #expect(!HerdrRewindGating.isNativeRewindEngine("shell"))
+        #expect(!HerdrRewindGating.isNativeRewindEngine("shell", isLocal: false))
         #expect(!HerdrRewindGating.isConversationResendEngine("shell"))
         #expect(!HerdrRewindGating.isBranchableEngine("shell"))
+        #expect(!HerdrRewindGating.canOpenRewindSheet(engine: "shell", isLocal: false, isLive: true))
+        #expect(!HerdrRewindGating.canRewind(engine: "shell", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
 
-        // Remote SSH, working, blocked, and finished terminals never enable rewind/resend/branch.
-        #expect(!HerdrRewindGating.canRewind(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
-        #expect(!HerdrRewindGating.canBranch(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
-        #expect(!HerdrRewindGating.canConversationResend(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        // Working, blocked, and finished terminals never enable destructive rewind/resend/branch (local or remote).
+        #expect(!HerdrRewindGating.canRewind(engine: "claude", isLocal: false, isLive: true, isWorking: true, isBlocked: false))
+        #expect(!HerdrRewindGating.canRewind(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: true))
+        #expect(!HerdrRewindGating.canRewind(engine: "claude", isLocal: false, isLive: false, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canBranch(engine: "claude", isLocal: false, isLive: true, isWorking: true, isBlocked: false))
+        #expect(!HerdrRewindGating.canConversationResend(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: true))
+        #expect(!HerdrRewindGating.canOpenRewindSheet(engine: "claude", isLocal: false, isLive: false))
         #expect(!HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: true, isBlocked: false))
         #expect(!HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: true))
         #expect(HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
         #expect(!HerdrRewindGating.canBranch(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
-        #expect(HerdrRewindGating.canRewind(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
-        #expect(!HerdrRewindGating.canConversationResend(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
-        #expect(!HerdrRewindGating.canBranch(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
 
         // agy non-git point (`modes: [.both]`, `canRestoreCode: false`) must NOT block on Git diff preview.
         let agyNonGitPoint = HerdrRewindPoint(

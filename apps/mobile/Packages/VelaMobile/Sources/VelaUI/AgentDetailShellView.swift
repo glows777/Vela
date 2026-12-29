@@ -222,7 +222,11 @@ public struct AgentDetailShellView: View {
                             }
                             if terminal.isLive {
                                 let engine = HerdrSidebarQueries.engineTag(for: terminal, in: session.snapshot)
-                                if terminal.machine == nil && HerdrRewindGating.isNativeRewindEngine(engine) {
+                                if HerdrRewindGating.canOpenRewindSheet(
+                                    engine: engine,
+                                    isLocal: terminal.machine == nil,
+                                    isLive: terminal.isLive
+                                ) {
                                     Button {
                                         showRewindSheet = true
                                     } label: {

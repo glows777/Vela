@@ -46,15 +46,20 @@ import { getHerdrBridge } from './herdr-store.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
 
 const NATIVE_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'agy', 'vela'])
+const REMOTE_NATIVE_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'agy'])
 const CONVERSATION_RESEND_ENGINES = new Set(['claude', 'codex', 'pi', 'agy'])
 const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi'])
 
 export function isHerdrNativeRewindEngine(
   engine: string | null | undefined,
+  isLocal = true,
 ): boolean {
   const normalized =
     normalizeHerdrEngine(engine) ?? engine?.trim().toLowerCase()
-  return Boolean(normalized && NATIVE_REWIND_ENGINES.has(normalized))
+  if (!normalized) return false
+  return isLocal
+    ? NATIVE_REWIND_ENGINES.has(normalized)
+    : REMOTE_NATIVE_REWIND_ENGINES.has(normalized)
 }
 
 export function isHerdrConversationResendEngine(
@@ -153,9 +158,9 @@ export function buildHerdrMessageActions({
   const copyMarkdown = trimmed ? cleanText.replace(/\n$/, '') : undefined
   const isLive = terminalState === 'live'
   const canAct = isLive && !isWorking && !isBlocked
-  const canNativeRewind = canAct && isLocal && isHerdrNativeRewindEngine(engine)
-  const canResend = canAct && isLocal && isHerdrConversationResendEngine(engine)
-  const canBranch = canAct && isLocal && isHerdrBranchableEngine(engine)
+  const canNativeRewind = canAct && isHerdrNativeRewindEngine(engine, isLocal)
+  const canResend = canAct && isHerdrConversationResendEngine(engine)
+  const canBranch = canAct && isHerdrBranchableEngine(engine)
   const turnUserMessageId =
     message.role === 'user' ? message.id : retryTarget?.messageId
 
@@ -223,7 +228,6 @@ export function buildHerdrMessageActions({
   }
 }
 
-/** Builds a memoizable per-message action map for all display messages in a Herdr transcript. */
 /** Builds a memoizable per-message action map for all display messages in a Herdr transcript. */
 export function buildHerdrTranscriptActionsMap({
   messages,

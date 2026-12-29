@@ -375,10 +375,9 @@ export function HerdrChatView({
     setPendingSendCount,
     setNotice: approval.setNoticeWithRefusalCheck,
     openInteractiveTerminal,
-    onOpenRewind:
-      terminal.machine === null && isLive
-        ? messageActions.openRewind
-        : undefined,
+    onOpenRewind: commands.supportsRewind
+      ? messageActions.openRewind
+      : undefined,
   })
   const baseHandleSend = messageActions.editingResend
     ? messageActions.submitEditResend
