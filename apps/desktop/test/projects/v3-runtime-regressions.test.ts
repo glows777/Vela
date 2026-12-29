@@ -7,6 +7,7 @@ import {
   rmSync,
   symlinkSync,
 } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { VELA_DESKTOP_HOST_CONTEXT } from '../../src/main/herdr/host-context.ts'
@@ -37,15 +38,27 @@ const tempDirs: string[] = []
 const cleanupCallbacks: Array<() => void | Promise<void>> = []
 
 afterEach(async () => {
+  const errors: unknown[] = []
   for (const fn of cleanupCallbacks.splice(0).reverse()) {
     try {
       await fn()
-    } catch {
-      // ignore teardown errors
+    } catch (error) {
+      errors.push(error)
     }
   }
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1) {
+    throw new AggregateError(
+      errors,
+      'v3-runtime-regressions teardown encountered multiple cleanup failures',
+    )
   }
 })
 
@@ -842,5 +855,202 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
     expect(urlBeforeDispose).toBeTruthy()
     expect(runtimeB.getMcpServerUrl()).toBeNull()
     await expect(fetch(urlBeforeDispose!, { method: 'POST' })).rejects.toThrow()
+  })
+
+  test('Codex P1 #2: ProjectMcpServer rebinds persisted port across Desktop restarts so surviving agents keep working (with EADDRINUSE fallback)', async () => {
+    const agentDir = makeTempDir('vela-codex-p1-2-agent-')
+    const home = makeTempDir('vela-codex-p1-2-home-')
+    const repo = initGitRepo('codex-p1-2')
+    const harness = createFakeHost(home, agentDir)
+    cleanupCallbacks.push(() => harness.dispose())
+
+    const runtime1 = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    await runtime1.start()
+    const proj = await runtime1.createProject({
+      name: 'Restart MCP',
+      slug: 'restart-mcp',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    const main = await runtime1.launchMain(proj.slug)
+    const firstUrl = runtime1.getMcpServerUrl()!
+    const firstPort = new URL(firstUrl).port
+    const claudeMcp = JSON.parse(
+      readFileSync(main.sessionBundle!.claudeMcpConfigFile!, 'utf8'),
+    ) as {
+      mcpServers: {
+        vela_project: { url: string; headers: { Authorization: string } }
+      }
+    }
+    expect(claudeMcp.mcpServers.vela_project.url).toBe(firstUrl)
+    await runtime1.dispose()
+
+    // Restart Desktop runtime against same `agentDir`: MUST rebind the exact same port!
+    const runtime2 = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupCallbacks.push(() => runtime2.dispose())
+    await runtime2.start()
+    expect(runtime2.getMcpServerUrl()).toBe(firstUrl)
+
+    // Surviving agent's original MCP URL + persisted token still serves `tools/list`!
+    const res = await fetch(firstUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: claudeMcp.mcpServers.vela_project.headers.Authorization,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      result?: { tools?: Array<{ name: string }> }
+    }
+    expect(body.result?.tools?.some((t) => t.name === 'post_message')).toBe(
+      true,
+    )
+    await runtime2.dispose()
+
+    // If another process occupies the persisted port, startup falls back transparently to a free port
+    const blocker = createServer()
+    await new Promise<void>((resolveListen, rejectListen) => {
+      blocker.once('error', rejectListen)
+      blocker.listen(Number(firstPort), '127.0.0.1', () => resolveListen())
+    })
+    cleanupCallbacks.push(
+      () =>
+        new Promise<void>((resolveClose) =>
+          blocker.close(() => resolveClose()),
+        ),
+    )
+
+    const runtime3 = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupCallbacks.push(() => runtime3.dispose())
+    await runtime3.start()
+    const fallbackUrl = runtime3.getMcpServerUrl()!
+    expect(fallbackUrl).not.toBe(firstUrl)
+    expect(Number(new URL(fallbackUrl).port)).toBeGreaterThan(0)
+  })
+
+  test('Codex P1 #3: remote SSH worker completion wakes Coordinator via reconciler while local workers stay pure MCP', async () => {
+    const agentDir = makeTempDir('vela-codex-p1-3-agent-')
+    const home = makeTempDir('vela-codex-p1-3-home-')
+    const repo = initGitRepo('codex-p1-3')
+    const harness = createFakeHost(home, agentDir)
+    cleanupCallbacks.push(() => harness.dispose())
+
+    const runtime = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupCallbacks.push(() => runtime.dispose())
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'Remote Completion',
+      slug: 'remote-completion',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    const main = await runtime.launchMain(proj.slug)
+
+    // Register a remote SSH worker terminal (`machine: 'gpu-box'`) and a local worker terminal (`machine: null`)
+    const remoteTerm = await harness.host.client.run({
+      argv: ['claude'],
+      cwd: '/srv/repo',
+      on: 'gpu-box',
+      keep: true,
+      labels: {
+        'vela.project': proj.slug,
+        'vela.role': 'thread',
+        'vela.thread': 'thr_remote_1',
+        'vela.title': 'GPU Benchmark',
+      },
+    })
+    const localTerm = await harness.host.client.run({
+      argv: ['claude'],
+      cwd: repo,
+      keep: true,
+      labels: {
+        'vela.project': proj.slug,
+        'vela.role': 'thread',
+        'vela.thread': 'thr_local_1',
+        'vela.title': 'Local Task',
+      },
+    })
+    await runtime.store.mutateThreads(proj.slug, () => ({
+      next: [
+        {
+          id: 'thr_remote_1',
+          title: 'GPU Benchmark',
+          terminalAddress: remoteTerm.address,
+          machine: 'gpu-box',
+          engine: 'claude',
+          status: 'working',
+          pinned: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        {
+          id: 'thr_local_1',
+          title: 'Local Task',
+          terminalAddress: localTerm.address,
+          machine: null,
+          engine: 'claude',
+          status: 'working',
+          pinned: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      ],
+      result: undefined,
+    }))
+
+    // Local worker finishes cleanly -> MUST NOT emit legacy reconcile wake to Coordinator
+    harness.updateTerminal(localTerm.address, {
+      state: 'finished',
+      exit_code: 0,
+      reason: 'exited',
+      finished_ms: Date.now(),
+    })
+    await runtime.reconcileNow()
+    await Bun.sleep(30)
+    expect(harness.sent).toHaveLength(0)
+
+    // Remote SSH worker finishes cleanly -> MUST wake Coordinator!
+    harness.updateTerminal(remoteTerm.address, {
+      state: 'finished',
+      exit_code: 0,
+      reason: 'exited',
+      finished_ms: Date.now(),
+    })
+    await runtime.reconcileNow()
+    await waitUntil(
+      () =>
+        harness.sent.some(
+          (s) =>
+            s.terminal === main.terminal.address &&
+            s.text.includes('Remote SSH thread "GPU Benchmark" on gpu-box') &&
+            s.text.includes('completed its turn'),
+        ),
+      'Coordinator woken by remote SSH worker completion',
+    )
   })
 })

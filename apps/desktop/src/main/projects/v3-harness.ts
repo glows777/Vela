@@ -32,14 +32,14 @@ import type {
   LaunchWorkerThreadResult,
   ProjectMcpSessionProvider,
 } from './launcher.ts'
-import {
-  type ProjectMcpRuntimePorts,
-  type ProjectMcpServerHandle,
-  startProjectMcpServer,
+import type {
+  ProjectMcpRuntimePorts,
+  ProjectMcpServerHandle,
 } from './mcp-server.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
 import type { ProjectOrchestrator } from './orchestrator.ts'
 import { ProjectPresenceTracker } from './presence.ts'
+import type { ReconcileWakeEvent } from './reconciler.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import type {
   ProjectHarnessCallbacks,
@@ -61,8 +61,10 @@ import {
   deliverProjectWakePacket,
   formatTerminalExitDetail,
   formatWatcherEventSummary,
+  forwardRemoteReconcileWakes,
   notifyPhysicalThreadBlocked,
   type ProjectChannelNotificationInput,
+  startPersistedProjectMcpServer,
   toProjectSubscriptionSummary,
   toQuotedSnapshot,
 } from './v3-harness-helpers.ts'
@@ -242,10 +244,11 @@ export class ProjectV3Harness {
     if (this.deps.isDisposed()) return
     let startedHere: ProjectMcpServerHandle | null = null
     if (this.deps.v3Options?.mcpServer?.enabled !== false && !this.mcpServer) {
-      const srv = await startProjectMcpServer({
+      const srv = await startPersistedProjectMcpServer({
+        agentDir: this.deps.store.root.agentDir,
         rpcAuth: this.deps.rpcAuth,
         ports: this.getMcpPorts(),
-        port: this.deps.v3Options?.mcpServer?.port,
+        explicitPort: this.deps.v3Options?.mcpServer?.port,
         onError: this.deps.reportBackgroundError,
       })
       if (this.deps.isDisposed() || this.mcpServer) {
@@ -281,6 +284,17 @@ export class ProjectV3Harness {
       { role: 'coordinator' },
       { drainPending: true },
     )
+  }
+
+  async handleRemoteReconcileWakes(
+    events: readonly ReconcileWakeEvent[],
+  ): Promise<void> {
+    if (this.deps.isDisposed() || events.length === 0) return
+    await forwardRemoteReconcileWakes({
+      events,
+      wakeScheduler: this.wakeScheduler,
+      idGenerator: this.deps.idGenerator,
+    })
   }
 
   async dispose(): Promise<void> {

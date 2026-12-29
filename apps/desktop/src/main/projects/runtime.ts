@@ -435,6 +435,8 @@ export class ProjectRuntime {
         onReconciled: (result) => {
           this.lastReconcile = result
         },
+        onFreshReconcileWakes: (events) =>
+          this.v3.handleRemoteReconcileWakes(events),
         emit: (event) => this.emit(event),
         reportBackgroundError: (cause) => this.reportBackgroundError(cause),
       }),

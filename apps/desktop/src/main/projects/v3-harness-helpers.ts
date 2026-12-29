@@ -14,6 +14,11 @@ import {
   type ProjectSubscriptionSummary,
 } from '../../shared/projects.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import {
+  PRIVATE_FILE_MODE,
+  readFileNoFollow,
+  writeFileAtomic,
+} from './atomic-fs.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
 import type {
   ProjectEventWatcher,
@@ -25,7 +30,11 @@ import type {
   LaunchWorkerThreadInput,
   LaunchWorkerThreadResult,
 } from './launcher.ts'
-import type { ProjectMcpRuntimePorts } from './mcp-server.ts'
+import {
+  type ProjectMcpRuntimePorts,
+  type ProjectMcpServerHandle,
+  startProjectMcpServer,
+} from './mcp-server.ts'
 import { mutateProjectTurnState } from './mcp-tools.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
 import type {
@@ -33,7 +42,10 @@ import type {
   ProposeThreadItemInput,
   ProposeThreadsOptions,
 } from './orchestrator.ts'
+import { physicalPath, resolveContainedPath } from './paths.ts'
 import type { ProjectPresenceTracker } from './presence.ts'
+import type { ReconcileWakeEvent } from './reconciler.ts'
+import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import type {
   ProjectRuntimeEvent,
   ProjectRuntimeHerdrHost,
@@ -178,6 +190,102 @@ export function formatTerminalExitDetail(term: {
   if (term.exit_code !== null) return `exit code ${term.exit_code}`
   if (term.signal) return `signal ${term.signal}`
   return term.reason?.trim() || 'process exited'
+}
+
+const MCP_PORT_FILENAME = 'projects-mcp.port'
+
+async function readPersistedMcpPort(agentDir: string): Promise<number | null> {
+  const canonicalDir = physicalPath(agentDir)
+  const portFile = resolveContainedPath(canonicalDir, MCP_PORT_FILENAME)
+  const raw = await readFileNoFollow(portFile, {
+    rootBoundary: canonicalDir,
+    maxBytes: 64,
+  }).catch(() => null)
+  if (!raw) return null
+  const parsed = Number.parseInt(raw.trim(), 10)
+  return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535
+    ? parsed
+    : null
+}
+
+/**
+ * Starts loopback `ProjectMcpServer`, rebinding the last persisted port under
+ * `<agentDir>/projects-mcp.port` (`0600`) across Desktop restarts so surviving
+ * `herdr-core` agents keep a working MCP endpoint without relaunching.
+ */
+export async function startPersistedProjectMcpServer(params: {
+  agentDir: string
+  rpcAuth: ProjectRpcAuthService
+  ports: ProjectMcpRuntimePorts
+  explicitPort?: number
+  onError?: (cause: unknown) => void
+}): Promise<ProjectMcpServerHandle> {
+  const base = {
+    rpcAuth: params.rpcAuth,
+    ports: params.ports,
+    onError: params.onError,
+  }
+  if (params.explicitPort !== undefined) {
+    return await startProjectMcpServer({ ...base, port: params.explicitPort })
+  }
+  const savedPort = await readPersistedMcpPort(params.agentDir)
+  let srv: ProjectMcpServerHandle
+  if (savedPort !== null) {
+    try {
+      srv = await startProjectMcpServer({ ...base, port: savedPort })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code !== 'EADDRINUSE' && code !== 'EACCES') throw error
+      srv = await startProjectMcpServer(base)
+    }
+  } else {
+    srv = await startProjectMcpServer(base)
+  }
+  if (srv.port !== savedPort) {
+    const canonicalDir = physicalPath(params.agentDir)
+    const portFile = resolveContainedPath(canonicalDir, MCP_PORT_FILENAME)
+    await writeFileAtomic(portFile, `${srv.port}\n`, {
+      rootBoundary: canonicalDir,
+      mode: PRIVATE_FILE_MODE,
+    }).catch(() => {})
+  }
+  return srv
+}
+
+/**
+ * Forwards completion/error/disappeared reconcile wakes for remote SSH workers
+ * (`machine !== null`, which do not mount local loopback MCP bundles) to the
+ * Coordinator via `ProjectWakeScheduler`. Local threads use v3 MCP tool wakes.
+ */
+export async function forwardRemoteReconcileWakes(params: {
+  events: readonly ReconcileWakeEvent[]
+  wakeScheduler: ProjectWakeScheduler
+  idGenerator: () => string
+}): Promise<void> {
+  for (const ev of params.events) {
+    if (ev.machine === null) continue
+    if (
+      ev.kind !== 'completed' &&
+      ev.kind !== 'error' &&
+      ev.kind !== 'disappeared'
+    ) {
+      continue
+    }
+    const detail =
+      ev.kind === 'completed'
+        ? 'completed its turn and is ready for review'
+        : ev.kind === 'disappeared'
+          ? `terminal disappeared (${ev.reason || 'terminal_not_found'})`
+          : `exited with error (${ev.statusMessage || formatTerminalExitDetail({ exit_code: ev.exitCode ?? null, signal: ev.signal ?? null, reason: ev.reason ?? null })})`
+    await params.wakeScheduler.enqueueThreadMessageWake({
+      projectSlug: ev.projectSlug,
+      threadId: ev.threadId,
+      threadTitle: ev.threadTitle,
+      messageId: `remote_${ev.kind}_${params.idGenerator()}`,
+      content: `[Remote SSH thread "${ev.threadTitle}" on ${ev.machine} ${detail}. Inspect via read_thread or check the worktree.]`,
+      timestamp: ev.observedAt,
+    })
+  }
 }
 
 export async function notifyPhysicalThreadBlocked(params: {

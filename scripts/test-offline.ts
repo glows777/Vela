@@ -39,7 +39,6 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'apps/desktop/test/artifacts-final-e2e.test.ts': 9_500,
   'apps/desktop/test/herdr-inspector-integration.test.ts': 9_500,
   'apps/desktop/test/herdr-b5-main-and-find.test.ts': 9_000,
-  'apps/desktop/test/projects/selective-wake-live-hc.test.ts': 9_000,
   'apps/desktop/test/projects/projects-v2-e2e.test.ts': 9_000,
   'apps/desktop/test/projects/projects-v2-e3-e2e.test.ts': 9_000,
   'test/e2e/memory-dream.test.ts': 8_000,
@@ -47,7 +46,6 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'apps/desktop/test/a5b-hold-park-live-hc.test.ts': 8_000,
   'apps/desktop/test/herdr-disconnected-hc-live.test.ts': 8_000,
   'apps/desktop/test/herdr-unreported-hc-live.test.ts': 8_000,
-  'apps/desktop/test/projects/projects-v2-selective-wake-e2e.test.ts': 8_000,
   'test/e2e/lark-approval-restart.test.ts': 7_500,
   'apps/desktop/test/artifacts-pan-zoom-ui.test.ts': 7_500,
   'test/e2e/tools.test.ts': 7_000,
@@ -82,7 +80,6 @@ export const DESKTOP_WEIGHTS: Readonly<Record<string, number>> = {
   'test/herdr-c4-search-perm.test.ts': 12_000,
   'test/herdr/session-identity.test.ts': 11_000,
   'test/projects/runtime.test.ts': 10_000,
-  'test/projects/selective-wake-live-hc.test.ts': 9_000,
   'test/projects/projects-v2-e2e.test.ts': 9_000,
   'test/projects/projects-v2-e3-e2e.test.ts': 9_000,
 }

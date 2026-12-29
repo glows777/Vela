@@ -543,7 +543,7 @@ const RESTORABLE_BUNDLE_REL_PATHS = [
   'mcp-config.json',
   '.agents/plugins/vela-project/mcp_config.json',
   'role-prompt.md',
-  '.agents/plugins/vela-project/hooks/session-start-payload.json',
+  '.agents/plugins/vela-project/session-start-payload.json',
 ] as const
 
 /**

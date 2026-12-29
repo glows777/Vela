@@ -25,6 +25,7 @@ import {
   type ProjectSessionIdentityResolver,
   type ReconcileProjectsOptions,
   type ReconcileResult,
+  type ReconcileWakeEvent,
   reconcileProjects,
 } from './reconciler.ts'
 import { ProjectRoutinesService } from './routines-service.ts'
@@ -645,6 +646,9 @@ export async function executeRuntimeReconcilePass(ctx: {
   isThreadTurnStalled?: ReconcileProjectsOptions['isThreadTurnStalled']
   activeWakeKeyByThread: Map<string, string>
   onReconciled: (result: ReconcileResult) => void
+  onFreshReconcileWakes?: (
+    events: readonly ReconcileWakeEvent[],
+  ) => Promise<void>
   emit: (event: ProjectRuntimeEvent) => void
   reportBackgroundError: (cause: unknown) => void
 }): Promise<ReconcileResult | null> {
@@ -695,6 +699,9 @@ export async function executeRuntimeReconcilePass(ctx: {
   }
   if (freshWakes.length > 0) {
     ctx.emit({ type: 'wake_events', events: freshWakes })
+    await ctx
+      .onFreshReconcileWakes?.(freshWakes)
+      .catch((cause) => ctx.reportBackgroundError(cause))
   }
   if (result.errors.length > 0) {
     const err = new Error(

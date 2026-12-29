@@ -354,11 +354,27 @@ function createV3HarnessHost(
 }
 
 afterEach(async () => {
+  const errors: unknown[] = []
   while (cleanupCallbacks.length > 0) {
-    await cleanupCallbacks.pop()!()
+    try {
+      await cleanupCallbacks.pop()!()
+    } catch (error) {
+      errors.push(error)
+    }
   }
   while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
+    try {
+      rmSync(scratchDirs.pop()!, { recursive: true, force: true })
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1) {
+    throw new AggregateError(
+      errors,
+      'v3-runtime-harness teardown encountered multiple cleanup failures',
+    )
   }
 })
 
