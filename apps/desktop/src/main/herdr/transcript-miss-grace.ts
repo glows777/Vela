@@ -25,6 +25,7 @@ import type {
 import {
   executeBackgroundRefresh,
   persistAutoSessionLabel,
+  resolveBindingForLoad,
   type TranscriptCacheEntry,
 } from './transcript-load.ts'
 import {
@@ -233,7 +234,7 @@ export function reconcileWatchedWithMissGrace(input: {
   })
 }
 
-export function resolveLoadedStateWithMissGrace<
+function resolveLoadedStateWithMissGrace<
   TCached extends { state: HerdrTranscriptState<Message> },
 >(input: {
   address: string
@@ -370,7 +371,7 @@ export async function runBackgroundTranscriptRefresh(input: {
   input.onSyncLivePreview(input.address)
 }
 
-export function resolveMissingTerminalWithMissGrace(input: {
+function resolveMissingTerminalWithMissGrace(input: {
   address: string
   prevCached: TranscriptCacheEntry | undefined
   missGrace: HerdrChatMissGraceController
@@ -392,6 +393,83 @@ export function resolveMissingTerminalWithMissGrace(input: {
   if (held && input.prevCached) return input.prevCached.state
   input.unwatch()
   return unboundTranscriptState(input.address, 'terminal_not_found')
+}
+
+/** Loads transcript state for `address` with `chatMissGrace` missing/empty-page protection. */
+export async function executeGuardedTranscriptLoad(input: {
+  address: string
+  watchMode: 'start' | 'refresh' | 'none'
+  forceRebind: boolean
+  isDisposed: () => boolean
+  findTerminal: (
+    address: string,
+  ) => import('../../shared/herdr.ts').HerdrTerminal | undefined
+  prevCached: TranscriptCacheEntry | undefined
+  manual: ManualBinding | undefined
+  io: TranscriptIO
+  labelFn?: (
+    address: string,
+    labels: Record<string, string>,
+  ) => Promise<unknown>
+  persistedSessionLabels: Set<string>
+  missGrace: HerdrChatMissGraceController
+  onBindingResolved?: (
+    terminal: import('../../shared/herdr.ts').HerdrTerminal,
+    binding: SessionBinding,
+  ) => void
+  loadForBinding: (
+    terminal: import('../../shared/herdr.ts').HerdrTerminal,
+    binding: SessionBinding,
+  ) => Promise<HerdrTranscriptState<Message>>
+  restoreCached: (cached: TranscriptCacheEntry) => void
+  onExpireRefresh: () => void
+  unwatch: () => void
+  emitMissing: (state: HerdrTranscriptState<Message>) => void
+  onEnsureWatched: (
+    terminal: import('../../shared/herdr.ts').HerdrTerminal,
+    binding: SessionBinding,
+    state: HerdrTranscriptState<Message>,
+  ) => void
+}): Promise<HerdrTranscriptState<Message>> {
+  if (input.isDisposed())
+    return unboundTranscriptState(input.address, 'disposed')
+  const terminal = input.findTerminal(input.address)
+  if (!terminal) {
+    return resolveMissingTerminalWithMissGrace({
+      address: input.address,
+      prevCached: input.prevCached,
+      missGrace: input.missGrace,
+      isDisposed: input.isDisposed,
+      isPresentNow: () => Boolean(input.findTerminal(input.address)),
+      unwatch: input.unwatch,
+      emitMissing: input.emitMissing,
+    })
+  }
+  const { binding, reused } = await resolveBindingForLoad({
+    terminal,
+    cached: input.prevCached,
+    manual: input.manual,
+    watchMode: input.watchMode,
+    forceRebind: input.forceRebind,
+    io: input.io,
+    labelFn: input.labelFn as Parameters<
+      typeof resolveBindingForLoad
+    >[0]['labelFn'],
+    persisted: input.persistedSessionLabels,
+  })
+  if (!reused) input.onBindingResolved?.(terminal, binding)
+  const state = await input.loadForBinding(terminal, binding)
+  const guarded = resolveLoadedStateWithMissGrace({
+    address: input.address,
+    terminal,
+    loadedState: state,
+    prevCached: input.prevCached,
+    missGrace: input.missGrace,
+    restoreCached: input.restoreCached,
+    onExpireRefresh: input.onExpireRefresh,
+  })
+  input.onEnsureWatched(terminal, binding, guarded)
+  return guarded
 }
 
 /** Single-flight watched refresh runner with queued force-rebind coalescing. */

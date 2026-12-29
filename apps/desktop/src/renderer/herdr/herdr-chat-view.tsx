@@ -299,15 +299,23 @@ export function HerdrChatView({
   )
 
   const cwd = terminal.foreground?.cwd || terminal.cwd
+  const detectedEngine =
+    effectiveTranscript?.binding.engine ?? detectHerdrTerminalEngine(terminal)
   const openInteractiveTerminal = drawerCtrl.openInteractiveTerminal
+  const handleReconnected = useHerdrReconnectHandler(
+    terminal.address,
+    Boolean(disc),
+    autoTranscript.refresh,
+    onResumeTerminal,
+  )
   const actions = useHerdrTerminalActions(
     terminal.address,
     terminal.machine,
     cwd,
     activeAddressRef,
     setNotice,
+    { isLive, engine: detectedEngine, onResumeTerminal, onSelectTerminal },
   )
-
   const focusComposer = useCallback(
     () => setComposerFocusSignal((n) => n + 1),
     [],
@@ -355,6 +363,7 @@ export function HerdrChatView({
   const { handleSend: sendRegular, handleSteer } = useHerdrSend({
     address: terminal.address,
     cwd: terminal.cwd,
+    engine: detectedEngine,
     isWorking: approval.isWorking,
     enqueueOptimistic: optimistic.enqueue,
     rollbackOptimistic: optimistic.rollback,
@@ -408,8 +417,6 @@ export function HerdrChatView({
     snapshot,
     boundTranscript?.sessionTitle,
   )
-  const detectedEngine =
-    effectiveTranscript?.binding.engine ?? detectHerdrTerminalEngine(terminal)
   const branch = terminal.labels['git.branch'] || terminal.labels.branch || ''
   const subtitle = [formatHerdrCwd(cwd), branch].filter(Boolean).join(' · ')
   const engineLabel = boundTranscript?.model
@@ -499,13 +506,6 @@ export function HerdrChatView({
     [streamFooterSlot, boundTranscript?.canonicalTurns],
   )
 
-  const handleReconnected = useHerdrReconnectHandler(
-    terminal.address,
-    Boolean(disc),
-    autoTranscript.refresh,
-    onResumeTerminal,
-  )
-
   const shellContent = (
     <div
       ref={shellRef}
@@ -557,6 +557,8 @@ export function HerdrChatView({
             onOpenInHerdr={actions.handleOpenInHerdr}
             openFolderTerminalLabel={actions.openFolderTerminalLabel}
             onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}
+            restartingAgent={actions.restartingAgent}
+            onRestartAgent={actions.handleRestartAgent}
             onCopyAddress={actions.handleCopyAddress}
             onRename={() => setRenameOpen(true)}
             extraRight={topbarExtraRight}

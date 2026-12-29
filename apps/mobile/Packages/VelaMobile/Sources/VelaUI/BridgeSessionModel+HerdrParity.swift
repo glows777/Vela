@@ -185,6 +185,19 @@ extension BridgeSessionModel {
         )
     }
 
+    public func restartTerminal(_ terminal: String) async throws -> HerdrRestartTerminalResult {
+        let result: HerdrRestartTerminalResult = try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.restartTerminal(terminal: terminal),
+            as: HerdrRestartTerminalResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+        if case .true(let restarted, _) = result {
+            recentlyCreatedTerminals[restarted.address] = restarted
+        }
+        return result
+    }
+
     public func sleepTerminal(_ terminal: String) async throws -> HerdrSleepTerminalResult {
         try await client.sendRequest(
             scope: .herdr,

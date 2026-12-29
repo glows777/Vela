@@ -32,14 +32,9 @@ import {
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { Conversation } from '../components/conversation.tsx'
 import { readyFile } from '../components/draft-files.ts'
-import { useStoreSelector } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
-import {
-  resolveExternalTerminalName,
-  useTerminalProfile,
-} from '../terminal-profile-store.ts'
 import { vela } from '../vela.ts'
 import {
   type HerdrMessageAttachment,
@@ -50,9 +45,12 @@ import {
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
 import { readHerdrTerminalStatusState } from './herdr-store.ts'
+import { useHerdrTerminalActions } from './herdr-topbar-menu.tsx'
 import { detectHerdrUsageLimit } from './herdr-usage-limit.tsx'
 import { tryInterceptHerdrRewindSlash } from './use-herdr-commands.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
+
+export { useHerdrTerminalActions }
 
 function joinHerdrMessageLines(
   body: string,
@@ -125,6 +123,7 @@ async function uploadHerdrAttachments(
 async function sendHerdrPayloadWithContext(options: {
   address: string
   cwd: string | undefined
+  engine?: string
   body: string
   attachments: readonly ComposerAttachment[] | undefined
   optimisticAttachments: readonly HerdrMessageAttachment[]
@@ -138,7 +137,7 @@ async function sendHerdrPayloadWithContext(options: {
   const payload = joinHerdrMessageLines(options.body, uploadedPaths)
   if (!payload) return false
   const skipArtifactContext =
-    options.isTuiCommand || isNonJsonlSlashCommand(payload)
+    options.isTuiCommand || isNonJsonlSlashCommand(payload, options.engine)
   const wire = skipArtifactContext
     ? payload
     : await prependHerdrOpenArtifactContext(
@@ -183,6 +182,7 @@ function seedWarmPreviewsFromUploadedPaths(
 export function useHerdrSend({
   address,
   cwd,
+  engine,
   isWorking,
   enqueueOptimistic,
   rollbackOptimistic,
@@ -198,6 +198,7 @@ export function useHerdrSend({
 }: {
   address: string
   cwd: string
+  engine?: string
   isWorking: boolean
   enqueueOptimistic: (
     body: string,
@@ -303,7 +304,7 @@ export function useHerdrSend({
       const optId = skipOptimistic
         ? null
         : enqueueOptimistic(displayBody || wireBody, optimisticAttachments)
-      if (optId || (!tuiCommand && isNonJsonlSlashCommand(wireBody))) {
+      if (optId || (!tuiCommand && isNonJsonlSlashCommand(wireBody, engine))) {
         conversationRef.current?.jumpToBottom()
       }
       setPendingSendCount((count) => count + 1)
@@ -336,6 +337,7 @@ export function useHerdrSend({
         const sent = await sendHerdrPayloadWithContext({
           address,
           cwd,
+          engine,
           body: wireBody,
           attachments,
           optimisticAttachments,
@@ -362,6 +364,7 @@ export function useHerdrSend({
     [
       address,
       cwd,
+      engine,
       enqueueOptimistic,
       rollbackOptimistic,
       askSideChat,
@@ -629,76 +632,6 @@ export function useHerdrTerminalKeepAlive({
       (mountedTarget?.session === sessionAddress &&
         mountedTarget.active === activeTerminalAddress))
   )
-}
-
-/** Terminal-scoped topbar & interrupt callbacks that guard stale async errors across switches. */
-export function useHerdrTerminalActions(
-  address: string,
-  machine: string | null,
-  cwd: string,
-  activeAddressRef: RefObject<string>,
-  setNotice: (notice: string | null) => void,
-) {
-  const { t } = useI18n()
-  const defaultTerminal = useStoreSelector(
-    (state) => state.settings?.defaultTerminal,
-  )
-  const { snapshot: terminalProfile } = useTerminalProfile(defaultTerminal)
-  const canOpenLocalFolder = machine === null && Boolean(cwd)
-  const openFolderTerminalLabel = canOpenLocalFolder
-    ? t('herdr.spaceMenu.openFolderIn', {
-        terminal: resolveExternalTerminalName(terminalProfile),
-      })
-    : undefined
-
-  const handleOpenInHerdr = useCallback(async () => {
-    setNotice(null)
-    try {
-      await vela.herdr.openInHerdr(address)
-    } catch (cause) {
-      if (activeAddressRef.current === address) {
-        setNotice(errorMessage(cause))
-      }
-    }
-  }, [address, activeAddressRef, setNotice])
-
-  const handleOpenFolderInTerminal = useCallback(() => {
-    if (!canOpenLocalFolder || !cwd) return
-    setNotice(null)
-    void vela.openFolderInApp(cwd, 'terminal').catch((cause) => {
-      if (activeAddressRef.current === address) {
-        setNotice(errorMessage(cause))
-      }
-    })
-  }, [address, activeAddressRef, canOpenLocalFolder, cwd, setNotice])
-
-  const handleCopyAddress = useCallback(() => {
-    setNotice(null)
-    void vela.copyMessageCode(address).catch((cause) => {
-      if (activeAddressRef.current === address) {
-        setNotice(errorMessage(cause))
-      }
-    })
-  }, [address, activeAddressRef, setNotice])
-
-  const handleStop = useCallback(() => {
-    setNotice(null)
-    void vela.herdr.interrupt(address).catch((cause) => {
-      if (activeAddressRef.current === address) {
-        setNotice(errorMessage(cause))
-      }
-    })
-  }, [address, activeAddressRef, setNotice])
-
-  return {
-    handleOpenInHerdr,
-    openFolderTerminalLabel,
-    handleOpenFolderInTerminal: canOpenLocalFolder
-      ? handleOpenFolderInTerminal
-      : undefined,
-    handleCopyAddress,
-    handleStop,
-  }
 }
 
 export function useHerdrCompactAndContinue({

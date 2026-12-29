@@ -5,7 +5,9 @@
 
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, posix, resolve } from 'node:path'
+import { isExcludedCodexLeftSession } from '../../codex-left-session.ts'
 import { assertUnderAllowedRoot } from '../../parsers/normalize.ts'
+import type { CodexLeftSessionState } from '../../parsers/types.ts'
 
 const CODEX_ROLLOUT_RE =
   /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.jsonl$/i
@@ -215,18 +217,22 @@ function resolveForLock(
 export function selectUniqueCodexSession(
   entries: readonly CodexOpenFd[],
   options: SelectCodexSessionOptions,
+  excluded?: CodexLeftSessionState,
 ): CodexOpenSession | null {
-  const rollouts = new Map<string, string>()
+  const rawRollouts = new Map<string, string>()
   const locks = new Map<string, LockCandidate>()
   for (const entry of entries) {
     if (!entry.writable) continue
     const rollout = matchRolloutPath(entry.path, options)
     if (rollout) {
-      rollouts.set(rollout.path, rollout.sessionId)
+      rawRollouts.set(rollout.path, rollout.sessionId)
       continue
     }
     const lock = matchCodexLockEntry(entry, options)
     if (lock) {
+      if (isExcludedCodexLeftSession(excluded, lock.sessionId, lock.mtimeMs)) {
+        continue
+      }
       const key = lock.sessionId.toLowerCase()
       const existing = locks.get(key)
       if (
@@ -241,6 +247,17 @@ export function selectUniqueCodexSession(
         })
       }
     }
+  }
+
+  const rollouts = new Map<string, string>()
+  for (const [path, sessionId] of rawRollouts) {
+    if (
+      !locks.has(sessionId.toLowerCase()) &&
+      isExcludedCodexLeftSession(excluded, sessionId)
+    ) {
+      continue
+    }
+    rollouts.set(path, sessionId)
   }
 
   if (locks.size === 1) {
@@ -309,6 +326,8 @@ export type CodexTerminalHint = {
   cwd?: string
   /** The terminal's persisted `vela.session` label, used only to choose among duplicate titles. */
   persistedSessionId?: string
+  /** Optional session IDs left behind by `/new` or `/clear` on this terminal. */
+  excluded?: CodexLeftSessionState
 }
 
 export type DaemonThread = {
@@ -364,6 +383,12 @@ export function selectDaemonThread(
   metadataIncomplete = false,
 ): CodexOpenSession | null {
   if (!hint.title || !hasCodexSessionTitle(hint.title, hint.cwd)) return null
+  const eligibleThreads = hint.excluded
+    ? threads.filter(
+        (thread) =>
+          !isExcludedCodexLeftSession(hint.excluded, thread.sessionId),
+      )
+    : threads
   const rawTitle = normalizeTitle(hint.title).replace(/ \| [^|]+$/, '')
   const actionStripped = normalizeTitle(
     rawTitle.replace(CODEX_ACTION_REQUIRED_PREFIX_RE, ''),
@@ -374,7 +399,7 @@ export function selectDaemonThread(
   const candidates = new Set(
     [rawTitle, actionStripped, spinnerStripped].filter((s) => s.length > 0),
   )
-  let matches = threads.filter((thread) => {
+  let matches = eligibleThreads.filter((thread) => {
     if (!thread.title) return false
     const norm = normalizeTitle(thread.title)
     if (!norm) return false
@@ -407,7 +432,7 @@ export function selectDaemonThread(
   // If another live lock lacked readable title metadata (e.g. SQLite busy on a lock-only
   // duplicate-title sibling, or the terminal's own persisted lock has an unknown title),
   // require persisted-session corroboration before switching away.
-  const hasUnknownSibling = threads.some(
+  const hasUnknownSibling = eligibleThreads.some(
     (thread) =>
       thread.sessionId.toLowerCase() !== chosenKey &&
       !thread.title &&

@@ -219,6 +219,19 @@ public enum HerdrSlashCommandHelper {
     private static let velaNonPromptInlineCommands: Set<String> = [
         "dream", "memory", "tasks", "bashes", "compact", "name", "model", "thinking",
     ]
+    private static let nonJsonlSlashCommands: Set<String> = [
+        "cost", "status", "help", "usage", "context",
+    ]
+    private static let agyLocalPanelCommands: Set<String> = [
+        "agent", "agents", "agentview", "changelog", "config", "context", "conversations",
+        "copy", "cost", "debug", "doctor", "effort", "feedback", "help", "hooks",
+        "hotkeys", "init", "install", "login", "mcp", "memory", "mode", "model",
+        "models", "permissions", "plugin", "plugins", "remote-control", "resume",
+        "rewind", "rules", "sandbox", "server", "settings", "shortcuts", "skill",
+        "skills", "status", "terminal", "theme", "tools", "update", "usage",
+        "version", "vim", "workflows",
+    ]
+    private static let shellCommandStarters: Set<Character> = Set("_./~$({[\"'`\\")
     private static let sideChatEngines: Set<String> = ["claude", "codex", "agy", "pi", "vela"]
 
     public static let sideChatCommands: [HerdrSlashMenuItem] = [
@@ -263,11 +276,30 @@ public enum HerdrSlashCommandHelper {
         return loaded ? tuiCommandNames.contains(parsed.name) : defaultTuiCommands.contains(parsed.name)
     }
 
+    private static func isSingleLineClaudeBashEscape(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("!"), !trimmed.contains(where: \.isNewline) else { return false }
+        var rest = trimmed.dropFirst()
+        if rest.hasPrefix("!") { rest = rest.dropFirst() }
+        rest = rest.drop(while: { $0 == " " || $0 == "\t" })
+        guard let first = rest.first else { return false }
+        return (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") || shellCommandStarters.contains(first)
+    }
+
     public static func shouldSkipOptimisticBubble(text: String, engine: String?) -> Bool {
-        guard HerdrEngine.normalize(engine) == "vela",
-            let parsed = parseLeadingSlashCommand(text)
-        else { return false }
-        return velaNonPromptInlineCommands.contains(parsed.name)
+        let normalized = HerdrEngine.normalize(engine)
+        if normalized == "claude", isSingleLineClaudeBashEscape(text) {
+            return true
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.contains(where: \.isNewline), let parsed = parseLeadingSlashCommand(trimmed) {
+            if normalized == "vela" {
+                return velaNonPromptInlineCommands.contains(parsed.name)
+            }
+            if nonJsonlSlashCommands.contains(parsed.name) { return true }
+            if normalized == "agy", agyLocalPanelCommands.contains(parsed.name) { return true }
+        }
+        return false
     }
 
     public static func supportsSideChat(_ terminal: HerdrTerminal) -> Bool {

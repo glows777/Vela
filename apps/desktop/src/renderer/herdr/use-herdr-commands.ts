@@ -10,6 +10,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { plainPrompt } from '../../shared/herdr-plain-prompt.ts'
 import { isNonJsonlSlashCommand } from '../../shared/herdr-slash-echo.ts'
 import {
   createTranslator,
@@ -126,6 +127,7 @@ export function isHerdrTuiCommand(input: {
 const DEFAULT_IMMEDIATE_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   ...DEFAULT_TUI_OPENING_COMMANDS,
   ...DEFAULT_VELA_TUI_OPENING_COMMANDS,
+  'new',
   'clear',
   'compact',
   'model',
@@ -168,8 +170,15 @@ export function shouldSkipHerdrOptimisticBubble(
   text: string,
   engine: string | null | undefined,
 ): boolean {
-  if (isNonJsonlSlashCommand(text)) return true
-  if (normalizeHerdrEngine(engine) !== 'vela') return false
+  if (isNonJsonlSlashCommand(text, engine)) return true
+  const normEngine = normalizeHerdrEngine(engine)
+  if (normEngine === 'claude') {
+    const trimmed = text.trim()
+    if (trimmed.startsWith('!') && plainPrompt(trimmed) === trimmed) {
+      return true
+    }
+  }
+  if (normEngine !== 'vela') return false
   const parsed = parseLeadingSlashCommand(text)
   if (!parsed) return false
   return VELA_NON_PROMPT_INLINE_COMMANDS.has(parsed.name)
