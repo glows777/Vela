@@ -29,12 +29,18 @@ const TEST_ROOT_PREFIX_RE =
   /^(?:packages\/[^/]+\/test\/|apps\/desktop\/test\/|test\/(?:unit|e2e|live)\/|scripts\/)/
 
 const ANCHORED_SRC_LITERAL_RE =
-  /^(?:\.\.\/)+src(?:\/|$)|^(?:apps\/desktop\/src|packages\/vela\/src)(?:\/|$)/
+  /^(?:\.\.\/)+src(?:\/|$)|^(?:\.\.\/)*(?:apps\/desktop\/src|packages\/vela\/src)(?:\/|$)/
 
 const RELATIVE_SRC_LITERAL_RE =
   /^src\/(?:main|renderer|shared|bridge|styles|preload|cli|daemon|db|driver|lark|providers|runtime)(?:\/|$)/
 
-const ANY_SRC_SEGMENT_RE = /(?:^|\/)src(?:\/|$)/
+const COMPOSED_REPO_SRC_RE =
+  /^(?:\.\.\/)*(?:(?:apps\/[^/]+|packages\/[^/]+)\/)?src(?:\/|$)/
+
+function isComposedRepoSrc(raw: string): boolean {
+  const normalized = raw.replace(/^(?:\.\/)+/, '').replace(/^\/+/, '')
+  return COMPOSED_REPO_SRC_RE.test(normalized)
+}
 
 const FS_READ_HINT_RE = /\b(?:readFileSync|readFile|Bun\.file)\b/
 
@@ -90,6 +96,7 @@ interface LexicalScope {
   repoBaseVars: Set<string>
   relSrcVars: Set<string>
   repoSrcVars: Set<string>
+  wrappers: Map<string, WrapperReadEffect[]>
 }
 
 interface FileImports {
@@ -141,6 +148,7 @@ function createScope(parent: LexicalScope | null): LexicalScope {
     repoBaseVars: new Set(),
     relSrcVars: new Set(),
     repoSrcVars: new Set(),
+    wrappers: new Map(),
   }
 }
 
@@ -152,6 +160,7 @@ function bindInScope(
   if (ts.isIdentifier(name)) {
     const id = name.text
     scope.declared.add(id)
+    scope.wrappers.delete(id)
     if (cls.isRepoBase) scope.repoBaseVars.add(id)
     else scope.repoBaseVars.delete(id)
     if (cls.isRelSrc) scope.relSrcVars.add(id)
@@ -163,6 +172,29 @@ function bindInScope(
   for (const elem of name.elements) {
     if (ts.isBindingElement(elem)) bindInScope(scope, elem.name, cls)
   }
+}
+
+function setWrapperInScope(
+  scope: LexicalScope,
+  name: string,
+  effects: WrapperReadEffect[],
+): void {
+  scope.declared.add(name)
+  if (effects.length > 0) scope.wrappers.set(name, effects)
+  else scope.wrappers.delete(name)
+}
+
+function lookupWrapperInScope(
+  scope: LexicalScope | null,
+  name: string,
+): WrapperReadEffect[] | undefined {
+  let cur = scope
+  while (cur) {
+    if (cur.wrappers.has(name)) return cur.wrappers.get(name)
+    if (cur.declared.has(name)) return undefined
+    cur = cur.parent
+  }
+  return undefined
 }
 
 function lookupInScope(scope: LexicalScope | null, name: string): ExprClass {
@@ -375,16 +407,28 @@ function classifyExpr(
     let isRelSrc = false
     let isRepoSrc = false
     let raw = node.head.text
-    for (const span of node.templateSpans) {
+    let tailAfterBase = ''
+    let sawLeadingBase = false
+    for (let i = 0; i < node.templateSpans.length; i++) {
+      const span = node.templateSpans[i]!
       if (span.literal.text.includes('\n')) return NONE_CLASS
       const sub = classifyExpr(span.expression, scope, imports, sf)
+      if (i === 0 && node.head.text === '' && sub.isRepoBase) {
+        sawLeadingBase = true
+        tailAfterBase = span.literal.text
+      } else if (sawLeadingBase) {
+        tailAfterBase += `x${span.literal.text}`
+      }
       isRepoBase ||= sub.isRepoBase
       isRelSrc ||= sub.isRelSrc
       isRepoSrc ||= sub.isRepoSrc
       raw += `x${span.literal.text}`
     }
     const litCls = classifyLiteral(raw)
-    if (isRepoBase && ANY_SRC_SEGMENT_RE.test(raw)) {
+    if (
+      isRepoBase &&
+      (isRelSrc || (sawLeadingBase && isComposedRepoSrc(tailAfterBase)))
+    ) {
       return { isRepoBase: true, isRelSrc: true, isRepoSrc: true }
     }
     return {
@@ -422,7 +466,7 @@ function classifyExpr(
       first.isRepoSrc ||
       first.isRelSrc ||
       (isStringLit(node.arguments[0]!) &&
-        ANY_SRC_SEGMENT_RE.test(node.arguments[0]!.text))
+        isComposedRepoSrc(node.arguments[0]!.text))
     if (base.isRepoBase && hasSrc) {
       return { isRepoBase: true, isRelSrc: true, isRepoSrc: true }
     }
@@ -542,7 +586,7 @@ function classifyPathJoin(
   const composed = stringSegments.filter(Boolean).join('/')
   const composedIsAnchoredSrc = ANCHORED_SRC_LITERAL_RE.test(composed)
   const composedIsRelSrc = RELATIVE_SRC_LITERAL_RE.test(composed)
-  const composedHasSrc = ANY_SRC_SEGMENT_RE.test(composed)
+  const composedHasSrc = isComposedRepoSrc(composed)
 
   if (anchoredToRepo) {
     if (
@@ -622,7 +666,6 @@ function analyzeFunctionWrapper(
   outerScope: LexicalScope,
   imports: FileImports,
   sf: ts.SourceFile,
-  existingWrappers: Map<string, WrapperReadEffect[]>,
 ): WrapperReadEffect[] {
   if (!fn.body) return []
   const effects: WrapperReadEffect[] = []
@@ -630,6 +673,7 @@ function analyzeFunctionWrapper(
     if (!ts.isIdentifier(param.name)) return
     const runProbe = (seed: ExprClass): boolean => {
       const fnScope = createScope(outerScope)
+      for (const p of fn.parameters) bindInScope(fnScope, p.name, NONE_CLASS)
       bindInScope(fnScope, param.name, seed)
       const signals = emptySignals()
       const state: ScanState = {
@@ -637,7 +681,7 @@ function analyzeFunctionWrapper(
         inlineStaticGuard: false,
         hasTokensJson: imports.hasTokensJsonImport,
       }
-      walkNode(fn.body!, fnScope, imports, sf, existingWrappers, signals, state)
+      walkNode(fn.body!, fnScope, imports, sf, signals, state)
       return signals.readsRepoSrc
     }
     const triggersOnRepoSrc = runProbe({
@@ -704,7 +748,6 @@ function walkNode(
   scope: LexicalScope,
   imports: FileImports,
   sf: ts.SourceFile,
-  wrappers: Map<string, WrapperReadEffect[]>,
   signals: BlockSignals,
   state: ScanState,
 ): void {
@@ -721,7 +764,7 @@ function walkNode(
   if (ts.isBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
     const childScope = createScope(scope)
     ts.forEachChild(node, (child) =>
-      walkNode(child, childScope, imports, sf, wrappers, signals, state),
+      walkNode(child, childScope, imports, sf, signals, state),
     )
     return
   }
@@ -734,8 +777,8 @@ function walkNode(
         bindInScope(childScope, decl.name, iterCls)
       }
     }
-    walkNode(node.expression, scope, imports, sf, wrappers, signals, state)
-    walkNode(node.statement, childScope, imports, sf, wrappers, signals, state)
+    walkNode(node.expression, scope, imports, sf, signals, state)
+    walkNode(node.statement, childScope, imports, sf, signals, state)
     return
   }
 
@@ -755,23 +798,22 @@ function walkNode(
         scope,
         imports,
         sf,
-        wrappers,
       )
-      if (effects.length > 0) wrappers.set(node.name.text, effects)
+      setWrapperInScope(scope, node.name.text, effects)
     }
     if (node.initializer) {
-      walkNode(node.initializer, scope, imports, sf, wrappers, signals, state)
+      walkNode(node.initializer, scope, imports, sf, signals, state)
     }
     return
   }
 
   if (ts.isFunctionDeclaration(node) && node.name) {
-    const effects = analyzeFunctionWrapper(node, scope, imports, sf, wrappers)
-    if (effects.length > 0) wrappers.set(node.name.text, effects)
+    const effects = analyzeFunctionWrapper(node, scope, imports, sf)
+    setWrapperInScope(scope, node.name.text, effects)
     if (node.body) {
       const fnScope = createScope(scope)
       for (const p of node.parameters) bindInScope(fnScope, p.name, NONE_CLASS)
-      walkNode(node.body, fnScope, imports, sf, wrappers, signals, state)
+      walkNode(node.body, fnScope, imports, sf, signals, state)
     }
     return
   }
@@ -786,7 +828,7 @@ function walkNode(
         node.parent.expression.text === 'it')
     if (isTestCallback) {
       const localSignals = emptySignals()
-      walkNode(node.body, fnScope, imports, sf, wrappers, localSignals, state)
+      walkNode(node.body, fnScope, imports, sf, localSignals, state)
       if (localSignals.readsRepoSrc) {
         state.readsRepoSrc = true
         const inlineLine =
@@ -797,7 +839,7 @@ function walkNode(
       }
       return
     }
-    walkNode(node.body, fnScope, imports, sf, wrappers, signals, state)
+    walkNode(node.body, fnScope, imports, sf, signals, state)
     return
   }
 
@@ -811,7 +853,7 @@ function walkNode(
         state.readsRepoSrc = true
       }
     } else if (ts.isIdentifier(node.expression)) {
-      const effects = wrappers.get(node.expression.text)
+      const effects = lookupWrapperInScope(scope, node.expression.text)
       if (effects) {
         for (const eff of effects) {
           const arg = node.arguments[eff.paramIdx]
@@ -831,7 +873,7 @@ function walkNode(
   }
 
   ts.forEachChild(node, (child) =>
-    walkNode(child, scope, imports, sf, wrappers, signals, state),
+    walkNode(child, scope, imports, sf, signals, state),
   )
 }
 
@@ -850,7 +892,6 @@ export function analyzeTestSource(
   )
   const imports = collectImports(sf)
   const rootScope = createScope(null)
-  const wrappers = new Map<string, WrapperReadEffect[]>()
   const rootSignals = emptySignals()
   const state: ScanState = {
     readsRepoSrc: false,
@@ -869,54 +910,35 @@ export function analyzeTestSource(
       }
     }
   }
-  for (const stmt of sf.statements) {
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const effects = analyzeFunctionWrapper(
-        stmt,
-        rootScope,
-        imports,
-        sf,
-        wrappers,
-      )
-      if (effects.length > 0) wrappers.set(stmt.name.text, effects)
-    } else if (ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) {
-        if (
-          ts.isIdentifier(decl.name) &&
-          decl.initializer &&
-          (ts.isArrowFunction(decl.initializer) ||
-            ts.isFunctionExpression(decl.initializer))
-        ) {
-          const effects = analyzeFunctionWrapper(
-            decl.initializer,
-            rootScope,
-            imports,
-            sf,
-            wrappers,
-          )
-          if (effects.length > 0) wrappers.set(decl.name.text, effects)
+  for (let pass = 0; pass < 2; pass++) {
+    for (const stmt of sf.statements) {
+      if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+        const effects = analyzeFunctionWrapper(stmt, rootScope, imports, sf)
+        setWrapperInScope(rootScope, stmt.name.text, effects)
+      } else if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (
+            ts.isIdentifier(decl.name) &&
+            decl.initializer &&
+            (ts.isArrowFunction(decl.initializer) ||
+              ts.isFunctionExpression(decl.initializer))
+          ) {
+            const effects = analyzeFunctionWrapper(
+              decl.initializer,
+              rootScope,
+              imports,
+              sf,
+            )
+            setWrapperInScope(rootScope, decl.name.text, effects)
+          }
         }
       }
     }
   }
 
-  // Second pass catches 2-hop wrapper composition (wrapper A calling wrapper B).
-  for (const stmt of sf.statements) {
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const effects = analyzeFunctionWrapper(
-        stmt,
-        rootScope,
-        imports,
-        sf,
-        wrappers,
-      )
-      if (effects.length > 0) wrappers.set(stmt.name.text, effects)
-    }
-  }
-
   for (const stmt of sf.statements) {
     const stmtSignals = emptySignals()
-    walkNode(stmt, rootScope, imports, sf, wrappers, stmtSignals, state)
+    walkNode(stmt, rootScope, imports, sf, stmtSignals, state)
     mergeSignals(rootSignals, stmtSignals)
   }
 

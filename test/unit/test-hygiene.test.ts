@@ -187,9 +187,33 @@ expect(await fs.promises.readFile(p, 'utf8')).toContain('x')
     expect(
       analyzeTestSource('apps/desktop/test/url.test.ts', fsPromisesAndAlias),
     ).toEqual({ inlineStaticGuard: false, readsRepoSrc: true })
+
+    const rootRelativePackagesSrc = `
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+const files = ['../../packages/vela/src/cli/main.ts']
+for (const rel of files) {
+  const src = readFileSync(resolve(import.meta.dir, rel), 'utf8')
+  expect(src).toContain('foo')
+}
+`
+    expect(
+      analyzeTestSource('test/unit/pkg-src.test.ts', rootRelativePackagesSrc),
+    ).toEqual({ inlineStaticGuard: false, readsRepoSrc: true })
+
+    const templateRootAndRel = `
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+const DESKTOP_ROOT = resolve(import.meta.dir, '..')
+const rel = 'src/main/index.ts'
+expect(readFileSync(\`\${DESKTOP_ROOT}/\${rel}\`, 'utf8')).toContain('main')
+`
+    expect(
+      analyzeTestSource('apps/desktop/test/tpl.test.ts', templateRootAndRel),
+    ).toEqual({ inlineStaticGuard: false, readsRepoSrc: true })
   })
 
-  test('does not false-positive on temp workspaces with src/ subdirs, reused variable names across tests, dynamic imports, or CLI spawning', () => {
+  test('does not false-positive on temp workspaces, fixture src/ folders, reused helper/var names across tests, dynamic imports, or CLI spawning', () => {
     const tempWorkspaceAndScope = `
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -200,19 +224,24 @@ test('pure path helper and CLI entry spawn', () => {
   const file = 'src/main/index.ts'
   const entry = join(import.meta.dir, '../../packages/vela/src/cli/main.ts')
   const res = spawnCli(entry)
+  const read = (p: string) => readFileSync(p, 'utf8')
   expect(file.endsWith('.ts')).toBe(true)
   expect(file.split('\\n').length).toBeLessThan(10)
-  expect(readFileSync(join(res.dir, 'packages/vela/src/foo.ts'), 'utf8')).toContain('ok')
+  expect(read(join(res.dir, 'packages/vela/src/foo.ts'))).toContain('ok')
 })
 
-test('reads temp fixtures containing src/main and src/cli directories', () => {
+test('reads temp fixtures, repo fixture src/ dirs, and redeclares non-fs helper with same name', () => {
   const tmpDir = mkdtempSync('/tmp/vela-tmp-')
   const file = join(tmpDir, 'src/main/index.ts')
   const entry = resolve(tmpDir, 'src/cli/main.ts')
+  const read = (p: string) => p.toUpperCase()
+  expect(read('src/main/index.ts')).toBe('SRC/MAIN/INDEX.TS')
   writeFileSync(file, 'export const a = 1')
   expect(readFileSync(file, 'utf8')).toContain('a = 1')
   expect(readFileSync(entry, 'utf8')).toContain('cli')
   expect(readFileSync(join(tmpDir, 'src', 'shared', 'util.ts'), 'utf8')).toBe('u')
+  expect(readFileSync(join(import.meta.dir, '../fixtures/sample/src/index.ts'), 'utf8')).toBe('f')
+  expect(readFileSync(join(import.meta.dir, 'fixtures', 'src', 'app.ts'), 'utf8')).toBe('f')
   expect(mod).toBeDefined()
 })
 `

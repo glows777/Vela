@@ -7,8 +7,7 @@
     "apps/desktop/test/i18n.test.ts",
     "test/unit/boundary.test.ts",
     "test/unit/frontend-contracts.test.ts",
-    "test/unit/session-format.test.ts",
-    "test/unit/update-models-layout.test.ts"
+    "test/unit/session-format.test.ts"
   ],
   "legacySliceNamedTests": [
     "apps/desktop/test/a5b-hold-park-live-hc.test.ts",
