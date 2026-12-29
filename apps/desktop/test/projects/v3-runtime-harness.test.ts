@@ -13,6 +13,7 @@ import { createBridgeServer } from '../../src/bridge/server.ts'
 import { HerdrNotificationController } from '../../src/main/herdr/notifications.ts'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { shouldPresentProjectHudAlert } from '../../src/main/projects/desktop-wiring.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import {
   ProjectRuntime,
@@ -611,20 +612,32 @@ describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
     ).toHaveLength(1)
 
     await runtime.setPresenceView(proj.slug, { view: 'channel' })
+    expect(runtime.isFocusedViewingChannel(proj.slug)).toBe(true)
     await callMcp(mcpUrl!, mainToken, 'tools/call', {
       name: 'post_message',
       arguments: {
         target: 'channel',
-        content: 'Suppressed while focused on channel.',
+        content:
+          'Still emitted for Mobile Bridge while Desktop HUD suppresses.',
         notify: true,
         last_message: true,
       },
     })
+    const notifsWhileFocused = events.filter(
+      (e) => e.type === 'project_notification',
+    )
+    expect(notifsWhileFocused).toHaveLength(2)
+    // Desktop HUD presenter suppresses locally when focused on channel, while runtime event still fires for Mobile Bridge iOS!
     expect(
-      events.filter((e) => e.type === 'project_notification'),
-    ).toHaveLength(1)
+      shouldPresentProjectHudAlert({
+        notification: notifsWhileFocused[1]!.notification,
+        notificationsDisabled: false,
+        isFocusedViewingChannel: (s) => runtime.isFocusedViewingChannel(s),
+      }),
+    ).toBe(false)
 
     windowFocused = false
+    expect(runtime.isFocusedViewingChannel(proj.slug)).toBe(false)
     await callMcp(mcpUrl!, mainToken, 'tools/call', {
       name: 'post_message',
       arguments: {
@@ -634,9 +647,17 @@ describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
         last_message: true,
       },
     })
+    const notifsUnfocused = events.filter(
+      (e) => e.type === 'project_notification',
+    )
+    expect(notifsUnfocused).toHaveLength(3)
     expect(
-      events.filter((e) => e.type === 'project_notification'),
-    ).toHaveLength(2)
+      shouldPresentProjectHudAlert({
+        notification: notifsUnfocused[2]!.notification,
+        notificationsDisabled: false,
+        isFocusedViewingChannel: (s) => runtime.isFocusedViewingChannel(s),
+      }),
+    ).toBe(true)
 
     const page = await runtime.listMessages(proj.slug, 'channel')
     expect(page.messages.length).toBe(5)

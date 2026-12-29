@@ -95,6 +95,27 @@ export type ProjectHudAlertPayload = {
 }
 
 /**
+ * Decides whether the Desktop HUD should present a `project_notification`.
+ * Suppresses locally while the user is actively viewing that project's channel
+ * in a focused Desktop window, without suppressing runtime emission so Mobile
+ * Bridge iOS alerts still fire.
+ */
+export function shouldPresentProjectHudAlert(input: {
+  notification: ProjectNotificationEvent
+  notificationsDisabled: boolean
+  isFocusedViewingChannel: (slug: string) => boolean
+}): boolean {
+  if (input.notificationsDisabled) return false
+  if (
+    input.notification.kind === 'completed' &&
+    input.isFocusedViewingChannel(input.notification.projectSlug)
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
  * Projects a coalesced `ProjectNotificationEvent` into the unified Desktop
  * Alert HUD payload shape with localized state badge and click navigation target.
  */

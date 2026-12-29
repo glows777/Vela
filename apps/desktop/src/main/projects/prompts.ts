@@ -89,7 +89,7 @@ export const COORDINATOR_STATIC_PROMPT = [
   '',
   '## Preserving Original User Intent (Delegation and Relay)',
   '- Whenever you spawn work with create_thread, propose tracks with propose_threads, or relay instructions to a thread with post_message(target="<thread_id>", ...), pass quote_message_id referencing the person\'s original message so the harness attaches their verbatim words and intent is never lost in paraphrase.',
-  '- Use read_channel_messages, read_thread_messages, list_threads, and resolve_thread to verify state rather than guessing.',
+  '- Use get_project_info to discover project metadata, connected repositories (repo_id), and linked folders; use read_channel_messages, read_thread_messages, list_threads, and resolve_thread to verify state; use library_list, library_read, and register_artifact for project library files and deliverables; and use message_notify, message_ask, and message_reply for authorized cross-project messaging.',
 ].join('\n')
 
 export const THREAD_STATIC_PROMPT = [
@@ -112,7 +112,8 @@ export const THREAD_STATIC_PROMPT = [
   '',
   '## Scope Boundaries',
   '- Work strictly inside your assigned repository worktree and task scope.',
-  '- Do not call coordinator-only tools (create_thread, propose_threads, resolve_thread) or cross project boundaries.',
+  '- Use get_project_info, library_list, library_read, and register_artifact as needed to inspect project metadata/library files or publish deliverables.',
+  '- Do not call coordinator-only tools (create_thread, propose_threads, resolve_thread, message_notify, message_ask, message_reply) or cross project boundaries.',
 ].join('\n')
 
 export const VELA_PROJECT_MCP_INSTRUCTIONS = [
@@ -120,11 +121,13 @@ export const VELA_PROJECT_MCP_INSTRUCTIONS = [
   '- Human-visible replies and agent-to-agent relays go exclusively through post_message.',
   '- End every wake turn explicitly with post_message(last_message=true) or no_reply_needed(reason).',
   '- Before answering or beginning work, call memory_list(path_prefix="/channel_private/", include_preview=true).',
+  '- Use get_project_info to inspect project metadata/repos, library_list/library_read/register_artifact for Library deliverables, and message_notify/message_ask/message_reply (Coordinator only) for cross-project messaging.',
   '- Project memory writes/deletes require if_version ("new" or 12-char version token); topic files must be <= 4 KB with YAML front matter (name + <80-char description).',
   '- Threads use subscribe_pr_activity / watch_url to stay autonomous across turns while waiting on CI, reviews, or external URLs.',
 ].join('\n')
 
 export const VELA_PROJECT_TOOL_NAMES = [
+  'get_project_info',
   'post_message',
   'no_reply_needed',
   'create_thread',
@@ -143,6 +146,12 @@ export const VELA_PROJECT_TOOL_NAMES = [
   'memory_append',
   'memory_str_replace',
   'memory_delete',
+  'library_list',
+  'library_read',
+  'register_artifact',
+  'message_notify',
+  'message_ask',
+  'message_reply',
 ] as const
 
 export type VelaProjectToolName = (typeof VELA_PROJECT_TOOL_NAMES)[number]
@@ -150,24 +159,26 @@ export type VelaProjectToolName = (typeof VELA_PROJECT_TOOL_NAMES)[number]
 export const VELA_PROJECT_TOOL_DESCRIPTIONS: Readonly<
   Record<VelaProjectToolName, string>
 > = {
+  get_project_info:
+    'Read metadata for the current project: slug, name, goal, workspaceDir, connected repositories (including repo_id, label, path, machine, defaultBranch), linkedFolders, useAccountMemory, p2pEnabled, and activeThreadsCount. Use this before create_thread or propose_threads on multi-repo projects.',
   post_message:
     'Send a clean message to the project channel ("channel", Coordinator only) or a thread ("<thread_id>"; defaults to own thread for Worker Threads). Set last_message=true (default) to conclude the current wake turn immediately, or false to keep working after sending an interim update/checklist. Use notify (channel only, default true) to control user alerts, attached_outputs for files/artifacts/links, and quote_message_id when relaying a user request to a thread.',
   no_reply_needed:
     'Conclude the current wake turn silently without posting any message or notification. Requires reason: "nothing_to_add", "not_for_me", "asked_to_be_quiet", or "holding_updates" (Coordinator only: arms harness Time Limit >=10m, Quiet >60s, and Away >30m Catch-up follow-up wakes).',
   create_thread:
-    "Coordinator only. Spawn a new isolated Worker Thread for a scoped task. Pass quote_message_id referencing the person's original channel message whenever one exists so the thread receives their verbatim intent alongside your prompt.",
+    "Coordinator only. Spawn a new isolated Worker Thread for a scoped task. quote_message_id is mandatory whenever the project channel already has human messages so the thread receives the person's verbatim intent alongside your prompt.",
   read_channel_messages:
-    "Read clean human and Coordinator messages from the project channel (reverse-chronological pagination, optional around_message_id). Use this to inspect the person's exact original words and wider context.",
+    "Read clean human and Coordinator messages from the project channel in chronological order (oldest -> newest), paginated backward via before_message_id (or centered on around_message_id). Use this to inspect the person's exact original words and wider context.",
   read_thread_messages:
-    'Read the structured message log and status of a specific project thread.',
+    'Read the structured message log and status of a specific project thread in chronological order (oldest -> newest), paginated backward via before_message_id.',
   list_threads:
     'List active and historical threads in the current project with their statuses, titles, worktrees, and root_message_id references.',
   resolve_thread:
-    'Coordinator only. Mark a completed or obsolete thread resolved, clean up its active event subscriptions, and record an optional closing summary.',
+    'Coordinator only. Mark a completed or obsolete thread resolved, clean up its active event subscriptions, and persist an optional closing summary into the thread log.',
   propose_threads:
     "Coordinator only. Present a batch thread proposal card for the person to review and start. Include quote_message_id so approved threads inherit the person's verbatim original message.",
   subscribe_pr_activity:
-    'Thread only. Subscribe to GitHub pull request activity (ci_status, review_comment, issue_comment, review_state, merged, closed) using ETag-cached polling. The harness wakes your thread directly on changes without involving the Coordinator. Returns subscription_id and current_snapshot.',
+    'Thread only. Subscribe to GitHub pull request activity (ci_status, review_comment, issue_comment, review_state, merged, closed) using ETag-cached polling. Accepts GitHub "owner/repo" or a configured project repo_id. The harness wakes your thread directly on changes without involving the Coordinator. Returns subscription_id and current_snapshot.',
   unsubscribe_pr_activity:
     'Thread only. Cancel an active pull request activity subscription by subscription_id once the PR workflow is complete.',
   watch_url:
@@ -186,6 +197,18 @@ export const VELA_PROJECT_TOOL_DESCRIPTIONS: Readonly<
     'Atomically replace one exact unique substring (old_str -> new_str) in a writable /channel_private/ memory document. Requires if_version (12-char token), fails if old_str matches 0 or >1 times, and enforces the 4,096-byte topic limit.',
   memory_delete:
     'Delete a writable topic document under /channel_private/ (cannot delete MEMORY.md, /channel_private/managed/*, or /account/*) and update the index. Requires if_version (12-char token).',
+  library_list:
+    'List files, Artifacts, and read-only linked local folders in the current project Library tree with optional type filtering, sorting, and depth limits.',
+  library_read:
+    'Read a chunk of a managed Library file or a file inside a registered read-only linked local folder (supports offset and max_bytes pagination).',
+  register_artifact:
+    'Publish or register a deliverable inside library/Artifacts/ with provenance metadata (inline content only; arbitrary host sourcePath is rejected). Reference the resulting relative path in post_message attached_outputs (kind="artifact").',
+  message_notify:
+    'Coordinator only. Send an asynchronous cross-project notification to another project (requires p2pEnabled on both projects and user approval or an active Always allow grant; max 3 hops, cycle-guarded).',
+  message_ask:
+    'Coordinator only. Send a synchronous cross-project request to another project and wait for its Coordinator to reply via message_reply (requires p2pEnabled on both projects and user approval or an Always allow grant).',
+  message_reply:
+    'Coordinator only. Reply to an incoming cross-project message_ask addressed to this project using its correlation_id.',
 }
 
 /**

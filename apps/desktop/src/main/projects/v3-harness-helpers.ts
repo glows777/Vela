@@ -8,17 +8,13 @@ import type { HerdrTerminal } from '../../shared/herdr.ts'
 import {
   PROJECT_THREAD_LABEL_KEY,
   type ProjectAttachedOutput,
+  type ProjectEngineTarget,
   type ProjectMessage,
   type ProjectNotificationEvent,
   type ProjectRecord,
   type ProjectSubscriptionSummary,
 } from '../../shared/projects.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
-import {
-  PRIVATE_FILE_MODE,
-  readFileNoFollow,
-  writeFileAtomic,
-} from './atomic-fs.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
 import type {
   ProjectEventWatcher,
@@ -30,10 +26,11 @@ import type {
   LaunchWorkerThreadInput,
   LaunchWorkerThreadResult,
 } from './launcher.ts'
-import {
-  type ProjectMcpRuntimePorts,
-  type ProjectMcpServerHandle,
-  startProjectMcpServer,
+import type { ProjectLibraryService } from './library-service.ts'
+import { resolveProjectPrRepo } from './mcp-resource-handlers.ts'
+import type {
+  ProjectMcpRuntimePorts,
+  ProjectMcpTurnCloseEvent,
 } from './mcp-server.ts'
 import { mutateProjectTurnState } from './mcp-tools.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
@@ -42,10 +39,10 @@ import type {
   ProposeThreadItemInput,
   ProposeThreadsOptions,
 } from './orchestrator.ts'
-import { physicalPath, resolveContainedPath } from './paths.ts'
+import type { ProjectP2PGateway } from './p2p-gateway.ts'
 import type { ProjectPresenceTracker } from './presence.ts'
 import type { ReconcileWakeEvent } from './reconciler.ts'
-import type { ProjectRpcAuthService } from './rpc-auth.ts'
+import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
 import type {
   ProjectRuntimeEvent,
   ProjectRuntimeHerdrHost,
@@ -60,7 +57,7 @@ import type {
   ProjectWakeTarget,
 } from './wake-scheduler.ts'
 
-async function openWakeTurnStateLocked(params: {
+export async function openWakeTurnStateLocked(params: {
   agentDir: string
   projectSlug: string
   sessionThreadId: string
@@ -104,10 +101,13 @@ export async function deliverProjectWakePacket(params: {
   herdr: ProjectRuntimeHerdrHost
   store: ProjectStore
   sleepPolicy: ProjectSleepPolicy
-  launchMainAuto: (slug: string) => Promise<LaunchMainResult>
+  launchMainAuto: (
+    slug: string,
+    engineOverride?: Partial<ProjectEngineTarget>,
+  ) => Promise<LaunchMainResult>
   onThreadWakeAttempt: (slug: string, threadId: string) => void
   now: () => number
-}): Promise<void> {
+}): Promise<{ terminalAddress: string }> {
   const { packet, herdr, store, sleepPolicy } = params
   if (!herdr.client.send) {
     throw new Error(
@@ -136,7 +136,10 @@ export async function deliverProjectWakePacket(params: {
       ? snap.terminals.find((t) => t.address === addr && t.state === 'live')
       : undefined
     if (!liveMain) {
-      const launched = await params.launchMainAuto(project.slug)
+      const override = packet.items.find(
+        (it) => it.engineOverride,
+      )?.engineOverride
+      const launched = await params.launchMainAuto(project.slug, override)
       targetAddress = launched.terminal.address
       sessionThreadId = launched.threadId
     } else {
@@ -167,7 +170,15 @@ export async function deliverProjectWakePacket(params: {
   let res: Awaited<ReturnType<typeof sendWithSettlingRetry>>
   try {
     res = await sendWithSettlingRetry({
-      send: (addr, text, opts) => herdr.client.send!(addr, text, opts),
+      send: async (addr, text, opts) => {
+        for (const item of packet.items) item.onBeforeSend?.(addr)
+        try {
+          return await herdr.client.send!(addr, text, opts)
+        } catch (err) {
+          for (const item of packet.items) item.onSendFailed?.()
+          throw err
+        }
+      },
       address: targetAddress,
       text: packet.text,
     })
@@ -180,6 +191,7 @@ export async function deliverProjectWakePacket(params: {
     throw res.error
   }
   sleepPolicy.touchActivity(targetAddress)
+  return { terminalAddress: targetAddress }
 }
 
 export function formatTerminalExitDetail(term: {
@@ -192,70 +204,10 @@ export function formatTerminalExitDetail(term: {
   return term.reason?.trim() || 'process exited'
 }
 
-const MCP_PORT_FILENAME = 'projects-mcp.port'
-
-async function readPersistedMcpPort(agentDir: string): Promise<number | null> {
-  const canonicalDir = physicalPath(agentDir)
-  const portFile = resolveContainedPath(canonicalDir, MCP_PORT_FILENAME)
-  const raw = await readFileNoFollow(portFile, {
-    rootBoundary: canonicalDir,
-    maxBytes: 64,
-  }).catch(() => null)
-  if (!raw) return null
-  const parsed = Number.parseInt(raw.trim(), 10)
-  return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535
-    ? parsed
-    : null
-}
-
-/**
- * Starts loopback `ProjectMcpServer`, rebinding the last persisted port under
- * `<agentDir>/projects-mcp.port` (`0600`) across Desktop restarts so surviving
- * `herdr-core` agents keep a working MCP endpoint without relaunching.
- */
-export async function startPersistedProjectMcpServer(params: {
-  agentDir: string
-  rpcAuth: ProjectRpcAuthService
-  ports: ProjectMcpRuntimePorts
-  explicitPort?: number
-  onError?: (cause: unknown) => void
-}): Promise<ProjectMcpServerHandle> {
-  const base = {
-    rpcAuth: params.rpcAuth,
-    ports: params.ports,
-    onError: params.onError,
-  }
-  if (params.explicitPort !== undefined) {
-    return await startProjectMcpServer({ ...base, port: params.explicitPort })
-  }
-  const savedPort = await readPersistedMcpPort(params.agentDir)
-  let srv: ProjectMcpServerHandle
-  if (savedPort !== null) {
-    try {
-      srv = await startProjectMcpServer({ ...base, port: savedPort })
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code !== 'EADDRINUSE' && code !== 'EACCES') throw error
-      srv = await startProjectMcpServer(base)
-    }
-  } else {
-    srv = await startProjectMcpServer(base)
-  }
-  if (srv.port !== savedPort) {
-    const canonicalDir = physicalPath(params.agentDir)
-    const portFile = resolveContainedPath(canonicalDir, MCP_PORT_FILENAME)
-    await writeFileAtomic(portFile, `${srv.port}\n`, {
-      rootBoundary: canonicalDir,
-      mode: PRIVATE_FILE_MODE,
-    }).catch(() => {})
-  }
-  return srv
-}
-
 /**
  * Forwards completion/error/disappeared reconcile wakes for remote SSH workers
- * (`machine !== null`, which do not mount local loopback MCP bundles) to the
- * Coordinator via `ProjectWakeScheduler`. Local threads use v3 MCP tool wakes.
+ * (`machine !== null`) to the Coordinator via `ProjectWakeScheduler` (catching
+ * errors/disappearances and non-MCP fallback completions).
  */
 export async function forwardRemoteReconcileWakes(params: {
   events: readonly ReconcileWakeEvent[]
@@ -282,7 +234,7 @@ export async function forwardRemoteReconcileWakes(params: {
       threadId: ev.threadId,
       threadTitle: ev.threadTitle,
       messageId: `remote_${ev.kind}_${params.idGenerator()}`,
-      content: `[Remote SSH thread "${ev.threadTitle}" on ${ev.machine} ${detail}. Inspect via read_thread or check the worktree.]`,
+      content: `[Remote SSH thread "${ev.threadTitle}" on ${ev.machine} ${detail}. Inspect via read_thread_messages or check the worktree.]`,
       timestamp: ev.observedAt,
     })
   }
@@ -530,6 +482,9 @@ export function buildV3McpRuntimePorts(ctx: {
   store: ProjectStore
   channelStore: ProjectChannelStore
   memoryService: ProjectMemoryService
+  libraryService?: ProjectLibraryService
+  getP2PGateway?: () => ProjectP2PGateway | undefined
+  machineExec?: ProjectRuntimeHerdrHost['client']['machineExec']
   eventWatcher: ProjectEventWatcher
   presence: ProjectPresenceTracker
   wakeScheduler: ProjectWakeScheduler
@@ -552,7 +507,11 @@ export function buildV3McpRuntimePorts(ctx: {
     quoteMessageId?: string
     quoted?: ProjectMessage | null
   }) => Promise<void>
-  isFocusedViewingChannel: (slug: string) => boolean
+  onRoutineMessagePosted?: (
+    claims: ProjectScopedTokenClaims,
+    message: ProjectMessage,
+  ) => void
+  onRoutineTurnClosed?: (event: ProjectMcpTurnCloseEvent) => void
   emitNotification: (
     project: ProjectRecord,
     input: {
@@ -567,8 +526,19 @@ export function buildV3McpRuntimePorts(ctx: {
     store: ctx.store,
     channelStore: ctx.channelStore,
     memoryService: ctx.memoryService,
+    ...(ctx.libraryService ? { libraryService: ctx.libraryService } : {}),
+    get p2pGateway() {
+      return ctx.getP2PGateway?.()
+    },
     eventWatcher: ctx.eventWatcher,
     now: ctx.now,
+    resolvePrRepo: (projectSlug, repoOrId) =>
+      resolveProjectPrRepo({
+        store: ctx.store,
+        projectSlug,
+        repoOrId,
+        machineExec: ctx.machineExec,
+      }),
     resolveTurnStateFile: (claims) => {
       const loc = projectTurnStateLocation(
         ctx.store.root.agentDir,
@@ -646,8 +616,32 @@ export function buildV3McpRuntimePorts(ctx: {
           quoteMessageId: input.quoteMessageId,
         },
       ),
-    resolveThread: async (input) =>
-      await ctx.resolveThread(input.projectSlug, input.threadId),
+    resolveThread: async (input) => {
+      const resolved = await ctx.resolveThread(
+        input.projectSlug,
+        input.threadId,
+      )
+      const summary = input.summary?.trim()
+      if (summary) {
+        const msg = await ctx.channelStore.appendMessage(input.projectSlug, {
+          target: input.threadId,
+          author: {
+            kind: 'coordinator',
+            ...(input.resolvedByThreadId
+              ? { threadId: input.resolvedByThreadId }
+              : {}),
+          },
+          content: `[Resolved] ${summary}`,
+        })
+        ctx.emit({
+          type: 'project_message_appended',
+          projectSlug: input.projectSlug,
+          target: input.threadId,
+          message: msg,
+        })
+      }
+      return resolved
+    },
     onMessagePosted: async ({ claims, message, lastMessage }) => {
       ctx.emit({
         type: 'project_message_appended',
@@ -655,6 +649,7 @@ export function buildV3McpRuntimePorts(ctx: {
         target: message.target,
         message,
       })
+      ctx.onRoutineMessagePosted?.(claims, message)
       ctx.presence.recordNonHumanMessage(claims.projectSlug, {
         target: message.target,
         messageId: message.id,
@@ -674,10 +669,10 @@ export function buildV3McpRuntimePorts(ctx: {
             },
           )
         }
-        if (
-          message.notify !== false &&
-          !ctx.isFocusedViewingChannel(claims.projectSlug)
-        ) {
+        // Always emit `project_notification` when `notify !== false` so Mobile
+        // Bridge iOS receives alerts even if Mac Desktop is focused on the channel;
+        // Desktop HUD presentation suppresses locally in `projects/ipc.ts`.
+        if (message.notify !== false) {
           const project = await ctx.store.getProject(claims.projectSlug)
           if (project) {
             ctx.emitNotification(project, {
@@ -722,6 +717,7 @@ export function buildV3McpRuntimePorts(ctx: {
       })
     },
     onTurnClosed: async (event) => {
+      ctx.onRoutineTurnClosed?.(event)
       const target: ProjectWakeTarget =
         event.role === 'main'
           ? { role: 'coordinator' }

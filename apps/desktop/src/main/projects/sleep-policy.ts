@@ -234,6 +234,7 @@ export class ProjectSleepPolicy {
       agentDir: this.store.root.agentDir,
       projectsSockFile: this.store.root.projectsSockFile,
       mcpSessionProvider: this.mcpSessionProvider,
+      machineExec: this.herdrClient.machineExec?.bind(this.herdrClient),
       injectHostContext: this.opts.getDefaultInjectHostContext?.(),
       home: this.opts.launchOptions?.home,
       env: this.opts.launchOptions?.env,

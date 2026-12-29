@@ -18,8 +18,10 @@ export type ProjectUserPresenceState =
 
 export type ProjectWakeReason =
   | 'user_message'
+  | 'p2p_message'
   | 'thread_message'
   | 'relay'
+  | 'routine'
   | 'event'
   | 'time_limit_wake'
   | 'quiet_wake'
@@ -134,6 +136,20 @@ export function formatElapsedDuration(elapsedMs: number): string {
   return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`
 }
 
+/** Formats a deterministic ASCII local readable timestamp with UTC offset and IANA timezone. */
+function formatLocalReadableTime(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const offsetMin = -d.getTimezoneOffset()
+  const sign = offsetMin >= 0 ? '+' : '-'
+  const absMin = Math.abs(offsetMin)
+  const tzH = pad(Math.floor(absMin / 60))
+  const tzM = pad(absMin % 60)
+  const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const localStamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  return `${localStamp} UTC${sign}${tzH}:${tzM}${tzName ? ` (${tzName})` : ''}`
+}
+
 /** Formats the dynamic per-Wake context fact header (travels per Wake, never in system prompt). */
 export function formatWakeContextHeader(
   snapshot: ProjectPresenceSnapshot,
@@ -167,7 +183,7 @@ export function formatWakeContextHeader(
 
   const lines = [
     '[Wake Context — applies to this wake turn only]',
-    `current_time: ${new Date(now).toISOString()}`,
+    `current_time: ${new Date(now).toISOString()} (local: ${formatLocalReadableTime(now)})`,
     `wake_reason: ${wakeReason}`,
     `user_presence: ${presence}`,
     `last_user_message_in_channel: ${lastCh}`,

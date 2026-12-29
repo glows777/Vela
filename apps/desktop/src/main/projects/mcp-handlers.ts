@@ -6,6 +6,12 @@
 import type { ProjectMessage } from '../../shared/projects.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
 import type { ProjectEventWatcher } from './event-watcher.ts'
+import type { ProjectLibraryService } from './library-service.ts'
+import {
+  handleLibraryToolCall,
+  handleP2PMcpToolCall,
+  handleProjectInfoToolCall,
+} from './mcp-resource-handlers.ts'
 import {
   isVelaProjectToolName,
   type McpCreateThreadRequest,
@@ -14,7 +20,6 @@ import {
   type McpToolCallResult,
   mutateProjectTurnState,
   type ProjectMcpTurnCloseEvent,
-  type ProjectSessionTurnState,
   parseMcpToolArgs,
   readProjectTurnState,
   resolveSubscribePrRepo,
@@ -25,6 +30,7 @@ import {
   MemoryVersionConflictError,
   type ProjectMemoryService,
 } from './memory-service.ts'
+import type { ProjectP2PGateway } from './p2p-gateway.ts'
 import type { VelaProjectToolName } from './prompts.ts'
 import { ProjectRpcAuthError } from './rpc-auth.ts'
 import { authorizeProjectMcpToolCall } from './rpc-auth-acl.ts'
@@ -33,7 +39,6 @@ import type { ProjectStore } from './store.ts'
 
 export {
   type ProjectMcpTurnCloseEvent,
-  type ProjectSessionTurnState,
   readProjectTurnState,
   writeProjectTurnState,
 }
@@ -42,6 +47,8 @@ export type ProjectMcpRuntimePorts = {
   store: ProjectStore
   channelStore: ProjectChannelStore
   memoryService: ProjectMemoryService
+  libraryService?: ProjectLibraryService
+  p2pGateway?: ProjectP2PGateway
   eventWatcher?: ProjectEventWatcher
   resolveTurnStateFile?: (claims: ProjectScopedTokenClaims) => {
     filePath: string
@@ -329,6 +336,14 @@ async function handleCoordinatorLifecycleToolCall(
   const slug = claims.projectSlug
   if (toolName === 'create_thread') {
     const args = parseMcpToolArgs('create_thread', rawArgs)
+    if (!args.quote_message_id) {
+      const metrics = await ports.channelStore.getPresenceMetrics(slug)
+      if (metrics.lastHumanChannelMessageId) {
+        throw new Error(
+          `quote_message_id is required on create_thread when the channel already contains human messages (latest human channel message: "${metrics.lastHumanChannelMessageId}"). Pass quote_message_id referencing the user's message so verbatim intent is preserved.`,
+        )
+      }
+    }
     await assertQuotedMessageExists(ports, slug, args.quote_message_id)
     if (!ports.createThread) {
       throw new Error(
@@ -385,10 +400,12 @@ async function handleCoordinatorLifecycleToolCall(
       `Thread resolution handler is not wired for project "${slug}".`,
     )
   }
+  const summary = args.summary?.trim() || undefined
   const resolved = await ports.resolveThread({
     projectSlug: slug,
     threadId: args.thread_id,
-    summary: args.summary,
+    resolvedByThreadId: claims.threadId,
+    ...(summary ? { summary } : {}),
   })
   const clearedSubscriptions = ports.eventWatcher
     ? await ports.eventWatcher.clearThreadSubscriptions(slug, args.thread_id)
@@ -396,6 +413,7 @@ async function handleCoordinatorLifecycleToolCall(
   return okResult({
     ok: true,
     thread: resolved,
+    ...(summary ? { summary } : {}),
     cleared_subscriptions: clearedSubscriptions,
   })
 }
@@ -597,6 +615,8 @@ export async function executeProjectMcpToolCall(params: {
 
   const name: VelaProjectToolName = toolName
   switch (name) {
+    case 'get_project_info':
+      return await handleProjectInfoToolCall(ports, claims, rawArgs)
     case 'post_message':
     case 'no_reply_needed':
     case 'read_channel_messages':
@@ -629,5 +649,13 @@ export async function executeProjectMcpToolCall(params: {
     case 'memory_str_replace':
     case 'memory_delete':
       return await handleMemoryToolCall(ports, claims, name, rawArgs)
+    case 'library_list':
+    case 'library_read':
+    case 'register_artifact':
+      return await handleLibraryToolCall(ports, claims, name, rawArgs)
+    case 'message_notify':
+    case 'message_ask':
+    case 'message_reply':
+      return await handleP2PMcpToolCall(ports, claims, name, rawArgs)
   }
 }

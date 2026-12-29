@@ -3,7 +3,51 @@
  * templates materialized inside `0700` per-session project bundles.
  */
 
-import { UNCLOSED_TURN_REMINDER_TEXT } from './prompts.ts'
+import type { ProjectRole } from '../../shared/projects.ts'
+import { VELA_DESKTOP_HOST_CONTEXT } from '../herdr/host-context.ts'
+import {
+  buildProjectRoleStaticPrompt,
+  UNCLOSED_TURN_REMINDER_TEXT,
+} from './prompts.ts'
+
+export const SAFE_PROJECT_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in URLs/tokens
+export const PROJECT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+
+export function assertSafeProjectSessionId(
+  raw: string,
+  label = 'project sessionId',
+): string {
+  const trimmed = raw.trim()
+  if (
+    !SAFE_PROJECT_SESSION_ID_RE.test(trimmed) ||
+    trimmed === '.' ||
+    trimmed === '..'
+  ) {
+    throw new Error(`Invalid ${label} "${raw}".`)
+  }
+  return trimmed
+}
+
+export function assertSafeProjectSecretOrUrl(
+  raw: string,
+  label: string,
+): string {
+  const trimmed = raw.trim()
+  if (!trimmed || PROJECT_CONTROL_CHARS_RE.test(trimmed)) {
+    throw new Error(`Invalid ${label}: expected non-empty printable value.`)
+  }
+  return trimmed
+}
+
+export function buildProjectStaticRolePrompt(
+  role: ProjectRole,
+  injectHostContext: boolean,
+): string {
+  const promptRole = role === 'main' ? 'coordinator' : 'thread'
+  const base = buildProjectRoleStaticPrompt(promptRole)
+  return injectHostContext ? `${VELA_DESKTOP_HOST_CONTEXT}\n\n${base}` : base
+}
 
 export function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
@@ -69,8 +113,11 @@ printf '{}\\n'
 `
 }
 
-export function buildAgySessionStartScript(payloadFile: string): string {
-  const qPayload = shellSingleQuote(payloadFile)
+export function buildAgySessionStartScript(payloadFile?: string): string {
+  const payloadLookup = payloadFile
+    ? `payload=${shellSingleQuote(payloadFile)}`
+    : `script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+payload="$script_dir/../session-start-payload.json"`
   return `#!/bin/sh
 # managed-by: vela-project-session
 if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
@@ -95,8 +142,9 @@ if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
       ;;
   esac
 fi
-if [ -n "\${VELA_PROJECT_ROLE:-}" ] && [ -f ${qPayload} ]; then
-  cat ${qPayload}
+${payloadLookup}
+if [ -n "\${VELA_PROJECT_ROLE:-}" ] && [ -f "$payload" ]; then
+  cat "$payload"
   printf '\\n'
   exit 0
 fi

@@ -1,13 +1,13 @@
 /**
  * Standard 5-field Cron scheduler, GitHub Webhook trigger matcher, and
- * `(no output)` silent-sentinel gate for Vela Projects v2 Routines.
+ * quiet-completion (`no_reply_needed` / empty / `(no output)`) gate for
+ * Vela Projects v3 Routines.
  *
  * - Pure JS 5-field cron (`minute hour day-of-month month day-of-week`) with
  *   optional IANA timezone support and minute-slot deduplication.
  * - `unref()`ed scheduler timer with clean `dispose()` (`leaks=0`).
- * - Recognizes `(no output)` / empty-sentinel routine responses, marks run
- *   records `silent: true`, and suppresses BOTH Main wakeups and user
- *   notifications.
+ * - Recognizes empty `no_reply_needed` completions and legacy `(no output)`
+ *   sentinels, marks run records `silent: true`, and suppresses notifications.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -44,6 +44,18 @@ type ProjectRoutineExecutionOutput = {
   output?: string | null
   threadId?: string
   terminalAddress?: string
+  alreadyPostedToChannel?: boolean
+}
+
+type FinalizeRoutineRunInput = {
+  triggerKind: 'cron' | 'webhook' | 'manual'
+  startedAt?: number
+  finishedAt?: number
+  output?: string | null
+  error?: string
+  threadId?: string
+  terminalAddress?: string
+  alreadyPostedToChannel?: boolean
 }
 
 export type ProjectRoutineExecutor = (
@@ -389,15 +401,7 @@ export class ProjectRoutinesService {
   async recordRoutineOutput(
     slug: string,
     routineId: string,
-    input: {
-      triggerKind: 'cron' | 'webhook' | 'manual'
-      startedAt?: number
-      finishedAt?: number
-      output?: string | null
-      error?: string
-      threadId?: string
-      terminalAddress?: string
-    },
+    input: FinalizeRoutineRunInput,
   ): Promise<ProjectRoutineRunRecord> {
     const { project, routine } = await this.requireProjectRoutine(
       slug,
@@ -409,15 +413,7 @@ export class ProjectRoutinesService {
   private async finalizeRoutineRun(
     project: ProjectRecord,
     routine: ProjectRoutine,
-    input: {
-      triggerKind: 'cron' | 'webhook' | 'manual'
-      startedAt?: number
-      finishedAt?: number
-      output?: string | null
-      error?: string
-      threadId?: string
-      terminalAddress?: string
-    },
+    input: FinalizeRoutineRunInput,
   ): Promise<ProjectRoutineRunRecord> {
     const finishedAt = input.finishedAt ?? this.now()
     const startedAt = input.startedAt ?? finishedAt
@@ -490,7 +486,11 @@ export class ProjectRoutinesService {
     }
 
     this.onRunRecorded?.(record)
-    if (!record.silent && this.onNonSilentRun) {
+    if (
+      !record.silent &&
+      !(record.status === 'ok' && input.alreadyPostedToChannel === true) &&
+      this.onNonSilentRun
+    ) {
       await this.onNonSilentRun(project, updatedRoutine ?? routine, record)
     }
     return record
@@ -534,6 +534,9 @@ export class ProjectRoutinesService {
           output: normalized.output,
           threadId: normalized.threadId,
           terminalAddress: normalized.terminalAddress,
+          ...(normalized.alreadyPostedToChannel !== undefined
+            ? { alreadyPostedToChannel: normalized.alreadyPostedToChannel }
+            : {}),
         })
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause)

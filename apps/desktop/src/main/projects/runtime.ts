@@ -1,11 +1,9 @@
 /**
- * Electron-free `ProjectRuntime` facade for Vela Projects v2.
- *
- * Composes `ProjectStore`, `ProjectMemoryService`, `ProjectLibraryService`,
- * `GitWorktreeService`, single-controller PID lock, `ProjectLauncher`,
- * H2 `session-identity.ts` reconciler, passive Todo projector, `ProjectOrchestrator`,
- * `ProjectHandoffService`, `ProjectRoutinesService`, `ProjectNotificationCoalescer`,
- * and `ProjectSleepPolicy`.
+ * Electron-free `ProjectRuntime` facade for Vela Projects v3.
+ * Composes `ProjectStore`, OCC `ProjectMemoryService`, `ProjectLibraryService`,
+ * `GitWorktreeService`, PID lock, `ProjectLauncher`, `ProjectOrchestrator`,
+ * `ProjectHandoffService`, `ProjectV3Harness` (MCP/ChannelStore/WakeScheduler/EventWatcher),
+ * `ProjectRoutinesService`, `ProjectP2PGateway`, and `ProjectSleepPolicy`.
  */
 
 import type { HerdrConnectionState, HerdrSnapshot } from '../../shared/herdr.ts'
@@ -164,7 +162,7 @@ export class ProjectRuntime {
       isDisposed: () => this.disposed,
       now: this.now,
       persistedSessionLabels: this.persistedSessionLabels,
-      launchMain: (slug) => this.launchMain(slug),
+      launchMain: (slug, opts) => this.launchMain(slug, opts),
       spawnThread: (slug, input) => this.launchWorkerThread(slug, input),
       proposeThreads: (slug, proposals, opts) =>
         this.proposeThreads(slug, proposals, opts),
@@ -652,6 +650,10 @@ export class ProjectRuntime {
     this.usable(() => this.v3.listSubscriptions(slug, threadId))
   setPresenceView: ProjectV3Harness['setPresenceView'] = (slug, input) =>
     this.usable(() => this.v3.setPresenceView(slug, input))
+  isFocusedViewingChannel = (slug: string): boolean =>
+    this.v3.isFocusedViewingChannel(slug)
+  dispatchRoutineWake: ProjectV3Harness['dispatchRoutineWake'] = (params) =>
+    this.usable(() => this.v3.dispatchRoutineWake(params))
   syncActiveWork = (slug: string) =>
     this.usable(() => this.handoff.syncActiveWork(slug))
   handleGitHubWebhook = (event: ProjectGitHubWebhookEvent) =>

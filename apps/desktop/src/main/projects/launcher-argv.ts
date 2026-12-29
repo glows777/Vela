@@ -21,6 +21,10 @@ import {
 import { validateHerdrAddress } from '../herdr/open-herdr.ts'
 import { type ProjectLayout, physicalPath } from './paths.ts'
 import {
+  materializeRemoteProjectSessionBundle,
+  type ProjectRemoteMachineExec,
+} from './remote-session-bundle.ts'
+import {
   attachProjectSessionBundleToArgv,
   buildProjectSessionBundleCliFlags,
   disposeProjectSessionBundle,
@@ -123,6 +127,7 @@ export async function prepareProjectSessionLaunch(input: {
     | null
   explicitMcpSession?: ProjectMcpSessionCredentials | null
   mcpSessionProvider?: ProjectMcpSessionProvider | null
+  machineExec?: ProjectRemoteMachineExec | null
   now?: () => number
 }): Promise<{
   argv: string[]
@@ -132,37 +137,51 @@ export async function prepareProjectSessionLaunch(input: {
 }> {
   let sessionBundle: MaterializedProjectSessionBundle | null = null
   let mcpToken: string | null = null
-  if (input.machine === null) {
-    const creds =
-      input.explicitMcpSession !== undefined
-        ? input.explicitMcpSession
-        : input.mcpSessionProvider
-          ? await input.mcpSessionProvider({
-              project: input.project,
-              threadId: input.threadId,
-              role: input.role,
-              engine: input.target.engine,
-              machine: null,
-            })
-          : null
-    if (creds) {
-      const sessionId =
-        creds.sessionId?.trim() ||
-        projectSessionIdFor(input.project.slug, input.threadId)
-      sessionBundle = await materializeProjectSessionBundle({
-        agentDir: input.agentDir,
-        sessionId,
-        engine: input.target.engine,
-        role: input.role,
-        projectSlug: input.project.slug,
-        threadId: input.threadId,
-        mcpUrl: creds.url,
-        token: creds.token,
-        injectHostContext: input.injectHostContext,
-        home: input.home,
-        env: input.env,
-        now: input.now,
-      })
+  const creds =
+    input.explicitMcpSession !== undefined
+      ? input.explicitMcpSession
+      : input.mcpSessionProvider
+        ? await input.mcpSessionProvider({
+            project: input.project,
+            threadId: input.threadId,
+            role: input.role,
+            engine: input.target.engine,
+            machine: input.machine,
+          })
+        : null
+  if (creds) {
+    const sessionId =
+      creds.sessionId?.trim() ||
+      projectSessionIdFor(input.project.slug, input.threadId)
+    sessionBundle =
+      input.machine === null
+        ? await materializeProjectSessionBundle({
+            agentDir: input.agentDir,
+            sessionId,
+            engine: input.target.engine,
+            role: input.role,
+            projectSlug: input.project.slug,
+            threadId: input.threadId,
+            mcpUrl: creds.url,
+            token: creds.token,
+            injectHostContext: input.injectHostContext,
+            home: input.home,
+            env: input.env,
+            now: input.now,
+          })
+        : await materializeRemoteProjectSessionBundle({
+            machine: input.machine,
+            sessionId,
+            engine: input.target.engine,
+            role: input.role,
+            projectSlug: input.project.slug,
+            threadId: input.threadId,
+            mcpUrl: creds.url,
+            token: creds.token,
+            injectHostContext: input.injectHostContext,
+            machineExec: input.machineExec,
+          })
+    if (sessionBundle) {
       mcpToken = creds.token
     }
   }
@@ -174,7 +193,7 @@ export async function prepareProjectSessionLaunch(input: {
       bypassPermissions: input.bypassPermissions,
       sessionBundle,
     })
-    // When a local sessionBundle supplies MCP auth, never invoke remoteApiProvider
+    // When a v3 sessionBundle supplies MCP auth, never invoke remoteApiProvider
     // (avoids minting an orphaned token) and strip any explicit token from non-Codex env.
     const remoteApi = sessionBundle
       ? (input.explicitRemoteApi ?? null)
@@ -208,7 +227,7 @@ export async function prepareProjectSessionLaunch(input: {
       sessionBundle,
     }
   } catch (error) {
-    if (sessionBundle) {
+    if (sessionBundle && !sessionBundle.remote) {
       await disposeProjectSessionBundle(
         input.agentDir,
         sessionBundle.sessionId,
@@ -624,7 +643,7 @@ export function buildWorktreeBranchSuggestion(
   return `vela/${projectSlug}/${seg}-${suffix}`
 }
 
-/** Builds per-wake environment variables (refreshing local v3 session bundle when wired). */
+/** Builds per-wake environment variables (refreshing local or remote v3 session bundle when wired). */
 export async function buildProjectWakeEnv(input: {
   project: ProjectRecord
   threadId: string
@@ -634,6 +653,7 @@ export async function buildProjectWakeEnv(input: {
   agentDir?: string
   projectsSockFile: string
   mcpSessionProvider?: ProjectMcpSessionProvider | null
+  machineExec?: ProjectRemoteMachineExec | null
   injectHostContext?: boolean
   home?: string
   env?: Record<string, string | undefined>
@@ -652,48 +672,74 @@ export async function buildProjectWakeEnv(input: {
   now?: () => number
 }): Promise<Record<string, string>> {
   const { project, threadId, role, projectsSockFile } = input
+  const machine = input.machine ?? null
   const engine =
     input.engine ??
     (role === 'main'
       ? project.engineDefaults.coordinator.engine
       : project.engineDefaults.defaultThread.engine)
-  if (
-    (input.machine ?? null) === null &&
-    input.agentDir &&
-    input.mcpSessionProvider
-  ) {
+  if (input.mcpSessionProvider && (machine !== null || input.agentDir)) {
     const creds = await input.mcpSessionProvider({
       project,
       threadId,
       role,
       engine,
-      machine: null,
+      machine,
     })
     if (creds) {
       input.onTokenMinted?.(creds.token)
-      const { bundle, codexToken } = await refreshProjectWakeSessionBundle({
-        agentDir: input.agentDir,
-        projectSlug: project.slug,
-        threadId,
-        role,
-        engine,
-        mcpUrl: creds.url,
-        token: creds.token,
-        sessionId: creds.sessionId,
-        injectHostContext: input.injectHostContext,
-        home: input.home,
-        env: input.env,
-        now: input.now,
-      })
-      input.onBundleReady?.(bundle)
-      return buildProjectEnv({
-        project,
-        threadId,
-        role,
-        projectsSockFile,
-        remoteApi: codexToken ? { token: codexToken } : null,
-        isV3Session: true,
-      })
+      if (machine === null && input.agentDir) {
+        const { bundle, codexToken } = await refreshProjectWakeSessionBundle({
+          agentDir: input.agentDir,
+          projectSlug: project.slug,
+          threadId,
+          role,
+          engine,
+          mcpUrl: creds.url,
+          token: creds.token,
+          sessionId: creds.sessionId,
+          injectHostContext: input.injectHostContext,
+          home: input.home,
+          env: input.env,
+          now: input.now,
+        })
+        input.onBundleReady?.(bundle)
+        return buildProjectEnv({
+          project,
+          threadId,
+          role,
+          projectsSockFile,
+          remoteApi: codexToken ? { token: codexToken } : null,
+          isV3Session: true,
+        })
+      }
+      if (machine !== null) {
+        const sessionId =
+          creds.sessionId?.trim() || projectSessionIdFor(project.slug, threadId)
+        const bundle = await materializeRemoteProjectSessionBundle({
+          machine,
+          sessionId,
+          engine,
+          role,
+          projectSlug: project.slug,
+          threadId,
+          mcpUrl: creds.url,
+          token: creds.token,
+          injectHostContext: input.injectHostContext,
+          machineExec: input.machineExec,
+        })
+        if (bundle) {
+          input.onBundleReady?.(bundle)
+          return buildProjectEnv({
+            project,
+            threadId,
+            role,
+            projectsSockFile,
+            remoteApi: engine === 'codex' ? { token: creds.token } : null,
+            isV3Session: true,
+          })
+        }
+      }
     }
   }
   const remoteApi = input.remoteApiProvider
@@ -701,7 +747,7 @@ export async function buildProjectWakeEnv(input: {
         project,
         threadId,
         role,
-        machine: input.machine ?? null,
+        machine,
       })
     : null
   if (remoteApi?.token) input.onTokenMinted?.(remoteApi.token)

@@ -1,11 +1,13 @@
 /**
- * Desktop Routine Executor for Vela Projects v2 (`ProjectRuntime`):
- * - Dispatches routines to an isolated worker thread (when repos exist) or
- *   the project's live Main Coordinator (launching Main if missing/dead).
- * - Awaits actual turn/thread completion via Herdr snapshot transitions
- *   instead of returning on launch, extracts the final assistant reply so
- *   `(no output)` stays genuinely silent, surfaces execution failures loudly,
- *   and aborts cleanly with zero leaked timers/listeners on `dispose()`.
+ * Desktop Routine Executor for Vela Projects v3 (`ProjectRuntime`):
+ * - Dispatches routines through `ProjectV3Harness.dispatchRoutineWake`
+ *   (`ProjectWakeScheduler` single-flight queue + `turn-state.json`) to an
+ *   isolated worker thread (when repos exist) or Main Coordinator.
+ * - Instructs v3 agents to report non-empty findings via `post_message` or
+ *   conclude silently via `no_reply_needed({ reason: "nothing_to_add" })`,
+ *   reading outcomes from `ChannelStore` messages (zero raw-transcript scraping
+ *   required on 0-trailing-text engines), while preserving fallback completion
+ *   detection, loud error surfacing, and leak-free `dispose()` cancellation.
  *
  * Strictly Electron-free so Node/unit tests exercise the real execution loop.
  */
@@ -37,7 +39,12 @@ function resolveProjectRoutineTarget(
 
 function buildDesktopRoutinePrompt(
   ctx: Parameters<ProjectRoutineExecutor>[0],
+  target: ProjectRoutineTarget,
 ): string {
+  const reportRule =
+    target === 'main'
+      ? 'If anything requires attention or reporting, post your findings with post_message(target="channel", ...). If nothing requires action or reporting, conclude silently with no_reply_needed({ reason: "nothing_to_add" }).'
+      : 'If anything requires attention or reporting, report your findings with post_message(...). If nothing requires action or reporting, conclude silently with no_reply_needed({ reason: "nothing_to_add" }).'
   const parts = [
     `[Routine: ${ctx.routine.name} (${ctx.triggerKind})]`,
     ctx.routine.prompt,
@@ -46,7 +53,7 @@ function buildDesktopRoutinePrompt(
           `Webhook event: ${ctx.webhookEvent.event}${ctx.webhookEvent.action ? `.${ctx.webhookEvent.action}` : ''}${ctx.webhookEvent.repo ? ` on ${ctx.webhookEvent.repo}` : ''}`,
         ]
       : []),
-    'If nothing requires action or reporting, reply with exactly: (no output)',
+    reportRule,
   ]
   return parts.join('\n')
 }
@@ -94,29 +101,46 @@ function formatFinishedTerminalError(
   return new Error(`Routine "${routineName}" failed (${detail})${reasonSuffix}`)
 }
 
-function waitForRoutineTerminalCompletion(options: {
+function waitForRoutineCompletion(options: {
   herdrRuntime: HerdrRuntime
-  terminalAddress: string
+  getTerminalAddress: () => string | undefined
+  isWakeDispatched: () => boolean
   routineName: string
   reusedMain: boolean
   initialTerminal?: HerdrTerminal
-  baselineTurn: number
-  baselineStatusMs: number | null
+  getBaselineTurn: () => number
+  getBaselineStatusMs: () => number | null
   timeoutMs: number
   isDisposed: () => boolean
   activeAborts: Set<() => void>
-}): Promise<HerdrTerminal> {
+  mcpOutcomePromise: Promise<{
+    output: string
+    alreadyPostedToChannel: boolean
+    viaMcp: boolean
+    terminalAddress?: string
+  }>
+}): Promise<
+  | {
+      kind: 'mcp'
+      output: string
+      alreadyPostedToChannel: boolean
+      terminalAddress?: string
+    }
+  | { kind: 'terminal'; terminal: HerdrTerminal }
+> {
   const {
     herdrRuntime,
-    terminalAddress,
+    getTerminalAddress,
+    isWakeDispatched,
     routineName,
     reusedMain,
     initialTerminal,
-    baselineTurn,
-    baselineStatusMs,
+    getBaselineTurn,
+    getBaselineStatusMs,
     timeoutMs,
     isDisposed,
     activeAborts,
+    mcpOutcomePromise,
   } = options
 
   if (!reusedMain && initialTerminal && initialTerminal.state !== 'live') {
@@ -125,17 +149,27 @@ function waitForRoutineTerminalCompletion(options: {
         formatFinishedTerminalError(routineName, initialTerminal),
       )
     }
-    return Promise.resolve(initialTerminal)
+    return Promise.resolve({ kind: 'terminal', terminal: initialTerminal })
   }
 
-  return new Promise<HerdrTerminal>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     let settled = false
     let sawTerminal = reusedMain
     let sawActive = false
     let unsubscribe: (() => void) | null = null
     let timer: ReturnType<typeof setTimeout> | null = null
 
-    const finish = (outcome: { terminal?: HerdrTerminal; error?: Error }) => {
+    const finish = (outcome: {
+      value?:
+        | {
+            kind: 'mcp'
+            output: string
+            alreadyPostedToChannel: boolean
+            terminalAddress?: string
+          }
+        | { kind: 'terminal'; terminal: HerdrTerminal }
+      error?: Error
+    }) => {
       if (settled) return
       settled = true
       if (timer) {
@@ -146,7 +180,7 @@ function waitForRoutineTerminalCompletion(options: {
       unsubscribe = null
       activeAborts.delete(abort)
       if (outcome.error) reject(outcome.error)
-      else resolve(outcome.terminal!)
+      else resolve(outcome.value!)
     }
 
     const abort = () => {
@@ -174,6 +208,26 @@ function waitForRoutineTerminalCompletion(options: {
       timer.unref?.()
     }
 
+    void mcpOutcomePromise.then(
+      (res) => {
+        finish({
+          value: {
+            kind: 'mcp',
+            output: res.output,
+            alreadyPostedToChannel: res.alreadyPostedToChannel,
+            ...(res.terminalAddress
+              ? { terminalAddress: res.terminalAddress }
+              : {}),
+          },
+        })
+      },
+      (err: unknown) => {
+        finish({
+          error: err instanceof Error ? err : new Error(String(err)),
+        })
+      },
+    )
+
     const evaluate = (snap: HerdrSnapshot) => {
       if (settled) return
       if (isDisposed()) {
@@ -181,6 +235,11 @@ function waitForRoutineTerminalCompletion(options: {
         return
       }
       if (snap.connection !== 'connected') return
+      // When a routine wake is queued behind an in-flight Coordinator turn, do not
+      // inspect terminal completion transitions until our wake is actually dispatched.
+      if (reusedMain && !isWakeDispatched()) return
+      const terminalAddress = getTerminalAddress()
+      if (!terminalAddress) return
       const term = snap.terminals.find((t) => t.address === terminalAddress)
       if (!term) {
         if (!sawTerminal) return
@@ -193,9 +252,9 @@ function waitForRoutineTerminalCompletion(options: {
       }
       sawTerminal = true
 
-      const turnAdvanced = term.turn > baselineTurn
+      const turnAdvanced = term.turn > getBaselineTurn()
       const statusAdvanced =
-        term.status_ms !== null && term.status_ms !== baselineStatusMs
+        term.status_ms !== null && term.status_ms !== getBaselineStatusMs()
       const st = term.status?.state
       // Only real work or turn progression marks the routine active; a startup
       // `idle` TUI-ready ping or idle heartbeat refreshing `status_ms` must not
@@ -209,7 +268,7 @@ function waitForRoutineTerminalCompletion(options: {
           finish({ error: formatFinishedTerminalError(routineName, term) })
           return
         }
-        finish({ terminal: term })
+        finish({ value: { kind: 'terminal', terminal: term } })
         return
       }
 
@@ -228,7 +287,7 @@ function waitForRoutineTerminalCompletion(options: {
         (st === 'idle' && sawActive) ||
         (st === undefined && sawActive && turnAdvanced)
       ) {
-        finish({ terminal: term })
+        finish({ value: { kind: 'terminal', terminal: term } })
       }
     }
 
@@ -267,8 +326,8 @@ export function createDesktopRoutineExecutor(deps: {
 
     const runtime = getRuntime()
     const target = resolveProjectRoutineTarget(ctx.routine, ctx.project)
-    const prompt = buildDesktopRoutinePrompt(ctx)
-    let terminalAddress: string
+    const prompt = buildDesktopRoutinePrompt(ctx, target)
+    let terminalAddress: string | undefined
     let threadId: string | undefined
     let initialTerminal: HerdrTerminal | undefined
     let reusedMain = false
@@ -285,7 +344,6 @@ export function createDesktopRoutineExecutor(deps: {
       }
       const launched = await runtime.spawnThread(ctx.project.slug, {
         title: ctx.routine.name,
-        initialPrompt: prompt,
         origin: 'routine',
         ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
       })
@@ -293,20 +351,28 @@ export function createDesktopRoutineExecutor(deps: {
       threadId = launched.thread.id
       initialTerminal = launched.terminal
       baselineStatusMs = launched.terminal.status_ms ?? null
-    } else {
-      let mainAddr = ctx.project.mainTerminalAddress
-      if (mainAddr && snap.sleeping?.[mainAddr]) {
-        mainAddr =
-          (await runtime.sleepPolicy.ensureMainAwake(ctx.project.slug)) ??
-          mainAddr
+      const latestThreadTerm = herdrRuntime.client
+        .getSnapshot()
+        .terminals.find((t) => t.address === terminalAddress)
+      if (latestThreadTerm && latestThreadTerm.state !== 'live') {
+        if (isErroredFinishedTerminal(latestThreadTerm)) {
+          throw Object.assign(
+            formatFinishedTerminalError(ctx.routine.name, latestThreadTerm),
+            { threadId, terminalAddress },
+          )
+        }
+        return { output: '', threadId, terminalAddress }
       }
-      const latestSnap = herdrRuntime.client.getSnapshot()
-      const liveMain = mainAddr
-        ? latestSnap.terminals.find(
-            (term) => term.address === mainAddr && term.state === 'live',
+    } else {
+      const liveMain = ctx.project.mainTerminalAddress
+        ? snap.terminals.find(
+            (term) =>
+              term.address === ctx.project.mainTerminalAddress &&
+              term.state === 'live' &&
+              !snap.sleeping?.[term.address],
           )
         : undefined
-      if (liveMain && herdrRuntime.client.send) {
+      if (liveMain) {
         reusedMain = true
         terminalAddress = liveMain.address
         baselineTurn = liveMain.turn
@@ -316,43 +382,140 @@ export function createDesktopRoutineExecutor(deps: {
           .catch(() => null)
         baselineMsgCount = prevTranscript?.messages.length ?? 0
         baselineAssistantId = lastAssistantMessageId(prevTranscript?.messages)
-        await herdrRuntime.client.send(liveMain.address, prompt)
-      } else {
-        const launchedMain = await runtime.launchMain(ctx.project.slug, {
-          initialPrompt: prompt,
-          ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
-        })
-        terminalAddress = launchedMain.terminal.address
-        initialTerminal = launchedMain.terminal
-        baselineStatusMs = launchedMain.terminal.status_ms ?? null
       }
     }
 
-    let finalTerminal: HerdrTerminal
+    let sendDispatched = false
+    let dispatchTranscriptRefresh: Promise<void> | null = null
+    const routineWake = await runtime.dispatchRoutineWake({
+      projectSlug: ctx.project.slug,
+      target,
+      ...(threadId ? { threadId } : {}),
+      routineId: ctx.routine.id,
+      prompt,
+      ...(target === 'main' && ctx.routine.engine
+        ? { engineOverride: ctx.routine.engine }
+        : {}),
+      onBeforeSend: (addr) => {
+        terminalAddress = addr
+        const liveTerm = herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === addr)
+        if (liveTerm) {
+          baselineTurn = liveTerm.turn
+          baselineStatusMs = liveTerm.status_ms ?? null
+        }
+        if (reusedMain) {
+          dispatchTranscriptRefresh = herdrRuntime.transcriptService
+            .getTranscript(addr, false, false)
+            .then((latest) => {
+              if (!latest) return
+              baselineMsgCount = latest.messages.length
+              baselineAssistantId = lastAssistantMessageId(latest.messages)
+            })
+            .catch(() => {})
+        }
+        sendDispatched = true
+      },
+    })
+    terminalAddress = routineWake.getTerminalAddress() ?? terminalAddress
+
+    const wakeTarget =
+      target === 'main'
+        ? ({ role: 'coordinator' } as const)
+        : ({ role: 'thread', threadId: threadId! } as const)
+    const releaseUnclosedWakeSlot = async () => {
+      const wakeId = routineWake.getWakeId()
+      if (
+        wakeId &&
+        runtime.wakeScheduler.getInFlightWake(ctx.project.slug, wakeTarget)
+          ?.wakeId === wakeId
+      ) {
+        await runtime.wakeScheduler
+          .resetSession(ctx.project.slug, wakeTarget, { drainPending: true })
+          .catch(() => {})
+      }
+    }
+
+    let completion:
+      | {
+          kind: 'mcp'
+          output: string
+          alreadyPostedToChannel: boolean
+          terminalAddress?: string
+        }
+      | { kind: 'terminal'; terminal: HerdrTerminal }
     try {
-      finalTerminal = await waitForRoutineTerminalCompletion({
+      completion = await waitForRoutineCompletion({
         herdrRuntime,
-        terminalAddress,
+        getTerminalAddress: () =>
+          routineWake.getTerminalAddress() ?? terminalAddress,
+        isWakeDispatched: () => sendDispatched,
         routineName: ctx.routine.name,
         reusedMain,
         initialTerminal,
-        baselineTurn,
-        baselineStatusMs,
+        getBaselineTurn: () => baselineTurn,
+        getBaselineStatusMs: () => baselineStatusMs,
         timeoutMs,
         isDisposed,
         activeAborts,
+        mcpOutcomePromise: routineWake.promise,
       })
     } catch (cause) {
+      routineWake.cancel()
+      await releaseUnclosedWakeSlot()
       const err = cause instanceof Error ? cause : new Error(String(cause))
+      const resolvedAddr = routineWake.getTerminalAddress() ?? terminalAddress
       throw Object.assign(err, {
         ...(threadId ? { threadId } : {}),
-        terminalAddress,
+        ...(resolvedAddr ? { terminalAddress: resolvedAddr } : {}),
       })
+    } finally {
+      routineWake.cancel()
     }
 
-    const transcript = await herdrRuntime.transcriptService
-      .getTranscript(terminalAddress, false, true)
-      .catch(() => null)
+    const resolvedTerminalAddress =
+      (completion.kind === 'mcp'
+        ? completion.terminalAddress
+        : completion.terminal.address) ??
+      routineWake.getTerminalAddress() ??
+      terminalAddress
+
+    if (completion.kind === 'mcp') {
+      return {
+        output: completion.output,
+        alreadyPostedToChannel: completion.alreadyPostedToChannel,
+        ...(threadId ? { threadId } : {}),
+        ...(resolvedTerminalAddress
+          ? { terminalAddress: resolvedTerminalAddress }
+          : {}),
+      }
+    }
+
+    // Legacy / non-MCP terminal completion fallback: prefer any ChannelStore
+    // messages posted during this wake before falling back to transcript scraping,
+    // and clear our routine wake slot if the non-MCP session never called MCP close.
+    await releaseUnclosedWakeSlot()
+
+    const mcpOutput = routineWake.getCollectedOutput()
+    if (mcpOutput) {
+      return {
+        output: mcpOutput,
+        alreadyPostedToChannel: routineWake.wasPostedToChannel(),
+        ...(threadId ? { threadId } : {}),
+        ...(resolvedTerminalAddress
+          ? { terminalAddress: resolvedTerminalAddress }
+          : {}),
+      }
+    }
+
+    await dispatchTranscriptRefresh
+    const finalTerminal = completion.terminal
+    const transcript = resolvedTerminalAddress
+      ? await herdrRuntime.transcriptService
+          .getTranscript(resolvedTerminalAddress, false, true)
+          .catch(() => null)
+      : null
     const freshMessages = reusedMain
       ? sliceMessagesAfterBaseline(
           transcript?.messages,
@@ -374,7 +537,9 @@ export function createDesktopRoutineExecutor(deps: {
     return {
       output: excerpt?.text ?? '',
       ...(threadId ? { threadId } : {}),
-      terminalAddress,
+      ...(resolvedTerminalAddress
+        ? { terminalAddress: resolvedTerminalAddress }
+        : {}),
     }
   }
 }

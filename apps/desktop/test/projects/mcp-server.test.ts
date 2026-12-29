@@ -339,8 +339,15 @@ describe('vela-project-mcp Streamable HTTP server, all 18 tools, and fail-closed
       )
       return t.name
     })
-    expect(mainToolNames).toHaveLength(14)
+    expect(mainToolNames).toHaveLength(21)
+    expect(mainToolNames).toContain('get_project_info')
     expect(mainToolNames).toContain('create_thread')
+    expect(mainToolNames).toContain('library_list')
+    expect(mainToolNames).toContain('library_read')
+    expect(mainToolNames).toContain('register_artifact')
+    expect(mainToolNames).toContain('message_notify')
+    expect(mainToolNames).toContain('message_ask')
+    expect(mainToolNames).toContain('message_reply')
     expect(mainToolNames).not.toContain('subscribe_pr_activity')
     expect(mainToolNames).not.toContain('watch_url')
 
@@ -356,12 +363,19 @@ describe('vela-project-mcp Streamable HTTP server, all 18 tools, and fail-closed
           | undefined
       )?.tools ?? []
     ).map((t) => t.name)
-    expect(threadToolNames).toHaveLength(15)
+    expect(threadToolNames).toHaveLength(19)
+    expect(threadToolNames).toContain('get_project_info')
+    expect(threadToolNames).toContain('library_list')
+    expect(threadToolNames).toContain('library_read')
+    expect(threadToolNames).toContain('register_artifact')
     expect(threadToolNames).toContain('subscribe_pr_activity')
     expect(threadToolNames).toContain('watch_url')
     expect(threadToolNames).not.toContain('create_thread')
     expect(threadToolNames).not.toContain('propose_threads')
     expect(threadToolNames).not.toContain('resolve_thread')
+    expect(threadToolNames).not.toContain('message_notify')
+    expect(threadToolNames).not.toContain('message_ask')
+    expect(threadToolNames).not.toContain('message_reply')
   })
 
   test('executes all 18 canonical tools, turn-state.json transitions, OCC conflict round-trip, and remote /v1/projects/mcp handler', async () => {

@@ -148,7 +148,17 @@ describe('Projects v3 static prompts and MCP tool descriptions', () => {
     expect(Object.keys(VELA_PROJECT_TOOL_DESCRIPTIONS).sort()).toEqual(
       [...VELA_PROJECT_TOOL_NAMES].sort(),
     )
-    expect(VELA_PROJECT_TOOL_NAMES.length).toBe(18)
+    expect(VELA_PROJECT_TOOL_NAMES.length).toBe(25)
+    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.read_channel_messages).toContain(
+      'chronological order (oldest -> newest)',
+    )
+    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.get_project_info).toContain('repo_id')
+    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.register_artifact).toContain(
+      'library/Artifacts/',
+    )
+    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.message_reply).toContain(
+      'correlation_id',
+    )
     expect(VELA_PROJECT_MCP_INSTRUCTIONS).toContain('post_message')
     expect(VELA_PROJECT_MCP_INSTRUCTIONS).toContain('no_reply_needed')
     expect(VELA_PROJECT_MCP_INSTRUCTIONS).toContain('if_version')

@@ -1,22 +1,14 @@
 /**
  * Zero-pollution per-session bundle materializer for all 5 Vela Project engines
- * (`claude`, `agy`, `codex`, `pi`, `vela`).
- *
- * Security & prompt-cache invariants:
- * - Materializes strictly inside `0700` `<agentDir>/projects-sessions/<sessionId>/`
- *   with `0600` configs/secrets and `0755` POSIX hook scripts.
- * - NEVER mutates `~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/`,
- *   `~/.pi/`, `~/.vela/settings.json`, or any user git worktree.
- * - `role-prompt.md` is 100% static and cache-invariant across turns.
- * - `pi` & `vela` use exact basename `mcp.ts` (avoiding Vela `ExtensionRunner`
- *   double-prefixing) and read the Bearer token from `0600` `mcp-config.json`
- *   rather than shell env.
+ * (`claude`, `agy`, `codex`, `pi`, `vela`). Materializes strictly inside `0700`
+ * `<agentDir>/projects-sessions/<sessionId>/` (`0600` secrets, `0755` hooks),
+ * never mutates global CLI configs or user worktrees, and keeps `role-prompt.md`
+ * 100% cache-invariant (`pi`/`vela` use exact basename `mcp.ts`).
  */
 
 import { lstat, readdir, rm } from 'node:fs/promises'
 import type { ProjectEngineId, ProjectRole } from '../../shared/projects.ts'
 import { mergeClaudeSettingsWithTelemetry } from '../herdr/adapters/claude/launch.ts'
-import { VELA_DESKTOP_HOST_CONTEXT } from '../herdr/host-context.ts'
 import {
   encodeCodexDeveloperInstructionsArg,
   mergeLocalUserPromptOverlay,
@@ -30,36 +22,37 @@ import {
   writeJsonAtomic,
 } from './atomic-fs.ts'
 import {
+  listMcpToolsForRole,
   type ProjectSessionTurnState,
   readProjectTurnState,
   writeProjectTurnState,
-} from './mcp-handlers.ts'
-import { listMcpToolsForRole } from './mcp-tools.ts'
+} from './mcp-tools.ts'
 import {
   assertContainedPath,
   assertNotSymlinkOrHardlink,
   physicalPath,
   resolveContainedPath,
 } from './paths.ts'
-import { buildProjectRoleStaticPrompt } from './prompts.ts'
 import {
+  assertSafeProjectSecretOrUrl,
+  assertSafeProjectSessionId,
   buildAgyPostInvocationScript,
   buildAgySessionStartScript,
   buildAgyStopScript,
   buildClaudePostToolUseScript,
   buildClaudeStopScript,
   buildPiOrVelaMcpExtensionSource,
+  buildProjectStaticRolePrompt,
+  PROJECT_CONTROL_CHARS_RE,
+  SAFE_PROJECT_SESSION_ID_RE,
   shellSingleQuote,
 } from './session-bundle-templates.ts'
 
-const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
 const SESSIONS_DIR_NAME = 'projects-sessions'
 const SCRIPT_FILE_MODE = 0o755
 const AGY_PROJECT_PLUGIN_NAME = 'vela-project'
 const CLAUDE_TERMINATE_TOOL_MATCHER =
   'mcp__vela_project__(post_message|no_reply_needed)'
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in URLs/tokens
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 
 export type MaterializeProjectSessionBundleInput = {
   agentDir: string
@@ -82,6 +75,7 @@ export type MaterializedProjectSessionBundle = {
   readonly sessionId: string
   readonly engine: ProjectEngineId
   readonly role: ProjectRole
+  readonly remote?: boolean
   readonly sessionsRoot: string
   readonly sessionDir: string
   readonly rolePromptFile: string
@@ -97,32 +91,18 @@ export type MaterializedProjectSessionBundle = {
 }
 
 function assertSafeSessionId(raw: string): string {
-  const trimmed = raw.trim()
-  if (
-    !SAFE_SESSION_ID_RE.test(trimmed) ||
-    trimmed === '.' ||
-    trimmed === '..'
-  ) {
-    throw new Error(`Invalid project sessionId "${raw}".`)
-  }
-  return trimmed
+  return assertSafeProjectSessionId(raw)
 }
 
 function assertSafeSecretOrUrl(raw: string, label: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
-    throw new Error(`Invalid ${label}: expected non-empty printable value.`)
-  }
-  return trimmed
+  return assertSafeProjectSecretOrUrl(raw, label)
 }
 
 function buildStaticRolePrompt(
   role: ProjectRole,
   injectHostContext: boolean,
 ): string {
-  const promptRole = role === 'main' ? 'coordinator' : 'thread'
-  const base = buildProjectRoleStaticPrompt(promptRole)
-  return injectHostContext ? `${VELA_DESKTOP_HOST_CONTEXT}\n\n${base}` : base
+  return buildProjectStaticRolePrompt(role, injectHostContext)
 }
 
 function resolveProjectSessionsRoot(agentDir: string): {
@@ -521,7 +501,8 @@ export async function pruneProjectSessionBundles(
         `Refusing symbolic link "${entry.name}" inside ${sessionsRoot}.`,
       )
     }
-    if (!entry.isDirectory() || !SAFE_SESSION_ID_RE.test(entry.name)) continue
+    if (!entry.isDirectory() || !SAFE_PROJECT_SESSION_ID_RE.test(entry.name))
+      continue
     if (await disposeProjectSessionBundle(agentDir, entry.name)) {
       removed++
     }
@@ -588,7 +569,7 @@ export async function restoreProjectSessionBundleConfig(
 
 function assertSafeBundleCliArg(value: string, label: string): string {
   const trimmed = value.trim()
-  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
+  if (!trimmed || PROJECT_CONTROL_CHARS_RE.test(trimmed)) {
     throw new Error(`Invalid ${label}: control characters or empty value.`)
   }
   return trimmed
@@ -710,12 +691,17 @@ function stripExistingBundleFlags(
     } else if (engine === 'pi' || engine === 'vela') {
       if (
         tok === '--append-system-prompt' &&
-        next === sessionBundle.rolePromptFile
+        (next === sessionBundle.rolePromptFile ||
+          next === sessionBundle.rolePromptText ||
+          next?.endsWith('/role-prompt.md'))
       ) {
         i++
         continue
       }
-      if (tok === '-e' && next === sessionBundle.mcpExtensionFile) {
+      if (
+        tok === '-e' &&
+        (next === sessionBundle.mcpExtensionFile || next?.endsWith('/mcp.ts'))
+      ) {
         i++
         continue
       }

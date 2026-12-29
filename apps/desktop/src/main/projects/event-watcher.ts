@@ -92,7 +92,7 @@ export type ProjectEventWatcherOptions = {
   ) => void
   onError?: (
     error: Error,
-    context: { projectSlug: string; subscriptionId: string },
+    context: { projectSlug: string; subscriptionId?: string },
   ) => void
   runGhApi?: (req: GhApiRequest, signal: AbortSignal) => Promise<GhApiResponse>
   fetchFn?: typeof fetch
@@ -321,8 +321,20 @@ export class ProjectEventWatcher {
       } catch {
         continue
       }
-      const subs = await this.listSubscriptions(slug)
-      for (const sub of subs) this.scheduleTimer(sub)
+      try {
+        const subs = await this.listSubscriptions(slug)
+        for (const sub of subs) this.scheduleTimer(sub)
+      } catch (cause) {
+        const err = cause instanceof Error ? cause : new Error(String(cause))
+        if (this.onError) {
+          this.onError(err, { projectSlug: slug })
+        } else {
+          console.error(
+            `[ProjectEventWatcher] Failed to restore subscriptions for ${slug}: ${err.message}`,
+            err,
+          )
+        }
+      }
     }
   }
 

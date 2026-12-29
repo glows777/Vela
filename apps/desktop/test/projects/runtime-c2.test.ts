@@ -274,6 +274,13 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     expect(batch.started).toHaveLength(2)
 
     const [tA, tB] = batch.started
+    // Close tB's initial Turn 1 cleanly via no_reply_needed before exiting so
+    // clean exit stays silent while tA (`blocked`) synthesizes a Wake to Main.
+    await runtime.wakeScheduler.recordToolTurnClose(
+      proj.slug,
+      { role: 'thread', threadId: tB!.thread.id },
+      { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+    )
     controllable.updateTerminal(tA!.terminal.address, {
       status: { state: 'blocked', msg: 'Run bun test?' },
     })
@@ -285,21 +292,36 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
 
     const deadline = Date.now() + 2_000
     while (
-      (controllable.sentToMain.length === 0 ||
+      (!controllable.sentToMain.some(
+        (s) => s.terminal === main.terminal.address,
+      ) ||
         !events.some((e) => e.type === 'project_notification')) &&
       Date.now() < deadline
     ) {
       await Bun.sleep(15)
     }
 
-    expect(controllable.sentToMain).toHaveLength(1)
-    expect(controllable.sentToMain[0]!.terminal).toBe(main.terminal.address)
-    // tA (`blocked`) synthesizes a v3 system Wake to Main; tB finishing cleanly stays silent unless it calls post_message
-    expect(controllable.sentToMain[0]!.text).toContain(
-      `thread_id=${tA!.thread.id}`,
+    // Proposed threads without quoteMessageId still receive their initial `relay` wake via wakeScheduler
+    const relayWakes = controllable.sentToMain.filter(
+      (s) => s.terminal !== main.terminal.address,
     )
-    expect(controllable.sentToMain[0]!.text).toContain('Run bun test?')
-    expect(controllable.sentToMain[0]!.text).not.toContain(tB!.thread.id)
+    expect(relayWakes.map((s) => s.terminal).sort()).toEqual(
+      [tA!.terminal.address, tB!.terminal.address].sort(),
+    )
+    for (const rw of relayWakes) {
+      expect(rw.text).toContain('wake_reason: relay')
+    }
+
+    const mainWakes = controllable.sentToMain.filter(
+      (s) => s.terminal === main.terminal.address,
+    )
+    expect(mainWakes).toHaveLength(1)
+    expect(mainWakes[0]!.terminal).toBe(main.terminal.address)
+    // tA (`blocked`) synthesizes a v3 system Wake to Main; tB finishing cleanly stays silent unless it calls post_message
+    expect(mainWakes[0]!.text).toContain(`thread_id=${tA!.thread.id}`)
+    expect(mainWakes[0]!.text).toContain('Run bun test?')
+    expect(mainWakes[0]!.text).not.toContain(`thread_id=${tB!.thread.id}`)
+    expect(mainWakes[0]!.text).not.toContain('PR #1234 opened')
     expect(
       events.some(
         (e) =>
