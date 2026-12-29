@@ -129,6 +129,56 @@ describe('notification-hud-model', () => {
     expect(store.snapshot(now).map((c) => c.id)).toEqual([second.card.id])
   })
 
+  test('NotificationHudStore coalesces active cards sharing the same dedupeKey or identical content instead of stacking duplicates', () => {
+    let now = 5_000
+    const store = new NotificationHudStore(() => now)
+
+    const first = store.push({
+      engine: 'agy',
+      title: 'Review Alma AI provider adaptations',
+      body: 'Individual quota reached. Resets in 1h54m5s.',
+      subtitle: '100.92.149.22 / vela-context · Antigravity',
+      state: 'error',
+      dedupeKey: 'herdr:100.92.149.22/t1mm',
+    })
+    expect(store.size).toBe(1)
+
+    // Pushing a second alert for the same terminal dedupeKey replaces the existing card in-place.
+    now += 3_000
+    const replacement = store.push({
+      engine: 'agy',
+      title: 'Review Alma AI provider adaptations',
+      body: 'Different follow-up alert for same terminal.',
+      subtitle: '100.92.149.22 / vela-context · Antigravity',
+      state: 'error',
+      dedupeKey: 'herdr:100.92.149.22/t1mm',
+    })
+    expect(store.size).toBe(1)
+    expect(replacement.evicted.map((c) => c.id)).toEqual([first.card.id])
+    expect(store.snapshot(now).map((c) => c.body)).toEqual([
+      'Different follow-up alert for same terminal.',
+    ])
+
+    // Even without dedupeKey, identical (title, body, subtitle, state) coalesces cleanly.
+    const dupA = store.push({
+      engine: 'claude',
+      title: 'Same title',
+      body: 'Same body',
+      subtitle: 'app · Claude Code',
+      state: 'error',
+    })
+    now += 1_000
+    const dupB = store.push({
+      engine: 'claude',
+      title: 'Same title',
+      body: 'Same body',
+      subtitle: 'app · Claude Code',
+      state: 'error',
+    })
+    expect(store.size).toBe(2)
+    expect(dupB.evicted.map((c) => c.id)).toEqual([dupA.card.id])
+  })
+
   test('formatNotificationPreview strips markdown and HTML cleanly without mangling snake_case identifiers', () => {
     const raw = [
       '## Summary',
