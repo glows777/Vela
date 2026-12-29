@@ -3,13 +3,18 @@
  * from `ProjectRuntime` so `runtime.ts` stays concise (< 550 lines).
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Message } from '../../shared/bridge-messages.ts'
 import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
-import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import type {
+  HerdrSnapshot,
+  HerdrWakeTerminalResult,
+} from '../../shared/herdr.ts'
 import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
 import { ProjectHandoffService } from './handoff.ts'
 import {
   type LaunchMainResult,
@@ -30,7 +35,11 @@ import {
 } from './reconciler.ts'
 import { ProjectRoutinesService } from './routines-service.ts'
 import { ProjectRpcAuthService } from './rpc-auth.ts'
-import { reconcileRpcTokensAfterPass } from './rpc-auth-reconcile.ts'
+import {
+  createProjectSleepWakeDelegate,
+  ProjectThreadTokenTracker,
+  reconcileRpcTokensAfterPass,
+} from './rpc-auth-reconcile.ts'
 import {
   collectWaitingHumanFailureWakes,
   filterFreshReconcileWakes,
@@ -42,6 +51,7 @@ import {
 import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
 import { ProjectSleepPolicy } from './sleep-policy.ts'
 import { ProjectStore } from './store.ts'
+import { createProjectTerminalReplacer } from './terminal-replacement.ts'
 import { ProjectWakeRouter } from './wake-router.ts'
 import { ProjectWorktreeGcService } from './worktree-gc.ts'
 
@@ -60,6 +70,11 @@ export type ProjectRuntimeSubsystems = {
   wakeRouter: ProjectWakeRouter
   routines: ProjectRoutinesService
   p2pGateway: ProjectP2PGateway
+  sleepWakeDelegate: (
+    address: string,
+  ) => Promise<HerdrWakeTerminalResult | null>
+  terminalReplacer: HerdrProjectTerminalReplacer
+  tokenTracker: ProjectThreadTokenTracker
   setRemoteApiProvider: (provider: ProjectRemoteApiProvider | null) => void
   setRemoteApiBaseUrl: (url: string | null) => void
   getRemoteApiBaseUrl: () => string | null
@@ -67,6 +82,7 @@ export type ProjectRuntimeSubsystems = {
 
 export function createProjectRuntimeSubsystems(input: {
   options: ProjectRuntimeOptions
+  isDisposed: () => boolean
   now: () => number
   persistedSessionLabels: Set<string>
   launchMain: (slug: string) => Promise<LaunchMainResult>
@@ -110,6 +126,8 @@ export function createProjectRuntimeSubsystems(input: {
       onPersistError: reportBackgroundError,
     })
 
+  const tokenTracker = new ProjectThreadTokenTracker()
+
   let customRemoteApiProvider: ProjectRemoteApiProvider | null =
     options.remoteApiProvider ?? null
   let remoteApiBaseUrl: string | null = options.remoteApiBaseUrl?.trim() || null
@@ -131,6 +149,7 @@ export function createProjectRuntimeSubsystems(input: {
       rpcAuth.revokeToken(minted.claims.tokenId)
       throw error
     }
+    tokenTracker.recordClaims(minted.claims)
     return minted.token
   }
 
@@ -295,6 +314,40 @@ export function createProjectRuntimeSubsystems(input: {
     onEvent: (event) => emit(event),
   })
 
+  const idGenerator =
+    options.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
+
+  const sleepWakeDelegate = createProjectSleepWakeDelegate({
+    isDisposed: input.isDisposed,
+    store,
+    herdr,
+    sleepPolicy,
+    wakeThread: (slug, threadId) =>
+      serializeMainWake(() => sleepPolicy.wakeThread(slug, threadId)),
+    onMainTerminalChanged: (slug, addr) =>
+      wakeRouter.rememberMainTerminal(slug, addr),
+  })
+
+  const terminalReplacer = createProjectTerminalReplacer({
+    isDisposed: input.isDisposed,
+    runSerializedWithAuthFlush: serializeMainWake,
+    store,
+    libraryService,
+    herdr,
+    rpcAuth,
+    tokenTracker,
+    handoff,
+    sleepPolicy,
+    remoteApiProvider: effectiveRemoteApiProvider,
+    getDefaultBypassPermissions: options.getDefaultBypassPermissions,
+    launchHome: options.launchOptions?.home,
+    idGenerator,
+    now,
+    onMainTerminalChanged: (slug, addr) =>
+      wakeRouter.rememberMainTerminal(slug, addr),
+    emit,
+  })
+
   return {
     store,
     memoryService,
@@ -310,6 +363,9 @@ export function createProjectRuntimeSubsystems(input: {
     wakeRouter,
     routines,
     p2pGateway,
+    sleepWakeDelegate,
+    terminalReplacer,
+    tokenTracker,
     setRemoteApiProvider: (provider) => {
       customRemoteApiProvider = provider
     },

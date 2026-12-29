@@ -29,6 +29,7 @@ import {
 } from './pane-disconnected.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { resolveExplicitSpaceIdForTerminal } from './resume-terminal.ts'
 import {
   formatVelaSessionLabel,
@@ -42,6 +43,7 @@ import {
   resolveRestorableShellArgv,
 } from './shell-rest.ts'
 import { buildNonResizingAttachOptions } from './submit-guard.ts'
+import type { ManagedTrustPolicy } from './worktree-trust.ts'
 
 export type RememberedDisconnectedAgent = {
   agent: string
@@ -254,7 +256,11 @@ export async function executeDisconnectedRelaunch(opts: {
     HerdrSettings,
     'bypassPermissionsByDefault' | 'injectHostContext'
   >
-  launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  launchTerminal: (
+    input: HerdrRunInput,
+    extra?: { managedTrustPolicy?: ManagedTrustPolicy },
+  ) => Promise<HerdrTerminal>
+  replaceProjectTerminal?: HerdrProjectTerminalReplacer
 }): Promise<HerdrTerminal> {
   const {
     address,
@@ -280,23 +286,13 @@ export async function executeDisconnectedRelaunch(opts: {
     ...(pinned ? { [HERDR_PINNED_LABEL]: '1' } : {}),
     ...(engine === 'pi' && safePiPath ? { 'pi.session_file': safePiPath } : {}),
   }
-  for (const key of [
-    'vela.project',
-    'vela.project.id',
-    'vela.role',
-    'vela.thread',
-    'vela.readonly',
-  ]) {
-    const val = terminal.labels[key]?.trim()
-    if (val) labels[key] = val
-  }
   const bypassPermissions =
     settings?.bypassPermissionsByDefault ??
     DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
   const injectHostContext =
     settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
 
-  return opts.launchTerminal({
+  const baseRunInput: HerdrRunInput = {
     argv: [...resumeArgv],
     keep: true,
     labels,
@@ -307,5 +303,17 @@ export async function executeDisconnectedRelaunch(opts: {
       ? { bypassPermissions }
       : {}),
     injectHostContext,
-  })
+  }
+  if (opts.replaceProjectTerminal) {
+    const projectReplaced = await opts.replaceProjectTerminal({
+      sourceTerminal: terminal,
+      engine,
+      sessionId,
+      ...(safePiPath ? { piPath: safePiPath } : {}),
+      baseRunInput,
+      spawn: (runInput, extra) => opts.launchTerminal(runInput, extra),
+    })
+    if (projectReplaced) return projectReplaced
+  }
+  return opts.launchTerminal(baseRunInput)
 }

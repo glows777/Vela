@@ -397,6 +397,8 @@ export function createDesktopProjectsWiring(
       },
       setProjectMainSendDecorator: (decorator) =>
         options.herdrRuntime.setProjectMainSendDecorator(decorator),
+      setProjectTerminalReplacer: (replacer) =>
+        options.herdrRuntime.setProjectTerminalReplacer(replacer),
       subscribeSnapshot: (listener) =>
         options.herdrRuntime.subscribeSnapshot(listener),
     },

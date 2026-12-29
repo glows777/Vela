@@ -21,6 +21,7 @@ import {
 } from '../../shared/projects.ts'
 import type { HerdrLaunchOptions } from '../herdr/launch.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
+import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
 import type { HerdrMainSendDecorator } from '../herdr/submit-guard.ts'
 import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
@@ -101,6 +102,9 @@ export type ProjectRuntimeHerdrHost = {
   } | null
   readonly approval?: ProjectApprovalAdapter | null
   setProjectMainSendDecorator?(decorator: HerdrMainSendDecorator | null): void
+  setProjectTerminalReplacer?(
+    replacer: HerdrProjectTerminalReplacer | null,
+  ): void
   subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
 }
 

@@ -22,6 +22,7 @@ import {
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
+import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import type { LocalVelaSessionForker } from './branch.ts'
@@ -37,6 +38,7 @@ import {
 } from './launch.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { resolveExplicitSpaceIdForTerminal } from './resume-terminal.ts'
 import { type AgyRewindTiming, executeAgyRewindMode } from './rewind-agy.ts'
 import {
@@ -101,6 +103,8 @@ export type HerdrRewindServiceOptions = {
     injectHostContext?: boolean
   }
   launchOptions?: HerdrLaunchOptions
+  replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  onRelaunched?: (oldAddress: string, newAddress: string) => void
   homeDir?: string
   agyDataDir?: string
   backupDir?: string
@@ -151,6 +155,11 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
   private readonly forkLocalVelaSession?: LocalVelaSessionForker
   private readonly getSettings?: HerdrRewindServiceOptions['getSettings']
   private readonly launchOptions?: HerdrLaunchOptions
+  private readonly replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  private readonly onRelaunched?: (
+    oldAddress: string,
+    newAddress: string,
+  ) => void
   private readonly homeDir: string
   private readonly agyDataDir?: string
   private readonly backupDir?: string
@@ -171,6 +180,8 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
     this.forkLocalVelaSession = options.forkLocalVelaSession
     this.getSettings = options.getSettings
     this.launchOptions = options.launchOptions
+    this.replaceProjectTerminal = options.replaceProjectTerminal
+    this.onRelaunched = options.onRelaunched
     this.homeDir = options.homeDir ?? options.launchOptions?.home ?? homedir()
     this.backupDir = options.backupDir
     this.env = options.env ?? options.launchOptions?.env
@@ -538,23 +549,44 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
 
     // Spawn the replacement terminal BEFORE killing/removing the old terminal,
     // so spawn failures never strand the user with a dead terminal.
+    const baseRunInput = {
+      argv: prepared.nextArgv,
+      keep: true,
+      labels,
+      ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
+      ...(spaceId ? { spaceId } : {}),
+      ...(adapter.capabilities.supportsBypassPermissions
+        ? { bypassPermissions }
+        : {}),
+      injectHostContext,
+    }
     let spawned: HerdrTerminal
     try {
-      spawned = await launchHerdrTerminal(
-        this.client,
-        {
-          argv: prepared.nextArgv,
-          keep: true,
-          labels,
-          ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
-          ...(spaceId ? { spaceId } : {}),
-          ...(adapter.capabilities.supportsBypassPermissions
-            ? { bypassPermissions }
-            : {}),
-          injectHostContext,
-        },
-        this.launchOptions,
-      )
+      const projectReplaced = this.replaceProjectTerminal
+        ? await this.replaceProjectTerminal({
+            sourceTerminal: ctx.terminal,
+            engine: ctx.engine as ResumableEngineId,
+            sessionId: prepared.nextSessionId ?? null,
+            ...(ctx.engine === 'pi' && prepared.forkedFile?.file
+              ? { piPath: prepared.forkedFile.file }
+              : {}),
+            baseRunInput,
+            spawn: (runInput, extra) =>
+              launchHerdrTerminal(this.client, runInput, {
+                ...this.launchOptions,
+                ...(extra?.managedTrustPolicy
+                  ? { managedTrustPolicy: extra.managedTrustPolicy }
+                  : {}),
+              }),
+          })
+        : null
+      spawned =
+        projectReplaced ??
+        (await launchHerdrTerminal(
+          this.client,
+          baseRunInput,
+          this.launchOptions,
+        ))
     } catch (error) {
       if (prepared.forkedFile) rmSync(prepared.forkedFile.file, { force: true })
       return rewindFail(
@@ -575,6 +607,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       if (directAgent) {
         await this.client.rm(ctx.terminal.address).catch(() => {})
       }
+      this.onRelaunched?.(ctx.terminal.address, spawned.address)
     }
 
     return {

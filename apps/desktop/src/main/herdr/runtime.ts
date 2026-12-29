@@ -32,6 +32,7 @@ import {
 import { SeenTracker } from './labels.ts'
 import type { HerdrOngoingService } from './ongoing-service.ts'
 import type { HerdrPermissionService } from './permission-service.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
 import {
@@ -97,6 +98,9 @@ export type HerdrRuntime = {
   getSettings(): HerdrSettings
   saveSettings(patch: Partial<HerdrSettings>): HerdrSettings
   setProjectMainSendDecorator(decorator: HerdrMainSendDecorator | null): void
+  setProjectTerminalReplacer(
+    replacer: HerdrProjectTerminalReplacer | null,
+  ): void
   dispose(): void
 }
 
@@ -480,6 +484,7 @@ export function createHerdrRuntime(
     getSettings: services.getSettings,
     saveSettings: services.saveSettings,
     setProjectMainSendDecorator: services.setProjectMainSendDecorator,
+    setProjectTerminalReplacer: services.setProjectTerminalReplacer,
     dispose(): void {
       if (disposed) return
       disposed = true

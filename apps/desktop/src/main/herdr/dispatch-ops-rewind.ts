@@ -33,6 +33,8 @@ export async function dispatchHerdrOpsRewindRequest(
           transcriptService,
           getSettings: extras?.getSettings,
           launchOptions: extras?.launchOptions,
+          replaceProjectTerminal: extras?.replaceProjectTerminal,
+          onRelaunched: extras?.onTerminalRelaunched,
         })
       return extras?.withPtyReclamation
         ? extras.withPtyReclamation(doResume)

@@ -18,10 +18,7 @@ import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import type { HerdrAttachRegistry } from './attach-registry.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
-import {
-  createHerdrBranchService,
-  type LocalVelaSessionForker,
-} from './branch.ts'
+import type { LocalVelaSessionForker } from './branch.ts'
 import { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
@@ -38,10 +35,10 @@ import {
   type HerdrNotificationControllerOptions,
 } from './notifications.ts'
 import type { HerdrOngoingService } from './ongoing-service.ts'
-import { HerdrPermissionService } from './permission-service.ts'
+import type { HerdrPermissionService } from './permission-service.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { HerdrQueueService } from './queue-service.ts'
-import { HerdrRewindService } from './rewind.ts'
 import { HerdrScheduledSendService } from './scheduled-send.ts'
 import {
   HerdrSessionTitleService,
@@ -145,6 +142,9 @@ export type HerdrRuntimeServices = {
   readonly notificationController?: HerdrNotificationController
   readonly dispatchExtras: HerdrDispatchExtras
   setProjectMainSendDecorator(decorator: HerdrMainSendDecorator | null): void
+  setProjectTerminalReplacer(
+    replacer: HerdrProjectTerminalReplacer | null,
+  ): void
   getSettings(): HerdrSettings
   saveSettings(patch: Partial<HerdrSettings>): HerdrSettings
   rememberTranscriptMeta(state: HerdrTranscriptState<Message>): void
@@ -221,6 +221,11 @@ export function createHerdrRuntimeServices(params: {
   let projectMainSendDecorator: HerdrMainSendDecorator | null = null
   const prepareProjectMainSend: HerdrMainSendDecorator = (address, text) =>
     projectMainSendDecorator?.(address, text) ?? null
+  let projectTerminalReplacer: HerdrProjectTerminalReplacer | null = null
+  const replaceProjectTerminal: HerdrProjectTerminalReplacer = (input) =>
+    projectTerminalReplacer
+      ? projectTerminalReplacer(input)
+      : Promise.resolve(null)
   const queueService = new HerdrQueueService({
     client,
     notifySent,
@@ -229,9 +234,6 @@ export function createHerdrRuntimeServices(params: {
   const checkpointBaseDir = extras?.userDataDir
     ? join(extras.userDataDir, 'herdr-checkpoints')
     : join(tmpdir(), 'vela-herdr-checkpoints')
-  const rewindBackupDir = extras?.userDataDir
-    ? join(extras.userDataDir, 'herdr-rewind-backups')
-    : join(tmpdir(), 'vela-herdr-rewind-backups')
   const checkpointStore = new HerdrCheckpointStore({
     baseDir: checkpointBaseDir,
   })
@@ -351,35 +353,6 @@ export function createHerdrRuntimeServices(params: {
     agyDataDir: extras?.transcriptOptions?.agyDataDir,
     io: extras?.transcriptOptions?.io,
   })
-  const permissionService = new HerdrPermissionService({
-    client,
-    resolveActiveBinding,
-    getCachedTranscriptMeta: (address) =>
-      transcriptMetaCache.get(address) ?? null,
-    getSettings,
-    launchOptions,
-  })
-  const rewindService = new HerdrRewindService({
-    client,
-    checkpoints: checkpointStore,
-    transcriptService,
-    fetchVelaMessages: extras?.fetchVelaMessages,
-    forkLocalVelaSession: extras?.forkLocalVelaSession,
-    getSettings,
-    launchOptions,
-    homeDir: options?.home,
-    backupDir: rewindBackupDir,
-    env: options?.env,
-  })
-  const branchService = createHerdrBranchService({
-    client,
-    transcriptService,
-    fetchVelaMessages: extras?.fetchVelaMessages,
-    forkLocalVelaSession: extras?.forkLocalVelaSession,
-    getSettings,
-    launchOptions,
-    homeDir: options?.home,
-  })
 
   const resolveNotificationPreview = createHerdrNotificationPreviewResolver(
     client,
@@ -397,19 +370,29 @@ export function createHerdrRuntimeServices(params: {
     activeSubagentsService,
     snoozeService,
     disconnectedService,
+    permissionService,
+    rewindService,
+    branchService,
     withPtyReclamation,
     launchTerminalWithReclamation,
+    handleRelaunched,
   } = createHerdrLifecycleServices({
     client,
     registry,
     presence,
     transcriptService,
     queueService,
+    checkpointStore,
+    getCachedTranscriptMeta: (address) =>
+      transcriptMetaCache.get(address) ?? null,
+    fetchVelaMessages: extras?.fetchVelaMessages,
+    forkLocalVelaSession: extras?.forkLocalVelaSession,
     resolveActiveBinding,
     notifySent,
     readLatestAssistantText,
     getSettings,
     launchOptions,
+    replaceProjectTerminal,
     onSnoozed: (address) => notificationController?.dismissTerminal(address),
     onSyncNotificationActiveTerminals: syncNotificationActiveTerminals,
     onNavigateTerminal: extras?.notifications?.onNavigateTerminal,
@@ -487,6 +470,8 @@ export function createHerdrRuntimeServices(params: {
     launchTerminal: launchTerminalWithReclamation,
     withPtyReclamation,
     prepareProjectMainSend,
+    replaceProjectTerminal,
+    onTerminalRelaunched: handleRelaunched,
   }
 
   return {
@@ -512,6 +497,9 @@ export function createHerdrRuntimeServices(params: {
     setProjectMainSendDecorator(decorator) {
       projectMainSendDecorator = decorator
     },
+    setProjectTerminalReplacer(replacer) {
+      projectTerminalReplacer = replacer
+    },
     getSettings,
     saveSettings,
     rememberTranscriptMeta,
@@ -520,6 +508,8 @@ export function createHerdrRuntimeServices(params: {
     },
     syncNotificationActiveTerminals,
     dispose() {
+      projectMainSendDecorator = null
+      projectTerminalReplacer = null
       sleepService.dispose()
       snoozeService.dispose()
       ongoingService.dispose()

@@ -9,6 +9,9 @@ import type {
 } from '../../shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
+  PROJECT_MAIN_ARCHIVE_ROLE,
+  PROJECT_READONLY_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectRecord,
   type ProjectThreadRef,
@@ -31,9 +34,67 @@ function isMissingProjectError(error: unknown): boolean {
   return msg.includes('does not exist')
 }
 
+export class ProjectThreadTokenTracker {
+  private readonly idsByKey = new Map<string, Set<string>>()
+
+  private key(projectSlug: string, threadId: string): string {
+    return `${projectSlug}\0${threadId}`
+  }
+
+  recordClaims(claims: {
+    tokenId: string
+    projectSlug: string
+    threadId: string
+  }): void {
+    const k = this.key(claims.projectSlug, claims.threadId)
+    let set = this.idsByKey.get(k)
+    if (!set) {
+      set = new Set()
+      this.idsByKey.set(k, set)
+    }
+    set.add(claims.tokenId)
+  }
+
+  recordRawToken(
+    rpcAuth: ProjectRpcAuthService,
+    rawToken: string | undefined,
+  ): string | null {
+    const claims = rpcAuth.verifyToken(rawToken)
+    if (!claims) return null
+    this.recordClaims(claims)
+    return claims.tokenId
+  }
+
+  forgetToken(projectSlug: string, threadId: string, tokenId: string): void {
+    const k = this.key(projectSlug, threadId)
+    const set = this.idsByKey.get(k)
+    if (!set) return
+    set.delete(tokenId)
+    if (set.size === 0) this.idsByKey.delete(k)
+  }
+
+  revokeSupersededThreadTokens(
+    rpcAuth: ProjectRpcAuthService,
+    projectSlug: string,
+    threadId: string,
+    keepTokenId: string,
+  ): void {
+    const k = this.key(projectSlug, threadId)
+    const existing = this.idsByKey.get(k)
+    if (!existing) return
+    for (const tokenId of [...existing]) {
+      if (tokenId === keepTokenId) continue
+      rpcAuth.revokeToken(tokenId)
+      existing.delete(tokenId)
+    }
+    if (existing.size === 0) this.idsByKey.delete(k)
+  }
+}
+
 export async function acquireAndInitRuntimeLock(input: {
   store: ProjectStore
   rpcAuth: ProjectRpcAuthService
+  tokenTracker?: ProjectThreadTokenTracker
   lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
   controllerOwner: string
   isDisposed: () => boolean
@@ -51,6 +112,11 @@ export async function acquireAndInitRuntimeLock(input: {
   try {
     await input.rpcAuth.load()
     await pruneOfflineInvalidStartupTokens(input.store, input.rpcAuth)
+    if (input.tokenTracker) {
+      for (const claims of input.rpcAuth.listPendingStartupTokens()) {
+        input.tokenTracker.recordClaims(claims)
+      }
+    }
   } catch (error) {
     input.onLockAcquired(null)
     await acquiredLock.release().catch(() => {})
@@ -225,15 +291,24 @@ export async function reconcileRpcTokensAfterPass(ctx: {
   }
 }
 
-async function resolveProjectWakeTarget(
+export async function resolveProjectWakeTarget(
   store: ProjectStore,
   snapshot: HerdrSnapshot,
   address: string,
+  fallbackTerminal?: HerdrSnapshot['terminals'][number],
 ): Promise<
   | { kind: 'main'; project: ProjectRecord }
   | { kind: 'thread'; project: ProjectRecord; thread: ProjectThreadRef }
   | null
 > {
+  const snapTerm =
+    snapshot.terminals.find((t) => t.address === address) ?? fallbackTerminal
+  const labeledSlug = snapTerm?.labels[PROJECT_LABEL_KEY]?.trim()
+  const labeledRole = snapTerm?.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
+  const isReadonlyMain =
+    labeledRole === PROJECT_MAIN_ARCHIVE_ROLE ||
+    snapTerm?.labels[PROJECT_READONLY_LABEL_KEY]?.trim() === '1'
+
   const checkProject = async (
     project: ProjectRecord,
   ): Promise<
@@ -252,12 +327,31 @@ async function resolveProjectWakeTarget(
       throw error
     }
     const matched = threads.find((t) => t.terminalAddress === address)
-    return matched ? { kind: 'thread', project, thread: matched } : null
+    if (matched) {
+      return { kind: 'thread', project, thread: matched }
+    }
+    if (
+      labeledSlug === project.slug &&
+      labeledRole === 'main' &&
+      !isReadonlyMain &&
+      !(project.previousMainSessions ?? []).some(
+        (entry) => entry.terminalAddress === address,
+      )
+    ) {
+      const activeMainLive = Boolean(
+        project.mainTerminalAddress &&
+          snapshot.terminals.find(
+            (t) => t.address === project.mainTerminalAddress,
+          )?.state === 'live',
+      )
+      if (!activeMainLive) {
+        return { kind: 'main', project }
+      }
+    }
+    return null
   }
 
   // Fast path: inspect the labeled project directly when `vela.project` is present.
-  const snapTerm = snapshot.terminals.find((t) => t.address === address)
-  const labeledSlug = snapTerm?.labels[PROJECT_LABEL_KEY]?.trim()
   if (labeledSlug) {
     const project = await store.getProject(labeledSlug).catch((error) => {
       if (isMissingProjectError(error)) return null

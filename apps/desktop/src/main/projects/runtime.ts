@@ -14,6 +14,7 @@ import type {
   ProjectGitHubWebhookEvent,
   ProjectRecord,
 } from '../../shared/projects.ts'
+import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { HandoffMainOptions, ProjectHandoffService } from './handoff.ts'
 import type {
@@ -50,10 +51,7 @@ import type {
   ProjectRoutinesService,
 } from './routines-service.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
-import {
-  acquireAndInitRuntimeLock,
-  createProjectSleepWakeDelegate,
-} from './rpc-auth-reconcile.ts'
+import { acquireAndInitRuntimeLock } from './rpc-auth-reconcile.ts'
 import {
   buildReconcileTriggerSignature,
   type ProjectRuntimeEvent,
@@ -69,6 +67,7 @@ import {
   executeDeleteProject,
   executeRuntimeReconcilePass,
   killProjectThread,
+  type ProjectRuntimeSubsystems,
   readProjectThreadView,
   steerProjectThread,
 } from './runtime-wiring.ts'
@@ -111,11 +110,13 @@ export class ProjectRuntime {
   readonly p2pGateway: ProjectP2PGateway
 
   private readonly wakeRouter: ProjectWakeRouter
-  private readonly remoteApiCtrl: {
-    setRemoteApiProvider: (provider: ProjectRemoteApiProvider | null) => void
-    setRemoteApiBaseUrl: (url: string | null) => void
-    getRemoteApiBaseUrl: () => string | null
-  }
+  private readonly remoteApiCtrl: Pick<
+    ProjectRuntimeSubsystems,
+    | 'tokenTracker'
+    | 'setRemoteApiProvider'
+    | 'setRemoteApiBaseUrl'
+    | 'getRemoteApiBaseUrl'
+  >
 
   private readonly controllerOwner: string
   private readonly lockOptions?: ProjectRuntimeOptions['lockOptions']
@@ -126,9 +127,8 @@ export class ProjectRuntime {
   private readonly persistedSessionLabels = new Set<string>()
   private readonly pendingAuthMutations = new Set<Promise<unknown>>()
   private readonly todoTracker: ProjectTodoTracker
-  private readonly sleepWakeDelegate: ReturnType<
-    typeof createProjectSleepWakeDelegate
-  >
+  private readonly sleepWakeDelegate: ProjectRuntimeSubsystems['sleepWakeDelegate']
+  private readonly terminalReplacer: HerdrProjectTerminalReplacer
 
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private lock: ProjectsControllerLock | null = null
@@ -154,6 +154,7 @@ export class ProjectRuntime {
 
     const s = createProjectRuntimeSubsystems({
       options,
+      isDisposed: () => this.disposed,
       now: this.now,
       persistedSessionLabels: this.persistedSessionLabels,
       launchMain: (slug) => this.launchMain(slug),
@@ -177,19 +178,12 @@ export class ProjectRuntime {
     this.routines = s.routines
     this.p2pGateway = s.p2pGateway
     this.remoteApiCtrl = s
+    this.sleepWakeDelegate = s.sleepWakeDelegate
+    this.terminalReplacer = s.terminalReplacer
     this.todoTracker = new ProjectTodoTracker({
       store: this.store,
       herdr: this.herdr,
       emit: (event) => this.emit(event),
-    })
-    this.sleepWakeDelegate = createProjectSleepWakeDelegate({
-      isDisposed: () => this.disposed,
-      store: this.store,
-      herdr: this.herdr,
-      sleepPolicy: this.sleepPolicy,
-      wakeThread: (slug, threadId) => this.wakeThread(slug, threadId),
-      onMainTerminalChanged: (slug, addr) =>
-        this.wakeRouter.rememberMainTerminal(slug, addr),
     })
   }
 
@@ -248,6 +242,7 @@ export class ProjectRuntime {
     const acquiredLock = await acquireAndInitRuntimeLock({
       store: this.store,
       rpcAuth: this.rpcAuth,
+      tokenTracker: this.remoteApiCtrl.tokenTracker,
       lockOptions: this.lockOptions,
       controllerOwner: this.controllerOwner,
       isDisposed: () => this.disposed,
@@ -260,6 +255,7 @@ export class ProjectRuntime {
     this.herdr.setProjectMainSendDecorator?.((address, text) =>
       this.disposed ? null : this.wakeRouter.prepareMainSend(address, text),
     )
+    this.herdr.setProjectTerminalReplacer?.(this.terminalReplacer)
     this.emit({ type: 'started', lock: { ...acquiredLock.info } })
 
     const initialSnapshot = this.herdr.client.getSnapshot()
@@ -288,6 +284,7 @@ export class ProjectRuntime {
     this.started = false
     this.herdr.sleepService?.setWakeDelegate?.(null)
     this.herdr.setProjectMainSendDecorator?.(null)
+    this.herdr.setProjectTerminalReplacer?.(null)
     this.unsubscribeSnapshot?.()
     this.unsubscribeSnapshot = null
     this.unsubscribeTranscript?.()

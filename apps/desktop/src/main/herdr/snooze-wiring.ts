@@ -1,9 +1,12 @@
 /**
- * Subdomain wiring for Herdr session lifecycle guards: idle Auto-Sleep,
- * rate-limit Snoozed auto-resume, `/goal`/`/loop` ongoing work awareness, and
- * PTY headroom reclamation. Keeps `runtime-services.ts` concise and Electron-free.
+ * Subdomain wiring for Herdr session lifecycle & relaunch guards: idle
+ * Auto-Sleep, rate-limit Snoozed auto-resume, `/goal`/`/loop` ongoing work
+ * awareness, permission switching, rewind/branch, and PTY headroom reclamation.
+ * Keeps `runtime-services.ts` concise and Electron-free.
  */
 
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type {
   HerdrRunInput,
   HerdrSettings,
@@ -17,6 +20,11 @@ import { isGenericApprovalTitle } from './approval-parser.ts'
 import { getHerdrApproval } from './approval-service.ts'
 import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import type { HerdrAttachRegistry } from './attach-registry.ts'
+import {
+  createHerdrBranchService,
+  type LocalVelaSessionForker,
+} from './branch.ts'
+import type { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import { HerdrDisconnectedService } from './disconnected-service.ts'
@@ -24,17 +32,26 @@ import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import type { HerdrNotificationControllerOptions } from './notifications.ts'
 import { HerdrOngoingService } from './ongoing-service.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import { HerdrPermissionService } from './permission-service.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { runWithPtyReclamation } from './pty-headroom.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { resumeHerdrTerminal } from './resume-terminal.ts'
+import { HerdrRewindService } from './rewind.ts'
 import {
   HerdrSleepService,
   type HerdrSleepServiceOptions,
 } from './sleep-service.ts'
 import { HerdrSnoozeService } from './snooze-service.ts'
 import { HerdrActiveSubagentsService } from './subagent-active-service.ts'
-import type { HerdrTranscriptService } from './transcript-service.ts'
-import { applyManagedDirectoryTrustToArgv } from './worktree-trust.ts'
+import type {
+  HerdrTranscriptService,
+  VelaMessagesFetcher,
+} from './transcript-service.ts'
+import {
+  applyManagedDirectoryTrustToArgv,
+  type ManagedTrustPolicy,
+} from './worktree-trust.ts'
 
 export function createHerdrLifecycleServices(params: {
   client: HerdrClient
@@ -42,6 +59,12 @@ export function createHerdrLifecycleServices(params: {
   presence: HerdrClientPresence
   transcriptService: HerdrTranscriptService
   queueService: HerdrQueueService
+  checkpointStore: HerdrCheckpointStore
+  getCachedTranscriptMeta: (
+    address: string,
+  ) => { permissionMode?: string; messageCount: number } | null
+  fetchVelaMessages?: VelaMessagesFetcher
+  forkLocalVelaSession?: LocalVelaSessionForker
   resolveActiveBinding: (
     address: string,
   ) => Promise<{ binding: SessionBinding } | null>
@@ -49,6 +72,7 @@ export function createHerdrLifecycleServices(params: {
   readLatestAssistantText: (address: string) => Promise<string | null>
   getSettings: () => HerdrSettings
   launchOptions: HerdrLaunchOptions
+  replaceProjectTerminal?: HerdrProjectTerminalReplacer
   onSnoozed: (address: string) => void
   onSyncNotificationActiveTerminals: () => void
   onNavigateTerminal?: (address: string) => void
@@ -80,10 +104,15 @@ export function createHerdrLifecycleServices(params: {
   activeSubagentsService: HerdrActiveSubagentsService
   snoozeService: HerdrSnoozeService
   disconnectedService: HerdrDisconnectedService
+  permissionService: HerdrPermissionService
+  rewindService: HerdrRewindService
+  branchService: ReturnType<typeof createHerdrBranchService>
   withPtyReclamation: <T>(action: () => Promise<T>) => Promise<T>
   launchTerminalWithReclamation: (
     input: HerdrRunInput,
+    extra?: { managedTrustPolicy?: ManagedTrustPolicy },
   ) => Promise<HerdrTerminal>
+  handleRelaunched: (oldAddress: string, newAddress: string) => void
 } {
   const {
     client,
@@ -91,11 +120,16 @@ export function createHerdrLifecycleServices(params: {
     presence,
     transcriptService,
     queueService,
+    checkpointStore,
+    getCachedTranscriptMeta,
+    fetchVelaMessages,
+    forkLocalVelaSession,
     resolveActiveBinding,
     notifySent,
     readLatestAssistantText,
     getSettings,
     launchOptions,
+    replaceProjectTerminal,
     onSnoozed,
     onSyncNotificationActiveTerminals,
     onNavigateTerminal,
@@ -138,14 +172,58 @@ export function createHerdrLifecycleServices(params: {
     })
   const launchTerminalWithReclamation = (
     input: HerdrRunInput,
+    extra?: { managedTrustPolicy?: ManagedTrustPolicy },
   ): Promise<HerdrTerminal> =>
-    withPtyReclamation(() => launchHerdrTerminal(client, input, launchOptions))
+    withPtyReclamation(() =>
+      launchHerdrTerminal(client, input, {
+        ...launchOptions,
+        ...(extra?.managedTrustPolicy
+          ? { managedTrustPolicy: extra.managedTrustPolicy }
+          : {}),
+      }),
+    )
 
   const handleRelaunched = (oldAddress: string, newAddress: string) => {
     const res = presence.handleRelaunched(oldAddress, newAddress)
     if (res.activeChanged) onSyncNotificationActiveTerminals()
     if (res.wasViewed) onNavigateTerminal?.(newAddress)
   }
+
+  const rewindBackupDir = userDataDir
+    ? join(userDataDir, 'herdr-rewind-backups')
+    : join(tmpdir(), 'vela-herdr-rewind-backups')
+  const permissionService = new HerdrPermissionService({
+    client,
+    resolveActiveBinding,
+    getCachedTranscriptMeta,
+    getSettings,
+    launchOptions,
+    replaceProjectTerminal,
+    onRelaunched: handleRelaunched,
+  })
+  const rewindService = new HerdrRewindService({
+    client,
+    checkpoints: checkpointStore,
+    transcriptService,
+    fetchVelaMessages,
+    forkLocalVelaSession,
+    getSettings,
+    launchOptions,
+    replaceProjectTerminal,
+    onRelaunched: handleRelaunched,
+    homeDir,
+    backupDir: rewindBackupDir,
+    env,
+  })
+  const branchService = createHerdrBranchService({
+    client,
+    transcriptService,
+    fetchVelaMessages,
+    forkLocalVelaSession,
+    getSettings,
+    launchOptions,
+    homeDir,
+  })
 
   const snoozeService = new HerdrSnoozeService({
     client,
@@ -164,6 +242,8 @@ export function createHerdrLifecycleServices(params: {
           transcriptService,
           getSettings,
           launchOptions,
+          replaceProjectTerminal,
+          onRelaunched: handleRelaunched,
         }),
       )
       return res.resumed ? res.terminal.address : null
@@ -224,12 +304,15 @@ export function createHerdrLifecycleServices(params: {
   disconnectedService = new HerdrDisconnectedService({
     client,
     launchTerminal: launchTerminalWithReclamation,
+    replaceProjectTerminal,
     resumeFinishedTerminal: (address) =>
       withPtyReclamation(() =>
         resumeHerdrTerminal(client, address, {
           transcriptService,
           getSettings,
           launchOptions,
+          replaceProjectTerminal,
+          onRelaunched: handleRelaunched,
         }),
       ),
     wakeSleepingTerminal: (address) => sleepService.wakeTerminal(address),
@@ -249,8 +332,12 @@ export function createHerdrLifecycleServices(params: {
     activeSubagentsService,
     snoozeService,
     disconnectedService,
+    permissionService,
+    rewindService,
+    branchService,
     withPtyReclamation,
     launchTerminalWithReclamation,
+    handleRelaunched,
   }
 }
 

@@ -28,6 +28,7 @@ import {
 } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import {
   ensurePersistedSessionIdentity,
   extractOsc7577Claim,
@@ -77,6 +78,8 @@ export type ResumeTerminalOptions = {
     injectHostContext?: boolean
   }
   launchOptions?: HerdrLaunchOptions
+  replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  onRelaunched?: (oldAddress: string, newAddress: string) => void
 }
 
 function identityToResumeRef(
@@ -342,22 +345,42 @@ export async function resumeHerdrTerminal(
     const injectHostContext =
       settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
 
-    const spawned = await launchHerdrTerminal(
-      client,
-      {
-        argv,
-        keep: true,
-        labels,
-        ...(terminal.machine ? { on: terminal.machine } : {}),
-        ...(cwd ? { cwd } : {}),
-        ...(spaceId ? { spaceId } : {}),
-        ...(adapter.capabilities.supportsBypassPermissions
-          ? { bypassPermissions }
-          : {}),
-        injectHostContext,
-      },
-      options.launchOptions,
-    )
+    const baseRunInput = {
+      argv,
+      keep: true,
+      labels,
+      ...(terminal.machine ? { on: terminal.machine } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(spaceId ? { spaceId } : {}),
+      ...(adapter.capabilities.supportsBypassPermissions
+        ? { bypassPermissions }
+        : {}),
+      injectHostContext,
+    }
+
+    const projectReplaced = options.replaceProjectTerminal
+      ? await options.replaceProjectTerminal({
+          sourceTerminal: terminal,
+          engine: ref.engine,
+          sessionId: ref.sessionId,
+          ...(safePath ? { piPath: safePath } : {}),
+          baseRunInput,
+          spawn: (runInput, extra) =>
+            launchHerdrTerminal(client, runInput, {
+              ...options.launchOptions,
+              ...(extra?.managedTrustPolicy
+                ? { managedTrustPolicy: extra.managedTrustPolicy }
+                : {}),
+            }),
+        })
+      : null
+
+    const spawned =
+      projectReplaced ??
+      (await launchHerdrTerminal(client, baseRunInput, options.launchOptions))
+    if (spawned.address !== terminal.address) {
+      options.onRelaunched?.(terminal.address, spawned.address)
+    }
     return { resumed: true, terminal: spawned, reused: false }
   })()
 
