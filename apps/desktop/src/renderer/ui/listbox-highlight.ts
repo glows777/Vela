@@ -107,10 +107,7 @@ export function useListboxHighlight({
       // Shift by the synchronous scroll delta so the highlight stays visually continuous
       // in viewport coordinates instead of snapping backward when scrollIntoView runs.
       scrollingUntilRef.current = performance.now() + SCROLL_HOVER_GUARD_MS
-      yControlRef.current?.stop()
-      yControlRef.current = null
       currentY += deltaScroll
-      highlightY.jump(currentY)
     }
 
     const contentOffset =
@@ -129,6 +126,12 @@ export function useListboxHighlight({
       highlightH.jump(h)
       highlightOpacity.jump(1)
       return
+    }
+
+    if (deltaScroll !== 0) {
+      yControlRef.current?.stop()
+      yControlRef.current = null
+      highlightY.jump(currentY)
     }
 
     if (Math.abs(currentY - y) < 0.5) {

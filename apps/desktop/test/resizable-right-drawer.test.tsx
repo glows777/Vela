@@ -310,7 +310,7 @@ describe('shared renderer UI hooks', () => {
       highlight = useListboxHighlight({
         open: true,
         reduced: false,
-        containerRef: { current: null },
+        container: null,
         activeKey: '0:help',
         resolveActiveElement: () => null,
       })

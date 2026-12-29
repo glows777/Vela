@@ -911,21 +911,27 @@ test('CommandPalette initial highlight, zero hover flicker, and monotonic scroll
           return frames
         }
       })
-      await drive()
-      return page.evaluate(() =>
-        (
-          window as unknown as {
-            __stopPaletteSample: () => Array<{
-              scrollTop: number
-              hlTop: number
-              hlHeight: number
-              hlOpacity: number
-              hoveredBg: string | null
-              activeBg: string | null
-            }>
+      let frames: Array<{
+        scrollTop: number
+        hlTop: number
+        hlHeight: number
+        hlOpacity: number
+        hoveredBg: string | null
+        activeBg: string | null
+      }> = []
+      try {
+        await drive()
+      } finally {
+        frames = await page.evaluate(() => {
+          const win = window as unknown as {
+            __stopPaletteSample?: () => typeof frames
           }
-        ).__stopPaletteSample(),
-      )
+          const collected = win.__stopPaletteSample?.() ?? []
+          delete win.__stopPaletteSample
+          return collected
+        })
+      }
+      return frames
     }
 
     // 2. Smooth pointer sweep across rows produces zero secondary :hover backgrounds or opacity drops.
