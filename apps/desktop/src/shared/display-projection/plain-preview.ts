@@ -6,6 +6,7 @@
  * Strictly Electron-free, DOM-free, and Node-free.
  */
 
+import { stripPlainMark } from '../herdr-plain-prompt.ts'
 import { extractMdxFallbackMarkdown } from '../intelligent-ui/mdx-scanner.ts'
 import {
   stripTruncatedTrailerPrefix,
@@ -175,7 +176,9 @@ export function normalizeUserTurnDisplay(
   wireText: string,
   maxSummaryChars = DEFAULT_PLAIN_PREVIEW_MAX_CHARS,
 ): UserTurnNormalizationResult {
-  const displayText = stripUiTurnContract(stripProjectUpdatesTrailer(wireText))
+  const displayText = stripPlainMark(
+    stripUiTurnContract(stripProjectUpdatesTrailer(wireText)),
+  )
   const plainSummary = truncatePlainText(
     stripMarkdownToPlain(displayText, maxSummaryChars),
     maxSummaryChars,

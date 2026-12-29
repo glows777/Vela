@@ -58,6 +58,7 @@ import {
   savePersistedSleepRecords,
   toPublicSleepState,
 } from './sleep-helpers.ts'
+import { markTerminalAgentStarted } from './startup-readiness.ts'
 
 export type { StoredSleepRecord }
 
@@ -487,9 +488,13 @@ export class HerdrSleepService {
           return await this.runTrackedWake(address, options)
         }
         const delegated = await delegate(address)
-        return delegated !== null
-          ? delegated
-          : await this.runTrackedWake(address, options)
+        if (delegated !== null) {
+          if (delegated.woken) {
+            markTerminalAgentStarted(delegated.terminal.address, this.now())
+          }
+          return delegated
+        }
+        return await this.runTrackedWake(address, options)
       })()
       this.delegatedWakeOps.set(address, task)
       try {
@@ -746,6 +751,9 @@ export class HerdrSleepService {
     }
     this.persist()
     this.publishSleeping()
+    if (rec.agent === 'agy' || rec.agent === 'pi') {
+      markTerminalAgentStarted(outcome.terminal.address, this.now())
+    }
     return { woken: true, terminal: outcome.terminal }
   }
 

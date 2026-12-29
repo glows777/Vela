@@ -1,11 +1,23 @@
 /**
  * Pure terminal screen inspection for Herdr CLI prompt delivery (`submit-guard.ts`):
  * extracts active CLI composer boxes (`claude`, `codex`, `pi`, `grok`), ignores dimmed
- * placeholders, and detects open approval dialogs, choice prompts, and interactive pickers.
+ * placeholders, and detects open approval dialogs, choice prompts, login steps,
+ * Codex paused-goal popups, and interactive pickers.
  */
 
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
+import { PLAIN_MARK } from '../../shared/herdr-plain-prompt.ts'
 import { stripAnsi } from './ansi.ts'
+import {
+  blankHcNotes,
+  hasAgySubagentApprovalRow,
+  hintRow,
+  inputBoxBelow,
+  isRule,
+  NUMBERED_ROW_EXT_RE,
+  stripFrameLeft,
+  trimFrame,
+} from './approval-prompt-helpers.ts'
 
 type SubmitGuardEngine = 'claude' | 'codex' | 'pi' | 'grok'
 
@@ -14,8 +26,10 @@ const PI_MAX_COMPOSER_SPAN = 16
 const PASTED_CONTENT_TAG_RE = /<\/?pasted_content[^>]*>/g
 const PASTED_PLACEHOLDER_RE =
   /\[(?:Image #\d+|Pasted (?:text #\d+|Content(?: \d+ chars)?))/i
+const PI_PASTED_PLACEHOLDER_RE = /\[paste #\d+(?: (?:\+\d+ lines|\d+ chars))?\]/
 const RULE_ROW_RE = /^\s*[─━]{3,}/
-const HORIZONTAL_RULE_ONLY_RE = /^[─━═]{3,}$/
+export const PI_RULE_ROW_RE = /^\s*(?:[─━]{3,}|[─━]{1,2} [⠀-⣿] .*[─━]{3,}$)/
+const LIVE_PROMPT_ROW_RE = /^(?:>|❯|›)(?:\s.*)?$/u
 const CLAUDE_PROMPT_ROW_RE = /^\s*❯\s?(.*)$/
 const CODEX_PROMPT_ROW_RE = /^\s*›\s?(.*)$/
 const GROK_TOP_RE = /^\s*╭─/
@@ -46,14 +60,27 @@ const YES_WORD_RE = /^(?:yes|allow|approve|proceed)\b/i
 const NO_WORD_RE = /^(?:no|deny|reject|cancel)\b/i
 const CONFIRM_SUFFIX_RE =
   /(?:\[(?:Y\/n|y\/N|y\/n|Y\/N)\]|\((?:Y\/n|y\/N|y\/n|Y\/N)\))\s*[:?]?\s*$/
-const CHOICE_HINT_RE =
-  /(?:(?:\b(?:enter|return)\b|⏎|↵)\s*(?:to\s+)?(?:select|confirm|continue|submit|choose|toggle)\b|\besc(?:ape)?\b\s*(?:to\s+)?(?:cancel|go back|back|close|dismiss|exit|skip)\b)/i
 const CHOICE_CURSOR_RE = /^(\s*)(?:[❯›→▶]|>)\s+\S/
 const CHOICE_MARK_RE = /^[✓✔]\s+/
-const AGY_BAR_LINE_RE = /^\s*┃/
-const AGY_APPROVAL_KEYS_RE = /^ctrl\+k approve\b.*\balt\+j manage\b/i
+const AGY_WORK_ROW_RE =
+  /^(?:[●○◉◌•](?:\s|\[\d{1,2}:\d{2}(?::\d{2})?\]\s)|[↑↓]\s+\d+\s+more\b)/
+const AGY_FOOTER_ROW_RE =
+  /^(?:\? for shortcuts|Press up to edit queued messages)\b/
 const CODEX_FOOTER_LINE_RE =
   /^(?:\s|[─━]{3,}|\?\s+for\s+shortcuts|shift\+tab\b|\bplan\s+mode\b|[A-Za-z0-9._:/-]+\s+(?:none|minimal|low|medium|high|xhigh|max|ultra|persistent)\s*·)/i
+
+const CLAUDE_SIGNIN_MENU_RE = /^[ \t]*select login method:[ \t]*$/i
+const CLAUDE_SIGNIN_CODE_RE = /^[ \t]*paste code here if prompted\b/i
+const CLAUDE_PRESS_ENTER_RE =
+  /^[ \t]*(?:login successful\.\s+)?press (?:enter|return) to continue(?:…|\.{3})?[ \t]*$/i
+
+const GOAL_PROMPT_TITLE_RE = /\bResume paused goal\?[ \t]*$/
+const GOAL_PROMPT_RESUME_RE =
+  /^[ \t]*(?:([❯›>])[ \t]*)?1[.)][ \t]+Resume goal\b/
+const GOAL_PROMPT_LEAVE_RE =
+  /^[ \t]*(?:([❯›>])[ \t]*)?2[.)][ \t]+Leave paused\b/
+const CODEX_TURN_RUNS_RE = /\besc to interrupt\b/i
+
 // biome-ignore lint/suspicious/noControlCharactersInRegex: inspect SGR dim attributes on raw ANSI composer lines
 const SGR_DIM_RE = /\x1b\[(?:[0-9;]*;)?(?:2|90|38;[25];)/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: split raw ANSI stream around SGR sequences
@@ -79,16 +106,111 @@ function splitRawRows(screen: string): string[] {
   return screen.split(/\r?\n/).map((line) => line.trimEnd())
 }
 
-function trimFrameChars(line: string): string {
-  return line.replace(/^[\s│┃║]+|[\s│┃║]+$/g, '')
+function findBottomRuleForHint(rows: readonly string[], h: number): number {
+  if (trimFrame(rows[h]!).startsWith('───')) return h
+  const nonEmptyAbove = rows
+    .slice(0, h)
+    .map((line, idx) => ({ trimmed: trimFrame(line), idx }))
+    .filter((entry) => entry.trimmed.length > 0)
+    .slice(-3)
+    .reverse()
+  return nonEmptyAbove.find((entry) => isRule(entry.trimmed))?.idx ?? -1
 }
 
-function stripLeftFrame(line: string): string {
-  const trimmed = line.replace(/^ +/, '')
-  for (const edge of ['│', '┃', '║']) {
-    if (trimmed.startsWith(edge)) return trimmed.slice(edge.length)
+function findRuleWithinSpanAbove(
+  rows: readonly string[],
+  belowIdx: number,
+  maxSpan: number,
+): number {
+  const floor = Math.max(0, belowIdx - maxSpan)
+  for (let idx = belowIdx - 1; idx >= floor; idx--) {
+    if (isRule(trimFrame(rows[idx]!))) return idx
   }
-  return line
+  return -1
+}
+
+/**
+ * True when hint row `h` sits immediately beneath a live boxed input box
+ * (including `agy 1.6.4`'s subagent/swarm work rows between the box and footer).
+ */
+function isUnderLiveInputBox(rows: readonly string[], h: number): boolean {
+  let edge = findBottomRuleForHint(rows, h)
+  for (let depth = 0; edge >= 0 && depth < 3; depth++) {
+    const upper = findRuleWithinSpanAbove(rows, edge, 10)
+    if (upper < 0) return false
+    const inner = rows
+      .slice(upper + 1, edge)
+      .map(trimFrame)
+      .filter(Boolean)
+    if (inner.length === 0) return false
+    if (inner.every((row) => AGY_WORK_ROW_RE.test(row))) {
+      edge = upper
+      continue
+    }
+    const head = inner[0]!
+    return (
+      !AGY_WORK_ROW_RE.test(head) &&
+      !NUMBERED_ROW_EXT_RE.test(head) &&
+      LIVE_PROMPT_ROW_RE.test(head)
+    )
+  }
+  return false
+}
+
+function hasCodexComposerBelow(
+  rows: readonly string[],
+  afterIdx: number,
+): boolean {
+  for (let i = rows.length - 1; i > afterIdx; i--) {
+    const line = rows[i]!
+    if (!CODEX_PROMPT_ROW_RE.test(line)) continue
+    if (NUMBERED_ROW_EXT_RE.test(line.trim())) continue
+    let end = i + 1
+    while (
+      end < rows.length &&
+      rows[end] !== '' &&
+      !RULE_ROW_RE.test(rows[end]!)
+    ) {
+      end++
+    }
+    let validFooter = true
+    for (let j = end; j < rows.length; j++) {
+      const row = rows[j]!
+      if (row !== '' && !CODEX_FOOTER_LINE_RE.test(row)) {
+        validFooter = false
+        break
+      }
+    }
+    if (validFooter) return true
+  }
+  return false
+}
+
+function hasAnyLiveInputBoxBelow(
+  rows: readonly string[],
+  afterIdx: number,
+): boolean {
+  return inputBoxBelow(rows, afterIdx) || hasCodexComposerBelow(rows, afterIdx)
+}
+
+/**
+ * True when `agy`'s live input box is visible at the bottom of the screen
+ * (with no `┃` subagent approval bar and no modal/trust dialog replacing the box).
+ */
+export function isAgyInputBoxShows(screen: string): boolean {
+  if (!screen) return false
+  const rows = blankHcNotes(splitCleanRows(screen))
+  if (hasAgySubagentApprovalRow(rows) >= 0) return false
+  let h = hintRow(rows)
+  if (h < 0) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const t = trimFrame(rows[i]!)
+      if (!t) continue
+      h = AGY_FOOTER_ROW_RE.test(t) ? i : -1
+      break
+    }
+  }
+  return h >= 0 && isUnderLiveInputBox(rows, h)
 }
 
 function applyDimCodes(rawParams: string, current: boolean): boolean {
@@ -158,75 +280,56 @@ function isDimmedRawLine(rawLine: string | undefined, glyph?: string): boolean {
   return sawVisible
 }
 
-function hasAgySubagentApprovalBar(rows: readonly string[]): boolean {
-  const floor = Math.max(0, rows.length - 40)
-  for (let i = rows.length - 1; i >= floor; i--) {
-    if (
-      !AGY_BAR_LINE_RE.test(rows[i]!) ||
-      !AGY_APPROVAL_KEYS_RE.test(trimFrameChars(rows[i]!))
-    ) {
-      continue
-    }
-    for (let j = i + 1; j < rows.length; j++) {
-      const next = trimFrameChars(rows[j]!)
-      if (!next) continue
-      if (HORIZONTAL_RULE_ONLY_RE.test(next)) return true
-      break
-    }
-    return false
-  }
-  return false
-}
-
-function hasLiveInputBoxBelow(
-  rows: readonly string[],
-  afterIdx: number,
-): boolean {
-  for (let i = afterIdx + 1; i < rows.length; i++) {
-    const line = rows[i]!
-    if (
-      CLAUDE_PROMPT_ROW_RE.test(line) ||
-      CODEX_PROMPT_ROW_RE.test(line) ||
-      /^\s*>\s*$/.test(line)
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
 /** True when an interactive model/thinking/command picker overlay is open. */
 export function isPickerOpen(screen: string): boolean {
   if (!screen) return false
-  const rows = splitCleanRows(screen).filter((line) => line.trim() !== '')
-  if (rows.length === 0) return false
-  for (const row of rows.slice(-3)) {
-    if (PICKER_CLOSE_HINT_RE.test(row)) return true
+  const allRows = blankHcNotes(splitCleanRows(screen))
+  const nonEmpty: Array<{ text: string; index: number }> = []
+  for (let i = 0; i < allRows.length; i++) {
+    if (allRows[i]!.trim() !== '') {
+      nonEmpty.push({ text: allRows[i]!, index: i })
+    }
   }
-  for (const row of rows.slice(-6)) {
-    if (PICKER_SET_DEFAULT_RE.test(row) && PICKER_ACT_HINT_RE.test(row)) {
+  if (nonEmpty.length === 0) return false
+  for (const row of nonEmpty.slice(-3)) {
+    if (PICKER_CLOSE_HINT_RE.test(row.text)) return true
+  }
+  for (const row of nonEmpty.slice(-6)) {
+    if (
+      PICKER_SET_DEFAULT_RE.test(row.text) &&
+      PICKER_ACT_HINT_RE.test(row.text)
+    ) {
       return true
     }
   }
   if (
-    rows.length >= 2 &&
-    PICKER_EDGE_RE.test(rows.at(-1)!.trim()) &&
-    PICKER_KEYS_RE.test(rows.at(-2)!)
+    nonEmpty.length >= 2 &&
+    PICKER_EDGE_RE.test(nonEmpty.at(-1)!.text.trim()) &&
+    PICKER_KEYS_RE.test(nonEmpty.at(-2)!.text)
   ) {
     return true
   }
-  for (const row of rows.slice(-6)) {
-    if (MODAL_OVERLAY_RE.test(row)) return true
+  for (const row of nonEmpty.slice(-6)) {
+    if (
+      MODAL_OVERLAY_RE.test(row.text) &&
+      !isUnderLiveInputBox(allRows, row.index) &&
+      !hasAnyLiveInputBoxBelow(allRows, row.index)
+    ) {
+      return true
+    }
   }
   return false
 }
 
 function hasNumberedApproval(rows: readonly string[]): boolean {
-  const nonEmpty = rows.filter((line) => line.trim() !== '')
+  const nonEmpty: Array<{ text: string; index: number }> = []
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]!.trim() !== '') nonEmpty.push({ text: rows[i]!, index: i })
+  }
   const bottom = nonEmpty.slice(-30)
   let yesIdx = -1
   for (let i = 0; i < bottom.length; i++) {
-    const m = NUMBERED_OPTION_RE.exec(bottom[i]!)
+    const m = NUMBERED_OPTION_RE.exec(bottom[i]!.text)
     if (m && m[1] === '1' && YES_WORD_RE.test(m[2]!)) {
       yesIdx = i
       break
@@ -234,51 +337,55 @@ function hasNumberedApproval(rows: readonly string[]): boolean {
   }
   if (yesIdx < 0) return false
   for (let i = yesIdx + 1; i < bottom.length; i++) {
-    const m = NUMBERED_OPTION_RE.exec(bottom[i]!)
+    const m = NUMBERED_OPTION_RE.exec(bottom[i]!.text)
     if (m && NO_WORD_RE.test(m[2]!)) {
-      return !hasLiveInputBoxBelow(bottom, i)
+      return !hasAnyLiveInputBoxBelow(rows, bottom[i]!.index)
     }
   }
   return false
 }
 
 function hasConfirmPrompt(rows: readonly string[]): boolean {
-  const nonEmpty = rows.filter((line) => line.trim() !== '')
+  const nonEmpty: Array<{ text: string; index: number }> = []
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]!.trim() !== '') nonEmpty.push({ text: rows[i]!, index: i })
+  }
   for (
     let i = nonEmpty.length - 1;
     i >= Math.max(0, nonEmpty.length - 4);
     i--
   ) {
-    if (CONFIRM_SUFFIX_RE.test(nonEmpty[i]!.trim())) {
-      return !hasLiveInputBoxBelow(nonEmpty, i)
+    if (CONFIRM_SUFFIX_RE.test(nonEmpty[i]!.text.trim())) {
+      return !hasAnyLiveInputBoxBelow(rows, nonEmpty[i]!.index)
     }
   }
   return false
 }
 
 function hasUnnumberedChoice(rows: readonly string[]): boolean {
-  let hintIdx = -1
-  let seen = 0
-  for (let i = rows.length - 1; i >= 0 && seen < 6; i--) {
-    const t = trimFrameChars(rows[i]!)
-    if (!t) continue
-    seen++
-    if (CHOICE_HINT_RE.test(t)) {
-      hintIdx = i
-      break
-    }
+  const hintIdx = hintRow(rows)
+  if (
+    hintIdx < 0 ||
+    isUnderLiveInputBox(rows, hintIdx) ||
+    hasAnyLiveInputBoxBelow(rows, hintIdx)
+  ) {
+    return false
   }
-  if (hintIdx < 0 || hasLiveInputBoxBelow(rows, hintIdx)) return false
   for (let i = hintIdx - 1; i >= 0 && hintIdx - i <= 24; i--) {
-    const line = stripLeftFrame(rows[i]!)
+    const line = stripFrameLeft(rows[i]!)
     const m = CHOICE_CURSOR_RE.exec(line)
     if (!m) continue
+    if (hasAnyLiveInputBoxBelow(rows, i)) return false
     const prefix = m[0]!.slice(0, -1)
     let col = prefix.length
     const mark = CHOICE_MARK_RE.exec(line.slice(prefix.length))
     if (mark) col += mark[0]!.length
+    const leadOf = (j: number): number => {
+      const stripped = stripFrameLeft(rows[j]!)
+      return stripped.length - stripped.trimStart().length
+    }
     const levelWith = (j: number): boolean => {
-      const stripped = stripLeftFrame(rows[j]!).replace(/[\s│┃║]+$/, '')
+      const stripped = stripFrameLeft(rows[j]!).replace(/[\s│┃║]+$/, '')
       if (!stripped.trim()) return false
       const lead = stripped.length - stripped.trimStart().length
       if (lead === col) return true
@@ -286,13 +393,18 @@ function hasUnnumberedChoice(rows: readonly string[]): boolean {
       const siblingMark = CHOICE_MARK_RE.exec(rest)
       return siblingMark !== null && lead + siblingMark[0]!.length === col
     }
+    const isWrappedChoiceLine = (j: number): boolean =>
+      col >= 2 && leadOf(j) === 0 && !levelWith(j)
     for (let j = i + 1; j < hintIdx; j++) {
-      if (!trimFrameChars(rows[j]!)) continue
+      if (!trimFrame(rows[j]!)) continue
       if (levelWith(j)) return true
+      if (isWrappedChoiceLine(j) && trimFrame(rows[j - 1]!) !== '') {
+        continue
+      }
       break
     }
     for (let j = i - 1; j >= 0; j--) {
-      if (!trimFrameChars(rows[j]!)) continue
+      if (!trimFrame(rows[j]!)) continue
       if (levelWith(j)) return true
       break
     }
@@ -301,21 +413,74 @@ function hasUnnumberedChoice(rows: readonly string[]): boolean {
   return false
 }
 
-/** True when the bottom of the screen shows an active approval, choice, or confirmation dialog. */
+function hasClaudeSigningIn(rows: readonly string[]): boolean {
+  let seen = 0
+  for (let i = rows.length - 1; i >= 0 && seen < 10; i--) {
+    const row = rows[i]!
+    if (!row.trim()) continue
+    seen++
+    if (CLAUDE_PRESS_ENTER_RE.test(row) && seen === 1) {
+      return true
+    }
+    if (CLAUDE_SIGNIN_MENU_RE.test(row) || CLAUDE_SIGNIN_CODE_RE.test(row)) {
+      return !hasAnyLiveInputBoxBelow(rows, i)
+    }
+  }
+  return false
+}
+
+/** True when Claude Code's terminal is on a sign-in step that a GUI prompt would clobber. */
+export function isClaudeSigningIn(screen: string): boolean {
+  if (!screen) return false
+  return hasClaudeSigningIn(blankHcNotes(splitCleanRows(screen)))
+}
+
+/**
+ * True when Codex's `"Resume paused goal?"` popup sits over or above its composer
+ * while no turn is actively running (`esc to interrupt`).
+ */
+export function isCodexGoalPromptOpen(screen: string): boolean {
+  if (!screen) return false
+  const rows = blankHcNotes(splitCleanRows(screen))
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const leave = GOAL_PROMPT_LEAVE_RE.exec(rows[i]!)
+    if (!leave) continue
+    for (let j = i - 1; j >= Math.max(0, i - 4); j--) {
+      const resume = GOAL_PROMPT_RESUME_RE.exec(rows[j]!)
+      if (!resume) continue
+      if (Boolean(resume[1]) === Boolean(leave[1])) return false
+      for (let k = j - 1; k >= Math.max(0, j - 16); k--) {
+        if (GOAL_PROMPT_TITLE_RE.test(rows[k]!)) {
+          return !CODEX_TURN_RUNS_RE.test(rows.slice(i).join('\n'))
+        }
+      }
+      return false
+    }
+    return false
+  }
+  return false
+}
+
+/** True when the bottom of the screen shows an active approval, choice, confirmation, or login dialog. */
 export function waitsOnPerson(screen: string): boolean {
   if (!screen) return false
-  const rows = splitCleanRows(screen)
+  const rows = blankHcNotes(splitCleanRows(screen))
   return (
-    hasAgySubagentApprovalBar(rows) ||
+    hasAgySubagentApprovalRow(rows) >= 0 ||
     hasNumberedApproval(rows) ||
     hasConfirmPrompt(rows) ||
-    hasUnnumberedChoice(rows)
+    hasUnnumberedChoice(rows) ||
+    hasClaudeSigningIn(rows)
   )
 }
 
-/** True when the screen shows an open approval dialog, confirmation, or interactive picker. */
+/** True when the screen shows an open approval dialog, confirmation, login step, Codex goal popup, or interactive picker. */
 export function isScreenBlockedOrModal(screen: string): boolean {
-  return waitsOnPerson(screen) || isPickerOpen(screen)
+  return (
+    waitsOnPerson(screen) ||
+    isPickerOpen(screen) ||
+    isCodexGoalPromptOpen(screen)
+  )
 }
 
 type ExtractedComposer = {
@@ -361,7 +526,7 @@ function extractCodexBox(
 ): ExtractedComposer | null {
   for (let i = cleanRows.length - 1; i >= 0; i--) {
     const first = CODEX_PROMPT_ROW_RE.exec(cleanRows[i]!)
-    if (!first) continue
+    if (!first || NUMBERED_ROW_EXT_RE.test(cleanRows[i]!.trim())) continue
     let end = i + 1
     while (
       end < cleanRows.length &&
@@ -434,9 +599,9 @@ function extractPiBox(
 ): ExtractedComposer | null {
   if (isScreenBlockedOrModal(screen)) return null
   for (let end = cleanRows.length - 1; end > 0; end--) {
-    if (!RULE_ROW_RE.test(cleanRows[end]!)) continue
+    if (!PI_RULE_ROW_RE.test(cleanRows[end]!)) continue
     let start = end - 1
-    while (start >= 0 && !RULE_ROW_RE.test(cleanRows[start]!)) start--
+    while (start >= 0 && !PI_RULE_ROW_RE.test(cleanRows[start]!)) start--
     if (start < 0 || end - start > PI_MAX_COMPOSER_SPAN) return null
     const box = cleanRows.slice(start + 1, end)
     const text = box
@@ -526,12 +691,15 @@ function extractComposerForEngine(
 }
 
 function compactForSubmitMatch(text: string): string {
-  return text.replace(PASTED_CONTENT_TAG_RE, '').replace(/\s+/g, '')
+  return text
+    .replace(PASTED_CONTENT_TAG_RE, '')
+    .replaceAll(PLAIN_MARK, '')
+    .replace(/\s+/g, '')
 }
 
 /**
- * Reports whether the CLI composer box still holds `text` (or a `[Image #N]` / `[Pasted Content]`
- * placeholder), returning `false` when the box is empty, dimmed, or behind a modal/approval dialog.
+ * Reports whether the CLI composer box still holds `text` (or a `[Image #N]` / `[Pasted Content]` /
+ * `[paste #N]` placeholder), returning `false` when the box is empty, dimmed, or behind a modal/approval dialog.
  */
 export function composerHolds(
   screen: string,
@@ -542,7 +710,13 @@ export function composerHolds(
   const box = extractComposerForEngine(screen, engine)
   if (!box?.text || box.dimmed) return false
   if (isPlaceholderForEngine(box.text, box.engine)) return false
-  if (box.engine !== 'pi' && PASTED_PLACEHOLDER_RE.test(box.text)) return true
+  if (
+    box.engine === 'pi'
+      ? PI_PASTED_PLACEHOLDER_RE.test(box.text)
+      : PASTED_PLACEHOLDER_RE.test(box.text)
+  ) {
+    return true
+  }
   const held = compactForSubmitMatch(box.text)
   const sent = compactForSubmitMatch(text)
   if (!held || !sent) return false

@@ -3,6 +3,10 @@
  * 1. `ensureSubmitted`: post-send lost-Enter detection & bounded retry (`claude`, `codex`, `pi`, `grok`).
  * 2. `clearDraftBytes`: pre-send stale CLI draft cleanup without disturbing dialogs/placeholders.
  * 3. Engine-aware single-line slash command split: raw-typed for `claude`, bracketed-paste for `pi`/`omp`.
+ * 4. Universal false/stale-`blocked` recovery (`!isScreenBlockedOrModal` -> `force: true`) across all engines.
+ * 5. `codex 0.180+` `"open in another app"` `'r'` takeover & `"Resume paused goal?"` `Esc` dismissal.
+ * 6. `pi` open-picker auto-close, `agy`/`pi` startup/wake readiness, `pi` retry/drop guard,
+ *    Claude `signingIn` protection, and `plainPrompt` (`!` / `$`) shell-hijack protection.
  *
  * Kept leaf-level (zero `electron`, `client.ts`, or `commands.ts` imports) to avoid circular dependencies.
  */
@@ -18,10 +22,30 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { plainPrompt } from '../../shared/herdr-plain-prompt.ts'
+import { getMainTranslator } from '../i18n.ts'
+import {
+  closeCodexGoalPrompt,
+  takeOverCodexIfHeldElsewhere,
+} from './codex-takeover.ts'
 import { closeClaudeLimitMenu, isClaudeLimitMenuOpen } from './limit-menu.ts'
+import {
+  checkPiPromptLanded,
+  closePiPickerIfOpen,
+  consumeTerminalFreshStart,
+  isPiRetryingScreen,
+  PI_DROPPED_MESSAGE,
+  type PiSendTracker,
+  preparePiSendTracker,
+  waitForAgyStartupInputBox,
+  waitForPiStartupReady,
+  waitOutPiRetrying,
+} from './startup-readiness.ts'
 import {
   composerDraft,
   composerHolds,
+  isClaudeSigningIn,
+  isCodexGoalPromptOpen,
   isScreenBlockedOrModal,
   toSubmitGuardEngine,
 } from './submit-screen.ts'
@@ -40,7 +64,6 @@ const SLASH_COMMAND_HEAD_RE = /^\/[\w:-]+/
 
 export const BRACKETED_PASTE_START = '\x1b[200~'
 export const BRACKETED_PASTE_END = '\x1b[201~'
-
 export const NOT_SUBMITTED_MESSAGE =
   "The message reached the agent's input box, but Enter didn't send it. It is still there: press Enter in the agent's terminal to send it."
 
@@ -51,7 +74,6 @@ export type PromptDeliveryMode =
 
 export class HerdrPromptNotSubmittedError extends Error {
   readonly code = 'not_submitted' as const
-
   constructor(message = NOT_SUBMITTED_MESSAGE) {
     super(message)
     this.name = 'HerdrPromptNotSubmittedError'
@@ -73,10 +95,7 @@ export type EnsureSubmittedOptions = {
   pollMs?: number
 }
 
-export type EnsureSubmittedResult = {
-  retried: boolean
-  attempts: number
-}
+export type EnsureSubmittedResult = { retried: boolean; attempts: number }
 
 export type HerdrPromptDeliveryClient = {
   getSnapshot(): Pick<HerdrSnapshot, 'terminals'>
@@ -98,6 +117,7 @@ export type DeliverHardenedPromptOptions = {
   terminal?: HerdrTerminal
   clearDraft?: boolean
   skipEnsureSubmitted?: boolean
+  freshStart?: boolean
   settleMs?: number
   tries?: number
   watchMs?: number
@@ -105,6 +125,16 @@ export type DeliverHardenedPromptOptions = {
   slashGapMs?: number
   clearDraftSettleMs?: number
   piSlashRetrySettleMs?: number
+  piPickerSettleMs?: number
+  startupWaitMs?: number
+  piReadyMs?: number
+  piStillMs?: number
+  piDropWindowMs?: number
+  piDropPollMs?: number
+  codexTakeoverTimeoutMs?: number
+  codexTakeoverPollMs?: number
+  codexGoalPollMs?: number
+  now?: () => number
   sleep?: (ms: number) => Promise<void>
 }
 
@@ -125,6 +155,8 @@ function resolveTerminalEngine(
   for (const raw of candidates) {
     const engine = toSubmitGuardEngine(raw)
     if (engine) return engine
+    const norm = normalizeHerdrEngine(raw)
+    if (norm === 'agy' || norm === 'vela') return norm
   }
   return (
     normalizeHerdrEngine(terminal.status?.app) ??
@@ -133,23 +165,21 @@ function resolveTerminalEngine(
   )
 }
 
-/**
- * Builds terminal control bytes to clear a stale CLI draft (`\x15\x0b`, capped at 12 lines,
- * with a leading `\x1b` only when dismissing `pi`'s slash autocomplete popup — never `Ctrl+C`).
- */
 export type HerdrMainSendDecorator = (
   address: string,
   text: string,
 ) => { wireText: string; onDelivered: () => void } | null
 
+/** Builds terminal control bytes (`\x15\x0b`, capped at 12 lines, leading `\x1b` only for `pi` slash popup). */
 export function clearDraftBytes(draft: string, piSlash: boolean): string {
   const lines = Math.min(
     MAX_CLEAR_DRAFT_LINES,
     Math.max(1, draft.split('\n').length),
   )
   const prefix = piSlash ? '\x1b' : ''
-  if (lines <= 1) return `${prefix}\x15\x0b`
-  return `${prefix}${'\x15\x0b\x7f\x0b'.repeat(lines - 1)}\x15\x0b`
+  return lines <= 1
+    ? `${prefix}\x15\x0b`
+    : `${prefix}${'\x15\x0b\x7f\x0b'.repeat(lines - 1)}\x15\x0b`
 }
 
 /** True for `/compact`, `/model foo`, `/skill:bar` — false for file paths like `/tmp/a.png`. */
@@ -188,8 +218,7 @@ export function resolvePromptDeliveryMode(
 
 /**
  * Verifies that a submitted prompt cleared the CLI composer box within `settleMs`;
- * if it remains stuck (and not blocked/modal), re-presses Enter up to `tries` times
- * and throws `HerdrPromptNotSubmittedError` if still unsubmitted.
+ * if stuck (and not blocked/modal), re-presses Enter up to `tries` times.
  */
 export async function ensureSubmitted(
   io: SubmitGuardIO,
@@ -210,7 +239,6 @@ export async function ensureSubmitted(
     const screen = await io.readScreen()
     return screen !== null && composerHolds(screen, text, options?.engine)
   }
-
   const goes = async (windowMs: number): Promise<boolean> => {
     for (let waited = 0; ; waited += pollMs) {
       if (!(await holds())) return true
@@ -219,21 +247,13 @@ export async function ensureSubmitted(
     }
   }
 
-  if (await goes(settleMs)) {
-    return { retried: false, attempts: 0 }
-  }
-
+  if (await goes(settleMs)) return { retried: false, attempts: 0 }
   for (let attempt = 1; attempt <= tries; attempt++) {
-    if (io.isBlocked?.()) {
-      return { retried: attempt > 1, attempts: attempt - 1 }
-    }
+    if (io.isBlocked?.()) return { retried: attempt > 1, attempts: attempt - 1 }
     await io.pressEnter()
     await sleep(pollMs)
-    if (await goes(watchMs)) {
-      return { retried: true, attempts: attempt }
-    }
+    if (await goes(watchMs)) return { retried: true, attempts: attempt }
   }
-
   throw new HerdrPromptNotSubmittedError()
 }
 
@@ -243,8 +263,7 @@ async function safeReadScreenText(
 ): Promise<string | null> {
   if (!client.readScreen) return null
   try {
-    const read = await client.readScreen(address)
-    return read.text
+    return (await client.readScreen(address)).text
   } catch {
     return null
   }
@@ -290,6 +309,29 @@ async function writeViaAttach(
   }
 }
 
+async function sendControlKey(
+  client: HerdrPromptDeliveryClient,
+  address: string,
+  terminal: HerdrTerminal | undefined,
+  rawBytes: string,
+  keyNames: string[],
+): Promise<void> {
+  if (client.attach) {
+    await writeViaAttach(client, address, terminal, (handle) => {
+      if (handle.terminal.state !== 'live') {
+        throw new Error(`Terminal ${address} is not live`)
+      }
+      handle.write(rawBytes, handle.automaticInput)
+    })
+    return
+  }
+  if (client.keys) {
+    await client.keys(address, keyNames)
+    return
+  }
+  throw new Error('Herdr client supports neither terminal attach nor keys')
+}
+
 function assertAttachDeliveryAllowed(
   address: string,
   terminal: HerdrTerminal,
@@ -310,10 +352,20 @@ function assertAttachDeliveryAllowed(
   }
 }
 
+function isBlockedSendError(error: unknown): boolean {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : ''
+  if (code === 'blocked') return true
+  return /\bblocked\b/i.test(
+    error instanceof Error ? error.message : String(error),
+  )
+}
+
 /**
- * Delivers a GUI chat prompt or slash command to a Herdr terminal with full B1 hardening:
- * pre-send stale CLI draft cleanup (`ClearDraftBytes`), engine-aware single-line slash split
- * (`claude` raw vs `pi` bracketed-paste), and post-send `EnsureSubmitted` Enter retry.
+ * Delivers a GUI chat prompt or slash command to a Herdr terminal with full multi-engine
+ * delivery hardening (`G4`–`G8`, `G11-Claude`).
  */
 export async function deliverHardenedPrompt(
   client: HerdrPromptDeliveryClient,
@@ -322,155 +374,211 @@ export async function deliverHardenedPrompt(
   options?: DeliverHardenedPromptOptions,
 ): Promise<HerdrSendResult> {
   const sendOpts = options?.sendOpts
-  if (!text.trim()) {
-    return client.send(address, text, sendOpts)
-  }
+  if (!text.trim()) return client.send(address, text, sendOpts)
 
+  const wireText = plainPrompt(text)
   const sleep = options?.sleep ?? defaultSleep
+  const now = options?.now ?? Date.now
   const terminal =
     options?.terminal ??
     client.getSnapshot().terminals.find((item) => item.address === address)
   const engine = resolveTerminalEngine(terminal)
   const guardEngine = toSubmitGuardEngine(engine)
-  const deliveryMode = resolvePromptDeliveryMode(engine, text)
+  const deliveryMode = resolvePromptDeliveryMode(engine, wireText)
 
-  const dismissLimitMenu = async (screen: string) => {
-    if (
-      guardEngine !== 'claude' ||
-      !isClaudeLimitMenuOpen(screen) ||
-      !client.readScreen ||
-      (!client.keys && !client.attach)
-    ) {
-      return { screen, closed: false }
-    }
-    return closeClaudeLimitMenu(
-      {
-        readScreen: () => safeReadScreenText(client, address),
-        sendEsc: async () => {
-          if (client.keys) {
-            await client.keys(address, ['esc'])
-            return
-          }
-          await writeViaAttach(client, address, terminal, (handle) => {
-            handle.write('\x1b', handle.automaticInput)
-          })
-        },
-        sleep,
-      },
-      screen,
-    )
+  let preScreen: string | null = null
+  let screenInspected = false
+  const readCurrentScreen = async (): Promise<string | null> => {
+    screenInspected = true
+    preScreen = await safeReadScreenText(client, address)
+    return preScreen
   }
 
-  // 1. Auto-dismiss Claude Code's usage-limit menu if open, then clean stale CLI drafts.
-  let preScreen: string | null = null
-  let effectiveSendOpts = sendOpts
-  const canInspectClaudeLimit =
-    !sendOpts?.force &&
+  const dismissLimitMenu = async (screen: string) =>
     guardEngine === 'claude' &&
-    terminal?.state !== 'finished' &&
-    Boolean(client.readScreen && (client.keys || client.attach))
-  const shouldInspectDraft =
-    options?.clearDraft !== false &&
-    !sendOpts?.force &&
-    guardEngine !== null &&
-    terminal?.state !== 'finished' &&
-    terminal?.status?.state !== 'blocked' &&
-    Boolean(client.readScreen && client.attach)
+    isClaudeLimitMenuOpen(screen) &&
+    client.readScreen &&
+    (client.keys || client.attach)
+      ? closeClaudeLimitMenu(
+          {
+            readScreen: readCurrentScreen,
+            sendEsc: async () => {
+              if (client.keys) {
+                await client.keys(address, ['esc'])
+                return
+              }
+              await writeViaAttach(client, address, terminal, (h) =>
+                h.write('\x1b', h.automaticInput),
+              )
+            },
+            sleep,
+          },
+          screen,
+        )
+      : { screen, closed: false }
 
-  if (canInspectClaudeLimit && terminal?.status?.state === 'blocked') {
-    preScreen = await safeReadScreenText(client, address)
-    if (preScreen !== null && isClaudeLimitMenuOpen(preScreen)) {
+  // 1. Freshly started / woken / restarted `agy` or `pi` input-box settle guard.
+  const isFreshStart =
+    !sendOpts?.force &&
+    terminal?.state !== 'finished' &&
+    Boolean(client.readScreen) &&
+    (options?.freshStart ?? consumeTerminalFreshStart(address, terminal, now()))
+  const startupIo = { readScreen: readCurrentScreen, sleep, now }
+  if (isFreshStart && engine === 'agy') {
+    await waitForAgyStartupInputBox(startupIo, {
+      waitMs: options?.startupWaitMs,
+      pollMs: options?.pollMs,
+    })
+  } else if (isFreshStart && guardEngine === 'pi') {
+    await waitForPiStartupReady(startupIo, {
+      readyMs: options?.piReadyMs,
+      stillMs: options?.piStillMs,
+      pollMs: options?.pollMs,
+    })
+  }
+
+  // 2. Auto-close left-open `/model` or `/thinking` picker before normal prompts on `pi`.
+  if (
+    !sendOpts?.force &&
+    guardEngine === 'pi' &&
+    deliveryMode === 'standard' &&
+    terminal?.state !== 'finished' &&
+    client.readScreen &&
+    (client.attach || client.keys)
+  ) {
+    preScreen = await closePiPickerIfOpen({
+      initialScreen: preScreen,
+      hasInitialScreen: screenInspected,
+      readScreen: readCurrentScreen,
+      sendEsc: () => sendControlKey(client, address, terminal, '\x1b', ['esc']),
+      sleep,
+      settleMs: options?.piPickerSettleMs,
+    })
+  }
+
+  // 3. Codex `0.180+` read-only `"open in another app"` takeover + `"Resume paused goal?"` dismiss.
+  if (
+    !sendOpts?.force &&
+    guardEngine === 'codex' &&
+    terminal?.state !== 'finished' &&
+    client.readScreen &&
+    (client.attach || client.keys)
+  ) {
+    if (!screenInspected) await readCurrentScreen()
+    if (preScreen !== null) {
+      const taken = await takeOverCodexIfHeldElsewhere(
+        {
+          readScreen: readCurrentScreen,
+          pressR: () => sendControlKey(client, address, terminal, 'r', ['r']),
+          sleep,
+          timeoutMs: options?.codexTakeoverTimeoutMs,
+          pollMs: options?.codexTakeoverPollMs,
+        },
+        preScreen,
+      )
+      const goalClosed = await closeCodexGoalPrompt(
+        {
+          readScreen: readCurrentScreen,
+          sendEsc: () =>
+            sendControlKey(client, address, terminal, '\x1b', ['esc']),
+          sleep,
+          pollMs: options?.codexGoalPollMs,
+        },
+        taken.screen,
+      )
+      preScreen = goalClosed.screen
+    }
+  }
+
+  // 4. Claude usage-limit dismiss, Claude `signingIn` protection, and stale CLI draft cleanup.
+  let effectiveSendOpts = sendOpts
+  let forcedStaleBlocked = false
+  const needsPreInspect =
+    !sendOpts?.force &&
+    terminal?.state !== 'finished' &&
+    Boolean(client.readScreen) &&
+    (guardEngine === 'claude' ||
+      deliveryMode !== 'standard' ||
+      (options?.clearDraft !== false &&
+        guardEngine !== null &&
+        terminal?.status?.state !== 'blocked' &&
+        Boolean(client.attach)))
+
+  if (needsPreInspect && !screenInspected) {
+    await readCurrentScreen()
+  }
+
+  if (preScreen !== null && !effectiveSendOpts?.force) {
+    if (guardEngine === 'claude' && isClaudeLimitMenuOpen(preScreen)) {
       const dismissed = await dismissLimitMenu(preScreen)
       preScreen = dismissed.screen
       if (dismissed.closed && !isScreenBlockedOrModal(preScreen)) {
-        effectiveSendOpts = { ...sendOpts, force: true }
+        effectiveSendOpts = { ...effectiveSendOpts, force: true }
+        forcedStaleBlocked = true
       }
     }
-  }
-
-  if (shouldInspectDraft || (canInspectClaudeLimit && preScreen === null)) {
-    preScreen ??= await safeReadScreenText(client, address)
-    if (preScreen !== null) {
-      if (guardEngine === 'claude' && isClaudeLimitMenuOpen(preScreen)) {
-        const dismissed = await dismissLimitMenu(preScreen)
-        preScreen = dismissed.screen
-        if (dismissed.closed && !isScreenBlockedOrModal(preScreen)) {
-          effectiveSendOpts = { ...effectiveSendOpts, force: true }
-        }
-      }
-      if (deliveryMode !== 'standard' && isScreenBlockedOrModal(preScreen)) {
-        throw new Error(
-          'The agent has an open dialog or picker: finish or close it on screen first.',
+    if (isClaudeSigningIn(preScreen)) {
+      throw new Error(getMainTranslator()('main.herdr.submit.claudeSigningIn'))
+    }
+    if (
+      terminal?.status?.state === 'blocked' &&
+      deliveryMode !== 'standard' &&
+      !isScreenBlockedOrModal(preScreen)
+    ) {
+      effectiveSendOpts = { ...effectiveSendOpts, force: true }
+      forcedStaleBlocked = true
+    }
+    if (deliveryMode !== 'standard' && isScreenBlockedOrModal(preScreen)) {
+      throw new Error(
+        'The agent has an open dialog or picker: finish or close it on screen first.',
+      )
+    }
+    if (
+      options?.clearDraft !== false &&
+      guardEngine !== null &&
+      client.attach &&
+      (terminal?.status?.state !== 'blocked' || forcedStaleBlocked)
+    ) {
+      const draft = composerDraft(guardEngine, preScreen)
+      if (draft) {
+        const bytes = clearDraftBytes(
+          draft,
+          guardEngine === 'pi' && draft.startsWith('/'),
         )
-      }
-      if (shouldInspectDraft && client.attach) {
-        const draft = composerDraft(guardEngine, preScreen)
-        if (draft) {
-          const piSlash = guardEngine === 'pi' && draft.startsWith('/')
-          const bytes = clearDraftBytes(draft, piSlash)
-          const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
-          await writeViaAttach(client, address, terminal, async (handle) => {
-            if (
-              handle.terminal.state !== 'live' ||
-              (!effectiveSendOpts?.force &&
-                handle.terminal.status?.state === 'blocked')
-            ) {
-              return
-            }
-            // Send leading ESC separately from `\x15\x0b` so pi-tui's StdinBuffer flushes
-            // standalone Escape instead of parsing `\x1b\x15` as Alt+Ctrl+U.
-            if (bytes.startsWith('\x1b') && bytes.length > 1) {
-              handle.write('\x1b', handle.automaticInput)
-              const escGapMs = Math.min(settleMs, PI_ESC_SPLIT_MS)
-              if (escGapMs > 0) await sleep(escGapMs)
-              handle.write(bytes.slice(1), handle.automaticInput)
-            } else {
-              handle.write(bytes, handle.automaticInput)
-            }
-          })
-          await sleep(settleMs)
-        }
+        const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
+        await writeViaAttach(client, address, terminal, async (handle) => {
+          if (
+            handle.terminal.state !== 'live' ||
+            (!effectiveSendOpts?.force &&
+              handle.terminal.status?.state === 'blocked')
+          ) {
+            return
+          }
+          if (bytes.startsWith('\x1b') && bytes.length > 1) {
+            handle.write('\x1b', handle.automaticInput)
+            const escGapMs = Math.min(settleMs, PI_ESC_SPLIT_MS)
+            if (escGapMs > 0) await sleep(escGapMs)
+            handle.write(bytes.slice(1), handle.automaticInput)
+          } else {
+            handle.write(bytes, handle.automaticInput)
+          }
+        })
+        await sleep(settleMs)
       }
     }
   }
 
-  // 2. Engine-aware single-line slash delivery split (`claude` raw vs `pi` bracketed paste).
+  // 5. Engine-aware single-line slash delivery split (`claude` raw vs `pi` bracketed paste).
   if (
     deliveryMode !== 'standard' &&
     client.attach &&
     !effectiveSendOpts?.wait
   ) {
-    if (
-      preScreen === null &&
-      !effectiveSendOpts?.force &&
-      client.readScreen &&
-      terminal?.status?.state !== 'blocked'
-    ) {
-      let checked = await safeReadScreenText(client, address)
-      if (
-        checked !== null &&
-        guardEngine === 'claude' &&
-        isClaudeLimitMenuOpen(checked)
-      ) {
-        const dismissed = await dismissLimitMenu(checked)
-        checked = dismissed.screen
-        if (dismissed.closed && !isScreenBlockedOrModal(checked)) {
-          effectiveSendOpts = { ...effectiveSendOpts, force: true }
-        }
-      }
-      if (checked !== null && isScreenBlockedOrModal(checked)) {
-        throw new Error(
-          'The agent has an open dialog or picker: finish or close it on screen first.',
-        )
-      }
-    }
-
     const slashGapMs = options?.slashGapMs ?? TYPED_SLASH_GAP_MS
     const payload =
       deliveryMode === 'pi-pasted-slash'
-        ? `${BRACKETED_PASTE_START}${text}${BRACKETED_PASTE_END}`
-        : text
-
+        ? `${BRACKETED_PASTE_START}${wireText}${BRACKETED_PASTE_END}`
+        : wireText
     const liveTerminal = await writeViaAttach(
       client,
       address,
@@ -482,10 +590,9 @@ export async function deliverHardenedPrompt(
         handle.write('\r', handle.automaticInput)
       },
     )
-
     if (
       deliveryMode === 'pi-pasted-slash' &&
-      hasSlashArg(text) &&
+      hasSlashArg(wireText) &&
       client.readScreen
     ) {
       const retrySettleMs =
@@ -493,18 +600,18 @@ export async function deliverHardenedPrompt(
       for (let attempt = 0; attempt < PI_SLASH_RETRY_TRIES; attempt++) {
         await sleep(retrySettleMs)
         const after = await safeReadScreenText(client, address)
-        if (after === null || !composerHolds(after, text, 'pi')) break
+        if (after === null || !composerHolds(after, wireText, 'pi')) break
         await writeViaAttach(client, address, liveTerminal, (handle) => {
           if (
             handle.terminal.state === 'live' &&
-            handle.terminal.status?.state !== 'blocked'
+            (effectiveSendOpts?.force ||
+              handle.terminal.status?.state !== 'blocked')
           ) {
             handle.write('\r', handle.automaticInput)
           }
         })
       }
     }
-
     return {
       turn: liveTerminal.turn,
       started: null,
@@ -512,30 +619,70 @@ export async function deliverHardenedPrompt(
     }
   }
 
-  // 3. Standard `terminal.send` + Claude limit-menu recovery + `EnsureSubmitted` Enter retry.
+  // 6. `pi` retry-backoff guard + drop tracker preparation before `terminal.send`.
+  let piTracker: PiSendTracker | null = null
+  if (
+    !effectiveSendOpts?.force &&
+    guardEngine === 'pi' &&
+    !isSlashCommand(wireText) &&
+    client.readScreen
+  ) {
+    if (!screenInspected) await readCurrentScreen()
+    if (preScreen !== null && isPiRetryingScreen(preScreen)) {
+      preScreen = await waitOutPiRetrying(
+        { readScreen: readCurrentScreen, sleep, now },
+        preScreen,
+        { maxWaitMs: options?.piReadyMs, pollMs: options?.pollMs },
+      )
+    }
+    piTracker = preparePiSendTracker({
+      address,
+      text: wireText,
+      beforeScreen: preScreen,
+      fgPid: terminal?.foreground?.pid,
+    })
+  }
+
+  // 7. Standard `terminal.send` + universal stale/false-`blocked` recovery (`G4`).
   let sendResult: HerdrSendResult
   try {
-    sendResult = await client.send(address, text, effectiveSendOpts)
+    sendResult = await client.send(address, wireText, effectiveSendOpts)
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
     if (
-      guardEngine === 'claude' &&
       !effectiveSendOpts?.force &&
-      /\bblocked\b/i.test(msg) &&
-      client.readScreen &&
-      (client.keys || client.attach)
+      isBlockedSendError(error) &&
+      client.readScreen
     ) {
-      const blockedScreen = await safeReadScreenText(client, address)
-      if (blockedScreen !== null && isClaudeLimitMenuOpen(blockedScreen)) {
-        const dismissed = await dismissLimitMenu(blockedScreen)
-        if (dismissed.closed && !isScreenBlockedOrModal(dismissed.screen)) {
-          sendResult = await client.send(address, text, {
-            ...effectiveSendOpts,
-            force: true,
-          })
-        } else {
-          throw error
-        }
+      let blockedScreen = await safeReadScreenText(client, address)
+      if (
+        blockedScreen !== null &&
+        guardEngine === 'claude' &&
+        isClaudeLimitMenuOpen(blockedScreen)
+      ) {
+        blockedScreen = (await dismissLimitMenu(blockedScreen)).screen
+      } else if (
+        blockedScreen !== null &&
+        guardEngine === 'codex' &&
+        isCodexGoalPromptOpen(blockedScreen) &&
+        (client.attach || client.keys)
+      ) {
+        blockedScreen = (
+          await closeCodexGoalPrompt(
+            {
+              readScreen: () => safeReadScreenText(client, address),
+              sendEsc: () =>
+                sendControlKey(client, address, terminal, '\x1b', ['esc']),
+              sleep,
+              pollMs: options?.codexGoalPollMs,
+            },
+            blockedScreen,
+          )
+        ).screen
+      }
+      if (blockedScreen !== null && !isScreenBlockedOrModal(blockedScreen)) {
+        forcedStaleBlocked = true
+        effectiveSendOpts = { ...effectiveSendOpts, force: true }
+        sendResult = await client.send(address, wireText, effectiveSendOpts)
       } else {
         throw error
       }
@@ -544,57 +691,87 @@ export async function deliverHardenedPrompt(
     }
   }
 
-  const shouldEnsure =
-    !options?.skipEnsureSubmitted &&
-    !sendOpts?.force &&
-    sendResult.started !== true &&
-    guardEngine !== null &&
-    !isSlashCommand(text) &&
-    Boolean(client.readScreen) &&
-    Boolean(client.attach || client.keys)
-
-  if (!shouldEnsure) return sendResult
-
-  const settleMs =
-    options?.settleMs ?? (sendResult.started === false ? 0 : SUBMIT_SETTLE_MS)
-
-  const outcome = await ensureSubmitted(
-    {
-      readScreen: () => safeReadScreenText(client, address),
-      isBlocked: () => {
-        const latest = client
-          .getSnapshot()
-          .terminals.find((item) => item.address === address)
-        return Boolean(
-          latest &&
-            (latest.state !== 'live' || latest.status?.state === 'blocked'),
-        )
+  // 8. Post-send `EnsureSubmitted` Enter retry + `pi` dropped-message verification.
+  const runEnsure = async (
+    currentResult: HerdrSendResult,
+  ): Promise<HerdrSendResult> => {
+    const shouldEnsure =
+      !options?.skipEnsureSubmitted &&
+      !sendOpts?.force &&
+      currentResult.started !== true &&
+      guardEngine !== null &&
+      !isSlashCommand(wireText) &&
+      Boolean(client.readScreen && (client.attach || client.keys))
+    if (!shouldEnsure) return currentResult
+    const settleMs =
+      options?.settleMs ??
+      (currentResult.started === false ? 0 : SUBMIT_SETTLE_MS)
+    const outcome = await ensureSubmitted(
+      {
+        readScreen: () => safeReadScreenText(client, address),
+        isBlocked: () => {
+          const latest = client
+            .getSnapshot()
+            .terminals.find((item) => item.address === address)
+          return Boolean(
+            latest &&
+              (latest.state !== 'live' ||
+                (!forcedStaleBlocked && latest.status?.state === 'blocked')),
+          )
+        },
+        pressEnter: async () => {
+          if (client.attach) {
+            await writeViaAttach(client, address, terminal, (handle) => {
+              if (
+                handle.terminal.state === 'live' &&
+                (forcedStaleBlocked ||
+                  handle.terminal.status?.state !== 'blocked')
+              ) {
+                handle.write('\r', handle.automaticInput)
+              }
+            })
+            return
+          }
+          await client.keys!(address, ['enter'])
+        },
+        sleep,
       },
-      pressEnter: async () => {
-        if (client.attach) {
-          await writeViaAttach(client, address, terminal, (handle) => {
-            if (
-              handle.terminal.state === 'live' &&
-              handle.terminal.status?.state !== 'blocked'
-            ) {
-              handle.write('\r', handle.automaticInput)
-            }
-          })
-          return
-        }
-        await client.keys!(address, ['enter'])
+      wireText,
+      {
+        engine: guardEngine,
+        settleMs,
+        tries: options?.tries,
+        watchMs: options?.watchMs,
+        pollMs: options?.pollMs,
       },
-      sleep,
-    },
-    text,
-    {
-      engine: guardEngine,
-      settleMs,
-      tries: options?.tries,
-      watchMs: options?.watchMs,
-      pollMs: options?.pollMs,
-    },
-  )
+    )
+    return outcome.retried ? { ...currentResult, started: true } : currentResult
+  }
 
-  return outcome.retried ? { ...sendResult, started: true } : sendResult
+  sendResult = await runEnsure(sendResult)
+
+  if (piTracker && client.readScreen) {
+    const piOutcome = await checkPiPromptLanded({
+      tracker: piTracker,
+      started: sendResult.started,
+      io: {
+        readScreen: () => safeReadScreenText(client, address),
+        sleep,
+        now,
+      },
+      resend: async () => {
+        const resent = await client.send(address, wireText, effectiveSendOpts)
+        sendResult = await runEnsure(resent)
+        return sendResult
+      },
+      dropWindowMs: options?.piDropWindowMs,
+      dropPollMs: options?.piDropPollMs,
+    })
+    if (piOutcome.dropped) {
+      throw new HerdrPromptNotSubmittedError(PI_DROPPED_MESSAGE)
+    }
+    if (piOutcome.resent) sendResult = { ...sendResult, started: true }
+  }
+
+  return sendResult
 }
