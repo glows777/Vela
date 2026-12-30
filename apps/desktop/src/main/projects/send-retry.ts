@@ -369,7 +369,7 @@ export async function deliverProjectTerminalText(input: {
     precheckThrown: { error: unknown } | null
   } = {
     attempts: 0,
-    precheckCalls: 0,
+    precheckCalls: 1,
     lastFailed: null,
     precheckThrown: null,
   }
@@ -397,7 +397,6 @@ export async function deliverProjectTerminalText(input: {
         }
       : {}),
     send: async (addr, text, opts) => {
-      const firstSend = state.precheckCalls === 0
       const outcome = await sendWithSettlingRetry({
         send: rawSend,
         address: addr,
@@ -406,11 +405,7 @@ export async function deliverProjectTerminalText(input: {
         retryDelaysMs: input.retryDelaysMs,
         isAborted: input.isAborted,
         beforeAttempt: input.beforeAttempt
-          ? async (attempt) => {
-              if (firstSend && attempt === 0) {
-                state.precheckCalls += 1
-                return { ok: true, address: addr }
-              }
+          ? async () => {
               const idx = state.precheckCalls++
               try {
                 return await input.beforeAttempt!(idx)
@@ -461,6 +456,7 @@ export async function deliverProjectTerminalText(input: {
         freshStart: input.freshStart,
       },
     )
+    if (input.isAborted?.()) return abortedOutcome(state.attempts)
     return { ok: true, attempts: Math.max(1, state.attempts), result }
   } catch (cause) {
     if (state.precheckThrown) throw state.precheckThrown.error

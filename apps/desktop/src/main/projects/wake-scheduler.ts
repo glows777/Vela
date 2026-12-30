@@ -19,9 +19,10 @@ import { ProjectTurnStatusTracker } from './turn-status.ts'
 import * as H from './wake-scheduler-helpers.ts'
 import {
   applyWakeDeliveredState,
+  armUnstartedWakeTimer,
   ProjectWakeHoldManager,
   runSessionIdleGuard,
-  runUnstartedWakeTimeout,
+  scheduleScopedIdleReplay,
 } from './wake-scheduler-holds.ts'
 
 export {
@@ -338,7 +339,7 @@ export class ProjectWakeScheduler {
           active,
         )
         if (replayIdle) {
-          this.scheduleIdleReplay(projectSlug, H.COORDINATOR_TARGET)
+          this.scheduleIdleReplay(slot, active)
         }
       }
       item.onDispatched?.({ wakeId: active.wakeId })
@@ -424,7 +425,7 @@ export class ProjectWakeScheduler {
               turn.active,
             )
             if (replayIdle) {
-              this.scheduleIdleReplay(slot.projectSlug, slot.target)
+              this.scheduleIdleReplay(slot, turn.active)
             }
           }
           const terminalAddress = delivered?.terminalAddress
@@ -568,14 +569,18 @@ export class ProjectWakeScheduler {
   }
 
   private scheduleIdleReplay(
-    projectSlug: string,
-    target: H.ProjectWakeTarget,
+    slot: H.SessionWakeSlot,
+    expectedActive: H.ActiveWakeState,
   ): void {
-    void Promise.resolve().then(() => {
-      if (this.disposed) return
-      void this.onSessionIdle(projectSlug, target, {
-        prevWasWorking: true,
-      }).catch((cause) => this.reportError(cause, projectSlug))
+    scheduleScopedIdleReplay({
+      cfg: this.cfg,
+      isDisposed: () => this.disposed,
+      isSlotAlive: (s) => this.isSlotAlive(s),
+      onIdle: (slug, target) =>
+        this.onSessionIdle(slug, target, { prevWasWorking: true }),
+      reportError: (cause, slug) => this.reportError(cause, slug),
+      slot,
+      expectedActive,
     })
   }
 
@@ -597,33 +602,30 @@ export class ProjectWakeScheduler {
     slot: H.SessionWakeSlot,
     active: H.ActiveWakeState,
   ): void {
-    H.clearUnstartedWakeTimer(this.cfg.timers, active)
-    if (
-      this.disposed ||
-      active.turnClosed ||
-      active.sawWorking ||
-      !active.terminalAddress ||
-      !this.cfg.inspectDeliveredTerminal ||
-      this.cfg.unstartedWakeGraceMs <= 0
-    ) {
-      return
-    }
-    active.unstartedTimer = this.cfg.timers.setTimeout(() => {
-      active.unstartedTimer = null
-      void runUnstartedWakeTimeout({
-        cfg: this.cfg,
-        turnTracker: this.turnTracker,
-        holdMgr: this.holdMgr,
-        isSlotAlive: (s) => this.isSlotAlive(s),
-        rearmWatchdog: (s, a) => this.armUnstartedWakeWatchdog(s, a),
-        enqueueWake: (slug, target, item) =>
-          this.enqueueWake(slug, target, item),
-        drainSlot: (s) => this.drainSlot(s),
-        reportError: (cause, slug) => this.reportError(cause, slug),
-        slot,
-        active,
-      }).catch((cause) => this.reportError(cause, slot.projectSlug))
-    }, this.cfg.unstartedWakeGraceMs)
+    armUnstartedWakeTimer({
+      cfg: this.cfg,
+      turnTracker: this.turnTracker,
+      holdMgr: this.holdMgr,
+      isDisposed: () => this.disposed,
+      isSlotAlive: (s) => this.isSlotAlive(s),
+      enqueueWake: (slug, target, item) => this.enqueueWake(slug, target, item),
+      drainSlot: (s) => this.drainSlot(s),
+      reportError: (cause, slug) => this.reportError(cause, slug),
+      slot,
+      active,
+    })
+  }
+
+  /** Clears pre-send working/idle state right before `terminal.send` dispatches the active wake. */
+  markWakeSendDispatched(
+    projectSlug: string,
+    target: H.ProjectWakeTarget,
+  ): void {
+    if (this.disposed) return
+    const slot = this.slots.get(H.sessionSlotKey(projectSlug, target))
+    if (!slot?.inFlight || slot.inFlight.turnClosed) return
+    slot.inFlight.sawWorking = false
+    slot.inFlight.pendingIdleAfterDeliver = false
   }
 
   /** Marks an in-flight wake as having entered live execution, disarming the unstarted watchdog. */
@@ -681,7 +683,7 @@ export class ProjectWakeScheduler {
       holdMgr: this.holdMgr,
       isSlotAlive: (s) => this.isSlotAlive(s),
       markWakeDelivered: (s, a, d) => this.markWakeDelivered(s, a, d),
-      replayIdle: (slug, t) => this.scheduleIdleReplay(slug, t),
+      replayIdle: (s, a) => this.scheduleIdleReplay(s, a),
       enqueueWake: (slug, t, item) => this.enqueueWake(slug, t, item),
       drainSlot: (s) => this.drainSlot(s),
       reportError: (cause, slug) => this.reportError(cause, slug),

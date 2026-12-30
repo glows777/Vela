@@ -69,6 +69,7 @@ export async function deliverProjectWakePacket(params: {
     engineOverride?: Partial<ProjectEngineTarget>,
   ) => Promise<LaunchMainResult>
   onThreadWakeAttempt: (slug: string, threadId: string) => void
+  onWakeSendDispatched?: () => void
   now: () => number
 }): Promise<{
   terminalAddress: string
@@ -191,6 +192,7 @@ export async function deliverProjectWakePacket(params: {
     res = await deliverProjectTerminalText({
       client: herdr.client,
       send: async (addr, text, opts) => {
+        params.onWakeSendDispatched?.()
         for (const item of packet.items) item.onBeforeSend?.(addr)
         try {
           return await herdr.client.send!(addr, text, opts)

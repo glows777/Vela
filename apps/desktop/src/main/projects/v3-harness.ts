@@ -17,7 +17,6 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectAttachedOutput,
-  type ProjectEngineTarget,
   type ProjectMessage,
   type ProjectPresenceView,
   type ProjectRecord,
@@ -490,10 +489,7 @@ export class ProjectV3Harness {
       channelStore: this.channelStore,
       emit: this.deps.emit,
       sleepPolicy: this.deps.sleepPolicy,
-      launchMainAuto: async (
-        slug: string,
-        engineOverride?: Partial<ProjectEngineTarget>,
-      ) => {
+      launchMainAuto: async (slug, engineOverride) => {
         this.autoLaunchingMainSlugs.add(slug)
         try {
           return await this.deps.launchMain(
@@ -504,9 +500,13 @@ export class ProjectV3Harness {
           this.autoLaunchingMainSlugs.delete(slug)
         }
       },
-      onThreadWakeAttempt: (slug, threadId) => {
-        this.stalledThreads.delete(`${slug}:${threadId}`)
-      },
+      onThreadWakeAttempt: (slug, id) =>
+        this.stalledThreads.delete(`${slug}:${id}`),
+      onWakeSendDispatched: () =>
+        this.wakeScheduler.markWakeSendDispatched(
+          packet.projectSlug,
+          packet.target,
+        ),
       now: this.deps.now,
     })
   }

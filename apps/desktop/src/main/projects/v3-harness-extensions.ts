@@ -589,6 +589,12 @@ export function createSerializedP2PWakeDeliverer(ctx: {
       async (packet): Promise<P2PDeliveryReceipt> => {
         return await deliverP2PMessageToMain({
           ...deps,
+          onSendDispatch: (meta) => {
+            ctx.wakeScheduler.markWakeSendDispatched(toSlug, {
+              role: 'coordinator',
+            })
+            deps.onSendDispatch?.(meta)
+          },
           formattedTextOverride: packet.text,
           openTurnState: async (terminalAddress) => {
             const latestSnap = ctx.herdr.client.getSnapshot()

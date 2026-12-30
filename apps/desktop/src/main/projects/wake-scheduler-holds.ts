@@ -35,7 +35,10 @@ export function applyWakeDeliveredState(deps: {
   if (delivered?.startedWorking || inspected?.statusState === 'working') {
     active.sawWorking = true
   }
-  const replayIdle = active.sawWorking && active.pendingIdleAfterDeliver
+  const busyOrBlocked =
+    inspected?.statusState === 'working' || inspected?.statusState === 'blocked'
+  const replayIdle =
+    !busyOrBlocked && active.sawWorking && active.pendingIdleAfterDeliver
   active.pendingIdleAfterDeliver = false
   if (active.sawWorking) {
     H.clearUnstartedWakeTimer(cfg.timers, active)
@@ -45,12 +48,46 @@ export function applyWakeDeliveredState(deps: {
   return replayIdle
 }
 
-export async function runUnstartedWakeTimeout(deps: {
+export function scheduleScopedIdleReplay(deps: {
+  cfg: H.ResolvedWakeSchedulerConfig
+  isDisposed: () => boolean
+  isSlotAlive: (slot: H.SessionWakeSlot) => boolean
+  onIdle: (slug: string, target: H.ProjectWakeTarget) => Promise<unknown>
+  reportError: (cause: unknown, slug?: string) => void
+  slot: H.SessionWakeSlot
+  expectedActive: H.ActiveWakeState
+}): void {
+  const { cfg, slot, expectedActive } = deps
+  void Promise.resolve().then(() => {
+    if (
+      deps.isDisposed() ||
+      !deps.isSlotAlive(slot) ||
+      slot.inFlight !== expectedActive ||
+      expectedActive.turnClosed
+    ) {
+      return
+    }
+    const cur = expectedActive.terminalAddress
+      ? cfg.inspectDeliveredTerminal?.(
+          slot.projectSlug,
+          slot.target,
+          expectedActive.terminalAddress,
+        )
+      : undefined
+    if (cur?.statusState === 'working' || cur?.statusState === 'blocked') {
+      return
+    }
+    void deps
+      .onIdle(slot.projectSlug, slot.target)
+      .catch((cause) => deps.reportError(cause, slot.projectSlug))
+  })
+}
+
+type UnstartedWakeBaseDeps = {
   cfg: H.ResolvedWakeSchedulerConfig
   turnTracker: ProjectTurnStatusTracker
   holdMgr: ProjectWakeHoldManager
   isSlotAlive: (slot: H.SessionWakeSlot) => boolean
-  rearmWatchdog: (slot: H.SessionWakeSlot, active: H.ActiveWakeState) => void
   enqueueWake: (
     slug: string,
     target: H.ProjectWakeTarget,
@@ -60,7 +97,38 @@ export async function runUnstartedWakeTimeout(deps: {
   reportError: (cause: unknown, slug?: string) => void
   slot: H.SessionWakeSlot
   active: H.ActiveWakeState
-}): Promise<void> {
+}
+
+export function armUnstartedWakeTimer(
+  deps: UnstartedWakeBaseDeps & { isDisposed: () => boolean },
+): void {
+  const { cfg, slot, active } = deps
+  H.clearUnstartedWakeTimer(cfg.timers, active)
+  if (
+    deps.isDisposed() ||
+    active.turnClosed ||
+    active.sawWorking ||
+    !active.terminalAddress ||
+    !cfg.inspectDeliveredTerminal ||
+    cfg.unstartedWakeGraceMs <= 0
+  ) {
+    return
+  }
+  active.unstartedTimer = cfg.timers.setTimeout(() => {
+    active.unstartedTimer = null
+    void runUnstartedWakeTimeout({
+      ...deps,
+      rearmWatchdog: (s, a) =>
+        armUnstartedWakeTimer({ ...deps, slot: s, active: a }),
+    }).catch((cause) => deps.reportError(cause, slot.projectSlug))
+  }, cfg.unstartedWakeGraceMs)
+}
+
+async function runUnstartedWakeTimeout(
+  deps: UnstartedWakeBaseDeps & {
+    rearmWatchdog: (slot: H.SessionWakeSlot, active: H.ActiveWakeState) => void
+  },
+): Promise<void> {
   const { cfg, slot, active } = deps
   if (
     !deps.isSlotAlive(slot) ||
@@ -172,7 +240,7 @@ export async function runSessionIdleGuard(deps: {
     active: H.ActiveWakeState,
     delivered?: H.DeliveredWakeInfo,
   ) => boolean
-  replayIdle: (slug: string, target: H.ProjectWakeTarget) => void
+  replayIdle: (slot: H.SessionWakeSlot, active: H.ActiveWakeState) => void
   enqueueWake: (
     slug: string,
     target: H.ProjectWakeTarget,
@@ -312,7 +380,7 @@ export async function runSessionIdleGuard(deps: {
       slot.inFlight === active &&
       !active.turnClosed
     ) {
-      deps.replayIdle(projectSlug, target)
+      deps.replayIdle(slot, active)
     }
   }
 }

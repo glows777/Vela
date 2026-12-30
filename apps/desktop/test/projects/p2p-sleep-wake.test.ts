@@ -578,5 +578,45 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     expect(outcome.ok).toBe(true)
     expect(agyReads).toBeGreaterThanOrEqual(3)
     expect(sendCalls).toBe(1)
+
+    // 3. R2-1 TOCTOU guard: P2P disabled during startup wait is rejected right before rawSend (0 sends).
+    let revokedDuringWait = false
+    let toctouReads = 0
+    let toctouSends = 0
+    const toctouTerm: HerdrTerminal = { ...laggingAgy, address: 't-toctou' }
+    markTerminalAgentStarted(toctouTerm.address)
+    await expect(
+      deliverProjectTerminalText({
+        client: {
+          getSnapshot: () => ({ terminals: [toctouTerm] }),
+          readScreen: async () => {
+            toctouReads += 1
+            if (toctouReads === 2) revokedDuringWait = true
+            return {
+              text:
+                toctouReads >= 3
+                  ? defaultReadyScreenForEngine('agy')
+                  : 'Booting...',
+              complete: true,
+              how: 'screen',
+              why: null,
+            }
+          },
+          send: async () => {
+            toctouSends += 1
+            return { turn: 1, started: true, status: 'working' }
+          },
+        },
+        address: toctouTerm.address,
+        text: 'forbidden after revoke',
+        beforeAttempt: async () => {
+          if (revokedDuringWait) throw authErr
+          return { ok: true, address: toctouTerm.address }
+        },
+        hardenedOptions: { sleep: async () => {}, pollMs: 10 },
+      }),
+    ).rejects.toBe(authErr)
+    expect(toctouReads).toBeGreaterThanOrEqual(3)
+    expect(toctouSends).toBe(0)
   })
 })
