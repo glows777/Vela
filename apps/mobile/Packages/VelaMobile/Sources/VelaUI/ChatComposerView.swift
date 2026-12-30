@@ -5,7 +5,7 @@ import UIKit
 import UniformTypeIdentifiers
 import VelaProtocol
 
-struct PendingChatAttachment: Identifiable, Equatable {
+struct PendingChatAttachment: Identifiable, Equatable, Sendable {
     let id = UUID()
     let name: String
     let data: Data
@@ -269,7 +269,7 @@ struct ChatComposerView: View {
 
     private func controlChipsRow(colors: VelaMonoColors) -> some View {
         HStack(spacing: 5) {
-            if supportsModelControl || modelLabel != nil || effortLabel != nil {
+            if supportsModelControl {
                 Button(action: onOpenModelSheet) {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
@@ -287,6 +287,17 @@ struct ChatComposerView: View {
                 .buttonStyle(.plain)
                 .layoutPriority(0)
                 .accessibilityIdentifier("composerModelChip")
+            } else if modelLabel != nil || effortLabel != nil {
+                Text(modelChipTitle)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(colors.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(colors.surfaceSubtle, in: Capsule())
+                    .layoutPriority(0)
+                    .accessibilityIdentifier("composerModelChip")
             }
 
             if let modeLabel, !modeLabel.isEmpty {

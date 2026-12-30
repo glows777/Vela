@@ -26,7 +26,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     @State private var isPinnedToBottom = true
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var lastDistanceFromBottom: CGFloat = 0
-    @State private var attachments: [PendingChatAttachment] = []
     @State private var composerError: String?
     @State private var showModelSheet = false
     @State private var modelState: HerdrModelState?
@@ -68,6 +67,17 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         Binding(
             get: { projectsModel.messageDraft(for: projectSlug, target: target) },
             set: { projectsModel.setMessageDraft($0, slug: projectSlug, target: target) }
+        )
+    }
+
+    private var attachments: [PendingChatAttachment] {
+        projectsModel.messageDraftAttachments(for: projectSlug, target: target)
+    }
+
+    private var attachmentsBinding: Binding<[PendingChatAttachment]> {
+        Binding(
+            get: { projectsModel.messageDraftAttachments(for: projectSlug, target: target) },
+            set: { projectsModel.setMessageDraftAttachments($0, slug: projectSlug, target: target) }
         )
     }
 
@@ -113,12 +123,18 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         return targetTerminal?.isLive == true && targetTerminal?.status?.state == "working"
     }
 
-    private var lastHumanPromptText: String? {
+    private var retryableHumanPromptText: String? {
+        guard turnStatus?.phase == .error,
+              turnStatus?.reason == nil || turnStatus?.reason == "user_message" else {
+            return nil
+        }
         for msg in messages.reversed() {
-            if case .human = msg.author {
-                let trimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return msg.content }
+            if ProjectsMessagesHelpers.isInterAgentMessage(target: target, author: msg.author) {
+                continue
             }
+            guard case .human = msg.author else { return nil }
+            let trimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : msg.content
         }
         return nil
     }
@@ -193,8 +209,10 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 target: target,
                 turnStatus: turnStatus,
                 terminal: targetTerminal,
+                isSnoozed: targetTerminal.map { session.snapshot?.snoozed?[$0.address] != nil } ?? false,
+                isDisconnected: targetTerminal.map { session.snapshot?.disconnected?[$0.address] != nil } ?? false,
                 lastMessageIsAgent: lastMessageIsAgent,
-                onRetry: lastHumanPromptText.map { prompt in
+                onRetry: retryableHumanPromptText.map { prompt in
                     { Task { await retryLastPrompt(prompt) } }
                 },
                 onOpenSession: onSwitchToSession
@@ -232,6 +250,12 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         }
         .onChange(of: attachments) { _, _ in
             syncDraftPresence()
+        }
+        .onChange(of: targetTerminal?.address) { _, _ in
+            modelState = nil
+            modelError = nil
+            isLoadingModel = false
+            isApplyingModel = false
         }
         .onDisappear {
             if lastReportedDraftNonEmpty {
@@ -610,7 +634,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
         return ChatComposerView(
             draft: draftBinding,
-            attachments: $attachments,
+            attachments: attachmentsBinding,
             slashItems: [],
             supportsSideChat: false,
             supportsModelControl: supportsModel,
@@ -661,7 +685,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 )
             }
         projectsModel.setMessageDraft("", slug: projectSlug, target: target)
-        attachments = []
+        projectsModel.setMessageDraftAttachments([], slug: projectSlug, target: target)
         composerError = nil
         isPinnedToBottom = true
         do {
@@ -674,7 +698,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             projectsModel.setMessageDraft(previousText, slug: projectSlug, target: target)
-            attachments = previousAttachments
+            projectsModel.setMessageDraftAttachments(previousAttachments, slug: projectSlug, target: target)
             composerError = error.localizedDescription
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
@@ -705,10 +729,17 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         guard let addr = targetTerminal?.address, isLiveTerminal else { return }
         isLoadingModel = true
         modelError = nil
-        defer { isLoadingModel = false }
+        defer {
+            if targetTerminal?.address == addr {
+                isLoadingModel = false
+            }
+        }
         do {
-            modelState = try await session.getModelControl(terminal: addr, refresh: refresh)
+            let loaded = try await session.getModelControl(terminal: addr, refresh: refresh)
+            guard targetTerminal?.address == addr else { return }
+            modelState = loaded
         } catch {
+            guard targetTerminal?.address == addr else { return }
             modelError = error.localizedDescription
         }
     }
@@ -717,11 +748,16 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         guard let addr = targetTerminal?.address, let binding = modelState?.binding else { return }
         isApplyingModel = true
         modelError = nil
-        defer { isApplyingModel = false }
+        defer {
+            if targetTerminal?.address == addr {
+                isApplyingModel = false
+            }
+        }
         do {
             let res = try await session.applyModelChange(
                 HerdrModelChangeInput(terminal: addr, binding: binding, change: change)
             )
+            guard targetTerminal?.address == addr else { return }
             switch res {
             case .ok(_, let nextState):
                 modelState = nextState
@@ -731,6 +767,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 modelError = message
             }
         } catch {
+            guard targetTerminal?.address == addr else { return }
             modelError = error.localizedDescription
         }
     }

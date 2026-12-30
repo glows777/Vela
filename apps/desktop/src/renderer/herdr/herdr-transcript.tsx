@@ -58,6 +58,8 @@ export { HerdrLiveStatusRow, herdrAssistantLabel }
 
 const AUTO_BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
 const MAX_LIVE_STEP_SUMMARIES = 256
+/** Ref-counts mounted transcript watchers per terminal so closing a modal never unwatches an active sibling pane. */
+const activeTranscriptWatchCounts = new Map<string, number>()
 
 export function buildPendingTranscriptState(
   terminal: HerdrTerminal,
@@ -280,6 +282,11 @@ export function useHerdrTranscript(
       setRevalidating(false)
       return
     }
+    const watchAddress = terminal.address
+    activeTranscriptWatchCounts.set(
+      watchAddress,
+      (activeTranscriptWatchCounts.get(watchAddress) ?? 0) + 1,
+    )
     let cancelled = false
     let wasHidden =
       typeof document !== 'undefined' && document.visibilityState === 'hidden'
@@ -351,7 +358,13 @@ export function useHerdrTranscript(
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange)
       }
-      void vela.herdr.unwatchTranscript(terminal.address).catch(() => {})
+      const remaining = (activeTranscriptWatchCounts.get(watchAddress) ?? 1) - 1
+      if (remaining <= 0) {
+        activeTranscriptWatchCounts.delete(watchAddress)
+        void vela.herdr.unwatchTranscript(watchAddress).catch(() => {})
+      } else {
+        activeTranscriptWatchCounts.set(watchAddress, remaining)
+      }
     }
   }, [
     shouldLoad,

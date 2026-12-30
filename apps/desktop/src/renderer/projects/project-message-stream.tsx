@@ -179,6 +179,7 @@ function ProjectCollapsedRelayRow({
   target,
   message,
   senderLabel,
+  ariaSenderName,
   clock,
   fullTime,
   showInlineQuote,
@@ -189,6 +190,7 @@ function ProjectCollapsedRelayRow({
   target: string
   message: ProjectMessage
   senderLabel: string
+  ariaSenderName: string
   clock: string
   fullTime?: string
   showInlineQuote: boolean
@@ -224,8 +226,8 @@ function ProjectCollapsedRelayRow({
         aria-expanded={open}
         aria-label={
           open
-            ? t('projects.v3.relay.collapseAria', { sender: senderLabel })
-            : t('projects.v3.relay.expandAria', { sender: senderLabel })
+            ? t('projects.v3.relay.collapseAria', { sender: ariaSenderName })
+            : t('projects.v3.relay.expandAria', { sender: ariaSenderName })
         }
         data-project-relay-toggle={message.id}
         onClick={() => setOpen((prev) => !prev)}
@@ -276,6 +278,8 @@ function ProjectCollapsedRelayRow({
           ref={bodyRef}
           className="overflow-hidden min-h-0"
           hidden={!open && settledClosed}
+          aria-hidden={!open || undefined}
+          data-open={open ? 'true' : 'false'}
           data-find-revealable="true"
           data-project-relay-body={message.id}
         >
@@ -416,6 +420,7 @@ function ProjectMessageRow({
         target={target}
         message={message}
         senderLabel={senderLabel}
+        ariaSenderName={authorLabel}
         clock={clock}
         fullTime={fullTime}
         showInlineQuote={showInlineQuote}

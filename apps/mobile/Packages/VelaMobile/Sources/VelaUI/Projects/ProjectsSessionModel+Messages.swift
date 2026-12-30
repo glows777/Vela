@@ -20,6 +20,7 @@ internal struct ProjectsMessagesUIState: Sendable, Equatable {
     var errorsByKey: [String: String] = [:]
     var subscriptionsErrorBySlug: [String: String] = [:]
     var drafts = ProjectMessageDraftStore()
+    var draftAttachmentsByKey: [String: [PendingChatAttachment]] = [:]
     var presenceTracker = ProjectPresenceTracker()
 }
 
@@ -107,6 +108,28 @@ extension ProjectsSessionModel {
         messagesState.drafts.setDraft(text, slug: slug, target: target)
     }
 
+    internal func messageDraftAttachments(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> [PendingChatAttachment] {
+        messagesState.draftAttachmentsByKey[
+            ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
+        ] ?? []
+    }
+
+    internal func setMessageDraftAttachments(
+        _ items: [PendingChatAttachment],
+        slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) {
+        let key = ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
+        if items.isEmpty {
+            messagesState.draftAttachmentsByKey.removeValue(forKey: key)
+        } else {
+            messagesState.draftAttachmentsByKey[key] = items
+        }
+    }
+
     public func subscriptions(for slug: String, threadId: String? = nil) -> [ProjectSubscriptionSummary] {
         liveState.subscriptions(for: slug, threadId: threadId)
     }
@@ -128,6 +151,7 @@ extension ProjectsSessionModel {
         messagesState.errorsByKey = messagesState.errorsByKey.filter { !$0.key.hasPrefix(prefix) }
         messagesState.subscriptionsErrorBySlug.removeValue(forKey: slug)
         messagesState.drafts.clearProject(slug: slug)
+        messagesState.draftAttachmentsByKey = messagesState.draftAttachmentsByKey.filter { !$0.key.hasPrefix(prefix) }
         messagesState.presenceTracker.clearProject(slug: slug)
     }
 
@@ -210,7 +234,6 @@ extension ProjectsSessionModel {
             messagesState.errorsByKey.removeValue(forKey: key)
             return result.message
         } catch {
-            messagesState.errorsByKey[key] = error.localizedDescription
             throw error
         }
     }

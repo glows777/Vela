@@ -8,6 +8,8 @@ struct ProjectTurnStatusBannerView: View {
     let target: String
     let turnStatus: ProjectTurnStatus?
     let terminal: HerdrTerminal?
+    let isSnoozed: Bool
+    let isDisconnected: Bool
     let lastMessageIsAgent: Bool
     let onRetry: (() -> Void)?
     let onOpenSession: (() -> Void)?
@@ -24,16 +26,29 @@ struct ProjectTurnStatusBannerView: View {
         terminal?.isLive == true && terminal?.status?.state == "working"
     }
 
+    private var isTurnStatusActive: Bool {
+        if let phase = turnStatus?.phase {
+            return phase == .waking || phase == .working || phase == .nudging
+        }
+        return false
+    }
+
     private var activePhase: ProjectTurnPhase? {
-        if let phase = turnStatus?.phase, phase == .waking || phase == .working || phase == .nudging {
+        if isTurnStatusActive, let phase = turnStatus?.phase {
             return phase
         }
         return isTerminalWorking ? .working : nil
     }
 
     private var activeStartedAtMs: Int64? {
-        if let started = turnStatus?.startedAt {
-            return Int64(started)
+        if isTurnStatusActive {
+            if let started = turnStatus?.startedAt {
+                return Int64(started)
+            }
+            if isTerminalWorking, let ms = terminal?.statusMs {
+                return ms
+            }
+            return nil
         }
         if isTerminalWorking, let ms = terminal?.statusMs {
             return ms
@@ -45,7 +60,9 @@ struct ProjectTurnStatusBannerView: View {
         if let turnStatus, turnStatus.phase == .error {
             return "turn:\(turnStatus.projectSlug):\(turnStatus.target):\(turnStatus.updatedAt)"
         }
-        if terminal?.isLive == true, terminal?.status?.state == "error" {
+        if !isSnoozed && !isDisconnected,
+           terminal?.isLive == true,
+           terminal?.status?.state == "error" {
             let msg = terminal?.status?.msg ?? terminal?.status?.title ?? ""
             return "term:\(terminal?.address ?? ""):\(terminal?.turn ?? 0):\(msg)"
         }
@@ -57,7 +74,9 @@ struct ProjectTurnStatusBannerView: View {
             let raw = turnStatus.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return raw.isEmpty ? VelaL10n.tr("Something went wrong while running this turn.", locale: locale) : raw
         }
-        if terminal?.isLive == true, terminal?.status?.state == "error" {
+        if !isSnoozed && !isDisconnected,
+           terminal?.isLive == true,
+           terminal?.status?.state == "error" {
             let parts = [terminal?.status?.msg, terminal?.status?.title]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }

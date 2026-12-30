@@ -126,9 +126,17 @@ public struct ProjectMessageRowView: View {
 
     private var relaySnippet: String {
         for raw in message.content.components(separatedBy: .newlines) {
-            let trimmed = raw
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "#", with: "")
+            var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.hasPrefix("#") {
+                let hashes = cleaned.prefix(while: { $0 == "#" })
+                if hashes.count <= 6, cleaned.dropFirst(hashes.count).hasPrefix(" ") {
+                    cleaned = String(cleaned.dropFirst(hashes.count)).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            if cleaned.hasPrefix("- ") || cleaned.hasPrefix("* ") || cleaned.hasPrefix("+ ") || cleaned.hasPrefix("> ") {
+                cleaned = String(cleaned.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            let trimmed = cleaned
                 .replacingOccurrences(of: "*", with: "")
                 .replacingOccurrences(of: "`", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -452,7 +452,6 @@
   "projects.v3.author.system": "System",
   "projects.v3.author.you": "You",
   "projects.v3.composer.modelSettingsTitle": "Configure default engine and model in Project Settings",
-  "projects.v3.composer.stopAria": "Stop current turn",
   "projects.v3.decisions.dismissAll": "Dismiss",
   "projects.v3.decisions.heading": "Pending decisions",
   "projects.v3.decisions.moreItems": "+{count} more",

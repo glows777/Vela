@@ -442,7 +442,6 @@
   "projects.v3.author.system": "系统",
   "projects.v3.author.you": "你",
   "projects.v3.composer.modelSettingsTitle": "在项目设置中配置默认引擎与模型",
-  "projects.v3.composer.stopAria": "停止当前执行",
   "projects.v3.decisions.dismissAll": "忽略",
   "projects.v3.decisions.heading": "待办决策",
   "projects.v3.decisions.moreItems": "另有 {count} 项",

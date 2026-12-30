@@ -12,9 +12,10 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import type {
-  ProjectMessage,
-  ProjectTurnStatus,
+import {
+  isProjectInterAgentMessage,
+  type ProjectMessage,
+  type ProjectTurnStatus,
 } from '../../shared/projects.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { chatStyles } from '../herdr/herdr-chat-styles.ts'
@@ -54,14 +55,22 @@ export function useOptionalHerdrTranscript(
   return active ? ctrl.state : null
 }
 
-export function findLastHumanPromptText(
+export function findRetryableHumanPrompt(
+  target: 'channel' | string,
   messages: readonly ProjectMessage[],
+  turnStatus: ProjectTurnStatus | null | undefined,
 ): string | null {
+  if (
+    turnStatus?.phase !== 'error' ||
+    (turnStatus.reason && turnStatus.reason !== 'user_message')
+  ) {
+    return null
+  }
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!
-    if (msg.author.kind === 'human' && msg.content.trim()) {
-      return msg.content
-    }
+    if (isProjectInterAgentMessage(target, msg.author)) continue
+    if (msg.author.kind !== 'human') return null
+    return msg.content.trim() ? msg.content : null
   }
   return null
 }
@@ -92,6 +101,7 @@ export function ProjectTurnStatusBar({
   boundTranscript,
   lastMessageIsAgent = false,
   compact = false,
+  disabled = false,
   onRetry,
   onSwitchModel,
   onOpenSession,
@@ -104,6 +114,7 @@ export function ProjectTurnStatusBar({
   boundTranscript?: HerdrTranscriptState<Message> | null
   lastMessageIsAgent?: boolean
   compact?: boolean
+  disabled?: boolean
   onRetry?: () => void
   onSwitchModel?: () => void
   onOpenSession?: () => void
@@ -126,18 +137,21 @@ export function ProjectTurnStatusBar({
       terminal.state === 'live' &&
       terminal.status?.state === 'working',
   )
-  const activePhase =
+  const turnActivePhase: 'waking' | 'working' | 'nudging' | null =
     turnStatus?.phase === 'waking' ||
     turnStatus?.phase === 'working' ||
     turnStatus?.phase === 'nudging'
       ? turnStatus.phase
-      : liveTerminalWorking
-        ? 'working'
-        : null
+      : null
+  const activePhase =
+    turnActivePhase ?? (liveTerminalWorking ? 'working' : null)
   const isActive = activePhase !== null
-  const startedAt =
-    turnStatus?.startedAt ??
-    (liveTerminalWorking ? (terminal?.status_ms ?? undefined) : undefined)
+  const startedAt = turnActivePhase
+    ? (turnStatus?.startedAt ??
+      (liveTerminalWorking ? (terminal?.status_ms ?? undefined) : undefined))
+    : liveTerminalWorking
+      ? (terminal?.status_ms ?? undefined)
+      : undefined
 
   useEffect(() => {
     if (!isActive || !startedAt) return
@@ -349,7 +363,7 @@ export function ProjectTurnStatusBar({
         </div>
       ) : null}
 
-      {disconnected && terminal ? (
+      {!disabled && disconnected && terminal ? (
         <HerdrDisconnectedBanner
           terminal={terminal}
           disconnected={disconnected}
@@ -361,8 +375,9 @@ export function ProjectTurnStatusBar({
       {showUsageLimit && usageLimit ? (
         <HerdrUsageLimitBanner
           detail={usageLimit.detail}
-          disabled={isActive}
+          disabled={disabled || isActive}
           onSwitchAndContinue={() => {
+            if (disabled) return
             if (onSwitchModel) onSwitchModel()
             else onOpenSession?.()
           }}
@@ -448,7 +463,7 @@ export function ProjectTurnStatusBar({
         />
       ) : null}
 
-      <HerdrSnoozeBanner snooze={snooze} />
+      {!disabled ? <HerdrSnoozeBanner snooze={snooze} /> : null}
     </div>
   )
 }

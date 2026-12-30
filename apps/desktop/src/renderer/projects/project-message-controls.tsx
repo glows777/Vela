@@ -69,7 +69,7 @@ import {
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import {
-  findLastHumanPromptText,
+  findRetryableHumanPrompt,
   isProjectTurnActive,
   ProjectTurnStatusBar,
 } from './project-turn-status-bar.tsx'
@@ -340,7 +340,10 @@ export function ProjectMessageComposer({
 
   const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
   const isTurnRunning = running ?? isProjectTurnActive(turnStatus, terminal)
-  const lastHumanPrompt = messages ? findLastHumanPromptText(messages) : null
+  const retryableHumanPrompt =
+    target !== undefined && messages
+      ? findRetryableHumanPrompt(target, messages, turnStatus)
+      : null
   const lastMsg = messages?.[messages.length - 1]
   const lastMessageIsAgent = Boolean(
     lastMsg &&
@@ -460,16 +463,17 @@ export function ProjectMessageComposer({
             boundTranscript={boundTranscript}
             lastMessageIsAgent={lastMessageIsAgent}
             compact={compact}
+            disabled={disabled}
             onRetry={
-              !disabled && lastHumanPrompt
+              !disabled && retryableHumanPrompt
                 ? () =>
-                    void onSend(lastHumanPrompt).catch((cause) => {
+                    void onSend(retryableHumanPrompt).catch((cause) => {
                       setSendError(errorMessage(cause))
                     })
                 : undefined
             }
             onSwitchModel={
-              isLiveTerminal
+              !disabled && isLiveTerminal
                 ? () => {
                     internalModelRef.current?.openModel()
                   }
@@ -531,7 +535,7 @@ export function ProjectMessageComposer({
               >
                 <Paperclip size={15} aria-hidden="true" />
               </button>
-              {isLiveTerminal && terminal ? (
+              {!disabled && isLiveTerminal && terminal ? (
                 <HerdrModelControl
                   controlRef={internalModelRef}
                   terminal={terminal}

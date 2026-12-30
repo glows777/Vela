@@ -713,5 +713,18 @@ struct ProjectsV3MessagesTests {
         Open a thread to discuss v7.
         """
         #expect(ProjectForwardedParser.parse(userMsg) == nil)
+
+        // Repeated unanchored substrings stay strictly O(N) and resolve the true anchored thread_title
+        let unanchoredNoise = String(repeating: "xthread_title=\"fake\" ", count: 1_500)
+        let adversarial = """
+        [Wake Context — applies to this wake turn only]
+        wake_reason: thread_message
+
+        --- Event (type=thread_message, \(unanchoredNoise), thread_id=thr_2, thread_title="Real Title") ---
+        Done.
+        """
+        let parsedAdv = ProjectForwardedParser.parse(adversarial)
+        #expect(parsedAdv?.kind == .threadUpdate)
+        #expect(parsedAdv?.threadTitle == "Real Title")
     }
 }

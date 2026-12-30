@@ -323,8 +323,7 @@ public enum ProjectForwardedParser {
         var searchRange = inner.startIndex..<inner.endIndex
         while let range = inner.range(of: needle, range: searchRange) {
             let isAnchored = range.lowerBound == inner.startIndex
-                || (inner.distance(from: inner.startIndex, to: range.lowerBound) >= 2
-                    && inner[inner.index(range.lowerBound, offsetBy: -2)..<range.lowerBound] == ", ")
+                || inner[..<range.lowerBound].hasSuffix(", ")
             if isAnchored {
                 let quoteStart = inner.index(before: range.upperBound)
                 var idx = range.upperBound
