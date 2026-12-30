@@ -117,6 +117,7 @@ export function parseReleaseArgs(argv: readonly string[]): ParsedReleaseArgs {
 export type CiWorkflowRun = {
   id: number
   head_sha: string
+  head_branch: string
   status: string
   conclusion: string | null
   html_url?: string
@@ -126,7 +127,12 @@ export type ReleaseCheckMode =
   | { mode: 'fast'; sha: string; runId: number; url?: string }
   | {
       mode: 'full'
-      reason: 'flag' | 'non-official-origin' | 'no-ci-run' | 'ci-query-failed'
+      reason:
+        | 'flag'
+        | 'non-official-origin'
+        | 'no-ci-run'
+        | 'ci-skipped'
+        | 'ci-query-failed'
       detail?: string
     }
 
@@ -137,7 +143,7 @@ async function defaultQueryCiOffline(
     [
       'gh',
       'api',
-      `repos/glows777/Vela/actions/workflows/ci-offline.yml/runs?head_sha=${encodeURIComponent(headSha)}&per_page=20`,
+      `repos/glows777/Vela/actions/workflows/ci-offline.yml/runs?head_sha=${encodeURIComponent(headSha)}&branch=main&per_page=20`,
     ],
     {
       env: { ...process.env, LC_ALL: 'C' },
@@ -163,6 +169,7 @@ async function defaultQueryCiOffline(
       typeof entry === 'object' &&
       typeof (entry as { id?: unknown }).id === 'number' &&
       typeof (entry as { head_sha?: unknown }).head_sha === 'string' &&
+      typeof (entry as { head_branch?: unknown }).head_branch === 'string' &&
       typeof (entry as { status?: unknown }).status === 'string',
   )
 }
@@ -187,7 +194,9 @@ export async function resolveReleaseCheckMode(options: {
     const detail = error instanceof Error ? error.message : String(error)
     return { mode: 'full', reason: 'ci-query-failed', detail }
   }
-  const matching = runs.filter((run) => run.head_sha === options.headSha)
+  const matching = runs.filter(
+    (run) => run.head_sha === options.headSha && run.head_branch === 'main',
+  )
   const passed = matching.find(
     (run) => run.status === 'completed' && run.conclusion === 'success',
   )
@@ -199,13 +208,19 @@ export async function resolveReleaseCheckMode(options: {
       ...(passed.html_url ? { url: passed.html_url } : {}),
     }
   }
-  if (matching.length > 0) {
-    const latest = matching[0]!
+  const actionable = matching.filter(
+    (run) => !(run.status === 'completed' && run.conclusion === 'skipped'),
+  )
+  if (actionable.length > 0) {
+    const latest = actionable[0]!
     const state = `${latest.status}/${latest.conclusion ?? 'pending'}`
     const link = latest.html_url ? ` (${latest.html_url})` : ''
     fail(
       `CI Full Offline on origin/main ${options.headSha.slice(0, 12)} has not passed (${state}${link}). Wait for it to succeed or pass --full-check to force full local checks.`,
     )
+  }
+  if (matching.length > 0) {
+    return { mode: 'full', reason: 'ci-skipped' }
   }
   return { mode: 'full', reason: 'no-ci-run' }
 }
@@ -379,6 +394,10 @@ async function main() {
     if (checkMode.reason === 'ci-query-failed') {
       console.warn(
         `release: Could not verify GitHub CI Full Offline on ${headSha.slice(0, 12)} (${checkMode.detail ?? 'unknown error'}); running full local checks.`,
+      )
+    } else if (checkMode.reason === 'ci-skipped') {
+      console.log(
+        `release: CI Full Offline was skipped on ${headSha.slice(0, 12)}; running full local checks.`,
       )
     } else if (checkMode.reason === 'no-ci-run') {
       console.log(

@@ -86,7 +86,7 @@ build_tarball() {
   if command -v pigz >/dev/null 2>&1; then
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$bundle" Vela.app | pigz -1 > "$base.tar.gz"
   else
-    COPYFILE_DISABLE=1 GZIP=-1 tar --no-xattrs -czf "$base.tar.gz" -C "$bundle" Vela.app
+    COPYFILE_DISABLE=1 tar --no-xattrs --options gzip:compression-level=1 -czf "$base.tar.gz" -C "$bundle" Vela.app
   fi
 }
 

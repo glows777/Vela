@@ -284,6 +284,7 @@ test('release.ts parses flags, checks origin CI Full Offline status, and rejects
         {
           id: 42,
           head_sha: sha,
+          head_branch: 'main',
           status: 'completed',
           conclusion: 'success',
           html_url: 'https://github.com/glows777/Vela/actions/runs/42',
@@ -296,6 +297,42 @@ test('release.ts parses flags, checks origin CI Full Offline status, and rejects
     runId: 42,
     url: 'https://github.com/glows777/Vela/actions/runs/42',
   })
+
+  // A green run on a non-main branch never authorizes fast release preflight.
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [
+        {
+          id: 43,
+          head_sha: sha,
+          head_branch: 'feat/other-branch',
+          status: 'completed',
+          conclusion: 'success',
+        },
+      ],
+    }),
+  ).toEqual({ mode: 'full', reason: 'no-ci-run' })
+
+  // A skipped CI Full Offline run on main (e.g. paths-ignore release commit) falls back cleanly to full local checks.
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [
+        {
+          id: 44,
+          head_sha: sha,
+          head_branch: 'main',
+          status: 'completed',
+          conclusion: 'skipped',
+        },
+      ],
+    }),
+  ).toEqual({ mode: 'full', reason: 'ci-skipped' })
 
   expect(
     await resolveReleaseCheckMode({
@@ -328,6 +365,7 @@ test('release.ts parses flags, checks origin CI Full Offline status, and rejects
         {
           id: 99,
           head_sha: sha,
+          head_branch: 'main',
           status: 'completed',
           conclusion: 'failure',
           html_url: 'https://github.com/glows777/Vela/actions/runs/99',
@@ -345,6 +383,7 @@ test('release.ts parses flags, checks origin CI Full Offline status, and rejects
         {
           id: 100,
           head_sha: sha,
+          head_branch: 'main',
           status: 'in_progress',
           conclusion: null,
         },
@@ -727,6 +766,8 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
     const scriptDir = join(dir, 'script-repo')
     const binDir = join(dir, 'stub-bin')
     const uploadLog = join(dir, 'upload-invocation.json')
+    const draftNotesLog = join(dir, 'draft-notes.txt')
+    const deletedDmgLog = join(dir, 'deleted-dmg.log')
     await mkdir(join(scriptDir, 'scripts'), { recursive: true })
     await mkdir(join(scriptDir, 'apps/desktop/scripts'), { recursive: true })
     await mkdir(binDir, { recursive: true })
@@ -749,7 +790,7 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
         '#!/bin/bash',
         'set -euo pipefail',
         'v=$(printf "%s" "$TAG" | sed "s/^desktop-v//")',
-        'printf "dmg" > "assets/Vela-$v-macos-arm64.dmg"',
+        `if [[ "\${VELA_DESKTOP_INCLUDE_DMG:-1}" == 1 ]]; then printf "dmg" > "assets/Vela-$v-macos-arm64.dmg"; fi`,
         'printf "tar" > "assets/Vela-$v-macos-arm64.tar.gz"',
         '',
       ].join('\n'),
@@ -781,7 +822,19 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
         'set -euo pipefail',
         'case "$1 $2" in',
         '  "auth status") exit 0 ;;',
-        '  "release view") echo "true:false"; exit 0 ;;',
+        '  "release view")',
+        '    if [[ "$*" == *"--json databaseId"* ]]; then echo "502311403"; exit 0; fi',
+        '    echo "true:false"; exit 0 ;;',
+        '  "release edit")',
+        '    while [[ $# -gt 0 ]]; do',
+        `      if [[ "$1" == --notes-file ]]; then cp "$2" ${JSON.stringify(draftNotesLog)}; fi`,
+        '      shift',
+        '    done',
+        '    exit 0 ;;',
+        '  "api --paginate")',
+        '    echo "9001"; exit 0 ;;',
+        '  "api -X")',
+        `    printf '%s\\n' "$*" >> ${JSON.stringify(deletedDmgLog)}; exit 0 ;;`,
         '  "release upload") echo "unexpected gh release upload" >&2; exit 99 ;;',
         '  *) echo "unexpected gh args: $*" >&2; exit 98 ;;',
         'esac',
@@ -844,8 +897,12 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
         'assets/Vela-0.17.1-macos-arm64.tar.gz',
       ],
     })
+    expect(await Bun.file(draftNotesLog).text()).toContain(
+      '<!-- vela-macos-ready: dmg,tar.gz -->',
+    )
 
-    // 4b. With VELA_DESKTOP_INCLUDE_DMG=0, release-macos-local.sh uploads only the tarball.
+    // 4b. With VELA_DESKTOP_INCLUDE_DMG=0, release-macos-local.sh uploads only the tarball,
+    //     deletes any stale .dmg asset on the existing draft, and stamps the tar.gz ready marker.
     const noDmgRun = Bun.spawnSync(
       ['bash', 'apps/desktop/scripts/release-macos-local.sh'],
       {
@@ -869,6 +926,12 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
       repo: 'glows777/Vela',
       argv: ['desktop-v0.17.1', 'assets/Vela-0.17.1-macos-arm64.tar.gz'],
     })
+    expect(await Bun.file(deletedDmgLog).text()).toContain(
+      'DELETE repos/glows777/Vela/releases/assets/9001',
+    )
+    expect(await Bun.file(draftNotesLog).text()).toContain(
+      '<!-- vela-macos-ready: tar.gz -->',
+    )
 
     // 5. Parallel multi-file upload launches concurrent curl streams, lists assets once on attempt 1,
     //    and isolates per-file asset deletions without cross-file interference.

@@ -184,36 +184,44 @@ jobs:
           require_dmg=${VELA_DESKTOP_INCLUDE_DMG:-1}
           dmg="Vela-$version-macos-arm64.dmg"
           tarball="Vela-$version-macos-arm64.tar.gz"
-          # Wait up to 10 minutes for parallel local Apple Silicon packaging & upload to complete.
+          # Wait up to 10 minutes for parallel local Apple Silicon packaging, upload, and ready marker.
           # Only accept assets whose upload has completed (state == "uploaded" and size > 0).
           for attempt in $(seq 1 60); do
-            json=$(gh release view "$TAG" --json isDraft,isPrerelease,assets 2>/dev/null || true)
-            names=$(jq -r "if (.isDraft and (.isPrerelease == $prerelease)) then (.assets | map(select(.state == \"uploaded\" and .size > 0) | .name) | join(\"\n\")) else \"\" end" <<< "$json" 2>/dev/null || true)
-            dmg_pending=$(jq -r "if (.isDraft and (.isPrerelease == $prerelease)) then (.assets | any(.name == \"$dmg\" and (.state != \"uploaded\" or .size <= 0))) else false end" <<< "$json" 2>/dev/null || echo false)
-            has_tar=false
-            has_dmg=false
-            if grep -Fxq "$tarball" <<< "$names"; then has_tar=true; fi
-            if grep -Fxq "$dmg" <<< "$names"; then has_dmg=true; fi
-            if [[ "$require_dmg" != 0 ]]; then
-              if [[ "$has_tar" == true && "$has_dmg" == true ]]; then
+            json=$(gh release view "$TAG" --json isDraft,isPrerelease,body,assets 2>/dev/null || true)
+            is_valid_draft=$(jq -r "(.isDraft == true) and (.isPrerelease == $prerelease)" <<< "$json" 2>/dev/null || echo false)
+            if [[ "$is_valid_draft" == true ]]; then
+              body=$(jq -r '.body // ""' <<< "$json" 2>/dev/null || true)
+              names=$(jq -r '.assets | map(select(.state == "uploaded" and .size > 0) | .name) | join("\n")' <<< "$json" 2>/dev/null || true)
+              marker=""
+              if grep -Fq '<!-- vela-macos-ready: dmg,tar.gz -->' <<< "$body"; then
+                marker="dmg,tar.gz"
+              elif grep -Fq '<!-- vela-macos-ready: tar.gz -->' <<< "$body"; then
+                marker="tar.gz"
+              fi
+              has_tar=false
+              has_dmg=false
+              if grep -Fxq "$tarball" <<< "$names"; then has_tar=true; fi
+              if grep -Fxq "$dmg" <<< "$names"; then has_dmg=true; fi
+              if [[ "$marker" == "tar.gz" && "$require_dmg" != 0 ]]; then
+                echo "Draft Release $TAG declared tar.gz-only (<!-- vela-macos-ready: tar.gz -->), but VELA_DESKTOP_INCLUDE_DMG=1 requires $dmg for bridge-release compatibility. Re-upload with 'bun run release desktop --upload-macos --with-dmg' or dispatch Release Desktop with include_dmg=false." >&2
+                exit 1
+              fi
+              if [[ "$marker" == "dmg,tar.gz" && "$has_tar" == true && "$has_dmg" == true ]]; then
                 gh release download "$TAG" --dir assets --pattern "$dmg" --pattern "$tarball" --clobber
                 echo "include_dmg=1" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              echo "Waiting for uploaded macOS assets ($dmg, $tarball) on Draft Release $TAG (attempt $attempt/60)..."
-            else
-              if [[ "$has_tar" == true && "$dmg_pending" != true ]]; then
+              if [[ "$marker" == "tar.gz" && "$has_tar" == true ]]; then
                 if [[ "$has_dmg" == true ]]; then
-                  gh release download "$TAG" --dir assets --pattern "$dmg" --pattern "$tarball" --clobber
-                  echo "include_dmg=1" >> "$GITHUB_OUTPUT"
-                else
-                  gh release download "$TAG" --dir assets --pattern "$tarball" --clobber
-                  echo "include_dmg=0" >> "$GITHUB_OUTPUT"
+                  echo "Draft Release $TAG declared tar.gz-only (<!-- vela-macos-ready: tar.gz -->), but an extra $dmg asset is still attached." >&2
+                  exit 1
                 fi
+                gh release download "$TAG" --dir assets --pattern "$tarball" --clobber
+                echo "include_dmg=0" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              echo "Waiting for uploaded macOS assets ($tarball) on Draft Release $TAG (attempt $attempt/60)..."
             fi
+            echo "Waiting for uploaded macOS assets and ready marker on Draft Release $TAG (attempt $attempt/60)..."
             sleep 10
           done
           echo "Timed out waiting for uploaded macOS assets on Draft Release $TAG. Run 'bun run release desktop --upload-macos' locally or re-run with build_macos=true." >&2

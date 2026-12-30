@@ -115,6 +115,17 @@ VELA_DESKTOP_INCLUDE_DMG="$VELA_DESKTOP_INCLUDE_DMG" \
 dmg="assets/Vela-$version-macos-arm64.dmg"
 tarball="assets/Vela-$version-macos-arm64.tar.gz"
 
+delete_stale_dmg_if_present() {
+  local release_id dmg_ids asset_id
+  release_id=$(gh release view "$TAG" --repo "$GH_REPO" --json databaseId --jq '.databaseId')
+  dmg_ids=$(gh api --paginate --slurp "repos/$GH_REPO/releases/$release_id/assets?per_page=100" \
+    --jq "[.[][] | select(.name == \"Vela-$version-macos-arm64.dmg\") | .id] | .[]")
+  while IFS= read -r asset_id; do
+    [[ -n "$asset_id" ]] || continue
+    gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset_id" >/dev/null
+  done <<< "$dmg_ids"
+}
+
 # Re-check immediately before creating a Draft Release to prevent duplicate drafts (TOCTOU).
 state_now=$(inspect_release_state)
 if [[ "$state_now" == published ]]; then
@@ -125,11 +136,26 @@ if [[ "$state_now" == missing ]]; then
   flags=(--draft --verify-tag --latest=false --title "Vela Desktop $version" --notes-file "$work/desktop-notes.md")
   if [[ "$prerelease" == true ]]; then flags+=(--prerelease); fi
   gh release create "$TAG" --repo "$GH_REPO" "${flags[@]}"
+else
+  # Clear any prior ready marker before re-uploading assets so CI never reads a stale marker mid-upload.
+  gh release edit "$TAG" --repo "$GH_REPO" --notes-file "$work/desktop-notes.md"
 fi
 
 upload_assets=("$tarball")
+ready_marker='<!-- vela-macos-ready: tar.gz -->'
 if [[ "$VELA_DESKTOP_INCLUDE_DMG" == 1 ]]; then
   upload_assets=("$dmg" "$tarball")
+  ready_marker='<!-- vela-macos-ready: dmg,tar.gz -->'
 fi
 GH_REPO="$GH_REPO" bun apps/desktop/scripts/upload-release-asset.ts "$TAG" "${upload_assets[@]}"
-echo "Uploaded verified macOS release assets for $TAG to draft release on $GH_REPO."
+
+if [[ "$VELA_DESKTOP_INCLUDE_DMG" == 0 && "$state_now" == draft ]]; then
+  delete_stale_dmg_if_present
+fi
+
+{
+  cat "$work/desktop-notes.md"
+  printf '\n%s\n' "$ready_marker"
+} > "$work/draft-notes.md"
+gh release edit "$TAG" --repo "$GH_REPO" --notes-file "$work/draft-notes.md"
+echo "Uploaded verified macOS release assets for $TAG to draft release on $GH_REPO ($ready_marker)."

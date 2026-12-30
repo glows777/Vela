@@ -289,298 +289,207 @@ test('discovery retries a missing manifest, orders paginated Desktop tags numeri
 })
 
 test('a partial draft stays hidden, retry verifies the downloads and a published retry never uploads', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'desktop-draft-'))
-  try {
+  const setupFixture = async (prefix: string, includeDmg: boolean) => {
+    const root = await mkdtemp(join(tmpdir(), prefix))
     // Only fixture executables are on PATH. There is no GitHub client or token.
     for (const command of ['mktemp', 'cp', 'bun'])
       await symlink(
         command === 'bun' ? process.execPath : Bun.which(command)!,
-        join(dir, command),
+        join(root, command),
       )
-    await symlink(join(import.meta.dir, '../..'), join(dir, 'apps'))
-    const assets = join(dir, 'assets')
-    await mkdir(assets)
-    await mkdir(join(dir, 'remote'))
-    await writeFile(join(dir, 'desktop-notes.md'), 'notes')
-    for (const { name } of desktopAssets(desktop.version))
-      await writeFile(join(assets, name), name)
-    await updateFeed('sign', assets, env)
-    const simulate = (state: string) => {
-      const result = Bun.spawnSync(
-        [
-          '/bin/bash',
-          '-c',
-          `
+    await symlink(join(import.meta.dir, '../..'), join(root, 'apps'))
+    const assetsDir = join(root, 'assets')
+    await mkdir(assetsDir)
+    await mkdir(join(root, 'remote'))
+    await writeFile(join(root, 'desktop-notes.md'), 'notes')
+    for (const { name } of desktopAssets(desktop.version, { includeDmg }))
+      await writeFile(join(assetsDir, name), name)
+    await updateFeed('sign', assetsDir, {
+      ...env,
+      VELA_DESKTOP_INCLUDE_DMG: includeDmg ? '1' : '0',
+    })
+    return { root, assetsDir }
+  }
+
+  const runPublish = (
+    cwd: string,
+    opts: {
+      viewMode: 'missing' | 'draft' | 'public'
+      logFile?: string
+      uploadLog?: string
+      corruptDmg?: boolean
+      forbidEdit?: boolean
+      extraEnv?: Record<string, string>
+    },
+  ) => {
+    const result = Bun.spawnSync(
+      [
+        '/bin/bash',
+        '-c',
+        `
         gh() {
-          echo "$2" >> "$STATE.log"
+          if [[ -n "\${LOG_FILE:-}" ]]; then echo "$2" >> "$LOG_FILE"; fi
           case "$2" in
-            view) [[ "$STATE" != partial ]] || return 1
-              if [[ "$STATE" == public ]]; then echo "false:$RC"; else echo "true:$RC"; fi ;;
+            view)
+              if [[ "$*" == *"--json assets"* ]]; then
+                for f in remote/*; do echo "\${f#remote/}"; done
+                return 0
+              fi
+              case "$VIEW_MODE" in
+                missing) return 1 ;;
+                public) echo "false:$RC" ;;
+                draft) echo "true:$RC" ;;
+              esac ;;
             create) [[ "$4" == --draft ]] ;;
-            upload) cp "$4" "$5" "$6" "$7" remote/ ;;
-            download) cp remote/* "$5/"
-              if [[ "$STATE" == partial ]]; then echo broken > "$5"/Vela-*.dmg; fi ;;
-            edit) [[ "$4" == --draft=false ]] ;;
+            upload)
+              shift 3
+              args=()
+              for arg in "$@"; do [[ "$arg" == --clobber ]] || args+=("$arg"); done
+              if [[ -n "\${UPLOAD_LOG:-}" ]]; then printf '%s\\n' "\${args[@]}" > "$UPLOAD_LOG"; fi
+              cp "\${args[@]}" remote/ ;;
+            download)
+              shift 3
+              dir=""
+              patterns=()
+              while [[ $# -gt 0 ]]; do
+                case "$1" in
+                  --dir) dir="$2"; shift 2 ;;
+                  --pattern) patterns+=("$2"); shift 2 ;;
+                  *) shift ;;
+                esac
+              done
+              for p in "\${patterns[@]}"; do cp "remote/$p" "$dir/"; done
+              if [[ "\${CORRUPT_DMG:-}" == 1 ]]; then echo broken > "$dir"/Vela-*.dmg; fi ;;
+            edit)
+              if [[ "\${FORBID_EDIT:-}" == 1 ]]; then echo "unexpected-edit" >&2; return 99; fi
+              [[ "$4" == --draft=false && "$*" == *"--notes-file $RUNNER_TEMP/desktop-notes.md"* ]] ;;
             *) return 1 ;;
           esac
         }
         source apps/desktop/scripts/publish-desktop.sh
       `,
-        ],
-        {
-          cwd: dir,
-          env: {
-            PATH: dir,
-            HOME: dir,
-            RUNNER_TEMP: dir,
-            TAG: env.TAG,
-            VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
-            STATE: state,
-            RC: String(desktop.version.includes('-rc.')),
-          },
+      ],
+      {
+        cwd,
+        env: {
+          PATH: cwd,
+          HOME: cwd,
+          RUNNER_TEMP: cwd,
+          TAG: env.TAG,
+          VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
+          RC: String(desktop.version.includes('-rc.')),
+          VIEW_MODE: opts.viewMode,
+          ...(opts.logFile ? { LOG_FILE: opts.logFile } : {}),
+          ...(opts.uploadLog ? { UPLOAD_LOG: opts.uploadLog } : {}),
+          ...(opts.corruptDmg ? { CORRUPT_DMG: '1' } : {}),
+          ...(opts.forbidEdit ? { FORBID_EDIT: '1' } : {}),
+          ...opts.extraEnv,
         },
-      )
-      return { status: result.exitCode, error: result.stderr.toString() }
-    }
-    expect(simulate('partial').error).toContain('SHA-256')
+      },
+    )
+    return { status: result.exitCode, error: result.stderr.toString() }
+  }
+
+  const { root: dir } = await setupFixture('desktop-draft-', true)
+  try {
+    expect(
+      runPublish(dir, {
+        viewMode: 'missing',
+        logFile: 'partial.log',
+        corruptDmg: true,
+      }).error,
+    ).toContain('SHA-256')
     expect(await readFile(join(dir, 'partial.log'), 'utf8')).toBe(
       'view\ncreate\nupload\ndownload\n',
     )
-    expect(simulate('draft').status).toBe(0)
+    expect(
+      runPublish(dir, { viewMode: 'draft', logFile: 'draft.log' }).status,
+    ).toBe(0)
     expect(await readFile(join(dir, 'draft.log'), 'utf8')).toBe(
-      'view\nupload\ndownload\nedit\n',
+      'view\nupload\ndownload\nview\nedit\n',
     )
-    expect(simulate('public').status).toBe(0)
+    expect(
+      runPublish(dir, { viewMode: 'public', logFile: 'public.log' }).status,
+    ).toBe(0)
     expect(await readFile(join(dir, 'public.log'), 'utf8')).toBe(
       'view\ndownload\n',
     )
 
     // Hybrid 2A mode: macOS assets are already in the Draft Release, so publish uploads only Linux + manifest.
-    const hybrid = Bun.spawnSync(
-      [
-        '/bin/bash',
-        '-c',
-        `
-        gh() {
-          echo "$2" >> "hybrid.log"
-          case "$2" in
-            view) echo "true:$RC" ;;
-            upload)
-              shift 3
-              args=()
-              for arg in "$@"; do
-                [[ "$arg" == --clobber ]] || args+=("$arg")
-              done
-              printf '%s\n' "\${args[@]}" > hybrid-uploaded.txt
-              cp "\${args[@]}" remote/ ;;
-            download) cp remote/* "$5/" ;;
-            edit) [[ "$4" == --draft=false ]] ;;
-            *) return 1 ;;
-          esac
-        }
-        source apps/desktop/scripts/publish-desktop.sh
-      `,
-      ],
-      {
-        cwd: dir,
-        env: {
-          PATH: dir,
-          HOME: dir,
-          RUNNER_TEMP: dir,
-          TAG: env.TAG,
-          VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
-          VELA_DESKTOP_MACOS_IN_DRAFT: '1',
-          RC: String(desktop.version.includes('-rc.')),
-        },
-      },
-    )
-    expect(hybrid.exitCode).toBe(0)
-    const uploaded = (await readFile(join(dir, 'hybrid-uploaded.txt'), 'utf8'))
-      .trim()
-      .split('\n')
-    expect(uploaded).toEqual([
+    expect(
+      runPublish(dir, {
+        viewMode: 'draft',
+        uploadLog: 'hybrid-uploaded.txt',
+        extraEnv: { VELA_DESKTOP_MACOS_IN_DRAFT: '1' },
+      }).status,
+    ).toBe(0)
+    expect(
+      (await readFile(join(dir, 'hybrid-uploaded.txt'), 'utf8'))
+        .trim()
+        .split('\n'),
+    ).toEqual([
       `assets/Vela-${desktop.version}-linux-x64.tar.gz`,
       'assets/desktop-update.json',
     ])
 
     // If the Draft Release is absent even with VELA_DESKTOP_MACOS_IN_DRAFT=1, upload all four files.
-    const freshDraft = Bun.spawnSync(
-      [
-        '/bin/bash',
-        '-c',
-        `
-        gh() {
-          case "$2" in
-            view) return 1 ;;
-            create) [[ "$4" == --draft ]] ;;
-            upload)
-              shift 3
-              args=()
-              for arg in "$@"; do
-                [[ "$arg" == --clobber ]] || args+=("$arg")
-              done
-              printf '%s\n' "\${args[@]}" > fresh-uploaded.txt
-              cp "\${args[@]}" remote/ ;;
-            download) cp remote/* "$5/" ;;
-            edit) [[ "$4" == --draft=false ]] ;;
-            *) return 1 ;;
-          esac
-        }
-        source apps/desktop/scripts/publish-desktop.sh
-      `,
-      ],
-      {
-        cwd: dir,
-        env: {
-          PATH: dir,
-          HOME: dir,
-          RUNNER_TEMP: dir,
-          TAG: env.TAG,
-          VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
-          VELA_DESKTOP_MACOS_IN_DRAFT: '1',
-          RC: String(desktop.version.includes('-rc.')),
-        },
-      },
-    )
-    expect(freshDraft.exitCode).toBe(0)
-    const freshUploaded = (
-      await readFile(join(dir, 'fresh-uploaded.txt'), 'utf8')
-    )
-      .trim()
-      .split('\n')
-    expect(freshUploaded).toHaveLength(4)
-
-    // Optional-DMG 2-asset release (VELA_DESKTOP_INCLUDE_DMG=0) publishes and verifies 3 files
-    // (macOS tar.gz, Linux tar.gz, desktop-update.json), including published retry without local assets/.
-    const noDmgDir = await mkdtemp(join(tmpdir(), 'desktop-draft-nodmg-'))
-    try {
-      for (const command of ['mktemp', 'cp', 'bun'])
-        await symlink(
-          command === 'bun' ? process.execPath : Bun.which(command)!,
-          join(noDmgDir, command),
-        )
-      await symlink(join(import.meta.dir, '../..'), join(noDmgDir, 'apps'))
-      const noDmgAssets = join(noDmgDir, 'assets')
-      await mkdir(noDmgAssets)
-      await mkdir(join(noDmgDir, 'remote'))
-      await writeFile(join(noDmgDir, 'desktop-notes.md'), 'notes')
-      for (const { name } of desktopAssets(desktop.version, {
-        includeDmg: false,
-      }))
-        await writeFile(join(noDmgAssets, name), name)
-      await updateFeed('sign', noDmgAssets, {
-        ...env,
-        VELA_DESKTOP_INCLUDE_DMG: '0',
-      })
-      const noDmgDraft = Bun.spawnSync(
-        [
-          '/bin/bash',
-          '-c',
-          `
-          gh() {
-            case "$2" in
-              view) return 1 ;;
-              create) [[ "$4" == --draft ]] ;;
-              upload)
-                shift 3
-                args=()
-                for arg in "$@"; do
-                  [[ "$arg" == --clobber ]] || args+=("$arg")
-                done
-                printf '%s\n' "\${args[@]}" > nodmg-uploaded.txt
-                cp "\${args[@]}" remote/ ;;
-              download)
-                shift 3
-                dir=""
-                patterns=()
-                while [[ $# -gt 0 ]]; do
-                  case "$1" in
-                    --dir) dir="$2"; shift 2 ;;
-                    --pattern) patterns+=("$2"); shift 2 ;;
-                    --clobber) shift ;;
-                    *) shift ;;
-                  esac
-                done
-                for p in "\${patterns[@]}"; do
-                  cp "remote/$p" "$dir/"
-                done ;;
-              edit) [[ "$4" == --draft=false ]] ;;
-              *) return 1 ;;
-            esac
-          }
-          source apps/desktop/scripts/publish-desktop.sh
-        `,
-        ],
-        {
-          cwd: noDmgDir,
-          env: {
-            PATH: noDmgDir,
-            HOME: noDmgDir,
-            RUNNER_TEMP: noDmgDir,
-            TAG: env.TAG,
-            VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
-            VELA_DESKTOP_INCLUDE_DMG: '0',
-          },
-        },
-      )
-      expect(noDmgDraft.stderr.toString()).toBe('')
-      expect(noDmgDraft.exitCode).toBe(0)
-      const noDmgUploaded = (
-        await readFile(join(noDmgDir, 'nodmg-uploaded.txt'), 'utf8')
-      )
+    expect(
+      runPublish(dir, {
+        viewMode: 'missing',
+        uploadLog: 'fresh-uploaded.txt',
+        extraEnv: { VELA_DESKTOP_MACOS_IN_DRAFT: '1' },
+      }).status,
+    ).toBe(0)
+    expect(
+      (await readFile(join(dir, 'fresh-uploaded.txt'), 'utf8'))
         .trim()
-        .split('\n')
-      expect(noDmgUploaded).toEqual([
+        .split('\n'),
+    ).toHaveLength(4)
+
+    // Optional-DMG 2-asset release (VELA_DESKTOP_INCLUDE_DMG=0) rejects unsigned extra assets,
+    // publishes 3 files cleanly, and supports published retries without local assets/.
+    const { root: noDmgDir, assetsDir: noDmgAssets } = await setupFixture(
+      'desktop-draft-nodmg-',
+      false,
+    )
+    try {
+      const orphanDmg = join(
+        noDmgDir,
+        'remote',
+        `Vela-${desktop.version}-macos-arm64.dmg`,
+      )
+      await writeFile(orphanDmg, 'stale-unsigned-dmg')
+      const orphanBlock = runPublish(noDmgDir, {
+        viewMode: 'draft',
+        forbidEdit: true,
+        extraEnv: { VELA_DESKTOP_INCLUDE_DMG: '0' },
+      })
+      expect(orphanBlock.status).not.toBe(0)
+      expect(orphanBlock.error).toContain('unexpected or unsigned asset')
+      await rm(orphanDmg)
+
+      const noDmgDraft = runPublish(noDmgDir, {
+        viewMode: 'missing',
+        uploadLog: 'nodmg-uploaded.txt',
+        extraEnv: { VELA_DESKTOP_INCLUDE_DMG: '0' },
+      })
+      expect(noDmgDraft.error).toBe('')
+      expect(noDmgDraft.status).toBe(0)
+      expect(
+        (await readFile(join(noDmgDir, 'nodmg-uploaded.txt'), 'utf8'))
+          .trim()
+          .split('\n'),
+      ).toEqual([
         `assets/Vela-${desktop.version}-macos-arm64.tar.gz`,
         `assets/Vela-${desktop.version}-linux-x64.tar.gz`,
         'assets/desktop-update.json',
       ])
 
-      // Published retry without local assets/ discovers the 2 signed assets from remote desktop-update.json.
+      // Published retry without local assets/ verifies signature + declared assets via readDesktopRelease.
       await rm(noDmgAssets, { recursive: true, force: true })
-      const publishedRetry = Bun.spawnSync(
-        [
-          '/bin/bash',
-          '-c',
-          `
-          gh() {
-            case "$2" in
-              view) echo "false:$RC" ;;
-              download)
-                shift 3
-                dir=""
-                patterns=()
-                while [[ $# -gt 0 ]]; do
-                  case "$1" in
-                    --dir) dir="$2"; shift 2 ;;
-                    --pattern) patterns+=("$2"); shift 2 ;;
-                    --clobber) shift ;;
-                    *) shift ;;
-                  esac
-                done
-                for p in "\${patterns[@]}"; do
-                  cp "remote/$p" "$dir/"
-                done ;;
-              *) return 1 ;;
-            esac
-          }
-          source apps/desktop/scripts/publish-desktop.sh
-        `,
-        ],
-        {
-          cwd: noDmgDir,
-          env: {
-            PATH: noDmgDir,
-            HOME: noDmgDir,
-            RUNNER_TEMP: noDmgDir,
-            TAG: env.TAG,
-            VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
-            RC: String(desktop.version.includes('-rc.')),
-          },
-        },
-      )
-      expect(publishedRetry.stderr.toString()).toBe('')
-      expect(publishedRetry.exitCode).toBe(0)
+      const publishedRetry = runPublish(noDmgDir, { viewMode: 'public' })
+      expect(publishedRetry.error).toBe('')
+      expect(publishedRetry.status).toBe(0)
     } finally {
       await rm(noDmgDir, { recursive: true, force: true })
     }
@@ -837,6 +746,7 @@ test('verifyPublishedRelease checks 2-asset and 3-asset manifests, API digests, 
           tag_name: tag,
           draft: false,
           prerelease,
+          immutable: true,
           assets: apiAssets,
         },
       }
@@ -852,7 +762,6 @@ test('verifyPublishedRelease checks 2-asset and 3-asset manifests, API digests, 
         expectedProtocolVersion: DAEMON_PROTOCOL_VERSION,
         platform: 'darwin',
         fetchRelease: async () => fx.releaseRecord,
-        checkImmutable: async () => true,
         downloadManifest: async (_repo, _tag, dst) => {
           const out = join(dst, 'desktop-update.json')
           await writeFile(out, await readFile(fx.manifestPath))
@@ -867,14 +776,13 @@ test('verifyPublishedRelease checks 2-asset and 3-asset manifests, API digests, 
       expect(res.assets.every((a) => a.localVerified)).toBe(true)
     }
 
-    // Fail-loud cases: draft, non-immutable, mismatched installed key, digest mismatch, and local mismatch.
+    // Fail-loud cases: draft, non-immutable, extra/unsigned asset, mismatched installed key, digest mismatch, and local dir errors.
     const fx = await buildFixture(false, 'two-errors')
     const baseOpts = {
       tag,
       publicKey: pin,
       platform: 'darwin' as const,
       fetchRelease: async () => fx.releaseRecord,
-      checkImmutable: async () => true,
       downloadManifest: async (_repo: string, _tag: string, dst: string) => {
         const out = join(dst, 'desktop-update.json')
         await writeFile(out, await readFile(fx.manifestPath))
@@ -893,9 +801,27 @@ test('verifyPublishedRelease checks 2-asset and 3-asset manifests, API digests, 
     await expect(
       verifyPublishedRelease({
         ...baseOpts,
-        checkImmutable: async () => false,
+        fetchRelease: async () => ({ ...fx.releaseRecord, immutable: false }),
       }),
     ).rejects.toThrow('not immutable')
+
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        fetchRelease: async () => ({
+          ...fx.releaseRecord,
+          assets: [
+            ...fx.releaseRecord.assets,
+            {
+              name: `Vela-${version}-macos-arm64.dmg`,
+              state: 'uploaded',
+              size: 1024,
+              digest: `sha256:${'f'.repeat(64)}`,
+            },
+          ],
+        }),
+      }),
+    ).rejects.toThrow('unexpected or unsigned asset')
 
     await expect(
       verifyPublishedRelease({
@@ -903,6 +829,22 @@ test('verifyPublishedRelease checks 2-asset and 3-asset manifests, API digests, 
         readInstalledPublicKey: async () => 'different-public-key',
       }),
     ).rejects.toThrow('VelaUpdatePublicKey')
+
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        localDir: join(dir, 'nonexistent-dir'),
+      }),
+    ).rejects.toThrow('does not exist or is not a directory')
+
+    const emptyLocalDir = join(dir, 'empty-local')
+    await mkdir(emptyLocalDir, { recursive: true })
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        localDir: emptyLocalDir,
+      }),
+    ).rejects.toThrow('matched 0 signed assets')
 
     await expect(
       verifyPublishedRelease({
@@ -988,8 +930,161 @@ test('release-desktop.yml skips redundant desktop:check, gates only github-relea
   const pollStep = publishSteps.find((s) =>
     s.run?.includes('Waiting for uploaded macOS assets'),
   )
-  expect(pollStep?.run).toContain('.state == \\"uploaded\\"')
+  expect(pollStep?.run).toContain('.state == "uploaded"')
   expect(pollStep?.run).toContain('.size > 0')
+  expect(pollStep?.run).toContain('<!-- vela-macos-ready: dmg,tar.gz -->')
+  expect(pollStep?.run).toContain('<!-- vela-macos-ready: tar.gz -->')
+
+  // Exercise the actual workflow polling script across bridge fast-fail, dmg+tar.gz, tar.gz-only, and orphan DMG cases.
+  const pollDir = await mkdtemp(join(tmpdir(), 'poll-macos-draft-'))
+  try {
+    const runPoll = async (opts: {
+      requireDmg: '0' | '1'
+      draftPayload: Record<string, unknown>
+    }) => {
+      const ghOutput = join(
+        pollDir,
+        `out-${Math.random().toString(36).slice(2)}`,
+      )
+      const downloaded = join(
+        pollDir,
+        `dl-${Math.random().toString(36).slice(2)}`,
+      )
+      await writeFile(ghOutput, '')
+      const proc = Bun.spawnSync(
+        [
+          '/bin/bash',
+          '-c',
+          `
+          sleep() { return 0; }
+          gh() {
+            case "$2" in
+              view) printf '%s\n' "$DRAFT_JSON" ;;
+              download) printf '%s\n' "$*" > "$DL_LOG" ;;
+              *) return 1 ;;
+            esac
+          }
+          ${pollStep!.run}
+        `,
+        ],
+        {
+          cwd: pollDir,
+          env: {
+            ...process.env,
+            TAG: 'desktop-v0.17.3',
+            VELA_DESKTOP_INCLUDE_DMG: opts.requireDmg,
+            GITHUB_OUTPUT: ghOutput,
+            DRAFT_JSON: JSON.stringify(opts.draftPayload),
+            DL_LOG: downloaded,
+          },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      )
+      return {
+        exitCode: proc.exitCode,
+        stderr: proc.stderr.toString(),
+        output: (await readFile(ghOutput, 'utf8')).trim(),
+        downloadArgs: (await Bun.file(downloaded).exists())
+          ? (await readFile(downloaded, 'utf8')).trim()
+          : '',
+      }
+    }
+
+    // Bridge protection (VELA_DESKTOP_INCLUDE_DMG=1) fails immediately on tar.gz-only marker.
+    const bridgeFail = await runPoll({
+      requireDmg: '1',
+      draftPayload: {
+        isDraft: true,
+        isPrerelease: false,
+        body: 'Notes\n\n<!-- vela-macos-ready: tar.gz -->\n',
+        assets: [
+          {
+            name: 'Vela-0.17.3-macos-arm64.tar.gz',
+            state: 'uploaded',
+            size: 123,
+          },
+        ],
+      },
+    })
+    expect(bridgeFail.exitCode).not.toBe(0)
+    expect(bridgeFail.stderr).toContain('bridge-release compatibility')
+
+    // With VELA_DESKTOP_INCLUDE_DMG=0, a dmg,tar.gz marker still downloads both and outputs include_dmg=1.
+    const withDmgOptIn = await runPoll({
+      requireDmg: '0',
+      draftPayload: {
+        isDraft: true,
+        isPrerelease: false,
+        body: 'Notes\n\n<!-- vela-macos-ready: dmg,tar.gz -->\n',
+        assets: [
+          {
+            name: 'Vela-0.17.3-macos-arm64.tar.gz',
+            state: 'uploaded',
+            size: 123,
+          },
+          {
+            name: 'Vela-0.17.3-macos-arm64.dmg',
+            state: 'uploaded',
+            size: 456,
+          },
+        ],
+      },
+    })
+    expect(withDmgOptIn.exitCode).toBe(0)
+    expect(withDmgOptIn.output).toBe('include_dmg=1')
+    expect(withDmgOptIn.downloadArgs).toContain('Vela-0.17.3-macos-arm64.dmg')
+    expect(withDmgOptIn.downloadArgs).toContain(
+      'Vela-0.17.3-macos-arm64.tar.gz',
+    )
+
+    // With VELA_DESKTOP_INCLUDE_DMG=0, a tar.gz marker downloads only tar.gz and outputs include_dmg=0.
+    const tarOnly = await runPoll({
+      requireDmg: '0',
+      draftPayload: {
+        isDraft: true,
+        isPrerelease: false,
+        body: 'Notes\n\n<!-- vela-macos-ready: tar.gz -->\n',
+        assets: [
+          {
+            name: 'Vela-0.17.3-macos-arm64.tar.gz',
+            state: 'uploaded',
+            size: 123,
+          },
+        ],
+      },
+    })
+    expect(tarOnly.exitCode).toBe(0)
+    expect(tarOnly.output).toBe('include_dmg=0')
+    expect(tarOnly.downloadArgs).not.toContain('.dmg')
+
+    // With VELA_DESKTOP_INCLUDE_DMG=0 and tar.gz marker, an extra attached DMG fails immediately.
+    const extraDmg = await runPoll({
+      requireDmg: '0',
+      draftPayload: {
+        isDraft: true,
+        isPrerelease: false,
+        body: 'Notes\n\n<!-- vela-macos-ready: tar.gz -->\n',
+        assets: [
+          {
+            name: 'Vela-0.17.3-macos-arm64.tar.gz',
+            state: 'uploaded',
+            size: 123,
+          },
+          {
+            name: 'Vela-0.17.3-macos-arm64.dmg',
+            state: 'uploaded',
+            size: 456,
+          },
+        ],
+      },
+    })
+    expect(extraDmg.exitCode).not.toBe(0)
+    expect(extraDmg.stderr).toContain('extra Vela-0.17.3-macos-arm64.dmg')
+  } finally {
+    await rm(pollDir, { recursive: true, force: true })
+  }
+
   const verifyIdx = publishSteps.findIndex((s) =>
     s.run?.includes('verify-macos-archive.ts'),
   )

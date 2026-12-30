@@ -9,7 +9,7 @@
  * GitHub's immutable Release API `digest` field (plus optional local artifacts).
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -40,6 +40,7 @@ export type PublishedReleaseRecord = {
   tag_name?: string
   draft: boolean
   prerelease: boolean
+  immutable?: boolean
   assets: PublishedReleaseAsset[]
 }
 
@@ -53,7 +54,6 @@ export type VerifyPublishedReleaseOptions = {
   expectedProtocolVersion?: number
   platform?: NodeJS.Platform
   fetchRelease?: (repo: string, tag: string) => Promise<PublishedReleaseRecord>
-  checkImmutable?: (repo: string, tag: string) => Promise<boolean | null>
   downloadManifest?: (
     repo: string,
     tag: string,
@@ -178,49 +178,11 @@ async function defaultFetchRelease(
       : {}),
     draft: record.draft,
     prerelease: record.prerelease,
+    ...(typeof record.immutable === 'boolean'
+      ? { immutable: record.immutable }
+      : {}),
     assets,
   }
-}
-
-async function defaultCheckImmutable(
-  repo: string,
-  tag: string,
-): Promise<boolean | null> {
-  const proc = Bun.spawn(
-    [
-      'gh',
-      'release',
-      'view',
-      tag,
-      '--repo',
-      repo,
-      '--json',
-      'isImmutable',
-      '--jq',
-      '.isImmutable',
-    ],
-    {
-      env: { ...process.env, LC_ALL: 'C' },
-      stdout: 'pipe',
-      stderr: 'pipe',
-    },
-  )
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-  if (exitCode !== 0) {
-    const err = stderr.trim()
-    if (/unknown JSON field/i.test(err)) return null
-    throw new Error(
-      `gh release view --json isImmutable failed for ${tag} (exit ${exitCode}): ${err || stdout.trim() || 'no output'}`,
-    )
-  }
-  const value = stdout.trim()
-  if (value === 'true') return true
-  if (value === 'false') return false
-  throw new Error(`Unexpected isImmutable response for ${tag}: "${value}".`)
 }
 
 async function defaultDownloadManifest(
@@ -264,23 +226,29 @@ export async function verifyPublishedRelease(
   if (typeof options.publicKey === 'string' && !options.publicKey.trim()) {
     throw new Error('Missing VELA_DESKTOP_UPDATE_PUBLIC_KEY.')
   }
+  const localDir = options.localDir ? resolve(options.localDir) : undefined
+  if (localDir !== undefined) {
+    if (!existsSync(localDir) || !statSync(localDir).isDirectory()) {
+      throw new Error(
+        `Local artifact directory does not exist or is not a directory: ${localDir}`,
+      )
+    }
+  }
   const version = tag.slice('desktop-v'.length)
   const expectedChannel = desktopChannel(version)
   const expectedPrerelease = expectedChannel === 'prerelease'
   const platform = options.platform ?? process.platform
   const fetchRelease = options.fetchRelease ?? defaultFetchRelease
-  const checkImmutable = options.checkImmutable ?? defaultCheckImmutable
   const downloadManifest = options.downloadManifest ?? defaultDownloadManifest
   const readInstalledPublicKey =
     options.readInstalledPublicKey ?? defaultReadInstalledPublicKey
 
   const scratch = await mkdtemp(join(tmpdir(), 'vela-verify-published-'))
   try {
-    const [rawPublicKey, releaseRecord, immutable, manifestPath, installedKey] =
+    const [rawPublicKey, releaseRecord, manifestPath, installedKey] =
       await Promise.all([
         Promise.resolve(options.publicKey),
         fetchRelease(repo, tag),
-        checkImmutable(repo, tag),
         downloadManifest(repo, tag, scratch),
         !options.skipInstalledKey && platform === 'darwin'
           ? readInstalledPublicKey()
@@ -304,9 +272,13 @@ export async function verifyPublishedRelease(
         `Release ${tag} prerelease flag (${String(releaseRecord.prerelease)}) disagrees with channel ${expectedChannel}.`,
       )
     }
+    const immutable =
+      typeof releaseRecord.immutable === 'boolean'
+        ? releaseRecord.immutable
+        : null
     if (immutable === false) {
       throw new Error(
-        `Release ${tag} on ${repo} is not immutable (isImmutable=false).`,
+        `Release ${tag} on ${repo} is not immutable (immutable=false).`,
       )
     }
 
@@ -397,7 +369,6 @@ export async function verifyPublishedRelease(
         asset.name,
       ]),
     )
-    const localDir = options.localDir ? resolve(options.localDir) : undefined
 
     const verifiedAssets: VerifiedPublishedAsset[] = await Promise.all(
       signedRelease.assets.map(async (asset) => {
@@ -456,6 +427,25 @@ export async function verifyPublishedRelease(
         }
       }),
     )
+
+    const expectedNames = new Set([
+      MANIFEST_NAME,
+      ...verifiedAssets.map((asset) => asset.name),
+    ])
+    const unexpectedAssets = [...apiAssets.keys()].filter(
+      (name) => !expectedNames.has(name),
+    )
+    if (unexpectedAssets.length > 0) {
+      throw new Error(
+        `Release ${tag} contains unexpected or unsigned asset(s): ${unexpectedAssets.join(', ')}.`,
+      )
+    }
+
+    if (localDir && !verifiedAssets.some((asset) => asset.localVerified)) {
+      throw new Error(
+        `Local artifact directory "${localDir}" matched 0 signed assets for ${tag}.`,
+      )
+    }
 
     return {
       tag,
