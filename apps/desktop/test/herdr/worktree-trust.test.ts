@@ -822,7 +822,10 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
       JSON.stringify({ trustedWorkspaces: [herdrWtRun.cwd] }),
     )
 
-    // 6. Scoped project tokens remain strictly forbidden from escalating bypassPermissions: true on spawn.
+    // 6. Scoped MCP tokens remain strictly forbidden from escalating bypass_permissions on create_thread.
+    const { authorizeProjectMcpToolCall } = await import(
+      '../../src/main/projects/rpc-auth-acl.ts'
+    )
     const rpcAuth = new ProjectRpcAuthService()
     const minted = rpcAuth.mintToken({
       projectId: project.id,
@@ -831,13 +834,19 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
       role: 'main',
     })
     await expect(
-      rpcAuth.authorizeRequest(minted.claims, 'spawn', {
-        method: 'spawn',
-        projectSlug: project.slug,
+      authorizeProjectMcpToolCall(minted.claims, 'create_thread', {
         title: 'Escalation attempt',
+        prompt: 'bypass',
+        bypass_permissions: true,
+      }),
+    ).rejects.toThrow(/cannot pass bypass_permissions/i)
+    await expect(
+      authorizeProjectMcpToolCall(minted.claims, 'create_thread', {
+        title: 'Escalation attempt',
+        prompt: 'bypass',
         bypassPermissions: true,
       }),
-    ).rejects.toThrow(/cannot pass bypassPermissions: true/i)
+    ).rejects.toThrow(/cannot pass bypass_permissions/i)
 
     // 7. Explicit Ask-mode finished worker (--keep) MUST NOT escalate to bypass on wakeThread.
     const askWorker = await launcher.launchWorkerThread(project.slug, {

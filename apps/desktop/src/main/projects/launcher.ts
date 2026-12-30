@@ -67,7 +67,6 @@ import {
   type ProjectLaunchBootstrapContext,
   type ProjectMcpSessionCredentials,
   type ProjectMcpSessionProvider,
-  type ProjectRemoteApiCredentials,
   prepareProjectSessionLaunch,
   resolveWorkerRepoTarget,
   resolveWorktreeRunSetupScript,
@@ -93,18 +92,7 @@ export {
   normalizeProjectTerminalAddress,
   type ProjectMcpSessionCredentials,
   type ProjectMcpSessionProvider,
-  type ProjectRemoteApiCredentials,
 }
-
-export type ProjectRemoteApiProvider = (context: {
-  project: ProjectRecord
-  threadId: string
-  role: ProjectRole
-  machine: string | null
-}) =>
-  | Promise<ProjectRemoteApiCredentials | null>
-  | ProjectRemoteApiCredentials
-  | null
 
 export type ProjectHerdrClient = Omit<HerdrLaunchClient, 'getSnapshot'> & {
   getSnapshot(): HerdrSnapshot
@@ -134,7 +122,6 @@ export type LaunchMainOptions = {
   bypassPermissions?: boolean
   injectHostContext?: boolean
   extraLabels?: Record<string, string>
-  remoteApi?: ProjectRemoteApiCredentials | null
   mcpSession?: ProjectMcpSessionCredentials | null
 }
 
@@ -166,7 +153,6 @@ export type LaunchWorkerThreadInput = {
   bypassPermissions?: boolean
   injectHostContext?: boolean
   extraLabels?: Record<string, string>
-  remoteApi?: ProjectRemoteApiCredentials | null
   mcpSession?: ProjectMcpSessionCredentials | null
 }
 
@@ -198,7 +184,6 @@ export type ProjectLauncherDeps = {
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   getDefaultBypassPermissions?: () => boolean
   getDefaultInjectHostContext?: () => boolean
-  remoteApiProvider?: ProjectRemoteApiProvider | null
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   onLaunchRolledBack?: (context: {
     projectSlug: string
@@ -223,7 +208,6 @@ export class ProjectLauncher {
   private readonly launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   private readonly getDefaultBypassPermissions?: () => boolean
   private readonly getDefaultInjectHostContext?: () => boolean
-  private remoteApiProvider: ProjectRemoteApiProvider | null
   private mcpSessionProvider: ProjectMcpSessionProvider | null
   private readonly onLaunchRolledBack?: (context: {
     projectSlug: string
@@ -244,7 +228,6 @@ export class ProjectLauncher {
     this.launchOptions = deps.launchOptions
     this.getDefaultBypassPermissions = deps.getDefaultBypassPermissions
     this.getDefaultInjectHostContext = deps.getDefaultInjectHostContext
-    this.remoteApiProvider = deps.remoteApiProvider ?? null
     this.mcpSessionProvider = deps.mcpSessionProvider ?? null
     this.onLaunchRolledBack = deps.onLaunchRolledBack
     this.resolveActiveBinding = deps.resolveActiveBinding ?? null
@@ -253,10 +236,6 @@ export class ProjectLauncher {
     this.idGenerator =
       deps.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
     this.now = deps.now ?? Date.now
-  }
-
-  setRemoteApiProvider(provider: ProjectRemoteApiProvider | null): void {
-    this.remoteApiProvider = provider
   }
 
   setSessionIdentityResolver(
@@ -319,20 +298,6 @@ export class ProjectLauncher {
     return this.getDefaultBypassPermissions?.()
   }
 
-  private async resolveRemoteApi(
-    explicit: ProjectRemoteApiCredentials | null | undefined,
-    context: {
-      project: ProjectRecord
-      threadId: string
-      role: ProjectRole
-      machine: string | null
-    },
-  ): Promise<ProjectRemoteApiCredentials | null> {
-    if (explicit !== undefined) return explicit
-    if (!this.remoteApiProvider) return null
-    return await this.remoteApiProvider(context)
-  }
-
   private async disposeBundleQuietly(
     bundle: MaterializedProjectSessionBundle | null,
   ): Promise<void> {
@@ -353,12 +318,10 @@ export class ProjectLauncher {
     initialPrompt?: string
     bypassPermissions?: boolean
     injectHostContext?: boolean
-    explicitRemoteApi?: ProjectRemoteApiCredentials | null
     explicitMcpSession?: ProjectMcpSessionCredentials | null
   }) {
     return await prepareProjectSessionLaunch({
       agentDir: this.store.root.agentDir,
-      projectsSockFile: this.store.root.projectsSockFile,
       project: input.project,
       threadId: input.threadId,
       role: input.role,
@@ -370,14 +333,6 @@ export class ProjectLauncher {
       injectHostContext: input.injectHostContext,
       home: this.launchOptions?.home,
       env: this.launchOptions?.env,
-      explicitRemoteApi: input.explicitRemoteApi,
-      resolveRemoteApi: () =>
-        this.resolveRemoteApi(undefined, {
-          project: input.project,
-          threadId: input.threadId,
-          role: input.role,
-          machine: input.machine,
-        }),
       explicitMcpSession: input.explicitMcpSession,
       mcpSessionProvider: this.mcpSessionProvider,
       machineExec: this.herdrClient.machineExec
@@ -446,7 +401,6 @@ export class ProjectLauncher {
         initialPrompt: options.initialPrompt,
         bypassPermissions: effectiveBypass,
         injectHostContext: effectiveInjectHostContext,
-        explicitRemoteApi: options.remoteApi,
         explicitMcpSession: options.mcpSession,
       })
 
@@ -614,7 +568,6 @@ export class ProjectLauncher {
         initialPrompt: input.initialPrompt,
         bypassPermissions: effectiveBypass,
         injectHostContext: effectiveInjectHostContext,
-        explicitRemoteApi: input.remoteApi,
         explicitMcpSession: input.mcpSession,
       })
       argv = prepared.argv

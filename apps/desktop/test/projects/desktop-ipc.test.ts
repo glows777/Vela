@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -16,7 +18,6 @@ import {
   type DesktopProjectsWiring,
   toProjectsBridgeEvent,
 } from '../../src/main/projects/desktop-wiring.ts'
-import { sendProjectsSocketRequest } from '../../src/main/projects/rpc-server.ts'
 import { createHostServiceRouter } from '../../src/main/protocol-router/index.ts'
 import {
   PROJECTS_EVENT,
@@ -154,7 +155,7 @@ afterEach(async () => {
   }
 })
 
-describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Unix socket RPC', () => {
+describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and loopback MCP server', () => {
   test('enforces <= 800L main/index.ts, < 550L H3 hubs, Electron-free desktop-wiring, and 0 runtime zod in preload', () => {
     expect(
       countFileLines(resolve(DESKTOP_ROOT, 'src/main/index.ts')),
@@ -265,7 +266,7 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     ])
   })
 
-  test('in-process desktop wiring shares HostServiceRouter, binds 0600 projects.sock + PID lock, streams sanitized events, and cleans up on dispose', async () => {
+  test('in-process desktop wiring shares HostServiceRouter, binds 0600 PID lock + loopback MCP server (no projects.sock), streams sanitized events, and cleans up on dispose', async () => {
     const rootDir = makeTempDir('vp-e1-')
     const agentDir = join(rootDir, 'a')
     const core = new FakeHerdrCore()
@@ -332,13 +333,16 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     expect(router.hasDomain('projects')).toBe(true)
     expect(wiring.getActiveRuntime()).toBe(wiring.runtime)
 
-    const sockHandle = wiring.getSocketServer()
-    expect(sockHandle).not.toBeNull()
-    expect(existsSync(sockHandle!.socketPath)).toBe(true)
-    expect(statSync(sockHandle!.socketPath).mode & 0o777).toBe(0o600)
+    // Projects v3 uses loopback MCP HTTP exclusively — never creates legacy projects.sock or controller token files.
+    expect(existsSync(join(agentDir, 'projects.sock'))).toBe(false)
+    expect(existsSync(join(agentDir, '.projects-controller.token'))).toBe(false)
+
+    const mcpUrl = wiring.runtime.getMcpServerUrl()
+    expect(mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
 
     const lockPath = join(agentDir, '.projects-controller.lock')
     expect(existsSync(lockPath)).toBe(true)
+    expect(statSync(lockPath).mode & 0o777).toBe(0o600)
     const lockJson = JSON.parse(readFileSync(lockPath, 'utf8')) as {
       pid: number
       owner: string
@@ -351,7 +355,7 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
       method: 'createProject',
       name: 'Alpha Space',
       goal: 'Ship single-core desktop',
-    })) as { slug: string; name: string }
+    })) as { id: string; slug: string; name: string }
     expect(created.slug).toBe('alpha-space')
 
     const writeRes = (await wiring.dispatchLocalRequest({
@@ -362,47 +366,71 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     })) as { saved: boolean; length: number }
     expect(writeRes.saved).toBe(true)
 
-    // Verify Unix socket reads back exact same state and rejects unauthenticated requests
-    const unauth = await sendProjectsSocketRequest({
-      socketPath: sockHandle!.socketPath,
-      request: { method: 'listProjects' },
+    // Verify loopback MCP server rejects unauthenticated requests (401) and serves scoped Bearer tokens
+    const unauth = await fetch(mcpUrl!, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     })
-    expect(unauth.ok).toBe(false)
-    if (!unauth.ok) expect(unauth.status).toBe(401)
+    expect(unauth.status).toBe(401)
 
-    const sockList = await sendProjectsSocketRequest({
-      socketPath: sockHandle!.socketPath,
-      token: sockHandle!.controllerToken,
-      request: { method: 'listProjects' },
-    })
-    expect(sockList.ok).toBe(true)
-    if (sockList.ok) {
-      const list = sockList.data as Array<{ slug: string }>
-      expect(list.map((p) => p.slug)).toEqual(['alpha-space'])
-    }
-
-    const sockInst = await sendProjectsSocketRequest({
-      socketPath: sockHandle!.socketPath,
-      token: sockHandle!.controllerToken,
-      request: {
-        method: 'instructions',
-        projectSlug: 'alpha-space',
-        action: 'read',
+    const mainTok = wiring.runtime.rpcAuth.mintToken({
+      projectId: created.id,
+      projectSlug: 'alpha-space',
+      threadId: 'main_e1',
+      role: 'main',
+    }).token
+    const mcpInfoRes = await fetch(mcpUrl!, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${mainTok}`,
       },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'get_project_info', arguments: {} },
+      }),
     })
-    expect(sockInst.ok).toBe(true)
-    if (sockInst.ok) {
-      expect(sockInst.data).toEqual({
-        projectSlug: 'alpha-space',
-        content: 'Always verify with real processes.',
-      })
+    expect(mcpInfoRes.status).toBe(200)
+    const mcpInfoBody = (await mcpInfoRes.json()) as {
+      result?: { content?: Array<{ text?: string }> }
     }
+    expect(mcpInfoBody.result?.content?.[0]?.text).toContain('alpha-space')
+    expect(mcpInfoBody.result?.content?.[0]?.text).toContain(
+      'Ship single-core desktop',
+    )
+
+    const mcpInstRes = await fetch(mcpUrl!, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${mainTok}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'memory_read',
+          arguments: { path: '/channel_private/managed/instructions.md' },
+        },
+      }),
+    })
+    expect(mcpInstRes.status).toBe(200)
+    const mcpInstBody = (await mcpInstRes.json()) as {
+      result?: { content?: Array<{ text?: string }> }
+    }
+    expect(mcpInstBody.result?.content?.[0]?.text).toContain(
+      'Always verify with real processes.',
+    )
 
     expect(events.some((e) => e.type === 'started')).toBe(true)
     expect(events.some((e) => e.type === 'project_created')).toBe(true)
     const serializedEvents = JSON.stringify(events)
     expect(serializedEvents).not.toContain('VELA_PROJECT_TOKEN')
-    expect(serializedEvents).not.toContain(sockHandle!.controllerToken)
+    expect(serializedEvents).not.toContain(mainTok)
 
     // Verify secret stripping on started/reconcile_error event projections
     const startedProjection = toProjectsBridgeEvent({
@@ -411,7 +439,6 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
         pid: 123,
         token: 'secret-lock-token',
         owner: 'desktop',
-        socketPath: sockHandle!.socketPath,
         acquiredAt: 1,
         hostname: 'local',
       },
@@ -475,14 +502,19 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     await wiring2.dispose()
     activeWirings.pop()
 
-    // Verify socket bind failure rolls back router domain & releases lock cleanly
+    // Verify startup failure (malformed token store) rolls back router domain & releases lock cleanly
     const rollbackAgentDir = join(rootDir, 'rollback')
+    mkdirSync(rollbackAgentDir, { recursive: true })
+    writeFileSync(
+      join(rollbackAgentDir, '.projects-rpc-tokens.json'),
+      '{not-json',
+      { mode: 0o600 },
+    )
     const router3 = createHostServiceRouter()
     const wiring3 = createDesktopProjectsWiring({
       herdrRuntime,
       router: router3,
       agentDir: rollbackAgentDir,
-      socketPath: join(rootDir, 'missing-parent', 'projects.sock'),
       runtimeOptions: {
         sleepPolicyOptions: { sweepIntervalMs: 0 },
         routinePollIntervalMs: 0,
@@ -504,9 +536,7 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
 
     expect(router.hasDomain('projects')).toBe(false)
     expect(wiring.getActiveRuntime()).toBeUndefined()
-    expect(existsSync(sockHandle!.socketPath)).toBe(false)
     expect(existsSync(lockPath)).toBe(false)
-    expect(existsSync(sockHandle!.controllerTokenPath)).toBe(false)
   })
 
   test('rebuilds cachedLocalRoots on unlink/repo-removal/delete and falls through to launchMain when mainTerminalAddress is dead', async () => {

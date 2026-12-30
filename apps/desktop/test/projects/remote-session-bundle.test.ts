@@ -190,10 +190,6 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       worktreeService,
       herdrClient,
       launchOptions: { home: fakeLocalHome, env: {} },
-      remoteApiProvider: ({ threadId }) => ({
-        apiUrl: bridgeBaseUrl,
-        token: `vpt_remote_${threadId}`,
-      }),
       mcpSessionProvider: ({ threadId, machine }) =>
         machine === null
           ? {
@@ -356,7 +352,6 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       engine: 'pi',
       machine: 'ssh-box',
       agentDir,
-      projectsSockFile: store.root.projectsSockFile,
       machineExec,
       mcpSessionProvider: () => ({
         url: `${bridgeBaseUrl}/v1/projects/mcp`,

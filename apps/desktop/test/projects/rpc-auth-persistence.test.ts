@@ -14,13 +14,9 @@ import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { handleProjectsMcpBridgeHttpRequest } from '../../src/main/projects/mcp-server.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { registerProjectsDomain } from '../../src/main/projects/router-domain.ts'
-import { handleProjectsRpcHttpRequest } from '../../src/main/projects/rpc-http.ts'
-import {
-  sendProjectsSocketRequest,
-  startProjectsRpcSocketServer,
-} from '../../src/main/projects/rpc-server.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeHerdrHost,
@@ -179,6 +175,41 @@ function createPersistentHerdrHarness(home: string) {
   }
 }
 
+async function callMcpToolHttp(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown> = {},
+) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const json = (await res.json()) as {
+    result?: { content?: Array<{ text?: string }>; isError?: boolean }
+    error?: {
+      code: number
+      message: string
+      data?: { statusCode?: number; code?: string }
+    }
+  }
+  const text = json.result?.content?.[0]?.text
+  const payload =
+    typeof text === 'string'
+      ? (JSON.parse(text) as Record<string, unknown>)
+      : undefined
+  return { httpStatus: res.status, json, payload }
+}
+
 async function startRuntimeWithServers(
   agentDir: string,
   home: string,
@@ -194,24 +225,28 @@ async function startRuntimeWithServers(
   const router = createHostServiceRouter()
   registerProjectsDomain(router, runtime)
   await runtime.start()
-  const sockServer = await startProjectsRpcSocketServer({ runtime, router })
+  const mcpUrl = runtime.getMcpServerUrl()!
   const httpServer = createHttpServer((req, res) => {
-    void handleProjectsRpcHttpRequest({ req, res, router, runtime })
+    void handleProjectsMcpBridgeHttpRequest({
+      req,
+      res,
+      rpcAuth: runtime.rpcAuth,
+      ports: runtime.getMcpPorts(),
+    })
   })
   await new Promise<void>((resolve) =>
     httpServer.listen(0, '127.0.0.1', resolve),
   )
   const addr = httpServer.address()
   const port = typeof addr === 'object' && addr ? addr.port : 0
-  const httpUrl = `http://127.0.0.1:${port}/v1/projects/rpc`
+  const bridgeMcpUrl = `http://127.0.0.1:${port}/v1/projects/mcp`
 
   const closeAll = async () => {
     await new Promise<void>((resolve) => httpServer.close(() => resolve()))
-    await sockServer.close()
     await runtime.dispose()
   }
 
-  return { runtime, router, sockServer, httpServer, httpUrl, closeAll }
+  return { runtime, router, mcpUrl, httpServer, bridgeMcpUrl, closeAll }
 }
 
 afterEach(async () => {
@@ -433,60 +468,69 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
       if (!inst2Closed) await inst2.closeAll()
     })
 
-    // 3a. Live Main token works across BOTH Unix socket & HTTP RPC with identical fail-closed ACLs
-    const sockInfo = await sendProjectsSocketRequest({
-      socketPath: inst2.sockServer.socketPath,
-      token: mainToken,
-      request: { method: 'info' },
-    })
-    expect(sockInfo.ok).toBe(true)
+    // 3a. Live Main token works across BOTH loopback /mcp & Bridge /v1/projects/mcp with identical fail-closed ACLs
+    const localInfo = await callMcpToolHttp(
+      inst2.mcpUrl,
+      mainToken,
+      'get_project_info',
+    )
+    expect(localInfo.httpStatus).toBe(200)
+    expect(localInfo.payload).toMatchObject({ ok: true, slug: 'proj-a' })
 
-    const httpInfo = await fetch(inst2.httpUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${mainToken}`,
-      },
-      body: JSON.stringify({ method: 'info' }),
-    })
-    expect(httpInfo.status).toBe(200)
+    const bridgeInfo = await callMcpToolHttp(
+      inst2.bridgeMcpUrl,
+      mainToken,
+      'get_project_info',
+    )
+    expect(bridgeInfo.httpStatus).toBe(200)
+    expect(bridgeInfo.payload).toMatchObject({ ok: true, slug: 'proj-a' })
 
-    const crossProject = await sendProjectsSocketRequest({
-      socketPath: inst2.sockServer.socketPath,
-      token: mainToken,
-      request: { method: 'info', projectSlug: 'proj-b' },
+    const crossProject = await callMcpToolHttp(
+      inst2.mcpUrl,
+      mainToken,
+      'get_project_info',
+      { project_slug: 'proj-b' },
+    )
+    expect(crossProject.json.error?.data).toMatchObject({
+      statusCode: 403,
+      code: 'unauthorized',
     })
-    expect(crossProject.ok).toBe(false)
-    if (!crossProject.ok) expect(crossProject.status).toBe(403)
 
-    const bypassAttempt = await sendProjectsSocketRequest({
-      socketPath: inst2.sockServer.socketPath,
-      token: mainToken,
-      request: {
-        method: 'spawn',
+    const bypassAttempt = await callMcpToolHttp(
+      inst2.mcpUrl,
+      mainToken,
+      'create_thread',
+      {
         title: 'Nope',
-        repoId: 'r1',
-        bypassPermissions: true,
+        prompt: 'bypass',
+        repo_id: 'r1',
+        bypass_permissions: true,
       },
+    )
+    expect(bypassAttempt.json.error?.data).toMatchObject({
+      statusCode: 403,
+      code: 'unauthorized',
     })
-    expect(bypassAttempt.ok).toBe(false)
-    if (!bypassAttempt.ok) expect(bypassAttempt.status).toBe(403)
 
     // 3b. Live Worker token works & still blocked from Main-only ops
-    const workerRead = await sendProjectsSocketRequest({
-      socketPath: inst2.sockServer.socketPath,
-      token: liveWorkerToken,
-      request: { method: 'instructions', action: 'read' },
-    })
-    expect(workerRead.ok).toBe(true)
+    const workerRead = await callMcpToolHttp(
+      inst2.mcpUrl,
+      liveWorkerToken,
+      'get_project_info',
+    )
+    expect(workerRead.httpStatus).toBe(200)
+    expect(workerRead.payload).toMatchObject({ ok: true, slug: 'proj-a' })
 
-    const workerSpawn = await sendProjectsSocketRequest({
-      socketPath: inst2.sockServer.socketPath,
-      token: liveWorkerToken,
-      request: { method: 'spawn', title: 'Forbidden', repoId: 'r1' },
+    const workerSpawn = await callMcpToolHttp(
+      inst2.mcpUrl,
+      liveWorkerToken,
+      'create_thread',
+      { title: 'Forbidden', prompt: 'x', repo_id: 'r1' },
+    )
+    expect(workerSpawn.json.error?.data).toMatchObject({
+      statusCode: 403,
+      code: 'unauthorized',
     })
-    expect(workerSpawn.ok).toBe(false)
-    if (!workerSpawn.ok) expect(workerSpawn.status).toBe(403)
 
     // 3c. Revoked & orphaned tokens stay rejected (401)
     for (const deadTok of [
@@ -495,13 +539,12 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
       exitedWorkerToken,
       goneMainToken,
     ]) {
-      const res = await sendProjectsSocketRequest({
-        socketPath: inst2.sockServer.socketPath,
-        token: deadTok,
-        request: { method: 'info' },
-      })
-      expect(res.ok).toBe(false)
-      if (!res.ok) expect(res.status).toBe(401)
+      const res = await callMcpToolHttp(
+        inst2.mcpUrl,
+        deadTok,
+        'get_project_info',
+      )
+      expect(res.httpStatus).toBe(401)
     }
 
     // 3d. Remote tokens stay preserved while ssh-box is disconnected
@@ -520,19 +563,15 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
     expect(inst2.runtime.rpcAuth.verifyToken(remoteLiveToken)).not.toBeNull()
     expect(inst2.runtime.rpcAuth.verifyToken(remoteDeadToken)).toBeNull()
 
-    // 4. Scoped Unix-socket RPC `info` works with persisted VELA_PROJECT_TOKEN after restart!
-    const afterRestartInfo = await sendProjectsSocketRequest({
-      socketPath: inst2.sockServer.socketPath,
-      token: mainToken,
-      request: { method: 'info' },
-    })
-    expect(afterRestartInfo.ok).toBe(true)
-    if (afterRestartInfo.ok) {
-      const parsedInfo = afterRestartInfo.data as {
-        project: { slug: string }
-      }
-      expect(parsedInfo.project.slug).toBe('proj-a')
-    }
+    // 4. Scoped loopback MCP `get_project_info` works on the exact persisted port after restart!
+    expect(inst2.mcpUrl).toBe(inst1.mcpUrl)
+    const afterRestartInfo = await callMcpToolHttp(
+      inst2.mcpUrl,
+      mainToken,
+      'get_project_info',
+    )
+    expect(afterRestartInfo.httpStatus).toBe(200)
+    expect(afterRestartInfo.payload?.slug).toBe('proj-a')
 
     // 5. Crash survival (NO runtime.dispose()): spawn worker, kill servers/lock only, restart runtime3
     const crashWorker = await inst2.runtime.spawnThread('proj-a', {
@@ -549,7 +588,6 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
     await new Promise<void>((resolve) =>
       inst2.httpServer.close(() => resolve()),
     )
-    await inst2.sockServer.close()
     // Simulate hard crash: release lock without calling inst2.runtime.dispose()
     const lockPath = join(agentDir, '.projects-controller.lock')
     if (existsSync(lockPath)) unlinkSync(lockPath)
@@ -777,16 +815,15 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
       recreatedOldToken,
       archivedOldToken,
     ]) {
-      const res = await sendProjectsSocketRequest({
-        socketPath: inst2.sockServer.socketPath,
-        token: badToken,
-        request: { method: 'info' },
-      })
-      expect(res.ok).toBe(false)
-      if (!res.ok) expect(res.status).toBe(401)
+      const res = await callMcpToolHttp(
+        inst2.mcpUrl,
+        badToken,
+        'get_project_info',
+      )
+      expect(res.httpStatus).toBe(401)
     }
 
-    // Also test live runtime guard in dispatchScopedProjectTokenRpc if project is archived on disk mid-run
+    // Also test live runtime guard in MCP HTTP auth if project is archived on disk mid-run
     const liveProjFile = inst2.runtime.store.layoutFor('race-proj').projectFile
     const origLiveProjRaw = readFileSync(liveProjFile, 'utf8')
     // 3. Transient store.listThreads failure during connected reconcile MUST NOT revoke live worker token!
@@ -815,17 +852,16 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
     await inst2.runtime.reconcileNow()
     expect(inst2.runtime.rpcAuth.verifyToken(liveWorkerToken)).not.toBeNull()
 
-    // 5. Mid-run offline archive on disk causes dispatchScopedProjectTokenRpc to fail closed (401) & revoke
+    // 5. Mid-run offline archive on disk causes MCP HTTP auth to fail closed (401) & revoke
     const mutLive = JSON.parse(origLiveProjRaw) as Record<string, unknown>
     mutLive.archived = true
     writeFileSync(liveProjFile, JSON.stringify(mutLive, null, 2))
-    const archivedMidRun = await sendProjectsSocketRequest({
-      socketPath: inst2.sockServer.socketPath,
-      token: liveWorkerToken,
-      request: { method: 'instructions', action: 'read' },
-    })
-    expect(archivedMidRun.ok).toBe(false)
-    if (!archivedMidRun.ok) expect(archivedMidRun.status).toBe(401)
+    const archivedMidRun = await callMcpToolHttp(
+      inst2.mcpUrl,
+      liveWorkerToken,
+      'get_project_info',
+    )
+    expect(archivedMidRun.httpStatus).toBe(401)
     expect(inst2.runtime.rpcAuth.verifyToken(liveWorkerToken)).toBeNull()
 
     // 6. Rejected tracked auth mutations must never emit an unhandledRejection

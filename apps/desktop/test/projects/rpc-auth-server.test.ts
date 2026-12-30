@@ -1,24 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { createConnection, createServer } from 'node:net'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { registerProjectsDomain } from '../../src/main/projects/router-domain.ts'
-import { authorizeProjectRpcRequest } from '../../src/main/projects/rpc-auth-acl.ts'
-import {
-  sendProjectsSocketRequest,
-  startProjectsRpcSocketServer,
-} from '../../src/main/projects/rpc-server.ts'
+import { authorizeProjectMcpToolCall } from '../../src/main/projects/rpc-auth-acl.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeHerdrHost,
@@ -35,7 +23,6 @@ const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
 
 function makeShortTempDir(prefix: string): string {
-  // Keep paths short so `<dir>/projects.sock` stays well below macOS 104-byte sun_path limit.
   const dir = mkdtempSync(join(tmpdir(), prefix))
   scratchDirs.push(dir)
   return dir
@@ -196,6 +183,44 @@ function createRpcTestHerdrHost(home: string) {
   }
 }
 
+async function callMcpTool(
+  url: string,
+  token: string | null,
+  name: string,
+  args: Record<string, unknown> = {},
+) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const json = (await res.json()) as {
+    result?: {
+      content?: Array<{ text?: string }>
+      isError?: boolean
+    }
+    error?: {
+      code: number
+      message: string
+      data?: { statusCode?: number; code?: string }
+    }
+  }
+  const text = json.result?.content?.[0]?.text
+  const payload =
+    typeof text === 'string'
+      ? (JSON.parse(text) as Record<string, unknown>)
+      : undefined
+  return { status: res.status, json, payload }
+}
+
 afterEach(async () => {
   for (const fn of cleanupFns.splice(0).reverse()) {
     await fn()
@@ -205,8 +230,8 @@ afterEach(async () => {
   }
 })
 
-describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /v1/projects/rpc (Slice C3)', () => {
-  test('launcher mints real 256-bit scoped tokens into env, verifies constant-time, and revokes on handoff/kill/archive/delete/dispose', async () => {
+describe('Projects v3 Scoped Token Lifecycle, Loopback MCP ACL, and Retired CLI Guard', () => {
+  test('launcher mints real 256-bit scoped tokens into 0700 bundles (zero SOCK/API/token env leak), verifies constant-time, and revokes on handoff/kill/archive/delete/dispose', async () => {
     let nowMs = 1_700_000_000_000
     const root = makeShortTempDir('vp-tok-')
     const repoDir = initGitRepo(makeShortTempDir('vp-repo-'))
@@ -216,13 +241,19 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       herdr: harness.host,
       paths: { agentDir: join(root, 'a') },
       launchOptions: { home, env: {} },
-      remoteApiBaseUrl: 'https://host.tailnet:4747/v1/projects/rpc',
+      remoteApiBaseUrl: 'https://host.tailnet:4747',
       sleepPolicyOptions: { sweepIntervalMs: 0 },
       routinePollIntervalMs: 0,
       now: () => nowMs,
     })
     cleanupFns.push(() => runtime.dispose())
     await runtime.start()
+
+    // Legacy v2 Unix socket & controller token file are never created
+    expect(existsSync(join(runtime.root.agentDir, 'projects.sock'))).toBe(false)
+    expect(
+      existsSync(join(runtime.root.agentDir, '.projects-controller.token')),
+    ).toBe(false)
 
     const projA = await runtime.createProject({
       name: 'Alpha',
@@ -232,9 +263,10 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       ],
     })
 
-    // 1. launchMain injects VELA_PROJECT_SOCK + VELA_PROJECT_V3=1 and mints 256-bit token into 0700 bundle (zero env leak for Claude)
+    // 1. launchMain injects VELA_PROJECT_V3=1, omits legacy SOCK/API/TOKEN for Claude, and mints 256-bit token into 0700 bundle
     const mainLaunch = await runtime.launchMain('alpha')
-    expect(mainLaunch.env.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
+    expect(mainLaunch.env.VELA_PROJECT_SOCK).toBeUndefined()
+    expect(mainLaunch.env.VELA_PROJECT_API).toBeUndefined()
     expect(mainLaunch.env.VELA_PROJECT_V3).toBe('1')
     expect(mainLaunch.env.VELA_PROJECT_TOKEN).toBeUndefined()
     const mainToken = readProjectSessionToken({
@@ -404,8 +436,12 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     expect(runtime.rpcAuth.activeTokenCount).toBe(0)
   })
 
-  test('Unix Domain Socket projects.sock (0600) + strict ACL + controller context + clean unlink on shutdown', async () => {
-    const root = makeShortTempDir('vp-sk-')
+  test('loopback MCP server enforces fail-closed Bearer auth, role & project ACLs, account memory gating, retired CLI exit 2, and archived project revocation', async () => {
+    const cliMain = resolve(
+      import.meta.dir,
+      '../../../../packages/vela/src/cli/main.ts',
+    )
+    const root = makeShortTempDir('vp-mcp-acl-')
     const repoDir = initGitRepo(makeShortTempDir('vp-sr-'))
     const home = join(root, 'h')
     const harness = createRpcTestHerdrHost(home)
@@ -421,77 +457,31 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     cleanupFns.push(() => runtime.dispose())
     await runtime.start()
 
-    const sockServer = await startProjectsRpcSocketServer({ runtime, router })
-    cleanupFns.push(() => sockServer.close())
+    const mcpUrl = runtime.getMcpServerUrl()!
+    expect(mcpUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
 
-    // Verify strict 0600 permissions on socket & controller token file
-    expect(existsSync(sockServer.socketPath)).toBe(true)
-    expect(existsSync(sockServer.controllerTokenPath)).toBe(true)
-    if (process.platform !== 'win32') {
-      expect(statSync(sockServer.socketPath).mode & 0o777).toBe(0o600)
-      expect(statSync(sockServer.controllerTokenPath).mode & 0o777).toBe(0o600)
-    }
+    // 1. Missing & forged Bearer tokens fail closed (401)
+    expect((await callMcpTool(mcpUrl, null, 'get_project_info')).status).toBe(
+      401,
+    )
+    expect(
+      (await callMcpTool(mcpUrl, `vpt_${'f'.repeat(64)}`, 'get_project_info'))
+        .status,
+    ).toBe(401)
 
-    // 1. Unauthenticated & forged socket requests fail closed (401 unauthorized)
-    const noAuth = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      request: { method: 'listProjects' },
+    await runtime.createProject({
+      name: 'Project A',
+      slug: 'proj-a',
+      useAccountMemory: false,
+      repos: [
+        { id: 'repo-a', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
     })
-    expect(noAuth.ok).toBe(false)
-    if (!noAuth.ok) {
-      expect(noAuth.status).toBe(401)
-      expect(noAuth.error.code).toBe('unauthorized')
-    }
-
-    const forged = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: `vpt_${'f'.repeat(64)}`,
-      request: { method: 'info', projectSlug: 'proj-a' },
-    })
-    expect(forged.ok).toBe(false)
-    if (!forged.ok) {
-      expect(forged.status).toBe(401)
-      expect(forged.error.code).toBe('unauthorized')
-    }
-
-    // 2. Local controller token can create/manage projects & instructions
-    const createA = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: sockServer.controllerToken,
-      request: {
-        method: 'createProject',
-        name: 'Project A',
-        slug: 'proj-a',
-        useAccountMemory: false,
-        repos: [
-          { id: 'repo-a', path: repoDir, machine: null, defaultBranch: 'main' },
-        ],
-      },
-    })
-    expect(createA.ok).toBe(true)
-
-    const createB = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: sockServer.controllerToken,
-      request: {
-        method: 'createProject',
-        name: 'Project B',
-        slug: 'proj-b',
-      },
-    })
-    expect(createB.ok).toBe(true)
-
-    const writeInstr = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: sockServer.controllerToken,
-      request: {
-        method: 'instructions',
-        action: 'write',
-        projectSlug: 'proj-a',
-        content: 'Always run tests before merging.',
-      },
-    })
-    expect(writeInstr.ok).toBe(true)
+    await runtime.createProject({ name: 'Project B', slug: 'proj-b' })
+    await runtime.store.writeInstructions(
+      'proj-a',
+      'Always run tests before merging.',
+    )
 
     const mainA = await runtime.launchMain('proj-a')
     const mainAToken = readProjectSessionToken({
@@ -512,16 +502,6 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       sessionBundle: threadA.sessionBundle,
     })!
 
-    // Populate memory (project + account) and library (top-level, Artifacts child, nested grandchild, linked folder)
-    await runtime.memoryService.save(
-      { layer: 'project', slug: 'proj-a' },
-      {
-        name: 'Release rule',
-        description: 'Require explicit sign-off before tagging',
-        type: 'project',
-        content: 'Never cut tags automatically.',
-      },
-    )
     await runtime.memoryService.save(
       { layer: 'account' },
       {
@@ -531,553 +511,114 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
         content: 'Account-level preference.',
       },
     )
-    await runtime.libraryService.writeFile('proj-a', {
-      relativePath: 'spec.md',
-      content: '# Spec\n',
-    })
-    await runtime.libraryService.writeFile('proj-a', {
-      relativePath: 'deep/sub/hidden-at-depth-1.md',
-      content: '# Deep\n',
-    })
-    await runtime.libraryService.registerArtifact('proj-a', {
-      relativePath: 'summary.md',
-      content: '# Summary\n',
-      sourceThreadId: threadA.thread.id,
-      description: 'Worker summary',
-    })
-    const linkedHostDir = makeShortTempDir('vela-info-linked-')
-    writeFileSync(join(linkedHostDir, 'secret-inside-link.txt'), 'not walked')
-    const linkedFolder = await runtime.libraryService.linkLocalFolder(
-      'proj-a',
+
+    // 2. Main token: own project works; cross-project, account memory (disabled), bypass_permissions, repo_path, source_path, and read-only memory writes fail closed (403)
+    const infoA = await callMcpTool(mcpUrl, mainAToken, 'get_project_info')
+    expect(infoA.status).toBe(200)
+    expect(infoA.payload).toMatchObject({ ok: true, slug: 'proj-a' })
+
+    const crossProj = await callMcpTool(
+      mcpUrl,
+      mainAToken,
+      'get_project_info',
       {
-        hostPath: linkedHostDir,
-        name: 'External Docs',
+        project_slug: 'proj-b',
       },
     )
-
-    // 3. Project A Main token: allowed within proj-a, blocked on proj-b & privileged ops
-    // Default `info` (Desktop/iOS fast path) omits optional memory/library overview fields.
-    const infoFast = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: { method: 'info' },
+    expect(crossProj.json.error?.data).toMatchObject({
+      statusCode: 403,
+      code: 'unauthorized',
     })
-    expect(infoFast.ok).toBe(true)
-    if (infoFast.ok) {
-      const payload = infoFast.data as Record<string, unknown>
-      expect(payload.memoryFiles).toBeUndefined()
-      expect(payload.libraryTree).toBeUndefined()
-    }
 
-    // `includeOverview: true` (CLI one-call overview) returns memoryFiles + shallow libraryTree.
-    const infoA = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: { method: 'info', includeOverview: true },
+    const accountDenied = await callMcpTool(mcpUrl, mainAToken, 'memory_list', {
+      path_prefix: '/account/',
     })
-    expect(infoA.ok).toBe(true)
-    if (infoA.ok) {
-      const payload = infoA.data as {
-        memoryFiles: Array<{ layer: string; filename: string; kind: string }>
-        libraryTree: {
-          totalFiles: number
-          linkedFolderCount: number
-          nodes: Array<{
-            path: string
-            kind: string
-            children?: Array<{
-              path: string
-              children?: Array<{ path: string }>
-            }>
-          }>
-        }
-      }
-      // Project memory included; account memory strictly excluded while useAccountMemory=false.
-      expect(
-        payload.memoryFiles.some(
-          (f) => f.layer === 'project' && f.kind === 'topic',
-        ),
-      ).toBe(true)
-      expect(payload.memoryFiles.some((f) => f.layer === 'account')).toBe(false)
-      // Shallow libraryTree (maxDepth: 1, includeLinkedContents: false): top-level + Artifacts child + linked root, no deep grandchild or linked children.
-      expect(payload.libraryTree.linkedFolderCount).toBe(1)
-      expect(payload.libraryTree.nodes.some((n) => n.path === 'spec.md')).toBe(
-        true,
-      )
-      const artifactsNode = payload.libraryTree.nodes.find(
-        (n) => n.path === 'Artifacts',
-      )
-      expect(
-        artifactsNode?.children?.some((c) => c.path === 'Artifacts/summary.md'),
-      ).toBe(true)
-      const deepNode = payload.libraryTree.nodes.find((n) => n.path === 'deep')
-      const deepSub = deepNode?.children?.find((c) => c.path === 'deep/sub')
-      expect(deepSub?.children ?? []).toEqual([])
-      const linkedNode = payload.libraryTree.nodes.find(
-        (n) => n.kind === 'linked_folder',
-      )
-      expect(linkedNode?.children ?? []).toEqual([])
-    }
-
-    // Thread token calling `info` with `includeOverview: true` also enforces useAccountMemory=false.
-    const threadInfoA = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: threadAToken,
-      request: { method: 'info', includeOverview: true },
+    expect(accountDenied.json.error?.data).toMatchObject({
+      statusCode: 403,
+      code: 'unauthorized',
     })
-    expect(threadInfoA.ok).toBe(true)
-    if (threadInfoA.ok) {
-      const payload = threadInfoA.data as {
-        memoryFiles: Array<{ layer: string; kind: string }>
-      }
-      expect(payload.memoryFiles.some((f) => f.layer === 'account')).toBe(false)
-    }
 
-    // Symlink/corrupt entry in library/ or memory/ MUST NOT take down projects.info core fields;
-    // errors isolate cleanly into libraryOverviewError / memoryOverviewError.
-    const layoutA = runtime.store.layoutFor('proj-a')
-    const rogueTarget = join(linkedHostDir, 'secret-inside-link.txt')
-    const rogueLibLink = join(layoutA.libraryDir, 'bad-link.md')
-    const rogueMemLink = join(layoutA.memoryDir, 'bad-mem.md')
-    symlinkSync(rogueTarget, rogueLibLink)
-    symlinkSync(rogueTarget, rogueMemLink)
-    try {
-      const degradedInfo = await sendProjectsSocketRequest({
-        socketPath: sockServer.socketPath,
-        token: mainAToken,
-        request: { method: 'info', includeOverview: true },
-      })
-      expect(degradedInfo.ok).toBe(true)
-      if (degradedInfo.ok) {
-        const payload = degradedInfo.data as {
-          project: { slug: string }
-          instructions: string
-          memoryFiles?: unknown
-          memoryOverviewError?: string
-          libraryTree?: unknown
-          libraryOverviewError?: string
-        }
-        expect(payload.project.slug).toBe('proj-a')
-        expect(payload.instructions).toContain('Always run tests')
-        expect(payload.memoryFiles).toBeUndefined()
-        expect(payload.memoryOverviewError).toBeTruthy()
-        expect(payload.libraryTree).toBeUndefined()
-        expect(payload.libraryOverviewError).toBeTruthy()
-      }
-    } finally {
-      rmSync(rogueLibLink, { force: true })
-      rmSync(rogueMemLink, { force: true })
-    }
-
-    // Enabling useAccountMemory exposes account memory summaries through projects.info as well.
     await runtime.updateProject('proj-a', { useAccountMemory: true })
-    const infoAWithAccount = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: { method: 'info', includeOverview: true },
-    })
-    expect(infoAWithAccount.ok).toBe(true)
-    if (infoAWithAccount.ok) {
-      const payload = infoAWithAccount.data as {
-        memoryFiles: Array<{ layer: string; kind: string }>
-      }
-      expect(
-        payload.memoryFiles.some(
-          (f) => f.layer === 'account' && f.kind === 'topic',
-        ),
-      ).toBe(true)
-    }
+    const accountAllowed = await callMcpTool(
+      mcpUrl,
+      mainAToken,
+      'memory_list',
+      {
+        path_prefix: '/account/',
+      },
+    )
+    expect(accountAllowed.status).toBe(200)
+    expect(accountAllowed.json.result?.isError).toBe(false)
     await runtime.updateProject('proj-a', { useAccountMemory: false })
-    await runtime.libraryService.unlinkLocalFolder('proj-a', linkedFolder.id)
 
-    const crossReadB = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: { method: 'info', projectSlug: 'proj-b' },
-    })
-    expect(crossReadB.ok).toBe(false)
-    if (!crossReadB.ok) {
-      expect(crossReadB.status).toBe(403)
-      expect(crossReadB.error.code).toBe('unauthorized')
-    }
-
-    // Account memory blocked when useAccountMemory=false (even with includeAccount: true!)
-    const accountMemLeak = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'memory',
-        action: 'list',
-        includeAccount: true,
-      },
-    })
-    expect(accountMemLeak.ok).toBe(false)
-    if (!accountMemLeak.ok) {
-      expect(accountMemLeak.status).toBe(403)
-      expect(accountMemLeak.error.code).toBe('unauthorized')
-    }
-
-    // Arbitrary host file read via library.upload(sourcePath) or linkFolder MUST fail closed (403)
-    const linkEscape = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'library',
-        action: 'linkFolder',
-        hostPath: '/tmp',
-      },
-    })
-    expect(linkEscape.ok).toBe(false)
-    if (!linkEscape.ok) expect(linkEscape.status).toBe(403)
-
-    const uploadHostPath = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'library',
-        action: 'upload',
-        sourcePath: '/etc/hosts',
-      },
-    })
-    expect(uploadHostPath.ok).toBe(false)
-    if (!uploadHostPath.ok) expect(uploadHostPath.status).toBe(403)
-
-    // Regression (Blocker #1): scoped 'main' token MUST NOT bypassPermissions on spawn,
-    // pass force: true on steer, or unlink @linked folders via library.removeEntry!
-    const bypassSpawn = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'spawn',
-        title: 'Bypass attempt',
-        repoId: 'repo-a',
-        bypassPermissions: true,
-      },
-    })
-    expect(bypassSpawn.ok).toBe(false)
-    if (!bypassSpawn.ok) {
-      expect(bypassSpawn.status).toBe(403)
-      expect(bypassSpawn.error.code).toBe('unauthorized')
-    }
-
-    const forceSteer = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'steer',
-        threadId: threadA.thread.id,
-        text: '1',
-        force: true,
-      },
-    })
-    expect(forceSteer.ok).toBe(false)
-    if (!forceSteer.ok) {
-      expect(forceSteer.status).toBe(403)
-      expect(forceSteer.error.code).toBe('unauthorized')
-    }
-
-    // Steering a blocked thread without force fails fast (never retries/approves blocked prompt)
-    const workerTerm = harness.terminals.get(threadA.terminal.address)!
-    harness.terminals.set(workerTerm.address, {
-      ...workerTerm,
-      status: { state: 'blocked', msg: 'Approve rm -rf?' },
-    })
-    const blockedSteer = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'steer',
-        threadId: threadA.thread.id,
-        text: 'y',
-      },
-    })
-    expect(blockedSteer.ok).toBe(false)
-    if (!blockedSteer.ok) {
-      expect(blockedSteer.error.message).toMatch(/blocked/i)
-    }
-
-    const linkedDir = makeShortTempDir('vp-lnk-')
-    const linked = await runtime.libraryService.linkLocalFolder('proj-a', {
-      hostPath: linkedDir,
-    })
-    const unlinkViaRemove = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'library',
-        action: 'removeEntry',
-        targetPath: `@linked/${linked.id}`,
-      },
-    })
-    expect(unlinkViaRemove.ok).toBe(false)
-    if (!unlinkViaRemove.ok) {
-      expect(unlinkViaRemove.status).toBe(403)
-      expect(unlinkViaRemove.error.code).toBe('unauthorized')
-    }
-    expect(
-      await runtime.libraryService.listLinkedFolders('proj-a'),
-    ).toHaveLength(1)
-
-    // 4. Thread role token: allowed read/memory save/artifact inline, blocked from Main-only ops
-    const threadMemSave = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: threadAToken,
-      request: {
-        method: 'memory',
-        action: 'save',
-        name: 'Auth Note',
-        type: 'project',
-        content: 'Token verification uses timingSafeEqual.',
-      },
-    })
-    expect(threadMemSave.ok).toBe(true)
-    if (threadMemSave.ok) {
-      expect(
-        (threadMemSave.data as { sourceThreadId?: string }).sourceThreadId,
-      ).toBe(threadA.thread.id)
-    }
-
-    const threadReadInstr = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: threadAToken,
-      request: { method: 'instructions', action: 'read' },
-    })
-    expect(threadReadInstr.ok).toBe(true)
-
-    for (const forbiddenReq of [
-      { method: 'handoff' },
-      { method: 'deleteProject', projectSlug: 'proj-a' },
-      {
-        method: 'propose',
-        proposals: [{ title: 'Unauthorized worker proposal' }],
-      },
-      { method: 'spawn', title: 'Unauthorized worker spawn', repoId: 'repo-a' },
-      { method: 'steer', threadId: threadA.thread.id, text: 'hi' },
-      { method: 'resolve', threadId: threadA.thread.id },
-      {
-        method: 'message',
-        action: 'notify',
-        toProjectSlug: 'proj-b',
-        body: 'worker P2P blocked',
-      },
-      { method: 'instructions', action: 'write', content: 'overwrite!' },
-      {
-        method: 'updateProject',
-        projectSlug: 'proj-a',
-        patch: { p2pEnabled: false },
-      },
-    ]) {
-      const res = await sendProjectsSocketRequest({
-        socketPath: sockServer.socketPath,
-        token: threadAToken,
-        request: forbiddenReq,
-      })
-      expect(res.ok, `thread role must be denied ${forbiddenReq.method}`).toBe(
-        false,
-      )
-      if (!res.ok) {
-        expect(res.status).toBe(403)
-        expect(res.error.code).toBe('unauthorized')
-      }
-    }
-
-    // 5. Clean shutdown unlinks projects.sock and controller token file
-    await sockServer.close()
-    expect(existsSync(sockServer.socketPath)).toBe(false)
-    expect(existsSync(sockServer.controllerTokenPath)).toBe(false)
-  })
-
-  test('preserves multibyte UTF-8 characters split across Unix socket chunks in both server and client readers', async () => {
-    const root = makeShortTempDir('vp-utf8-')
-    const home = join(root, 'h')
-    const runtime = new ProjectRuntime({
-      herdr: createRpcTestHerdrHost(home).host,
-      paths: { agentDir: join(root, 'a') },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
-    await runtime.createProject({ name: 'UTF8', slug: 'proj-u8' })
-
-    const router = createHostServiceRouter()
-    const sockServer = await startProjectsRpcSocketServer({ runtime, router })
-    cleanupFns.push(() => sockServer.close())
-
-    // 2-byte Latin-1, 3-byte CJK, and 4-byte emoji via Unicode escapes
-    const multibytePayload =
-      'Cafe\u0301 \u00e9\u00f1\u00fc \u4e2d\u6587\u6d4b\u8bd5\u6570\u636e \u{1f680}\u{1f389}\u{1f9ea}'
-
-    // 1. Client -> Server: stream the NDJSON frame 1 byte per chunk to split every multibyte sequence
-    const rawReqBytes = Buffer.from(
-      `${JSON.stringify({
-        id: 'utf8-req',
-        token: sockServer.controllerToken,
-        request: {
-          method: 'instructions',
-          action: 'write',
-          projectSlug: 'proj-u8',
-          content: multibytePayload,
-        },
-      })}\n`,
-      'utf8',
-    )
-    const serverReply = await new Promise<string>(
-      (resolveReply, rejectReply) => {
-        const conn = createConnection(sockServer.socketPath)
-        const chunks: Buffer[] = []
-        conn.on('connect', () => {
-          void (async () => {
-            for (let i = 0; i < rawReqBytes.length; i++) {
-              conn.write(rawReqBytes.subarray(i, i + 1))
-              if (i % 8 === 0) await new Promise((r) => setTimeout(r, 1))
-            }
-          })()
-        })
-        conn.on('data', (chunk: Buffer) => {
-          chunks.push(chunk)
-          const combined = Buffer.concat(chunks)
-          const nl = combined.indexOf(0x0a)
-          if (nl >= 0) {
-            conn.destroy()
-            resolveReply(combined.subarray(0, nl).toString('utf8'))
-          }
-        })
-        conn.on('error', rejectReply)
-      },
-    )
-    expect(JSON.parse(serverReply)).toMatchObject({
-      id: 'utf8-req',
-      ok: true,
-      data: { projectSlug: 'proj-u8', saved: true },
-    })
-    expect(await runtime.store.readInstructions('proj-u8')).toBe(
-      multibytePayload,
-    )
-
-    // 2. Server -> Client (`sendProjectsSocketRequest`): stream response 1 byte per chunk
-    const splitSockPath = join(root, 'split.sock')
-    const rawRespBytes = Buffer.from(
-      `${JSON.stringify({
-        id: 'utf8-resp',
-        ok: true,
-        data: { text: multibytePayload },
-      })}\n`,
-      'utf8',
-    )
-    const splitServer = createServer((conn) => {
-      conn.once('data', () => {
-        void (async () => {
-          for (let i = 0; i < rawRespBytes.length; i++) {
-            if (conn.destroyed) break
-            conn.write(rawRespBytes.subarray(i, i + 1))
-            if (i % 8 === 0) await new Promise((r) => setTimeout(r, 1))
-          }
-        })()
-      })
-    })
-    await new Promise<void>((r) => splitServer.listen(splitSockPath, r))
-    cleanupFns.push(
-      () => new Promise<void>((r) => splitServer.close(() => r())),
-    )
-
-    const clientRes = await sendProjectsSocketRequest({
-      socketPath: splitSockPath,
-      id: 'utf8-resp',
-      token: 'unused',
-      request: { method: 'info' },
-    })
-    expect(clientRes.ok).toBe(true)
-    if (clientRes.ok) {
-      expect((clientRes.data as { text: string }).text).toBe(multibytePayload)
-      expect((clientRes.data as { text: string }).text).not.toContain('\uFFFD')
-    }
-  })
-
-  test('removed legacy methods fail closed on projects.sock, retired vela project CLI exits 2, and archived project tokens revoke on demand', async () => {
-    const cliMain = resolve(
-      import.meta.dir,
-      '../../../../packages/vela/src/cli/main.ts',
-    )
-    const nowMs = 1_750_000_000_000
-    const root = makeShortTempDir('vp-rep-')
-    const repoDir = initGitRepo(makeShortTempDir('vp-rpr-'))
-    const home = join(root, 'h')
-    const harness = createRpcTestHerdrHost(home)
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir: join(root, 'a') },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-      now: () => nowMs,
-    })
-    const router = createHostServiceRouter()
-    registerProjectsDomain(router, runtime)
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
-
-    const sockServer = await startProjectsRpcSocketServer({ runtime, router })
-    cleanupFns.push(() => sockServer.close())
-
-    await runtime.createProject({
-      name: 'Alpha',
-      slug: 'proj-a',
-      repos: [
-        { id: 'repo-a', path: repoDir, machine: null, defaultBranch: 'main' },
+    for (const [tool, args] of [
+      [
+        'create_thread',
+        { title: 'Bypass', prompt: 'x', bypass_permissions: true },
       ],
-    })
-
-    const mainA = await runtime.launchMain('proj-a')
-    const mainAToken = readProjectSessionToken({
-      env: mainA.env,
-      argv: mainA.argv,
-      agentDir: runtime.root.agentDir,
-      sessionBundle: mainA.sessionBundle,
-    })!
-    const threadA1 = await runtime.spawnThread('proj-a', {
-      title: 'Auth worker',
-      repoId: 'repo-a',
-      runSetupScript: false,
-    })
-    const threadA1Token = readProjectSessionToken({
-      env: threadA1.env,
-      argv: threadA1.argv,
-      agentDir: runtime.root.agentDir,
-      sessionBundle: threadA1.sessionBundle,
-    })!
-
-    // 1. Direct ACL unit guardrails: removed `report` method is denied for both roles
-    const threadClaims = runtime.rpcAuth.verifyToken(threadA1Token)!
-    const mainClaims = runtime.rpcAuth.verifyToken(mainAToken)!
-    await expect(
-      authorizeProjectRpcRequest(mainClaims, 'report', {
-        method: 'report',
-        summary: 'Removed method',
-      }),
-    ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
-    await expect(
-      authorizeProjectRpcRequest(threadClaims, 'report', {
-        method: 'report',
-        summary: 'Removed method',
-      }),
-    ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
-
-    // 2. Live projects.sock rejects removed `report` & `pendingMainUpdates`
-    for (const removed of [
-      { method: 'report', summary: 'Removed' },
-      { method: 'pendingMainUpdates', action: 'list', projectSlug: 'proj-a' },
-    ]) {
-      const res = await sendProjectsSocketRequest({
-        socketPath: sockServer.socketPath,
-        token: threadA1Token,
-        request: removed,
+      ['create_thread', { title: 'Escape', prompt: 'x', repo_path: '/tmp' }],
+      [
+        'register_artifact',
+        { relative_path: 'hosts.txt', source_path: '/etc/hosts' },
+      ],
+      [
+        'memory_write',
+        { path: '/channel_private/managed/instructions.md', content: 'pwn' },
+      ],
+      ['memory_write', { path: '/account/pwn.md', content: 'pwn' }],
+    ] as const) {
+      const denied = await callMcpTool(mcpUrl, mainAToken, tool, args)
+      expect(
+        denied.json.error?.data,
+        `${tool} must fail closed 403`,
+      ).toMatchObject({
+        statusCode: 403,
+        code: 'unauthorized',
       })
-      expect(res.ok).toBe(false)
     }
 
-    // 3. Real `vela project` CLI invocation fails closed with RetiredCommandError (exit code 2)
+    // 3. Thread token: own thread + memory_write allowed; Coordinator-only tools, cross-thread post, and retired methods denied (403)
+    const threadClaims = runtime.rpcAuth.verifyToken(threadAToken)!
+    const mainClaims = runtime.rpcAuth.verifyToken(mainAToken)!
+
+    const threadMem = await callMcpTool(mcpUrl, threadAToken, 'memory_write', {
+      path: '/channel_private/auth-note.md',
+      content:
+        '---\nname: Auth Note\ndescription: timingSafeEqual\ntype: project\n---\nToken verification uses timingSafeEqual.\n',
+      if_version: 'new',
+    })
+    expect(threadMem.status).toBe(200)
+    expect(threadMem.json.result?.isError).toBe(false)
+
+    for (const [tool, args] of [
+      ['create_thread', { title: 'No', prompt: 'x' }],
+      ['propose_threads', { proposals: [{ title: 'No' }] }],
+      ['resolve_thread', { thread_id: threadA.thread.id }],
+      ['message_notify', { to_project_slug: 'proj-b', body: 'no' }],
+      ['message_ask', { to_project_slug: 'proj-b', body: 'no' }],
+      ['message_reply', { correlation_id: 'c1', body: 'no' }],
+      ['post_message', { target: 'channel', content: 'no' }],
+      ['no_reply_needed', { reason: 'holding_updates' }],
+      ['report', { summary: 'Removed v2 method' }],
+      ['deleteProject', { projectSlug: 'proj-a' }],
+    ] as const) {
+      await expect(
+        authorizeProjectMcpToolCall(threadClaims, tool, args),
+      ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
+      const liveDenied = await callMcpTool(mcpUrl, threadAToken, tool, args)
+      expect(liveDenied.json.error?.data).toMatchObject({
+        statusCode: 403,
+        code: 'unauthorized',
+      })
+    }
+
+    await expect(
+      authorizeProjectMcpToolCall(mainClaims, 'report', {
+        summary: 'Removed method',
+      }),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
+
+    // 4. Real `vela project` CLI invocation still fails closed with RetiredCommandError (exit code 2)
     const proc = Bun.spawn(
       [
         process.execPath,
@@ -1091,8 +632,6 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
         env: {
           PATH: process.env.PATH ?? '',
           HOME: home,
-          VELA_PROJECT_SOCK: sockServer.socketPath,
-          VELA_PROJECT_TOKEN: threadA1Token,
         },
         stdin: 'ignore',
         stdout: 'pipe',
@@ -1106,33 +645,27 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     expect(exitCode).toBe(2)
     expect(stderr).toContain('`vela project` was retired')
 
-    // 4. Archived project rejects scoped token (401 + revokes) and controller sendMessage (400)
+    // 5. Archived project rejects scoped MCP token (401 + revokes) and HostServiceRouter sendMessage
     await runtime.store.archiveProject('proj-a')
-    const archivedThreadRes = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: threadA1Token,
-      request: { method: 'info' },
-    })
-    expect(archivedThreadRes.ok).toBe(false)
-    if (!archivedThreadRes.ok) {
-      expect(archivedThreadRes.status).toBe(401)
-    }
-    expect(runtime.rpcAuth.verifyToken(threadA1Token)).toBeNull()
+    const archivedThreadRes = await callMcpTool(
+      mcpUrl,
+      threadAToken,
+      'get_project_info',
+    )
+    expect(archivedThreadRes.status).toBe(401)
+    expect(runtime.rpcAuth.verifyToken(threadAToken)).toBeNull()
 
-    const archivedControllerRes = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: sockServer.controllerToken,
-      request: {
-        method: 'sendMessage',
-        projectSlug: 'proj-a',
-        target: 'channel',
-        content: 'Cannot message archived project',
-      },
-    })
-    expect(archivedControllerRes.ok).toBe(false)
-    if (!archivedControllerRes.ok) {
-      expect(archivedControllerRes.status).toBe(400)
-      expect(archivedControllerRes.error.message).toMatch(/archived/i)
-    }
+    await expect(
+      router.dispatch(
+        'projects',
+        {
+          method: 'sendMessage',
+          projectSlug: 'proj-a',
+          target: 'channel',
+          content: 'Cannot message archived project',
+        },
+        { caller: 'local-electron-only' },
+      ),
+    ).rejects.toThrow(/archived/i)
   }, 20_000)
 })

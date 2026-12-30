@@ -5,7 +5,7 @@
  *
  * Follows A1's proven live-PID non-preemption discipline:
  * - Never steals a lock owned by a live PID regardless of lock age.
- * - Fails loudly with actionable holder PID/owner/socket metadata on live contention.
+ * - Fails loudly with actionable holder PID/owner metadata on live contention.
  * - Atomically reclaims dead-PID locks (with inode re-verification to prevent TOCTOU races).
  * - Token-verified idempotent `release()` on controller `dispose()`.
  */
@@ -38,9 +38,10 @@ export type ProjectsControllerLockInfo = {
   pid: number
   token: string
   owner: string
-  socketPath: string
   acquiredAt: number
   hostname: string
+  /** Optional legacy field from pre-v3 lockfiles; no longer written. */
+  socketPath?: string
 }
 
 export type ProjectsControllerLockErrorCode = 'LOCK_HELD' | 'LOCK_CORRUPT'
@@ -130,27 +131,29 @@ function parseControllerLockInfo(
     !rec.token.trim() ||
     typeof rec.owner !== 'string' ||
     !rec.owner.trim() ||
-    typeof rec.socketPath !== 'string' ||
-    !rec.socketPath.trim() ||
     typeof rec.acquiredAt !== 'number' ||
     !Number.isFinite(rec.acquiredAt)
   ) {
     return null
   }
+  const legacySocketPath =
+    typeof rec.socketPath === 'string' && rec.socketPath.trim()
+      ? rec.socketPath.trim()
+      : undefined
   return {
     pid: rec.pid,
     token: rec.token,
     owner: rec.owner,
-    socketPath: rec.socketPath,
     acquiredAt: rec.acquiredAt,
     hostname:
       typeof rec.hostname === 'string' && rec.hostname.trim()
         ? rec.hostname.trim()
         : '',
+    ...(legacySocketPath ? { socketPath: legacySocketPath } : {}),
   }
 }
 
-/** Resolves `<agentDir>/.projects-controller.lock` beside `projects.sock` with strict containment. */
+/** Resolves `<agentDir>/.projects-controller.lock` with strict containment. */
 export function resolveProjectsControllerLockPath(
   root: VelaProjectsRootLayout,
 ): string {
@@ -246,14 +249,14 @@ function buildLiveContentionError(
 ): ProjectsControllerLockError {
   return new ProjectsControllerLockError(
     'LOCK_HELD',
-    `Another live Vela Projects controller owns ${lockPath} (pid=${holder.pid}, owner="${holder.owner}", socket=${holder.socketPath}, acquiredAt=${new Date(holder.acquiredAt).toISOString()}). Stop that controller before starting a second instance.`,
+    `Another live Vela Projects controller owns ${lockPath} (pid=${holder.pid}, owner="${holder.owner}", acquiredAt=${new Date(holder.acquiredAt).toISOString()}). Stop that controller before starting a second instance.`,
     lockPath,
     holder,
   )
 }
 
 /**
- * Acquires the single-controller PID lock beside `projects.sock`.
+ * Acquires the single-controller PID lock (`<agentDir>/.projects-controller.lock`).
  * Fails loudly with `ProjectsControllerLockError` if another live PID holds the lock,
  * and reclaims stale dead-PID lockfiles cleanly.
  */
@@ -284,7 +287,6 @@ export async function acquireProjectsControllerLock(
     pid,
     token,
     owner,
-    socketPath: root.projectsSockFile,
     acquiredAt: Date.now(),
     hostname: hostname(),
   }

@@ -311,9 +311,7 @@ export function createMobileBridgeController(
           ? server.baseUrl
           : null
     options.projectRuntime.setRemoteApiBaseUrl(
-      preferredBase
-        ? `${preferredBase.replace(/\/+$/, '')}/v1/projects/rpc`
-        : null,
+      preferredBase ? preferredBase.replace(/\/+$/, '') : null,
     )
   }
 

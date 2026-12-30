@@ -83,7 +83,6 @@ type ProjectsIpcController = {
   readonly wiring: DesktopProjectsWiring
   readonly ready: Promise<void>
   getActiveRuntime(): ProjectRuntime | undefined
-  getSocketPath(): string | null
   dispose(): Promise<void>
 }
 
@@ -91,7 +90,6 @@ function setupProjectsIpc(options: {
   herdrRuntime: HerdrRuntime
   router: HostServiceRouter
   agentDir: string
-  socketPath?: string
   remoteHostRegistry?: RemoteHostRegistry
   onShowWindow?: () => BrowserWindow | undefined
   getLocale?: () => SupportedLocale
@@ -109,7 +107,6 @@ function setupProjectsIpc(options: {
     router: options.router,
     agentDir: options.agentDir,
     controllerOwner: 'desktop',
-    socketPath: options.socketPath,
     isMainWindowFocused,
     onError: (error) => {
       console.error('[projects-runtime]', error)
@@ -261,7 +258,6 @@ function setupProjectsIpc(options: {
     ready,
     getActiveRuntime: () =>
       disposed || startupError ? undefined : wiring.getActiveRuntime(),
-    getSocketPath: () => wiring.getSocketServer()?.socketPath ?? null,
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true

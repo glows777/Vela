@@ -16,7 +16,7 @@ import type {
 } from '../../shared/projects.ts'
 import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
 import { ProjectHandoffService } from './handoff.ts'
-import { ProjectLauncher, type ProjectRemoteApiProvider } from './launcher.ts'
+import { ProjectLauncher } from './launcher.ts'
 import { ProjectLibraryService } from './library-service.ts'
 import { ProjectMemoryService } from './memory-service.ts'
 import { ProjectOrchestrator } from './orchestrator.ts'
@@ -71,7 +71,6 @@ export type ProjectRuntimeSubsystems = {
   prepareReconcileSnapshot: (snapshot: HerdrSnapshot) => Promise<HerdrSnapshot>
   clearPendingDetach: () => void
   tokenTracker: ProjectThreadTokenTracker
-  setRemoteApiProvider: (provider: ProjectRemoteApiProvider | null) => void
   setRemoteApiBaseUrl: (url: string | null) => void
   getRemoteApiBaseUrl: () => string | null
 }
@@ -128,8 +127,6 @@ export function createProjectRuntimeSubsystems(
 
   const tokenTracker = new ProjectThreadTokenTracker()
 
-  let customRemoteApiProvider: ProjectRemoteApiProvider | null =
-    options.remoteApiProvider ?? null
   let remoteApiBaseUrl: string | null = options.remoteApiBaseUrl?.trim() || null
 
   const mintAndFlush = async (ctx: {
@@ -151,19 +148,6 @@ export function createProjectRuntimeSubsystems(
     }
     tokenTracker.recordClaims(minted.claims)
     return minted.token
-  }
-
-  const effectiveRemoteApiProvider: ProjectRemoteApiProvider = async (ctx) => {
-    if (customRemoteApiProvider) {
-      const custom = await customRemoteApiProvider(ctx)
-      if (custom === null) return null
-      if (custom.token?.trim()) return custom
-      return { ...custom, token: await mintAndFlush(ctx) }
-    }
-    return {
-      ...(remoteApiBaseUrl ? { apiUrl: remoteApiBaseUrl } : {}),
-      token: await mintAndFlush(ctx),
-    }
   }
 
   const resolveActiveBinding = herdr.transcriptService?.resolveActiveBinding
@@ -188,7 +172,6 @@ export function createProjectRuntimeSubsystems(
     launchOptions: options.launchOptions,
     getDefaultBypassPermissions: options.getDefaultBypassPermissions,
     getDefaultInjectHostContext: options.getDefaultInjectHostContext,
-    remoteApiProvider: effectiveRemoteApiProvider,
     mcpSessionProvider,
     onLaunchRolledBack: ({ projectSlug, threadId }) => {
       rpcAuth.revokeThreadTokens(projectSlug, threadId)
@@ -222,7 +205,6 @@ export function createProjectRuntimeSubsystems(
     launchOptions: options.launchOptions,
     getDefaultBypassPermissions: options.getDefaultBypassPermissions,
     getDefaultInjectHostContext: options.getDefaultInjectHostContext,
-    remoteApiProvider: effectiveRemoteApiProvider,
     mcpSessionProvider,
     onRevokeThreadTokens: (projectSlug, threadId) => {
       rpcAuth.revokeThreadTokens(projectSlug, threadId)
@@ -347,7 +329,6 @@ export function createProjectRuntimeSubsystems(
     tokenTracker,
     handoff,
     sleepPolicy,
-    remoteApiProvider: effectiveRemoteApiProvider,
     mcpSessionProvider,
     getDefaultBypassPermissions: options.getDefaultBypassPermissions,
     getDefaultInjectHostContext: options.getDefaultInjectHostContext,
@@ -381,9 +362,6 @@ export function createProjectRuntimeSubsystems(
     prepareReconcileSnapshot: replacementCtrl.prepareReconcileSnapshot,
     clearPendingDetach: replacementCtrl.clearPendingDetach,
     tokenTracker,
-    setRemoteApiProvider: (provider) => {
-      customRemoteApiProvider = provider
-    },
     setRemoteApiBaseUrl: (url) => {
       remoteApiBaseUrl = url?.trim() || null
     },

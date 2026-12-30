@@ -217,7 +217,6 @@ export class ProjectV3Harness {
               const base = deps
                 .getRemoteApiBaseUrl()
                 ?.trim()
-                .replace(/\/v1\/projects\/rpc\/?$/, '')
                 .replace(/\/+$/, '')
               return base ? `${base}/v1/projects/mcp` : null
             })()

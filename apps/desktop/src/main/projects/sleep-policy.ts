@@ -24,7 +24,6 @@ import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type {
   ProjectHerdrClient,
   ProjectMcpSessionProvider,
-  ProjectRemoteApiProvider,
 } from './launcher.ts'
 import {
   attachProjectSessionBundleToArgv,
@@ -122,7 +121,6 @@ export type ProjectSleepPolicyOptions = {
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   getDefaultBypassPermissions?: () => boolean
   getDefaultInjectHostContext?: () => boolean
-  remoteApiProvider?: ProjectRemoteApiProvider | null
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   onRevokeThreadTokens?: (projectSlug: string, threadId: string) => void
   onRevokeMainTokens?: (projectSlug: string) => void
@@ -151,7 +149,6 @@ export class ProjectSleepPolicy {
   private readonly store: ProjectStore
   private readonly herdrClient: ProjectHerdrClient
   private readonly sleepService: ProjectSleepServiceAdapter | null
-  private remoteApiProvider: ProjectRemoteApiProvider | null
   private mcpSessionProvider: ProjectMcpSessionProvider | null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private readonly now: () => number
@@ -171,14 +168,9 @@ export class ProjectSleepPolicy {
     this.store = options.store
     this.herdrClient = options.herdrClient
     this.sleepService = options.sleepService ?? null
-    this.remoteApiProvider = options.remoteApiProvider ?? null
     this.mcpSessionProvider = options.mcpSessionProvider ?? null
     this.resolveSessionIdentity = options.resolveSessionIdentity ?? null
     this.now = options.now ?? Date.now
-  }
-
-  setRemoteApiProvider(provider: ProjectRemoteApiProvider | null): void {
-    this.remoteApiProvider = provider
   }
 
   setSessionIdentityResolver(
@@ -232,13 +224,11 @@ export class ProjectSleepPolicy {
     return buildProjectWakeEnv({
       ...input,
       agentDir: this.store.root.agentDir,
-      projectsSockFile: this.store.root.projectsSockFile,
       mcpSessionProvider: this.mcpSessionProvider,
       machineExec: this.herdrClient.machineExec?.bind(this.herdrClient),
       injectHostContext: this.opts.getDefaultInjectHostContext?.(),
       home: this.opts.launchOptions?.home,
       env: this.opts.launchOptions?.env,
-      remoteApiProvider: this.remoteApiProvider,
       now: this.now,
     })
   }

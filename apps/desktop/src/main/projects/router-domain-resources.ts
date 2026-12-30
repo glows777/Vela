@@ -9,25 +9,9 @@ import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import type { ProjectsContractRequest } from '../../shared/protocol/projects-contract.ts'
 import { runMemoryDream } from './memory-dream.ts'
 import type { ProjectMemoryTarget } from './memory-service.ts'
-import {
-  ProjectRpcAuthError,
-  type ProjectScopedTokenClaims,
-} from './rpc-auth.ts'
 import type { ProjectRuntime } from './runtime.ts'
 
-export function resolveScopedProjectSlug(
-  explicitSlug: string | undefined,
-  claims: ProjectScopedTokenClaims | null,
-): string {
-  if (claims) {
-    if (explicitSlug !== undefined && explicitSlug !== claims.projectSlug) {
-      throw new ProjectRpcAuthError(
-        403,
-        `Project token scoped to "${claims.projectSlug}" cannot access project "${explicitSlug}".`,
-      )
-    }
-    return claims.projectSlug
-  }
+export function requireProjectSlug(explicitSlug: string | undefined): string {
   if (!explicitSlug) {
     throw new BridgeRpcError(
       'invalid_request',
@@ -48,27 +32,15 @@ function decodeLibraryContent(
 export async function handleProjectsMemoryRpc(
   runtime: ProjectRuntime,
   req: Extract<ProjectsContractRequest, { method: 'memory' }>,
-  claims: ProjectScopedTokenClaims | null,
 ): Promise<unknown> {
   const isAccount = req.layer === 'account'
-  const slug =
-    isAccount && !claims
-      ? req.projectSlug
-      : resolveScopedProjectSlug(req.projectSlug, claims)
+  const slug = isAccount ? req.projectSlug : requireProjectSlug(req.projectSlug)
   const target: ProjectMemoryTarget = isAccount
     ? { layer: 'account' }
     : { layer: 'project', slug: slug! }
 
-  // Defense in depth: scoped project tokens can NEVER force account memory on.
-  const effectiveIncludeAccount = claims
-    ? req.action === 'list' || req.action === 'search' || req.action === 'lint'
-      ? req.includeAccount === false
-        ? false
-        : undefined
-      : undefined
-    : 'includeAccount' in req
-      ? req.includeAccount
-      : undefined
+  const effectiveIncludeAccount =
+    'includeAccount' in req ? req.includeAccount : undefined
 
   switch (req.action) {
     case 'list':
@@ -99,7 +71,7 @@ export async function handleProjectsMemoryRpc(
         type: req.type,
         content: req.content,
         filename: req.filename,
-        sourceThreadId: claims ? claims.threadId : req.sourceThreadId,
+        sourceThreadId: req.sourceThreadId,
         sources: req.sources,
       })
     case 'quickAdd':
@@ -108,7 +80,7 @@ export async function handleProjectsMemoryRpc(
         name: req.name,
         description: req.description,
         type: req.type,
-        sourceThreadId: claims ? claims.threadId : req.sourceThreadId,
+        sourceThreadId: req.sourceThreadId,
       })
     case 'delete':
       return {
@@ -130,9 +102,8 @@ export async function handleProjectsMemoryRpc(
 export async function handleProjectsLibraryRpc(
   runtime: ProjectRuntime,
   req: Extract<ProjectsContractRequest, { method: 'library' }>,
-  claims: ProjectScopedTokenClaims | null,
 ): Promise<unknown> {
-  const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+  const slug = requireProjectSlug(req.projectSlug)
   switch (req.action) {
     case 'listTree':
       return await runtime.libraryService.listTree(slug, {
@@ -184,7 +155,7 @@ export async function handleProjectsLibraryRpc(
         ),
       }
     case 'registerArtifact': {
-      const sourceThreadId = claims ? claims.threadId : req.sourceThreadId
+      const sourceThreadId = req.sourceThreadId
       if (!sourceThreadId) {
         throw new BridgeRpcError(
           'invalid_request',
@@ -219,9 +190,8 @@ export async function handleProjectsLibraryRpc(
 export async function handleProjectsRoutinesRpc(
   runtime: ProjectRuntime,
   req: Extract<ProjectsContractRequest, { method: 'routines' }>,
-  claims: ProjectScopedTokenClaims | null,
 ): Promise<unknown> {
-  const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+  const slug = requireProjectSlug(req.projectSlug)
   switch (req.action) {
     case 'list': {
       const routines = await runtime.store.listRoutines(slug)

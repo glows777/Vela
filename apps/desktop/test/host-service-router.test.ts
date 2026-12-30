@@ -25,7 +25,6 @@ import { createContractMethodProxy } from '../src/preload/contract-proxy.ts'
 import { defineRpcContract } from '../src/shared/protocol/contract.ts'
 import { HOST_PROTOCOL_CONTRACTS } from '../src/shared/protocol/index.ts'
 import {
-  BridgeRpcError,
   isBridgeExposed,
   isLocalElectronOnly,
 } from '../src/shared/protocol/methods.ts'
@@ -412,7 +411,6 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       userDataDir: homeDir,
       velaAgentDir: join(homeDir, 'agent'),
       enableProjects: true,
-      enableProjectsSocket: false,
       heartbeatIntervalMs: 0,
     })
     activeBridges.push(bridge)
@@ -513,11 +511,8 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
           expect(isLocalElectronOnly(spec.exposure)).toBe(true)
           localOnlyCount.total++
 
-          // Local-only methods must NOT be authorized for 'bridge' or 'project-token'.
+          // Local-only methods must NOT be authorized for 'bridge'.
           expect(sharedRouter.canInvoke(scope, method, 'bridge')).toBe(false)
-          expect(sharedRouter.canInvoke(scope, method, 'project-token')).toBe(
-            false,
-          )
           expect(routerBridgeMethods.has(method)).toBe(false)
 
           // Explicitly REJECTED by HostServiceRouter for 'bridge' caller.
@@ -608,7 +603,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
     integrationsHandle.dispose()
   }, 15_000)
 
-  test('supports declarative project-token exposure, custom authorize hook, and clean domain mounting for future projects domain', async () => {
+  test('enforces declarative bridge vs local-electron-only exposure and clean domain mounting/disposal', async () => {
     const router = createHostServiceRouter()
     const projectsContract = defineRpcContract({
       scope: 'projects',
@@ -616,7 +611,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       label: 'Projects IPC',
       methods: {
         listThreads: {
-          exposure: 'project-token' as const,
+          exposure: ['local-electron-only', 'bridge'] as const,
           params: z.object({
             method: z.literal('listThreads'),
             projectId: z.string(),
@@ -651,65 +646,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       },
     })
 
-    // project-token caller: allowed on 'project-token' with matching authorize hook, rejected on others.
-    const authChecks: string[] = []
-    const threads = await router.dispatch(
-      'projects',
-      { method: 'listThreads', projectId: 'proj-alpha' },
-      {
-        caller: 'project-token',
-        projectId: 'proj-alpha',
-        authorize: ({ scope, method, request }) => {
-          authChecks.push(`${scope}.${method}`)
-          if (request.projectId !== 'proj-alpha') {
-            throw new BridgeRpcError(
-              'unauthorized',
-              'Project token scope mismatch',
-            )
-          }
-        },
-      },
-    )
-    expect(threads).toEqual(['proj-alpha:t1'])
-    expect(authChecks).toEqual(['projects.listThreads'])
-
-    // Cross-project token attempt fails loudly via authorize hook.
-    await expect(
-      router.dispatch(
-        'projects',
-        { method: 'listThreads', projectId: 'proj-beta' },
-        {
-          caller: 'project-token',
-          projectId: 'proj-alpha',
-          authorize: ({ request }) => {
-            if (request.projectId !== 'proj-alpha') {
-              throw new BridgeRpcError(
-                'unauthorized',
-                'Project token scope mismatch',
-              )
-            }
-          },
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'unauthorized' })
-
-    // project-token rejected on bridge-only and local-electron-only methods.
-    await expect(
-      router.dispatch(
-        'projects',
-        { method: 'deleteProject', projectId: 'proj-alpha' },
-        { caller: 'project-token', projectId: 'proj-alpha' },
-      ),
-    ).rejects.toMatchObject({ code: 'unauthorized' })
-    await expect(
-      router.dispatch(
-        'projects',
-        { method: 'revealInFinder', projectId: 'proj-alpha' },
-        { caller: 'project-token', projectId: 'proj-alpha' },
-      ),
-    ).rejects.toMatchObject({ code: 'unauthorized' })
-
-    // bridge caller: allowed on project-token & bridge, rejected on local-electron-only.
+    // bridge caller: allowed on bridge-exposed methods, rejected on local-electron-only.
     expect(
       await router.dispatch(
         'projects',
@@ -732,7 +669,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       ),
     ).rejects.toMatchObject({ code: 'unauthorized' })
 
-    // local-electron-only caller: full access to all 3 exposures.
+    // local-electron-only caller: full access to all exposures.
     expect(
       await router.dispatch(
         'projects',

@@ -136,7 +136,7 @@ export async function acquireAndInitRuntimeLock(input: {
 
 /**
  * Validates restored persisted tokens against on-disk active projects before
- * `projects.sock` or HTTP RPC accepts traffic (requires no `hc` connection).
+ * MCP HTTP endpoints accept traffic (requires no `hc` connection).
  * Revokes any token belonging to an offline-deleted, archived, or recreated
  * (different `projectId`) project.
  */

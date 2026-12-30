@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
 import { ProjectEventWatcher } from '../../src/main/projects/event-watcher.ts'
 import {
+  handleProjectMcpHttpRequest,
   type ProjectMcpRuntimePorts,
   readProjectTurnState,
   startProjectMcpServer,
@@ -19,7 +20,6 @@ import {
 } from '../../src/main/projects/mcp-server.ts'
 import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
-import { handleProjectMcpHttpRequest } from '../../src/main/projects/rpc-http.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import { BRIDGE_MAX_JSON_BYTES } from '../../src/shared/protocol/bridge-contract.ts'
 

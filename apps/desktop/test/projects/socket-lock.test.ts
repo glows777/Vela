@@ -51,7 +51,7 @@ afterEach(() => {
 })
 
 describe('Projects single-controller PID lock (socket-lock)', () => {
-  test('acquires 0600 lock beside projects.sock, blocks live contender with actionable PID info, and releases idempotently', async () => {
+  test('acquires 0600 controller lock, blocks live contender with actionable PID info, tolerates legacy socketPath lockfiles, and releases idempotently', async () => {
     const root = makeRoot()
     expect(resolveProjectsControllerLockPath(root)).toBe(
       join(root.agentDir, PROJECTS_CONTROLLER_LOCK_FILENAME),
@@ -65,7 +65,7 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
     expect(lock.isHeld()).toBe(true)
     expect(lock.info.pid).toBe(process.pid)
     expect(lock.info.owner).toBe('desktop')
-    expect(lock.info.socketPath).toBe(root.projectsSockFile)
+    expect(lock.info.socketPath).toBeUndefined()
     expect(statSync(root.agentDir).mode & 0o777).toBe(PRIVATE_DIR_MODE)
     expect(statSync(lock.lockPath).mode & 0o777).toBe(PRIVATE_FILE_MODE)
 
@@ -112,7 +112,7 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
     const childPid = child.pid!
     spawnedPids.push(childPid)
 
-    // Write a lock owned by the live child process.
+    // Write a legacy lock (including socketPath) owned by the live child process.
     const lockPath = resolveProjectsControllerLockPath(root)
     writeFileSync(
       lockPath,
@@ -120,7 +120,7 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
         pid: childPid,
         token: 'child-token',
         owner: 'bridge',
-        socketPath: root.projectsSockFile,
+        socketPath: join(root.agentDir, 'projects.sock'),
         acquiredAt: Date.now() - 60_000,
         hostname: 'localhost',
       }),
@@ -182,7 +182,6 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
         pid: process.pid,
         token: 'different-token',
         owner: 'replacement',
-        socketPath: root.projectsSockFile,
         acquiredAt: Date.now(),
       }),
       { mode: 0o600 },

@@ -1,7 +1,7 @@
 /**
  * Node `node:http` + `ws` Host Bridge exposing the Electron-free
  * `HostServiceRouter` (`herdr`, `workspace`, `bridge`, `ui`, `projects`)
- * over Tailscale (`GET /v1/health`, `GET /v1/ws`, `POST /v1/projects/rpc`),
+ * over Tailscale (`GET /v1/health`, `GET /v1/ws`, `POST /v1/projects/mcp`),
  * shared by both Electron main (embedded) and the standalone CLI.
  */
 
@@ -67,14 +67,12 @@ export type BridgeServerOptions = {
   serverName?: string
   bridgeVersion?: string
   runtime?: HerdrRuntime
-  /** Optional `ProjectRuntime` mounted on `HostServiceRouter` + `POST /v1/projects/rpc`. */
+  /** Optional `ProjectRuntime` mounted on `HostServiceRouter` + `POST /v1/projects/mcp`. */
   projectRuntime?: ProjectRuntime
   /** Optional shared `UsageService` mounted on `HostServiceRouter` (`scope: 'usage'`). */
   usageService?: UsageService
   /** Start an owned headless `ProjectRuntime` alongside `HerdrRuntime` (respecting the PID lock). */
   enableProjects?: boolean
-  /** Start local `projects.sock` alongside an owned headless `ProjectRuntime` (default `true`). */
-  enableProjectsSocket?: boolean
   /** Controller owner label written to `.projects-controller.lock` (default `'bridge'`). */
   projectsControllerOwner?: string
   /** Optional shared `HostServiceRouter` instance (reused by Electron main + Bridge). */
@@ -157,7 +155,6 @@ export async function createBridgeServer(
       runtime,
       providedProjectRuntime: options.projectRuntime,
       enableProjects: options.enableProjects,
-      enableProjectsSocket: options.enableProjectsSocket,
       velaAgentDir: options.velaAgentDir,
       controllerOwner: options.projectsControllerOwner,
       onError: options.onError,
@@ -379,7 +376,6 @@ export async function createBridgeServer(
   })
 
   try {
-    await projectBootstrap.startLocalSocket(routerSession.router)
     await listenHttpServer(httpServer, requestedPort, host)
   } catch (error) {
     disposed = true
