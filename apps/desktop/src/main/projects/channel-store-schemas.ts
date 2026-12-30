@@ -46,6 +46,7 @@ export function assertSafeChannelId(value: unknown, label: string): string {
 export function validateChannelMessageContent(
   content: unknown,
   filePath?: string,
+  allowEmpty = false,
 ): string {
   if (typeof content !== 'string') {
     throw new Error(
@@ -57,7 +58,7 @@ export function validateChannelMessageContent(
       `Invalid message content${filePath ? ` in ${filePath}` : ''}: NUL bytes are not allowed.`,
     )
   }
-  if (!content.trim()) {
+  if (!allowEmpty && !content.trim()) {
     throw new Error(
       `Invalid message content${filePath ? ` in ${filePath}` : ''}: content cannot be empty.`,
     )
@@ -214,7 +215,7 @@ function validateQuotedSnapshot(
   ) {
     throw new Error(`Invalid quotedMessage.authorKind in ${filePath}.`)
   }
-  const content = validateChannelMessageContent(raw.content, filePath)
+  const content = validateChannelMessageContent(raw.content, filePath, true)
   const timestamp = assertFiniteTimestamp(
     raw.timestamp,
     'quotedMessage.timestamp',
@@ -244,14 +245,18 @@ function validateStoredMessage(
       ? 'channel'
       : assertSafeChannelId(raw.target, 'target')
   const author = validateChannelMessageAuthor(raw.author, loc)
-  const content = validateChannelMessageContent(raw.content, loc)
+  const attachedOutputs = validateAttachedOutputs(raw.attachedOutputs, loc)
+  const content = validateChannelMessageContent(
+    raw.content,
+    loc,
+    Boolean(attachedOutputs && attachedOutputs.length > 0),
+  )
   const timestamp = assertFiniteTimestamp(raw.timestamp, 'timestamp', loc)
   const quotedMessageId =
     raw.quotedMessageId === undefined
       ? undefined
       : assertSafeChannelId(raw.quotedMessageId, 'quotedMessageId')
   const quotedMessage = validateQuotedSnapshot(raw.quotedMessage, loc)
-  const attachedOutputs = validateAttachedOutputs(raw.attachedOutputs, loc)
   if (raw.notify !== undefined && typeof raw.notify !== 'boolean') {
     throw new Error(`Invalid notify at ${loc}: expected boolean.`)
   }

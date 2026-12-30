@@ -35,6 +35,7 @@ import {
   ProjectThreadProposalSchema,
   ProjectThreadRefSchema,
   ProjectThreadTodoSummarySchema,
+  ProjectTurnStatusSchema,
 } from './projects-wire-schemas.ts'
 
 const ProjectInfoResultSchema = z
@@ -99,6 +100,7 @@ const ProjectMessagesPageResultSchema = z
     target: z.string(),
     messages: z.array(ProjectMessageSchema),
     hasMore: z.boolean(),
+    turnStatus: ProjectTurnStatusSchema.nullable().optional(),
   })
   .meta({ id: 'ProjectMessagesPageResult' })
 
@@ -482,6 +484,12 @@ const ProjectBridgeEventSchema = z
       type: z.literal('project_subscriptions_changed'),
       projectSlug: z.string(),
       subscriptions: z.array(ProjectSubscriptionSummarySchema),
+    }),
+    z.object({
+      type: z.literal('project_turn_state_changed'),
+      projectSlug: z.string(),
+      target: z.string(),
+      status: ProjectTurnStatusSchema,
     }),
     z.object({
       type: z.literal('project_reconciled'),

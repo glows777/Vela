@@ -8,7 +8,11 @@
  * physical `blocked` approval fallback, and human Channel/Thread messaging.
  */
 
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrQueueAttachmentInput,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
@@ -61,6 +65,7 @@ import {
   observeV3HarnessSnapshot,
   type PrevTerminalStateEntry,
   ProjectRoutineWakeCoordinator,
+  prepareProjectHumanAttachments,
   startPersistedProjectMcpServer,
 } from './v3-harness-extensions.ts'
 import {
@@ -189,6 +194,16 @@ export class ProjectV3Harness {
       deliverWake: (packet) => this.deliverWake(packet),
       onUnrecoverableTurnFailure: (failure) =>
         this.handleUnrecoverableTurnFailure(failure),
+      onTurnStatus: (status) => {
+        if (!deps.isDisposed()) {
+          deps.emit({
+            type: 'project_turn_state_changed',
+            projectSlug: status.projectSlug,
+            target: status.target,
+            status,
+          })
+        }
+      },
       onError: (err) => deps.reportBackgroundError(err),
       ...v3?.wakeScheduler,
       idGenerator: deps.idGenerator,
@@ -468,6 +483,8 @@ export class ProjectV3Harness {
       packet,
       herdr: this.deps.herdr,
       store: this.deps.store,
+      channelStore: this.channelStore,
+      emit: this.deps.emit,
       sleepPolicy: this.deps.sleepPolicy,
       launchMainAuto: async (
         slug: string,
@@ -502,15 +519,18 @@ export class ProjectV3Harness {
       if (!project || project.mainTerminalAddress !== term.address) return
       await this.wakeScheduler.resetSession(slug, target, {
         drainPending: true,
+        errorReason: `Coordinator session exited mid-turn (${formatTerminalExitDetail(term)}).`,
       })
       return
     }
     const threads = await this.deps.store.listThreads(slug).catch(() => [])
     const thread = threads.find((t) => t.id === target.threadId)
     if (!thread || thread.terminalAddress !== term.address) return
+    const exitDetail = formatTerminalExitDetail(term)
     await this.wakeScheduler.resetSession(slug, target, {
       drainPending: false,
-      notifyCoordinatorReason: formatTerminalExitDetail(term),
+      notifyCoordinatorReason: exitDetail,
+      errorReason: `Thread session exited mid-turn (${exitDetail}).`,
     })
   }
 
@@ -613,11 +633,17 @@ export class ProjectV3Harness {
     },
   ) {
     const res = await this.channelStore.readMessages(slug, target, opts)
+    const wakeTarget: ProjectWakeTarget =
+      target === 'channel'
+        ? { role: 'coordinator' }
+        : { role: 'thread', threadId: target }
+    const turnStatus = this.wakeScheduler.getTurnStatus(slug, wakeTarget)
     return {
       projectSlug: slug,
       target,
       messages: res.messages,
       hasMore: res.hasMore,
+      ...(turnStatus ? { turnStatus } : {}),
     }
   }
 
@@ -641,56 +667,76 @@ export class ProjectV3Harness {
     })
   }
 
-  async sendChannelMessage(
+  private async sendHumanMessage(
+    slug: string,
+    target: 'channel' | string,
+    content: string,
+    opts?: {
+      quoteMessageId?: string
+      attachedOutputs?: ProjectAttachedOutput[]
+      attachments?: HerdrQueueAttachmentInput[]
+    },
+  ) {
+    const staged = await prepareProjectHumanAttachments({
+      herdr: this.deps.herdr,
+      store: this.deps.store,
+      sleepPolicy: this.deps.sleepPolicy,
+      projectSlug: slug,
+      target,
+      content,
+      attachedOutputs: opts?.attachedOutputs,
+      attachments: opts?.attachments,
+    })
+    const { project, message } = await this.appendAndEmitHumanMessage(
+      slug,
+      target,
+      content,
+      {
+        quoteMessageId: opts?.quoteMessageId,
+        attachedOutputs: staged.attachedOutputs,
+      },
+    )
+    if (target !== 'channel') {
+      this.presence.setUserActiveThread(project.slug, target)
+    }
+    await this.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: project.slug,
+      target:
+        target === 'channel'
+          ? { role: 'coordinator' }
+          : { role: 'thread', threadId: target },
+      messageId: message.id,
+      timestamp: message.timestamp,
+      content: staged.wakeContent,
+      quotedMessageId: message.quotedMessageId,
+      attachments: staged.deferredAttachments,
+    })
+    return { projectSlug: project.slug, target, message }
+  }
+
+  sendChannelMessage(
     slug: string,
     content: string,
     opts?: {
       quoteMessageId?: string
       attachedOutputs?: ProjectAttachedOutput[]
+      attachments?: HerdrQueueAttachmentInput[]
     },
   ) {
-    const { project, message } = await this.appendAndEmitHumanMessage(
-      slug,
-      'channel',
-      content,
-      opts,
-    )
-    await this.wakeScheduler.enqueueUserMessageWake({
-      projectSlug: project.slug,
-      target: { role: 'coordinator' },
-      messageId: message.id,
-      timestamp: message.timestamp,
-      content: message.content,
-      quotedMessageId: message.quotedMessageId,
-    })
-    return { projectSlug: project.slug, target: 'channel', message }
+    return this.sendHumanMessage(slug, 'channel', content, opts)
   }
 
-  async sendThreadMessage(
+  sendThreadMessage(
     slug: string,
     threadId: string,
     content: string,
     opts?: {
       quoteMessageId?: string
       attachedOutputs?: ProjectAttachedOutput[]
+      attachments?: HerdrQueueAttachmentInput[]
     },
   ) {
-    const { project, message } = await this.appendAndEmitHumanMessage(
-      slug,
-      threadId,
-      content,
-      opts,
-    )
-    this.presence.setUserActiveThread(project.slug, threadId)
-    await this.wakeScheduler.enqueueUserMessageWake({
-      projectSlug: project.slug,
-      target: { role: 'thread', threadId },
-      messageId: message.id,
-      timestamp: message.timestamp,
-      content: message.content,
-      quotedMessageId: message.quotedMessageId,
-    })
-    return { projectSlug: project.slug, target: threadId, message }
+    return this.sendHumanMessage(slug, threadId, content, opts)
   }
 
   async listSubscriptions(slug: string, threadId?: string) {

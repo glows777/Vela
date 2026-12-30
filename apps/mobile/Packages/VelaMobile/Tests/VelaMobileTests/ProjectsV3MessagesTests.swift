@@ -574,4 +574,96 @@ struct ProjectsV3MessagesTests {
         #expect(drafts.draft(slug: "apollo", target: "thr_1") == "")
         #expect(drafts.draft(slug: "beacon", target: "channel") == "Keep me")
     }
+
+    @Test("ProjectsLiveState tracks project_turn_state_changed, hydrates turnStatus from listMessages, and classifies inter-agent messages")
+    func turnStatusAndInterAgentHelpers() throws {
+        var state = ProjectsLiveState()
+        let working = ProjectTurnStatus(
+            projectSlug: "apollo",
+            target: "channel",
+            phase: .working,
+            wakeId: "wake_1",
+            reason: "user_message",
+            startedAt: 1_000,
+            updatedAt: 1_100
+        )
+        state.setMessagesPage(
+            ProjectMessagesPageResult(
+                projectSlug: "apollo",
+                target: "channel",
+                messages: [],
+                hasMore: false,
+                turnStatus: working
+            )
+        )
+        #expect(state.turnStatus(for: "apollo", target: "channel")?.phase == .working)
+
+        let errored = ProjectTurnStatus(
+            projectSlug: "apollo",
+            target: "channel",
+            phase: .error,
+            wakeId: "wake_1",
+            updatedAt: 2_000,
+            error: "hc send failed"
+        )
+        state.apply(.projectTurnStateChanged(projectSlug: "apollo", target: "channel", status: errored))
+        #expect(state.turnStatus(for: "apollo", target: "channel")?.phase == .error)
+        #expect(state.turnStatus(for: "apollo", target: "channel")?.error == "hc send failed")
+
+        // Stale older listMessages response MUST NOT overwrite newer live WS turnStatus
+        state.setMessagesPage(
+            ProjectMessagesPageResult(
+                projectSlug: "apollo",
+                target: "channel",
+                messages: [],
+                hasMore: false,
+                turnStatus: working
+            )
+        )
+        #expect(state.turnStatus(for: "apollo", target: "channel")?.phase == .error)
+
+        // Authoritative refresh with nil turnStatus clears stale status
+        state.setMessagesPage(
+            ProjectMessagesPageResult(
+                projectSlug: "apollo",
+                target: "channel",
+                messages: [],
+                hasMore: false,
+                turnStatus: nil
+            )
+        )
+        #expect(state.turnStatus(for: "apollo", target: "channel") == nil)
+
+        state.apply(.projectTurnStateChanged(projectSlug: "apollo", target: "channel", status: errored))
+        state.apply(.projectDeleted(slug: "apollo"))
+        #expect(state.turnStatus(for: "apollo", target: "channel") == nil)
+
+        // Inter-agent message classifier matches Desktop
+        #expect(ProjectsMessagesHelpers.isInterAgentMessage(target: "thr_1", author: .coordinator(threadId: nil)))
+        #expect(ProjectsMessagesHelpers.isInterAgentMessage(target: "channel", author: .thread(threadId: "thr_1", threadTitle: nil)))
+        #expect(!ProjectsMessagesHelpers.isInterAgentMessage(target: "channel", author: .coordinator(threadId: nil)))
+        #expect(!ProjectsMessagesHelpers.isInterAgentMessage(target: "thr_1", author: .thread(threadId: "thr_1", threadTitle: nil)))
+        #expect(!ProjectsMessagesHelpers.isInterAgentMessage(target: "thr_1", author: .human))
+
+        // sendMessage encodes optional attachments cleanly
+        let att = HerdrQueueAttachmentInput(
+            name: "shot.png",
+            mimeType: "image/png",
+            isImage: true,
+            size: 12,
+            dataBase64: "AQID"
+        )
+        let data = try JSONEncoder().encode(
+            ProjectsScopeRequest.sendMessage(
+                projectSlug: "apollo",
+                target: "channel",
+                content: "",
+                attachments: [att]
+            )
+        )
+        let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let encodedAtts = try #require(obj["attachments"] as? [[String: Any]])
+        #expect(encodedAtts.count == 1)
+        #expect(encodedAtts[0]["name"] as? String == "shot.png")
+    }
 }

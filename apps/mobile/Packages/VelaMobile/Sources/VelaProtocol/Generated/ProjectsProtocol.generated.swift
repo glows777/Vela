@@ -133,6 +133,7 @@ public extension GeneratedProtocol {
         case projectNotification(notification: ProjectNotificationEvent)
         case projectMessageAppended(projectSlug: String, target: String, message: ProjectMessage)
         case projectSubscriptionsChanged(projectSlug: String, subscriptions: [ProjectSubscriptionSummary])
+        case projectTurnStateChanged(projectSlug: String, target: String, status: ProjectTurnStatus)
         case projectReconciled(projectSlug: String, mainStatus: ProjectReconcileMainStatus, mainTerminalAddress: String?, addedThreads: [ProjectThreadRef], updatedThreads: [ProjectThreadRef], disappearedThreadIds: [String])
 
         enum CodingKeys: String, CodingKey {
@@ -160,6 +161,7 @@ public extension GeneratedProtocol {
             case target
             case message
             case subscriptions
+            case status
             case mainStatus
             case mainTerminalAddress
             case addedThreads
@@ -298,6 +300,12 @@ public extension GeneratedProtocol {
                     projectSlug: try container.decode(String.self, forKey: .projectSlug),
                     subscriptions: try container.decode([ProjectSubscriptionSummary].self, forKey: .subscriptions)
                 )
+            case "project_turn_state_changed":
+                self = .projectTurnStateChanged(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    target: try container.decode(String.self, forKey: .target),
+                    status: try container.decode(ProjectTurnStatus.self, forKey: .status)
+                )
             case "project_reconciled":
                 self = .projectReconciled(
                     projectSlug: try container.decode(String.self, forKey: .projectSlug),
@@ -422,6 +430,11 @@ public extension GeneratedProtocol {
                 try container.encode("project_subscriptions_changed", forKey: .type)
                 try container.encode(projectSlug, forKey: .projectSlug)
                 try container.encode(subscriptions, forKey: .subscriptions)
+            case .projectTurnStateChanged(let projectSlug, let target, let status):
+                try container.encode("project_turn_state_changed", forKey: .type)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(target, forKey: .target)
+                try container.encode(status, forKey: .status)
             case .projectReconciled(let projectSlug, let mainStatus, let mainTerminalAddress, let addedThreads, let updatedThreads, let disappearedThreadIds):
                 try container.encode("project_reconciled", forKey: .type)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -1415,17 +1428,20 @@ public extension GeneratedProtocol {
         public var target: String
         public var messages: [ProjectMessage]
         public var hasMore: Bool
+        public var turnStatus: ProjectTurnStatus?
 
         public init(
             projectSlug: String,
             target: String,
             messages: [ProjectMessage],
-            hasMore: Bool
+            hasMore: Bool,
+            turnStatus: ProjectTurnStatus? = nil
         ) {
             self.projectSlug = projectSlug
             self.target = target
             self.messages = messages
             self.hasMore = hasMore
+            self.turnStatus = turnStatus
         }
     }
 
@@ -2775,6 +2791,53 @@ public extension GeneratedProtocol {
             self.projectSlug = projectSlug
             self.threads = threads
             self.proposals = proposals
+        }
+    }
+
+    enum ProjectTurnPhase: String, Codable, Sendable, Equatable {
+        case waking
+        case working
+        case nudging
+        case holding
+        case silent
+        case completed
+        case error
+    }
+
+    struct ProjectTurnStatus: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var target: String
+        public var phase: ProjectTurnPhase
+        public var wakeId: String?
+        public var reason: String?
+        public var nudgeCount: Int?
+        public var startedAt: Int64?
+        public var updatedAt: Int64
+        public var durationMs: Int?
+        public var error: String?
+
+        public init(
+            projectSlug: String,
+            target: String,
+            phase: ProjectTurnPhase,
+            wakeId: String? = nil,
+            reason: String? = nil,
+            nudgeCount: Int? = nil,
+            startedAt: Int64? = nil,
+            updatedAt: Int64,
+            durationMs: Int? = nil,
+            error: String? = nil
+        ) {
+            self.projectSlug = projectSlug
+            self.target = target
+            self.phase = phase
+            self.wakeId = wakeId
+            self.reason = reason
+            self.nudgeCount = nudgeCount
+            self.startedAt = startedAt
+            self.updatedAt = updatedAt
+            self.durationMs = durationMs
+            self.error = error
         }
     }
 

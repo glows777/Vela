@@ -18,6 +18,7 @@
 
 import { z } from 'zod'
 import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
+import { HerdrAttachmentsListSchema } from './herdr-queue-schemas.ts'
 import { PROJECTS_REQUEST } from './methods.ts'
 import {
   NonEmptyIdentifierSchema,
@@ -375,17 +376,31 @@ export const projectsRpcContract = defineRpcContract({
     },
     sendMessage: {
       exposure: LOCAL_AND_BRIDGE,
-      params: z.object({
-        method: z.literal('sendMessage'),
-        projectSlug: ProjectSlugSchema,
-        target: NonEmptyIdentifierSchema.optional().default('channel'),
-        content: NonEmptyTextSchema('message content', 64_000),
-        quoteMessageId: NonEmptyIdentifierSchema.optional(),
-        attachedOutputs: z
-          .array(ProjectAttachedOutputParamSchema)
-          .max(32)
-          .optional(),
-      }),
+      params: z
+        .object({
+          method: z.literal('sendMessage'),
+          projectSlug: ProjectSlugSchema,
+          target: NonEmptyIdentifierSchema.optional().default('channel'),
+          content: SafeTextSchema('message content', 64_000),
+          quoteMessageId: NonEmptyIdentifierSchema.optional(),
+          attachedOutputs: z
+            .array(ProjectAttachedOutputParamSchema)
+            .max(32)
+            .optional(),
+          attachments: HerdrAttachmentsListSchema,
+        })
+        .superRefine((val, ctx) => {
+          if (
+            !val.content.trim() &&
+            (!val.attachments || val.attachments.length === 0)
+          ) {
+            ctx.addIssue({
+              code: 'custom',
+              message:
+                'sendMessage requires message content or at least one attachment',
+            })
+          }
+        }),
       result: z.unknown(),
     },
     listSubscriptions: {

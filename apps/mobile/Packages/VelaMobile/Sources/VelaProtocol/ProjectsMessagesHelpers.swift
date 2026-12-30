@@ -536,4 +536,60 @@ public enum ProjectsMessagesHelpers {
         }
         return url
     }
+
+    /// Returns true when a message is Main <-> Thread inter-agent communication
+    /// (Coordinator -> Thread relay inside a thread, or Thread -> Main in channel)
+    /// so views can collapse it by default.
+    public static func isInterAgentMessage(
+        target: String,
+        author: ProjectMessageAuthor
+    ) -> Bool {
+        if target != channelTarget, case .coordinator = author {
+            return true
+        }
+        if target == channelTarget, case .thread = author {
+            return true
+        }
+        return false
+    }
+}
+
+extension ProjectsLiveState {
+    public func messages(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> [ProjectMessage] {
+        messagesByKey[ProjectsMessagesHelpers.streamKey(slug: slug, target: target)] ?? []
+    }
+
+    public func hasMoreMessages(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> Bool {
+        hasMoreMessagesByKey[ProjectsMessagesHelpers.streamKey(slug: slug, target: target)] ?? false
+    }
+
+    public func turnStatus(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> ProjectTurnStatus? {
+        turnStatusByKey[ProjectsMessagesHelpers.streamKey(slug: slug, target: target)]
+    }
+
+    public mutating func setTurnStatus(
+        _ status: ProjectTurnStatus?,
+        projectSlug: String,
+        target: String
+    ) {
+        let key = ProjectsMessagesHelpers.streamKey(slug: projectSlug, target: target)
+        if let status {
+            turnStatusByKey[key] = status
+        } else {
+            turnStatusByKey.removeValue(forKey: key)
+        }
+    }
+
+    public func subscriptions(for slug: String, threadId: String? = nil) -> [ProjectSubscriptionSummary] {
+        ProjectsMessagesHelpers.filterSubscriptions(subscriptionsBySlug[slug] ?? [], threadId: threadId)
+    }
 }

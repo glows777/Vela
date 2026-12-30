@@ -44,6 +44,23 @@ export type ParsedProjectRuntimeForwardedMessage =
       triggerKind: ProjectForwardedRoutineTriggerKind
       body: string
     }
+  | {
+      kind: 'coordinator_relay'
+      threadId?: string
+      body: string
+    }
+  | {
+      kind: 'project_wake'
+      wakeReason:
+        | 'event'
+        | 'time_limit_wake'
+        | 'quiet_wake'
+        | 'catch_up_wake'
+        | 'turn_unclosed_nudge'
+        | 'routine'
+      eventKind?: string
+      body: string
+    }
 
 export type ParsedProjectForwardedMessage =
   | ParsedProjectRuntimeForwardedMessage
@@ -56,6 +73,7 @@ const THREAD_UPDATE_PREFIX = '[Project Thread Update'
 const CROSS_PROJECT_PREFIX = '[Cross-Project Message'
 const MAIN_HANDOFF_PREFIX = '# Project Main Coordinator Handoff — '
 const ROUTINE_PREFIX = '[Routine:'
+const WAKE_CONTEXT_HEADER = '[Wake Context — applies to this wake turn only]'
 const ROUTINE_NO_OUTPUT_FOOTER =
   'If nothing requires action or reporting, reply with exactly: (no output)'
 
@@ -275,8 +293,124 @@ function parseSingleWakeBullet(bulletLine: string): {
   return state ? { state } : {}
 }
 
+function parseWakeEventMeta(line: string): {
+  threadId?: string
+  threadTitle?: string
+  eventKind?: string
+} {
+  if (!line.startsWith('--- Event (') || !line.endsWith(') ---')) return {}
+  const inner = line.slice('--- Event ('.length, -') ---'.length)
+  const threadIdMatch = /(?:^|, )thread_id=([^,]+)/.exec(inner)
+  const eventMatch = /(?:^|, )event=([^,]+)/.exec(inner)
+  let threadTitle: string | undefined
+  const titleMatch = /(?:^|, )thread_title="/.exec(inner)
+  if (titleMatch) {
+    const start = titleMatch.index + titleMatch[0].length - 1
+    let end = start + 1
+    let escaped = false
+    while (end < inner.length) {
+      const ch = inner[end]!
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        try {
+          const parsed = JSON.parse(inner.slice(start, end + 1))
+          if (typeof parsed === 'string' && parsed.trim()) {
+            threadTitle = parsed.trim()
+          }
+        } catch {
+          // Ignore malformed title quote and fall back to thread_id.
+        }
+        break
+      }
+      end++
+    }
+  }
+  return {
+    ...(threadIdMatch?.[1]?.trim()
+      ? { threadId: threadIdMatch[1].trim() }
+      : {}),
+    ...(threadTitle ? { threadTitle } : {}),
+    ...(eventMatch?.[1]?.trim() ? { eventKind: eventMatch[1].trim() } : {}),
+  }
+}
+
+function parseV3WakeContextEnvelope(
+  lines: readonly string[],
+  normalized: string,
+): ParsedProjectRuntimeForwardedMessage | null {
+  if (lines[0]?.trim() !== WAKE_CONTEXT_HEADER) return null
+  let wakeReason = ''
+  const maxHeaderLines = Math.min(lines.length, 14)
+  for (let i = 1; i < maxHeaderLines; i++) {
+    const trimmed = lines[i]?.trim() ?? ''
+    if (!trimmed) break
+    if (trimmed.startsWith('wake_reason:')) {
+      wakeReason = trimmed.slice('wake_reason:'.length).trim()
+      break
+    }
+  }
+  if (!wakeReason || wakeReason === 'user_message') return null
+
+  const eventLines = lines
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('--- Event (') && line.endsWith(') ---'))
+  const firstMeta = eventLines[0] ? parseWakeEventMeta(eventLines[0]) : {}
+
+  if (wakeReason === 'relay') {
+    return {
+      kind: 'coordinator_relay',
+      ...(firstMeta.threadId ? { threadId: firstMeta.threadId } : {}),
+      body: normalized,
+    }
+  }
+
+  if (wakeReason === 'thread_message') {
+    return {
+      kind: 'thread_update',
+      count: Math.max(1, eventLines.length),
+      ...(firstMeta.threadTitle ? { threadTitle: firstMeta.threadTitle } : {}),
+      ...(firstMeta.threadId ? { threadId: firstMeta.threadId } : {}),
+      body: normalized,
+    }
+  }
+
+  if (wakeReason === 'p2p_message') {
+    for (const line of lines) {
+      const p2p = parseCrossProjectHeader(line.trim())
+      if (p2p) return { kind: 'cross_project', ...p2p, body: normalized }
+    }
+    return {
+      kind: 'project_wake',
+      wakeReason: 'event',
+      eventKind: 'p2p_message',
+      body: normalized,
+    }
+  }
+
+  if (
+    wakeReason === 'event' ||
+    wakeReason === 'time_limit_wake' ||
+    wakeReason === 'quiet_wake' ||
+    wakeReason === 'catch_up_wake' ||
+    wakeReason === 'turn_unclosed_nudge' ||
+    wakeReason === 'routine'
+  ) {
+    return {
+      kind: 'project_wake',
+      wakeReason,
+      ...(firstMeta.eventKind ? { eventKind: firstMeta.eventKind } : {}),
+      body: normalized,
+    }
+  }
+
+  return null
+}
+
 /**
- * Parses a runtime-prefixed Projects v2 forwarded/injected `role: 'user'` message.
+ * Parses a runtime-prefixed Projects v2/v3 forwarded/injected `role: 'user'` message.
  * Uses strictly linear `O(N)` header parsing and requires each envelope's structural
  * body marker so ordinary human messages never false-trigger or stall the UI thread.
  */
@@ -288,6 +422,9 @@ export function parseProjectForwardedMessage(
   const lines = normalized.split('\n')
   const firstLine = lines[0]?.trim() ?? ''
   if (!firstLine) return null
+
+  const v3Wake = parseV3WakeContextEnvelope(lines, normalized)
+  if (v3Wake) return v3Wake
 
   const updateHeader = parseThreadUpdateHeader(firstLine)
   if (updateHeader) {

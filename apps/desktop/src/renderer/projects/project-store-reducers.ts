@@ -473,6 +473,7 @@ export function reduceProjectsBridgeEvent(
       return { reloadKeys: [formatProjectKey(hostId, event.projectSlug)] }
     case 'project_message_appended':
     case 'project_subscriptions_changed':
+    case 'project_turn_state_changed':
       return { forwardMessageEvent: true }
     default:
       return {}

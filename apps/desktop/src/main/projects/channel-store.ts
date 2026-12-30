@@ -22,6 +22,7 @@ import {
   PRIVATE_FILE_MODE,
   readJsonStrict,
   withFileLock,
+  writeFileAtomic,
   writeJsonAtomic,
 } from './atomic-fs.ts'
 import {
@@ -313,12 +314,16 @@ export class ProjectChannelStore {
     const preLayout = await this.requireProjectLayout(slug)
     const resolvedTarget = this.resolveTargetLogFile(preLayout, input.target)
     const author = validateChannelMessageAuthor(input.author)
-    const content = validateChannelMessageContent(input.content)
+    const attachedOutputs = validateAttachedOutputs(input.attachedOutputs)
+    const content = validateChannelMessageContent(
+      input.content,
+      undefined,
+      Boolean(attachedOutputs && attachedOutputs.length > 0),
+    )
     const quotedMessageId =
       input.quotedMessageId === undefined
         ? undefined
         : assertSafeChannelId(input.quotedMessageId, 'quotedMessageId')
-    const attachedOutputs = validateAttachedOutputs(input.attachedOutputs)
     if (input.notify !== undefined && typeof input.notify !== 'boolean') {
       throw new Error('Invalid notify: expected a boolean.')
     }
@@ -335,10 +340,14 @@ export class ProjectChannelStore {
               `Quoted message "${quotedMessageId}" not found in project "${layout.slug}".`,
             )
           }
+          const quotedContent =
+            quoted.content ||
+            quoted.attachedOutputs?.map((o) => o.label).join(', ') ||
+            ''
           quotedMessage = {
             id: quoted.id,
             authorKind: quoted.author.kind,
-            content: quoted.content,
+            content: quotedContent,
             timestamp: quoted.timestamp,
           }
         }
@@ -380,6 +389,59 @@ export class ProjectChannelStore {
         this.lastTimestampBySlug.set(layout.slug, timestamp)
         this.invalidatePresenceCache(layout.slug)
         return message
+      },
+      { rootBoundary: this.root.projectsRoot },
+    )
+  }
+
+  /**
+   * Replaces unresolved deferred attachment placeholders (`pathOrUrl === label`)
+   * on a persisted message with their uploaded absolute file paths once a cold-start
+   * or sleeping target terminal wakes and completes `herdr.client.put`.
+   */
+  async resolveMessageAttachmentPaths(
+    slug: string,
+    target: 'channel' | string,
+    messageId: string,
+    uploaded: readonly { label: string; path: string }[],
+  ): Promise<ProjectMessage | null> {
+    if (uploaded.length === 0) return null
+    const preLayout = await this.requireProjectLayout(slug)
+    const resolvedTarget = this.resolveTargetLogFile(preLayout, target)
+    const safeMsgId = assertSafeChannelId(messageId, 'messageId')
+
+    return await withFileLock(
+      preLayout.channelLockFile,
+      async () => {
+        const layout = await this.requireProjectLayout(preLayout.slug)
+        const msgs = await this.readLogMessages(layout, resolvedTarget.filePath)
+        const idx = msgs.findIndex((m) => m.id === safeMsgId)
+        if (idx === -1) return null
+        const targetMsg = msgs[idx]!
+        if (!targetMsg.attachedOutputs?.length) return null
+        const remaining = [...uploaded]
+        let changed = false
+        const nextOutputs = targetMsg.attachedOutputs.map((out) => {
+          if (out.kind !== 'file' || out.pathOrUrl !== out.label) return out
+          const matchIdx = remaining.findIndex((u) => u.label === out.label)
+          if (matchIdx === -1) return out
+          const [matched] = remaining.splice(matchIdx, 1)
+          changed = true
+          return { ...out, pathOrUrl: matched!.path }
+        })
+        if (!changed) return null
+        const updated: ProjectMessage = {
+          ...targetMsg,
+          attachedOutputs: validateAttachedOutputs(nextOutputs),
+        }
+        msgs[idx] = updated
+        const serialized = `${msgs.map((m) => JSON.stringify(m)).join('\n')}\n`
+        await writeFileAtomic(resolvedTarget.filePath, serialized, {
+          rootBoundary: layout.projectDir,
+          mode: PRIVATE_FILE_MODE,
+        })
+        this.invalidatePresenceCache(layout.slug)
+        return updated
       },
       { rootBoundary: this.root.projectsRoot },
     )

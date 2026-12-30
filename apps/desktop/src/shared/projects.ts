@@ -136,6 +136,42 @@ export type ProjectMessageAuthor =
   | { kind: 'thread'; threadId: string; threadTitle?: string }
   | { kind: 'system' }
 
+/**
+ * Returns true when a Project message represents Main <-> Thread inter-agent
+ * communication (Coordinator -> Thread relay in a thread stream, or Thread ->
+ * Main traffic in the channel stream) so UIs can collapse it by default.
+ */
+export function isProjectInterAgentMessage(
+  target: 'channel' | string,
+  author: ProjectMessageAuthor,
+): boolean {
+  if (target !== 'channel' && author.kind === 'coordinator') return true
+  if (target === 'channel' && author.kind === 'thread') return true
+  return false
+}
+
+type ProjectTurnPhase =
+  | 'waking'
+  | 'working'
+  | 'nudging'
+  | 'holding'
+  | 'silent'
+  | 'completed'
+  | 'error'
+
+export type ProjectTurnStatus = {
+  projectSlug: string
+  target: 'channel' | string
+  phase: ProjectTurnPhase
+  wakeId?: string
+  reason?: string
+  nudgeCount?: number
+  startedAt?: number
+  updatedAt: number
+  durationMs?: number
+  error?: string
+}
+
 export type ProjectMessage = {
   id: string
   projectSlug: string

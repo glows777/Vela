@@ -21,6 +21,7 @@ import type {
   ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadTodoSummary,
+  ProjectTurnStatus,
 } from './projects.ts'
 import { PROJECTS_METHODS, PROJECTS_REQUEST } from './protocol/methods.ts'
 import type { ProjectsContractRequest } from './protocol/projects-contract.ts'
@@ -88,6 +89,7 @@ type ProjectMessagesPageResult = {
   target: string
   messages: ProjectMessage[]
   hasMore: boolean
+  turnStatus?: ProjectTurnStatus | null
 }
 
 type ProjectSendMessageResult = {
@@ -157,6 +159,12 @@ type ProjectsBridgeEventPayload =
       type: 'project_subscriptions_changed'
       projectSlug: string
       subscriptions: ProjectSubscriptionSummary[]
+    }
+  | {
+      type: 'project_turn_state_changed'
+      projectSlug: string
+      target: string
+      status: ProjectTurnStatus
     }
   | { type: 'proposal_created'; proposal: ProjectThreadProposal }
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
