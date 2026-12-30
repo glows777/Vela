@@ -246,8 +246,14 @@ public struct ProjectThreadDetailView: View {
         .onChange(of: isThreadMessageSending) { _, sending in
             if !sending { drainThreadMessageUiSendsIfReady() }
         }
+        .onChange(of: isDrainingThreadMessageUiSends) { _, draining in
+            if !draining { drainThreadMessageUiSendsIfReady() }
+        }
         .onChange(of: isSteering) { _, steering in
             if !steering { drainThreadSteerUiSendsIfReady() }
+        }
+        .onChange(of: isDrainingThreadSteerUiSends) { _, draining in
+            if !draining { drainThreadSteerUiSendsIfReady() }
         }
         .onChange(of: session.connectionStatus.isConnected) { _, connected in
             if !connected {

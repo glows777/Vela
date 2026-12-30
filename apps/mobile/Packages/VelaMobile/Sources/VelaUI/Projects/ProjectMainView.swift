@@ -38,6 +38,7 @@ public struct ProjectMainView: View {
     @State private var hasMainDraft = false
     @State private var channelVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
+    @State private var activeProjectSlug = ""
     @State private var pendingChannelUiSends = ProjectIntelligentUiSendQueue()
     @State private var isDrainingChannelUiSends = false
 
@@ -312,8 +313,16 @@ public struct ProjectMainView: View {
                 drainChannelIntelligentUiSendsIfReady()
             }
         }
-        .onChange(of: projectSlug) { _, _ in
-            pendingChannelUiSends.clear()
+        .onChange(of: isDrainingChannelUiSends) { _, draining in
+            if !draining {
+                drainChannelIntelligentUiSendsIfReady()
+            }
+        }
+        .onChange(of: projectSlug, initial: true) { oldSlug, nextSlug in
+            activeProjectSlug = nextSlug
+            if !oldSlug.isEmpty && oldSlug != nextSlug {
+                pendingChannelUiSends.clear()
+            }
         }
         .onChange(of: session.connectionStatus.isConnected) { _, connected in
             if !connected {
@@ -725,9 +734,10 @@ public struct ProjectMainView: View {
         else { return }
         isDrainingChannelUiSends = true
         let expectedSlug = projectSlug
+        activeProjectSlug = expectedSlug
         Task {
             defer { isDrainingChannelUiSends = false }
-            while projectSlug == expectedSlug,
+            while activeProjectSlug == expectedSlug,
                 session.connectionStatus.isConnected,
                 !projectsModel.isSendingMessage(for: expectedSlug, target: ProjectsMessagesHelpers.channelTarget),
                 let next = pendingChannelUiSends.popNext()
@@ -741,7 +751,7 @@ public struct ProjectMainView: View {
                     )
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 } catch {
-                    if projectSlug == expectedSlug {
+                    if activeProjectSlug == expectedSlug {
                         pendingChannelUiSends.clear()
                         projectsModel.lastActionError = error.localizedDescription
                         UINotificationFeedbackGenerator().notificationOccurred(.error)
