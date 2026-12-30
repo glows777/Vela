@@ -26,11 +26,16 @@ export type DesktopRelease = {
   channel: 'stable' | 'prerelease'
 }
 
-const layouts = [
+const requiredLayouts = [
   { platform: 'darwin', arch: 'arm64', format: 'tar.gz' },
   { platform: 'linux', arch: 'x64', format: 'tar.gz' },
+] as const
+
+const optionalLayouts = [
   { platform: 'darwin', arch: 'arm64', format: 'dmg' },
 ] as const
+
+const layouts = [...requiredLayouts, ...optionalLayouts] as const
 
 type Asset = (typeof layouts)[number] & {
   url: string
@@ -72,9 +77,14 @@ function download(version: string, name: string) {
   return `${releases}/download/desktop-v${version}/${name}`
 }
 
-export function desktopAssets(version: string) {
+export function desktopAssets(
+  version: string,
+  options?: { includeDmg?: boolean },
+) {
   desktopChannel(version)
-  return layouts.map((layout) => {
+  const includeDmg = options?.includeDmg ?? true
+  const selected = includeDmg ? layouts : requiredLayouts
+  return selected.map((layout) => {
     const os = layout.platform === 'darwin' ? 'macos' : layout.platform
     const name = `Vela-${version}-${os}-${layout.arch}.${layout.format}`
     return { ...layout, name, url: download(version, name) }
@@ -146,27 +156,50 @@ export function readDesktopRelease(
     data.protocolVersion < 1 ||
     data.channel !== desktopChannel(data.version) ||
     !Array.isArray(data.assets) ||
-    data.assets.length !== layouts.length
+    data.assets.length < requiredLayouts.length ||
+    data.assets.length > layouts.length
   )
     throw new Error('Invalid Desktop update metadata or incomplete release')
   const { version, coreVersion, protocolVersion } = data
   const entries: unknown[] = data.assets
-  const assets = desktopAssets(version).map(({ name, ...expected }): Asset => {
-    const asset = entries.find((a) => record(a) && a.url === expected.url)
+  const expectedAll = desktopAssets(version, { includeDmg: true })
+  const expectedByUrl = new Map(expectedAll.map((a) => [a.url, a]))
+  const matchedByUrl = new Map<string, Asset>()
+  for (const entry of entries) {
+    if (!record(entry) || typeof entry.url !== 'string')
+      throw new Error('Invalid or missing Desktop asset')
+    const expected = expectedByUrl.get(entry.url)
+    if (!expected)
+      throw new Error(`Invalid or unknown Desktop asset: ${entry.url}`)
+    if (matchedByUrl.has(entry.url))
+      throw new Error(`Duplicate Desktop asset: ${expected.name}`)
     if (
-      !record(asset) ||
-      asset.platform !== expected.platform ||
-      asset.arch !== expected.arch ||
-      asset.format !== expected.format ||
-      typeof asset.size !== 'number' ||
-      !Number.isSafeInteger(asset.size) ||
-      asset.size < 1 ||
-      typeof asset.sha256 !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(asset.sha256)
+      entry.platform !== expected.platform ||
+      entry.arch !== expected.arch ||
+      entry.format !== expected.format ||
+      typeof entry.size !== 'number' ||
+      !Number.isSafeInteger(entry.size) ||
+      entry.size < 1 ||
+      typeof entry.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(entry.sha256)
     )
-      throw new Error(`Invalid or missing Desktop asset: ${name}`)
-    return { ...expected, size: asset.size, sha256: asset.sha256 }
-  })
+      throw new Error(`Invalid or missing Desktop asset: ${expected.name}`)
+    const { name: _name, ...layout } = expected
+    matchedByUrl.set(entry.url, {
+      ...layout,
+      size: entry.size,
+      sha256: entry.sha256,
+    })
+  }
+  const assets: Asset[] = []
+  for (const expected of expectedAll) {
+    const matched = matchedByUrl.get(expected.url)
+    if (matched) {
+      assets.push(matched)
+    } else if (expected.format === 'tar.gz') {
+      throw new Error(`Invalid or missing Desktop asset: ${expected.name}`)
+    }
+  }
   return {
     version,
     coreVersion,

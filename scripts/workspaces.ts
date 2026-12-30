@@ -169,14 +169,37 @@ export async function packWorkspaces(root: string, work: string) {
 interface RegistryVersion {
   gitHead?: string
 }
+export interface RegistryVersionOptions {
+  cacheBust?: boolean
+  fetcher?: typeof fetch
+  now?: () => number
+}
+let registryLookupNonce = 0
 export async function registryVersion(
   name: string,
   version: string,
   registry = 'https://registry.npmjs.org',
+  options?: RegistryVersionOptions,
 ): Promise<RegistryVersion | undefined> {
-  const response = await fetch(
-    `${registry}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
-  )
+  const cacheBust = options?.cacheBust ?? true
+  const fetcher = options?.fetcher ?? fetch
+  const now = options?.now ?? Date.now
+  const baseUrl = `${registry.replace(/\/+$/, '')}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`
+  // Cache-busting query + headers prevent npm's Fastly CDN from serving a
+  // 5-minute negative-cached 404 after our pre-publish existence probe.
+  const url = cacheBust
+    ? `${baseUrl}?_=${now()}-${++registryLookupNonce}`
+    : baseUrl
+  const init: RequestInit | undefined = cacheBust
+    ? {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store',
+          Pragma: 'no-cache',
+        },
+      }
+    : undefined
+  const response = await fetcher(url, init)
   if (response.status === 404) return undefined
   if (!response.ok)
     throw new Error(
@@ -184,7 +207,9 @@ export async function registryVersion(
     )
   return response.json() as Promise<RegistryVersion>
 }
-// After `npm publish` succeeds the registry may not serve the version for several minutes
+// After `npm publish` succeeds, probe quickly at first before backing off to 15s
+// while keeping a ~15 minute overall visibility ceiling for slow registry propagation.
+export const VISIBILITY_DELAYS_MS = [2_000, 3_000, 5_000, 10_000] as const
 const VISIBILITY_INTERVAL_MS = 15_000
 const VISIBILITY_CHECKS = 60
 export async function publishMissing<T extends ReleasePackage>(
@@ -223,7 +248,7 @@ export async function publishMissing<T extends ReleasePackage>(
     await io.publish(pkg)
     let published = await io.lookup(pkg.name, pkg.version)
     for (let i = 0; !published && i < VISIBILITY_CHECKS; i++) {
-      await sleep(VISIBILITY_INTERVAL_MS)
+      await sleep(VISIBILITY_DELAYS_MS[i] ?? VISIBILITY_INTERVAL_MS)
       published = await io.lookup(pkg.name, pkg.version)
     }
     if (!published)

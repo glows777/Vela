@@ -2,6 +2,7 @@
 # Build, verify, and upload the personal Apple Silicon macOS Desktop artifacts
 # from a clean tagged checkout to the GitHub Draft Release.
 set -euo pipefail
+export LC_ALL=C
 
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   echo 'release-macos-local.sh must run on Apple Silicon macOS (darwin/arm64).' >&2
@@ -17,6 +18,12 @@ if [[ ! "$TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
 fi
 
 GH_REPO="${GH_REPO:-glows777/Vela}"
+VELA_DESKTOP_INCLUDE_DMG="${VELA_DESKTOP_INCLUDE_DMG:-1}"
+case "$VELA_DESKTOP_INCLUDE_DMG" in
+  0|1) ;;
+  *) echo 'Set VELA_DESKTOP_INCLUDE_DMG to 0 or 1.' >&2; exit 1 ;;
+esac
+export VELA_DESKTOP_INCLUDE_DMG
 if [[ -n "$(git status --porcelain)" ]]; then
   echo 'Working tree has uncommitted changes; commit or clean before packaging a release.' >&2
   exit 1
@@ -96,11 +103,13 @@ test -s "$work/desktop-notes.md"
 
 VELA_DESKTOP_RELEASE=1 \
 VELA_DESKTOP_MAC_SIGNING=personal \
+VELA_DESKTOP_INCLUDE_DMG="$VELA_DESKTOP_INCLUDE_DMG" \
 TAG="$TAG" \
 RUNNER_TEMP="$work" \
   bash apps/desktop/scripts/package-macos.sh
 
 VELA_DESKTOP_MAC_SIGNING=personal \
+VELA_DESKTOP_INCLUDE_DMG="$VELA_DESKTOP_INCLUDE_DMG" \
   bun apps/desktop/scripts/verify-macos-archive.ts assets
 
 dmg="assets/Vela-$version-macos-arm64.dmg"
@@ -118,5 +127,9 @@ if [[ "$state_now" == missing ]]; then
   gh release create "$TAG" --repo "$GH_REPO" "${flags[@]}"
 fi
 
-GH_REPO="$GH_REPO" bun apps/desktop/scripts/upload-release-asset.ts "$TAG" "$dmg" "$tarball"
+upload_assets=("$tarball")
+if [[ "$VELA_DESKTOP_INCLUDE_DMG" == 1 ]]; then
+  upload_assets=("$dmg" "$tarball")
+fi
+GH_REPO="$GH_REPO" bun apps/desktop/scripts/upload-release-asset.ts "$TAG" "${upload_assets[@]}"
 echo "Uploaded verified macOS release assets for $TAG to draft release on $GH_REPO."

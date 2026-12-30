@@ -25,6 +25,11 @@ if [[ "${VELA_DESKTOP_RELEASE:-}" != 1 ]]; then
   echo 'Set VELA_DESKTOP_RELEASE=1 to package a release.' >&2
   exit 1
 fi
+include_dmg="${VELA_DESKTOP_INCLUDE_DMG:-1}"
+case "$include_dmg" in
+  0|1) ;;
+  *) echo 'Set VELA_DESKTOP_INCLUDE_DMG to 0 or 1.' >&2; exit 1 ;;
+esac
 
 work=$(mktemp -d "$RUNNER_TEMP/desktop.XXXXXXXX")
 keychain=''
@@ -72,26 +77,47 @@ fi
 grep -aFq "$VELA_DESKTOP_UPDATE_PUBLIC_KEY" "$app/Contents/Resources/app.asar"
 bun apps/desktop/scripts/verify-macos.ts "$app"
 bun run desktop:verify --packaged "$app"
+if [[ "$signing" == developer-id ]]; then
+  xcrun stapler validate "$app"
+fi
 
 base="assets/Vela-${TAG#desktop-v}-macos-arm64"
-COPYFILE_DISABLE=1 tar --no-xattrs -czf "$base.tar.gz" -C "$bundle" Vela.app
-tar -xzf "$base.tar.gz" -C "$work"
-bun apps/desktop/scripts/verify-macos.ts "$work/Vela.app"
-if [[ "$signing" == developer-id ]]; then
-  xcrun stapler validate "$work/Vela.app"
-fi
+build_tarball() {
+  if command -v pigz >/dev/null 2>&1; then
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$bundle" Vela.app | pigz -1 > "$base.tar.gz"
+  else
+    COPYFILE_DISABLE=1 GZIP=-1 tar --no-xattrs -czf "$base.tar.gz" -C "$bundle" Vela.app
+  fi
+}
 
-image="$work/image"
-mkdir "$image"
-mv "$work/Vela.app" "$image/"
-cp "$bundle/LICENSE" "$bundle/LICENSES.chromium.html" "$bundle/version" "$image/"
-ln -s /Applications "$image/Applications"
-hdiutil create -volname Vela -srcfolder "$image" -format UDZO "$base.dmg"
-if [[ "$signing" == developer-id ]]; then
-  codesign --keychain "$keychain" --timestamp --sign 'Developer ID Application:' "$base.dmg"
-  notarize "$base.dmg" "$base.dmg"
+if [[ "$include_dmg" == 1 ]]; then
+  build_tarball &
+  tar_pid=$!
+  (
+    image="$work/image"
+    mkdir "$image"
+    cp -a "$app" "$image/"
+    cp "$bundle/LICENSE" "$bundle/LICENSES.chromium.html" "$bundle/version" "$image/"
+    ln -s /Applications "$image/Applications"
+    hdiutil create -volname Vela -srcfolder "$image" -format UDZO -imagekey zlib-level=1 "$base.dmg"
+  ) &
+  dmg_pid=$!
+  tar_rc=0
+  dmg_rc=0
+  wait "$tar_pid" || tar_rc=$?
+  wait "$dmg_pid" || dmg_rc=$?
+  if [[ "$tar_rc" -ne 0 || "$dmg_rc" -ne 0 ]]; then
+    echo "Parallel macOS packaging failed (tar_rc=$tar_rc, dmg_rc=$dmg_rc)." >&2
+    exit 1
+  fi
+  if [[ "$signing" == developer-id ]]; then
+    codesign --keychain "$keychain" --timestamp --sign 'Developer ID Application:' "$base.dmg"
+    notarize "$base.dmg" "$base.dmg"
+  else
+    codesign --sign - "$base.dmg"
+  fi
+  codesign --verify --strict "$base.dmg"
+  hdiutil verify "$base.dmg"
 else
-  codesign --sign - "$base.dmg"
+  build_tarball
 fi
-codesign --verify --strict "$base.dmg"
-hdiutil verify "$base.dmg"

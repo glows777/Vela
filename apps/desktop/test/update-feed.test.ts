@@ -17,10 +17,16 @@ import desktop from '../package.json'
 import { updateFeed } from '../scripts/update-feed.ts'
 import { verifyMacosArchive } from '../scripts/verify-macos-archive.ts'
 import {
+  parseVerifyPublishedArgs,
+  verifyPublishedRelease,
+} from '../scripts/verify-published-release.ts'
+import {
   checkDesktopFeed,
   createDesktopFeed,
   desktopAssets,
   desktopChannel,
+  digestArtifact,
+  readDesktopRelease,
   verifyDesktopArtifact,
   verifyDesktopFeed,
 } from '../src/main/updates/feed.ts'
@@ -40,18 +46,20 @@ const offline = createDesktopFeed(pin, async () => {
   throw new Error('Unexpected request')
 })
 
-function metadata(version = '1.1.0') {
+function metadata(version = '1.1.0', includeDmg = true) {
   return {
     schema: 1,
     version,
     channel: desktopChannel(version),
     coreVersion: '0.12.0',
     protocolVersion: 10,
-    assets: desktopAssets(version).map(({ name, ...asset }) => ({
-      ...asset,
-      size: 2,
-      sha256: 'a'.repeat(64),
-    })),
+    assets: desktopAssets(version, { includeDmg }).map(
+      ({ name, ...asset }) => ({
+        ...asset,
+        size: 2,
+        sha256: 'a'.repeat(64),
+      }),
+    ),
   }
 }
 function signed(data: unknown) {
@@ -121,7 +129,63 @@ test('the tagged producer requires matching keys and all three downloads, then v
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-})
+}, 15_000)
+
+test('optional DMG releases sign and verify the two tar.gz update archives and reject duplicates or unknown assets', async () => {
+  expect(desktopAssets('1.1.0')).toHaveLength(3)
+  expect(desktopAssets('1.1.0', { includeDmg: false })).toHaveLength(2)
+
+  // Valid 2-asset (tar.gz-only) feed works on both macOS and Linux.
+  const twoAssetEnvelope = signed(metadata('1.1.0', false))
+  const parsedTwo = readDesktopRelease(twoAssetEnvelope, pin)
+  expect(parsedTwo.assets).toHaveLength(2)
+  expect(parsedTwo.assets.every((a) => a.format === 'tar.gz')).toBe(true)
+  expect(offline.verifyDesktopFeed(twoAssetEnvelope, mac).version).toBe('1.1.0')
+  expect(offline.verifyDesktopFeed(twoAssetEnvelope, linux).version).toBe(
+    '1.1.0',
+  )
+
+  // Reject missing required tar.gz, duplicate assets, unknown URLs, and corrupt optional DMG.
+  const full = metadata('1.1.0', true)
+  const [macTar, linuxTar, macDmg] = full.assets
+  for (const invalid of [
+    { ...full, assets: [macTar, macDmg] },
+    { ...full, assets: [macTar, macTar] },
+    { ...full, assets: [macTar, linuxTar, macTar] },
+    {
+      ...full,
+      assets: [
+        macTar,
+        linuxTar,
+        {
+          ...macDmg,
+          url: 'https://github.com/glows777/Vela/releases/download/desktop-v1.1.0/extra.bin',
+        },
+      ],
+    },
+    { ...full, assets: [macTar, linuxTar, { ...macDmg, sha256: 'not-hex' }] },
+    { ...full, assets: [macTar, linuxTar, { ...macDmg, size: 0 }] },
+  ]) {
+    expect(() => readDesktopRelease(signed(invalid), pin)).toThrow()
+  }
+
+  // Producer with VELA_DESKTOP_INCLUDE_DMG=0 signs only the 2 tar.gz files and verifies cleanly.
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-feed-nodmg-'))
+  try {
+    const assets = desktopAssets(desktop.version, { includeDmg: false })
+    for (const { name } of assets) await writeFile(join(dir, name), name)
+    await updateFeed('sign', dir, { ...env, VELA_DESKTOP_INCLUDE_DMG: '0' })
+    const manifest = JSON.parse(
+      await readFile(join(dir, 'desktop-update.json'), 'utf8'),
+    )
+    expect(readDesktopRelease(manifest, pin).assets).toHaveLength(2)
+    await updateFeed('verify', dir, env)
+    await writeFile(join(dir, assets[0]!.name), 'corrupted')
+    await expect(updateFeed('verify', dir, env)).rejects.toThrow('SHA-256')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 15_000)
 
 test('a supplied key, unsigned digest or altered payload cannot replace the pinned signature', async () => {
   await expect(checkDesktopFeed(mac)).rejects.toThrow('no Desktop update key')
@@ -385,10 +449,145 @@ test('a partial draft stays hidden, retry verifies the downloads and a published
       .trim()
       .split('\n')
     expect(freshUploaded).toHaveLength(4)
+
+    // Optional-DMG 2-asset release (VELA_DESKTOP_INCLUDE_DMG=0) publishes and verifies 3 files
+    // (macOS tar.gz, Linux tar.gz, desktop-update.json), including published retry without local assets/.
+    const noDmgDir = await mkdtemp(join(tmpdir(), 'desktop-draft-nodmg-'))
+    try {
+      for (const command of ['mktemp', 'cp', 'bun'])
+        await symlink(
+          command === 'bun' ? process.execPath : Bun.which(command)!,
+          join(noDmgDir, command),
+        )
+      await symlink(join(import.meta.dir, '../..'), join(noDmgDir, 'apps'))
+      const noDmgAssets = join(noDmgDir, 'assets')
+      await mkdir(noDmgAssets)
+      await mkdir(join(noDmgDir, 'remote'))
+      await writeFile(join(noDmgDir, 'desktop-notes.md'), 'notes')
+      for (const { name } of desktopAssets(desktop.version, {
+        includeDmg: false,
+      }))
+        await writeFile(join(noDmgAssets, name), name)
+      await updateFeed('sign', noDmgAssets, {
+        ...env,
+        VELA_DESKTOP_INCLUDE_DMG: '0',
+      })
+      const noDmgDraft = Bun.spawnSync(
+        [
+          '/bin/bash',
+          '-c',
+          `
+          gh() {
+            case "$2" in
+              view) return 1 ;;
+              create) [[ "$4" == --draft ]] ;;
+              upload)
+                shift 3
+                args=()
+                for arg in "$@"; do
+                  [[ "$arg" == --clobber ]] || args+=("$arg")
+                done
+                printf '%s\n' "\${args[@]}" > nodmg-uploaded.txt
+                cp "\${args[@]}" remote/ ;;
+              download)
+                shift 3
+                dir=""
+                patterns=()
+                while [[ $# -gt 0 ]]; do
+                  case "$1" in
+                    --dir) dir="$2"; shift 2 ;;
+                    --pattern) patterns+=("$2"); shift 2 ;;
+                    --clobber) shift ;;
+                    *) shift ;;
+                  esac
+                done
+                for p in "\${patterns[@]}"; do
+                  cp "remote/$p" "$dir/"
+                done ;;
+              edit) [[ "$4" == --draft=false ]] ;;
+              *) return 1 ;;
+            esac
+          }
+          source apps/desktop/scripts/publish-desktop.sh
+        `,
+        ],
+        {
+          cwd: noDmgDir,
+          env: {
+            PATH: noDmgDir,
+            HOME: noDmgDir,
+            RUNNER_TEMP: noDmgDir,
+            TAG: env.TAG,
+            VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
+            VELA_DESKTOP_INCLUDE_DMG: '0',
+          },
+        },
+      )
+      expect(noDmgDraft.stderr.toString()).toBe('')
+      expect(noDmgDraft.exitCode).toBe(0)
+      const noDmgUploaded = (
+        await readFile(join(noDmgDir, 'nodmg-uploaded.txt'), 'utf8')
+      )
+        .trim()
+        .split('\n')
+      expect(noDmgUploaded).toEqual([
+        `assets/Vela-${desktop.version}-macos-arm64.tar.gz`,
+        `assets/Vela-${desktop.version}-linux-x64.tar.gz`,
+        'assets/desktop-update.json',
+      ])
+
+      // Published retry without local assets/ discovers the 2 signed assets from remote desktop-update.json.
+      await rm(noDmgAssets, { recursive: true, force: true })
+      const publishedRetry = Bun.spawnSync(
+        [
+          '/bin/bash',
+          '-c',
+          `
+          gh() {
+            case "$2" in
+              view) echo "false:$RC" ;;
+              download)
+                shift 3
+                dir=""
+                patterns=()
+                while [[ $# -gt 0 ]]; do
+                  case "$1" in
+                    --dir) dir="$2"; shift 2 ;;
+                    --pattern) patterns+=("$2"); shift 2 ;;
+                    --clobber) shift ;;
+                    *) shift ;;
+                  esac
+                done
+                for p in "\${patterns[@]}"; do
+                  cp "remote/$p" "$dir/"
+                done ;;
+              *) return 1 ;;
+            esac
+          }
+          source apps/desktop/scripts/publish-desktop.sh
+        `,
+        ],
+        {
+          cwd: noDmgDir,
+          env: {
+            PATH: noDmgDir,
+            HOME: noDmgDir,
+            RUNNER_TEMP: noDmgDir,
+            TAG: env.TAG,
+            VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
+            RC: String(desktop.version.includes('-rc.')),
+          },
+        },
+      )
+      expect(publishedRetry.stderr.toString()).toBe('')
+      expect(publishedRetry.exitCode).toBe(0)
+    } finally {
+      await rm(noDmgDir, { recursive: true, force: true })
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-})
+}, 15_000)
 
 test('verifyMacosArchive checks archive safety, updater trust anchors, Mach-O magic, and UDIF DMG trailer', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'verify-macos-archive-'))
@@ -561,11 +760,199 @@ test('verifyMacosArchive checks archive safety, updater trust anchors, Mach-O ma
     await expect(
       verifyMacosArchive({ assetsDir, tag, publicKey: pin }),
     ).rejects.toThrow('koly')
+
+    // Optional DMG mode: corrupt DMG still fails loudly when present, while absent DMG succeeds cleanly.
+    await expect(
+      verifyMacosArchive({
+        assetsDir,
+        tag,
+        publicKey: pin,
+        includeDmg: false,
+      }),
+    ).rejects.toThrow('koly')
+    await rm(join(assetsDir, `Vela-${version}-macos-arm64.dmg`))
+    await expect(
+      verifyMacosArchive({ assetsDir, tag, publicKey: pin }),
+    ).rejects.toThrow('Missing macOS DMG')
+    const tarOnly = await verifyMacosArchive({
+      assetsDir,
+      tag,
+      publicKey: pin,
+      includeDmg: false,
+    })
+    expect(tarOnly.dmgSize).toBeNull()
+    expect(tarOnly.tarballSize).toBeGreaterThan(0)
     await writeValidDmg()
+    const optionalWithValidDmg = await verifyMacosArchive({
+      assetsDir,
+      tag,
+      publicKey: pin,
+      includeDmg: false,
+    })
+    expect(optionalWithValidDmg.dmgSize).toBe(validDmg.byteLength)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-})
+}, 15_000)
+
+test('verifyPublishedRelease checks 2-asset and 3-asset manifests, API digests, immutability, installed key, and local files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verify-published-'))
+  try {
+    const version = desktop.version
+    const tag = `desktop-v${version}`
+    const prerelease = version.includes('-rc.')
+
+    const buildFixture = async (includeDmg: boolean, label: string) => {
+      const fixtureDir = join(dir, label)
+      await mkdir(fixtureDir, { recursive: true })
+      const assets = desktopAssets(version, { includeDmg })
+      const apiAssets = []
+      for (const { name } of assets) {
+        const filePath = join(fixtureDir, name)
+        await writeFile(filePath, `payload:${name}:${includeDmg}`)
+        const digest = await digestArtifact(filePath)
+        apiAssets.push({
+          name,
+          state: 'uploaded',
+          size: digest.size,
+          digest: `sha256:${digest.sha256}`,
+        })
+      }
+      await updateFeed('sign', fixtureDir, {
+        ...env,
+        VELA_DESKTOP_INCLUDE_DMG: includeDmg ? '1' : '0',
+      })
+      const manifestPath = join(fixtureDir, 'desktop-update.json')
+      const manifestDigest = await digestArtifact(manifestPath)
+      apiAssets.push({
+        name: 'desktop-update.json',
+        state: 'uploaded',
+        size: manifestDigest.size,
+        digest: `sha256:${manifestDigest.sha256}`,
+      })
+      return {
+        fixtureDir,
+        manifestPath,
+        releaseRecord: {
+          tag_name: tag,
+          draft: false,
+          prerelease,
+          assets: apiAssets,
+        },
+      }
+    }
+
+    for (const includeDmg of [true, false]) {
+      const fx = await buildFixture(includeDmg, includeDmg ? 'three' : 'two')
+      const res = await verifyPublishedRelease({
+        tag,
+        publicKey: pin,
+        localDir: fx.fixtureDir,
+        expectedCoreVersion: core.version,
+        expectedProtocolVersion: DAEMON_PROTOCOL_VERSION,
+        platform: 'darwin',
+        fetchRelease: async () => fx.releaseRecord,
+        checkImmutable: async () => true,
+        downloadManifest: async (_repo, _tag, dst) => {
+          const out = join(dst, 'desktop-update.json')
+          await writeFile(out, await readFile(fx.manifestPath))
+          return out
+        },
+        readInstalledPublicKey: async () => pin,
+      })
+      expect(res.version).toBe(version)
+      expect(res.immutable).toBe(true)
+      expect(res.installedKeyChecked).toBe(true)
+      expect(res.assets).toHaveLength(includeDmg ? 3 : 2)
+      expect(res.assets.every((a) => a.localVerified)).toBe(true)
+    }
+
+    // Fail-loud cases: draft, non-immutable, mismatched installed key, digest mismatch, and local mismatch.
+    const fx = await buildFixture(false, 'two-errors')
+    const baseOpts = {
+      tag,
+      publicKey: pin,
+      platform: 'darwin' as const,
+      fetchRelease: async () => fx.releaseRecord,
+      checkImmutable: async () => true,
+      downloadManifest: async (_repo: string, _tag: string, dst: string) => {
+        const out = join(dst, 'desktop-update.json')
+        await writeFile(out, await readFile(fx.manifestPath))
+        return out
+      },
+      readInstalledPublicKey: async () => pin,
+    }
+
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        fetchRelease: async () => ({ ...fx.releaseRecord, draft: true }),
+      }),
+    ).rejects.toThrow('still a draft')
+
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        checkImmutable: async () => false,
+      }),
+    ).rejects.toThrow('not immutable')
+
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        readInstalledPublicKey: async () => 'different-public-key',
+      }),
+    ).rejects.toThrow('VelaUpdatePublicKey')
+
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        fetchRelease: async () => ({
+          ...fx.releaseRecord,
+          assets: fx.releaseRecord.assets.map((a) =>
+            a.name.endsWith('.tar.gz')
+              ? { ...a, digest: `sha256:${'0'.repeat(64)}` }
+              : a,
+          ),
+        }),
+      }),
+    ).rejects.toThrow('disagrees with signed manifest')
+
+    await writeFile(
+      join(fx.fixtureDir, `Vela-${version}-macos-arm64.tar.gz`),
+      'tampered-local-bytes',
+    )
+    await expect(
+      verifyPublishedRelease({
+        ...baseOpts,
+        localDir: fx.fixtureDir,
+      }),
+    ).rejects.toThrow('Local artifact')
+
+    expect(
+      parseVerifyPublishedArgs([
+        'desktop-v0.17.2',
+        '--local-dir',
+        '/tmp/assets',
+        '--skip-installed-key',
+        '--dispatch-website',
+      ]),
+    ).toEqual({
+      tag: 'desktop-v0.17.2',
+      localDir: '/tmp/assets',
+      skipInstalledKey: true,
+      dispatchWebsite: true,
+    })
+    expect(() => parseVerifyPublishedArgs(['v0.17.2'])).toThrow(
+      'Invalid Desktop release tag',
+    )
+    expect(() =>
+      parseVerifyPublishedArgs(['desktop-v0.17.2', '--unknown']),
+    ).toThrow('Unknown option')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 15_000)
 
 test('release-desktop.yml skips redundant desktop:check, gates only github-release on desktop-release env, polls uploaded assets, and verifies macOS archives before signing', async () => {
   const workflow = parse(
@@ -611,6 +998,15 @@ test('release-desktop.yml skips redundant desktop:check, gates only github-relea
   )
   expect(verifyIdx).toBeGreaterThan(0)
   expect(signIdx).toBeGreaterThan(verifyIdx)
+  expect(workflow.on.workflow_dispatch.inputs.include_dmg.default).toBe(true)
+  const websiteStep = publishSteps.find((s) =>
+    s.run?.includes('vela-website/dispatches'),
+  )
+  expect(websiteStep?.run).toContain('event_type=vela-released')
+  expect(websiteStep?.run).toContain('client_payload[component]=desktop')
+  expect(
+    (websiteStep as { 'continue-on-error'?: boolean })?.['continue-on-error'],
+  ).toBe(true)
 })
 
 test('missing macOS production inputs stop packaging before any keychain command', () => {
@@ -636,4 +1032,4 @@ test('missing macOS production inputs stop packaging before any keychain command
     expect(result.exitCode).not.toBe(0)
     expect(result.stderr.toString()).toContain(name)
   }
-})
+}, 15_000)
