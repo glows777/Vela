@@ -32,9 +32,9 @@ import {
 import { MemoryNoteEditor } from './memory-note-editor.tsx'
 import { styles } from './memory-page-styles.ts'
 import {
-  projectsV2MemoryBackend,
-  useProjectsV2MemoryTargets,
-} from './projects-v2-memory-backend.ts'
+  projectsMemoryBackend,
+  useProjectsMemoryTargets,
+} from './projects-memory-backend.ts'
 import { useMemoryNoteEditor } from './use-memory-note-editor.tsx'
 
 const CATEGORY_IDS: readonly MemoryCategoryFilter[] = [
@@ -66,8 +66,8 @@ export function MemoryPage({
   navigationGuard?: RefObject<((proceed: () => void) => void) | undefined>
 }) {
   const { t } = useI18n()
-  const projects = useProjectsV2MemoryTargets()
-  const backend = projectsV2MemoryBackend
+  const projects = useProjectsMemoryTargets()
+  const backend = projectsMemoryBackend
   const [scope, setScope] = useState<MemoryScopeFilter>(
     () => requestedScope?.scope ?? 'all',
   )
@@ -121,7 +121,7 @@ export function MemoryPage({
           Promise.allSettled(targets.map((id) => backend.lintNotes(id))),
         ])
         if (!isCurrentLoad()) return
-        const globalShort = t('projects.v2.memory.accountShort')
+        const globalShort = t('projects.memory.accountShort')
         const combinedNotes = collectSettledMemoryScopes(
           targets.map((id, idx) => ({
             scopeLabel: formatMemoryScopeLabel(id, projects, globalShort),
@@ -245,8 +245,8 @@ export function MemoryPage({
     [t],
   )
 
-  const globalShort = t('projects.v2.memory.accountShort')
-  const globalAllLabel = t('projects.v2.memory.scopeAccount')
+  const globalShort = t('projects.memory.accountShort')
+  const globalAllLabel = t('projects.memory.scopeAccount')
 
   const scopeOptions = useMemo(
     () => [
@@ -287,7 +287,7 @@ export function MemoryPage({
   return (
     <div
       className={styles.page}
-      data-memory-page-v2="true"
+      data-memory-page="true"
       data-update-blocked={dirty || saving || undefined}
     >
       <div className={styles.column}>

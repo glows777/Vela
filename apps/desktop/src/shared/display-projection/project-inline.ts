@@ -1,5 +1,5 @@
 /**
- * Pure Projects v2 inline token and structured card parser (`[[thread:<id>]]`,
+ * Pure Projects inline token and structured card parser (`[[thread:<id>]]`,
  * `propose_threads_card`, and `p2p_approval_card`) shared across Desktop E1/E2
  * and iOS 26 F4 so no client ever writes duplicate regex parsers.
  *

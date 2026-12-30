@@ -29,7 +29,7 @@ import {
   stopProjectsStore,
 } from '../../src/renderer/projects/projects-store.ts'
 import { ProposeThreadsCard } from '../../src/renderer/projects/propose-threads-card.tsx'
-import { SidebarProjectsV2 } from '../../src/renderer/projects/sidebar-projects.tsx'
+import { SidebarProjects } from '../../src/renderer/projects/sidebar-projects.tsx'
 import { ThreadDrilldown } from '../../src/renderer/projects/thread-drilldown.tsx'
 import { projectMarkdownDisplaySegments } from '../../src/shared/display-projection/projector.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
@@ -670,7 +670,7 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     expect(startedProposalHtml).toContain('All threads started in Working')
   })
 
-  test('SidebarProjectsV2 renders strictly 1 row per project with waiting badge, working dot, or blank', async () => {
+  test('SidebarProjects renders strictly 1 row per project with waiting badge, working dot, or blank', async () => {
     const pWait = makeProject({ slug: 'p-wait', name: 'Alpha' })
     const pWork = makeProject({ slug: 'p-work', name: 'Beta' })
     const pIdle = makeProject({ slug: 'p-idle', name: 'Gamma' })
@@ -718,17 +718,17 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     delete (globalThis as { window?: unknown }).window
 
     const html = renderToStaticMarkup(
-      createElement(SidebarProjectsV2, {
-        current: 'project-v2:p-wait',
+      createElement(SidebarProjects, {
+        current: 'project:p-wait',
         showJumpBadges: false,
         onSelectProject: () => {},
         onNewProject: () => {},
       }),
     )
 
-    expect(html).toContain('data-sidebar-project-v2="p-wait"')
-    expect(html).toContain('data-sidebar-project-v2="p-work"')
-    expect(html).toContain('data-sidebar-project-v2="p-idle"')
+    expect(html).toContain('data-sidebar-project="p-wait"')
+    expect(html).toContain('data-sidebar-project="p-work"')
+    expect(html).toContain('data-sidebar-project="p-idle"')
     expect(html).toContain('data-project-waiting-badge="1"')
     expect(html).toContain('data-project-working-dot="true"')
     // Child threads NEVER flattened into left sidebar

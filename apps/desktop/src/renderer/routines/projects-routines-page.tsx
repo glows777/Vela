@@ -1,7 +1,7 @@
 /**
  * Single-core Global `Routines` page wired directly to `ProjectRuntime`
  * (`window.vela.projects.routines`), aggregating Cron & GitHub Webhook routines
- * across all Projects v2 with `(no output)` quiet status, `Run now`, toggle,
+ * across all Projects with `(no output)` quiet status, `Run now`, toggle,
  * edit/delete, and `+ New routine`.
  */
 
@@ -38,10 +38,10 @@ type RoutineGroup = {
   error?: string
 }
 
-export function ProjectsV2RoutinesPage({
-  onOpenProjectV2,
+export function ProjectsRoutinesPage({
+  onOpenProject,
 }: {
-  onOpenProjectV2?: (slug: string) => void
+  onOpenProject?: (slug: string) => void
 }) {
   const { locale, t } = useI18n()
   const projects = useProjectsSelector((snap) => snap.projects, shallowEqual)
@@ -156,17 +156,17 @@ export function ProjectsV2RoutinesPage({
   const meta =
     projects.length === 0
       ? t('projects.routines.heroMetaNoProjects')
-      : t('projects.v2.routines.globalMeta')
+      : t('projects.routines.globalMeta')
 
   return (
-    <div className={styles.page} data-routines-page-v2="true">
+    <div className={styles.page} data-routines-page="true">
       <div className={styles.column}>
         <PageHero art={yawnUrl} crop={YAWN_CROP} title={title} meta={meta}>
           <Button
             type="button"
             variant="primary"
             disabled={projects.length === 0}
-            data-routines-v2-new="true"
+            data-routines-new="true"
             onClick={() => {
               setEditing(null)
               setDialogOpen(true)
@@ -196,14 +196,14 @@ export function ProjectsV2RoutinesPage({
               key={projectKey}
               className={styles.group}
               aria-label={groupTitle}
-              data-routines-v2-group={projectKey}
+              data-routines-group={projectKey}
             >
               <h2 className={styles.groupHead}>
-                {onOpenProjectV2 ? (
+                {onOpenProject ? (
                   <button
                     type="button"
                     className="p-0 border-0 bg-transparent text-inherit font-inherit cursor-default hover:underline"
-                    onClick={() => onOpenProjectV2(projectKey)}
+                    onClick={() => onOpenProject(projectKey)}
                   >
                     {groupTitle}
                   </button>

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import VelaProtocol
 
-@Suite("Projects v2 Bridge Protocol & Generated Swift Codable Parity (Slice F2)")
+@Suite("Projects Bridge Protocol & Generated Swift Codable Parity (Slice F2)")
 struct ProjectsProtocolTests {
     @Test("ProjectsRpcMethod covers all 33 mobile-safe methods and excludes local-electron-only deleteProject")
     func rpcMethodExposureMatrix() {
@@ -58,7 +58,7 @@ struct ProjectsProtocolTests {
             "id": "proj_a1b2c3",
             "slug": "vela-ios",
             "name": "Vela iOS 26",
-            "goal": "Native Projects v2 client",
+            "goal": "Native Projects client",
             "repos": [
               {
                 "id": "repo-main",
@@ -110,7 +110,7 @@ struct ProjectsProtocolTests {
               "sessionLabel": "codex:id:sess-99",
               "repoId": "repo-remote",
               "worktreePath": "/srv/worktrees/f2",
-              "branch": "projects-v2/f2",
+              "branch": "projects/f2",
               "baseRef": "main",
               "status": "waiting_human",
               "pinned": true,
@@ -132,7 +132,7 @@ struct ProjectsProtocolTests {
                   "prompt": "Build native Liquid Glass Projects screen",
                   "repoId": "repo-main",
                   "machine": null,
-                  "branchName": "projects-v2/f4",
+                  "branchName": "projects/f4",
                   "baseRef": "main",
                   "engine": { "engine": "claude", "effort": "high" },
                   "status": "pending"

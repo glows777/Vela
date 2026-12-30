@@ -1,5 +1,5 @@
 /**
- * Shared create/edit Routine dialog for Vela Projects v2 (`Cron` or `GitHub Webhook`),
+ * Shared create/edit Routine dialog for Vela Projects (`Cron` or `GitHub Webhook`),
  * reused by both `Overview › Routines` and Global `Routines`.
  */
 
@@ -40,10 +40,10 @@ const ENGINES: readonly ProjectEngineId[] = [
 ]
 
 const CRON_PRESETS = [
-  { key: 'projects.v2.routines.cronPresetDaily', expr: '0 9 * * *' },
-  { key: 'projects.v2.routines.cronPresetWeekdays', expr: '0 9 * * 1-5' },
-  { key: 'projects.v2.routines.cronPresetHourly', expr: '0 * * * *' },
-  { key: 'projects.v2.routines.cronPresetWeekly', expr: '0 22 * * 0' },
+  { key: 'projects.routines.cronPresetDaily', expr: '0 9 * * *' },
+  { key: 'projects.routines.cronPresetWeekdays', expr: '0 9 * * 1-5' },
+  { key: 'projects.routines.cronPresetHourly', expr: '0 * * * *' },
+  { key: 'projects.routines.cronPresetWeekly', expr: '0 22 * * 0' },
 ] as const
 
 export function resolveSubmittedRoutineEngine(
@@ -264,10 +264,10 @@ export function ProjectRoutineDialog({
       <DialogContent
         title={
           editing
-            ? t('projects.v2.routines.editTitle')
-            : t('projects.v2.routines.newTitle')
+            ? t('projects.routines.editTitle')
+            : t('projects.routines.newTitle')
         }
-        description={t('projects.v2.routines.dialogDesc')}
+        description={t('projects.routines.dialogDesc')}
         className="w-[min(520px,calc(100vw-32px))]"
       >
         <form
@@ -284,12 +284,12 @@ export function ProjectRoutineDialog({
           projects &&
           projects.length > 0 ? (
             <Field
-              label={t('projects.v2.routines.projectLabel')}
-              htmlFor="proj-v2-routine-project"
+              label={t('projects.routines.projectLabel')}
+              htmlFor="proj-routine-project"
             >
               <Select
-                id="proj-v2-routine-project"
-                label={t('projects.v2.routines.projectLabel')}
+                id="proj-routine-project"
+                label={t('projects.routines.projectLabel')}
                 value={selectedSlug}
                 options={projects.map((p) => {
                   const hostLabel = remoteHostDisplayLabel(p.hostId, p.hostName)
@@ -304,31 +304,31 @@ export function ProjectRoutineDialog({
           ) : null}
 
           <Field
-            label={t('projects.v2.routines.nameLabel')}
-            htmlFor="proj-v2-routine-name"
+            label={t('projects.routines.nameLabel')}
+            htmlFor="proj-routine-name"
           >
             <Input
-              id="proj-v2-routine-name"
+              id="proj-routine-name"
               value={name}
               autoFocus
-              placeholder={t('projects.v2.routines.namePlaceholder')}
+              placeholder={t('projects.routines.namePlaceholder')}
               onChange={(e) => setName(e.target.value)}
             />
           </Field>
 
           <div className="flex flex-col gap-1.5">
             <span className="text-[12.5px] font-medium text-ink">
-              {t('projects.v2.routines.triggerLabel')}
+              {t('projects.routines.triggerLabel')}
             </span>
             <MacSegmented
-              label={t('projects.v2.routines.triggerLabel')}
+              label={t('projects.routines.triggerLabel')}
               value={triggerKind}
               fullWidth
               options={[
-                { value: 'cron', label: t('projects.v2.routines.triggerCron') },
+                { value: 'cron', label: t('projects.routines.triggerCron') },
                 {
                   value: 'webhook',
-                  label: t('projects.v2.routines.triggerWebhook'),
+                  label: t('projects.routines.triggerWebhook'),
                 },
               ]}
               onChange={(next) => setTriggerKind(next as 'cron' | 'webhook')}
@@ -338,14 +338,14 @@ export function ProjectRoutineDialog({
           {triggerKind === 'cron' ? (
             <>
               <Field
-                label={t('projects.v2.routines.cronExprLabel')}
-                htmlFor="proj-v2-routine-cron"
+                label={t('projects.routines.cronExprLabel')}
+                htmlFor="proj-routine-cron"
               >
                 <Input
-                  id="proj-v2-routine-cron"
+                  id="proj-routine-cron"
                   className="font-mono text-[12.5px]"
                   value={cronExpr}
-                  placeholder={t('projects.v2.routines.cronExprPlaceholder')}
+                  placeholder={t('projects.routines.cronExprPlaceholder')}
                   spellCheck={false}
                   onChange={(e) => setCronExpr(e.target.value)}
                 />
@@ -363,14 +363,14 @@ export function ProjectRoutineDialog({
                 ))}
               </div>
               <Field
-                label={t('projects.v2.routines.cronTzLabel')}
-                htmlFor="proj-v2-routine-tz"
+                label={t('projects.routines.cronTzLabel')}
+                htmlFor="proj-routine-tz"
               >
                 <Input
-                  id="proj-v2-routine-tz"
+                  id="proj-routine-tz"
                   className="font-mono text-[12.5px]"
                   value={cronTz}
-                  placeholder={t('projects.v2.routines.cronTzPlaceholder')}
+                  placeholder={t('projects.routines.cronTzPlaceholder')}
                   spellCheck={false}
                   onChange={(e) => setCronTz(e.target.value)}
                 />
@@ -379,46 +379,42 @@ export function ProjectRoutineDialog({
           ) : (
             <>
               <Field
-                label={t('projects.v2.routines.webhookEventLabel')}
-                htmlFor="proj-v2-routine-wh-event"
+                label={t('projects.routines.webhookEventLabel')}
+                htmlFor="proj-routine-wh-event"
               >
                 <Input
-                  id="proj-v2-routine-wh-event"
+                  id="proj-routine-wh-event"
                   className="font-mono text-[12.5px]"
                   value={webhookEvent}
-                  placeholder={t(
-                    'projects.v2.routines.webhookEventPlaceholder',
-                  )}
+                  placeholder={t('projects.routines.webhookEventPlaceholder')}
                   spellCheck={false}
                   onChange={(e) => setWebhookEvent(e.target.value)}
                 />
               </Field>
               <div className="grid grid-cols-2 gap-2.5">
                 <Field
-                  label={t('projects.v2.routines.webhookRepoLabel')}
-                  htmlFor="proj-v2-routine-wh-repo"
+                  label={t('projects.routines.webhookRepoLabel')}
+                  htmlFor="proj-routine-wh-repo"
                 >
                   <Input
-                    id="proj-v2-routine-wh-repo"
+                    id="proj-routine-wh-repo"
                     className="font-mono text-[12px]"
                     value={webhookRepo}
-                    placeholder={t(
-                      'projects.v2.routines.webhookRepoPlaceholder',
-                    )}
+                    placeholder={t('projects.routines.webhookRepoPlaceholder')}
                     spellCheck={false}
                     onChange={(e) => setWebhookRepo(e.target.value)}
                   />
                 </Field>
                 <Field
-                  label={t('projects.v2.routines.webhookFilterLabel')}
-                  htmlFor="proj-v2-routine-wh-filter"
+                  label={t('projects.routines.webhookFilterLabel')}
+                  htmlFor="proj-routine-wh-filter"
                 >
                   <Input
-                    id="proj-v2-routine-wh-filter"
+                    id="proj-routine-wh-filter"
                     className="font-mono text-[12px]"
                     value={webhookFilter}
                     placeholder={t(
-                      'projects.v2.routines.webhookFilterPlaceholder',
+                      'projects.routines.webhookFilterPlaceholder',
                     )}
                     spellCheck={false}
                     onChange={(e) => setWebhookFilter(e.target.value)}
@@ -429,15 +425,15 @@ export function ProjectRoutineDialog({
           )}
 
           <Field
-            label={t('projects.v2.routines.promptLabel')}
-            htmlFor="proj-v2-routine-prompt"
-            note={t('projects.v2.routines.promptHint')}
+            label={t('projects.routines.promptLabel')}
+            htmlFor="proj-routine-prompt"
+            note={t('projects.routines.promptHint')}
           >
             <textarea
-              id="proj-v2-routine-prompt"
+              id="proj-routine-prompt"
               rows={3}
               className="w-full px-3 py-2 rounded-[9px] border border-paper-edge bg-canvas text-ink text-[13px] leading-[1.5] outline-none focus:border-border-strong"
-              placeholder={t('projects.v2.routines.promptPlaceholder')}
+              placeholder={t('projects.routines.promptPlaceholder')}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />
@@ -448,23 +444,23 @@ export function ProjectRoutineDialog({
             data-routine-target-section="true"
           >
             <span className="text-[12.5px] font-medium text-ink">
-              {t('projects.v2.routines.targetLabel')}
+              {t('projects.routines.targetLabel')}
             </span>
             <MacSegmented
-              label={t('projects.v2.routines.targetLabel')}
+              label={t('projects.routines.targetLabel')}
               value={effectiveTarget}
               fullWidth
               options={[
                 {
                   value: 'main',
-                  label: t('projects.v2.routines.targetMain'),
+                  label: t('projects.routines.targetMain'),
                 },
                 {
                   value: 'thread',
-                  label: t('projects.v2.routines.targetThread'),
+                  label: t('projects.routines.targetThread'),
                   disabled: !hasRepos,
                   title: !hasRepos
-                    ? t('projects.v2.routines.targetThreadRequiresRepo')
+                    ? t('projects.routines.targetThreadRequiresRepo')
                     : undefined,
                 },
               ]}
@@ -478,7 +474,7 @@ export function ProjectRoutineDialog({
                 className="m-0 text-[11.5px] text-subtle"
                 data-routine-thread-requires-repo="true"
               >
-                {t('projects.v2.routines.targetThreadRequiresRepo')}
+                {t('projects.routines.targetThreadRequiresRepo')}
               </p>
             ) : null}
           </div>
@@ -486,12 +482,12 @@ export function ProjectRoutineDialog({
           <div className="flex items-center justify-between gap-3">
             <div className="flex-1 min-w-0">
               <Select
-                label={t('projects.v2.routines.engineLabel')}
+                label={t('projects.routines.engineLabel')}
                 value={engine}
                 options={[
                   {
                     value: '__default__',
-                    label: t('projects.v2.routines.engineDefault'),
+                    label: t('projects.routines.engineDefault'),
                   },
                   ...ENGINES.map((id) => ({
                     value: id,
@@ -503,7 +499,7 @@ export function ProjectRoutineDialog({
             </div>
             <div className="inline-flex items-center gap-2 text-[12.5px] text-ink select-none">
               <label htmlFor="routine-enabled-switch">
-                {t('projects.v2.routines.enabledLabel')}
+                {t('projects.routines.enabledLabel')}
               </label>
               <Switch
                 id="routine-enabled-switch"
@@ -517,7 +513,7 @@ export function ProjectRoutineDialog({
             error={action.error}
             pending={action.pending}
             submitDisabled={!canSubmit}
-            submitLabel={t('projects.v2.routines.saveButton')}
+            submitLabel={t('projects.routines.saveButton')}
             submitDataAttr={{ 'data-project-routine-submit': 'true' }}
           />
         </form>

@@ -62,7 +62,7 @@ async function surfaces(run: LiveRun) {
   assert.equal(typeof modelsState.files.config, 'string')
   report.modelsConfigDirect = { configPath: modelsState.files.config }
 
-  // Verify Projects v2 creation, Library file browser, and 3-tab Project Settings.
+  // Verify Projects creation, Library file browser, and 3-tab Project Settings.
   const created = await page.evaluate(
     async (path) =>
       window.vela.projects.createProject({
@@ -96,7 +96,7 @@ async function surfaces(run: LiveRun) {
   }
   await page.getByRole('tab', { name: 'Library', exact: true }).click()
   await page.getByText('spec.md', { exact: true }).waitFor()
-  await snapshot('project-v2')
+  await snapshot('project')
 
   await page.getByRole('button', { name: /Project settings/i }).click()
   const settingsDialog = page.getByRole('dialog')
@@ -109,7 +109,7 @@ async function surfaces(run: LiveRun) {
   }
   await page.keyboard.press('Escape')
   await settingsDialog.waitFor({ state: 'hidden' })
-  report.projectV2 = { slug: created.slug, libraryFile: 'spec.md' }
+  report.project = { slug: created.slug, libraryFile: 'spec.md' }
 
   // Verify top-level Memory, Routines, and Settings › Models pages render cleanly.
   const sidebar = page.getByLabel('Sidebar')

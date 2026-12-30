@@ -2,9 +2,9 @@
 
 Website: [velab.si](https://velab.si) · Package: [@glows777/vela](https://www.npmjs.com/package/@glows777/vela) · Desktop: [GitHub Releases](https://github.com/glows777/Vela/releases)
 
-Vela is a self-hosted AI coworker and multi-agent workbench. Run **Vela Desktop** as a single-core workbench combining file-backed **Projects v2** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or use the headless **terminal CLI**, **TypeScript SDK**, and resident SQLite WAL **`vela daemon`** for **Lark** group chats and custom channels.
+Vela is a self-hosted AI coworker and multi-agent workbench. Run **Vela Desktop** as a single-core workbench combining file-backed **Projects** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or use the headless **terminal CLI**, **TypeScript SDK**, and resident SQLite WAL **`vela daemon`** for **Lark** group chats and custom channels.
 
-The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. On top of that foundation, `@glows777/vela` adds a resident single-writer SQLite WAL daemon (`vela daemon`, `~/.vela/vela.db`), a standard [`ChannelAdapter`](docs/channels-reference.md) interface with **Lark** WebSocket group chats built in, managed Git worktrees, TypeScript [extensions](docs/extensions.md), [MCP servers](docs/mcp.md), scoped memory, routines, and optional [Docker execution environments](docs/docker.md). Independently, the Electron **Desktop** app (`desktop-v…` releases) runs **`ProjectRuntime` + `HerdrRuntime`** directly over `herdr-core` — spawning **zero `vela daemon` child processes** on cold start — to coordinate **Projects v2** and steer `claude`, `codex`, `pi`, `agy`, and `vela` CLIs across local and remote SSH machines.
+The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. On top of that foundation, `@glows777/vela` adds a resident single-writer SQLite WAL daemon (`vela daemon`, `~/.vela/vela.db`), a standard [`ChannelAdapter`](docs/channels-reference.md) interface with **Lark** WebSocket group chats built in, managed Git worktrees, TypeScript [extensions](docs/extensions.md), [MCP servers](docs/mcp.md), scoped memory, routines, and optional [Docker execution environments](docs/docker.md). Independently, the Electron **Desktop** app (`desktop-v…` releases) runs **`ProjectRuntime` + `HerdrRuntime`** directly over `herdr-core` — spawning **zero `vela daemon` child processes** on cold start — to coordinate **Projects** and steer `claude`, `codex`, `pi`, `agy`, and `vela` CLIs across local and remote SSH machines.
 
 ## Projects & Headless Daemon
 
@@ -15,7 +15,7 @@ Vela provides two cleanly separated runtime layers depending on whether you are 
 
 ## Vela Desktop & Herdr client
 
-[Vela Desktop](docs/desktop.md) (`desktop-v…` macOS Apple Silicon `.dmg` and Linux x64 `.tar.gz` bundles on [GitHub Releases](https://github.com/glows777/Vela/releases), with signed Ed25519 updates and the bundled `vela` CLI) pairs **Projects v2** with a full **Herdr client** over `herdr-core`:
+[Vela Desktop](docs/desktop.md) (`desktop-v…` macOS Apple Silicon `.dmg` and Linux x64 `.tar.gz` bundles on [GitHub Releases](https://github.com/glows777/Vela/releases), with signed Ed25519 updates and the bundled `vela` CLI) pairs **Projects** with a full **Herdr client** over `herdr-core`:
 
 - **Multi-machine GUI for coding agents:** Connect to `herdr-core` on your local machine and remote SSH/`--via` hosts to view and steer **Claude Code** (`claude`), **Codex** (`codex`), **`pi`**, **Antigravity (`agy`)**, and local or remote **Vela CLI** (`vela`) sessions in one **Mono** workbench. Sort **Agents** by space, recent, status, or name, choose **Floating card** or **System** alerts, turn-completion rules, per-agent/space muting, and Bark/Lark webhooks in **Settings → Notifications**, manage remote machines and Mobile Bridge in **Settings → Devices & Mobile**, use Space context menus, and jump straight to `Herdr.app` with **Open in Herdr ↗**.
 - **Lossless structured streaming & 60fps reveal:** Pure JSONL incremental delivery (`50ms` local `fs.watch`, `800ms` remote working poll) for `claude`, `codex`, and `agy` — with zero PTY prose scraping — plus in-band lossless **`OSC 7599`** structured streaming for local and remote `pi` and `vela` CLI sessions, velocity-paced at 60fps with unified collapsible **Thought + Commands** blocks, automatic upward-scroll history pagination, and in-chat search (`⌘F` / `Ctrl+F`).
@@ -116,8 +116,8 @@ See [CLI](docs/cli.md) for flags, run modes, `vela sessions`, and keys.
 ## Documentation
 
 - [Quickstart](docs/quickstart.md)
-- [Vela Desktop & Herdr client](docs/desktop.md): single-core Projects v2, multi-machine Herdr client, JSONL + `OSC 7599` live streaming, local/remote Git worktrees, sandboxed Artifacts & MCP Apps, full-message streaming Intelligent UI, `Settings → Integrations`, Mobile Host Bridge, Mono/multi-theme & i18n, and shortcuts
-- [Vela for iPhone](apps/mobile/README.md): native iOS 26 Mono + Liquid Glass client for Projects v2 and Herdr over the Tailscale Mobile Host Bridge (zero `WKWebView`)
+- [Vela Desktop & Herdr client](docs/desktop.md): single-core Projects, multi-machine Herdr client, JSONL + `OSC 7599` live streaming, local/remote Git worktrees, sandboxed Artifacts & MCP Apps, full-message streaming Intelligent UI, `Settings → Integrations`, Mobile Host Bridge, Mono/multi-theme & i18n, and shortcuts
+- [Vela for iPhone](apps/mobile/README.md): native iOS 26 Mono + Liquid Glass client for Projects and Herdr over the Tailscale Mobile Host Bridge (zero `WKWebView`)
 - Using the CLI: [CLI](docs/cli.md), [settings](docs/settings.md) (including managed worktrees), [models](docs/models.md), [tools](docs/tools.md), [sessions](docs/sessions.md), [upgrading](docs/upgrading.md)
 - Automating: [JSON mode](docs/json.md), [SDK](docs/sdk.md) (`connectRuntime()`, `createRuntime()`)
 - Serving chats & background service: [channels](docs/channels.md), [Docker execution environment](docs/docker.md), [deploy `vela daemon`](docs/deploy.md) under a dedicated user with systemd

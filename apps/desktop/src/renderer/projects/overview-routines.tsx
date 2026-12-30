@@ -56,10 +56,10 @@ export function ProjectRoutineCard({
   const lastRunTime = formatShortTimestamp(routine.lastRunAt, locale)
   const lastRunText = !routine.lastRunAt
     ? routine.enabled
-      ? t('projects.v2.routines.neverRun')
-      : t('projects.v2.routines.disabled')
+      ? t('projects.routines.neverRun')
+      : t('projects.routines.disabled')
     : isNoOutput
-      ? `${lastRunTime} · ${t('projects.v2.routines.noOutput')}`
+      ? `${lastRunTime} · ${t('projects.routines.noOutput')}`
       : `${lastRunTime} · ${routine.lastRunSummary || ''}`
 
   return (
@@ -78,10 +78,10 @@ export function ProjectRoutineCard({
             type="button"
             className={projectStyles.iconBtn}
             disabled={running}
-            aria-label={t('projects.v2.routines.runNowAria', {
+            aria-label={t('projects.routines.runNowAria', {
               name: routine.name,
             })}
-            title={t('projects.v2.routines.runNow')}
+            title={t('projects.routines.runNow')}
             data-routine-run={routine.id}
             onClick={onRunNow}
           >
@@ -94,7 +94,7 @@ export function ProjectRoutineCard({
           <button
             type="button"
             className={projectStyles.iconBtn}
-            aria-label={t('projects.v2.routines.editAria', {
+            aria-label={t('projects.routines.editAria', {
               name: routine.name,
             })}
             title={t('common.action.edit')}
@@ -106,7 +106,7 @@ export function ProjectRoutineCard({
           <button
             type="button"
             className={projectStyles.iconBtn}
-            aria-label={t('projects.v2.routines.deleteAria', {
+            aria-label={t('projects.routines.deleteAria', {
               name: routine.name,
             })}
             title={t('common.action.delete')}
@@ -118,7 +118,7 @@ export function ProjectRoutineCard({
           <Switch
             checked={routine.enabled}
             onCheckedChange={onToggle}
-            aria-label={t('projects.v2.routines.toggleAria', {
+            aria-label={t('projects.routines.toggleAria', {
               name: routine.name,
             })}
             data-routine-toggle={routine.id}
@@ -133,8 +133,8 @@ export function ProjectRoutineCard({
             <span aria-hidden="true">·</span>
             <span data-routine-target={effectiveTarget}>
               {effectiveTarget === 'main'
-                ? t('projects.v2.routines.targetMain')
-                : t('projects.v2.routines.targetThread')}
+                ? t('projects.routines.targetMain')
+                : t('projects.routines.targetThread')}
             </span>
           </>
         ) : null}
@@ -249,7 +249,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
     >
       <div className={styles.routinesHead}>
         <span className={styles.routinesLabel}>
-          {t('projects.v2.routines.heading')}
+          {t('projects.routines.heading')}
         </span>
         <button
           type="button"
@@ -261,7 +261,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
           }}
         >
           <Plus size={12} aria-hidden="true" />
-          <span>{t('projects.v2.routines.addButton')}</span>
+          <span>{t('projects.routines.addButton')}</span>
         </button>
       </div>
 
@@ -280,7 +280,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
         </div>
       ) : routines.length === 0 ? (
         <div className="py-8 px-4 text-center text-[12.5px] text-subtle">
-          {t('projects.v2.routines.empty')}
+          {t('projects.routines.empty')}
         </div>
       ) : (
         <div className="flex flex-col gap-2">

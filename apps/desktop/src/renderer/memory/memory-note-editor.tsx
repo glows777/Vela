@@ -58,7 +58,7 @@ export function MemoryNoteEditor({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isMac, canSave, saving, onSave])
 
-  const globalShort = t('projects.v2.memory.accountShort')
+  const globalShort = t('projects.memory.accountShort')
   const typeLabel =
     noteTypeOptions.find((item) => item.value === draft.type)?.label ??
     draft.type

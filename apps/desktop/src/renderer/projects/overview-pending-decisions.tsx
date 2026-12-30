@@ -144,7 +144,7 @@ export function OverviewPendingDecisions({
                       aria-hidden="true"
                     />
                     <span className="font-semibold text-ink truncate">
-                      {proposal.summary || t('projects.v2.proposal.heading')}
+                      {proposal.summary || t('projects.proposal.heading')}
                     </span>
                   </span>
                   <span className={styles.decisionBadge}>
@@ -184,7 +184,7 @@ export function OverviewPendingDecisions({
                             )
                           }
                         >
-                          {t('projects.v2.proposal.start')}
+                          {t('projects.proposal.start')}
                         </button>
                       ) : null}
                     </div>
@@ -230,7 +230,7 @@ export function OverviewPendingDecisions({
                           )
                         }
                       >
-                        {t('projects.v2.proposal.startBatch', {
+                        {t('projects.proposal.startBatch', {
                           count: pendingItems.length,
                         })}
                       </button>
@@ -283,7 +283,7 @@ export function OverviewPendingDecisions({
                         )
                       }
                     >
-                      {t('projects.v2.p2p.allowOnce')}
+                      {t('projects.p2p.allowOnce')}
                     </button>
                     <button
                       type="button"
@@ -296,7 +296,7 @@ export function OverviewPendingDecisions({
                         )
                       }
                     >
-                      {t('projects.v2.p2p.alwaysAllow')}
+                      {t('projects.p2p.alwaysAllow')}
                     </button>
                     <button
                       type="button"
@@ -309,7 +309,7 @@ export function OverviewPendingDecisions({
                         )
                       }
                     >
-                      {t('projects.v2.p2p.deny')}
+                      {t('projects.p2p.deny')}
                     </button>
                   </div>
                 ) : null}

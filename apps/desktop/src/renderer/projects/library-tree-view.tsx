@@ -105,8 +105,8 @@ export function NewLibraryFolderDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title={t('projects.v2.library.newFolderTitle')}
-        description={t('projects.v2.library.newFolderDesc')}
+        title={t('projects.library.newFolderTitle')}
+        description={t('projects.library.newFolderDesc')}
       >
         <form
           className="flex flex-col gap-3.5"
@@ -116,14 +116,14 @@ export function NewLibraryFolderDialog({
           }}
         >
           <Field
-            label={t('projects.v2.library.newFolderLabel')}
+            label={t('projects.library.newFolderLabel')}
             htmlFor="lib-new-folder-name"
           >
             <Input
               id="lib-new-folder-name"
               value={name}
               autoFocus
-              placeholder={t('projects.v2.library.newFolderPlaceholder')}
+              placeholder={t('projects.library.newFolderPlaceholder')}
               onChange={(e) => setName(e.target.value)}
             />
           </Field>
@@ -131,7 +131,7 @@ export function NewLibraryFolderDialog({
             error={action.error}
             pending={action.pending}
             submitDisabled={!name.trim()}
-            submitLabel={t('projects.v2.library.newFolderCreate')}
+            submitLabel={t('projects.library.newFolderCreate')}
             submitDataAttr={{ 'data-library-new-folder-submit': 'true' }}
           />
         </form>
@@ -199,9 +199,9 @@ function LibraryRowMenu({
         <span>
           {folder
             ? isOpen
-              ? t('projects.v2.library.collapseFolder')
-              : t('projects.v2.library.expandFolder')
-            : t('projects.v2.library.preview')}
+              ? t('projects.library.collapseFolder')
+              : t('projects.library.expandFolder')
+            : t('projects.library.preview')}
         </span>
       </button>
       {node.sourceThreadId ? (
@@ -215,7 +215,7 @@ function LibraryRowMenu({
             onOpenThread(node.sourceThreadId!)
           }}
         >
-          <span>{t('projects.v2.library.openSourceThread')}</span>
+          <span>{t('projects.library.openSourceThread')}</span>
         </button>
       ) : null}
       {revealPath ? (
@@ -225,7 +225,7 @@ function LibraryRowMenu({
           className={projectStyles.dropdownItem}
           onClick={() => onRevealNode(node)}
         >
-          <span>{t('projects.v2.library.revealInFinder')}</span>
+          <span>{t('projects.library.revealInFinder')}</span>
         </button>
       ) : null}
       {canRemove ? (
@@ -240,8 +240,8 @@ function LibraryRowMenu({
           >
             <span>
               {node.kind === 'linked_folder'
-                ? t('projects.v2.library.unlink')
-                : t('projects.v2.library.remove')}
+                ? t('projects.library.unlink')
+                : t('projects.library.remove')}
             </span>
           </button>
         </>
@@ -313,7 +313,7 @@ export function LibraryTreeRows({
           node.brokenReason ||
           node.linkedHostPath ||
           (srcThread
-            ? t('projects.v2.library.generatedBy', { thread: srcThread.title })
+            ? t('projects.library.generatedBy', { thread: srcThread.title })
             : node.name)
 
         return (
@@ -370,8 +370,8 @@ export function LibraryTreeRows({
                       data-library-linked-badge={node.path}
                     >
                       {node.broken
-                        ? t('projects.v2.library.brokenLinked')
-                        : t('projects.v2.library.linkedBadge')}
+                        ? t('projects.library.brokenLinked')
+                        : t('projects.library.linkedBadge')}
                     </span>
                   ) : null}
                 </span>
@@ -394,7 +394,7 @@ export function LibraryTreeRows({
                   data-library-row-menu={node.path}
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
-                  aria-label={t('projects.v2.library.rowActionsAria', {
+                  aria-label={t('projects.library.rowActionsAria', {
                     name: node.name,
                   })}
                   onClick={(event) => {
@@ -495,7 +495,7 @@ export function LibraryGridView({
               )}
               <span className={styles.libGridMeta}>
                 {folder
-                  ? t('projects.v2.library.folderItemCount', {
+                  ? t('projects.library.folderItemCount', {
                       count: node.children?.length ?? 0,
                     })
                   : formatLibraryBytes(node.sizeBytes)}
@@ -504,7 +504,7 @@ export function LibraryGridView({
             <div className={styles.libGridName}>{node.name}</div>
             <div className={styles.libGridMeta}>
               {node.kind === 'linked_folder'
-                ? t('projects.v2.library.linkedFolderLabel')
+                ? t('projects.library.linkedFolderLabel')
                 : formatShortTimestamp(node.updatedAt, locale)}
             </div>
           </button>

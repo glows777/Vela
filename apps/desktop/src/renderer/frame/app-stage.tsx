@@ -1,6 +1,6 @@
 /**
  * Primary route-stage switcher for `App`: renders the active single-core view
- * (`agent`, `archived-agent`, `project-v2`, `routines`, `memory`, `settings`,
+ * (`agent`, `archived-agent`, `project`, `routines`, `memory`, `settings`,
  * or `home`).
  */
 
@@ -57,10 +57,10 @@ export function AppStage({
   onOpenNewProject,
   onOpenNewAgent,
   onLaunchHerdrAgent,
-  onOpenProjectV2,
-  onOpenProjectV2Settings,
+  onOpenProject,
+  onOpenProjectSettings,
   onOpenRemoteHostsSettings,
-  projectV2InitialThreadRequest,
+  projectInitialThreadRequest,
   onToggleSidebar,
 }: {
   view: View
@@ -86,10 +86,10 @@ export function AppStage({
   onOpenNewProject: () => void
   onOpenNewAgent: (prefill?: NewAgentPrefill) => void
   onLaunchHerdrAgent: (payload: HomeHerdrLaunchPayload) => Promise<boolean>
-  onOpenProjectV2?: (slug: string, threadId?: string) => void
-  onOpenProjectV2Settings?: (slug: string) => void
+  onOpenProject?: (slug: string, threadId?: string) => void
+  onOpenProjectSettings?: (slug: string) => void
   onOpenRemoteHostsSettings?: () => void
-  projectV2InitialThreadRequest?: {
+  projectInitialThreadRequest?: {
     threadId: string | null
     seq: number
   } | null
@@ -137,16 +137,16 @@ export function AppStage({
     )
   }
 
-  if (view.name === 'project-v2') {
+  if (view.name === 'project') {
     return (
       <ProjectWorkspacePage
         slug={view.slug}
-        initialThreadRequest={projectV2InitialThreadRequest}
+        initialThreadRequest={projectInitialThreadRequest}
         herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
         sidebarCollapsed={sidebarCollapsed}
         isMac={isMac}
         onToggleSidebar={onToggleSidebar}
-        onOpenProjectSettings={onOpenProjectV2Settings}
+        onOpenProjectSettings={onOpenProjectSettings}
         onOpenRemoteHostsSettings={onOpenRemoteHostsSettings}
       />
     )
@@ -159,7 +159,7 @@ export function AppStage({
         {view.name === 'usage' ? (
           <UsagePage />
         ) : view.name === 'routines' ? (
-          <RoutinesPage onOpenProjectV2={onOpenProjectV2} />
+          <RoutinesPage onOpenProject={onOpenProject} />
         ) : view.name === 'memory' ? (
           <MemoryPage
             requestedScope={memoryScopeRequest}
@@ -176,7 +176,7 @@ export function AppStage({
             herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
             focusSignal={focusSignal}
             onOpenUsage={onOpenUsage}
-            onOpenProjectV2={onOpenProjectV2}
+            onOpenProject={onOpenProject}
             onOpenAgent={onOpenAgent}
             onNewProject={onOpenNewProject}
             onNewAgent={onOpenNewAgent}

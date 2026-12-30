@@ -1,6 +1,6 @@
 /**
  * Zod v4 RPC result DTOs and secret-free live `ProjectBridgeEvent` wire schemas
- * for Vela Projects v2 (`scope: 'projects'`).
+ * for Vela Projects (`scope: 'projects'`).
  * Split from `projects-wire-schemas.ts` so every protocol module stays strictly `< 550`L.
  */
 

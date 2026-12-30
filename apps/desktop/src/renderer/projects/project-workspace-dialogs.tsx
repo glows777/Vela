@@ -1,5 +1,5 @@
 /**
- * Auxiliary dialogs for Projects v2 Main & Overview actions:
+ * Auxiliary dialogs for Projects Main & Overview actions:
  * - `NewThreadDialog`: manually spawn an isolated Worktree Thread (`+` in Overview › Threads)
  * - `PreviousMainSessionsDialog`: read-only viewer for handed-off previous Main sessions
  * - `SendP2PMessageDialog`: compose a cross-project `notify` or `ask` message
@@ -29,7 +29,7 @@ import {
   useProjectDialogAsync,
 } from './project-dialog-footer.tsx'
 import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
-import { sendP2PMessageV2, spawnProjectThread } from './projects-actions.ts'
+import { sendP2PMessage, spawnProjectThread } from './projects-actions.ts'
 import { projectRecordKey } from './projects-store.ts'
 
 const ENGINES: readonly ProjectEngineId[] = [
@@ -94,8 +94,8 @@ export function NewThreadDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title={t('projects.v2.newThread.title')}
-        description={t('projects.v2.newThread.desc')}
+        title={t('projects.newThread.title')}
+        description={t('projects.newThread.desc')}
       >
         <form
           className="flex flex-col gap-3.5"
@@ -105,25 +105,25 @@ export function NewThreadDialog({
           }}
         >
           <Field
-            label={t('projects.v2.newThread.titleLabel')}
-            htmlFor="proj-v2-thread-title"
+            label={t('projects.newThread.titleLabel')}
+            htmlFor="proj-thread-title"
           >
             <Input
-              id="proj-v2-thread-title"
+              id="proj-thread-title"
               value={title}
               autoFocus
-              placeholder={t('projects.v2.newThread.titlePlaceholder')}
+              placeholder={t('projects.newThread.titlePlaceholder')}
               onChange={(e) => setTitle(e.target.value)}
             />
           </Field>
 
           <Field
-            label={t('projects.v2.newThread.engineLabel')}
-            htmlFor="proj-v2-thread-engine"
+            label={t('projects.newThread.engineLabel')}
+            htmlFor="proj-thread-engine"
           >
             <Select
-              id="proj-v2-thread-engine"
-              label={t('projects.v2.newThread.engineLabel')}
+              id="proj-thread-engine"
+              label={t('projects.newThread.engineLabel')}
               value={engine}
               options={ENGINES.map((id) => ({
                 value: id,
@@ -135,12 +135,12 @@ export function NewThreadDialog({
 
           {project.repos.length > 1 ? (
             <Field
-              label={t('projects.v2.newThread.repoLabel')}
-              htmlFor="proj-v2-thread-repo"
+              label={t('projects.newThread.repoLabel')}
+              htmlFor="proj-thread-repo"
             >
               <Select
-                id="proj-v2-thread-repo"
-                label={t('projects.v2.newThread.repoLabel')}
+                id="proj-thread-repo"
+                label={t('projects.newThread.repoLabel')}
                 value={repoId}
                 options={project.repos.map((r) => ({
                   value: r.id,
@@ -152,14 +152,14 @@ export function NewThreadDialog({
           ) : null}
 
           <Field
-            label={t('projects.v2.newThread.promptLabel')}
-            htmlFor="proj-v2-thread-prompt"
+            label={t('projects.newThread.promptLabel')}
+            htmlFor="proj-thread-prompt"
           >
             <textarea
-              id="proj-v2-thread-prompt"
+              id="proj-thread-prompt"
               rows={3}
               className="w-full px-3 py-2 rounded-[9px] border border-paper-edge bg-canvas text-ink text-[13px] leading-[1.5] outline-none focus:border-border-strong"
-              placeholder={t('projects.v2.newThread.promptPlaceholder')}
+              placeholder={t('projects.newThread.promptPlaceholder')}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />
@@ -169,7 +169,7 @@ export function NewThreadDialog({
             error={action.error}
             pending={action.pending}
             submitDisabled={!title.trim()}
-            submitLabel={t('projects.v2.newThread.startButton')}
+            submitLabel={t('projects.newThread.startButton')}
           />
         </form>
       </DialogContent>
@@ -222,13 +222,13 @@ export function PreviousMainSessionsDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title={t('projects.v2.previousMains.title')}
-        description={t('projects.v2.previousMains.desc')}
+        title={t('projects.previousMains.title')}
+        description={t('projects.previousMains.desc')}
         className="w-[min(740px,calc(100vw-32px))] max-h-[82vh]"
       >
         {ordered.length === 0 ? (
           <p className="m-0 py-6 text-center text-[13px] text-subtle">
-            {t('projects.v2.previousMains.empty')}
+            {t('projects.previousMains.empty')}
           </p>
         ) : (
           <div className="flex gap-4 min-h-[320px] max-h-[58vh]">
@@ -345,7 +345,7 @@ export function SendP2PMessageDialog({
   const submit = async () => {
     if (!targetKey || !body.trim() || action.pending) return
     const result = await action.run(async () => {
-      await sendP2PMessageV2({
+      await sendP2PMessage({
         fromProjectSlug: fromProjectKey,
         toProjectSlug: targetKey,
         mode,
@@ -359,8 +359,8 @@ export function SendP2PMessageDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title={t('projects.v2.p2pDialog.title')}
-        description={t('projects.v2.p2pDialog.desc', {
+        title={t('projects.p2pDialog.title')}
+        description={t('projects.p2pDialog.desc', {
           name: fromProject.name,
         })}
       >
@@ -372,12 +372,12 @@ export function SendP2PMessageDialog({
           }}
         >
           <Field
-            label={t('projects.v2.p2pDialog.targetLabel')}
+            label={t('projects.p2pDialog.targetLabel')}
             htmlFor="p2p-target-project"
           >
             <Select
               id="p2p-target-project"
-              label={t('projects.v2.p2pDialog.targetLabel')}
+              label={t('projects.p2pDialog.targetLabel')}
               value={targetKey}
               options={otherProjects.map((p) => ({
                 value: projectRecordKey(p),
@@ -388,26 +388,26 @@ export function SendP2PMessageDialog({
           </Field>
 
           <Field
-            label={t('projects.v2.p2pDialog.modeLabel')}
+            label={t('projects.p2pDialog.modeLabel')}
             htmlFor="p2p-message-mode"
           >
             <Select
               id="p2p-message-mode"
-              label={t('projects.v2.p2pDialog.modeLabel')}
+              label={t('projects.p2pDialog.modeLabel')}
               value={mode}
               options={[
                 {
                   value: 'notify',
-                  label: t('projects.v2.p2pDialog.modeNotify'),
+                  label: t('projects.p2pDialog.modeNotify'),
                 },
-                { value: 'ask', label: t('projects.v2.p2pDialog.modeAsk') },
+                { value: 'ask', label: t('projects.p2pDialog.modeAsk') },
               ]}
               onChange={(v) => setMode(v as 'notify' | 'ask')}
             />
           </Field>
 
           <Field
-            label={t('projects.v2.p2pDialog.bodyLabel')}
+            label={t('projects.p2pDialog.bodyLabel')}
             htmlFor="p2p-message-body"
           >
             <textarea
@@ -415,7 +415,7 @@ export function SendP2PMessageDialog({
               rows={4}
               autoFocus
               className="w-full px-3 py-2 rounded-[9px] border border-paper-edge bg-canvas text-ink text-[13px] leading-[1.5] outline-none focus:border-border-strong"
-              placeholder={t('projects.v2.p2pDialog.bodyPlaceholder')}
+              placeholder={t('projects.p2pDialog.bodyPlaceholder')}
               value={body}
               onChange={(e) => setBody(e.target.value)}
             />
@@ -425,7 +425,7 @@ export function SendP2PMessageDialog({
             error={action.error}
             pending={action.pending}
             submitDisabled={!targetKey || !body.trim()}
-            submitLabel={t('projects.v2.p2pDialog.sendButton')}
+            submitLabel={t('projects.p2pDialog.sendButton')}
           />
         </form>
       </DialogContent>

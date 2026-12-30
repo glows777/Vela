@@ -16,7 +16,7 @@ import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
-import type { E3FixtureSeed } from './projects-v2-e3-e2e-seed.ts'
+import type { E3FixtureSeed } from './projects-e3-e2e-seed.ts'
 
 export type E3Harness = {
   emitProjectEvent: (ev: ProjectsBridgeEvent) => void
@@ -42,7 +42,7 @@ declare global {
   }
 }
 
-export function installProjectsV2E3Bridge(seed: E3FixtureSeed): void {
+export function installProjectsE3Bridge(seed: E3FixtureSeed): void {
   const noopUnsub = () => () => {}
   const noopAsync = async () => {}
   const { settingsArg, nowMs, baseTerminal, dirtyInspection, prStatus } = seed

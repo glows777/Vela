@@ -2,7 +2,7 @@
  * Terminal-scoped React Context wiring `vela-ui` interactive views to direct
  * chat submission (`sendToAgent`, approved `2A`), clipboard copying, read-only
  * gating, and scope teardown across all 5 Herdr engines (`claude`, `codex`,
- * `pi`, `agy`, `vela`) and Projects v2 threads.
+ * `pi`, `agy`, `vela`) and Projects threads.
  */
 
 import {

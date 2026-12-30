@@ -1,5 +1,5 @@
 /**
- * Zod v4 wire DTO schemas for Projects v2 Memory & Library resources.
+ * Zod v4 wire DTO schemas for Projects Memory & Library resources.
  * Split from `projects-wire-schemas.ts` so every protocol module stays `< 550`L.
  */
 

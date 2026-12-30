@@ -14,11 +14,11 @@ import {
 import type { HerdrLaunchRequest } from '../herdr/use-herdr-launch.ts'
 import {
   MoveToProjectDialog,
-  NewProjectV2Dialog,
+  NewProjectDialog,
 } from '../projects/project-crud-dialogs.tsx'
 import {
-  ProjectSettingsV2Dialog,
-  type ProjectSettingsV2Tab,
+  ProjectSettingsDialog,
+  type ProjectSettingsTab,
 } from '../projects/project-settings-dialog.tsx'
 import { projectRecordKey } from '../projects/projects-store.ts'
 import { UndoBar } from '../ui/undo-bar.tsx'
@@ -34,7 +34,7 @@ export function AppDialogs({
   themePreviewOpen = false,
   onThemePreviewOpenChange,
   onCommitAppearance,
-  projectsV2,
+  projects,
   settings,
   herdrSnapshot,
   activeAgentAddress,
@@ -61,7 +61,7 @@ export function AppDialogs({
   themePreviewOpen?: boolean
   onThemePreviewOpenChange?: (open: boolean) => void
   onCommitAppearance?: (patch: Partial<ThemeAppearance>) => void
-  projectsV2: {
+  projects: {
     enabled: boolean
     projects: readonly ProjectRecord[]
     creating: boolean
@@ -71,7 +71,7 @@ export function AppDialogs({
     moveTarget: { terminal: HerdrTerminal; title: string } | null
     onCloseMoveTarget: () => void
     onAdopted: (slug: string, threadId: string) => void
-    settingsTarget: { slug: string; tab: ProjectSettingsV2Tab } | null
+    settingsTarget: { slug: string; tab: ProjectSettingsTab } | null
     onCloseSettings: () => void
     onProjectRemoved: (slug: string) => void
   }
@@ -115,27 +115,27 @@ export function AppDialogs({
           onClose={() => onThemePreviewOpenChange(false)}
         />
       ) : null}
-      <NewProjectV2Dialog
-        open={projectsV2.creating}
+      <NewProjectDialog
+        open={projects.creating}
         machines={herdrSnapshot?.machines}
-        targetHostId={projectsV2.creatingHostId}
-        onOpenChange={projectsV2.onCreatingChange}
-        onCreated={(created) => projectsV2.onCreated(projectRecordKey(created))}
+        targetHostId={projects.creatingHostId}
+        onOpenChange={projects.onCreatingChange}
+        onCreated={(created) => projects.onCreated(projectRecordKey(created))}
       />
       <MoveToProjectDialog
-        terminal={projectsV2.moveTarget?.terminal ?? null}
-        terminalTitle={projectsV2.moveTarget?.title ?? ''}
-        projects={projectsV2.projects}
-        onClose={projectsV2.onCloseMoveTarget}
-        onAdopted={projectsV2.onAdopted}
+        terminal={projects.moveTarget?.terminal ?? null}
+        terminalTitle={projects.moveTarget?.title ?? ''}
+        projects={projects.projects}
+        onClose={projects.onCloseMoveTarget}
+        onAdopted={projects.onAdopted}
       />
-      <ProjectSettingsV2Dialog
-        slug={projectsV2.settingsTarget?.slug ?? null}
-        initialTab={projectsV2.settingsTarget?.tab}
+      <ProjectSettingsDialog
+        slug={projects.settingsTarget?.slug ?? null}
+        initialTab={projects.settingsTarget?.tab}
         herdrSnapshot={herdrSnapshot}
         isMac={isMac}
-        onClose={projectsV2.onCloseSettings}
-        onProjectRemoved={projectsV2.onProjectRemoved}
+        onClose={projects.onCloseSettings}
+        onProjectRemoved={projects.onProjectRemoved}
       />
       {herdrSnapshot && onCreatingAgentChange && onLaunchAgent ? (
         <NewAgentDialog

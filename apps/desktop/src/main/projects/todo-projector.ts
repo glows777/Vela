@@ -1,5 +1,5 @@
 /**
- * Passive native Todo/Plan projector for Vela Projects v2 (ZERO custom Todo!).
+ * Passive native Todo/Plan projector for Vela Projects (ZERO custom Todo!).
  *
  * Purely inspects canonical `HerdrTranscriptState` messages / `MessageToolCall`s
  * emitted by native engine harnesses across all 5 engines:

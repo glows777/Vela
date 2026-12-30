@@ -1,5 +1,5 @@
 /**
- * Worktree inspection and GitHub PR/CI metadata hooks for Vela Projects v2
+ * Worktree inspection and GitHub PR/CI metadata hooks for Vela Projects
  * (thread PR badges + Delete project dirty/unmerged safety check).
  */
 

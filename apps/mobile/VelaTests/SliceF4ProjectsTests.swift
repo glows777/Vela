@@ -76,7 +76,7 @@ final class SliceF4ProjectsTests: XCTestCase {
             "id": "proj_\(slug)",
             "slug": slug,
             "name": name,
-            "goal": "Ship native iOS 26 Projects v2",
+            "goal": "Ship native iOS 26 Projects",
             "repos": [
                 [
                     "id": "repo-main",
@@ -117,7 +117,7 @@ final class SliceF4ProjectsTests: XCTestCase {
             "engine": engine,
             "repoId": "repo-main",
             "worktreePath": "/tmp/wt/\(id)",
-            "branch": "projects-v2/\(id)",
+            "branch": "projects/\(id)",
             "baseRef": "main",
             "status": status,
             "pinned": false,
@@ -145,7 +145,7 @@ final class SliceF4ProjectsTests: XCTestCase {
                     "title": "Wire Projects Tab",
                     "prompt": "Build single-row project list",
                     "engine": ["engine": "claude"],
-                    "branchName": "projects-v2/tab",
+                    "branchName": "projects/tab",
                     "status": "pending",
                 ],
             ],
@@ -206,7 +206,7 @@ final class SliceF4ProjectsTests: XCTestCase {
         ])
         let prStatusData = try Self.jsonData([
             "available": true,
-            "branch": "projects-v2/thr_wait",
+            "branch": "projects/thr_wait",
             "pr": [
                 "number": 1255,
                 "url": "https://github.com/glows777/Vela/pull/1255",
@@ -581,7 +581,7 @@ final class SliceF4ProjectsTests: XCTestCase {
                 "id": "proj_1",
                 "slug": "vela-ios",
                 "name": "Vela iOS",
-                "goal": "Ship Projects v2",
+                "goal": "Ship Projects",
                 "repos": [],
                 "engineDefaults": [
                     "coordinator": ["engine": "claude"],

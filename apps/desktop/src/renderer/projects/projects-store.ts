@@ -1,5 +1,5 @@
 /**
- * Multi-host client store for Vela Projects v2/v3 (`window.vela.projects`),
+ * Multi-host client store for Vela Projects (`window.vela.projects`),
  * keyed by composite `ProjectKey` (`<slug>` for local, `@<hostId>/<slug>` for
  * remote hosts). Bridges live `PROJECTS_EVENT` broadcasts, remote host
  * reconnect auto-refresh / offline read-only cache retention, per-host refresh
@@ -40,11 +40,11 @@ import {
   INITIAL_PROJECTS_STORE_STATE,
   normalizeProjectHost,
   type ProjectDetailState,
-  type ProjectsV2StoreState,
+  type ProjectsStoreState,
   pruneKeysFromState,
   reduceProjectsBridgeEvent,
   resolveEffectiveThreadStatus,
-  sortProjectsV2,
+  sortProjects,
   totalProjectsWaitingCount,
   upsertProjectRecord,
 } from './project-store-reducers.ts'
@@ -55,7 +55,7 @@ import {
   startRemoteHostsStore,
 } from './remote-hosts-store.ts'
 
-export type { ProjectDetailState, ProjectsV2StoreState }
+export type { ProjectDetailState, ProjectsStoreState }
 export {
   computeProjectThreadCounts,
   normalizeProjectHost,
@@ -63,12 +63,12 @@ export {
   projectRecordKey,
   resolveEffectiveThreadStatus,
   shallowEqual,
-  sortProjectsV2,
+  sortProjects,
   splitProjectKey,
   totalProjectsWaitingCount,
 }
 
-let state: ProjectsV2StoreState = INITIAL_PROJECTS_STORE_STATE
+let state: ProjectsStoreState = INITIAL_PROJECTS_STORE_STATE
 let started = false
 let unsubscribeEvent: (() => void) | null = null
 let unsubscribeHosts: (() => void) | null = null
@@ -111,7 +111,7 @@ function omitHostError(
 }
 
 export function updateProjectsStoreState(
-  updater: (prev: ProjectsV2StoreState) => ProjectsV2StoreState,
+  updater: (prev: ProjectsStoreState) => ProjectsStoreState,
 ): void {
   const next = updater(state)
   if (next === state) return
@@ -124,7 +124,7 @@ export function getProjectsBridge(): ProjectsBridge | undefined {
   return window.vela?.projects
 }
 
-export function hasProjectsV2Bridge(): boolean {
+export function hasProjectsBridge(): boolean {
   return Boolean(getProjectsBridge())
 }
 
@@ -160,7 +160,7 @@ export async function refreshRemoteHostProjects(
     if (getHostGeneration(hostId) !== gen || !isConfiguredRemoteHost(hostId)) {
       return []
     }
-    const hostProjects = sortProjectsV2(
+    const hostProjects = sortProjects(
       (Array.isArray(raw) ? raw : []).map((p) =>
         normalizeProjectHost(p, hostId),
       ),
@@ -181,7 +181,7 @@ export async function refreshRemoteHostProjects(
         available: true,
         ready: true,
         hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, hostId),
-        projects: sortProjectsV2([...otherProjects, ...hostProjects]),
+        projects: sortProjects([...otherProjects, ...hostProjects]),
       }
     })
 
@@ -281,7 +281,7 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   updateProjectsStoreState((prev) => ({ ...prev, loading: true, error: null }))
   try {
     const raw = await bridge.listProjects({ includeArchived: false })
-    const fetchedAll = sortProjectsV2(
+    const fetchedAll = sortProjects(
       (Array.isArray(raw) ? raw : []).map((p) => normalizeProjectHost(p)),
     )
     // Drop fetched entries for removed remote hosts OR hosts whose dedicated
@@ -322,7 +322,7 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
         ready: true,
         loading: false,
         error: null,
-        projects: sortProjectsV2([...eligibleFetched, ...preservedRemote]),
+        projects: sortProjects([...eligibleFetched, ...preservedRemote]),
       }
     })
     await Promise.all(
@@ -472,7 +472,7 @@ export function resetProjectsStoreForTest(): void {
   listeners.clear()
 }
 
-export function getProjectsStoreSnapshot(): ProjectsV2StoreState {
+export function getProjectsStoreSnapshot(): ProjectsStoreState {
   return state
 }
 
@@ -481,14 +481,14 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
-    if (listeners.size === 0 && !hasProjectsV2Bridge()) {
+    if (listeners.size === 0 && !hasProjectsBridge()) {
       stopProjectsStore()
     }
   }
 }
 
 export function useProjectsSelector<T>(
-  selector: (snap: ProjectsV2StoreState) => T,
+  selector: (snap: ProjectsStoreState) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
 ): T {
   return useCachedExternalStore(

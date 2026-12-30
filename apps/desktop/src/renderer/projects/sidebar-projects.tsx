@@ -1,5 +1,5 @@
 /**
- * Left floating sidebar `PROJECTS` v2/v3 section with multi-host aggregation:
+ * Left floating sidebar `PROJECTS` section with multi-host aggregation:
  * - Zero-noise when 0 remote hosts are configured (100% identical to single-host layout).
  * - When >= 1 remote host exists: local projects stay directly at the top under
  *   `PROJECTS`; each remote host renders a quiet collapsible sub-header row
@@ -30,8 +30,8 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
-import { DeleteProjectV2Dialog } from './project-crud-dialogs.tsx'
-import { archiveProjectV2, updateProjectV2 } from './projects-actions.ts'
+import { DeleteProjectDialog } from './project-crud-dialogs.tsx'
+import { archiveProject, updateProject } from './projects-actions.ts'
 import {
   computeProjectThreadCounts,
   projectRecordKey,
@@ -89,7 +89,7 @@ function buildFallbackHostSummary(
   }
 }
 
-export function SidebarProjectsV2({
+export function SidebarProjects({
   current,
   showJumpBadges,
   herdrTerminals,
@@ -184,7 +184,7 @@ export function SidebarProjectsV2({
       orderedProjects.slice(0, MAX_SIDEBAR_JUMP_TARGETS).map((project) => {
         const key = projectRecordKey(project)
         return {
-          key: `project-v2:${key}`,
+          key: `project:${key}`,
           activate: () => onSelectProject(key),
         }
       }),
@@ -228,13 +228,13 @@ export function SidebarProjectsV2({
       {
         id: 'pin',
         label: project.pinned
-          ? t('projects.v2.sidebar.unpin')
-          : t('projects.v2.sidebar.pin'),
+          ? t('projects.sidebar.unpin')
+          : t('projects.sidebar.pin'),
         enabled: hostConnected,
       },
       {
         id: 'rename',
-        label: t('projects.v2.sidebar.rename'),
+        label: t('projects.sidebar.rename'),
         enabled: hostConnected,
       },
       ...(onOpenProjectSettings
@@ -243,12 +243,12 @@ export function SidebarProjectsV2({
       { type: 'separator' },
       {
         id: 'archive',
-        label: t('projects.v2.sidebar.archive'),
+        label: t('projects.sidebar.archive'),
         enabled: hostConnected,
       },
       // `deleteProject` is strictly `local-electron-only` per Bridge ACL.
       ...(!isRemote
-        ? [{ id: 'delete', label: t('projects.v2.sidebar.delete') }]
+        ? [{ id: 'delete', label: t('projects.sidebar.delete') }]
         : []),
     ])
     if (!action) return
@@ -256,13 +256,13 @@ export function SidebarProjectsV2({
     try {
       if (action === 'open') onSelectProject(projectKey)
       else if (action === 'pin') {
-        await updateProjectV2(projectKey, { pinned: !project.pinned })
+        await updateProject(projectKey, { pinned: !project.pinned })
       } else if (action === 'rename') {
         setRenameTarget(project)
       } else if (action === 'settings') {
         onOpenProjectSettings?.(projectKey)
       } else if (action === 'archive') {
-        await archiveProjectV2(projectKey)
+        await archiveProject(projectKey)
         onProjectRemoved?.(projectKey)
       } else if (action === 'delete' && !isRemote) {
         setDeleteTarget(project)
@@ -275,7 +275,7 @@ export function SidebarProjectsV2({
   const renderProjectRow = (project: ProjectRecord) => {
     const projectKey = projectRecordKey(project)
     const counts = getProjectCounts(project)
-    const isCurrent = current === `project-v2:${projectKey}`
+    const isCurrent = current === `project:${projectKey}`
     const jumpIndex = jumpIndexByKey.get(projectKey)
     const showJump = showJumpBadges && jumpIndex !== undefined
 
@@ -284,7 +284,7 @@ export function SidebarProjectsV2({
         <button
           type="button"
           className={cn(sidebarStyles.row, sidebarStyles.rowPill)}
-          data-sidebar-project-v2={projectKey}
+          data-sidebar-project={projectKey}
           data-sidebar-jump-index={jumpIndex}
           aria-current={isCurrent ? 'page' : undefined}
           title={project.repos[0]?.path || project.name}
@@ -309,7 +309,7 @@ export function SidebarProjectsV2({
             <Pin
               size={10}
               className="relative z-[1] flex-none text-subtle opacity-70"
-              aria-label={t('projects.v2.sidebar.pinnedAria')}
+              aria-label={t('projects.sidebar.pinnedAria')}
             />
           ) : null}
           {showJump ? (
@@ -344,15 +344,15 @@ export function SidebarProjectsV2({
     if (host.status.projectsError) return host.status.projectsError
     switch (host.status.state) {
       case 'connected':
-        return t('projects.v2.remote.statusConnected')
+        return t('projects.remote.statusConnected')
       case 'connecting':
-        return t('projects.v2.remote.statusConnecting')
+        return t('projects.remote.statusConnecting')
       case 'reconnecting':
-        return t('projects.v2.remote.statusReconnecting')
+        return t('projects.remote.statusReconnecting')
       case 'auth_required':
-        return t('projects.v2.remote.statusAuthRequired')
+        return t('projects.remote.statusAuthRequired')
       default:
-        return t('projects.v2.remote.statusOffline')
+        return t('projects.remote.statusOffline')
     }
   }
 
@@ -363,7 +363,7 @@ export function SidebarProjectsV2({
     <section
       className={sidebarStyles.projects}
       aria-label={t('nav.sidebar.projects')}
-      data-sidebar-projects-v2="true"
+      data-sidebar-projects="true"
     >
       <div
         className={sidebarStyles.sectionHead}
@@ -374,7 +374,7 @@ export function SidebarProjectsV2({
           type="button"
           className={sidebarStyles.add}
           aria-label={t('nav.sidebar.newProject')}
-          data-sidebar-new-project-v2="true"
+          data-sidebar-new-project="true"
           onClick={() => onNewProject()}
         >
           <Plus size={14} aria-hidden="true" />
@@ -415,7 +415,7 @@ export function SidebarProjectsV2({
                 const hostRefreshError = slice.hostErrorsByHostId[host.id]
                 const emptyText =
                   isConnected && !host.status.projectsError && !hostRefreshError
-                    ? t('projects.v2.remote.noProjectsOnHost')
+                    ? t('projects.remote.noProjectsOnHost')
                     : statusText
 
                 return (
@@ -430,7 +430,7 @@ export function SidebarProjectsV2({
                         type="button"
                         className="flex flex-1 items-center gap-[6px] min-w-0 h-[24px] px-[2px] border-0 bg-transparent text-left cursor-default"
                         aria-expanded={!isCollapsed}
-                        aria-label={t('projects.v2.remote.toggleHostAria', {
+                        aria-label={t('projects.remote.toggleHostAria', {
                           host: host.name,
                         })}
                         title={
@@ -467,12 +467,12 @@ export function SidebarProjectsV2({
                         type="button"
                         className="grid flex-none place-items-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle opacity-0 group-hover/host:opacity-100 focus-visible:opacity-100 hover:bg-sidebar-selected hover:text-ink disabled:opacity-35 cursor-default [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]"
                         disabled={!isConnected}
-                        aria-label={t('projects.v2.remote.newProjectAria', {
+                        aria-label={t('projects.remote.newProjectAria', {
                           host: host.name,
                         })}
                         title={
                           isConnected
-                            ? t('projects.v2.remote.newProjectAria', {
+                            ? t('projects.remote.newProjectAria', {
                                 host: host.name,
                               })
                             : statusText
@@ -539,23 +539,23 @@ export function SidebarProjectsV2({
         targetKey={renameTarget ? projectRecordKey(renameTarget) : null}
         initialValue={renameTarget?.name ?? ''}
         autoSelect
-        title={t('projects.v2.rename.title')}
-        fieldLabel={t('projects.v2.rename.fieldLabel')}
+        title={t('projects.rename.title')}
+        fieldLabel={t('projects.rename.fieldLabel')}
         fieldNote=""
-        placeholder={t('projects.v2.newProject.namePlaceholder')}
+        placeholder={t('projects.newProject.namePlaceholder')}
         onOpenChange={(open) => {
           if (!open) setRenameTarget(null)
         }}
         onSave={async (nextName) => {
           if (!renameTarget) return false
-          await updateProjectV2(projectRecordKey(renameTarget), {
+          await updateProject(projectRecordKey(renameTarget), {
             name: nextName,
           })
           return undefined
         }}
       />
 
-      <DeleteProjectV2Dialog
+      <DeleteProjectDialog
         project={deleteTarget}
         threads={
           deleteTarget

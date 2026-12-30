@@ -153,7 +153,7 @@ const APPEND_SYSTEM_PROMPT_ENGINES = new Set(['claude', 'pi', 'vela'])
 
 /**
  * Applies opt-in Vela Desktop host context and/or the role-specific Vela
- * Projects v2 session pointer to a cloned launch argv for engines that support
+ * Projects session pointer to a cloned launch argv for engines that support
  * zero-disk launch-time system-prompt or developer-instruction flags.
  *
  * For local `pi`, `vela`, and `codex` launches, safely reads and merges any

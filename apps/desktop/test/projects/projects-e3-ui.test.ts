@@ -14,16 +14,16 @@ import { LibraryTreeRows } from '../../src/renderer/projects/library-tree-view.t
 import { OverviewLibraryTab } from '../../src/renderer/projects/overview-library.tsx'
 import { ProjectRoutineCard } from '../../src/renderer/projects/overview-routines.tsx'
 import { resolveSubmittedRoutineEngine } from '../../src/renderer/projects/project-routine-dialog.tsx'
-import { ProjectSettingsV2Dialog } from '../../src/renderer/projects/project-settings-dialog.tsx'
+import { ProjectSettingsDialog } from '../../src/renderer/projects/project-settings-dialog.tsx'
 import {
-  buildProjectsV2PaletteItems,
-  isProjectV2Terminal,
+  buildProjectsPaletteItems,
+  isProjectTerminal,
 } from '../../src/renderer/projects/projects-palette.ts'
 import {
   resetProjectsStoreForTest,
   startProjectsStore,
 } from '../../src/renderer/projects/projects-store.ts'
-import { resolveProjectMainSlugForTerminal } from '../../src/renderer/projects/use-app-projects-v2.tsx'
+import { resolveProjectMainSlugForTerminal } from '../../src/renderer/projects/use-app-projects.tsx'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import { createTranslator } from '../../src/shared/i18n/index.ts'
 import {
@@ -413,7 +413,7 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
     expect(html).toContain('(no output)')
   })
 
-  test('ProjectSettingsV2Dialog enforces strictly 3 borderless tabs (General, Memory, Repositories) in en + zh-Hans', async () => {
+  test('ProjectSettingsDialog enforces strictly 3 borderless tabs (General, Memory, Repositories) in en + zh-Hans', async () => {
     const project = makeProject()
     const bridge = {
       listProjects: async () => [project],
@@ -438,7 +438,7 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
     for (const locale of ['en', 'zh-Hans'] as const) {
       applyLocalePreference(locale, undefined, false)
       const html = renderToStaticMarkup(
-        createElement(ProjectSettingsV2Dialog, {
+        createElement(ProjectSettingsDialog, {
           slug: 'vela-core',
           initialTab: 'general',
           isMac: true,
@@ -446,12 +446,12 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
           onProjectRemoved: () => {},
         }),
       )
-      expect(html).toContain('data-settings-v2-tab="general"')
-      expect(html).toContain('data-settings-v2-tab="memory"')
-      expect(html).toContain('data-settings-v2-tab="repositories"')
+      expect(html).toContain('data-settings-tab="general"')
+      expect(html).toContain('data-settings-tab="memory"')
+      expect(html).toContain('data-settings-tab="repositories"')
       // Anti-regression #4: NEVER a 4th Instructions tab or Routines tab
-      expect(html).not.toContain('data-settings-v2-tab="instructions"')
-      expect(html).not.toContain('data-settings-v2-tab="routines"')
+      expect(html).not.toContain('data-settings-tab="instructions"')
+      expect(html).not.toContain('data-settings-tab="routines"')
       expect(html).toContain('data-settings-tab-panel="general"')
       // 0 active P2P grants -> no noisy grant pill section
       expect(html).not.toContain('data-settings-p2p-grants="true"')
@@ -467,18 +467,18 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
       title: 'Project Worker',
       labels: { [PROJECT_LABEL_KEY]: 'vela-core' },
     })
-    expect(isProjectV2Terminal(standalone)).toBe(false)
-    expect(isProjectV2Terminal(projectTerm)).toBe(true)
+    expect(isProjectTerminal(standalone)).toBe(false)
+    expect(isProjectTerminal(projectTerm)).toBe(true)
 
     const items = buildAppPaletteItems({
       locale: 'en',
-      projectsV2: {
+      projects: {
         enabled: true,
         projects: [project],
         activeSlug: 'vela-core',
-        openProjectV2: () => {},
-        openProjectV2Settings: () => {},
-        handoffProjectV2Main: () => {},
+        openProject: () => {},
+        openProjectSettings: () => {},
+        handoffProjectMain: () => {},
       },
       herdrSnapshot: {
         connection: 'connected',
@@ -509,16 +509,16 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
     })
 
     const ids = items.map((i) => i.id)
-    expect(ids).toContain('project-v2:vela-core')
-    expect(ids).toContain('cmd:v2-project-settings')
-    expect(ids).toContain('cmd:v2-project-memory')
-    expect(ids).toContain('cmd:v2-project-repos')
-    expect(ids).toContain('cmd:v2-handoff-main')
+    expect(ids).toContain('project:vela-core')
+    expect(ids).toContain('cmd:project-settings')
+    expect(ids).toContain('cmd:project-memory')
+    expect(ids).toContain('cmd:project-repos')
+    expect(ids).toContain('cmd:project-handoff-main')
     expect(ids).toContain('agent:standalone-1')
     expect(ids).not.toContain('agent:proj-t1')
 
     // Disabled context returns empty arrays
-    const empty = buildProjectsV2PaletteItems({ locale: 'en' })
+    const empty = buildProjectsPaletteItems({ locale: 'en' })
     expect(empty.projectItems).toEqual([])
     expect(empty.contextualCommands).toEqual([])
   })

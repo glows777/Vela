@@ -13,16 +13,16 @@ import { HerdrTopbar } from '../../src/renderer/herdr/herdr-topbar.tsx'
 import { HerdrTopbarMenu } from '../../src/renderer/herdr/herdr-topbar-menu.tsx'
 import { useHerdrConversationSource } from '../../src/renderer/herdr/use-herdr-conversation-source.ts'
 import {
-  HomeProjectsV2NeedsItems,
-  useHomeProjectsV2,
-} from '../../src/renderer/home/home-projects-v2.tsx'
+  HomeProjectsNeedsItems,
+  useHomeProjects,
+} from '../../src/renderer/home/home-projects.tsx'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { LibraryPreviewDialog } from '../../src/renderer/projects/library-preview-dialog.tsx'
 import { LibraryTreeRows } from '../../src/renderer/projects/library-tree-view.tsx'
 import { OverviewLibraryTab } from '../../src/renderer/projects/overview-library.tsx'
 import {
   MoveToProjectList,
-  NewProjectV2Form,
+  NewProjectForm,
 } from '../../src/renderer/projects/project-crud-dialogs.tsx'
 import { openAttachedOutput } from '../../src/renderer/projects/project-message-helpers.ts'
 import {
@@ -32,7 +32,7 @@ import {
 import { ProjectSettingsGeneralTab } from '../../src/renderer/projects/project-settings-general.tsx'
 import { ProjectSettingsReposTab } from '../../src/renderer/projects/project-settings-repos.tsx'
 import { ProjectWorkspacePage } from '../../src/renderer/projects/project-workspace-page.tsx'
-import { buildProjectsV2PaletteItems } from '../../src/renderer/projects/projects-palette.ts'
+import { buildProjectsPaletteItems } from '../../src/renderer/projects/projects-palette.ts'
 import {
   applyProjectsBridgeEvent,
   refreshProjectsList,
@@ -44,7 +44,7 @@ import {
   applyRemoteHostsEvent,
   resetRemoteHostsStoreForTest,
 } from '../../src/renderer/projects/remote-hosts-store.ts'
-import { SidebarProjectsV2 } from '../../src/renderer/projects/sidebar-projects.tsx'
+import { SidebarProjects } from '../../src/renderer/projects/sidebar-projects.tsx'
 import { ThreadDrilldown } from '../../src/renderer/projects/thread-drilldown.tsx'
 import { ThreadFullscreenDialog } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
 import { Dialog } from '../../src/renderer/ui/dialog.tsx'
@@ -227,7 +227,7 @@ function makeHerdrSnapshot(
   }
 }
 
-describe('SidebarProjectsV2 zero-noise 0-host vs multi-host collapsible groups', () => {
+describe('SidebarProjects zero-noise 0-host vs multi-host collapsible groups', () => {
   test('renders 0 remote host sub-headers when no remote hosts exist', () => {
     applyProjectsBridgeEvent({
       type: 'project_created',
@@ -235,15 +235,15 @@ describe('SidebarProjectsV2 zero-noise 0-host vs multi-host collapsible groups',
     })
 
     const html = renderToStaticMarkup(
-      createElement(SidebarProjectsV2, {
-        current: 'project-v2:vela-core',
+      createElement(SidebarProjects, {
+        current: 'project:vela-core',
         showJumpBadges: false,
         onSelectProject: () => {},
         onNewProject: () => {},
       }),
     )
 
-    expect(html).toContain('data-sidebar-project-v2="vela-core"')
+    expect(html).toContain('data-sidebar-project="vela-core"')
     expect(html).not.toContain('data-sidebar-remote-host=')
     expect(html).not.toContain('data-sidebar-new-remote-project=')
   })
@@ -303,8 +303,8 @@ describe('SidebarProjectsV2 zero-noise 0-host vs multi-host collapsible groups',
     })
 
     const html = renderToStaticMarkup(
-      createElement(SidebarProjectsV2, {
-        current: 'project-v2:@mbp/vela-core',
+      createElement(SidebarProjects, {
+        current: 'project:@mbp/vela-core',
         showJumpBadges: false,
         onSelectProject: () => {},
         onNewProject: () => {},
@@ -312,9 +312,9 @@ describe('SidebarProjectsV2 zero-noise 0-host vs multi-host collapsible groups',
     )
 
     // Local project appears BEFORE remote host groups.
-    const localIdx = html.indexOf('data-sidebar-project-v2="vela-core"')
+    const localIdx = html.indexOf('data-sidebar-project="vela-core"')
     const mbpHeaderIdx = html.indexOf('data-sidebar-remote-host="mbp"')
-    const remoteIdx = html.indexOf('data-sidebar-project-v2="@mbp/vela-core"')
+    const remoteIdx = html.indexOf('data-sidebar-project="@mbp/vela-core"')
     expect(localIdx).toBeGreaterThan(-1)
     expect(mbpHeaderIdx).toBeGreaterThan(localIdx)
     expect(remoteIdx).toBeGreaterThan(mbpHeaderIdx)
@@ -344,8 +344,8 @@ describe('SidebarProjectsV2 zero-noise 0-host vs multi-host collapsible groups',
     await refreshRemoteHostProjects('mbp')
     delete (globalThis as { window?: unknown }).window
     const errSidebarHtml = renderToStaticMarkup(
-      createElement(SidebarProjectsV2, {
-        current: 'project-v2:@mbp/vela-core',
+      createElement(SidebarProjects, {
+        current: 'project:@mbp/vela-core',
         showJumpBadges: false,
         onSelectProject: () => {},
         onNewProject: () => {},
@@ -438,7 +438,7 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
     )
     expect(zhStrip).toContain('需要重新认证')
     expect(zhStrip).toContain('打开设置')
-    expect(zhStrip).not.toContain('projects.v2.remote.')
+    expect(zhStrip).not.toContain('projects.remote.')
 
     // Offline ThreadDrilldown & ThreadFullscreenDialog preserve cached thread messages and disable mutating controls.
     applyLocalePreference('en', undefined, false)
@@ -553,7 +553,7 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
       'data-settings-repo-choose-folder="true"',
     )
 
-    // 3. NewProjectV2Form hides chooseFolder and displays host pill when targeting a remote host.
+    // 3. NewProjectForm hides chooseFolder and displays host pill when targeting a remote host.
     applyRemoteHostsEvent({
       type: 'hosts_updated',
       hosts: [makeHost('mbp', { name: 'MacBook Pro' })],
@@ -562,7 +562,7 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
       createElement(
         Dialog,
         { open: true },
-        createElement(NewProjectV2Form, {
+        createElement(NewProjectForm, {
           open: true,
           onOpenChange: () => {},
           onCreated: () => {},
@@ -573,7 +573,7 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
       createElement(
         Dialog,
         { open: true },
-        createElement(NewProjectV2Form, {
+        createElement(NewProjectForm, {
           open: true,
           targetHostId: 'mbp',
           onOpenChange: () => {},
@@ -877,16 +877,16 @@ describe('Cross-host Home & Command Palette aggregation', () => {
     })
 
     function HomeNeedsHarness() {
-      const data = useHomeProjectsV2(true, makeHerdrSnapshot())
+      const data = useHomeProjects(true, makeHerdrSnapshot())
       return createElement(
         'ul',
         null,
-        createElement(HomeProjectsV2NeedsItems, {
+        createElement(HomeProjectsNeedsItems, {
           waitingThreads: data.waitingThreads,
           pendingProposals: data.pendingProposals,
           pendingP2P: data.pendingP2P,
           projectNameByKey: data.projectNameByKey,
-          onOpenProjectV2: () => {},
+          onOpenProject: () => {},
         }),
       )
     }
@@ -894,12 +894,12 @@ describe('Cross-host Home & Command Palette aggregation', () => {
     const homeHtml = renderToStaticMarkup(createElement(HomeNeedsHarness))
 
     // Local + connected remote Waiting threads, pending Proposal, and pending P2P all appear.
-    expect(homeHtml).toContain('data-home-project-v2-waiting="vela-core:th-l1"')
+    expect(homeHtml).toContain('data-home-project-waiting="vela-core:th-l1"')
     expect(homeHtml).toContain(
-      'data-home-project-v2-waiting="@mbp/vela-core:th-r1"',
+      'data-home-project-waiting="@mbp/vela-core:th-r1"',
     )
     expect(homeHtml).toContain(
-      'data-home-project-v2-proposal="@mbp/vela-core:prop-r1"',
+      'data-home-project-proposal="@mbp/vela-core:prop-r1"',
     )
     expect(homeHtml).toContain('data-home-p2p-approval="p2p-r1"')
     expect(homeHtml).toContain('data-home-host-badge="mbp"')
@@ -909,23 +909,23 @@ describe('Cross-host Home & Command Palette aggregation', () => {
 
     // Command Palette indexes both same-slug local and remote projects & threads with host subtitle.
     const opened: Array<{ key: string; threadId?: string }> = []
-    const palette = buildProjectsV2PaletteItems({
+    const palette = buildProjectsPaletteItems({
       locale: 'en',
       ctx: {
         enabled: true,
         projects: [localProj, remoteProj],
         activeSlug: '@mbp/vela-core',
-        openProjectV2: (key, threadId) => opened.push({ key, threadId }),
-        openProjectV2Settings: () => {},
-        handoffProjectV2Main: () => {},
+        openProject: (key, threadId) => opened.push({ key, threadId }),
+        openProjectSettings: () => {},
+        handoffProjectMain: () => {},
       },
     })
 
     const localItem = palette.projectItems.find(
-      (item) => item.id === 'project-v2:vela-core',
+      (item) => item.id === 'project:vela-core',
     )
     const remoteItem = palette.projectItems.find(
-      (item) => item.id === 'project-v2:@mbp/vela-core',
+      (item) => item.id === 'project:@mbp/vela-core',
     )
     expect(localItem).toBeDefined()
     expect(remoteItem).toBeDefined()
@@ -933,7 +933,7 @@ describe('Cross-host Home & Command Palette aggregation', () => {
     expect(remoteItem?.keywords).toContain('mbp')
 
     const remoteThreadItem = palette.threadItems.find(
-      (item) => item.id === 'project-v2-thread:@mbp/vela-core:th-r1',
+      (item) => item.id === 'project-thread:@mbp/vela-core:th-r1',
     )
     expect(remoteThreadItem).toBeDefined()
     expect(remoteThreadItem?.detail).toContain('MacBook Pro')

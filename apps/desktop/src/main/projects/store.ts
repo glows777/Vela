@@ -1,5 +1,5 @@
 /**
- * Atomic filesystem CRUD store for Vela Projects v2 (`~/.vela/projects/<slug>/`).
+ * Atomic filesystem CRUD store for Vela Projects (`~/.vela/projects/<slug>/`).
  *
  * Zero SQLite schema changes: all state lives in human-readable private (`0600`/`0700`)
  * JSON and Markdown files mutated under cross-process lockfiles + atomic renames.

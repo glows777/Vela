@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Cross-Platform Projects v2 State Reduction, Grouping & Sorting Helpers
+// MARK: - Cross-Platform Projects State Reduction, Grouping & Sorting Helpers
 
 extension ProjectEngineId: CaseIterable, Identifiable {
     public static var allCases: [ProjectEngineId] {

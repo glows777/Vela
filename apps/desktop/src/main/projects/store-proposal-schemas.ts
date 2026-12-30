@@ -1,5 +1,5 @@
 /**
- * Strict runtime schema validators for Projects v2 `proposals.json` records.
+ * Strict runtime schema validators for Projects `proposals.json` records.
  */
 
 import type {

@@ -25,7 +25,7 @@ import { velaFadeSlide } from '../ui/motion.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { projectStyles } from './project-styles.ts'
-import { updateProjectV2 } from './projects-actions.ts'
+import { updateProject } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import {
   deleteProjectMemoryEntry,
@@ -189,7 +189,7 @@ export function ProjectSettingsMemoryTab({
   const handleToggleAccountMemory = async (enabled: boolean) => {
     setError(null)
     try {
-      await updateProjectV2(projectKey, { useAccountMemory: enabled })
+      await updateProject(projectKey, { useAccountMemory: enabled })
     } catch (cause) {
       setError(errorMessage(cause))
     }
@@ -274,19 +274,19 @@ export function ProjectSettingsMemoryTab({
                 onClick={() => onActiveFileChange(null)}
               >
                 <ArrowLeft size={14} aria-hidden="true" />
-                <span>{t('projects.v2.settings.memoryBack')}</span>
+                <span>{t('projects.settings.memoryBack')}</span>
               </button>
 
               <div>
                 <div className={styles.memDocMeta}>
                   {activeFile} ·{' '}
                   {activeFile === PROJECT_MEMORY_INDEX_FILE
-                    ? t('projects.v2.settings.memoryReadEveryThread')
+                    ? t('projects.settings.memoryReadEveryThread')
                     : formatShortTimestamp(detail?.updatedAt, locale)}
                 </div>
                 <h4 className={styles.memDocTitle}>
                   {activeFile === PROJECT_MEMORY_INDEX_FILE
-                    ? t('projects.v2.settings.memoryIndexSubtitle')
+                    ? t('projects.settings.memoryIndexSubtitle')
                     : detail?.entry?.name || activeFile}
                 </h4>
               </div>
@@ -299,7 +299,7 @@ export function ProjectSettingsMemoryTab({
               ) : activeFile === PROJECT_MEMORY_INDEX_FILE ? (
                 indexEntries.length === 0 ? (
                   <p className="m-0 py-4 text-[12.5px] text-subtle">
-                    {t('projects.v2.settings.memoryEmptyEntries')}
+                    {t('projects.settings.memoryEmptyEntries')}
                   </p>
                 ) : (
                   <div className={styles.setFlatList}>
@@ -326,10 +326,8 @@ export function ProjectSettingsMemoryTab({
                         <button
                           type="button"
                           className={projectStyles.iconBtn}
-                          aria-label={t(
-                            'projects.v2.settings.memoryDeleteEntry',
-                          )}
-                          title={t('projects.v2.settings.memoryDeleteEntry')}
+                          aria-label={t('projects.settings.memoryDeleteEntry')}
+                          title={t('projects.settings.memoryDeleteEntry')}
                           data-settings-memory-delete={item.filename}
                           onClick={() => void handleDeleteEntry(item.filename)}
                         >
@@ -360,7 +358,7 @@ export function ProjectSettingsMemoryTab({
                       data-settings-memory-delete={activeFile}
                       onClick={() => void handleDeleteEntry(activeFile, true)}
                     >
-                      {t('projects.v2.settings.memoryDeleteEntry')}
+                      {t('projects.settings.memoryDeleteEntry')}
                     </button>
                   </div>
                 </div>
@@ -372,24 +370,22 @@ export function ProjectSettingsMemoryTab({
                 <div className={styles.setFieldBlock}>
                   <div>
                     <label
-                      htmlFor="settings-v2-instructions"
+                      htmlFor="settings-instructions"
                       className={styles.setRowTitle}
                     >
-                      {t('projects.v2.settings.instructionsTitle')}
+                      {t('projects.settings.instructionsTitle')}
                     </label>
                     <div className={styles.setRowDesc}>
-                      {t('projects.v2.settings.instructionsDesc')}
+                      {t('projects.settings.instructionsDesc')}
                     </div>
                   </div>
 
                   <textarea
-                    id="settings-v2-instructions"
+                    id="settings-instructions"
                     className={cn(styles.setTextarea, styles.setTextareaMono)}
                     value={instDraft}
                     maxLength={PROJECT_INSTRUCTIONS_MAX_CHARS}
-                    placeholder={t(
-                      'projects.v2.settings.instructionsPlaceholder',
-                    )}
+                    placeholder={t('projects.settings.instructionsPlaceholder')}
                     data-settings-instructions-input="true"
                     onChange={(e) => setInstDraft(e.target.value)}
                     onKeyDown={(e) => {
@@ -418,7 +414,7 @@ export function ProjectSettingsMemoryTab({
                             data-settings-instructions-save="true"
                             onClick={() => void saveInstructions()}
                           >
-                            {t('projects.v2.settings.saveChanges', {
+                            {t('projects.settings.saveChanges', {
                               shortcut: shortcutHint,
                             })}
                           </button>
@@ -432,7 +428,7 @@ export function ProjectSettingsMemoryTab({
                             data-settings-instructions-discard="true"
                             onClick={() => setInstDraft(savedInst)}
                           >
-                            {t('projects.v2.settings.discardChanges')}
+                            {t('projects.settings.discardChanges')}
                           </button>
                         </>
                       ) : (
@@ -445,7 +441,7 @@ export function ProjectSettingsMemoryTab({
                       className={styles.setCharCount}
                       data-settings-instructions-count="true"
                     >
-                      {t('projects.v2.settings.charCount', {
+                      {t('projects.settings.charCount', {
                         count: instDraft.length.toLocaleString(),
                         max: PROJECT_INSTRUCTIONS_MAX_CHARS.toLocaleString(),
                       })}
@@ -457,25 +453,25 @@ export function ProjectSettingsMemoryTab({
               <section className={styles.setSection}>
                 <div>
                   <div className={styles.setSectionTitle}>
-                    {t('projects.v2.settings.autoMemoryTitle')}
+                    {t('projects.settings.autoMemoryTitle')}
                   </div>
                   <div className={styles.setRowDesc}>
-                    {t('projects.v2.settings.autoMemoryDesc')}
+                    {t('projects.settings.autoMemoryDesc')}
                   </div>
                 </div>
 
                 <div className={styles.setRow}>
                   <div className={styles.setRowInfo}>
                     <div className={styles.setRowTitle}>
-                      {t('projects.v2.settings.useAccountMemoryTitle')}
+                      {t('projects.settings.useAccountMemoryTitle')}
                     </div>
                     <div className={styles.setRowDesc}>
-                      {t('projects.v2.settings.useAccountMemoryDesc')}
+                      {t('projects.settings.useAccountMemoryDesc')}
                     </div>
                   </div>
                   <Switch
                     checked={project.useAccountMemory}
-                    aria-label={t('projects.v2.settings.useAccountMemoryTitle')}
+                    aria-label={t('projects.settings.useAccountMemoryTitle')}
                     data-settings-account-memory-toggle="true"
                     onCheckedChange={(checked) =>
                       void handleToggleAccountMemory(checked)
@@ -484,7 +480,7 @@ export function ProjectSettingsMemoryTab({
                 </div>
 
                 <div className={styles.memSubLabel}>
-                  {t('projects.v2.settings.memoryReadEveryThread')}
+                  {t('projects.settings.memoryReadEveryThread')}
                 </div>
                 <div className={styles.setFlatList}>
                   <button
@@ -502,7 +498,7 @@ export function ProjectSettingsMemoryTab({
                       {PROJECT_MEMORY_INDEX_FILE}
                     </span>
                     <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
-                      {t('projects.v2.memory.indexMeta', {
+                      {t('projects.memory.indexMeta', {
                         count: indexSummary?.entryCount ?? topicFiles.length,
                       })}
                     </span>
@@ -513,7 +509,7 @@ export function ProjectSettingsMemoryTab({
                 </div>
 
                 <div className={styles.memSubLabel}>
-                  {t('projects.v2.settings.memoryFilesLabel')}
+                  {t('projects.settings.memoryFilesLabel')}
                 </div>
                 <div className={styles.setFlatList}>
                   {loadingFiles && topicFiles.length === 0 ? (
@@ -522,7 +518,7 @@ export function ProjectSettingsMemoryTab({
                     </div>
                   ) : topicFiles.length === 0 ? (
                     <div className="py-2 text-[12.5px] text-subtle">
-                      {t('projects.v2.settings.memoryEmptyFiles')}
+                      {t('projects.settings.memoryEmptyFiles')}
                     </div>
                   ) : (
                     topicFiles.map((file) => (
@@ -560,8 +556,8 @@ export function ProjectSettingsMemoryTab({
           <input
             type="text"
             className={styles.memQuickInput}
-            aria-label={t('projects.v2.settings.memoryQuickAddAria')}
-            placeholder={t('projects.v2.settings.memoryQuickAddPlaceholder')}
+            aria-label={t('projects.settings.memoryQuickAddAria')}
+            placeholder={t('projects.settings.memoryQuickAddPlaceholder')}
             value={quickNote}
             disabled={addingNote}
             data-settings-memory-quick-input="true"
@@ -577,8 +573,8 @@ export function ProjectSettingsMemoryTab({
             type="button"
             className={styles.memQuickSend}
             disabled={!quickNote.trim() || addingNote}
-            aria-label={t('projects.v2.settings.memoryQuickAddSubmitAria')}
-            title={t('projects.v2.settings.memoryQuickAddSubmitAria')}
+            aria-label={t('projects.settings.memoryQuickAddSubmitAria')}
+            title={t('projects.settings.memoryQuickAddSubmitAria')}
             data-settings-memory-quick-submit="true"
             onClick={() => void handleQuickAdd()}
           >

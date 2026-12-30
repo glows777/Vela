@@ -10,20 +10,20 @@ import {
   sendProjectMessageV3,
 } from '../../src/renderer/projects/project-messages-store.ts'
 import {
-  adoptTerminalIntoProjectV2,
-  archiveProjectV2,
-  createProjectV2,
-  deleteProjectV2,
+  adoptTerminalIntoProject,
+  archiveProject,
+  createProject,
+  deleteProject,
   handoffProjectMain,
-  reopenProjectThreadV2,
-  resolveP2PApprovalV2,
-  resolveProjectThreadV2,
-  sendP2PMessageV2,
+  reopenProjectThread,
+  resolveP2PApproval,
+  resolveProjectThread,
+  sendP2PMessage,
   spawnProjectThread,
-  startProposedThreadV2,
-  steerProjectThreadV2,
-  updateProjectV2,
-  wakeProjectThreadV2,
+  startProposedThread,
+  steerProjectThread,
+  updateProject,
+  wakeProjectThread,
 } from '../../src/renderer/projects/projects-actions.ts'
 import {
   createProjectLibraryFolder,
@@ -60,7 +60,7 @@ import {
   resetRemoteHostsStoreForTest,
   startRemoteHostsStore,
 } from '../../src/renderer/projects/remote-hosts-store.ts'
-import { resolveProjectMainSlugForTerminal } from '../../src/renderer/projects/use-app-projects-v2.tsx'
+import { resolveProjectMainSlugForTerminal } from '../../src/renderer/projects/use-app-projects.tsx'
 import type { HerdrTerminal } from '../../src/shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
@@ -890,23 +890,23 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       vela: { projects: fakeBridge },
     }
 
-    await createProjectV2({ name: 'API', hostId: 'mbp' })
-    await updateProjectV2('@mbp/api', { pinned: true })
-    await archiveProjectV2('@mbp/api')
+    await createProject({ name: 'API', hostId: 'mbp' })
+    await updateProject('@mbp/api', { pinned: true })
+    await archiveProject('@mbp/api')
     await handoffProjectMain('@mbp/api')
     await spawnProjectThread('@mbp/api', { title: 'Worker' })
-    await startProposedThreadV2('@mbp/api', 'prop-1', 'item-1')
-    await resolveProjectThreadV2('@mbp/api', 'th-1')
-    await reopenProjectThreadV2('@mbp/api', 'th-1')
-    await steerProjectThreadV2('@mbp/api', 'th-1', 'continue')
-    await wakeProjectThreadV2('@mbp/api', 'th-1')
-    await sendP2PMessageV2({
+    await startProposedThread('@mbp/api', 'prop-1', 'item-1')
+    await resolveProjectThread('@mbp/api', 'th-1')
+    await reopenProjectThread('@mbp/api', 'th-1')
+    await steerProjectThread('@mbp/api', 'th-1', 'continue')
+    await wakeProjectThread('@mbp/api', 'th-1')
+    await sendP2PMessage({
       fromProjectSlug: '@mbp/api',
       toProjectSlug: '@mbp/web',
       mode: 'notify',
       body: 'sync',
     })
-    await resolveP2PApprovalV2('p2p-1', 'allow_once', '@mbp/api')
+    await resolveP2PApproval('p2p-1', 'allow_once', '@mbp/api')
     await listProjectLibraryTree('@mbp/api')
     await uploadProjectLibraryFile('@mbp/api', {
       relativePath: 'spec.md',
@@ -958,7 +958,7 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
 
     // Fail-closed local-only client guards reject remote calls BEFORE IPC.
     const countBeforeGuards = seen.length
-    await expect(deleteProjectV2('@mbp/api')).rejects.toThrow(/local host/i)
+    await expect(deleteProject('@mbp/api')).rejects.toThrow(/local host/i)
     await expect(
       linkProjectLibraryFolder('@mbp/api', '/tmp/local'),
     ).rejects.toThrow(/local projects/i)
@@ -966,19 +966,19 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       uploadProjectLibraryFile('@mbp/api', { sourcePath: '/tmp/secret.txt' }),
     ).rejects.toThrow(/inline content upload/i)
     await expect(
-      adoptTerminalIntoProjectV2({
+      adoptTerminalIntoProject({
         projectSlug: '@mbp/api',
         terminalAddress: 't-local-1',
       }),
     ).rejects.toThrow(/Cross-host terminal adoption/i)
     await expect(
-      adoptTerminalIntoProjectV2({
+      adoptTerminalIntoProject({
         projectSlug: '@mbp/api',
         terminalAddress: 'bridge:studio:t-remote-2',
       }),
     ).rejects.toThrow(/Cross-host terminal adoption/i)
     await expect(
-      sendP2PMessageV2({
+      sendP2PMessage({
         fromProjectSlug: '@mbp/api',
         toProjectSlug: 'web',
         mode: 'notify',
@@ -986,7 +986,7 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       }),
     ).rejects.toThrow(/Cross-host P2P messaging/i)
     await expect(
-      sendP2PMessageV2({
+      sendP2PMessage({
         fromProjectSlug: '@mbp/api',
         toProjectSlug: '@studio/web',
         mode: 'ask',

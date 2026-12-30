@@ -26,9 +26,9 @@ import { velaFadeSlide } from '../ui/motion.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import {
-  getProjectThreadApprovalV2,
+  getProjectThreadApproval,
   type ProjectThreadApprovalView,
-  resolveProjectThreadApprovalV2,
+  resolveProjectThreadApproval,
 } from './projects-actions.ts'
 
 function isConflictError(cause: unknown): boolean {
@@ -89,7 +89,7 @@ export function ThreadAskCard({
     setLoading(true)
     setError(null)
     try {
-      const next = await getProjectThreadApprovalV2(projectSlug, thread.id)
+      const next = await getProjectThreadApproval(projectSlug, thread.id)
       if (seqRef.current !== seq) return
       setApproval(next)
       setPendingChecks({})
@@ -122,7 +122,7 @@ export function ThreadAskCard({
       setError(null)
       setConflictNotice(null)
       try {
-        await resolveProjectThreadApprovalV2({
+        await resolveProjectThreadApproval({
           projectSlug,
           threadId: thread.id,
           expectedVersion: approval.version,
@@ -140,7 +140,7 @@ export function ThreadAskCard({
         await fetchApproval()
       } catch (cause) {
         if (isConflictError(cause)) {
-          setConflictNotice(t('projects.v2.ask.conflictRefreshed'))
+          setConflictNotice(t('projects.ask.conflictRefreshed'))
           await fetchApproval()
         } else {
           setError(errorMessage(cause))
@@ -200,18 +200,18 @@ export function ThreadAskCard({
           className={styles.askCard}
           data-project-ask-card={thread.id}
           data-ask-version={approval?.version}
-          aria-label={t('projects.v2.ask.heading')}
+          aria-label={t('projects.ask.heading')}
           {...velaFadeSlide(reduced, { y: 6, exitY: 4, withExit: true })}
         >
           <header className={styles.askHead}>
-            <span>{parsed?.title || t('projects.v2.ask.heading')}</span>
+            <span>{parsed?.title || t('projects.ask.heading')}</span>
             <div className="flex items-center gap-1.5 flex-none">
               {approval ? (
                 <span
                   className={styles.askLock}
                   data-ask-lock-version={approval.version}
                 >
-                  {t('projects.v2.ask.lockVersion', {
+                  {t('projects.ask.lockVersion', {
                     version: approval.version,
                   })}
                 </span>
@@ -331,7 +331,7 @@ export function ThreadAskCard({
                     size="sm"
                     onClick={onOpenFullSession}
                   >
-                    {t('projects.v2.thread.openFullSession')}
+                    {t('projects.thread.openFullSession')}
                   </Button>
                 </div>
               )}

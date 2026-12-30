@@ -8,7 +8,7 @@ import { buildAppPaletteItems } from '../src/renderer/frame/app-palette.ts'
 import { filterPaletteItems } from '../src/renderer/frame/command-palette-model.ts'
 import { parsePersistedView } from '../src/renderer/frame/ui-persistence.ts'
 import { applyLocalePreference, I18nProvider } from '../src/renderer/i18n.tsx'
-import { sidebarCurrentForView } from '../src/renderer/projects/use-app-projects-v2.tsx'
+import { sidebarCurrentForView } from '../src/renderer/projects/use-app-projects.tsx'
 import { UsageBreakdowns } from '../src/renderer/usage/usage-breakdowns.tsx'
 import {
   buildChartSeries,

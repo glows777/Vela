@@ -1,6 +1,6 @@
 /**
  * Pure state types, reducers, and thread status/count derivations for the
- * multi-host Projects v2/v3 renderer store (`projects-store.ts`).
+ * multi-host Projects renderer store (`projects-store.ts`).
  */
 
 import type { HerdrTerminal } from '../../shared/herdr.ts'
@@ -37,7 +37,7 @@ export type ProjectDetailState = {
   error: string | null
 }
 
-export type ProjectsV2StoreState = {
+export type ProjectsStoreState = {
   available: boolean
   ready: boolean
   loading: boolean
@@ -56,7 +56,7 @@ export type ProjectsV2StoreState = {
   recentNotification: ProjectNotificationEvent | null
 }
 
-export const INITIAL_PROJECTS_STORE_STATE: ProjectsV2StoreState = {
+export const INITIAL_PROJECTS_STORE_STATE: ProjectsStoreState = {
   available: false,
   ready: false,
   loading: false,
@@ -72,9 +72,7 @@ export const INITIAL_PROJECTS_STORE_STATE: ProjectsV2StoreState = {
   recentNotification: null,
 }
 
-export function sortProjectsV2(
-  list: readonly ProjectRecord[],
-): ProjectRecord[] {
+export function sortProjects(list: readonly ProjectRecord[]): ProjectRecord[] {
   return [...list]
     .filter((item) => !item.archived)
     .sort((a, b) => {
@@ -111,7 +109,7 @@ export function upsertProjectRecord(
   record: ProjectRecord,
 ): ProjectRecord[] {
   const targetKey = projectRecordKey(record)
-  return sortProjectsV2([
+  return sortProjects([
     ...list.filter((p) => projectRecordKey(p) !== targetKey),
     record,
   ])
@@ -174,9 +172,9 @@ function omitKeysMatching<T>(
 }
 
 export function pruneKeysFromState(
-  prev: ProjectsV2StoreState,
+  prev: ProjectsStoreState,
   predicate: (key: ProjectKey) => boolean,
-): ProjectsV2StoreState {
+): ProjectsStoreState {
   const nextProjects = prev.projects.filter(
     (p) => !predicate(projectRecordKey(p)),
   )
@@ -210,7 +208,7 @@ export function pruneKeysFromState(
 }
 
 export type BridgeEventReduction = {
-  update?: (prev: ProjectsV2StoreState) => ProjectsV2StoreState
+  update?: (prev: ProjectsStoreState) => ProjectsStoreState
   reloadKeys?: ProjectKey[]
   forwardMessageEvent?: boolean
 }
@@ -539,7 +537,7 @@ export function computeProjectThreadCounts(
 }
 
 export function totalProjectsWaitingCount(
-  snap: ProjectsV2StoreState,
+  snap: ProjectsStoreState,
   herdrTerminals?: readonly HerdrTerminal[],
 ): number {
   let total = 0

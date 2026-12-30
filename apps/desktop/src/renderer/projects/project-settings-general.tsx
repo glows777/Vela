@@ -26,7 +26,7 @@ import { useI18n } from '../i18n.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { ProjectEngineModelPicker } from './project-engine-picker.tsx'
 import { projectStyles } from './project-styles.ts'
-import { archiveProjectV2, updateProjectV2 } from './projects-actions.ts'
+import { archiveProject, updateProject } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import { revokeProjectP2PGrant } from './projects-resources-actions.ts'
 import { loadProjectDetail, projectRecordKey } from './projects-store.ts'
@@ -61,13 +61,13 @@ export function ProjectSettingsGeneralTab({
   }, [project.name, project.goal])
 
   const runUpdate = async (
-    patch: Parameters<typeof updateProjectV2>[1],
+    patch: Parameters<typeof updateProject>[1],
     reloadAfter = false,
   ) => {
     setError(null)
     setBusy(true)
     try {
-      await updateProjectV2(projectKey, patch)
+      await updateProject(projectKey, patch)
       if (reloadAfter) await loadProjectDetail(projectKey)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -114,7 +114,7 @@ export function ProjectSettingsGeneralTab({
     setBusy(true)
     setError(null)
     try {
-      await archiveProjectV2(projectKey)
+      await archiveProject(projectKey)
       onArchived(projectKey)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -136,12 +136,12 @@ export function ProjectSettingsGeneralTab({
       <section className={styles.setSection}>
         <div className={styles.setRow}>
           <div className={styles.setRowInfo}>
-            <label htmlFor="settings-v2-name" className={styles.setRowTitle}>
-              {t('projects.v2.settings.nameTitle')}
+            <label htmlFor="settings-name" className={styles.setRowTitle}>
+              {t('projects.settings.nameTitle')}
             </label>
           </div>
           <input
-            id="settings-v2-name"
+            id="settings-name"
             type="text"
             className={styles.setInput}
             value={name}
@@ -160,26 +160,26 @@ export function ProjectSettingsGeneralTab({
 
         <div className={styles.setFieldBlock}>
           <div>
-            <label htmlFor="settings-v2-goal" className={styles.setRowTitle}>
-              {t('projects.v2.settings.goalTitle')}
+            <label htmlFor="settings-goal" className={styles.setRowTitle}>
+              {t('projects.settings.goalTitle')}
             </label>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.goalDesc')}
+              {t('projects.settings.goalDesc')}
             </div>
           </div>
           <textarea
-            id="settings-v2-goal"
+            id="settings-goal"
             className={styles.setTextarea}
             value={goal}
             maxLength={PROJECT_GOAL_MAX_CHARS}
             disabled={busy}
-            placeholder={t('projects.v2.settings.goalPlaceholder')}
+            placeholder={t('projects.settings.goalPlaceholder')}
             data-settings-goal-input="true"
             onChange={(e) => setGoal(e.target.value)}
             onBlur={commitGoal}
           />
           <div className={styles.setCharCount} data-settings-goal-count="true">
-            {t('projects.v2.settings.charCount', {
+            {t('projects.settings.charCount', {
               count: goal.length.toLocaleString(),
               max: PROJECT_GOAL_MAX_CHARS.toLocaleString(),
             })}
@@ -189,16 +189,16 @@ export function ProjectSettingsGeneralTab({
 
       <section className={styles.setSection}>
         <div className={styles.setSectionTitle}>
-          {t('projects.v2.settings.modelsTitle')}
+          {t('projects.settings.modelsTitle')}
         </div>
 
         <div className={styles.setRow}>
           <div className={styles.setRowInfo}>
             <div className={styles.setRowTitle}>
-              {t('projects.v2.settings.coordinatorTitle')}
+              {t('projects.settings.coordinatorTitle')}
             </div>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.coordinatorDesc')}
+              {t('projects.settings.coordinatorDesc')}
             </div>
           </div>
           <ProjectEngineModelPicker
@@ -215,10 +215,10 @@ export function ProjectSettingsGeneralTab({
         <div className={styles.setRow}>
           <div className={styles.setRowInfo}>
             <div className={styles.setRowTitle}>
-              {t('projects.v2.settings.defaultThreadTitle')}
+              {t('projects.settings.defaultThreadTitle')}
             </div>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.defaultThreadDesc')}
+              {t('projects.settings.defaultThreadDesc')}
             </div>
           </div>
           <ProjectEngineModelPicker
@@ -235,21 +235,21 @@ export function ProjectSettingsGeneralTab({
 
       <section className={styles.setSection}>
         <div className={styles.setSectionTitle}>
-          {t('projects.v2.settings.p2pTitle')}
+          {t('projects.settings.p2pTitle')}
         </div>
         <div className={styles.setRow}>
           <div className={styles.setRowInfo}>
             <div className={styles.setRowTitle}>
-              {t('projects.v2.settings.p2pToggleTitle')}
+              {t('projects.settings.p2pToggleTitle')}
             </div>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.p2pDesc')}
+              {t('projects.settings.p2pDesc')}
             </div>
           </div>
           <Switch
             checked={project.p2pEnabled}
             disabled={busy}
-            aria-label={t('projects.v2.settings.p2pToggleTitle')}
+            aria-label={t('projects.settings.p2pToggleTitle')}
             data-settings-p2p-toggle="true"
             onCheckedChange={handleToggleP2P}
           />
@@ -278,7 +278,7 @@ export function ProjectSettingsGeneralTab({
                   <button
                     type="button"
                     className="grid place-items-center size-[18px] p-0 border-0 rounded-[5px] bg-transparent text-muted hover:bg-sidebar-hover hover:text-ink"
-                    aria-label={t('projects.v2.settings.p2pRevokeAria', {
+                    aria-label={t('projects.settings.p2pRevokeAria', {
                       project: peerName,
                     })}
                     data-settings-p2p-revoke={peerSlug}
@@ -298,10 +298,10 @@ export function ProjectSettingsGeneralTab({
         <div className={styles.setRow}>
           <div className={styles.setRowInfo}>
             <div className={styles.setRowTitle}>
-              {t('projects.v2.settings.archiveTitle')}
+              {t('projects.settings.archiveTitle')}
             </div>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.archiveDesc')}
+              {t('projects.settings.archiveDesc')}
             </div>
           </div>
           <button
@@ -311,7 +311,7 @@ export function ProjectSettingsGeneralTab({
             data-settings-archive-btn="true"
             onClick={() => void handleArchive()}
           >
-            {t('projects.v2.settings.archiveButton')}
+            {t('projects.settings.archiveButton')}
           </button>
         </div>
 
@@ -319,10 +319,10 @@ export function ProjectSettingsGeneralTab({
           <div className={styles.setRow}>
             <div className={styles.setRowInfo}>
               <div className={styles.setRowTitle}>
-                {t('projects.v2.settings.deleteTitle')}
+                {t('projects.settings.deleteTitle')}
               </div>
               <div className={styles.setRowDesc}>
-                {t('projects.v2.settings.deleteDesc')}
+                {t('projects.settings.deleteDesc')}
               </div>
             </div>
             <button
@@ -332,7 +332,7 @@ export function ProjectSettingsGeneralTab({
               data-settings-delete-btn="true"
               onClick={onRequestDelete}
             >
-              {t('projects.v2.settings.deleteButton')}
+              {t('projects.settings.deleteButton')}
             </button>
           </div>
         ) : null}

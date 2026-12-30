@@ -1,5 +1,5 @@
 /**
- * Quiet, default-collapsed disclosure row for Vela Projects v2 forwarded and
+ * Quiet, default-collapsed disclosure row for Vela Projects forwarded and
  * runtime-injected user turns (thread wake updates, cross-project P2P messages,
  * Main Coordinator handoff bootstraps, routine triggers, and leading thread
  * task prompts).
@@ -30,49 +30,49 @@ export function formatProjectForwardedLabel(
 ): string {
   switch (item.kind) {
     case 'forwarded_prompt':
-      return t('projects.v2.thread.forwardedPrompt')
+      return t('projects.thread.forwardedPrompt')
     case 'thread_update': {
       if (item.count > 1) {
-        return t('projects.v2.forwarded.threadUpdatesCoalesced', {
+        return t('projects.forwarded.threadUpdatesCoalesced', {
           count: item.count,
         })
       }
       const target = item.threadTitle || item.threadId
       if (target) {
-        return t('projects.v2.forwarded.threadUpdate', { target })
+        return t('projects.forwarded.threadUpdate', { target })
       }
-      return t('projects.v2.forwarded.threadUpdateGeneric')
+      return t('projects.forwarded.threadUpdateGeneric')
     }
     case 'cross_project':
-      return t('projects.v2.forwarded.crossProject', {
+      return t('projects.forwarded.crossProject', {
         project: item.fromName,
       })
     case 'main_handoff':
-      return t('projects.v2.forwarded.mainHandoff', {
+      return t('projects.forwarded.mainHandoff', {
         project: item.projectName,
       })
     case 'routine_trigger':
-      return t('projects.v2.forwarded.routineTrigger', {
+      return t('projects.forwarded.routineTrigger', {
         name: item.routineName,
       })
     case 'coordinator_relay':
-      return t('projects.v2.forwarded.coordinatorRelay')
+      return t('projects.forwarded.coordinatorRelay')
     case 'project_wake': {
       switch (item.wakeReason) {
         case 'event':
           return item.eventKind
-            ? t('projects.v2.forwarded.projectWakeEvent', {
+            ? t('projects.forwarded.projectWakeEvent', {
                 event: item.eventKind,
               })
-            : t('projects.v2.forwarded.projectWakeGeneric')
+            : t('projects.forwarded.projectWakeGeneric')
         case 'turn_unclosed_nudge':
-          return t('projects.v2.forwarded.projectWakeNudge')
+          return t('projects.forwarded.projectWakeNudge')
         case 'routine':
-          return t('projects.v2.forwarded.projectWakeRoutine')
+          return t('projects.forwarded.projectWakeRoutine')
         case 'time_limit_wake':
         case 'quiet_wake':
         case 'catch_up_wake':
-          return t('projects.v2.forwarded.projectWakeFollowUp')
+          return t('projects.forwarded.projectWakeFollowUp')
       }
     }
   }

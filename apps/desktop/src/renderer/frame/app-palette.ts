@@ -29,9 +29,9 @@ import {
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { getLocaleState } from '../i18n.tsx'
 import {
-  buildProjectsV2PaletteItems,
-  isProjectV2Terminal,
-  type ProjectsV2PaletteContext,
+  buildProjectsPaletteItems,
+  isProjectTerminal,
+  type ProjectsPaletteContext,
 } from '../projects/projects-palette.ts'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import { resolveRenderedThemeMode } from '../theme.ts'
@@ -84,7 +84,7 @@ function agentPaletteTone(
 
 export function buildAppPaletteItems({
   locale = getLocaleState().locale,
-  projectsV2,
+  projects,
   herdrSnapshot,
   archivedChats,
   activeAgent,
@@ -122,7 +122,7 @@ export function buildAppPaletteItems({
   updateHerdrSettings,
 }: {
   locale?: SupportedLocale
-  projectsV2?: ProjectsV2PaletteContext
+  projects?: ProjectsPaletteContext
   herdrSnapshot?: HerdrSnapshot
   archivedChats?: readonly HerdrArchivedChat[]
   activeAgent?: HerdrTerminal
@@ -161,9 +161,9 @@ export function buildAppPaletteItems({
 }): CommandPaletteItem[] {
   const { t, tEn, bi } = createPaletteTranslators(locale)
 
-  const pv2 = buildProjectsV2PaletteItems({
+  const projectPalette = buildProjectsPaletteItems({
     locale,
-    ctx: projectsV2,
+    ctx: projects,
     herdrTerminals: herdrSnapshot?.terminals,
   })
 
@@ -172,7 +172,7 @@ export function buildAppPaletteItems({
     herdrConnected && herdrSnapshot && openAgent
       ? (() => {
           const standalone = herdrSnapshot.terminals.filter(
-            (term) => !isProjectV2Terminal(term),
+            (term) => !isProjectTerminal(term),
           )
           const live = standalone
             .filter((term) => term.state === 'live')
@@ -305,7 +305,7 @@ export function buildAppPaletteItems({
     : 'nav.palette.cmd.hideSidebar'
 
   const commands: CommandPaletteItem[] = [
-    ...pv2.contextualCommands,
+    ...projectPalette.contextualCommands,
     ...agentContextualCommands,
     ...(openPastArchived &&
     (herdrSnapshot?.connection !== 'disabled' ||
@@ -650,9 +650,9 @@ export function buildAppPaletteItems({
     updateHerdrSettings,
   })
   return [
-    ...pv2.projectItems,
+    ...projectPalette.projectItems,
     ...agentItems,
-    ...pv2.threadItems,
+    ...projectPalette.threadItems,
     ...pastArchivedItems,
     ...inlineItems,
     ...commands,

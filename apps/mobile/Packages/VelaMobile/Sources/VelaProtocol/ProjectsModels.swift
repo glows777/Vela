@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Projects v2 Wire Models (Generated Wire Types + Identifiable Extensions)
+// MARK: - Projects Wire Models (Generated Wire Types + Identifiable Extensions)
 
 public typealias ProjectsRpcMethod = GeneratedProtocol.ProjectsRpcMethod
 public typealias ProjectRole = GeneratedProtocol.ProjectRole

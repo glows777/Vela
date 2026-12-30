@@ -1,6 +1,6 @@
 # Vela documentation
 
-Vela is a self-hosted AI coworker and multi-agent workbench. Use **Vela Desktop** as a single-core workbench combining file-backed **Projects v2** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or run the headless `pi`-style terminal **CLI**, TypeScript **SDK**, and SQLite WAL **`vela daemon`** for **Lark** group chats and custom channels.
+Vela is a self-hosted AI coworker and multi-agent workbench. Use **Vela Desktop** as a single-core workbench combining file-backed **Projects** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or run the headless `pi`-style terminal **CLI**, TypeScript **SDK**, and SQLite WAL **`vela daemon`** for **Lark** group chats and custom channels.
 
 ## Run Vela in group chats
 
@@ -30,7 +30,7 @@ Older installations need one manual install of a release with the signed update 
 
 ## Preview Vela on iPhone
 
-Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interactive Paper Press onboarding, Mono + Liquid Glass shell, Tailscale Host Bridge pairing, native **Projects v2** (Main Coordinator, 4-state Threads, Library, Routines, and cross-project P2P approvals), and full **Herdr** chat/terminal parity (host-projected `CanonicalDisplaySegment` rendering, native Intelligent UI & Artifact cards with zero `WKWebView`, Rewind & Branch, Scheduled Send, Sleep/Wake, Archived Chats, and cross-machine transcript search). The [iPhone guide](../apps/mobile/README.md) covers SwiftPM testing, QR/URL pairing, Xcode simulator tests, and one-command device re-signing.
+Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interactive Paper Press onboarding, Mono + Liquid Glass shell, Tailscale Host Bridge pairing, native **Projects** (Main Coordinator, 4-state Threads, Library, Routines, and cross-project P2P approvals), and full **Herdr** chat/terminal parity (host-projected `CanonicalDisplaySegment` rendering, native Intelligent UI & Artifact cards with zero `WKWebView`, Rewind & Branch, Scheduled Send, Sleep/Wake, Archived Chats, and cross-machine transcript search). The [iPhone guide](../apps/mobile/README.md) covers SwiftPM testing, QR/URL pairing, Xcode simulator tests, and one-command device re-signing.
 
 ## Automate or embed Vela
 

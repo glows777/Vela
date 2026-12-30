@@ -1,6 +1,6 @@
 # Run Vela Desktop
 
-Electron desktop app running **single-core Projects v2 (`ProjectRuntime`) + multi-machine Herdr client (`HerdrRuntime`)** over `herdr-core`'s framed OpenRPC socket, with zero `vela daemon` child processes on cold start. See the [Vela Desktop user guide](../../docs/desktop.md) for the full feature overview.
+Electron desktop app running **single-core Projects (`ProjectRuntime`) + multi-machine Herdr client (`HerdrRuntime`)** over `herdr-core`'s framed OpenRPC socket, with zero `vela daemon` child processes on cold start. See the [Vela Desktop user guide](../../docs/desktop.md) for the full feature overview.
 
 Released macOS and Linux apps include the [terminal CLI](../../docs/cli.md#run-the-cli-from-desktop). Choose **Settings → Integrations → Command line** to install or remove its optional launcher.
 

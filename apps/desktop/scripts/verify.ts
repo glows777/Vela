@@ -377,7 +377,7 @@ async function developmentExtended() {
     await closeApp(specimen.app)
   }
 
-  // 2. Projects v2 single-core lifecycle + zh-Hans i18n verification (d2-*.png + u1b-*.png).
+  // 2. Projects single-core lifecycle + zh-Hans i18n verification (d2-*.png + u1b-*.png).
   const extProfile = resolve(scratch, 'extended-profile')
   await mkdir(extProfile, { recursive: true })
   await Bun.write(
@@ -392,7 +392,7 @@ async function developmentExtended() {
     const created = await page.evaluate(
       async (path) =>
         window.vela.projects.createProject({
-          name: 'Alpha V2',
+          name: 'Alpha Project',
           goal: 'Extended single-core verification',
           repos: [{ id: 'repo-1', path, machine: null, defaultBranch: 'main' }],
         }),
@@ -419,9 +419,9 @@ async function developmentExtended() {
     }, created.slug)
 
     const sidebar = page.getByLabel('Sidebar')
-    await sidebar.getByRole('button', { name: /Alpha V2/ }).click()
+    await sidebar.getByRole('button', { name: /Alpha Project/ }).click()
     await page
-      .getByRole('heading', { level: 1, name: 'Alpha V2', exact: true })
+      .getByRole('heading', { level: 1, name: 'Alpha Project', exact: true })
       .waitFor()
     const overviewBtn = page.getByRole('button', { name: /Overview/i }).first()
     if ((await overviewBtn.getAttribute('aria-pressed')) !== 'true') {
@@ -431,9 +431,9 @@ async function developmentExtended() {
     await page.getByText('notes.md', { exact: true }).waitFor()
 
     await page.emulateMedia({ colorScheme: 'light' })
-    await snapshot(page, 'd2-project-v2-light')
+    await snapshot(page, 'd2-project-light')
     await page.emulateMedia({ colorScheme: 'dark' })
-    await snapshot(page, 'd2-project-v2-dark')
+    await snapshot(page, 'd2-project-dark')
     await page.emulateMedia({ colorScheme: null })
 
     // Open 3-Tab Project Settings dialog and verify General / Memory / Repositories.
@@ -467,7 +467,7 @@ async function developmentExtended() {
       () => document.documentElement.lang === 'zh-Hans',
     )
     await page.getByRole('button', { name: '首页', exact: true }).waitFor()
-    await snapshot(page, 'u1b-project-v2-zh-Hans')
+    await snapshot(page, 'u1b-project-zh-Hans')
     await page.getByRole('button', { name: '设置', exact: true }).click()
     await snapshot(page, 'u1b-settings-zh-Hans')
     await page.evaluate(() => window.vela.savePreferences({ locale: 'en' }))
@@ -484,7 +484,7 @@ async function developmentExtended() {
     )
     assertZeroVelaDaemon(data, 'developmentExtended end')
     checks.push(
-      'Extended verification passed: specimen controls, Projects v2 lifecycle, Library, 3-Tab Settings, zh-Hans i18n, and disk-safe deletion.',
+      'Extended verification passed: specimen controls, Projects lifecycle, Library, 3-Tab Settings, zh-Hans i18n, and disk-safe deletion.',
     )
   } finally {
     await closeApp(app)

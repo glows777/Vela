@@ -1,5 +1,5 @@
 /**
- * Zod v4 domain wire DTO schemas for Vela Projects v2 core records, threads,
+ * Zod v4 domain wire DTO schemas for Vela Projects core records, threads,
  * proposals, routines, notifications, and P2P messaging (`scope: 'projects'`).
  * Memory & Library wire schemas live in `projects-wire-resources.ts` so every
  * protocol module stays strictly `< 550`L.

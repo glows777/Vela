@@ -76,9 +76,9 @@ export function parsePersistedView(
     case 'memory':
     case 'settings':
       return { name: raw.name }
-    case 'project-v2':
+    case 'project':
       if (typeof raw.slug !== 'string' || !raw.slug.trim()) return undefined
-      return { name: 'project-v2', slug: raw.slug }
+      return { name: 'project', slug: raw.slug }
     case 'agent':
       if (
         typeof raw.address !== 'string' ||

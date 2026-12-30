@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import VelaProtocol
 
-/// Navigation routes within the native iOS 26 Projects v2 hierarchy.
+/// Navigation routes within the native iOS 26 Projects hierarchy.
 public enum ProjectNavRoute: Hashable, Sendable {
     case projectMain(slug: String)
     case projectThread(projectSlug: String, threadId: String)

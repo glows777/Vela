@@ -1,4 +1,4 @@
-/** Serializable message, tool call, and reply block types shared across Herdr & Projects v2. */
+/** Serializable message, tool call, and reply block types shared across Herdr & Projects. */
 
 import type { OutputImage, ToolOutputBlock } from './images.ts'
 import type { McpAppToolResult } from './mcp-apps.ts'

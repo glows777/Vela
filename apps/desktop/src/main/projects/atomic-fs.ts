@@ -1,5 +1,5 @@
 /**
- * Concurrency-safe atomic filesystem primitives for Vela Projects v2:
+ * Concurrency-safe atomic filesystem primitives for Vela Projects:
  * - Per-path in-process serial queue (zero memory leaks on idle keys)
  * - Cross-process atomic lockfile (`O_CREAT | O_EXCL | O_NOFOLLOW`) with stale-PID recovery
  * - Atomic temp-file + `fsync` + `rename` writes enforcing `0600` files and `0700` dirs

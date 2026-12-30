@@ -31,8 +31,8 @@
     "apps/desktop/test/host-service-router-slice4.test.ts",
     "apps/desktop/test/i18n-s4-domains.test.tsx",
     "apps/desktop/test/issue-961-962-965.test.ts",
-    "apps/desktop/test/projects/projects-v2-e3-e2e.test.ts",
-    "apps/desktop/test/projects/projects-v2-e3-ui.test.ts",
+    "apps/desktop/test/projects/projects-e3-e2e.test.ts",
+    "apps/desktop/test/projects/projects-e3-ui.test.ts",
     "apps/desktop/test/projects/runtime-c2.test.ts",
     "apps/desktop/test/streaming-markdown-a3-e2e.test.ts",
     "apps/desktop/test/streaming-markdown-a3.test.ts",
@@ -160,8 +160,8 @@
     "apps/desktop/test/herdr-snooze-ongoing-ui.test.ts",
     "apps/desktop/test/herdr-subagent-ui.test.ts",
     "apps/desktop/test/projects/desktop-ipc.test.ts",
-    "apps/desktop/test/projects/projects-v2-e3-ui.test.ts",
-    "apps/desktop/test/projects/projects-v2-ui.test.ts",
+    "apps/desktop/test/projects/projects-e3-ui.test.ts",
+    "apps/desktop/test/projects/projects-ui.test.ts",
     "apps/desktop/test/projects/router-domain.test.ts",
     "apps/desktop/test/usage-core.test.ts",
     "apps/desktop/test/usage-ui.test.ts"
@@ -173,8 +173,8 @@
     "apps/desktop/test/herdr/vela-direct-read.test.ts",
     "apps/desktop/test/integrations-service.test.ts",
     "apps/desktop/test/intelligent-ui-mdx-desktop.test.ts",
-    "apps/desktop/test/projects/projects-v2-resilience.test.ts",
-    "apps/desktop/test/projects/projects-v2-ux-fixes.test.ts",
+    "apps/desktop/test/projects/projects-resilience.test.ts",
+    "apps/desktop/test/projects/projects-ux-fixes.test.ts",
     "packages/vela/test/unit/cli/update-install.test.ts"
   ]
 }

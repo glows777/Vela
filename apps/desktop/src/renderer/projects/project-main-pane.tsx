@@ -185,11 +185,11 @@ function ProjectMainTopbar({
           data-active={overviewOpen ? 'true' : undefined}
           aria-pressed={overviewOpen}
           data-project-overview-toggle="true"
-          title={t('projects.v2.topbar.overviewToggleTitle')}
+          title={t('projects.topbar.overviewToggleTitle')}
           onClick={onToggleOverview}
         >
           <PanelRight size={14} aria-hidden="true" />
-          <span>{t('projects.v2.topbar.overview')}</span>
+          <span>{t('projects.topbar.overview')}</span>
           {!overviewOpen && waitingCount > 0 ? (
             <span
               className={styles.overviewDot}
@@ -202,8 +202,8 @@ function ProjectMainTopbar({
         <button
           type="button"
           className={styles.iconBtn}
-          aria-label={t('projects.v2.topbar.settingsAria')}
-          title={t('projects.v2.topbar.settingsAria')}
+          aria-label={t('projects.topbar.settingsAria')}
+          title={t('projects.topbar.settingsAria')}
           data-project-settings-btn={projectKey}
           onClick={() => onOpenSettings?.(projectKey)}
         >
@@ -217,8 +217,8 @@ function ProjectMainTopbar({
             data-active={menu.open ? 'true' : undefined}
             aria-haspopup="menu"
             aria-expanded={menu.open}
-            aria-label={t('projects.v2.topbar.moreAria')}
-            title={t('projects.v2.topbar.moreAria')}
+            aria-label={t('projects.topbar.moreAria')}
+            title={t('projects.topbar.moreAria')}
             data-project-more-btn="true"
             onClick={() => menu.setOpen((prev) => !prev)}
           >
@@ -248,9 +248,9 @@ function ProjectMainTopbar({
                   onHandoffMain()
                 }}
               >
-                <span>{t('projects.v2.topbar.handoffMain')}</span>
+                <span>{t('projects.topbar.handoffMain')}</span>
                 <span className={styles.dropdownHint}>
-                  {t('projects.v2.topbar.handoffHint')}
+                  {t('projects.topbar.handoffHint')}
                 </span>
               </button>
               <button
@@ -263,7 +263,7 @@ function ProjectMainTopbar({
                   onOpenPreviousMains()
                 }}
               >
-                <span>{t('projects.v2.topbar.previousMains')}</span>
+                <span>{t('projects.topbar.previousMains')}</span>
                 <span className={styles.dropdownHint}>{previousMainCount}</span>
               </button>
               <hr className={styles.dropdownSep} />
@@ -278,7 +278,7 @@ function ProjectMainTopbar({
                   onOpenSendP2P()
                 }}
               >
-                <span>{t('projects.v2.topbar.messageAnotherProject')}</span>
+                <span>{t('projects.topbar.messageAnotherProject')}</span>
               </button>
             </div>
           ) : null}
@@ -646,7 +646,7 @@ export function ProjectMainPane({
                 {project.name}
               </h2>
               <p className="m-0 text-[13.5px] text-muted leading-[1.55]">
-                {project.goal || t('projects.v2.main.emptySubtitle')}
+                {project.goal || t('projects.main.emptySubtitle')}
               </p>
               {project.repos.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -659,7 +659,7 @@ export function ProjectMainPane({
                       <span>{formatHerdrCwd(repo.path)}</span>
                       {repo.machine ? (
                         <span className="text-subtle">
-                          {t('projects.v2.main.sshRepoTag', {
+                          {t('projects.main.sshRepoTag', {
                             machine: repo.machine,
                           })}
                         </span>
@@ -721,7 +721,7 @@ export function ProjectMainPane({
         onDraftChange={onMainDraftChange}
         footerLeft={
           !mainTerminal ? (
-            <span>{t('projects.v2.main.startHint')}</span>
+            <span>{t('projects.main.startHint')}</span>
           ) : undefined
         }
         footerRight={

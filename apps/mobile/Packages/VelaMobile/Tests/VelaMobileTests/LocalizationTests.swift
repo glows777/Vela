@@ -242,7 +242,7 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("\(2) dependent child sessions", locale: en, bundle: bundle) == "2 dependent child sessions")
             #expect(VelaL10n.tr("\(2) dependent child sessions", locale: zh, bundle: bundle) == "2 个关联子会话")
 
-            // Slice 3 Projects v2 selective Main wake policy strings & plurals
+            // Slice 3 Projects selective Main wake policy strings & plurals
             #expect(VelaL10n.tr("Report to Main when done", locale: en, bundle: bundle) == "Report to Main when done")
             #expect(VelaL10n.tr("Report to Main when done", locale: zh, bundle: bundle) == "完成后向主对话汇报")
             #expect(VelaL10n.tr("\(1) thread updates ready", locale: en, bundle: bundle) == "1 thread update ready")
@@ -305,7 +305,7 @@ struct LocalizationTests {
             #expect(VelaL10n.rewindModeTitle(.both, locale: zh, bundle: bundle) == "对话与代码")
             #expect(VelaL10n.projectP2PStatusLabel(.allowedOnce, locale: zh, bundle: bundle) == "仅本次允许")
 
-            // Slice F4 Projects v2 strings & plurals in en + zh-Hans
+            // Slice F4 Projects strings & plurals in en + zh-Hans
             #expect(VelaL10n.tr("Projects", locale: en, bundle: bundle) == "Projects")
             #expect(VelaL10n.tr("Projects", locale: zh, bundle: bundle) == "Projects")
             #expect(VelaL10n.tr("Overview", locale: zh, bundle: bundle) == "概览")

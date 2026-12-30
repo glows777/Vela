@@ -1,6 +1,6 @@
 /**
  * React context and pure renderer for H1 host-projected `CanonicalDisplaySegment[]`
- * containing Projects v2 `project_inline` segments (`thread_pill`,
+ * containing Projects `project_inline` segments (`thread_pill`,
  * `propose_threads_card`, and `p2p_approval_card`).
  *
  * Strictly consumes host-projected segments — ZERO duplicate regex parsing.

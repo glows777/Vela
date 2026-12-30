@@ -76,7 +76,7 @@ test('shouldToggleCommandPalette toggles closed even while its own dialog is ope
 test('buildAppPaletteItems excludes Quick chat and workspaces while including Projects v2 projects', () => {
   const noop = () => {}
   const items = buildAppPaletteItems({
-    projectsV2: {
+    projects: {
       enabled: true,
       projects: [
         {
@@ -97,9 +97,9 @@ test('buildAppPaletteItems excludes Quick chat and workspaces while including Pr
           p2pEnabled: false,
         },
       ],
-      openProjectV2: noop,
-      openProjectV2Settings: noop,
-      handoffProjectV2Main: noop,
+      openProject: noop,
+      openProjectSettings: noop,
+      handoffProjectMain: noop,
     },
     sidebarCollapsed: false,
     mod: '⌘',
@@ -117,7 +117,7 @@ test('buildAppPaletteItems excludes Quick chat and workspaces while including Pr
 
   expect(items.some((item) => item.id === 'cmd:quick')).toBe(false)
   expect(items.some((item) => item.id === 'cmd:add-workspace')).toBe(false)
-  expect(items.some((item) => item.id === 'project-v2:alpha')).toBe(true)
+  expect(items.some((item) => item.id === 'project:alpha')).toBe(true)
 })
 
 test('filterPaletteItems caps empty-query PastArchived entries while returning full query matches', () => {

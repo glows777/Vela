@@ -2,7 +2,7 @@
 import Foundation
 import VelaProtocol
 
-// MARK: - Projects v2 Mobile Bridge RPCs (`scope: "projects"` + Worktree PR Status)
+// MARK: - Projects Mobile Bridge RPCs (`scope: "projects"` + Worktree PR Status)
 
 extension BridgeSessionModel {
     private static let projectLaunchTimeoutSeconds: Double = 45

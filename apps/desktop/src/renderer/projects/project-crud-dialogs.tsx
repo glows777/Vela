@@ -1,8 +1,8 @@
 /**
- * Projects v2 CRUD & adoption dialogs in Vela Mono style:
- * - `NewProjectV2Dialog`: minimal Name + 1 or more local/SSH repo folders
- * - `DeleteProjectV2Dialog`: runs `inspectWorktree` dirty/unmerged safety check
- * - `MoveToProjectDialog`: adopts a standalone Herdr terminal into a Project v2
+ * Projects CRUD & adoption dialogs in Vela Mono style:
+ * - `NewProjectDialog`: minimal Name + 1 or more local/SSH repo folders
+ * - `DeleteProjectDialog`: runs `inspectWorktree` dirty/unmerged safety check
+ * - `MoveToProjectDialog`: adopts a standalone Herdr terminal into a Project
  */
 
 import { Folder, Plus, Trash2 } from 'lucide-react'
@@ -34,9 +34,9 @@ import {
   useProjectDialogAsync,
 } from './project-dialog-footer.tsx'
 import {
-  adoptTerminalIntoProjectV2,
-  createProjectV2,
-  deleteProjectV2,
+  adoptTerminalIntoProject,
+  createProject,
+  deleteProject,
 } from './projects-actions.ts'
 import { projectHostIdOf, projectRecordKey } from './projects-store.ts'
 import {
@@ -61,7 +61,7 @@ function makeRepoRow(index: number): RepoDraftRow {
   }
 }
 
-export function NewProjectV2Form({
+export function NewProjectForm({
   open,
   machines = [],
   targetHostId = null,
@@ -129,11 +129,11 @@ export function NewProjectV2Form({
         defaultBranch: r.defaultBranch.trim() || 'main',
       }))
     if (repos.length === 0) {
-      action.setError(t('projects.v2.newProject.repoRequired'))
+      action.setError(t('projects.newProject.repoRequired'))
       return
     }
     const created = await action.run(() =>
-      createProjectV2({
+      createProject({
         name: cleanName,
         repos,
         ...(isRemoteHost && targetHostId ? { hostId: targetHostId } : {}),
@@ -148,7 +148,7 @@ export function NewProjectV2Form({
   return (
     <form
       className="flex flex-col gap-4"
-      data-new-project-v2-form="true"
+      data-new-project-form="true"
       data-new-project-host={isRemoteHost ? targetHostId : 'local'}
       onSubmit={(e) => {
         e.preventDefault()
@@ -161,22 +161,19 @@ export function NewProjectV2Form({
             className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-[6px] bg-fill-quiet border border-hairline font-mono text-[11px] font-medium text-muted"
             data-new-project-host-pill={targetHostId ?? undefined}
           >
-            {t('projects.v2.newProject.remoteHostBadge', {
+            {t('projects.newProject.remoteHostBadge', {
               host: targetHostLabel,
             })}
           </span>
         </div>
       ) : null}
 
-      <Field
-        label={t('projects.v2.newProject.nameLabel')}
-        htmlFor="proj-v2-name"
-      >
+      <Field label={t('projects.newProject.nameLabel')} htmlFor="proj-name">
         <Input
-          id="proj-v2-name"
+          id="proj-name"
           value={name}
           autoFocus
-          placeholder={t('projects.v2.newProject.namePlaceholder')}
+          placeholder={t('projects.newProject.namePlaceholder')}
           onChange={(e) => setName(e.target.value)}
         />
       </Field>
@@ -184,7 +181,7 @@ export function NewProjectV2Form({
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <span className="text-[12.5px] font-medium text-ink">
-            {t('projects.v2.newProject.reposLabel')}
+            {t('projects.newProject.reposLabel')}
           </span>
           <button
             type="button"
@@ -195,7 +192,7 @@ export function NewProjectV2Form({
             }
           >
             <Plus size={12} aria-hidden="true" />
-            <span>{t('projects.v2.newProject.addRepo')}</span>
+            <span>{t('projects.newProject.addRepo')}</span>
           </button>
         </div>
 
@@ -207,17 +204,17 @@ export function NewProjectV2Form({
           >
             <div className="flex items-center gap-1.5">
               <Input
-                aria-label={t('projects.v2.newProject.repoPathAria', {
+                aria-label={t('projects.newProject.repoPathAria', {
                   index: idx + 1,
                 })}
                 className="flex-1 min-w-0 font-mono text-[12.5px]"
                 value={row.path}
                 placeholder={
                   isRemoteHost
-                    ? t('projects.v2.newProject.remoteRepoPathPlaceholder', {
+                    ? t('projects.newProject.remoteRepoPathPlaceholder', {
                         host: targetHostLabel,
                       })
-                    : t('projects.v2.newProject.repoPathPlaceholder')
+                    : t('projects.newProject.repoPathPlaceholder')
                 }
                 spellCheck={false}
                 onChange={(e) => {
@@ -244,7 +241,7 @@ export function NewProjectV2Form({
                 <button
                   type="button"
                   className="grid size-7 flex-none place-items-center rounded-[7px] border-0 bg-transparent text-muted hover:bg-accent-soft hover:text-accent-ink"
-                  aria-label={t('projects.v2.newProject.removeRepoAria')}
+                  aria-label={t('projects.newProject.removeRepoAria')}
                   onClick={() =>
                     setRows((prev) =>
                       prev.filter((item) => item.key !== row.key),
@@ -258,12 +255,12 @@ export function NewProjectV2Form({
             {remoteMachines.length > 0 ? (
               <div className="flex items-center gap-2">
                 <Select
-                  label={t('projects.v2.newProject.hostAria')}
+                  label={t('projects.newProject.hostAria')}
                   value={row.machine}
                   options={[
                     {
                       value: '__local__',
-                      label: t('projects.v2.newProject.hostLocal'),
+                      label: t('projects.newProject.hostLocal'),
                     },
                     ...remoteMachines.map((m) => ({
                       value: m.name,
@@ -295,7 +292,7 @@ export function NewProjectV2Form({
   )
 }
 
-export function NewProjectV2Dialog(props: {
+export function NewProjectDialog(props: {
   open: boolean
   machines?: readonly HerdrMachine[]
   targetHostId?: string | null
@@ -306,17 +303,17 @@ export function NewProjectV2Dialog(props: {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
-        title={t('projects.v2.newProject.title')}
-        description={t('projects.v2.newProject.desc')}
+        title={t('projects.newProject.title')}
+        description={t('projects.newProject.desc')}
         className="w-[min(520px,calc(100vw-32px))]"
       >
-        <NewProjectV2Form {...props} />
+        <NewProjectForm {...props} />
       </DialogContent>
     </Dialog>
   )
 }
 
-export function DeleteProjectV2Dialog({
+export function DeleteProjectDialog({
   project,
   threads,
   onCancel,
@@ -400,7 +397,7 @@ export function DeleteProjectV2Dialog({
     setDeleting(true)
     setError('')
     try {
-      await deleteProjectV2(project.slug, {
+      await deleteProject(project.slug, {
         cleanupWorktrees: cleanLanded.length > 0 && cleanupWorktrees,
       })
       onDeleted(project.slug)
@@ -418,13 +415,13 @@ export function DeleteProjectV2Dialog({
       }}
     >
       <DialogContent
-        title={t('projects.v2.delete.title', { name: project?.name ?? '' })}
-        description={t('projects.v2.delete.desc')}
+        title={t('projects.delete.title', { name: project?.name ?? '' })}
+        description={t('projects.delete.desc')}
       >
         {checking ? (
           <div className="flex items-center gap-2 text-[12.5px] text-muted py-2">
             <StatusMark state="loading" size={14} />
-            <span>{t('projects.v2.delete.inspectingWorktrees')}</span>
+            <span>{t('projects.delete.inspectingWorktrees')}</span>
           </div>
         ) : risky.length > 0 || failed.length > 0 ? (
           <div
@@ -434,7 +431,7 @@ export function DeleteProjectV2Dialog({
             {risky.length > 0 ? (
               <>
                 <div className="text-[12.5px] font-semibold text-accent-ink">
-                  {t('projects.v2.delete.riskyWarning', {
+                  {t('projects.delete.riskyWarning', {
                     count: risky.length,
                   })}
                 </div>
@@ -443,10 +440,10 @@ export function DeleteProjectV2Dialog({
                     <li key={thread.id} className="font-mono">
                       {thread.branch || thread.title}
                       {inspection?.dirty
-                        ? ` · ${t('projects.v2.delete.dirtyFiles', { count: inspection.dirtyCount })}`
+                        ? ` · ${t('projects.delete.dirtyFiles', { count: inspection.dirtyCount })}`
                         : ''}
                       {inspection && !inspection.landed
-                        ? ` · ${t('projects.v2.delete.unmerged')}`
+                        ? ` · ${t('projects.delete.unmerged')}`
                         : ''}
                     </li>
                   ))}
@@ -456,7 +453,7 @@ export function DeleteProjectV2Dialog({
             {failed.length > 0 ? (
               <>
                 <div className="text-[12.5px] font-semibold text-accent-ink">
-                  {t('projects.v2.delete.inspectionFailed', {
+                  {t('projects.delete.inspectionFailed', {
                     count: failed.length,
                   })}
                 </div>
@@ -476,20 +473,20 @@ export function DeleteProjectV2Dialog({
           </div>
         ) : (
           <p className="m-0 text-[12.5px] text-muted">
-            {t('projects.v2.delete.cleanWorktrees')}
+            {t('projects.delete.cleanWorktrees')}
           </p>
         )}
 
         {!checking && cleanLanded.length > 0 ? (
           <div data-delete-cleanup-worktrees-checkbox="true">
             <MacCheckboxTile
-              title={t('projects.v2.delete.cleanupCheckboxTitle', {
+              title={t('projects.delete.cleanupCheckboxTitle', {
                 count: cleanLanded.length,
               })}
               description={
                 risky.length > 0 || failed.length > 0
-                  ? t('projects.v2.delete.cleanupCheckboxDescPreserved')
-                  : t('projects.v2.delete.cleanupCheckboxDescAll')
+                  ? t('projects.delete.cleanupCheckboxDescPreserved')
+                  : t('projects.delete.cleanupCheckboxDescAll')
               }
               checked={cleanupWorktrees}
               disabled={deleting}
@@ -518,7 +515,7 @@ export function DeleteProjectV2Dialog({
             data-confirm-delete-project="true"
             onClick={() => void confirmDelete()}
           >
-            {t('projects.v2.delete.confirmButton')}
+            {t('projects.delete.confirmButton')}
           </Button>
         </footer>
       </DialogContent>
@@ -567,7 +564,7 @@ export function MoveToProjectList({
     setBusyKey(projectKey)
     setError('')
     try {
-      const thread = await adoptTerminalIntoProjectV2({
+      const thread = await adoptTerminalIntoProject({
         projectSlug: projectKey,
         terminalAddress: terminal.address,
         title: terminalTitle,
@@ -584,7 +581,7 @@ export function MoveToProjectList({
     <>
       {eligibleProjects.length === 0 ? (
         <p className="m-0 py-4 text-[13px] text-subtle">
-          {t('projects.v2.moveToProject.noProjects')}
+          {t('projects.moveToProject.noProjects')}
         </p>
       ) : (
         <div className="flex flex-col gap-1">
@@ -644,8 +641,8 @@ export function MoveToProjectDialog(props: {
       }}
     >
       <DialogContent
-        title={t('projects.v2.moveToProject.title')}
-        description={t('projects.v2.moveToProject.desc', {
+        title={t('projects.moveToProject.title')}
+        description={t('projects.moveToProject.desc', {
           name: props.terminalTitle,
         })}
       >

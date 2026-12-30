@@ -68,7 +68,7 @@ export function P2PApprovalCard({
       )}
       data-p2p-approval-card={request.id}
       data-p2p-status={request.status}
-      aria-label={t('projects.v2.p2p.heading')}
+      aria-label={t('projects.p2p.heading')}
       {...velaFadeSlide(reduced, { y: 6, animateEnter })}
     >
       <header className={styles.p2pHead}>
@@ -78,7 +78,7 @@ export function P2PApprovalCard({
             aria-hidden="true"
           />
         ) : null}
-        <span>{t('projects.v2.p2p.heading')}</span>
+        <span>{t('projects.p2p.heading')}</span>
         <span className={styles.p2pRoute}>
           {sourceLabel} → {targetLabel}
         </span>
@@ -106,7 +106,7 @@ export function P2PApprovalCard({
             data-p2p-decision="allow_once"
             onClick={() => void decide('allow_once')}
           >
-            {t('projects.v2.p2p.allowOnce')}
+            {t('projects.p2p.allowOnce')}
           </button>
           <button
             type="button"
@@ -115,7 +115,7 @@ export function P2PApprovalCard({
             data-p2p-decision="always_allow"
             onClick={() => void decide('always_allow')}
           >
-            {t('projects.v2.p2p.alwaysAllow')}
+            {t('projects.p2p.alwaysAllow')}
           </button>
           <button
             type="button"
@@ -124,24 +124,22 @@ export function P2PApprovalCard({
             data-p2p-decision="deny"
             onClick={() => void decide('deny')}
           >
-            {t('projects.v2.p2p.deny')}
+            {t('projects.p2p.deny')}
           </button>
           <span className={styles.p2pHint}>
-            {t('projects.v2.p2p.alwaysAllowHint')}
+            {t('projects.p2p.alwaysAllowHint')}
           </span>
         </div>
       ) : request.status === 'allowed_once' ? (
         <div className={styles.proposalDoneNote}>
           <CheckCircle2 size={14} aria-hidden="true" />
-          <span>
-            {t('projects.v2.p2p.settledOnce', { target: targetLabel })}
-          </span>
+          <span>{t('projects.p2p.settledOnce', { target: targetLabel })}</span>
         </div>
       ) : request.status === 'always_allowed' ? (
         <div className={styles.proposalDoneNote}>
           <CheckCircle2 size={14} aria-hidden="true" />
           <span>
-            {t('projects.v2.p2p.settledAlways', {
+            {t('projects.p2p.settledAlways', {
               from: sourceLabel,
               to: targetLabel,
             })}
@@ -149,7 +147,7 @@ export function P2PApprovalCard({
         </div>
       ) : (
         <div className="text-[12.5px] text-muted">
-          {t('projects.v2.p2p.settledDenied')}
+          {t('projects.p2p.settledDenied')}
         </div>
       )}
     </motion.section>

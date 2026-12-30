@@ -1,5 +1,5 @@
 /**
- * Single-core Projects v2 backend adapter for Global `MemoryPage`:
+ * Single-core Projects backend adapter for Global `MemoryPage`:
  * maps `window.vela.projects.memory` (`account` + per-project `project` layers)
  * onto the shared `MemoryPage` / `useMemoryNoteEditor` contract.
  */
@@ -62,7 +62,7 @@ function mapLintReports(
   }))
 }
 
-export const projectsV2MemoryBackend: MemoryPageBackend = {
+export const projectsMemoryBackend: MemoryPageBackend = {
   async listNotes(projectId) {
     const layer = projectId ? 'project' : 'account'
     const summaries = await listProjectMemoryFiles({
@@ -129,17 +129,17 @@ export const projectsV2MemoryBackend: MemoryPageBackend = {
   },
 }
 
-export function useProjectsV2MemoryTargets(): MemoryProjectTarget[] {
-  const v2Projects = useProjectsSelector((snap) => snap.projects, shallowEqual)
+export function useProjectsMemoryTargets(): MemoryProjectTarget[] {
+  const projects = useProjectsSelector((snap) => snap.projects, shallowEqual)
   return useMemo(
     () =>
-      v2Projects.map((p) => {
+      projects.map((p) => {
         const hostLabel = remoteHostDisplayLabel(p.hostId, p.hostName)
         return {
           id: projectRecordKey(p),
           name: hostLabel ? `${p.name} · ${hostLabel}` : p.name,
         }
       }),
-    [v2Projects],
+    [projects],
   )
 }

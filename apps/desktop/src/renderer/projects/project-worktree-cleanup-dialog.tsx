@@ -1,5 +1,5 @@
 /**
- * Manual worktree cleanup preview dialog for `Done` Projects v2 threads.
+ * Manual worktree cleanup preview dialog for `Done` Projects threads.
  *
  * Reuses `WorktreeInspectionSummaryCard` and `WorktreeCleanupRemovalOptions`
  * from Herdr's `WorktreeCleanupDialog` so Projects and Herdr share one calm
@@ -22,7 +22,7 @@ import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { useRetainedDialogPresence } from './project-dialog-footer.tsx'
-import { cleanupProjectThreadWorktreeV2 } from './projects-actions.ts'
+import { cleanupProjectThreadWorktree } from './projects-actions.ts'
 
 const MISSING_WORKTREE_RE = /^Worktree path does not exist:/i
 
@@ -32,21 +32,21 @@ function formatCleanupSkipReason(
   t: ReturnType<typeof useI18n>['t'],
 ): string {
   if (reason === 'in_use') {
-    return t('projects.v2.worktreeCleanup.errorInUse')
+    return t('projects.worktreeCleanup.errorInUse')
   }
   if (reason === 'unmanaged_worktree') {
-    return t('projects.v2.worktreeCleanup.errorUnmanaged')
+    return t('projects.worktreeCleanup.errorUnmanaged')
   }
   if (reason === 'dirty') {
-    return t('projects.v2.worktreeCleanup.errorDirty')
+    return t('projects.worktreeCleanup.errorDirty')
   }
   if (reason === 'unmerged') {
-    return t('projects.v2.worktreeCleanup.errorUnmerged')
+    return t('projects.worktreeCleanup.errorUnmerged')
   }
   if (reason === 'thread_not_done') {
-    return t('projects.v2.worktreeCleanup.errorNotDone')
+    return t('projects.worktreeCleanup.errorNotDone')
   }
-  return detail || t('projects.v2.worktreeCleanup.errorGeneric', { reason })
+  return detail || t('projects.worktreeCleanup.errorGeneric', { reason })
 }
 
 export function ProjectThreadWorktreeCleanupDialog({
@@ -219,7 +219,7 @@ export function ProjectThreadWorktreeCleanupDialog({
     setSubmitting(true)
     setSubmitError(null)
     try {
-      const res = await cleanupProjectThreadWorktreeV2(
+      const res = await cleanupProjectThreadWorktree(
         projectSlug,
         activeThread.id,
         {
@@ -258,8 +258,8 @@ export function ProjectThreadWorktreeCleanupDialog({
       onOpenChange={(next) => !next && !submitting && onClose()}
     >
       <DialogContent
-        title={t('projects.v2.worktreeCleanup.title')}
-        description={t('projects.v2.worktreeCleanup.desc', {
+        title={t('projects.worktreeCleanup.title')}
+        description={t('projects.worktreeCleanup.desc', {
           title: activeThread?.title ?? '',
         })}
         className="w-[min(480px,calc(100vw-32px))]"
@@ -278,7 +278,7 @@ export function ProjectThreadWorktreeCleanupDialog({
               role="alert"
               data-project-worktree-not-done={activeThread?.id ?? ''}
             >
-              {t('projects.v2.worktreeCleanup.errorNotDone')}
+              {t('projects.worktreeCleanup.errorNotDone')}
             </p>
           ) : loading ? (
             <div
@@ -293,7 +293,7 @@ export function ProjectThreadWorktreeCleanupDialog({
               className="m-0 text-[length:var(--vela-text-xs)] text-muted"
               data-project-worktree-already-missing={activeThread?.id ?? ''}
             >
-              {t('projects.v2.worktreeCleanup.alreadyMissingHint')}
+              {t('projects.worktreeCleanup.alreadyMissingHint')}
             </p>
           ) : hasInspectFailure ? (
             <p
@@ -302,7 +302,7 @@ export function ProjectThreadWorktreeCleanupDialog({
               data-project-worktree-inspect-error={activeThread?.id ?? ''}
             >
               {inspectUnavailable
-                ? t('projects.v2.worktreeCleanup.inspectUnavailable')
+                ? t('projects.worktreeCleanup.inspectUnavailable')
                 : t('herdr.worktree.cleanup.inspectError', {
                     error: inspectError ?? '',
                   })}
@@ -332,7 +332,7 @@ export function ProjectThreadWorktreeCleanupDialog({
               className="m-0 text-[length:var(--vela-text-xs)] text-accent-ink"
               role="alert"
             >
-              {t('projects.v2.worktreeCleanup.errorUnmanaged')}
+              {t('projects.worktreeCleanup.errorUnmanaged')}
             </p>
           )}
 
@@ -364,7 +364,7 @@ export function ProjectThreadWorktreeCleanupDialog({
               data-project-worktree-cleanup-confirm="true"
               onClick={() => void handleConfirm()}
             >
-              {t('projects.v2.worktreeCleanup.confirmButton')}
+              {t('projects.worktreeCleanup.confirmButton')}
             </Button>
           </footer>
         </div>

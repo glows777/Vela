@@ -58,8 +58,8 @@ import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import {
   needsHerdrForView,
   sidebarCurrentForView,
-  useAppProjectsV2,
-} from './projects/use-app-projects-v2.tsx'
+  useAppProjects,
+} from './projects/use-app-projects.tsx'
 import { useAppSettingsNavigation } from './settings/use-settings-menu-event.ts'
 import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 import { vela } from './vela.ts'
@@ -77,7 +77,7 @@ const openAgentInHerdr = (a: string) =>
     ?.openInHerdr(a)
     .catch(() => {})
 
-/** Single-core Desktop frame: sidebar, command palette, Projects v2 & Herdr stage. */
+/** Single-core Desktop frame: sidebar, command palette, Projects & Herdr stage. */
 export function App({ resume }: { resume?: Resume }) {
   const { locale } = useI18n()
   const snapshot = useFrameSnapshot()
@@ -107,14 +107,14 @@ export function App({ resume }: { resume?: Resume }) {
     shallowEqual,
   )
   const herdrNeedsCount = useHerdrSelector((s) => herdrNeedsYou(s).length)
-  const projectsV2 = useAppProjectsV2({ view, navigate })
+  const projects = useAppProjects({ view, navigate })
   const herdrSnapshot = useHerdrSelector((s) =>
     needsHerdrForView(
       view,
       paletteOpen,
       creatingAgent,
       creatingFastAgent,
-      Boolean(projectsV2.dialogsProps.settingsTarget),
+      Boolean(projects.dialogsProps.settingsTarget),
       checkingOutPr,
     )
       ? s
@@ -229,14 +229,14 @@ export function App({ resume }: { resume?: Resume }) {
   const openCheckoutPr = useCallback(() => {
     setCreatingFastAgent(false)
     setCreatingAgent(false)
-    const primaryRepo = projectsV2.primaryLocalRepoForView(view)
+    const primaryRepo = projects.primaryLocalRepoForView(view)
     setPrCheckoutPrefill(
       primaryRepo
         ? { machine: primaryRepo.machine ?? null, cwd: primaryRepo.path }
         : undefined,
     )
     setCheckingOutPr(true)
-  }, [view, projectsV2.primaryLocalRepoForView])
+  }, [view, projects.primaryLocalRepoForView])
 
   const handleLaunchHerdrAgent = useCallback(
     async (
@@ -254,9 +254,9 @@ export function App({ resume }: { resume?: Resume }) {
   useEffect(
     () =>
       getHerdrBridge()?.onNavigateTerminal((address) => {
-        if (!projectsV2.openTerminalIfProjectMain(address)) openAgent(address)
+        if (!projects.openTerminalIfProjectMain(address)) openAgent(address)
       }),
-    [openAgent, projectsV2.openTerminalIfProjectMain],
+    [openAgent, projects.openTerminalIfProjectMain],
   )
 
   const b5 = useDesktopB5Controllers({
@@ -278,11 +278,11 @@ export function App({ resume }: { resume?: Resume }) {
   )
   const settingsNav = useAppSettingsNavigation(navigateToSettings)
   const openPalette = useCallback(() => setPaletteOpen(true), [])
-  const openNewProject = projectsV2.openNewProjectV2
-  const hasSessionsRail = view.name === 'project-v2'
+  const openNewProject = projects.openNewProject
+  const hasSessionsRail = view.name === 'project'
   const toggleOverviewPanel = useCallback(() => {
-    if (view.name === 'project-v2') projectsV2.toggleOverview(view.slug)
-  }, [view, projectsV2.toggleOverview])
+    if (view.name === 'project') projects.toggleOverview(view.slug)
+  }, [view, projects.toggleOverview])
   const stopActiveSession = () => {
     if (activeAgent?.status?.state !== 'working') return false
     dispatchHerdrInterrupted(activeAgent.address)
@@ -303,7 +303,7 @@ export function App({ resume }: { resume?: Resume }) {
       creatingFastAgent ||
       checkingOutPr ||
       archived.pastArchivedOpen ||
-      projectsV2.hasModalOpen,
+      projects.hasModalOpen,
   })
 
   useAppShortcuts({
@@ -352,7 +352,7 @@ export function App({ resume }: { resume?: Resume }) {
     ? EMPTY_PALETTE_ITEMS
     : buildAppPaletteItems({
         locale,
-        projectsV2: projectsV2.paletteContext,
+        projects: projects.paletteContext,
         herdrSnapshot,
         ...archived.paletteProps,
         activeAgent,
@@ -419,7 +419,7 @@ export function App({ resume }: { resume?: Resume }) {
         data-sidebar-resizing={sidebarResize.resizing ? 'true' : undefined}
       >
         <Sidebar
-          needsCount={herdrNeedsCount + projectsV2.waitingCount}
+          needsCount={herdrNeedsCount + projects.waitingCount}
           current={sidebarCurrent}
           collapsed={sidebarCollapsed}
           showJumpBadges={showJumpBadges}
@@ -441,18 +441,18 @@ export function App({ resume }: { resume?: Resume }) {
           settingsShortcut={`${mod},`}
           onNewSession={newContextualSession}
           onOpenPalette={openPalette}
-          projectsSection={projectsV2.renderSidebarSection(
+          projectsSection={projects.renderSidebarSection(
             sidebarCurrent,
             showJumpBadges,
             openNewProject,
           )}
-          projectsJumpCount={projectsV2.projects.length}
+          projectsJumpCount={projects.projects.length}
           agentsSection={
             <SidebarAgents
               current={sidebarCurrent}
               onSelectAgent={openAgent}
               onNewAgent={openNewAgent}
-              onMoveToProject={projectsV2.openMoveToProject}
+              onMoveToProject={projects.openMoveToProject}
               onOpenPastArchived={archived.openPastArchived}
             />
           }
@@ -494,10 +494,10 @@ export function App({ resume }: { resume?: Resume }) {
           onOpenNewProject={openNewProject}
           onOpenNewAgent={openNewAgent}
           onLaunchHerdrAgent={handleLaunchHerdrAgent}
-          onOpenProjectV2={projectsV2.openProjectV2}
-          onOpenProjectV2Settings={projectsV2.openV2Settings}
+          onOpenProject={projects.openProject}
+          onOpenProjectSettings={projects.openProjectSettings}
           onOpenRemoteHostsSettings={settingsNav.openRemoteHosts}
-          projectV2InitialThreadRequest={projectsV2.initialThreadRequestForView(
+          projectInitialThreadRequest={projects.initialThreadRequestForView(
             view,
           )}
           onToggleSidebar={toggleSidebar}
@@ -514,7 +514,7 @@ export function App({ resume }: { resume?: Resume }) {
           themePreviewOpen={themePreviewOpen}
           onThemePreviewOpenChange={setThemePreviewOpen}
           onCommitAppearance={applyAppearance}
-          projectsV2={projectsV2.dialogsProps}
+          projects={projects.dialogsProps}
           settings={snapshot.settings}
           herdrSnapshot={herdrSnapshot}
           activeAgentAddress={activeAgent?.address}
