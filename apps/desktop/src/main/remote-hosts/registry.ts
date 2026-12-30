@@ -84,12 +84,12 @@ export type RemoteHostRegistryOptions = {
 
 export type RemoteHostRegistry = {
   readonly filePath: string
-  readonly storageMode: TokenStorageMode
+  resolveStorageMode(): Promise<TokenStorageMode>
   load(): Promise<RemoteHostSummary[]>
   listSummaries(): RemoteHostSummary[]
   getSummary(hostId: RemoteHostId): RemoteHostSummary | null
   hasHost(hostId: RemoteHostId): boolean
-  getCredentials(hostId: RemoteHostId): RemoteHostCredentials | null
+  getCredentials(hostId: RemoteHostId): Promise<RemoteHostCredentials | null>
   upsertHost(input: UpsertRemoteHostInput): Promise<RemoteHostSummary>
   updateToken(
     hostId: RemoteHostId,
@@ -99,7 +99,7 @@ export type RemoteHostRegistry = {
   removeHost(hostId: RemoteHostId): Promise<boolean>
   setHostStatus(hostId: RemoteHostId, status: RemoteHostStatus): void
   getClient(hostId: RemoteHostId): RemoteHostBridgeClient | null
-  getOrCreateClient(hostId: RemoteHostId): RemoteHostBridgeClient
+  getOrCreateClient(hostId: RemoteHostId): Promise<RemoteHostBridgeClient>
   connectHost(hostId: RemoteHostId): Promise<RemoteHostBridgeClient>
   disconnectHost(hostId: RemoteHostId): void
   connectAll(): Promise<PromiseSettledResult<RemoteHostBridgeClient>[]>
@@ -120,17 +120,19 @@ export function createRemoteHostRegistry(
           )
         })()
 
-  const cipher =
-    options.cipher ??
-    createTokenCipher({
-      safeStorage: options.safeStorage,
-      allowPrivateFileFallback: options.allowPrivateFileFallback,
-    })
+  // Resolve OS keychain lazily on first encrypt or safeStorage-decrypt so app
+  // startup with zero saved remote hosts never touches macOS Keychain.
+  let resolvedCipher: TokenCipher | undefined = options.cipher
+  let cipherProbe: Promise<TokenCipher> | null = null
   const now = options.now ?? Date.now
 
   const entries = new Map<RemoteHostId, PersistedRemoteHostEntry>()
   const statuses = new Map<RemoteHostId, RemoteHostStatus>()
   const clients = new Map<RemoteHostId, RemoteHostBridgeClient>()
+  const pendingClients = new Map<
+    RemoteHostId,
+    Promise<RemoteHostBridgeClient>
+  >()
   const clientUnsubs = new Map<RemoteHostId, () => void>()
   const listeners = new Set<(summaries: RemoteHostSummary[]) => void>()
 
@@ -139,6 +141,36 @@ export function createRemoteHostRegistry(
 
   const assertNotDisposed = (): void => {
     if (disposed) throw new Error('RemoteHostRegistry is disposed.')
+  }
+
+  const resolveCipher = async (): Promise<TokenCipher> => {
+    assertNotDisposed()
+    if (resolvedCipher) return resolvedCipher
+    if (!options.safeStorage) {
+      if (options.allowPrivateFileFallback === false) {
+        throw new Error(
+          'OS keychain encryption (safeStorage) is unavailable and private-file fallback is disabled.',
+        )
+      }
+      resolvedCipher = createPrivateFileTokenCipher()
+      return resolvedCipher
+    }
+    if (!cipherProbe) {
+      cipherProbe = createTokenCipher({
+        safeStorage: options.safeStorage,
+        allowPrivateFileFallback: options.allowPrivateFileFallback,
+      })
+        .then((cipher) => {
+          if (cipher.mode === 'safeStorage') resolvedCipher = cipher
+          return cipher
+        })
+        .finally(() => {
+          cipherProbe = null
+        })
+    }
+    const cipher = await cipherProbe
+    assertNotDisposed()
+    return cipher
   }
 
   const runExclusive = <T>(task: () => Promise<T>): Promise<T> => {
@@ -185,22 +217,32 @@ export function createRemoteHostRegistry(
     })
   }
 
-  const decryptEntryToken = (entry: PersistedRemoteHostEntry): string => {
+  const decryptEntryToken = async (
+    entry: PersistedRemoteHostEntry,
+  ): Promise<string> => {
     if (entry.credential.storage === 'private_file') {
       return assertValidBridgeToken(entry.credential.payload)
     }
+    const cipher = await resolveCipher()
     if (cipher.mode !== 'safeStorage') {
       throw new Error(
         `Cannot decrypt safeStorage token for remote host "${entry.id}" because OS keychain encryption is unavailable.`,
       )
     }
-    return assertValidBridgeToken(cipher.decrypt(entry.credential.payload))
+    return assertValidBridgeToken(
+      await cipher.decrypt(entry.credential.payload),
+    )
   }
 
-  const encryptToken = (rawToken: string): PersistedCredential => ({
-    storage: cipher.mode,
-    payload: cipher.encrypt(assertValidBridgeToken(rawToken)),
-  })
+  const encryptToken = async (
+    rawToken: string,
+  ): Promise<PersistedCredential> => {
+    const cipher = await resolveCipher()
+    return {
+      storage: cipher.mode,
+      payload: await cipher.encrypt(assertValidBridgeToken(rawToken)),
+    }
+  }
 
   const disposeClient = (hostId: RemoteHostId): void => {
     const unsub = clientUnsubs.get(hostId)
@@ -230,47 +272,78 @@ export function createRemoteHostRegistry(
     }
   }
 
-  const getCredentials = (
+  const getCredentials = async (
     hostId: RemoteHostId,
-  ): RemoteHostCredentials | null => {
+  ): Promise<RemoteHostCredentials | null> => {
     assertNotDisposed()
-    const entry = entries.get(hostId)
+    let entry = entries.get(hostId)
     if (!entry) return null
+    let token = await decryptEntryToken(entry)
+    while (!disposed && entries.get(hostId) !== entry) {
+      entry = entries.get(hostId)
+      if (!entry) return null
+      token = await decryptEntryToken(entry)
+    }
+    assertNotDisposed()
     return {
       hostId: entry.id,
       name: entry.name,
       baseUrl: assertAllowedRemoteBridgeBaseUrl(entry.baseUrl),
       serverId: entry.serverId,
-      token: decryptEntryToken(entry),
+      token,
     }
   }
 
-  const getOrCreateClient = (hostId: RemoteHostId): RemoteHostBridgeClient => {
+  const getOrCreateClient = async (
+    hostId: RemoteHostId,
+  ): Promise<RemoteHostBridgeClient> => {
     assertNotDisposed()
     const existing = clients.get(hostId)
     if (existing) return existing
-    const creds = getCredentials(hostId)
-    if (!creds) throw new Error(`Unknown remote host "${hostId}".`)
-    const client = new RemoteHostBridgeClient({
-      ...options.clientOptions,
-      hostId: creds.hostId,
-      baseUrl: creds.baseUrl,
-      token: creds.token,
+    const pending = pendingClients.get(hostId)
+    if (pending) return await pending
+
+    const creation = (async () => {
+      let entry = entries.get(hostId)
+      if (!entry) throw new Error(`Unknown remote host "${hostId}".`)
+      let token = await decryptEntryToken(entry)
+      while (!disposed && entries.get(hostId) !== entry) {
+        entry = entries.get(hostId)
+        if (!entry) throw new Error(`Unknown remote host "${hostId}".`)
+        token = await decryptEntryToken(entry)
+      }
+      assertNotDisposed()
+      const raced = clients.get(hostId)
+      if (raced) return raced
+      const client = new RemoteHostBridgeClient({
+        ...options.clientOptions,
+        hostId: entry.id,
+        baseUrl: assertAllowedRemoteBridgeBaseUrl(entry.baseUrl),
+        token,
+      })
+      clients.set(hostId, client)
+      statuses.set(hostId, client.getStatus())
+      const unsub = client.on('status', (nextStatus) => {
+        if (disposed || !entries.has(hostId)) return
+        statuses.set(hostId, { ...nextStatus })
+        emitSummaries()
+      })
+      clientUnsubs.set(hostId, unsub)
+      return client
+    })().finally(() => {
+      if (pendingClients.get(hostId) === creation) {
+        pendingClients.delete(hostId)
+      }
     })
-    clients.set(hostId, client)
-    statuses.set(hostId, client.getStatus())
-    const unsub = client.on('status', (nextStatus) => {
-      if (disposed || !entries.has(hostId)) return
-      statuses.set(hostId, { ...nextStatus })
-      emitSummaries()
-    })
-    clientUnsubs.set(hostId, unsub)
-    return client
+    pendingClients.set(hostId, creation)
+    return await creation
   }
 
   return {
     filePath,
-    storageMode: cipher.mode,
+    async resolveStorageMode(): Promise<TokenStorageMode> {
+      return (await resolveCipher()).mode
+    },
 
     async load(): Promise<RemoteHostSummary[]> {
       assertNotDisposed()
@@ -346,7 +419,8 @@ export function createRemoteHostRegistry(
 
       return await runExclusive(async () => {
         assertNotDisposed()
-        const credential = encryptToken(token)
+        const credential = await encryptToken(token)
+        assertNotDisposed()
         let existing: PersistedRemoteHostEntry | undefined
         let hostId: RemoteHostId
         if (explicitId !== undefined) {
@@ -434,13 +508,15 @@ export function createRemoteHostRegistry(
         const name = requestedName ?? existing.name
         const hcMachine = requestedHcMachine ?? existing.hcMachine
 
+        const credential = await encryptToken(token)
+        assertNotDisposed()
         const next: PersistedRemoteHostEntry = {
           ...existing,
           name,
           baseUrl,
           ...(hcMachine ? { hcMachine } : {}),
           updatedAt: now(),
-          credential: encryptToken(token),
+          credential,
         }
         entries.set(hostId, next)
         try {
@@ -489,7 +565,7 @@ export function createRemoteHostRegistry(
     getOrCreateClient,
 
     async connectHost(hostId: RemoteHostId): Promise<RemoteHostBridgeClient> {
-      const client = getOrCreateClient(hostId)
+      const client = await getOrCreateClient(hostId)
       await client.connect()
       return client
     },
@@ -502,7 +578,7 @@ export function createRemoteHostRegistry(
       assertNotDisposed()
       return Promise.allSettled(
         [...entries.keys()].map(async (hostId) => {
-          const client = getOrCreateClient(hostId)
+          const client = await getOrCreateClient(hostId)
           await client.connect()
           return client
         }),
@@ -521,6 +597,7 @@ export function createRemoteHostRegistry(
       if (disposed) return
       disposed = true
       listeners.clear()
+      pendingClients.clear()
       for (const hostId of [...clients.keys()]) disposeClient(hostId)
       entries.clear()
       statuses.clear()

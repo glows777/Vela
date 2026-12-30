@@ -32,18 +32,20 @@ export const VALID_REMOTE_HOST_SOURCES = new Set<RemoteHostSource>([
   'manual',
 ])
 
-/** Structural subset of Electron's `safeStorage` so this module stays Electron-free. */
+/** Structural subset of Electron's async `safeStorage` so this module stays Electron-free. */
 export type SafeStorageLike = {
-  isEncryptionAvailable(): boolean
+  isAsyncEncryptionAvailable(): Promise<boolean>
   getSelectedStorageBackend?: () => string
-  encryptString(plainText: string): Buffer
-  decryptString(encrypted: Buffer): string
+  encryptStringAsync(plainText: string): Promise<Buffer>
+  decryptStringAsync(
+    encrypted: Buffer,
+  ): Promise<{ result: string; shouldReEncrypt?: boolean }>
 }
 
 export type TokenCipher = {
   readonly mode: TokenStorageMode
-  encrypt(plaintext: string): string
-  decrypt(ciphertext: string): string
+  encrypt(plaintext: string): Promise<string> | string
+  decrypt(ciphertext: string): Promise<string> | string
 }
 
 export type PersistedCredential = {
@@ -61,8 +63,8 @@ export type PersistedRemoteHostTable = {
   hosts: PersistedRemoteHostEntry[]
 }
 
-function isSafeStorageUsable(storage: SafeStorageLike): boolean {
-  if (!storage.isEncryptionAvailable()) return false
+async function isSafeStorageUsable(storage: SafeStorageLike): Promise<boolean> {
+  if (!(await storage.isAsyncEncryptionAvailable())) return false
   if (
     process.platform === 'linux' &&
     typeof storage.getSelectedStorageBackend === 'function'
@@ -73,18 +75,21 @@ function isSafeStorageUsable(storage: SafeStorageLike): boolean {
   return true
 }
 
-/** Wraps Electron `safeStorage` into a `TokenCipher`, or returns `null` if unavailable. */
-export function createSafeStorageTokenCipher(
+/** Wraps Electron async `safeStorage` into a `TokenCipher`, or returns `null` if unavailable. */
+export async function createSafeStorageTokenCipher(
   storage: SafeStorageLike,
-): TokenCipher | null {
-  if (!isSafeStorageUsable(storage)) return null
+): Promise<TokenCipher | null> {
+  if (!(await isSafeStorageUsable(storage))) return null
   return {
     mode: 'safeStorage',
-    encrypt(plaintext: string): string {
-      return storage.encryptString(plaintext).toString('base64')
+    async encrypt(plaintext: string): Promise<string> {
+      return (await storage.encryptStringAsync(plaintext)).toString('base64')
     },
-    decrypt(ciphertext: string): string {
-      return storage.decryptString(Buffer.from(ciphertext, 'base64'))
+    async decrypt(ciphertext: string): Promise<string> {
+      const { result } = await storage.decryptStringAsync(
+        Buffer.from(ciphertext, 'base64'),
+      )
+      return result
     },
   }
 }
@@ -102,12 +107,12 @@ export function createPrivateFileTokenCipher(): TokenCipher {
   }
 }
 
-export function createTokenCipher(options?: {
+export async function createTokenCipher(options?: {
   safeStorage?: SafeStorageLike
   allowPrivateFileFallback?: boolean
-}): TokenCipher {
+}): Promise<TokenCipher> {
   if (options?.safeStorage) {
-    const secure = createSafeStorageTokenCipher(options.safeStorage)
+    const secure = await createSafeStorageTokenCipher(options.safeStorage)
     if (secure) return secure
   }
   if (options?.allowPrivateFileFallback === false) {
