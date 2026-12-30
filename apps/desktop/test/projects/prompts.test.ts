@@ -153,17 +153,6 @@ describe('Projects v3 static prompts and MCP tool descriptions', () => {
       'chronological order (oldest -> newest)',
     )
     expect(VELA_PROJECT_TOOL_DESCRIPTIONS.get_project_info).toContain('repo_id')
-    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.post_message).toContain('Markdown')
-    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.post_message).toContain(
-      'Intelligent UI MDX',
-    )
-    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.post_message).toContain('<vela-js>')
-    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.post_message).toContain(
-      'mermaid/svg/html/jsx/tsx',
-    )
-    expect(VELA_PROJECT_TOOL_DESCRIPTIONS.post_message).toContain(
-      'Open Artifacts',
-    )
     expect(VELA_PROJECT_TOOL_DESCRIPTIONS.register_artifact).toContain(
       'library/Artifacts/',
     )

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Projects Host Display-Segment Projection & Allowlisted `inline-binary` Library Artifact Registration**: projected read/emit-time `ProjectMessage.displaySegments` across local and remote hosts (never persisted to JSONL, regenerating `ProjectsProtocol.generated.swift`) and added shared `project-library` artifact discovery/loading with allowlisted `inline-binary` `vela-artifact://` registration for raster images and PDFs. [#1388](https://github.com/glows777/Vela/issues/1388)
+
 ### Improved
 
 - **Fast Desktop Release Pipeline (Optional `.dmg`, Parallel Packaging/Upload, Smart CI Preflight, & 2-Second Post-Release Verification)**: made `darwin-arm64.dmg` optional in the signed Desktop updater manifest (`feed.ts`, `update-feed.ts`, `verify-macos-archive.ts`, `publish-desktop.sh`, and `release-desktop.yml`, keeping bridge-safe `.dmg` inclusion by default via `VELA_DESKTOP_INCLUDE_DMG=1` with `--no-dmg`/`--with-dmg` overrides, explicit Draft ready markers, exact remote asset enforcement, and clean public release-note restoration); accelerated `package-macos.sh` with fast gzip (`pigz -1` / `tar --options gzip:compression-level=1`), parallel `.tar.gz`/`.dmg` creation (`UDZO` `zlib-level=1`), and removal of the redundant archive re-extract roundtrip; parallelized `upload-release-asset.ts` HTTP/1.1 uploads via `Promise.allSettled`; added `main`-branch GitHub `CI Full Offline` verification in `scripts/release.ts` (`--full-check` override, `skipped`-run fallback, `LC_ALL=C` default); added `apps/desktop/scripts/verify-published-release.ts` (`bun run release desktop --verify`) to verify published releases in ~2 seconds using only `desktop-update.json` and GitHub's immutable Release API `digest`; and added optional non-blocking `vela-website` `repository_dispatch` notifications on release publication. [#1385](https://github.com/glows777/Vela/issues/1385)

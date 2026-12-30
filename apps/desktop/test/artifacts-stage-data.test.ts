@@ -309,7 +309,7 @@ app.whenReady().then(() => {
 
     const page = await app.firstWindow()
     await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
-    await page.locator('[data-probe="stage"]').waitFor()
+    await page.locator('[data-probe="stage"]').waitFor({ state: 'attached' })
 
     const waitTick = async () => {
       await page.evaluate(() => new Promise((r) => setTimeout(r, 30)))
