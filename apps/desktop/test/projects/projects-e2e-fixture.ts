@@ -92,7 +92,7 @@ declare global {
  * `window.vela.herdr`, `window.vela.workspaceInspector`, and `window.vela.projects`
  * stubs matching `HerdrBridge`, `ProjectsBridge`, and `CanonicalTurn` 1:1.
  */
-export function installProjectsV2E2EBridge({
+export function installProjectsE2EBridge({
   settingsArg,
   nowMs,
   projLabelKey,

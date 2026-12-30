@@ -25,7 +25,7 @@ import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
 import { projectStyles } from './project-styles.ts'
-import { updateProjectV2 } from './projects-actions.ts'
+import { updateProject } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import { projectRecordKey } from './projects-store.ts'
 import { remoteHostDisplayLabel } from './remote-hosts-store.ts'
@@ -61,17 +61,17 @@ export function ProjectSettingsReposTab({
     ? []
     : machines.filter((m) => Boolean(m.name.trim()))
   const hostOptions = [
-    { value: '__local__', label: t('projects.v2.newProject.hostLocal') },
+    { value: '__local__', label: t('projects.newProject.hostLocal') },
     ...remoteMachines.map((m) => ({ value: m.name, label: `ssh · ${m.name}` })),
   ]
 
   const savePatch = async (
-    patch: Parameters<typeof updateProjectV2>[1],
+    patch: Parameters<typeof updateProject>[1],
   ): Promise<boolean> => {
     setError(null)
     setBusy(true)
     try {
-      await updateProjectV2(projectKey, patch)
+      await updateProject(projectKey, patch)
       return true
     } catch (cause) {
       setError(errorMessage(cause))
@@ -138,10 +138,10 @@ export function ProjectSettingsReposTab({
         <div className={styles.setSectionHead}>
           <div>
             <div className={styles.setSectionTitle}>
-              {t('projects.v2.settings.reposTitle')}
+              {t('projects.settings.reposTitle')}
             </div>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.reposDesc')}
+              {t('projects.settings.reposDesc')}
             </div>
           </div>
           <button
@@ -152,7 +152,7 @@ export function ProjectSettingsReposTab({
             onClick={() => setAdding((prev) => !prev)}
           >
             <Plus size={12} aria-hidden="true" />
-            <span>{t('projects.v2.settings.repoAddButton')}</span>
+            <span>{t('projects.settings.repoAddButton')}</span>
           </button>
         </div>
 
@@ -165,13 +165,13 @@ export function ProjectSettingsReposTab({
               <input
                 type="text"
                 className="flex-1 min-w-0 h-[34px] px-[11px] rounded-[9px] border border-paper-edge bg-canvas text-ink font-mono text-[12.5px] outline-none focus:border-border-strong"
-                aria-label={t('projects.v2.settings.repoAddPathLabel')}
+                aria-label={t('projects.settings.repoAddPathLabel')}
                 placeholder={
                   isRemote
-                    ? t('projects.v2.newProject.remoteRepoPathPlaceholder', {
+                    ? t('projects.newProject.remoteRepoPathPlaceholder', {
                         host: remoteHostLabel,
                       })
-                    : t('projects.v2.newProject.repoPathPlaceholder')
+                    : t('projects.newProject.repoPathPlaceholder')
                 }
                 value={newPath}
                 spellCheck={false}
@@ -194,7 +194,7 @@ export function ProjectSettingsReposTab({
               {!isRemote ? (
                 <div className="w-[160px]">
                   <Select
-                    label={t('projects.v2.newProject.hostAria')}
+                    label={t('projects.newProject.hostAria')}
                     value={newMachine}
                     options={hostOptions}
                     onChange={setNewMachine}
@@ -204,7 +204,7 @@ export function ProjectSettingsReposTab({
               <input
                 type="text"
                 className="w-[140px] h-[32px] px-2.5 rounded-[8px] border border-paper-edge bg-canvas text-ink font-mono text-[12px] outline-none focus:border-border-strong"
-                aria-label={t('projects.v2.settings.repoAddBranchLabel')}
+                aria-label={t('projects.settings.repoAddBranchLabel')}
                 value={newBranch}
                 spellCheck={false}
                 onChange={(e) => setNewBranch(e.target.value)}
@@ -226,7 +226,7 @@ export function ProjectSettingsReposTab({
                   data-settings-add-repo-submit="true"
                   onClick={() => void handleAddRepo()}
                 >
-                  {t('projects.v2.settings.repoAddConfirm')}
+                  {t('projects.settings.repoAddConfirm')}
                 </Button>
               </div>
             </div>
@@ -235,7 +235,7 @@ export function ProjectSettingsReposTab({
 
         {project.repos.length === 0 ? (
           <div className="py-2 text-[12.5px] text-subtle">
-            {t('projects.v2.settings.repoEmpty')}
+            {t('projects.settings.repoEmpty')}
           </div>
         ) : (
           <div className={styles.setFlatList}>
@@ -259,7 +259,7 @@ export function ProjectSettingsReposTab({
                       {formatHerdrCwd(repo.path)}
                     </div>
                     <div className={styles.setRowDesc}>
-                      {t('projects.v2.settings.repoDefaultBranch', {
+                      {t('projects.settings.repoDefaultBranch', {
                         branch: repo.defaultBranch,
                       })}
                     </div>
@@ -272,13 +272,13 @@ export function ProjectSettingsReposTab({
                       ? `ssh · ${repo.machine}`
                       : isRemote
                         ? remoteHostLabel
-                        : t('projects.v2.settings.repoHostLocal')}
+                        : t('projects.settings.repoHostLocal')}
                   </span>
                   <button
                     type="button"
                     className={projectStyles.iconBtn}
                     disabled={busy}
-                    aria-label={t('projects.v2.settings.repoRemoveAria', {
+                    aria-label={t('projects.settings.repoRemoveAria', {
                       path: repo.path,
                     })}
                     data-settings-repo-remove={repo.id}
@@ -295,23 +295,23 @@ export function ProjectSettingsReposTab({
 
       <section className={styles.setSection}>
         <div className={styles.setSectionTitle}>
-          {t('projects.v2.settings.worktreeRuntimeTitle')}
+          {t('projects.settings.worktreeRuntimeTitle')}
         </div>
 
         <div className={styles.setRow}>
           <div className={styles.setRowInfo}>
             <label
-              htmlFor="settings-v2-setup-script"
+              htmlFor="settings-setup-script"
               className={styles.setRowTitle}
             >
-              {t('projects.v2.settings.setupScriptTitle')}
+              {t('projects.settings.setupScriptTitle')}
             </label>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.setupScriptDesc')}
+              {t('projects.settings.setupScriptDesc')}
             </div>
           </div>
           <input
-            id="settings-v2-setup-script"
+            id="settings-setup-script"
             type="text"
             className={`${styles.setInput} font-mono text-[12px]`}
             value={setupScript}
@@ -333,16 +333,16 @@ export function ProjectSettingsReposTab({
         <div className={styles.setRow}>
           <div className={styles.setRowInfo}>
             <div className={styles.setRowTitle}>
-              {t('projects.v2.settings.autoSleepTitle')}
+              {t('projects.settings.autoSleepTitle')}
             </div>
             <div className={styles.setRowDesc}>
-              {t('projects.v2.settings.autoSleepDesc')}
+              {t('projects.settings.autoSleepDesc')}
             </div>
           </div>
           <Switch
             checked={project.autoSleepIdleThreads}
             disabled={busy}
-            aria-label={t('projects.v2.settings.autoSleepTitle')}
+            aria-label={t('projects.settings.autoSleepTitle')}
             data-settings-autosleep-toggle="true"
             onCheckedChange={(checked) =>
               void savePatch({ autoSleepIdleThreads: checked })

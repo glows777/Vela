@@ -151,7 +151,7 @@ function assertPositiveInt(value: number, label: string): number {
   return value
 }
 
-/** Real directory-tree library service for Vela Projects v2. */
+/** Real directory-tree library service for Vela Projects. */
 export class ProjectLibraryService {
   readonly root: VelaProjectsRootLayout
   readonly store: ProjectStore

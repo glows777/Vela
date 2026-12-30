@@ -68,23 +68,23 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   expect(history.entries).toHaveLength(1)
 
   history = pushViewHistory(history, {
-    view: { name: 'project-v2', slug: 'p-0' },
+    view: { name: 'project', slug: 'p-0' },
   })
   history = replaceViewHistory(history, {
-    view: { name: 'project-v2', slug: 'p-0' },
+    view: { name: 'project', slug: 'p-0' },
   })
   history = pushViewHistory(history, {
-    view: { name: 'project-v2', slug: 'p-1' },
+    view: { name: 'project', slug: 'p-1' },
   })
   history = pushViewHistory(history, { view: { name: 'settings' } })
   expect(history.index).toBe(3)
 
   // Skip deleted project p-1 when stepping back from settings.
   const back = stepViewHistory(history, -1, (entry) =>
-    entry.view.name === 'project-v2' ? entry.view.slug !== 'p-1' : true,
+    entry.view.name === 'project' ? entry.view.slug !== 'p-1' : true,
   )
   expect(back?.entry).toEqual({
-    view: { name: 'project-v2', slug: 'p-0' },
+    view: { name: 'project', slug: 'p-0' },
   })
   history = back!.history
 
@@ -92,7 +92,7 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   history = pushViewHistory(history, { view: { name: 'memory' } })
   expect(history.entries.map((entry) => entry.view.name)).toEqual([
     'home',
-    'project-v2',
+    'project',
     'memory',
   ])
   expect(stepViewHistory(history, 1)).toBeUndefined()
@@ -100,7 +100,7 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   // Enforce MAX_VIEW_HISTORY cap.
   for (let i = 0; i < MAX_VIEW_HISTORY + 15; i++) {
     history = pushViewHistory(history, {
-      view: { name: 'project-v2', slug: `p-${i}` },
+      view: { name: 'project', slug: `p-${i}` },
     })
   }
   expect(history.entries).toHaveLength(MAX_VIEW_HISTORY)
@@ -108,9 +108,9 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
 })
 
 test('last-view persistence validates payloads, drops removed quick views, ignores archived-agent view, and handles storage failures', () => {
-  saveLastView({ name: 'project-v2', slug: 'proj-1' }, '/fixture/data')
+  saveLastView({ name: 'project', slug: 'proj-1' }, '/fixture/data')
   expect(loadLastView()).toEqual({
-    view: { name: 'project-v2', slug: 'proj-1' },
+    view: { name: 'project', slug: 'proj-1' },
     folder: '/fixture/data',
   })
 
@@ -119,7 +119,7 @@ test('last-view persistence validates payloads, drops removed quick views, ignor
     name: 'archived-agent',
     archiveId: 'arch-1',
   })
-  expect(loadLastView()?.view).toEqual({ name: 'project-v2', slug: 'proj-1' })
+  expect(loadLastView()?.view).toEqual({ name: 'project', slug: 'proj-1' })
 
   // Returning Home clears the stored record.
   saveLastView({ name: 'home' })
@@ -144,7 +144,7 @@ test('last-view persistence validates payloads, drops removed quick views, ignor
   // Invalid shapes are discarded cleanly.
   store.set(
     LAST_VIEW_STORAGE_KEY,
-    JSON.stringify({ view: { name: 'project-v2' } }),
+    JSON.stringify({ view: { name: 'project' } }),
   )
   expect(loadLastView()).toBeUndefined()
   expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)

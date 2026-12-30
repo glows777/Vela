@@ -77,22 +77,22 @@ export function RemoteHostStrip({
   const isBusyState = state === 'connecting' || state === 'reconnecting'
   const message =
     state === 'connected' && effectiveProjectsError
-      ? t('projects.v2.remote.projectsError', {
+      ? t('projects.remote.projectsError', {
           host: host.name,
           error: effectiveProjectsError,
         })
       : isAuthRequired
-        ? t('projects.v2.remote.authRequired', { host: host.name })
+        ? t('projects.remote.authRequired', { host: host.name })
         : state === 'connecting'
-          ? t('projects.v2.remote.connecting', { host: host.name })
+          ? t('projects.remote.connecting', { host: host.name })
           : state === 'reconnecting'
-            ? t('projects.v2.remote.reconnecting', { host: host.name })
+            ? t('projects.remote.reconnecting', { host: host.name })
             : error
-              ? t('projects.v2.remote.disconnectedWithError', {
+              ? t('projects.remote.disconnectedWithError', {
                   host: host.name,
                   error,
                 })
-              : t('projects.v2.remote.disconnected', { host: host.name })
+              : t('projects.remote.disconnected', { host: host.name })
 
   const handleRetry = async () => {
     if (retrying) return
@@ -169,7 +169,7 @@ export function RemoteHostStrip({
             onClick={onOpenSettings}
           >
             <Settings size={11} className="mr-1" aria-hidden="true" />
-            <span>{t('projects.v2.remote.openSettings')}</span>
+            <span>{t('projects.remote.openSettings')}</span>
           </button>
         ) : null}
       </div>

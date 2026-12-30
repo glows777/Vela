@@ -109,7 +109,7 @@ export function loadProjectOverviewWidth(
   } catch (cause) {
     return {
       width: null,
-      error: t('projects.v2.overview.widthLoadFailed', {
+      error: t('projects.overview.widthLoadFailed', {
         detail: errorMessage(cause),
       }),
     }
@@ -137,7 +137,7 @@ export function saveProjectOverviewWidth(
     }
     return null
   } catch (cause) {
-    return t('projects.v2.overview.widthSaveFailed', {
+    return t('projects.overview.widthSaveFailed', {
       detail: errorMessage(cause),
     })
   }
@@ -306,9 +306,9 @@ export function OverviewCard({
             width={drawerResize.isOverlay ? undefined : drawerResize.width}
             data-project-overview="true"
             data-dragging={drawerResize.dragging ? 'true' : undefined}
-            aria-label={t('projects.v2.overview.aria')}
+            aria-label={t('projects.overview.aria')}
             resizerHidden={drawerResize.resizerHidden}
-            resizerLabel={t('projects.v2.overview.resizerLabel')}
+            resizerLabel={t('projects.overview.resizerLabel')}
             resizerClassName={styles.rightResizer}
             resizerDraggingClassName={styles.rightResizerDragging}
             dragging={drawerResize.dragging}
@@ -370,16 +370,13 @@ export function OverviewCard({
                         <div
                           className={styles.rightTabs}
                           role="tablist"
-                          aria-label={t('projects.v2.overview.tabsAria')}
+                          aria-label={t('projects.overview.tabsAria')}
                         >
                           {(
                             [
-                              ['threads', t('projects.v2.overview.tabThreads')],
-                              ['library', t('projects.v2.overview.tabLibrary')],
-                              [
-                                'routines',
-                                t('projects.v2.overview.tabRoutines'),
-                              ],
+                              ['threads', t('projects.overview.tabThreads')],
+                              ['library', t('projects.overview.tabLibrary')],
+                              ['routines', t('projects.overview.tabRoutines')],
                             ] as const
                           ).map(([id, label]) => (
                             <button
@@ -421,9 +418,9 @@ export function OverviewCard({
                               className={styles.iconBtn}
                               data-active={searchOpen ? 'true' : undefined}
                               aria-label={t(
-                                'projects.v2.threads.searchToggleAria',
+                                'projects.threads.searchToggleAria',
                               )}
-                              title={t('projects.v2.threads.searchToggleAria')}
+                              title={t('projects.threads.searchToggleAria')}
                               data-overview-search-toggle="true"
                               onClick={() => {
                                 setSearchOpen((prev) => {
@@ -438,10 +435,8 @@ export function OverviewCard({
                               type="button"
                               className={styles.iconBtn}
                               disabled={isRemoteOffline}
-                              aria-label={t(
-                                'projects.v2.threads.newThreadAria',
-                              )}
-                              title={t('projects.v2.threads.newThreadAria')}
+                              aria-label={t('projects.threads.newThreadAria')}
+                              title={t('projects.threads.newThreadAria')}
                               data-overview-new-thread="true"
                               onClick={onOpenNewThread}
                             >
@@ -452,8 +447,8 @@ export function OverviewCard({
                         <button
                           type="button"
                           className={styles.iconBtn}
-                          aria-label={t('projects.v2.overview.closeAria')}
-                          title={t('projects.v2.overview.closeAria')}
+                          aria-label={t('projects.overview.closeAria')}
+                          title={t('projects.overview.closeAria')}
                           data-overview-close="true"
                           onClick={onClose}
                         >
@@ -507,7 +502,7 @@ export function OverviewCard({
                             data-overview-slot="library"
                           >
                             <p className="m-0">
-                              {t('projects.v2.overview.librarySlotEmpty', {
+                              {t('projects.overview.librarySlotEmpty', {
                                 slug: project.slug,
                               })}
                             </p>
@@ -520,7 +515,7 @@ export function OverviewCard({
                             data-overview-slot="routines"
                           >
                             <p className="m-0">
-                              {t('projects.v2.overview.routinesSlotEmpty')}
+                              {t('projects.overview.routinesSlotEmpty')}
                             </p>
                           </div>
                         ))

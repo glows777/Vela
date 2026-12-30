@@ -64,13 +64,13 @@ export function ProposeThreadsCard({
     <motion.section
       className={styles.proposalCard}
       data-propose-threads-card={proposal.id}
-      aria-label={t('projects.v2.proposal.heading')}
+      aria-label={t('projects.proposal.heading')}
       {...velaFadeSlide(reduced, { y: 6, animateEnter })}
     >
       <header className={styles.proposalHead}>
-        <span>{t('projects.v2.proposal.heading')}</span>
+        <span>{t('projects.proposal.heading')}</span>
         <span className="font-mono text-[11px] text-subtle">
-          {proposal.summary || t('projects.v2.proposal.autoWorktree')}
+          {proposal.summary || t('projects.proposal.autoWorktree')}
         </span>
       </header>
       <div className={styles.proposalBody}>
@@ -121,7 +121,7 @@ export function ProposeThreadsCard({
                     className={styles.btnOutline}
                     onClick={() => onOpenThread(item.threadId!)}
                   >
-                    {t('projects.v2.proposal.open')}
+                    {t('projects.proposal.open')}
                   </button>
                 ) : (
                   <>
@@ -136,16 +136,16 @@ export function ProposeThreadsCard({
                         )
                       }
                     >
-                      {t('projects.v2.proposal.start')}
+                      {t('projects.proposal.start')}
                     </button>
                     <button
                       type="button"
                       className={styles.iconBtn}
                       disabled={rowBusy}
-                      aria-label={t('projects.v2.proposal.dismissAria', {
+                      aria-label={t('projects.proposal.dismissAria', {
                         title: item.title,
                       })}
-                      title={t('projects.v2.proposal.dismiss')}
+                      title={t('projects.proposal.dismiss')}
                       data-proposal-dismiss={item.id}
                       onClick={() =>
                         void runAction(`dismiss:${item.id}`, () =>
@@ -179,14 +179,14 @@ export function ProposeThreadsCard({
                 void runAction('all', () => onStartAll(proposal.id))
               }
             >
-              {t('projects.v2.proposal.startBatch', {
+              {t('projects.proposal.startBatch', {
                 count: pendingItems.length,
               })}
             </button>
           ) : allStarted ? (
             <span className={styles.proposalDoneNote}>
               <CheckCircle2 size={14} aria-hidden="true" />
-              <span>{t('projects.v2.proposal.allStarted')}</span>
+              <span>{t('projects.proposal.allStarted')}</span>
             </span>
           ) : null}
         </footer>

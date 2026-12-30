@@ -1,5 +1,5 @@
 /**
- * Typed host-aware RPC mutation wrappers for Vela Projects v2/v3
+ * Typed host-aware RPC mutation wrappers for Vela Projects
  * (`window.vela.projects.*`). Every action accepts a composite `ProjectKey`
  * (`<slug>` local, `@<hostId>/<slug>` remote) and forwards `hostId` cleanly.
  */
@@ -37,7 +37,7 @@ import {
   normalizeProjectHost,
   projectRecordKey,
   setProjectOverviewOpen,
-  sortProjectsV2,
+  sortProjects,
   splitProjectKey,
   updateProjectsStoreState,
 } from './projects-store.ts'
@@ -57,7 +57,7 @@ function requireProjectsBridge(): ProjectsBridge {
   return bridge
 }
 
-export async function createProjectV2(input: {
+export async function createProject(input: {
   name: string
   repos?: ProjectRepo[]
   goal?: string
@@ -77,7 +77,7 @@ export async function createProjectV2(input: {
   const key = projectRecordKey(created)
   updateProjectsStoreState((prev) => ({
     ...prev,
-    projects: sortProjectsV2([
+    projects: sortProjects([
       ...prev.projects.filter((p) => projectRecordKey(p) !== key),
       created,
     ]),
@@ -87,7 +87,7 @@ export async function createProjectV2(input: {
   return created
 }
 
-export async function updateProjectV2(
+export async function updateProject(
   projectKey: ProjectKey,
   patch: Parameters<ProjectsBridge['updateProject']>[0]['patch'],
 ): Promise<ProjectRecord> {
@@ -101,7 +101,7 @@ export async function updateProjectV2(
   const updated = normalizeProjectHost(rawUpdated, hostId)
   updateProjectsStoreState((prev) => ({
     ...prev,
-    projects: sortProjectsV2([
+    projects: sortProjects([
       ...prev.projects.filter((p) => projectRecordKey(p) !== key),
       updated,
     ]),
@@ -118,7 +118,7 @@ export async function updateProjectV2(
   return updated
 }
 
-export async function archiveProjectV2(projectKey: ProjectKey): Promise<void> {
+export async function archiveProject(projectKey: ProjectKey): Promise<void> {
   const bridge = requireProjectsBridge()
   const { hostId, projectSlug, key } = splitProjectKey(projectKey)
   await bridge.archiveProject({
@@ -131,7 +131,7 @@ export async function archiveProjectV2(projectKey: ProjectKey): Promise<void> {
   }))
 }
 
-export async function deleteProjectV2(
+export async function deleteProject(
   projectKey: ProjectKey,
   options?: { cleanupWorktrees?: boolean },
 ): Promise<boolean> {
@@ -223,7 +223,7 @@ export async function spawnProjectThread(
   return res?.thread ?? null
 }
 
-export async function startProposedThreadV2(
+export async function startProposedThread(
   projectKey: ProjectKey,
   proposalId: string,
   itemId: string,
@@ -251,7 +251,7 @@ export async function startProposedThreadV2(
   return res?.launched?.thread ?? null
 }
 
-export async function startAllProposedThreadsV2(
+export async function startAllProposedThreads(
   projectKey: ProjectKey,
   proposalId: string,
 ): Promise<{ startedCount: number; failedCount: number }> {
@@ -281,7 +281,7 @@ export async function startAllProposedThreadsV2(
   }
 }
 
-export async function dismissProposedThreadV2(
+export async function dismissProposedThread(
   projectKey: ProjectKey,
   proposalId: string,
   itemId?: string,
@@ -303,7 +303,7 @@ export async function dismissProposedThreadV2(
   }
 }
 
-export async function resolveProjectThreadV2(
+export async function resolveProjectThread(
   projectKey: ProjectKey,
   threadId: string,
 ): Promise<ProjectThreadRef | null> {
@@ -325,7 +325,7 @@ export async function resolveProjectThreadV2(
   return resolved ?? null
 }
 
-export async function reopenProjectThreadV2(
+export async function reopenProjectThread(
   projectKey: ProjectKey,
   threadId: string,
 ): Promise<ProjectThreadRef | null> {
@@ -348,7 +348,7 @@ export async function reopenProjectThreadV2(
   return reopened ?? null
 }
 
-export async function cleanupProjectThreadWorktreeV2(
+export async function cleanupProjectThreadWorktree(
   projectKey: ProjectKey,
   threadId: string,
   options?: { deleteBranch?: boolean; force?: boolean },
@@ -375,7 +375,7 @@ export async function cleanupProjectThreadWorktreeV2(
   return res
 }
 
-export async function togglePinProjectThreadV2(
+export async function togglePinProjectThread(
   projectKey: ProjectKey,
   thread: ProjectThreadRef,
 ): Promise<void> {
@@ -403,7 +403,7 @@ export async function togglePinProjectThreadV2(
   })
 }
 
-export async function steerProjectThreadV2(
+export async function steerProjectThread(
   projectKey: ProjectKey,
   threadId: string,
   text: string,
@@ -422,7 +422,7 @@ export async function steerProjectThreadV2(
   }
 }
 
-export async function wakeProjectThreadV2(
+export async function wakeProjectThread(
   projectKey: ProjectKey,
   threadId: string,
 ): Promise<void> {
@@ -443,7 +443,7 @@ export async function wakeProjectThreadV2(
   await loadProjectDetail(key)
 }
 
-export async function getProjectThreadApprovalV2(
+export async function getProjectThreadApproval(
   projectKey: ProjectKey,
   threadId: string,
   probeUnreported = true,
@@ -460,7 +460,7 @@ export async function getProjectThreadApprovalV2(
   return result ?? null
 }
 
-export async function resolveProjectThreadApprovalV2(input: {
+export async function resolveProjectThreadApproval(input: {
   projectSlug: ProjectKey
   threadId: string
   expectedVersion: number
@@ -480,7 +480,7 @@ export async function resolveProjectThreadApprovalV2(input: {
   })
 }
 
-export async function adoptTerminalIntoProjectV2(input: {
+export async function adoptTerminalIntoProject(input: {
   projectSlug: ProjectKey
   terminalAddress: string
   title?: string
@@ -507,7 +507,7 @@ export async function adoptTerminalIntoProjectV2(input: {
   return res?.thread ?? null
 }
 
-export async function sendP2PMessageV2(input: {
+export async function sendP2PMessage(input: {
   fromProjectSlug: ProjectKey
   toProjectSlug: ProjectKey
   mode: 'notify' | 'ask'
@@ -539,7 +539,7 @@ export async function sendP2PMessageV2(input: {
   return receipt
 }
 
-export async function resolveP2PApprovalV2(
+export async function resolveP2PApproval(
   approvalId: string,
   decision: P2PApprovalDecision,
   projectKey?: ProjectKey,

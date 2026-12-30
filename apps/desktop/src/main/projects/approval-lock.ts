@@ -1,5 +1,5 @@
 /**
- * Unified `Ask 409` optimistic lock manager for Vela Projects v2 thread approvals.
+ * Unified `Ask 409` optimistic lock manager for Vela Projects thread approvals.
  *
  * Verifies the live approval prompt's SHA-256 fingerprint and monotonic version
  * under a per-thread async mutex before dispatching ANY keystrokes via

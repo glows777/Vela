@@ -4,7 +4,7 @@ export type View =
   | { name: 'routines' }
   | { name: 'memory' }
   | { name: 'settings' }
-  | { name: 'project-v2'; slug: string }
+  | { name: 'project'; slug: string }
   | { name: 'agent'; address: string }
   | { name: 'archived-agent'; archiveId: string }
 
@@ -21,7 +21,7 @@ export const MAX_VIEW_HISTORY = 50
 
 export function sameView(a: View, b: View): boolean {
   if (a.name !== b.name) return false
-  if (a.name === 'project-v2' && b.name === 'project-v2') {
+  if (a.name === 'project' && b.name === 'project') {
     return a.slug === b.slug
   }
   if (a.name === 'agent' && b.name === 'agent') {

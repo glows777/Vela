@@ -1,5 +1,5 @@
 /**
- * Single-core multi-host Projects v2/v3 Command Palette (`⌘K`) items:
+ * Single-core multi-host Projects Command Palette (`⌘K`) items:
  * - Jump to any local or remote Project (with quiet host subtitle & search keywords)
  * - Jump to active local or remote Project Threads
  * - Contextual commands when inside a Project (`Project Settings`,
@@ -18,7 +18,7 @@ import type { ProjectKey } from '../../shared/remote-hosts.ts'
 import { createPaletteTranslators } from '../frame/app-palette-inline-settings.ts'
 import type { CommandPaletteItem } from '../frame/command-palette-model.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
-import type { ProjectSettingsV2Tab } from './project-settings-dialog.tsx'
+import type { ProjectSettingsTab } from './project-settings-dialog.tsx'
 import {
   getProjectsStoreSnapshot,
   projectRecordKey,
@@ -30,21 +30,21 @@ import {
   remoteHostDisplayLabel,
 } from './remote-hosts-store.ts'
 
-export type ProjectsV2PaletteContext = {
+export type ProjectsPaletteContext = {
   enabled: boolean
   projects: readonly ProjectRecord[]
   /** Active composite `ProjectKey` (`<slug>` local, `@<hostId>/<slug>` remote). */
   activeSlug?: ProjectKey
-  openProjectV2: (projectKey: ProjectKey, threadId?: string) => void
-  openProjectV2Settings: (
+  openProject: (projectKey: ProjectKey, threadId?: string) => void
+  openProjectSettings: (
     projectKey: ProjectKey,
-    tab?: ProjectSettingsV2Tab,
+    tab?: ProjectSettingsTab,
   ) => void
-  handoffProjectV2Main: (projectKey: ProjectKey) => void
+  handoffProjectMain: (projectKey: ProjectKey) => void
 }
 
-/** True when a Herdr terminal belongs to a Project v2 (excluded from standalone `Agents`). */
-export function isProjectV2Terminal(terminal: HerdrTerminal): boolean {
+/** True when a Herdr terminal belongs to a Project (excluded from standalone `Agents`). */
+export function isProjectTerminal(terminal: HerdrTerminal): boolean {
   return Boolean(terminal.labels[PROJECT_LABEL_KEY]?.trim())
 }
 
@@ -58,13 +58,13 @@ function threadPaletteTone(
   return 'idle'
 }
 
-export function buildProjectsV2PaletteItems({
+export function buildProjectsPaletteItems({
   locale,
   ctx,
   herdrTerminals,
 }: {
   locale: SupportedLocale
-  ctx?: ProjectsV2PaletteContext
+  ctx?: ProjectsPaletteContext
   herdrTerminals?: readonly HerdrTerminal[]
 }): {
   projectItems: CommandPaletteItem[]
@@ -94,7 +94,7 @@ export function buildProjectsV2PaletteItems({
       : project.slug
     const detail = hostLabel ? `${hostLabel} · ${pathText}` : pathText
     return {
-      id: `project-v2:${projectKey}`,
+      id: `project:${projectKey}`,
       group: 'Projects',
       label: project.name,
       detail,
@@ -110,7 +110,7 @@ export function buildProjectsV2PaletteItems({
       ]
         .filter(Boolean)
         .join(' '),
-      onSelect: () => ctx.openProjectV2(projectKey),
+      onSelect: () => ctx.openProject(projectKey),
     }
   })
 
@@ -126,7 +126,7 @@ export function buildProjectsV2PaletteItems({
     for (const thread of detail?.threads ?? []) {
       if (thread.status === 'done') continue
       threadItems.push({
-        id: `project-v2-thread:${projectKey}:${thread.id}`,
+        id: `project-thread:${projectKey}:${thread.id}`,
         group: 'Sessions',
         label: thread.title,
         detail: [project.name, hostLabel, thread.engine]
@@ -144,7 +144,7 @@ export function buildProjectsV2PaletteItems({
         ]
           .filter(Boolean)
           .join(' '),
-        onSelect: () => ctx.openProjectV2(projectKey, thread.id),
+        onSelect: () => ctx.openProject(projectKey, thread.id),
       })
     }
   }
@@ -158,7 +158,7 @@ export function buildProjectsV2PaletteItems({
     activeProject && activeKey
       ? [
           {
-            id: 'cmd:v2-project-settings',
+            id: 'cmd:project-settings',
             group: 'Commands',
             label: t('nav.palette.cmd.projectSettings', {
               project: activeProject.name,
@@ -171,10 +171,10 @@ export function buildProjectsV2PaletteItems({
               tEn('nav.palette.cmd.projectSettingsKeywords'),
               t('nav.palette.cmd.projectSettingsKeywords'),
             ),
-            onSelect: () => ctx.openProjectV2Settings(activeKey, 'general'),
+            onSelect: () => ctx.openProjectSettings(activeKey, 'general'),
           },
           {
-            id: 'cmd:v2-project-memory',
+            id: 'cmd:project-memory',
             group: 'Commands',
             label: t('nav.palette.cmd.projectMemory', {
               project: activeProject.name,
@@ -187,10 +187,10 @@ export function buildProjectsV2PaletteItems({
               tEn('nav.palette.cmd.projectMemoryKeywords'),
               t('nav.palette.cmd.projectMemoryKeywords'),
             ),
-            onSelect: () => ctx.openProjectV2Settings(activeKey, 'memory'),
+            onSelect: () => ctx.openProjectSettings(activeKey, 'memory'),
           },
           {
-            id: 'cmd:v2-project-repos',
+            id: 'cmd:project-repos',
             group: 'Commands',
             label: t('nav.palette.cmd.projectRepositories', {
               project: activeProject.name,
@@ -203,11 +203,10 @@ export function buildProjectsV2PaletteItems({
               tEn('nav.palette.cmd.projectRepositoriesKeywords'),
               t('nav.palette.cmd.projectRepositoriesKeywords'),
             ),
-            onSelect: () =>
-              ctx.openProjectV2Settings(activeKey, 'repositories'),
+            onSelect: () => ctx.openProjectSettings(activeKey, 'repositories'),
           },
           {
-            id: 'cmd:v2-handoff-main',
+            id: 'cmd:project-handoff-main',
             group: 'Commands',
             label: t('nav.palette.cmd.handoffMain', {
               project: activeProject.name,
@@ -220,10 +219,10 @@ export function buildProjectsV2PaletteItems({
               tEn('nav.palette.cmd.handoffMainKeywords'),
               t('nav.palette.cmd.handoffMainKeywords'),
             ),
-            onSelect: () => ctx.handoffProjectV2Main(activeKey),
+            onSelect: () => ctx.handoffProjectMain(activeKey),
           },
           {
-            id: 'cmd:v2-toggle-overview',
+            id: 'cmd:project-toggle-overview',
             group: 'Commands',
             label: t('nav.palette.cmd.toggleProjectOverview', {
               project: activeProject.name,

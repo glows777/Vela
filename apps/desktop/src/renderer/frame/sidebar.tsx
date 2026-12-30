@@ -162,7 +162,7 @@ function Row({
   )
 }
 
-/** Left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, Projects v2 slot, Agents slot, and compact footer. */
+/** Left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, Projects slot, Agents slot, and compact footer. */
 export function Sidebar({
   needsCount = 0,
   current,

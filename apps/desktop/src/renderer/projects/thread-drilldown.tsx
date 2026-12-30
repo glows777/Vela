@@ -53,10 +53,10 @@ import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
 import {
-  reopenProjectThreadV2,
-  resolveProjectThreadV2,
-  steerProjectThreadV2,
-  togglePinProjectThreadV2,
+  reopenProjectThread,
+  resolveProjectThread,
+  steerProjectThread,
+  togglePinProjectThread,
 } from './projects-actions.ts'
 import {
   getProjectsBridge,
@@ -315,7 +315,7 @@ export function ThreadDrilldown({
     setOptimisticSteers((prev) => [...prev, optimisticMsg])
     setSteerText('')
     try {
-      await steerProjectThreadV2(projectSlug, thread.id, trimmed)
+      await steerProjectThread(projectSlug, thread.id, trimmed)
       if (isLiveTerminal) {
         void liveTranscript.refresh()
       } else {
@@ -345,7 +345,7 @@ export function ThreadDrilldown({
     if (isRemoteOffline) return
     setActionError(null)
     try {
-      await togglePinProjectThreadV2(projectSlug, thread)
+      await togglePinProjectThread(projectSlug, thread)
     } catch (cause) {
       setActionError(errorMessage(cause))
     }
@@ -356,7 +356,7 @@ export function ThreadDrilldown({
     resolvedLocallyRef.current = true
     setActionError(null)
     try {
-      await resolveProjectThreadV2(projectSlug, thread.id)
+      await resolveProjectThread(projectSlug, thread.id)
     } catch (cause) {
       resolvedLocallyRef.current = false
       setActionError(errorMessage(cause))
@@ -368,7 +368,7 @@ export function ThreadDrilldown({
     setReopening(true)
     setActionError(null)
     try {
-      await reopenProjectThreadV2(projectSlug, thread.id)
+      await reopenProjectThread(projectSlug, thread.id)
       setReadSeq((n) => n + 1)
     } catch (cause) {
       if (mountedRef.current) setActionError(errorMessage(cause))
@@ -440,7 +440,7 @@ export function ThreadDrilldown({
   const emptySessionContent =
     showReadError || hydrating ? null : (
       <p className="m-0 py-6 text-center text-[12.5px] text-subtle">
-        {t('projects.v2.thread.emptyConversation')}
+        {t('projects.thread.emptyConversation')}
       </p>
     )
 
@@ -461,7 +461,7 @@ export function ThreadDrilldown({
       onClick={onOpenFullscreen}
     >
       <Maximize2 size={11} aria-hidden="true" />
-      <span>{t('projects.v2.thread.fullSession')}</span>
+      <span>{t('projects.thread.fullSession')}</span>
     </button>
   )
 
@@ -476,8 +476,8 @@ export function ThreadDrilldown({
           <StatusMark state="loading" size={11} />
           <span>
             {reopening
-              ? t('projects.v2.thread.reopening')
-              : t('projects.v2.thread.waking')}
+              ? t('projects.thread.reopening')
+              : t('projects.thread.waking')}
           </span>
         </p>
       ) : isWorktreeCleaned ? (
@@ -486,7 +486,7 @@ export function ThreadDrilldown({
           data-thread-worktree-cleaned-hint={thread.id}
         >
           <span className="truncate">
-            {t('projects.v2.thread.worktreeCleanedHint')}
+            {t('projects.thread.worktreeCleanedHint')}
           </span>
           <button
             type="button"
@@ -496,7 +496,7 @@ export function ThreadDrilldown({
             onClick={() => void handleReopen()}
           >
             <RotateCcw size={10.5} aria-hidden="true" />
-            <span>{t('projects.v2.thread.reopen')}</span>
+            <span>{t('projects.thread.reopen')}</span>
           </button>
         </div>
       ) : null}
@@ -522,7 +522,7 @@ export function ThreadDrilldown({
             data-thread-drilldown-back="true"
             onClick={onBack}
           >
-            {t('projects.v2.overview.tabThreads')}
+            {t('projects.overview.tabThreads')}
           </button>
           <span className={styles.crumbSep} aria-hidden="true">
             ›
@@ -541,13 +541,13 @@ export function ThreadDrilldown({
             aria-pressed={thread.pinned}
             aria-label={
               thread.pinned
-                ? t('projects.v2.thread.unpin')
-                : t('projects.v2.thread.pin')
+                ? t('projects.thread.unpin')
+                : t('projects.thread.pin')
             }
             title={
               thread.pinned
-                ? t('projects.v2.thread.unpin')
-                : t('projects.v2.thread.pin')
+                ? t('projects.thread.unpin')
+                : t('projects.thread.pin')
             }
             onClick={() => void handlePin()}
           >
@@ -559,8 +559,8 @@ export function ThreadDrilldown({
                 <button
                   type="button"
                   className={styles.iconBtn}
-                  aria-label={t('projects.v2.thread.cleanupWorktree')}
-                  title={t('projects.v2.thread.cleanupWorktree')}
+                  aria-label={t('projects.thread.cleanupWorktree')}
+                  title={t('projects.thread.cleanupWorktree')}
                   data-thread-cleanup-worktree-btn={thread.id}
                   onClick={() => setCleanupDialogOpen(true)}
                 >
@@ -571,8 +571,8 @@ export function ThreadDrilldown({
                 type="button"
                 className={styles.iconBtn}
                 disabled={isRemoteOffline || reopening || sending}
-                aria-label={t('projects.v2.thread.reopen')}
-                title={t('projects.v2.thread.reopen')}
+                aria-label={t('projects.thread.reopen')}
+                title={t('projects.thread.reopen')}
                 data-thread-reopen-btn={thread.id}
                 onClick={() => void handleReopen()}
               >
@@ -588,8 +588,8 @@ export function ThreadDrilldown({
               type="button"
               className={styles.iconBtn}
               disabled={isRemoteOffline}
-              aria-label={t('projects.v2.thread.resolve')}
-              title={t('projects.v2.thread.resolve')}
+              aria-label={t('projects.thread.resolve')}
+              title={t('projects.thread.resolve')}
               data-thread-resolve-btn={thread.id}
               onClick={() => void handleResolve()}
             >
@@ -599,8 +599,8 @@ export function ThreadDrilldown({
           <button
             type="button"
             className={styles.iconBtn}
-            aria-label={t('projects.v2.thread.openFullscreenAria')}
-            title={t('projects.v2.thread.openFullscreenAria')}
+            aria-label={t('projects.thread.openFullscreenAria')}
+            title={t('projects.thread.openFullscreenAria')}
             data-thread-fullscreen-btn={thread.id}
             onClick={onOpenFullscreen}
           >
@@ -609,8 +609,8 @@ export function ThreadDrilldown({
           <button
             type="button"
             className={styles.iconBtn}
-            aria-label={t('projects.v2.overview.closeAria')}
-            title={t('projects.v2.overview.closeAria')}
+            aria-label={t('projects.overview.closeAria')}
+            title={t('projects.overview.closeAria')}
             onClick={onCloseOverview}
           >
             <X size={14} aria-hidden="true" />
@@ -740,8 +740,8 @@ export function ThreadDrilldown({
             <textarea
               rows={1}
               className={styles.threadComposerInput}
-              aria-label={t('projects.v2.thread.steerPlaceholder')}
-              placeholder={t('projects.v2.thread.steerPlaceholder')}
+              aria-label={t('projects.thread.steerPlaceholder')}
+              placeholder={t('projects.thread.steerPlaceholder')}
               value={steerText}
               disabled={isRemoteOffline || sending || reopening}
               data-thread-steer-input={thread.id}
@@ -767,8 +767,8 @@ export function ThreadDrilldown({
                 reopening ||
                 steerText.trim().length === 0
               }
-              aria-label={t('projects.v2.thread.steerSend')}
-              title={t('projects.v2.thread.steerSend')}
+              aria-label={t('projects.thread.steerSend')}
+              title={t('projects.thread.steerSend')}
               data-thread-steer-send={thread.id}
               onClick={() => void handleSteer()}
             >

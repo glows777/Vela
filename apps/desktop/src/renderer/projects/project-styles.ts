@@ -1,5 +1,5 @@
 /**
- * Vela Mono Tailwind class maps for Projects v2 workspace, floating Overview
+ * Vela Mono Tailwind class maps for Projects workspace, floating Overview
  * rail, inline thread pills, batch proposal cards, P2P approval cards,
  * pure-conversation thread drill-down, and fullscreen `<HerdrChatView />` dialog.
  *

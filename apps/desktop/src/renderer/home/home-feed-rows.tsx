@@ -1,6 +1,6 @@
 /**
  * Extracted `Needs you` and `Active & recent` row components for `Home`
- * (Projects v2 + Herdr Single-Core feed rows).
+ * (Projects + Herdr Single-Core feed rows).
  */
 
 import type { ReactNode } from 'react'
@@ -171,7 +171,7 @@ export function HomeRecentRowItem({
       <button
         type="button"
         className={styles.row}
-        data-home-project-v2-recent={dataRecentKey}
+        data-home-project-recent={dataRecentKey}
         onClick={onClick}
       >
         <span className={toneDotClass(tone)} aria-hidden="true" />

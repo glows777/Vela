@@ -1,6 +1,6 @@
 /**
  * Safe lazy worktree garbage collection, manual thread worktree cleanup, and
- * safe project-delete worktree cleanup for Vela Projects v2 (Epic #1297 Slice 2).
+ * safe project-delete worktree cleanup for Vela Projects (Epic #1297 Slice 2).
  *
  * Safety invariants (Liam `2A` / `3A`):
  * - Only worktrees strictly inside `<worktreesRootDir>` (managed by Vela) and

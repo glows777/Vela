@@ -1,5 +1,5 @@
 /**
- * Shared serializable IPC contract for Vela Projects v2 (`window.vela.projects`).
+ * Shared serializable IPC contract for Vela Projects (`window.vela.projects`).
  *
  * Strictly free of runtime `zod`, Node, Electron, and Bun imports so preload,
  * renderer, and main share one clean boundary.

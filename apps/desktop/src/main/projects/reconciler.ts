@@ -1,5 +1,5 @@
 /**
- * Startup and `hc` reconnect reconciliation for Vela Projects v2.
+ * Startup and `hc` reconnect reconciliation for Vela Projects.
  *
  * Scans all live and exited (`--keep`) `herdr-core` terminals bearing `vela.project`
  * labels, reconciles them against every project's `threads.json` and `mainTerminalAddress`,

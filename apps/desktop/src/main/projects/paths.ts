@@ -1,6 +1,6 @@
 /**
  * Electron-free data-root resolution, strict slug validation, and symlink-safe
- * path containment for Vela Projects v2 (`~/.vela` vs isolated dev/test roots).
+ * path containment for Vela Projects (`~/.vela` vs isolated dev/test roots).
  */
 
 import { createHash } from 'node:crypto'

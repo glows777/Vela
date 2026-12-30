@@ -1,5 +1,5 @@
 /**
- * Same-path Git worktree re-materialization for reopened/woken Vela Projects v2
+ * Same-path Git worktree re-materialization for reopened/woken Vela Projects
  * threads (Epic #1297 Slice 2).
  *
  * Restoring a cleaned worktree at its EXACT original `worktreePath` preserves

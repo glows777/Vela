@@ -1,7 +1,7 @@
 /**
  * Unified Electron-free engine hooks integration manager combining:
  * - Antigravity (`agy`) conditional `vela-desktop-host` plugin (`v1.4.0`,
- *   Host & Projects v2 Context on `SessionStart` + gated `vela.session` binding on
+ *   Host & Projects Context on `SessionStart` + gated `vela.session` binding on
  *   `SessionStart` / `PreInvocation`).
  * - Optional external-terminal telemetry hooks (`# vela-herdr-hook`) for
  *   Claude Code (`~/.claude/settings.json`) and Codex CLI (`~/.codex/hooks.json`),

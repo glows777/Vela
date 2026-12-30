@@ -178,12 +178,10 @@ export function ProjectEngineModelPicker({
   }
 
   const modelButtonText =
-    selectedChoice?.label ||
-    value.model ||
-    t('projects.v2.settings.defaultModel')
+    selectedChoice?.label || value.model || t('projects.settings.defaultModel')
   const effortText = value.effort
     ? localizeHerdrEffort(value.effort, t)
-    : t('projects.v2.settings.defaultEffort')
+    : t('projects.settings.defaultEffort')
 
   return (
     <div
@@ -192,7 +190,7 @@ export function ProjectEngineModelPicker({
     >
       <div className="w-[116px] flex-none">
         <Select
-          label={t('projects.v2.settings.engineAria')}
+          label={t('projects.settings.engineAria')}
           value={value.engine}
           disabled={disabled}
           options={PROJECT_ENGINES.map((id) => ({
@@ -217,7 +215,7 @@ export function ProjectEngineModelPicker({
           aria-expanded={open}
           aria-controls={popId}
           popoverTarget={popId}
-          aria-label={t('projects.v2.settings.modelPickerAria')}
+          aria-label={t('projects.settings.modelPickerAria')}
           data-settings-model-trigger={roleId}
           title={`${agentDisplayName(value.engine)} · ${modelButtonText} · ${effortText}`}
           className="flex items-center justify-between gap-1 w-full h-[34px] px-2.5 rounded-[9px] border border-paper-edge bg-canvas text-ink text-[12.5px] cursor-default hover:border-border-strong disabled:opacity-45"
@@ -244,7 +242,7 @@ export function ProjectEngineModelPicker({
           ref={popRef}
           id={popId}
           popover="auto"
-          aria-label={t('projects.v2.settings.modelPickerAria')}
+          aria-label={t('projects.settings.modelPickerAria')}
           data-settings-model-popover={roleId}
           className={MODEL_POPOVER_CLASS}
           onKeyDown={handleDialogKeyDown}
@@ -290,7 +288,7 @@ export function ProjectEngineModelPicker({
                 id={inputId}
                 type="text"
                 value={customModel}
-                placeholder={t('projects.v2.settings.modelCustomPlaceholder')}
+                placeholder={t('projects.settings.modelCustomPlaceholder')}
                 className="w-full h-[30px] px-2.5 rounded-[8px] border border-paper-edge bg-canvas text-ink font-mono text-[12px] outline-none focus:border-border-strong"
                 onChange={(e) => setCustomModel(e.target.value)}
                 onBlur={() => {

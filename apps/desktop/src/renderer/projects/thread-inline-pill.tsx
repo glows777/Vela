@@ -37,7 +37,7 @@ export function ThreadInlinePill({
       data-project-thread-pill={threadId}
       data-thread-status={status ?? 'working'}
       data-active={active ? 'true' : undefined}
-      title={t('projects.v2.pill.openInOverview', { title: label })}
+      title={t('projects.pill.openInOverview', { title: label })}
       onClick={() => onOpen(threadId)}
     >
       <span

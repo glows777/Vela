@@ -10,7 +10,7 @@ private struct ProjectsControllerTasks {
     var prRefreshTask: Task<Void, Never>?
 }
 
-/// Live `@MainActor @Observable` state controller for Vela Projects v2 on iOS 26.
+/// Live `@MainActor @Observable` state controller for Vela Projects on iOS 26.
 /// Subscribes to F2 `event: "project"` live delta frames forwarded by `BridgeSessionModel`,
 /// refreshes cleanly on reconnect, and surfaces all RPC errors loudly without swallowing failures.
 @MainActor

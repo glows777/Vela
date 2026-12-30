@@ -5,8 +5,8 @@ import {
   initialSettings,
   setupRendererHarness,
 } from '../renderer-test-harness.ts'
-import { installProjectsV2E3Bridge } from './projects-v2-e3-e2e-fixture.ts'
-import { createE3FixtureSeed } from './projects-v2-e3-e2e-seed.ts'
+import { installProjectsE3Bridge } from './projects-e3-e2e-fixture.ts'
+import { createE3FixtureSeed } from './projects-e3-e2e-seed.ts'
 
 async function waitUntil(
   check: () => Promise<boolean>,
@@ -31,7 +31,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
   const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
 
   const script = await page.addInitScript(
-    installProjectsV2E3Bridge,
+    installProjectsE3Bridge,
     createE3FixtureSeed({
       settingsArg: initialSettings,
       nowMs: now,
@@ -47,13 +47,9 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await openRenderer()
 
     // 1. Single-core Home aggregates Projects v2 waiting thread + inline P2P approval + standalone Herdr blocked
-    await page
-      .locator('[data-home-project-v2-waiting="vela-core:th-1"]')
-      .waitFor()
+    await page.locator('[data-home-project-waiting="vela-core:th-1"]').waitFor()
     await page.locator('[data-home-p2p-approval="p2p-home-1"]').waitFor()
-    await page
-      .locator('[data-home-project-v2-recent="vela-core:th-2"]')
-      .waitFor()
+    await page.locator('[data-home-project-recent="vela-core:th-2"]').waitFor()
     await page.getByText('Confirm standalone run').waitFor()
 
     // Resolve P2P approval inline on Home
@@ -71,7 +67,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     )
 
     // 2. Open Project v2 -> Overview › Library tree-table (verify gliding tab indicator + view-mode NavPill)
-    await page.locator('[data-sidebar-project-v2="vela-core"]').click()
+    await page.locator('[data-sidebar-project="vela-core"]').click()
     await page.locator('[data-project-workspace="vela-core"]').waitFor()
     await page.locator('[data-overview-tab-indicator="true"]').waitFor()
     await page.locator('[data-overview-tab="library"]').click()
@@ -241,19 +237,17 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       'routine runNow invoked',
     )
     await page.locator('[data-overview-add-routine="true"]').click()
-    await page.locator('#proj-v2-routine-name').fill('PR Webhook Triage')
+    await page.locator('#proj-routine-name').fill('PR Webhook Triage')
     await page.getByText('GitHub Webhook', { exact: true }).click()
-    await page.locator('#proj-v2-routine-prompt').fill('Triage incoming PR')
+    await page.locator('#proj-routine-prompt').fill('Triage incoming PR')
     await page.locator('[data-project-routine-submit="true"]').click()
     await page.getByText('PR Webhook Triage').waitFor()
 
     // 3. Borderless 3-Tab Project Settings modal (General / Memory / Repositories) + NavPill & dialog presence
     await page.locator('[data-project-settings-btn="vela-core"]').click()
-    const settingsDialog = page.locator(
-      '[data-project-settings-v2="vela-core"]',
-    )
+    const settingsDialog = page.locator('[data-project-settings="vela-core"]')
     await settingsDialog.waitFor()
-    expect(await page.locator('[data-settings-v2-tab]').count()).toBe(3)
+    expect(await page.locator('[data-project-settings-tab]').count()).toBe(3)
     expect(await settingsDialog.getAttribute('data-state')).toBe('open')
     expect(
       await settingsDialog.evaluate((el) =>
@@ -301,14 +295,14 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     expect(popoverMetrics.scrollHeight).toBeLessThanOrEqual(
       popoverMetrics.clientHeight + 2,
     )
-    // Pressing Escape closes ONLY the model popover, keeping ProjectSettingsV2Dialog open
+    // Pressing Escape closes ONLY the model popover, keeping ProjectSettingsDialog open
     await page.keyboard.press('Escape')
     await waitUntil(
       () => defaultThreadPopover.evaluate((el) => !el.matches(':popover-open')),
       'defaultThread popover closed on Escape',
     )
     expect(
-      await page.locator('[data-project-settings-v2="vela-core"]').isVisible(),
+      await page.locator('[data-project-settings="vela-core"]').isVisible(),
     ).toBe(true)
 
     // Auto-flip upward when Default thread trigger sits near the bottom of a compact viewport
@@ -358,7 +352,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       await page.locator('[data-settings-p2p-grants="true"]').count(),
     ).toBe(0)
 
-    // Delete project opens DeleteProjectV2Dialog with dirty worktree warning -> cancel
+    // Delete project opens DeleteProjectDialog with dirty worktree warning -> cancel
     await page.locator('[data-settings-delete-btn="true"]').click()
     await page.locator('[data-delete-worktree-warning="true"]').waitFor()
     await page.getByRole('button', { name: 'Cancel' }).click()
@@ -371,7 +365,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     )
 
     // Memory tab: instructions.md dirty Save changes ⌘↵ + MEMORY.md drill-in + quick-add
-    await page.locator('[data-settings-v2-tab="memory"]').click()
+    await page.locator('[data-project-settings-tab="memory"]').click()
     await page.locator('[data-settings-tab-panel="memory"]').waitFor()
     expect(
       await page.locator('[data-settings-instructions-save="true"]').count(),
@@ -418,7 +412,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     )
 
     // Repositories tab: add repo + setup script + auto-sleep
-    await page.locator('[data-settings-v2-tab="repositories"]').click()
+    await page.locator('[data-project-settings-tab="repositories"]').click()
     await page.locator('[data-settings-tab-panel="repositories"]').waitFor()
     await page.locator('[data-settings-add-repo-btn="true"]').click()
     await page
@@ -444,17 +438,17 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     // Switch back to Memory -> drill into MEMORY.md -> close Settings and verify:
     // 1. closing dialog immediately drops pointer-events before unmounting
     // 2. activeMemoryFile stays mounted during fade-out (no mid-exit jump back to overview)
-    await page.locator('[data-settings-v2-tab="memory"]').click()
+    await page.locator('[data-project-settings-tab="memory"]').click()
     await page.locator('[data-settings-open-memory-file="MEMORY.md"]').click()
     await page.locator('[data-settings-memory-drilldown="MEMORY.md"]').waitFor()
     const closingSnapshot = await page.evaluate(async () => {
       const btn = document.querySelector<HTMLButtonElement>(
-        '[data-settings-v2-close="true"]',
+        '[data-project-settings-close="true"]',
       )
       btn?.click()
       await new Promise((r) => requestAnimationFrame(r))
       const dialog = document.querySelector<HTMLElement>(
-        '[data-project-settings-v2="vela-core"]',
+        '[data-project-settings="vela-core"]',
       )
       return dialog
         ? {
@@ -475,9 +469,8 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     }
     await waitUntil(
       async () =>
-        (await page
-          .locator('[data-project-settings-v2="vela-core"]')
-          .count()) === 0,
+        (await page.locator('[data-project-settings="vela-core"]').count()) ===
+        0,
       'Project Settings closed',
     )
 
@@ -488,7 +481,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await page.locator('[data-overview-tab="threads"]').click()
     await page.locator('[data-overview-body="threads"]').waitFor()
 
-    // Under prefers-reduced-motion: reduce, ProjectSettingsV2Dialog closes immediately with 0s transition
+    // Under prefers-reduced-motion: reduce, ProjectSettingsDialog closes immediately with 0s transition
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.locator('[data-project-settings-btn="vela-core"]').click()
     await settingsDialog.waitFor()
@@ -497,7 +490,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
         (el) => getComputedStyle(el).transitionDuration,
       ),
     ).toBe('0s')
-    await page.locator('[data-settings-v2-close="true"]').click()
+    await page.locator('[data-project-settings-close="true"]').click()
     await waitUntil(
       async () => (await settingsDialog.count()) === 0,
       'Project Settings closed immediately under reduced motion',
@@ -509,15 +502,15 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       .getByLabel('Sidebar')
       .getByRole('button', { name: 'Memory' })
       .click()
-    await page.locator('[data-memory-page-v2="true"]').waitFor()
+    await page.locator('[data-memory-page="true"]').waitFor()
     await page.getByText('Code style').first().waitFor()
 
     await page
       .getByLabel('Sidebar')
       .getByRole('button', { name: 'Routines' })
       .click()
-    await page.locator('[data-routines-page-v2="true"]').waitFor()
-    await page.locator('[data-routines-v2-group="vela-core"]').waitFor()
+    await page.locator('[data-routines-page="true"]').waitFor()
+    await page.locator('[data-routines-group="vela-core"]').waitFor()
     await page.getByText('Nightly audit').waitFor()
 
     // 5. ⌘K Command Palette -> jump to Project v2 + Handoff Main
@@ -556,9 +549,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       .getByLabel('Sidebar')
       .getByRole('button', { name: 'Home' })
       .click()
-    await page
-      .locator('[data-home-project-v2-waiting="vela-core:th-1"]')
-      .click()
+    await page.locator('[data-home-project-waiting="vela-core:th-1"]').click()
     await page.locator('[data-project-workspace="vela-core"]').waitFor()
     await page.locator('[data-project-overview="true"]').waitFor()
     await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()

@@ -1,7 +1,7 @@
 /**
  * `Threads` 4-state status rail inside the right floating `Overview` card.
  *
- * Strictly adheres to Anti-Regression #1 & #5 (`projects-v2-design.md` §2.3A & §4):
+ * Strictly adheres to Anti-Regression #1 & #5 (Projects design §2.3A & §4):
  * - ZERO `Welcome back, …` greeting or summary hero block!
  * - Straight to compact sort/filter bar (`Priority ▾` / `Engine ▾`, toggleable
  *   inline search) + 4 collapsible groups: `Waiting on you`, `Working`,
@@ -100,10 +100,10 @@ function TasksPopover({
       data-tasks-popover={threadId}
       data-overlay-layer="popover"
       role="dialog"
-      aria-label={t('projects.v2.threads.tasksAria')}
+      aria-label={t('projects.threads.tasksAria')}
     >
       <div className={styles.tasksPopHead}>
-        <span>{t('projects.v2.threads.tasksHeading')}</span>
+        <span>{t('projects.threads.tasksHeading')}</span>
         <span className="tabular-nums">
           {todo.completed}/{todo.total}
         </span>
@@ -124,18 +124,18 @@ function resolveThreadStepText(
   const liveTitle = terminal?.status?.title?.trim()
   if (liveTitle && liveTitle !== thread.title) return liveTitle
   if (effectiveStatus === 'waiting_human') {
-    return t('projects.v2.threads.stepWaiting')
+    return t('projects.threads.stepWaiting')
   }
   if (effectiveStatus === 'working') {
-    return thread.branch || t('projects.v2.threads.stepWorking')
+    return thread.branch || t('projects.threads.stepWorking')
   }
   if (effectiveStatus === 'ready_for_review') {
-    return thread.branch || t('projects.v2.threads.stepReady')
+    return thread.branch || t('projects.threads.stepReady')
   }
   if (thread.worktreeCleanedAt) {
-    return t('projects.v2.threads.stepWorktreeCleaned')
+    return t('projects.threads.stepWorktreeCleaned')
   }
-  return thread.branch || t('projects.v2.threads.stepDone')
+  return thread.branch || t('projects.threads.stepDone')
 }
 
 export function OverviewThreadsTab({
@@ -234,23 +234,23 @@ export function OverviewThreadsTab({
   }> = [
     {
       status: 'waiting_human',
-      label: t('projects.v2.threads.groupWaiting'),
+      label: t('projects.threads.groupWaiting'),
       items: grouped.waiting_human,
       waitingTone: true,
     },
     {
       status: 'working',
-      label: t('projects.v2.threads.groupWorking'),
+      label: t('projects.threads.groupWorking'),
       items: grouped.working,
     },
     {
       status: 'ready_for_review',
-      label: t('projects.v2.threads.groupReady'),
+      label: t('projects.threads.groupReady'),
       items: grouped.ready_for_review,
     },
     {
       status: 'done',
-      label: t('projects.v2.threads.groupDone'),
+      label: t('projects.threads.groupDone'),
       items: grouped.done,
     },
   ]
@@ -281,8 +281,8 @@ export function OverviewThreadsTab({
                 type="text"
                 className={cn(styles.inlineSearch, 'w-full')}
                 value={searchQuery}
-                placeholder={t('projects.v2.threads.searchPlaceholder')}
-                aria-label={t('projects.v2.threads.searchPlaceholder')}
+                placeholder={t('projects.threads.searchPlaceholder')}
+                aria-label={t('projects.threads.searchPlaceholder')}
                 {...velaFadeSlide(reduced, {
                   x: -6,
                   exitX: -4,
@@ -303,8 +303,8 @@ export function OverviewThreadsTab({
         >
           <span>
             {sortMode === 'priority'
-              ? t('projects.v2.threads.sortPriority')
-              : t('projects.v2.threads.sortEngine')}
+              ? t('projects.threads.sortPriority')
+              : t('projects.threads.sortEngine')}
           </span>
           <ChevronDown size={12} aria-hidden="true" />
         </button>
@@ -328,8 +328,8 @@ export function OverviewThreadsTab({
       {totalMatches === 0 && !hasPendingDecisions ? (
         <p className="m-0 py-8 px-2 text-center text-[12.5px] text-subtle">
           {searchQuery.trim()
-            ? t('projects.v2.threads.noMatches')
-            : t('projects.v2.threads.empty')}
+            ? t('projects.threads.noMatches')
+            : t('projects.threads.empty')}
         </p>
       ) : (
         groups.map((group) => {
@@ -421,13 +421,10 @@ export function OverviewThreadsTab({
                                   data-no-tactile="true"
                                   data-thread-todo-pill={thread.id}
                                   aria-expanded={popOpen}
-                                  title={t(
-                                    'projects.v2.threads.todoPillTitle',
-                                    {
-                                      done: todo.completed,
-                                      total: todo.total,
-                                    },
-                                  )}
+                                  title={t('projects.threads.todoPillTitle', {
+                                    done: todo.completed,
+                                    total: todo.total,
+                                  })}
                                   onClick={() =>
                                     setOpenTasksPopId((cur) =>
                                       cur === thread.id ? null : thread.id,
@@ -481,11 +478,9 @@ export function OverviewThreadsTab({
                                   type="button"
                                   className="vela-tactile inline-flex items-center justify-center w-0 h-6 p-0 border-0 rounded-[6px] overflow-hidden bg-transparent text-subtle opacity-0 group-hover/row:w-6 group-hover/row:opacity-100 focus-visible:w-6 focus-visible:opacity-100 hover:bg-fill-quiet hover:text-ink cursor-default [transition:opacity_110ms_var(--vela-ease-standard),width_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard),transform_90ms_var(--vela-ease-out)]"
                                   aria-label={t(
-                                    'projects.v2.thread.cleanupWorktree',
+                                    'projects.thread.cleanupWorktree',
                                   )}
-                                  title={t(
-                                    'projects.v2.thread.cleanupWorktree',
-                                  )}
+                                  title={t('projects.thread.cleanupWorktree')}
                                   data-thread-row-cleanup={thread.id}
                                   onClick={(event) => {
                                     event.stopPropagation()

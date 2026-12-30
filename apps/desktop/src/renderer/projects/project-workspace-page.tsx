@@ -1,5 +1,5 @@
 /**
- * Main Projects v2 workspace page composing:
+ * Main Projects workspace page composing:
  * - Center Main Coordinator (`ProjectMainPane`)
  * - Right floating `Overview` card (`OverviewCard`: `Threads` 4-state rail,
  *   in-place pure-conversation drill-down, `Library` & `Routines` slots for E3)
@@ -57,11 +57,11 @@ import {
   SendP2PMessageDialog,
 } from './project-workspace-dialogs.tsx'
 import {
-  dismissProposedThreadV2,
+  dismissProposedThread,
   handoffProjectMain,
-  resolveP2PApprovalV2,
-  startAllProposedThreadsV2,
-  startProposedThreadV2,
+  resolveP2PApproval,
+  startAllProposedThreads,
+  startProposedThread,
 } from './projects-actions.ts'
 import {
   computeProjectThreadCounts,
@@ -380,28 +380,28 @@ export function ProjectWorkspacePage({
 
   const handleStartProposalItem = useCallback(
     async (proposalId: string, itemId: string) => {
-      await startProposedThreadV2(projectKey, proposalId, itemId)
+      await startProposedThread(projectKey, proposalId, itemId)
     },
     [projectKey],
   )
 
   const handleDismissProposalItem = useCallback(
     async (proposalId: string, itemId: string) => {
-      await dismissProposedThreadV2(projectKey, proposalId, itemId)
+      await dismissProposedThread(projectKey, proposalId, itemId)
     },
     [projectKey],
   )
 
   const handleStartAllProposal = useCallback(
     async (proposalId: string) => {
-      await startAllProposedThreadsV2(projectKey, proposalId)
+      await startAllProposedThreads(projectKey, proposalId)
     },
     [projectKey],
   )
 
   const handleResolveP2P = useCallback(
     async (approvalId: string, decision: P2PApprovalDecision) => {
-      await resolveP2PApprovalV2(approvalId, decision, projectKey)
+      await resolveP2PApproval(approvalId, decision, projectKey)
     },
     [projectKey],
   )
@@ -528,7 +528,7 @@ export function ProjectWorkspacePage({
                 </Button>
               </>
             ) : (
-              <span>{t('projects.v2.workspace.loading')}</span>
+              <span>{t('projects.workspace.loading')}</span>
             )}
           </div>
         </div>

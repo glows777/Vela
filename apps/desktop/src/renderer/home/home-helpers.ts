@@ -89,10 +89,10 @@ export function homeHeadline(
 export function homeSummary(
   t: TranslateFn,
   herdrSnapshot?: HerdrSnapshot,
-  projectsV2?: { projectCount: number; workingCount: number },
+  projects?: { projectCount: number; workingCount: number },
 ): string {
-  const running = projectsV2?.workingCount ?? 0
-  const projectCount = projectsV2?.projectCount ?? 0
+  const running = projects?.workingCount ?? 0
+  const projectCount = projects?.projectCount ?? 0
   const herdrLive =
     herdrSnapshot?.connection === 'connected'
       ? herdrSnapshot.terminals.filter(

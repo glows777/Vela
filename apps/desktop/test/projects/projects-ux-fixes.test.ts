@@ -363,7 +363,7 @@ describe('Fix 2: ProjectEngineModelPicker native top-layer popover & Escape laye
     expect(html).not.toContain('top-[calc(100%+6px)]')
   })
 
-  test('Escape closes open native <dialog popover="auto"> first without dismissing ProjectSettingsV2Dialog', () => {
+  test('Escape closes open native <dialog popover="auto"> first without dismissing ProjectSettingsDialog', () => {
     let popoverOpen = true
     let hideCalls = 0
     let settingsDismissed = 0
@@ -388,7 +388,7 @@ describe('Fix 2: ProjectEngineModelPicker native top-layer popover & Escape laye
 
     const stack = createOverlayStack()
     const release = stack.push({
-      id: 'project-settings-v2-dialog',
+      id: 'project-settings-dialog',
       kind: 'dialog',
       blocksAppShortcuts: true,
       onDismiss: () => {
@@ -412,13 +412,13 @@ describe('Fix 2: ProjectEngineModelPicker native top-layer popover & Escape laye
       } as unknown as KeyboardEvent
     }
 
-    // First Escape closes ONLY the native popover; ProjectSettingsV2Dialog stays open
+    // First Escape closes ONLY the native popover; ProjectSettingsDialog stays open
     expect(stack.handleKeyDown(makeEscape())).toBe(true)
     expect(hideCalls).toBe(1)
     expect(popoverOpen).toBe(false)
     expect(settingsDismissed).toBe(0)
 
-    // Second Escape closes ProjectSettingsV2Dialog
+    // Second Escape closes ProjectSettingsDialog
     expect(stack.handleKeyDown(makeEscape())).toBe(true)
     expect(settingsDismissed).toBe(1)
     release()

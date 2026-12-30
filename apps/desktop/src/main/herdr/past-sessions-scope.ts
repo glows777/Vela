@@ -165,7 +165,7 @@ function cleanExplicitSpaceId(raw: string | undefined): string | undefined {
 
 /**
  * Collects approved `2A` known workspaces from Herdr Spaces, live/sleeping
- * terminals, manually archived chats, and optional extra providers (Projects v2).
+ * terminals, manually archived chats, and optional extra providers (Projects).
  */
 export function collectKnownWorkspaces(input: {
   snapshot: HerdrSnapshot
@@ -349,7 +349,7 @@ export function collectKnownWorkspaces(input: {
   return { local, remoteByMachine: remoteMap, signature: sigParts.join('|') }
 }
 
-/** Collects all session keys and Projects v2 session IDs to suppress from `past:` results. */
+/** Collects all session keys and Projects session IDs to suppress from `past:` results. */
 export function collectExcludedSessionKeys(input: {
   snapshot: HerdrSnapshot
   manualChats: readonly HerdrArchivedChat[]

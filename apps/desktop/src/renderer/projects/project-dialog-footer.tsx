@@ -1,5 +1,5 @@
 /**
- * Shared form footer & submit hook for Projects v2 dialogs (keeps all modal
+ * Shared form footer & submit hook for Projects dialogs (keeps all modal
  * forms visually consistent in Vela Mono style with zero duplicated boilerplate).
  */
 

@@ -15,8 +15,8 @@ import { showUndo } from '../ui/undo-bar.tsx'
 import { memoryNoteKey, shouldSyncMemoryDraft } from './memory-model.ts'
 import {
   type MemoryPageBackend,
-  projectsV2MemoryBackend,
-} from './projects-v2-memory-backend.ts'
+  projectsMemoryBackend,
+} from './projects-memory-backend.ts'
 
 export type MemoryDraftNote = Pick<
   MemoryNote,
@@ -46,7 +46,7 @@ export function useMemoryNoteEditor({
   followScope,
   onDirtyChange,
   onRemove,
-  backend = projectsV2MemoryBackend,
+  backend = projectsMemoryBackend,
 }: {
   visibleNotes: readonly MemoryNote[]
   setNotes: Dispatch<SetStateAction<MemoryNote[]>>

@@ -236,7 +236,7 @@ export function LibraryPreviewDialog({
   const truncatedFooter = loaded?.hasMore ? (
     <div className="flex flex-none items-center justify-between gap-2 px-6 py-2.5 border-t border-hairline text-[12px] text-subtle">
       <span>
-        {t('projects.v2.library.truncatedNotice', {
+        {t('projects.library.truncatedNotice', {
           loaded: formatLibraryBytes(loaded.bytesRead),
           total: formatLibraryBytes(loaded.totalBytes),
         })}
@@ -248,7 +248,7 @@ export function LibraryPreviewDialog({
         data-library-preview-load-more="true"
         onClick={() => void handleLoadMore()}
       >
-        {t('projects.v2.library.loadMore', {
+        {t('projects.library.loadMore', {
           loaded: formatLibraryBytes(loaded.bytesRead),
           total: formatLibraryBytes(loaded.totalBytes),
         })}
@@ -314,7 +314,7 @@ export function LibraryPreviewDialog({
                   }}
                 >
                   <span>
-                    {t('projects.v2.library.previewOpenThread', {
+                    {t('projects.library.previewOpenThread', {
                       thread: threadTitle,
                     })}
                   </span>
@@ -324,8 +324,8 @@ export function LibraryPreviewDialog({
               <button
                 type="button"
                 className={projectStyles.iconBtn}
-                aria-label={t('projects.v2.library.previewCloseAria')}
-                title={t('projects.v2.library.previewCloseAria')}
+                aria-label={t('projects.library.previewCloseAria')}
+                title={t('projects.library.previewCloseAria')}
                 data-library-preview-close="true"
                 onClick={onClose}
               >
@@ -338,7 +338,7 @@ export function LibraryPreviewDialog({
             {loading ? (
               <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-muted">
                 <StatusMark state="loading" size={15} />
-                <span>{t('projects.v2.library.previewLoading')}</span>
+                <span>{t('projects.library.previewLoading')}</span>
               </div>
             ) : error ? (
               <div
@@ -370,8 +370,8 @@ export function LibraryPreviewDialog({
                   <p className="m-0 max-w-[420px] text-[13px] text-muted">
                     {t(
                       onReveal
-                        ? 'projects.v2.library.binaryDesc'
-                        : 'projects.v2.library.binaryDescRemote',
+                        ? 'projects.library.binaryDesc'
+                        : 'projects.library.binaryDescRemote',
                       {
                         mime: loaded.mimeType,
                         size: formatLibraryBytes(loaded.totalBytes),
@@ -384,7 +384,7 @@ export function LibraryPreviewDialog({
                       className={projectStyles.btnOutline}
                       onClick={() => onReveal(activeNode)}
                     >
-                      {t('projects.v2.library.revealInFinder')}
+                      {t('projects.library.revealInFinder')}
                     </button>
                   ) : null}
                 </div>

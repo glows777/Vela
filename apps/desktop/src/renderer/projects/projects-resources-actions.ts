@@ -1,5 +1,5 @@
 /**
- * Typed host-aware RPC wrappers for Projects v2/v3 resources:
+ * Typed host-aware RPC wrappers for Projects resources:
  * Library (`listTree`, `upload`, `createFolder`, `linkFolder`, `readFile`,
  * `removeEntry`), Routines (`list`, `upsert`, `delete`, `runNow`),
  * Instructions (`read`, `write`), Memory (`list`, `read`, `save`, `quickAdd`,

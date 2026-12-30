@@ -1,5 +1,5 @@
 /**
- * Strict runtime schema validators and limit guards for Projects v2 filesystem records.
+ * Strict runtime schema validators and limit guards for Projects filesystem records.
  * Fails loudly with actionable file-scoped errors on malformed or corrupted state.
  */
 

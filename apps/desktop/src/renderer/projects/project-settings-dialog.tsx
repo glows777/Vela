@@ -20,7 +20,7 @@ import { useI18n } from '../i18n.tsx'
 import { velaFadeSlide, velaMotion } from '../ui/motion.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
-import { DeleteProjectV2Dialog } from './project-crud-dialogs.tsx'
+import { DeleteProjectDialog } from './project-crud-dialogs.tsx'
 import { useRetainedDialogPresence } from './project-dialog-footer.tsx'
 import { ProjectSettingsGeneralTab } from './project-settings-general.tsx'
 import { ProjectSettingsMemoryTab } from './project-settings-memory.tsx'
@@ -35,15 +35,15 @@ import {
   useProjectsSelector,
 } from './projects-store.ts'
 
-export type ProjectSettingsV2Tab = 'general' | 'memory' | 'repositories'
+export type ProjectSettingsTab = 'general' | 'memory' | 'repositories'
 
-const SETTINGS_TAB_ORDER: readonly ProjectSettingsV2Tab[] = [
+const SETTINGS_TAB_ORDER: readonly ProjectSettingsTab[] = [
   'general',
   'memory',
   'repositories',
 ]
 
-export function ProjectSettingsV2Dialog({
+export function ProjectSettingsDialog({
   slug,
   initialTab = 'general',
   herdrSnapshot,
@@ -52,7 +52,7 @@ export function ProjectSettingsV2Dialog({
   onProjectRemoved,
 }: {
   slug: ProjectKey | null
-  initialTab?: ProjectSettingsV2Tab
+  initialTab?: ProjectSettingsTab
   herdrSnapshot?: HerdrSnapshot
   isMac: boolean
   onClose: () => void
@@ -61,7 +61,7 @@ export function ProjectSettingsV2Dialog({
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const [{ tab, direction }, setNav] = useState<{
-    tab: ProjectSettingsV2Tab
+    tab: ProjectSettingsTab
     direction: 1 | -1
   }>({ tab: initialTab, direction: 1 })
   const [activeMemoryFile, setActiveMemoryFile] = useState<string | null>(null)
@@ -84,7 +84,7 @@ export function ProjectSettingsV2Dialog({
     void loadProjectDetail(slug)
   }, [slug, initialTab])
 
-  const selectTab = useCallback((next: ProjectSettingsV2Tab) => {
+  const selectTab = useCallback((next: ProjectSettingsTab) => {
     setNav((prev) => {
       if (prev.tab === next) return prev
       hasSwitchedTabRef.current = true
@@ -96,7 +96,7 @@ export function ProjectSettingsV2Dialog({
   }, [])
 
   useOverlayLayer({
-    id: 'project-settings-v2-dialog',
+    id: 'project-settings-dialog',
     kind: 'dialog',
     active: slug !== null && deleteTarget === null,
     blocksAppShortcuts: true,
@@ -157,10 +157,10 @@ export function ProjectSettingsV2Dialog({
 
   const heading =
     tab === 'general'
-      ? t('projects.v2.settings.navGeneral')
+      ? t('projects.settings.navGeneral')
       : tab === 'memory'
-        ? t('projects.v2.settings.navMemory')
-        : t('projects.v2.settings.navRepositories')
+        ? t('projects.settings.navMemory')
+        : t('projects.settings.navRepositories')
 
   const animatePanel = hasSwitchedTabRef.current && !reduced
 
@@ -171,7 +171,7 @@ export function ProjectSettingsV2Dialog({
           <div
             className={styles.modalBackdrop}
             data-state={open ? 'open' : 'closed'}
-            data-project-settings-v2-backdrop="true"
+            data-project-settings-backdrop="true"
             aria-hidden="true"
             onClick={open ? onClose : undefined}
           />
@@ -188,27 +188,23 @@ export function ProjectSettingsV2Dialog({
               aria-label={t('projects.settings.dialogAria', {
                 title: project.name,
               })}
-              data-project-settings-v2={projectKey}
+              data-project-settings={projectKey}
             >
-              <LayoutGroup id="project-settings-v2-nav">
+              <LayoutGroup id="project-settings-nav">
                 <nav
                   className={styles.settingsNav}
                   aria-label={t('projects.settings.nav.aria')}
                 >
                   <div className={styles.settingsNavLabel}>
-                    {t('projects.v2.settings.navLabel')}
+                    {t('projects.settings.navLabel')}
                   </div>
                   {(
                     [
-                      [
-                        'general',
-                        t('projects.v2.settings.navGeneral'),
-                        Settings,
-                      ],
-                      ['memory', t('projects.v2.settings.navMemory'), Bookmark],
+                      ['general', t('projects.settings.navGeneral'), Settings],
+                      ['memory', t('projects.settings.navMemory'), Bookmark],
                       [
                         'repositories',
-                        t('projects.v2.settings.navRepositories'),
+                        t('projects.settings.navRepositories'),
                         Folder,
                       ],
                     ] as const
@@ -220,12 +216,12 @@ export function ProjectSettingsV2Dialog({
                         type="button"
                         className={styles.settingsNavBtn}
                         data-active={active ? 'true' : undefined}
-                        data-settings-v2-tab={id}
+                        data-project-settings-tab={id}
                         onClick={() => selectTab(id)}
                       >
                         {active ? (
                           <NavPill
-                            layoutId="project-settings-v2-pill"
+                            layoutId="project-settings-pill"
                             dependency={tab}
                             className={styles.settingsNavPill}
                           />
@@ -248,9 +244,9 @@ export function ProjectSettingsV2Dialog({
                   <button
                     type="button"
                     className={projectStyles.iconBtn}
-                    aria-label={t('projects.v2.settings.closeAria')}
-                    title={t('projects.v2.settings.closeAria')}
-                    data-settings-v2-close="true"
+                    aria-label={t('projects.settings.closeAria')}
+                    title={t('projects.settings.closeAria')}
+                    data-project-settings-close="true"
                     onClick={onClose}
                   >
                     <X size={15} aria-hidden="true" />
@@ -305,7 +301,7 @@ export function ProjectSettingsV2Dialog({
         </>
       ) : null}
 
-      <DeleteProjectV2Dialog
+      <DeleteProjectDialog
         project={deleteTarget}
         threads={threads}
         onCancel={() => setDeleteTarget(null)}

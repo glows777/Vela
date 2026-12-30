@@ -28,8 +28,8 @@ import {
 export type { View } from './view-history.ts'
 
 export const errorViewFor = (view: View): string =>
-  view.name === 'project-v2'
-    ? `project-v2:${view.slug}`
+  view.name === 'project'
+    ? `project:${view.slug}`
     : view.name === 'agent'
       ? `agent:${view.address}`
       : view.name === 'archived-agent'
@@ -73,7 +73,7 @@ type NavigateOptions = {
 }
 
 function isHistoryEntryValid(entry: HistoryEntry): boolean {
-  if (entry.view.name === 'project-v2') {
+  if (entry.view.name === 'project') {
     const { slug } = entry.view
     return getProjectsStoreSnapshot().projects.some(
       (item) => projectRecordKey(item) === slug,

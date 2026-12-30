@@ -9,7 +9,7 @@ import {
   initialSettings,
   setupRendererHarness,
 } from '../renderer-test-harness.ts'
-import { installProjectsV2E2EBridge } from './projects-v2-e2e-fixture.ts'
+import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
 
 async function waitUntil(
   check: () => Promise<boolean>,
@@ -111,7 +111,7 @@ test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cle
     warnings: [],
   }
 
-  const baseScript = await page.addInitScript(installProjectsV2E2EBridge, {
+  const baseScript = await page.addInitScript(installProjectsE2EBridge, {
     settingsArg: initialSettings,
     nowMs: now,
     projLabelKey: PROJECT_LABEL_KEY,
@@ -333,13 +333,13 @@ test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cle
     await openRenderer()
 
     // Open pre-seeded `vela-website` project at default viewport size (no expand/resize).
-    await page.locator('[data-sidebar-project-v2="vela-website"]').click()
+    await page.locator('[data-sidebar-project="vela-website"]').click()
     await page.locator('[data-project-workspace="vela-website"]').waitFor()
 
     // Push 3 Done threads:
     // 1. `th-cleaned`: already GC-cleaned (`worktreeCleanedAt` set)
     // 2. `th-dirty-done`: uncleaned dirty worktree (manual cleanup with `--force` guard)
-    // 3. `th-clean-done`: clean landed worktree (triggers default-checked cleanup in DeleteProjectV2Dialog)
+    // 3. `th-clean-done`: clean landed worktree (triggers default-checked cleanup in DeleteProjectDialog)
     await page.evaluate((ts) => {
       window.__projectsE2E!.pushThread(
         'vela-website',
@@ -648,7 +648,7 @@ test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cle
       'ssh-fail cleanup dialog closed',
     )
 
-    // 5. Switch to Dark mode via Playwright media emulation, then open DeleteProjectV2Dialog ->
+    // 5. Switch to Dark mode via Playwright media emulation, then open DeleteProjectDialog ->
     //    verifies BOTH risky warning AND default-checked safe cleanup checkbox for `th-clean-done`,
     //    and verifies unchecking stays preserved across live background thread events!
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -657,7 +657,7 @@ test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cle
       window.__projectsE2E!.setNextContextMenuAction('delete'),
     )
     await page
-      .locator('[data-sidebar-project-v2="vela-website"]')
+      .locator('[data-sidebar-project="vela-website"]')
       .click({ button: 'right' })
     await page.locator('[data-delete-worktree-warning="true"]').waitFor()
     const cleanupCheckboxWrap = page.locator(

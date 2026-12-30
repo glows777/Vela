@@ -227,7 +227,7 @@ export class HerdrArchiveService {
     }
   }
 
-  /** Decoupled hook for wiring external workspace & managed-session providers (e.g. Projects v2). */
+  /** Decoupled hook for wiring external workspace & managed-session providers (e.g. Projects). */
   setPastSessionsProviders(providers: PastSessionsProviders | null): void {
     this.getExtraWorkspaces = providers?.getExtraWorkspaces
     this.getManagedProjectSessionIds = providers?.getManagedProjectSessionIds

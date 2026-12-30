@@ -1,5 +1,5 @@
 /**
- * Shared serializable domain types and hard limits for Vela Projects v2.
+ * Shared serializable domain types and hard limits for Vela Projects.
  *
  * Strictly free of Node, Electron, Bun, and SDK imports so main, bridge,
  * preload, and renderer share a single clean type boundary.

@@ -170,19 +170,19 @@ export function OverviewLibraryTab({
   const filterLabel = (filter: LibraryFileTypeFilter): string => {
     switch (filter) {
       case 'all':
-        return t('projects.v2.library.filterAll')
+        return t('projects.library.filterAll')
       case 'folders':
-        return t('projects.v2.library.filterFolders')
+        return t('projects.library.filterFolders')
       case 'markdown':
-        return t('projects.v2.library.filterMarkdown')
+        return t('projects.library.filterMarkdown')
       case 'json':
-        return t('projects.v2.library.filterJson')
+        return t('projects.library.filterJson')
       case 'code':
-        return t('projects.v2.library.filterCode')
+        return t('projects.library.filterCode')
       case 'image':
-        return t('projects.v2.library.filterImages')
+        return t('projects.library.filterImages')
       case 'other':
-        return t('projects.v2.library.filterOther')
+        return t('projects.library.filterOther')
     }
   }
 
@@ -207,7 +207,7 @@ export function OverviewLibraryTab({
       for (const file of files) {
         if (file.size > LIBRARY_MAX_FILE_BYTES) {
           throw new Error(
-            t('projects.v2.library.fileTooLarge', {
+            t('projects.library.fileTooLarge', {
               name: file.name,
               limit: formatLibraryBytes(LIBRARY_MAX_FILE_BYTES),
             }),
@@ -378,7 +378,7 @@ export function OverviewLibraryTab({
   return (
     <section
       className={cn(styles.libWrap, dragging && styles.libDragActive)}
-      aria-label={t('projects.v2.overview.tabLibrary')}
+      aria-label={t('projects.overview.tabLibrary')}
       data-overview-library={projectKey}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -409,7 +409,7 @@ export function OverviewLibraryTab({
           >
             <span>
               {typeFilter === 'all'
-                ? t('projects.v2.library.filterButton')
+                ? t('projects.library.filterButton')
                 : filterLabel(typeFilter)}
             </span>
             <ChevronDown size={12} aria-hidden="true" />
@@ -454,12 +454,12 @@ export function OverviewLibraryTab({
           <LayoutGroup id={`library-view-${projectKey}`}>
             <fieldset
               className={cn(styles.libViewToggle, 'm-0')}
-              aria-label={t('projects.v2.library.viewModeAria')}
+              aria-label={t('projects.library.viewModeAria')}
             >
               {(
                 [
-                  ['grid', t('projects.v2.library.gridView'), LayoutGrid],
-                  ['list', t('projects.v2.library.listView'), List],
+                  ['grid', t('projects.library.gridView'), LayoutGrid],
+                  ['list', t('projects.library.listView'), List],
                 ] as const
               ).map(([mode, label, Icon]) => {
                 const active = viewMode === mode
@@ -500,11 +500,11 @@ export function OverviewLibraryTab({
               data-library-add-btn="true"
               aria-haspopup="menu"
               aria-expanded={addMenu.open}
-              aria-label={t('projects.v2.library.addMenuAria')}
+              aria-label={t('projects.library.addMenuAria')}
               onClick={() => addMenu.setOpen((prev) => !prev)}
             >
               <Plus size={13} aria-hidden="true" />
-              <span>{t('projects.v2.library.addButton')}</span>
+              <span>{t('projects.library.addButton')}</span>
             </button>
             {addMenu.present ? (
               <div
@@ -528,7 +528,7 @@ export function OverviewLibraryTab({
                 >
                   <span className="inline-flex items-center gap-2">
                     <Upload size={13} aria-hidden="true" />
-                    {t('projects.v2.library.uploadFromDevice')}
+                    {t('projects.library.uploadFromDevice')}
                   </span>
                 </button>
                 {!isRemote ? (
@@ -541,7 +541,7 @@ export function OverviewLibraryTab({
                   >
                     <span className="inline-flex items-center gap-2">
                       <FolderPlus size={13} aria-hidden="true" />
-                      {t('projects.v2.library.linkLocalFolder')}
+                      {t('projects.library.linkLocalFolder')}
                     </span>
                   </button>
                 ) : null}
@@ -558,7 +558,7 @@ export function OverviewLibraryTab({
                 >
                   <span className="inline-flex items-center gap-2">
                     <Folder size={13} aria-hidden="true" />
-                    {t('projects.v2.library.newFolder')}
+                    {t('projects.library.newFolder')}
                   </span>
                 </button>
               </div>
@@ -578,15 +578,15 @@ export function OverviewLibraryTab({
 
       {loading && !tree ? (
         <div className="flex flex-1 items-center justify-center p-6 text-[12.5px] text-subtle">
-          {t('projects.v2.library.loading')}
+          {t('projects.library.loading')}
         </div>
       ) : nodes.length === 0 ? (
         <div className="flex flex-1 items-center justify-center p-6 text-center text-[12.5px] text-subtle">
           {typeFilter === 'all'
             ? isRemote
-              ? t('projects.v2.library.emptyRemote')
-              : t('projects.v2.library.empty')
-            : t('projects.v2.library.emptyFiltered')}
+              ? t('projects.library.emptyRemote')
+              : t('projects.library.empty')
+            : t('projects.library.emptyFiltered')}
         </div>
       ) : viewMode === 'grid' ? (
         <LibraryGridView
@@ -606,7 +606,7 @@ export function OverviewLibraryTab({
               data-library-sort="name"
               onClick={() => cycleSort('name')}
             >
-              <span>{t('projects.v2.library.colName')}</span>
+              <span>{t('projects.library.colName')}</span>
               {renderSortArrow('name')}
             </button>
             <button
@@ -615,7 +615,7 @@ export function OverviewLibraryTab({
               data-library-sort="modifiedAt"
               onClick={() => cycleSort('modifiedAt')}
             >
-              <span>{t('projects.v2.library.colModified')}</span>
+              <span>{t('projects.library.colModified')}</span>
               {renderSortArrow('modifiedAt')}
             </button>
             <button
@@ -624,7 +624,7 @@ export function OverviewLibraryTab({
               data-library-sort="size"
               onClick={() => cycleSort('size')}
             >
-              <span>{t('projects.v2.library.colSize')}</span>
+              <span>{t('projects.library.colSize')}</span>
               {renderSortArrow('size')}
             </button>
             <span />
@@ -664,14 +664,14 @@ export function OverviewLibraryTab({
             })}
           >
             <Upload size={14} aria-hidden="true" />
-            <span>{t('projects.v2.library.dropHint')}</span>
+            <span>{t('projects.library.dropHint')}</span>
           </motion.div>
         ) : null}
       </AnimatePresence>
 
       <footer className={styles.libFooter} data-library-footer="true">
         <span>
-          {t('projects.v2.library.fileCount', {
+          {t('projects.library.fileCount', {
             count: tree?.totalFiles ?? 0,
           })}
         </span>

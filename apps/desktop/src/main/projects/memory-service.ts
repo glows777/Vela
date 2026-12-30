@@ -143,7 +143,7 @@ export type ProjectMemoryServiceOptions = ProjectPathsOptions & {
 
 const DEFAULT_INDEX_MAX_CHARS = 4_000
 
-/** Clean-slate concurrent-safe memory service for Vela Projects v2/v3. */
+/** Clean-slate concurrent-safe memory service for Vela Projects. */
 export class ProjectMemoryService {
   readonly root: VelaProjectsRootLayout
   readonly store: ProjectStore

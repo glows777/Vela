@@ -3,8 +3,8 @@ import Testing
 @testable import VelaProtocol
 @testable import VelaUI
 
-@Suite("Slice F4: Projects v2 Live State Reducer, Agents Filtering, Grouping, Library Order & Redlines")
-struct ProjectsV2StateAndFilterTests {
+@Suite("Slice F4: Projects Live State Reducer, Agents Filtering, Grouping, Library Order & Redlines")
+struct ProjectsStateAndFilterTests {
     private static var mobileRootURL: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // VelaMobileTests
@@ -26,7 +26,7 @@ struct ProjectsV2StateAndFilterTests {
             id: "proj_\(slug)",
             slug: slug,
             name: name,
-            goal: "Ship Projects v2",
+            goal: "Ship Projects",
             repos: [
                 ProjectRepo(id: "r1", path: "/Users/dev/Vela", machine: nil, defaultBranch: "main", label: "Vela"),
             ],
@@ -606,7 +606,7 @@ struct ProjectsV2StateAndFilterTests {
             id: "pr1",
             scope: .herdr,
             payload: HerdrScopeRequest.getWorktreePrStatus(
-                input: HerdrGetWorktreePrStatusInput(machine: nil, repoPath: "/repo", branch: "projects-v2/f4")
+                input: HerdrGetWorktreePrStatusInput(machine: nil, repoPath: "/repo", branch: "projects/f4")
             )
         )
         let obj = try #require(try JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])

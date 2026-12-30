@@ -63,7 +63,7 @@ async function surfaces(run: LiveRun) {
   assert.equal(typeof modelsState.files.config, 'string')
   report.modelsConfigDirect = { configPath: modelsState.files.config }
 
-  // Verify Projects v2 creation, Library file browser, and 3-tab Project Settings.
+  // Verify Projects creation, Library file browser, and 3-tab Project Settings.
   const created = await page.evaluate(
     async (path) =>
       window.vela.projects.createProject({
@@ -178,7 +178,7 @@ async function surfaces(run: LiveRun) {
     v3Geometry.attachInside && v3Geometry.modelInside,
     `Composer controls clipped outside composer box: ${JSON.stringify(v3Geometry)}`,
   )
-  await snapshot('project-v2')
+  await snapshot('project')
 
   // Expand the collapsed inter-agent row live and verify zh-Hans rendering too
   await mainPane.locator(`[data-project-relay-toggle="${relayMsg.id}"]`).click()
@@ -208,7 +208,7 @@ async function surfaces(run: LiveRun) {
   }
   await page.keyboard.press('Escape')
   await settingsDialog.waitFor({ state: 'hidden' })
-  report.projectV2 = {
+  report.project = {
     slug: created.slug,
     libraryFile: 'spec.md',
     v3Geometry,

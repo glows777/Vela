@@ -9,7 +9,7 @@ import { SidebarAgentRow } from '../../src/renderer/herdr/sidebar-agent-row.tsx'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { OverviewThreadsTab } from '../../src/renderer/projects/overview-threads.tsx'
 import { ProjectWorkspacePage } from '../../src/renderer/projects/project-workspace-page.tsx'
-import { wakeProjectThreadV2 } from '../../src/renderer/projects/projects-actions.ts'
+import { wakeProjectThread } from '../../src/renderer/projects/projects-actions.ts'
 import {
   applyProjectsBridgeEvent,
   computeProjectThreadCounts,
@@ -72,7 +72,7 @@ function makeProject(slug: string, name: string): ProjectRecord {
   }
 }
 
-describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProjectThreadV2 error surfacing', () => {
+describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProjectThread error surfacing', () => {
   test('auto-wakes closed/done/finished/sleeping/missing threads on open; leaves live non-sleeping threads as-is', () => {
     expect(shouldAutoWakeProjectThread({ thread: null })).toBe(false)
 
@@ -265,7 +265,7 @@ describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProje
     expect(barHtml).toContain('Wake')
   })
 
-  test('wakeProjectThreadV2 throws actionable error on { woken: false, reason } without triggering loadProjectDetail loop', async () => {
+  test('wakeProjectThread throws actionable error on { woken: false, reason } without triggering loadProjectDetail loop', async () => {
     let infoCalls = 0
     let wakeCalls = 0
     const bridge = {
@@ -284,9 +284,9 @@ describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProje
       vela: { projects: bridge },
     }
 
-    await expect(
-      wakeProjectThreadV2('vela-core', 'th-missing'),
-    ).rejects.toThrow(/no_session/)
+    await expect(wakeProjectThread('vela-core', 'th-missing')).rejects.toThrow(
+      /no_session/,
+    )
     expect(wakeCalls).toBe(1)
     expect(infoCalls).toBe(0)
   })
@@ -388,22 +388,19 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     expect(snap.detailsByKey['proj-b']?.p2pGrants).toEqual([grant])
   })
 
-  test('fail-loud guards stay intact in thread-drilldown, sidebar-projects, and use-app-projects-v2', () => {
+  test('fail-loud guards stay intact in thread-drilldown, sidebar-projects, and use-app-projects', () => {
     const root = resolve(import.meta.dir, '../../src/renderer/projects')
     const drillSrc = readFileSync(resolve(root, 'thread-drilldown.tsx'), 'utf8')
     const sidebarSrc = readFileSync(
       resolve(root, 'sidebar-projects.tsx'),
       'utf8',
     )
-    const hookSrc = readFileSync(
-      resolve(root, 'use-app-projects-v2.tsx'),
-      'utf8',
-    )
+    const hookSrc = readFileSync(resolve(root, 'use-app-projects.tsx'), 'utf8')
 
     expect(drillSrc).not.toContain('.catch(() => {})')
     expect(drillSrc).toContain('data-thread-read-error=')
     expect(sidebarSrc).toContain('data-sidebar-projects-error="true"')
-    expect(sidebarSrc).toContain('await updateProjectV2(')
+    expect(sidebarSrc).toContain('await updateProject(')
     expect(hookSrc).toContain('!projectsCore.error')
   })
 

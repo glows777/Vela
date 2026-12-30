@@ -1,5 +1,5 @@
 /**
- * Unified stateless local + remote `GitWorktreeService` for Herdr and Projects v2.
+ * Unified stateless local + remote `GitWorktreeService` for Herdr and Projects.
  *
  * - Git (`git worktree list --porcelain`) is the single source of truth (zero SQLite state).
  * - Delegates execution/validation/parsing to `worktree-exec.ts`, landed verification to

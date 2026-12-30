@@ -42,14 +42,14 @@ import {
   homeSummary,
 } from './home-helpers.ts'
 import {
-  buildProjectV2HomeTargetOptions,
-  HomeProjectsV2NeedsItems,
-  HomeProjectV2RecentRow,
-  type HomeProjectV2ThreadEntry,
-  PROJECT_V2_PICK_PREFIX,
-  sendHomeProjectV2Message,
-  useHomeProjectsV2,
-} from './home-projects-v2.tsx'
+  buildProjectHomeTargetOptions,
+  HomeProjectRecentRow,
+  HomeProjectsNeedsItems,
+  type HomeProjectThreadEntry,
+  PROJECT_PICK_PREFIX,
+  sendHomeProjectMessage,
+  useHomeProjects,
+} from './home-projects.tsx'
 import { styles } from './home-styles.ts'
 
 export { HERDR_HOME_TARGETS }
@@ -67,7 +67,7 @@ export function Home({
   herdrSnapshot,
   focusSignal,
   onOpenUsage,
-  onOpenProjectV2,
+  onOpenProject,
   onOpenAgent,
   onNewProject,
   onNewAgent,
@@ -77,7 +77,7 @@ export function Home({
   herdrSnapshot?: HerdrSnapshot
   focusSignal: number
   onOpenUsage?: () => void
-  onOpenProjectV2?: (slug: string, threadId?: string) => void
+  onOpenProject?: (slug: string, threadId?: string) => void
   onOpenAgent?: (address: string) => void
   onNewProject?: () => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
@@ -94,12 +94,12 @@ export function Home({
     () => (herdrSnapshot ? herdrActiveAgents(herdrSnapshot) : []),
     [herdrSnapshot],
   )
-  const projectsV2Home = useHomeProjectsV2(true, herdrSnapshot)
+  const projectsHome = useHomeProjects(true, herdrSnapshot)
   const totalNeedsCount =
     herdrNeeds.length +
-    projectsV2Home.waitingThreads.length +
-    projectsV2Home.pendingProposals.length +
-    projectsV2Home.pendingP2P.length
+    projectsHome.waitingThreads.length +
+    projectsHome.pendingProposals.length +
+    projectsHome.pendingP2P.length
   const [showAllRecent, setShowAllRecent] = useState(false)
   const unifiedRecent = useMemo(() => {
     type FeedEntry =
@@ -110,14 +110,14 @@ export function Home({
           terminal: HerdrTerminal
         }
       | {
-          kind: 'project-v2'
+          kind: 'project'
           key: string
           timestampMs: number
-          entry: HomeProjectV2ThreadEntry
+          entry: HomeProjectThreadEntry
         }
-    const entries: FeedEntry[] = projectsV2Home.activeThreads.map((entry) => ({
-      kind: 'project-v2',
-      key: `pv2:${entry.projectKey}:${entry.thread.id}`,
+    const entries: FeedEntry[] = projectsHome.activeThreads.map((entry) => ({
+      kind: 'project',
+      key: `proj:${entry.projectKey}:${entry.thread.id}`,
       timestampMs: entry.timestampMs,
       entry,
     }))
@@ -133,20 +133,20 @@ export function Home({
     }
     entries.sort((a, b) => b.timestampMs - a.timestampMs)
     return entries
-  }, [projectsV2Home.activeThreads, herdrConnected, herdrActive])
+  }, [projectsHome.activeThreads, herdrConnected, herdrActive])
   const visibleRecent = showAllRecent
     ? unifiedRecent
     : unifiedRecent.slice(0, RECENT_INITIAL_LIMIT)
 
   const fallbackPick = useMemo(() => {
-    if (projectsV2Home.projects.length > 0) {
-      return `${PROJECT_V2_PICK_PREFIX}${projectRecordKey(projectsV2Home.projects[0]!)}`
+    if (projectsHome.projects.length > 0) {
+      return `${PROJECT_PICK_PREFIX}${projectRecordKey(projectsHome.projects[0]!)}`
     }
     if (herdrConnected) {
       return HERDR_HOME_TARGETS[0]!.value
     }
     return ''
-  }, [projectsV2Home.projects, herdrConnected])
+  }, [projectsHome.projects, herdrConnected])
 
   const [picked, setPicked] = useState(() => fallbackPick)
   const herdrSettings = useHerdrSettings()
@@ -178,18 +178,18 @@ export function Home({
   const herdrTargetAgent = isHerdrTarget
     ? effectivePick.slice(HERDR_PICK_PREFIX.length)
     : undefined
-  const isProjectV2Target = effectivePick.startsWith(PROJECT_V2_PICK_PREFIX)
-  const projectV2Target = isProjectV2Target
-    ? (projectsV2Home.projects.find(
+  const isProjectTarget = effectivePick.startsWith(PROJECT_PICK_PREFIX)
+  const projectTarget = isProjectTarget
+    ? (projectsHome.projects.find(
         (item) =>
           projectRecordKey(item) ===
-          effectivePick.slice(PROJECT_V2_PICK_PREFIX.length),
-      ) ?? projectsV2Home.projects[0])
+          effectivePick.slice(PROJECT_PICK_PREFIX.length),
+      ) ?? projectsHome.projects[0])
     : undefined
   const activePick = isHerdrTarget
     ? effectivePick
-    : projectV2Target
-      ? `${PROJECT_V2_PICK_PREFIX}${projectRecordKey(projectV2Target)}`
+    : projectTarget
+      ? `${PROJECT_PICK_PREFIX}${projectRecordKey(projectTarget)}`
       : ''
   const activePickRef = useRef(activePick)
   activePickRef.current = activePick
@@ -206,16 +206,16 @@ export function Home({
   )
 
   const targetOptions = useMemo(() => {
-    const v2Opts = buildProjectV2HomeTargetOptions(
-      projectsV2Home.projects,
+    const projectTargetOpts = buildProjectHomeTargetOptions(
+      projectsHome.projects,
       NEW_PROJECT_PICK,
       t('nav.home.newProjectOption'),
       onNewProject,
-      projectsV2Home.remoteHosts,
+      projectsHome.remoteHosts,
     )
     const projectOpts =
-      v2Opts.length > 0
-        ? v2Opts
+      projectTargetOpts.length > 0
+        ? projectTargetOpts
         : [
             { value: '', label: t('nav.home.noProjectsYet') },
             ...(onNewProject
@@ -240,8 +240,8 @@ export function Home({
         : []),
     ]
   }, [
-    projectsV2Home.projects,
-    projectsV2Home.remoteHosts,
+    projectsHome.projects,
+    projectsHome.remoteHosts,
     onNewProject,
     herdrConnected,
     onNewAgent,
@@ -262,8 +262,8 @@ export function Home({
     HERDR_HOME_TARGETS.find((item) => item.value === activePick)?.displayName ??
     herdrTargetAgent ??
     ''
-  const composerLabel = projectV2Target
-    ? t('projects.v2.main.composerPlaceholder')
+  const composerLabel = projectTarget
+    ? t('projects.main.composerPlaceholder')
     : (herdrPlaceholder ?? t('nav.home.composerLabel'))
   const composerHint = herdrTargetAgent
     ? t(
@@ -272,11 +272,11 @@ export function Home({
           : 'nav.home.herdrStartHint',
         { name: herdrTargetName },
       )
-    : projectV2Target
-      ? t('projects.v2.main.startHint')
+    : projectTarget
+      ? t('projects.main.startHint')
       : t('nav.home.createProjectHint')
 
-  const workingV2Count = projectsV2Home.activeThreads.filter(
+  const workingProjectsCount = projectsHome.activeThreads.filter(
     (entry) => entry.effectiveStatus === 'working',
   ).length
 
@@ -292,10 +292,10 @@ export function Home({
             />
             <h1 className={styles.heroTitle}>
               {homeHeadline(
-                projectsV2Home.projects.length +
+                projectsHome.projects.length +
                   herdrActive.length +
                   herdrNeeds.length +
-                  projectsV2Home.activeThreads.length,
+                  projectsHome.activeThreads.length,
                 totalNeedsCount,
                 t,
                 locale,
@@ -303,8 +303,8 @@ export function Home({
             </h1>
             <p className={styles.heroMeta}>
               {homeSummary(t, herdrSnapshot, {
-                projectCount: projectsV2Home.projects.length,
-                workingCount: workingV2Count,
+                projectCount: projectsHome.projects.length,
+                workingCount: workingProjectsCount,
               })}
               {onOpenUsage && usageTodayTokens && usageTodayTokens > 0 ? (
                 <>
@@ -388,15 +388,15 @@ export function Home({
                 )}
                 onSend={async (text, _attachments, isCurrent) => {
                   setLaunchError('')
-                  if (projectV2Target) {
+                  if (projectTarget) {
                     try {
-                      const sent = await sendHomeProjectV2Message(
-                        projectV2Target,
+                      const sent = await sendHomeProjectMessage(
+                        projectTarget,
                         text,
                         herdrSnapshot,
                       )
                       if (sent && isCurrent()) {
-                        onOpenProjectV2?.(projectRecordKey(projectV2Target))
+                        onOpenProject?.(projectRecordKey(projectTarget))
                       }
                       return sent
                     } catch (cause) {
@@ -477,12 +477,12 @@ export function Home({
               </p>
             ) : (
               <ul className={styles.needs}>
-                <HomeProjectsV2NeedsItems
-                  waitingThreads={projectsV2Home.waitingThreads}
-                  pendingProposals={projectsV2Home.pendingProposals}
-                  pendingP2P={projectsV2Home.pendingP2P}
-                  projectNameByKey={projectsV2Home.projectNameByKey}
-                  onOpenProjectV2={onOpenProjectV2}
+                <HomeProjectsNeedsItems
+                  waitingThreads={projectsHome.waitingThreads}
+                  pendingProposals={projectsHome.pendingProposals}
+                  pendingP2P={projectsHome.pendingP2P}
+                  projectNameByKey={projectsHome.projectNameByKey}
+                  onOpenProject={onOpenProject}
                 />
                 {herdrNeeds.map((terminal) => (
                   <HomeHerdrNeedsRow
@@ -524,12 +524,12 @@ export function Home({
             ) : (
               <ul className={styles.group}>
                 {visibleRecent.map((entry) => {
-                  if (entry.kind === 'project-v2') {
+                  if (entry.kind === 'project') {
                     return (
-                      <HomeProjectV2RecentRow
+                      <HomeProjectRecentRow
                         key={entry.key}
                         entry={entry.entry}
-                        onOpenProjectV2={onOpenProjectV2}
+                        onOpenProject={onOpenProject}
                       />
                     )
                   }

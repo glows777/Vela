@@ -347,7 +347,7 @@ export function toProjectsBridgeEvent(
 
 /**
  * Collects local filesystem roots visible in Herdr spaces/terminals and active
- * Projects v2 repos/linked folders so Reveal in Finder & Open Folder work cleanly.
+ * Projects repos/linked folders so Reveal in Finder & Open Folder work cleanly.
  */
 export function collectHerdrLocalRoots(
   herdrRuntime: Pick<HerdrRuntime, 'client'> | undefined,

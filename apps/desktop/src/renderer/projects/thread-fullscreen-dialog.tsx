@@ -38,9 +38,9 @@ import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import { useOptionalHerdrTranscript } from './project-turn-status-bar.tsx'
 import {
-  reopenProjectThreadV2,
-  resolveProjectThreadV2,
-  wakeProjectThreadV2,
+  reopenProjectThread,
+  resolveProjectThread,
+  wakeProjectThread,
 } from './projects-actions.ts'
 import { splitProjectKey } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
@@ -78,7 +78,7 @@ export function runThreadAutoWake(opts: {
 }): void {
   opts.setWaking(true)
   opts.setError(null)
-  void wakeProjectThreadV2(opts.projectSlug, opts.threadId)
+  void wakeProjectThread(opts.projectSlug, opts.threadId)
     .catch((cause) => {
       if (opts.isCurrent()) opts.setError(errorMessage(cause))
     })
@@ -251,7 +251,7 @@ export function ThreadFullscreenDialog({
     const opKey = `${projectSlug}:${activeThread.id}`
     resolvedLocallyRef.current = true
     try {
-      await resolveProjectThreadV2(projectSlug, activeThread.id)
+      await resolveProjectThread(projectSlug, activeThread.id)
       if (mountedRef.current && currentKeyRef.current === opKey) {
         onClose()
       }
@@ -269,7 +269,7 @@ export function ThreadFullscreenDialog({
     setReopening(true)
     setWakeError(null)
     try {
-      await reopenProjectThreadV2(projectSlug, activeThread.id)
+      await reopenProjectThread(projectSlug, activeThread.id)
       if (mountedRef.current && currentKeyRef.current === opKey) {
         setAwaitingReopenTerminal(true)
       }
@@ -298,8 +298,8 @@ export function ThreadFullscreenDialog({
       type="button"
       className={styles.iconBtn}
       disabled={isRemoteOffline || reopening}
-      aria-label={t('projects.v2.thread.reopen')}
-      title={t('projects.v2.thread.reopen')}
+      aria-label={t('projects.thread.reopen')}
+      title={t('projects.thread.reopen')}
       data-fullscreen-reopen-btn={activeThread.id}
       onClick={() => void handleReopen()}
     >
@@ -325,8 +325,8 @@ export function ThreadFullscreenDialog({
           type="button"
           className={styles.iconBtn}
           disabled={isRemoteOffline}
-          aria-label={t('projects.v2.thread.resolve')}
-          title={t('projects.v2.thread.resolve')}
+          aria-label={t('projects.thread.resolve')}
+          title={t('projects.thread.resolve')}
           data-fullscreen-resolve-btn={activeThread.id}
           onClick={() => void handleResolve()}
         >
@@ -336,8 +336,8 @@ export function ThreadFullscreenDialog({
       <button
         type="button"
         className={styles.iconBtn}
-        aria-label={t('projects.v2.fullscreen.closeAria')}
-        title={t('projects.v2.fullscreen.closeAria')}
+        aria-label={t('projects.fullscreen.closeAria')}
+        title={t('projects.fullscreen.closeAria')}
         data-fullscreen-close-btn="true"
         onClick={onClose}
       >
@@ -462,7 +462,7 @@ export function ThreadFullscreenDialog({
                       className="flex items-center justify-between gap-2 px-1 text-[12px] text-muted"
                       data-fullscreen-worktree-cleaned={activeThread.id}
                     >
-                      <span>{t('projects.v2.thread.worktreeCleanedHint')}</span>
+                      <span>{t('projects.thread.worktreeCleanedHint')}</span>
                       <Button
                         type="button"
                         variant="secondary"
@@ -472,7 +472,7 @@ export function ThreadFullscreenDialog({
                         onClick={() => void handleReopen()}
                       >
                         <RotateCcw size={12} aria-hidden="true" />
-                        <span>{t('projects.v2.thread.reopen')}</span>
+                        <span>{t('projects.thread.reopen')}</span>
                       </Button>
                     </div>
                   ) : undefined
@@ -515,8 +515,8 @@ export function ThreadFullscreenDialog({
                     <StatusMark state="loading" size={16} />
                     <span>
                       {reopening || awaitingReopenTerminal
-                        ? t('projects.v2.thread.reopening')
-                        : t('projects.v2.fullscreen.waking')}
+                        ? t('projects.thread.reopening')
+                        : t('projects.fullscreen.waking')}
                     </span>
                   </>
                 ) : wakeError ? (
@@ -538,7 +538,7 @@ export function ThreadFullscreenDialog({
                     data-fullscreen-worktree-cleaned={activeThread.id}
                   >
                     <p className="m-0 leading-[1.5]">
-                      {t('projects.v2.fullscreen.worktreeCleanedDesc')}
+                      {t('projects.fullscreen.worktreeCleanedDesc')}
                     </p>
                     <Button
                       type="button"
@@ -549,13 +549,11 @@ export function ThreadFullscreenDialog({
                       onClick={() => void handleReopen()}
                     >
                       <RotateCcw size={13} aria-hidden="true" />
-                      <span>{t('projects.v2.thread.reopen')}</span>
+                      <span>{t('projects.thread.reopen')}</span>
                     </Button>
                   </div>
                 ) : (
-                  <p className="m-0">
-                    {t('projects.v2.fullscreen.unavailable')}
-                  </p>
+                  <p className="m-0">{t('projects.fullscreen.unavailable')}</p>
                 )}
               </div>
             </div>
