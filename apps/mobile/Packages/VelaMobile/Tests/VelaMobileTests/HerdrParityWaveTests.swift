@@ -491,9 +491,11 @@ struct HerdrParityWaveTests {
         )
         #expect(HerdrRewindGating.checkpointBadgeKind(for: velaCodeOnlyPoint) == .codeOnly)
 
-        // Agy non-git conversation disabled subtitle explains Git repo requirement.
+        // Agy non-git point exposes both native `.both` and chat-only `.conversation` modes without Git;
+        // unavailable conversation subtitle stays generic rather than claiming a Git repo requirement.
         let agyHint = VelaL10n.rewindModeSubtitle(.conversation, available: false, agent: "agy", locale: Locale(identifier: "en"))
-        #expect(agyHint.contains("Git repository"))
+        #expect(agyHint.contains("Conversation rewind is unavailable"))
+        #expect(!agyHint.contains("Git repository"))
     }
 
     @Test("Slice 1 (G1, G2, G10): ChatBusy arbitration, empty approval guard, Write-in placeholder detection, and [150,350,700,1500]ms follow-up identity")

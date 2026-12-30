@@ -1156,7 +1156,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     ).toBe('live')
   })
 
-  test('rewindForResend stops working agent, leaves code untouched, uploads attachments, retries delivery, and refuses non-git agy without keystrokes', async () => {
+  test('rewindForResend stops working agent, leaves code untouched, uploads attachments, retries delivery, and falls back when non-git agy lacks chat-only picker', async () => {
     const repo = createGitRepo()
     const nonGitDir = makeTempDir('vela-herdr-resend-nongit-')
     const homeDir = makeTempDir('vela-herdr-resend-home-')
@@ -1204,6 +1204,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       sleep: async () => {},
       agyTiming: {
         sendEnterDelayMs: 0,
+        doubleEscDelayMs: 0,
         openPollMs: 1,
         openTimeoutMs: 10,
         selectSettleMs: 0,
@@ -1214,7 +1215,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       stopWaitTimeoutMs: 500,
     })
 
-    // Non-git agy refuses conversation-only resend cleanly BEFORE sending any keystrokes or prompts!
+    // Non-git agy when older CLI does not open chat-only picker refuses fallback cleanly without invoking /rewind.
     const agyDiscovered = discoverBytePoints('agy', agySid, agyPath, homeDir)
     const agyResend = await service.rewindForResend({
       terminal: 't-agy',
@@ -1227,7 +1228,6 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       expect(agyResend.code).toBe('unsupported_agent')
       expect(agyResend.message).toContain('Git repository')
     }
-    expect(fake.keyCalls.length).toBe(0)
     expect(fake.attachWrites.length).toBe(0)
     expect(fake.sendCalls.length).toBe(0)
 
@@ -1484,6 +1484,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       sleep: async () => {},
       agyTiming: {
         sendEnterDelayMs: 0,
+        doubleEscDelayMs: 0,
         openPollMs: 1,
         openTimeoutMs: 10,
         selectSettleMs: 0,
@@ -1502,13 +1503,13 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     expect(gitNoCpInfo.points[1]!.modes).toEqual(['both', 'conversation'])
     expect(gitNoCpInfo.points[1]!.canRestoreCode).toBe(false)
 
-    // Non-git dir: offers ONLY ['both'] (no 'conversation', no 'code').
+    // Non-git dir also offers ['both', 'conversation'] via agy native double-Esc chat-only rewind.
     const nonGitInfo = await service.listRewindPoints('t-agy-nongit')
     expect(nonGitInfo.supported).toBe(true)
-    expect(nonGitInfo.points[1]!.modes).toEqual(['both'])
+    expect(nonGitInfo.points[1]!.modes).toEqual(['both', 'conversation'])
     expect(nonGitInfo.points[1]!.canRestoreCode).toBe(false)
 
-    // 2. Non-git `conversation` aborts cleanly BEFORE sending any keystrokes.
+    // 2. Non-git `conversation` falls back cleanly without `/rewind` when double-Esc picker does not open.
     const nonGitConv = await service.executeRewind({
       terminal: 't-agy-nongit',
       messageId: nonGitInfo.points[1]!.id,
@@ -1516,8 +1517,8 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     })
     expect(nonGitConv.ok).toBe(false)
     if (!nonGitConv.ok) expect(nonGitConv.code).toBe('unsupported_agent')
-    expect(fake.keyCalls.length).toBe(0)
     expect(fake.attachWrites.length).toBe(0)
+    fake.keyCalls.length = 0
 
     // 3. Simulate agy TUI picker state machine for live keystroke tests.
     let pickerOpen = false
@@ -1587,6 +1588,9 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     )
     expect(fake.attachWrites.at(-1)?.data).toBe('/rewind')
     expect(fake.keyCalls.map((k) => k.keys)).toEqual([
+      ['ctrl+u'],
+      ['esc'],
+      ['esc'],
       ['ctrl+u'],
       ['enter'],
       ['up'],

@@ -763,36 +763,55 @@ describe('End-to-end remote SSH Rewind, Resend, Branch & Runtime turn-edge check
     expect(piBranchAfterAsst.ok).toBe(true)
     expect(fake.runCalls.at(-1)?.on).toBe('devbox')
 
-    // 4. Remote Agy: git offers ['both', 'conversation'], non-git offers ['both'], conversation preserves edits via remote shadow git, branch -> unsupported_agent.
+    // 4. Remote Agy: both git and non-git offer ['both', 'conversation']; chat-only double-Esc works on non-git and git fallback preserves edits via remote shadow git; branch -> unsupported_agent.
     const agyGitInfo = await service.listRewindPoints('devbox/t-agy-git')
     expect(agyGitInfo.points[1]!.modes).toEqual(['both', 'conversation'])
     const agyNonGitInfo = await service.listRewindPoints('devbox/t-agy-nongit')
-    expect(agyNonGitInfo.points[1]!.modes).toEqual(['both'])
+    expect(agyNonGitInfo.points[1]!.modes).toEqual(['both', 'conversation'])
 
-    let pickerOpen = false
+    let pickerMode: 'none' | 'full' | 'chat-only' = 'none'
     let pickerCursor = 2
+    let escArmed = false
     const rows = ['Agy remote turn 1', 'Agy remote turn 2', '(current)']
-    fake.client.setOnKeys((_addr, keys) => {
-      if (keys.length === 1 && keys[0] === 'enter') {
-        if (!pickerOpen) {
-          pickerOpen = true
+    fake.client.setOnKeys((addr, keys) => {
+      if (keys.length === 1 && keys[0] === 'esc') {
+        if (pickerMode !== 'none') {
+          pickerMode = 'none'
+          escArmed = false
+        } else if (addr === 'devbox/t-agy-nongit' && escArmed) {
+          pickerMode = 'chat-only'
+          pickerCursor = 2
+          escArmed = false
+        } else {
+          escArmed = true
+        }
+      } else if (keys.length === 1 && keys[0] === 'enter') {
+        escArmed = false
+        if (pickerMode === 'none') {
+          pickerMode = 'full'
           pickerCursor = 2
         } else {
-          pickerOpen = false
-          writeFileSync(
-            join(agyFreshGit, 'app.ts'),
-            'export const version = 1\n',
-            'utf8',
-          )
+          const prev = pickerMode
+          pickerMode = 'none'
+          if (prev === 'full' && addr === 'devbox/t-agy-git') {
+            writeFileSync(
+              join(agyFreshGit, 'app.ts'),
+              'export const version = 1\n',
+              'utf8',
+            )
+          }
         }
-      } else if (keys.every((k) => k === 'up') && pickerOpen) {
+      } else if (keys.every((k) => k === 'up') && pickerMode !== 'none') {
         pickerCursor = Math.max(0, pickerCursor - keys.length)
+      } else {
+        escArmed = false
       }
     })
     fake.client.setReadScreen(async () => ({
-      text: pickerOpen
-        ? `Rewind Conversation\n${rows.map((r, i) => (i === pickerCursor ? `❯ ${r}` : `  ${r}`)).join('\n')}`
-        : 'agy > ',
+      text:
+        pickerMode !== 'none'
+          ? `${pickerMode === 'chat-only' ? 'Rewind Conversation (chat only)\nWorkspace and artifact files are left untouched.' : 'Rewind Conversation'}\n${rows.map((r, i) => (i === pickerCursor ? `❯ ${r}` : `  ${r}`)).join('\n')}`
+          : 'agy > ',
       complete: true,
       how: 'screen',
       why: null,
@@ -822,6 +841,14 @@ describe('End-to-end remote SSH Rewind, Resend, Branch & Runtime turn-edge check
     expect(readFileSync(join(agyFreshGit, 'app.ts'), 'utf8')).toBe(
       'export const version = 42 // keep on remote\n',
     )
+
+    const agyNonGitConv = await service.executeRewind({
+      terminal: 'devbox/t-agy-nongit',
+      messageId: agyNonGitInfo.points[1]!.id,
+      mode: 'conversation',
+    })
+    expect(agyNonGitConv.ok).toBe(true)
+    if (agyNonGitConv.ok) expect(agyNonGitConv.mode).toBe('conversation')
 
     const agyNonGitBoth = await service.executeRewind({
       terminal: 'devbox/t-agy-nongit',
