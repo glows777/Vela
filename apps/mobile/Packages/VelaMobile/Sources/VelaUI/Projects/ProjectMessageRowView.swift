@@ -9,6 +9,7 @@ import VelaProtocol
 /// ZERO thinking, ZERO tool calls, ZERO raw CLI chatter, ZERO `WKWebView`.
 public struct ProjectMessageRowView: View {
     public let message: ProjectMessage
+    public let target: String
     public let threads: [ProjectThreadRef]
     public let snapshot: HerdrSnapshot?
     public let textSize: ChatTextSize
@@ -22,9 +23,11 @@ public struct ProjectMessageRowView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var copiedOutputKey: String?
+    @State private var isRelayExpanded = false
 
     public init(
         message: ProjectMessage,
+        target: String = ProjectsMessagesHelpers.channelTarget,
         threads: [ProjectThreadRef],
         snapshot: HerdrSnapshot?,
         textSize: ChatTextSize,
@@ -34,6 +37,7 @@ public struct ProjectMessageRowView: View {
         onOpenLibraryNode: @escaping (ProjectLibraryNode) -> Void
     ) {
         self.message = message
+        self.target = target
         self.threads = threads
         self.snapshot = snapshot
         self.textSize = textSize
@@ -56,10 +60,16 @@ public struct ProjectMessageRowView: View {
         return false
     }
 
+    private var isInterAgent: Bool {
+        ProjectsMessagesHelpers.isInterAgentMessage(target: target, author: message.author)
+    }
+
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         if isHuman {
             humanMessageRow(colors: colors)
+        } else if isInterAgent {
+            collapsedInterAgentRow(colors: colors)
         } else {
             agentMessageRow(colors: colors)
         }
@@ -75,11 +85,13 @@ public struct ProjectMessageRowView: View {
                     if let quoted = visibleQuotedMessage {
                         inlineQuoteView(quoted, colors: colors)
                     }
-                    Text(verbatim: message.content)
-                        .font(.system(size: textSize.pointSize))
-                        .foregroundStyle(colors.ink)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(verbatim: message.content)
+                            .font(.system(size: textSize.pointSize))
+                            .foregroundStyle(colors.ink)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if let outputs = message.attachedOutputs, !outputs.isEmpty {
                         attachedOutputsStack(outputs, colors: colors)
                     }
@@ -99,6 +111,123 @@ public struct ProjectMessageRowView: View {
                 .padding(.trailing, 6)
         }
         .accessibilityIdentifier("projectHumanMessage_\(message.id)")
+    }
+
+    // MARK: - Collapsed Main <-> Thread Inter-Agent Disclosure
+
+    private var relaySenderLabel: String {
+        switch message.author {
+        case .coordinator:
+            return VelaL10n.tr("Coordinator", locale: locale)
+        default:
+            return VelaL10n.tr("From \(authorLabel)", locale: locale)
+        }
+    }
+
+    private var relaySnippet: String {
+        for raw in message.content.components(separatedBy: .newlines) {
+            let trimmed = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "#", with: "")
+                .replacingOccurrences(of: "*", with: "")
+                .replacingOccurrences(of: "`", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed.count > 120 ? "\(trimmed.prefix(120))…" : trimmed
+            }
+        }
+        return ""
+    }
+
+    private func collapsedInterAgentRow(colors: VelaMonoColors) -> some View {
+        let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(message.content)
+        let attachmentCount = message.attachedOutputs?.count ?? 0
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isRelayExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isRelayExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(colors.inkTertiary)
+                    Text(verbatim: relaySenderLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(colors.inkSecondary)
+                        .lineLimit(1)
+                    if !isRelayExpanded && !relaySnippet.isEmpty {
+                        Text(verbatim: relaySnippet)
+                            .font(.caption)
+                            .foregroundStyle(colors.inkTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                    if attachmentCount > 0 {
+                        HStack(spacing: 2) {
+                            Image(systemName: "paperclip")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(verbatim: "\(attachmentCount)")
+                                .font(.caption2.monospaced())
+                        }
+                        .foregroundStyle(colors.inkTertiary)
+                    }
+                    Text(verbatim: VelaL10n.formatRelativeTime(timestampMs: Int64(message.timestamp), locale: locale))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(colors.inkTertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(colors.hairline, lineWidth: 0.5)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("projectRelayToggle_\(message.id)")
+
+            if isRelayExpanded {
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(colors.hairlineStrong)
+                        .frame(width: 2)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let quoted = visibleQuotedMessage {
+                            inlineQuoteView(quoted, colors: colors)
+                        }
+                        if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
+                                switch block {
+                                case .markdown(let chunk):
+                                    VelaMarkdownView(
+                                        markdown: chunk,
+                                        textSize: textSize,
+                                        baseId: "pmsg_\(message.id)_\(idx)",
+                                        session: session
+                                    )
+                                case .threadPill(let threadId, let explicitLabel):
+                                    threadPillButton(threadId: threadId, explicitLabel: explicitLabel, colors: colors)
+                                }
+                            }
+                        }
+                        if let outputs = message.attachedOutputs, !outputs.isEmpty {
+                            attachedOutputsStack(outputs, colors: colors)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 4)
+                .accessibilityIdentifier("projectRelayBody_\(message.id)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("projectRelayMessage_\(message.id)")
     }
 
     // MARK: - Coordinator / Thread / System Message

@@ -34,6 +34,13 @@ extension ProjectsSessionModel {
         liveState.messages(for: slug, target: target)
     }
 
+    public func turnStatus(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> ProjectTurnStatus? {
+        liveState.turnStatus(for: slug, target: target)
+    }
+
     public func hasMoreMessages(
         for slug: String,
         target: String = ProjectsMessagesHelpers.channelTarget
@@ -182,7 +189,8 @@ extension ProjectsSessionModel {
         target: String = ProjectsMessagesHelpers.channelTarget,
         content: String,
         quoteMessageId: String? = nil,
-        attachedOutputs: [ProjectAttachedOutput]? = nil
+        attachedOutputs: [ProjectAttachedOutput]? = nil,
+        attachments: [HerdrQueueAttachmentInput]? = nil
     ) async throws -> ProjectMessage {
         guard let session else { throw BridgeClientError.notConnected }
         let key = ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
@@ -194,7 +202,8 @@ extension ProjectsSessionModel {
                 target: target,
                 content: content,
                 quoteMessageId: quoteMessageId,
-                attachedOutputs: attachedOutputs
+                attachedOutputs: attachedOutputs,
+                attachments: attachments
             )
             liveState.appendMessage(result.message, projectSlug: result.projectSlug, target: result.target)
             messagesState.loadedKeys.insert(key)

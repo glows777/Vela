@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
+import { ProjectChannelStore } from '../src/main/projects/channel-store.ts'
 import {
   assertZeroVelaDaemon,
   type LiveRun,
@@ -83,6 +84,31 @@ async function surfaces(run: LiveRun) {
       }),
     created.slug,
   )
+  // Seed real v3 Channel messages on disk (including a Thread -> Channel inter-agent message)
+  // so real ProjectRuntime IPC + unified <Composer /> + collapsed inter-agent rows are verified live.
+  const channelStore = new ProjectChannelStore({ agentDir: env.VELA_DIR! })
+  await channelStore.appendMessage(created.slug, {
+    target: 'channel',
+    author: { kind: 'human' },
+    content:
+      'Verify Projects v3 unified composer and collapsed inter-agent rows.',
+  })
+  await channelStore.appendMessage(created.slug, {
+    target: 'channel',
+    author: { kind: 'coordinator' },
+    content: 'Coordinator summary ready in the pure Channel message log.',
+  })
+  const relayMsg = await channelStore.appendMessage(created.slug, {
+    target: 'channel',
+    author: {
+      kind: 'thread',
+      threadId: 'th-verify',
+      threadTitle: 'Auth Hardening',
+    },
+    content:
+      'Inter-agent report from Auth Hardening thread — defaults collapsed until clicked.',
+  })
+
   await page
     .getByLabel('Sidebar')
     .getByRole('button', { name: /Previews/ })
@@ -96,7 +122,80 @@ async function surfaces(run: LiveRun) {
   }
   await page.getByRole('tab', { name: 'Library', exact: true }).click()
   await page.getByText('spec.md', { exact: true }).waitFor()
+
+  // Verify Projects v3 unified <Composer /> geometry & default-collapsed inter-agent message at default viewport
+  const mainPane = page.locator(
+    `[data-project-main-pane="${created.slug}"][data-project-main-mode="messages"]`,
+  )
+  await mainPane.waitFor()
+  const relayRow = mainPane.locator(`[data-project-message="${relayMsg.id}"]`)
+  await relayRow.waitFor()
+  assert.equal(
+    await relayRow.getAttribute('data-project-relay-collapsed'),
+    'true',
+    'Inter-agent Thread -> Channel message must default to collapsed',
+  )
+  const attachBtn = mainPane.locator('[data-project-composer-attach="true"]')
+  const modelChip = mainPane.locator(
+    '[data-project-composer-model-fallback="true"]',
+  )
+  await attachBtn.waitFor()
+  await modelChip.waitFor()
+  const v3Geometry = await mainPane.evaluate((pane) => {
+    const stream = pane.querySelector<HTMLElement>(
+      '[data-project-message-stream]',
+    )
+    const composer = pane
+      .querySelector<HTMLElement>('[data-project-msg-input]')
+      ?.closest<HTMLElement>('form')
+    const attach = pane.querySelector<HTMLElement>(
+      '[data-project-composer-attach="true"]',
+    )
+    const model = pane.querySelector<HTMLElement>(
+      '[data-project-composer-model-fallback="true"]',
+    )
+    if (!stream || !composer || !attach || !model) return null
+    const cRect = composer.getBoundingClientRect()
+    const aRect = attach.getBoundingClientRect()
+    const mRect = model.getBoundingClientRect()
+    return {
+      streamOverflow: stream.scrollWidth - stream.clientWidth,
+      composerOverflow: composer.scrollWidth - composer.clientWidth,
+      attachInside:
+        aRect.top >= cRect.top - 1 && aRect.bottom <= cRect.bottom + 2,
+      modelInside:
+        mRect.top >= cRect.top - 1 && mRect.bottom <= cRect.bottom + 2,
+      modelHeight: Math.round(mRect.height),
+      composerHeight: Math.round(cRect.height),
+    }
+  })
+  assert(v3Geometry, 'Expected unified Projects v3 composer geometry')
+  assert(
+    v3Geometry.streamOverflow <= 1 && v3Geometry.composerOverflow <= 1,
+    `Unexpected Projects v3 overflow: ${JSON.stringify(v3Geometry)}`,
+  )
+  assert(
+    v3Geometry.attachInside && v3Geometry.modelInside,
+    `Composer controls clipped outside composer box: ${JSON.stringify(v3Geometry)}`,
+  )
   await snapshot('project-v2')
+
+  // Expand the collapsed inter-agent row live and verify zh-Hans rendering too
+  await mainPane.locator(`[data-project-relay-toggle="${relayMsg.id}"]`).click()
+  assert.equal(
+    await relayRow.getAttribute('data-project-relay-collapsed'),
+    'false',
+  )
+  await page.evaluate(() => window.vela.savePreferences({ locale: 'zh-Hans' }))
+  await page.waitForFunction(() => document.documentElement.lang === 'zh-Hans')
+  await snapshot('project-v3-zh-Hans')
+  await page.evaluate(() => window.vela.savePreferences({ locale: 'en' }))
+  await page.waitForFunction(() => document.documentElement.lang === 'en')
+  await mainPane.locator(`[data-project-relay-toggle="${relayMsg.id}"]`).click()
+  assert.equal(
+    await relayRow.getAttribute('data-project-relay-collapsed'),
+    'true',
+  )
 
   await page.getByRole('button', { name: /Project settings/i }).click()
   const settingsDialog = page.getByRole('dialog')
@@ -109,7 +208,12 @@ async function surfaces(run: LiveRun) {
   }
   await page.keyboard.press('Escape')
   await settingsDialog.waitFor({ state: 'hidden' })
-  report.projectV2 = { slug: created.slug, libraryFile: 'spec.md' }
+  report.projectV2 = {
+    slug: created.slug,
+    libraryFile: 'spec.md',
+    v3Geometry,
+    relayMessageId: relayMsg.id,
+  }
 
   // Verify top-level Memory, Routines, and Settings › Models pages render cleanly.
   const sidebar = page.getByLabel('Sidebar')

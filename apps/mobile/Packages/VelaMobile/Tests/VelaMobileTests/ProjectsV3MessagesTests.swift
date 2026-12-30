@@ -666,4 +666,52 @@ struct ProjectsV3MessagesTests {
         #expect(encodedAtts.count == 1)
         #expect(encodedAtts[0]["name"] as? String == "shot.png")
     }
+
+    @Test("ProjectForwardedParser folds Projects v3 Wake Context inter-agent envelopes while keeping user_message uncollapsed")
+    func v3WakeContextEnvelopeParsing() {
+        let relay = """
+        [Wake Context — applies to this wake turn only]
+        current_time: 2026-12-30T01:28:00.000Z
+        wake_reason: relay
+
+        --- Event (type=relay, thread_id=thr_1) ---
+        Please inspect the gateway architecture.
+        """
+        let parsedRelay = ProjectForwardedParser.parse(relay)
+        #expect(parsedRelay?.kind == .coordinatorRelay)
+        #expect(parsedRelay?.threadId == "thr_1")
+
+        let threadMsg = """
+        [Wake Context — applies to this wake turn only]
+        wake_reason: thread_message
+
+        --- Event (type=thread_message, thread_id=thr_1, thread_title="Gateway v7") ---
+        Benchmarks finished cleanly.
+        """
+        let parsedThread = ProjectForwardedParser.parse(threadMsg)
+        #expect(parsedThread?.kind == .threadUpdate)
+        #expect(parsedThread?.threadTitle == "Gateway v7")
+        #expect(parsedThread?.threadId == "thr_1")
+
+        let p2p = """
+        [Wake Context — applies to this wake turn only]
+        wake_reason: p2p_message
+
+        [Cross-Project Message · notify · from Backend (backend)]
+        correlationId: corr_1
+        API deployed.
+        """
+        let parsedP2P = ProjectForwardedParser.parse(p2p)
+        #expect(parsedP2P?.kind == .crossProject)
+        #expect(parsedP2P?.fromName == "Backend")
+
+        let userMsg = """
+        [Wake Context — applies to this wake turn only]
+        wake_reason: user_message
+
+        --- Event (type=user_message) ---
+        Open a thread to discuss v7.
+        """
+        #expect(ProjectForwardedParser.parse(userMsg) == nil)
+    }
 }

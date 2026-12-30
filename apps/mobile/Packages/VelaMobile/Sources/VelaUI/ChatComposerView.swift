@@ -28,6 +28,9 @@ struct ChatComposerView: View {
     let modeLabel: String?
     let contextUsage: HerdrContextUsage?
     let composerError: String?
+    var placeholder: LocalizedStringResource? = nil
+    var inputIdentifier: String = "chatComposerInput"
+    var sendIdentifier: String = "composerSendButton"
     var hasScheduledSend: Bool = false
     var replyChips: [String] = []
     var onSendReplyChip: ((String) -> Void)? = nil
@@ -118,13 +121,13 @@ struct ChatComposerView: View {
                     .accessibilityLabel(VelaL10n.r("Attach photo or file"))
                     .accessibilityIdentifier("composerAttachMenu")
 
-                    TextField(VelaL10n.r("Message or /command…"), text: $draft, axis: .vertical)
+                    TextField(placeholder ?? VelaL10n.r("Message or /command…"), text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .font(.callout)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .accessibilityIdentifier("chatComposerInput")
+                        .accessibilityIdentifier(inputIdentifier)
 
                     if isWorking && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty {
                         Button {
@@ -168,7 +171,7 @@ struct ChatComposerView: View {
                         .buttonStyle(.plain)
                         .disabled(!canSend)
                         .accessibilityLabel(VelaL10n.r("Send message"))
-                        .accessibilityIdentifier("composerSendButton")
+                        .accessibilityIdentifier(sendIdentifier)
                     }
                 }
             }

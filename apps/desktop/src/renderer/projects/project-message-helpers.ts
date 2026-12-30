@@ -9,11 +9,13 @@
 import type { DesktopBridge } from '../../shared/bridge.ts'
 import { projectMarkdownDisplaySegments } from '../../shared/display-projection/projector.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   LibraryFileCategory,
   LibraryNode,
   ProjectAttachedOutput,
   ProjectMessage,
+  ProjectThreadRef,
 } from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
@@ -96,6 +98,51 @@ function normalizeSafeLibraryRelativePath(raw: string): string | null {
     if (!seg || seg === '.' || seg === '..') return null
   }
   return segments.join('/')
+}
+
+/** Builds a synthetic finished `HerdrTerminal` shell for offline/cleaned or inactive thread rendering. */
+export function buildFallbackThreadTerminal(
+  thread: Pick<
+    ProjectThreadRef,
+    | 'terminalAddress'
+    | 'machine'
+    | 'title'
+    | 'worktreePath'
+    | 'cwd'
+    | 'engine'
+    | 'createdAt'
+  >,
+): HerdrTerminal {
+  return {
+    address: thread.terminalAddress,
+    machine: thread.machine,
+    name: thread.title,
+    title: thread.title,
+    cwd: thread.worktreePath ?? thread.cwd ?? '',
+    argv: [thread.engine],
+    state: 'finished',
+    created_ms: thread.createdAt,
+    finished_ms: null,
+    pid: null,
+    cols: 80,
+    rows: 24,
+    keep: false,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 0,
+    reported: false,
+    status: null,
+    status_ms: null,
+    parent: null,
+    labels: {},
+    records: {},
+    foreground: null,
+    first_message: null,
+    template: null,
+    identity: '',
+    engine: thread.engine,
+  }
 }
 
 /** Validates `owner/repo` and positive integer PR number before building a GitHub PR URL. */

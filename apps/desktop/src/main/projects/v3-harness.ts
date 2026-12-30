@@ -112,6 +112,12 @@ export type ProjectV3HarnessDeps = ProjectHarnessCallbacks & {
   v3Options?: ProjectV3HarnessOptions
 }
 
+type SendHumanMessageOptions = {
+  quoteMessageId?: string
+  attachedOutputs?: ProjectAttachedOutput[]
+  attachments?: HerdrQueueAttachmentInput[]
+}
+
 export class ProjectV3Harness {
   readonly channelStore: ProjectChannelStore
   readonly presence: ProjectPresenceTracker
@@ -671,11 +677,7 @@ export class ProjectV3Harness {
     slug: string,
     target: 'channel' | string,
     content: string,
-    opts?: {
-      quoteMessageId?: string
-      attachedOutputs?: ProjectAttachedOutput[]
-      attachments?: HerdrQueueAttachmentInput[]
-    },
+    opts?: SendHumanMessageOptions,
   ) {
     const staged = await prepareProjectHumanAttachments({
       herdr: this.deps.herdr,
@@ -717,11 +719,7 @@ export class ProjectV3Harness {
   sendChannelMessage(
     slug: string,
     content: string,
-    opts?: {
-      quoteMessageId?: string
-      attachedOutputs?: ProjectAttachedOutput[]
-      attachments?: HerdrQueueAttachmentInput[]
-    },
+    opts?: SendHumanMessageOptions,
   ) {
     return this.sendHumanMessage(slug, 'channel', content, opts)
   }
@@ -730,11 +728,7 @@ export class ProjectV3Harness {
     slug: string,
     threadId: string,
     content: string,
-    opts?: {
-      quoteMessageId?: string
-      attachedOutputs?: ProjectAttachedOutput[]
-      attachments?: HerdrQueueAttachmentInput[]
-    },
+    opts?: SendHumanMessageOptions,
   ) {
     return this.sendHumanMessage(slug, threadId, content, opts)
   }

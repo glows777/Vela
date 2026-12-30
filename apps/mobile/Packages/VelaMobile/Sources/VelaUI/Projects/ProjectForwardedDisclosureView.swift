@@ -47,6 +47,24 @@ public enum ProjectForwardedFormatter {
         case .routineTrigger:
             let name = item.routineName ?? ""
             return VelaL10n.tr("Routine triggered · \(name)", locale: locale, bundle: bundle)
+        case .coordinatorRelay:
+            return VelaL10n.tr("Message from Coordinator", locale: locale, bundle: bundle)
+        case .projectWake:
+            switch item.wakeReason {
+            case "event":
+                if let eventKind = item.eventKind, !eventKind.isEmpty {
+                    return VelaL10n.tr("Project event · \(eventKind)", locale: locale, bundle: bundle)
+                }
+                return VelaL10n.tr("Project wake", locale: locale, bundle: bundle)
+            case "turn_unclosed_nudge":
+                return VelaL10n.tr("Turn completion reminder", locale: locale, bundle: bundle)
+            case "routine":
+                return VelaL10n.tr("Routine wake", locale: locale, bundle: bundle)
+            case "time_limit_wake", "quiet_wake", "catch_up_wake":
+                return VelaL10n.tr("Follow-up wake", locale: locale, bundle: bundle)
+            default:
+                return VelaL10n.tr("Project wake", locale: locale, bundle: bundle)
+            }
         }
     }
 }
