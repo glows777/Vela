@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { BridgeUiCompileResponse } from '../src/bridge/intelligent-ui.ts'
 import { createBridgeServer } from '../src/bridge/server.ts'
 import type { HerdrTranscriptState } from '../src/shared/herdr.ts'
+import type { ProjectMessage } from '../src/shared/projects.ts'
 import { withTimeout } from './verification-timeout.ts'
 import { type CoreRun, startCore } from './verify-electron-harness.ts'
 import { providers } from './verify-herdr-providers.ts'
@@ -66,6 +67,8 @@ async function verify() {
     port: 0,
     configOptions: { configPath: join(scratch, 'mobile-bridge.json') },
     herdrOptions: { socketPath: run.env.HC_SOCKET, home },
+    enableProjects: true,
+    velaAgentDir: join(home, '.vela'),
     userDataDir: home,
     notificationEnv: {},
   })
@@ -123,6 +126,16 @@ async function verify() {
   )
   const text = state.messages.find((m) => m.role === 'assistant')?.text
   assert.equal(text, body)
+  const displaySegments = state.canonicalTurns?.find(
+    (t) => t.message.role === 'assistant',
+  )?.displaySegments
+  assert(
+    Array.isArray(displaySegments) &&
+      displaySegments.some((s) => s.kind === 'prose') &&
+      displaySegments.some((s) => s.kind === 'mdx') &&
+      displaySegments.some((s) => s.kind === 'artifact_card'),
+    `Missing host-projected displaySegments: ${JSON.stringify(displaySegments)}`,
+  )
   const source = text.split('```vela-ui\n')[1]!.split('\n```')[0]
   const compiled = await rpc<BridgeUiCompileResponse>('ui', {
     method: 'compile',
@@ -133,10 +146,81 @@ async function verify() {
     compiled.status === 'ok' && compiled.runtimeSource,
     'Missing compiled UI or runtime',
   )
+  // Verify real Host Bridge Projects `listMessages` displaySegments + `ui.compile`.
+  assert(bridge.projectRuntime, 'Missing bridge ProjectRuntime')
+  await rpc('projects', {
+    method: 'createProject',
+    name: 'Sim Parity',
+    slug: 'sim-parity',
+    goal: 'Verify Projects displaySegments parity over Host Bridge',
+  })
+  const projectMdxBody = [
+    '**Project rollout**',
+    '',
+    '<vela-js>',
+    'const [ready, setReady] = useState(true);',
+    '</vela-js>',
+    '',
+    '<Card title="Rollout Status">',
+    '  <Text>{ready ? "Ready to ship" : "Paused"}</Text>',
+    '</Card>',
+  ].join('\n')
+  const projectArtifactBody = [
+    'Review the deliverables below:',
+    '',
+    '```html',
+    '<!doctype html><title>Project Preview</title><h1>Project Preview</h1>',
+    '```',
+    '',
+    'Inspect open-artifacts://artifact/art_proj_sim',
+  ].join('\n')
+  await bridge.projectRuntime.channelStore.appendMessage('sim-parity', {
+    target: 'channel',
+    author: { kind: 'coordinator', threadId: 'main_sim' },
+    content: projectMdxBody,
+  })
+  await bridge.projectRuntime.channelStore.appendMessage('sim-parity', {
+    target: 'channel',
+    author: { kind: 'coordinator', threadId: 'main_sim' },
+    content: projectArtifactBody,
+  })
+  const projectPage = await rpc<{ messages: ProjectMessage[] }>('projects', {
+    method: 'listMessages',
+    projectSlug: 'sim-parity',
+    target: 'channel',
+  })
+  const projectMdxSegments = projectPage.messages[0]?.displaySegments
+  const projectArtifactSegments = projectPage.messages[1]?.displaySegments
+  const projectMdx = projectMdxSegments?.find((s) => s.kind === 'mdx')
+  assert(
+    projectMdx && projectMdx.kind === 'mdx' && projectMdx.mode === 'mdx',
+    `Missing projected Project MDX displaySegment: ${JSON.stringify(projectMdxSegments)}`,
+  )
+  assert(
+    Array.isArray(projectArtifactSegments) &&
+      projectArtifactSegments.some((s) => s.kind === 'prose') &&
+      projectArtifactSegments.some(
+        (s) => s.kind === 'artifact_card' && s.card.kind === 'html',
+      ) &&
+      projectArtifactSegments.some(
+        (s) => s.kind === 'artifact_card' && s.card.kind === 'open-artifacts',
+      ),
+    `Missing projected Project artifact displaySegments: ${JSON.stringify(projectArtifactSegments)}`,
+  )
+  const projectCompiled = await rpc<BridgeUiCompileResponse>('ui', {
+    method: 'compile',
+    source: projectMdx.source,
+    mode: projectMdx.mode,
+    includeRuntime: true,
+  })
+  assert(
+    projectCompiled.status === 'ok' && projectCompiled.runtimeSource,
+    'Missing compiled Project MDX UI or runtime',
+  )
   // The simulator's existing pairing fixture replays these exact host responses.
   await Bun.write(
     join(scratch, 'reply.json'),
-    JSON.stringify({ text, compiled }),
+    JSON.stringify({ text, compiled, displaySegments }),
   )
   console.log({
     ...report,
@@ -144,6 +228,11 @@ async function verify() {
     address,
     binding: state.binding,
     compile: compiled.status,
+    projectsDisplaySegments: [
+      ...(projectMdxSegments ?? []).map((s) => s.kind),
+      ...projectArtifactSegments.map((s) => s.kind),
+    ],
+    projectsCompile: projectCompiled.status,
   })
 }
 let failure: unknown

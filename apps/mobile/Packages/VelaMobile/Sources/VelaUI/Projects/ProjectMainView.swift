@@ -34,10 +34,13 @@ public struct ProjectMainView: View {
     @State private var isLaunchingMain = false
     @State private var launchError: String?
     @State private var showPendingDockExpanded = true
-    @State private var inlineCardIds = ProjectInlineCardIds()
+    @State private var sessionInlineCardIds = ProjectInlineCardIds()
     @State private var hasMainDraft = false
     @State private var channelVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
+    @State private var activeProjectSlug = ""
+    @State private var pendingChannelUiSends = ProjectIntelligentUiSendQueue()
+    @State private var isDrainingChannelUiSends = false
 
     public init(
         session: BridgeSessionModel,
@@ -66,6 +69,14 @@ public struct ProjectMainView: View {
         return session.terminal(for: address)
     }
 
+    private var mainWorkspaceRoot: String? {
+        ProjectsMessagesHelpers.resolveWorkspaceRoot(terminal: mainTerminal, project: project)
+    }
+
+    private var isChannelSending: Bool {
+        projectsModel.isSendingMessage(for: projectSlug, target: ProjectsMessagesHelpers.channelTarget)
+    }
+
     private var waitingCount: Int {
         projectsModel.waitingThreadCount(for: projectSlug)
     }
@@ -78,12 +89,25 @@ public struct ProjectMainView: View {
         projectsModel.pendingP2PApprovals(for: projectSlug)
     }
 
+    private var activeInlineCardIds: ProjectInlineCardIds {
+        ProjectsMessagesHelpers.activeMainInlineCardIds(
+            isMessagesMode: conversationMode == .messages,
+            hasMainTerminal: mainTerminal != nil,
+            isTerminalStage: stageMode == .terminal && mainTerminal?.isLive == true,
+            channelMessages: projectsModel.messages(
+                for: projectSlug,
+                target: ProjectsMessagesHelpers.channelTarget
+            ),
+            sessionInlineCardIds: sessionInlineCardIds
+        )
+    }
+
     private var dockPendingProposals: [ProjectThreadProposal] {
-        pendingProposals.filter { !inlineCardIds.proposalIds.contains($0.id) }
+        pendingProposals.filter { !activeInlineCardIds.proposalIds.contains($0.id) }
     }
 
     private var dockPendingP2P: [ProjectP2PApprovalRequest] {
-        pendingP2P.filter { !inlineCardIds.p2pRequestIds.contains($0.id) }
+        pendingP2P.filter { !activeInlineCardIds.p2pRequestIds.contains($0.id) }
     }
 
     private var inlineHandlers: ProjectInlineActionHandlers {
@@ -137,7 +161,7 @@ public struct ProjectMainView: View {
                 }
             },
             onInlineCardIdsChange: { ids in
-                inlineCardIds = ids
+                sessionInlineCardIds = ids
             }
         )
     }
@@ -187,6 +211,12 @@ public struct ProjectMainView: View {
                     projectSlug: projectSlug,
                     target: ProjectsMessagesHelpers.channelTarget,
                     hasLegacySession: mainTerminal != nil,
+                    terminalAddress: project?.mainTerminalAddress,
+                    workspaceRoot: mainWorkspaceRoot,
+                    projectInlineHandlers: inlineHandlers,
+                    onSendToAgent: session.connectionStatus.isConnected
+                        ? { text in enqueueChannelIntelligentUiMessage(text) }
+                        : nil,
                     onOpenThread: onOpenThread,
                     onSwitchToSession: { conversationMode = .session },
                     onOpenLibraryNode: { node in previewLibraryNode = node },
@@ -263,7 +293,7 @@ public struct ProjectMainView: View {
         }
         .onChange(of: conversationMode) { _, mode in
             if mode == .messages {
-                inlineCardIds = ProjectInlineCardIds()
+                sessionInlineCardIds = ProjectInlineCardIds()
                 Task { await session.setActiveTerminal(nil) }
             } else if hasMainDraft {
                 hasMainDraft = false
@@ -272,13 +302,35 @@ public struct ProjectMainView: View {
         }
         .onChange(of: stageMode) { _, mode in
             if mode == .terminal {
-                inlineCardIds = ProjectInlineCardIds()
+                sessionInlineCardIds = ProjectInlineCardIds()
             }
         }
         .onChange(of: mainTerminal?.address) { _, _ in
-            inlineCardIds = ProjectInlineCardIds()
+            sessionInlineCardIds = ProjectInlineCardIds()
+        }
+        .onChange(of: isChannelSending) { _, sending in
+            if !sending {
+                drainChannelIntelligentUiSendsIfReady()
+            }
+        }
+        .onChange(of: isDrainingChannelUiSends) { _, draining in
+            if !draining {
+                drainChannelIntelligentUiSendsIfReady()
+            }
+        }
+        .onChange(of: projectSlug, initial: true) { oldSlug, nextSlug in
+            activeProjectSlug = nextSlug
+            if !oldSlug.isEmpty && oldSlug != nextSlug {
+                pendingChannelUiSends.clear()
+            }
+        }
+        .onChange(of: session.connectionStatus.isConnected) { _, connected in
+            if !connected {
+                pendingChannelUiSends.clear()
+            }
         }
         .onDisappear {
+            pendingChannelUiSends.clear()
             if let token = channelVisitToken {
                 channelVisitToken = nil
                 projectsModel.leaveProjectChannel(slug: projectSlug, token: token)
@@ -655,6 +707,58 @@ public struct ProjectMainView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             launchError = error.localizedDescription
+        }
+    }
+
+    private func enqueueChannelIntelligentUiMessage(_ text: String) {
+        guard session.connectionStatus.isConnected else { return }
+        switch pendingChannelUiSends.enqueue(text, maxBytes: VelaUiLimits.maxActionTextBytes) {
+        case .enqueued:
+            drainChannelIntelligentUiSendsIfReady()
+        case .droppedFull:
+            projectsModel.lastActionError = VelaL10n.tr(
+                "Too many pending actions; wait for the current send to finish.",
+                locale: locale
+            )
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case .ignoredEmpty, .rejectedTooLarge:
+            break
+        }
+    }
+
+    private func drainChannelIntelligentUiSendsIfReady() {
+        guard !isDrainingChannelUiSends,
+            !isChannelSending,
+            session.connectionStatus.isConnected,
+            !pendingChannelUiSends.isEmpty
+        else { return }
+        isDrainingChannelUiSends = true
+        let expectedSlug = projectSlug
+        activeProjectSlug = expectedSlug
+        Task {
+            defer { isDrainingChannelUiSends = false }
+            while activeProjectSlug == expectedSlug,
+                session.connectionStatus.isConnected,
+                !projectsModel.isSendingMessage(for: expectedSlug, target: ProjectsMessagesHelpers.channelTarget),
+                let next = pendingChannelUiSends.popNext()
+            {
+                projectsModel.lastActionError = nil
+                do {
+                    _ = try await projectsModel.sendMessage(
+                        slug: expectedSlug,
+                        target: ProjectsMessagesHelpers.channelTarget,
+                        content: next
+                    )
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                } catch {
+                    if activeProjectSlug == expectedSlug {
+                        pendingChannelUiSends.clear()
+                        projectsModel.lastActionError = error.localizedDescription
+                        UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    }
+                    return
+                }
+            }
         }
     }
 }

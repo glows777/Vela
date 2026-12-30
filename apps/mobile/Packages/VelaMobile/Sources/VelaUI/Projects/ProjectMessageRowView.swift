@@ -4,9 +4,10 @@ import UIKit
 import VelaProtocol
 
 /// Native SwiftUI renderer for a single canonical `ProjectMessage` in the pure Message Log.
-/// Renders ONLY human messages and Coordinator/Thread `post_message` content (`VelaMarkdownView`,
-/// clickable `[[thread:<id>]]` pills, verbatim quoted snippets, and `attachedOutputs` cards).
-/// ZERO thinking, ZERO tool calls, ZERO raw CLI chatter, ZERO `WKWebView`.
+/// Consumes host-projected `displaySegments` (prose, code, `ArtifactCardView`, interactive
+/// `IntelligentUIBlockView`, and `project_inline` pills/cards) with graceful fallback to
+/// `VelaMarkdownView` + `[[thread:<id>]]` pills for older hosts, plus verbatim quoted snippets
+/// and `attachedOutputs` cards. ZERO thinking, ZERO tool calls, ZERO raw CLI chatter, ZERO `WKWebView`.
 public struct ProjectMessageRowView: View {
     public let message: ProjectMessage
     public let target: String
@@ -14,7 +15,11 @@ public struct ProjectMessageRowView: View {
     public let snapshot: HerdrSnapshot?
     public let textSize: ChatTextSize
     public let session: BridgeSessionModel
+    public let terminalAddress: String?
+    public let workspaceRoot: String?
     public let suppressQuotedMessageId: String?
+    public let projectInlineHandlers: ProjectInlineActionHandlers?
+    public let onSendToAgent: ((String) -> Void)?
     public let onOpenThread: (String) -> Void
     public let onOpenLibraryNode: (ProjectLibraryNode) -> Void
 
@@ -32,7 +37,11 @@ public struct ProjectMessageRowView: View {
         snapshot: HerdrSnapshot?,
         textSize: ChatTextSize,
         session: BridgeSessionModel,
+        terminalAddress: String? = nil,
+        workspaceRoot: String? = nil,
         suppressQuotedMessageId: String? = nil,
+        projectInlineHandlers: ProjectInlineActionHandlers? = nil,
+        onSendToAgent: ((String) -> Void)? = nil,
         onOpenThread: @escaping (String) -> Void,
         onOpenLibraryNode: @escaping (ProjectLibraryNode) -> Void
     ) {
@@ -42,7 +51,11 @@ public struct ProjectMessageRowView: View {
         self.snapshot = snapshot
         self.textSize = textSize
         self.session = session
+        self.terminalAddress = terminalAddress
+        self.workspaceRoot = workspaceRoot
         self.suppressQuotedMessageId = suppressQuotedMessageId
+        self.projectInlineHandlers = projectInlineHandlers
+        self.onSendToAgent = onSendToAgent
         self.onOpenThread = onOpenThread
         self.onOpenLibraryNode = onOpenLibraryNode
     }
@@ -125,30 +138,10 @@ public struct ProjectMessageRowView: View {
     }
 
     private var relaySnippet: String {
-        for raw in message.content.components(separatedBy: .newlines) {
-            var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if cleaned.hasPrefix("#") {
-                let hashes = cleaned.prefix(while: { $0 == "#" })
-                if hashes.count <= 6, cleaned.dropFirst(hashes.count).hasPrefix(" ") {
-                    cleaned = String(cleaned.dropFirst(hashes.count)).trimmingCharacters(in: .whitespaces)
-                }
-            }
-            if cleaned.hasPrefix("- ") || cleaned.hasPrefix("* ") || cleaned.hasPrefix("+ ") || cleaned.hasPrefix("> ") {
-                cleaned = String(cleaned.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            }
-            let trimmed = cleaned
-                .replacingOccurrences(of: "*", with: "")
-                .replacingOccurrences(of: "`", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return trimmed.count > 120 ? "\(trimmed.prefix(120))…" : trimmed
-            }
-        }
-        return ""
+        ProjectsMessagesHelpers.relayPreviewSnippet(for: message)
     }
 
     private func collapsedInterAgentRow(colors: VelaMonoColors) -> some View {
-        let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(message.content)
         let attachmentCount = message.attachedOutputs?.count ?? 0
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -209,21 +202,7 @@ public struct ProjectMessageRowView: View {
                         if let quoted = visibleQuotedMessage {
                             inlineQuoteView(quoted, colors: colors)
                         }
-                        if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
-                                switch block {
-                                case .markdown(let chunk):
-                                    VelaMarkdownView(
-                                        markdown: chunk,
-                                        textSize: textSize,
-                                        baseId: "pmsg_\(message.id)_\(idx)",
-                                        session: session
-                                    )
-                                case .threadPill(let threadId, let explicitLabel):
-                                    threadPillButton(threadId: threadId, explicitLabel: explicitLabel, colors: colors)
-                                }
-                            }
-                        }
+                        messageContentBody(colors: colors)
                         if let outputs = message.attachedOutputs, !outputs.isEmpty {
                             attachedOutputsStack(outputs, colors: colors)
                         }
@@ -241,8 +220,7 @@ public struct ProjectMessageRowView: View {
     // MARK: - Coordinator / Thread / System Message
 
     private func agentMessageRow(colors: VelaMonoColors) -> some View {
-        let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(message.content)
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(verbatim: authorLabel)
                     .font(.caption.weight(.semibold))
@@ -269,6 +247,84 @@ public struct ProjectMessageRowView: View {
                 inlineQuoteView(quoted, colors: colors)
             }
 
+            messageContentBody(colors: colors)
+
+            if let outputs = message.attachedOutputs, !outputs.isEmpty {
+                attachedOutputsStack(outputs, colors: colors)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("projectAgentMessage_\(message.id)")
+    }
+
+    @ViewBuilder
+    private func messageContentBody(colors: VelaMonoColors) -> some View {
+        if let renderSegments = ProjectsMessagesHelpers.hostRenderSegments(for: message) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(renderSegments) { segment in
+                    switch segment {
+                    case .prose(let segId, let text, let hasMath):
+                        VelaMarkdownView(
+                            markdown: text,
+                            textSize: textSize,
+                            baseId: segId,
+                            isHostProjectedProse: true,
+                            hostHasMath: hasMath,
+                            terminalAddress: terminalAddress,
+                            session: session
+                        )
+                    case .code(_, let lang, let code, let isClosed):
+                        VelaCodeSegmentView(
+                            lang: lang,
+                            code: code,
+                            isClosed: isClosed,
+                            textSize: textSize
+                        )
+                    case .artifactCard(_, let card):
+                        ArtifactCardView(
+                            card: card,
+                            terminalAddress: terminalAddress,
+                            workspaceRoot: workspaceRoot,
+                            session: session
+                        )
+                    case .projectInline(_, let inline):
+                        if case .threadPill(let threadId, let explicitLabel, let status, _) = inline {
+                            threadPillButton(
+                                threadId: threadId,
+                                explicitLabel: explicitLabel,
+                                fallbackStatus: status,
+                                colors: colors
+                            )
+                        } else {
+                            ProjectInlineSegmentView(
+                                inline: inline,
+                                onSelectThread: onOpenThread,
+                                handlers: projectInlineHandlers
+                            )
+                        }
+                    case .intelligentUi(let id, let source, let isClosed, let mode):
+                        IntelligentUIBlockView(
+                            blockId: ProjectsMessagesHelpers.scopedIntelligentUiBlockId(
+                                segmentId: id,
+                                messageId: message.id
+                            ),
+                            source: source,
+                            isClosed: isClosed,
+                            isLiveStreaming: false,
+                            mode: mode,
+                            ptySoftWrap: false,
+                            handoffRole: .none,
+                            session: session,
+                            textSize: textSize,
+                            onSendToAgent: onSendToAgent
+                        )
+                    case .steps, .image:
+                        EmptyView()
+                    }
+                }
+            }
+        } else if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(message.content)
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
                     switch block {
@@ -277,6 +333,7 @@ public struct ProjectMessageRowView: View {
                             markdown: chunk,
                             textSize: textSize,
                             baseId: "pmsg_\(message.id)_\(idx)",
+                            terminalAddress: terminalAddress,
                             session: session
                         )
                     case .threadPill(let threadId, let explicitLabel):
@@ -284,13 +341,7 @@ public struct ProjectMessageRowView: View {
                     }
                 }
             }
-
-            if let outputs = message.attachedOutputs, !outputs.isEmpty {
-                attachedOutputsStack(outputs, colors: colors)
-            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier("projectAgentMessage_\(message.id)")
     }
 
     private var authorLabel: String {
@@ -337,16 +388,29 @@ public struct ProjectMessageRowView: View {
     private func threadPillButton(
         threadId: String,
         explicitLabel: String?,
+        fallbackStatus: String? = nil,
         colors: VelaMonoColors
     ) -> some View {
         let matched = threads.first(where: { $0.id == threadId })
-        let label = explicitLabel ?? matched?.title ?? threadId
+        let trimmedExplicit = explicitLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = (trimmedExplicit?.isEmpty == false ? trimmedExplicit : nil) ?? matched?.title ?? threadId
         let effective = matched.map { ProjectsHelpers.effectiveThreadStatus(for: $0, snapshot: snapshot) }
-        let signal: VelaSignalState = switch effective {
-        case .waitingHuman: .blocked
-        case .working: .live
-        case .readyForReview: .unread
-        case .done, .none: .idle
+        let signal: VelaSignalState = if let effective {
+            switch effective {
+            case .waitingHuman: .blocked
+            case .working: .live
+            case .readyForReview: .unread
+            case .done: .idle
+            }
+        } else if let raw = fallbackStatus?.lowercased() {
+            switch raw {
+            case "working", "running": .live
+            case "blocked", "waiting", "waiting_human", "needs_input", "error": .blocked
+            case "ready_for_review": .unread
+            default: .idle
+            }
+        } else {
+            .idle
         }
         let isWaiting = signal == .blocked
 
