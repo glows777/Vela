@@ -24,7 +24,10 @@ public struct ProjectThreadDetailView: View {
     @State private var conversationMode: ProjectConversationMode = .messages
     @State private var chatController = ChatStageController()
     @State private var fallbackMessages: [ChatMessage] = []
+    @State private var fallbackMessagesThreadId: String?
     @State private var loadedThread: ProjectThreadRef?
+    @State private var readGeneration: UInt64 = 0
+    @State private var activeThreadKey: String = ""
     @State private var approval: ProjectThreadApproval?
     @State private var isResolvingApproval = false
     @State private var approvalError: String?
@@ -97,11 +100,19 @@ public struct ProjectThreadDetailView: View {
         projectsModel.todoSummary(for: threadId)
     }
 
+    private var currentThreadKey: String {
+        ProjectThreadRefreshScoping.threadKey(projectSlug: projectSlug, threadId: threadId)
+    }
+
     private var renderedTurns: [CanonicalTurn] {
         if let terminal, chatController.transcriptState?.terminal == terminal.address {
             return chatController.mergedTurns
         }
-        return fallbackMessages.map { HerdrChatHelpers.canonicalTurn(for: $0) }
+        return ProjectThreadRefreshScoping.scopedFallbackMessages(
+            fallbackMessages,
+            messagesThreadId: fallbackMessagesThreadId,
+            activeThreadId: threadId
+        ).map { HerdrChatHelpers.canonicalTurn(for: $0) }
     }
 
     private var activeLivePreview: HerdrLivePreview? {
@@ -208,6 +219,18 @@ public struct ProjectThreadDetailView: View {
                 .accessibilityIdentifier("threadInspectorToggle")
             }
         }
+        .onChange(of: currentThreadKey, initial: true) { oldKey, nextKey in
+            activeThreadKey = nextKey
+            readGeneration &+= 1
+            guard !oldKey.isEmpty, oldKey != nextKey else { return }
+            fallbackMessages = []
+            fallbackMessagesThreadId = nil
+            loadedThread = nil
+            steerError = nil
+            approval = nil
+            approvalError = nil
+            conflictNotice = nil
+        }
         .task(id: "\(projectSlug)::\(threadId)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard session.connectionStatus.isConnected else { return }
             async let msgTask: Void = projectsModel.loadMessages(slug: projectSlug, target: threadId)
@@ -259,8 +282,7 @@ public struct ProjectThreadDetailView: View {
                 ProjectThreadInspectorSheet(
                     session: session,
                     terminal: terminal,
-                    initialTab: inspectorInitialTab,
-                    onNewAgentHere: onNewAgentHere
+                    initialTab: inspectorInitialTab
                 )
             }
         }
@@ -465,52 +487,19 @@ public struct ProjectThreadDetailView: View {
 
     @ViewBuilder
     private func approvalBannerAndCard(colors: VelaMonoColors) -> some View {
-        if let conflictNotice {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(colors.blocked)
-                Text(verbatim: conflictNotice)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(colors.blocked)
-                Spacer()
-                Button(VelaL10n.r("Dismiss", locale: locale)) {
-                    self.conflictNotice = nil
-                }
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(colors.ink)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .accessibilityIdentifier("threadApprovalConflictBanner")
-        }
-
-        if let approval {
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(verbatim: "v\(approval.version)")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(colors.inkTertiary)
-                    .padding(.horizontal, 6)
-
-                ChatApprovalCardView(
-                    snapshot: approval.snapshot,
-                    isResolving: isResolvingApproval,
-                    errorMessage: approvalError,
-                    onAction: { action in
-                        Task { await resolveApproval(action) }
-                    },
-                    onOpenTerminal: {
-                        inspectorInitialTab = .terminal
-                        showInspectorSheet = true
-                    },
-                    onRefresh: {
-                        Task { await refreshApproval(preserveConflictNotice: false) }
-                    }
-                )
-            }
-        }
+        ProjectThreadApprovalBannerView(
+            conflictNotice: conflictNotice,
+            approval: approval,
+            isResolvingApproval: isResolvingApproval,
+            approvalError: approvalError,
+            onDismissConflict: { conflictNotice = nil },
+            onAction: { action in Task { await resolveApproval(action) } },
+            onOpenTerminal: {
+                inspectorInitialTab = .terminal
+                showInspectorSheet = true
+            },
+            onRefresh: { Task { await refreshApproval(preserveConflictNotice: false) } }
+        )
     }
 
     // MARK: - Bottom Dock (Unified `Ask` Approval Card + `Steer this thread…` Composer)
@@ -603,14 +592,34 @@ public struct ProjectThreadDetailView: View {
     }
 
     private func refreshThreadState() async {
+        let expectedKey = currentThreadKey
+        let expectedThreadId = threadId
+        activeThreadKey = expectedKey
+        readGeneration &+= 1
+        let generation = readGeneration
         do {
-            let res = try await projectsModel.readThread(slug: projectSlug, threadId: threadId)
+            let res = try await projectsModel.readThread(slug: projectSlug, threadId: expectedThreadId)
+            guard ProjectThreadRefreshScoping.shouldApplyReadResult(
+                isCancelled: Task.isCancelled,
+                requestGeneration: generation,
+                currentGeneration: readGeneration,
+                expectedKey: expectedKey,
+                activeKey: activeThreadKey
+            ) else { return }
             loadedThread = res.thread
             fallbackMessages = res.messages
+            fallbackMessagesThreadId = expectedThreadId
             steerError = nil
         } catch is CancellationError {
             return
         } catch {
+            guard ProjectThreadRefreshScoping.shouldApplyReadResult(
+                isCancelled: Task.isCancelled,
+                requestGeneration: generation,
+                currentGeneration: readGeneration,
+                expectedKey: expectedKey,
+                activeKey: activeThreadKey
+            ) else { return }
             steerError = error.localizedDescription
         }
     }
@@ -693,6 +702,10 @@ public struct ProjectThreadDetailView: View {
             !isSteering,
             (clearDraft ? session.connectionStatus.isConnected : canSendToActiveThread)
         else { return }
+        let expectedKey = currentThreadKey
+        let slug = projectSlug
+        let targetThreadId = threadId
+        activeThreadKey = expectedKey
         isSteering = true
         steerError = nil
         let submitted = clearDraft ? steerDraft : nil
@@ -701,21 +714,29 @@ public struct ProjectThreadDetailView: View {
 
         do {
             let result = try await session.steerProjectThread(
-                slug: projectSlug,
-                threadId: threadId,
+                slug: slug,
+                threadId: targetThreadId,
                 text: trimmed,
                 wakeIfSleeping: true
             )
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            isPinnedToBottom = true
             if result.wokeThread {
-                await projectsModel.refreshProjectInfo(slug: projectSlug)
+                await projectsModel.refreshProjectInfo(slug: slug)
             }
+            guard ProjectThreadRefreshScoping.shouldApplyThreadMutation(
+                expectedKey: expectedKey,
+                activeKey: activeThreadKey
+            ) else { return }
+            isPinnedToBottom = true
             await refreshThreadState()
             if let terminal {
                 await chatController.loadTranscriptSnapshot(terminal: terminal, session: session)
             }
         } catch {
+            guard ProjectThreadRefreshScoping.shouldApplyThreadMutation(
+                expectedKey: expectedKey,
+                activeKey: activeThreadKey
+            ) else { return }
             if let submitted { steerDraft = submitted }
             steerError = error.localizedDescription
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -729,15 +750,23 @@ public struct ProjectThreadDetailView: View {
             canSendToActiveThread,
             !projectsModel.isSendingMessage(for: projectSlug, target: threadId)
         else { return }
+        let expectedKey = currentThreadKey
+        let slug = projectSlug
+        let targetThreadId = threadId
+        activeThreadKey = expectedKey
         steerError = nil
         do {
             _ = try await projectsModel.sendMessage(
-                slug: projectSlug,
-                target: threadId,
+                slug: slug,
+                target: targetThreadId,
                 content: trimmed
             )
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
+            guard ProjectThreadRefreshScoping.shouldApplyThreadMutation(
+                expectedKey: expectedKey,
+                activeKey: activeThreadKey
+            ) else { return }
             steerError = error.localizedDescription
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }

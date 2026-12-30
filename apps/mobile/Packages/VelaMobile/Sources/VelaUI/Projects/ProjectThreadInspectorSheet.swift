@@ -14,7 +14,6 @@ public enum ProjectThreadInspectorTab: String, CaseIterable, Sendable, Identifia
 struct ProjectThreadInspectorSheet: View {
     @Bindable var session: BridgeSessionModel
     let terminal: HerdrTerminal
-    let onNewAgentHere: (NewAgentSpacePrefill) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -25,12 +24,10 @@ struct ProjectThreadInspectorSheet: View {
     init(
         session: BridgeSessionModel,
         terminal: HerdrTerminal,
-        initialTab: ProjectThreadInspectorTab,
-        onNewAgentHere: @escaping (NewAgentSpacePrefill) -> Void
+        initialTab: ProjectThreadInspectorTab
     ) {
         self.session = session
         self.terminal = terminal
-        self.onNewAgentHere = onNewAgentHere
         _selectedTab = State(initialValue: initialTab)
     }
 

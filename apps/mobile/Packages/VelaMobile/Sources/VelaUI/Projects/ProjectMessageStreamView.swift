@@ -150,11 +150,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         }
     }
 
-    private var inlineProjectCardIds: ProjectInlineCardIds {
-        guard projectInlineHandlers?.onInlineCardIdsChange != nil else { return ProjectInlineCardIds() }
-        return ProjectsMessagesHelpers.collectInlineCardIds(messages: messages)
-    }
-
     private var isLiveTerminal: Bool {
         targetTerminal?.isLive == true
     }
@@ -299,9 +294,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             modelError = nil
             isLoadingModel = false
             isApplyingModel = false
-        }
-        .onChange(of: inlineProjectCardIds, initial: true) { _, ids in
-            projectInlineHandlers?.onInlineCardIdsChange?(ids)
         }
         .onDisappear {
             if lastReportedDraftNonEmpty {

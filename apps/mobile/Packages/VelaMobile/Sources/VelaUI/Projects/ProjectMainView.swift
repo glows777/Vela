@@ -34,7 +34,7 @@ public struct ProjectMainView: View {
     @State private var isLaunchingMain = false
     @State private var launchError: String?
     @State private var showPendingDockExpanded = true
-    @State private var inlineCardIds = ProjectInlineCardIds()
+    @State private var sessionInlineCardIds = ProjectInlineCardIds()
     @State private var hasMainDraft = false
     @State private var channelVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
@@ -82,12 +82,25 @@ public struct ProjectMainView: View {
         projectsModel.pendingP2PApprovals(for: projectSlug)
     }
 
+    private var activeInlineCardIds: ProjectInlineCardIds {
+        ProjectsMessagesHelpers.activeMainInlineCardIds(
+            isMessagesMode: conversationMode == .messages,
+            hasMainTerminal: mainTerminal != nil,
+            isTerminalStage: stageMode == .terminal && mainTerminal?.isLive == true,
+            channelMessages: projectsModel.messages(
+                for: projectSlug,
+                target: ProjectsMessagesHelpers.channelTarget
+            ),
+            sessionInlineCardIds: sessionInlineCardIds
+        )
+    }
+
     private var dockPendingProposals: [ProjectThreadProposal] {
-        pendingProposals.filter { !inlineCardIds.proposalIds.contains($0.id) }
+        pendingProposals.filter { !activeInlineCardIds.proposalIds.contains($0.id) }
     }
 
     private var dockPendingP2P: [ProjectP2PApprovalRequest] {
-        pendingP2P.filter { !inlineCardIds.p2pRequestIds.contains($0.id) }
+        pendingP2P.filter { !activeInlineCardIds.p2pRequestIds.contains($0.id) }
     }
 
     private var inlineHandlers: ProjectInlineActionHandlers {
@@ -141,7 +154,7 @@ public struct ProjectMainView: View {
                 }
             },
             onInlineCardIdsChange: { ids in
-                inlineCardIds = ids
+                sessionInlineCardIds = ids
             }
         )
     }
@@ -273,7 +286,7 @@ public struct ProjectMainView: View {
         }
         .onChange(of: conversationMode) { _, mode in
             if mode == .messages {
-                inlineCardIds = ProjectInlineCardIds()
+                sessionInlineCardIds = ProjectInlineCardIds()
                 Task { await session.setActiveTerminal(nil) }
             } else if hasMainDraft {
                 hasMainDraft = false
@@ -282,11 +295,11 @@ public struct ProjectMainView: View {
         }
         .onChange(of: stageMode) { _, mode in
             if mode == .terminal {
-                inlineCardIds = ProjectInlineCardIds()
+                sessionInlineCardIds = ProjectInlineCardIds()
             }
         }
         .onChange(of: mainTerminal?.address) { _, _ in
-            inlineCardIds = ProjectInlineCardIds()
+            sessionInlineCardIds = ProjectInlineCardIds()
         }
         .onDisappear {
             if let token = channelVisitToken {

@@ -304,7 +304,10 @@ public struct ProjectMessageRowView: View {
                         }
                     case .intelligentUi(let id, let source, let isClosed, let mode):
                         IntelligentUIBlockView(
-                            blockId: id,
+                            blockId: ProjectsMessagesHelpers.scopedIntelligentUiBlockId(
+                                segmentId: id,
+                                messageId: message.id
+                            ),
                             source: source,
                             isClosed: isClosed,
                             isLiveStreaming: false,

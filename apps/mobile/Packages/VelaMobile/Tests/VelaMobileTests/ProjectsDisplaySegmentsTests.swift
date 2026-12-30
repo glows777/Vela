@@ -412,5 +412,157 @@ struct ProjectsDisplaySegmentsTests {
             timestamp: 3_000
         )
         #expect(ProjectsMessagesHelpers.relayPreviewSnippet(for: legacyRelay) == "Summary ready")
+
+        // Multi-line JSX opening tags (e.g. `<Card\n  title="..."\n>`) are skipped cleanly
+        let multilineJsxRelay = ProjectMessage(
+            id: "m_multiline_jsx",
+            projectSlug: "apollo",
+            target: "thr_active",
+            author: .coordinator(threadId: "main_1"),
+            content: "<Card\n  title=\"Rollout\"\n  tone=\"info\"\n>\n### Deployment Plan",
+            timestamp: 4_000,
+            displaySegments: [
+                .mdx(
+                    id: "proj-msg:m_multiline_jsx:mdx:0",
+                    source: "<Card\n  title=\"Rollout\"\n  tone=\"info\"\n>\n### Deployment Plan",
+                    mode: .mdx,
+                    isClosed: true
+                ),
+            ]
+        )
+        #expect(ProjectsMessagesHelpers.relayPreviewSnippet(for: multilineJsxRelay) == "Deployment Plan")
+    }
+
+    @Test("activeMainInlineCardIds isolates Messages vs Session Chat vs Empty Starter/Terminal, scopedIntelligentUiBlockId includes messageId, and ProjectThreadRefreshScoping blocks stale writes")
+    func activeMainInlineCardIdsBlockIdScopingAndThreadRefreshGuards() {
+        let msgWithInlineProposal = ProjectMessage(
+            id: "m_prop",
+            projectSlug: "apollo",
+            target: "channel",
+            author: .coordinator(threadId: "main_1"),
+            content: "Proposal",
+            timestamp: 1_000,
+            displaySegments: [
+                .projectInline(
+                    id: "proj:m_prop:0",
+                    inline: .proposeThreadsCard(
+                        proposalId: "prop_msg",
+                        projectSlug: "apollo",
+                        title: "From Messages",
+                        status: .pending,
+                        items: [CanonicalProjectThreadProposalItem(itemId: "i1", title: "T1", prompt: "P1")]
+                    )
+                ),
+            ]
+        )
+        let sessionCards = ProjectInlineCardIds(proposalIds: ["prop_sess"], p2pRequestIds: ["p2p_sess"])
+
+        // Messages mode computes directly from channelMessages and ignores sessionInlineCardIds (immune to terminal wake/handoff)
+        #expect(
+            ProjectsMessagesHelpers.activeMainInlineCardIds(
+                isMessagesMode: true,
+                hasMainTerminal: false,
+                isTerminalStage: false,
+                channelMessages: [msgWithInlineProposal],
+                sessionInlineCardIds: sessionCards
+            ) == ProjectInlineCardIds(proposalIds: ["prop_msg"], p2pRequestIds: [])
+        )
+
+        // Session Chat mode uses sessionInlineCardIds reported by ChatStageView
+        #expect(
+            ProjectsMessagesHelpers.activeMainInlineCardIds(
+                isMessagesMode: false,
+                hasMainTerminal: true,
+                isTerminalStage: false,
+                channelMessages: [msgWithInlineProposal],
+                sessionInlineCardIds: sessionCards
+            ) == sessionCards
+        )
+
+        // Empty Starter (no mainTerminal) or live Terminal stage returns empty so dock cards never vanish
+        #expect(
+            ProjectsMessagesHelpers.activeMainInlineCardIds(
+                isMessagesMode: false,
+                hasMainTerminal: false,
+                isTerminalStage: false,
+                channelMessages: [msgWithInlineProposal],
+                sessionInlineCardIds: sessionCards
+            ) == ProjectInlineCardIds()
+        )
+        #expect(
+            ProjectsMessagesHelpers.activeMainInlineCardIds(
+                isMessagesMode: false,
+                hasMainTerminal: true,
+                isTerminalStage: true,
+                channelMessages: [msgWithInlineProposal],
+                sessionInlineCardIds: sessionCards
+            ) == ProjectInlineCardIds()
+        )
+
+        // Intelligent UI blockId always scopes to messageId without duplicating when already present
+        #expect(
+            ProjectsMessagesHelpers.scopedIntelligentUiBlockId(
+                segmentId: "proj-msg:m_42:mdx:0",
+                messageId: "m_42"
+            ) == "proj-msg:m_42:mdx:0"
+        )
+        #expect(
+            ProjectsMessagesHelpers.scopedIntelligentUiBlockId(
+                segmentId: "mdx:0",
+                messageId: "m_42"
+            ) == "m_42::mdx:0"
+        )
+
+        // ProjectThreadRefreshScoping blocks cancelled, superseded-generation, and wrong-thread mutations
+        let keyA = ProjectThreadRefreshScoping.threadKey(projectSlug: "apollo", threadId: "thr_a")
+        let keyB = ProjectThreadRefreshScoping.threadKey(projectSlug: "apollo", threadId: "thr_b")
+        #expect(
+            ProjectThreadRefreshScoping.shouldApplyReadResult(
+                isCancelled: false,
+                requestGeneration: 3,
+                currentGeneration: 3,
+                expectedKey: keyA,
+                activeKey: keyA
+            )
+        )
+        #expect(
+            !ProjectThreadRefreshScoping.shouldApplyReadResult(
+                isCancelled: true,
+                requestGeneration: 3,
+                currentGeneration: 3,
+                expectedKey: keyA,
+                activeKey: keyA
+            )
+        )
+        #expect(
+            !ProjectThreadRefreshScoping.shouldApplyReadResult(
+                isCancelled: false,
+                requestGeneration: 2,
+                currentGeneration: 3,
+                expectedKey: keyA,
+                activeKey: keyA
+            )
+        )
+        #expect(
+            !ProjectThreadRefreshScoping.shouldApplyReadResult(
+                isCancelled: false,
+                requestGeneration: 3,
+                currentGeneration: 3,
+                expectedKey: keyA,
+                activeKey: keyB
+            )
+        )
+        #expect(ProjectThreadRefreshScoping.shouldApplyThreadMutation(expectedKey: keyA, activeKey: keyA))
+        #expect(!ProjectThreadRefreshScoping.shouldApplyThreadMutation(expectedKey: keyA, activeKey: keyB))
+
+        let fallback = [ChatMessage(id: "c1", sessionId: "t-a", role: .assistant, text: "Hi", createdAt: "2026-12-30T00:00:00Z")]
+        #expect(
+            ProjectThreadRefreshScoping.scopedFallbackMessages(fallback, messagesThreadId: "thr_a", activeThreadId: "thr_a")
+                == fallback
+        )
+        #expect(
+            ProjectThreadRefreshScoping.scopedFallbackMessages(fallback, messagesThreadId: "thr_a", activeThreadId: "thr_b")
+                .isEmpty
+        )
     }
 }
