@@ -130,6 +130,7 @@ export interface VerifyMacosArchiveOptions {
   publicKey: string
   signing?: 'personal' | 'developer-id'
   coreVersion?: string
+  includeDmg?: boolean
 }
 
 export async function verifyMacosArchive(
@@ -140,7 +141,7 @@ export async function verifyMacosArchive(
   bundleId: string
   signing: 'personal' | 'developer-id'
   tarballSize: number
-  dmgSize: number
+  dmgSize: number | null
 }> {
   const {
     assetsDir,
@@ -148,6 +149,7 @@ export async function verifyMacosArchive(
     publicKey,
     signing = 'personal',
     coreVersion = coreManifest.version,
+    includeDmg = true,
   } = options
   if (!/^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$/.test(tag)) {
     throw new Error(`Invalid Desktop release tag: ${tag}`)
@@ -167,12 +169,18 @@ export async function verifyMacosArchive(
   if (!existsSync(tarball)) {
     throw new Error(`Missing macOS tarball: ${tarball}`)
   }
-  if (!existsSync(dmg)) {
+  const hasDmg = existsSync(dmg)
+  if (includeDmg && !hasDmg) {
     throw new Error(`Missing macOS DMG: ${dmg}`)
   }
-  const [tarStat, dmgStat] = await Promise.all([stat(tarball), stat(dmg)])
+  const tarStat = await stat(tarball)
   if (tarStat.size <= 0) throw new Error(`Empty macOS tarball: ${tarball}`)
-  await verifyDmgTrailer(dmg, dmgStat.size)
+  let dmgSize: number | null = null
+  if (hasDmg) {
+    const dmgStat = await stat(dmg)
+    await verifyDmgTrailer(dmg, dmgStat.size)
+    dmgSize = dmgStat.size
+  }
 
   await inspectArchiveEntries(tarball)
 
@@ -265,7 +273,7 @@ export async function verifyMacosArchive(
       bundleId: RELEASE_BUNDLE_ID,
       signing,
       tarballSize: tarStat.size,
-      dmgSize: dmgStat.size,
+      dmgSize,
     }
   } finally {
     await rm(scratch, { recursive: true, force: true })
@@ -283,13 +291,17 @@ if (import.meta.main) {
   if (signingEnv !== 'personal' && signingEnv !== 'developer-id') {
     throw new Error(`Unsupported VELA_DESKTOP_MAC_SIGNING: ${signingEnv}`)
   }
+  const includeDmg = process.env.VELA_DESKTOP_INCLUDE_DMG !== '0'
   const result = await verifyMacosArchive({
     assetsDir,
     tag: process.env.TAG ?? '',
     publicKey: process.env.VELA_DESKTOP_UPDATE_PUBLIC_KEY ?? '',
     signing: signingEnv,
+    includeDmg,
   })
+  const dmgSummary =
+    result.dmgSize === null ? 'dmg=skipped' : `dmg=${result.dmgSize}B`
   console.log(
-    `Verified macOS archive for desktop-v${result.version} (${result.bundleId}, core=${result.coreVersion}, signing=${result.signing}, tar.gz=${result.tarballSize}B, dmg=${result.dmgSize}B).`,
+    `Verified macOS archive for desktop-v${result.version} (${result.bundleId}, core=${result.coreVersion}, signing=${result.signing}, tar.gz=${result.tarballSize}B, ${dmgSummary}).`,
   )
 }

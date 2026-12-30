@@ -352,57 +352,81 @@ export async function uploadReleaseAssets(
   }
 
   const releaseId = await options.resolveReleaseId(repo, options.tag)
+  const initialAssets = await options.listAssets(repo, releaseId)
 
-  const receipts: UploadedAssetReceipt[] = []
-  for (const file of validatedFiles) {
-    const uploadUrl = `${uploadBase}/repos/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(file.name)}`
-    let lastError: Error | null = null
-    let uploadedAttempts = 0
+  const results = await Promise.allSettled(
+    validatedFiles.map(async (file): Promise<UploadedAssetReceipt> => {
+      const uploadUrl = `${uploadBase}/repos/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(file.name)}`
+      let lastError: Error | null = null
+      let uploadedAttempts = 0
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        // Clobber any existing or partial `starter` asset with the same name
-        // before each attempt so retries after a mid-stream proxy drop never
-        // fail with GitHub 422 `already_exists`.
-        const existing = await options.listAssets(repo, releaseId)
-        for (const asset of existing) {
-          if (asset.name === file.name) {
-            await options.deleteAsset(repo, asset.id)
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          // Clobber any existing or partial `starter` asset with the same name
+          // before each attempt so retries after a mid-stream proxy drop never
+          // fail with GitHub 422 `already_exists`. Each concurrent file only
+          // deletes assets matching its own unique basename.
+          const existing =
+            attempt === 1
+              ? initialAssets
+              : await options.listAssets(repo, releaseId)
+          for (const asset of existing) {
+            if (asset.name === file.name) {
+              await options.deleteAsset(repo, asset.id)
+            }
+          }
+          await uploadSingleFileOnce({
+            curlAuthConfig,
+            uploadUrl,
+            isLoopback,
+            filePath: file.filePath,
+            expectedName: file.name,
+            expectedSize: file.size,
+            connectTimeoutSec,
+            stallTimeoutSec,
+          })
+          uploadedAttempts = attempt
+          lastError = null
+          break
+        } catch (cause) {
+          lastError = cause instanceof Error ? cause : new Error(String(cause))
+          if (attempt < maxAttempts && retryDelayMs > 0) {
+            await Bun.sleep(retryDelayMs)
           }
         }
-        await uploadSingleFileOnce({
-          curlAuthConfig,
-          uploadUrl,
-          isLoopback,
-          filePath: file.filePath,
-          expectedName: file.name,
-          expectedSize: file.size,
-          connectTimeoutSec,
-          stallTimeoutSec,
-        })
-        uploadedAttempts = attempt
-        lastError = null
-        break
-      } catch (cause) {
-        lastError = cause instanceof Error ? cause : new Error(String(cause))
-        if (attempt < maxAttempts && retryDelayMs > 0) {
-          await Bun.sleep(retryDelayMs)
-        }
       }
-    }
 
-    if (lastError) {
-      throw new Error(
-        `Failed to upload "${file.name}" to ${repo} release ${options.tag} after ${maxAttempts} attempt(s): ${lastError.message}`,
-        { cause: lastError },
+      if (lastError) {
+        throw new Error(
+          `Failed to upload "${file.name}" to ${repo} release ${options.tag} after ${maxAttempts} attempt(s): ${lastError.message}`,
+          { cause: lastError },
+        )
+      }
+      return {
+        name: file.name,
+        size: file.size,
+        state: 'uploaded',
+        attempts: uploadedAttempts,
+      }
+    }),
+  )
+
+  const receipts: UploadedAssetReceipt[] = []
+  const errors: Error[] = []
+  for (const result of results) {
+    if (result.status === 'fulfilled') {
+      receipts.push(result.value)
+    } else {
+      errors.push(
+        result.reason instanceof Error
+          ? result.reason
+          : new Error(String(result.reason)),
       )
     }
-    receipts.push({
-      name: file.name,
-      size: file.size,
-      state: 'uploaded',
-      attempts: uploadedAttempts,
-    })
+  }
+  if (errors.length === 1) throw errors[0]!
+  if (errors.length > 1) {
+    throw new AggregateError(errors, errors.map((e) => e.message).join('; '))
   }
   return receipts
 }

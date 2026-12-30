@@ -25,8 +25,9 @@ export async function updateFeed(
   const publicKey = env.VELA_DESKTOP_UPDATE_PUBLIC_KEY
   if (!publicKey) throw new Error('Missing VELA_DESKTOP_UPDATE_PUBLIC_KEY')
   const path = join(directory, manifest)
-  const layouts = desktopAssets(version)
   if (action === 'sign') {
+    const includeDmg = env.VELA_DESKTOP_INCLUDE_DMG !== '0'
+    const layouts = desktopAssets(version, { includeDmg })
     if (!env.VELA_DESKTOP_UPDATE_PRIVATE_KEY)
       throw new Error('Missing VELA_DESKTOP_UPDATE_PRIVATE_KEY')
     const key = createPrivateKey({
@@ -71,10 +72,18 @@ export async function updateFeed(
     throw new Error(
       'Signed Desktop metadata does not match the tagged checkout',
     )
+  const assetNamesByUrl = new Map(
+    desktopAssets(version, { includeDmg: true }).map((asset) => [
+      asset.url,
+      asset.name,
+    ]),
+  )
   await Promise.all(
-    layouts.map(({ name }, i) =>
-      verifyDesktopArtifact(release.assets[i]!, join(directory, name)),
-    ),
+    release.assets.map((asset) => {
+      const name = assetNamesByUrl.get(asset.url)
+      if (!name) throw new Error(`Unknown Desktop asset URL: ${asset.url}`)
+      return verifyDesktopArtifact(asset, join(directory, name))
+    }),
   )
 }
 

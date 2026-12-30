@@ -109,7 +109,89 @@ test('a published version that never becomes visible stops publication', async (
   expect(published).toEqual(['core'])
 })
 
-test('release preparation installs Bun before running the workspace status command', async () => {
+test('registryVersion cache-busts Fastly CDN lookups and publishMissing uses progressive backoff delays', async () => {
+  const { publishMissing, registryVersion, VISIBILITY_DELAYS_MS } =
+    await import('../../scripts/workspaces.ts')
+  const calls: Array<{ url: string; init?: RequestInit }> = []
+  const tick = 1_700_000_000_000
+  const stubFetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url = String(input)
+    calls.push({ url, init })
+    if (url.includes('404-pkg')) return new Response(null, { status: 404 })
+    if (url.includes('500-pkg')) return new Response(null, { status: 500 })
+    return Response.json({ gitHead: 'abc123' })
+  }) as typeof fetch
+
+  const first = await registryVersion(
+    '@glows777/vela',
+    '0.14.0',
+    'https://registry.npmjs.org/',
+    { fetcher: stubFetch, now: () => tick },
+  )
+  const second = await registryVersion(
+    '@glows777/vela',
+    '0.14.0',
+    'https://registry.npmjs.org',
+    { fetcher: stubFetch, now: () => tick },
+  )
+  expect(first).toEqual({ gitHead: 'abc123' })
+  expect(second).toEqual({ gitHead: 'abc123' })
+  expect(calls[0]!.url).toMatch(
+    /^https:\/\/registry\.npmjs\.org\/%40glows777%2Fvela\/0\.14\.0\?_=\d+-\d+$/,
+  )
+  // Even within the same millisecond, unique nonces avoid hitting a negative-cached URL.
+  expect(calls[1]!.url).not.toBe(calls[0]!.url)
+  expect(calls[0]!.init).toMatchObject({
+    cache: 'no-store',
+    headers: {
+      'Cache-Control': 'no-cache, no-store',
+      Pragma: 'no-cache',
+    },
+  })
+
+  const bare = await registryVersion(
+    '@glows777/vela',
+    '0.14.0',
+    'https://registry.npmjs.org',
+    { cacheBust: false, fetcher: stubFetch },
+  )
+  expect(bare).toEqual({ gitHead: 'abc123' })
+  expect(calls[2]!.url).toBe(
+    'https://registry.npmjs.org/%40glows777%2Fvela/0.14.0',
+  )
+  expect(calls[2]!.init).toBeUndefined()
+
+  expect(
+    await registryVersion('404-pkg', '0.1.0', 'https://registry.npmjs.org', {
+      fetcher: stubFetch,
+    }),
+  ).toBeUndefined()
+  await expect(
+    registryVersion('500-pkg', '0.1.0', 'https://registry.npmjs.org', {
+      fetcher: stubFetch,
+    }),
+  ).rejects.toThrow('HTTP 500')
+
+  const delays: number[] = []
+  let hidden = 6
+  await publishMissing([packages[0]!], 'commit', {
+    lookup: async () => {
+      if (hidden-- > 0) return undefined
+      return { gitHead: 'commit' }
+    },
+    publish: async () => {},
+    sleep: async (ms) => {
+      delays.push(ms)
+    },
+  })
+  expect(VISIBILITY_DELAYS_MS).toEqual([2_000, 3_000, 5_000, 10_000])
+  expect(delays).toEqual([2_000, 3_000, 5_000, 10_000, 15_000])
+})
+
+test('release preparation installs Bun before running the workspace status command and notifies vela-website', async () => {
   const { parse } = await import('yaml')
   const workflow = parse(
     await Bun.file(
@@ -126,6 +208,212 @@ test('release preparation installs Bun before running the workspace status comma
       .slice(0, status)
       .some((step) => step.uses?.startsWith('oven-sh/setup-bun@')),
   ).toBe(true)
+
+  const releaseSteps: Array<{
+    run?: string
+    'continue-on-error'?: boolean
+  }> = workflow.jobs['github-release'].steps
+  const websiteStep = releaseSteps.find((step) =>
+    step.run?.includes('vela-website/dispatches'),
+  )
+  expect(websiteStep?.run).toContain('event_type=vela-released')
+  expect(websiteStep?.run).toContain('client_payload[component]=core')
+  expect(websiteStep?.['continue-on-error']).toBe(true)
+})
+
+test('release.ts parses flags, checks origin CI Full Offline status, and rejects red CI loudly', async () => {
+  const { parseReleaseArgs, resolveReleaseCheckMode } = await import(
+    '../../scripts/release.ts'
+  )
+
+  expect(parseReleaseArgs(['patch'])).toEqual({
+    component: 'core',
+    command: 'patch',
+    internal: false,
+    fullCheck: false,
+    includeDmg: undefined,
+    dispatchWebsite: false,
+  })
+  expect(
+    parseReleaseArgs(['desktop', '0.17.3', '--no-dmg', '--full-check']),
+  ).toEqual({
+    component: 'desktop',
+    command: '0.17.3',
+    internal: false,
+    fullCheck: true,
+    includeDmg: false,
+    dispatchWebsite: false,
+  })
+  expect(
+    parseReleaseArgs(['desktop', '--verify', '--dispatch-website']),
+  ).toEqual({
+    component: 'desktop',
+    command: '--verify',
+    internal: true,
+    fullCheck: false,
+    includeDmg: undefined,
+    dispatchWebsite: true,
+  })
+  expect(parseReleaseArgs(['--upload-macos', 'desktop', '--with-dmg'])).toEqual(
+    {
+      component: 'desktop',
+      command: '--upload-macos',
+      internal: true,
+      fullCheck: false,
+      includeDmg: true,
+      dispatchWebsite: false,
+    },
+  )
+  expect(() =>
+    parseReleaseArgs(['desktop', 'patch', '--with-dmg', '--no-dmg']),
+  ).toThrow('cannot combine --with-dmg and --no-dmg')
+  expect(() => parseReleaseArgs(['core', 'patch', '--no-dmg'])).toThrow(
+    'only supported for desktop',
+  )
+  expect(() => parseReleaseArgs(['desktop', 'patch', '--bogus'])).toThrow(
+    'unknown option',
+  )
+
+  const sha = '99446ed691d4b779db5b00ef995ba837eef3d650'
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [
+        {
+          id: 42,
+          head_sha: sha,
+          head_branch: 'main',
+          status: 'completed',
+          conclusion: 'success',
+          html_url: 'https://github.com/glows777/Vela/actions/runs/42',
+        },
+      ],
+    }),
+  ).toEqual({
+    mode: 'fast',
+    sha,
+    runId: 42,
+    url: 'https://github.com/glows777/Vela/actions/runs/42',
+  })
+
+  // A green run on a non-main branch never authorizes fast release preflight.
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [
+        {
+          id: 43,
+          head_sha: sha,
+          head_branch: 'feat/other-branch',
+          status: 'completed',
+          conclusion: 'success',
+        },
+      ],
+    }),
+  ).toEqual({ mode: 'full', reason: 'no-ci-run' })
+
+  // A skipped CI Full Offline run on main (e.g. paths-ignore release commit) falls back cleanly to full local checks.
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [
+        {
+          id: 44,
+          head_sha: sha,
+          head_branch: 'main',
+          status: 'completed',
+          conclusion: 'skipped',
+        },
+      ],
+    }),
+  ).toEqual({ mode: 'full', reason: 'ci-skipped' })
+
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: true,
+      queryCiOffline: async () => {
+        throw new Error('should not query when --full-check is passed')
+      },
+    }),
+  ).toEqual({ mode: 'full', reason: 'flag' })
+
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: '/tmp/local-origin.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => {
+        throw new Error('should not query for local origin')
+      },
+    }),
+  ).toEqual({ mode: 'full', reason: 'non-official-origin' })
+
+  await expect(
+    resolveReleaseCheckMode({
+      remoteUrl: 'git@github.com:glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [
+        {
+          id: 99,
+          head_sha: sha,
+          head_branch: 'main',
+          status: 'completed',
+          conclusion: 'failure',
+          html_url: 'https://github.com/glows777/Vela/actions/runs/99',
+        },
+      ],
+    }),
+  ).rejects.toThrow(/CI Full Offline on origin\/main.*has not passed/)
+
+  await expect(
+    resolveReleaseCheckMode({
+      remoteUrl: 'git@github.com:glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [
+        {
+          id: 100,
+          head_sha: sha,
+          head_branch: 'main',
+          status: 'in_progress',
+          conclusion: null,
+        },
+      ],
+    }),
+  ).rejects.toThrow(/in_progress\/pending/)
+
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => [],
+    }),
+  ).toEqual({ mode: 'full', reason: 'no-ci-run' })
+
+  expect(
+    await resolveReleaseCheckMode({
+      remoteUrl: 'https://github.com/glows777/Vela.git',
+      headSha: sha,
+      fullCheck: false,
+      queryCiOffline: async () => {
+        throw new Error('gh offline')
+      },
+    }),
+  ).toEqual({
+    mode: 'full',
+    reason: 'ci-query-failed',
+    detail: 'gh offline',
+  })
 })
 
 test('the npm release runs both component checks and Desktop releases use their own version and notes', async () => {
@@ -209,12 +497,26 @@ test('the npm release runs both component checks and Desktop releases use their 
     await mkdir(join(repo, 'apps/desktop/scripts'), { recursive: true })
     await Bun.write(
       join(repo, 'apps/desktop/scripts/release-macos-local.sh'),
-      '#!/bin/bash\necho "uploaded:$TAG" >> upload.log\n',
+      `#!/bin/bash\necho "uploaded:$TAG:dmg=\${VELA_DESKTOP_INCLUDE_DMG:-unset}:lc=\${LC_ALL:-}" >> upload.log\n`,
+    )
+    await Bun.write(
+      join(repo, 'apps/desktop/scripts/verify-published-release.ts'),
+      'await Bun.write("verify.log", process.argv.slice(2).join(" ") + "\\n")\n',
     )
     await run`bun scripts/release.ts desktop --upload-macos`.quiet()
-    await run`bun scripts/release.ts --upload-macos desktop`.quiet()
+    await run`bun scripts/release.ts --upload-macos desktop --no-dmg`.quiet()
+    await run`bun scripts/release.ts desktop --upload-macos --with-dmg`.quiet()
     expect(await Bun.file(join(repo, 'upload.log')).text()).toBe(
-      `uploaded:${desktopTag}\nuploaded:${desktopTag}\n`,
+      [
+        `uploaded:${desktopTag}:dmg=unset:lc=C`,
+        `uploaded:${desktopTag}:dmg=0:lc=C`,
+        `uploaded:${desktopTag}:dmg=1:lc=C`,
+        '',
+      ].join('\n'),
+    )
+    await run`bun scripts/release.ts desktop --verify --dispatch-website`.quiet()
+    expect(await Bun.file(join(repo, 'verify.log')).text()).toBe(
+      `${desktopTag} --dispatch-website\n`,
     )
     const wrongCoreUpload =
       await run`bun scripts/release.ts core --upload-macos`.quiet().nothrow()
@@ -227,6 +529,7 @@ test('the npm release runs both component checks and Desktop releases use their 
       force: true,
     })
     await rm(join(repo, 'upload.log'), { force: true })
+    await rm(join(repo, 'verify.log'), { force: true })
 
     await run`bun scripts/release.ts patch`.quiet()
     expect(await Bun.file(join(repo, 'checks.log')).text()).toBe(
@@ -463,6 +766,8 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
     const scriptDir = join(dir, 'script-repo')
     const binDir = join(dir, 'stub-bin')
     const uploadLog = join(dir, 'upload-invocation.json')
+    const draftNotesLog = join(dir, 'draft-notes.txt')
+    const deletedDmgLog = join(dir, 'deleted-dmg.log')
     await mkdir(join(scriptDir, 'scripts'), { recursive: true })
     await mkdir(join(scriptDir, 'apps/desktop/scripts'), { recursive: true })
     await mkdir(binDir, { recursive: true })
@@ -485,7 +790,7 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
         '#!/bin/bash',
         'set -euo pipefail',
         'v=$(printf "%s" "$TAG" | sed "s/^desktop-v//")',
-        'printf "dmg" > "assets/Vela-$v-macos-arm64.dmg"',
+        `if [[ "\${VELA_DESKTOP_INCLUDE_DMG:-1}" == 1 ]]; then printf "dmg" > "assets/Vela-$v-macos-arm64.dmg"; fi`,
         'printf "tar" > "assets/Vela-$v-macos-arm64.tar.gz"',
         '',
       ].join('\n'),
@@ -517,7 +822,19 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
         'set -euo pipefail',
         'case "$1 $2" in',
         '  "auth status") exit 0 ;;',
-        '  "release view") echo "true:false"; exit 0 ;;',
+        '  "release view")',
+        '    if [[ "$*" == *"--json databaseId"* ]]; then echo "502311403"; exit 0; fi',
+        '    echo "true:false"; exit 0 ;;',
+        '  "release edit")',
+        '    while [[ $# -gt 0 ]]; do',
+        `      if [[ "$1" == --notes-file ]]; then cp "$2" ${JSON.stringify(draftNotesLog)}; fi`,
+        '      shift',
+        '    done',
+        '    exit 0 ;;',
+        '  "api --paginate")',
+        '    echo "9001"; exit 0 ;;',
+        '  "api -X")',
+        `    printf '%s\\n' "$*" >> ${JSON.stringify(deletedDmgLog)}; exit 0 ;;`,
         '  "release upload") echo "unexpected gh release upload" >&2; exit 99 ;;',
         '  *) echo "unexpected gh args: $*" >&2; exit 98 ;;',
         'esac',
@@ -580,6 +897,108 @@ test('upload-release-asset streams over HTTP/1.1 via curl, clobbers starter asse
         'assets/Vela-0.17.1-macos-arm64.tar.gz',
       ],
     })
+    expect(await Bun.file(draftNotesLog).text()).toContain(
+      '<!-- vela-macos-ready: dmg,tar.gz -->',
+    )
+
+    // 4b. With VELA_DESKTOP_INCLUDE_DMG=0, release-macos-local.sh uploads only the tarball,
+    //     deletes any stale .dmg asset on the existing draft, and stamps the tar.gz ready marker.
+    const noDmgRun = Bun.spawnSync(
+      ['bash', 'apps/desktop/scripts/release-macos-local.sh'],
+      {
+        cwd: scriptDir,
+        env: {
+          ...gitEnv,
+          PATH: `${binDir}:${process.env.PATH ?? ''}`,
+          TAG: 'desktop-v0.17.1',
+          GH_REPO: 'glows777/Vela',
+          VELA_DESKTOP_UPDATE_PUBLIC_KEY: 'test-public-key',
+          VELA_DESKTOP_INCLUDE_DMG: '0',
+          TMPDIR: dir,
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    expect(noDmgRun.stderr.toString('utf8')).toBe('')
+    expect(noDmgRun.exitCode).toBe(0)
+    expect(await Bun.file(uploadLog).json()).toEqual({
+      repo: 'glows777/Vela',
+      argv: ['desktop-v0.17.1', 'assets/Vela-0.17.1-macos-arm64.tar.gz'],
+    })
+    expect(await Bun.file(deletedDmgLog).text()).toContain(
+      'DELETE repos/glows777/Vela/releases/assets/9001',
+    )
+    expect(await Bun.file(draftNotesLog).text()).toContain(
+      '<!-- vela-macos-ready: tar.gz -->',
+    )
+
+    // 5. Parallel multi-file upload launches concurrent curl streams, lists assets once on attempt 1,
+    //    and isolates per-file asset deletions without cross-file interference.
+    const tarPath = join(dir, 'Vela-0.17.1-macos-arm64.tar.gz')
+    await Bun.write(tarPath, payload.subarray(0, 32 * 1024))
+    let inFlight = 0
+    let maxInFlight = 0
+    let resolveBarrier!: () => void
+    const bothArrived = new Promise<void>((r) => {
+      resolveBarrier = r
+    })
+    const parallelServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        const name = url.searchParams.get('name') ?? ''
+        const bytes = new Uint8Array(await req.arrayBuffer())
+        inFlight++
+        if (inFlight > maxInFlight) maxInFlight = inFlight
+        if (inFlight >= 2) resolveBarrier()
+        await Promise.race([bothArrived, Bun.sleep(2_000)])
+        inFlight--
+        return Response.json({
+          name,
+          state: 'uploaded',
+          size: bytes.byteLength,
+        })
+      },
+    })
+    try {
+      let resolveCalls = 0
+      let listCalls = 0
+      const parallelDeleted: number[] = []
+      const parallelReceipts = await uploadReleaseAssets({
+        repo: 'glows777/Vela',
+        tag: 'desktop-v0.17.1',
+        token: 'ghp_parallel_token',
+        uploadBaseUrl: `http://127.0.0.1:${parallelServer.port}`,
+        files: [dmgPath, tarPath],
+        resolveReleaseId: async () => {
+          resolveCalls++
+          return 777
+        },
+        listAssets: async () => {
+          listCalls++
+          return [
+            { id: 1, name: 'Vela-0.17.1-macos-arm64.dmg' },
+            { id: 2, name: 'Vela-0.17.1-macos-arm64.tar.gz' },
+            { id: 3, name: 'Vela-0.17.1-linux-x64.tar.gz' },
+          ]
+        },
+        deleteAsset: async (_repo, id) => {
+          parallelDeleted.push(id)
+        },
+      })
+      expect(maxInFlight).toBe(2)
+      expect(resolveCalls).toBe(1)
+      expect(listCalls).toBe(1)
+      expect(parallelDeleted.sort((a, b) => a - b)).toEqual([1, 2])
+      expect(parallelReceipts.map((r) => r.name)).toEqual([
+        'Vela-0.17.1-macos-arm64.dmg',
+        'Vela-0.17.1-macos-arm64.tar.gz',
+      ])
+    } finally {
+      parallelServer.stop(true)
+    }
   } finally {
     server.stop(true)
     await rm(dir, { recursive: true, force: true })

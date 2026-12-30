@@ -108,3 +108,20 @@ jobs:
           flags=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md")
           if [[ "$VERSION" == *-rc.* ]]; then flags+=(--prerelease); fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+      - name: Notify vela-website
+        if: success()
+        continue-on-error: true
+        env:
+          WEBSITE_DISPATCH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${WEBSITE_DISPATCH_TOKEN:-}" ]]; then
+            echo "WEBSITE_DISPATCH_TOKEN is not configured; skipping vela-website dispatch."
+            exit 0
+          fi
+          release_sha=$(git rev-parse HEAD)
+          GH_TOKEN="$WEBSITE_DISPATCH_TOKEN" gh api -X POST repos/glows777/vela-website/dispatches \
+            -f event_type=vela-released \
+            -f "client_payload[tag]=$TAG" \
+            -f "client_payload[sha]=$release_sha" \
+            -f "client_payload[component]=core"

@@ -14,6 +14,11 @@ on:
         required: false
         type: boolean
         default: false
+      include_dmg:
+        description: 'Include macOS .dmg installer alongside .tar.gz update archive'
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -24,6 +29,9 @@ concurrency:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
   VELA_DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.VELA_DESKTOP_UPDATE_PUBLIC_KEY }}
+  # Keep '1' as the tag-push default for the bridge release so installed <= 0.17.2 clients auto-update safely.
+  # Flip the push fallback to '0' after the bridge release ships to default to .tar.gz-only releases.
+  VELA_DESKTOP_INCLUDE_DMG: ${{ github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '1' }}
 
 jobs:
   package-linux:
@@ -163,6 +171,7 @@ jobs:
           merge-multiple: true
           path: assets
       - name: Download locally built macOS assets from Draft Release
+        id: macos_assets
         if: steps.state.outputs.published != 'true' && needs.package-macos-hosted.result == 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,18 +181,47 @@ jobs:
           version=${TAG#desktop-v}
           prerelease=false
           if [[ "$version" == *-rc.* ]]; then prerelease=true; fi
+          require_dmg=${VELA_DESKTOP_INCLUDE_DMG:-1}
           dmg="Vela-$version-macos-arm64.dmg"
           tarball="Vela-$version-macos-arm64.tar.gz"
-          # Wait up to 10 minutes for parallel local Apple Silicon packaging & upload to complete.
+          # Wait up to 10 minutes for parallel local Apple Silicon packaging, upload, and ready marker.
           # Only accept assets whose upload has completed (state == "uploaded" and size > 0).
           for attempt in $(seq 1 60); do
-            names=$(gh release view "$TAG" --json isDraft,isPrerelease,assets \
-              --jq "if (.isDraft and (.isPrerelease == $prerelease)) then (.assets | map(select(.state == \"uploaded\" and .size > 0) | .name) | join(\"\n\")) else \"\" end" 2>/dev/null || true)
-            if grep -Fxq "$dmg" <<< "$names" && grep -Fxq "$tarball" <<< "$names"; then
-              gh release download "$TAG" --dir assets --pattern "$dmg" --pattern "$tarball" --clobber
-              exit 0
+            json=$(gh release view "$TAG" --json isDraft,isPrerelease,body,assets 2>/dev/null || true)
+            is_valid_draft=$(jq -r "(.isDraft == true) and (.isPrerelease == $prerelease)" <<< "$json" 2>/dev/null || echo false)
+            if [[ "$is_valid_draft" == true ]]; then
+              body=$(jq -r '.body // ""' <<< "$json" 2>/dev/null || true)
+              names=$(jq -r '.assets | map(select(.state == "uploaded" and .size > 0) | .name) | join("\n")' <<< "$json" 2>/dev/null || true)
+              marker=""
+              if grep -Fq '<!-- vela-macos-ready: dmg,tar.gz -->' <<< "$body"; then
+                marker="dmg,tar.gz"
+              elif grep -Fq '<!-- vela-macos-ready: tar.gz -->' <<< "$body"; then
+                marker="tar.gz"
+              fi
+              has_tar=false
+              has_dmg=false
+              if grep -Fxq "$tarball" <<< "$names"; then has_tar=true; fi
+              if grep -Fxq "$dmg" <<< "$names"; then has_dmg=true; fi
+              if [[ "$marker" == "tar.gz" && "$require_dmg" != 0 ]]; then
+                echo "Draft Release $TAG declared tar.gz-only (<!-- vela-macos-ready: tar.gz -->), but VELA_DESKTOP_INCLUDE_DMG=1 requires $dmg for bridge-release compatibility. Re-upload with 'bun run release desktop --upload-macos --with-dmg' or dispatch Release Desktop with include_dmg=false." >&2
+                exit 1
+              fi
+              if [[ "$marker" == "dmg,tar.gz" && "$has_tar" == true && "$has_dmg" == true ]]; then
+                gh release download "$TAG" --dir assets --pattern "$dmg" --pattern "$tarball" --clobber
+                echo "include_dmg=1" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if [[ "$marker" == "tar.gz" && "$has_tar" == true ]]; then
+                if [[ "$has_dmg" == true ]]; then
+                  echo "Draft Release $TAG declared tar.gz-only (<!-- vela-macos-ready: tar.gz -->), but an extra $dmg asset is still attached." >&2
+                  exit 1
+                fi
+                gh release download "$TAG" --dir assets --pattern "$tarball" --clobber
+                echo "include_dmg=0" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             fi
-            echo "Waiting for uploaded macOS assets ($dmg, $tarball) on Draft Release $TAG (attempt $attempt/60)..."
+            echo "Waiting for uploaded macOS assets and ready marker on Draft Release $TAG (attempt $attempt/60)..."
             sleep 10
           done
           echo "Timed out waiting for uploaded macOS assets on Draft Release $TAG. Run 'bun run release desktop --upload-macos' locally or re-run with build_macos=true." >&2
@@ -192,15 +230,35 @@ jobs:
         if: steps.state.outputs.published != 'true'
         env:
           VELA_DESKTOP_MAC_SIGNING: personal
+          VELA_DESKTOP_INCLUDE_DMG: ${{ steps.macos_assets.outputs.include_dmg || env.VELA_DESKTOP_INCLUDE_DMG }}
         run: bun apps/desktop/scripts/verify-macos-archive.ts assets
       - name: Sign the complete Desktop release
         if: steps.state.outputs.published != 'true'
         env:
           VELA_DESKTOP_UPDATE_PRIVATE_KEY: ${{ secrets.VELA_DESKTOP_UPDATE_PRIVATE_KEY }}
+          VELA_DESKTOP_INCLUDE_DMG: ${{ steps.macos_assets.outputs.include_dmg || env.VELA_DESKTOP_INCLUDE_DMG }}
         run: bun apps/desktop/scripts/update-feed.ts sign assets
       - name: Verify all downloads before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VELA_DESKTOP_MACOS_IN_DRAFT: ${{ needs.package-macos-hosted.result == 'skipped' && '1' || '0' }}
+          VELA_DESKTOP_INCLUDE_DMG: ${{ steps.macos_assets.outputs.include_dmg || env.VELA_DESKTOP_INCLUDE_DMG }}
         run: bash apps/desktop/scripts/publish-desktop.sh
+      - name: Notify vela-website
+        if: success()
+        continue-on-error: true
+        env:
+          WEBSITE_DISPATCH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${WEBSITE_DISPATCH_TOKEN:-}" ]]; then
+            echo "WEBSITE_DISPATCH_TOKEN is not configured; skipping vela-website dispatch."
+            exit 0
+          fi
+          GH_TOKEN="$WEBSITE_DISPATCH_TOKEN" gh api -X POST repos/glows777/vela-website/dispatches \
+            -f event_type=vela-released \
+            -f "client_payload[tag]=$TAG" \
+            -f "client_payload[sha]=$RELEASE_SHA" \
+            -f "client_payload[component]=desktop"
