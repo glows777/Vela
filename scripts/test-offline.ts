@@ -208,6 +208,7 @@ const count = z.int().nonnegative()
 const report = z.object({
   run: z.string().min(1),
   shard: z.int().min(1).max(16),
+  attempt: count.positive().default(1),
   start: count.positive(),
   end: count.positive(),
   status: count,
@@ -260,7 +261,12 @@ export function checkOffline(
     reports.some((r) => r.shard > expectedShards)
   )
     throw Error(`Expected ${expectedShards} distinct offline shards`)
-  const wall = elapsed(reports)
+  const byAttempt = new Map<number, typeof reports>()
+  for (const r of reports) {
+    const group = byAttempt.get(r.attempt)
+    if (group) group.push(r)
+    else byAttempt.set(r.attempt, [r])
+  }
   const remaining = new Set(manifest)
   let tests = 0
   let skipped = 0
@@ -305,8 +311,15 @@ export function checkOffline(
   }
   if (remaining.size)
     throw Error(`Missing offline files: ${[...remaining].join(', ')}`)
-  if (wall >= 180000)
-    throw Error(`Offline wall time ${wall} ms exceeds the strict <180s budget`)
+  let wall = 0
+  for (const [attempt, group] of byAttempt) {
+    const attemptWall = elapsed(group)
+    if (attemptWall >= 180000)
+      throw Error(
+        `Offline wall time ${attemptWall} ms (attempt ${attempt}) exceeds the strict <180s budget`,
+      )
+    wall = Math.max(wall, attemptWall)
+  }
   return { files: manifest.length, tests, skipped, wall }
 }
 
@@ -394,6 +407,7 @@ if (import.meta.main) {
   const roots = (await testArgs('all', [])).selected
   const manifest = await listTrackedTestFiles(roots)
   validateWeightManifest(FILE_WEIGHTS, manifest, 'FILE_WEIGHTS')
+  const attempt = count.positive().parse(Number(GITHUB_RUN_ATTEMPT))
   if (action === 'prepare') {
     const expectedShards = parseShardCount(arg3)
     const shard = report.shape.shard.parse(Number(arg2))
@@ -401,10 +415,13 @@ if (import.meta.main) {
       throw Error(`Shard ${shard} exceeds shard count ${expectedShards}`)
     const cachedWeights = await loadCachedWeights(arg4)
     const timings = buildTimingsPayload(manifest, cachedWeights)
-    const run = `${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${sha}/${Bun.SHA256.hash(timings, 'hex')}`
+    const run = `${GITHUB_RUN_ID}/${sha}/${Bun.SHA256.hash(timings, 'hex')}`
     mkdirSync(dir)
     await Bun.write(join(dir, 'timings.json'), timings)
-    await Bun.write(join(dir, 'identity.json'), JSON.stringify({ run, shard }))
+    await Bun.write(
+      join(dir, 'identity.json'),
+      JSON.stringify({ run, shard, attempt }),
+    )
   } else if (action === 'check') {
     const expectedShards = parseShardCount(arg2)
     const measuredOutPath = arg3
@@ -416,17 +433,22 @@ if (import.meta.main) {
         return { name, file, start, end, status }
       }),
     )
-    if (runs.length === expectedShards)
-      console.log(`Offline wall time = ${elapsed(runs)} ms`)
     let canonicalTimings: string | undefined
     const reports = await Promise.all(
       runs.map(async ({ name, file, start, end, status }) => {
-        const { run: source, shard } = await file('identity.json').json()
+        const {
+          run: source,
+          shard,
+          attempt: shardAttempt = 1,
+        } = await file('identity.json').json()
         const shardTimings = await file('timings.json').text()
         if (canonicalTimings === undefined) canonicalTimings = shardTimings
         if (
-          name !== `offline-${GITHUB_RUN_ATTEMPT}-${shard}` ||
-          shardTimings !== canonicalTimings
+          name !== `offline-shard-${shard}` ||
+          shardTimings !== canonicalTimings ||
+          !Number.isInteger(shardAttempt) ||
+          shardAttempt < 1 ||
+          shardAttempt > attempt
         )
           throw Error(`Unexpected or mismatched timings artifact ${name}`)
         const { test, cleanup, leaks, junitHash } =
@@ -434,6 +456,7 @@ if (import.meta.main) {
         return {
           run: source,
           shard,
+          attempt: shardAttempt,
           start,
           end,
           status,
@@ -447,10 +470,10 @@ if (import.meta.main) {
     )
     if (canonicalTimings === undefined)
       throw Error('No offline shard artifacts found')
-    const run = `${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/${sha}/${Bun.SHA256.hash(canonicalTimings, 'hex')}`
+    const run = `${GITHUB_RUN_ID}/${sha}/${Bun.SHA256.hash(canonicalTimings, 'hex')}`
     for (const r of reports)
       console.log(
-        `Shard ${r.shard}: test=${r.test}ms cleanup=${r.cleanup}ms wall=${r.end - r.start}ms leaks=${r.leaks} exit=${r.status}`,
+        `Shard ${r.shard} (attempt ${r.attempt}): test=${r.test}ms cleanup=${r.cleanup}ms wall=${r.end - r.start}ms leaks=${r.leaks} exit=${r.status}`,
       )
     console.log(
       'Full offline coverage',

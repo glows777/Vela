@@ -326,12 +326,149 @@ export async function checkDesktopSecurity(
     }
   }
 
+  const deprecatedSyncSafeStorageMethods = new Set([
+    'isEncryptionAvailable',
+    'encryptString',
+    'decryptString',
+  ])
+
+  const unwrapExpr = (expr: ts.Expression): ts.Expression => {
+    let cur = expr
+    for (;;) {
+      if (
+        ts.isParenthesizedExpression(cur) ||
+        ts.isAsExpression(cur) ||
+        ts.isSatisfiesExpression(cur) ||
+        ts.isNonNullExpression(cur)
+      ) {
+        cur = cur.expression
+        continue
+      }
+      return cur
+    }
+  }
+
+  const isElectronRequire = (expr: ts.Expression): boolean => {
+    const inner = unwrapExpr(expr)
+    return (
+      ts.isCallExpression(inner) &&
+      ts.isIdentifier(inner.expression) &&
+      inner.expression.text === 'require' &&
+      inner.arguments.length === 1 &&
+      ts.isStringLiteralLike(inner.arguments[0]!) &&
+      inner.arguments[0]!.text === 'electron'
+    )
+  }
+
   for await (const path of new Glob('src/{main,bridge}/**/*.{ts,tsx}').scan(
     desktopRoot,
   )) {
     if (path.startsWith('src/main/testing/')) continue
     const source = await Bun.file(resolve(desktopRoot, path)).text()
     const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
+    const checkSyncSafeStorage = path.startsWith('src/main/')
+    const electronNamespaces = new Set<string>()
+    const safeStorageAliases = new Set<string>(['safeStorage'])
+
+    const isElectronNsExpr = (expr: ts.Expression): boolean => {
+      const inner = unwrapExpr(expr)
+      return (
+        (ts.isIdentifier(inner) && electronNamespaces.has(inner.text)) ||
+        isElectronRequire(inner)
+      )
+    }
+
+    const isSafeStorageExpr = (expr: ts.Expression): boolean => {
+      const inner = unwrapExpr(expr)
+      if (ts.isIdentifier(inner)) return safeStorageAliases.has(inner.text)
+      if (ts.isPropertyAccessExpression(inner)) {
+        return inner.name.text === 'safeStorage'
+      }
+      if (ts.isElementAccessExpression(inner)) {
+        return (
+          ts.isStringLiteralLike(inner.argumentExpression) &&
+          inner.argumentExpression.text === 'safeStorage'
+        )
+      }
+      return false
+    }
+
+    const reportSyncSafeStorage = (node: ts.Node, method: string) => {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+      errors.push(
+        `${path}:${line + 1}: uses deprecated sync safeStorage.${method}; use Electron 45 async safeStorage (isAsyncEncryptionAvailable / encryptStringAsync / decryptStringAsync) with lazy initialization`,
+      )
+    }
+
+    const checkSafeStorageBinding = (pattern: ts.ObjectBindingPattern) => {
+      for (const el of pattern.elements) {
+        const propName = el.propertyName
+          ? ts.isIdentifier(el.propertyName) ||
+            ts.isStringLiteralLike(el.propertyName)
+            ? el.propertyName.text
+            : undefined
+          : ts.isIdentifier(el.name)
+            ? el.name.text
+            : undefined
+        if (propName && deprecatedSyncSafeStorageMethods.has(propName)) {
+          reportSyncSafeStorage(el, propName)
+        }
+      }
+    }
+
+    const collectAliases = (node: ts.Node) => {
+      if (
+        ts.isImportDeclaration(node) &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        node.moduleSpecifier.text === 'electron' &&
+        node.importClause
+      ) {
+        if (node.importClause.name) {
+          electronNamespaces.add(node.importClause.name.text)
+        }
+        const bindings = node.importClause.namedBindings
+        if (bindings && ts.isNamespaceImport(bindings)) {
+          electronNamespaces.add(bindings.name.text)
+        } else if (bindings && ts.isNamedImports(bindings)) {
+          for (const el of bindings.elements) {
+            if ((el.propertyName?.text ?? el.name.text) === 'safeStorage') {
+              safeStorageAliases.add(el.name.text)
+            }
+          }
+        }
+      } else if (ts.isVariableDeclaration(node) && node.initializer) {
+        if (ts.isIdentifier(node.name)) {
+          if (isElectronRequire(node.initializer)) {
+            electronNamespaces.add(node.name.text)
+          } else if (isSafeStorageExpr(node.initializer)) {
+            safeStorageAliases.add(node.name.text)
+          }
+        } else if (
+          ts.isObjectBindingPattern(node.name) &&
+          isElectronNsExpr(node.initializer)
+        ) {
+          for (const el of node.name.elements) {
+            const propName = el.propertyName
+              ? ts.isIdentifier(el.propertyName) ||
+                ts.isStringLiteralLike(el.propertyName)
+                ? el.propertyName.text
+                : undefined
+              : ts.isIdentifier(el.name)
+                ? el.name.text
+                : undefined
+            if (propName === 'safeStorage' && ts.isIdentifier(el.name)) {
+              safeStorageAliases.add(el.name.text)
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, collectAliases)
+    }
+
+    if (checkSyncSafeStorage) {
+      collectAliases(sf)
+    }
+
     const visit = (node: ts.Node) => {
       if (
         ts.isImportDeclaration(node) &&
@@ -345,6 +482,47 @@ export async function checkDesktopSecurity(
             errors.push(
               `${path}: imports createRuntime; Desktop main must not host the legacy Vela daemon runtime`,
             )
+          }
+        }
+      }
+      if (checkSyncSafeStorage) {
+        if (
+          ts.isPropertyAccessExpression(node) &&
+          deprecatedSyncSafeStorageMethods.has(node.name.text) &&
+          isSafeStorageExpr(node.expression)
+        ) {
+          reportSyncSafeStorage(node, node.name.text)
+        } else if (
+          ts.isElementAccessExpression(node) &&
+          ts.isStringLiteralLike(node.argumentExpression) &&
+          deprecatedSyncSafeStorageMethods.has(node.argumentExpression.text) &&
+          isSafeStorageExpr(node.expression)
+        ) {
+          reportSyncSafeStorage(node, node.argumentExpression.text)
+        } else if (
+          ts.isVariableDeclaration(node) &&
+          ts.isObjectBindingPattern(node.name) &&
+          node.initializer
+        ) {
+          if (isSafeStorageExpr(node.initializer)) {
+            checkSafeStorageBinding(node.name)
+          } else if (isElectronNsExpr(node.initializer)) {
+            for (const el of node.name.elements) {
+              const propName = el.propertyName
+                ? ts.isIdentifier(el.propertyName) ||
+                  ts.isStringLiteralLike(el.propertyName)
+                  ? el.propertyName.text
+                  : undefined
+                : ts.isIdentifier(el.name)
+                  ? el.name.text
+                  : undefined
+              if (
+                propName === 'safeStorage' &&
+                ts.isObjectBindingPattern(el.name)
+              ) {
+                checkSafeStorageBinding(el.name)
+              }
+            }
           }
         }
       }

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -21,6 +22,7 @@ import {
 } from '../src/main/herdr/assistant-images.ts'
 import type { HerdrAttachmentImageClient } from '../src/main/herdr/attachment-images.ts'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
+import { collectSystemTempRoots } from '../src/main/herdr/image-cache.ts'
 import {
   dispatchHerdrRequest,
   HerdrAttachRegistry,
@@ -47,13 +49,29 @@ import {
 } from '../src/shared/herdr.ts'
 
 const tempDirs: string[] = []
+const nonTempBaseDir = (() => {
+  const blocked = collectSystemTempRoots(process.env).map((dir) => {
+    try {
+      return realpathSync(dir)
+    } catch {
+      return path.resolve(dir)
+    }
+  })
+  for (const base of [import.meta.dir, '/var/tmp']) {
+    try {
+      const real = realpathSync(base)
+      if (
+        !blocked.some((b) => real === b || real.startsWith(`${b}${path.sep}`))
+      )
+        return real
+    } catch {}
+  }
+  return import.meta.dir
+})()
 
-/**
- * Creates a temporary fixture directory outside `/tmp` / `os.tmpdir()` so containment
- * tests prove non-temp outside paths are genuinely rejected without mocking system temp roots.
- */
+// Keep fixtures outside `/tmp` / `os.tmpdir()` even when the repo itself lives under `/tmp`.
 function makeTempDir(prefix = '.tmp-asst-img-'): string {
-  const dir = mkdtempSync(path.join(import.meta.dir, prefix))
+  const dir = mkdtempSync(path.join(nonTempBaseDir, prefix))
   tempDirs.push(dir)
   return dir
 }
@@ -289,35 +307,18 @@ describe('local Herdr assistant image reader security, allowed roots & caching',
     const convId = '49ca0f54-825c-43f9-a807-9779d4819169'
     const agyTranscript = path.join(
       home,
-      '.gemini',
-      'antigravity-cli',
-      'brain',
-      convId,
-      '.system_generated',
-      'logs',
-      'transcript.jsonl',
+      `.gemini/antigravity-cli/brain/${convId}/.system_generated/logs/transcript.jsonl`,
     )
     const agyShot = path.join(
       home,
-      '.gemini',
-      'antigravity-cli',
-      'brain',
-      convId,
-      'scratch',
-      'verify-overlay-loading.png',
+      `.gemini/antigravity-cli/brain/${convId}/scratch/verify-overlay-loading.png`,
     )
-    const cwdShot = path.join(cwd, 'screenshots', 'wide.png')
+    const cwdShot = path.join(cwd, 'screenshots/wide.png')
     const fgShot = path.join(fgCwd, 'photo.jpg')
     const tmpShot = path.join(tmpDir, 'rendered.webp')
     const uploadShot = path.join(
       home,
-      '.local',
-      'state',
-      'herdr-core',
-      'default',
-      'files',
-      't1',
-      'upload.png',
+      '.local/state/herdr-core/default/files/t1/upload.png',
     )
     const smallPng = makePng(200, 120)
     const largePng = makePng(1200, 800)
@@ -349,11 +350,7 @@ describe('local Herdr assistant image reader security, allowed roots & caching',
       getSnapshot: () => ({
         socketPath: path.join(
           home,
-          '.local',
-          'state',
-          'herdr-core',
-          'default',
-          'default.sock',
+          '.local/state/herdr-core/default/default.sock',
         ),
         terminals: [terminal],
       }),

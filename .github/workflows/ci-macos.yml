@@ -8,12 +8,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'apps/desktop/src/main/updates/macos.ts'
+      - 'apps/desktop/src/main/index.ts'
+      - 'apps/desktop/src/main/remote-hosts/**'
+      - 'apps/desktop/src/main/updates/**'
       - 'apps/desktop/src/main/terminal-profile/parsers-macos.ts'
-      - 'apps/desktop/scripts/bridge-launchd.ts'
-      - 'apps/desktop/scripts/package-macos.sh'
-      - 'apps/desktop/scripts/verify-macos.ts'
-      - 'apps/desktop/scripts/verify-isolation.ts'
+      - 'apps/desktop/scripts/**'
+      - 'apps/desktop/package.json'
       - 'apps/desktop/forge.config.*'
       - 'apps/desktop/test/macos-update.test.ts'
       - 'test/unit/managed-run.test.ts'

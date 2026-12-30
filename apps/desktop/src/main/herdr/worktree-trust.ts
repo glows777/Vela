@@ -98,6 +98,29 @@ function canonicalLocalPath(rawPath: string): string {
   return resolveLocalPathStrict(rawPath) ?? path.resolve(rawPath)
 }
 
+/**
+ * Derives a canonical per-repository lock key so concurrent `git worktree`
+ * invocations targeting the same repo (or any linked worktree) serialize cleanly
+ * and never race on `.git/worktrees/<entry>/commondir`.
+ */
+export function resolveWorktreeLockKey(
+  machine: string | null,
+  cwd: string,
+): string {
+  if (machine !== null) return `${machine}:${cwd}`
+  let dir = path.resolve(cwd)
+  const dotGit = path.join(dir, '.git')
+  const st = lstatSync(dotGit, { throwIfNoEntry: false })
+  if (st?.isFile()) {
+    const raw = readRegularUtf8(dotGit)
+    const match = raw
+      ? /^gitdir:\s*(.+?)[/\\]\.git[/\\]worktrees[/\\]/m.exec(raw)
+      : null
+    if (match?.[1]) dir = path.resolve(dir, match[1].trim())
+  }
+  return `local:${canonicalLocalPath(dir)}`
+}
+
 function expandLeadingTilde(rawPath: string, home: string): string {
   if (rawPath === '~') return home
   if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {

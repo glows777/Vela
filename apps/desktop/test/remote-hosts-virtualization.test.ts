@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -34,6 +40,7 @@ import {
   overlayRemoteProjectSnapshot,
   rewriteRemoteHerdrResponse,
 } from '../src/main/remote-hosts/snapshot-overlay.ts'
+import { resolveUsageDbPath, UsageStore } from '../src/main/usage/store.ts'
 import { buildHerdrSidebarModel } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import type {
   HerdrAttachEvent,
@@ -378,6 +385,8 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     const bridge = await createBridgeServer({
       runtime: remoteRuntime,
       workspaceResolver: () => ({ getHerdrClient: () => remoteRuntime.client }),
+      userDataDir: remoteUserDataDir,
+      velaAgentDir: remoteAgentDir,
       config: {
         schemaVersion: 1,
         serverId: 'srv-virt-macb-1234',
@@ -952,6 +961,7 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     const bridge1 = await createBridgeServer({
       runtime: runtime1,
       workspaceResolver: () => ({ getHerdrClient: () => runtime1.client }),
+      userDataDir: makeTempDir('vela-rp-rc1-b-'),
       config: bridgeConfig,
       host: '127.0.0.1',
       port: 0,
@@ -1028,6 +1038,7 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     const bridge2 = await createBridgeServer({
       runtime: runtime2,
       workspaceResolver: () => ({ getHerdrClient: () => runtime2.client }),
+      userDataDir: makeTempDir('vela-rp-rc2-b-'),
       config: bridgeConfig,
       host: '127.0.0.1',
       port: fixedPort,
@@ -1045,5 +1056,62 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     )
     expect(runtime2.clientPresence.hasGuiDraft('t-proj')).toBe(true)
     expect(runtime2.clientPresence.activeTerminals()).toContain('t-proj')
+  })
+
+  test('rejects empty or relative usage DB paths and keeps in-memory Bridge configs from leaking usage-index-v1.sqlite into cwd', async () => {
+    expect(() => resolveUsageDbPath('')).toThrow('absolute userDataDir')
+    expect(() => resolveUsageDbPath('.')).toThrow('absolute userDataDir')
+    expect(() => resolveUsageDbPath('relative/dir')).toThrow(
+      'absolute userDataDir',
+    )
+    expect(() => new UsageStore('')).toThrow('absolute dbPath')
+    expect(() => new UsageStore('usage-index-v1.sqlite')).toThrow(
+      'absolute dbPath',
+    )
+    const memStore = new UsageStore(':memory:')
+    expect(memStore.getTotalEventCount()).toBe(0)
+    memStore.close()
+
+    const core = new FakeHerdrCore()
+    activeCores.push(core)
+    await core.listen()
+    const isolatedAgentDir = makeTempDir('vela-bridge-memcfg-agent-')
+    const runtime = createHerdrRuntime(
+      { socketPath: core.socketPath },
+      {
+        velaAgentDir: isolatedAgentDir,
+        userDataDir: makeTempDir('vela-bridge-memcfg-ud-'),
+      },
+    )
+    activeHerdrRuntimes.push(runtime)
+    await waitFor(() => runtime.client.getSnapshot().connection === 'connected')
+
+    const leakedPath = join(process.cwd(), 'usage-index-v1.sqlite')
+    const existedBefore = existsSync(leakedPath)
+    const bridge = await createBridgeServer({
+      runtime,
+      velaAgentDir: isolatedAgentDir,
+      config: {
+        version: 1,
+        serverId: 'srv-mem-noleak-1',
+        serverName: 'No Leak Host',
+        token: 'tok_noleak_secret_0123456789abcdef',
+        notifications: {
+          enabled: false,
+          bark: { enabled: false, url: '' },
+          feishu: { enabled: false, webhookUrl: '', secret: '' },
+        },
+      },
+      host: '127.0.0.1',
+      port: 0,
+      heartbeatIntervalMs: 0,
+    })
+    activeBridges.push(bridge)
+    expect(existsSync(join(isolatedAgentDir, 'usage-index-v1.sqlite'))).toBe(
+      true,
+    )
+    if (!existedBefore) {
+      expect(existsSync(leakedPath)).toBe(false)
+    }
   })
 })

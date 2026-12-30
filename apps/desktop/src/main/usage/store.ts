@@ -7,7 +7,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   UsageEngine,
@@ -40,7 +40,13 @@ const INCLUDED_ENGINES_KEY = 'included_engines_json'
 const REMOTE_HOSTS_KEY = 'remote_hosts_json'
 
 export function resolveUsageDbPath(userDataDir: string): string {
-  return join(userDataDir, USAGE_DB_FILENAME)
+  const trimmed = userDataDir.trim()
+  if (!trimmed || !isAbsolute(trimmed)) {
+    throw new Error(
+      `resolveUsageDbPath requires an absolute userDataDir path, received: ${JSON.stringify(userDataDir)}`,
+    )
+  }
+  return join(trimmed, USAGE_DB_FILENAME)
 }
 
 function asNonNegInt(value: number | undefined): number {
@@ -63,13 +69,23 @@ export class UsageStore {
   private closed = false
 
   constructor(dbPath: string) {
-    this.dbPath = dbPath
-    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
-    this.db = new DatabaseSync(dbPath)
-    try {
-      chmodSync(dbPath, 0o600)
-    } catch {
-      // Best-effort private permissions on SQLite file.
+    const trimmed = dbPath.trim()
+    if (!trimmed || (trimmed !== ':memory:' && !isAbsolute(trimmed))) {
+      throw new Error(
+        `UsageStore requires an absolute dbPath or ":memory:", received: ${JSON.stringify(dbPath)}`,
+      )
+    }
+    this.dbPath = trimmed
+    if (trimmed !== ':memory:') {
+      mkdirSync(dirname(trimmed), { recursive: true, mode: 0o700 })
+    }
+    this.db = new DatabaseSync(trimmed)
+    if (trimmed !== ':memory:') {
+      try {
+        chmodSync(trimmed, 0o600)
+      } catch {
+        // Best-effort private permissions on SQLite file.
+      }
     }
     this.db.exec(
       'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;',

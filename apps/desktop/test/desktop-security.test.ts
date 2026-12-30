@@ -93,3 +93,62 @@ test('checkDesktopSecurity rejects weakened Electron flags, CSP, direct createRu
     'src/main/desktop-maintenance.ts: missing expected preferences handler file',
   )
 })
+
+test('checkDesktopSecurity rejects deprecated sync safeStorage APIs in src/main while allowing Electron 45 async APIs and src/main/testing', async () => {
+  const badSync = await makeDesktopFixture({
+    'src/main/desktop-maintenance.ts': 'export const ok = true\n',
+    'src/main/direct.ts': `
+      import { safeStorage } from 'electron'
+      export function check() {
+        return safeStorage.isEncryptionAvailable() && safeStorage.encryptString('a') && safeStorage.decryptString(Buffer.from('a'))
+      }
+    `,
+    'src/main/aliased.ts': `
+      import { safeStorage as ss } from 'electron'
+      import * as electron from 'electron'
+      const { encryptString } = ss
+      const { safeStorage: { decryptString } } = electron
+      export const x = [encryptString, decryptString, electron.safeStorage.isEncryptionAvailable()]
+    `,
+    'src/main/testing/harness.ts': `
+      import { safeStorage } from 'electron'
+      export const ignored = safeStorage.isEncryptionAvailable()
+    `,
+  })
+  const errors = (await checkDesktopSecurity(badSync)).join('\n')
+  expect(errors).toContain(
+    'src/main/direct.ts:4: uses deprecated sync safeStorage.isEncryptionAvailable',
+  )
+  expect(errors).toContain(
+    'src/main/direct.ts:4: uses deprecated sync safeStorage.encryptString',
+  )
+  expect(errors).toContain(
+    'src/main/direct.ts:4: uses deprecated sync safeStorage.decryptString',
+  )
+  expect(errors).toContain(
+    'src/main/aliased.ts:4: uses deprecated sync safeStorage.encryptString',
+  )
+  expect(errors).toContain(
+    'src/main/aliased.ts:5: uses deprecated sync safeStorage.decryptString',
+  )
+  expect(errors).toContain(
+    'src/main/aliased.ts:6: uses deprecated sync safeStorage.isEncryptionAvailable',
+  )
+  expect(errors).toContain('isAsyncEncryptionAvailable')
+  expect(errors).toContain('encryptStringAsync')
+  expect(errors).toContain('decryptStringAsync')
+  expect(errors).not.toContain('src/main/testing/harness.ts')
+
+  const asyncOnly = await makeDesktopFixture({
+    'src/main/desktop-maintenance.ts': 'export const ok = true\n',
+    'src/main/async-ok.ts': `
+      import { safeStorage } from 'electron'
+      export async function checkAsync(buf: Buffer) {
+        if (!(await safeStorage.isAsyncEncryptionAvailable())) return null
+        const enc = await safeStorage.encryptStringAsync('secret')
+        return await safeStorage.decryptStringAsync(buf ?? enc)
+      }
+    `,
+  })
+  expect(await checkDesktopSecurity(asyncOnly)).toEqual([])
+})

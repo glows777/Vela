@@ -124,7 +124,7 @@ export async function execGit(
     {
       cwd: options?.cwd ?? resolved.cwd,
       timeout: options?.timeout ?? DEFAULT_GIT_TIMEOUT_SEC,
-      ...(options?.env ? { env: options.env } : {}),
+      env: { LC_ALL: 'C', ...options?.env },
       onOutput(chunk, _signal, { stream }) {
         if (stream === 'stderr') {
           stderr = (stderr + chunk).slice(-8192)

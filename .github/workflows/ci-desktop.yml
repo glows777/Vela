@@ -15,6 +15,7 @@ on:
       - 'test/unit/desktop-drafts.test.ts'
       - 'test/fixtures/message-search.mjs'
       - 'scripts/build*.ts'
+      - 'scripts/check-changelog-pr.ts'
       - 'scripts/test*.ts'
       - 'scripts/managed-script.ts'
       - 'scripts/i18n-*.ts'
@@ -46,8 +47,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - name: Check PR CHANGELOG completeness
+        if: github.event_name == 'pull_request'
+        env:
+          VELA_PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: bun scripts/check-changelog-pr.ts "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/desktop/.cache/tsbuildinfo

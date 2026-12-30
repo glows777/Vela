@@ -165,7 +165,6 @@ export async function createBridgeServer(
   }
   const projectRuntime = projectBootstrap.projectRuntime
 
-  const resolvedUserDataDir = options.userDataDir ?? dirname(configPath)
   const resolvedVelaAgentDir =
     options.velaAgentDir?.trim() ||
     (options.herdrOptions?.home
@@ -173,6 +172,12 @@ export async function createBridgeServer(
       : undefined) ||
     process.env.VELA_AGENT_DIR?.trim() ||
     join(homedir(), '.vela')
+  const resolvedUserDataDir =
+    options.userDataDir !== undefined
+      ? options.userDataDir
+      : configPath.trim()
+        ? dirname(configPath)
+        : resolvedVelaAgentDir
 
   const needsOwnedUsage =
     !options.usageService && !options.router?.hasDomain('usage')

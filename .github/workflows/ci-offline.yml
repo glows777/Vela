@@ -29,9 +29,45 @@ jobs:
     timeout-minutes: 5
     outputs:
       cache-key: ${{ steps.timings.outputs.cache-matched-key }}
+      skip: ${{ steps.skip.outputs.skip }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: skip
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          skip=false
+          if [ "$EVENT_NAME" = "push" ] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            parent_sha=$(git rev-parse HEAD~1)
+            subject=$(git log -1 --format=%s HEAD)
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || [ "$parent_sha" = "$BEFORE_SHA" ]; then
+              if [[ "$subject" =~ ^Release\ (desktop-)?v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+                files=$(git diff --name-only HEAD~1 HEAD)
+                if [ -n "$files" ]; then
+                  only_release_files=true
+                  while IFS= read -r f; do
+                    case "$f" in
+                      package.json|packages/vela/package.json|apps/desktop/package.json|bun.lock|CHANGELOG.md|apps/desktop/CHANGELOG.md) ;;
+                      *) only_release_files=false; break ;;
+                    esac
+                  done <<< "$files"
+                  if [ "$only_release_files" = "true" ]; then
+                    skip=true
+                  fi
+                fi
+              fi
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: timings
+        if: steps.skip.outputs.skip != 'true'
         with:
           path: ${{ runner.temp }}/offline-timings.json
           key: offline-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -41,7 +77,7 @@ jobs:
 
   shard:
     needs: plan
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: needs.plan.outputs.skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -80,10 +116,11 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: offline-${{ github.run_attempt }}-${{ matrix.index }}
+          name: offline-shard-${{ matrix.index }}
           path: ${{ runner.temp }}/report
           if-no-files-found: error
           retention-days: 3
+          overwrite: true
 
   offline:
     needs: shard
@@ -97,7 +134,7 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: offline-${{ github.run_attempt }}-*
+          pattern: offline-shard-*
           path: ${{ runner.temp }}/offline
       - name: Verify coverage, cleanup and elapsed time across the six shards
         run: |

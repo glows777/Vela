@@ -74,8 +74,12 @@ import {
   type PrepareManagedTrustResult,
   prepareManagedDirectoryTrust,
   resolveLinkedWorktreeRepoRoot,
+  resolveWorktreeLockKey,
   revokeManagedWorktreeTrust,
 } from './worktree-trust.ts'
+import { withAsyncKeyLock } from './worktree-trust-toml.ts'
+
+const worktreeGitQueues = new Map<string, Promise<void>>()
 
 export type {
   CreatedWorktreeResult,
@@ -163,13 +167,21 @@ export class GitWorktreeService {
     this.assertNotDisposed()
     const validMachine = assertValidMachineName(machine)
     const validCwd = assertValidWorktreePath(cwd, 'cwd', validMachine)
-    return execWorktreeCommand(this.execCtx, {
-      machine: validMachine,
-      cwd: validCwd,
-      argv: ['git', ...args],
-      env: { GIT_TERMINAL_PROMPT: '0' },
-      timeoutMs: options?.timeoutMs ?? this.execCtx.gitTimeoutMs,
-    })
+    const run = () =>
+      execWorktreeCommand(this.execCtx, {
+        machine: validMachine,
+        cwd: validCwd,
+        argv: ['git', ...args],
+        env: { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+        timeoutMs: options?.timeoutMs ?? this.execCtx.gitTimeoutMs,
+      })
+    return args[0] === 'worktree'
+      ? withAsyncKeyLock(
+          worktreeGitQueues,
+          resolveWorktreeLockKey(validMachine, validCwd),
+          run,
+        )
+      : run()
   }
 
   private async runGitStrict(
