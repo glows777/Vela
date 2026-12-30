@@ -32,10 +32,11 @@ import {
 } from '../../src/shared/artifacts.ts'
 import type { Message } from '../../src/shared/bridge.ts'
 import type { OpenArtifactsArtifactCard } from '../../src/shared/open-artifacts.ts'
-import type {
-  LibraryNode,
-  LibraryReadFileResult,
-  ProjectMessage,
+import {
+  type LibraryNode,
+  type LibraryReadFileResult,
+  normalizeSafeLibraryRelativePath,
+  type ProjectMessage,
 } from '../../src/shared/projects.ts'
 
 const scratchDirs: string[] = []
@@ -423,6 +424,26 @@ describe('discoverProjectMessageArtifacts and buildProjectLibraryArtifactItem', 
         messageId: 'msg_2',
       },
     ])
+
+    // Unattached / remote callers without sessionKey or nativeBinding skip Open Artifacts cleanly
+    const unattached = discoverProjectMessageArtifacts(messages, {
+      projectKey: '@remote/apollo',
+      openArtifacts: oaCards,
+      sessionMessages,
+    })
+    expect(unattached).toEqual([])
+
+    // normalizeSafeLibraryRelativePath rejects all C0 and DEL control characters
+    for (const bad of [
+      'Artifacts/a\x00b.html',
+      'Artifacts/a\x01b.html',
+      'Artifacts/a\nb.html',
+      'Artifacts/a\rb.html',
+      'Artifacts/a\tb.html',
+      'Artifacts/a\x7fb.html',
+    ]) {
+      expect(normalizeSafeLibraryRelativePath(bad)).toBeNull()
+    }
   })
 
   test('buildProjectLibraryArtifactItem maps previewable LibraryNodes and returns null for folders, broken entries, unsafe paths, and non-previewable files', () => {
@@ -890,6 +911,39 @@ describe('Project Library artifact loading, sandbox registration, and error hand
         totalBytes: 0,
       }),
     ).toThrow(/empty or cannot be previewed/i)
+
+    // Mismatched or parameterized reported MIME falls back to safe extension MIME; ?/# entryPath throws loudly
+    const mismatchedMimeReg = buildProjectLibraryRegisterInput(
+      'project:apollo',
+      emptyImg,
+      {
+        encoding: 'base64',
+        dataBase64: SAMPLE_PNG_BASE64,
+        mime: 'image/jpeg',
+        totalBytes: 68,
+      },
+    )
+    expect(mismatchedMimeReg?.source).toMatchObject({
+      kind: 'inline-binary',
+      entryPath: 'empty.png',
+      mime: 'image/png',
+    })
+    const querySmuggleItem: SessionArtifactItem = {
+      ...emptyImg,
+      source: {
+        kind: 'project-library',
+        projectKey: 'apollo',
+        path: 'Artifacts/photo.png?x=.html',
+      },
+    }
+    expect(() =>
+      buildProjectLibraryRegisterInput('project:apollo', querySmuggleItem, {
+        encoding: 'base64',
+        dataBase64: SAMPLE_PNG_BASE64,
+        mime: 'image/png',
+        totalBytes: 68,
+      }),
+    ).toThrow(/query or fragment/i)
 
     // useArtifactStageData renders cleanly with a project-library active artifact
     function StageProbe({ item }: { item: SessionArtifactItem }) {

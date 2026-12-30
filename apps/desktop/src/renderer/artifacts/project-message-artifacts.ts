@@ -183,7 +183,11 @@ export function discoverProjectMessageArtifacts(
   }
 
   // 3. `2A` dual-track Open Artifacts scoped to the underlying Main/Thread session
-  if (options.openArtifacts?.length) {
+  //    (skipped cleanly when unattached/remote with neither session key nor native binding)
+  if (
+    options.openArtifacts?.length &&
+    (options.openArtifactsSessionKey || options.openArtifactsNativeBinding)
+  ) {
     const dedupedCards = dedupeOpenArtifactCards(options.openArtifacts)
     const adapterMessages = toAssistantAdapterMessages(
       messages,

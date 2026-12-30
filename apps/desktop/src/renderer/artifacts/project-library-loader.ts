@@ -11,6 +11,7 @@ import {
   getInlineLanguageMeta,
   isAllowedArtifactMime,
   isAllowedInlineBinaryArtifactMime,
+  resolveInlineBinaryArtifactKind,
 } from '../../shared/artifacts.ts'
 import { basenamePosix } from '../../shared/display-projection/artifact-classify.ts'
 import {
@@ -230,14 +231,17 @@ export function buildProjectLibraryRegisterInput(
     }
     const entryPath = basenamePosix(path)
     const fallbackMime = getArtifactMimeType(entryPath)
-    const mime = isAllowedInlineBinaryArtifactMime(loaded.mime)
-      ? (loaded.mime.split(';', 1)[0] ?? loaded.mime).trim().toLowerCase()
-      : fallbackMime
-    if (!isAllowedInlineBinaryArtifactMime(mime)) {
-      throw new Error(
-        `Unsupported Project Library ${item.kind} MIME type "${loaded.mime}" for "${path}".`,
-      )
+    const normalizedLoadedMime = loaded.mime.trim().toLowerCase()
+    let mime = fallbackMime
+    if (isAllowedInlineBinaryArtifactMime(normalizedLoadedMime)) {
+      try {
+        resolveInlineBinaryArtifactKind(entryPath, normalizedLoadedMime)
+        mime = normalizedLoadedMime
+      } catch {
+        // Fall back to extension-derived MIME when reported MIME does not match entryPath.
+      }
     }
+    resolveInlineBinaryArtifactKind(entryPath, mime)
     return {
       scope,
       title: item.title,

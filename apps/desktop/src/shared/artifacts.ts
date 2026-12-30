@@ -506,29 +506,33 @@ const INLINE_BINARY_ARTIFACT_MIMES: ReadonlySet<string> = new Set([
   'application/pdf',
 ])
 
-/** True when a MIME type is a non-scripted binary previewable artifact allowed for `inline-binary` registration. */
+/** True when a MIME string is an exact, parameter-free binary previewable MIME allowed for `inline-binary` registration. */
 export function isAllowedInlineBinaryArtifactMime(mime: string): boolean {
-  const essence = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
-  return INLINE_BINARY_ARTIFACT_MIMES.has(essence)
+  return INLINE_BINARY_ARTIFACT_MIMES.has(mime.trim().toLowerCase())
 }
 
-/** Validates an `inline-binary` entry path against its MIME type and returns `'image' | 'pdf'`. */
+/** Validates an `inline-binary` entry path against its exact MIME type and allowed extension, returning `'image' | 'pdf'`. */
 export function resolveInlineBinaryArtifactKind(
   entryPath: string,
   mime: string,
 ): 'image' | 'pdf' {
-  const essence = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
-  if (!INLINE_BINARY_ARTIFACT_MIMES.has(essence)) {
-    throw new TypeError(`Unsupported inline-binary artifact MIME type: ${mime}`)
-  }
-  const expectedKind: 'image' | 'pdf' =
-    essence === 'application/pdf' ? 'pdf' : 'image'
-  if (detectPreviewableKind(entryPath) !== expectedKind) {
+  if (entryPath.includes('?') || entryPath.includes('#')) {
     throw new TypeError(
-      `inline-binary entryPath "${entryPath}" does not match MIME type ${essence}`,
+      `inline-binary entryPath "${entryPath}" must not contain query or fragment characters`,
     )
   }
-  return expectedKind
+  const normalized = mime.trim().toLowerCase()
+  if (!INLINE_BINARY_ARTIFACT_MIMES.has(normalized)) {
+    throw new TypeError(`Unsupported inline-binary artifact MIME type: ${mime}`)
+  }
+  const ext = extractExtension(entryPath)
+  const allowedExts = ARTIFACT_MIME_ALLOWED_SAVE_EXTS[normalized]
+  if (!ext || !allowedExts?.includes(ext)) {
+    throw new TypeError(
+      `inline-binary entryPath "${entryPath}" does not match MIME type ${normalized}`,
+    )
+  }
+  return normalized === 'application/pdf' ? 'pdf' : 'image'
 }
 
 const TEXT_READABLE_ARTIFACT_MIMES: ReadonlySet<string> = new Set([

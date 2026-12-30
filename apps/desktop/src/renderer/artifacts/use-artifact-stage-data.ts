@@ -123,6 +123,11 @@ export function useArtifactStageData(options: {
   const handleRef = useRef<ArtifactSessionHandle | null>(null)
   handleRef.current = handle
   const activeTokenRef = useRef<string | null>(null)
+  const opIdRef = useRef(0)
+  const lastReloadedRef = useRef<{ key: string | null; reload: number }>({
+    key: null,
+    reload: 0,
+  })
 
   const resetForActiveChange = useCallback(() => {
     setLoadError(null)
@@ -161,9 +166,43 @@ export function useArtifactStageData(options: {
     return null
   }, [scope, active])
 
+  const commitRegisteredHandle = useCallback(
+    async (
+      bridge: NonNullable<ReturnType<typeof resolveArtifactsBridge>>,
+      registerInput: ArtifactRegisterInput,
+      activeId: string,
+      isStale: () => boolean,
+    ) => {
+      const created = await bridge.register(registerInput)
+      if (isStale()) {
+        if (typeof bridge.revoke === 'function') {
+          void bridge.revoke(created.token).catch(() => {})
+        }
+        return
+      }
+      const prevToken = activeTokenRef.current
+      activeTokenRef.current = created.token
+      setRegistered({ id: activeId, handle: created })
+      if (
+        prevToken &&
+        prevToken !== created.token &&
+        typeof bridge.revoke === 'function'
+      ) {
+        void bridge.revoke(prevToken).catch(() => {})
+      }
+    },
+    [],
+  )
+
   // Register active artifact with the main-process sandbox protocol when applicable.
-  // Keyed on immutable fields so unrelated chat streaming updates never reload the iframe.
+  // Serialized with the reload effect via `opIdRef` so any newer op invalidates
+  // older in-flight promises and revokes stale tokens before mutating state.
   useEffect(() => {
+    lastReloadedRef.current = {
+      key: registrationKey,
+      reload: reloadNonceRef.current,
+    }
+    const opId = ++opIdRef.current
     const current = activeRef.current
     if (!registrationKey || !current) {
       setRegistered(null)
@@ -178,6 +217,7 @@ export function useArtifactStageData(options: {
     }
 
     let cancelled = false
+    const isStale = () => cancelled || opIdRef.current !== opId
     const activeId = current.id
     setLoadError(null)
 
@@ -189,7 +229,7 @@ export function useArtifactStageData(options: {
           current.kind,
           readLibraryFileRef.current,
         )
-        if (cancelled) return
+        if (isStale()) return
         if (
           loaded.encoding === 'utf8' &&
           artifactHasSourceCode(current.kind) &&
@@ -206,22 +246,14 @@ export function useArtifactStageData(options: {
         registerInput = buildArtifactRegisterInput(scope, current)
       }
       if (!registerInput) {
-        if (!cancelled) setRegistered(null)
+        if (!isStale()) setRegistered(null)
         return
       }
-      const created = await bridge.register(registerInput)
-      if (cancelled) {
-        if (typeof bridge.revoke === 'function') {
-          void bridge.revoke(created.token).catch(() => {})
-        }
-        return
-      }
-      activeTokenRef.current = created.token
-      setRegistered({ id: activeId, handle: created })
+      await commitRegisteredHandle(bridge, registerInput, activeId, isStale)
     }
 
     void run().catch((cause) => {
-      if (!cancelled) {
+      if (!isStale()) {
         setRegistered(null)
         setLoadError({ text: errorMessage(cause) })
       }
@@ -229,40 +261,53 @@ export function useArtifactStageData(options: {
 
     return () => {
       cancelled = true
+      opIdRef.current += 1
       const tokenToRevoke = activeTokenRef.current
       activeTokenRef.current = null
       if (tokenToRevoke && typeof bridge.revoke === 'function') {
         void bridge.revoke(tokenToRevoke).catch(() => {})
       }
     }
-  }, [scope, registrationKey])
+  }, [scope, registrationKey, commitRegisteredHandle])
 
-  // On manual reload (`reloadNonce > 0`), refresh Project Library artifacts:
-  // update inline text in place (preserving `token` and `allowNetwork`), or
-  // register fresh when retrying a failed load or reloading binary media/PDFs.
+  // On manual reload (`reloadNonce > 0`) for the active `(scope, registrationKey)`,
+  // refresh Project Library artifacts: update inline text in place ONLY when the
+  // existing handle belongs to this scope and matches `activeTokenRef`, or register
+  // fresh when retrying a failed load or reloading binary media/PDFs.
   useEffect(() => {
-    const current = activeRef.current
     if (
       reloadNonce <= 0 ||
-      !current ||
-      current.source.kind !== 'project-library' ||
+      !registrationKey ||
+      (lastReloadedRef.current.key === registrationKey &&
+        lastReloadedRef.current.reload === reloadNonce)
+    ) {
+      return
+    }
+    lastReloadedRef.current = { key: registrationKey, reload: reloadNonce }
+    const current = activeRef.current
+    if (
+      current?.source.kind !== 'project-library' ||
       !isSandboxFramedKind(current.kind)
     ) {
       return
     }
     const bridge = resolveArtifactsBridge()
     if (typeof bridge?.register !== 'function') return
+
+    const opId = ++opIdRef.current
     let cancelled = false
+    const isStale = () => cancelled || opIdRef.current !== opId
     const activeId = current.id
     const existing = handleRef.current
     setLoadError(null)
+
     void loadProjectLibraryArtifactContent(
       current.source,
       current.kind,
       readLibraryFileRef.current,
     )
       .then(async (loaded) => {
-        if (cancelled) return
+        if (isStale()) return
         if (
           loaded.encoding === 'utf8' &&
           artifactHasSourceCode(current.kind) &&
@@ -276,6 +321,8 @@ export function useArtifactStageData(options: {
         }
         if (
           existing &&
+          existing.scope === scope &&
+          activeTokenRef.current === existing.token &&
           loaded.encoding === 'utf8' &&
           artifactHasSourceCode(current.kind) &&
           typeof bridge.update === 'function'
@@ -284,7 +331,7 @@ export function useArtifactStageData(options: {
             token: existing.token,
             content: loaded.text,
           })
-          if (!cancelled && handleRef.current?.token === existing.token) {
+          if (!isStale() && activeTokenRef.current === existing.token) {
             setRegistered({ id: activeId, handle: updated })
           }
           return
@@ -295,31 +342,17 @@ export function useArtifactStageData(options: {
           loaded,
         )
         if (!registerInput) return
-        const created = await bridge.register(registerInput)
-        if (cancelled) {
-          if (typeof bridge.revoke === 'function') {
-            void bridge.revoke(created.token).catch(() => {})
-          }
-          return
-        }
-        const prevToken = activeTokenRef.current
-        activeTokenRef.current = created.token
-        setRegistered({ id: activeId, handle: created })
-        if (
-          prevToken &&
-          prevToken !== created.token &&
-          typeof bridge.revoke === 'function'
-        ) {
-          void bridge.revoke(prevToken).catch(() => {})
-        }
+        await commitRegisteredHandle(bridge, registerInput, activeId, isStale)
       })
       .catch((cause) => {
-        if (!cancelled) setLoadError({ text: errorMessage(cause) })
+        if (!isStale()) setLoadError({ text: errorMessage(cause) })
       })
+
     return () => {
       cancelled = true
+      opIdRef.current += 1
     }
-  }, [scope, reloadNonce])
+  }, [scope, registrationKey, reloadNonce, commitRegisteredHandle])
 
   const workspaceSource =
     workspaceText && workspaceText.key === workspaceTextKey
@@ -330,7 +363,9 @@ export function useArtifactStageData(options: {
     workspaceText.key === workspaceTextKey &&
     workspaceText.reload === reloadNonce
 
-  // Lazily load text source for workspace and Project Library artifacts when needed (Code view, Markdown, or Mermaid).
+  // Lazily load text source for workspace and unframed Project Library artifacts
+  // (Markdown, Mermaid). Framed UTF-8 Library artifacts (HTML/JSX/SVG) already
+  // populate `workspaceText` in the registration/reload effects above.
   useEffect(() => {
     const current = activeRef.current
     if (!workspaceTextKey || !current) return
@@ -362,7 +397,7 @@ export function useArtifactStageData(options: {
       }
     }
     if (current.source.kind === 'project-library') {
-      if (isSandboxFramedKind(current.kind) && mode !== 'code') return
+      if (isSandboxFramedKind(current.kind)) return
       const libSource = current.source
       let cancelled = false
       void loadProjectLibraryArtifactContent(

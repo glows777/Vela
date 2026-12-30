@@ -18,6 +18,7 @@ import {
   type ProjectMessage,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
+import { canRenderDisplaySegments } from '../components/display-segments-view.tsx'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import {
@@ -192,12 +193,17 @@ export function formatSubscriptionUrlLabel(url: string): string {
 export function projectMessageDisplaySegments(
   message: Pick<ProjectMessage, 'id' | 'content' | 'displaySegments'>,
 ): readonly CanonicalDisplaySegment[] {
-  if (message.displaySegments !== undefined) {
+  if (
+    message.displaySegments !== undefined &&
+    (message.displaySegments.length === 0 ||
+      canRenderDisplaySegments(message.displaySegments))
+  ) {
     return message.displaySegments
   }
   return projectMarkdownDisplaySegments(message.content, {
     baseId: `proj-msg:${message.id}`,
     streaming: false,
+    maxInlineSourceBytes: Number.MAX_SAFE_INTEGER,
   }).displaySegments
 }
 

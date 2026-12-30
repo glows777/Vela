@@ -28,6 +28,8 @@ import { validateRelativePath } from '../workspace-inspector/resolve.ts'
 export const DEFAULT_MAX_ARTIFACT_TOKENS = 64
 const DEFAULT_MAX_TOTAL_INLINE_BYTES = 64 * 1024 * 1024
 const MCP_APP_MAX_HTML_BYTES = 4 * 1024 * 1024
+const MAX_INLINE_BINARY_BASE64_CHARS =
+  Math.ceil((ARTIFACT_MAX_BYTES * 4) / 3) + 4
 
 type InlineArtifactAsset = {
   bytes: Uint8Array
@@ -158,8 +160,18 @@ function isInlineBinaryRegisterInput(
 }
 
 function decodeInlineBinaryBase64(dataBase64: string): Uint8Array {
+  if (typeof dataBase64 !== 'string') {
+    throw new TypeError('inline-binary artifact dataBase64 must be a string')
+  }
+  if (dataBase64.length === 0) {
+    throw new RangeError('inline-binary artifact dataBase64 must not be empty')
+  }
+  if (dataBase64.length > MAX_INLINE_BINARY_BASE64_CHARS) {
+    throw new RangeError(
+      `inline-binary artifact dataBase64 exceeds ${ARTIFACT_MAX_BYTES}-byte limit`,
+    )
+  }
   if (
-    !dataBase64 ||
     dataBase64.length % 4 !== 0 ||
     !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)
   ) {
@@ -393,6 +405,9 @@ export function createArtifactRegistry(
           'source.entryPath',
         )
         const mime = input.source.mime.trim().toLowerCase()
+        if (!isAllowedArtifactMime(mime)) {
+          throw new TypeError(`Unsupported artifact MIME type: ${mime}`)
+        }
         const kind = resolveInlineBinaryArtifactKind(entryPath, mime)
         const bytes = decodeInlineBinaryBase64(input.dataBase64)
         if (bytes.byteLength > maxTotalInlineBytes) {

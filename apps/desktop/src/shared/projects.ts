@@ -23,17 +23,20 @@ export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
 export const LIBRARY_DEFAULT_READ_CHUNK_BYTES = 256 * 1024
 export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0 and DEL control chars in Library relative paths
+const LIBRARY_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+
 /**
  * Accepts ONLY safe relative Library paths (with optional leading `./` or
  * `library/` prefix), rejecting absolute paths, home-relative paths (`~`),
- * Windows drive letters, URLs (`://`), backslashes, NUL bytes, `.`, `..`, and
- * empty segments (`//`).
+ * Windows drive letters, URLs (`://`), backslashes, C0/DEL control bytes,
+ * `.`, `..`, and empty segments (`//`).
  */
 export function normalizeSafeLibraryRelativePath(raw: string): string | null {
   const trimmed = raw.trim()
   if (
     !trimmed ||
-    trimmed.includes('\0') ||
+    LIBRARY_CONTROL_CHARS_RE.test(trimmed) ||
     trimmed.includes('\\') ||
     trimmed.includes('://') ||
     trimmed.startsWith('/') ||

@@ -20,7 +20,10 @@ import {
   createArtifactRequestHandler,
   shouldAllowFrameNavigation,
 } from '../src/main/artifacts/handler.ts'
-import { artifactPopoutSourceKey } from '../src/main/artifacts/popout-model.ts'
+import {
+  artifactPopoutSourceKey,
+  safeBrowserExportFilename,
+} from '../src/main/artifacts/popout-model.ts'
 import {
   type ArtifactRegistry,
   createArtifactRegistry,
@@ -860,9 +863,10 @@ describe('checkDesktopSecurity artifact protocol and CSP guards', () => {
       ),
     ).rejects.toThrow(/not readable as text/i)
 
-    // Reject scripted MIMEs, mismatched extension/MIME, traversal paths, and invalid base64
+    // Reject scripted MIMEs, parameterized MIMEs, mismatched extension/MIME, ?/# query/fragment, traversal paths, and invalid/oversized base64
     expect(isAllowedInlineBinaryArtifactMime('text/html')).toBe(false)
     expect(isAllowedInlineBinaryArtifactMime('image/svg+xml')).toBe(false)
+    expect(isAllowedInlineBinaryArtifactMime('image/png; evil=1')).toBe(false)
     expect(isAllowedInlineBinaryArtifactMime('image/png')).toBe(true)
     expect(isAllowedInlineBinaryArtifactMime('application/pdf')).toBe(true)
     expect(resolveInlineBinaryArtifactKind('shot.webp', 'image/webp')).toBe(
@@ -871,6 +875,47 @@ describe('checkDesktopSecurity artifact protocol and CSP guards', () => {
     expect(resolveInlineBinaryArtifactKind('doc.pdf', 'application/pdf')).toBe(
       'pdf',
     )
+
+    // safeBrowserExportFilename enforces MIME-compatible extensions (never .html for image/png)
+    expect(
+      safeBrowserExportFilename(
+        pngHandle.token,
+        'photo.png?x=.html',
+        'image/png',
+      ),
+    ).toBe(`photo-${pngHandle.token.slice(0, 8)}.png`)
+    expect(
+      safeBrowserExportFilename(pngHandle.token, 'sneaky.html', 'image/png'),
+    ).toBe(`sneaky-${pngHandle.token.slice(0, 8)}.png`)
+
+    // Direct registry.register rejections: parameterized MIME & oversized base64 pre-check
+    expect(() =>
+      registry.register({
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'direct-param-mime',
+          entryPath: 'photo.png',
+          mime: 'image/png; evil=1',
+        },
+        dataBase64: pngBase64,
+      }),
+    ).toThrow(/Unsupported artifact MIME type/i)
+    const oversizedBase64 = 'A'.repeat(
+      Math.ceil((ARTIFACT_MAX_BYTES * 4) / 3) + 8,
+    )
+    expect(() =>
+      registry.register({
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'direct-oversize',
+          entryPath: 'huge.png',
+          mime: 'image/png',
+        },
+        dataBase64: oversizedBase64,
+      }),
+    ).toThrow(/exceeds .* limit/i)
 
     for (const badInput of [
       {
@@ -892,6 +937,46 @@ describe('checkDesktopSecurity artifact protocol and CSP guards', () => {
           mime: 'image/svg+xml',
         },
         dataBase64: Buffer.from('<svg></svg>').toString('base64'),
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-query-smuggle',
+          entryPath: 'photo.png?x=.html',
+          mime: 'image/png',
+        },
+        dataBase64: pngBase64,
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-frag-smuggle',
+          entryPath: 'photo.png#x=.html',
+          mime: 'image/png',
+        },
+        dataBase64: pngBase64,
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-param-mime',
+          entryPath: 'photo.png',
+          mime: 'image/png; evil=1',
+        },
+        dataBase64: pngBase64,
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-ext-mime-mismatch',
+          entryPath: 'photo.jpg',
+          mime: 'image/png',
+        },
+        dataBase64: pngBase64,
       },
       {
         scope: 'project:demo',

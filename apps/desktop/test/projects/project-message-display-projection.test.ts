@@ -14,6 +14,8 @@ import {
   projectHostProjectMessage,
   wrapProjectMessageEmitter,
 } from '../../src/main/projects/v3-harness-extensions.ts'
+import { matchInlineCodeArtifact } from '../../src/renderer/artifacts/artifact-discovery.ts'
+import { discoverProjectMessageArtifacts } from '../../src/renderer/artifacts/project-message-artifacts.ts'
 import { projectMessageDisplaySegments } from '../../src/renderer/projects/project-message-helpers.ts'
 import { projectMarkdownDisplaySegments } from '../../src/shared/display-projection/projector.ts'
 import type {
@@ -404,5 +406,66 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
       'utf8',
     )
     expect(threadJsonl).not.toContain('displaySegments')
+  })
+
+  test('projectMessageDisplaySegments re-projects > 16 KiB fenced HTML locally untruncated so matchInlineCodeArtifact matches discoverProjectMessageArtifacts', () => {
+    const padding = Array.from(
+      { length: 420 },
+      (_, i) => `  <p data-row="${i}">Row ${i}: ${'x'.repeat(36)}</p>`,
+    ).join('\n')
+    const largeHtml = [
+      '<!doctype html>',
+      '<html><head><title>Large Interactive Dashboard</title></head>',
+      '<body>',
+      '<main>',
+      padding,
+      '</main>',
+      '</body></html>',
+    ].join('\n')
+    expect(Buffer.byteLength(largeHtml, 'utf8')).toBeGreaterThan(20 * 1024)
+
+    const rawMsg: ProjectMessage = {
+      id: 'msg_large_html',
+      projectSlug: 'apollo',
+      target: 'channel',
+      author: { kind: 'coordinator' },
+      content: `Built the full report:\n\n\`\`\`html\n${largeHtml}\n\`\`\``,
+      timestamp: 1_760_000_005_000,
+    }
+
+    // Host wire projection caps inlineSource at 16 KiB for iOS/Mobile Bridge
+    const hostProjected = projectHostProjectMessage(rawMsg)
+    const wireCard = hostProjected.displaySegments?.find(
+      (seg) => seg.kind === 'artifact_card',
+    )
+    expect(wireCard?.kind).toBe('artifact_card')
+    if (wireCard?.kind === 'artifact_card') {
+      expect(wireCard.card.inlineSourceTruncated).toBe(true)
+      expect(wireCard.card.inlineSource!.length).toBeLessThan(largeHtml.length)
+    }
+
+    // Desktop helper detects truncation and re-projects full untruncated inlineSource
+    const desktopSegments = projectMessageDisplaySegments(hostProjected)
+    expect(desktopSegments).not.toBe(hostProjected.displaySegments)
+    const desktopCard = desktopSegments.find(
+      (seg) => seg.kind === 'artifact_card',
+    )
+    expect(desktopCard?.kind).toBe('artifact_card')
+    if (desktopCard?.kind !== 'artifact_card') return
+    expect(desktopCard.card.inlineSourceTruncated).toBeUndefined()
+    expect(desktopCard.card.inlineSource).toBe(largeHtml)
+
+    // Matches discoverProjectMessageArtifacts via matchInlineCodeArtifact
+    const discovered = discoverProjectMessageArtifacts([hostProjected], {
+      projectKey: 'apollo',
+    })
+    const matched = matchInlineCodeArtifact(discovered, {
+      messageId: hostProjected.id,
+      language: desktopCard.card.language ?? 'html',
+      source: desktopCard.card.inlineSource ?? '',
+    })
+    expect(matched).toBeDefined()
+    expect(matched?.title).toBe('Large Interactive Dashboard')
+    expect(matched?.source.kind).toBe('inline')
   })
 })
