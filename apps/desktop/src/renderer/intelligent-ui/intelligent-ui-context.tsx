@@ -44,7 +44,7 @@ export function useIntelligentUiContext():
   return useContext(IntelligentUiContext)
 }
 
-function useIntelligentUiScopeCleanup(scope: string): void {
+export function useIntelligentUiScopeCleanup(scope: string): void {
   useEffect(() => {
     acquireIntelligentUiScope(scope)
     return () => {

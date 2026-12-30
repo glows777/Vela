@@ -95,10 +95,13 @@ export function OverviewLibraryTab({
   project,
   threads,
   onOpenThread,
+  onOpenLibraryNode,
 }: {
   project: ProjectRecord
   threads: readonly ProjectThreadRef[]
   onOpenThread: (threadId: string) => void
+  /** Optional external preview router (returns true when handled by Main/Thread Artifacts modal). */
+  onOpenLibraryNode?: (node: LibraryNode) => boolean
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
@@ -199,6 +202,14 @@ export function OverviewLibraryTab({
     setExpandedPaths((prev) => ({ ...prev, [path]: !prev[path] }))
     setRowMenuPath(null)
   }
+
+  const handlePreviewFile = useCallback(
+    (node: LibraryNode) => {
+      if (onOpenLibraryNode?.(node)) return
+      setPreviewNode(node)
+    },
+    [onOpenLibraryNode],
+  )
 
   const uploadBrowserFilesInline = async (files: readonly File[]) => {
     if (files.length === 0) return
@@ -595,7 +606,7 @@ export function OverviewLibraryTab({
           linkedHostById={linkedHostById}
           isRemote={isRemote}
           onToggleFolder={toggleFolder}
-          onPreviewFile={setPreviewNode}
+          onPreviewFile={handlePreviewFile}
         />
       ) : (
         <>
@@ -640,7 +651,7 @@ export function OverviewLibraryTab({
               rowMenuPath={rowMenuPath}
               rowMenuRef={rowMenuRef}
               onToggleFolder={toggleFolder}
-              onPreviewFile={setPreviewNode}
+              onPreviewFile={handlePreviewFile}
               onToggleRowMenu={setRowMenuPath}
               onOpenThread={onOpenThread}
               onRevealNode={(item) => void handleRevealNode(item)}

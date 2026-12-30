@@ -31,6 +31,8 @@ import {
   LOCAL_PROJECT_HOST_ID,
   type ProjectKey,
 } from '../../shared/remote-hosts.ts'
+import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
+import { buildProjectLibraryArtifactItem } from '../artifacts/project-message-artifacts.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
@@ -43,6 +45,7 @@ import {
   type ProjectInlineContextValue,
 } from './project-inline-context.tsx'
 import { ProjectMainPane } from './project-main-pane.tsx'
+import type { ProjectConversationViewMode } from './project-message-controls.tsx'
 import { buildLibraryNodeForAttachedArtifact } from './project-message-helpers.ts'
 import {
   loadProjectMessages,
@@ -145,9 +148,18 @@ export function ProjectWorkspacePage({
   )
   const appliedJumpSeqRef = useRef<number>(initialThreadRequest?.seq ?? 0)
   const shellRef = useRef<HTMLDivElement>(null)
-  const [fullscreenThreadId, setFullscreenThreadId] = useState<string | null>(
-    null,
-  )
+  const threadModalSeqRef = useRef(0)
+  const mainLibraryArtifactSeqRef = useRef(0)
+  const [threadModal, setThreadModal] = useState<{
+    threadId: string
+    initialViewMode: ProjectConversationViewMode
+    initialArtifactId: string | null
+    extraArtifact: SessionArtifactItem | null
+    openedForArtifact: boolean
+    requestSeq: number
+  } | null>(null)
+  const [requestedMainLibraryArtifact, setRequestedMainLibraryArtifact] =
+    useState<{ item: SessionArtifactItem; seq: number } | null>(null)
   const [newThreadOpen, setNewThreadOpen] = useState(false)
   const [prevMainsOpen, setPrevMainsOpen] = useState(false)
   const [sendP2POpen, setSendP2POpen] = useState(false)
@@ -168,7 +180,8 @@ export function ProjectWorkspacePage({
     setOverviewTab('threads')
     setActiveThreadId(effectiveInitialThreadId)
     appliedJumpSeqRef.current = initialThreadRequest?.seq ?? 0
-    setFullscreenThreadId(null)
+    setThreadModal(null)
+    setRequestedMainLibraryArtifact(null)
     setNewThreadOpen(false)
     setPrevMainsOpen(false)
     setSendP2POpen(false)
@@ -176,6 +189,7 @@ export function ProjectWorkspacePage({
     setHasMainDraft(false)
     setPreviewArtifactNode(null)
   }
+  const fullscreenThreadId = threadModal?.threadId ?? null
 
   useEffect(() => {
     if (initialThreadRequest) {
@@ -406,12 +420,77 @@ export function ProjectWorkspacePage({
     [projectKey],
   )
 
+  const handleOpenFullscreenThread = useCallback((threadId: string) => {
+    threadModalSeqRef.current += 1
+    setThreadModal({
+      threadId,
+      initialViewMode: 'messages',
+      initialArtifactId: null,
+      extraArtifact: null,
+      openedForArtifact: false,
+      requestSeq: threadModalSeqRef.current,
+    })
+  }, [])
+
+  const handleOpenThreadArtifact = useCallback(
+    (
+      threadId: string,
+      opts: {
+        artifactId: string
+        viewMode: ProjectConversationViewMode
+        item?: SessionArtifactItem
+      },
+    ) => {
+      threadModalSeqRef.current += 1
+      setThreadModal({
+        threadId,
+        initialViewMode: opts.viewMode,
+        initialArtifactId: opts.artifactId || opts.item?.id || null,
+        extraArtifact: opts.item ?? null,
+        openedForArtifact: true,
+        requestSeq: threadModalSeqRef.current,
+      })
+    },
+    [],
+  )
+
+  const handleOpenLibraryNode = useCallback(
+    (node: LibraryNode): boolean => {
+      const artifactItem = buildProjectLibraryArtifactItem(projectKey, node)
+      if (!artifactItem) return false
+      if (
+        node.sourceThreadId &&
+        threads.some((item) => item.id === node.sourceThreadId)
+      ) {
+        threadModalSeqRef.current += 1
+        setThreadModal({
+          threadId: node.sourceThreadId,
+          initialViewMode: 'messages',
+          initialArtifactId: artifactItem.id,
+          extraArtifact: artifactItem,
+          openedForArtifact: true,
+          requestSeq: threadModalSeqRef.current,
+        })
+        return true
+      }
+      mainLibraryArtifactSeqRef.current += 1
+      setRequestedMainLibraryArtifact({
+        item: artifactItem,
+        seq: mainLibraryArtifactSeqRef.current,
+      })
+      return true
+    },
+    [projectKey, threads],
+  )
+
   const handleOpenArtifact = useCallback(
     (output: ProjectAttachedOutput, sourceThreadId?: string) => {
       const node = buildLibraryNodeForAttachedArtifact(output, sourceThreadId)
-      if (node) setPreviewArtifactNode(node)
+      if (!node) return
+      if (handleOpenLibraryNode(node)) return
+      setPreviewArtifactNode(node)
     },
-    [],
+    [handleOpenLibraryNode],
   )
 
   const handleHandoffMain = useCallback(async () => {
@@ -589,6 +668,7 @@ export function ProjectWorkspacePage({
           onOpenPreviousMains={() => setPrevMainsOpen(true)}
           onOpenSendP2P={() => setSendP2POpen(true)}
           onMainDraftChange={setHasMainDraft}
+          requestedLibraryArtifact={requestedMainLibraryArtifact}
           onOpenThread={openThread}
           onStartProposalItem={handleStartProposalItem}
           onDismissProposalItem={handleDismissProposalItem}
@@ -621,6 +701,7 @@ export function ProjectWorkspacePage({
                 project={project}
                 threads={threads}
                 onOpenThread={openThread}
+                onOpenLibraryNode={handleOpenLibraryNode}
               />
             )
           }
@@ -630,7 +711,8 @@ export function ProjectWorkspacePage({
           onSelectThread={openThread}
           onBackToThreads={() => setActiveThreadId(null)}
           onOpenNewThread={() => setNewThreadOpen(true)}
-          onOpenFullscreen={(threadId) => setFullscreenThreadId(threadId)}
+          onOpenFullscreen={handleOpenFullscreenThread}
+          onOpenThreadArtifact={handleOpenThreadArtifact}
           onClose={() => setProjectOverviewOpen(projectKey, false)}
           onStartProposalItem={handleStartProposalItem}
           onDismissProposalItem={handleDismissProposalItem}
@@ -658,7 +740,12 @@ export function ProjectWorkspacePage({
           }
           herdrSnapshot={herdrSnapshot}
           isMac={isMac}
-          onClose={() => setFullscreenThreadId(null)}
+          initialViewMode={threadModal?.initialViewMode}
+          initialArtifactId={threadModal?.initialArtifactId}
+          extraArtifact={threadModal?.extraArtifact}
+          openedForArtifact={threadModal?.openedForArtifact}
+          requestSeq={threadModal?.requestSeq}
+          onClose={() => setThreadModal(null)}
         />
 
         <NewThreadDialog

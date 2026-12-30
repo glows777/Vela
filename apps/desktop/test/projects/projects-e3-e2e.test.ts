@@ -187,7 +187,8 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       'LibraryRowMenu closed',
     )
 
-    // Rapid close (tokens.json) -> open (auth-review.md) must never flash File A under File B
+    // Rapid close (tokens.json in LibraryPreviewDialog) -> open (auth-review.md with sourceThreadId='th-1')
+    // routes previewable thread deliverables directly into the unified Thread Split Modal with zero stale File A flash
     await page
       .locator('[data-library-activate="@linked/design-kit/tokens.json"]')
       .click()
@@ -204,23 +205,30 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       await new Promise((r) => setTimeout(r, 20))
       nextFileBtn?.click()
       await new Promise((r) => requestAnimationFrame(r))
-      const dialog = document.querySelector<HTMLElement>(
-        '[data-library-preview-dialog="Artifacts/auth-review.md"]',
+      const splitModal = document.querySelector<HTMLElement>(
+        '[data-thread-fullscreen-dialog="th-1"]',
       )
-      return dialog ? dialog.innerText.includes('#fcfbfa') : false
+      return splitModal ? splitModal.innerText.includes('#fcfbfa') : false
     })
     expect(flashedStaleFileA).toBe(false)
-    await page
-      .locator('[data-library-preview-dialog="Artifacts/auth-review.md"]')
+    const threadSplitModal = page.locator(
+      '[data-thread-fullscreen-dialog="th-1"]',
+    )
+    await threadSplitModal.waitFor()
+    await threadSplitModal
+      .locator('[data-thread-artifact-split="true"]')
       .waitFor()
-    await page
+    await threadSplitModal
+      .locator('[data-thread-split-left="true"]')
       .getByText('All token rotation invariants verified cleanly.')
       .waitFor()
-    await page.locator('[data-library-preview-open-thread="th-1"]').click()
-    await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
+    await threadSplitModal.locator('[data-fullscreen-close-btn="true"]').click()
+    await waitUntil(
+      async () => (await threadSplitModal.count()) === 0,
+      'Thread Split Modal closed cleanly',
+    )
 
-    // Back to Overview -> Routines tab
-    await page.locator('[data-thread-drilldown-back="true"]').click()
+    // Switch to Overview -> Routines tab
     await page.locator('[data-overview-tab="routines"]').click()
     await page.locator('[data-overview-routines="vela-core"]').waitFor()
     await page

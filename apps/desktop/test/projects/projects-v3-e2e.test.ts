@@ -387,8 +387,22 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       .locator('[data-project-message="msg_coord_report"]')
       .waitFor()
     await mainPane.locator('[data-project-thread-pill="th-1"]').waitFor()
+    // Previewable `attached_outputs(kind='artifact')` renders as tactile <ArtifactCard>
+    // (never duplicated as a secondary chip), while `file` and `url` chips stay intact.
     expect(
       await mainPane.locator('[data-attached-output-kind="artifact"]').count(),
+    ).toBe(0)
+    expect(
+      await mainPane
+        .locator(
+          '[data-artifact-card="project-library:msg_coord_report:Artifacts/projects-v3-audit.md"]',
+        )
+        .count(),
+    ).toBe(1)
+    expect(
+      await mainPane
+        .locator('[data-project-artifacts-btn="true"][data-artifact-count="1"]')
+        .count(),
     ).toBe(1)
     expect(
       await mainPane.locator('[data-attached-output-kind="file"]').count(),
@@ -453,19 +467,28 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     expect(overflowCheck.mainOverflow).toBeLessThanOrEqual(1)
     expect(overflowCheck.overviewWidth).toBe(440)
 
-    // 4. Click all 3 `attached_outputs` kinds (`artifact` -> LibraryPreviewDialog, `file` -> revealPath, `url` -> openMessageLink)
-    await mainPane.locator('[data-attached-output-kind="artifact"]').click()
-    const preview = page.locator(
-      '[data-library-preview-dialog="Artifacts/projects-v3-audit.md"]',
+    // 4. Click all 3 `attached_outputs` kinds (`artifact` -> centered Main Artifact Modal, `file` -> revealPath, `url` -> openMessageLink)
+    await mainPane
+      .locator(
+        '[data-artifact-card="project-library:msg_coord_report:Artifacts/projects-v3-audit.md"]',
+      )
+      .click()
+    const mainArtifactModal = page.locator(
+      '[data-project-artifact-modal="vela-core"]',
     )
-    await preview.waitFor()
-    expect(await preview.innerText()).toContain(
-      'Projects v3 Verification Report',
-    )
-    await page.locator('[data-library-preview-close="true"]').click()
+    await mainArtifactModal.waitFor()
     await waitUntil(
-      async () => (await preview.count()) === 0,
-      'artifact preview closed',
+      async () =>
+        (await mainArtifactModal.innerText()).includes(
+          'Projects v3 Verification Report',
+        ),
+      'Main Artifact Modal rendered Projects v3 Verification Report',
+    )
+    expect(await overview.isVisible()).toBe(true)
+    await page.keyboard.press('Escape')
+    await waitUntil(
+      async () => (await mainArtifactModal.count()) === 0,
+      'Main Artifact Modal closed via Escape',
     )
 
     await mainPane.locator('[data-attached-output-kind="file"]').click()

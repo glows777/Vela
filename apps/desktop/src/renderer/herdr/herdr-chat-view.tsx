@@ -108,6 +108,7 @@ export function HerdrChatView({
   startupLaunch = null,
   onStartupComplete,
   onRemoved,
+  ...artifactDelegation
 }: HerdrChatViewProps) {
   const { t } = useI18n()
   const chatSnap = useHerdrChatSnapshot(
@@ -469,8 +470,7 @@ export function HerdrChatView({
   )
 
   const sessionArtifacts = useHerdrSessionArtifacts({
-    address: terminal.address,
-    machine: terminal.machine,
+    terminal,
     cwd,
     title,
     running: approval.isWorking,
@@ -483,6 +483,7 @@ export function HerdrChatView({
     activeAddressRef,
     handleSend,
     setComposerFocusSignal,
+    ...artifactDelegation,
   })
   const intelligentUi = useHerdrIntelligentUi({
     address: terminal.address,
@@ -540,7 +541,7 @@ export function HerdrChatView({
             cwd={cwd}
             isGuiChat={isGuiChat}
             viewMode={drawerCtrl.effectiveViewMode}
-            effectiveDrawer={drawerCtrl.effectiveDrawer}
+            effectiveDrawer={sessionArtifacts.topbarEffectiveDrawer}
             artifactCount={sessionArtifacts.count}
             changedCount={inspectorStatus.changedCount}
             ongoing={snapshot?.ongoing?.[terminal.address]}
@@ -552,7 +553,7 @@ export function HerdrChatView({
             onToggleSidebar={onToggleSidebar}
             onChangeViewMode={drawerCtrl.setViewMode}
             onToggleViewMode={drawerCtrl.toggleViewMode}
-            onToggleDrawer={drawerCtrl.toggleDrawer}
+            onToggleDrawer={sessionArtifacts.handleToggleTopbarDrawer}
             onOpenInHerdr={actions.handleOpenInHerdr}
             openFolderTerminalLabel={actions.openFolderTerminalLabel}
             onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}

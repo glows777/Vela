@@ -8,10 +8,13 @@ import {
   type RefObject,
   type SetStateAction,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
 } from 'react'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import {
+  type HerdrTerminal,
   type HerdrTranscriptBinding,
   terminalMachineOf,
 } from '../../shared/herdr.ts'
@@ -24,7 +27,11 @@ import {
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-controller.ts'
-import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
+import type { HerdrDrawerTab } from '../herdr/view-helpers.ts'
+import type {
+  ArtifactFeedbackOutcome,
+  SessionArtifactsContextValue,
+} from './artifact-context.tsx'
 import {
   prependActiveOpenArtifactContext,
   readActiveOpenArtifactContextPrefix,
@@ -98,8 +105,7 @@ export function prependHerdrOpenArtifactContext(
 }
 
 export function useHerdrSessionArtifacts({
-  address,
-  machine,
+  terminal,
   cwd,
   title,
   running,
@@ -112,9 +118,12 @@ export function useHerdrSessionArtifacts({
   activeAddressRef,
   handleSend,
   setComposerFocusSignal,
+  onOpenArtifactExternal,
+  onCloseArtifactExternal,
+  externalArtifactPanelOpen,
+  onSessionArtifactsChange,
 }: {
-  address: string
-  machine?: string | null
+  terminal: Pick<HerdrTerminal, 'address' | 'machine'>
   cwd: string
   title?: string
   running?: boolean
@@ -125,7 +134,11 @@ export function useHerdrSessionArtifacts({
   isGuiChat: boolean
   drawerCtrl: Pick<
     HerdrDrawerController,
-    'effectiveDrawer' | 'openDrawer' | 'closeDrawer' | 'setViewMode'
+    | 'effectiveDrawer'
+    | 'openDrawer'
+    | 'closeDrawer'
+    | 'toggleDrawer'
+    | 'setViewMode'
   >
   activeAddressRef: RefObject<string>
   handleSend: (
@@ -134,15 +147,36 @@ export function useHerdrSessionArtifacts({
     isCurrent: () => boolean,
   ) => Promise<boolean>
   setComposerFocusSignal: Dispatch<SetStateAction<number>>
-}): SessionArtifactsState {
+  onOpenArtifactExternal?: (artifactId: string) => void
+  onCloseArtifactExternal?: () => void
+  externalArtifactPanelOpen?: boolean
+  onSessionArtifactsChange?: (ctx: SessionArtifactsContextValue | null) => void
+}): SessionArtifactsState & {
+  topbarEffectiveDrawer: HerdrDrawerTab | null
+  handleToggleTopbarDrawer: (tab: HerdrDrawerTab) => void
+} {
+  const { address, machine } = terminal
   const workspaceTarget = useMemo(
     () => ({ kind: 'herdr' as const, address }),
     [address],
   )
   const openArtifactsDrawer = useCallback(
-    () => drawerCtrl.openDrawer('artifacts'),
-    [drawerCtrl.openDrawer],
+    (artifactId?: string) => {
+      if (onOpenArtifactExternal) {
+        onOpenArtifactExternal(artifactId ?? '')
+        return
+      }
+      drawerCtrl.openDrawer('artifacts')
+    },
+    [onOpenArtifactExternal, drawerCtrl.openDrawer],
   )
+  const closeArtifactsDrawer = useCallback(() => {
+    if (onCloseArtifactExternal) {
+      onCloseArtifactExternal()
+      return
+    }
+    drawerCtrl.closeDrawer()
+  }, [onCloseArtifactExternal, drawerCtrl.closeDrawer])
 
   const handleFeedback = useCallback(
     async (
@@ -193,7 +227,7 @@ export function useHerdrSessionArtifacts({
     [bindingHarness, bindingSessionId],
   )
 
-  return useSessionArtifacts({
+  const state = useSessionArtifacts({
     scope: `herdr:${address}`,
     messages,
     workspaceTarget,
@@ -206,9 +240,54 @@ export function useHerdrSessionArtifacts({
     openArtifactsTitle: title,
     openArtifactsRunning: running,
     attachOpenArtifacts: isLive,
-    panelOpen: drawerCtrl.effectiveDrawer === 'artifacts',
+    panelOpen: onOpenArtifactExternal
+      ? Boolean(externalArtifactPanelOpen)
+      : drawerCtrl.effectiveDrawer === 'artifacts',
     onOpenPanel: openArtifactsDrawer,
-    onClosePanel: drawerCtrl.closeDrawer,
+    onClosePanel: closeArtifactsDrawer,
     onSendFeedback: handleFeedback,
   })
+
+  const onSessionArtifactsChangeRef = useRef(onSessionArtifactsChange)
+  onSessionArtifactsChangeRef.current = onSessionArtifactsChange
+  useEffect(() => {
+    onSessionArtifactsChangeRef.current?.(state.contextValue)
+  }, [state.contextValue])
+  useEffect(
+    () => () => {
+      onSessionArtifactsChangeRef.current?.(null)
+    },
+    [],
+  )
+
+  const handleToggleTopbarDrawer = useCallback(
+    (tab: HerdrDrawerTab) => {
+      if (tab === 'artifacts' && onOpenArtifactExternal) {
+        if (externalArtifactPanelOpen && onCloseArtifactExternal) {
+          onCloseArtifactExternal()
+        } else {
+          onOpenArtifactExternal(
+            state.activeArtifactId ?? state.artifacts.at(-1)?.id ?? '',
+          )
+        }
+        return
+      }
+      drawerCtrl.toggleDrawer(tab)
+    },
+    [
+      onOpenArtifactExternal,
+      externalArtifactPanelOpen,
+      onCloseArtifactExternal,
+      state.activeArtifactId,
+      state.artifacts,
+      drawerCtrl.toggleDrawer,
+    ],
+  )
+
+  const topbarEffectiveDrawer: HerdrDrawerTab | null =
+    onOpenArtifactExternal && externalArtifactPanelOpen
+      ? 'artifacts'
+      : drawerCtrl.effectiveDrawer
+
+  return { ...state, topbarEffectiveDrawer, handleToggleTopbarDrawer }
 }

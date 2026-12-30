@@ -6,7 +6,9 @@ export {
 export { IntelligentUiBlock } from './intelligent-ui-block.tsx'
 export {
   IntelligentUiContext,
+  type IntelligentUiContextValue,
   useHerdrIntelligentUi,
+  useIntelligentUiScopeCleanup,
 } from './intelligent-ui-context.tsx'
 export {
   VelaUiErrorCard,

@@ -1,4 +1,7 @@
 {
+  "projects.artifacts.mainModalAria": "Project Artifacts",
+  "projects.artifacts.splitResizerLabel": "Resize Artifacts and Thread split",
+  "projects.artifacts.threadSplitStageAria": "Thread Artifacts preview",
   "projects.ask.conflictRefreshed": "Prompt changed on disk (409). Refreshed to the latest request.",
   "projects.ask.heading": "Approval needed",
   "projects.ask.lockVersion": "v{version}",
@@ -424,6 +427,8 @@
   "projects.threads.tasksAria": "Thread tasks",
   "projects.threads.tasksHeading": "Tasks",
   "projects.threads.todoPillTitle": "{done} of {total} tasks completed",
+  "projects.topbar.artifacts": "Artifacts",
+  "projects.topbar.artifactsCountAria": "Open Artifacts ({count})",
   "projects.topbar.handoffHint": "Keeps memory & threads",
   "projects.topbar.handoffMain": "Handoff Main",
   "projects.topbar.messageAnotherProject": "Message another project…",
