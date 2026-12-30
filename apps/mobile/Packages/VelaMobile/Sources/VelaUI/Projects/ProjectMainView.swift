@@ -66,6 +66,10 @@ public struct ProjectMainView: View {
         return session.terminal(for: address)
     }
 
+    private var mainWorkspaceRoot: String? {
+        ProjectsMessagesHelpers.resolveWorkspaceRoot(terminal: mainTerminal, project: project)
+    }
+
     private var waitingCount: Int {
         projectsModel.waitingThreadCount(for: projectSlug)
     }
@@ -187,6 +191,12 @@ public struct ProjectMainView: View {
                     projectSlug: projectSlug,
                     target: ProjectsMessagesHelpers.channelTarget,
                     hasLegacySession: mainTerminal != nil,
+                    terminalAddress: project?.mainTerminalAddress,
+                    workspaceRoot: mainWorkspaceRoot,
+                    projectInlineHandlers: inlineHandlers,
+                    onSendToAgent: session.connectionStatus.isConnected
+                        ? { text in Task { await sendChannelIntelligentUiMessage(text) } }
+                        : nil,
                     onOpenThread: onOpenThread,
                     onSwitchToSession: { conversationMode = .session },
                     onOpenLibraryNode: { node in previewLibraryNode = node },
@@ -655,6 +665,27 @@ public struct ProjectMainView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             launchError = error.localizedDescription
+        }
+    }
+
+    private func sendChannelIntelligentUiMessage(_ text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes,
+            session.connectionStatus.isConnected,
+            !projectsModel.isSendingMessage(for: projectSlug, target: ProjectsMessagesHelpers.channelTarget)
+        else { return }
+        projectsModel.lastActionError = nil
+        do {
+            _ = try await projectsModel.sendMessage(
+                slug: projectSlug,
+                target: ProjectsMessagesHelpers.channelTarget,
+                content: trimmed
+            )
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            projectsModel.lastActionError = error.localizedDescription
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 }

@@ -1,0 +1,416 @@
+import Foundation
+import Testing
+@testable import VelaProtocol
+
+@Suite("Projects Message Host displaySegments, Thread Send Gating & Relay Snippets")
+struct ProjectsDisplaySegmentsTests {
+    private static func makeProject(slug: String = "apollo", name: String = "Apollo") -> ProjectRecord {
+        ProjectRecord(
+            schemaVersion: 1,
+            id: "proj_\(slug)",
+            slug: slug,
+            name: name,
+            goal: "Ship Projects Artifacts & Intelligent UI parity",
+            repos: [ProjectRepo(id: "r1", path: "/repo", machine: nil, defaultBranch: "main")],
+            engineDefaults: ProjectEngineDefaults(
+                coordinator: ProjectEngineTarget(engine: .claude),
+                defaultThread: ProjectEngineTarget(engine: .claude)
+            ),
+            useAccountMemory: true,
+            p2pEnabled: true,
+            autoSleepIdleThreads: true,
+            worktreeSetupScript: "",
+            pinned: false,
+            archived: false,
+            mainTerminalAddress: "t-main",
+            createdAt: 1_000,
+            updatedAt: 2_000
+        )
+    }
+
+    @Test("Decodes ProjectMessage JSON with and without displaySegments, maps all 5 CanonicalDisplaySegment kinds, and preserves live state")
+    func projectMessageDisplaySegmentsDecodeFallbackAndLiveState() throws {
+        let json = #"""
+        {
+          "projectSlug": "apollo",
+          "target": "channel",
+          "hasMore": false,
+          "messages": [
+            {
+              "id": "m_legacy",
+              "projectSlug": "apollo",
+              "target": "channel",
+              "author": { "kind": "coordinator", "threadId": "main_1" },
+              "content": "Legacy reply referencing [[thread:thr_1|Auth Fix]]",
+              "timestamp": 1000
+            },
+            {
+              "id": "m_projected",
+              "projectSlug": "apollo",
+              "target": "channel",
+              "author": { "kind": "coordinator", "threadId": "main_1" },
+              "content": "Summary with interactive controls and artifacts",
+              "timestamp": 2000,
+              "attachedOutputs": [
+                {
+                  "kind": "artifact",
+                  "label": "Release Report",
+                  "pathOrUrl": "library/Artifacts/release-report.html"
+                }
+              ],
+              "displaySegments": [
+                {
+                  "kind": "prose",
+                  "id": "proj-msg:m_projected:prose:0",
+                  "markdown": "Rollout budget is \\$50 with $x^2$.",
+                  "hasMath": true
+                },
+                {
+                  "kind": "code",
+                  "id": "proj-msg:m_projected:code:0",
+                  "lang": "swift",
+                  "code": "let ready = true",
+                  "isClosed": true
+                },
+                {
+                  "kind": "artifact_card",
+                  "id": "proj-msg:m_projected:art:0",
+                  "card": {
+                    "artifactId": "proj-msg:m_projected:art:0",
+                    "kind": "html",
+                    "title": "Launch Metrics",
+                    "language": "html",
+                    "lineCount": 12,
+                    "byteLength": 420,
+                    "isStreaming": false,
+                    "previewRef": "inline:proj-msg:m_projected:art:0",
+                    "inlineSource": "<!doctype html><html><title>Launch Metrics</title></html>"
+                  }
+                },
+                {
+                  "kind": "artifact_card",
+                  "id": "oa:proj-msg:m_projected:art_proto01",
+                  "card": {
+                    "artifactId": "oa:proj-msg:m_projected:art_proto01",
+                    "kind": "open-artifacts",
+                    "title": "Architecture Deck",
+                    "language": "artifact",
+                    "lineCount": 0,
+                    "byteLength": 0,
+                    "previewRef": "open-artifacts:art_proto01",
+                    "url": "open-artifacts://artifact/art_proto01"
+                  }
+                },
+                {
+                  "kind": "project_inline",
+                  "id": "proj-msg:m_projected:proj:0",
+                  "inline": {
+                    "kind": "thread_pill",
+                    "threadId": "thr_1",
+                    "label": "Auth Fix",
+                    "status": "working",
+                    "raw": "[[thread:thr_1|Auth Fix]]"
+                  }
+                },
+                {
+                  "kind": "project_inline",
+                  "id": "proj-msg:m_projected:proj:1",
+                  "inline": {
+                    "kind": "propose_threads_card",
+                    "proposalId": "prop_inline_1",
+                    "projectSlug": "apollo",
+                    "title": "Proposed follow-ups",
+                    "status": "pending",
+                    "items": [
+                      {
+                        "itemId": "i1",
+                        "title": "Verify iOS build",
+                        "prompt": "Run xcodebuild",
+                        "engine": "codex",
+                        "status": "pending"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "mdx",
+                  "id": "proj-msg:m_projected:mdx:0",
+                  "source": "### Rollout Estimator\n\n<vela-js>\nconst state = { pct: 50 }\n</vela-js>\n\n<Slider value={state.pct} />",
+                  "mode": "mdx",
+                  "isClosed": true
+                },
+                {
+                  "kind": "mdx",
+                  "id": "proj-msg:m_projected:mdx:1",
+                  "source": "<Card title=\"Latency\" />",
+                  "mode": "fenced",
+                  "isClosed": true
+                }
+              ]
+            }
+          ]
+        }
+        """#
+
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let page = try decoder.decode(ProjectMessagesPageResult.self, from: Data(json.utf8))
+        #expect(page.messages.count == 2)
+
+        // Legacy message without displaySegments -> nil fallback
+        let legacy = page.messages[0]
+        #expect(legacy.displaySegments == nil)
+        #expect(ProjectsMessagesHelpers.hostRenderSegments(for: legacy) == nil)
+        #expect(ProjectsMessagesHelpers.parseThreadPillBlocks(legacy.content) == [
+            .markdown("Legacy reply referencing "),
+            .threadPill(threadId: "thr_1", label: "Auth Fix"),
+        ])
+
+        // Empty displaySegments array also falls back cleanly instead of blanking content
+        var emptyProjected = legacy
+        emptyProjected.displaySegments = []
+        #expect(ProjectsMessagesHelpers.hostRenderSegments(for: emptyProjected) == nil)
+
+        // Projected message maps all 5 segment types faithfully and preserves attachedOutputs
+        let projected = page.messages[1]
+        let renderSegments = try #require(ProjectsMessagesHelpers.hostRenderSegments(for: projected))
+        #expect(renderSegments.count == 8)
+
+        if case .prose(let id, let md, let hasMath) = renderSegments[0] {
+            #expect(id == "proj-msg:m_projected:prose:0")
+            #expect(md.contains("$x^2$"))
+            #expect(hasMath == true)
+        } else {
+            Issue.record("Expected prose segment at index 0")
+        }
+
+        if case .code(_, let lang, let code, let isClosed) = renderSegments[1] {
+            #expect(lang == "swift")
+            #expect(code == "let ready = true")
+            #expect(isClosed == true)
+        } else {
+            Issue.record("Expected code segment at index 1")
+        }
+
+        if case .artifactCard(_, let htmlCard) = renderSegments[2] {
+            #expect(htmlCard.kind == .html)
+            #expect(htmlCard.title == "Launch Metrics")
+            #expect(htmlCard.lineCount == 12)
+            #expect(htmlCard.byteLength == 420)
+            #expect(htmlCard.source?.contains("<title>Launch Metrics</title>") == true)
+        } else {
+            Issue.record("Expected inline html artifact card at index 2")
+        }
+
+        if case .artifactCard(_, let oaCard) = renderSegments[3] {
+            #expect(oaCard.kind == .openArtifacts)
+            #expect(oaCard.title == "Architecture Deck")
+            #expect(oaCard.referenceUrl == "open-artifacts://artifact/art_proto01")
+            #expect(oaCard.copyablePayload == "open-artifacts://artifact/art_proto01")
+        } else {
+            Issue.record("Expected open-artifacts card at index 3")
+        }
+
+        if case .projectInline(_, let inlinePill) = renderSegments[4] {
+            #expect(
+                inlinePill == .threadPill(
+                    threadId: "thr_1",
+                    label: "Auth Fix",
+                    status: "working",
+                    raw: "[[thread:thr_1|Auth Fix]]"
+                )
+            )
+        } else {
+            Issue.record("Expected thread_pill project_inline at index 4")
+        }
+
+        if case .projectInline(_, .proposeThreadsCard(let proposalId, _, _, _, let items)) = renderSegments[5] {
+            #expect(proposalId == "prop_inline_1")
+            #expect(items.count == 1)
+        } else {
+            Issue.record("Expected propose_threads_card project_inline at index 5")
+        }
+
+        if case .intelligentUi(let id, let source, let isClosed, let mode) = renderSegments[6] {
+            #expect(id == "proj-msg:m_projected:mdx:0")
+            #expect(source.contains("<vela-js>"))
+            #expect(isClosed == true)
+            #expect(mode == .mdx)
+        } else {
+            Issue.record("Expected mdx intelligentUi segment at index 6")
+        }
+
+        if case .intelligentUi(_, let source, let isClosed, let mode) = renderSegments[7] {
+            #expect(source == #"<Card title="Latency" />"#)
+            #expect(isClosed == true)
+            #expect(mode == .fenced)
+        } else {
+            Issue.record("Expected fenced intelligentUi segment at index 7")
+        }
+
+        // attachedOutputs stays valid alongside displaySegments
+        let output = try #require(projected.attachedOutputs?.first)
+        #expect(ProjectsMessagesHelpers.libraryPreviewNode(for: output)?.path == "Artifacts/release-report.html")
+
+        // Round-trip ProjectMessage with displaySegments and live WS project_message_appended event
+        let roundTripped = try decoder.decode(ProjectMessage.self, from: try encoder.encode(projected))
+        #expect(roundTripped == projected)
+
+        var state = ProjectsLiveState()
+        state.setMessagesPage(page)
+        #expect(state.messages(for: "apollo", target: "channel")[1].displaySegments?.count == 8)
+
+        let liveEvent = ProjectBridgeEvent.projectMessageAppended(
+            projectSlug: "apollo",
+            target: "thr_1",
+            message: projected
+        )
+        let decodedEvent = try decoder.decode(ProjectBridgeEvent.self, from: try encoder.encode(liveEvent))
+        state.apply(decodedEvent)
+        #expect(state.messages(for: "apollo", target: "thr_1").first?.displaySegments == projected.displaySegments)
+
+        // collectInlineCardIds deduplicates inline proposal/P2P cards on agent messages while ignoring human messages
+        let humanWithForgedSegments = ProjectMessage(
+            id: "m_human",
+            projectSlug: "apollo",
+            target: "channel",
+            author: .human,
+            content: "Hello",
+            timestamp: 3_000,
+            displaySegments: projected.displaySegments
+        )
+        let cardIds = ProjectsMessagesHelpers.collectInlineCardIds(messages: [legacy, projected, humanWithForgedSegments])
+        #expect(cardIds.proposalIds == ["prop_inline_1"])
+        #expect(cardIds.p2pRequestIds.isEmpty)
+    }
+
+    @Test("canSendToThread gates on connection and worktreeCleanedAt, resolveWorkspaceRoot prioritizes cleanly, and relayPreviewSnippet skips raw MDX/fences")
+    func threadSendGatingWorkspaceRootAndRelaySnippet() {
+        let activeThread = ProjectThreadRef(
+            id: "thr_active",
+            title: "Active",
+            terminalAddress: "t-1",
+            engine: .codex,
+            worktreePath: "/repo/.worktrees/active",
+            cwd: "/repo/fallback",
+            status: .working,
+            pinned: false,
+            createdAt: 1_000,
+            updatedAt: 2_000
+        )
+        let doneIntactThread = ProjectThreadRef(
+            id: "thr_done",
+            title: "Done Intact",
+            terminalAddress: "t-2",
+            engine: .codex,
+            status: .done,
+            pinned: false,
+            createdAt: 1_000,
+            updatedAt: 2_000,
+            worktreeCleanedAt: nil
+        )
+        let cleanedThread = ProjectThreadRef(
+            id: "thr_cleaned",
+            title: "Cleaned",
+            terminalAddress: "t-3",
+            engine: .codex,
+            status: .done,
+            pinned: false,
+            createdAt: 1_000,
+            updatedAt: 2_000,
+            worktreeCleanedAt: 1_798_609_800_000
+        )
+
+        #expect(ProjectsMessagesHelpers.canSendToThread(activeThread, isConnected: true))
+        #expect(!ProjectsMessagesHelpers.canSendToThread(activeThread, isConnected: false))
+        #expect(ProjectsMessagesHelpers.canSendToThread(doneIntactThread, isConnected: true))
+        #expect(!ProjectsMessagesHelpers.canSendToThread(cleanedThread, isConnected: true))
+        #expect(!ProjectsMessagesHelpers.canSendToThread(nil, isConnected: false))
+        #expect(ProjectsMessagesHelpers.canSendToThread(nil, isConnected: true))
+
+        let project = Self.makeProject()
+        let terminal = HerdrTerminal(address: "t-1", engine: "codex", title: "T", cwd: "/term/cwd", state: "live")
+        #expect(
+            ProjectsMessagesHelpers.resolveWorkspaceRoot(
+                explicit: "/explicit/root",
+                thread: activeThread,
+                terminal: terminal,
+                project: project
+            ) == "/explicit/root"
+        )
+        #expect(
+            ProjectsMessagesHelpers.resolveWorkspaceRoot(
+                explicit: "   ",
+                thread: activeThread,
+                terminal: terminal,
+                project: project
+            ) == "/repo/.worktrees/active"
+        )
+        #expect(
+            ProjectsMessagesHelpers.resolveWorkspaceRoot(
+                thread: doneIntactThread,
+                terminal: terminal,
+                project: project
+            ) == "/term/cwd"
+        )
+        #expect(
+            ProjectsMessagesHelpers.resolveWorkspaceRoot(
+                thread: nil,
+                terminal: nil,
+                project: project
+            ) == "/repo"
+        )
+
+        // Relay preview snippet skips <vela-js> blocks to extract MDX heading, and falls back to artifact title
+        let mdxRelay = ProjectMessage(
+            id: "m_mdx_relay",
+            projectSlug: "apollo",
+            target: "thr_active",
+            author: .coordinator(threadId: "main_1"),
+            content: "<vela-js>\nconst s = { pct: 50 }\n</vela-js>\n### Rollout Estimator\n<Slider value={s.pct} />",
+            timestamp: 1_000,
+            displaySegments: [
+                .mdx(
+                    id: "proj-msg:m_mdx_relay:mdx:0",
+                    source: "<vela-js>\nconst s = { pct: 50 }\n</vela-js>\n### Rollout Estimator\n<Slider value={s.pct} />",
+                    mode: .mdx,
+                    isClosed: true
+                ),
+            ]
+        )
+        #expect(ProjectsMessagesHelpers.relayPreviewSnippet(for: mdxRelay) == "Rollout Estimator")
+
+        let artRelay = ProjectMessage(
+            id: "m_art_relay",
+            projectSlug: "apollo",
+            target: "channel",
+            author: .thread(threadId: "thr_active", threadTitle: "Active"),
+            content: "```html\n<!doctype html><html><title>Launch Metrics</title></html>\n```",
+            timestamp: 2_000,
+            displaySegments: [
+                .artifactCard(
+                    id: "proj-msg:m_art_relay:art:0",
+                    card: CanonicalDisplayArtifactCard(
+                        artifactId: "proj-msg:m_art_relay:art:0",
+                        kind: .html,
+                        title: "Launch Metrics",
+                        language: "html",
+                        lineCount: 1,
+                        byteLength: 60
+                    )
+                ),
+            ]
+        )
+        #expect(ProjectsMessagesHelpers.relayPreviewSnippet(for: artRelay) == "Launch Metrics")
+
+        let legacyRelay = ProjectMessage(
+            id: "m_leg_relay",
+            projectSlug: "apollo",
+            target: "channel",
+            author: .thread(threadId: "thr_active", threadTitle: "Active"),
+            content: "# `Summary` **ready**",
+            timestamp: 3_000
+        )
+        #expect(ProjectsMessagesHelpers.relayPreviewSnippet(for: legacyRelay) == "Summary ready")
+    }
+}
