@@ -27,6 +27,7 @@ import {
   type WakeTimerDriver,
   type WakeTimerHandle,
 } from '../../src/main/projects/wake-scheduler.ts'
+import type { ProjectTurnStatus } from '../../src/shared/projects.ts'
 
 /** Deterministic virtual clock + timer scheduler (zero wall-clock flakiness). */
 class FakeClock {
@@ -789,5 +790,258 @@ describe('ProjectWakeScheduler', () => {
 
     scheduler.clearProject('demo')
     expect(scheduler.getHoldState('demo')).toBeNull()
+  })
+
+  test('replays mid-delivery working->idle transitions, serializes async watchdog rollback, and clears pre-send idle on dispatch', async () => {
+    const clock = new FakeClock()
+    const delivered: ProjectWakePacket[] = []
+    const statuses: ProjectTurnStatus[] = []
+    const failures: Array<{ wakeId: string; failureKind?: string }> = []
+    let releaseDeliver: (() => void) | null = null
+    let onDeliverEntered: (() => void) | null = null
+    let holdNextDeliver = true
+    const waitDeliverEntered = () =>
+      new Promise<void>((r) => {
+        onDeliverEntered = r
+      })
+
+    const s1 = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      maxUnclosedTurnNudges: 1,
+      unstartedWakeGraceMs: 15_000,
+      onTurnStatus: (st) => statuses.push(st),
+      onUnrecoverableTurnFailure: (f) => {
+        failures.push({ wakeId: f.wakeId, failureKind: f.failureKind })
+      },
+      deliverWake: async (packet) => {
+        delivered.push(packet)
+        if (holdNextDeliver) {
+          holdNextDeliver = false
+          onDeliverEntered?.()
+          onDeliverEntered = null
+          await new Promise<void>((r) => {
+            releaseDeliver = r
+          })
+        }
+        return {
+          terminalAddress: 't1',
+          baselineTurn: 1,
+          startedWorking: false,
+        }
+      },
+    })
+    activeSchedulers.push(s1)
+
+    const target = { role: 'thread' as const, threadId: 'thr_fast' }
+    // 1. Codex P1: working -> idle occurs BEFORE deliverWake resolves; must replay after delivery
+    //    (and again when nudge delivery observes working -> idle) so slot never deadlocks.
+    const d1Entered = waitDeliverEntered()
+    const w1 = s1.enqueueUserMessageWake({
+      projectSlug: 'fast',
+      target,
+      messageId: 'm_fast_1',
+      content: 'Fast unclosed turn',
+    })
+    await d1Entered
+    s1.observeSessionWorking('fast', target)
+    expect(
+      await s1.onSessionIdle('fast', target, {
+        terminalTurn: 2,
+        prevWasWorking: true,
+      }),
+    ).toEqual({ action: 'noop' })
+    const queuedFollowUp = s1.enqueueUserMessageWake({
+      projectSlug: 'fast',
+      target,
+      messageId: 'm_fast_2',
+      content: 'Must drain after nudge exhausts',
+    })
+    holdNextDeliver = true
+    const nudgeEntered = waitDeliverEntered()
+    releaseDeliver!()
+    await w1
+    await nudgeEntered
+    expect(delivered.some((p) => p.reason === 'turn_unclosed_nudge')).toBe(true)
+    s1.observeSessionWorking('fast', target)
+    await s1.onSessionIdle('fast', target, {
+      terminalTurn: 3,
+      prevWasWorking: true,
+    })
+    releaseDeliver!()
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+    await queuedFollowUp
+    expect(failures).toHaveLength(1)
+    expect(
+      delivered.some(
+        (p) =>
+          p.target.role === 'thread' &&
+          p.items.some(
+            (it) => it.content === 'Must drain after nudge exhausts',
+          ),
+      ),
+    ).toBe(true)
+
+    // 2. Async unstarted-wake rollback holds slot.draining so concurrent wake #2 cannot race
+    //    ahead and have its working turnStatus clobbered by wake #1's error.
+    let releaseRollback!: () => void
+    let rollbackStarted!: () => void
+    const rollbackStartedP = new Promise<void>((r) => {
+      rollbackStarted = r
+    })
+    const phases2: string[] = []
+    const s2 = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      unstartedWakeGraceMs: 1_000,
+      onTurnStatus: (st) => {
+        if (st.target === 'thr_race') phases2.push(st.phase)
+      },
+      inspectDeliveredTerminal: () => ({
+        state: 'live',
+        statusState: 'idle',
+        turn: 0,
+      }),
+      onRollbackUnstartedTurnState: async () => {
+        rollbackStarted()
+        await new Promise<void>((r) => {
+          releaseRollback = r
+        })
+      },
+      deliverWake: async () => ({
+        terminalAddress: 't2',
+        baselineTurn: 0,
+        startedWorking: false,
+      }),
+    })
+    activeSchedulers.push(s2)
+
+    const raceTarget = { role: 'thread' as const, threadId: 'thr_race' }
+    await s2.enqueueUserMessageWake({
+      projectSlug: 'race',
+      target: raceTarget,
+      messageId: 'm_r1',
+      content: 'Stalled wake',
+    })
+    const advP = clock.advance(1_000)
+    await rollbackStartedP
+    const w2 = s2.enqueueUserMessageWake({
+      projectSlug: 'race',
+      target: raceTarget,
+      messageId: 'm_r2',
+      content: 'Concurrent wake during rollback',
+    })
+    await w2
+    expect(s2.getInFlightWake('race', raceTarget)).toBeNull()
+    releaseRollback()
+    await advP
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    expect(phases2).toEqual(['waking', 'working', 'error', 'waking', 'working'])
+    expect(s2.getTurnStatus('race', raceTarget)?.phase).toBe('working')
+
+    // 3. clearProject during async rollback emits zero zombie error/failure callbacks.
+    let releaseClearRb!: () => void
+    let clearRbStarted!: () => void
+    const clearRbP = new Promise<void>((r) => {
+      clearRbStarted = r
+    })
+    const zombieStatuses: ProjectTurnStatus[] = []
+    const zombieFailures: unknown[] = []
+    const s3 = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      unstartedWakeGraceMs: 1_000,
+      onTurnStatus: (st) => zombieStatuses.push(st),
+      onUnrecoverableTurnFailure: (f) => zombieFailures.push(f),
+      inspectDeliveredTerminal: () => ({
+        state: 'live',
+        statusState: 'idle',
+        turn: 0,
+      }),
+      onRollbackUnstartedTurnState: async () => {
+        clearRbStarted()
+        await new Promise<void>((r) => {
+          releaseClearRb = r
+        })
+      },
+      deliverWake: async () => ({
+        terminalAddress: 't3',
+        baselineTurn: 0,
+        startedWorking: false,
+      }),
+    })
+    activeSchedulers.push(s3)
+    await s3.enqueueUserMessageWake({
+      projectSlug: 'cleared',
+      target: { role: 'thread', threadId: 'thr_z' },
+      messageId: 'm_z',
+      content: 'Will clear mid-rollback',
+    })
+    const advClear = clock.advance(1_000)
+    await clearRbP
+    s3.clearProject('cleared')
+    zombieStatuses.length = 0
+    releaseClearRb()
+    await advClear
+    expect(zombieStatuses).toEqual([])
+    expect(zombieFailures).toEqual([])
+
+    // 4. R2-2: pre-send working->done cleared by markWakeSendDispatched never triggers premature nudge
+    //    into an actively working wake.
+    let preSendDoneRelease!: () => void
+    let preSendDoneEntered!: () => void
+    const preSendEnteredP = new Promise<void>((r) => {
+      preSendDoneEntered = r
+    })
+    const nudges4: ProjectWakePacket[] = []
+    const s4 = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      unstartedWakeGraceMs: 15_000,
+      inspectDeliveredTerminal: () => ({
+        state: 'live',
+        statusState: 'working',
+        turn: 2,
+      }),
+      deliverWake: async (packet) => {
+        if (packet.reason === 'turn_unclosed_nudge') nudges4.push(packet)
+        preSendDoneEntered()
+        await new Promise<void>((r) => {
+          preSendDoneRelease = r
+        })
+        s4.markWakeSendDispatched('presend', {
+          role: 'thread',
+          threadId: 'thr_p',
+        })
+        return {
+          terminalAddress: 't4',
+          baselineTurn: 2,
+          startedWorking: true,
+        }
+      },
+    })
+    activeSchedulers.push(s4)
+    const preTarget = { role: 'thread' as const, threadId: 'thr_p' }
+    const w4 = s4.enqueueUserMessageWake({
+      projectSlug: 'presend',
+      target: preTarget,
+      messageId: 'm_p1',
+      content: 'New wake while prior turn finishes',
+    })
+    await preSendEnteredP
+    await s4.onSessionIdle('presend', preTarget, {
+      terminalTurn: 2,
+      prevWasWorking: true,
+      isDone: true,
+    })
+    preSendDoneRelease()
+    await w4
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+    expect(nudges4).toHaveLength(0)
+    expect(s4.getTurnStatus('presend', preTarget)?.phase).toBe('working')
   })
 })

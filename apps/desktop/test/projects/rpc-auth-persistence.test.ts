@@ -28,6 +28,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import { defaultReadyScreenForEngine } from '../herdr-fake-core.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
@@ -138,7 +139,16 @@ function createPersistentHerdrHarness(home: string) {
         return { turn: 1, started: true, status: 'working' }
       },
       async readScreen(terminal: string) {
-        return { terminal, cols: 120, rows: 40, text: `screen:${terminal}` }
+        const term = terminals.get(terminal)
+        return {
+          terminal,
+          cols: 120,
+          rows: 40,
+          text: defaultReadyScreenForEngine(
+            term?.argv?.[0] ?? term?.engine,
+            `screen:${terminal}`,
+          ),
+        }
       },
       async kill(address: string) {
         const existing = terminals.get(address)

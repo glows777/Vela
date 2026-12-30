@@ -42,7 +42,7 @@ import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
 import type { ProjectRuntimeHerdrHost } from './runtime-helpers.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
-import { openWakeTurnStateLocked } from './v3-harness-helpers.ts'
+import { openWakeTurnStateLocked } from './turn-status.ts'
 import type {
   ProjectWakeScheduler,
   ProjectWakeTarget,
@@ -175,6 +175,9 @@ export function observeV3HarnessSnapshot(params: {
       }
       continue
     }
+    if (target && curState === 'working') {
+      wakeScheduler.observeSessionWorking(slug, target)
+    }
     if (role === 'thread' && threadId && curState === 'working') {
       stalledThreads.delete(`${slug}:${threadId}`)
     }
@@ -186,7 +189,11 @@ export function observeV3HarnessSnapshot(params: {
       const inFlight = wakeScheduler.getInFlightWake(slug, target)
       if (inFlight && !inFlight.turnClosed) {
         void wakeScheduler
-          .onSessionIdle(slug, target)
+          .onSessionIdle(slug, target, {
+            terminalTurn: term.turn,
+            prevWasWorking: prev.state === 'working',
+            isDone: curState === 'done',
+          })
           .catch(params.reportBackgroundError)
       }
     }
@@ -582,6 +589,12 @@ export function createSerializedP2PWakeDeliverer(ctx: {
       async (packet): Promise<P2PDeliveryReceipt> => {
         return await deliverP2PMessageToMain({
           ...deps,
+          onSendDispatch: (meta) => {
+            ctx.wakeScheduler.markWakeSendDispatched(toSlug, {
+              role: 'coordinator',
+            })
+            deps.onSendDispatch?.(meta)
+          },
           formattedTextOverride: packet.text,
           openTurnState: async (terminalAddress) => {
             const latestSnap = ctx.herdr.client.getSnapshot()

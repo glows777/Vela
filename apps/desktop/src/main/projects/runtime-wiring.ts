@@ -8,6 +8,7 @@ import type { Message } from '../../shared/bridge-messages.ts'
 import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
 import type {
   HerdrSnapshot,
+  HerdrTerminal,
   HerdrWakeTerminalResult,
 } from '../../shared/herdr.ts'
 import type {
@@ -44,7 +45,10 @@ import {
   type ProjectRuntimeOptions,
   type ProjectTodoTracker,
 } from './runtime-helpers.ts'
-import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
+import {
+  deliverProjectTerminalText,
+  isTerminalNotFoundError,
+} from './send-retry.ts'
 import { ProjectSleepPolicy } from './sleep-policy.ts'
 import { ProjectStore } from './store.ts'
 import { createProjectTerminalReplacer } from './terminal-replacement.ts'
@@ -498,6 +502,7 @@ export async function steerProjectThread(input: {
     woken: boolean
     mode?: string
     thread?: { terminalAddress: string }
+    terminal?: HerdrTerminal
     reason?: string
   }>
   reopenThread?: (slug: string, threadId: string) => Promise<ProjectThreadRef>
@@ -527,6 +532,7 @@ export async function steerProjectThread(input: {
   }
 
   let targetAddress = thread.terminalAddress
+  let targetTerminal: HerdrTerminal | undefined
   let wokeThread = false
   if (
     thread.status === 'done' &&
@@ -549,7 +555,10 @@ export async function steerProjectThread(input: {
         )
       }
       targetAddress = woken.thread.terminalAddress
+      targetTerminal = woken.terminal
       wokeThread = woken.mode !== 'already_live'
+    } else {
+      targetTerminal = liveTerm
     }
   }
 
@@ -565,11 +574,12 @@ export async function steerProjectThread(input: {
   }
   assertNotBlocked()
 
-  const outcome = await sendWithSettlingRetry({
-    send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
+  const outcome = await deliverProjectTerminalText({
+    client: input.herdr.client,
     address: targetAddress,
     text: input.text,
     opts: input.force !== undefined ? { force: input.force } : undefined,
+    hardenedOptions: targetTerminal ? { terminal: targetTerminal } : undefined,
     beforeAttempt: () => {
       assertNotBlocked()
       return { ok: true, address: targetAddress }

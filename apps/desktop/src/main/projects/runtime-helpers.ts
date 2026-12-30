@@ -90,6 +90,7 @@ export type ProjectV3HarnessOptions = {
     | 'quietDraftPollMs'
     | 'catchUpMs'
     | 'maxUnclosedTurnNudges'
+    | 'unstartedWakeGraceMs'
     | 'timers'
   >
   presence?: {

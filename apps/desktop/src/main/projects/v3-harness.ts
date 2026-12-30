@@ -17,7 +17,6 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectAttachedOutput,
-  type ProjectEngineTarget,
   type ProjectMessage,
   type ProjectPresenceView,
   type ProjectRecord,
@@ -59,6 +58,7 @@ import {
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { mutateProjectThreadById } from './thread-status.ts'
+import { createV3WakeWatchdogHooks } from './turn-status.ts'
 import {
   createSerializedP2PWakeDeliverer,
   observeV3HarnessSnapshot,
@@ -196,17 +196,20 @@ export class ProjectV3Harness {
     this.wakeScheduler = new ProjectWakeScheduler({
       presenceTracker: this.presence,
       deliverWake: (packet) => this.deliverWake(packet),
-      onUnrecoverableTurnFailure: (failure) =>
-        this.handleUnrecoverableTurnFailure(failure),
+      onUnrecoverableTurnFailure: (f) => this.handleUnrecoverableTurnFailure(f),
+      ...createV3WakeWatchdogHooks({
+        agentDir: deps.store.root.agentDir,
+        getSnapshot: () => deps.herdr.client.getSnapshot(),
+        now: deps.now,
+      }),
       onTurnStatus: (status) => {
-        if (!deps.isDisposed()) {
-          deps.emit({
-            type: 'project_turn_state_changed',
-            projectSlug: status.projectSlug,
-            target: status.target,
-            status,
-          })
-        }
+        if (deps.isDisposed()) return
+        deps.emit({
+          type: 'project_turn_state_changed',
+          projectSlug: status.projectSlug,
+          target: status.target,
+          status,
+        })
       },
       onError: (err) => deps.reportBackgroundError(err),
       ...v3?.wakeScheduler,
@@ -477,9 +480,7 @@ export class ProjectV3Harness {
     })
   }
 
-  private async deliverWake(
-    packet: ProjectWakePacket,
-  ): Promise<{ terminalAddress: string } | undefined> {
+  private async deliverWake(packet: ProjectWakePacket) {
     if (this.deps.isDisposed()) return undefined
     return await deliverProjectWakePacket({
       packet,
@@ -488,10 +489,7 @@ export class ProjectV3Harness {
       channelStore: this.channelStore,
       emit: this.deps.emit,
       sleepPolicy: this.deps.sleepPolicy,
-      launchMainAuto: async (
-        slug: string,
-        engineOverride?: Partial<ProjectEngineTarget>,
-      ) => {
+      launchMainAuto: async (slug, engineOverride) => {
         this.autoLaunchingMainSlugs.add(slug)
         try {
           return await this.deps.launchMain(
@@ -502,9 +500,13 @@ export class ProjectV3Harness {
           this.autoLaunchingMainSlugs.delete(slug)
         }
       },
-      onThreadWakeAttempt: (slug, threadId) => {
-        this.stalledThreads.delete(`${slug}:${threadId}`)
-      },
+      onThreadWakeAttempt: (slug, id) =>
+        this.stalledThreads.delete(`${slug}:${id}`),
+      onWakeSendDispatched: () =>
+        this.wakeScheduler.markWakeSendDispatched(
+          packet.projectSlug,
+          packet.target,
+        ),
       now: this.deps.now,
     })
   }

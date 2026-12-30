@@ -759,4 +759,206 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
       }),
     ).rejects.toBeInstanceOf(HerdrPromptNotSubmittedError)
   })
+
+  test('5-engine startup readiness: claude, codex, and vela wait for composer box and preserve modal/overlay handoff', async () => {
+    let claudeReads = 0
+    let claudeMode: 'boot' | 'trust' | 'signing-in' = 'boot'
+    let codexReads = 0
+    let codexMode: 'splash' | 'goal-popup' = 'splash'
+    let velaReads = 0
+    const sent: Array<{ terminal: string; text: string }> = []
+    let codexEscSent = false
+
+    const claudeReady = [
+      'Claude Code v2.1',
+      '────────────────────',
+      '❯ ',
+      '────────────────────',
+    ].join('\n')
+    const claudeTrust = [
+      'Do you trust the files in this folder?',
+      '❯ 1. Yes, I trust this folder',
+      '  2. No, exit',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n')
+    const claudeSignIn = [
+      'Welcome to Claude Code',
+      'Select login method:',
+      '❯ 1. Claude account with subscription',
+      '  2. Anthropic Console account',
+    ].join('\n')
+    const codexSplash = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ Starting Codex...\n'
+    const velaIdle = [
+      'Vela v0.14.0',
+      '────────────────────',
+      '',
+      '────────────────────',
+      '~/repo',
+    ].join('\n')
+
+    const core = new FakeHerdrCore({
+      onRpc: (call) => {
+        if (call.method === 'terminal.read') {
+          const addr = String(call.params.terminal)
+          if (addr === 't-claude') {
+            claudeReads += 1
+            const text =
+              claudeMode === 'trust'
+                ? claudeTrust
+                : claudeMode === 'signing-in'
+                  ? claudeSignIn
+                  : claudeReads >= 3
+                    ? claudeReady
+                    : 'Initializing Claude Code...'
+            return { text, complete: true, how: 'screen', why: null }
+          }
+          if (addr === 't-codex') {
+            codexReads += 1
+            const text =
+              codexMode === 'goal-popup'
+                ? codexEscSent
+                  ? CODEX_FREE_SCREEN
+                  : GOAL_PROMPT_WIDE
+                : codexReads >= 3
+                  ? CODEX_FREE_SCREEN
+                  : codexSplash
+            return { text, complete: true, how: 'screen', why: null }
+          }
+          if (addr === 't-vela') {
+            velaReads += 1
+            const text = velaReads >= 3 ? velaIdle : 'Loading Vela...'
+            return { text, complete: true, how: 'screen', why: null }
+          }
+        }
+        if (call.method === 'terminal.send') {
+          sent.push({
+            terminal: String(call.params.terminal),
+            text: String(call.params.text),
+          })
+          return { turn: 1, started: true, status: 'working' }
+        }
+        return undefined
+      },
+    })
+    activeCores.push(core)
+    for (const [addr, engine, pid] of [
+      ['t-claude', 'claude', 701],
+      ['t-codex', 'codex', 702],
+      ['t-vela', 'vela', 703],
+    ] as const) {
+      core.terminals.set(
+        addr,
+        makeTerminalRecord(addr, {
+          turn: 0,
+          argv: [engine],
+          status: { state: 'idle', app: engine },
+          foreground: { pid, name: engine, argv: [engine], cwd: '/repo' },
+        }),
+      )
+    }
+    await core.listen()
+    const client = new HerdrClient({ socketPath: core.socketPath })
+    activeClients.push(client)
+    client.start()
+    await waitFor(() => client.getSnapshot().terminals.length === 3)
+
+    const origPush = core.acceptedViewerInput.push.bind(
+      core.acceptedViewerInput,
+    )
+    core.acceptedViewerInput.push = (...items) => {
+      for (const item of items) {
+        if (
+          item.terminal === 't-codex' &&
+          DECODER.decode(item.payload) === '\x1b'
+        ) {
+          codexEscSent = true
+        }
+      }
+      return origPush(...items)
+    }
+
+    // 1. Fresh Claude waits for `❯` input box before sending.
+    let clock = 50_000
+    markTerminalAgentStarted('t-claude', clock)
+    await deliverTerminalPrompt(client, 't-claude', 'hello claude', {
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      pollMs: 50,
+    })
+    expect(claudeReads).toBeGreaterThanOrEqual(3)
+    expect(sent.at(-1)).toEqual({ terminal: 't-claude', text: 'hello claude' })
+
+    // 2. Fresh Claude showing Trust Folder dialog aborts with HerdrAgentStartupBlockedError (0 sends).
+    const sendsBeforeTrust = sent.length
+    claudeMode = 'trust'
+    markTerminalAgentStarted('t-claude', clock)
+    await expect(
+      deliverTerminalPrompt(client, 't-claude', 'blocked claude', {
+        now: () => clock,
+        sleep: instantSleep,
+        pollMs: 10,
+      }),
+    ).rejects.toBeInstanceOf(HerdrAgentStartupBlockedError)
+    expect(sent).toHaveLength(sendsBeforeTrust)
+
+    // 3. Fresh Claude showing sign-in screen passes through startup wait into G11 sign-in guard (never waits 15s).
+    claudeMode = 'signing-in'
+    claudeReads = 0
+    markTerminalAgentStarted('t-claude', clock)
+    await expect(
+      deliverTerminalPrompt(client, 't-claude', 'needs sign in', {
+        now: () => clock,
+        sleep: instantSleep,
+        pollMs: 10,
+      }),
+    ).rejects.toThrow(/sign/i)
+    expect(claudeReads).toBeLessThanOrEqual(2)
+    expect(sent).toHaveLength(sendsBeforeTrust)
+
+    // 4. Fresh Codex waits past Braille splash until `›` composer box appears.
+    markTerminalAgentStarted('t-codex', clock)
+    await deliverTerminalPrompt(client, 't-codex', 'hello codex', {
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      pollMs: 50,
+    })
+    expect(codexReads).toBeGreaterThanOrEqual(3)
+    expect(sent.at(-1)).toEqual({ terminal: 't-codex', text: 'hello codex' })
+
+    // 5. Fresh Codex paused-goal popup passes straight into Step 3 Esc dismissal + send.
+    codexMode = 'goal-popup'
+    codexReads = 0
+    codexEscSent = false
+    markTerminalAgentStarted('t-codex', clock)
+    await deliverTerminalPrompt(client, 't-codex', 'after goal dismiss', {
+      now: () => clock,
+      sleep: instantSleep,
+      pollMs: 10,
+      codexGoalPollMs: 10,
+    })
+    expect(codexEscSent).toBe(true)
+    expect(sent.at(-1)).toEqual({
+      terminal: 't-codex',
+      text: 'after goal dismiss',
+    })
+
+    // 6. Fresh Vela waits for pi-TUI composer box + stillness before sending.
+    const velaStart = clock
+    markTerminalAgentStarted('t-vela', clock)
+    await deliverTerminalPrompt(client, 't-vela', 'hello vela', {
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      pollMs: 200,
+      piStillMs: 800,
+    })
+    expect(velaReads).toBeGreaterThanOrEqual(3)
+    expect(clock - velaStart).toBeGreaterThanOrEqual(1_200)
+    expect(sent.at(-1)).toEqual({ terminal: 't-vela', text: 'hello vela' })
+  })
 })

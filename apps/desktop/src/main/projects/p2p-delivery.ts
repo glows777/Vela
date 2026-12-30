@@ -4,6 +4,7 @@
  * extracted from `p2p-gateway.ts` to keep every module strictly `< 550` lines.
  */
 
+import type { HerdrTerminal } from '../../shared/herdr.ts'
 import {
   P2P_MAX_HOPS,
   type P2PDeliveryReceipt,
@@ -13,7 +14,7 @@ import {
 import type { BridgeErrorCode } from '../../shared/protocol/methods.ts'
 import type { LaunchMainResult, ProjectHerdrClient } from './launcher.ts'
 import { assertValidProjectSlug } from './paths.ts'
-import { sendWithSettlingRetry } from './send-retry.ts'
+import { deliverProjectTerminalText } from './send-retry.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 
@@ -160,6 +161,7 @@ export async function validateP2PProjectsPair(
 
 export type TargetMainReadyResult = {
   terminalAddress: string
+  terminal?: HerdrTerminal
   wokeTargetMain: boolean
   launchedTargetMain: boolean
 }
@@ -210,6 +212,7 @@ async function ensureP2PTargetMainReady(deps: {
       if (liveTerm?.state === 'live') {
         return {
           terminalAddress: liveTerm.address,
+          terminal: liveTerm,
           wokeTargetMain: wokeViaSleep,
           launchedTargetMain: false,
         }
@@ -222,6 +225,7 @@ async function ensureP2PTargetMainReady(deps: {
     const launched = await deps.launchMain(deps.targetSlug)
     return {
       terminalAddress: launched.terminal.address,
+      terminal: launched.terminal,
       wokeTargetMain: prevAddr !== null,
       launchedTargetMain: true,
     }
@@ -305,34 +309,43 @@ export async function deliverP2PMessageToMain(deps: {
     const turnState = deps.openTurnState
       ? await deps.openTurnState(target.terminalAddress)
       : null
-    const outcome = await sendWithSettlingRetry({
-      send: async (addr, text, opts) => {
-        deps.onSendDispatch?.({
-          terminalAddress: addr,
-          wokeTargetMain: target.wokeTargetMain,
-          launchedTargetMain: target.launchedTargetMain,
-          dispatchedAt: deps.now(),
-        })
-        try {
-          return await deps.herdrClient.send!(addr, text, opts)
-        } catch (err) {
-          deps.onSendAttemptFailed?.()
-          throw err
-        }
-      },
-      address: target.terminalAddress,
-      text: formattedText,
-      retryDelaysMs: deps.sendRetryDelaysMs,
-      isAborted: deps.isDisposed,
-      beforeAttempt: async () => {
-        await verifyStillAuthorized()
-        return { ok: true, address: target.terminalAddress }
-      },
-    })
-    if (!outcome.ok && turnState) {
-      await turnState.rollback()
+    try {
+      const outcome = await deliverProjectTerminalText({
+        client: deps.herdrClient,
+        send: async (addr, text, opts) => {
+          deps.onSendDispatch?.({
+            terminalAddress: addr,
+            wokeTargetMain: target.wokeTargetMain,
+            launchedTargetMain: target.launchedTargetMain,
+            dispatchedAt: deps.now(),
+          })
+          try {
+            return await deps.herdrClient.send!(addr, text, opts)
+          } catch (err) {
+            deps.onSendAttemptFailed?.()
+            throw err
+          }
+        },
+        address: target.terminalAddress,
+        text: formattedText,
+        retryDelaysMs: deps.sendRetryDelaysMs,
+        isAborted: deps.isDisposed,
+        hardenedOptions: target.terminal
+          ? { terminal: target.terminal }
+          : undefined,
+        beforeAttempt: async () => {
+          await verifyStillAuthorized()
+          return { ok: true, address: target.terminalAddress }
+        },
+      })
+      if (!outcome.ok && turnState) {
+        await turnState.rollback()
+      }
+      return outcome
+    } catch (error) {
+      if (turnState) await turnState.rollback()
+      throw error
     }
-    return outcome
   }
 
   let sendOutcome = await attemptSend(ready)
@@ -351,6 +364,7 @@ export async function deliverP2PMessageToMain(deps: {
       const launched = await deps.launchMain(input.toProject.slug)
       ready = {
         terminalAddress: launched.terminal.address,
+        terminal: launched.terminal,
         wokeTargetMain: true,
         launchedTargetMain: true,
       }

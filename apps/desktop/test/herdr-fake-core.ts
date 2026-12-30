@@ -524,8 +524,18 @@ export class FakeCoreConnection {
         const bytes = Buffer.from(String(call.params.data), 'base64').byteLength
         return { path: `/tmp/uploads/${String(call.params.name)}`, bytes }
       }
-      case 'terminal.read':
-        return { text: 'screen text', complete: true, how: 'screen', why: null }
+      case 'terminal.read': {
+        const term = this.core.terminals.get(String(call.params.terminal))
+        if (term?.screen) {
+          return { text: term.screen, complete: true, how: 'screen', why: null }
+        }
+        return {
+          text: defaultReadyScreenForEngine(term?.argv?.[0]),
+          complete: true,
+          how: 'screen',
+          why: null,
+        }
+      }
       case 'file.read': {
         const offset =
           typeof call.params.offset === 'number' ? call.params.offset : 1
@@ -597,6 +607,26 @@ export class FakeRpcError extends Error {
   ) {
     super(message)
   }
+}
+
+export function defaultReadyScreenForEngine(
+  engineOrBin: string | null | undefined,
+  fallback = 'screen text',
+): string {
+  const bin = (engineOrBin ?? '').split('/').pop()?.toLowerCase() ?? ''
+  if (bin === 'agy' || bin === 'antigravity') {
+    return '────────────────────\n> Auto mode\n────────────────────\n? for shortcuts'
+  }
+  if (bin === 'claude') {
+    return '────────────────────\n❯\u00a0\n────────────────────\n  ? for shortcuts'
+  }
+  if (bin === 'codex') {
+    return '› Ask Codex to do anything\n\n  gpt-5.4 high · 100% left'
+  }
+  if (bin === 'pi' || bin === 'vela') {
+    return '────────────────────\n\n────────────────────\n~/repo\n0.0%/200k'
+  }
+  return fallback
 }
 
 export class FakeHerdrCore {

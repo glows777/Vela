@@ -32,7 +32,6 @@ import type {
   ProjectMcpRuntimePorts,
   ProjectMcpTurnCloseEvent,
 } from './mcp-server.ts'
-import { mutateProjectTurnState } from './mcp-tools.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
 import type {
   ProjectOrchestrator,
@@ -47,54 +46,16 @@ import type {
   ProjectRuntimeEvent,
   ProjectRuntimeHerdrHost,
 } from './runtime-helpers.ts'
-import { sendWithSettlingRetry } from './send-retry.ts'
+import { deliverProjectTerminalText } from './send-retry.ts'
 import { projectTurnStateLocation } from './session-bundle.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
+import { openWakeTurnStateLocked } from './turn-status.ts'
 import type {
   ProjectWakePacket,
   ProjectWakeScheduler,
   ProjectWakeTarget,
 } from './wake-scheduler.ts'
-
-export async function openWakeTurnStateLocked(params: {
-  agentDir: string
-  projectSlug: string
-  sessionThreadId: string
-  wakeId: string
-  now: () => number
-}): Promise<{ rollback: () => Promise<void> }> {
-  const loc = projectTurnStateLocation(
-    params.agentDir,
-    params.projectSlug,
-    params.sessionThreadId,
-  )
-  if (!existsSync(loc.rootBoundary)) {
-    return { rollback: async () => {} }
-  }
-  await mutateProjectTurnState(loc.filePath, loc.rootBoundary, () => ({
-    wakeId: params.wakeId,
-    closed: false,
-    terminated: false,
-    reason: null,
-    updatedAt: params.now(),
-  }))
-  return {
-    rollback: async () => {
-      if (!existsSync(loc.rootBoundary)) return
-      await mutateProjectTurnState(loc.filePath, loc.rootBoundary, (cur) => {
-        if (cur?.wakeId !== params.wakeId) return null
-        return {
-          wakeId: null,
-          closed: true,
-          terminated: false,
-          reason: null,
-          updatedAt: params.now(),
-        }
-      }).catch(() => {})
-    },
-  }
-}
 
 export async function deliverProjectWakePacket(params: {
   packet: ProjectWakePacket
@@ -108,8 +69,13 @@ export async function deliverProjectWakePacket(params: {
     engineOverride?: Partial<ProjectEngineTarget>,
   ) => Promise<LaunchMainResult>
   onThreadWakeAttempt: (slug: string, threadId: string) => void
+  onWakeSendDispatched?: () => void
   now: () => number
-}): Promise<{ terminalAddress: string }> {
+}): Promise<{
+  terminalAddress: string
+  baselineTurn: number
+  startedWorking: boolean
+}> {
   const { packet, herdr, store, sleepPolicy } = params
   if (!herdr.client.send) {
     throw new Error(
@@ -117,6 +83,7 @@ export async function deliverProjectWakePacket(params: {
     )
   }
   let targetAddress: string
+  let targetTerminal: HerdrTerminal | undefined
   let sessionThreadId: string
 
   if (packet.target.role === 'coordinator') {
@@ -143,9 +110,11 @@ export async function deliverProjectWakePacket(params: {
       )?.engineOverride
       const launched = await params.launchMainAuto(project.slug, override)
       targetAddress = launched.terminal.address
+      targetTerminal = launched.terminal
       sessionThreadId = launched.threadId
     } else {
       targetAddress = liveMain.address
+      targetTerminal = liveMain
       sessionThreadId =
         liveMain.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || 'main'
     }
@@ -159,6 +128,7 @@ export async function deliverProjectWakePacket(params: {
       )
     }
     targetAddress = woken.terminal.address
+    targetTerminal = woken.terminal
     sessionThreadId = threadId
   }
 
@@ -217,10 +187,12 @@ export async function deliverProjectWakePacket(params: {
     wakeId: packet.wakeId,
     now: params.now,
   })
-  let res: Awaited<ReturnType<typeof sendWithSettlingRetry>>
+  let res: Awaited<ReturnType<typeof deliverProjectTerminalText>>
   try {
-    res = await sendWithSettlingRetry({
+    res = await deliverProjectTerminalText({
+      client: herdr.client,
       send: async (addr, text, opts) => {
+        params.onWakeSendDispatched?.()
         for (const item of packet.items) item.onBeforeSend?.(addr)
         try {
           return await herdr.client.send!(addr, text, opts)
@@ -231,6 +203,9 @@ export async function deliverProjectWakePacket(params: {
       },
       address: targetAddress,
       text: wakeText,
+      hardenedOptions: targetTerminal
+        ? { terminal: targetTerminal }
+        : undefined,
     })
   } catch (error) {
     await turnState.rollback()
@@ -241,7 +216,13 @@ export async function deliverProjectWakePacket(params: {
     throw res.error
   }
   sleepPolicy.touchActivity(targetAddress)
-  return { terminalAddress: targetAddress }
+  const latestTerm = herdr.client
+    .getSnapshot()
+    .terminals.find((t) => t.address === targetAddress)
+  const baselineTurn = Math.max(latestTerm?.turn ?? 0, res.result.turn ?? 0)
+  const startedWorking =
+    latestTerm?.status?.state === 'working' || res.result.status === 'working'
+  return { terminalAddress: targetAddress, baselineTurn, startedWorking }
 }
 
 export function formatTerminalExitDetail(term: {

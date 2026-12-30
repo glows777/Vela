@@ -1,24 +1,32 @@
 /**
  * Startup/wake/restart input-box readiness & `pi` dropped-message / retry-backoff
- * delivery guards for `agy` and `pi` terminals:
- * 1. `waitForAgyStartupInputBox`: waits for `agy`'s TUI input box on freshly
- *    started/woken/restarted terminals, aborting immediately after 2 consecutive
- *    dialog reads (e.g. `agy` Trust Folder prompt) so the user's draft stays unsent.
- * 2. `waitForPiStartupReady`: waits up to `8000ms` for a freshly started/woken `pi`
- *    terminal's composer box to appear and remain still for `800ms`.
+ * delivery guards across all 5 engines (`agy`, `claude`, `codex`, `pi`, `vela`):
+ * 1. `waitForStartupInputBox`: waits for `agy`, `claude`, or `codex` TUI input box
+ *    on freshly started/woken/restarted terminals, aborting immediately after 2
+ *    consecutive blocking dialogs (e.g. Trust Folder prompt) while letting
+ *    engine-specific handlers (`closeClaudeLimitMenu`, `isClaudeSigningIn`,
+ *    `takeOverCodexIfHeldElsewhere`, `closeCodexGoalPrompt`) take over cleanly.
+ * 2. `waitForPiStartupReady`: waits up to `8000ms` for a freshly started/woken
+ *    `pi` / `vela` terminal's composer box to appear and remain still for `800ms`.
  * 3. `pi` `Retrying (N/M)` backoff wait + pre-`0.78.0` / untouched dropped-message
  *    detection & single resend recovery (`PI_DROPPED_MESSAGE`).
  */
 
-import type { HerdrTerminal } from '../../shared/herdr.ts'
+import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { stripAnsi } from './ansi.ts'
 import { isScreenDialog } from './approval-prompt-bare.ts'
+import { isCodexHeldElsewhere } from './codex-takeover.ts'
+import { isClaudeLimitMenuOpen } from './limit-menu.ts'
+import { inputBoxShows } from './live-input-box.ts'
 import {
   composerDraft,
   extractPiComposer,
+  hasComposerBox,
   isAgyInputBoxShows,
+  isClaudeSigningIn,
+  isCodexGoalPromptOpen,
   isPickerOpen,
   isPiDismissiblePickerOpen,
   PI_RULE_ROW_RE,
@@ -85,6 +93,23 @@ function pruneMapByAge(map: Map<string, number>, nowMs: number): void {
       map.delete(key)
     }
   }
+}
+
+const STARTUP_GUARDED_ENGINES = new Set([
+  'agy',
+  'claude',
+  'codex',
+  'pi',
+  'omp',
+  'vela',
+])
+
+/** Returns true when `engine` uses TUI startup input-box readiness waiting. */
+export function isStartupGuardedEngine(
+  engine: string | null | undefined,
+): boolean {
+  const norm = normalizeHerdrEngine(engine)
+  return norm !== null && STARTUP_GUARDED_ENGINES.has(norm)
 }
 
 /**
@@ -166,12 +191,14 @@ export type StartupScreenIO = {
 }
 
 /**
- * Waits up to `waitMs` (`15s`) for a freshly started/woken `agy` terminal to draw its
- * input box. Throws `HerdrAgentStartupBlockedError` immediately if a startup/trust
- * dialog stands in place of the input box on 2 consecutive reads.
+ * Waits up to `waitMs` (`15s`) for a freshly started/woken CLI terminal (`agy`,
+ * `claude`, or `codex`) to draw its input box (or an engine-specific overlay
+ * handled downstream by `deliverHardenedPrompt`). Throws `HerdrAgentStartupBlockedError`
+ * immediately if a blocking startup/trust dialog appears on 2 consecutive reads.
  */
-async function waitForAgyStartupInputBox(
+async function waitForStartupInputBox(
   io: StartupScreenIO,
+  isReadyScreen: (screen: string) => boolean,
   options?: { waitMs?: number; pollMs?: number },
 ): Promise<string | null> {
   const sleep = io.sleep ?? defaultSleep
@@ -186,7 +213,7 @@ async function waitForAgyStartupInputBox(
     const screen = await io.readScreen()
     if (screen === null) return lastScreen
     lastScreen = screen
-    if (isAgyInputBoxShows(screen)) {
+    if (isReadyScreen(screen)) {
       return screen
     }
     if (waitsOnPerson(screen) || isScreenDialog(screen)) {
@@ -200,6 +227,23 @@ async function waitForAgyStartupInputBox(
     if (now() >= deadline) return lastScreen
     await sleep(pollMs)
   }
+}
+
+function isClaudeStartupReadyScreen(screen: string): boolean {
+  if (isClaudeLimitMenuOpen(screen) || isClaudeSigningIn(screen)) return true
+  if (waitsOnPerson(screen) || isScreenDialog(screen)) return false
+  return (
+    inputBoxShows(screen, { allowBorderlessCodex: false }) ||
+    hasComposerBox(screen, 'claude')
+  )
+}
+
+function isCodexStartupReadyScreen(screen: string): boolean {
+  return (
+    inputBoxShows(screen, { allowBorderlessCodex: true }) ||
+    isCodexHeldElsewhere(screen) ||
+    isCodexGoalPromptOpen(screen)
+  )
 }
 
 /**
@@ -241,9 +285,9 @@ async function waitForPiStartupReady(
 }
 
 /**
- * Runs one-shot startup/wake readiness for `agy` or `pi` terminals, preserving
- * fresh-start markers whenever startup throws (e.g. `agy` Trust Folder dialog)
- * and consuming them only once readiness completes.
+ * Runs one-shot startup/wake readiness across all 5 engines (`agy`, `claude`,
+ * `codex`, `pi`, `vela`), preserving fresh-start markers whenever startup throws
+ * (e.g. Trust Folder dialog) and consuming them only once readiness completes.
  */
 export async function ensureTerminalStartupReady(input: {
   address: string
@@ -273,13 +317,28 @@ export async function ensureTerminalStartupReady(input: {
   const isFreshStart = input.explicitFreshStart ?? autoFreshStart
   if (!isFreshStart) return
 
+  let ranGuard = false
   try {
     if (input.engine === 'agy') {
-      await waitForAgyStartupInputBox(input.io, {
+      ranGuard = true
+      await waitForStartupInputBox(input.io, isAgyInputBoxShows, {
         waitMs: input.startupWaitMs,
         pollMs: input.pollMs,
       })
-    } else if (input.guardEngine === 'pi') {
+    } else if (input.guardEngine === 'claude') {
+      ranGuard = true
+      await waitForStartupInputBox(input.io, isClaudeStartupReadyScreen, {
+        waitMs: input.startupWaitMs,
+        pollMs: input.pollMs,
+      })
+    } else if (input.guardEngine === 'codex') {
+      ranGuard = true
+      await waitForStartupInputBox(input.io, isCodexStartupReadyScreen, {
+        waitMs: input.startupWaitMs,
+        pollMs: input.pollMs,
+      })
+    } else if (input.guardEngine === 'pi' || input.engine === 'vela') {
+      ranGuard = true
       await waitForPiStartupReady(input.io, {
         readyMs: input.piReadyMs,
         stillMs: input.piStillMs,
@@ -294,7 +353,7 @@ export async function ensureTerminalStartupReady(input: {
     throw error
   }
 
-  if (autoFreshStart) {
+  if (autoFreshStart && ranGuard) {
     commitTerminalFreshStart(input.address, input.terminal, now())
   }
 }

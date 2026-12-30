@@ -16,7 +16,11 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
-import { FakeHerdrCore, waitFor } from '../herdr-fake-core.ts'
+import {
+  defaultReadyScreenForEngine,
+  FakeHerdrCore,
+  waitFor,
+} from '../herdr-fake-core.ts'
 import { openProjectsBridgeWs } from './bridge-projects-helper.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
@@ -141,8 +145,12 @@ function createFakeProjectHerdrHost(home: string) {
         return { turn: 1, started: true, status: 'working' }
       },
       async readScreen(terminal: string) {
+        const term = terminals.get(terminal)
         return {
-          text: `screen:${terminal}`,
+          text: defaultReadyScreenForEngine(
+            term?.argv?.[0] ?? term?.engine,
+            `screen:${terminal}`,
+          ),
           cols: 120,
           rows: 40,
           cursor: [0, 0],

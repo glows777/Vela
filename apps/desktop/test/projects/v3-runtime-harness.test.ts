@@ -118,6 +118,14 @@ function createV3HarnessHost(
   opts?: {
     isMainWindowFocused?: () => boolean
     withSleepService?: boolean
+    readScreen?: (
+      terminal: string,
+    ) => Promise<{ text: string; lines?: number; cols?: number }>
+    onSend?: (
+      terminal: string,
+      text: string,
+      cur: HerdrTerminal | undefined,
+    ) => { turn: number; started: boolean; status: string } | undefined
   },
 ) {
   let seq = 1
@@ -220,6 +228,10 @@ function createV3HarnessHost(
         }
       }
       sent.push({ terminal, text, turnStateAtSend })
+      const override = opts?.onSend?.(terminal, text, cur)
+      if (override) {
+        return override
+      }
       if (cur) {
         terminals.set(terminal, {
           ...cur,
@@ -231,6 +243,19 @@ function createV3HarnessHost(
       }
       return { turn: (cur?.turn ?? 0) + 1, started: true, status: 'working' }
     },
+    ...(opts?.readScreen
+      ? {
+          async readScreen(terminal: string) {
+            const screen = await opts.readScreen!(terminal)
+            return {
+              text: screen.text,
+              complete: true,
+              how: 'screen' as const,
+              why: null,
+            }
+          },
+        }
+      : {}),
     async kill(address: string) {
       const cur = terminals.get(address)
       if (!cur) throw new Error(`Terminal not found: ${address}`)
@@ -974,5 +999,177 @@ describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
       {},
     )
     expect(unauth.status).toBe(401)
+  })
+
+  test('cold-boot agy thread waits for input box without premature nudges, and unstarted-wake watchdog recovers dropped wakes', async () => {
+    const home = makeTempDir('vela-v3-agy-home-')
+    const agentDir = join(home, '.vela')
+    const repo = initGitRepo('v3-agy-startup')
+
+    const agyReady =
+      'Antigravity v1.6.5\n──────────\n> \n──────────\n? for shortcuts'
+    const claudeReady = 'Claude Code\n──────────\n❯ \n──────────'
+    const agyReadCounts = new Map<string, number>()
+    let dropWorkerWake = false
+
+    const harness = createV3HarnessHost(home, agentDir, {
+      readScreen: async (addr) => {
+        if (harness.terminals.get(addr)?.engine !== 'agy') {
+          return { text: claudeReady }
+        }
+        const count = (agyReadCounts.get(addr) ?? 0) + 1
+        agyReadCounts.set(addr, count)
+        // Simulate agy 1.6.5 cold-boot idle / turn 0->1 BEFORE input box draws.
+        if (count === 2) {
+          harness.updateTerminal(addr, {
+            turn: 1,
+            status: { state: 'idle', app: 'antigravity' },
+          })
+        }
+        return { text: count >= 3 ? agyReady : 'Starting language server...' }
+      },
+      onSend: (_addr, _text, cur) =>
+        dropWorkerWake && cur?.labels[PROJECT_ROLE_LABEL_KEY] === 'thread'
+          ? { turn: cur.turn, started: false, status: 'idle' }
+          : undefined,
+    })
+
+    const runtime = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+      v3Options: { wakeScheduler: { unstartedWakeGraceMs: 120 } },
+    })
+    cleanupCallbacks.push(() => harness.dispose())
+    cleanupCallbacks.push(() => runtime.dispose())
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'Agy Wake Guard',
+      slug: 'agy-wake-guard',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+      engineDefaults: {
+        coordinator: { engine: 'claude' },
+        defaultThread: { engine: 'agy' },
+      },
+    })
+    const main = await runtime.launchMain(proj.slug)
+    const worker = await runtime.launchWorkerThread(proj.slug, {
+      title: 'Cold Boot Agy Worker',
+      engineOverride: { engine: 'agy' },
+    })
+    const workerAddr = worker.terminal.address
+    const workerToken = readProjectSessionToken({
+      env: worker.env,
+      argv: worker.argv,
+      agentDir,
+    })
+    const mainToken = readProjectSessionToken({
+      env: main.env,
+      argv: main.argv,
+      agentDir,
+    })
+    const closeWorkerTurn = async (content: string) => {
+      const res = await callMcp(
+        runtime.getMcpServerUrl()!,
+        workerToken,
+        'tools/call',
+        { name: 'post_message', arguments: { content, last_message: true } },
+      )
+      expect(res.status).toBe(200)
+      expect(res.json.result?.isError).not.toBe(true)
+      harness.updateTerminal(workerAddr, {
+        status: { state: 'idle', app: 'antigravity' },
+      })
+      const mainRes = await callMcp(
+        runtime.getMcpServerUrl()!,
+        mainToken,
+        'tools/call',
+        {
+          name: 'no_reply_needed',
+          arguments: { reason: 'nothing_to_add' },
+        },
+      )
+      expect(mainRes.status).toBe(200)
+    }
+    const hasSent = (terminal: string, needle: string, from = 0) =>
+      harness.sent
+        .slice(from)
+        .some((s) => s.terminal === terminal && s.text.includes(needle))
+
+    // 1. Cold-boot agy waits for input box (>= 3 reads) with 0 premature nudges despite boot idle/turn=1.
+    await runtime.sendThreadMessage(
+      proj.slug,
+      worker.thread.id,
+      'First cold-boot prompt',
+    )
+    await waitUntil(
+      () => hasSent(workerAddr, 'First cold-boot prompt'),
+      'Cold-boot agy prompt delivered after input box appeared',
+    )
+    expect(agyReadCounts.get(workerAddr)).toBeGreaterThanOrEqual(3)
+    expect(hasSent(workerAddr, 'turn_unclosed_nudge')).toBe(false)
+    await closeWorkerTurn('Cold boot worked!')
+
+    // 2. Dropped wake watchdog frees slot.inFlight, escalates to Coordinator, marks waiting_human,
+    //    and drains a queued follow-up message cleanly.
+    dropWorkerWake = true
+    const sentBeforeDrop = harness.sent.length
+    await runtime.sendThreadMessage(
+      proj.slug,
+      worker.thread.id,
+      'Dropped wake prompt',
+    )
+    await waitUntil(
+      () => hasSent(workerAddr, 'Dropped wake prompt', sentBeforeDrop),
+      'Dropped wake sent to worker',
+    )
+    dropWorkerWake = false
+    await runtime.sendThreadMessage(
+      proj.slug,
+      worker.thread.id,
+      'Queued follow-up recovers',
+    )
+    await waitUntil(
+      () =>
+        hasSent(
+          main.terminal.address,
+          'without starting a turn',
+          sentBeforeDrop,
+        ),
+      'Watchdog escalated dropped worker wake to Coordinator',
+    )
+    await waitUntil(
+      () => hasSent(workerAddr, 'Queued follow-up recovers', sentBeforeDrop),
+      'Queued follow-up drained after watchdog freed slot.inFlight',
+    )
+
+    // 3. Standalone dropped wake rolls back turn-state.json to closed:true and marks waiting_human.
+    await closeWorkerTurn('Recovered!')
+    dropWorkerWake = true
+    await runtime.sendThreadMessage(
+      proj.slug,
+      worker.thread.id,
+      'Standalone drop rollback',
+    )
+    const turnStateLoc = projectTurnStateLocation(
+      agentDir,
+      proj.slug,
+      worker.thread.id,
+    )
+    await waitUntil(() => {
+      if (!existsSync(turnStateLoc.filePath)) return false
+      const parsed = JSON.parse(
+        readFileSync(turnStateLoc.filePath, 'utf8'),
+      ) as { closed?: boolean; wakeId?: string | null }
+      return parsed.closed === true && parsed.wakeId === null
+    }, 'Standalone dropped wake rolled back turn-state.json to closed:true')
+    await runtime.reconcileNow()
+    const threadAfterStandaloneDrop = (
+      await runtime.listThreads(proj.slug)
+    ).find((t) => t.id === worker.thread.id)!
+    expect(threadAfterStandaloneDrop.status).toBe('waiting_human')
   })
 })
