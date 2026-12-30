@@ -12,10 +12,14 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { ArtifactSessionHandle } from '../../shared/artifacts.ts'
+import type {
+  ArtifactRegisterInput,
+  ArtifactSessionHandle,
+} from '../../shared/artifacts.ts'
 import type { McpAppHandle } from '../../shared/mcp-apps.ts'
 import { errorMessage } from '../errors.ts'
 import { inspectorTargetKey } from '../inspector/inspector-styles.ts'
+import { readProjectLibraryFile } from '../projects/projects-resources-actions.ts'
 import { vela } from '../vela.ts'
 import {
   artifactHasSourceCode,
@@ -24,6 +28,11 @@ import {
 } from './artifact-types.ts'
 import { buildMcpAppRequestKey } from './mcp-app-stage.tsx'
 import { buildOpenArtifactRequestKey } from './open-artifact-stage.tsx'
+import {
+  buildProjectLibraryRegisterInput,
+  loadProjectLibraryArtifactContent,
+  type ProjectLibraryFileReader,
+} from './project-library-loader.ts'
 
 /** Observes an element's live client dimensions for clamping anchored popovers/notes. */
 export function useElementSize(
@@ -67,6 +76,13 @@ function isSandboxFramedKind(kind: SessionArtifactItem['kind']): boolean {
   )
 }
 
+function resolveArtifactsBridge() {
+  if (typeof window !== 'undefined' && window.vela?.artifacts) {
+    return window.vela.artifacts
+  }
+  return vela?.artifacts
+}
+
 export type ArtifactPanelLoadError =
   | { key: 'artifacts.error.previewServiceUnavailable' }
   | { text: string }
@@ -77,8 +93,15 @@ export function useArtifactStageData(options: {
   active: SessionArtifactItem | null
   mode: 'preview' | 'code'
   reloadNonce: number
+  readLibraryFile?: ProjectLibraryFileReader
 }) {
-  const { scope, active, mode, reloadNonce } = options
+  const {
+    scope,
+    active,
+    mode,
+    reloadNonce,
+    readLibraryFile = readProjectLibraryFile,
+  } = options
   const [registered, setRegistered] = useState<{
     id: string
     handle: ArtifactSessionHandle
@@ -92,16 +115,40 @@ export function useArtifactStageData(options: {
 
   const activeRef = useRef<SessionArtifactItem | null>(active)
   activeRef.current = active
+  const readLibraryFileRef = useRef<ProjectLibraryFileReader>(readLibraryFile)
+  readLibraryFileRef.current = readLibraryFile
 
   const handle =
     active && registered?.id === active.id ? registered.handle : null
   const handleRef = useRef<ArtifactSessionHandle | null>(null)
   handleRef.current = handle
+  const activeTokenRef = useRef<string | null>(null)
+  const opIdRef = useRef(0)
+  const lastReloadedRef = useRef<{ key: string | null; reload: number }>({
+    key: null,
+    reload: 0,
+  })
 
   const resetForActiveChange = useCallback(() => {
     setLoadError(null)
     setWorkspaceText(null)
   }, [])
+
+  const workspaceTextKey = useMemo(() => {
+    if (!active || !artifactHasSourceCode(active.kind)) return null
+    if (active.source.kind === 'workspace') {
+      return `${active.id}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}`
+    }
+    if (active.source.kind === 'project-library') {
+      return `${active.id}\0proj-lib\0${active.source.projectKey}\0${active.source.path}\0${active.source.linkedFolderId ?? ''}`
+    }
+    return null
+  }, [active])
+
+  const workspaceTextKeyRef = useRef<string | null>(workspaceTextKey)
+  workspaceTextKeyRef.current = workspaceTextKey
+  const reloadNonceRef = useRef(reloadNonce)
+  reloadNonceRef.current = reloadNonce
 
   const registrationKey = useMemo(() => {
     if (!active || !isSandboxFramedKind(active.kind)) return null
@@ -113,64 +160,200 @@ export function useArtifactStageData(options: {
     if (active.source.kind === 'workspace') {
       return `${scope}\0${active.id}\0ws\0${active.title}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}\0${active.source.mime ?? ''}`
     }
+    if (active.source.kind === 'project-library') {
+      return `${scope}\0${active.id}\0proj-lib\0${active.title}\0${active.source.projectKey}\0${active.source.path}\0${active.source.linkedFolderId ?? ''}\0${active.source.mime ?? ''}`
+    }
     return null
   }, [scope, active])
 
+  const commitRegisteredHandle = useCallback(
+    async (
+      bridge: NonNullable<ReturnType<typeof resolveArtifactsBridge>>,
+      registerInput: ArtifactRegisterInput,
+      activeId: string,
+      isStale: () => boolean,
+    ) => {
+      const created = await bridge.register(registerInput)
+      if (isStale()) {
+        if (typeof bridge.revoke === 'function') {
+          void bridge.revoke(created.token).catch(() => {})
+        }
+        return
+      }
+      const prevToken = activeTokenRef.current
+      activeTokenRef.current = created.token
+      setRegistered({ id: activeId, handle: created })
+      if (
+        prevToken &&
+        prevToken !== created.token &&
+        typeof bridge.revoke === 'function'
+      ) {
+        void bridge.revoke(prevToken).catch(() => {})
+      }
+    },
+    [],
+  )
+
   // Register active artifact with the main-process sandbox protocol when applicable.
-  // Keyed on immutable fields so unrelated chat streaming updates never reload the iframe.
+  // Serialized with the reload effect via `opIdRef` so any newer op invalidates
+  // older in-flight promises and revokes stale tokens before mutating state.
   useEffect(() => {
+    lastReloadedRef.current = {
+      key: registrationKey,
+      reload: reloadNonceRef.current,
+    }
+    const opId = ++opIdRef.current
     const current = activeRef.current
     if (!registrationKey || !current) {
       setRegistered(null)
       setLoadError(null)
       return
     }
-    const bridge = vela?.artifacts
+    const bridge = resolveArtifactsBridge()
     if (typeof bridge?.register !== 'function') {
       setRegistered(null)
       setLoadError({ key: 'artifacts.error.previewServiceUnavailable' })
       return
     }
-    const registerInput = buildArtifactRegisterInput(scope, current)
-    if (!registerInput) {
-      setRegistered(null)
-      return
-    }
 
     let cancelled = false
-    let registeredToken: string | null = null
+    const isStale = () => cancelled || opIdRef.current !== opId
     const activeId = current.id
     setLoadError(null)
 
-    void bridge.register(registerInput).then(
-      (created) => {
-        if (cancelled) {
-          void bridge.revoke(created.token).catch(() => {})
-          return
+    const run = async () => {
+      let registerInput: ArtifactRegisterInput | null
+      if (current.source.kind === 'project-library') {
+        const loaded = await loadProjectLibraryArtifactContent(
+          current.source,
+          current.kind,
+          readLibraryFileRef.current,
+        )
+        if (isStale()) return
+        if (
+          loaded.encoding === 'utf8' &&
+          artifactHasSourceCode(current.kind) &&
+          workspaceTextKeyRef.current
+        ) {
+          setWorkspaceText({
+            key: workspaceTextKeyRef.current,
+            reload: reloadNonceRef.current,
+            content: loaded.text,
+          })
         }
-        registeredToken = created.token
-        setRegistered({ id: activeId, handle: created })
-      },
-      (cause) => {
-        if (!cancelled) {
-          setRegistered(null)
-          setLoadError({ text: errorMessage(cause) })
-        }
-      },
-    )
+        registerInput = buildProjectLibraryRegisterInput(scope, current, loaded)
+      } else {
+        registerInput = buildArtifactRegisterInput(scope, current)
+      }
+      if (!registerInput) {
+        if (!isStale()) setRegistered(null)
+        return
+      }
+      await commitRegisteredHandle(bridge, registerInput, activeId, isStale)
+    }
+
+    void run().catch((cause) => {
+      if (!isStale()) {
+        setRegistered(null)
+        setLoadError({ text: errorMessage(cause) })
+      }
+    })
 
     return () => {
       cancelled = true
-      if (registeredToken && typeof bridge.revoke === 'function') {
-        void bridge.revoke(registeredToken).catch(() => {})
+      opIdRef.current += 1
+      const tokenToRevoke = activeTokenRef.current
+      activeTokenRef.current = null
+      if (tokenToRevoke && typeof bridge.revoke === 'function') {
+        void bridge.revoke(tokenToRevoke).catch(() => {})
       }
     }
-  }, [scope, registrationKey])
+  }, [scope, registrationKey, commitRegisteredHandle])
 
-  const workspaceTextKey =
-    active?.source.kind === 'workspace' && artifactHasSourceCode(active.kind)
-      ? `${active.id}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}`
-      : null
+  // On manual reload (`reloadNonce > 0`) for the active `(scope, registrationKey)`,
+  // refresh Project Library artifacts: update inline text in place ONLY when the
+  // existing handle belongs to this scope and matches `activeTokenRef`, or register
+  // fresh when retrying a failed load or reloading binary media/PDFs.
+  useEffect(() => {
+    if (
+      reloadNonce <= 0 ||
+      !registrationKey ||
+      (lastReloadedRef.current.key === registrationKey &&
+        lastReloadedRef.current.reload === reloadNonce)
+    ) {
+      return
+    }
+    lastReloadedRef.current = { key: registrationKey, reload: reloadNonce }
+    const current = activeRef.current
+    if (
+      current?.source.kind !== 'project-library' ||
+      !isSandboxFramedKind(current.kind)
+    ) {
+      return
+    }
+    const bridge = resolveArtifactsBridge()
+    if (typeof bridge?.register !== 'function') return
+
+    const opId = ++opIdRef.current
+    let cancelled = false
+    const isStale = () => cancelled || opIdRef.current !== opId
+    const activeId = current.id
+    const existing = handleRef.current
+    setLoadError(null)
+
+    void loadProjectLibraryArtifactContent(
+      current.source,
+      current.kind,
+      readLibraryFileRef.current,
+    )
+      .then(async (loaded) => {
+        if (isStale()) return
+        if (
+          loaded.encoding === 'utf8' &&
+          artifactHasSourceCode(current.kind) &&
+          workspaceTextKeyRef.current
+        ) {
+          setWorkspaceText({
+            key: workspaceTextKeyRef.current,
+            reload: reloadNonce,
+            content: loaded.text,
+          })
+        }
+        if (
+          existing &&
+          existing.scope === scope &&
+          activeTokenRef.current === existing.token &&
+          loaded.encoding === 'utf8' &&
+          artifactHasSourceCode(current.kind) &&
+          typeof bridge.update === 'function'
+        ) {
+          const updated = await bridge.update({
+            token: existing.token,
+            content: loaded.text,
+          })
+          if (!isStale() && activeTokenRef.current === existing.token) {
+            setRegistered({ id: activeId, handle: updated })
+          }
+          return
+        }
+        const registerInput = buildProjectLibraryRegisterInput(
+          scope,
+          current,
+          loaded,
+        )
+        if (!registerInput) return
+        await commitRegisteredHandle(bridge, registerInput, activeId, isStale)
+      })
+      .catch((cause) => {
+        if (!isStale()) setLoadError({ text: errorMessage(cause) })
+      })
+
+    return () => {
+      cancelled = true
+      opIdRef.current += 1
+    }
+  }, [scope, registrationKey, reloadNonce, commitRegisteredHandle])
+
   const workspaceSource =
     workspaceText && workspaceText.key === workspaceTextKey
       ? workspaceText.content
@@ -180,25 +363,59 @@ export function useArtifactStageData(options: {
     workspaceText.key === workspaceTextKey &&
     workspaceText.reload === reloadNonce
 
-  // Lazily load text source for workspace-backed artifacts when needed (Code view, Markdown, or Mermaid).
+  // Lazily load text source for workspace and unframed Project Library artifacts
+  // (Markdown, Mermaid). Framed UTF-8 Library artifacts (HTML/JSX/SVG) already
+  // populate `workspaceText` in the registration/reload effects above.
   useEffect(() => {
     const current = activeRef.current
-    if (!workspaceTextKey || current?.source.kind !== 'workspace') return
+    if (!workspaceTextKey || !current) return
     const needsText =
       mode === 'code' ||
       current.kind === 'markdown' ||
       current.kind === 'mermaid'
     if (!needsText || workspaceTextFresh) return
-    let cancelled = false
-    void vela.workspaceInspector
-      .readFile(current.source.target, current.source.path)
-      .then(
-        (preview) => {
-          if (!cancelled && !preview.binary) {
+    if (current.source.kind === 'workspace') {
+      let cancelled = false
+      void vela.workspaceInspector
+        .readFile(current.source.target, current.source.path)
+        .then(
+          (preview) => {
+            if (!cancelled && !preview.binary) {
+              setWorkspaceText({
+                key: workspaceTextKey,
+                reload: reloadNonce,
+                content: preview.content,
+              })
+            }
+          },
+          (cause) => {
+            if (!cancelled) setLoadError({ text: errorMessage(cause) })
+          },
+        )
+      return () => {
+        cancelled = true
+      }
+    }
+    if (current.source.kind === 'project-library') {
+      if (isSandboxFramedKind(current.kind)) return
+      const libSource = current.source
+      let cancelled = false
+      void loadProjectLibraryArtifactContent(
+        libSource,
+        current.kind,
+        readLibraryFileRef.current,
+      ).then(
+        (loaded) => {
+          if (cancelled) return
+          if (loaded.encoding === 'utf8') {
             setWorkspaceText({
               key: workspaceTextKey,
               reload: reloadNonce,
-              content: preview.content,
+              content: loaded.text,
+            })
+          } else {
+            setLoadError({
+              text: `Cannot display binary Project Library file "${libSource.path}" as ${current.kind}.`,
             })
           }
         },
@@ -206,29 +423,49 @@ export function useArtifactStageData(options: {
           if (!cancelled) setLoadError({ text: errorMessage(cause) })
         },
       )
-    return () => {
-      cancelled = true
+      return () => {
+        cancelled = true
+      }
     }
   }, [workspaceTextKey, mode, reloadNonce, workspaceTextFresh])
 
   const resolveSourceText = useCallback(async (): Promise<string> => {
     if (!active) return ''
     if (active.source.kind === 'inline') return active.source.content
-    if (active.source.kind !== 'workspace') return ''
-    if (workspaceTextFresh && workspaceSource !== null) return workspaceSource
-    const preview = await vela.workspaceInspector.readFile(
-      active.source.target,
-      active.source.path,
-    )
-    if (preview.binary) return ''
-    if (workspaceTextKey) {
-      setWorkspaceText({
-        key: workspaceTextKey,
-        reload: reloadNonce,
-        content: preview.content,
-      })
+    if (active.source.kind === 'workspace') {
+      if (workspaceTextFresh && workspaceSource !== null) return workspaceSource
+      const preview = await vela.workspaceInspector.readFile(
+        active.source.target,
+        active.source.path,
+      )
+      if (preview.binary) return ''
+      if (workspaceTextKey) {
+        setWorkspaceText({
+          key: workspaceTextKey,
+          reload: reloadNonce,
+          content: preview.content,
+        })
+      }
+      return preview.content
     }
-    return preview.content
+    if (active.source.kind === 'project-library') {
+      if (workspaceTextFresh && workspaceSource !== null) return workspaceSource
+      const loaded = await loadProjectLibraryArtifactContent(
+        active.source,
+        active.kind,
+        readLibraryFileRef.current,
+      )
+      if (loaded.encoding !== 'utf8') return ''
+      if (workspaceTextKey) {
+        setWorkspaceText({
+          key: workspaceTextKey,
+          reload: reloadNonce,
+          content: loaded.text,
+        })
+      }
+      return loaded.text
+    }
+    return ''
   }, [
     active,
     reloadNonce,

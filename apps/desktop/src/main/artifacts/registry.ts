@@ -20,6 +20,7 @@ import {
   isAllowedArtifactMime,
   isValidArtifactToken,
   type McpUiCsp,
+  resolveInlineBinaryArtifactKind,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { validateRelativePath } from '../workspace-inspector/resolve.ts'
@@ -27,6 +28,8 @@ import { validateRelativePath } from '../workspace-inspector/resolve.ts'
 export const DEFAULT_MAX_ARTIFACT_TOKENS = 64
 const DEFAULT_MAX_TOTAL_INLINE_BYTES = 64 * 1024 * 1024
 const MCP_APP_MAX_HTML_BYTES = 4 * 1024 * 1024
+const MAX_INLINE_BINARY_BASE64_CHARS =
+  Math.ceil((ARTIFACT_MAX_BYTES * 4) / 3) + 4
 
 type InlineArtifactAsset = {
   bytes: Uint8Array
@@ -46,7 +49,7 @@ type InlineArtifactEntry = {
   allowedFrameOrigin?: string
   /** Main-process-only flag suppressing Vela bridge script injection on internal wrapper shells. */
   skipBridgeInjection?: boolean
-  source: Extract<ArtifactSource, { kind: 'inline' }>
+  source: Extract<ArtifactSource, { kind: 'inline' | 'inline-binary' }>
   bytes: Uint8Array
   assets: Map<string, InlineArtifactAsset>
   totalBytes: number
@@ -148,6 +151,42 @@ function isInlineRegisterInput(
   input: ArtifactRegisterInput,
 ): input is Extract<ArtifactRegisterInput, { content: string }> {
   return input.source.kind === 'inline'
+}
+
+function isInlineBinaryRegisterInput(
+  input: ArtifactRegisterInput,
+): input is Extract<ArtifactRegisterInput, { dataBase64: string }> {
+  return input.source.kind === 'inline-binary'
+}
+
+function decodeInlineBinaryBase64(dataBase64: string): Uint8Array {
+  if (typeof dataBase64 !== 'string') {
+    throw new TypeError('inline-binary artifact dataBase64 must be a string')
+  }
+  if (dataBase64.length === 0) {
+    throw new RangeError('inline-binary artifact dataBase64 must not be empty')
+  }
+  if (dataBase64.length > MAX_INLINE_BINARY_BASE64_CHARS) {
+    throw new RangeError(
+      `inline-binary artifact dataBase64 exceeds ${ARTIFACT_MAX_BYTES}-byte limit`,
+    )
+  }
+  if (
+    dataBase64.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)
+  ) {
+    throw new TypeError('inline-binary artifact dataBase64 is invalid')
+  }
+  const buf = Buffer.from(dataBase64, 'base64')
+  if (buf.byteLength === 0) {
+    throw new RangeError('inline-binary artifact dataBase64 must not be empty')
+  }
+  if (buf.byteLength > ARTIFACT_MAX_BYTES) {
+    throw new RangeError(
+      `inline-binary artifact of ${buf.byteLength} bytes exceeds ${ARTIFACT_MAX_BYTES}-byte limit`,
+    )
+  }
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
 }
 
 function generateDefaultToken(): string {
@@ -357,6 +396,44 @@ export function createArtifactRegistry(
         }
         entries.set(token, entry)
         totalInlineBytes += entryTotalBytes
+        return toHandle(entry)
+      }
+
+      if (isInlineBinaryRegisterInput(input)) {
+        const entryPath = validateRelativePath(
+          input.source.entryPath,
+          'source.entryPath',
+        )
+        const mime = input.source.mime.trim().toLowerCase()
+        if (!isAllowedArtifactMime(mime)) {
+          throw new TypeError(`Unsupported artifact MIME type: ${mime}`)
+        }
+        const kind = resolveInlineBinaryArtifactKind(entryPath, mime)
+        const bytes = decodeInlineBinaryBase64(input.dataBase64)
+        if (bytes.byteLength > maxTotalInlineBytes) {
+          throw new RangeError(
+            `Artifact payload (${bytes.byteLength} bytes) exceeds registry inline budget`,
+          )
+        }
+        evictForNewEntry(bytes.byteLength)
+        const entry: InlineArtifactEntry = {
+          mode: 'inline',
+          token,
+          scope: input.scope,
+          title: input.title?.trim() || path.posix.basename(entryPath),
+          kind,
+          entryPath,
+          mime,
+          allowNetwork,
+          source: { ...input.source, entryPath, mime },
+          bytes,
+          assets: new Map(),
+          totalBytes: bytes.byteLength,
+          createdAt: ts,
+          updatedAt: ts,
+        }
+        entries.set(token, entry)
+        totalInlineBytes += bytes.byteLength
         return toHandle(entry)
       }
 
@@ -584,9 +661,9 @@ export function createArtifactRegistry(
       if (!existing) {
         throw new Error(`Unknown artifact token: ${input.token}`)
       }
-      if (existing.mode !== 'inline') {
+      if (existing.mode !== 'inline' || existing.source.kind !== 'inline') {
         throw new Error(
-          'Only inline artifacts can be updated in place; workspace files are read live',
+          'Only inline text artifacts can be updated in place; workspace and binary artifacts are immutable',
         )
       }
       if (isInternalPopoutHostEntry(existing)) {

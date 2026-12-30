@@ -65,7 +65,9 @@ import {
   type PrevTerminalStateEntry,
   ProjectRoutineWakeCoordinator,
   prepareProjectHumanAttachments,
+  projectHostProjectMessage,
   startPersistedProjectMcpServer,
+  wrapProjectMessageEmitter,
 } from './v3-harness-extensions.ts'
 import {
   appendAndEmitHumanProjectMessage,
@@ -140,7 +142,8 @@ export class ProjectV3Harness {
   private mcpPorts: ProjectMcpRuntimePorts | null = null
 
   constructor(deps: ProjectV3HarnessDeps) {
-    this.deps = deps
+    const emit = wrapProjectMessageEmitter(deps.emit)
+    this.deps = { ...deps, emit }
     const v3 = deps.v3Options
 
     this.channelStore = new ProjectChannelStore({
@@ -645,30 +648,10 @@ export class ProjectV3Harness {
     return {
       projectSlug: slug,
       target,
-      messages: res.messages,
+      messages: res.messages.map(projectHostProjectMessage),
       hasMore: res.hasMore,
       ...(turnStatus ? { turnStatus } : {}),
     }
-  }
-
-  private appendAndEmitHumanMessage(
-    slug: string,
-    target: 'channel' | string,
-    content: string,
-    opts?: {
-      quoteMessageId?: string
-      attachedOutputs?: ProjectAttachedOutput[]
-    },
-  ): Promise<{ project: ProjectRecord; message: ProjectMessage }> {
-    return appendAndEmitHumanProjectMessage({
-      store: this.deps.store,
-      channelStore: this.channelStore,
-      emit: this.deps.emit,
-      slug,
-      target,
-      content,
-      opts,
-    })
   }
 
   private async sendHumanMessage(
@@ -687,15 +670,18 @@ export class ProjectV3Harness {
       attachedOutputs: opts?.attachedOutputs,
       attachments: opts?.attachments,
     })
-    const { project, message } = await this.appendAndEmitHumanMessage(
+    const { project, message } = await appendAndEmitHumanProjectMessage({
+      store: this.deps.store,
+      channelStore: this.channelStore,
+      emit: this.deps.emit,
       slug,
       target,
       content,
-      {
+      opts: {
         quoteMessageId: opts?.quoteMessageId,
         attachedOutputs: staged.attachedOutputs,
       },
-    )
+    })
     if (target !== 'channel') {
       this.presence.setUserActiveThread(project.slug, target)
     }

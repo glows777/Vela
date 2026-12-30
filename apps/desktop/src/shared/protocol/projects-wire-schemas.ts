@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod'
+import { CanonicalDisplaySegmentSchema } from './canonical-models.ts'
 
 export const ProjectRoleSchema = z
   .enum(['main', 'thread'])
@@ -180,6 +181,7 @@ export const ProjectMessageSchema = z
     quotedMessage: ProjectQuotedMessageSnapshotSchema.optional(),
     attachedOutputs: z.array(ProjectAttachedOutputSchema).optional(),
     notify: z.boolean().optional(),
+    displaySegments: z.array(CanonicalDisplaySegmentSchema).optional(),
   })
   .meta({ id: 'ProjectMessage' })
 

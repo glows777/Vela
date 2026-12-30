@@ -10,13 +10,15 @@ import type { DesktopBridge } from '../../shared/bridge.ts'
 import { projectMarkdownDisplaySegments } from '../../shared/display-projection/projector.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
-import type {
-  LibraryFileCategory,
-  LibraryNode,
-  ProjectAttachedOutput,
-  ProjectMessage,
-  ProjectThreadRef,
+import {
+  type LibraryFileCategory,
+  type LibraryNode,
+  normalizeSafeLibraryRelativePath,
+  type ProjectAttachedOutput,
+  type ProjectMessage,
+  type ProjectThreadRef,
 } from '../../shared/projects.ts'
+import { canRenderDisplaySegments } from '../components/display-segments-view.tsx'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import {
@@ -69,36 +71,6 @@ function inferFileCategory(name: string): LibraryFileCategory {
 }
 
 const SAFE_GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
-
-/**
- * Accepts ONLY safe relative Library paths (with optional leading `./` or
- * `library/` prefix), rejecting absolute paths, home-relative paths (`~`),
- * Windows drive letters, URLs (`://`), backslashes, NUL bytes, `.`, `..`, and
- * empty segments (`//`).
- */
-function normalizeSafeLibraryRelativePath(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (
-    !trimmed ||
-    trimmed.includes('\0') ||
-    trimmed.includes('\\') ||
-    trimmed.includes('://') ||
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('~') ||
-    /^[A-Za-z]:/.test(trimmed)
-  ) {
-    return null
-  }
-  let rel = trimmed
-  if (rel.startsWith('./')) rel = rel.slice(2)
-  if (rel.startsWith('library/')) rel = rel.slice('library/'.length)
-  if (!rel || rel.startsWith('/')) return null
-  const segments = rel.split('/')
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..') return null
-  }
-  return segments.join('/')
-}
 
 /** Builds a synthetic finished `HerdrTerminal` shell for offline/cleaned or inactive thread rendering. */
 export function buildFallbackThreadTerminal(
@@ -219,11 +191,19 @@ export function formatSubscriptionUrlLabel(url: string): string {
 }
 
 export function projectMessageDisplaySegments(
-  message: Pick<ProjectMessage, 'id' | 'content'>,
+  message: Pick<ProjectMessage, 'id' | 'content' | 'displaySegments'>,
 ): readonly CanonicalDisplaySegment[] {
+  if (
+    message.displaySegments !== undefined &&
+    (message.displaySegments.length === 0 ||
+      canRenderDisplaySegments(message.displaySegments))
+  ) {
+    return message.displaySegments
+  }
   return projectMarkdownDisplaySegments(message.content, {
     baseId: `proj-msg:${message.id}`,
     streaming: false,
+    maxInlineSourceBytes: Number.MAX_SAFE_INTEGER,
   }).displaySegments
 }
 

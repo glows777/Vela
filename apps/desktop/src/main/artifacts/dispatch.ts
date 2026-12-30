@@ -16,6 +16,7 @@ import {
   getArtifactMimeType,
   isAllowedArtifactMime,
   isTextReadableArtifactMime,
+  resolveInlineBinaryArtifactKind,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
@@ -257,6 +258,27 @@ function assertRegisterInput(value: unknown): ArtifactRegisterInput {
       content,
       ...(mime !== undefined ? { mime } : {}),
       ...(assets !== undefined ? { assets } : {}),
+    }
+  }
+
+  if (value.source.kind === 'inline-binary') {
+    const id = assertIdentifier(value.source.id, 'source.id')
+    const entryPath = validateRelativePath(
+      value.source.entryPath,
+      'source.entryPath',
+    )
+    const mime = assertOptionalMime(value.source.mime)
+    if (!mime) {
+      throw new TypeError('inline-binary artifact requires a valid mime')
+    }
+    resolveInlineBinaryArtifactKind(entryPath, mime)
+    decodeStrictBase64(value.dataBase64, 'dataBase64')
+    return {
+      scope,
+      ...(title !== undefined ? { title } : {}),
+      ...(allowNetwork !== undefined ? { allowNetwork } : {}),
+      source: { kind: 'inline-binary', id, entryPath, mime },
+      dataBase64: value.dataBase64 as string,
     }
   }
 

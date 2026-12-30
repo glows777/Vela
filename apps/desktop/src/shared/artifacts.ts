@@ -47,6 +47,12 @@ export type ArtifactSource =
       language: ArtifactInlineLanguage
     }
   | {
+      kind: 'inline-binary'
+      id: string
+      entryPath: string
+      mime: string
+    }
+  | {
       kind: 'workspace'
       target: WorkspaceInspectorTarget
       path: string
@@ -121,6 +127,13 @@ export type ArtifactRegisterInput =
       content: string
       mime?: string
       assets?: Record<string, string>
+      allowNetwork?: boolean
+    }
+  | {
+      scope: string
+      title?: string
+      source: Extract<ArtifactSource, { kind: 'inline-binary' }>
+      dataBase64: string
       allowNetwork?: boolean
     }
   | {
@@ -480,6 +493,46 @@ export function isAllowedArtifactMime(mime: string): boolean {
     .toLowerCase()
     .replace(/\s*;\s*/g, '; ')
   return SAFE_ARTIFACT_MIME_SET.has(normalized)
+}
+
+const INLINE_BINARY_ARTIFACT_MIMES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/x-icon',
+  'image/bmp',
+  'application/pdf',
+])
+
+/** True when a MIME string is an exact, parameter-free binary previewable MIME allowed for `inline-binary` registration. */
+export function isAllowedInlineBinaryArtifactMime(mime: string): boolean {
+  return INLINE_BINARY_ARTIFACT_MIMES.has(mime.trim().toLowerCase())
+}
+
+/** Validates an `inline-binary` entry path against its exact MIME type and allowed extension, returning `'image' | 'pdf'`. */
+export function resolveInlineBinaryArtifactKind(
+  entryPath: string,
+  mime: string,
+): 'image' | 'pdf' {
+  if (entryPath.includes('?') || entryPath.includes('#')) {
+    throw new TypeError(
+      `inline-binary entryPath "${entryPath}" must not contain query or fragment characters`,
+    )
+  }
+  const normalized = mime.trim().toLowerCase()
+  if (!INLINE_BINARY_ARTIFACT_MIMES.has(normalized)) {
+    throw new TypeError(`Unsupported inline-binary artifact MIME type: ${mime}`)
+  }
+  const ext = extractExtension(entryPath)
+  const allowedExts = ARTIFACT_MIME_ALLOWED_SAVE_EXTS[normalized]
+  if (!ext || !allowedExts?.includes(ext)) {
+    throw new TypeError(
+      `inline-binary entryPath "${entryPath}" does not match MIME type ${normalized}`,
+    )
+  }
+  return normalized === 'application/pdf' ? 'pdf' : 'image'
 }
 
 const TEXT_READABLE_ARTIFACT_MIMES: ReadonlySet<string> = new Set([

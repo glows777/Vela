@@ -171,6 +171,106 @@ function languageToKind(language: ArtifactInlineLanguage): ArtifactKind {
   return language
 }
 
+export type RawSessionArtifactItem = Omit<
+  SessionArtifactItem,
+  'version' | 'versionCount'
+>
+
+/**
+ * Extracts substantial inline fenced artifacts (`html`, `svg`, `jsx`, `tsx`, `mermaid`)
+ * from one or more Markdown strings belonging to a single assistant/project message.
+ */
+export function collectInlineFencedArtifacts(
+  texts: readonly string[],
+  meta: {
+    messageId: string
+    createdAt?: string
+    startBlockOrdinal?: number
+  },
+): { items: RawSessionArtifactItem[]; nextBlockOrdinal: number } {
+  const items: RawSessionArtifactItem[] = []
+  let blockOrdinal = meta.startBlockOrdinal ?? 0
+  for (const text of texts) {
+    for (const fence of extractMarkdownCodeFences(text)) {
+      const lang = normalizeInlineArtifactLanguage(fence.language)
+      if (!lang) continue
+      if (!isSubstantialInlineArtifact(lang, fence.content)) continue
+      const kind = languageToKind(lang)
+      const title = deriveInlineArtifactTitle(lang, fence.content)
+      const slug = normalizeTitleSlug(title) || kind
+      const currentOrdinal = blockOrdinal++
+      items.push({
+        id: `inline:${meta.messageId}:${currentOrdinal}`,
+        groupKey: `inline:${kind}:${slug}`,
+        title,
+        kind,
+        kindLabel: artifactKindHumanLabel(kind),
+        codeLanguage: lang,
+        messageId: meta.messageId,
+        inlineBlockCard: lang !== 'mermaid',
+        createdAt: meta.createdAt,
+        source: {
+          kind: 'inline',
+          messageId: meta.messageId,
+          blockIndex: currentOrdinal,
+          language: lang,
+          content: fence.content,
+        },
+      })
+    }
+  }
+  return { items, nextBlockOrdinal: blockOrdinal }
+}
+
+/** Converts resolved Open Artifacts cards into ordered raw `SessionArtifactItem` entries. */
+export function buildOpenArtifactItems(
+  resolved: readonly ResolvedSessionOpenArtifact[],
+  fallbackAnchorMessageId: string,
+): RawSessionArtifactItem[] {
+  if (resolved.length === 0) return []
+  const ordered = [...resolved].sort((a, b) =>
+    a.card.updatedAt.localeCompare(b.card.updatedAt),
+  )
+  return ordered.map(({ card, anchorMessageId }) => ({
+    id: `oa:${card.id}`,
+    groupKey: `oa:${card.id}`,
+    title: card.title?.trim() || 'Interactive Artifact',
+    kind: 'open-artifacts',
+    kindLabel: artifactKindHumanLabel('open-artifacts'),
+    codeLanguage: 'text',
+    messageId: anchorMessageId ?? fallbackAnchorMessageId,
+    inlineBlockCard: false,
+    createdAt: card.updatedAt,
+    source: {
+      kind: 'open-artifacts',
+      url: card.url,
+      artifactId: card.id,
+      oaType: card.type,
+      viewUrl: card.viewUrl,
+    },
+  }))
+}
+
+/** Assigns 1-based revision numbers and totals per `groupKey`. */
+export function assignSessionArtifactRevisions(
+  raw: readonly RawSessionArtifactItem[],
+): SessionArtifactItem[] {
+  const groupTotals = new Map<string, number>()
+  for (const item of raw) {
+    groupTotals.set(item.groupKey, (groupTotals.get(item.groupKey) ?? 0) + 1)
+  }
+  const groupCounters = new Map<string, number>()
+  return raw.map((item) => {
+    const version = (groupCounters.get(item.groupKey) ?? 0) + 1
+    groupCounters.set(item.groupKey, version)
+    return {
+      ...item,
+      version,
+      versionCount: groupTotals.get(item.groupKey) ?? 1,
+    }
+  })
+}
+
 export type DiscoverSessionArtifactsOptions = {
   workspaceTarget?: WorkspaceInspectorTarget
   workspaceCwd?: string
@@ -188,7 +288,7 @@ export function discoverSessionArtifacts(
   messages: readonly Message[],
   options: DiscoverSessionArtifactsOptions = {},
 ): SessionArtifactItem[] {
-  const raw: Array<Omit<SessionArtifactItem, 'version' | 'versionCount'>> = []
+  const raw: RawSessionArtifactItem[] = []
   const resolvedOpenArtifacts = resolveSessionOpenArtifacts(messages, options)
   const excludedOaRoots = collectOpenArtifactsExcludedRoots(
     messages,
@@ -200,37 +300,12 @@ export function discoverSessionArtifacts(
     if (message.role !== 'assistant') continue
 
     // 1. Inline fenced code blocks (substantial HTML/SVG/JSX/TSX + Mermaid diagrams)
-    let blockOrdinal = 0
-    for (const text of messageMarkdownTexts(message)) {
-      const fences = extractMarkdownCodeFences(text)
-      for (const fence of fences) {
-        const lang = normalizeInlineArtifactLanguage(fence.language)
-        if (!lang) continue
-        if (!isSubstantialInlineArtifact(lang, fence.content)) continue
-        const kind = languageToKind(lang)
-        const title = deriveInlineArtifactTitle(lang, fence.content)
-        const slug = normalizeTitleSlug(title) || kind
-        const currentOrdinal = blockOrdinal++
-        raw.push({
-          id: `inline:${message.id}:${currentOrdinal}`,
-          groupKey: `inline:${kind}:${slug}`,
-          title,
-          kind,
-          kindLabel: artifactKindHumanLabel(kind),
-          codeLanguage: lang,
-          messageId: message.id,
-          inlineBlockCard: lang !== 'mermaid',
-          createdAt: message.createdAt,
-          source: {
-            kind: 'inline',
-            messageId: message.id,
-            blockIndex: currentOrdinal,
-            language: lang,
-            content: fence.content,
-          },
-        })
-      }
-    }
+    const inlineResult = collectInlineFencedArtifacts(
+      messageMarkdownTexts(message),
+      { messageId: message.id, createdAt: message.createdAt },
+    )
+    let blockOrdinal = inlineResult.nextBlockOrdinal
+    raw.push(...inlineResult.items)
 
     // 2. Previewable workspace deliverables from tool calls across all 5 engines
     const tools = collectMessageTools(message)
@@ -362,47 +437,12 @@ export function discoverSessionArtifacts(
         break
       }
     }
-    const ordered = [...resolvedOpenArtifacts].sort((a, b) =>
-      a.card.updatedAt.localeCompare(b.card.updatedAt),
+    raw.push(
+      ...buildOpenArtifactItems(resolvedOpenArtifacts, fallbackAnchorMessageId),
     )
-    for (const { card, anchorMessageId } of ordered) {
-      raw.push({
-        id: `oa:${card.id}`,
-        groupKey: `oa:${card.id}`,
-        title: card.title?.trim() || 'Interactive Artifact',
-        kind: 'open-artifacts',
-        kindLabel: artifactKindHumanLabel('open-artifacts'),
-        codeLanguage: 'text',
-        messageId: anchorMessageId ?? fallbackAnchorMessageId,
-        inlineBlockCard: false,
-        createdAt: card.updatedAt,
-        source: {
-          kind: 'open-artifacts',
-          url: card.url,
-          artifactId: card.id,
-          oaType: card.type,
-          viewUrl: card.viewUrl,
-        },
-      })
-    }
   }
 
-  // Assign 1-based version numbers and totals per groupKey.
-  const groupTotals = new Map<string, number>()
-  for (const item of raw) {
-    groupTotals.set(item.groupKey, (groupTotals.get(item.groupKey) ?? 0) + 1)
-  }
-
-  const groupCounters = new Map<string, number>()
-  return raw.map((item) => {
-    const version = (groupCounters.get(item.groupKey) ?? 0) + 1
-    groupCounters.set(item.groupKey, version)
-    return {
-      ...item,
-      version,
-      versionCount: groupTotals.get(item.groupKey) ?? 1,
-    }
-  })
+  return assignSessionArtifactRevisions(raw)
 }
 
 /** Matches a rendered `CodeBlock` to its discovered inline artifact item. */

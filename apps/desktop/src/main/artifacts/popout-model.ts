@@ -7,6 +7,7 @@
 
 import path from 'node:path'
 import {
+  ARTIFACT_MIME_ALLOWED_SAVE_EXTS,
   ARTIFACT_SCHEME,
   type ArtifactSessionHandle,
   isValidArtifactToken,
@@ -261,6 +262,8 @@ export function artifactPopoutSourceKey(handle: ArtifactSessionHandle): string {
   switch (src.kind) {
     case 'inline':
       return `${handle.scope}\0inline\0${src.messageId}\0${src.blockIndex}\0${src.language}`
+    case 'inline-binary':
+      return `${handle.scope}\0bin\0${src.id}\0${src.entryPath}`
     case 'workspace': {
       const targetKey =
         src.target.kind === 'herdr'
@@ -580,12 +583,16 @@ export function safeBrowserExportFilename(
   entryPath: string,
   mime: string,
 ): string {
-  const baseName = path.posix.basename(entryPath || 'artifact')
+  const cleanPath = (entryPath || 'artifact').split(/[?#]/, 1)[0] ?? ''
+  const baseName = path.posix.basename(cleanPath || 'artifact')
   const rawExt = path.posix.extname(baseName).slice(1).toLowerCase()
   const mimeEssence = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
-  const ext = BROWSER_EXPORT_EXTENSIONS.has(rawExt)
-    ? rawExt
-    : (MIME_TO_EXPORT_EXT[mimeEssence] ?? 'txt')
+  const allowedForMime = ARTIFACT_MIME_ALLOWED_SAVE_EXTS[mimeEssence]
+  const ext =
+    BROWSER_EXPORT_EXTENSIONS.has(rawExt) &&
+    (!allowedForMime || allowedForMime.includes(rawExt))
+      ? rawExt
+      : (MIME_TO_EXPORT_EXT[mimeEssence] ?? 'txt')
   const rawStem = baseName
     .slice(0, rawExt ? -(rawExt.length + 1) : baseName.length)
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
