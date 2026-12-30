@@ -1330,6 +1330,7 @@ public extension GeneratedProtocol {
         public var quotedMessage: ProjectQuotedMessageSnapshot?
         public var attachedOutputs: [ProjectAttachedOutput]?
         public var notify: Bool?
+        public var displaySegments: [CanonicalDisplaySegment]?
 
         public init(
             id: String,
@@ -1341,7 +1342,8 @@ public extension GeneratedProtocol {
             quotedMessageId: String? = nil,
             quotedMessage: ProjectQuotedMessageSnapshot? = nil,
             attachedOutputs: [ProjectAttachedOutput]? = nil,
-            notify: Bool? = nil
+            notify: Bool? = nil,
+            displaySegments: [CanonicalDisplaySegment]? = nil
         ) {
             self.id = id
             self.projectSlug = projectSlug
@@ -1353,6 +1355,7 @@ public extension GeneratedProtocol {
             self.quotedMessage = quotedMessage
             self.attachedOutputs = attachedOutputs
             self.notify = notify
+            self.displaySegments = displaySegments
         }
     }
 

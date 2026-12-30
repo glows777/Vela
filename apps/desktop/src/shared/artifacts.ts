@@ -47,6 +47,12 @@ export type ArtifactSource =
       language: ArtifactInlineLanguage
     }
   | {
+      kind: 'inline-binary'
+      id: string
+      entryPath: string
+      mime: string
+    }
+  | {
       kind: 'workspace'
       target: WorkspaceInspectorTarget
       path: string
@@ -121,6 +127,13 @@ export type ArtifactRegisterInput =
       content: string
       mime?: string
       assets?: Record<string, string>
+      allowNetwork?: boolean
+    }
+  | {
+      scope: string
+      title?: string
+      source: Extract<ArtifactSource, { kind: 'inline-binary' }>
+      dataBase64: string
       allowNetwork?: boolean
     }
   | {
@@ -480,6 +493,42 @@ export function isAllowedArtifactMime(mime: string): boolean {
     .toLowerCase()
     .replace(/\s*;\s*/g, '; ')
   return SAFE_ARTIFACT_MIME_SET.has(normalized)
+}
+
+const INLINE_BINARY_ARTIFACT_MIMES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/x-icon',
+  'image/bmp',
+  'application/pdf',
+])
+
+/** True when a MIME type is a non-scripted binary previewable artifact allowed for `inline-binary` registration. */
+export function isAllowedInlineBinaryArtifactMime(mime: string): boolean {
+  const essence = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
+  return INLINE_BINARY_ARTIFACT_MIMES.has(essence)
+}
+
+/** Validates an `inline-binary` entry path against its MIME type and returns `'image' | 'pdf'`. */
+export function resolveInlineBinaryArtifactKind(
+  entryPath: string,
+  mime: string,
+): 'image' | 'pdf' {
+  const essence = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
+  if (!INLINE_BINARY_ARTIFACT_MIMES.has(essence)) {
+    throw new TypeError(`Unsupported inline-binary artifact MIME type: ${mime}`)
+  }
+  const expectedKind: 'image' | 'pdf' =
+    essence === 'application/pdf' ? 'pdf' : 'image'
+  if (detectPreviewableKind(entryPath) !== expectedKind) {
+    throw new TypeError(
+      `inline-binary entryPath "${entryPath}" does not match MIME type ${essence}`,
+    )
+  }
+  return expectedKind
 }
 
 const TEXT_READABLE_ARTIFACT_MIMES: ReadonlySet<string> = new Set([

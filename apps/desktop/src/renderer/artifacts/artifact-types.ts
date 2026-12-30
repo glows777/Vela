@@ -18,7 +18,7 @@ import { suggestedExportStem } from './media-export.ts'
 
 export type ArtifactViewportMode = 'fill' | 'tablet' | 'mobile'
 
-type SessionArtifactSource =
+export type SessionArtifactSource =
   | {
       kind: 'inline'
       messageId: string
@@ -35,6 +35,15 @@ type SessionArtifactSource =
       mime: string
       messageId?: string
       toolCallId?: string
+    }
+  | {
+      kind: 'project-library'
+      projectKey: string
+      path: string
+      mime?: string
+      linkedFolderId?: string
+      messageId?: string
+      sourceThreadId?: string
     }
   | {
       kind: 'open-artifacts'
@@ -193,7 +202,12 @@ export function artifactHasSourceCode(kind: ArtifactKind): boolean {
 export function artifactFeedbackPath(
   item: SessionArtifactItem,
 ): string | undefined {
-  if (item.source.kind === 'workspace') return item.source.path
+  if (
+    item.source.kind === 'workspace' ||
+    item.source.kind === 'project-library'
+  ) {
+    return item.source.path
+  }
   if (item.source.kind === 'inline') return item.source.displayPath
   return undefined
 }
@@ -282,7 +296,10 @@ export function suggestedArtifactSaveName(item: SessionArtifactItem): string {
   if (item.kind === 'mermaid') {
     return `${suggestedExportStem(item.title, 'diagram')}.mmd`
   }
-  if (item.source.kind === 'workspace') {
+  if (
+    item.source.kind === 'workspace' ||
+    item.source.kind === 'project-library'
+  ) {
     const normalized = item.source.path.replaceAll('\\', '/')
     const base = normalized.slice(normalized.lastIndexOf('/') + 1)
     if (base) return base

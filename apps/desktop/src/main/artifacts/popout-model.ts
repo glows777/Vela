@@ -261,6 +261,8 @@ export function artifactPopoutSourceKey(handle: ArtifactSessionHandle): string {
   switch (src.kind) {
     case 'inline':
       return `${handle.scope}\0inline\0${src.messageId}\0${src.blockIndex}\0${src.language}`
+    case 'inline-binary':
+      return `${handle.scope}\0bin\0${src.id}\0${src.entryPath}`
     case 'workspace': {
       const targetKey =
         src.target.kind === 'herdr'

@@ -15,10 +15,12 @@ import {
   buildArtifactCsp,
   injectArtifactBridge,
 } from '../src/main/artifacts/csp.ts'
+import { dispatchArtifactsRequest } from '../src/main/artifacts/dispatch.ts'
 import {
   createArtifactRequestHandler,
   shouldAllowFrameNavigation,
 } from '../src/main/artifacts/handler.ts'
+import { artifactPopoutSourceKey } from '../src/main/artifacts/popout-model.ts'
 import {
   type ArtifactRegistry,
   createArtifactRegistry,
@@ -38,6 +40,8 @@ import {
   detectPreviewableKind,
   getArtifactMimeType,
   isAllowedArtifactMime,
+  isAllowedInlineBinaryArtifactMime,
+  resolveInlineBinaryArtifactKind,
 } from '../src/shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../src/shared/workspace-inspector.ts'
 
@@ -762,5 +766,179 @@ describe('checkDesktopSecurity artifact protocol and CSP guards', () => {
       const dir = makeSecurityFixture(overrides)
       expect((await checkDesktopSecurity(dir)).join('\n')).toContain(expected)
     }
+  })
+
+  test('inline-binary registration serves raster images and PDFs with strict headers and rejects scripted/mismatched payloads', async () => {
+    const registry = createArtifactRegistry({ maxEntries: 8 })
+    const handler = createArtifactRequestHandler(registry, {
+      async readAsset() {
+        throw new Error('unused')
+      },
+    })
+    const deps = { registry }
+
+    // Valid 1x1 PNG
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8n8AAAAASUVORK5CYII='
+    const pngHandle = (await dispatchArtifactsRequest(
+      {
+        method: 'register',
+        input: {
+          scope: 'project:demo',
+          title: 'Chart Snapshot',
+          source: {
+            kind: 'inline-binary',
+            id: 'proj-lib:demo:Artifacts/chart.png',
+            entryPath: 'chart.png',
+            mime: 'image/png',
+          },
+          dataBase64: pngBase64,
+        },
+      },
+      deps,
+    )) as ArtifactSessionHandle
+    expect(pngHandle.kind).toBe('image')
+    expect(pngHandle.mime).toBe('image/png')
+    expect(pngHandle.url).toBe(
+      `${ARTIFACT_SCHEME}://${pngHandle.token}/chart.png`,
+    )
+    expect(artifactPopoutSourceKey(pngHandle)).toBe(
+      'project:demo\0bin\0proj-lib:demo:Artifacts/chart.png\0chart.png',
+    )
+
+    const pngRes = await handler({ method: 'GET', url: pngHandle.url })
+    expect(pngRes.status).toBe(200)
+    expect(pngRes.headers.get('content-type')).toBe('image/png')
+    expect(pngRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(pngRes.headers.get('content-security-policy')).toContain(
+      "default-src 'none'",
+    )
+    const pngBody = Buffer.from(await pngRes.arrayBuffer()).toString('base64')
+    expect(pngBody).toBe(pngBase64)
+
+    // Valid PDF
+    const pdfBytes = Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8')
+    const pdfHandle = (await dispatchArtifactsRequest(
+      {
+        method: 'register',
+        input: {
+          scope: 'project:demo',
+          title: 'Summary PDF',
+          source: {
+            kind: 'inline-binary',
+            id: 'proj-lib:demo:Artifacts/summary.pdf',
+            entryPath: 'summary.pdf',
+            mime: 'application/pdf',
+          },
+          dataBase64: pdfBytes.toString('base64'),
+        },
+      },
+      deps,
+    )) as ArtifactSessionHandle
+    expect(pdfHandle.kind).toBe('pdf')
+    const pdfRes = await handler({ method: 'GET', url: pdfHandle.url })
+    expect(pdfRes.status).toBe(200)
+    expect(pdfRes.headers.get('content-type')).toBe('application/pdf')
+    expect(Buffer.from(await pdfRes.arrayBuffer()).toString('utf8')).toBe(
+      '%PDF-1.4\n%%EOF\n',
+    )
+
+    // Immutable + non-text-readable
+    await expect(
+      dispatchArtifactsRequest(
+        {
+          method: 'update',
+          input: { token: pngHandle.token, content: 'overwrite' },
+        },
+        deps,
+      ),
+    ).rejects.toThrow(/immutable/i)
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'readText', token: pngHandle.token },
+        { ...deps, readText: async () => 'nope' },
+      ),
+    ).rejects.toThrow(/not readable as text/i)
+
+    // Reject scripted MIMEs, mismatched extension/MIME, traversal paths, and invalid base64
+    expect(isAllowedInlineBinaryArtifactMime('text/html')).toBe(false)
+    expect(isAllowedInlineBinaryArtifactMime('image/svg+xml')).toBe(false)
+    expect(isAllowedInlineBinaryArtifactMime('image/png')).toBe(true)
+    expect(isAllowedInlineBinaryArtifactMime('application/pdf')).toBe(true)
+    expect(resolveInlineBinaryArtifactKind('shot.webp', 'image/webp')).toBe(
+      'image',
+    )
+    expect(resolveInlineBinaryArtifactKind('doc.pdf', 'application/pdf')).toBe(
+      'pdf',
+    )
+
+    for (const badInput of [
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-html',
+          entryPath: 'index.html',
+          mime: 'text/html',
+        },
+        dataBase64: Buffer.from('<script>alert(1)</script>').toString('base64'),
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-svg',
+          entryPath: 'icon.svg',
+          mime: 'image/svg+xml',
+        },
+        dataBase64: Buffer.from('<svg></svg>').toString('base64'),
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-mismatch',
+          entryPath: 'photo.png',
+          mime: 'application/pdf',
+        },
+        dataBase64: pdfBytes.toString('base64'),
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-traversal',
+          entryPath: '../secret.png',
+          mime: 'image/png',
+        },
+        dataBase64: pngBase64,
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-empty',
+          entryPath: 'empty.png',
+          mime: 'image/png',
+        },
+        dataBase64: '',
+      },
+      {
+        scope: 'project:demo',
+        source: {
+          kind: 'inline-binary',
+          id: 'bad-b64',
+          entryPath: 'corrupt.png',
+          mime: 'image/png',
+        },
+        dataBase64: '!!!not-base64!!!',
+      },
+    ]) {
+      await expect(
+        dispatchArtifactsRequest({ method: 'register', input: badInput }, deps),
+      ).rejects.toThrow()
+    }
+
+    registry.dispose()
   })
 })

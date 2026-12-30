@@ -5,6 +5,8 @@
  * preload, and renderer share a single clean type boundary.
  */
 
+import type { CanonicalDisplaySegment } from './display-projection/types.ts'
+
 export const PROJECT_GOAL_MAX_CHARS = 8_000
 export const PROJECT_INSTRUCTIONS_MAX_CHARS = 16_000
 export const PROJECT_MEMORY_INDEX_FILE = 'MEMORY.md'
@@ -20,6 +22,36 @@ export const LIBRARY_MAX_FILE_BYTES = 50 * 1024 * 1024
 export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
 export const LIBRARY_DEFAULT_READ_CHUNK_BYTES = 256 * 1024
 export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
+
+/**
+ * Accepts ONLY safe relative Library paths (with optional leading `./` or
+ * `library/` prefix), rejecting absolute paths, home-relative paths (`~`),
+ * Windows drive letters, URLs (`://`), backslashes, NUL bytes, `.`, `..`, and
+ * empty segments (`//`).
+ */
+export function normalizeSafeLibraryRelativePath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (
+    !trimmed ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('://') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('~') ||
+    /^[A-Za-z]:/.test(trimmed)
+  ) {
+    return null
+  }
+  let rel = trimmed
+  if (rel.startsWith('./')) rel = rel.slice(2)
+  if (rel.startsWith('library/')) rel = rel.slice('library/'.length)
+  if (!rel || rel.startsWith('/')) return null
+  const segments = rel.split('/')
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return null
+  }
+  return segments.join('/')
+}
 
 export const PROJECT_LABEL_KEY = 'vela.project'
 export const PROJECT_ROLE_LABEL_KEY = 'vela.role'
@@ -188,6 +220,8 @@ export type ProjectMessage = {
   }
   attachedOutputs?: ProjectAttachedOutput[]
   notify?: boolean
+  /** Host-projected canonical display segments (populated on read/emit for non-human, non-system messages; never persisted to JSONL). */
+  displaySegments?: CanonicalDisplaySegment[]
 }
 
 export type ProjectThreadRef = {
