@@ -13,7 +13,10 @@ import {
 import type { DisplayMessage } from '../../src/shared/bridge.ts'
 import type { HerdrTerminal } from '../../src/shared/herdr.ts'
 import { createTranslator } from '../../src/shared/i18n/index.ts'
-import { PROJECT_ROLE_LABEL_KEY } from '../../src/shared/projects.ts'
+import {
+  isProjectInterAgentMessage,
+  PROJECT_ROLE_LABEL_KEY,
+} from '../../src/shared/projects.ts'
 import {
   classifyLeadingThreadForwardedMessage,
   isProjectThreadTerminal,
@@ -444,5 +447,87 @@ describe('Herdr message actions exclude folded forwarded turns', () => {
       t: createTranslator('en'),
     })
     expect(pagedActions.has('u0')).toBe(true)
+  })
+
+  test('classifies Projects v3 Wake Context inter-agent envelopes and isProjectInterAgentMessage cleanly', () => {
+    const relayEnvelope = [
+      '[Wake Context — applies to this wake turn only]',
+      'current_time: 2026-12-30T01:28:00.000Z',
+      'wake_reason: relay',
+      'user_presence: active_conversation',
+      '',
+      '--- Event (type=relay, time=2026-12-30T01:28:00.000Z, message_id=msg_1, thread_id=thr_1) ---',
+      'Read library/gateway-redesign/README.md first.',
+    ].join('\n')
+    const threadMsgEnvelope = [
+      '[Wake Context — applies to this wake turn only]',
+      'current_time: 2026-12-30T01:29:00.000Z',
+      'wake_reason: thread_message',
+      'user_presence: present',
+      '',
+      '--- Event (type=thread_message, time=2026-12-30T01:29:00.000Z, thread_id=thr_1, thread_title="Gateway v7") ---',
+      'Finished reading docs.',
+    ].join('\n')
+    const userEnvelope = [
+      '[Wake Context — applies to this wake turn only]',
+      'current_time: 2026-12-30T01:28:00.000Z',
+      'wake_reason: user_message',
+      '',
+      '--- Event (type=user_message, time=2026-12-30T01:28:00.000Z) ---',
+      'Open a thread to discuss v7.',
+    ].join('\n')
+    const nudgeEnvelope = [
+      '[Wake Context — applies to this wake turn only]',
+      'wake_reason: turn_unclosed_nudge',
+      '',
+      'Your previous wake turn ended without calling post_message.',
+    ].join('\n')
+
+    const parsedRelay = parseProjectForwardedMessage(relayEnvelope)
+    expect(parsedRelay).toMatchObject({
+      kind: 'coordinator_relay',
+      threadId: 'thr_1',
+    })
+    const parsedThread = parseProjectForwardedMessage(threadMsgEnvelope)
+    expect(parsedThread).toMatchObject({
+      kind: 'thread_update',
+      count: 1,
+      threadId: 'thr_1',
+      threadTitle: 'Gateway v7',
+    })
+    expect(parseProjectForwardedMessage(userEnvelope)).toBeNull()
+    expect(parseProjectForwardedMessage(nudgeEnvelope)).toMatchObject({
+      kind: 'project_wake',
+      wakeReason: 'turn_unclosed_nudge',
+    })
+
+    const tEn = createTranslator('en')
+    const tZh = createTranslator('zh-Hans')
+    expect(formatProjectForwardedLabel(parsedRelay!, tEn)).toBe(
+      'Message from Coordinator',
+    )
+    expect(formatProjectForwardedLabel(parsedRelay!, tZh)).toBe(
+      '来自 Coordinator 的转发消息',
+    )
+
+    expect(isProjectInterAgentMessage('thr_1', { kind: 'coordinator' })).toBe(
+      true,
+    )
+    expect(
+      isProjectInterAgentMessage('channel', {
+        kind: 'thread',
+        threadId: 'thr_1',
+      }),
+    ).toBe(true)
+    expect(isProjectInterAgentMessage('channel', { kind: 'coordinator' })).toBe(
+      false,
+    )
+    expect(
+      isProjectInterAgentMessage('thr_1', {
+        kind: 'thread',
+        threadId: 'thr_1',
+      }),
+    ).toBe(false)
+    expect(isProjectInterAgentMessage('thr_1', { kind: 'human' })).toBe(false)
   })
 })

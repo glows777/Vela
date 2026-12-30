@@ -19,6 +19,7 @@ import {
   type HerdrAttachHandle,
   type HerdrAttachOptions,
   type HerdrKeysResult,
+  type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
   type HerdrSendOptions,
@@ -115,6 +116,11 @@ export type ProjectHerdrClient = Omit<HerdrLaunchClient, 'getSnapshot'> & {
     text: string,
     opts?: HerdrSendOptions,
   ): Promise<HerdrSendResult>
+  put?(
+    terminal: string,
+    name: string,
+    dataBase64: string,
+  ): Promise<HerdrPutResult>
   keys?(terminal: string, keys: string[]): Promise<HerdrKeysResult>
   readScreen?(
     terminal: string,

@@ -1084,4 +1084,35 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
       }
     }
   })
+
+  test('normalizes remote project_turn_state_changed events with hostId intact', () => {
+    const normalized = normalizeRemoteProjectBridgeEvent(
+      {
+        type: 'project_turn_state_changed',
+        projectSlug: 'demo',
+        target: 'channel',
+        status: {
+          projectSlug: 'demo',
+          target: 'channel',
+          phase: 'error',
+          updatedAt: 1_700_000_000_000,
+          error: 'Coordinator exited mid-turn',
+        },
+      },
+      'macb',
+    )
+    expect(normalized).toEqual({
+      type: 'project_turn_state_changed',
+      projectSlug: 'demo',
+      target: 'channel',
+      status: {
+        projectSlug: 'demo',
+        target: 'channel',
+        phase: 'error',
+        updatedAt: 1_700_000_000_000,
+        error: 'Coordinator exited mid-turn',
+      },
+      hostId: 'macb',
+    })
+  })
 })

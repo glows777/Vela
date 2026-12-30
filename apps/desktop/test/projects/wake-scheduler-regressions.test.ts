@@ -7,6 +7,7 @@ import {
   type WakeTimerDriver,
   type WakeTimerHandle,
 } from '../../src/main/projects/wake-scheduler.ts'
+import type { ProjectTurnStatus } from '../../src/shared/projects.ts'
 
 /** Deterministic virtual clock + timer scheduler for regression tests. */
 class FakeClock {
@@ -574,5 +575,137 @@ describe('ProjectWakeScheduler & ProjectPresenceTracker regressions', () => {
     expect(delivered.filter((p) => p.reason === 'catch_up_wake')).toHaveLength(
       1,
     )
+  })
+
+  test('emits ProjectTurnStatus transitions for waking/working/completed/holding/silent/nudging/error without overwriting early close', async () => {
+    const clock = new FakeClock()
+    const statuses: ProjectTurnStatus[] = []
+    let mode: 'ok' | 'fail' | 'close-during-deliver' = 'ok'
+
+    const scheduler = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      maxUnclosedTurnNudges: 1,
+      onTurnStatus: (s) => statuses.push(s),
+      onError: () => {},
+      deliverWake: async (packet) => {
+        if (mode === 'fail') throw new Error('hc send timeout')
+        if (mode === 'close-during-deliver') {
+          await scheduler.recordToolTurnClose(
+            packet.projectSlug,
+            packet.target,
+            {
+              kind: 'post_message',
+              target: 'channel',
+              lastMessage: true,
+            },
+          )
+        }
+      },
+    })
+    activeSchedulers.push(scheduler)
+
+    // 1. waking -> working -> completed
+    await scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: { role: 'coordinator' },
+      messageId: 'm_1',
+      content: 'Hi',
+    })
+    await clock.advance(2_500)
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'post_message', target: 'channel', lastMessage: true },
+    )
+    expect(statuses.map((s) => s.phase)).toEqual([
+      'waking',
+      'working',
+      'completed',
+    ])
+    expect(statuses[2]!.durationMs).toBe(2_500)
+    expect(
+      scheduler.getTurnStatus('demo', { role: 'coordinator' })?.phase,
+    ).toBe('completed')
+
+    // 2. holding_updates & silent no_reply_needed
+    statuses.length = 0
+    await scheduler.enqueueThreadMessageWake({
+      projectSlug: 'demo',
+      threadId: 'thr_1',
+      messageId: 'm_2',
+      content: 'Step done',
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'holding_updates' },
+    )
+    expect(statuses.at(-1)).toMatchObject({
+      phase: 'holding',
+      reason: 'holding_updates',
+      target: 'channel',
+    })
+
+    await scheduler.enqueueThreadMessageWake({
+      projectSlug: 'demo',
+      threadId: 'thr_1',
+      messageId: 'm_3',
+      content: 'Noise',
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+    )
+    expect(statuses.at(-1)).toMatchObject({
+      phase: 'silent',
+      reason: 'nothing_to_add',
+    })
+
+    // 3. Coordinator nudge exhaustion surfaces error (never swallowed)
+    statuses.length = 0
+    await scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: { role: 'coordinator' },
+      messageId: 'm_4',
+      content: 'Stall test',
+    })
+    expect(
+      (await scheduler.onSessionIdle('demo', { role: 'coordinator' })).action,
+    ).toBe('nudged')
+    expect(statuses.at(-1)).toMatchObject({ phase: 'nudging', nudgeCount: 1 })
+    expect(
+      (await scheduler.onSessionIdle('demo', { role: 'coordinator' })).action,
+    ).toBe('failed')
+    expect(statuses.at(-1)).toMatchObject({
+      phase: 'error',
+      target: 'channel',
+    })
+    expect(statuses.at(-1)!.error).toContain('failed to close wake')
+
+    // 4. deliverWake error surfaces phase=error with exact detail
+    statuses.length = 0
+    mode = 'fail'
+    await scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: { role: 'coordinator' },
+      messageId: 'm_5',
+      content: 'Will fail',
+    })
+    expect(statuses.map((s) => s.phase)).toEqual(['waking', 'error'])
+    expect(statuses.at(-1)!.error).toBe('hc send timeout')
+
+    // 5. Close during deliverWake MUST NOT be overwritten back to working
+    statuses.length = 0
+    mode = 'close-during-deliver'
+    await scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: { role: 'coordinator' },
+      messageId: 'm_6',
+      content: 'Fast close',
+    })
+    expect(statuses.map((s) => s.phase)).toEqual(['waking', 'completed'])
   })
 })

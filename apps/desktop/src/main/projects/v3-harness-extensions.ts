@@ -3,12 +3,17 @@
  * extracted from `ProjectV3Harness` to keep every module cleanly under 800L.
  */
 
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrQueueAttachmentInput,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import {
   type P2PDeliveryReceipt,
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
+  type ProjectAttachedOutput,
   type ProjectEngineTarget,
   type ProjectMessage,
   type ProjectRole,
@@ -552,5 +557,101 @@ export function createSerializedP2PWakeDeliverer(ctx: {
       launchedTargetMain: false,
       queuedForTurn: true,
     }
+  }
+}
+
+/**
+ * Stages human composer attachments for a Projects v3 message:
+ * - When the target terminal is already live and `herdr.client.put` is available,
+ *   uploads immediately so `attachedOutputs` carry real clickable paths and the
+ *   wake packet references them without retaining base64 in memory.
+ * - Otherwise keeps `attachments` on the wake item so `deliverProjectWakePacket`
+ *   uploads them once the terminal launches or wakes.
+ */
+export async function prepareProjectHumanAttachments(params: {
+  herdr: ProjectRuntimeHerdrHost
+  store: ProjectStore
+  projectSlug: string
+  target: 'channel' | string
+  content: string
+  attachedOutputs?: ProjectAttachedOutput[]
+  attachments?: HerdrQueueAttachmentInput[]
+}): Promise<{
+  attachedOutputs?: ProjectAttachedOutput[]
+  wakeContent: string
+  deferredAttachments?: HerdrQueueAttachmentInput[]
+}> {
+  const { attachments, content, attachedOutputs } = params
+  if (!attachments || attachments.length === 0) {
+    return {
+      attachedOutputs,
+      wakeContent: content,
+    }
+  }
+  const snap = params.herdr.client.getSnapshot()
+  let liveAddr: string | null = null
+  if (params.target === 'channel') {
+    const project = await params.store
+      .getProject(params.projectSlug)
+      .catch(() => null)
+    const addr = project?.mainTerminalAddress
+    if (
+      addr &&
+      snap.terminals.some((t) => t.address === addr && t.state === 'live')
+    ) {
+      liveAddr = addr
+    }
+  } else {
+    const threads = await params.store
+      .listThreads(params.projectSlug)
+      .catch(() => [])
+    const thread = threads.find((t) => t.id === params.target)
+    const addr = thread?.terminalAddress
+    if (
+      addr &&
+      snap.terminals.some((t) => t.address === addr && t.state === 'live')
+    ) {
+      liveAddr = addr
+    }
+  }
+
+  const nextOutputs: ProjectAttachedOutput[] = attachedOutputs
+    ? [...attachedOutputs]
+    : []
+  if (liveAddr && params.herdr.client.put) {
+    const uploadedPaths: string[] = []
+    for (const att of attachments) {
+      const uploaded = await params.herdr.client.put(
+        liveAddr,
+        att.name,
+        att.dataBase64,
+      )
+      uploadedPaths.push(uploaded.path)
+      nextOutputs.push({
+        kind: 'file',
+        label: att.name,
+        pathOrUrl: uploaded.path,
+      })
+    }
+    const wakeContent = content.trim()
+      ? `${content}\n\nattached_files:\n${uploadedPaths.join('\n')}`
+      : `attached_files:\n${uploadedPaths.join('\n')}`
+    return {
+      attachedOutputs: nextOutputs,
+      wakeContent,
+    }
+  }
+
+  for (const att of attachments) {
+    nextOutputs.push({
+      kind: 'file',
+      label: att.name,
+      pathOrUrl: att.name,
+    })
+  }
+  return {
+    attachedOutputs: nextOutputs,
+    wakeContent: content,
+    deferredAttachments: attachments,
   }
 }

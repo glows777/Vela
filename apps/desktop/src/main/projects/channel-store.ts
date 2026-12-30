@@ -313,12 +313,16 @@ export class ProjectChannelStore {
     const preLayout = await this.requireProjectLayout(slug)
     const resolvedTarget = this.resolveTargetLogFile(preLayout, input.target)
     const author = validateChannelMessageAuthor(input.author)
-    const content = validateChannelMessageContent(input.content)
+    const attachedOutputs = validateAttachedOutputs(input.attachedOutputs)
+    const content = validateChannelMessageContent(
+      input.content,
+      undefined,
+      Boolean(attachedOutputs && attachedOutputs.length > 0),
+    )
     const quotedMessageId =
       input.quotedMessageId === undefined
         ? undefined
         : assertSafeChannelId(input.quotedMessageId, 'quotedMessageId')
-    const attachedOutputs = validateAttachedOutputs(input.attachedOutputs)
     if (input.notify !== undefined && typeof input.notify !== 'boolean') {
       throw new Error('Invalid notify: expected a boolean.')
     }

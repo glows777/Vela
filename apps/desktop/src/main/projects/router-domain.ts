@@ -11,6 +11,7 @@ import {
   type ProjectsContractRequest,
   projectsRpcContract,
 } from '../../shared/protocol/projects-contract.ts'
+import { validatePutPayload } from '../herdr/commands.ts'
 import type {
   HostDomainHandle,
   HostServiceRouter,
@@ -374,11 +375,17 @@ async function dispatchProjectsRequest(
         beforeMessageId: req.beforeMessageId,
         aroundMessageId: req.aroundMessageId,
       })
-    case 'sendMessage':
+    case 'sendMessage': {
+      if (req.attachments) {
+        for (const att of req.attachments) {
+          validatePutPayload(att.dataBase64)
+        }
+      }
       return req.target === 'channel'
         ? await runtime.sendChannelMessage(req.projectSlug, req.content, {
             quoteMessageId: req.quoteMessageId,
             attachedOutputs: req.attachedOutputs,
+            attachments: req.attachments,
           })
         : await runtime.sendThreadMessage(
             req.projectSlug,
@@ -387,8 +394,10 @@ async function dispatchProjectsRequest(
             {
               quoteMessageId: req.quoteMessageId,
               attachedOutputs: req.attachedOutputs,
+              attachments: req.attachments,
             },
           )
+    }
     case 'listSubscriptions':
       return await runtime.listSubscriptions(req.projectSlug, req.threadId)
     case 'setPresenceView':

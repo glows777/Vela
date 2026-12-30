@@ -254,7 +254,8 @@ public enum ProjectsScopeRequest: Encodable, Sendable, Equatable {
         target: String? = nil,
         content: String,
         quoteMessageId: String? = nil,
-        attachedOutputs: [ProjectAttachedOutput]? = nil
+        attachedOutputs: [ProjectAttachedOutput]? = nil,
+        attachments: [HerdrQueueAttachmentInput]? = nil
     )
     case listSubscriptions(projectSlug: String, threadId: String? = nil)
     case setPresenceView(
@@ -281,7 +282,7 @@ public enum ProjectsScopeRequest: Encodable, Sendable, Equatable {
         case correlationId, hop, fromThreadId, timeoutMs, approvalId, decision
         case projectSlugA, projectSlugB, includeRecentRuns, routine, routineId
         case engine, model, effort, reason, deliveryMode
-        case target, beforeMessageId, aroundMessageId, quoteMessageId, attachedOutputs
+        case target, beforeMessageId, aroundMessageId, quoteMessageId, attachedOutputs, attachments
         case view, hasMainDraft
     }
 
@@ -626,13 +627,21 @@ public enum ProjectsScopeRequest: Encodable, Sendable, Equatable {
             try c.encodeIfPresent(limit, forKey: .limit)
             try c.encodeIfPresent(beforeMessageId, forKey: .beforeMessageId)
             try c.encodeIfPresent(aroundMessageId, forKey: .aroundMessageId)
-        case .sendMessage(let projectSlug, let target, let content, let quoteMessageId, let attachedOutputs):
+        case .sendMessage(
+            let projectSlug,
+            let target,
+            let content,
+            let quoteMessageId,
+            let attachedOutputs,
+            let attachments
+        ):
             try c.encode("sendMessage", forKey: .method)
             try c.encode(projectSlug, forKey: .projectSlug)
             try c.encodeIfPresent(target, forKey: .target)
             try c.encode(content, forKey: .content)
             try c.encodeIfPresent(quoteMessageId, forKey: .quoteMessageId)
             try c.encodeIfPresent(attachedOutputs, forKey: .attachedOutputs)
+            try c.encodeIfPresent(attachments, forKey: .attachments)
         case .listSubscriptions(let projectSlug, let threadId):
             try c.encode("listSubscriptions", forKey: .method)
             try c.encode(projectSlug, forKey: .projectSlug)

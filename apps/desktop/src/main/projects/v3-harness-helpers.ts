@@ -160,6 +160,28 @@ export async function deliverProjectWakePacket(params: {
     sessionThreadId = threadId
   }
 
+  const uploadedPaths: string[] = []
+  for (const item of packet.items) {
+    if (!item.attachments?.length) continue
+    if (!herdr.client.put) {
+      throw new Error(
+        'Cannot upload project message attachments: herdrClient.put is unavailable.',
+      )
+    }
+    for (const att of item.attachments) {
+      const uploaded = await herdr.client.put(
+        targetAddress,
+        att.name,
+        att.dataBase64,
+      )
+      uploadedPaths.push(uploaded.path)
+    }
+  }
+  const wakeText =
+    uploadedPaths.length > 0
+      ? `${packet.text}\n\nattached_files:\n${uploadedPaths.join('\n')}`
+      : packet.text
+
   const turnState = await openWakeTurnStateLocked({
     agentDir: store.root.agentDir,
     projectSlug: packet.projectSlug,
@@ -180,7 +202,7 @@ export async function deliverProjectWakePacket(params: {
         }
       },
       address: targetAddress,
-      text: packet.text,
+      text: wakeText,
     })
   } catch (error) {
     await turnState.rollback()

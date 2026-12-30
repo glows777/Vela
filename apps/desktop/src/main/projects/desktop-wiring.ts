@@ -268,6 +268,13 @@ export function toProjectsBridgeEvent(
         projectSlug: event.projectSlug,
         subscriptions: event.subscriptions,
       }
+    case 'project_turn_state_changed':
+      return {
+        type: 'project_turn_state_changed',
+        projectSlug: event.projectSlug,
+        target: event.target,
+        status: event.status,
+      }
     case 'proposal_created':
       return { type: 'proposal_created', proposal: event.proposal }
     case 'proposal_updated':

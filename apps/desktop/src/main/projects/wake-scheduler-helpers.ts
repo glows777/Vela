@@ -4,10 +4,12 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import type { HerdrQueueAttachmentInput } from '../../shared/herdr.ts'
 import type {
   ProjectAttachedOutput,
   ProjectEngineTarget,
   ProjectMessage,
+  ProjectTurnStatus,
 } from '../../shared/projects.ts'
 import {
   formatWakeContextHeader,
@@ -85,6 +87,7 @@ export type QueuedWakeItem = {
   quotedMessageId?: string
   quotedMessage?: ProjectMessage['quotedMessage']
   attachedOutputs?: ProjectAttachedOutput[]
+  attachments?: HerdrQueueAttachmentInput[]
   eventKind?: string
   details?: Record<string, unknown>
   absorbedHeldSinceMs?: number | null
@@ -136,6 +139,7 @@ export type ProjectWakeSchedulerOptions = {
   onUnrecoverableTurnFailure?: (
     failure: UnrecoverableTurnFailure,
   ) => Promise<void> | void
+  onTurnStatus?: (status: ProjectTurnStatus) => void
   onError?: (error: Error, context?: { projectSlug?: string }) => void
   timeLimitMs?: number
   quietWindowMs?: number
@@ -154,6 +158,7 @@ export type EnqueueUserMessageWakeInput = {
   timestamp?: number
   content: string
   quotedMessageId?: string
+  attachments?: HerdrQueueAttachmentInput[]
 }
 
 export type EnqueueThreadMessageWakeInput = {
@@ -336,6 +341,7 @@ export function buildUserMessageWakeItem(
     ...(input.quotedMessageId
       ? { quotedMessageId: input.quotedMessageId }
       : {}),
+    ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(absorbed
       ? {
           absorbedHeldSinceMs: absorbed.heldSince,
@@ -378,6 +384,7 @@ export type ResolvedWakeSchedulerConfig = {
   presence: ProjectPresenceTracker
   deliverWake: ProjectWakeSchedulerOptions['deliverWake']
   onUnrecoverableTurnFailure?: ProjectWakeSchedulerOptions['onUnrecoverableTurnFailure']
+  onTurnStatus?: ProjectWakeSchedulerOptions['onTurnStatus']
   onError?: ProjectWakeSchedulerOptions['onError']
   timeLimitMs: number
   quietWindowMs: number
@@ -396,6 +403,7 @@ export function resolveWakeSchedulerConfig(
     presence: options.presenceTracker ?? new ProjectPresenceTracker(),
     deliverWake: options.deliverWake,
     onUnrecoverableTurnFailure: options.onUnrecoverableTurnFailure,
+    onTurnStatus: options.onTurnStatus,
     onError: options.onError,
     timeLimitMs: Math.max(1, options.timeLimitMs ?? DEFAULT_TIME_LIMIT_WAKE_MS),
     quietWindowMs: Math.max(1, options.quietWindowMs ?? DEFAULT_QUIET_WAKE_MS),

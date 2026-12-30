@@ -178,6 +178,7 @@ export type ProjectRuntimeEvent =
           | 'project_notification'
           | 'project_message_appended'
           | 'project_subscriptions_changed'
+          | 'project_turn_state_changed'
       }
     >
   | ProjectOrchestratorEvent

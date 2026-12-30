@@ -114,6 +114,7 @@ function createFakeHost(
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const runInputsByAddr = new Map<string, HerdrRunInput>()
   const sent: Array<{ terminal: string; text: string }> = []
+  const uploaded: Array<{ terminal: string; name: string; size: number }> = []
   let sleepingMap: Record<string, HerdrSleepState> = {}
   let replacer: HerdrProjectTerminalReplacer | null = null
   const worktreeService = new GitWorktreeService({ home })
@@ -199,6 +200,15 @@ function createFakeHost(
         terminals.set(address, { ...cur, turn: cur.turn + 1 })
       }
       return { ok: true }
+    },
+    async put(address: string, name: string, dataBase64: string) {
+      const bytes = Buffer.from(dataBase64, 'base64')
+      uploaded.push({ terminal: address, name, size: bytes.length })
+      return {
+        path: `/tmp/herdr-files/${address}/${name}`,
+        name,
+        size: bytes.length,
+      }
     },
     async kill(address: string) {
       const cur = terminals.get(address)
@@ -304,6 +314,7 @@ function createFakeHost(
     terminals,
     runInputsByAddr,
     sent,
+    uploaded,
     getReplacer: () => replacer,
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
       const cur = terminals.get(address)
@@ -1055,5 +1066,103 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
     const remoteWakeText = harness.sent.at(-1)!.text
     expect(remoteWakeText).toContain('read_thread_messages')
     expect(remoteWakeText).not.toMatch(/read_thread(?!_messages)/)
+  })
+
+  test('listMessages hydrates turnStatus, mid-turn Coordinator crash emits error, and sendMessage uploads attachments for live & cold-start terminals', async () => {
+    const agentDir = makeTempDir('vela-p3-status-agent-')
+    const home = makeTempDir('vela-p3-status-home-')
+    const repo = initGitRepo('p3-status')
+    const harness = createFakeHost(home, agentDir)
+    cleanupCallbacks.push(() => harness.dispose())
+
+    const runtime = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupCallbacks.push(() => runtime.dispose())
+    const turnEvents: Array<{ target: string; phase: string; error?: string }> =
+      []
+    const unsub = runtime.subscribe((ev) => {
+      if (ev.type === 'project_turn_state_changed') {
+        turnEvents.push({
+          target: ev.target,
+          phase: ev.status.phase,
+          error: ev.status.error,
+        })
+      }
+    })
+    cleanupCallbacks.push(unsub)
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'Turn Status & Attachments',
+      slug: 'turn-status-att',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+
+    // 1. Cold-start attachment-only message (empty content) uploads on wake & records attachedOutputs
+    const pngBase64 = Buffer.from('fake-png-bytes').toString('base64')
+    const coldRes = await runtime.sendChannelMessage(proj.slug, '', {
+      attachments: [
+        {
+          name: 'shot.png',
+          mimeType: 'image/png',
+          isImage: true,
+          size: 14,
+          dataBase64: pngBase64,
+        },
+      ],
+    })
+    expect(coldRes.message.attachedOutputs).toEqual([
+      { kind: 'file', label: 'shot.png', pathOrUrl: 'shot.png' },
+    ])
+    await waitUntil(() => harness.sent.length === 1, 'Cold-start wake sent')
+    expect(harness.uploaded).toHaveLength(1)
+    expect(harness.sent[0]!.text).toContain('/tmp/herdr-files/t1/shot.png')
+    const pageWorking = await runtime.listMessages(proj.slug, 'channel')
+    expect(pageWorking.turnStatus?.phase).toBe('working')
+
+    // 2. Unexpected Coordinator exit mid-turn emits phase=error to clients
+    harness.updateTerminal('t1', {
+      state: 'finished',
+      exit_code: 137,
+      finished_ms: Date.now(),
+    })
+    await waitUntil(
+      () =>
+        turnEvents.some(
+          (e) =>
+            e.target === 'channel' &&
+            e.phase === 'error' &&
+            e.error?.includes('exit code 137'),
+        ),
+      'Coordinator mid-turn exit surfaces error turnStatus',
+    )
+    const pageAfterCrash = await runtime.listMessages(proj.slug, 'channel')
+    expect(pageAfterCrash.turnStatus?.phase).toBe('error')
+
+    // 3. Already-live Main uploads attachments immediately with real clickable path
+    const main2 = await runtime.launchMain(proj.slug)
+    const liveRes = await runtime.sendChannelMessage(proj.slug, 'Check spec', {
+      attachments: [
+        {
+          name: 'spec.md',
+          mimeType: 'text/markdown',
+          isImage: false,
+          size: 14,
+          dataBase64: pngBase64,
+        },
+      ],
+    })
+    expect(liveRes.message.attachedOutputs).toEqual([
+      {
+        kind: 'file',
+        label: 'spec.md',
+        pathOrUrl: `/tmp/herdr-files/${main2.terminal.address}/spec.md`,
+      },
+    ])
   })
 })

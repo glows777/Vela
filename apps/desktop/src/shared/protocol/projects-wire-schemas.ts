@@ -183,6 +183,33 @@ export const ProjectMessageSchema = z
   })
   .meta({ id: 'ProjectMessage' })
 
+const ProjectTurnPhaseSchema = z
+  .enum([
+    'waking',
+    'working',
+    'nudging',
+    'holding',
+    'silent',
+    'completed',
+    'error',
+  ])
+  .meta({ id: 'ProjectTurnPhase' })
+
+export const ProjectTurnStatusSchema = z
+  .object({
+    projectSlug: z.string(),
+    target: z.string(),
+    phase: ProjectTurnPhaseSchema,
+    wakeId: z.string().optional(),
+    reason: z.string().optional(),
+    nudgeCount: z.number().int().optional(),
+    startedAt: z.number().int().optional(),
+    updatedAt: z.number().int(),
+    durationMs: z.number().int().optional(),
+    error: z.string().optional(),
+  })
+  .meta({ id: 'ProjectTurnStatus' })
+
 const PrActivityEventKindWireSchema = z
   .enum([
     'ci_status',
@@ -482,6 +509,8 @@ export const PROJECTS_CORE_MODELS = {
   ProjectMessageAuthor: ProjectMessageAuthorSchema,
   ProjectQuotedMessageSnapshot: ProjectQuotedMessageSnapshotSchema,
   ProjectMessage: ProjectMessageSchema,
+  ProjectTurnPhase: ProjectTurnPhaseSchema,
+  ProjectTurnStatus: ProjectTurnStatusSchema,
   PrActivityEventKind: PrActivityEventKindWireSchema,
   ProjectSubscriptionSummary: ProjectSubscriptionSummarySchema,
   ProjectThreadProposalItemStatus: ProjectThreadProposalItemStatusSchema,

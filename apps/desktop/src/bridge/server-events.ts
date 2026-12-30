@@ -189,6 +189,15 @@ function toProjectBridgeEvents(
           subscriptions: event.subscriptions,
         },
       ]
+    case 'project_turn_state_changed':
+      return [
+        {
+          type: 'project_turn_state_changed',
+          projectSlug: event.projectSlug,
+          target: event.target,
+          status: event.status,
+        },
+      ]
     case 'reconciled': {
       const deltas: ProjectBridgeEvent[] = []
       for (const diff of event.result.projects) {

@@ -592,6 +592,14 @@ export function normalizeRemoteProjectBridgeEvent(
         subscriptions: event.subscriptions,
         hostId,
       }
+    case 'project_turn_state_changed':
+      return {
+        type: 'project_turn_state_changed',
+        projectSlug: event.projectSlug,
+        target: event.target,
+        status: event.status,
+        hostId,
+      }
     case 'project_reconciled':
       return {
         type: 'reconciled',

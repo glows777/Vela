@@ -77,6 +77,26 @@ export function formatProjectForwardedLabel(
       return t('projects.v2.forwarded.routineTrigger', {
         name: item.routineName,
       })
+    case 'coordinator_relay':
+      return t('projects.v2.forwarded.coordinatorRelay')
+    case 'project_wake': {
+      switch (item.wakeReason) {
+        case 'event':
+          return item.eventKind
+            ? t('projects.v2.forwarded.projectWakeEvent', {
+                event: item.eventKind,
+              })
+            : t('projects.v2.forwarded.projectWakeGeneric')
+        case 'turn_unclosed_nudge':
+          return t('projects.v2.forwarded.projectWakeNudge')
+        case 'routine':
+          return t('projects.v2.forwarded.projectWakeRoutine')
+        case 'time_limit_wake':
+        case 'quiet_wake':
+        case 'catch_up_wake':
+          return t('projects.v2.forwarded.projectWakeFollowUp')
+      }
+    }
   }
 }
 
