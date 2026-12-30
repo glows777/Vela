@@ -804,4 +804,192 @@ describe('ProjectWakeScheduler & ProjectPresenceTracker regressions', () => {
     expect(staleEvents).toEqual([])
     expect(s3.getTurnStatus('gone', { role: 'coordinator' })).toBeNull()
   })
+
+  test('startup idle gating and unstarted-wake watchdog prevent premature nudges and permanent queue deadlock', async () => {
+    const clock = new FakeClock()
+    const delivered: ProjectWakePacket[] = []
+    const failures: Array<{
+      failureKind?: string
+      wakeId: string
+      nudgeCount: number
+    }> = []
+    const rollbacks: Array<{ wakeId: string; target: string }> = []
+    const statuses: ProjectTurnStatus[] = []
+
+    let releaseFirstDeliver!: () => void
+    let firstDeliverStarted!: () => void
+    const firstStartedPromise = new Promise<void>((r) => {
+      firstDeliverStarted = r
+    })
+    let terminalState: {
+      state: 'live' | 'finished'
+      statusState: string | null
+      turn: number
+    } = { state: 'live', statusState: 'idle', turn: 1 }
+    let deliverCount = 0
+
+    const scheduler = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      unstartedWakeGraceMs: 15_000,
+      maxUnclosedTurnNudges: 2,
+      onTurnStatus: (st) => statuses.push(st),
+      onUnrecoverableTurnFailure: (f) => {
+        failures.push({
+          failureKind: f.failureKind,
+          wakeId: f.wakeId,
+          nudgeCount: f.nudgeCount,
+        })
+      },
+      inspectDeliveredTerminal: () => terminalState,
+      onRollbackUnstartedTurnState: (_slug, target, wakeId) => {
+        rollbacks.push({
+          wakeId,
+          target: target.role === 'thread' ? target.threadId : 'coordinator',
+        })
+      },
+      deliverWake: async (packet) => {
+        delivered.push(packet)
+        deliverCount += 1
+        if (deliverCount === 1) {
+          firstDeliverStarted()
+          await new Promise<void>((r) => {
+            releaseFirstDeliver = r
+          })
+          return {
+            terminalAddress: 't1',
+            baselineTurn: 1,
+            startedWorking: false,
+          }
+        }
+        return {
+          terminalAddress: 't1',
+          baselineTurn: 2,
+          startedWorking: false,
+        }
+      },
+    })
+    activeSchedulers.push(scheduler)
+
+    const threadTarget = { role: 'thread' as const, threadId: 'thr_agy' }
+
+    // 1. Cold-boot idle while deliverWake is still pending MUST be ignored (0 premature nudges).
+    const firstWakePromise = scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: threadTarget,
+      messageId: 'm_1',
+      content: 'Initial prompt',
+    })
+    await firstStartedPromise
+    expect(scheduler.getInFlightWake('demo', threadTarget)?.delivered).toBe(
+      false,
+    )
+    const preDeliveryIdle = await scheduler.onSessionIdle(
+      'demo',
+      threadTarget,
+      { terminalTurn: 1, prevWasWorking: false },
+    )
+    expect(preDeliveryIdle).toEqual({ action: 'noop' })
+    expect(delivered.some((p) => p.reason === 'turn_unclosed_nudge')).toBe(
+      false,
+    )
+
+    // Queue a follow-up user message while wake #1 is stuck in flight.
+    const secondWakePromise = scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: threadTarget,
+      messageId: 'm_2',
+      content: 'Follow-up after drop',
+    })
+    releaseFirstDeliver()
+    await firstWakePromise
+
+    // 2. Post-delivery stray idle with terminalTurn <= deliveredTurn and !sawWorking is ignored.
+    const strayIdle = await scheduler.onSessionIdle('demo', threadTarget, {
+      terminalTurn: 1,
+      prevWasWorking: false,
+    })
+    expect(strayIdle).toEqual({ action: 'noop' })
+    expect(delivered.some((p) => p.reason === 'turn_unclosed_nudge')).toBe(
+      false,
+    )
+
+    // 3. After 15s grace with terminal still idle at turn <= 1, watchdog rolls back turn-state,
+    //    emits never_started failure + Coordinator alert, and drains queued follow-up message!
+    await clock.advance(15_000)
+    await secondWakePromise
+
+    expect(rollbacks).toHaveLength(1)
+    expect(rollbacks[0]!.target).toBe('thr_agy')
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toMatchObject({
+      failureKind: 'never_started',
+      nudgeCount: 0,
+    })
+    expect(
+      statuses.some(
+        (s) =>
+          s.phase === 'error' && s.error?.includes('remained idle after wake'),
+      ),
+    ).toBe(true)
+    expect(
+      delivered.some(
+        (p) =>
+          p.target.role === 'coordinator' &&
+          p.items.some((it) => it.content.includes('without starting a turn')),
+      ),
+    ).toBe(true)
+    // Follow-up user message drained instead of deadlocking permanently!
+    expect(
+      delivered.some(
+        (p) =>
+          p.target.role === 'thread' &&
+          p.items.some((it) => it.content === 'Follow-up after drop'),
+      ),
+    ).toBe(true)
+
+    // 4. observeSessionWorking disarms the unstarted watchdog and allows normal Unclosed Turn Guard nudges.
+    scheduler.observeSessionWorking('demo', threadTarget)
+    scheduler.observeSessionWorking('demo', { role: 'coordinator' })
+    await clock.advance(20_000)
+    expect(failures).toHaveLength(1)
+    const afterWorkIdle = await scheduler.onSessionIdle('demo', threadTarget, {
+      terminalTurn: 2,
+      prevWasWorking: true,
+    })
+    expect(afterWorkIdle.action).toBe('nudged')
+
+    // Complete wake #2 and verify blocked state disarms watchdog on a fresh wake with 0 leaked timers.
+    await scheduler.recordToolTurnClose('demo', threadTarget, {
+      kind: 'post_message',
+      target: 'thr_agy',
+      lastMessage: true,
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+    )
+
+    terminalState = { state: 'live', statusState: 'blocked', turn: 2 }
+    await scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: threadTarget,
+      messageId: 'm_3',
+      content: 'Blocked approval check',
+    })
+    await clock.advance(20_000)
+    expect(rollbacks).toHaveLength(1)
+    expect(failures).toHaveLength(1)
+    expect(scheduler.getInFlightWake('demo', threadTarget)).not.toBeNull()
+
+    await scheduler.recordToolTurnClose('demo', threadTarget, {
+      kind: 'post_message',
+      target: 'thr_agy',
+      lastMessage: true,
+    })
+    expect(scheduler.pendingTimerCount()).toBe(0)
+    expect(clock.activeCount()).toBe(0)
+  })
 })

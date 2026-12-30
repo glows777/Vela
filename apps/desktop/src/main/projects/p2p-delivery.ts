@@ -13,7 +13,7 @@ import {
 import type { BridgeErrorCode } from '../../shared/protocol/methods.ts'
 import type { LaunchMainResult, ProjectHerdrClient } from './launcher.ts'
 import { assertValidProjectSlug } from './paths.ts'
-import { sendWithSettlingRetry } from './send-retry.ts'
+import { deliverProjectTerminalText } from './send-retry.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 
@@ -305,7 +305,8 @@ export async function deliverP2PMessageToMain(deps: {
     const turnState = deps.openTurnState
       ? await deps.openTurnState(target.terminalAddress)
       : null
-    const outcome = await sendWithSettlingRetry({
+    const outcome = await deliverProjectTerminalText({
+      client: deps.herdrClient,
       send: async (addr, text, opts) => {
         deps.onSendDispatch?.({
           terminalAddress: addr,

@@ -7,7 +7,20 @@
  * avoiding duplicate input on ambiguous RPC timeouts or unknown errors.
  */
 
-import type { HerdrSendOptions, HerdrSendResult } from '../../shared/herdr.ts'
+import type {
+  HerdrAttachHandle,
+  HerdrAttachOptions,
+  HerdrKeysResult,
+  HerdrReadResult,
+  HerdrSendOptions,
+  HerdrSendResult,
+  HerdrSnapshot,
+} from '../../shared/herdr.ts'
+import {
+  type DeliverHardenedPromptOptions,
+  deliverHardenedPrompt,
+  type HerdrPromptDeliveryClient,
+} from '../herdr/submit-guard.ts'
 
 const DEFAULT_HERDR_SEND_RETRY_DELAYS_MS: readonly number[] = [
   400, 800, 1_200, 2_000, 3_000, 4_000,
@@ -49,11 +62,22 @@ function classifyHerdrSendError(cause: unknown): ClassifiedHerdrSendError {
     typeof (cause as { kind?: unknown })?.kind === 'string'
       ? (cause as { kind: string }).kind.trim().toLowerCase()
       : ''
+  const rawCode =
+    typeof (cause as { code?: unknown })?.code === 'string'
+      ? (cause as { code: string }).code.trim().toLowerCase()
+      : ''
   const hint =
     typeof (cause as { hint?: unknown })?.hint === 'string'
       ? (cause as { hint: string }).hint
       : ''
   const combined = `${error.message} ${hint}`
+
+  if (rawCode === 'agent_blocked') {
+    return { kind: 'blocked', retryable: false, error }
+  }
+  if (rawCode === 'not_submitted' || rawCode === 'open_elsewhere') {
+    return { kind: 'failed', retryable: false, error }
+  }
 
   if (
     rawKind === 'not_found' ||
@@ -107,7 +131,61 @@ type SendWithSettlingRetryResult =
       aborted?: boolean
     }
 
-export async function sendWithSettlingRetry(input: {
+type SendPrecheckFn = (
+  attempt: number,
+) =>
+  | Promise<
+      { ok: true; address?: string } | { ok: false; kind: HerdrSendFailureKind }
+    >
+  | { ok: true; address?: string }
+  | { ok: false; kind: HerdrSendFailureKind }
+
+function abortedOutcome(
+  attempts: number,
+): Exclude<SendWithSettlingRetryResult, { ok: true }> {
+  return {
+    ok: false,
+    attempts,
+    kind: 'failed',
+    retryable: false,
+    aborted: true,
+    error: new Error('Send aborted'),
+  }
+}
+
+async function runSendPrecheck(input: {
+  attempt: number
+  address: string
+  isAborted?: () => boolean
+  beforeAttempt?: SendPrecheckFn
+}): Promise<
+  | { ok: true; address: string }
+  | { ok: false; outcome: Exclude<SendWithSettlingRetryResult, { ok: true }> }
+> {
+  if (input.isAborted?.()) {
+    return { ok: false, outcome: abortedOutcome(input.attempt) }
+  }
+  if (!input.beforeAttempt) return { ok: true, address: input.address }
+  const check = await input.beforeAttempt(input.attempt)
+  if (input.isAborted?.()) {
+    return { ok: false, outcome: abortedOutcome(input.attempt) }
+  }
+  if (!check.ok) {
+    return {
+      ok: false,
+      outcome: {
+        ok: false,
+        attempts: input.attempt,
+        kind: check.kind,
+        retryable: false,
+        error: new Error(`Terminal send precheck failed: ${check.kind}`),
+      },
+    }
+  }
+  return { ok: true, address: check.address ?? input.address }
+}
+
+async function sendWithSettlingRetry(input: {
   send: (
     address: string,
     text: string,
@@ -118,54 +196,21 @@ export async function sendWithSettlingRetry(input: {
   opts?: HerdrSendOptions
   retryDelaysMs?: readonly number[]
   isAborted?: () => boolean
-  beforeAttempt?: (
-    attempt: number,
-  ) =>
-    | Promise<
-        | { ok: true; address?: string }
-        | { ok: false; kind: HerdrSendFailureKind }
-      >
-    | { ok: true; address?: string }
-    | { ok: false; kind: HerdrSendFailureKind }
+  beforeAttempt?: SendPrecheckFn
   wait?: (ms: number) => Promise<boolean>
 }): Promise<SendWithSettlingRetryResult> {
   const delays = input.retryDelaysMs ?? DEFAULT_HERDR_SEND_RETRY_DELAYS_MS
   let targetAddress = input.address
 
   for (let attempt = 0; attempt <= delays.length; attempt++) {
-    if (input.isAborted?.()) {
-      return {
-        ok: false,
-        attempts: attempt,
-        kind: 'failed',
-        retryable: false,
-        aborted: true,
-        error: new Error('Send aborted'),
-      }
-    }
-    if (input.beforeAttempt) {
-      const check = await input.beforeAttempt(attempt)
-      if (input.isAborted?.()) {
-        return {
-          ok: false,
-          attempts: attempt,
-          kind: 'failed',
-          retryable: false,
-          aborted: true,
-          error: new Error('Send aborted'),
-        }
-      }
-      if (!check.ok) {
-        return {
-          ok: false,
-          attempts: attempt,
-          kind: check.kind,
-          retryable: false,
-          error: new Error(`Terminal send precheck failed: ${check.kind}`),
-        }
-      }
-      if (check.address) targetAddress = check.address
-    }
+    const pre = await runSendPrecheck({
+      attempt,
+      address: targetAddress,
+      isAborted: input.isAborted,
+      beforeAttempt: input.beforeAttempt,
+    })
+    if (!pre.ok) return pre.outcome
+    targetAddress = pre.address
 
     try {
       const result = await input.send(targetAddress, input.text, input.opts)
@@ -200,5 +245,162 @@ export async function sendWithSettlingRetry(input: {
     kind: 'unavailable',
     retryable: true,
     error: new Error('Terminal send retries exhausted'),
+  }
+}
+
+export type ProjectDeliverableHerdrClient = {
+  getSnapshot(): Pick<HerdrSnapshot, 'terminals'>
+  send?(
+    terminal: string,
+    text: string,
+    opts?: HerdrSendOptions,
+  ): Promise<HerdrSendResult>
+  readScreen?(
+    terminal: string,
+    opts?: { styled?: boolean },
+  ): Promise<HerdrReadResult>
+  keys?(terminal: string, keys: string[]): Promise<HerdrKeysResult>
+  attach?(
+    opts: HerdrAttachOptions,
+    handlers: { onData: (data: Uint8Array) => void },
+  ): Promise<HerdrAttachHandle>
+}
+
+/**
+ * Shared hardened prompt delivery for all Projects PTY sends (wake packets,
+ * handoff bootstrap, cross-project P2P, and thread steering):
+ * - When the host `HerdrClient` exposes `readScreen`, routes through
+ *   `deliverHardenedPrompt` (5-engine startup input-box readiness, Codex
+ *   takeover/goal guards, Claude limit-menu/signing-in guards, `pi` picker/drop
+ *   guards, and post-send `EnsureSubmitted` Enter retry) with `sendWithSettlingRetry`
+ *   as the underlying `terminal.send` transport.
+ * - Gracefully falls back to `sendWithSettlingRetry` for minimal client stubs.
+ */
+export async function deliverProjectTerminalText(input: {
+  client: ProjectDeliverableHerdrClient
+  send?: (
+    address: string,
+    text: string,
+    opts?: HerdrSendOptions,
+  ) => Promise<HerdrSendResult>
+  address: string
+  text: string
+  opts?: HerdrSendOptions
+  retryDelaysMs?: readonly number[]
+  isAborted?: () => boolean
+  beforeAttempt?: (
+    attempt: number,
+  ) =>
+    | Promise<
+        | { ok: true; address?: string }
+        | { ok: false; kind: HerdrSendFailureKind }
+      >
+    | { ok: true; address?: string }
+    | { ok: false; kind: HerdrSendFailureKind }
+  wait?: (ms: number) => Promise<boolean>
+  freshStart?: boolean
+  hardenedOptions?: Omit<
+    DeliverHardenedPromptOptions,
+    'sendOpts' | 'freshStart'
+  >
+}): Promise<SendWithSettlingRetryResult> {
+  const rawSend =
+    input.send ??
+    ((addr: string, text: string, opts?: HerdrSendOptions) => {
+      if (!input.client.send) {
+        throw new Error(
+          'Cannot deliver project text: herdrClient.send is unavailable.',
+        )
+      }
+      return input.client.send(addr, text, opts)
+    })
+
+  if (!input.client.readScreen) {
+    return sendWithSettlingRetry({
+      send: rawSend,
+      address: input.address,
+      text: input.text,
+      opts: input.opts,
+      retryDelaysMs: input.retryDelaysMs,
+      isAborted: input.isAborted,
+      beforeAttempt: input.beforeAttempt,
+      wait: input.wait,
+    })
+  }
+
+  let targetAddress = input.address
+  try {
+    const pre = await runSendPrecheck({
+      attempt: 0,
+      address: targetAddress,
+      isAborted: input.isAborted,
+      beforeAttempt: input.beforeAttempt,
+    })
+    if (!pre.ok) return pre.outcome
+    targetAddress = pre.address
+  } catch (cause) {
+    const classified = classifyHerdrSendError(cause)
+    return { ok: false, attempts: 0, ...classified }
+  }
+
+  let totalAttempts = 0
+  let lastFailedOutcome: Exclude<
+    SendWithSettlingRetryResult,
+    { ok: true }
+  > | null = null
+  const adapterClient: HerdrPromptDeliveryClient = {
+    getSnapshot: () => input.client.getSnapshot(),
+    readScreen: (addr) => input.client.readScreen!(addr),
+    ...(input.client.keys
+      ? { keys: (addr, keys) => input.client.keys!(addr, keys) }
+      : {}),
+    ...(input.client.attach
+      ? { attach: (opts, handlers) => input.client.attach!(opts, handlers) }
+      : {}),
+    send: async (addr, text, opts) => {
+      const outcome = await sendWithSettlingRetry({
+        send: rawSend,
+        address: addr,
+        text,
+        opts,
+        retryDelaysMs: input.retryDelaysMs,
+        isAborted: input.isAborted,
+        beforeAttempt: input.beforeAttempt
+          ? (attempt) => input.beforeAttempt!(attempt + 1)
+          : undefined,
+        wait: input.wait,
+      })
+      totalAttempts += outcome.attempts
+      if (!outcome.ok) {
+        lastFailedOutcome = outcome
+        throw outcome.error
+      }
+      lastFailedOutcome = null
+      return outcome.result
+    },
+  }
+
+  try {
+    const result = await deliverHardenedPrompt(
+      adapterClient,
+      targetAddress,
+      input.text,
+      {
+        ...input.hardenedOptions,
+        sendOpts: input.opts,
+        freshStart: input.freshStart,
+      },
+    )
+    return { ok: true, attempts: Math.max(1, totalAttempts), result }
+  } catch (cause) {
+    if (lastFailedOutcome && cause === lastFailedOutcome.error) {
+      return lastFailedOutcome
+    }
+    const classified = classifyHerdrSendError(cause)
+    return {
+      ok: false,
+      attempts: totalAttempts,
+      ...classified,
+    }
   }
 }

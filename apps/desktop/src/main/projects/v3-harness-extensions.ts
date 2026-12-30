@@ -42,7 +42,7 @@ import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
 import type { ProjectRuntimeHerdrHost } from './runtime-helpers.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
-import { openWakeTurnStateLocked } from './v3-harness-helpers.ts'
+import { openWakeTurnStateLocked } from './turn-status.ts'
 import type {
   ProjectWakeScheduler,
   ProjectWakeTarget,
@@ -175,6 +175,9 @@ export function observeV3HarnessSnapshot(params: {
       }
       continue
     }
+    if (target && curState === 'working') {
+      wakeScheduler.observeSessionWorking(slug, target)
+    }
     if (role === 'thread' && threadId && curState === 'working') {
       stalledThreads.delete(`${slug}:${threadId}`)
     }
@@ -184,9 +187,12 @@ export function observeV3HarnessSnapshot(params: {
       (prev.state === 'working' || term.turn > prev.turn)
     if (becameIdle && target) {
       const inFlight = wakeScheduler.getInFlightWake(slug, target)
-      if (inFlight && !inFlight.turnClosed) {
+      if (inFlight?.delivered && !inFlight.turnClosed) {
         void wakeScheduler
-          .onSessionIdle(slug, target)
+          .onSessionIdle(slug, target, {
+            terminalTurn: term.turn,
+            prevWasWorking: prev.state === 'working',
+          })
           .catch(params.reportBackgroundError)
       }
     }

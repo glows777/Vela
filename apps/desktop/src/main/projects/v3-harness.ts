@@ -59,6 +59,7 @@ import {
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { mutateProjectThreadById } from './thread-status.ts'
+import { createV3WakeWatchdogHooks } from './turn-status.ts'
 import {
   createSerializedP2PWakeDeliverer,
   observeV3HarnessSnapshot,
@@ -196,17 +197,20 @@ export class ProjectV3Harness {
     this.wakeScheduler = new ProjectWakeScheduler({
       presenceTracker: this.presence,
       deliverWake: (packet) => this.deliverWake(packet),
-      onUnrecoverableTurnFailure: (failure) =>
-        this.handleUnrecoverableTurnFailure(failure),
+      onUnrecoverableTurnFailure: (f) => this.handleUnrecoverableTurnFailure(f),
+      ...createV3WakeWatchdogHooks({
+        agentDir: deps.store.root.agentDir,
+        getSnapshot: () => deps.herdr.client.getSnapshot(),
+        now: deps.now,
+      }),
       onTurnStatus: (status) => {
-        if (!deps.isDisposed()) {
-          deps.emit({
-            type: 'project_turn_state_changed',
-            projectSlug: status.projectSlug,
-            target: status.target,
-            status,
-          })
-        }
+        if (deps.isDisposed()) return
+        deps.emit({
+          type: 'project_turn_state_changed',
+          projectSlug: status.projectSlug,
+          target: status.target,
+          status,
+        })
       },
       onError: (err) => deps.reportBackgroundError(err),
       ...v3?.wakeScheduler,
@@ -477,9 +481,7 @@ export class ProjectV3Harness {
     })
   }
 
-  private async deliverWake(
-    packet: ProjectWakePacket,
-  ): Promise<{ terminalAddress: string } | undefined> {
+  private async deliverWake(packet: ProjectWakePacket) {
     if (this.deps.isDisposed()) return undefined
     return await deliverProjectWakePacket({
       packet,

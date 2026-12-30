@@ -28,6 +28,7 @@ export const DEFAULT_QUIET_WAKE_MS = PROJECT_PRESENCE_ACTIVE_WINDOW_MS
 export const DEFAULT_QUIET_DRAFT_POLL_MS = 5_000
 export const DEFAULT_CATCH_UP_WAKE_MS = 30 * 60_000
 export const DEFAULT_MAX_UNCLOSED_TURN_NUDGES = 2
+const DEFAULT_UNSTARTED_WAKE_GRACE_MS = 15_000
 
 export const COORDINATOR_TARGET: ProjectWakeTarget = { role: 'coordinator' }
 
@@ -117,6 +118,18 @@ export type ProjectWakePacket = {
   heldUpdateCount?: number
 }
 
+export type DeliveredWakeInfo = {
+  terminalAddress?: string
+  baselineTurn?: number
+  startedWorking?: boolean
+}
+
+export type InspectedWakeTerminal = {
+  state: 'live' | 'finished' | 'missing'
+  statusState: string | null
+  turn: number
+}
+
 export type UnrecoverableTurnFailure = {
   projectSlug: string
   target: ProjectWakeTarget
@@ -124,6 +137,7 @@ export type UnrecoverableTurnFailure = {
   reason: ProjectWakeReason
   nudgeCount: number
   failedAt: number
+  failureKind?: 'unclosed_turn' | 'never_started'
 }
 
 export type SessionIdleGuardResult =
@@ -135,10 +149,21 @@ export type ProjectWakeSchedulerOptions = {
   presenceTracker?: ProjectPresenceTracker
   deliverWake: (
     packet: ProjectWakePacket,
-  ) => Promise<{ terminalAddress?: string } | undefined> | Promise<void> | void
+  ) => Promise<DeliveredWakeInfo | undefined> | Promise<void> | void
   onUnrecoverableTurnFailure?: (
     failure: UnrecoverableTurnFailure,
   ) => Promise<void> | void
+  onRollbackUnstartedTurnState?: (
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    wakeId: string,
+    terminalAddress: string,
+  ) => Promise<void> | void
+  inspectDeliveredTerminal?: (
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    terminalAddress: string,
+  ) => InspectedWakeTerminal | null
   onTurnStatus?: (status: ProjectTurnStatus) => void
   onError?: (error: Error, context?: { projectSlug?: string }) => void
   timeLimitMs?: number
@@ -146,6 +171,7 @@ export type ProjectWakeSchedulerOptions = {
   quietDraftPollMs?: number
   catchUpMs?: number
   maxUnclosedTurnNudges?: number
+  unstartedWakeGraceMs?: number
   now?: () => number
   timers?: WakeTimerDriver
   idGenerator?: () => string
@@ -195,9 +221,15 @@ export type ActiveWakeState = {
   wakeId: string
   reason: ProjectWakeReason
   sentAt: number
+  delivered: boolean
+  deliveredAt: number | null
+  terminalAddress: string | null
+  deliveredTurn: number | null
+  sawWorking: boolean
   turnClosed: boolean
   nudgeCount: number
   nudging: boolean
+  unstartedTimer: WakeTimerHandle | null
   items: QueuedWakeItem[]
 }
 
@@ -239,11 +271,26 @@ function buildActiveWakeState(
     wakeId,
     reason,
     sentAt,
+    delivered: false,
+    deliveredAt: null,
+    terminalAddress: null,
+    deliveredTurn: null,
+    sawWorking: false,
     turnClosed: false,
     nudgeCount: 0,
     nudging: false,
+    unstartedTimer: null,
     items,
   }
+}
+
+export function clearUnstartedWakeTimer(
+  timers: WakeTimerDriver,
+  active: ActiveWakeState | null | undefined,
+): void {
+  if (!active?.unstartedTimer) return
+  timers.clearTimeout(active.unstartedTimer)
+  active.unstartedTimer = null
 }
 
 export function takeNextWakeBatch(pending: QueuedWakeItem[]): QueuedWakeItem[] {
@@ -328,6 +375,29 @@ export function buildCoordinatorStalledError(
   )
 }
 
+export function buildUnstartedWakeErrorMessage(
+  projectSlug: string,
+  target: ProjectWakeTarget,
+  active: ActiveWakeState,
+): string {
+  return target.role === 'coordinator'
+    ? `Coordinator for project "${projectSlug}" remained idle after wake "${active.wakeId}" was delivered without starting a turn.`
+    : `Thread "${target.threadId}" remained idle after wake "${active.wakeId}" was delivered without starting a turn.`
+}
+
+export function buildThreadNeverStartedWakeItem(
+  threadId: string,
+  active: ActiveWakeState,
+  nowMs: number,
+): QueuedWakeItem {
+  return {
+    reason: 'thread_message',
+    timestamp: nowMs,
+    threadId,
+    content: `Thread "${threadId}" remained idle after wake "${active.wakeId}" was delivered without starting a turn. Inspect the session or retry.`,
+  }
+}
+
 export function buildUserMessageWakeItem(
   input: EnqueueUserMessageWakeInput,
   timestamp: number,
@@ -384,6 +454,8 @@ export type ResolvedWakeSchedulerConfig = {
   presence: ProjectPresenceTracker
   deliverWake: ProjectWakeSchedulerOptions['deliverWake']
   onUnrecoverableTurnFailure?: ProjectWakeSchedulerOptions['onUnrecoverableTurnFailure']
+  onRollbackUnstartedTurnState?: ProjectWakeSchedulerOptions['onRollbackUnstartedTurnState']
+  inspectDeliveredTerminal?: ProjectWakeSchedulerOptions['inspectDeliveredTerminal']
   onTurnStatus?: ProjectWakeSchedulerOptions['onTurnStatus']
   onError?: ProjectWakeSchedulerOptions['onError']
   timeLimitMs: number
@@ -391,6 +463,7 @@ export type ResolvedWakeSchedulerConfig = {
   quietDraftPollMs: number
   catchUpMs: number
   maxUnclosedTurnNudges: number
+  unstartedWakeGraceMs: number
   now: () => number
   timers: WakeTimerDriver
   idGenerator: () => string
@@ -403,6 +476,8 @@ export function resolveWakeSchedulerConfig(
     presence: options.presenceTracker ?? new ProjectPresenceTracker(),
     deliverWake: options.deliverWake,
     onUnrecoverableTurnFailure: options.onUnrecoverableTurnFailure,
+    onRollbackUnstartedTurnState: options.onRollbackUnstartedTurnState,
+    inspectDeliveredTerminal: options.inspectDeliveredTerminal,
     onTurnStatus: options.onTurnStatus,
     onError: options.onError,
     timeLimitMs: Math.max(1, options.timeLimitMs ?? DEFAULT_TIME_LIMIT_WAKE_MS),
@@ -415,6 +490,10 @@ export function resolveWakeSchedulerConfig(
     maxUnclosedTurnNudges: Math.max(
       0,
       options.maxUnclosedTurnNudges ?? DEFAULT_MAX_UNCLOSED_TURN_NUDGES,
+    ),
+    unstartedWakeGraceMs: Math.max(
+      0,
+      options.unstartedWakeGraceMs ?? DEFAULT_UNSTARTED_WAKE_GRACE_MS,
     ),
     now: options.now ?? Date.now,
     timers: options.timers ?? DEFAULT_WAKE_TIMER_DRIVER,
@@ -699,6 +778,7 @@ export function buildUnrecoverableTurnFailure(
   target: ProjectWakeTarget,
   active: ActiveWakeState,
   failedAt: number,
+  failureKind?: 'unclosed_turn' | 'never_started',
 ): UnrecoverableTurnFailure {
   return {
     projectSlug,
@@ -707,5 +787,6 @@ export function buildUnrecoverableTurnFailure(
     reason: active.reason,
     nudgeCount: active.nudgeCount,
     failedAt,
+    ...(failureKind ? { failureKind } : {}),
   }
 }

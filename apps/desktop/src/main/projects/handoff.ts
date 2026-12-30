@@ -29,7 +29,10 @@ import type {
   ProjectLauncher,
 } from './launcher.ts'
 import { mergeProjectEngineTarget } from './launcher-argv.ts'
-import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
+import {
+  deliverProjectTerminalText,
+  isTerminalNotFoundError,
+} from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
 import {
   detectProjectEngineFromTerminal,
@@ -282,8 +285,8 @@ export class ProjectHandoffService {
     let prevMainArchived = false
     try {
       if (deliveryMode === 'send') {
-        const sent = await sendWithSettlingRetry({
-          send: (addr, text, opts) => this.herdrClient.send!(addr, text, opts),
+        const sent = await deliverProjectTerminalText({
+          client: this.herdrClient,
           address: launched.terminal.address,
           text: bootstrapMessage,
           retryDelaysMs: this.sendRetryDelaysMs,

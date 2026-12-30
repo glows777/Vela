@@ -5,9 +5,17 @@
  * instead of treating background wakes as a black box.
  */
 
-import type { ProjectTurnStatus } from '../../shared/projects.ts'
+import { existsSync } from 'node:fs'
+import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import {
+  PROJECT_THREAD_LABEL_KEY,
+  type ProjectTurnStatus,
+} from '../../shared/projects.ts'
+import { mutateProjectTurnState } from './mcp-tools.ts'
+import { projectTurnStateLocation } from './session-bundle.ts'
 import type {
   ActiveWakeState,
+  InspectedWakeTerminal,
   ProjectTurnCloseEvent,
   ProjectWakeTarget,
 } from './wake-scheduler-helpers.ts'
@@ -168,5 +176,111 @@ export class ProjectTurnStatusTracker {
 
   clearAll(): void {
     this.statuses.clear()
+  }
+}
+
+async function rollbackWakeTurnStateLocked(params: {
+  agentDir: string
+  projectSlug: string
+  sessionThreadId: string
+  wakeId: string
+  now: () => number
+}): Promise<void> {
+  const loc = projectTurnStateLocation(
+    params.agentDir,
+    params.projectSlug,
+    params.sessionThreadId,
+  )
+  if (!existsSync(loc.rootBoundary)) return
+  await mutateProjectTurnState(loc.filePath, loc.rootBoundary, (cur) => {
+    if (cur?.wakeId !== params.wakeId) return null
+    return {
+      wakeId: null,
+      closed: true,
+      terminated: false,
+      reason: null,
+      updatedAt: params.now(),
+    }
+  }).catch(() => {})
+}
+
+export async function openWakeTurnStateLocked(params: {
+  agentDir: string
+  projectSlug: string
+  sessionThreadId: string
+  wakeId: string
+  now: () => number
+}): Promise<{ rollback: () => Promise<void> }> {
+  const loc = projectTurnStateLocation(
+    params.agentDir,
+    params.projectSlug,
+    params.sessionThreadId,
+  )
+  if (!existsSync(loc.rootBoundary)) {
+    return { rollback: async () => {} }
+  }
+  await mutateProjectTurnState(loc.filePath, loc.rootBoundary, () => ({
+    wakeId: params.wakeId,
+    closed: false,
+    terminated: false,
+    reason: null,
+    updatedAt: params.now(),
+  }))
+  return {
+    rollback: () => rollbackWakeTurnStateLocked(params),
+  }
+}
+
+export function createV3WakeWatchdogHooks(params: {
+  agentDir: string
+  getSnapshot: () => Pick<HerdrSnapshot, 'connection' | 'terminals'>
+  now: () => number
+}): {
+  inspectDeliveredTerminal: (
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    terminalAddress: string,
+  ) => InspectedWakeTerminal | null
+  onRollbackUnstartedTurnState: (
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    wakeId: string,
+    terminalAddress: string,
+  ) => Promise<void>
+} {
+  return {
+    inspectDeliveredTerminal: (_slug, _target, terminalAddress) => {
+      const snap = params.getSnapshot()
+      if (snap.connection !== 'connected') return null
+      const term = snap.terminals.find((t) => t.address === terminalAddress)
+      if (!term) return { state: 'missing', statusState: null, turn: 0 }
+      return {
+        state: term.state === 'live' ? 'live' : 'finished',
+        statusState: term.status?.state ?? null,
+        turn: term.turn,
+      }
+    },
+    onRollbackUnstartedTurnState: async (
+      projectSlug,
+      target,
+      wakeId,
+      terminalAddress,
+    ) => {
+      let sessionThreadId = target.role === 'thread' ? target.threadId : 'main'
+      if (target.role === 'coordinator') {
+        const term = params
+          .getSnapshot()
+          .terminals.find((t) => t.address === terminalAddress)
+        sessionThreadId =
+          term?.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || 'main'
+      }
+      await rollbackWakeTurnStateLocked({
+        agentDir: params.agentDir,
+        projectSlug,
+        sessionThreadId,
+        wakeId,
+        now: params.now,
+      })
+    },
   }
 }

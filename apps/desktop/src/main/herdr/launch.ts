@@ -47,7 +47,10 @@ import {
   validateHerdrAddress,
 } from './open-herdr.ts'
 import { resolveHerdrSocket } from './socket.ts'
-import { markTerminalAgentStarted } from './startup-readiness.ts'
+import {
+  isStartupGuardedEngine,
+  markTerminalAgentStarted,
+} from './startup-readiness.ts'
 import { createHerdrLaunchWorktree, type GitCommandRunner } from './worktree.ts'
 import type { GitWorktreeService } from './worktree-service.ts'
 import {
@@ -634,7 +637,7 @@ export async function launchHerdrTerminal(
           launchedAddress,
           velaLabels,
         )
-        if (launchEngine === 'agy' || launchEngine === 'pi') {
+        if (isStartupGuardedEngine(launchEngine)) {
           markTerminalAgentStarted(created.address)
         }
         return created
@@ -682,7 +685,7 @@ export async function launchHerdrTerminal(
     : preparedArgv
       ? await client.run(fallbackInput, { allowProjectContext: false })
       : await client.run(fallbackInput)
-  if (launchEngine === 'agy' || launchEngine === 'pi') {
+  if (isStartupGuardedEngine(launchEngine)) {
     markTerminalAgentStarted(created.address)
   }
   return created

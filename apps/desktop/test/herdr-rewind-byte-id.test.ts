@@ -21,6 +21,7 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { defaultReadyScreenForEngine } from './herdr-fake-core.ts'
 
 const tempDirs: string[] = []
 
@@ -95,12 +96,15 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
     complete: boolean
     how: string
     why: string | null
-  }> = async () => ({
-    text: '',
-    complete: true,
-    how: 'screen',
-    why: null,
-  })
+  }> = async (address) => {
+    const term = terminals.find((t) => t.address === address)
+    return {
+      text: defaultReadyScreenForEngine(term?.argv?.[0] ?? term?.engine, ''),
+      complete: true,
+      how: 'screen',
+      why: null,
+    }
+  }
   let onKeysHandler:
     | ((address: string, keys: string[]) => Promise<void> | void)
     | null = null
@@ -599,14 +603,23 @@ describe('Herdr byte-mode rewind & branch ID alignment', () => {
           pickerCursor = Math.max(0, pickerCursor - keys.length)
         }
       })
-      fake.client.setReadScreen(async () => ({
-        text: pickerOpen
-          ? `Rewind Conversation\n${agyRows.map((r, i) => (i === pickerCursor ? `❯ ${r}` : `  ${r}`)).join('\n')}`
-          : 'agy > ',
-        complete: true,
-        how: 'screen',
-        why: null,
-      }))
+      fake.client.setReadScreen(async (address) => {
+        const term = fake.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === address)
+        return {
+          text:
+            address === 't-agy' && pickerOpen
+              ? `Rewind Conversation\n${agyRows.map((r, i) => (i === pickerCursor ? `❯ ${r}` : `  ${r}`)).join('\n')}`
+              : defaultReadyScreenForEngine(
+                  term?.argv?.[0] ?? term?.engine,
+                  'agy > ',
+                ),
+          complete: true,
+          how: 'screen',
+          why: null,
+        }
+      })
 
       expect(
         (

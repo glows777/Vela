@@ -47,6 +47,7 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { defaultReadyScreenForEngine } from './herdr-fake-core.ts'
 
 const tempDirs: string[] = []
 
@@ -153,20 +154,19 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
   let failSendError = 'not ready'
   let failRunOnce = false
   let keepWorkingOnInterrupt = false
-  let readScreenHandler: (address: string) => Promise<{
-    text: string
-    complete: boolean
-    how: string
-    why: string | null
-  }> = async () => ({
-    text: '',
+  let readScreenHandler: NonNullable<HerdrRewindClient['readScreen']> = async (
+    address,
+  ) => ({
+    text: defaultReadyScreenForEngine(
+      terminals.find((t) => t.address === address)?.argv?.[0],
+      '',
+    ),
     complete: true,
     how: 'screen',
     why: null,
   })
-  let onKeysHandler:
-    | ((address: string, keys: string[]) => Promise<void> | void)
-    | null = null
+  let onKeysHandler: ((a: string, k: string[]) => Promise<void> | void) | null =
+    null
 
   const snapshot = (): HerdrSnapshot => ({
     connection: 'connected',

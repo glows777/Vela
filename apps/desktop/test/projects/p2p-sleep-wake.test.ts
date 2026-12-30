@@ -12,6 +12,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import { defaultReadyScreenForEngine } from '../herdr-fake-core.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
@@ -167,8 +168,13 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
         }
         return { ok: true }
       },
-      async readScreen() {
-        return { text: '', lines: 40, cols: 120 }
+      async readScreen(address: string) {
+        const term = terminals.get(address)
+        return {
+          text: defaultReadyScreenForEngine(term?.argv?.[0], ''),
+          lines: 40,
+          cols: 120,
+        }
       },
       async attach() {
         return {

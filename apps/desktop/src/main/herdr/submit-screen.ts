@@ -453,6 +453,18 @@ export function extractPiComposer(screen: string): string | null {
   )
 }
 
+/**
+ * Returns true when `screen` shows an unblocked composer box for `engine`
+ * (covering custom Claude `statusLine` footers that omit `? for shortcuts`).
+ */
+export function hasComposerBox(
+  screen: string,
+  engine?: string | null,
+): boolean {
+  if (!screen || isScreenBlockedOrModal(screen)) return false
+  return extractComposerForEngine(screen, engine) !== null
+}
+
 function extractComposerForEngine(
   screen: string,
   engine?: string | null,

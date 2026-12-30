@@ -17,7 +17,11 @@ import type {
 } from './presence.ts'
 import { ProjectTurnStatusTracker } from './turn-status.ts'
 import * as H from './wake-scheduler-helpers.ts'
-import { ProjectWakeHoldManager } from './wake-scheduler-holds.ts'
+import {
+  ProjectWakeHoldManager,
+  runSessionIdleGuard,
+  runUnstartedWakeTimeout,
+} from './wake-scheduler-holds.ts'
 
 export {
   DEFAULT_CATCH_UP_WAKE_MS,
@@ -128,7 +132,11 @@ export class ProjectWakeScheduler {
   }
 
   pendingTimerCount(): number {
-    return this.holdMgr.pendingTimerCount()
+    let unstarted = 0
+    for (const slot of this.slots.values()) {
+      if (slot.inFlight?.unstartedTimer) unstarted++
+    }
+    return this.holdMgr.pendingTimerCount() + unstarted
   }
 
   getHoldState(
@@ -150,6 +158,7 @@ export class ProjectWakeScheduler {
   ): {
     wakeId: string
     reason: ProjectWakeReason
+    delivered: boolean
     turnClosed: boolean
     nudgeCount: number
   } | null {
@@ -160,6 +169,7 @@ export class ProjectWakeScheduler {
       ? {
           wakeId: active.wakeId,
           reason: active.reason,
+          delivered: active.delivered,
           turnClosed: active.turnClosed,
           nudgeCount: active.nudgeCount,
         }
@@ -304,6 +314,23 @@ export class ProjectWakeScheduler {
         slot.inFlight === active &&
         !active.turnClosed
       ) {
+        const maybeAddr =
+          result && typeof result === 'object'
+            ? ((
+                result as {
+                  targetMainTerminalAddress?: unknown
+                  terminalAddress?: unknown
+                }
+              ).targetMainTerminalAddress ??
+              (result as { terminalAddress?: unknown }).terminalAddress)
+            : undefined
+        this.markWakeDelivered(
+          slot,
+          active,
+          typeof maybeAddr === 'string' && maybeAddr.trim()
+            ? { terminalAddress: maybeAddr.trim() }
+            : undefined,
+        )
         this.turnTracker.recordWorking(
           projectSlug,
           H.COORDINATOR_TARGET,
@@ -313,6 +340,7 @@ export class ProjectWakeScheduler {
       item.onDispatched?.({ wakeId: active.wakeId })
       return { mode: 'delivered', result }
     } catch (error) {
+      H.clearUnstartedWakeTimer(this.cfg.timers, active)
       const wasActive =
         Boolean(active) &&
         this.isSlotAlive(slot) &&
@@ -381,6 +409,7 @@ export class ProjectWakeScheduler {
             slot.inFlight === turn.active &&
             !turn.active.turnClosed
           ) {
+            this.markWakeDelivered(slot, turn.active, delivered ?? undefined)
             this.turnTracker.recordWorking(
               slot.projectSlug,
               slot.target,
@@ -395,6 +424,7 @@ export class ProjectWakeScheduler {
             })
           }
         } catch (cause) {
+          H.clearUnstartedWakeTimer(this.cfg.timers, turn.active)
           const wasActive =
             this.isSlotAlive(slot) &&
             slot.inFlight === turn.active &&
@@ -451,7 +481,12 @@ export class ProjectWakeScheduler {
     }
 
     const closedActive = slot?.inFlight ?? null
+    if (!closesTurn && slot?.inFlight && !slot.inFlight.turnClosed) {
+      slot.inFlight.sawWorking = true
+      H.clearUnstartedWakeTimer(this.cfg.timers, slot.inFlight)
+    }
     if (closesTurn && slot?.inFlight) {
+      H.clearUnstartedWakeTimer(this.cfg.timers, slot.inFlight)
       slot.inFlight.turnClosed = true
       slot.inFlight = null
     }
@@ -521,128 +556,114 @@ export class ProjectWakeScheduler {
     await this.holdMgr.armFollowUpWakes(projectSlug)
   }
 
+  private markWakeDelivered(
+    slot: H.SessionWakeSlot,
+    active: H.ActiveWakeState,
+    delivered?: H.DeliveredWakeInfo,
+  ): void {
+    active.delivered = true
+    active.deliveredAt = this.cfg.now()
+    if (delivered?.terminalAddress) {
+      active.terminalAddress = delivered.terminalAddress
+    }
+    if (typeof delivered?.baselineTurn === 'number') {
+      active.deliveredTurn = delivered.baselineTurn
+    }
+    if (delivered?.startedWorking) {
+      active.sawWorking = true
+      H.clearUnstartedWakeTimer(this.cfg.timers, active)
+      return
+    }
+    this.armUnstartedWakeWatchdog(slot, active)
+  }
+
+  private armUnstartedWakeWatchdog(
+    slot: H.SessionWakeSlot,
+    active: H.ActiveWakeState,
+  ): void {
+    H.clearUnstartedWakeTimer(this.cfg.timers, active)
+    if (
+      this.disposed ||
+      active.turnClosed ||
+      active.sawWorking ||
+      !active.terminalAddress ||
+      !this.cfg.inspectDeliveredTerminal ||
+      this.cfg.unstartedWakeGraceMs <= 0
+    ) {
+      return
+    }
+    active.unstartedTimer = this.cfg.timers.setTimeout(() => {
+      active.unstartedTimer = null
+      void runUnstartedWakeTimeout({
+        cfg: this.cfg,
+        turnTracker: this.turnTracker,
+        holdMgr: this.holdMgr,
+        isSlotAlive: (s) => this.isSlotAlive(s),
+        enqueueWake: (slug, target, item) =>
+          this.enqueueWake(slug, target, item),
+        drainSlot: (s) => this.drainSlot(s),
+        reportError: (cause, slug) => this.reportError(cause, slug),
+        slot,
+        active,
+      }).catch((cause) => this.reportError(cause, slot.projectSlug))
+    }, this.cfg.unstartedWakeGraceMs)
+  }
+
+  /** Marks an in-flight wake as having entered live execution, disarming the unstarted watchdog. */
+  observeSessionWorking(
+    projectSlug: string,
+    target: H.ProjectWakeTarget,
+  ): void {
+    if (this.disposed) return
+    const slot = this.slots.get(H.sessionSlotKey(projectSlug, target))
+    if (!slot?.inFlight || slot.inFlight.turnClosed) return
+    slot.inFlight.sawWorking = true
+    H.clearUnstartedWakeTimer(this.cfg.timers, slot.inFlight)
+  }
+
   async onSessionIdle(
     projectSlug: string,
     target: H.ProjectWakeTarget,
+    options?: { terminalTurn?: number; prevWasWorking?: boolean },
   ): Promise<H.SessionIdleGuardResult> {
     this.assertUsable()
     const slot = this.slots.get(H.sessionSlotKey(projectSlug, target))
-    if (!slot?.inFlight || slot.inFlight.turnClosed || slot.inFlight.nudging) {
+    if (
+      !slot?.inFlight ||
+      slot.inFlight.turnClosed ||
+      slot.inFlight.nudging ||
+      !slot.inFlight.delivered
+    ) {
       return { action: 'noop' }
     }
 
     const active = slot.inFlight
-    const nowMs = this.cfg.now()
-    active.nudging = true
-    try {
-      if (active.nudgeCount < this.cfg.maxUnclosedTurnNudges) {
-        const attempt = ++active.nudgeCount
-        const presence = await this.presence.getPresenceSnapshot(projectSlug, {
-          nowMs,
-        })
-        if (
-          !this.isSlotAlive(slot) ||
-          slot.inFlight !== active ||
-          active.turnClosed
-        ) {
-          return { action: 'noop' }
-        }
-        const hold =
-          target.role === 'coordinator'
-            ? this.holdMgr.getHold(projectSlug)
-            : undefined
-        const packet = H.buildUnclosedTurnNudgePacket({
-          projectSlug,
-          target,
-          active,
-          nowMs,
-          presence,
-          hold,
-          attempt,
-          maxNudges: this.cfg.maxUnclosedTurnNudges,
-        })
-        this.turnTracker.recordNudging(projectSlug, target, active, attempt)
-        try {
-          await this.cfg.deliverWake(packet)
-        } catch (cause) {
-          const wasActive =
-            this.isSlotAlive(slot) &&
-            slot.inFlight === active &&
-            !active.turnClosed
-          if (slot.inFlight === active) slot.inFlight = null
-          const err = cause instanceof Error ? cause : new Error(String(cause))
-          if (wasActive) {
-            this.turnTracker.recordError(
-              projectSlug,
-              target,
-              active,
-              err.message,
-            )
-            const failure = H.buildUnrecoverableTurnFailure(
-              projectSlug,
-              target,
-              active,
-              nowMs,
-            )
-            try {
-              await this.cfg.onUnrecoverableTurnFailure?.(failure)
-            } catch (failureErr) {
-              this.reportError(failureErr, projectSlug)
-            }
-          }
-          this.reportError(err, projectSlug)
-          if (this.isSlotAlive(slot)) {
-            if (slot.pending.length > 0) await this.drainSlot(slot)
-            else if (target.role === 'coordinator') {
-              await this.holdMgr.rearmIfIdle(projectSlug)
-            }
-          }
-        }
-        return { action: 'nudged', wakeId: active.wakeId, attempt }
-      }
-
-      slot.inFlight = null
-      const failure = H.buildUnrecoverableTurnFailure(
-        projectSlug,
-        target,
-        active,
-        nowMs,
-      )
-      const failureMsg =
-        target.role === 'coordinator'
-          ? H.buildCoordinatorStalledError(projectSlug, active).message
-          : `Thread "${target.threadId}" became idle without closing its turn after ${active.nudgeCount} reminders.`
-      this.turnTracker.recordError(projectSlug, target, active, failureMsg)
-      try {
-        await this.cfg.onUnrecoverableTurnFailure?.(failure)
-      } catch (cause) {
-        this.reportError(cause, projectSlug)
-      }
-
-      if (this.isSlotAlive(slot)) {
-        if (target.role === 'thread') {
-          await this.enqueueWake(
-            projectSlug,
-            H.COORDINATOR_TARGET,
-            H.buildThreadStalledWakeItem(target.threadId, active, nowMs),
-          )
-        } else {
-          this.reportError(
-            H.buildCoordinatorStalledError(projectSlug, active),
-            projectSlug,
-          )
-        }
-        if (slot.pending.length > 0 && this.isSlotAlive(slot)) {
-          await this.drainSlot(slot)
-        }
-        if (target.role === 'coordinator') {
-          await this.holdMgr.rearmIfIdle(projectSlug)
-        }
-      }
-      return { action: 'failed', failure }
-    } finally {
-      active.nudging = false
+    if (
+      options &&
+      !active.sawWorking &&
+      !options.prevWasWorking &&
+      active.deliveredTurn !== null &&
+      typeof options.terminalTurn === 'number' &&
+      options.terminalTurn <= active.deliveredTurn
+    ) {
+      return { action: 'noop' }
     }
+
+    return runSessionIdleGuard({
+      cfg: this.cfg,
+      presence: this.presence,
+      turnTracker: this.turnTracker,
+      holdMgr: this.holdMgr,
+      isSlotAlive: (s) => this.isSlotAlive(s),
+      markWakeDelivered: (s, a, d) => this.markWakeDelivered(s, a, d),
+      enqueueWake: (slug, t, item) => this.enqueueWake(slug, t, item),
+      drainSlot: (s) => this.drainSlot(s),
+      reportError: (cause, slug) => this.reportError(cause, slug),
+      projectSlug,
+      target,
+      slot,
+      active,
+    })
   }
 
   async resetSession(
@@ -668,6 +689,7 @@ export class ProjectWakeScheduler {
     }
 
     const active = slot.inFlight
+    H.clearUnstartedWakeTimer(this.cfg.timers, active)
     const hadUnclosedInFlight = Boolean(active && !active.turnClosed)
     const wakeId = active?.wakeId ?? null
     slot.inFlight = null
@@ -722,8 +744,11 @@ export class ProjectWakeScheduler {
     this.holdMgr.clearHoldState(projectSlug)
     this.turnTracker.clearProject(projectSlug)
     const prefix = `${projectSlug}::`
-    for (const key of [...this.slots.keys()]) {
-      if (key.startsWith(prefix)) this.slots.delete(key)
+    for (const [key, slot] of [...this.slots.entries()]) {
+      if (key.startsWith(prefix)) {
+        H.clearUnstartedWakeTimer(this.cfg.timers, slot.inFlight)
+        this.slots.delete(key)
+      }
     }
     this.presence.clearProject(projectSlug)
   }
@@ -732,6 +757,9 @@ export class ProjectWakeScheduler {
     if (this.disposed) return
     this.disposed = true
     this.holdMgr.dispose()
+    for (const slot of this.slots.values()) {
+      H.clearUnstartedWakeTimer(this.cfg.timers, slot.inFlight)
+    }
     this.slots.clear()
     this.turnTracker.clearAll()
     this.presence.clearAll()

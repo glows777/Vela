@@ -58,7 +58,10 @@ import {
   savePersistedSleepRecords,
   toPublicSleepState,
 } from './sleep-helpers.ts'
-import { markTerminalAgentStarted } from './startup-readiness.ts'
+import {
+  isStartupGuardedEngine,
+  markTerminalAgentStarted,
+} from './startup-readiness.ts'
 
 export type { StoredSleepRecord }
 
@@ -760,7 +763,7 @@ export class HerdrSleepService {
     }
     this.persist()
     this.publishSleeping()
-    if (rec.agent === 'agy' || rec.agent === 'pi') {
+    if (isStartupGuardedEngine(rec.agent)) {
       markTerminalAgentStarted(outcome.terminal.address, this.now())
     }
     return { woken: true, terminal: outcome.terminal }

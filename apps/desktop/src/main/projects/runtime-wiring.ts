@@ -44,7 +44,10 @@ import {
   type ProjectRuntimeOptions,
   type ProjectTodoTracker,
 } from './runtime-helpers.ts'
-import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
+import {
+  deliverProjectTerminalText,
+  isTerminalNotFoundError,
+} from './send-retry.ts'
 import { ProjectSleepPolicy } from './sleep-policy.ts'
 import { ProjectStore } from './store.ts'
 import { createProjectTerminalReplacer } from './terminal-replacement.ts'
@@ -565,8 +568,8 @@ export async function steerProjectThread(input: {
   }
   assertNotBlocked()
 
-  const outcome = await sendWithSettlingRetry({
-    send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
+  const outcome = await deliverProjectTerminalText({
+    client: input.herdr.client,
     address: targetAddress,
     text: input.text,
     opts: input.force !== undefined ? { force: input.force } : undefined,
