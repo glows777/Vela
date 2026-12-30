@@ -42,21 +42,33 @@ function trackRegistry(reg: RemoteHostRegistry): RemoteHostRegistry {
   return reg
 }
 
-/** Deterministic reversible fake Electron `safeStorage` (XOR + prefix) for tests. */
+/** Deterministic reversible fake Electron async `safeStorage` (XOR + prefix) for tests. */
 function createFakeSafeStorage(
   available = true,
   backend = 'gnome_libsecret',
+  hooks?: {
+    onProbe?: () => void
+    onEncrypt?: () => void
+    onDecrypt?: () => Promise<void> | void
+  },
 ): SafeStorageLike {
   return {
-    isEncryptionAvailable: () => available,
+    async isAsyncEncryptionAvailable(): Promise<boolean> {
+      hooks?.onProbe?.()
+      return available
+    },
     getSelectedStorageBackend: () => backend,
-    encryptString(plainText: string): Buffer {
+    async encryptStringAsync(plainText: string): Promise<Buffer> {
+      hooks?.onEncrypt?.()
       const raw = Buffer.from(plainText, 'utf8')
       const out = Buffer.alloc(raw.length)
       for (let i = 0; i < raw.length; i++) out[i] = raw[i]! ^ 0x5a
       return Buffer.concat([Buffer.from('ENCv1:'), out])
     },
-    decryptString(encrypted: Buffer): string {
+    async decryptStringAsync(
+      encrypted: Buffer,
+    ): Promise<{ result: string; shouldReEncrypt: boolean }> {
+      await hooks?.onDecrypt?.()
       const prefix = encrypted.subarray(0, 6).toString('utf8')
       if (prefix !== 'ENCv1:') {
         throw new Error('Corrupt ciphertext')
@@ -64,7 +76,7 @@ function createFakeSafeStorage(
       const body = encrypted.subarray(6)
       const out = Buffer.alloc(body.length)
       for (let i = 0; i < body.length; i++) out[i] = body[i]! ^ 0x5a
-      return out.toString('utf8')
+      return { result: out.toString('utf8'), shouldReEncrypt: false }
     },
   }
 }
@@ -92,8 +104,8 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
         now: () => (clock += 1000),
       }),
     )
-    expect(registry.storageMode).toBe('safeStorage')
     expect(await registry.load()).toEqual([])
+    expect(await registry.resolveStorageMode()).toBe('safeStorage')
 
     const created = await registry.upsertHost({
       name: 'Mac Studio',
@@ -121,7 +133,7 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
     expect(rawDisk).toContain('"storage": "safeStorage"')
 
     // Main-process credentials decrypt accurately.
-    const creds = registry.getCredentials(created.id)
+    const creds = await registry.getCredentials(created.id)
     expect(creds).toEqual({
       hostId: created.id,
       name: 'Mac Studio',
@@ -153,7 +165,9 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
     expect(summaries.length).toBe(1)
     expect(summaries[0]!.name).toBe('Mac Studio M4')
     expect(JSON.stringify(summaries)).not.toContain(rotatedSecret)
-    expect(reloaded.getCredentials(created.id)?.token).toBe(rotatedSecret)
+    expect(await reloaded.getCredentials(created.id)).toMatchObject({
+      token: rotatedSecret,
+    })
 
     // Fail-closed: if safeStorage is unavailable, opening a safeStorage-encrypted record refuses to treat ciphertext as plaintext.
     const noKeychainReg = trackRegistry(
@@ -164,7 +178,7 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
       }),
     )
     await noKeychainReg.load()
-    expect(() => noKeychainReg.getCredentials(created.id)).toThrow(
+    await expect(noKeychainReg.getCredentials(created.id)).rejects.toThrow(
       /OS keychain encryption is unavailable/,
     )
 
@@ -173,7 +187,7 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
     await reloaded.updateToken(created.id, token3, {
       baseUrl: 'https://studio.tailnet.ts.net:8443',
     })
-    expect(reloaded.getCredentials(created.id)?.token).toBe(token3)
+    expect((await reloaded.getCredentials(created.id))?.token).toBe(token3)
     expect(await reloaded.removeHost(created.id)).toBe(true)
     expect(await reloaded.removeHost(created.id)).toBe(false)
     expect(reloaded.listSummaries()).toEqual([])
@@ -182,14 +196,14 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
   test('supports explicit 0600 private_file fallback only when allowed and rejects unavailable keychain when fallback disabled', async () => {
     const dir = makeTempDir('vela-rp-reg-fallback-')
     expect(
-      createSafeStorageTokenCipher(createFakeSafeStorage(false)),
+      await createSafeStorageTokenCipher(createFakeSafeStorage(false)),
     ).toBeNull()
-    expect(() =>
+    await expect(
       createTokenCipher({
         safeStorage: createFakeSafeStorage(false),
         allowPrivateFileFallback: false,
       }),
-    ).toThrow(/private-file fallback is disabled/)
+    ).rejects.toThrow(/private-file fallback is disabled/)
 
     const fallbackCipher: TokenCipher = createPrivateFileTokenCipher()
     expect(fallbackCipher.mode).toBe('private_file')
@@ -199,7 +213,7 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
         cipher: fallbackCipher,
       }),
     )
-    expect(reg.storageMode).toBe('private_file')
+    expect(await reg.resolveStorageMode()).toBe('private_file')
     const tok = 'headless-private-token-1234567890abcdef1234567890abcdef'
     const summary = await reg.upsertHost({
       name: 'Headless Linux',
@@ -211,7 +225,115 @@ describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and ho
     expect(summary.tokenStorage).toBe('private_file')
     expect(JSON.stringify(summary)).not.toContain(tok)
     expect(statSync(reg.filePath).mode & 0o777).toBe(0o600)
-    expect(reg.getCredentials(summary.id)?.token).toBe(tok)
+    expect((await reg.getCredentials(summary.id))?.token).toBe(tok)
+  })
+
+  test('defers safeStorage probing until first encrypt or safeStorage decrypt and deduplicates concurrent client creation', async () => {
+    const dir = makeTempDir('vela-rp-reg-lazy-')
+    let probeCalls = 0
+    let encryptCalls = 0
+    let releaseDecrypt: (() => void) | undefined
+    const decryptGate = new Promise<void>((resolve) => {
+      releaseDecrypt = resolve
+    })
+    let gateArmed = false
+
+    const safeStorage = createFakeSafeStorage(true, 'gnome_libsecret', {
+      onProbe: () => {
+        probeCalls += 1
+      },
+      onEncrypt: () => {
+        encryptCalls += 1
+      },
+      onDecrypt: async () => {
+        if (gateArmed) await decryptGate
+      },
+    })
+
+    // 1. Constructing, loading an empty registry, and connectAll() touch safeStorage 0 times.
+    const emptyReg = trackRegistry(
+      createRemoteHostRegistry({ userDataDir: dir, safeStorage }),
+    )
+    expect(probeCalls).toBe(0)
+    expect(await emptyReg.load()).toEqual([])
+    expect(await emptyReg.connectAll()).toEqual([])
+    expect(probeCalls).toBe(0)
+
+    // 2. Loading and reading a private_file-stored host still touches safeStorage 0 times.
+    const privSeed = trackRegistry(
+      createRemoteHostRegistry({
+        userDataDir: dir,
+        cipher: createPrivateFileTokenCipher(),
+      }),
+    )
+    const privHost = await privSeed.upsertHost({
+      id: 'priv-host',
+      name: 'Private Host',
+      baseUrl: 'http://127.0.0.1:4747',
+      serverId: 'srv-priv',
+      token: 'priv-token-0123456789abcdef0123456789abcdef',
+      source: 'manual',
+    })
+    await emptyReg.load()
+    expect((await emptyReg.getCredentials(privHost.id))?.token).toBe(
+      'priv-token-0123456789abcdef0123456789abcdef',
+    )
+    expect(probeCalls).toBe(0)
+
+    // 3. First upsertHost lazily probes safeStorage once and caches the cipher.
+    const encHost = await emptyReg.upsertHost({
+      id: 'enc-host',
+      name: 'Encrypted Host',
+      baseUrl: 'http://127.0.0.1:4747',
+      serverId: 'srv-enc',
+      token: 'enc-token-0123456789abcdef0123456789abcdef',
+      source: 'manual',
+    })
+    expect(probeCalls).toBe(1)
+    expect(encryptCalls).toBe(1)
+
+    await emptyReg.updateToken(
+      encHost.id,
+      'enc-token-2-0123456789abcdef0123456789abcdef',
+    )
+    expect(probeCalls).toBe(1)
+    expect(encryptCalls).toBe(2)
+
+    // 4. Concurrent getOrCreateClient() shares a single in-flight creation (no duplicate client leak).
+    gateArmed = true
+    const p1 = emptyReg.getOrCreateClient(encHost.id)
+    const p2 = emptyReg.getOrCreateClient(encHost.id)
+    releaseDecrypt?.()
+    const [c1, c2] = await Promise.all([p1, p2])
+    expect(c1).toBe(c2)
+
+    // 5. Removing a host while async decrypt is pending fails cleanly without creating or leaking a client.
+    let releasePending: (() => void) | undefined
+    const pendingGate = new Promise<void>((resolve) => {
+      releasePending = resolve
+    })
+    let enteredDecrypt: (() => void) | undefined
+    const decryptStarted = new Promise<void>((resolve) => {
+      enteredDecrypt = resolve
+    })
+    const raceReg = trackRegistry(
+      createRemoteHostRegistry({
+        userDataDir: dir,
+        safeStorage: createFakeSafeStorage(true, 'gnome_libsecret', {
+          onDecrypt: async () => {
+            enteredDecrypt?.()
+            await pendingGate
+          },
+        }),
+      }),
+    )
+    await raceReg.load()
+    const pendingClient = raceReg.getOrCreateClient(encHost.id)
+    await decryptStarted
+    expect(await raceReg.removeHost(encHost.id)).toBe(true)
+    releasePending?.()
+    await expect(pendingClient).rejects.toThrow(/Unknown remote host/)
+    expect(raceReg.getClient(encHost.id)).toBeNull()
   })
 
   test('hard-rejects symlinks, hardlinks, group/world-readable files, and disallowed URLs', async () => {

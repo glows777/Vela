@@ -247,9 +247,11 @@ export function createRemoteHostsService(
       if (!registry.hasHost(validId)) {
         throw new Error(`Unknown remote host "${validId}".`)
       }
-      const secret = registry.getCredentials(validId)?.token
+      let secret: string | undefined
       try {
-        await registry.getOrCreateClient(validId).reconnect()
+        secret = (await registry.getCredentials(validId))?.token
+        const client = await registry.getOrCreateClient(validId)
+        await client.reconnect()
         const summary = registry.getSummary(validId)
         if (!summary) {
           throw new Error(
