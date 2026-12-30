@@ -461,12 +461,12 @@ struct HerdrParityWaveTests {
         #expect(HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
         #expect(!HerdrRewindGating.canBranch(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
 
-        // agy non-git point (`modes: [.both]`, `canRestoreCode: false`) must NOT block on Git diff preview.
+        // agy non-git point (`modes: [.both, .conversation]`, `canRestoreCode: false`) must NOT block on Git diff preview.
         let agyNonGitPoint = HerdrRewindPoint(
             id: "agy:s1:L3",
             text: "Edit app.ts",
             canRestoreCode: false,
-            modes: [.both]
+            modes: [.both, .conversation]
         )
         #expect(!HerdrRewindGating.expectsCodePreview(mode: .both, point: agyNonGitPoint))
         #expect(HerdrRewindGating.isNativeCodeRewindWithoutPreview(mode: .both, point: agyNonGitPoint))
@@ -491,9 +491,11 @@ struct HerdrParityWaveTests {
         )
         #expect(HerdrRewindGating.checkpointBadgeKind(for: velaCodeOnlyPoint) == .codeOnly)
 
-        // Agy non-git conversation disabled subtitle explains Git repo requirement.
+        // Agy non-git point exposes both native `.both` and chat-only `.conversation` modes without Git;
+        // unavailable conversation subtitle stays generic rather than claiming a Git repo requirement.
         let agyHint = VelaL10n.rewindModeSubtitle(.conversation, available: false, agent: "agy", locale: Locale(identifier: "en"))
-        #expect(agyHint.contains("Git repository"))
+        #expect(agyHint.contains("Conversation rewind is unavailable"))
+        #expect(!agyHint.contains("Git repository"))
     }
 
     @Test("Slice 1 (G1, G2, G10): ChatBusy arbitration, empty approval guard, Write-in placeholder detection, and [150,350,700,1500]ms follow-up identity")

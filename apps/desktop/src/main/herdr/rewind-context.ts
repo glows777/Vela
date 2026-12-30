@@ -58,7 +58,6 @@ export type LoadedRewindContext = {
   binding: Extract<SessionBinding, { kind: 'file' | 'vela-rpc' }>
   discovered: DiscoveredTranscriptPoints
   gitCheckpoints: WorktreeCheckpoint[]
-  canSnapshotGit: boolean
 }
 
 export type LoadRewindContextResult =
@@ -225,8 +224,6 @@ export async function loadRewindContext(input: {
         .catch(() => ({ isGitRepo: false, checkpoints: [] }))
     : { isGitRepo: false, checkpoints: [] }
   const gitCheckpoints = probed.checkpoints
-  const canSnapshotGit =
-    gitCheckpoints.length > 0 || (binding.engine === 'agy' && probed.isGitRepo)
 
   return {
     ok: true,
@@ -237,7 +234,6 @@ export async function loadRewindContext(input: {
       binding,
       discovered,
       gitCheckpoints,
-      canSnapshotGit,
     },
   }
 }
