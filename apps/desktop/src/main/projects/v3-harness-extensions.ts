@@ -571,6 +571,7 @@ export function createSerializedP2PWakeDeliverer(ctx: {
 export async function prepareProjectHumanAttachments(params: {
   herdr: ProjectRuntimeHerdrHost
   store: ProjectStore
+  sleepPolicy?: ProjectSleepPolicy
   projectSlug: string
   target: 'channel' | string
   content: string
@@ -588,39 +589,61 @@ export async function prepareProjectHumanAttachments(params: {
       wakeContent: content,
     }
   }
+  if (!params.herdr.client.put) {
+    throw new Error(
+      'Cannot upload project message attachments: herdrClient.put is unavailable.',
+    )
+  }
+  const normalized = attachments.map((att) => {
+    const trimmedName = att.name.trim()
+    if (!trimmedName) {
+      throw new Error('Attachment name cannot be empty.')
+    }
+    return trimmedName === att.name ? att : { ...att, name: trimmedName }
+  })
+
+  const project = await params.store.getProject(params.projectSlug)
+  if (!project) {
+    throw new Error(`Project "${params.projectSlug}" does not exist.`)
+  }
+  if (project.archived) {
+    throw new Error(
+      `Project "${project.slug}" is archived; cannot send messages.`,
+    )
+  }
+
   const snap = params.herdr.client.getSnapshot()
   let liveAddr: string | null = null
-  if (params.target === 'channel') {
-    const project = await params.store
-      .getProject(params.projectSlug)
-      .catch(() => null)
-    const addr = project?.mainTerminalAddress
-    if (
+  const isLiveAwake = (addr: string | null | undefined): addr is string =>
+    Boolean(
       addr &&
-      snap.terminals.some((t) => t.address === addr && t.state === 'live')
-    ) {
-      liveAddr = addr
+        !snap.sleeping?.[addr] &&
+        !params.sleepPolicy?.isTerminalSleeping(addr) &&
+        snap.terminals.some((t) => t.address === addr && t.state === 'live'),
+    )
+  if (params.target === 'channel') {
+    if (isLiveAwake(project.mainTerminalAddress)) {
+      liveAddr = project.mainTerminalAddress
     }
   } else {
-    const threads = await params.store
-      .listThreads(params.projectSlug)
-      .catch(() => [])
+    const threads = await params.store.listThreads(project.slug)
     const thread = threads.find((t) => t.id === params.target)
-    const addr = thread?.terminalAddress
-    if (
-      addr &&
-      snap.terminals.some((t) => t.address === addr && t.state === 'live')
-    ) {
-      liveAddr = addr
+    if (!thread) {
+      throw new Error(
+        `Thread "${params.target}" not found in project "${project.slug}".`,
+      )
+    }
+    if (isLiveAwake(thread.terminalAddress)) {
+      liveAddr = thread.terminalAddress
     }
   }
 
   const nextOutputs: ProjectAttachedOutput[] = attachedOutputs
     ? [...attachedOutputs]
     : []
-  if (liveAddr && params.herdr.client.put) {
+  if (liveAddr) {
     const uploadedPaths: string[] = []
-    for (const att of attachments) {
+    for (const att of normalized) {
       const uploaded = await params.herdr.client.put(
         liveAddr,
         att.name,
@@ -642,7 +665,7 @@ export async function prepareProjectHumanAttachments(params: {
     }
   }
 
-  for (const att of attachments) {
+  for (const att of normalized) {
     nextOutputs.push({
       kind: 'file',
       label: att.name,
@@ -652,6 +675,6 @@ export async function prepareProjectHumanAttachments(params: {
   return {
     attachedOutputs: nextOutputs,
     wakeContent: content,
-    deferredAttachments: attachments,
+    deferredAttachments: normalized,
   }
 }

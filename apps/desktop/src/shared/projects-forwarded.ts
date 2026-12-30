@@ -303,9 +303,9 @@ function parseWakeEventMeta(line: string): {
   const threadIdMatch = /(?:^|, )thread_id=([^,]+)/.exec(inner)
   const eventMatch = /(?:^|, )event=([^,]+)/.exec(inner)
   let threadTitle: string | undefined
-  const titleIdx = inner.indexOf('thread_title="')
-  if (titleIdx >= 0) {
-    const start = titleIdx + 'thread_title='.length
+  const titleMatch = /(?:^|, )thread_title="/.exec(inner)
+  if (titleMatch) {
+    const start = titleMatch.index + titleMatch[0].length - 1
     let end = start + 1
     let escaped = false
     while (end < inner.length) {
@@ -373,6 +373,19 @@ function parseV3WakeContextEnvelope(
       count: Math.max(1, eventLines.length),
       ...(firstMeta.threadTitle ? { threadTitle: firstMeta.threadTitle } : {}),
       ...(firstMeta.threadId ? { threadId: firstMeta.threadId } : {}),
+      body: normalized,
+    }
+  }
+
+  if (wakeReason === 'p2p_message') {
+    for (const line of lines) {
+      const p2p = parseCrossProjectHeader(line.trim())
+      if (p2p) return { kind: 'cross_project', ...p2p, body: normalized }
+    }
+    return {
+      kind: 'project_wake',
+      wakeReason: 'event',
+      eventKind: 'p2p_message',
       body: normalized,
     }
   }

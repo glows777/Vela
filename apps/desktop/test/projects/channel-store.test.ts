@@ -570,4 +570,91 @@ describe('ProjectChannelStore', () => {
     })
     expect(largePresence.lastHumanChannelMessageId).toBe(appendedAfter16M.id)
   })
+
+  test('attachment-only messages can be quoted, read back with empty quoted snapshots, and resolve deferred paths atomically', async () => {
+    const { store, channel } = makeStore()
+    const proj = await store.createProject({ name: 'Attachment Quotes' })
+
+    const attOnly = await channel.appendMessage(proj.slug, {
+      target: 'channel',
+      author: { kind: 'human' },
+      content: '',
+      attachedOutputs: [
+        { kind: 'file', label: 'shot.png', pathOrUrl: 'shot.png' },
+        { kind: 'file', label: 'shot.png', pathOrUrl: 'shot.png' },
+        {
+          kind: 'file',
+          label: 'existing.md',
+          pathOrUrl: '/abs/existing.md',
+        },
+      ],
+    })
+    const reply = await channel.appendMessage(proj.slug, {
+      target: 'channel',
+      author: { kind: 'coordinator' },
+      content: 'Reviewed the screenshots.',
+      quotedMessageId: attOnly.id,
+    })
+    expect(reply.quotedMessage?.id).toBe(attOnly.id)
+    expect(reply.quotedMessage?.content).toBe('shot.png, shot.png, existing.md')
+
+    // Resolve deferred attachment placeholders 1-to-1 (preserving already-resolved outputs)
+    const updated = await channel.resolveMessageAttachmentPaths(
+      proj.slug,
+      'channel',
+      attOnly.id,
+      [
+        { label: 'shot.png', path: '/tmp/herdr-files/t1/shot.png' },
+        { label: 'shot.png', path: '/tmp/herdr-files/t1/shot-2.png' },
+      ],
+    )
+    expect(updated?.attachedOutputs).toEqual([
+      {
+        kind: 'file',
+        label: 'shot.png',
+        pathOrUrl: '/tmp/herdr-files/t1/shot.png',
+      },
+      {
+        kind: 'file',
+        label: 'shot.png',
+        pathOrUrl: '/tmp/herdr-files/t1/shot-2.png',
+      },
+      { kind: 'file', label: 'existing.md', pathOrUrl: '/abs/existing.md' },
+    ])
+
+    // Legacy empty-string quotedMessage.content on disk also remains readable
+    const layout = store.layoutFor(proj.slug)
+    const legacyLine = JSON.stringify({
+      id: 'msg_legacy_empty_quote',
+      projectSlug: proj.slug,
+      target: 'channel',
+      author: { kind: 'coordinator' },
+      content: 'Legacy reply',
+      timestamp: reply.timestamp + 10,
+      quotedMessageId: attOnly.id,
+      quotedMessage: {
+        id: attOnly.id,
+        authorKind: 'human',
+        content: '',
+        timestamp: attOnly.timestamp,
+      },
+    })
+    writeFileSync(layout.channelMessagesFile, `${legacyLine}\n`, {
+      flag: 'a',
+      mode: 0o600,
+    })
+
+    const readBack = await channel.readMessages(proj.slug, 'channel', {
+      limit: 10,
+    })
+    expect(readBack.messages.map((m) => m.id)).toEqual([
+      attOnly.id,
+      reply.id,
+      'msg_legacy_empty_quote',
+    ])
+    expect(readBack.messages[0]!.attachedOutputs).toEqual(
+      updated!.attachedOutputs,
+    )
+    expect(readBack.messages[2]!.quotedMessage?.content).toBe('')
+  })
 })

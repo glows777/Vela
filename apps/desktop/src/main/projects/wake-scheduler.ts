@@ -299,7 +299,11 @@ export class ProjectWakeScheduler {
       this.turnTracker.recordWaking(projectSlug, H.COORDINATOR_TARGET, active)
       item.onDispatchStart?.({ wakeId: active.wakeId })
       const result = await deliver(turn.packet)
-      if (slot.inFlight === active && !active.turnClosed) {
+      if (
+        this.isSlotAlive(slot) &&
+        slot.inFlight === active &&
+        !active.turnClosed
+      ) {
         this.turnTracker.recordWorking(
           projectSlug,
           H.COORDINATOR_TARGET,
@@ -309,8 +313,13 @@ export class ProjectWakeScheduler {
       item.onDispatched?.({ wakeId: active.wakeId })
       return { mode: 'delivered', result }
     } catch (error) {
+      const wasActive =
+        Boolean(active) &&
+        this.isSlotAlive(slot) &&
+        slot.inFlight === active &&
+        !active!.turnClosed
       if (active && slot.inFlight === active) slot.inFlight = null
-      if (active) {
+      if (wasActive && active) {
         const msg = error instanceof Error ? error.message : String(error)
         this.turnTracker.recordError(
           projectSlug,
@@ -367,7 +376,11 @@ export class ProjectWakeScheduler {
         }
         try {
           const delivered = await this.cfg.deliverWake(turn.packet)
-          if (slot.inFlight === turn.active && !turn.active.turnClosed) {
+          if (
+            this.isSlotAlive(slot) &&
+            slot.inFlight === turn.active &&
+            !turn.active.turnClosed
+          ) {
             this.turnTracker.recordWorking(
               slot.projectSlug,
               slot.target,
@@ -382,14 +395,20 @@ export class ProjectWakeScheduler {
             })
           }
         } catch (cause) {
+          const wasActive =
+            this.isSlotAlive(slot) &&
+            slot.inFlight === turn.active &&
+            !turn.active.turnClosed
           if (slot.inFlight === turn.active) slot.inFlight = null
           const err = cause instanceof Error ? cause : new Error(String(cause))
-          this.turnTracker.recordError(
-            slot.projectSlug,
-            slot.target,
-            turn.active,
-            err.message,
-          )
+          if (wasActive) {
+            this.turnTracker.recordError(
+              slot.projectSlug,
+              slot.target,
+              turn.active,
+              err.message,
+            )
+          }
           for (const it of items) it.onDeliveryError?.(err)
           this.reportError(err, slot.projectSlug)
           if (slot.pending.length > 0 && this.isSlotAlive(slot)) continue
@@ -546,9 +565,27 @@ export class ProjectWakeScheduler {
         try {
           await this.cfg.deliverWake(packet)
         } catch (cause) {
+          const wasActive =
+            this.isSlotAlive(slot) &&
+            slot.inFlight === active &&
+            !active.turnClosed
+          if (slot.inFlight === active) slot.inFlight = null
           const err = cause instanceof Error ? cause : new Error(String(cause))
-          this.turnTracker.recordError(projectSlug, target, active, err.message)
+          if (wasActive) {
+            this.turnTracker.recordError(
+              projectSlug,
+              target,
+              active,
+              err.message,
+            )
+          }
           this.reportError(err, projectSlug)
+          if (this.isSlotAlive(slot)) {
+            if (slot.pending.length > 0) await this.drainSlot(slot)
+            else if (target.role === 'coordinator') {
+              await this.holdMgr.rearmIfIdle(projectSlug)
+            }
+          }
         }
         return { action: 'nudged', wakeId: active.wakeId, attempt }
       }
@@ -613,7 +650,7 @@ export class ProjectWakeScheduler {
     const key = H.sessionSlotKey(projectSlug, target)
     const slot = this.slots.get(key)
     if (!slot) {
-      if (options?.clearPending === true) {
+      if (!options?.errorReason) {
         this.turnTracker.clearTarget(projectSlug, target)
       }
       return { hadUnclosedInFlight: false, wakeId: null }
@@ -635,7 +672,7 @@ export class ProjectWakeScheduler {
         active,
         options.errorReason,
       )
-    } else if (options?.clearPending === true) {
+    } else if (!options?.errorReason) {
       this.turnTracker.clearTarget(projectSlug, target)
     }
 

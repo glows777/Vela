@@ -482,6 +482,14 @@ describe('Herdr message actions exclude folded forwarded turns', () => {
       '',
       'Your previous wake turn ended without calling post_message.',
     ].join('\n')
+    const p2pEnvelope = [
+      '[Wake Context — applies to this wake turn only]',
+      'wake_reason: p2p_message',
+      '',
+      '[Cross-Project Message · notify · from Backend (backend)]',
+      'correlationId: corr_1',
+      'API v2 deployed.',
+    ].join('\n')
 
     const parsedRelay = parseProjectForwardedMessage(relayEnvelope)
     expect(parsedRelay).toMatchObject({
@@ -499,6 +507,12 @@ describe('Herdr message actions exclude folded forwarded turns', () => {
     expect(parseProjectForwardedMessage(nudgeEnvelope)).toMatchObject({
       kind: 'project_wake',
       wakeReason: 'turn_unclosed_nudge',
+    })
+    expect(parseProjectForwardedMessage(p2pEnvelope)).toMatchObject({
+      kind: 'cross_project',
+      mode: 'notify',
+      fromName: 'Backend',
+      fromSlug: 'backend',
     })
 
     const tEn = createTranslator('en')

@@ -475,6 +475,8 @@ export class ProjectV3Harness {
       packet,
       herdr: this.deps.herdr,
       store: this.deps.store,
+      channelStore: this.channelStore,
+      emit: this.deps.emit,
       sleepPolicy: this.deps.sleepPolicy,
       launchMainAuto: async (
         slug: string,
@@ -670,6 +672,7 @@ export class ProjectV3Harness {
     const staged = await prepareProjectHumanAttachments({
       herdr: this.deps.herdr,
       store: this.deps.store,
+      sleepPolicy: this.deps.sleepPolicy,
       projectSlug: slug,
       target,
       content,

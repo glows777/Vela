@@ -1085,12 +1085,18 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
     cleanupCallbacks.push(() => runtime.dispose())
     const turnEvents: Array<{ target: string; phase: string; error?: string }> =
       []
+    const messageEvents: Array<{ id: string; paths: string[] }> = []
     const unsub = runtime.subscribe((ev) => {
       if (ev.type === 'project_turn_state_changed') {
         turnEvents.push({
           target: ev.target,
           phase: ev.status.phase,
           error: ev.status.error,
+        })
+      } else if (ev.type === 'project_message_appended') {
+        messageEvents.push({
+          id: ev.message.id,
+          paths: (ev.message.attachedOutputs ?? []).map((o) => o.pathOrUrl),
         })
       }
     })
@@ -1124,6 +1130,20 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
     expect(harness.sent[0]!.text).toContain('/tmp/herdr-files/t1/shot.png')
     const pageWorking = await runtime.listMessages(proj.slug, 'channel')
     expect(pageWorking.turnStatus?.phase).toBe('working')
+    expect(pageWorking.messages[0]!.attachedOutputs).toEqual([
+      {
+        kind: 'file',
+        label: 'shot.png',
+        pathOrUrl: '/tmp/herdr-files/t1/shot.png',
+      },
+    ])
+    expect(
+      messageEvents.some(
+        (ev) =>
+          ev.id === coldRes.message.id &&
+          ev.paths.includes('/tmp/herdr-files/t1/shot.png'),
+      ),
+    ).toBe(true)
 
     // 2. Unexpected Coordinator exit mid-turn emits phase=error to clients
     harness.updateTerminal('t1', {

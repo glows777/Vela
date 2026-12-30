@@ -378,8 +378,15 @@ public struct ProjectsLiveState: Sendable, Equatable {
         let sortedPage = ProjectsMessagesHelpers.mergeMessages(existing: [], incoming: page.messages)
         let existing = messagesByKey[key] ?? []
 
-        if !loadEarlier, let turnStatus = page.turnStatus {
-            turnStatusByKey[key] = turnStatus
+        if !loadEarlier {
+            if let turnStatus = page.turnStatus {
+                let prev = turnStatusByKey[key]
+                if prev == nil || turnStatus.updatedAt >= prev!.updatedAt {
+                    turnStatusByKey[key] = turnStatus
+                }
+            } else {
+                turnStatusByKey.removeValue(forKey: key)
+            }
         }
 
         if loadEarlier {
@@ -485,15 +492,16 @@ public struct ProjectsLiveState: Sendable, Equatable {
             hasMoreMessagesByKey = hasMoreMessagesByKey.filter { !$0.key.hasPrefix(prefix) }
             turnStatusByKey = turnStatusByKey.filter { !$0.key.hasPrefix(prefix) }
 
-        case .mainLaunched(_, let project, _, _, _):
+        case .mainLaunched(_, let project, _, _, _), .mainHandedOff(_, let project, _, _, _, _):
             upsertProject(project)
+            turnStatusByKey.removeValue(forKey: ProjectsMessagesHelpers.streamKey(slug: project.slug))
 
-        case .mainHandedOff(_, let project, _, _, _, _):
-            upsertProject(project)
+        case .threadResolved(let slug, let thread):
+            upsertThread(thread, in: slug)
+            turnStatusByKey.removeValue(forKey: ProjectsMessagesHelpers.streamKey(slug: slug, target: thread.id))
 
         case .threadLaunched(let slug, let thread),
              .threadAdopted(let slug, let thread),
-             .threadResolved(let slug, let thread),
              .threadReopened(let slug, let thread),
              .threadWorktreeCleaned(let slug, let thread),
              .threadWoken(let slug, _, let thread):

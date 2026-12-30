@@ -707,5 +707,101 @@ describe('ProjectWakeScheduler & ProjectPresenceTracker regressions', () => {
       content: 'Fast close',
     })
     expect(statuses.map((s) => s.phase)).toEqual(['waking', 'completed'])
+
+    // 6. Nudge packet never re-carries attachments & failed nudge clears inFlight (no queue deadlock)
+    let failNextDeliver = false
+    const deliveredPackets: Array<{ reason: string; itemCount: number }> = []
+    const s2 = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      maxUnclosedTurnNudges: 2,
+      now: clock.now,
+      timers: clock.timers,
+      onTurnStatus: (st) => statuses.push(st),
+      onError: () => {},
+      deliverWake: async (packet) => {
+        deliveredPackets.push({
+          reason: packet.reason,
+          itemCount: packet.items.length,
+        })
+        if (failNextDeliver) {
+          failNextDeliver = false
+          throw new Error('nudge send failed')
+        }
+      },
+    })
+    activeSchedulers.push(s2)
+    await s2.enqueueUserMessageWake({
+      projectSlug: 'demo2',
+      target: { role: 'coordinator' },
+      messageId: 'm_att',
+      content: 'With file',
+      attachments: [
+        {
+          name: 'a.png',
+          mimeType: 'image/png',
+          isImage: true,
+          size: 4,
+          dataBase64: 'AAAA',
+        },
+      ],
+    })
+    failNextDeliver = true
+    await s2.onSessionIdle('demo2', { role: 'coordinator' })
+    expect(deliveredPackets.at(-1)).toEqual({
+      reason: 'turn_unclosed_nudge',
+      itemCount: 0,
+    })
+    expect(s2.getInFlightWake('demo2', { role: 'coordinator' })).toBeNull()
+    expect(s2.getTurnStatus('demo2', { role: 'coordinator' })?.phase).toBe(
+      'error',
+    )
+    // Subsequent user retry is NOT deadlocked behind the failed nudge
+    await s2.enqueueUserMessageWake({
+      projectSlug: 'demo2',
+      target: { role: 'coordinator' },
+      messageId: 'm_retry',
+      content: 'Retry',
+    })
+    expect(s2.getTurnStatus('demo2', { role: 'coordinator' })?.phase).toBe(
+      'working',
+    )
+    // Resetting session without errorReason clears stale working/error status
+    await s2.resetSession('demo2', { role: 'coordinator' })
+    expect(s2.getTurnStatus('demo2', { role: 'coordinator' })).toBeNull()
+
+    // 7. clearProject mid-deliver never resurrects working/error turnStatus
+    let notifyDeliverStarted!: () => void
+    const deliverStarted = new Promise<void>((r) => {
+      notifyDeliverStarted = r
+    })
+    let rejectStale!: (err: Error) => void
+    const staleEvents: ProjectTurnStatus[] = []
+    const s3 = new ProjectWakeScheduler({
+      presenceTracker: new ProjectPresenceTracker({ now: clock.now }),
+      now: clock.now,
+      timers: clock.timers,
+      onTurnStatus: (st) => staleEvents.push(st),
+      onError: () => {},
+      deliverWake: async () => {
+        notifyDeliverStarted()
+        await new Promise<void>((_res, rej) => {
+          rejectStale = rej
+        })
+      },
+    })
+    activeSchedulers.push(s3)
+    const p3 = s3.enqueueUserMessageWake({
+      projectSlug: 'gone',
+      target: { role: 'coordinator' },
+      messageId: 'm_gone',
+      content: 'Will be deleted',
+    })
+    await deliverStarted
+    s3.clearProject('gone')
+    staleEvents.length = 0
+    rejectStale(new Error('killed'))
+    await p3
+    expect(staleEvents).toEqual([])
+    expect(s3.getTurnStatus('gone', { role: 'coordinator' })).toBeNull()
   })
 })

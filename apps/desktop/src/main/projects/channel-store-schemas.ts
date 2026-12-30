@@ -215,7 +215,7 @@ function validateQuotedSnapshot(
   ) {
     throw new Error(`Invalid quotedMessage.authorKind in ${filePath}.`)
   }
-  const content = validateChannelMessageContent(raw.content, filePath)
+  const content = validateChannelMessageContent(raw.content, filePath, true)
   const timestamp = assertFiniteTimestamp(
     raw.timestamp,
     'quotedMessage.timestamp',

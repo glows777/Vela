@@ -610,6 +610,31 @@ struct ProjectsV3MessagesTests {
         #expect(state.turnStatus(for: "apollo", target: "channel")?.phase == .error)
         #expect(state.turnStatus(for: "apollo", target: "channel")?.error == "hc send failed")
 
+        // Stale older listMessages response MUST NOT overwrite newer live WS turnStatus
+        state.setMessagesPage(
+            ProjectMessagesPageResult(
+                projectSlug: "apollo",
+                target: "channel",
+                messages: [],
+                hasMore: false,
+                turnStatus: working
+            )
+        )
+        #expect(state.turnStatus(for: "apollo", target: "channel")?.phase == .error)
+
+        // Authoritative refresh with nil turnStatus clears stale status
+        state.setMessagesPage(
+            ProjectMessagesPageResult(
+                projectSlug: "apollo",
+                target: "channel",
+                messages: [],
+                hasMore: false,
+                turnStatus: nil
+            )
+        )
+        #expect(state.turnStatus(for: "apollo", target: "channel") == nil)
+
+        state.apply(.projectTurnStateChanged(projectSlug: "apollo", target: "channel", status: errored))
         state.apply(.projectDeleted(slug: "apollo"))
         #expect(state.turnStatus(for: "apollo", target: "channel") == nil)
 

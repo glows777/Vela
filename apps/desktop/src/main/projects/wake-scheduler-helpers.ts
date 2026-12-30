@@ -672,7 +672,7 @@ export function buildUnclosedTurnNudgePacket(params: {
     reason: 'turn_unclosed_nudge',
     nowMs: params.nowMs,
     presence: params.presence,
-    items: params.active.items,
+    items: [],
     heldSinceMs: params.hold?.heldSince ?? null,
     heldUpdateCount: params.hold?.heldUpdateCount,
     nudgeAttempt: params.attempt,

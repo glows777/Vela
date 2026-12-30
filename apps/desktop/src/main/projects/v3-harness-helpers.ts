@@ -100,6 +100,8 @@ export async function deliverProjectWakePacket(params: {
   packet: ProjectWakePacket
   herdr: ProjectRuntimeHerdrHost
   store: ProjectStore
+  channelStore?: ProjectChannelStore
+  emit?: (event: ProjectRuntimeEvent) => void
   sleepPolicy: ProjectSleepPolicy
   launchMainAuto: (
     slug: string,
@@ -161,20 +163,46 @@ export async function deliverProjectWakePacket(params: {
   }
 
   const uploadedPaths: string[] = []
-  for (const item of packet.items) {
-    if (!item.attachments?.length) continue
-    if (!herdr.client.put) {
-      throw new Error(
-        'Cannot upload project message attachments: herdrClient.put is unavailable.',
-      )
-    }
-    for (const att of item.attachments) {
-      const uploaded = await herdr.client.put(
-        targetAddress,
-        att.name,
-        att.dataBase64,
-      )
-      uploadedPaths.push(uploaded.path)
+  if (packet.reason !== 'turn_unclosed_nudge') {
+    for (const item of packet.items) {
+      const pendingAttachments = item.attachments
+      if (!pendingAttachments?.length) continue
+      if (!herdr.client.put) {
+        throw new Error(
+          'Cannot upload project message attachments: herdrClient.put is unavailable.',
+        )
+      }
+      const itemUploads: Array<{ label: string; path: string }> = []
+      for (const att of pendingAttachments) {
+        const uploaded = await herdr.client.put(
+          targetAddress,
+          att.name,
+          att.dataBase64,
+        )
+        uploadedPaths.push(uploaded.path)
+        itemUploads.push({ label: att.name, path: uploaded.path })
+      }
+      item.attachments = undefined
+      if (item.messageId && params.channelStore && itemUploads.length > 0) {
+        const targetId =
+          packet.target.role === 'coordinator'
+            ? 'channel'
+            : packet.target.threadId
+        const updated = await params.channelStore.resolveMessageAttachmentPaths(
+          packet.projectSlug,
+          targetId,
+          item.messageId,
+          itemUploads,
+        )
+        if (updated) {
+          params.emit?.({
+            type: 'project_message_appended',
+            projectSlug: packet.projectSlug,
+            target: targetId,
+            message: updated,
+          })
+        }
+      }
     }
   }
   const wakeText =
