@@ -392,7 +392,6 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
       trigger: { kind: 'cron', expression: '0 9 * * 1-5' },
       lastRunAt: Date.UTC(2026, 11, 27, 9, 0, 0),
       lastRunStatus: 'no_output',
-      lastRunSummary: '(no output)',
       createdAt: Date.UTC(2026, 11, 20, 9, 0, 0),
       updatedAt: Date.UTC(2026, 11, 27, 9, 0, 0),
     }
@@ -421,7 +420,6 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
       info: async () => ({
         project,
         instructions: 'Always keep diffs focused.',
-        activeWork: '',
         threads: [],
         pendingProposals: [],
         pendingP2PApprovals: [],

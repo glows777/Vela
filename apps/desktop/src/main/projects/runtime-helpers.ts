@@ -363,16 +363,8 @@ export function filterFreshReconcileWakes(
   snapshot: HerdrSnapshot,
   activeWakeKeyByThread: Map<string, string>,
   extraWakes: readonly ReconcileWakeEvent[] = [],
-): { changedSlugs: Set<string>; freshWakes: ReconcileWakeEvent[] } {
-  const changedSlugs = new Set<string>()
+): ReconcileWakeEvent[] {
   for (const diff of result.projects) {
-    if (
-      diff.addedThreads.length > 0 ||
-      diff.updatedThreads.length > 0 ||
-      diff.disappearedThreads.length > 0
-    ) {
-      changedSlugs.add(diff.projectSlug)
-    }
     for (const change of diff.updatedThreads) {
       if (change.next.status === 'working' || change.next.status === 'done') {
         activeWakeKeyByThread.delete(`${diff.projectSlug}:${change.next.id}`)
@@ -409,7 +401,7 @@ export function filterFreshReconcileWakes(
     activeWakeKeyByThread.set(threadKey, key)
     freshWakes.push(event)
   }
-  return { changedSlugs, freshWakes }
+  return freshWakes
 }
 
 function todoSummariesEqual(

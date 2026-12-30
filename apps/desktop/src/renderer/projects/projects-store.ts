@@ -372,7 +372,6 @@ export async function loadProjectDetail(
       const detail: ProjectDetailState = {
         project: normalizedProject,
         instructions: info.instructions ?? '',
-        activeWork: info.activeWork ?? '',
         threads: info.threads ?? [],
         pendingProposals: info.pendingProposals ?? [],
         pendingP2PApprovals: info.pendingP2PApprovals ?? [],

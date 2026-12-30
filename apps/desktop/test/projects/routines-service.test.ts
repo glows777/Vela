@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  isRoutineNoOutputSentinel,
   matchesCronSchedule,
   matchesGitHubWebhookTrigger,
   ProjectRoutinesService,
@@ -33,7 +32,7 @@ afterEach(async () => {
   }
 })
 
-describe('5-field Cron parser, GitHub webhook matcher, and (no output) silent sentinel', () => {
+describe('5-field Cron parser, GitHub webhook matcher, and empty-output quiet gate', () => {
   test('parses and matches standard 5-field cron expressions with timezone support and fails loudly on bad syntax', () => {
     const weekdayMorning = parseCronExpression('0 9 * * 1-5')
     // 2026-12-28 is Monday
@@ -96,23 +95,6 @@ describe('5-field Cron parser, GitHub webhook matcher, and (no output) silent se
     expect(() => parseCronExpression('10-5 * * * *')).toThrow(/exceeds end/i)
   })
 
-  test('recognizes (no output) silent sentinel without false positives on normal prose', () => {
-    expect(isRoutineNoOutputSentinel('')).toBe(true)
-    expect(isRoutineNoOutputSentinel('   \n\t ')).toBe(true)
-    expect(isRoutineNoOutputSentinel('(no output)')).toBe(true)
-    expect(isRoutineNoOutputSentinel('  (NO OUTPUT).  ')).toBe(true)
-    expect(isRoutineNoOutputSentinel('`(no output)`')).toBe(true)
-    expect(isRoutineNoOutputSentinel('[no output]')).toBe(true)
-    expect(isRoutineNoOutputSentinel('NO_OUTPUT')).toBe(true)
-
-    expect(
-      isRoutineNoOutputSentinel('Checked 4 PRs. All passed with no output.'),
-    ).toBe(false)
-    expect(isRoutineNoOutputSentinel('Alert: 2 failing checks on main')).toBe(
-      false,
-    )
-  })
-
   test('matches GitHub webhook triggers by event, action, repo, and filter clauses', () => {
     expect(
       matchesGitHubWebhookTrigger(
@@ -170,7 +152,7 @@ describe('5-field Cron parser, GitHub webhook matcher, and (no output) silent se
 })
 
 describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppression', () => {
-  test('suppresses Main wakeups & notifications on (no output), deduplicates cron minute slots, and disposes timers cleanly', async () => {
+  test('suppresses Main wakeups & notifications on empty output (no_reply_needed), treats literal "(no output)" as normal text, deduplicates cron minute slots, and disposes timers cleanly', async () => {
     const store = makeStore()
     const proj = await store.createProject({ name: 'Ops Watch' })
     const now = Date.parse('2026-12-28T09:00:00Z')
@@ -178,7 +160,7 @@ describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppre
     const silentRoutine: ProjectRoutine = {
       id: 'rtn_silent',
       name: 'Hourly Health Check',
-      prompt: 'Check health; print (no output) if everything is green.',
+      prompt: 'Check health and report only regressions.',
       enabled: true,
       trigger: { kind: 'cron', expression: '0 9 * * 1-5', timezone: 'UTC' },
       createdAt: now,
@@ -221,7 +203,7 @@ describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppre
       now: () => now,
       executor: async ({ routine }) => {
         if (routine.id === 'rtn_silent') {
-          return '  (no output)  '
+          return '   \n\t  '
         }
         return 'CI check failed in apps/desktop/test/projects/runtime.test.ts'
       },
@@ -241,18 +223,43 @@ describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppre
     expect(firstTick[0]!.routineId).toBe('rtn_silent')
     expect(firstTick[0]!.silent).toBe(true)
     expect(firstTick[0]!.status).toBe('no_output')
-    // (no output) MUST suppress non-silent callback (Main wake + user notification)!
+    // Empty output MUST suppress non-silent callback (Main wake + user notification)!
     expect(nonSilentCalls).toHaveLength(0)
 
     // Second tick in the SAME minute MUST deduplicate (0 double fires!)
     const dupTick = await service.tick(new Date('2026-12-28T09:00:45Z'))
     expect(dupTick).toHaveLength(0)
 
-    // Routine status persisted cleanly in routines.json
+    // Routine status persisted cleanly in routines.json without legacy `(no output)` summary
     const persisted = await store.listRoutines(proj.slug)
     const persistedSilent = persisted.find((r) => r.id === 'rtn_silent')!
     expect(persistedSilent.lastRunStatus).toBe('no_output')
-    expect(persistedSilent.lastRunSummary).toBe('(no output)')
+    expect(persistedSilent.lastRunSummary).toBeUndefined()
+
+    // Legacy literal "(no output)" text is no longer treated as a silent sentinel
+    const literalRun = await service.recordRoutineOutput(
+      proj.slug,
+      'rtn_silent',
+      { triggerKind: 'manual', output: '(no output)' },
+    )
+    expect(literalRun.silent).toBe(false)
+    expect(literalRun.status).toBe('ok')
+    expect(literalRun.output).toBe('(no output)')
+    expect(nonSilentCalls).toHaveLength(1)
+
+    // Transitioning ok -> silent (empty output) MUST clear previous lastRunSummary
+    const clearedSilent = await service.recordRoutineOutput(
+      proj.slug,
+      'rtn_silent',
+      { triggerKind: 'manual', output: '' },
+    )
+    expect(clearedSilent.silent).toBe(true)
+    expect(clearedSilent.status).toBe('no_output')
+    const afterCleared = (await store.listRoutines(proj.slug)).find(
+      (r) => r.id === 'rtn_silent',
+    )!
+    expect(afterCleared.lastRunStatus).toBe('no_output')
+    expect(afterCleared.lastRunSummary).toBeUndefined()
 
     // Matching GitHub webhook fires non-silent alert routine
     const webhookRuns = await service.handleGitHubWebhook({
@@ -265,8 +272,8 @@ describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppre
     expect(webhookRuns[0]!.routineId).toBe('rtn_webhook')
     expect(webhookRuns[0]!.silent).toBe(false)
     expect(webhookRuns[0]!.status).toBe('ok')
-    expect(nonSilentCalls).toHaveLength(1)
-    expect(nonSilentCalls[0]!.output).toContain('CI check failed')
+    expect(nonSilentCalls).toHaveLength(2)
+    expect(nonSilentCalls[1]!.output).toContain('CI check failed')
 
     // Non-matching webhook does nothing
     const ignoredRuns = await service.handleGitHubWebhook({
@@ -276,7 +283,7 @@ describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppre
       payload: { check_run: { conclusion: 'success' } },
     })
     expect(ignoredRuns).toHaveLength(0)
-    expect(recorded).toHaveLength(2)
+    expect(recorded).toHaveLength(4)
 
     await service.dispose()
   })
@@ -340,9 +347,9 @@ describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppre
         }
         if (routine.id === 'rtn_del') {
           await store.removeRoutine(healthyProj.slug, routine.id)
-          return '(no output)'
+          return ''
         }
-        return '(no output)'
+        return ''
       },
     })
     cleanupCallbacks.push(() => service.dispose())

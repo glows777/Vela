@@ -1,15 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { VELA_PROJECT_MAIN_CONTEXT } from '../../src/main/herdr/host-context.ts'
 import { HcReplyError } from '../../src/main/herdr/transport.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import {
-  ProjectHandoffService,
-  renderActiveWorkMarkdown,
-} from '../../src/main/projects/handoff.ts'
+import { ProjectHandoffService } from '../../src/main/projects/handoff.ts'
 import {
   type ProjectHerdrClient,
   ProjectLauncher,
@@ -189,7 +186,6 @@ function createHandoffHarness() {
   const orchestrator = new ProjectOrchestrator({
     store,
     launcher,
-    handoff,
     herdrClient: clientProxy,
   })
   cleanupCallbacks.push(() => orchestrator.dispose())
@@ -233,14 +229,19 @@ afterEach(async () => {
   }
 })
 
-describe('## Active work anchor & cross-engine Handoff Main', () => {
-  test('auto-maintains active-work.md across spawn, proposals, and resolve', async () => {
+describe('Cross-engine Handoff Main (v3)', () => {
+  test('never creates or writes legacy active-work.md across create, spawn, proposals, resolve, or handoff', async () => {
     const h = createHandoffHarness()
     const proj = await h.store.createProject({
-      name: 'Anchor Project',
-      goal: 'Keep Main immune to compaction amnesia',
+      name: 'No Legacy Active Work',
+      goal: 'Verify active-work.md is completely removed',
       repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
     })
+    const legacyPath = join(
+      h.store.layoutFor(proj.slug).projectDir,
+      'active-work.md',
+    )
+    expect(existsSync(legacyPath)).toBe(false)
 
     const w1 = await h.orchestrator.spawnThread(proj.slug, {
       title: 'Fix Auth Flow',
@@ -263,25 +264,9 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
       [{ title: 'Add E2E Coverage', repoId: 'r1', engine: { engine: 'pi' } }],
       { summary: 'Follow-up QA' },
     )
-
-    const activeWork = await h.store.readActiveWork(proj.slug)
-    expect(activeWork).toBe(
-      renderActiveWorkMarkdown({
-        project: proj,
-        threads: await h.store.listThreads(proj.slug),
-        proposals: await h.store.listProposals(proj.slug),
-      }),
-    )
-    expect(activeWork).toContain('## Active work')
-    expect(activeWork).toContain(`[[thread:${w1.thread.id}]]`)
-    expect(activeWork).toContain('Fix Auth Flow')
-    expect(activeWork).toContain('### Pending thread proposals')
-    expect(activeWork).toContain('Add E2E Coverage')
-
     await h.orchestrator.resolveThread(proj.slug, w1.thread.id)
-    const afterResolve = await h.store.readActiveWork(proj.slug)
-    expect(afterResolve).toContain('### Recently done')
-    expect(afterResolve).toContain(`[[thread:${w1.thread.id}]]`)
+    await h.handoff.handoffMain(proj.slug, { engine: 'codex' })
+    expect(existsSync(legacyPath)).toBe(false)
   })
 
   test('hands off Main across all 5 engines with bootstrap message, 0 system-prompt drift, read-only history, and reconciler safety', async () => {
@@ -387,11 +372,6 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
       )
       expect(result.bootstrapMessage).not.toContain('Architecture Decision')
       expect(result.bootstrapMessage).not.toContain('User Style')
-      // active-work.md is still refreshed on disk for `vela project info` to read.
-      expect(result.activeWorkMarkdown).toContain('## Active work')
-      expect(result.activeWorkMarkdown).toContain(
-        `[[thread:${worker.thread.id}]]`,
-      )
 
       // Previous Main is relabeled read-only `main_archive`
       const archivedPrev = h.terminals.get(prevAddr)!
@@ -483,7 +463,7 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
     expect(restored.previousMainSessions).toBeUndefined()
   })
 
-  test('surfaces previous-Main archive relabel failures with rollback, tolerates missing old Main, prevents reconciler reattachment, and serializes overlapping syncActiveWork calls', async () => {
+  test('surfaces previous-Main archive relabel failures with rollback, tolerates missing old Main, and prevents reconciler reattachment', async () => {
     const h = createHandoffHarness()
     const proj = await h.store.createProject({
       name: 'Archive Failure & Sync Lock',
@@ -551,20 +531,5 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
     const diff = rec.projects.find((p) => p.projectSlug === proj.slug)!
     expect(diff.mainTerminalAddress).toBe(replacement.address)
     expect(diff.addedThreads).toHaveLength(0)
-
-    // 4. Overlapping syncActiveWork() calls serialize read-render-write under project lock
-    //    so an earlier sync can never overwrite newer state written by a later sync.
-    const spawned = await h.orchestrator.spawnThread(proj.slug, {
-      title: 'Thread Alpha',
-    })
-    const syncA = h.handoff.syncActiveWork(proj.slug)
-    await h.orchestrator.resolveThread(proj.slug, spawned.thread.id)
-    const syncB = h.handoff.syncActiveWork(proj.slug)
-    await Promise.all([syncA, syncB])
-
-    const finalActiveWork = await h.store.readActiveWork(proj.slug)
-    expect(finalActiveWork).toContain('### Recently done')
-    expect(finalActiveWork).toContain('0 working · 0 ready for review · 1 done')
-    expect(finalActiveWork).toContain(spawned.thread.id)
   })
 })

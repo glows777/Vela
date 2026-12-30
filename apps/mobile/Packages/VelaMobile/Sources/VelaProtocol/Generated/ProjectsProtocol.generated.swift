@@ -627,20 +627,17 @@ public extension GeneratedProtocol {
         public var launched: ProjectLaunchMainResult
         public var previousMain: ProjectMainSessionRecord?
         public var bootstrapMessage: String
-        public var activeWorkMarkdown: String
 
         public init(
             project: ProjectRecord,
             launched: ProjectLaunchMainResult,
             previousMain: ProjectMainSessionRecord? = nil,
-            bootstrapMessage: String,
-            activeWorkMarkdown: String
+            bootstrapMessage: String
         ) {
             self.project = project
             self.launched = launched
             self.previousMain = previousMain
             self.bootstrapMessage = bootstrapMessage
-            self.activeWorkMarkdown = activeWorkMarkdown
         }
 
         enum CodingKeys: String, CodingKey {
@@ -648,7 +645,6 @@ public extension GeneratedProtocol {
             case launched
             case previousMain
             case bootstrapMessage
-            case activeWorkMarkdown
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -657,14 +653,12 @@ public extension GeneratedProtocol {
             try container.encode(launched, forKey: .launched)
             try container.encode(previousMain, forKey: .previousMain)
             try container.encode(bootstrapMessage, forKey: .bootstrapMessage)
-            try container.encode(activeWorkMarkdown, forKey: .activeWorkMarkdown)
         }
     }
 
     struct ProjectInfoResult: Codable, Sendable, Equatable {
         public var project: ProjectRecord
         public var instructions: String
-        public var activeWork: String
         public var threads: [ProjectThreadRef]
         public var pendingProposals: [ProjectThreadProposal]
         public var pendingP2PApprovals: [ProjectP2PApprovalRequest]
@@ -677,7 +671,6 @@ public extension GeneratedProtocol {
         public init(
             project: ProjectRecord,
             instructions: String,
-            activeWork: String,
             threads: [ProjectThreadRef],
             pendingProposals: [ProjectThreadProposal],
             pendingP2PApprovals: [ProjectP2PApprovalRequest],
@@ -689,7 +682,6 @@ public extension GeneratedProtocol {
         ) {
             self.project = project
             self.instructions = instructions
-            self.activeWork = activeWork
             self.threads = threads
             self.pendingProposals = pendingProposals
             self.pendingP2PApprovals = pendingP2PApprovals
@@ -737,7 +729,6 @@ public extension GeneratedProtocol {
         public var projectName: String
         public var projectDir: String
         public var instructionsFile: String
-        public var activeWorkFile: String
         public var memoryDir: String
         public var libraryDir: String
         public var nativeMountedDirs: [String]
@@ -750,7 +741,6 @@ public extension GeneratedProtocol {
             projectName: String,
             projectDir: String,
             instructionsFile: String,
-            activeWorkFile: String,
             memoryDir: String,
             libraryDir: String,
             nativeMountedDirs: [String],
@@ -762,7 +752,6 @@ public extension GeneratedProtocol {
             self.projectName = projectName
             self.projectDir = projectDir
             self.instructionsFile = instructionsFile
-            self.activeWorkFile = activeWorkFile
             self.memoryDir = memoryDir
             self.libraryDir = libraryDir
             self.nativeMountedDirs = nativeMountedDirs

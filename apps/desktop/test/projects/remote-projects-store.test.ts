@@ -283,7 +283,6 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
         return {
           project: isRemote ? remoteProj : localProj,
           instructions: isRemote ? 'remote inst' : 'local inst',
-          activeWork: '',
           threads: [isRemote ? remoteThread : localThread],
           pendingProposals: [],
           pendingP2PApprovals: [],
@@ -521,7 +520,6 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
               ? { ...remoteProj, name: 'Remote Vela Reconnected' }
               : remoteProj,
           instructions: 'cached instructions',
-          activeWork: '',
           threads: [],
           pendingProposals: [],
           pendingP2PApprovals: [],
@@ -679,7 +677,6 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       typeof createDeferred<{
         project: ProjectRecord
         instructions: string
-        activeWork: string
         threads: ProjectThreadRef[]
         pendingProposals: []
         pendingP2PApprovals: []
@@ -709,7 +706,6 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
         return {
           project: params.hostId === 'mbp' ? remoteProj : localProj,
           instructions: 'ok',
-          activeWork: '',
           threads: [],
           pendingProposals: [],
           pendingP2PApprovals: [],
@@ -816,7 +812,6 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
     hostDetailDeferred.resolve({
       project: remoteProj,
       instructions: 'zombie',
-      activeWork: '',
       threads: [],
       pendingProposals: [],
       pendingP2PApprovals: [],
@@ -870,7 +865,6 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       info: record('info', {
         project: remoteProj,
         instructions: '',
-        activeWork: '',
         threads: [],
         pendingProposals: [],
         pendingP2PApprovals: [],

@@ -176,7 +176,6 @@ final class SliceF4ProjectsTests: XCTestCase {
         let infoData = try Self.jsonData([
             "project": projJSON,
             "instructions": "Keep Swift files <= 800 lines.",
-            "activeWork": "## Active work\n- [[thread:thr_wait]] Approve Deploy",
             "threads": [threadWaitJSON, threadWorkJSON],
             "pendingProposals": [proposalJSON],
             "pendingP2PApprovals": [p2pReqJSON],
@@ -391,7 +390,6 @@ final class SliceF4ProjectsTests: XCTestCase {
         let infoData = try Self.jsonData([
             "project": projJSON,
             "instructions": "Zero WKWebView.",
-            "activeWork": "## Active work",
             "threads": [t1, t2, t3],
             "pendingProposals": [],
             "pendingP2PApprovals": [],

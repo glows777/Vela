@@ -503,10 +503,18 @@ describe('GitWorktreeService 5-engine local auto-trust & cleanup', () => {
     const codexDir = path.join(home, '.codex')
     mkdirSync(codexDir, { recursive: true })
     symlinkSync(decoy, path.join(codexDir, 'config.toml'))
+    const alphaWorkspace = path.join(
+      home,
+      '.vela',
+      'projects',
+      'alpha',
+      'workspace',
+    )
+    mkdirSync(alphaWorkspace, { recursive: true })
     const symRes = await service.prepareManagedDirectoryTrust({
       engine: 'codex',
       machine: null,
-      targetPath: path.join(home, '.vela', 'projects', 'alpha'),
+      targetPath: alphaWorkspace,
       policy: { kind: 'vela_owned_project_dir' },
     })
     expect(symRes.trusted).toBe(false)
@@ -950,12 +958,20 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
     const repo = path.join(home, 'repo')
     initGitRepo(repo)
     const devAgentDir = path.join(home, '.vela-dev-agent')
-    mkdirSync(path.join(home, '.vela', 'projects'), { recursive: true })
-    mkdirSync(path.join(home, '.vela', 'herdr-worktrees'), { recursive: true })
-    mkdirSync(path.join(devAgentDir, 'projects', 'dev-proj'), {
+    mkdirSync(path.join(home, '.vela', 'projects', 'dangling-evil'), {
       recursive: true,
     })
-    const danglingProj = path.join(home, '.vela', 'projects', 'dangling-evil')
+    mkdirSync(path.join(home, '.vela', 'herdr-worktrees'), { recursive: true })
+    mkdirSync(path.join(devAgentDir, 'projects', 'dev-proj', 'workspace'), {
+      recursive: true,
+    })
+    const danglingProj = path.join(
+      home,
+      '.vela',
+      'projects',
+      'dangling-evil',
+      'workspace',
+    )
     const danglingWt = path.join(
       home,
       '.vela',
@@ -989,10 +1005,22 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
       ).reason,
     ).toBe('outside_managed_root')
 
-    // 3. `applyManagedDirectoryTrustToArgv` resolves default HOME and VELA_AGENT_DIR/projects when `home` is omitted.
+    // 3. `applyManagedDirectoryTrustToArgv` trusts ONLY `<projectsRoot>/<slug>/workspace` (rejecting legacy projectDir, memory/, library/).
     const prodProjDir = path.join(home, '.vela', 'projects', 'prod-proj')
-    mkdirSync(prodProjDir, { recursive: true })
-    const argvProd = await applyManagedDirectoryTrustToArgv({
+    const prodWorkspaceDir = path.join(prodProjDir, 'workspace')
+    const prodMemoryDir = path.join(prodProjDir, 'memory')
+    mkdirSync(prodWorkspaceDir, { recursive: true })
+    mkdirSync(prodMemoryDir, { recursive: true })
+    const argvProdWs = await applyManagedDirectoryTrustToArgv({
+      engine: 'agy',
+      machine: null,
+      cwd: prodWorkspaceDir,
+      argv: ['agy'],
+      env: { PATH: process.env.PATH, HOME: home, VELA_AGENT_DIR: devAgentDir },
+      prepareTrust: (req) => service.prepareManagedDirectoryTrust(req),
+    })
+    expect(argvProdWs).toContain('--settings')
+    const argvLegacyProd = await applyManagedDirectoryTrustToArgv({
       engine: 'agy',
       machine: null,
       cwd: prodProjDir,
@@ -1000,8 +1028,26 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
       env: { PATH: process.env.PATH, HOME: home, VELA_AGENT_DIR: devAgentDir },
       prepareTrust: (req) => service.prepareManagedDirectoryTrust(req),
     })
-    expect(argvProd).toContain('--settings')
-    const argvDev = await applyManagedDirectoryTrustToArgv({
+    expect(argvLegacyProd).not.toContain('--settings')
+    const argvMemoryProd = await applyManagedDirectoryTrustToArgv({
+      engine: 'agy',
+      machine: null,
+      cwd: prodMemoryDir,
+      argv: ['agy'],
+      env: { PATH: process.env.PATH, HOME: home, VELA_AGENT_DIR: devAgentDir },
+      prepareTrust: (req) => service.prepareManagedDirectoryTrust(req),
+    })
+    expect(argvMemoryProd).not.toContain('--settings')
+    const argvDevWs = await applyManagedDirectoryTrustToArgv({
+      engine: 'agy',
+      machine: null,
+      cwd: path.join(devAgentDir, 'projects', 'dev-proj', 'workspace'),
+      argv: ['agy'],
+      env: { PATH: process.env.PATH, HOME: home, VELA_AGENT_DIR: devAgentDir },
+      prepareTrust: (req) => service.prepareManagedDirectoryTrust(req),
+    })
+    expect(argvDevWs).toContain('--settings')
+    const argvDevLegacy = await applyManagedDirectoryTrustToArgv({
       engine: 'agy',
       machine: null,
       cwd: path.join(devAgentDir, 'projects', 'dev-proj'),
@@ -1009,7 +1055,17 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
       env: { PATH: process.env.PATH, HOME: home, VELA_AGENT_DIR: devAgentDir },
       prepareTrust: (req) => service.prepareManagedDirectoryTrust(req),
     })
-    expect(argvDev).toContain('--settings')
+    expect(argvDevLegacy).not.toContain('--settings')
+    expect(
+      (
+        await service.prepareManagedDirectoryTrust({
+          engine: 'agy',
+          machine: null,
+          targetPath: prodProjDir,
+          policy: { kind: 'vela_owned_project_dir' },
+        })
+      ).reason,
+    ).toBe('outside_managed_root')
 
     // 4. Untrusted GitHub PR checkout sentinel prevents parent-repo trust inheritance.
     const createdWt = await service.createWorktree({

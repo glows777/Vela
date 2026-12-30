@@ -132,7 +132,6 @@ export function installProjectsV2E3Bridge(seed: E3FixtureSeed): void {
       return {
         project: structuredClone(target),
         instructions: projectSlug === 'vela-core' ? instructions : '',
-        activeWork: '',
         threads: projectSlug === 'vela-core' ? structuredClone(threads) : [],
         pendingProposals: [],
         pendingP2PApprovals:

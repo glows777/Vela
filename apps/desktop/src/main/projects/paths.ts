@@ -64,7 +64,6 @@ export type ProjectLayout = {
   subscriptionsLockFile: string
   projectFile: string
   instructionsFile: string
-  activeWorkFile: string
   threadsFile: string
   proposalsFile: string
   routinesFile: string
@@ -570,7 +569,6 @@ export function resolveProjectLayout(
     ),
     projectFile: resolveContainedPath(projectDir, 'project.json'),
     instructionsFile: resolveContainedPath(projectDir, 'instructions.md'),
-    activeWorkFile: resolveContainedPath(projectDir, 'active-work.md'),
     threadsFile: resolveContainedPath(projectDir, 'threads.json'),
     proposalsFile: resolveContainedPath(projectDir, 'proposals.json'),
     routinesFile: resolveContainedPath(projectDir, 'routines.json'),

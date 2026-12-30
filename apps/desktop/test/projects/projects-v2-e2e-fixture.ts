@@ -378,7 +378,6 @@ export function installProjectsV2E2EBridge({
       return structuredClone({
         project,
         instructions: '',
-        activeWork: '',
         threads: threadsBySlug.get(projectSlug) ?? [],
         pendingProposals: proposalsBySlug.get(projectSlug) ?? [],
         pendingP2PApprovals: p2pBySlug.get(projectSlug) ?? [],

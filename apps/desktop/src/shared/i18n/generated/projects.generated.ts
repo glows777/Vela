@@ -34,23 +34,21 @@ export type SimpleMessageKey =
   | "projects.v2.delete.unmerged" | "projects.v2.forwarded.coordinatorRelay"
   | "projects.v2.forwarded.projectWakeFollowUp" | "projects.v2.forwarded.projectWakeGeneric"
   | "projects.v2.forwarded.projectWakeNudge" | "projects.v2.forwarded.projectWakeRoutine"
-  | "projects.v2.forwarded.stateCompleted" | "projects.v2.forwarded.stateFailed"
-  | "projects.v2.forwarded.stateWaiting" | "projects.v2.forwarded.threadUpdateGeneric"
-  | "projects.v2.fullscreen.closeAria" | "projects.v2.fullscreen.unavailable"
-  | "projects.v2.fullscreen.waking" | "projects.v2.fullscreen.worktreeCleanedDesc"
-  | "projects.v2.library.addButton" | "projects.v2.library.addMenuAria"
-  | "projects.v2.library.brokenLinked" | "projects.v2.library.collapseFolder"
-  | "projects.v2.library.colModified" | "projects.v2.library.colName"
-  | "projects.v2.library.colSize" | "projects.v2.library.dropHint" | "projects.v2.library.empty"
-  | "projects.v2.library.emptyFiltered" | "projects.v2.library.emptyRemote"
-  | "projects.v2.library.expandFolder" | "projects.v2.library.filterAll"
-  | "projects.v2.library.filterButton" | "projects.v2.library.filterCode"
-  | "projects.v2.library.filterFolders" | "projects.v2.library.filterImages"
-  | "projects.v2.library.filterJson" | "projects.v2.library.filterMarkdown"
-  | "projects.v2.library.filterOther" | "projects.v2.library.gridView"
-  | "projects.v2.library.linkedBadge" | "projects.v2.library.linkedFolderLabel"
-  | "projects.v2.library.linkLocalFolder" | "projects.v2.library.listView"
-  | "projects.v2.library.loading" | "projects.v2.library.newFolder"
+  | "projects.v2.forwarded.threadUpdateGeneric" | "projects.v2.fullscreen.closeAria"
+  | "projects.v2.fullscreen.unavailable" | "projects.v2.fullscreen.waking"
+  | "projects.v2.fullscreen.worktreeCleanedDesc" | "projects.v2.library.addButton"
+  | "projects.v2.library.addMenuAria" | "projects.v2.library.brokenLinked"
+  | "projects.v2.library.collapseFolder" | "projects.v2.library.colModified"
+  | "projects.v2.library.colName" | "projects.v2.library.colSize" | "projects.v2.library.dropHint"
+  | "projects.v2.library.empty" | "projects.v2.library.emptyFiltered"
+  | "projects.v2.library.emptyRemote" | "projects.v2.library.expandFolder"
+  | "projects.v2.library.filterAll" | "projects.v2.library.filterButton"
+  | "projects.v2.library.filterCode" | "projects.v2.library.filterFolders"
+  | "projects.v2.library.filterImages" | "projects.v2.library.filterJson"
+  | "projects.v2.library.filterMarkdown" | "projects.v2.library.filterOther"
+  | "projects.v2.library.gridView" | "projects.v2.library.linkedBadge"
+  | "projects.v2.library.linkedFolderLabel" | "projects.v2.library.linkLocalFolder"
+  | "projects.v2.library.listView" | "projects.v2.library.loading" | "projects.v2.library.newFolder"
   | "projects.v2.library.newFolderCreate" | "projects.v2.library.newFolderDesc"
   | "projects.v2.library.newFolderLabel" | "projects.v2.library.newFolderPlaceholder"
   | "projects.v2.library.newFolderTitle" | "projects.v2.library.openSourceThread"
@@ -210,7 +208,6 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.forwarded.routineTrigger": { readonly name: string | number }
   readonly "projects.v2.forwarded.threadUpdate": { readonly target: string | number }
   readonly "projects.v2.forwarded.threadUpdatesCoalesced": { readonly count: string | number }
-  readonly "projects.v2.forwarded.threadUpdateWithState": { readonly state: string | number; readonly target: string | number }
   readonly "projects.v2.library.binaryDesc": { readonly mime: string | number; readonly size: string | number }
   readonly "projects.v2.library.binaryDescRemote": { readonly mime: string | number; readonly size: string | number }
   readonly "projects.v2.library.fileCount": { readonly count: number }

@@ -1136,7 +1136,6 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
     })
     const fastOutcome = await routineWake.promise
     expect(firedDuringSend).toBe(true)
-    expect(fastOutcome.viaMcp).toBe(true)
     expect(fastOutcome.alreadyPostedToChannel).toBe(true)
     expect(fastOutcome.output).toBe('Fast reply before send ack')
     harness.setOnSend(null)

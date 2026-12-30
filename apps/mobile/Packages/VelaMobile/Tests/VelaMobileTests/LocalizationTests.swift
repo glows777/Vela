@@ -321,19 +321,19 @@ struct LocalizationTests {
             #expect(VelaL10n.projectRoutineStatusLabel(.noOutput, locale: en, bundle: bundle) == "(no output)")
             #expect(VelaL10n.projectRoutineStatusLabel(.noOutput, locale: zh, bundle: bundle) == "（无输出）")
 
-            // Issue #1296 Projects v2 folded forwarded messages in en + zh-Hans
-            let sampleUpdate = try #require(
+            // Issue #1296 Projects folded forwarded messages in en + zh-Hans
+            let sampleCrossProject = try #require(
                 ProjectForwardedParser.parse(
-                    "[Project Thread Update]\n\n- [[thread:thr_1]] (Check logs) — waiting for human input · agy\n\nInspect full details."
+                    "[Cross-Project Message · ask · from Duplex Gateway (duplex-gateway)]\ncorrelationId: corr_1\n\nCheck logs."
                 )
             )
             #expect(
-                ProjectForwardedFormatter.label(for: sampleUpdate, locale: en, bundle: bundle)
-                    == "Thread update · Check logs (waiting for input)"
+                ProjectForwardedFormatter.label(for: sampleCrossProject, locale: en, bundle: bundle)
+                    == "Message forwarded from Duplex Gateway"
             )
             #expect(
-                ProjectForwardedFormatter.label(for: sampleUpdate, locale: zh, bundle: bundle)
-                    == "线程进展转发 · Check logs（等待确认）"
+                ProjectForwardedFormatter.label(for: sampleCrossProject, locale: zh, bundle: bundle)
+                    == "来自 Duplex Gateway 的跨项目转发消息"
             )
             let samplePrompt = try #require(
                 ProjectForwardedParser.classifyLeadingThreadPrompt("Inspect logs")

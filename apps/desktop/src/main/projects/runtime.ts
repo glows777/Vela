@@ -418,7 +418,6 @@ export class ProjectRuntime {
         isDisposed: () => this.disposed,
         store: this.store,
         herdr: this.herdr,
-        handoff: this.handoff,
         rpcAuth: this.rpcAuth,
         now: this.now,
         resolveSessionIdentity: this.resolveSessionIdentity,
@@ -650,8 +649,6 @@ export class ProjectRuntime {
     this.v3.isFocusedViewingChannel(slug)
   dispatchRoutineWake: ProjectV3Harness['dispatchRoutineWake'] = (params) =>
     this.usable(() => this.v3.dispatchRoutineWake(params))
-  syncActiveWork = (slug: string) =>
-    this.usable(() => this.handoff.syncActiveWork(slug))
   handleGitHubWebhook = (event: ProjectGitHubWebhookEvent) =>
     this.usable(() => this.routines.handleGitHubWebhook(event))
   projectThreadTodo = (source: ProjectTodoSource) =>
@@ -715,7 +712,6 @@ export class ProjectRuntime {
         terminalAddress,
         opts,
       )
-      await this.handoff.syncActiveWork(slug).catch(() => {})
       this.emit({ type: 'thread_adopted', result })
       return result
     })

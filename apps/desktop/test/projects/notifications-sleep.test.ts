@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import { ProjectHandoffService } from '../../src/main/projects/handoff.ts'
 import {
   type ProjectHerdrClient,
   ProjectLauncher,
@@ -764,7 +763,6 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
       updatedAt: 100_000,
     })
     const events: string[] = []
-    const handoff = new ProjectHandoffService({ store, launcher, herdrClient })
     const failingSleepPolicy = {
       touchActivity: () => {},
       sleepThread: async () => {
@@ -774,7 +772,6 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
     const orch = new ProjectOrchestrator({
       store,
       launcher,
-      handoff,
       herdrClient,
       sleepPolicy: failingSleepPolicy,
       onEvent: (ev) => events.push(ev.type),

@@ -46,6 +46,7 @@ import { openWakeTurnStateLocked } from './v3-harness-helpers.ts'
 import type {
   ProjectWakeScheduler,
   ProjectWakeTarget,
+  UnrecoverableTurnFailure,
 } from './wake-scheduler.ts'
 
 const MCP_PORT_FILENAME = 'projects-mcp.port'
@@ -227,9 +228,12 @@ export function observeV3HarnessSnapshot(params: {
 export type RoutineWakeOutcome = {
   output: string
   alreadyPostedToChannel: boolean
-  viaMcp: boolean
   terminalAddress?: string
 }
+
+export type RoutineWakeSettledOutcome =
+  | { ok: true; value: RoutineWakeOutcome }
+  | { ok: false; error: Error }
 
 type ActiveRoutineWaiter = {
   routineRunId: string
@@ -242,6 +246,7 @@ type ActiveRoutineWaiter = {
   postedMessages: string[]
   postedToChannel: boolean
   settled: boolean
+  settledOutcome?: RoutineWakeSettledOutcome
   resolve: (outcome: RoutineWakeOutcome) => void
   reject: (error: Error) => void
 }
@@ -276,8 +281,7 @@ export class ProjectRoutineWakeCoordinator {
     promise: Promise<RoutineWakeOutcome>
     getWakeId: () => string | null
     getTerminalAddress: () => string | undefined
-    getCollectedOutput: () => string
-    wasPostedToChannel: () => boolean
+    getSettledOutcome: () => RoutineWakeSettledOutcome | undefined
     cancel: () => void
   }> {
     const routineRunId = `rrwake_${this.deps.idGenerator()}`
@@ -293,6 +297,8 @@ export class ProjectRoutineWakeCoordinator {
       resolvePromise = res
       rejectPromise = rej
     })
+    // Prevent unhandled rejection noise if settlement occurs synchronously before caller awaits.
+    promise.catch(() => {})
 
     const waiter: ActiveRoutineWaiter = {
       routineRunId,
@@ -341,10 +347,7 @@ export class ProjectRoutineWakeCoordinator {
           },
           onDeliveryError: (error) => {
             waiter.wakeId = null
-            if (waiter.settled) return
-            waiter.settled = true
-            this.waiters.delete(routineRunId)
-            waiter.reject(error)
+            this.rejectWaiter(waiter, error)
           },
         },
       )
@@ -358,10 +361,28 @@ export class ProjectRoutineWakeCoordinator {
       promise,
       getWakeId: () => waiter.wakeId,
       getTerminalAddress: () => waiter.terminalAddress,
-      getCollectedOutput: () => waiter.postedMessages.join('\n\n').trim(),
-      wasPostedToChannel: () => waiter.postedToChannel,
+      getSettledOutcome: () => waiter.settledOutcome,
       cancel,
     }
+  }
+
+  private resolveWaiter(
+    waiter: ActiveRoutineWaiter,
+    outcome: RoutineWakeOutcome,
+  ): void {
+    if (waiter.settled) return
+    waiter.settled = true
+    waiter.settledOutcome = { ok: true, value: outcome }
+    this.waiters.delete(waiter.routineRunId)
+    waiter.resolve(outcome)
+  }
+
+  private rejectWaiter(waiter: ActiveRoutineWaiter, error: Error): void {
+    if (waiter.settled) return
+    waiter.settled = true
+    waiter.settledOutcome = { ok: false, error }
+    this.waiters.delete(waiter.routineRunId)
+    waiter.reject(error)
   }
 
   private findMatchingWaiters(
@@ -415,12 +436,9 @@ export class ProjectRoutineWakeCoordinator {
       event.threadId,
     )
     for (const waiter of waiters) {
-      waiter.settled = true
-      this.waiters.delete(waiter.routineRunId)
-      waiter.resolve({
+      this.resolveWaiter(waiter, {
         output: waiter.postedMessages.join('\n\n').trim(),
         alreadyPostedToChannel: waiter.postedToChannel,
-        viaMcp: true,
         ...(waiter.terminalAddress
           ? { terminalAddress: waiter.terminalAddress }
           : {}),
@@ -428,11 +446,54 @@ export class ProjectRoutineWakeCoordinator {
     }
   }
 
-  dispose(): void {
+  observeUnrecoverableTurnFailure(failure: UnrecoverableTurnFailure): void {
     for (const waiter of [...this.waiters.values()]) {
-      if (waiter.settled) continue
-      waiter.settled = true
-      waiter.reject(new Error('ProjectV3Harness disposed during routine run.'))
+      if (waiter.settled || waiter.projectSlug !== failure.projectSlug) continue
+      if (waiter.wakeId !== failure.wakeId) continue
+      const targetMatches =
+        failure.target.role === 'coordinator'
+          ? waiter.targetKind === 'main'
+          : waiter.targetKind === 'thread' &&
+            waiter.targetKey === failure.target.threadId
+      if (!targetMatches) continue
+      this.rejectWaiter(
+        waiter,
+        new Error(
+          `Routine turn ended without concluding via post_message or no_reply_needed (${failure.reason}).`,
+        ),
+      )
+    }
+  }
+
+  cancelTargetWaiters(
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    reason: string,
+  ): void {
+    const err = new Error(reason)
+    for (const waiter of [...this.waiters.values()]) {
+      if (waiter.settled || waiter.projectSlug !== projectSlug) continue
+      const targetMatches =
+        target.role === 'coordinator'
+          ? waiter.targetKind === 'main'
+          : waiter.targetKind === 'thread' &&
+            waiter.targetKey === target.threadId
+      if (targetMatches) this.rejectWaiter(waiter, err)
+    }
+  }
+
+  cancelProjectWaiters(projectSlug: string, reason: string): void {
+    const err = new Error(reason)
+    for (const waiter of [...this.waiters.values()]) {
+      if (waiter.settled || waiter.projectSlug !== projectSlug) continue
+      this.rejectWaiter(waiter, err)
+    }
+  }
+
+  dispose(): void {
+    const err = new Error('ProjectV3Harness disposed during routine run.')
+    for (const waiter of [...this.waiters.values()]) {
+      this.rejectWaiter(waiter, err)
     }
     this.waiters.clear()
   }

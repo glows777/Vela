@@ -38,7 +38,6 @@ export type ProjectsRequest = WithOptionalHostId<ProjectsContractRequest>
 type ProjectInfoSnapshot = {
   project: ProjectRecord
   instructions: string
-  activeWork: string
   threads: ProjectThreadRef[]
   pendingProposals: ProjectThreadProposal[]
   pendingP2PApprovals: P2PApprovalRequest[]

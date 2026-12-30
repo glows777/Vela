@@ -273,10 +273,6 @@ export class ProjectStore {
           rootBoundary: layout.projectDir,
           mode: PRIVATE_FILE_MODE,
         })
-        await writeFileAtomic(layout.activeWorkFile, '', {
-          rootBoundary: layout.projectDir,
-          mode: PRIVATE_FILE_MODE,
-        })
         await writeJsonAtomic(layout.threadsFile, [], {
           rootBoundary: layout.projectDir,
           mode: PRIVATE_FILE_MODE,
@@ -528,28 +524,6 @@ export class ProjectStore {
     const validated = assertInstructionsWithinLimit(content)
     await this.withProjectLock(slug, (layout) =>
       writeFileAtomic(layout.instructionsFile, validated, {
-        rootBoundary: layout.projectDir,
-        mode: PRIVATE_FILE_MODE,
-      }),
-    )
-  }
-
-  async readActiveWork(slug: string): Promise<string> {
-    const { layout } = await this.requireProject(slug)
-    return (
-      (await readFileNoFollow(layout.activeWorkFile, {
-        rootBoundary: layout.projectDir,
-        maxBytes: MAX_MARKDOWN_READ_BYTES,
-      })) ?? ''
-    )
-  }
-
-  async writeActiveWork(slug: string, content: string): Promise<void> {
-    if (content.includes('\0')) {
-      throw new Error('Invalid active-work content: NUL bytes are not allowed.')
-    }
-    await this.withProjectLock(slug, (layout) =>
-      writeFileAtomic(layout.activeWorkFile, content, {
         rootBoundary: layout.projectDir,
         mode: PRIVATE_FILE_MODE,
       }),

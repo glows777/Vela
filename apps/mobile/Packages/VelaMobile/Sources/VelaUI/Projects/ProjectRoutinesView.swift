@@ -90,7 +90,7 @@ public struct ProjectOverviewRoutinesTab: View {
                         Text(VelaL10n.r("No Routines Configured", locale: locale))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(colors.ink)
-                        Text(VelaL10n.r("Schedule Cron checks or GitHub Webhook triggers for this project. Silent runs appear cleanly as (no output).", locale: locale))
+                        Text(VelaL10n.r("Schedule Cron checks or GitHub Webhook triggers for this project. Runs with nothing to report conclude silently.", locale: locale))
                             .font(.footnote)
                             .foregroundStyle(colors.inkSecondary)
                     }

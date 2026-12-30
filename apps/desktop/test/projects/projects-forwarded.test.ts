@@ -72,32 +72,36 @@ function makeMsg(
   }
 }
 
-const SINGLE_THREAD_UPDATE = [
-  '[Project Thread Update]',
+const SINGLE_V3_THREAD_UPDATE = [
+  '[Wake Context — applies to this wake turn only]',
+  'current_time: 2026-12-30T01:29:00.000Z',
+  'wake_reason: thread_message',
+  'user_presence: present',
   '',
-  '- [[thread:thr_33b4f780c45b]] (诊断最新通话 handoff 失败日志 (v2)) — waiting for human input · agy',
-  '  Approval required: Do you trust the contents of this project?',
-  '  Output (head 1/3 + tail 2/3):',
-  '  Sign in required',
-  '',
-  'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
+  '--- Event (type=thread_message, time=2026-12-30T01:29:00.000Z, thread_id=thr_33b4f780c45b, thread_title="诊断最新通话 handoff 失败日志") ---',
+  'Sign in required',
 ].join('\n')
 
-const COALESCED_THREAD_UPDATE = [
-  '[Project Thread Update · 2 updates coalesced]',
+const COALESCED_V3_THREAD_UPDATE = [
+  '[Wake Context — applies to this wake turn only]',
+  'current_time: 2026-12-30T01:30:00.000Z',
+  'wake_reason: thread_message',
+  'user_presence: present',
   '',
-  '- [[thread:thr_1]] (Fix auth) — completed · claude',
-  '- [[thread:thr_2]] (Check logs) — failed · codex · exit 1',
+  '--- Event (type=thread_message, time=2026-12-30T01:29:00.000Z, thread_id=thr_1, thread_title="Fix auth") ---',
+  'Auth patch ready.',
   '',
-  'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
+  '--- Event (type=thread_message, time=2026-12-30T01:30:00.000Z, thread_id=thr_2, thread_title="Check logs") ---',
+  'Logs clean.',
 ].join('\n')
 
-const ROUTINE_WAKE_UPDATE = [
-  '[Project Thread Update]',
+const HC_QUOTED_V3_THREAD_UPDATE = [
+  '[Wake Context — applies to this wake turn only]',
+  'current_time: 2026-12-30T01:31:00.000Z',
+  'wake_reason: thread_message',
   '',
-  '- Routine `Nightly CI` — completed · claude',
-  '',
-  'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
+  '--- Event (type=thread_message, time=2026-12-30T01:31:00.000Z, thread_id=thr_hc, thread_title="Check subagent output") ---',
+  '<hc from="sub1">All checks passed</hc>',
 ].join('\n')
 
 const CROSS_PROJECT_ASK = [
@@ -105,8 +109,6 @@ const CROSS_PROJECT_ASK = [
   'correlationId: corr_abc123 | hop: 1/3 | fromThread: thr_9',
   '',
   'Please confirm the latest handoff protocol version.',
-  '',
-  'Reply using: `vela project message reply --correlation-id corr_abc123 "<your reply>"`',
 ].join('\n')
 
 const MAIN_HANDOFF = [
@@ -115,75 +117,53 @@ const MAIN_HANDOFF = [
   'Previous Main session `main_prev_1` (claude, terminal `t0`) has been archived as read-only.',
   '',
   '## Next Steps',
-  '- Run `vela project info` first to load project goal.',
+  '- Call `memory_list` with `path_prefix: "/channel_private/"` first.',
 ].join('\n')
 
-const LEGACY_MAIN_HANDOFF = [
+const LEGACY_ACTIVE_WORK_HANDOFF = [
   '# Project Main Coordinator Handoff — Vela Core (`vela-core`)',
-  '',
-  '## Project Goal',
-  'Ship Projects v2 cleanly.',
   '',
   '## Active work',
   '- [[thread:thr_1]] **Fix auth** (claude)',
 ].join('\n')
 
-const EMDASH_TITLE_THREAD_UPDATE = [
-  '[Project Thread Update]',
-  '',
-  '- [[thread:thr_em]] (Refactor auth — phase 2) — completed · claude',
-  '',
-  'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
-].join('\n')
-
-const HC_QUOTED_THREAD_UPDATE = [
-  '[Project Thread Update]',
-  '',
-  '- [[thread:thr_hc]] (Check subagent output) — completed · claude',
-  '  Output (head 1/3 + tail 2/3):',
-  '  <hc from="sub1">All checks passed</hc>',
-  '',
-  'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
-].join('\n')
-
 const ROUTINE_TRIGGER = [
+  '[Routine: Nightly Audit (cron)]',
+  'Run dependency checks and summarize regressions.',
+  'If anything requires attention or reporting, post your findings with post_message(target="channel", ...). If nothing requires action or reporting, conclude silently with no_reply_needed({ reason: "nothing_to_add" }).',
+].join('\n')
+
+const ROUTINE_WAKE_ENVELOPE = [
+  '[Wake Context — applies to this wake turn only]',
+  'current_time: 2026-12-30T02:00:00.000Z',
+  'wake_reason: routine',
+  '',
+  '--- Event (type=routine, time=2026-12-30T02:00:00.000Z) ---',
+  ROUTINE_TRIGGER,
+].join('\n')
+
+const LEGACY_ROUTINE_NO_OUTPUT = [
   '[Routine: Nightly Audit (cron)]',
   'Run dependency checks and summarize regressions.',
   'If nothing requires action or reporting, reply with exactly: (no output)',
 ].join('\n')
 
 describe('parseProjectForwardedMessage', () => {
-  test('parses single thread wake updates including nested parentheses in title', () => {
-    const parsed = parseProjectForwardedMessage(SINGLE_THREAD_UPDATE)
-    expect(parsed).toEqual({
+  test('parses v3 Wake Context thread_message, routine, P2P, and Main handoff envelopes', () => {
+    expect(parseProjectForwardedMessage(SINGLE_V3_THREAD_UPDATE)).toEqual({
       kind: 'thread_update',
       count: 1,
       threadId: 'thr_33b4f780c45b',
-      threadTitle: '诊断最新通话 handoff 失败日志 (v2)',
-      state: 'waiting_human',
-      body: SINGLE_THREAD_UPDATE,
+      threadTitle: '诊断最新通话 handoff 失败日志',
+      body: SINGLE_V3_THREAD_UPDATE,
     })
-  })
 
-  test('parses coalesced thread updates and routine wake updates', () => {
-    const coalesced = parseProjectForwardedMessage(COALESCED_THREAD_UPDATE)
+    const coalesced = parseProjectForwardedMessage(COALESCED_V3_THREAD_UPDATE)
     expect(coalesced?.kind).toBe('thread_update')
     if (coalesced?.kind === 'thread_update') {
       expect(coalesced.count).toBe(2)
-      expect(coalesced.threadTitle).toBeUndefined()
     }
 
-    const routineWake = parseProjectForwardedMessage(ROUTINE_WAKE_UPDATE)
-    expect(routineWake).toEqual({
-      kind: 'thread_update',
-      count: 1,
-      routineName: 'Nightly CI',
-      state: 'completed',
-      body: ROUTINE_WAKE_UPDATE,
-    })
-  })
-
-  test('parses cross-project P2P messages, Main handoffs, and Routine triggers', () => {
     expect(parseProjectForwardedMessage(CROSS_PROJECT_ASK)).toEqual({
       kind: 'cross_project',
       mode: 'ask',
@@ -199,37 +179,29 @@ describe('parseProjectForwardedMessage', () => {
       body: MAIN_HANDOFF,
     })
 
-    expect(parseProjectForwardedMessage(LEGACY_MAIN_HANDOFF)).toEqual({
-      kind: 'main_handoff',
-      projectName: 'Vela Core',
-      projectSlug: 'vela-core',
-      body: LEGACY_MAIN_HANDOFF,
-    })
-
-    expect(parseProjectForwardedMessage(EMDASH_TITLE_THREAD_UPDATE)).toEqual({
-      kind: 'thread_update',
-      count: 1,
-      threadId: 'thr_em',
-      threadTitle: 'Refactor auth — phase 2',
-      state: 'completed',
-      body: EMDASH_TITLE_THREAD_UPDATE,
-    })
-
     expect(parseProjectForwardedMessage(ROUTINE_TRIGGER)).toEqual({
       kind: 'routine_trigger',
       routineName: 'Nightly Audit',
       triggerKind: 'cron',
       body: ROUTINE_TRIGGER,
     })
+
+    expect(parseProjectForwardedMessage(ROUTINE_WAKE_ENVELOPE)).toEqual({
+      kind: 'routine_trigger',
+      routineName: 'Nightly Audit',
+      triggerKind: 'cron',
+      body: ROUTINE_WAKE_ENVELOPE,
+    })
   })
 
-  test('does not false-positive on ordinary human prompts mentioning runtime tags', () => {
+  test('rejects retired v2 envelopes and avoids false positives on human prompts', () => {
     expect(
       parseProjectForwardedMessage(
-        'Can you collapse [Project Thread Update] messages by default?',
+        '[Project Thread Update]\n\n- [[thread:thr_1]] (Fix auth) — completed · claude',
       ),
     ).toBeNull()
-    expect(parseProjectForwardedMessage('[Project Thread Update]')).toBeNull()
+    expect(parseProjectForwardedMessage(LEGACY_ACTIVE_WORK_HANDOFF)).toBeNull()
+    expect(parseProjectForwardedMessage(LEGACY_ROUTINE_NO_OUTPUT)).toBeNull()
     expect(
       parseProjectForwardedMessage(
         '[Cross-Project Message · notify · from Foo (foo)]\njust talking',
@@ -251,7 +223,6 @@ describe('parseProjectForwardedMessage', () => {
       `[Routine: ${spaces}]`,
       `[Cross-Project Message · ask · from ${spaces}!`,
       `# Project Main Coordinator Handoff — ${spaces}!`,
-      `[Project Thread Update · ${spaces}!]`,
     ]
     const started = performance.now()
     for (const input of inputs) {
@@ -292,19 +263,19 @@ describe('parseProjectForwardedMessage', () => {
 })
 
 describe('ProjectForwardedTurn formatting & default-collapsed rendering', () => {
-  test('formats concise bilingual labels for all 5 forwarded categories', () => {
+  test('formats concise bilingual labels for v3 forwarded categories', () => {
     const tEn = createTranslator('en')
     const tZh = createTranslator('zh-Hans')
 
-    const single = parseProjectForwardedMessage(SINGLE_THREAD_UPDATE)!
+    const single = parseProjectForwardedMessage(SINGLE_V3_THREAD_UPDATE)!
     expect(formatProjectForwardedLabel(single, tEn)).toBe(
-      'Thread update · 诊断最新通话 handoff 失败日志 (v2) (waiting for input)',
+      'Thread update · 诊断最新通话 handoff 失败日志',
     )
     expect(formatProjectForwardedLabel(single, tZh)).toBe(
-      '线程进展转发 · 诊断最新通话 handoff 失败日志 (v2)（等待确认）',
+      '线程进展转发 · 诊断最新通话 handoff 失败日志',
     )
 
-    const coalesced = parseProjectForwardedMessage(COALESCED_THREAD_UPDATE)!
+    const coalesced = parseProjectForwardedMessage(COALESCED_V3_THREAD_UPDATE)!
     expect(formatProjectForwardedLabel(coalesced, tEn)).toBe(
       '2 thread updates forwarded',
     )
@@ -336,7 +307,7 @@ describe('ProjectForwardedTurn formatting & default-collapsed rendering', () => 
   })
 
   test('renders default-collapsed disclosure with hidden find-revealable body and no data-role=user', () => {
-    const item = parseProjectForwardedMessage(SINGLE_THREAD_UPDATE)!
+    const item = parseProjectForwardedMessage(SINGLE_V3_THREAD_UPDATE)!
     const html = renderToStaticMarkup(
       createElement(
         I18nProvider,
@@ -360,7 +331,7 @@ describe('Herdr message actions exclude folded forwarded turns', () => {
     const messages: DisplayMessage[] = [
       makeMsg('u1', 'user', 'Open a thread to inspect handoff failure'),
       makeMsg('a1', 'assistant', 'Started the diagnostic thread.'),
-      makeMsg('u2', 'user', SINGLE_THREAD_UPDATE),
+      makeMsg('u2', 'user', SINGLE_V3_THREAD_UPDATE),
       makeMsg('a2', 'assistant', 'The thread is waiting for trust approval.'),
       makeMsg('u3', 'user', 'Approved, continue checking.'),
       makeMsg('a3', 'assistant', 'Found the root cause.'),
@@ -396,11 +367,11 @@ describe('Herdr message actions exclude folded forwarded turns', () => {
     expect(actions.has('u3')).toBe(true)
     expect(actions.get('a3')?.onRetry).toBeDefined()
 
-    // Forwarded updates quoting <hc> markup in Output still take precedence and clear lastTurn.
+    // Forwarded updates quoting <hc> markup still take precedence and clear lastTurn.
     const hcQuotedTargets = collectHerdrRetryTargets([
       makeMsg('h1', 'user', 'Kick off check'),
       makeMsg('ha1', 'assistant', 'Started.'),
-      makeMsg('h2', 'user', HC_QUOTED_THREAD_UPDATE),
+      makeMsg('h2', 'user', HC_QUOTED_V3_THREAD_UPDATE),
       makeMsg('ha2', 'assistant', 'Saw subagent completion.'),
     ])
     expect(hcQuotedTargets.has('h2')).toBe(false)

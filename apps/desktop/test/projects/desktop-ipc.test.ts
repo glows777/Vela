@@ -641,6 +641,7 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and lo
     const launchedAddr = [...core.terminals.keys()].find(
       (addr) => addr !== 'dead-main',
     )!
+    const launchedRec = core.terminals.get(launchedAddr)!
     const conn = core.latestConnection()
     conn.sendEvent({
       method: 'event',
@@ -648,9 +649,20 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and lo
         seq: ++core.seq,
         type: 'created',
         terminal: launchedAddr,
-        data: core.terminals.get(launchedAddr),
+        data: launchedRec,
       },
     })
+    await waitFor(
+      () =>
+        core.calls.some(
+          (c) =>
+            c.method === 'terminal.send' &&
+            (c.params as { terminal?: string } | undefined)?.terminal ===
+              launchedAddr,
+        ),
+      2_000,
+      'dead-main recovery routine wake sent',
+    )
     conn.sendEvent({
       method: 'event',
       params: {
@@ -660,18 +672,34 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and lo
         data: { status: { state: 'working', app: 'claude' }, status_ms: 100 },
       },
     })
-    conn.sendEvent({
-      method: 'event',
-      params: {
-        seq: ++core.seq,
-        type: 'status',
-        terminal: launchedAddr,
-        data: {
-          status: { state: 'done', app: 'claude', msg: 'Health OK' },
-          status_ms: 200,
-        },
+    // Extract the minted MCP bearer token from the launched terminal's `--mcp-config`
+    const mcpCfgIdx = launchedRec.argv.indexOf('--mcp-config')
+    expect(mcpCfgIdx).toBeGreaterThan(-1)
+    const mcpCfgText = readFileSync(launchedRec.argv[mcpCfgIdx + 1]!, 'utf8')
+    const token = /vpt_[A-Za-z0-9_-]+/.exec(mcpCfgText)?.[0]
+    expect(token).toBeTruthy()
+    const mcpRes = await fetch(wiring.runtime.getMcpServerUrl()!, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${token}`,
       },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'post_message',
+          arguments: {
+            target: 'channel',
+            content: 'Health OK',
+            last_message: true,
+          },
+        },
+      }),
     })
+    expect(mcpRes.status).toBe(200)
     const runRes = await runPromise
     expect(runRes.status).toBe('ok')
     expect(runRes.output).toBe('Health OK')

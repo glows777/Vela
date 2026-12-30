@@ -260,7 +260,6 @@ export function createE3FixtureSeed({
         trigger: { kind: 'cron', expression: '0 9 * * 1-5' },
         lastRunAt: nowMs - 3_600_000,
         lastRunStatus: 'no_output',
-        lastRunSummary: '(no output)',
         createdAt: nowMs - 86_400_000,
         updatedAt: nowMs - 3_600_000,
       },

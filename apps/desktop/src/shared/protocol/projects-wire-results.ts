@@ -42,7 +42,6 @@ const ProjectInfoResultSchema = z
   .object({
     project: ProjectRecordSchema,
     instructions: z.string(),
-    activeWork: z.string(),
     threads: z.array(ProjectThreadRefSchema),
     pendingProposals: z.array(ProjectThreadProposalSchema),
     pendingP2PApprovals: z.array(ProjectP2PApprovalRequestSchema),
@@ -174,7 +173,6 @@ const ProjectLaunchBootstrapContextSchema = z
     projectName: z.string(),
     projectDir: z.string(),
     instructionsFile: z.string(),
-    activeWorkFile: z.string(),
     memoryDir: z.string(),
     libraryDir: z.string(),
     nativeMountedDirs: z.array(z.string()),
@@ -254,7 +252,6 @@ const ProjectHandoffMainResultSchema = z
     launched: ProjectLaunchMainResultSchema,
     previousMain: ProjectMainSessionRecordSchema.nullable(),
     bootstrapMessage: z.string(),
-    activeWorkMarkdown: z.string(),
   })
   .meta({ id: 'ProjectHandoffMainResult' })
 

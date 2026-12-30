@@ -35,7 +35,6 @@ import {
 } from '../src/main/herdr/shell-rest.ts'
 import { HerdrSleepService } from '../src/main/herdr/sleep-service.ts'
 import { GitWorktreeService } from '../src/main/herdr/worktree-service.ts'
-import { ProjectHandoffService } from '../src/main/projects/handoff.ts'
 import { ProjectLauncher } from '../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../src/main/projects/library-service.ts'
 import { ProjectOrchestrator } from '../src/main/projects/orchestrator.ts'
@@ -1521,15 +1520,9 @@ setInterval(() => {}, 10_000)
         worktreeService,
         herdrClient: client,
       })
-      const handoff = new ProjectHandoffService({
-        store,
-        launcher,
-        herdrClient: client,
-      })
       orchestrator = new ProjectOrchestrator({
         store,
         launcher,
-        handoff,
         herdrClient: client,
         sleepPolicy,
       })
