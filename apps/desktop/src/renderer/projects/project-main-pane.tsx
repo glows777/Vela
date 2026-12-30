@@ -20,7 +20,11 @@ import {
   Settings,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrQueueAttachmentInput,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import type {
   P2PApprovalRequest,
   ProjectRecord,
@@ -32,7 +36,6 @@ import {
   type ProjectKey,
   type RemoteHostSummary,
 } from '../../shared/remote-hosts.ts'
-import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { HerdrViewModeSwitch } from '../herdr/herdr-topbar.tsx'
@@ -57,6 +60,7 @@ import {
   useProjectMessagesSelector,
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
+import { useOptionalHerdrTranscript } from './project-turn-status-bar.tsx'
 import { projectRecordKey } from './projects-store.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
 import { RemoteHostStatusDot, RemoteHostStrip } from './remote-host-strip.tsx'
@@ -421,9 +425,10 @@ export function ProjectMainPane({
   }, [])
 
   const feedKey = projectMessageFeedKey(projectKey, 'channel')
-  const feed = useProjectMessagesSelector(
-    (snap) => snap.feedsByKey[feedKey] ?? EMPTY_MESSAGE_FEED,
-  )
+  const { feed, turnStatus } = useProjectMessagesSelector((snap) => ({
+    feed: snap.feedsByKey[feedKey] ?? EMPTY_MESSAGE_FEED,
+    turnStatus: snap.turnStatusByKey[feedKey] ?? null,
+  }))
 
   useEffect(() => {
     void loadProjectMessages(projectKey, 'channel')
@@ -432,10 +437,19 @@ export function ProjectMainPane({
   const effectivePaneMode: ProjectConversationViewMode =
     paneMode === 'session' && mainTerminal ? 'session' : 'messages'
   const previousMainCount = project.previousMainSessions?.length ?? 0
+  const mainTranscript = useOptionalHerdrTranscript(
+    mainTerminal,
+    !isRemoteOffline && effectivePaneMode === 'messages',
+  )
 
   const handleSendChannelMessage = useCallback(
-    async (text: string) => {
-      await sendProjectMessageV3(projectKey, 'channel', text)
+    async (text: string, attachments?: HerdrQueueAttachmentInput[]) => {
+      await sendProjectMessageV3(
+        projectKey,
+        'channel',
+        text,
+        attachments && attachments.length > 0 ? { attachments } : undefined,
+      )
     },
     [projectKey],
   )
@@ -712,27 +726,30 @@ export function ProjectMainPane({
       <ProjectMessageComposer
         key={`channel:${projectKey}`}
         draftKey={`${projectKey}:channel`}
+        target="channel"
+        messages={feed.messages}
+        turnStatus={turnStatus}
+        herdrSnapshot={herdrSnapshot}
         placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
         sendAria={t('projects.v3.messages.sendAria')}
         disabled={isRemoteOffline}
+        terminal={mainTerminal}
+        boundTranscript={mainTranscript}
+        fallbackEngine={coordEngine}
+        fallbackModel={project.engineDefaults.coordinator.model}
+        typeFocusContainerRef={mainRef}
         inputDataAttr={`channel:${projectKey}`}
         sendDataAttr={`channel:${projectKey}`}
         onSend={handleSendChannelMessage}
         onDraftChange={onMainDraftChange}
-        footerLeft={
-          !mainTerminal ? (
-            <span>{t('projects.v2.main.startHint')}</span>
-          ) : undefined
+        onOpenSession={
+          mainTerminal ? () => handleChangePaneMode('session') : undefined
         }
-        footerRight={
-          <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-muted">
-            <AgentIcon engine={coordEngine} size={12} />
-            <span>
-              {project.engineDefaults.coordinator.model ||
-                agentDisplayName(coordEngine)}
-            </span>
-          </span>
+        onOpenTerminal={mainTerminal ? handleOpenSessionTerminal : undefined}
+        onOpenSettings={
+          onOpenSettings ? () => onOpenSettings(projectKey) : undefined
         }
+        hint={!mainTerminal ? t('projects.v2.main.startHint') : undefined}
       />
     </main>
   )

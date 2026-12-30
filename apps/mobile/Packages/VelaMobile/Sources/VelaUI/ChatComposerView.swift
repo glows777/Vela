@@ -5,7 +5,7 @@ import UIKit
 import UniformTypeIdentifiers
 import VelaProtocol
 
-struct PendingChatAttachment: Identifiable, Equatable {
+struct PendingChatAttachment: Identifiable, Equatable, Sendable {
     let id = UUID()
     let name: String
     let data: Data
@@ -28,6 +28,9 @@ struct ChatComposerView: View {
     let modeLabel: String?
     let contextUsage: HerdrContextUsage?
     let composerError: String?
+    var placeholder: LocalizedStringResource? = nil
+    var inputIdentifier: String = "chatComposerInput"
+    var sendIdentifier: String = "composerSendButton"
     var hasScheduledSend: Bool = false
     var replyChips: [String] = []
     var onSendReplyChip: ((String) -> Void)? = nil
@@ -118,13 +121,13 @@ struct ChatComposerView: View {
                     .accessibilityLabel(VelaL10n.r("Attach photo or file"))
                     .accessibilityIdentifier("composerAttachMenu")
 
-                    TextField(VelaL10n.r("Message or /command…"), text: $draft, axis: .vertical)
+                    TextField(placeholder ?? VelaL10n.r("Message or /command…"), text: $draft, axis: .vertical)
                         .lineLimit(1...6)
                         .font(.callout)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .accessibilityIdentifier("chatComposerInput")
+                        .accessibilityIdentifier(inputIdentifier)
 
                     if isWorking && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty {
                         Button {
@@ -168,7 +171,7 @@ struct ChatComposerView: View {
                         .buttonStyle(.plain)
                         .disabled(!canSend)
                         .accessibilityLabel(VelaL10n.r("Send message"))
-                        .accessibilityIdentifier("composerSendButton")
+                        .accessibilityIdentifier(sendIdentifier)
                     }
                 }
             }
@@ -266,7 +269,7 @@ struct ChatComposerView: View {
 
     private func controlChipsRow(colors: VelaMonoColors) -> some View {
         HStack(spacing: 5) {
-            if supportsModelControl || modelLabel != nil || effortLabel != nil {
+            if supportsModelControl {
                 Button(action: onOpenModelSheet) {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
@@ -284,6 +287,17 @@ struct ChatComposerView: View {
                 .buttonStyle(.plain)
                 .layoutPriority(0)
                 .accessibilityIdentifier("composerModelChip")
+            } else if modelLabel != nil || effortLabel != nil {
+                Text(modelChipTitle)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(colors.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(colors.surfaceSubtle, in: Capsule())
+                    .layoutPriority(0)
+                    .accessibilityIdentifier("composerModelChip")
             }
 
             if let modeLabel, !modeLabel.isEmpty {

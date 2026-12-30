@@ -34,6 +34,7 @@ export function ComposerActionButtons({
   sendPointerGuarded,
   sendLabel,
   sendTitle,
+  sendDataAttr,
   steerLabel,
   steerTitle,
   onTriggerStop,
@@ -49,6 +50,7 @@ export function ComposerActionButtons({
   sendPointerGuarded: boolean
   sendLabel?: string
   sendTitle?: string
+  sendDataAttr?: string
   steerLabel?: string
   steerTitle?: string
   onTriggerStop: () => void
@@ -132,6 +134,7 @@ export function ComposerActionButtons({
               data-composer-submit-mode={
                 running && onSteerClick ? 'queue' : 'send'
               }
+              data-project-msg-send={sendDataAttr}
               data-coyote-guarded={sendPointerGuarded ? 'true' : undefined}
               aria-label={sendLabel ?? t('common.action.send')}
               title={sendTitle}

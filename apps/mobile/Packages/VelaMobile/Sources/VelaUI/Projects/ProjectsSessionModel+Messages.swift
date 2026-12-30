@@ -20,6 +20,7 @@ internal struct ProjectsMessagesUIState: Sendable, Equatable {
     var errorsByKey: [String: String] = [:]
     var subscriptionsErrorBySlug: [String: String] = [:]
     var drafts = ProjectMessageDraftStore()
+    var draftAttachmentsByKey: [String: [PendingChatAttachment]] = [:]
     var presenceTracker = ProjectPresenceTracker()
 }
 
@@ -32,6 +33,13 @@ extension ProjectsSessionModel {
         target: String = ProjectsMessagesHelpers.channelTarget
     ) -> [ProjectMessage] {
         liveState.messages(for: slug, target: target)
+    }
+
+    public func turnStatus(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> ProjectTurnStatus? {
+        liveState.turnStatus(for: slug, target: target)
     }
 
     public func hasMoreMessages(
@@ -100,6 +108,28 @@ extension ProjectsSessionModel {
         messagesState.drafts.setDraft(text, slug: slug, target: target)
     }
 
+    internal func messageDraftAttachments(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> [PendingChatAttachment] {
+        messagesState.draftAttachmentsByKey[
+            ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
+        ] ?? []
+    }
+
+    internal func setMessageDraftAttachments(
+        _ items: [PendingChatAttachment],
+        slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) {
+        let key = ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
+        if items.isEmpty {
+            messagesState.draftAttachmentsByKey.removeValue(forKey: key)
+        } else {
+            messagesState.draftAttachmentsByKey[key] = items
+        }
+    }
+
     public func subscriptions(for slug: String, threadId: String? = nil) -> [ProjectSubscriptionSummary] {
         liveState.subscriptions(for: slug, threadId: threadId)
     }
@@ -121,6 +151,7 @@ extension ProjectsSessionModel {
         messagesState.errorsByKey = messagesState.errorsByKey.filter { !$0.key.hasPrefix(prefix) }
         messagesState.subscriptionsErrorBySlug.removeValue(forKey: slug)
         messagesState.drafts.clearProject(slug: slug)
+        messagesState.draftAttachmentsByKey = messagesState.draftAttachmentsByKey.filter { !$0.key.hasPrefix(prefix) }
         messagesState.presenceTracker.clearProject(slug: slug)
     }
 
@@ -182,7 +213,8 @@ extension ProjectsSessionModel {
         target: String = ProjectsMessagesHelpers.channelTarget,
         content: String,
         quoteMessageId: String? = nil,
-        attachedOutputs: [ProjectAttachedOutput]? = nil
+        attachedOutputs: [ProjectAttachedOutput]? = nil,
+        attachments: [HerdrQueueAttachmentInput]? = nil
     ) async throws -> ProjectMessage {
         guard let session else { throw BridgeClientError.notConnected }
         let key = ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
@@ -194,14 +226,14 @@ extension ProjectsSessionModel {
                 target: target,
                 content: content,
                 quoteMessageId: quoteMessageId,
-                attachedOutputs: attachedOutputs
+                attachedOutputs: attachedOutputs,
+                attachments: attachments
             )
             liveState.appendMessage(result.message, projectSlug: result.projectSlug, target: result.target)
             messagesState.loadedKeys.insert(key)
             messagesState.errorsByKey.removeValue(forKey: key)
             return result.message
         } catch {
-            messagesState.errorsByKey[key] = error.localizedDescription
             throw error
         }
     }

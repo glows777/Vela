@@ -68,8 +68,11 @@ export function Composer({
   hint,
   draftKey,
   running = false,
+  disabled = false,
   focusSignal = 0,
   allowAttachments = true,
+  inputDataAttr,
+  sendDataAttr,
   slashCommands,
   mentionTarget,
   mentionSkills,
@@ -105,8 +108,14 @@ export function Composer({
   draftKey: string
   /** Draws the composer edge that marks a live run (app.md, Running). */
   running?: boolean
+  /** Disables typing, paste/drop attachments, and submission (e.g. offline remote host). */
+  disabled?: boolean
   focusSignal?: number
   allowAttachments?: boolean
+  /** Optional `data-project-msg-input` attribute forwarded onto the textarea. */
+  inputDataAttr?: string
+  /** Optional `data-project-msg-send` attribute forwarded onto the Send button. */
+  sendDataAttr?: string
   slashCommands?: readonly SlashCommandItem[]
   /** Active workspace target for inline `@` file autocomplete. */
   mentionTarget?: WorkspaceInspectorTarget | null
@@ -149,7 +158,7 @@ export function Composer({
 }) {
   const { t } = useI18n()
   const draft = composerDraft(draftKey)
-  useSyncExternalStore(draft.subscribe, draft.snapshot)
+  useSyncExternalStore(draft.subscribe, draft.snapshot, draft.snapshot)
   const { text, files, waiting, replyQuotes } = draft
   const attachments = waiting ? [...waiting.files, ...files] : files
   const [dragOver, setDragOver] = useState(false)
@@ -259,6 +268,7 @@ export function Composer({
     clear = true,
     submitFn: typeof onSend = onSend,
   ) => {
+    if (disabled) return
     const body = rawBody.trim()
     const skipSlash = slashDismissed && rawBody === text
     setSlashForcedOpen(false)
@@ -300,7 +310,7 @@ export function Composer({
   }
 
   const pickFiles = () => {
-    if (!allowAttachments) return
+    if (!allowAttachments || disabled) return
     draft.add([
       {
         id: crypto.randomUUID(),
@@ -313,7 +323,7 @@ export function Composer({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!allowAttachments) return
+    if (!allowAttachments || disabled) return
     const hasPlainText = Boolean(event.clipboardData?.getData('text/plain'))
     const pastedFiles = buildClipboardPasteDraftFiles(
       event.clipboardData,
@@ -326,7 +336,7 @@ export function Composer({
   }
 
   const handleDragOver = (event: DragEvent<HTMLFormElement>) => {
-    if (!allowAttachments) return
+    if (!allowAttachments || disabled) return
     if (!event.dataTransfer?.types.includes('Files')) return
     event.preventDefault()
     if (!dragOver) setDragOver(true)
@@ -340,7 +350,7 @@ export function Composer({
 
   const handleDrop = (event: DragEvent<HTMLFormElement>) => {
     setDragOver(false)
-    if (!allowAttachments) return
+    if (!allowAttachments || disabled) return
     const files = [...(event.dataTransfer?.files ?? [])]
     if (files.length === 0) return
     event.preventDefault()
@@ -374,6 +384,7 @@ export function Composer({
     attachments.length > 0 || (!reduced && exitingStripKey === draftKey)
   const canSend = text.trim() !== '' || attachments.length > 0
   const sendDisabled =
+    disabled ||
     !canSend ||
     draft.sendingEdit ||
     !!waiting ||
@@ -575,7 +586,9 @@ export function Composer({
           />
         ) : null}
         <textarea
+          disabled={disabled}
           data-draft={draftKey}
+          data-project-msg-input={inputDataAttr}
           data-ghost-suggestion={activeGhostSuggestion}
           data-enter-continue={canEmptyEnterContinue ? 'true' : undefined}
           ref={field}
@@ -735,6 +748,7 @@ export function Composer({
             sendPointerGuarded={sendPointerGuarded}
             sendLabel={sendLabel}
             sendTitle={sendTitle}
+            sendDataAttr={sendDataAttr}
             steerLabel={steerLabel}
             steerTitle={steerTitle}
             onTriggerStop={triggerStop}

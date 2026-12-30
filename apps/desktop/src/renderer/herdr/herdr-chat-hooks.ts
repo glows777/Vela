@@ -149,7 +149,7 @@ async function sendHerdrPayloadWithContext(options: {
   return true
 }
 
-function toHerdrQueueAttachments(
+export function toHerdrQueueAttachments(
   rawAttachments: readonly ComposerAttachment[] | undefined,
 ): HerdrQueueAttachmentInput[] | undefined {
   if (!rawAttachments || rawAttachments.length === 0) return undefined

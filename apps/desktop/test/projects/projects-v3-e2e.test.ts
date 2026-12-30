@@ -479,7 +479,12 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       await page.evaluate(() => window.__projectsE2E!.openedLinks),
     ).toEqual(['https://github.com/glows777/Vela/pull/1353'])
 
-    // 5. Draft sync in Main Messages mode updates BOTH setPresenceView(hasMainDraft:true) & herdr.setDraftTerminals
+    // 5. Unified <Composer /> controls + Draft sync in Main Messages mode
+    await mainPane.locator('[data-project-composer-attach="true"]').waitFor()
+    await mainPane
+      .locator('[data-project-composer-model-fallback="true"]')
+      .waitFor()
+
     const mainInput = mainPane.locator(
       '[data-project-msg-input="channel:vela-core"]',
     )
@@ -561,7 +566,178 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       'Main Messages draft cleared after send',
     )
 
-    // 6. Resolve P2P approval straight from Overview Pending Decisions
+    // 6. Live turn status lifecycle (`waking` -> `working` + Stop -> `error` + Retry -> `silent` + Open Session -> `completed`) & default-collapsed Thread -> Channel message
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        status: {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          phase: 'waking',
+          startedAt: ts,
+          updatedAt: ts + 100,
+        },
+      })
+    }, now)
+    await mainPane.locator('[data-project-turn-status="waking"]').waitFor()
+
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        status: {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          phase: 'working',
+          startedAt: ts,
+          updatedAt: ts + 2_000,
+        },
+      })
+    }, now)
+    await mainPane.locator('[data-project-turn-status="working"]').waitFor()
+    await mainPane.getByRole('button', { name: 'Stop', exact: true }).click()
+    await waitUntil(
+      () =>
+        page.evaluate(() =>
+          window.__projectsE2E!.interruptedAddresses.includes(
+            'local/main-vela-core',
+          ),
+        ),
+      'Stop button interrupted live Main terminal',
+    )
+
+    const sentBeforeRetry = await page.evaluate(
+      () => window.__projectsE2E!.sentMessages.length,
+    )
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        status: {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          phase: 'error',
+          error: 'Coordinator exited with status 1',
+          updatedAt: ts + 4_000,
+        },
+      })
+    }, now)
+    const turnErr = mainPane.locator('[data-project-turn-error="true"]')
+    await turnErr.waitFor()
+    expect(await turnErr.innerText()).toContain(
+      'Coordinator exited with status 1',
+    )
+    await mainPane.locator('[data-project-turn-retry="true"]').click()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          (before) =>
+            window.__projectsE2E!.sentMessages.length > before &&
+            window.__projectsE2E!.sentMessages[
+              window.__projectsE2E!.sentMessages.length - 1
+            ]?.content === 'Enable strict token rotation',
+          sentBeforeRetry,
+        ),
+      'Retry button resent last human prompt',
+    )
+
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        status: {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          phase: 'silent',
+          durationMs: 3_400,
+          updatedAt: ts + 6_000,
+        },
+      })
+    }, now)
+    await mainPane.locator('[data-project-turn-status="silent"]').waitFor()
+    await mainPane.locator('[data-project-turn-open-session="true"]').click()
+    await page
+      .locator(
+        '[data-project-main-pane="vela-core"][data-project-main-mode="session"]',
+      )
+      .waitFor()
+    await page
+      .locator('[data-project-mode-switch="main:vela-core"] label', {
+        hasText: 'Messages',
+      })
+      .click()
+    await mainPane.waitFor()
+
+    // Completed divider appears when trailing message is from Coordinator & duration >= 1s
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.pushMessage('vela-core', 'channel', {
+        id: 'msg_coord_done',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        author: { kind: 'coordinator' },
+        content: 'Strict token rotation enabled across all workers.',
+        timestamp: ts + 14_000,
+      })
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        status: {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          phase: 'completed',
+          durationMs: 12_000,
+          updatedAt: ts + 14_000,
+        },
+      })
+    }, now)
+    const completedDivider = mainPane.locator(
+      '[data-project-turn-status="completed"]',
+    )
+    await completedDivider.waitFor()
+    expect(await completedDivider.innerText()).toContain('12s')
+
+    // Thread -> Channel inter-agent message defaults to collapsed; clicking expands full body
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.pushMessage('vela-core', 'channel', {
+        id: 'msg_ch_from_thread',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        author: {
+          kind: 'thread',
+          threadId: 'th-1',
+          threadTitle: 'Auth Hardening',
+        },
+        content:
+          'Reported token-rotation audit completion back to the channel.',
+        timestamp: ts + 15_000,
+      })
+    }, now)
+    const chThreadMsg = mainPane.locator(
+      '[data-project-message="msg_ch_from_thread"]',
+    )
+    await chThreadMsg.waitFor()
+    expect(await chThreadMsg.getAttribute('data-project-relay-collapsed')).toBe(
+      'true',
+    )
+    await mainPane
+      .locator('[data-project-relay-toggle="msg_ch_from_thread"]')
+      .click()
+    expect(await chThreadMsg.getAttribute('data-project-relay-collapsed')).toBe(
+      'false',
+    )
+    expect(
+      await mainPane
+        .locator('[data-project-relay-body="msg_ch_from_thread"]')
+        .innerText(),
+    ).toContain('Reported token-rotation audit completion back to the channel.')
+
+    // 6b. Resolve P2P approval straight from Overview Pending Decisions
     await decisions
       .locator(
         '[data-decision-p2p="p2p-v3-1"] [data-decision-p2p-action="allow_once"]',
@@ -661,6 +837,47 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     ).toContain('Audit token rotation')
     await drill.locator('[data-thread-sub-pr="glows777/Vela#1353"]').waitFor()
     await drill.locator('[data-thread-sub-url="sub_url_ci"]').waitFor()
+
+    // Coordinator -> Thread inter-agent relay defaults to collapsed, while Thread's own reply stays expanded
+    const relayRow = drill.locator('[data-project-message="msg_th1_relay"]')
+    await relayRow.waitFor()
+    expect(await relayRow.getAttribute('data-project-relay-collapsed')).toBe(
+      'true',
+    )
+    const relayToggle = drill.locator(
+      '[data-project-relay-toggle="msg_th1_relay"]',
+    )
+    expect(await relayToggle.getAttribute('aria-expanded')).toBe('false')
+    const relayBody = drill.locator('[data-project-relay-body="msg_th1_relay"]')
+    expect(await relayBody.isVisible()).toBe(false)
+    await relayToggle.click()
+    expect(await relayToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(await relayRow.getAttribute('data-project-relay-collapsed')).toBe(
+      'false',
+    )
+    expect(await relayBody.innerText()).toContain('Verify token replay guards')
+    await relayToggle.click()
+    expect(await relayRow.getAttribute('data-project-relay-collapsed')).toBe(
+      'true',
+    )
+    const threadReplyRow = drill.locator(
+      '[data-project-message="msg_th1_reply"]',
+    )
+    expect(
+      await threadReplyRow.getAttribute('data-project-relay-collapsed'),
+    ).toBeNull()
+    expect(await threadReplyRow.innerText()).toContain(
+      'Verified constant-time token comparison',
+    )
+    // Compact 440px drawer unified composer has attach + model badge and zero horizontal overflow
+    await drill.locator('[data-project-composer-attach="true"]').waitFor()
+    await drill
+      .locator('[data-project-composer-model-fallback="true"]')
+      .waitFor()
+    const drillOverflow = await drill.evaluate(
+      (el) => el.scrollWidth - el.clientWidth,
+    )
+    expect(drillOverflow).toBeLessThanOrEqual(1)
     await waitUntil(
       () =>
         page.evaluate(() =>

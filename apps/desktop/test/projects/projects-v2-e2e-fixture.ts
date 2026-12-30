@@ -70,6 +70,7 @@ export type ProjectsE2EHarness = {
     terminal: string
     action: HerdrApprovalAction
   }>
+  interruptedAddresses: string[]
   openedLinks: string[]
   revealedPaths: string[]
   adopted: Array<{ projectSlug: string; terminalAddress: string }>
@@ -173,6 +174,7 @@ export function installProjectsV2E2EBridge({
   const presenceViews: ProjectsE2EHarness['presenceViews'] = []
   const draftTerminals: string[][] = []
   const herdrApprovalResolves: ProjectsE2EHarness['herdrApprovalResolves'] = []
+  const interruptedAddresses: string[] = []
   const openedLinks: string[] = []
   const revealedPaths: string[] = []
   const adopted: ProjectsE2EHarness['adopted'] = []
@@ -859,6 +861,10 @@ export function installProjectsV2E2EBridge({
       close: noopAsync,
     }),
     send: async () => ({ ok: true }),
+    interrupt: async (address: string) => {
+      interruptedAddresses.push(address)
+      return { ok: true }
+    },
     readScreen: async () => ({ text: '$ ready\n', lines: ['$ ready'] }),
     openInHerdr: noopAsync,
   }
@@ -1011,6 +1017,7 @@ export function installProjectsV2E2EBridge({
     presenceViews,
     draftTerminals,
     herdrApprovalResolves,
+    interruptedAddresses,
     openedLinks,
     revealedPaths,
     adopted,

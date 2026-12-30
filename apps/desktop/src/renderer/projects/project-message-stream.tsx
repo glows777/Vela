@@ -10,10 +10,12 @@
 
 import {
   ArrowDown,
+  ChevronRight,
   ExternalLink,
   FileCode2,
   Globe,
   History,
+  Paperclip,
   Sparkles,
 } from 'lucide-react'
 import {
@@ -24,9 +26,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import type {
-  ProjectAttachedOutput,
-  ProjectMessage,
+import {
+  isProjectInterAgentMessage,
+  type ProjectAttachedOutput,
+  type ProjectMessage,
 } from '../../shared/projects.ts'
 import { DisplaySegmentsView } from '../components/display-segments-view.tsx'
 import { styles as msgStyles } from '../components/message-styles.ts'
@@ -37,6 +40,7 @@ import { IntelligentUiContext } from '../intelligent-ui/index.ts'
 import type { IntelligentUiContextValue } from '../intelligent-ui/intelligent-ui-context.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
+import { useRevealableDisclosure } from './project-forwarded-turn.tsx'
 import { useProjectInlineContext } from './project-inline-context.tsx'
 import { ProjectQuotedRootBanner } from './project-message-controls.tsx'
 import {
@@ -150,6 +154,167 @@ function ProjectAttachedOutputs({
   )
 }
 
+function extractRelaySnippet(content: string): string {
+  const lines = content.split(/\r?\n/)
+  for (const raw of lines) {
+    const cleaned = raw
+      .replace(/^\s*#{1,6}\s+/, '')
+      .replace(/^\s*[-*+]\s+/, '')
+      .replace(/^\s*>\s?/, '')
+      .replace(/\[\[thread:[^\]|]+(?:\|([^\]]+))?\]\]/g, (_, label) =>
+        label ? String(label).trim() : '',
+      )
+      .replace(/[*_`~]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleaned) {
+      return cleaned.length > 140 ? `${cleaned.slice(0, 140)}…` : cleaned
+    }
+  }
+  return ''
+}
+
+function ProjectCollapsedRelayRow({
+  projectSlug,
+  target,
+  message,
+  senderLabel,
+  ariaSenderName,
+  clock,
+  fullTime,
+  showInlineQuote,
+  sourceThreadId,
+  segments,
+}: {
+  projectSlug: string
+  target: string
+  message: ProjectMessage
+  senderLabel: string
+  ariaSenderName: string
+  clock: string
+  fullTime?: string
+  showInlineQuote: boolean
+  sourceThreadId?: string
+  segments: ReturnType<typeof projectMessageDisplaySegments>
+}) {
+  const { t } = useI18n()
+  const { open, setOpen, settledClosed, bodyRef, handleTransitionEnd } =
+    useRevealableDisclosure()
+
+  const snippet = useMemo(
+    () => extractRelaySnippet(message.content),
+    [message.content],
+  )
+  const attachmentCount = message.attachedOutputs?.length ?? 0
+  const attachmentBadge =
+    attachmentCount === 1
+      ? t('projects.v3.relay.attachmentOne')
+      : attachmentCount > 1
+        ? t('projects.v3.relay.attachmentsCount', { count: attachmentCount })
+        : null
+
+  return (
+    <article
+      className="min-w-0 flex flex-col"
+      data-project-message={message.id}
+      data-project-message-author={message.author.kind}
+      data-project-relay-collapsed={open ? 'false' : 'true'}
+    >
+      <button
+        type="button"
+        className="vela-tactile w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-[9px] bg-surface-subtle/75 border border-hairline/80 text-left cursor-default transition-[background-color,border-color] duration-120 hover:bg-surface-subtle hover:border-hairline"
+        aria-expanded={open}
+        aria-label={
+          open
+            ? t('projects.v3.relay.collapseAria', { sender: ariaSenderName })
+            : t('projects.v3.relay.expandAria', { sender: ariaSenderName })
+        }
+        data-project-relay-toggle={message.id}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <ChevronRight
+          size={13}
+          aria-hidden="true"
+          className={cn(
+            'flex-none text-subtle transition-transform duration-150',
+            open && 'rotate-90',
+          )}
+        />
+        <span className="flex-none text-[12px] font-medium text-muted">
+          {senderLabel}
+        </span>
+        {!open && snippet ? (
+          <span className="min-w-0 flex-1 truncate text-[12px] text-subtle">
+            {snippet}
+          </span>
+        ) : (
+          <span className="flex-1" />
+        )}
+        {attachmentBadge ? (
+          <span className="flex-none inline-flex items-center gap-1 px-1.5 py-px rounded-[5px] bg-fill-quiet text-[10.5px] text-subtle">
+            <Paperclip size={10} aria-hidden="true" />
+            <span>{attachmentBadge}</span>
+          </span>
+        ) : null}
+        {clock ? (
+          <span
+            className={cn(styles.msgTimestamp, 'flex-none')}
+            title={fullTime}
+            data-project-message-time={message.id}
+          >
+            {clock}
+          </span>
+        ) : null}
+      </button>
+
+      <div
+        className={cn(
+          'grid transition-[grid-template-rows,opacity] duration-[140ms] ease-standard',
+          open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0',
+        )}
+        onTransitionEnd={handleTransitionEnd}
+      >
+        <div
+          ref={bodyRef}
+          className="overflow-hidden min-h-0"
+          hidden={!open && settledClosed}
+          aria-hidden={!open || undefined}
+          data-open={open ? 'true' : 'false'}
+          data-find-revealable="true"
+          data-project-relay-body={message.id}
+        >
+          <div className="mt-1.5 pl-3 border-l-2 border-l-border-strong flex flex-col gap-2">
+            {showInlineQuote && message.quotedMessage ? (
+              <div
+                className="px-2.5 py-1.5 rounded-[9px] bg-surface-subtle border-l-2 border-l-border-strong text-[12px] text-muted line-clamp-2"
+                data-project-message-quote={message.quotedMessage.id}
+              >
+                <span className="text-subtle mr-1.5">
+                  {t('projects.v3.messages.quotedReply')}:
+                </span>
+                {message.quotedMessage.content}
+              </div>
+            ) : null}
+            {message.content.trim() ? (
+              <DisplaySegmentsView
+                segments={segments}
+                sessionId={`project:${projectSlug}:${target}`}
+                messageId={message.id}
+              />
+            ) : null}
+            {message.attachedOutputs?.length ? (
+              <ProjectAttachedOutputs
+                outputs={message.attachedOutputs}
+                sourceThreadId={sourceThreadId}
+              />
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </article>
+  )
+}
+
 function ProjectMessageRow({
   projectSlug,
   target,
@@ -213,7 +378,9 @@ function ProjectMessageRow({
             {message.quotedMessage.content}
           </div>
         ) : null}
-        <div className={msgStyles.bubble}>{message.content}</div>
+        {message.content.trim() ? (
+          <div className={msgStyles.bubble}>{message.content}</div>
+        ) : null}
         {message.attachedOutputs?.length ? (
           <div className="max-w-[78%] w-full">
             <ProjectAttachedOutputs
@@ -241,6 +408,27 @@ function ProjectMessageRow({
       : message.author.threadTitle ||
         inlineCtx?.threadsById.get(message.author.threadId)?.title ||
         message.author.threadId
+
+  if (isProjectInterAgentMessage(target, message.author)) {
+    const senderLabel =
+      message.author.kind === 'coordinator'
+        ? t('projects.v3.relay.fromCoordinator')
+        : t('projects.v3.relay.fromThread', { title: authorLabel })
+    return (
+      <ProjectCollapsedRelayRow
+        projectSlug={projectSlug}
+        target={target}
+        message={message}
+        senderLabel={senderLabel}
+        ariaSenderName={authorLabel}
+        clock={clock}
+        fullTime={fullTime}
+        showInlineQuote={showInlineQuote}
+        sourceThreadId={sourceThreadId}
+        segments={segments}
+      />
+    )
+  }
 
   return (
     <article
