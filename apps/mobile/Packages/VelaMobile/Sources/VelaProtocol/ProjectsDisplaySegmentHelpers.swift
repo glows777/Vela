@@ -36,6 +36,50 @@ public enum ProjectThreadRefreshScoping {
     }
 }
 
+/// Bounded FIFO queue for Intelligent UI `sendToAgent` actions triggered while a channel or
+/// thread message/steer send is already in flight, ensuring rapid taps serialize cleanly
+/// instead of being silently dropped.
+public struct ProjectIntelligentUiSendQueue: Sendable, Equatable {
+    public enum EnqueueResult: Sendable, Equatable {
+        case enqueued(count: Int)
+        case ignoredEmpty
+        case rejectedTooLarge
+        case droppedFull
+    }
+
+    public static let defaultMaxQueued = 8
+
+    private var pending: [String] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { pending.isEmpty }
+    public var count: Int { pending.count }
+
+    @discardableResult
+    public mutating func enqueue(
+        _ rawText: String,
+        maxBytes: Int,
+        maxQueued: Int = ProjectIntelligentUiSendQueue.defaultMaxQueued
+    ) -> EnqueueResult {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .ignoredEmpty }
+        guard trimmed.utf8.count <= maxBytes else { return .rejectedTooLarge }
+        guard pending.count < max(1, maxQueued) else { return .droppedFull }
+        pending.append(trimmed)
+        return .enqueued(count: pending.count)
+    }
+
+    public mutating func popNext() -> String? {
+        guard !pending.isEmpty else { return nil }
+        return pending.removeFirst()
+    }
+
+    public mutating func clear() {
+        pending.removeAll()
+    }
+}
+
 public extension ProjectsMessagesHelpers {
     /// Converts host-projected `ProjectMessage.displaySegments` into native render segments
     /// when non-nil and non-empty, or returns `nil` so callers gracefully fall back to

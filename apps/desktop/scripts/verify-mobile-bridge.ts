@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { BridgeUiCompileResponse } from '../src/bridge/intelligent-ui.ts'
 import { createBridgeServer } from '../src/bridge/server.ts'
 import type { HerdrTranscriptState } from '../src/shared/herdr.ts'
-import type { ProjectMessageListPage } from '../src/shared/projects.ts'
+import type { ProjectMessage } from '../src/shared/projects.ts'
 import { withTimeout } from './verification-timeout.ts'
 import { type CoreRun, startCore } from './verify-electron-harness.ts'
 import { providers } from './verify-herdr-providers.ts'
@@ -184,7 +184,7 @@ async function verify() {
     author: { kind: 'coordinator', threadId: 'main_sim' },
     content: projectArtifactBody,
   })
-  const projectPage = await rpc<ProjectMessageListPage>('projects', {
+  const projectPage = await rpc<{ messages: ProjectMessage[] }>('projects', {
     method: 'listMessages',
     projectSlug: 'sim-parity',
     target: 'channel',

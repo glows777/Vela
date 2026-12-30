@@ -565,4 +565,45 @@ struct ProjectsDisplaySegmentsTests {
                 .isEmpty
         )
     }
+
+    @Test("ProjectIntelligentUiSendQueue preserves FIFO order, trims whitespace, enforces maxBytes/maxQueued, and clears on context switch")
+    func intelligentUiSendQueueFifoBoundsAndClear() {
+        var queue = ProjectIntelligentUiSendQueue()
+        #expect(queue.isEmpty)
+        #expect(queue.popNext() == nil)
+
+        // Blank/whitespace input is ignored cleanly
+        #expect(queue.enqueue("   \n\t  ", maxBytes: 128) == .ignoredEmpty)
+        #expect(queue.isEmpty)
+
+        // Oversized UTF-8 payloads are rejected without mutating queue
+        #expect(queue.enqueue("abcdef", maxBytes: 5) == .rejectedTooLarge)
+        #expect(queue.enqueue("你好", maxBytes: 5) == .rejectedTooLarge) // 6 UTF-8 bytes > 5
+        #expect(queue.isEmpty)
+
+        // Valid inputs trim surrounding whitespace and queue in FIFO order up to maxQueued
+        #expect(queue.enqueue("  first action  ", maxBytes: 128, maxQueued: 2) == .enqueued(count: 1))
+        #expect(queue.enqueue("\nsecond action\n", maxBytes: 128, maxQueued: 2) == .enqueued(count: 2))
+        #expect(queue.count == 2)
+        #expect(!queue.isEmpty)
+
+        // Saturation returns .droppedFull loudly instead of silently overwriting
+        #expect(queue.enqueue("third action", maxBytes: 128, maxQueued: 2) == .droppedFull)
+        #expect(queue.count == 2)
+
+        // FIFO drain order
+        #expect(queue.popNext() == "first action")
+        #expect(queue.count == 1)
+        #expect(queue.enqueue("third action", maxBytes: 128, maxQueued: 2) == .enqueued(count: 2))
+        #expect(queue.popNext() == "second action")
+        #expect(queue.popNext() == "third action")
+        #expect(queue.popNext() == nil)
+        #expect(queue.isEmpty)
+
+        // Context switch clear drops queued actions cleanly
+        #expect(queue.enqueue("stale thread action", maxBytes: 128) == .enqueued(count: 1))
+        queue.clear()
+        #expect(queue.isEmpty)
+        #expect(queue.popNext() == nil)
+    }
 }

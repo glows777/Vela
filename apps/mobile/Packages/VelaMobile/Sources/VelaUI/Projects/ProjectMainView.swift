@@ -38,6 +38,8 @@ public struct ProjectMainView: View {
     @State private var hasMainDraft = false
     @State private var channelVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
+    @State private var pendingChannelUiSends = ProjectIntelligentUiSendQueue()
+    @State private var isDrainingChannelUiSends = false
 
     public init(
         session: BridgeSessionModel,
@@ -68,6 +70,10 @@ public struct ProjectMainView: View {
 
     private var mainWorkspaceRoot: String? {
         ProjectsMessagesHelpers.resolveWorkspaceRoot(terminal: mainTerminal, project: project)
+    }
+
+    private var isChannelSending: Bool {
+        projectsModel.isSendingMessage(for: projectSlug, target: ProjectsMessagesHelpers.channelTarget)
     }
 
     private var waitingCount: Int {
@@ -208,7 +214,7 @@ public struct ProjectMainView: View {
                     workspaceRoot: mainWorkspaceRoot,
                     projectInlineHandlers: inlineHandlers,
                     onSendToAgent: session.connectionStatus.isConnected
-                        ? { text in Task { await sendChannelIntelligentUiMessage(text) } }
+                        ? { text in enqueueChannelIntelligentUiMessage(text) }
                         : nil,
                     onOpenThread: onOpenThread,
                     onSwitchToSession: { conversationMode = .session },
@@ -301,7 +307,21 @@ public struct ProjectMainView: View {
         .onChange(of: mainTerminal?.address) { _, _ in
             sessionInlineCardIds = ProjectInlineCardIds()
         }
+        .onChange(of: isChannelSending) { _, sending in
+            if !sending {
+                drainChannelIntelligentUiSendsIfReady()
+            }
+        }
+        .onChange(of: projectSlug) { _, _ in
+            pendingChannelUiSends.clear()
+        }
+        .onChange(of: session.connectionStatus.isConnected) { _, connected in
+            if !connected {
+                pendingChannelUiSends.clear()
+            }
+        }
         .onDisappear {
+            pendingChannelUiSends.clear()
             if let token = channelVisitToken {
                 channelVisitToken = nil
                 projectsModel.leaveProjectChannel(slug: projectSlug, token: token)
@@ -681,24 +701,54 @@ public struct ProjectMainView: View {
         }
     }
 
-    private func sendChannelIntelligentUiMessage(_ text: String) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-            trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes,
-            session.connectionStatus.isConnected,
-            !projectsModel.isSendingMessage(for: projectSlug, target: ProjectsMessagesHelpers.channelTarget)
-        else { return }
-        projectsModel.lastActionError = nil
-        do {
-            _ = try await projectsModel.sendMessage(
-                slug: projectSlug,
-                target: ProjectsMessagesHelpers.channelTarget,
-                content: trimmed
+    private func enqueueChannelIntelligentUiMessage(_ text: String) {
+        guard session.connectionStatus.isConnected else { return }
+        switch pendingChannelUiSends.enqueue(text, maxBytes: VelaUiLimits.maxActionTextBytes) {
+        case .enqueued:
+            drainChannelIntelligentUiSendsIfReady()
+        case .droppedFull:
+            projectsModel.lastActionError = VelaL10n.tr(
+                "Too many pending actions; wait for the current send to finish.",
+                locale: locale
             )
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        } catch {
-            projectsModel.lastActionError = error.localizedDescription
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case .ignoredEmpty, .rejectedTooLarge:
+            break
+        }
+    }
+
+    private func drainChannelIntelligentUiSendsIfReady() {
+        guard !isDrainingChannelUiSends,
+            !isChannelSending,
+            session.connectionStatus.isConnected,
+            !pendingChannelUiSends.isEmpty
+        else { return }
+        isDrainingChannelUiSends = true
+        let expectedSlug = projectSlug
+        Task {
+            defer { isDrainingChannelUiSends = false }
+            while projectSlug == expectedSlug,
+                session.connectionStatus.isConnected,
+                !projectsModel.isSendingMessage(for: expectedSlug, target: ProjectsMessagesHelpers.channelTarget),
+                let next = pendingChannelUiSends.popNext()
+            {
+                projectsModel.lastActionError = nil
+                do {
+                    _ = try await projectsModel.sendMessage(
+                        slug: expectedSlug,
+                        target: ProjectsMessagesHelpers.channelTarget,
+                        content: next
+                    )
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                } catch {
+                    if projectSlug == expectedSlug {
+                        pendingChannelUiSends.clear()
+                        projectsModel.lastActionError = error.localizedDescription
+                        UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    }
+                    return
+                }
+            }
         }
     }
 }
