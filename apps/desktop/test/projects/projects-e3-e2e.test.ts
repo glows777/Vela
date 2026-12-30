@@ -247,7 +247,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await page.locator('[data-project-settings-btn="vela-core"]').click()
     const settingsDialog = page.locator('[data-project-settings="vela-core"]')
     await settingsDialog.waitFor()
-    expect(await page.locator('[data-settings-tab]').count()).toBe(3)
+    expect(await page.locator('[data-project-settings-tab]').count()).toBe(3)
     expect(await settingsDialog.getAttribute('data-state')).toBe('open')
     expect(
       await settingsDialog.evaluate((el) =>
@@ -365,7 +365,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     )
 
     // Memory tab: instructions.md dirty Save changes ⌘↵ + MEMORY.md drill-in + quick-add
-    await page.locator('[data-settings-tab="memory"]').click()
+    await page.locator('[data-project-settings-tab="memory"]').click()
     await page.locator('[data-settings-tab-panel="memory"]').waitFor()
     expect(
       await page.locator('[data-settings-instructions-save="true"]').count(),
@@ -412,7 +412,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     )
 
     // Repositories tab: add repo + setup script + auto-sleep
-    await page.locator('[data-settings-tab="repositories"]').click()
+    await page.locator('[data-project-settings-tab="repositories"]').click()
     await page.locator('[data-settings-tab-panel="repositories"]').waitFor()
     await page.locator('[data-settings-add-repo-btn="true"]').click()
     await page
@@ -438,12 +438,12 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     // Switch back to Memory -> drill into MEMORY.md -> close Settings and verify:
     // 1. closing dialog immediately drops pointer-events before unmounting
     // 2. activeMemoryFile stays mounted during fade-out (no mid-exit jump back to overview)
-    await page.locator('[data-settings-tab="memory"]').click()
+    await page.locator('[data-project-settings-tab="memory"]').click()
     await page.locator('[data-settings-open-memory-file="MEMORY.md"]').click()
     await page.locator('[data-settings-memory-drilldown="MEMORY.md"]').waitFor()
     const closingSnapshot = await page.evaluate(async () => {
       const btn = document.querySelector<HTMLButtonElement>(
-        '[data-settings-close="true"]',
+        '[data-project-settings-close="true"]',
       )
       btn?.click()
       await new Promise((r) => requestAnimationFrame(r))
@@ -490,7 +490,7 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
         (el) => getComputedStyle(el).transitionDuration,
       ),
     ).toBe('0s')
-    await page.locator('[data-settings-close="true"]').click()
+    await page.locator('[data-project-settings-close="true"]').click()
     await waitUntil(
       async () => (await settingsDialog.count()) === 0,
       'Project Settings closed immediately under reduced motion',

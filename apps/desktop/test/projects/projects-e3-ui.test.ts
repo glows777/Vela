@@ -213,8 +213,11 @@ describe('Slice E3 static guardrails (<=800L, H3 hubs <550L, tokens, 0 emojis, 0
 
     // Every E3 test file also strictly <= 800 lines
     const testProjectsDir = resolve(DESKTOP_ROOT, 'test/projects')
-    for (const file of readdirSync(testProjectsDir)) {
-      if (!file.startsWith('projects-v2-e3-')) continue
+    const e3TestFiles = readdirSync(testProjectsDir).filter((file) =>
+      file.startsWith('projects-e3-'),
+    )
+    expect(e3TestFiles.length).toBeGreaterThanOrEqual(4)
+    for (const file of e3TestFiles) {
       expect(countLines(resolve(testProjectsDir, file))).toBeLessThanOrEqual(
         800,
       )
@@ -446,12 +449,12 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
           onProjectRemoved: () => {},
         }),
       )
-      expect(html).toContain('data-settings-tab="general"')
-      expect(html).toContain('data-settings-tab="memory"')
-      expect(html).toContain('data-settings-tab="repositories"')
+      expect(html).toContain('data-project-settings-tab="general"')
+      expect(html).toContain('data-project-settings-tab="memory"')
+      expect(html).toContain('data-project-settings-tab="repositories"')
       // Anti-regression #4: NEVER a 4th Instructions tab or Routines tab
-      expect(html).not.toContain('data-settings-tab="instructions"')
-      expect(html).not.toContain('data-settings-tab="routines"')
+      expect(html).not.toContain('data-project-settings-tab="instructions"')
+      expect(html).not.toContain('data-project-settings-tab="routines"')
       expect(html).toContain('data-settings-tab-panel="general"')
       // 0 active P2P grants -> no noisy grant pill section
       expect(html).not.toContain('data-settings-p2p-grants="true"')

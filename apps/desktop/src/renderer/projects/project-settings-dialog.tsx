@@ -216,7 +216,7 @@ export function ProjectSettingsDialog({
                         type="button"
                         className={styles.settingsNavBtn}
                         data-active={active ? 'true' : undefined}
-                        data-settings-tab={id}
+                        data-project-settings-tab={id}
                         onClick={() => selectTab(id)}
                       >
                         {active ? (
@@ -246,7 +246,7 @@ export function ProjectSettingsDialog({
                     className={projectStyles.iconBtn}
                     aria-label={t('projects.settings.closeAria')}
                     title={t('projects.settings.closeAria')}
-                    data-settings-close="true"
+                    data-project-settings-close="true"
                     onClick={onClose}
                   >
                     <X size={15} aria-hidden="true" />
