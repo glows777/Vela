@@ -301,9 +301,15 @@ export function ThreadDrilldown({
     [projectSlug, thread.id, isRemoteOffline, reopening],
   )
   const noopClosePanel = useCallback(() => {}, [])
+  const messagesArtifactsRef = useRef<readonly SessionArtifactItem[]>([])
   const handleOpenMessagesArtifact = useCallback(
     (artifactId: string) => {
-      onOpenArtifact?.({ artifactId, viewMode: 'messages' })
+      const targetId =
+        artifactId || messagesArtifactsRef.current.at(-1)?.id || ''
+      const item = targetId
+        ? messagesArtifactsRef.current.find((a) => a.id === targetId)
+        : undefined
+      onOpenArtifact?.({ artifactId: targetId, viewMode: 'messages', item })
     },
     [onOpenArtifact],
   )
@@ -323,6 +329,7 @@ export function ThreadDrilldown({
     onClosePanel: noopClosePanel,
     onSendFeedback: sendThreadFeedback,
   })
+  messagesArtifactsRef.current = messagesArtifacts.artifacts
   const handleOpenSessionArtifact = useCallback(
     (artifactId: string, item?: SessionArtifactItem) => {
       onOpenArtifact?.({ artifactId, viewMode: 'session', item })

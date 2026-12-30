@@ -92,7 +92,6 @@ export function HerdrChatView({
   topbarExtraRight,
   streamFooterSlot,
   composerTopSlot,
-  disableDrawer = false,
   foldLeadingForwardedPrompt = 'auto',
   shortcutsDisabled = false,
   allowShortcutsInDialog = false,
@@ -517,7 +516,7 @@ export function HerdrChatView({
         className={cn(
           styles.main,
           'vela-session-wrap',
-          drawerCtrl.isMaximized && 'hidden',
+          sessionArtifacts.hideMainStage && 'hidden',
         )}
         data-has-topbar="true"
         data-session-view={isGuiChat ? 'true' : undefined}
@@ -713,7 +712,7 @@ export function HerdrChatView({
           ) : null}
         </div>
       </main>
-      {!disableDrawer ? (
+      {!sessionArtifacts.suppressInternalDrawer ? (
         <HerdrChatDrawer
           key={terminal.address}
           controller={drawerCtrl}

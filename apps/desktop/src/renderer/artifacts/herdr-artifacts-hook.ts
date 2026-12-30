@@ -104,6 +104,44 @@ export function prependHerdrOpenArtifactContext(
   })
 }
 
+/**
+ * Resolves drawer & `<main>` visibility for `HerdrChatView` when internal drawers are disabled
+ * (`disableDrawer`) or artifacts are delegated to an external Project modal/split stage.
+ */
+export function resolveHerdrArtifactDrawerVisibility(opts: {
+  disableDrawer?: boolean
+  hasExternalArtifactHandler: boolean
+  externalArtifactPanelOpen?: boolean
+  effectiveDrawer: HerdrDrawerTab | null
+  isMaximized: boolean
+}): {
+  topbarEffectiveDrawer: HerdrDrawerTab | null
+  suppressInternalDrawer: boolean
+  hideMainStage: boolean
+  shouldCloseStaleArtifactsDrawer: boolean
+} {
+  const shouldCloseStaleArtifactsDrawer =
+    opts.hasExternalArtifactHandler && opts.effectiveDrawer === 'artifacts'
+  const topbarEffectiveDrawer: HerdrDrawerTab | null =
+    opts.hasExternalArtifactHandler
+      ? opts.externalArtifactPanelOpen
+        ? 'artifacts'
+        : opts.effectiveDrawer === 'artifacts'
+          ? null
+          : opts.effectiveDrawer
+      : opts.effectiveDrawer
+  const suppressInternalDrawer = Boolean(
+    opts.disableDrawer || shouldCloseStaleArtifactsDrawer,
+  )
+  const hideMainStage = !suppressInternalDrawer && opts.isMaximized
+  return {
+    topbarEffectiveDrawer,
+    suppressInternalDrawer,
+    hideMainStage,
+    shouldCloseStaleArtifactsDrawer,
+  }
+}
+
 export function useHerdrSessionArtifacts({
   terminal,
   cwd,
@@ -122,6 +160,7 @@ export function useHerdrSessionArtifacts({
   onCloseArtifactExternal,
   externalArtifactPanelOpen,
   onSessionArtifactsChange,
+  disableDrawer = false,
 }: {
   terminal: Pick<HerdrTerminal, 'address' | 'machine'>
   cwd: string
@@ -135,6 +174,7 @@ export function useHerdrSessionArtifacts({
   drawerCtrl: Pick<
     HerdrDrawerController,
     | 'effectiveDrawer'
+    | 'isMaximized'
     | 'openDrawer'
     | 'closeDrawer'
     | 'toggleDrawer'
@@ -151,9 +191,12 @@ export function useHerdrSessionArtifacts({
   onCloseArtifactExternal?: () => void
   externalArtifactPanelOpen?: boolean
   onSessionArtifactsChange?: (ctx: SessionArtifactsContextValue | null) => void
+  disableDrawer?: boolean
 }): SessionArtifactsState & {
   topbarEffectiveDrawer: HerdrDrawerTab | null
   handleToggleTopbarDrawer: (tab: HerdrDrawerTab) => void
+  suppressInternalDrawer: boolean
+  hideMainStage: boolean
 } {
   const { address, machine } = terminal
   const workspaceTarget = useMemo(
@@ -284,10 +327,30 @@ export function useHerdrSessionArtifacts({
     ],
   )
 
-  const topbarEffectiveDrawer: HerdrDrawerTab | null =
-    onOpenArtifactExternal && externalArtifactPanelOpen
-      ? 'artifacts'
-      : drawerCtrl.effectiveDrawer
+  const {
+    topbarEffectiveDrawer,
+    suppressInternalDrawer,
+    hideMainStage,
+    shouldCloseStaleArtifactsDrawer,
+  } = resolveHerdrArtifactDrawerVisibility({
+    disableDrawer,
+    hasExternalArtifactHandler: Boolean(onOpenArtifactExternal),
+    externalArtifactPanelOpen,
+    effectiveDrawer: drawerCtrl.effectiveDrawer,
+    isMaximized: drawerCtrl.isMaximized,
+  })
 
-  return { ...state, topbarEffectiveDrawer, handleToggleTopbarDrawer }
+  useEffect(() => {
+    if (shouldCloseStaleArtifactsDrawer) {
+      drawerCtrl.closeDrawer()
+    }
+  }, [shouldCloseStaleArtifactsDrawer, drawerCtrl.closeDrawer])
+
+  return {
+    ...state,
+    topbarEffectiveDrawer,
+    handleToggleTopbarDrawer,
+    suppressInternalDrawer,
+    hideMainStage,
+  }
 }

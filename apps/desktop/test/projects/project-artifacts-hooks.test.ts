@@ -6,6 +6,7 @@ import {
   type SessionArtifactsContextValue,
 } from '../../src/renderer/artifacts/artifact-context.tsx'
 import type { SessionArtifactItem } from '../../src/renderer/artifacts/artifact-types.ts'
+import { resolveHerdrArtifactDrawerVisibility } from '../../src/renderer/artifacts/herdr-artifacts-hook.ts'
 import { discoverProjectMessageArtifacts } from '../../src/renderer/artifacts/project-message-artifacts.ts'
 import { discardComposerDraft } from '../../src/renderer/components/composer-drafts.ts'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
@@ -379,5 +380,99 @@ describe('Project artifacts hook helpers & split modal contracts', () => {
     expect(modalHtml).toContain('data-project-artifact-modal="vela-core"')
     expect(modalHtml).toContain('data-project-artifact-backdrop="true"')
     expect(modalHtml).toContain('data-artifacts-panel="true"')
+  })
+
+  test('resolveThreadSplitStage preserves a Session-only artifact when switching Session -> Messages', () => {
+    const msgArt = makeItem('msg-art-1')
+    const sessOnly = makeItem('sess-only-1')
+    const msgSend = () => 'sent' as const
+    const mergedForMessages = mergeProjectArtifactsWithExtras(
+      [msgArt],
+      [sessOnly],
+    )
+    const stage = resolveThreadSplitStage({
+      viewMode: 'messages',
+      splitOpen: true,
+      splitArtifactId: 'sess-only-1',
+      localExtraArtifact: sessOnly,
+      messagesArtifacts: {
+        artifacts: mergedForMessages,
+        activeArtifactId: 'sess-only-1',
+        contextValue: makeArtifactsCtx(mergedForMessages, {
+          scope: 'project-thread:vela-core:th-1',
+          sendFeedbackToChat: msgSend,
+        }),
+      },
+      sessionArtifactsCtx: null,
+    })
+
+    expect(stage.effectiveSplitOpen).toBe(true)
+    expect(stage.activeArtifactId).toBe('sess-only-1')
+    expect(stage.artifacts.map((a) => a.id)).toEqual([
+      'msg-art-1',
+      'sess-only-1',
+    ])
+    expect(stage.onSendFeedback).toBe(msgSend)
+  })
+
+  test('resolveHerdrArtifactDrawerVisibility keeps <main> visible when drawer is disabled with persisted maximized state and blocks leaked right Artifacts drawer when externally delegated', () => {
+    expect(
+      resolveHerdrArtifactDrawerVisibility({
+        disableDrawer: true,
+        hasExternalArtifactHandler: true,
+        externalArtifactPanelOpen: true,
+        effectiveDrawer: 'files',
+        isMaximized: true,
+      }),
+    ).toEqual({
+      topbarEffectiveDrawer: 'artifacts',
+      suppressInternalDrawer: true,
+      hideMainStage: false,
+      shouldCloseStaleArtifactsDrawer: false,
+    })
+
+    expect(
+      resolveHerdrArtifactDrawerVisibility({
+        disableDrawer: false,
+        hasExternalArtifactHandler: true,
+        externalArtifactPanelOpen: false,
+        effectiveDrawer: 'artifacts',
+        isMaximized: true,
+      }),
+    ).toEqual({
+      topbarEffectiveDrawer: null,
+      suppressInternalDrawer: true,
+      hideMainStage: false,
+      shouldCloseStaleArtifactsDrawer: true,
+    })
+
+    expect(
+      resolveHerdrArtifactDrawerVisibility({
+        disableDrawer: false,
+        hasExternalArtifactHandler: true,
+        externalArtifactPanelOpen: false,
+        effectiveDrawer: 'files',
+        isMaximized: true,
+      }),
+    ).toEqual({
+      topbarEffectiveDrawer: 'files',
+      suppressInternalDrawer: false,
+      hideMainStage: true,
+      shouldCloseStaleArtifactsDrawer: false,
+    })
+
+    expect(
+      resolveHerdrArtifactDrawerVisibility({
+        disableDrawer: false,
+        hasExternalArtifactHandler: false,
+        effectiveDrawer: 'artifacts',
+        isMaximized: true,
+      }),
+    ).toEqual({
+      topbarEffectiveDrawer: 'artifacts',
+      suppressInternalDrawer: false,
+      hideMainStage: true,
+      shouldCloseStaleArtifactsDrawer: false,
+    })
   })
 })

@@ -181,6 +181,7 @@ export function ThreadFullscreenDialog({
     setSplitArtifactId(initialArtifactId ?? extraArtifact?.id ?? null)
     setLocalExtraArtifact(extraArtifact)
     setLocalOpenedForArtifact(openedForArtifact)
+    setSessionArtifactsCtx(null)
   }
 
   useEffect(() => {
@@ -263,7 +264,19 @@ export function ThreadFullscreenDialog({
   const handleOpenSessionArtifact = useCallback(
     (artifactId: string) => {
       if (artifactId) sessionArtifactsCtx?.selectArtifact(artifactId)
-      setSplitArtifactId(artifactId || null)
+      const matched =
+        (artifactId
+          ? sessionArtifactsCtx?.artifacts.find(
+              (item) => item.id === artifactId,
+            )
+          : undefined) ??
+        sessionArtifactsCtx?.artifacts.find(
+          (item) => item.id === sessionArtifactsCtx.activeArtifactId,
+        ) ??
+        sessionArtifactsCtx?.artifacts.at(-1) ??
+        null
+      if (matched) setLocalExtraArtifact(matched)
+      setSplitArtifactId(artifactId || matched?.id || null)
       setSplitOpen(true)
     },
     [sessionArtifactsCtx],
@@ -294,11 +307,27 @@ export function ThreadFullscreenDialog({
       setSplitArtifactId(artifactId)
       if (viewMode === 'session' && sessionArtifactsCtx) {
         sessionArtifactsCtx.selectArtifact(artifactId)
+        const matched = sessionArtifactsCtx.artifacts.find(
+          (item) => item.id === artifactId,
+        )
+        if (matched) setLocalExtraArtifact(matched)
       } else {
         threadMessagesArtifacts.selectArtifact(artifactId)
       }
     },
     [viewMode, sessionArtifactsCtx, threadMessagesArtifacts],
+  )
+  const handleChangeViewMode = useCallback(
+    (next: ProjectConversationViewMode) => {
+      if (next === 'messages' && splitOpen && splitStage.activeArtifactId) {
+        const activeItem = splitStage.artifacts.find(
+          (item) => item.id === splitStage.activeArtifactId,
+        )
+        if (activeItem) setLocalExtraArtifact(activeItem)
+      }
+      setViewMode(next)
+    },
+    [splitOpen, splitStage.activeArtifactId, splitStage.artifacts],
   )
 
   useEffect(() => {
@@ -427,7 +456,7 @@ export function ThreadFullscreenDialog({
   const modeSwitcher = (
     <ProjectMessageModeSwitch
       value={viewMode}
-      onChange={setViewMode}
+      onChange={handleChangeViewMode}
       compact={effectiveSplitOpen}
       dataAttr={`fullscreen:${activeThread.id}`}
     />

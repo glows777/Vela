@@ -35,6 +35,7 @@ declare global {
       revokedScopes: string[]
       disposedIuiScopes: string[]
       oaAttachedSessions: string[]
+      emitOaOpen: (url: string, session?: string) => void
     }
   }
 }
@@ -164,6 +165,7 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
     })
 
     const initB = await page.addInitScript(() => {
+      const oaEventListeners = new Set<(event: unknown) => void>()
       const probe = {
         registeredTokens: [] as Array<{
           scope: string
@@ -173,6 +175,20 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
         revokedScopes: [] as string[],
         disposedIuiScopes: [] as string[],
         oaAttachedSessions: [] as string[],
+        emitOaOpen: (url: string, session?: string) => {
+          const event = {
+            type: 'open',
+            request: {
+              url,
+              ...(session ? { session } : {}),
+              view: 'view-open',
+              embedUrl: 'http://127.0.0.1:4800/a/art_thread_deck?oa_view=t2',
+              viewUrl: 'http://127.0.0.1:4800/a/art_thread_deck',
+              title: 'Thread Parity Deck',
+            },
+          }
+          for (const listener of oaEventListeners) listener(event)
+        },
       }
       window.__parityProbe = probe
 
@@ -246,6 +262,15 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
           updatedAt: '2026-12-30T14:00:00Z',
           viewUrl: 'http://127.0.0.1:4800/a/art_main_deck',
         },
+        {
+          id: 'art_thread_deck',
+          url: 'open-artifacts://artifact/art_thread_deck',
+          type: 'slides',
+          title: 'Thread Parity Deck',
+          session: 'herdr:proj-vela-core-th-1',
+          updatedAt: '2026-12-30T14:01:00Z',
+          viewUrl: 'http://127.0.0.1:4800/a/art_thread_deck',
+        },
       ]
       velaRef.openArtifacts = {
         getStatus: async () => ({
@@ -264,13 +289,24 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
         getView: async (url: string) => ({
           url,
           view: 'view-1',
-          embedUrl: 'http://127.0.0.1:4800/a/art_main_deck?oa_view=t1',
-          viewUrl: 'http://127.0.0.1:4800/a/art_main_deck',
-          title: 'Main Parity Review Deck',
+          embedUrl: url.includes('art_thread_deck')
+            ? 'http://127.0.0.1:4800/a/art_thread_deck?oa_view=t2'
+            : 'http://127.0.0.1:4800/a/art_main_deck?oa_view=t1',
+          viewUrl: url.includes('art_thread_deck')
+            ? 'http://127.0.0.1:4800/a/art_thread_deck'
+            : 'http://127.0.0.1:4800/a/art_main_deck',
+          title: url.includes('art_thread_deck')
+            ? 'Thread Parity Deck'
+            : 'Main Parity Review Deck',
         }),
         sendShellCommand: async () => {},
         getContext: async () => null,
-        onEvent: () => () => {},
+        onEvent: (cb: (event: unknown) => void) => {
+          oaEventListeners.add(cb)
+          return () => {
+            oaEventListeners.delete(cb)
+          }
+        },
       }
 
       const iuiTree = {
@@ -896,7 +932,30 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
         'Thread Split Modal closed via Left ArtifactsPanel close button',
       )
 
-      // 4. Fullscreen Thread (⤢) -> expand split -> Session mode (0 nested drawers) -> collapse back to full-width Thread
+      // 4. Fullscreen Thread (⤢), daemon open routing (Bug 2), persisted maximized drawer (Bug 1), and Session -> Messages persistence
+      // 4a. ThreadDrilldown Messages (attachOpenArtifacts=true) vs inactive Session (false): daemon open stays in Messages
+      await page.evaluate(() => {
+        window.__parityProbe!.emitOaOpen(
+          'open-artifacts://artifact/art_thread_deck',
+          'herdr:proj-vela-core-th-1',
+        )
+      })
+      await splitDialog.waitFor()
+      expect(await splitDialog.getAttribute('data-fullscreen-mode')).toBe(
+        'messages',
+      )
+      await splitLeft
+        .locator(
+          '[data-artifacts-panel="true"][data-artifact-active="oa:art_thread_deck"]',
+        )
+        .waitFor()
+      await splitLeft.locator('header button[aria-label*="Close"]').click()
+      await waitUntil(
+        async () => (await splitDialog.count()) === 0,
+        'Daemon-opened Thread Split Modal closed cleanly',
+      )
+
+      // 4b. Fullscreen Thread (⤢) in Messages: daemon open expands split without background ThreadDrilldown clobbering mode/close
       await drill.locator('[data-thread-fullscreen-btn="th-1"]').click()
       await splitDialog.waitFor()
       await splitDialog
@@ -904,30 +963,80 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
         .waitFor()
       await splitDialog
         .locator(
-          '[data-fullscreen-artifacts-btn="true"][data-artifact-count="2"]',
+          '[data-fullscreen-artifacts-btn="true"][data-artifact-count="3"]',
         )
+        .waitFor()
+      await page.evaluate(() => {
+        window.__parityProbe!.emitOaOpen(
+          'open-artifacts://artifact/art_thread_deck',
+          'herdr:proj-vela-core-th-1',
+        )
+      })
+      await splitDialog.locator('[data-thread-artifact-split="true"]').waitFor()
+      expect(await splitDialog.getAttribute('data-fullscreen-mode')).toBe(
+        'messages',
+      )
+      await splitLeft.locator('header button[aria-label*="Close"]').click()
+      await splitDialog
+        .locator('[data-thread-artifact-split="false"]')
+        .waitFor()
+
+      // 4c. Persist maximized right drawer in un-split Session, then enter Split (disableDrawer=true): <main> MUST stay visible
+      await splitRight
+        .locator('[data-project-mode-switch="fullscreen:th-1"]')
+        .getByText('Session', { exact: true })
         .click()
+      await splitRight.locator('[data-inspector-trigger="files"]').click()
+      await splitRight.locator('button[aria-label="Expand drawer"]').click()
+      // Close dialog via backdrop so maximized=true stays persisted in inspector-state-store
+      await page
+        .locator('[data-thread-fullscreen-backdrop="true"]')
+        .click({ position: { x: 4, y: 4 } })
+      await waitUntil(
+        async () => (await splitDialog.count()) === 0,
+        'Fullscreen Thread Dialog with maximized Files drawer closed',
+      )
+
+      // 4d. Re-open Split from Drilldown, switch to Session (persisted maximized=true + disableDrawer=true), select Session-only HTML, switch back Session -> Messages
+      await drillHtmlCard.click()
+      await splitDialog.waitFor()
       await splitDialog.locator('[data-thread-artifact-split="true"]').waitFor()
       await splitRight
         .locator('[data-project-mode-switch="fullscreen:th-1"]')
         .getByText('Session', { exact: true })
         .click()
+      const splitSessionMain = splitRight.locator('main')
+      await splitSessionMain.waitFor()
+      expect(await splitSessionMain.isVisible()).toBe(true)
+      expect(
+        (await splitSessionMain.getAttribute('class'))?.includes('hidden'),
+      ).toBe(false)
+      expect(await splitRight.locator('[data-drawer-tab]').count()).toBe(0)
       await splitRight
         .locator('[data-artifact-card][data-artifact-kind="html"]')
         .first()
         .click()
-      expect(await splitRight.locator('[data-drawer-tab]').count()).toBe(0)
-      await splitLeft.locator('header button[aria-label*="Close"]').click()
-      await splitDialog
-        .locator('[data-thread-artifact-split="false"]')
-        .waitFor()
+      const sessionOnlyId = await splitLeft
+        .locator('[data-artifacts-panel="true"]')
+        .getAttribute('data-artifact-active')
+      expect(sessionOnlyId).toBeTruthy()
+      await splitRight
+        .locator('[data-project-mode-switch="fullscreen:th-1"]')
+        .getByText('Messages', { exact: true })
+        .click()
+      await splitDialog.locator('[data-thread-artifact-split="true"]').waitFor()
+      expect(
+        await splitLeft
+          .locator('[data-artifacts-panel="true"]')
+          .getAttribute('data-artifact-active'),
+      ).toBe(sessionOnlyId)
       await splitDialog.locator('[data-fullscreen-close-btn="true"]').click()
       await waitUntil(
         async () => (await splitDialog.count()) === 0,
         'Fullscreen Thread Dialog closed cleanly',
       )
 
-      // 5. ThreadDrilldown Session mode: interactive IntelligentUiContext (steerProjectThread) + Artifact click -> Split Modal
+      // 5. ThreadDrilldown Session mode: interactive IntelligentUiContext (steerProjectThread), daemon open stays Session, and Artifact click -> Split Modal
       await drill
         .locator('[data-project-mode-switch="thread:th-1"]')
         .getByText('Session', { exact: true })
@@ -946,6 +1055,21 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
             ),
           ),
         'ThreadDrilldown Session IntelligentUiButton invoked steerProjectThread',
+      )
+      await page.evaluate(() => {
+        window.__parityProbe!.emitOaOpen(
+          'open-artifacts://artifact/art_thread_deck',
+          'herdr:proj-vela-core-th-1',
+        )
+      })
+      await splitDialog.waitFor()
+      expect(await splitDialog.getAttribute('data-fullscreen-mode')).toBe(
+        'session',
+      )
+      await splitDialog.locator('[data-fullscreen-close-btn="true"]').click()
+      await waitUntil(
+        async () => (await splitDialog.count()) === 0,
+        'Daemon-opened Thread Session Split Modal closed',
       )
       await drill
         .locator('[data-artifact-card][data-artifact-kind="html"]')

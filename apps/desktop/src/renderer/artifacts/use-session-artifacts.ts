@@ -219,7 +219,7 @@ export function useSessionArtifacts({
     title: openArtifactsTitle,
     running: openArtifactsRunning,
     attachLifecycle: ownsScopeLifecycle && attachOpenArtifacts,
-    onHostOpen: handleHostOpen,
+    onHostOpen: attachOpenArtifacts ? handleHostOpen : undefined,
   })
   openArtifactsRef.current = openArtifacts
 

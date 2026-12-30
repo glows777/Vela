@@ -279,7 +279,8 @@ export function useProjectMessageArtifacts({
     attachLifecycle: Boolean(
       canUseLocalOa && attachOpenArtifacts && terminal?.state === 'live',
     ),
-    onHostOpen: handleHostOpen,
+    onHostOpen:
+      canUseLocalOa && attachOpenArtifacts ? handleHostOpen : undefined,
   })
   openArtifactsRef.current = openArtifacts
 
