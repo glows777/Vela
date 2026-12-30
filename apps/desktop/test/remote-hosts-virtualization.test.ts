@@ -10,7 +10,7 @@ import {
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { WebSocketServer } from 'ws'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
 import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
@@ -1113,5 +1113,66 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     if (!existedBefore) {
       expect(existsSync(leakedPath)).toBe(false)
     }
+
+    // Relative configPath and relative velaAgentDir resolve cleanly without crashing,
+    // while explicit relative options.userDataDir still fails loudly.
+    const relConfigDir = makeTempDir('vela-bridge-rel-cfg-')
+    const relConfigPath = relative(
+      process.cwd(),
+      join(relConfigDir, 'mobile-bridge.json'),
+    )
+    const relCfgBridge = await createBridgeServer({
+      runtime,
+      configOptions: { configPath: relConfigPath },
+      host: '127.0.0.1',
+      port: 0,
+      heartbeatIntervalMs: 0,
+    })
+    activeBridges.push(relCfgBridge)
+    expect(existsSync(join(relConfigDir, 'usage-index-v1.sqlite'))).toBe(true)
+
+    const relAgentDir = makeTempDir('vela-bridge-rel-agent-')
+    const relAgentBridge = await createBridgeServer({
+      runtime,
+      velaAgentDir: relative(process.cwd(), relAgentDir),
+      config: {
+        version: 1,
+        serverId: 'srv-rel-agent-1',
+        serverName: 'Rel Agent Host',
+        token: 'tok_rel_agent_secret_0123456789abc',
+        notifications: {
+          enabled: false,
+          bark: { enabled: false, url: '' },
+          feishu: { enabled: false, webhookUrl: '', secret: '' },
+        },
+      },
+      host: '127.0.0.1',
+      port: 0,
+      heartbeatIntervalMs: 0,
+    })
+    activeBridges.push(relAgentBridge)
+    expect(existsSync(join(relAgentDir, 'usage-index-v1.sqlite'))).toBe(true)
+
+    await expect(
+      createBridgeServer({
+        runtime,
+        userDataDir: '.',
+        velaAgentDir: isolatedAgentDir,
+        config: {
+          version: 1,
+          serverId: 'srv-bad-ud-1',
+          serverName: 'Bad UD Host',
+          token: 'tok_bad_ud_secret_0123456789abcdef',
+          notifications: {
+            enabled: false,
+            bark: { enabled: false, url: '' },
+            feishu: { enabled: false, webhookUrl: '', secret: '' },
+          },
+        },
+        host: '127.0.0.1',
+        port: 0,
+        heartbeatIntervalMs: 0,
+      }),
+    ).rejects.toThrow('absolute userDataDir')
   })
 })

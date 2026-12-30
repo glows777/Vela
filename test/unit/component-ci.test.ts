@@ -56,6 +56,13 @@ test('every main push runs 6-shard full offline CI with cancel-in-progress and c
   expect(job.steps.at(-1).with.overwrite).toBe(true)
   expect(workflow.jobs.plan.outputs['cache-key']).toContain('cache-matched-key')
   expect(workflow.jobs.plan.outputs.skip).toContain('steps.skip.outputs.skip')
+  const skipStep = workflow.jobs.plan.steps.find(
+    (step: { id?: string }) => step.id === 'skip',
+  )
+  expect(skipStep?.run).toContain(
+    '[ -n "$BEFORE_SHA" ] && [ "$parent_sha" = "$BEFORE_SHA" ]',
+  )
+  expect(skipStep?.run).not.toContain('[ -z "$BEFORE_SHA" ]')
   expect(workflow.jobs.shard.needs).toBe('plan')
   expect(workflow.jobs.shard.if).toContain("needs.plan.outputs.skip != 'true'")
   expect(workflow.jobs.offline.needs).toBe('shard')
@@ -131,11 +138,11 @@ test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid red
   expect(desktop.jobs['desktop-verify'].if).toContain('draft == false')
   expect(desktop.jobs['linux-package'].if).toContain('draft == false')
   expect(desktop.jobs['lint-quality'].if).toBeUndefined()
-  const desktopChangelogStep = desktop.jobs['lint-quality'].steps.find(
-    (step: { run?: string }) =>
+  expect(
+    desktop.jobs['lint-quality'].steps.some((step: { run?: string }) =>
       step.run?.includes('scripts/check-changelog-pr.ts'),
-  )
-  expect(desktopChangelogStep?.if).toBe("github.event_name == 'pull_request'")
+    ),
+  ).toBe(false)
 
   // CI Core and CI CLI keep macos-runner opt-in on workflow_call (default false so release.yml skips slow macOS queues).
   for (const name of ['CI Core', 'CI CLI']) {
@@ -150,11 +157,38 @@ test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid red
     expect(wf.jobs['macos-runner'].if).toBe(
       "github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_call' && inputs.run_macos == true)",
     )
-    const changelogStep = wf.jobs.check.steps.find((step: { run?: string }) =>
-      step.run?.includes('scripts/check-changelog-pr.ts'),
-    )
-    expect(changelogStep?.if).toBe("github.event_name == 'pull_request'")
+    expect(
+      wf.jobs.check.steps.some((step: { run?: string }) =>
+        step.run?.includes('scripts/check-changelog-pr.ts'),
+      ),
+    ).toBe(false)
   }
+
+  // Dedicated lightweight CI Changelog workflow re-evaluates on label changes without slowing heavy suites.
+  const changelogWf = parse(
+    await Bun.file(
+      new URL('../../.github/workflows/ci-changelog.yml', import.meta.url),
+    ).text(),
+  )
+  expect(changelogWf.on).toHaveProperty('workflow_dispatch')
+  expect(changelogWf.on.pull_request.types).toContain('labeled')
+  expect(changelogWf.on.pull_request.types).toContain('unlabeled')
+  expect(changelogWf.concurrency['cancel-in-progress']).toBe(true)
+  expect(changelogWf.jobs.changelog.if).toBe(
+    "github.event_name == 'pull_request'",
+  )
+  const changelogCheckout = changelogWf.jobs.changelog.steps.find(
+    (step: { uses?: string }) => step.uses?.startsWith('actions/checkout@'),
+  )
+  expect(changelogCheckout?.with?.['fetch-depth']).toBe(0)
+  const changelogStep = changelogWf.jobs.changelog.steps.find(
+    (step: { run?: string }) =>
+      step.run?.includes('scripts/check-changelog-pr.ts'),
+  )
+  expect(changelogStep?.run).not.toMatch(/\$\{\{/)
+  expect(changelogStep?.env).toHaveProperty('BASE_SHA')
+  expect(changelogStep?.env).toHaveProperty('HEAD_SHA')
+  expect(changelogStep?.env).toHaveProperty('VELA_PR_LABELS')
 
   // Dedicated macOS workflow handles macOS-native/packaging paths + nightly schedule.
   const macos = byName['CI macOS']!
@@ -303,7 +337,7 @@ test('PR path filters route Desktop, Core, CLI, Docs, and macOS changes cleanly 
     ['scripts/test.ts', coreCliDesktop],
     ['scripts/test-args.ts', coreCliDesktop],
     ['scripts/managed-script.ts', coreCliDesktop],
-    ['scripts/check-changelog-pr.ts', coreCliDesktop],
+    ['scripts/check-changelog-pr.ts', ['CI Core']],
     ['test/unit/desktop-drafts.test.ts', ['CI Desktop']],
     ['apps/desktop/test/macos-update.test.ts', ['CI Desktop', 'CI macOS']],
     ['test/unit/managed-run.test.ts', ['CI Core', 'CI CLI', 'CI macOS']],
@@ -394,6 +428,10 @@ test('PR changelog gate validates labels, Desktop/Core Unreleased updates, and r
     '# Changelog\n\n## [Unreleased]\n\n- Added feature X.\n\n## [0.17.1] - 2026-12-30\n- Old.\n'
   const touchedOldSectionOnly =
     '# Changelog\n\n## [Unreleased]\n\n## [0.17.1] - 2026-12-30\n- Old (typo fix).\n'
+  const twoEntriesLog =
+    '# Changelog\n\n## [Unreleased]\n\n- Existing entry A.\n- Existing entry B.\n\n## [0.17.1] - 2026-12-30\n- Old.\n'
+  const deletedOneEntryLog =
+    '# Changelog\n\n## [Unreleased]\n\n- Existing entry A.\n\n## [0.17.1] - 2026-12-30\n- Old.\n'
 
   // Bypass via skip-changelog label.
   expect(
@@ -430,6 +468,21 @@ test('PR changelog gate validates labels, Desktop/Core Unreleased updates, and r
       rootChangelogHead: baseLog,
       desktopChangelogBase: baseLog,
       desktopChangelogHead: touchedOldSectionOnly,
+    }).ok,
+  ).toBe(false)
+
+  // Deleting an existing line from a non-empty [Unreleased] section without adding a new line must fail.
+  expect(
+    evaluateChangelogPr({
+      changedFiles: [
+        'apps/desktop/src/main/index.ts',
+        'apps/desktop/CHANGELOG.md',
+      ],
+      labels: [],
+      rootChangelogBase: baseLog,
+      rootChangelogHead: baseLog,
+      desktopChangelogBase: twoEntriesLog,
+      desktopChangelogHead: deletedOneEntryLog,
     }).ok,
   ).toBe(false)
 

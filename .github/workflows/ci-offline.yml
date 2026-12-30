@@ -46,7 +46,7 @@ jobs:
           if [ "$EVENT_NAME" = "push" ] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             parent_sha=$(git rev-parse HEAD~1)
             subject=$(git log -1 --format=%s HEAD)
-            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || [ "$parent_sha" = "$BEFORE_SHA" ]; then
+            if [ -n "$BEFORE_SHA" ] && [ "$parent_sha" = "$BEFORE_SHA" ]; then
               if [[ "$subject" =~ ^Release\ (desktop-)?v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
                 files=$(git diff --name-only HEAD~1 HEAD)
                 if [ -n "$files" ]; then

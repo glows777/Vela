@@ -339,7 +339,8 @@ export async function checkDesktopSecurity(
         ts.isParenthesizedExpression(cur) ||
         ts.isAsExpression(cur) ||
         ts.isSatisfiesExpression(cur) ||
-        ts.isNonNullExpression(cur)
+        ts.isNonNullExpression(cur) ||
+        ts.isAwaitExpression(cur)
       ) {
         cur = cur.expression
         continue
@@ -348,15 +349,16 @@ export async function checkDesktopSecurity(
     }
   }
 
-  const isElectronRequire = (expr: ts.Expression): boolean => {
+  const isElectronModuleLoad = (expr: ts.Expression): boolean => {
     const inner = unwrapExpr(expr)
+    if (!ts.isCallExpression(inner) || inner.arguments.length !== 1) {
+      return false
+    }
+    const arg = inner.arguments[0]!
+    if (!ts.isStringLiteralLike(arg) || arg.text !== 'electron') return false
     return (
-      ts.isCallExpression(inner) &&
-      ts.isIdentifier(inner.expression) &&
-      inner.expression.text === 'require' &&
-      inner.arguments.length === 1 &&
-      ts.isStringLiteralLike(inner.arguments[0]!) &&
-      inner.arguments[0]!.text === 'electron'
+      inner.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(inner.expression) && inner.expression.text === 'require')
     )
   }
 
@@ -374,7 +376,7 @@ export async function checkDesktopSecurity(
       const inner = unwrapExpr(expr)
       return (
         (ts.isIdentifier(inner) && electronNamespaces.has(inner.text)) ||
-        isElectronRequire(inner)
+        isElectronModuleLoad(inner)
       )
     }
 
@@ -438,7 +440,7 @@ export async function checkDesktopSecurity(
         }
       } else if (ts.isVariableDeclaration(node) && node.initializer) {
         if (ts.isIdentifier(node.name)) {
-          if (isElectronRequire(node.initializer)) {
+          if (isElectronModuleLoad(node.initializer)) {
             electronNamespaces.add(node.name.text)
           } else if (isSafeStorageExpr(node.initializer)) {
             safeStorageAliases.add(node.name.text)

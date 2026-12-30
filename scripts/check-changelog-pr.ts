@@ -94,6 +94,24 @@ function readUnreleasedBody(
   }
 }
 
+function countNonEmptyLines(body: string): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    counts.set(trimmed, (counts.get(trimmed) ?? 0) + 1)
+  }
+  return counts
+}
+
+function hasAddedNonEmptyLine(baseBody: string, headBody: string): boolean {
+  const baseCounts = countNonEmptyLines(baseBody)
+  for (const [line, headCount] of countNonEmptyLines(headBody)) {
+    if (headCount > (baseCounts.get(line) ?? 0)) return true
+  }
+  return false
+}
+
 function hasUnreleasedChange(
   baseText: string | null,
   headText: string | null,
@@ -112,10 +130,10 @@ function hasUnreleasedChange(
   }
   const base = readUnreleasedBody(baseText, filePath)
   const baseBody = base.ok ? base.body : ''
-  if (head.body === baseBody) {
+  if (!hasAddedNonEmptyLine(baseBody, head.body)) {
     return {
       ok: false,
-      error: `${filePath} was not updated under "${UNRELEASED}" compared to the base commit.`,
+      error: `${filePath} has no newly added entry under "${UNRELEASED}" compared to the base commit.`,
     }
   }
   return { ok: true }

@@ -107,7 +107,10 @@ export function resolveWorktreeLockKey(
   machine: string | null,
   cwd: string,
 ): string {
-  if (machine !== null) return `${machine}:${cwd}`
+  if (machine !== null) {
+    const norm = path.posix.normalize(cwd).replace(/\/+$/, '') || '/'
+    return `${machine}:${norm}`
+  }
   let dir = path.resolve(cwd)
   const dotGit = path.join(dir, '.git')
   const st = lstatSync(dotGit, { throwIfNoEntry: false })

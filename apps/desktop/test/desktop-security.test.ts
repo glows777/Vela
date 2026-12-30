@@ -110,6 +110,13 @@ test('checkDesktopSecurity rejects deprecated sync safeStorage APIs in src/main 
       const { safeStorage: { decryptString } } = electron
       export const x = [encryptString, decryptString, electron.safeStorage.isEncryptionAvailable()]
     `,
+    'src/main/dynamic.ts': `
+      export async function load() {
+        const { safeStorage: dyn } = await import('electron')
+        const { safeStorage: { decryptString } } = await import('electron')
+        return [dyn.encryptString('a'), decryptString]
+      }
+    `,
     'src/main/testing/harness.ts': `
       import { safeStorage } from 'electron'
       export const ignored = safeStorage.isEncryptionAvailable()
@@ -133,6 +140,12 @@ test('checkDesktopSecurity rejects deprecated sync safeStorage APIs in src/main 
   )
   expect(errors).toContain(
     'src/main/aliased.ts:6: uses deprecated sync safeStorage.isEncryptionAvailable',
+  )
+  expect(errors).toContain(
+    'src/main/dynamic.ts:4: uses deprecated sync safeStorage.decryptString',
+  )
+  expect(errors).toContain(
+    'src/main/dynamic.ts:5: uses deprecated sync safeStorage.encryptString',
   )
   expect(errors).toContain('isAsyncEncryptionAvailable')
   expect(errors).toContain('encryptStringAsync')
