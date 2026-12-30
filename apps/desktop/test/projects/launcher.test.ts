@@ -383,7 +383,6 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       VELA_PROJECT_SLUG: proj.slug,
       VELA_THREAD_ID: launched.threadId,
       VELA_PROJECT_ROLE: 'main',
-      VELA_PROJECT_V3: '1',
     })
 
     // Only existing local repo + live linked folder + libraryDir mounted via --add-dir; projectDir/memoryDir never mounted; broken linked skipped; remote repo in bootstrapContext

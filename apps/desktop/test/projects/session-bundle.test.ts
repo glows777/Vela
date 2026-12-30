@@ -553,7 +553,7 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
       physicalPath(layout.libraryDir),
     )
 
-    // Without mcpSessionProvider: still emits VELA_PROJECT_V3=1 and zero env token
+    // Without mcpSessionProvider: omits VELA_PROJECT_V3 (so fallback host-context hooks stay intact) and zero env token
     const noMcpLauncher = new ProjectLauncher({
       store,
       libraryService,
@@ -564,7 +564,7 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
     const noMcpMain = await noMcpLauncher.launchMain(proj.slug, {
       engineOverride: { engine: 'claude' },
     })
-    expect(noMcpMain.env.VELA_PROJECT_V3).toBe('1')
+    expect(noMcpMain.env.VELA_PROJECT_V3).toBeUndefined()
     expect(noMcpMain.env.VELA_PROJECT_TOKEN).toBeUndefined()
 
     // Redaction strips sessionBundle & VELA_PROJECT_TOKEN (including null-prototype objects)

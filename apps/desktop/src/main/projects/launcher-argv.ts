@@ -189,6 +189,7 @@ export async function prepareProjectSessionLaunch(input: {
       threadId: input.threadId,
       role: input.role,
       mcpToken: codexMcpToken,
+      hasV3Bundle: Boolean(sessionBundle),
     })
     return {
       argv: built.argv,
@@ -357,13 +358,14 @@ function buildProjectEnv(input: {
   threadId: string
   role: ProjectRole
   mcpToken?: string | null
+  hasV3Bundle?: boolean
 }): Record<string, string> {
   const env: Record<string, string> = {
     VELA_PROJECT_ID: input.project.id,
     VELA_PROJECT_SLUG: input.project.slug,
     VELA_THREAD_ID: input.threadId,
     VELA_PROJECT_ROLE: input.role,
-    VELA_PROJECT_V3: '1',
+    ...(input.hasV3Bundle ? { VELA_PROJECT_V3: '1' } : {}),
   }
   const token = input.mcpToken?.trim()
   if (token) {
@@ -656,6 +658,7 @@ export async function buildProjectWakeEnv(input: {
           threadId,
           role,
           mcpToken: codexToken,
+          hasV3Bundle: true,
         })
       }
       if (machine !== null) {
@@ -680,6 +683,7 @@ export async function buildProjectWakeEnv(input: {
             threadId,
             role,
             mcpToken: engine === 'codex' ? creds.token : null,
+            hasV3Bundle: true,
           })
         }
       }
@@ -689,5 +693,6 @@ export async function buildProjectWakeEnv(input: {
     project,
     threadId,
     role,
+    hasV3Bundle: false,
   })
 }

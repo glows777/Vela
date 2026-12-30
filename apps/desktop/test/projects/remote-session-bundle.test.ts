@@ -64,6 +64,7 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
           opts.argv[0]!,
           opts.argv.slice(1),
           {
+            cwd: opts.cwd || fakeRemoteHome,
             env: {
               PATH: process.env.PATH ?? '/usr/bin:/bin',
               HOME: fakeRemoteHome,
@@ -90,6 +91,7 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       })
     }
 
+    const removedRemoteWorktrees: string[] = []
     const worktreeService = new GitWorktreeService({
       home: fakeLocalHome,
       machineExec,
@@ -102,6 +104,14 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       baseBranch: 'main',
       createdAt: Date.now(),
     })
+    worktreeService.removeWorktree = async (input) => {
+      removedRemoteWorktrees.push(input.worktreePath)
+      return {
+        removed: true,
+        worktreePath: input.worktreePath,
+        branchDeleted: false,
+      }
+    }
     cleanupFns.push(() => worktreeService.dispose())
 
     const terminals = new Map<string, HerdrTerminal>()
@@ -382,5 +392,48 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
       machineExec: null,
     })
     expect(noExecClaude).toBeNull()
+
+    // ProjectRuntime rejects remote SSH worker launch loudly when no reachable Host Bridge URL is configured
+    // and rolls back the created remote worktree cleanly
+    const { ProjectRuntime } = await import(
+      '../../src/main/projects/runtime.ts'
+    )
+    const rtAgentDir = makeTempDir('vela-rem-nobridge-')
+    const rt = new ProjectRuntime({
+      herdr: {
+        worktreeService,
+        client: herdrClient,
+        subscribeSnapshot: () => () => {},
+      },
+      paths: { agentDir: rtAgentDir },
+      launchOptions: { home: fakeLocalHome, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    await rt.start()
+    try {
+      await rt.createProject({
+        name: 'No Bridge Remote',
+        slug: 'no-bridge-remote',
+        repos: [
+          {
+            id: 'remote-r1',
+            path: '/srv/repos/app',
+            machine: 'ssh-box',
+            defaultBranch: 'main',
+          },
+        ],
+      })
+      await expect(
+        rt.spawnThread('no-bridge-remote', {
+          title: 'Should reject without bridge',
+          repoId: 'remote-r1',
+          runSetupScript: false,
+        }),
+      ).rejects.toThrow(/reachable Host Bridge URL.*\/v1\/projects\/mcp/i)
+      expect(removedRemoteWorktrees).toEqual(['/srv/remote-worktrees/wt-1'])
+    } finally {
+      await rt.dispose()
+    }
   })
 })
