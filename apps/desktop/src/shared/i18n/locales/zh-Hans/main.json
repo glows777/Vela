@@ -70,7 +70,7 @@
   "main.herdr.rewind.agyAltScreenRequiresGit": "Antigravity 当前处于全屏 altScreenMode（双击 Esc 会进入记录浏览模式）。请将 altScreenMode 设为 \"default\" 或在 Git 仓库中运行，以在不改代码的前提下回溯对话。",
   "main.herdr.rewind.agyConversationRequiresGit": "终端中未打开 Antigravity 纯对话回溯面板；通过 /rewind 保留工作区文件需要 Git 仓库。请升级 Antigravity CLI（1.5.19+）或在 Git 仓库中运行。",
   "main.herdr.rewind.agyListNotOpened": "终端中未打开 Antigravity 的 /rewind 列表。",
-  "main.herdr.rewind.agyRowMismatch": "Antigravity 的 /rewind 选中项与目标消息不匹配，已安全取消。",
+  "main.herdr.rewind.agyRowMismatch": "Antigravity 的回溯选中项与目标消息不匹配，已安全取消。",
   "main.herdr.rewind.cannotLocateMessage": "无法在会话记录中定位该消息。",
   "main.herdr.rewind.cannotReopen": "{agent} 回溯后无法重新打开。",
   "main.herdr.rewind.messageNotFound": "该消息已不在此会话中。",

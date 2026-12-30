@@ -461,12 +461,12 @@ struct HerdrParityWaveTests {
         #expect(HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
         #expect(!HerdrRewindGating.canBranch(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
 
-        // agy non-git point (`modes: [.both]`, `canRestoreCode: false`) must NOT block on Git diff preview.
+        // agy non-git point (`modes: [.both, .conversation]`, `canRestoreCode: false`) must NOT block on Git diff preview.
         let agyNonGitPoint = HerdrRewindPoint(
             id: "agy:s1:L3",
             text: "Edit app.ts",
             canRestoreCode: false,
-            modes: [.both]
+            modes: [.both, .conversation]
         )
         #expect(!HerdrRewindGating.expectsCodePreview(mode: .both, point: agyNonGitPoint))
         #expect(HerdrRewindGating.isNativeCodeRewindWithoutPreview(mode: .both, point: agyNonGitPoint))

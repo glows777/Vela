@@ -23,7 +23,10 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
+import { stripAnsi } from './ansi.ts'
+import { isRule, trimFrame } from './approval-prompt-helpers.ts'
 import type { HerdrCheckpointStore, WorktreeCheckpoint } from './checkpoints.ts'
+import { inputBoxBelow } from './live-input-box.ts'
 import {
   applyResolvedCodeCheckpoint,
   type ResolvedCodeCheckpoint,
@@ -42,10 +45,13 @@ const AGY_REWIND_CONFIRM_SETTLE_MS = 800
 
 const MAX_ROW_MATCH_CHARS = 40
 const TRANSCRIPT_MODE_TAIL_LINES = 12
-const AGY_REWIND_TITLE_RE = /^\s*Rewind Conversation\b/
+const AGY_FULL_REWIND_TITLE_RE = /^\s*Rewind Conversation\s*$/i
 const AGY_CHAT_ONLY_REWIND_TITLE_RE =
   /^\s*Rewind Conversation\s*\(chat only\)\s*$/i
-const AGY_TRANSCRIPT_MODE_RE = /^\s*transcript\s+.*\br rewind\b/i
+const AGY_TRANSCRIPT_MODE_COLLAPSED_RE =
+  /\btranscript\b.*\br\s+rewind\b.*\besc\s+close\b/i
+const AGY_IDLE_CHROME_RE =
+  /^\s*(?:\?\s+for\s+shortcuts\b|press\s+esc\s+again\s+to\b)/i
 const AGY_SELECTED_ROW_RE = /^\s*[>❯›]\s+([^\n\r\u2028\u2029]*\S)\s*$/
 const AGY_ROW_ELLIPSIS_RE = /(?:…|\.\.\.)$/
 
@@ -67,6 +73,10 @@ const DEFAULT_AGY_REWIND_TIMING: AgyRewindTiming = {
   confirmSettleMs: AGY_REWIND_CONFIRM_SETTLE_MS,
 }
 
+function isAgyRewindCurrentRow(row: string): boolean {
+  return row.trim().toLowerCase() === '(current)'
+}
+
 /**
  * Returns the `up` key sequence to pick a message `back` turns from the end in
  * `agy`'s rewind list (which lists turns oldest-first and opens on `(current)`).
@@ -77,61 +87,86 @@ export function buildAgyRewindUpKeys(back: number): string[] {
 }
 
 /**
- * Extracts the currently highlighted row from `agy`'s rewind picker screen.
- * Scans from the bottom up so earlier transcript text mentioning
- * `"Rewind Conversation"` never shadows the active bottom picker.
+ * Returns true when `agy` opened full-screen transcript mode (triggered by
+ * double-`Esc` under `altScreenMode: "always"`) instead of the inline
+ * chat-only rewind picker.
  *
- * When `options.chatOnly` is `true`, only matches `Rewind Conversation (chat only)`.
- * When `options.chatOnly` is `false`, excludes the `(chat only)` picker.
+ * Inspects only the footer region below the last horizontal rule (when rules
+ * are present) collapsed across line wraps so narrow panes still match while
+ * chat scrollback quoting transcript help above the live input box never
+ * false-triggers.
+ */
+export function isAgyTranscriptModeScreen(screen: string): boolean {
+  const plain = stripAnsi(screen, 'screen')
+  const lines = plain.split(/\r?\n/)
+  let lastRuleIdx = -1
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (isRule(trimFrame(lines[i]!))) {
+      lastRuleIdx = i
+      break
+    }
+  }
+  const region = lastRuleIdx >= 0 ? lines.slice(lastRuleIdx + 1) : lines
+  const nonEmpty = region
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-TRANSCRIPT_MODE_TAIL_LINES)
+  if (nonEmpty.length === 0) return false
+  return AGY_TRANSCRIPT_MODE_COLLAPSED_RE.test(nonEmpty.join(' '))
+}
+
+/**
+ * Extracts the currently highlighted row from `agy`'s active rewind picker.
+ *
+ * Guardrails:
+ * - Rejects full-screen transcript mode screens immediately.
+ * - Locates the single bottom-most anchored rewind header (`Rewind Conversation`
+ *   or `Rewind Conversation (chat only)`) first, then validates `options.chatOnly`
+ *   against THAT header only — never climbing past an active incompatible picker
+ *   into scrollback.
+ * - Rejects scrollback headers above a live input box or idle chrome (`? for
+ *   shortcuts` / `press esc again to ...`), and stops scanning at the next
+ *   horizontal divider rule.
  */
 export function parseAgyRewindSelectedRow(
   screen: string,
   options?: { chatOnly?: boolean },
 ): string | null {
-  const lines = screen.split(/\r?\n/)
+  const plain = stripAnsi(screen, 'screen')
+  if (isAgyTranscriptModeScreen(plain)) return null
+  const lines = plain.split(/\r?\n/)
   let headerIdx = -1
+  let headerIsChatOnly = false
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!
-    const isChatOnly = AGY_CHAT_ONLY_REWIND_TITLE_RE.test(line)
-    if (options?.chatOnly === true) {
-      if (isChatOnly) {
-        headerIdx = i
-        break
-      }
-      continue
-    }
-    if (options?.chatOnly === false) {
-      if (AGY_REWIND_TITLE_RE.test(line) && !isChatOnly) {
-        headerIdx = i
-        break
-      }
-      continue
-    }
-    if (AGY_REWIND_TITLE_RE.test(line)) {
+    if (AGY_CHAT_ONLY_REWIND_TITLE_RE.test(line)) {
       headerIdx = i
+      headerIsChatOnly = true
+      break
+    }
+    if (AGY_FULL_REWIND_TITLE_RE.test(line)) {
+      headerIdx = i
+      headerIsChatOnly = false
       break
     }
   }
   if (headerIdx < 0) return null
-  for (let i = headerIdx + 1; i < lines.length; i++) {
-    const match = AGY_SELECTED_ROW_RE.exec(lines[i]!)
-    if (match?.[1]) return match[1]
-  }
-  return null
-}
+  if (options?.chatOnly === true && !headerIsChatOnly) return null
+  if (options?.chatOnly === false && headerIsChatOnly) return null
+  if (inputBoxBelow(lines, headerIdx)) return null
 
-/**
- * Returns true when `agy` opened full-screen transcript mode (triggered by
- * double-`Esc` under `altScreenMode: "always"`) instead of the inline
- * chat-only rewind picker.
- */
-export function isAgyTranscriptModeScreen(screen: string): boolean {
-  const nonEmpty = screen
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-  const tail = nonEmpty.slice(-TRANSCRIPT_MODE_TAIL_LINES)
-  return tail.some((line) => AGY_TRANSCRIPT_MODE_RE.test(line))
+  let selected: string | null = null
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    const line = lines[i]!
+    const trimmed = trimFrame(line)
+    if (isRule(trimmed)) break
+    if (AGY_IDLE_CHROME_RE.test(trimmed)) return null
+    if (selected === null) {
+      const match = AGY_SELECTED_ROW_RE.exec(line)
+      if (match?.[1]) selected = match[1]
+    }
+  }
+  return selected
 }
 
 /**
@@ -245,7 +280,15 @@ async function tryAgyNativeChatOnlyRewind(input: {
     for (let waited = 0; waited < timing.openTimeoutMs; waited += pollMs) {
       await sleep(pollMs)
       const screen = await client.readScreen!(address)
-      if (parseAgyRewindSelectedRow(screen.text, { chatOnly: true }) !== null) {
+      if (isAgyTranscriptModeScreen(screen.text)) {
+        await client.keys!(address, ['esc']).catch(() => {})
+        if (timing.selectSettleMs > 0) await sleep(timing.selectSettleMs)
+        return { kind: 'fallback', reason: 'transcript_mode' }
+      }
+      const chatOnlyRow = parseAgyRewindSelectedRow(screen.text, {
+        chatOnly: true,
+      })
+      if (chatOnlyRow !== null && isAgyRewindCurrentRow(chatOnlyRow)) {
         const confirmed = await selectAndConfirmAgyRewindRow({
           client,
           address,
@@ -259,10 +302,16 @@ async function tryAgyNativeChatOnlyRewind(input: {
           ? { kind: 'ok' }
           : { kind: 'failed', result: confirmed }
       }
-      if (isAgyTranscriptModeScreen(screen.text)) {
+      // Older `agy` CLIs may open the file-reverting `/rewind` picker on
+      // double-`Esc`; dismiss it cleanly before deciding whether Git fallback
+      // is available so we never leave a file-reverting picker open on screen.
+      const fullRow = parseAgyRewindSelectedRow(screen.text, {
+        chatOnly: false,
+      })
+      if (fullRow !== null && isAgyRewindCurrentRow(fullRow)) {
         await client.keys!(address, ['esc']).catch(() => {})
         if (timing.selectSettleMs > 0) await sleep(timing.selectSettleMs)
-        return { kind: 'fallback', reason: 'transcript_mode' }
+        return { kind: 'fallback', reason: 'not_opened' }
       }
     }
     return { kind: 'fallback', reason: 'not_opened' }
@@ -303,15 +352,16 @@ async function executeAgyRewindKeystrokes(input: {
     // 2. Write `/rewind` without premature Enter, wait 300ms, then press Enter.
     await sendRewindSlashText(client, terminal, timing.sendEnterDelayMs, sleep)
 
-    // 3. Poll visible screen every 250ms up to 4000ms for the Rewind Conversation list.
+    // 3. Poll visible screen every 250ms up to 4000ms for the Rewind Conversation list on `(current)`.
     const pollMs = Math.max(1, timing.openPollMs)
     let opened = false
     for (let waited = 0; waited < timing.openTimeoutMs; waited += pollMs) {
       await sleep(pollMs)
       const screen = await client.readScreen!(address)
-      if (
-        parseAgyRewindSelectedRow(screen.text, { chatOnly: false }) !== null
-      ) {
+      const openedRow = parseAgyRewindSelectedRow(screen.text, {
+        chatOnly: false,
+      })
+      if (openedRow !== null && isAgyRewindCurrentRow(openedRow)) {
         opened = true
         break
       }

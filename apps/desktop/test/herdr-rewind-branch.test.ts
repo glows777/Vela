@@ -1551,7 +1551,9 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       const rendered = pickerRows
         .map((row, idx) => {
           const text =
-            forceMismatch && idx === pickerCursor ? 'UNRELATED PROMPT' : row
+            forceMismatch && idx === pickerCursor && idx < pickerRows.length - 1
+              ? 'UNRELATED PROMPT'
+              : row
           return idx === pickerCursor ? `❯ ${text}` : `  ${text}`
         })
         .join('\n')

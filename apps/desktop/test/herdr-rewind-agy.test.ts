@@ -6,13 +6,7 @@
 
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrCheckpointStore } from '../src/main/herdr/checkpoints.ts'
@@ -71,12 +65,15 @@ const FAST_TIMING = {
 type FakeAgyMode =
   | 'inline-chat-only'
   | 'fullscreen-transcript'
+  | 'legacy-full-on-esc'
   | 'legacy-no-esc'
 
 function createAgyTuiHarness(options: {
   mode: FakeAgyMode
   rows: string[]
   forceMismatch?: boolean
+  scrollbackPrefix?: string
+  narrowTranscriptFooter?: boolean
   onFullRewindConfirm?: () => void
   onChatOnlyConfirm?: () => void
   failTrailingCtrlU?: boolean
@@ -130,6 +127,9 @@ function createAgyTuiHarness(options: {
           cursor = options.rows.length - 1
         } else if (options.mode === 'fullscreen-transcript') {
           screenState = 'transcript'
+        } else if (options.mode === 'legacy-full-on-esc') {
+          screenState = 'full'
+          cursor = options.rows.length - 1
         }
         return
       }
@@ -157,13 +157,27 @@ function createAgyTuiHarness(options: {
       }
     },
     readScreen: async () => {
+      const prefix = options.scrollbackPrefix
+        ? `${options.scrollbackPrefix}\n`
+        : ''
       if (screenState === 'transcript') {
+        const footer = options.narrowTranscriptFooter
+          ? [
+              '  transcript  ↑/↓ scroll · [ ] prev/next',
+              '  prompt · c copy · r rewind · / search',
+              '  g/G top/bottom · esc close',
+            ]
+          : [
+              '  transcript  ↑/↓ scroll · [ ] prev/next prompt · c copy prompt · r rewind · / search · g/G top/bottom · esc close',
+            ]
         return {
           text: [
-            '> First prompt',
+            `${prefix}> First prompt`,
             '  Reply',
             '────────────────────────────────────────────',
-            '  transcript  ↑/↓ scroll · [ ] prev/next prompt · c copy prompt · r rewind · / search · g/G top/bottom · esc close',
+            '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+            '────────────────────────────────────────────',
+            ...footer,
             '? for shortcuts',
           ].join('\n'),
           complete: true,
@@ -179,19 +193,31 @@ function createAgyTuiHarness(options: {
         const body = options.rows
           .map((row, idx) => {
             const label =
-              options.forceMismatch && idx === cursor ? 'WRONG ROW TEXT' : row
+              options.forceMismatch &&
+              idx === cursor &&
+              idx < options.rows.length - 1
+                ? 'WRONG ROW TEXT'
+                : row
             return idx === cursor ? `> ${label}` : `  ${label}`
           })
           .join('\n')
         return {
-          text: `${header}\n\n${body}\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Cancel`,
+          text: `${prefix}────────────────────────────────────────────\n>\n────────────────────────────────────────────\n${header}\n\n${body}\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Cancel`,
           complete: true,
           how: 'screen',
           why: null,
         }
       }
       return {
-        text: escArmed ? '>\n  press esc again to rewind' : '>',
+        text: [
+          `${prefix}────────────────────────────────────────────`,
+          '>',
+          '────────────────────────────────────────────',
+          escArmed ? '  press esc again to rewind' : '',
+          '? for shortcuts',
+        ]
+          .filter(Boolean)
+          .join('\n'),
         complete: true,
         how: 'screen',
         why: null,
@@ -214,11 +240,13 @@ afterEach(() => {
 })
 
 describe('agy native double-Esc chat-only rewind', () => {
-  test('parses full vs chat-only headers strictly and ignores earlier scrollback mentions', () => {
-    const chatOnlyScreen = [
+  test('validates only the single bottom-most anchored header and rejects scrollback or mismatched pickers', () => {
+    const chatOnlyOverScrollback = [
       '> Please check Rewind Conversation behavior',
       '  Rewind Conversation',
       '  > Old scrollback quote',
+      '────────────────────────────────────────────',
+      '>',
       '────────────────────────────────────────────',
       'Rewind Conversation (chat only)',
       'Workspace and artifact files are left untouched.',
@@ -226,35 +254,90 @@ describe('agy native double-Esc chat-only rewind', () => {
       '  First prompt',
       '> Second prompt',
       '  (current)',
+      'Keyboard: ↑/↓ Navigate  enter Select  esc Cancel',
     ].join('\n')
 
-    expect(parseAgyRewindSelectedRow(chatOnlyScreen, { chatOnly: true })).toBe(
-      'Second prompt',
-    )
-    expect(parseAgyRewindSelectedRow(chatOnlyScreen, { chatOnly: false })).toBe(
-      'Old scrollback quote',
-    )
+    expect(
+      parseAgyRewindSelectedRow(chatOnlyOverScrollback, { chatOnly: true }),
+    ).toBe('Second prompt')
+    // Must NEVER climb past active `(chat only)` picker to match scrollback `Rewind Conversation`.
+    expect(
+      parseAgyRewindSelectedRow(chatOnlyOverScrollback, { chatOnly: false }),
+    ).toBeNull()
 
-    const fullOnlyScreen = [
+    // Symmetric safety case: active full `/rewind` below scrollback `Rewind Conversation (chat only)`.
+    const fullOverChatOnlyScrollback = [
+      '  Rewind Conversation (chat only)',
+      '  Workspace and artifact files are left untouched.',
+      '────────────────────────────────────────────',
+      '>',
+      '────────────────────────────────────────────',
       'Rewind Conversation',
       '  First prompt',
       '> Second prompt',
       '  (current)',
+      'Keyboard: ↑/↓ Navigate  enter Select  esc Cancel',
     ].join('\n')
 
     expect(
-      parseAgyRewindSelectedRow(fullOnlyScreen, { chatOnly: true }),
+      parseAgyRewindSelectedRow(fullOverChatOnlyScrollback, { chatOnly: true }),
     ).toBeNull()
-    expect(parseAgyRewindSelectedRow(fullOnlyScreen, { chatOnly: false })).toBe(
-      'Second prompt',
-    )
-    expect(parseAgyRewindSelectedRow(fullOnlyScreen)).toBe('Second prompt')
-
     expect(
-      isAgyTranscriptModeScreen(
-        'hello\n  transcript  ↑/↓ scroll · [ ] prev/next prompt · r rewind · esc close\n? for shortcuts',
-      ),
-    ).toBe(true)
+      parseAgyRewindSelectedRow(fullOverChatOnlyScrollback, {
+        chatOnly: false,
+      }),
+    ).toBe('Second prompt')
+
+    // Unanchored prose must never match as a full picker header.
+    const unanchoredProse = [
+      'Rewind Conversation (chat only) leaves files untouched',
+      '> Second prompt',
+      '  (current)',
+    ].join('\n')
+    expect(
+      parseAgyRewindSelectedRow(unanchoredProse, { chatOnly: false }),
+    ).toBeNull()
+    expect(
+      parseAgyRewindSelectedRow(unanchoredProse, { chatOnly: true }),
+    ).toBeNull()
+
+    // Scrollback header above a live input box or idle chrome must return null (no picker open).
+    const idleWithScrollbackHeader = [
+      'Rewind Conversation (chat only)',
+      '> Second prompt',
+      '────────────────────────────────────────────',
+      '>',
+      '────────────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(
+      parseAgyRewindSelectedRow(idleWithScrollbackHeader, { chatOnly: true }),
+    ).toBeNull()
+    expect(parseAgyRewindSelectedRow(idleWithScrollbackHeader)).toBeNull()
+  })
+
+  test('detects wrapped narrow-pane transcript mode while ignoring scrollback quotes above the live input box', () => {
+    const wrappedTranscript = [
+      '> First prompt',
+      '────────────────────────────────────────────',
+      '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
+      '────────────────────────────────────────────',
+      '\x1b[2m  transcript  ↑/↓ scroll · [ ] prev/next',
+      '  prompt · c copy prompt · r rewind · / search',
+      '  g/G top/bottom · esc close\x1b[0m',
+      '? for shortcuts',
+    ].join('\n')
+    expect(isAgyTranscriptModeScreen(wrappedTranscript)).toBe(true)
+
+    const idleQuotingTranscriptHelp = [
+      'Assistant:',
+      '  transcript  ↑/↓ scroll · [ ] prev/next prompt · r rewind · esc close',
+      '────────────────────────────────────────────',
+      '>',
+      '────────────────────────────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(isAgyTranscriptModeScreen(idleQuotingTranscriptHelp)).toBe(false)
     expect(isAgyTranscriptModeScreen('>\n  press esc again to rewind')).toBe(
       false,
     )
@@ -365,7 +448,7 @@ describe('agy native double-Esc chat-only rewind', () => {
     ])
   })
 
-  test('full-screen transcript mode exits cleanly with Esc and falls back to Git shadow + /rewind inside Git', async () => {
+  test('full-screen transcript mode (even wrapped or with chat-only scrollback) exits cleanly with Esc and falls back to Git shadow + /rewind inside Git', async () => {
     const repo = createGitRepo()
     const shadowDir = makeTempDir('vela-agy-shadow-')
     writeFileSync(join(repo, 'app.ts'), 'export const v = 2 // keep\n', 'utf8')
@@ -374,6 +457,8 @@ describe('agy native double-Esc chat-only rewind', () => {
     const harness = createAgyTuiHarness({
       mode: 'fullscreen-transcript',
       rows: ['First prompt', 'Second prompt', '(current)'],
+      narrowTranscriptFooter: true,
+      scrollbackPrefix: 'Rewind Conversation (chat only)\n> Second prompt',
       onFullRewindConfirm: () => {
         writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
       },
@@ -419,12 +504,13 @@ describe('agy native double-Esc chat-only rewind', () => {
   test('full-screen transcript mode outside Git exits transcript mode cleanly and returns actionable altScreenMode error', async () => {
     const nonGitDir = makeTempDir('vela-agy-full-nongit-')
     const shadowDir = makeTempDir('vela-agy-shadow-')
-    mkdirSync(nonGitDir, { recursive: true })
     const checkpoints = new HerdrCheckpointStore({ baseDir: shadowDir })
 
     const harness = createAgyTuiHarness({
       mode: 'fullscreen-transcript',
       rows: ['First prompt', 'Second prompt', '(current)'],
+      narrowTranscriptFooter: true,
+      scrollbackPrefix: 'Rewind Conversation (chat only)\n> Second prompt',
     })
 
     const res = await executeAgyRewindMode({
@@ -452,6 +538,109 @@ describe('agy native double-Esc chat-only rewind', () => {
     }
     expect(harness.getScreenState()).toBe('idle')
     expect(harness.attachWrites).toEqual([])
+  })
+
+  test('older agy opening full file-reverting picker on double-Esc is dismissed with Esc before fallback or non-Git refusal', async () => {
+    const nonGitDir = makeTempDir('vela-agy-legacy-nongit-')
+    const repo = createGitRepo()
+    const shadowDir = makeTempDir('vela-agy-shadow-')
+    writeFileSync(join(repo, 'app.ts'), 'export const v = 3 // keep\n', 'utf8')
+    const checkpoints = new HerdrCheckpointStore({ baseDir: shadowDir })
+
+    // Outside Git: dismisses full picker via Esc so terminal returns to idle, refuses cleanly.
+    const nonGitHarness = createAgyTuiHarness({
+      mode: 'legacy-full-on-esc',
+      rows: ['First prompt', 'Second prompt', '(current)'],
+    })
+    const ngRes = await executeAgyRewindMode({
+      client: nonGitHarness.client,
+      checkpoints,
+      terminal: makeAgyTerminal('t-agy-legacy-ng', nonGitDir),
+      cwd: nonGitDir,
+      mode: 'conversation',
+      back: 1,
+      targetText: 'Second prompt',
+      codeCheckpoint: null,
+      sleep: async () => {},
+      timing: FAST_TIMING,
+      mapRestoreError: (err) => ({
+        ok: false,
+        code: 'rewind_failed',
+        message: String(err),
+      }),
+    })
+    expect(ngRes.ok).toBe(false)
+    if (!ngRes.ok) expect(ngRes.code).toBe('unsupported_agent')
+    expect(nonGitHarness.getScreenState()).toBe('idle')
+    expect(nonGitHarness.attachWrites).toEqual([])
+
+    // Inside Git: dismisses full picker first, then snapshots Git and runs clean /rewind + restore.
+    const gitHarness = createAgyTuiHarness({
+      mode: 'legacy-full-on-esc',
+      rows: ['First prompt', 'Second prompt', '(current)'],
+      onFullRewindConfirm: () => {
+        writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
+      },
+    })
+    const gitRes = await executeAgyRewindMode({
+      client: gitHarness.client,
+      checkpoints,
+      terminal: makeAgyTerminal('t-agy-legacy-git', repo),
+      cwd: repo,
+      mode: 'conversation',
+      back: 1,
+      targetText: 'Second prompt',
+      codeCheckpoint: null,
+      sleep: async () => {},
+      timing: FAST_TIMING,
+      mapRestoreError: (err) => ({
+        ok: false,
+        code: 'rewind_failed',
+        message: String(err),
+      }),
+    })
+    expect(gitRes.ok).toBe(true)
+    expect(gitHarness.getScreenState()).toBe('idle')
+    expect(gitHarness.attachWrites).toEqual(['/rewind'])
+    expect(readFileSync(join(repo, 'app.ts'), 'utf8')).toBe(
+      'export const v = 3 // keep\n',
+    )
+  })
+
+  test('idle screen with scrollback Rewind Conversation header never triggers false open or prompt submission', async () => {
+    const nonGitDir = makeTempDir('vela-agy-scrollback-idle-')
+    const shadowDir = makeTempDir('vela-agy-shadow-')
+    const checkpoints = new HerdrCheckpointStore({ baseDir: shadowDir })
+
+    const harness = createAgyTuiHarness({
+      mode: 'legacy-no-esc',
+      rows: ['First prompt', 'Second prompt', '(current)'],
+      scrollbackPrefix:
+        'Rewind Conversation (chat only)\n> Second prompt\n  (current)',
+    })
+
+    const res = await executeAgyRewindMode({
+      client: harness.client,
+      checkpoints,
+      terminal: makeAgyTerminal('t-agy-idle-sb', nonGitDir),
+      cwd: nonGitDir,
+      mode: 'conversation',
+      back: 1,
+      targetText: 'Second prompt',
+      codeCheckpoint: null,
+      sleep: async () => {},
+      timing: FAST_TIMING,
+      mapRestoreError: (err) => ({
+        ok: false,
+        code: 'rewind_failed',
+        message: String(err),
+      }),
+    })
+
+    expect(res.ok).toBe(false)
+    if (!res.ok) expect(res.code).toBe('unsupported_agent')
+    // Must NEVER send `up` or `enter` when only scrollback matched.
+    expect(harness.keyLog).toEqual([['ctrl+u'], ['esc'], ['esc']])
   })
 
   test('trailing ctrl+u error after chat-only Enter still returns ok', async () => {
