@@ -435,9 +435,7 @@ export function HerdrRewindDialog({
                 const available = selectedPoint.modes.includes(m)
                 const disabledReason =
                   m === 'conversation'
-                    ? info?.agent === 'agy'
-                      ? t('herdr.rewind.agyConversationRequiresGit')
-                      : t('herdr.rewind.noConversationSupport')
+                    ? t('herdr.rewind.noConversationSupport')
                     : !selectedPoint.canRestoreCode
                       ? t('herdr.rewind.noCodeSnapshot')
                       : t('herdr.rewind.noConversationSupport')

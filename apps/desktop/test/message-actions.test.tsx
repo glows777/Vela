@@ -412,7 +412,7 @@ async function installActionsFixture() {
                     text: `Prompt for **${term.engine}**`,
                     time: '2026-12-20T10:10:00.000Z',
                     canRestoreCode: false,
-                    modes: ['both'],
+                    modes: ['both', 'conversation'],
                   },
                 ],
               }
@@ -522,15 +522,6 @@ async function installActionsFixture() {
             const base = liveSnapshot.terminals.find(
               (t) => t.address === input.terminal,
             )
-            if (base?.engine === 'agy') {
-              return {
-                ok: false,
-                rewound: false,
-                code: 'unsupported_agent',
-                message:
-                  'Antigravity can only rewind conversation without code inside a Git repository.',
-              }
-            }
             if (state.failNextResend) {
               state.failNextResend = false
               return {
@@ -538,6 +529,15 @@ async function installActionsFixture() {
                 rewound: false,
                 code: 'rewind_failed',
                 message: 'Simulated rewind failure',
+              }
+            }
+            if (base?.engine === 'agy') {
+              return {
+                ok: true,
+                terminal: base,
+                rewound: true,
+                sent: true,
+                text: input.text,
               }
             }
             const nextTerm = addMockTerminal(
@@ -841,17 +841,19 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
     await page.keyboard.press('Escape')
     await agyMenu.waitFor({ state: 'hidden' })
 
-    // Open RewindDialog on non-git AGY point (`modes: ['both']`, `canRestoreCode: false`):
-    // shows native notice, enables Rewind submit button without blocking on missing Git preview.
+    // Open RewindDialog on non-git AGY point (`modes: ['both', 'conversation']`, `canRestoreCode: false`):
+    // shows native notice, enables both `both` and `conversation` modes without Git, and allows submitting without a Git preview.
     await agyUser.hover()
     await agyUser.getByRole('button', { name: 'Rewind to here' }).click()
     await rewindDialog.waitFor()
     expect(await rewindDialog.textContent()).toContain(
       'Antigravity reverts both conversation and its own file edits directly',
     )
-    expect(await rewindDialog.textContent()).toContain(
-      'Requires a Git repository to keep workspace files while rewinding Antigravity',
-    )
+    expect(
+      await rewindDialog
+        .getByRole('radio', { name: /Restore conversation only/ })
+        .getAttribute('aria-disabled'),
+    ).not.toBe('true')
     const agyRewindSubmit = rewindDialog.getByRole('button', {
       name: 'Rewind',
       exact: true,
@@ -863,13 +865,19 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
       await page.evaluate(() => window.__msgActionTest!.herdrRewinds.at(-1)),
     ).toEqual({ terminal: 't-agy', messageId: 't-agy-u1', mode: 'both' })
 
+    // Retry on non-git AGY runs in-place chat-only rewindForResend cleanly without calling plain herdr.send.
     await agyUser.hover()
     await agyUser.getByRole('button', { name: 'Retry message' }).click()
-    await page
-      .getByText(
-        'Antigravity can only rewind conversation without code inside a Git repository.',
-      )
-      .waitFor()
+    await page.waitForFunction(
+      () => window.__msgActionTest!.herdrResends.at(-1)?.terminal === 't-agy',
+    )
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrResends.at(-1)),
+    ).toEqual({
+      terminal: 't-agy',
+      messageId: 't-agy-u1',
+      text: 'Prompt for **agy**',
+    })
     expect(
       await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
     ).toBe(1)

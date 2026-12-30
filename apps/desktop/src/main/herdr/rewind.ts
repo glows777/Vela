@@ -257,10 +257,9 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       if (canCode) anyCode = true
       const modes: HerdrRewindMode[] = []
       if (isAgy) {
-        // agy's native `/rewind` always reverts both conversation and its own edits;
-        // `conversation`-only requires a Git repo to snapshot & restore code around it.
-        modes.push('both')
-        if (ctx.canSnapshotGit) modes.push('conversation')
+        // agy natively supports `/rewind` (conversation + edits) and double-Esc
+        // chat-only rewind (conversation without touching files), regardless of Git.
+        modes.push('both', 'conversation')
         if (canCode) modes.push('code')
       } else {
         if (canConv && canCode) modes.push('both')

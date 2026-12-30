@@ -10905,22 +10905,6 @@
         }
       }
     },
-    "Requires a Git repository to keep workspace files while rewinding Antigravity.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Requires a Git repository to keep workspace files while rewinding Antigravity."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要 Git 仓库才能在回溯 Antigravity 对话时保留工作区文件。"
-          }
-        }
-      }
-    },
     "Reset filters": {
       "localizations": {
         "en": {
