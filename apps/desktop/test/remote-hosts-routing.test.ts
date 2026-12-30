@@ -1028,7 +1028,6 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
         info: async (params: { projectSlug: string; hostId?: string }) => ({
           project: params.hostId === 'macb' ? remoteProj : localProj,
           instructions: '',
-          activeWork: '',
           threads: [],
           pendingProposals: [],
           pendingP2PApprovals: [],

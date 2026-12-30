@@ -31,7 +31,6 @@ import {
   ProjectEventWatcher,
   type ProjectWatcherEvent,
 } from './event-watcher.ts'
-import type { ProjectHandoffService } from './handoff.ts'
 import type {
   LaunchWorkerThreadResult,
   ProjectMcpSessionProvider,
@@ -88,6 +87,12 @@ import {
   type UnrecoverableTurnFailure,
 } from './wake-scheduler.ts'
 
+type HumanProjectMessageOptions = {
+  quoteMessageId?: string
+  attachedOutputs?: ProjectAttachedOutput[]
+  attachments?: HerdrQueueAttachmentInput[]
+}
+
 export type ProjectV3HarnessDeps = ProjectHarnessCallbacks & {
   store: ProjectStore
   memoryService: ProjectMemoryService
@@ -96,7 +101,6 @@ export type ProjectV3HarnessDeps = ProjectHarnessCallbacks & {
   rpcAuth: ProjectRpcAuthService
   herdr: ProjectRuntimeHerdrHost
   sleepPolicy: ProjectSleepPolicy
-  handoff: ProjectHandoffService
   getOrchestrator: () => ProjectOrchestrator
   mintAndFlushToken: (ctx: {
     project: { id: string; slug: string }
@@ -225,6 +229,7 @@ export class ProjectV3Harness {
     })
 
     this.mcpSessionProvider = async (ctx) => {
+      let url: string | null
       if (ctx.machine !== null) {
         const base = deps.getRemoteApiBaseUrl()?.trim().replace(/\/+$/, '')
         if (!base) {
@@ -232,18 +237,10 @@ export class ProjectV3Harness {
             `Cannot launch remote SSH project session on "${ctx.machine}" without a reachable Host Bridge URL. Enable Settings → Devices & Mobile → Tailscale HTTPS (or run the headless Host Bridge on a non-loopback Tailnet address) so the remote agent can connect to /v1/projects/mcp.`,
           )
         }
-        const token = await deps.mintAndFlushToken({
-          project: ctx.project,
-          threadId: ctx.threadId,
-          role: ctx.role,
-        })
-        return {
-          url: `${base}/v1/projects/mcp`,
-          token,
-          sessionId: projectSessionIdFor(ctx.project.slug, ctx.threadId),
-        }
+        url = `${base}/v1/projects/mcp`
+      } else {
+        url = this.mcpServer?.url ?? null
       }
-      const url = this.mcpServer?.url ?? null
       if (!url) return null
       const token = await deps.mintAndFlushToken({
         project: ctx.project,
@@ -331,6 +328,11 @@ export class ProjectV3Harness {
 
   async onMainSessionChanged(slug: string): Promise<void> {
     if (this.deps.isDisposed() || this.autoLaunchingMainSlugs.has(slug)) return
+    this.routineCoordinator.cancelTargetWaiters(
+      slug,
+      { role: 'coordinator' },
+      'Main Coordinator session changed before routine concluded.',
+    )
     await this.wakeScheduler.resetSession(
       slug,
       { role: 'coordinator' },
@@ -537,6 +539,7 @@ export class ProjectV3Harness {
   private async handleUnrecoverableTurnFailure(
     failure: UnrecoverableTurnFailure,
   ): Promise<void> {
+    this.routineCoordinator.observeUnrecoverableTurnFailure(failure)
     if (failure.target.role !== 'thread') return
     const { projectSlug, target } = failure
     const liveTerm = this.deps.herdr.client
@@ -564,7 +567,6 @@ export class ProjectV3Harness {
         updatedAt: Math.max(ts, cur.updatedAt + 1),
       }),
     ).catch(() => {})
-    await this.deps.handoff.syncActiveWork(projectSlug).catch(() => {})
   }
 
   private async handlePhysicalThreadBlocked(
@@ -671,11 +673,7 @@ export class ProjectV3Harness {
     slug: string,
     target: 'channel' | string,
     content: string,
-    opts?: {
-      quoteMessageId?: string
-      attachedOutputs?: ProjectAttachedOutput[]
-      attachments?: HerdrQueueAttachmentInput[]
-    },
+    opts?: HumanProjectMessageOptions,
   ) {
     const staged = await prepareProjectHumanAttachments({
       herdr: this.deps.herdr,
@@ -714,30 +712,18 @@ export class ProjectV3Harness {
     return { projectSlug: project.slug, target, message }
   }
 
-  sendChannelMessage(
+  sendChannelMessage = (
     slug: string,
     content: string,
-    opts?: {
-      quoteMessageId?: string
-      attachedOutputs?: ProjectAttachedOutput[]
-      attachments?: HerdrQueueAttachmentInput[]
-    },
-  ) {
-    return this.sendHumanMessage(slug, 'channel', content, opts)
-  }
+    opts?: HumanProjectMessageOptions,
+  ) => this.sendHumanMessage(slug, 'channel', content, opts)
 
-  sendThreadMessage(
+  sendThreadMessage = (
     slug: string,
     threadId: string,
     content: string,
-    opts?: {
-      quoteMessageId?: string
-      attachedOutputs?: ProjectAttachedOutput[]
-      attachments?: HerdrQueueAttachmentInput[]
-    },
-  ) {
-    return this.sendHumanMessage(slug, threadId, content, opts)
-  }
+    opts?: HumanProjectMessageOptions,
+  ) => this.sendHumanMessage(slug, threadId, content, opts)
 
   async listSubscriptions(slug: string, threadId?: string) {
     const subs = await this.eventWatcher.listSubscriptions(slug, threadId)
@@ -755,16 +741,12 @@ export class ProjectV3Harness {
       hasMainDraft?: boolean
     },
   ): Promise<{ projectSlug: string; ok: true }> {
-    if (input.view === 'channel') {
-      this.activeChannelViews.add(slug)
-      this.presence.setUserActiveThread(slug, null)
-    } else if (input.view === 'thread') {
-      this.activeChannelViews.delete(slug)
-      this.presence.setUserActiveThread(slug, input.threadId?.trim() || null)
-    } else {
-      this.activeChannelViews.delete(slug)
-      this.presence.setUserActiveThread(slug, null)
-    }
+    if (input.view === 'channel') this.activeChannelViews.add(slug)
+    else this.activeChannelViews.delete(slug)
+    this.presence.setUserActiveThread(
+      slug,
+      input.view === 'thread' ? input.threadId?.trim() || null : null,
+    )
     if (input.hasMainDraft !== undefined) {
       await this.wakeScheduler.onMainDraftChanged(slug, input.hasMainDraft)
     }
@@ -780,6 +762,11 @@ export class ProjectV3Harness {
     opts?: { disposeBundle?: boolean },
   ): Promise<void> {
     this.stalledThreads.delete(`${slug}:${threadId}`)
+    this.routineCoordinator.cancelTargetWaiters(
+      slug,
+      { role: 'thread', threadId },
+      'Thread closed before routine concluded.',
+    )
     await this.wakeScheduler
       .resetSession(slug, { role: 'thread', threadId }, { clearPending: true })
       .catch(() => {})
@@ -800,6 +787,10 @@ export class ProjectV3Harness {
     for (const key of [...this.stalledThreads.keys()]) {
       if (key.startsWith(prefix)) this.stalledThreads.delete(key)
     }
+    this.routineCoordinator.cancelProjectWaiters(
+      slug,
+      'Project was archived or deleted before routine concluded.',
+    )
     this.wakeScheduler.clearProject(slug)
     await this.eventWatcher.clearProjectSubscriptions(slug).catch(() => 0)
   }

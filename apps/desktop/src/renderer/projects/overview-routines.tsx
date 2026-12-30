@@ -51,9 +51,7 @@ export function ProjectRoutineCard({
   const effectiveTarget =
     routine.target ??
     (hasRepos === undefined ? undefined : hasRepos ? 'thread' : 'main')
-  const isNoOutput =
-    routine.lastRunStatus === 'no_output' ||
-    routine.lastRunSummary?.trim() === '(no output)'
+  const isNoOutput = routine.lastRunStatus === 'no_output'
   const isError = routine.lastRunStatus === 'error'
   const lastRunTime = formatShortTimestamp(routine.lastRunAt, locale)
   const lastRunText = !routine.lastRunAt

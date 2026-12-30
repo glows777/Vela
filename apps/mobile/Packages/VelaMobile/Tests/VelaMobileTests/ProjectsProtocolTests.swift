@@ -100,7 +100,6 @@ struct ProjectsProtocolTests {
             "updatedAt": 1798007200000
           },
           "instructions": "Keep Swift models strictly generated from Zod.",
-          "activeWork": "## Active work\n- [[thread:thr_1]] Bridge protocol",
           "threads": [
             {
               "id": "thr_1",

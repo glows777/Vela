@@ -38,7 +38,6 @@ import {
 } from '../herdr/project-relaunch.ts'
 import { formatVelaSessionLabel } from '../herdr/session-identity.ts'
 import { ensurePrivateDir, PRIVATE_DIR_MODE } from './atomic-fs.ts'
-import type { ProjectHandoffService } from './handoff.ts'
 import type { ProjectMcpSessionProvider } from './launcher.ts'
 import {
   attachProjectSessionBundleToArgv,
@@ -275,7 +274,6 @@ export function createProjectTerminalReplacer(deps: {
   herdr: ProjectRuntimeHerdrHost
   rpcAuth: ProjectRpcAuthService
   tokenTracker: ProjectThreadTokenTracker
-  handoff: ProjectHandoffService
   sleepPolicy: ProjectSleepPolicy
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   getDefaultBypassPermissions?: () => boolean
@@ -731,7 +729,6 @@ export function createProjectTerminalReplacer(deps: {
       detacher.forgetAddress(spawned.address)
       await detacher.detach(sourceTerminal, spawned.address)
       deps.sleepPolicy.touchActivity(spawned.address, timestamp)
-      await deps.handoff.syncActiveWork(project.slug).catch(() => {})
       deps.emit({
         type: 'thread_reopened',
         projectSlug: project.slug,

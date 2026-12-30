@@ -258,7 +258,6 @@ describe('Projects v2 client store lifecycle & empty-project auto-expand', () =>
       info: async () => ({
         project: emptyProj,
         instructions: '',
-        activeWork: '',
         threads: [...threads],
         pendingProposals: [],
         pendingP2PApprovals: [],
@@ -686,7 +685,6 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
               ? pWork
               : pIdle,
         instructions: '',
-        activeWork: '',
         threads:
           projectSlug === 'p-wait'
             ? [

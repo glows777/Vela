@@ -92,7 +92,6 @@ async function dispatchProjectsRequest(
       }
       const [
         instructions,
-        activeWork,
         threads,
         pendingProposals,
         pendingP2PApprovals,
@@ -101,7 +100,6 @@ async function dispatchProjectsRequest(
         libraryOverview,
       ] = await Promise.all([
         runtime.store.readInstructions(slug),
-        runtime.store.readActiveWork(slug),
         runtime.listThreads(slug),
         runtime.listProposals(slug, { pendingOnly: true }),
         runtime.listPendingP2PApprovals(slug),
@@ -131,7 +129,6 @@ async function dispatchProjectsRequest(
       return {
         project,
         instructions,
-        activeWork,
         threads,
         pendingProposals,
         pendingP2PApprovals,

@@ -25,7 +25,6 @@ import {
   ProjectConflictError,
   type ResolveThreadApprovalInput,
 } from './approval-lock.ts'
-import type { ProjectHandoffService } from './handoff.ts'
 import type {
   LaunchWorkerThreadInput,
   LaunchWorkerThreadResult,
@@ -101,7 +100,6 @@ export type ProjectOrchestratorEvent =
 export type ProjectOrchestratorOptions = {
   store: ProjectStore
   launcher: ProjectLauncher
-  handoff: ProjectHandoffService
   herdrClient: ProjectHerdrClient
   transcriptService?: {
     getTranscript(
@@ -144,7 +142,6 @@ function deriveProposalStatus(
 export class ProjectOrchestrator {
   private readonly store: ProjectStore
   private readonly launcher: ProjectLauncher
-  private readonly handoff: ProjectHandoffService
   private readonly sleepPolicy: ProjectSleepPolicy | null
   private readonly approvalLock: ProjectApprovalLockManager
   private readonly idGenerator: () => string
@@ -157,7 +154,6 @@ export class ProjectOrchestrator {
   constructor(options: ProjectOrchestratorOptions) {
     this.store = options.store
     this.launcher = options.launcher
-    this.handoff = options.handoff
     this.sleepPolicy = options.sleepPolicy ?? null
     this.idGenerator =
       options.idGenerator ??
@@ -266,7 +262,6 @@ export class ProjectOrchestrator {
       next: [...existing, proposal],
       result: undefined,
     }))
-    await this.handoff.syncActiveWork(project.slug)
     this.onEvent?.({ type: 'proposal_created', proposal })
     return proposal
   }
@@ -323,14 +318,12 @@ export class ProjectOrchestrator {
         await this.updateProposalItems(slug, proposalId, [
           { itemId, status: 'failed', error: errMsg },
         ])
-        await this.handoff.syncActiveWork(slug).catch(() => {})
         throw cause
       }
 
       const updatedProposal = await this.updateProposalItems(slug, proposalId, [
         { itemId, status: 'started', threadId: launched.thread.id },
       ])
-      await this.handoff.syncActiveWork(slug)
       const updatedItem = updatedProposal.items.find((i) => i.id === itemId)!
       await this.onProposedThreadStarted?.({
         projectSlug: slug,
@@ -409,7 +402,6 @@ export class ProjectOrchestrator {
       },
       timestamp,
     )
-    await this.handoff.syncActiveWork(slug)
     return updated
   }
 
@@ -514,7 +506,6 @@ export class ProjectOrchestrator {
         proposalId,
         patches,
       )
-      await this.handoff.syncActiveWork(slug)
       for (const launched of started) {
         const updatedItem = updatedProposal.items.find(
           (i) => i.threadId === launched.thread.id,
@@ -535,9 +526,7 @@ export class ProjectOrchestrator {
   }
 
   async spawnThread(slug: string, input: LaunchWorkerThreadInput) {
-    const launched = await this.launcher.launchWorkerThread(slug, input)
-    await this.handoff.syncActiveWork(slug)
-    return launched
+    return await this.launcher.launchWorkerThread(slug, input)
   }
 
   async resolveThread(
@@ -574,7 +563,6 @@ export class ProjectOrchestrator {
 
     this.approvalLock.clearThread(slug, threadId)
     this.sleepPolicy?.touchActivity(resolved.terminalAddress, timestamp)
-    await this.handoff.syncActiveWork(slug)
     this.onEvent?.({
       type: 'thread_resolved',
       projectSlug: slug,
@@ -647,7 +635,6 @@ export class ProjectOrchestrator {
       },
     )
     this.sleepPolicy?.touchActivity(reopened.terminalAddress, timestamp)
-    await this.handoff.syncActiveWork(project.slug)
     this.onEvent?.({
       type: 'thread_reopened',
       projectSlug: project.slug,

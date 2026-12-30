@@ -578,6 +578,17 @@ export class ProjectWakeScheduler {
               active,
               err.message,
             )
+            const failure = H.buildUnrecoverableTurnFailure(
+              projectSlug,
+              target,
+              active,
+              nowMs,
+            )
+            try {
+              await this.cfg.onUnrecoverableTurnFailure?.(failure)
+            } catch (failureErr) {
+              this.reportError(failureErr, projectSlug)
+            }
           }
           this.reportError(err, projectSlug)
           if (this.isSlotAlive(slot)) {

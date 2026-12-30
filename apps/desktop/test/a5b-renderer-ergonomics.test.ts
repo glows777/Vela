@@ -455,7 +455,6 @@ test('Slice A5b end-to-end in Electron: Tab ghost suggestion, Cmd/Ctrl+Alt+Up/Do
           info: async () => ({
             project: proj,
             instructions: '',
-            activeWork: '',
             threads: [
               {
                 id: 'th-1',

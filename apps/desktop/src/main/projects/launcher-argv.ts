@@ -503,7 +503,6 @@ export type ProjectLaunchBootstrapContext = {
   projectDir: string
   workspaceDir: string
   instructionsFile: string
-  activeWorkFile: string
   memoryDir: string
   libraryDir: string
   /** Directories mounted natively via CLI `--add-dir` flags. */
@@ -537,7 +536,6 @@ export function buildBootstrapContext(input: {
     projectDir: layout.projectDir,
     workspaceDir: layout.workspaceDir,
     instructionsFile: layout.instructionsFile,
-    activeWorkFile: layout.activeWorkFile,
     memoryDir: layout.memoryDir,
     libraryDir: layout.libraryDir,
     nativeMountedDirs,

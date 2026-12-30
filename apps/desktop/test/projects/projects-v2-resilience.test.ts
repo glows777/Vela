@@ -304,7 +304,6 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
         return {
           project: proj,
           instructions: '',
-          activeWork: '',
           threads: [],
           pendingProposals: [],
           pendingP2PApprovals: [],
@@ -351,7 +350,6 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
       info: async ({ projectSlug }: { projectSlug: string }) => ({
         project: projectSlug === 'proj-a' ? projA : projB,
         instructions: '',
-        activeWork: '',
         threads: [],
         pendingProposals: [],
         pendingP2PApprovals: [],
@@ -481,7 +479,6 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
       info: async () => ({
         project: proj,
         instructions: '',
-        activeWork: '',
         threads: [],
         pendingProposals: [],
         pendingP2PApprovals: [],

@@ -325,7 +325,7 @@ public struct ProjectHandoffSheet: View {
                 }
 
                 Section {
-                    Text(VelaL10n.r("Starts a clean Main Coordinator carrying forward active-work.md while preserving the previous Main session as read-only history.", locale: locale))
+                    Text(VelaL10n.r("Starts a clean Main Coordinator backed by project memory and channel history while preserving the previous Main session as read-only history.", locale: locale))
                         .font(.footnote)
                         .foregroundStyle(colors.inkSecondary)
                 }

@@ -11691,18 +11691,18 @@
         }
       }
     },
-    "Schedule Cron checks or GitHub Webhook triggers for this project. Silent runs appear cleanly as (no output).": {
+    "Schedule Cron checks or GitHub Webhook triggers for this project. Runs with nothing to report conclude silently.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Schedule Cron checks or GitHub Webhook triggers for this project. Silent runs appear cleanly as (no output)."
+            "value": "Schedule Cron checks or GitHub Webhook triggers for this project. Runs with nothing to report conclude silently."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "为该项目配置 Cron 定时任务或 GitHub Webhook 触发器。静默运行会以「（无输出）」安静展示。"
+            "value": "为该项目配置 Cron 定时任务或 GitHub Webhook 触发器。无需汇报的运行会自动静默结束。"
           }
         }
       }
@@ -12961,18 +12961,18 @@
         }
       }
     },
-    "Starts a clean Main Coordinator carrying forward active-work.md while preserving the previous Main session as read-only history.": {
+    "Starts a clean Main Coordinator backed by project memory and channel history while preserving the previous Main session as read-only history.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Starts a clean Main Coordinator carrying forward active-work.md while preserving the previous Main session as read-only history."
+            "value": "Starts a clean Main Coordinator backed by project memory and channel history while preserving the previous Main session as read-only history."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "启动全新主协调会话并延续 active-work.md，原主会话自动归档为只读历史。"
+            "value": "启动全新主协调会话（保留项目记忆与频道历史），原主会话自动归档为只读历史。"
           }
         }
       }

@@ -1,8 +1,8 @@
 /**
- * Pure linear-time classifier for Vela Projects v2 runtime-forwarded and
- * system-injected `role: 'user'` turns (thread wake updates, cross-project P2P
- * deliveries, Main Coordinator handoff bootstraps, routine triggers, and leading
- * thread task prompts).
+ * Pure linear-time classifier for Vela Projects v3 runtime-forwarded and
+ * system-injected `role: 'user'` turns (Wake Context envelopes, cross-project
+ * P2P deliveries, Main Coordinator handoff bootstraps, routine triggers, and
+ * leading thread task prompts).
  *
  * Strictly free of Node, Electron, Bun, DOM, and React imports so Desktop
  * main/renderer, Mobile Bridge, and tests share one exact parser contract.
@@ -10,8 +10,6 @@
 
 import type { HerdrTerminal } from './herdr.ts'
 import { PROJECT_ROLE_LABEL_KEY } from './projects.ts'
-
-export type ProjectForwardedWakeState = 'waiting_human' | 'completed' | 'failed'
 
 type ProjectForwardedRoutineTriggerKind = 'cron' | 'webhook' | 'manual'
 
@@ -21,8 +19,6 @@ export type ParsedProjectRuntimeForwardedMessage =
       count: number
       threadTitle?: string
       threadId?: string
-      routineName?: string
-      state?: ProjectForwardedWakeState
       body: string
     }
   | {
@@ -69,13 +65,11 @@ export type ParsedProjectForwardedMessage =
       body: string
     }
 
-const THREAD_UPDATE_PREFIX = '[Project Thread Update'
 const CROSS_PROJECT_PREFIX = '[Cross-Project Message'
 const MAIN_HANDOFF_PREFIX = '# Project Main Coordinator Handoff — '
 const ROUTINE_PREFIX = '[Routine:'
 const WAKE_CONTEXT_HEADER = '[Wake Context — applies to this wake turn only]'
-const ROUTINE_NO_OUTPUT_FOOTER =
-  'If nothing requires action or reporting, reply with exactly: (no output)'
+const ROUTINE_V3_SILENT_MARKER = 'no_reply_needed({ reason: "nothing_to_add" })'
 
 function isAsciiWhitespace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13 || code === 12
@@ -93,50 +87,6 @@ function isValidSlug(value: string): boolean {
     }
   }
   return true
-}
-
-function isDigitsOnly(value: string): boolean {
-  if (!value) return false
-  for (let i = 0; i < value.length; i++) {
-    const c = value.charCodeAt(i)
-    if (c < 48 || c > 57) return false
-  }
-  return true
-}
-
-function parseThreadUpdateHeader(
-  firstLine: string,
-): { matched: true; coalescedCount: number } | null {
-  if (firstLine === '[Project Thread Update]') {
-    return { matched: true, coalescedCount: 0 }
-  }
-  if (!firstLine.startsWith(THREAD_UPDATE_PREFIX) || !firstLine.endsWith(']')) {
-    return null
-  }
-  const inner = firstLine.slice(THREAD_UPDATE_PREFIX.length, -1).trim()
-  if (!inner.startsWith('·')) return null
-  const afterDot = inner.slice(1).trim()
-  let suffix = ''
-  if (afterDot.endsWith('updates coalesced')) {
-    suffix = 'updates coalesced'
-  } else if (afterDot.endsWith('update coalesced')) {
-    suffix = 'update coalesced'
-  } else {
-    return null
-  }
-  const beforeSuffix = afterDot.slice(0, afterDot.length - suffix.length)
-  if (
-    beforeSuffix.length === 0 ||
-    !isAsciiWhitespace(beforeSuffix.charCodeAt(beforeSuffix.length - 1))
-  ) {
-    return null
-  }
-  const digits = beforeSuffix.trim()
-  if (!isDigitsOnly(digits)) return null
-  const count = Number.parseInt(digits, 10)
-  return Number.isSafeInteger(count) && count >= 1
-    ? { matched: true, coalescedCount: count }
-    : null
 }
 
 function parseCrossProjectHeader(
@@ -219,78 +169,6 @@ function parseRoutineHeader(firstLine: string): {
     return null
   }
   return { routineName, triggerKind: trigger }
-}
-
-function parseWakeStateToken(
-  token: string | undefined,
-): ProjectForwardedWakeState | undefined {
-  const normalized = token?.trim().toLowerCase()
-  if (normalized === 'waiting for human input') return 'waiting_human'
-  if (normalized === 'completed') return 'completed'
-  if (normalized === 'failed') return 'failed'
-  return undefined
-}
-
-function splitWakeBullet(
-  bulletLine: string,
-): { left: string; state?: ProjectForwardedWakeState } | null {
-  const sep = ' — '
-  let fallbackIdx = -1
-  let searchFrom = 2
-  while (searchFrom < bulletLine.length) {
-    const idx = bulletLine.indexOf(sep, searchFrom)
-    if (idx < 0) break
-    fallbackIdx = idx
-    const right = bulletLine.slice(idx + sep.length).trim()
-    const state = parseWakeStateToken(right.split(' · ')[0])
-    if (state) {
-      return {
-        left: bulletLine.slice(2, idx).trim(),
-        state,
-      }
-    }
-    searchFrom = idx + sep.length
-  }
-  if (fallbackIdx < 0) return null
-  return { left: bulletLine.slice(2, fallbackIdx).trim() }
-}
-
-function parseSingleWakeBullet(bulletLine: string): {
-  threadTitle?: string
-  threadId?: string
-  routineName?: string
-  state?: ProjectForwardedWakeState
-} {
-  const split = splitWakeBullet(bulletLine)
-  if (!split) return {}
-  const { left, state } = split
-
-  if (left.startsWith('[[thread:')) {
-    const closeIdx = left.indexOf(']]')
-    if (closeIdx > 9) {
-      const threadId = left.slice(9, closeIdx).trim() || undefined
-      const suffix = left.slice(closeIdx + 2).trim()
-      const threadTitle =
-        suffix.startsWith('(') && suffix.endsWith(')')
-          ? suffix.slice(1, -1).trim() || undefined
-          : undefined
-      return {
-        ...(threadId ? { threadId } : {}),
-        ...(threadTitle ? { threadTitle } : {}),
-        ...(state ? { state } : {}),
-      }
-    }
-  }
-
-  if (left.startsWith('Routine `') && left.endsWith('`')) {
-    const routineName = left.slice(9, -1).trim() || undefined
-    return {
-      ...(routineName ? { routineName } : {}),
-      ...(state ? { state } : {}),
-    }
-  }
-
-  return state ? { state } : {}
 }
 
 function parseWakeEventMeta(line: string): {
@@ -390,13 +268,25 @@ function parseV3WakeContextEnvelope(
     }
   }
 
+  if (wakeReason === 'routine') {
+    for (const line of lines) {
+      const routine = parseRoutineHeader(line.trim())
+      if (routine)
+        return { kind: 'routine_trigger', ...routine, body: normalized }
+    }
+    return {
+      kind: 'project_wake',
+      wakeReason: 'routine',
+      body: normalized,
+    }
+  }
+
   if (
     wakeReason === 'event' ||
     wakeReason === 'time_limit_wake' ||
     wakeReason === 'quiet_wake' ||
     wakeReason === 'catch_up_wake' ||
-    wakeReason === 'turn_unclosed_nudge' ||
-    wakeReason === 'routine'
+    wakeReason === 'turn_unclosed_nudge'
   ) {
     return {
       kind: 'project_wake',
@@ -410,7 +300,7 @@ function parseV3WakeContextEnvelope(
 }
 
 /**
- * Parses a runtime-prefixed Projects v2/v3 forwarded/injected `role: 'user'` message.
+ * Parses a runtime-prefixed Projects v3 forwarded/injected `role: 'user'` message.
  * Uses strictly linear `O(N)` header parsing and requires each envelope's structural
  * body marker so ordinary human messages never false-trigger or stall the UI thread.
  */
@@ -426,23 +316,6 @@ export function parseProjectForwardedMessage(
   const v3Wake = parseV3WakeContextEnvelope(lines, normalized)
   if (v3Wake) return v3Wake
 
-  const updateHeader = parseThreadUpdateHeader(firstLine)
-  if (updateHeader) {
-    const bullets = lines.filter((line) => line.startsWith('- '))
-    if (bullets.length === 0) return null
-    const count =
-      updateHeader.coalescedCount >= 1
-        ? updateHeader.coalescedCount
-        : bullets.length
-    const single = count === 1 ? parseSingleWakeBullet(bullets[0]!) : {}
-    return {
-      kind: 'thread_update',
-      count,
-      ...single,
-      body: normalized,
-    }
-  }
-
   const p2pHeader = parseCrossProjectHeader(firstLine)
   if (p2pHeader) {
     const secondLine = lines[1]?.trim() ?? ''
@@ -456,11 +329,7 @@ export function parseProjectForwardedMessage(
 
   const handoffHeader = parseMainHandoffHeader(firstLine)
   if (handoffHeader) {
-    const hasMarker = lines.some((line) => {
-      const trimmed = line.trim()
-      return trimmed === '## Next Steps' || trimmed === '## Active work'
-    })
-    if (!hasMarker) return null
+    if (!lines.some((line) => line.trim() === '## Next Steps')) return null
     return {
       kind: 'main_handoff',
       ...handoffHeader,
@@ -470,7 +339,7 @@ export function parseProjectForwardedMessage(
 
   const routineHeader = parseRoutineHeader(firstLine)
   if (routineHeader) {
-    if (!lines.some((line) => line.trim() === ROUTINE_NO_OUTPUT_FOOTER)) {
+    if (!lines.some((line) => line.includes(ROUTINE_V3_SILENT_MARKER))) {
       return null
     }
     return {
@@ -483,7 +352,7 @@ export function parseProjectForwardedMessage(
   return null
 }
 
-/** Returns true when a Herdr terminal is labelled as a Projects v2 worker thread. */
+/** Returns true when a Herdr terminal is labelled as a Projects worker thread. */
 export function isProjectThreadTerminal(
   terminal: Pick<HerdrTerminal, 'labels'> | null | undefined,
 ): boolean {
@@ -502,7 +371,7 @@ export function resolveFoldLeadingForwardedPrompt(
 }
 
 /**
- * Classifies the leading user message of a Projects v2 worker thread.
+ * Classifies the leading user message of a Projects worker thread.
  * Recognizes runtime-prefixed envelopes (e.g. `[Routine: ...]`) first so routine
  * worker threads keep their specific disclosure label, falling back to
  * `forwarded_prompt` for ordinary coordinator-forwarded task prompts.

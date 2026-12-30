@@ -263,7 +263,6 @@ describe('SidebarProjectsV2 zero-noise 0-host vs multi-host collapsible groups',
       info: async (params: { projectSlug: string; hostId?: string }) => ({
         project: params.hostId === 'mbp' ? remoteProj : localProj,
         instructions: '',
-        activeWork: '',
         threads: [params.hostId === 'mbp' ? waitingThread : workingThread],
         pendingProposals: [],
         pendingP2PApprovals: [],
@@ -826,7 +825,6 @@ describe('Cross-host Home & Command Palette aggregation', () => {
           return {
             project: remoteProj,
             instructions: '',
-            activeWork: '',
             threads: [remoteWaiting],
             pendingProposals: [remoteProposal],
             pendingP2PApprovals: [remoteP2P],
@@ -837,7 +835,6 @@ describe('Cross-host Home & Command Palette aggregation', () => {
           return {
             project: offlineProj,
             instructions: '',
-            activeWork: '',
             threads: [offlineWaiting],
             pendingProposals: [],
             pendingP2PApprovals: [],
@@ -847,7 +844,6 @@ describe('Cross-host Home & Command Palette aggregation', () => {
         return {
           project: localProj,
           instructions: '',
-          activeWork: '',
           threads: [localWaiting],
           pendingProposals: [],
           pendingP2PApprovals: [],

@@ -1,13 +1,11 @@
 /**
- * Head 1/3 + Tail 2/3 tail-preserving truncation and compact thread-output
- * excerpt extraction for Vela Projects v2 Main Coordinator wake-ups & routines.
+ * Head 1/3 + Tail 2/3 tail-preserving truncation for Vela Projects v3
+ * routine summaries and compact excerpts.
  *
  * Preserves opening context (head 1/3) AND final conclusions, PR URLs, and
  * error stacks (tail 2/3) with an explicit omitted-char marker in the middle.
  */
 
-import type { Message } from '../../shared/bridge-messages.ts'
-import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS } from '../../shared/projects.ts'
 
 export type TruncatedExcerptResult = {
@@ -134,37 +132,4 @@ export function truncateHeadTail(
     headChars: finalHead.length,
     tailChars: finalTail.length,
   }
-}
-
-/**
- * Extracts only the latest assistant reply (or status message fallback) for a thread
- * and applies Head 1/3 + Tail 2/3 truncation — never copying entire transcripts.
- */
-export function extractThreadOutputExcerpt(input: {
-  messages?: readonly Pick<Message, 'role' | 'text'>[] | null
-  statusMessage?: string | null
-  terminal?: Pick<
-    HerdrTerminal,
-    'status' | 'reason' | 'exit_code' | 'signal'
-  > | null
-  maxChars?: number
-}): TruncatedExcerptResult | null {
-  const maxChars = input.maxChars ?? PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS
-  if (input.messages?.length) {
-    for (let i = input.messages.length - 1; i >= 0; i--) {
-      const msg = input.messages[i]!
-      if (msg.role !== 'assistant') continue
-      const candidate = msg.text.trim()
-      if (candidate) {
-        return truncateHeadTail(candidate, maxChars)
-      }
-    }
-  }
-  const fallback =
-    input.statusMessage?.trim() ||
-    input.terminal?.status?.msg?.trim() ||
-    input.terminal?.reason?.trim() ||
-    ''
-  if (!fallback) return null
-  return truncateHeadTail(fallback, maxChars)
 }

@@ -386,12 +386,11 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     expect(handedOff.bootstrapMessage).toContain('memory_list')
     expect(handedOff.bootstrapMessage).toContain('read_channel_messages')
     expect(handedOff.bootstrapMessage).not.toContain('Never skip tests.')
-    expect(handedOff.activeWorkMarkdown).toContain('## Active work')
     expect(handedOff.launched.terminal.argv.join(' ')).toContain(
       'developer_instructions=',
     )
 
-    // Routine `(no output)` stays completely silent
+    // Empty routine output (`no_reply_needed`) stays completely silent
     await runtime.store.upsertRoutine(proj.slug, {
       id: 'rtn_quiet',
       name: 'Quiet Check',
@@ -401,7 +400,7 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     })
-    runtime.setRoutineExecutor(async () => '(no output)')
+    runtime.setRoutineExecutor(async () => '')
     const sentBeforeRoutine = controllable.sentToMain.length
     const runs = await runtime.handleGitHubWebhook({
       event: 'push',

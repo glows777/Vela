@@ -89,9 +89,33 @@ export function looksLikeManagedWorktreePath(
   return idx >= 0 && idx + marker.length < norm.length
 }
 
+const PROJECT_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+
 /**
- * Fast syntactic check for whether `rawPath` is a Vela-owned Project Main dir
- * under `<home>/.vela/projects/<slug>`.
+ * Checks whether `targetPath` is an exact Project Main workspace directory
+ * (`<projectsRoot>/<slug>/workspace`), rejecting legacy `<projectsRoot>/<slug>`,
+ * `memory/`, `library/`, and nested subdirectories.
+ */
+export function isProjectWorkspaceDirUnderRoot(
+  targetPath: string,
+  projectsRoot: string,
+): boolean {
+  const rel = path.relative(
+    path.resolve(projectsRoot),
+    path.resolve(targetPath),
+  )
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
+  const parts = rel.split(path.sep).filter(Boolean)
+  return (
+    parts.length === 2 &&
+    PROJECT_SLUG_RE.test(parts[0]!) &&
+    parts[1] === 'workspace'
+  )
+}
+
+/**
+ * Fast syntactic check for whether `rawPath` is a Vela-owned Project Main
+ * workspace directory (`<home>/.vela/projects/<slug>/workspace`).
  */
 export function looksLikeManagedProjectDir(
   rawPath: string | undefined,
@@ -102,7 +126,7 @@ export function looksLikeManagedProjectDir(
   if (!trimmed || machine !== null || !homeDir) return false
   if (hasInvalidControlChars(trimmed)) return false
   const root = path.join(path.resolve(homeDir), '.vela', 'projects')
-  return isStrictlyInsideDir(trimmed, root, null)
+  return isProjectWorkspaceDirUnderRoot(trimmed, root)
 }
 
 // ---------------------------------------------------------------------------
