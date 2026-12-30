@@ -572,7 +572,7 @@ describe('ProjectChannelStore', () => {
   })
 
   test('attachment-only messages can be quoted, read back with empty quoted snapshots, and resolve deferred paths atomically', async () => {
-    const { store, channel } = makeStore()
+    const { store, channel } = makeHarness()
     const proj = await store.createProject({ name: 'Attachment Quotes' })
 
     const attOnly = await channel.appendMessage(proj.slug, {
