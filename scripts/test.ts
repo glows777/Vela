@@ -87,8 +87,6 @@ try {
   }
   inherit(
     'CI',
-    'LANG',
-    'LC_ALL',
     'TERM',
     'NO_COLOR',
     'FORCE_COLOR',
@@ -99,6 +97,8 @@ try {
     'VELA_TEST_DOCKER_IMAGE',
     'VELA_TEST_DOCKER_VOLUME_IMAGE',
   )
+  // Force POSIX C locale so git and CLI subprocesses emit deterministic English messages across hosts.
+  env.LC_ALL = 'C'
   if (scope === 'live') {
     if (process.env.VELA_LIVE === '1' || process.env.VELA_LIVE_TESTS === '1')
       inherit(

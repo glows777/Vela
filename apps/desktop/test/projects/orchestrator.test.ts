@@ -47,7 +47,7 @@ function initGitRepo(name = 'orch-repo'): string {
 }
 
 function createOrchestratorHarness(opts?: {
-  runDelayMs?: number
+  onRunEnter?: (activeRuns: number) => Promise<void> | void
   onSend?: (terminal: string, text: string) => Promise<void> | void
   onProposedThreadStarted?: ConstructorParameters<
     typeof ProjectOrchestrator
@@ -90,7 +90,7 @@ function createOrchestratorHarness(opts?: {
       activeRuns++
       maxConcurrentRuns = Math.max(maxConcurrentRuns, activeRuns)
       try {
-        if (opts?.runDelayMs) await Bun.sleep(opts.runDelayMs)
+        if (opts?.onRunEnter) await opts.onRunEnter(activeRuns)
         const address = `t${seq++}`
         const term: HerdrTerminal = {
           address,
@@ -231,7 +231,22 @@ afterEach(async () => {
 
 describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wakes', () => {
   test('supports proposeThreads, single-row start/dismiss, parallel startAll, and immediate spawnThread', async () => {
-    const h = createOrchestratorHarness({ runDelayMs: 40 })
+    let barrierActive = true
+    let releaseBarrier!: () => void
+    const bothEntered = new Promise<void>((resolve) => {
+      releaseBarrier = resolve
+    })
+    const h = createOrchestratorHarness({
+      onRunEnter: async (activeRuns) => {
+        if (!barrierActive) return
+        if (activeRuns >= 2) {
+          barrierActive = false
+          releaseBarrier()
+          return
+        }
+        await Promise.race([bothEntered, Bun.sleep(2_000)])
+      },
+    })
     const proj = await h.store.createProject({
       name: 'Dual Mode',
       repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
@@ -408,6 +423,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
           .catch(() => {})
       })
     }
+    expect(batch.failed).toEqual([])
     expect(batch.started).toHaveLength(2)
     expect(batch.started[0]!.thread.rootMessageId).toBe('msg_item_specific')
     expect(batch.started[1]!.thread.rootMessageId).toBe('msg_proposal_default')

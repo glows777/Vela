@@ -137,6 +137,8 @@ async function startHostStack(options: {
     runtime: herdrRuntime,
     projectRuntime,
     workspaceResolver: () => ({ getHerdrClient: () => herdrRuntime.client }),
+    userDataDir,
+    velaAgentDir: agentDir,
     config: {
       schemaVersion: 1,
       serverId,

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Concurrent Git Worktree Serialization, Usage DB Absolute-Path Isolation, & Deterministic `LC_ALL=C` Git Execution**: serialized per-repository `git worktree` commands across local and remote hosts in `GitWorktreeService` to prevent concurrent `.git/worktrees/<entry>/commondir` races during parallel Projects launches, enforced absolute paths in `resolveUsageDbPath` / `UsageStore` while resolving relative or empty Host Bridge `configPath` / `velaAgentDir` paths so `usage-index-v1.sqlite` never leaks into the working directory, and enforced `LC_ALL=C` for Desktop `git` subprocesses in `GitWorktreeService` and Workspace Inspector so non-English macOS locales never break stderr classification. [#1385](https://github.com/glows777/Vela/issues/1385)
+
 ## [0.17.2] - 2026-12-30
 
 ### Fixed

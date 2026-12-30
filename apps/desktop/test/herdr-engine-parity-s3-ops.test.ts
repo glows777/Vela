@@ -22,6 +22,20 @@ import {
 const UUID_OLD = '01967511-1111-7111-8111-111111111111'
 const UUID_NEW = '01967522-2222-7222-8222-222222222222'
 
+async function waitUntil(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 3_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for ${label}`)
+    }
+    await Bun.sleep(10)
+  }
+}
+
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
     address: 't1',
@@ -590,9 +604,13 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
       createdAt: '2026-12-29T00:00:00Z',
     }
     let nowMs = 5_000
+    const readStarted: Record<string, number> = { 't-a': 0, 't-b': 0 }
+    const readFinished: Record<string, number> = { 't-a': 0, 't-b': 0 }
     const tracker = new HerdrSlashEchoTracker({
       readScreen: async (addr) => {
+        readStarted[addr] = (readStarted[addr] ?? 0) + 1
         await Bun.sleep(15)
+        readFinished[addr] = (readFinished[addr] ?? 0) + 1
         return screens[addr] ?? ''
       },
       getSnapshot: (addr) => ({
@@ -607,43 +625,68 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
       now: () => nowMs,
     })
 
-    tracker.schedule('t-a', {
-      command: '/usage',
-      commandName: 'usage',
-      beforeScreen: `${rule}\n> \n${rule}`,
-      sentAtMs: nowMs,
-      engine: 'agy',
-    })
-    await Bun.sleep(15)
-    tracker.schedule('t-b', {
-      command: '/skills',
-      commandName: 'skills',
-      beforeScreen: `${rule}\n> \n${rule}`,
-      sentAtMs: nowMs,
-      engine: 'agy',
-    })
-    await Bun.sleep(30)
-    screens['t-a'] = `${rule}\n> \n${rule}\n  Quota A: 88% remaining`
-    nowMs += 60
-    await Bun.sleep(60)
+    try {
+      tracker.schedule('t-a', {
+        command: '/usage',
+        commandName: 'usage',
+        beforeScreen: `${rule}\n> \n${rule}`,
+        sentAtMs: nowMs,
+        engine: 'agy',
+      })
+      await waitUntil(
+        () => (readStarted['t-a'] ?? 0) >= 1,
+        't-a initial readScreen start',
+      )
+      tracker.schedule('t-b', {
+        command: '/skills',
+        commandName: 'skills',
+        beforeScreen: `${rule}\n> \n${rule}`,
+        sentAtMs: nowMs,
+        engine: 'agy',
+      })
+      await waitUntil(() => {
+        const a = tracker.mergeMessages('t-a', 'file:agy:t-a', [baseMsg])
+        const b = tracker.mergeMessages('t-b', 'file:agy:t-b', [baseMsg])
+        return (
+          a.length === 2 &&
+          b.length === 2 &&
+          parseSlashEchoMessage(a[1]!)?.output === 'Quota A: loading…' &&
+          parseSlashEchoMessage(b[1]!)?.output === 'Skills B: live-verify'
+        )
+      }, 'both t-a and t-b initial AgyPanel echoes')
+      screens['t-a'] = `${rule}\n> \n${rule}\n  Quota A: 88% remaining`
+      nowMs += 60
+      await waitUntil(() => {
+        const a = tracker.mergeMessages('t-a', 'file:agy:t-a', [baseMsg])
+        return (
+          a.length === 2 &&
+          parseSlashEchoMessage(a[1]!)?.output === 'Quota A: 88% remaining'
+        )
+      }, 't-a updated Quota A echo')
 
-    const mergedA = tracker.mergeMessages('t-a', 'file:agy:t-a', [baseMsg])
-    const mergedB = tracker.mergeMessages('t-b', 'file:agy:t-b', [baseMsg])
-    expect(parseSlashEchoMessage(mergedA[1]!)).toMatchObject({
-      command: '/usage',
-      output: 'Quota A: 88% remaining',
-    })
-    expect(parseSlashEchoMessage(mergedB[1]!)).toMatchObject({
-      command: '/skills',
-      output: 'Skills B: live-verify',
-    })
+      const mergedA = tracker.mergeMessages('t-a', 'file:agy:t-a', [baseMsg])
+      const mergedB = tracker.mergeMessages('t-b', 'file:agy:t-b', [baseMsg])
+      expect(parseSlashEchoMessage(mergedA[1]!)).toMatchObject({
+        command: '/usage',
+        output: 'Quota A: 88% remaining',
+      })
+      expect(parseSlashEchoMessage(mergedB[1]!)).toMatchObject({
+        command: '/skills',
+        output: 'Skills B: live-verify',
+      })
 
-    tracker.clearTerminal('t-b')
-    await Bun.sleep(50)
-    expect(
-      tracker.mergeMessages('t-b', 'file:agy:t-b', [baseMsg]),
-    ).toHaveLength(1)
-    tracker.dispose()
+      tracker.clearTerminal('t-b')
+      const aReadsAfterClear = readFinished['t-a'] ?? 0
+      await waitUntil(
+        () => (readFinished['t-a'] ?? 0) >= aReadsAfterClear + 1,
+        'subsequent poll cycle after clearing t-b',
+      )
+      expect(
+        tracker.mergeMessages('t-b', 'file:agy:t-b', [baseMsg]),
+      ).toHaveLength(1)
+    } finally {
+      tracker.dispose()
+    }
   })
 
   test('covers all non-prompted agy local commands while excluding prompted ones and dynamically updates AgyPanel echo', async () => {
@@ -703,10 +746,14 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
       },
     ]
     let readyCalls = 0
+    let readCalls = 0
     let nowMs = 1_000
 
     const tracker = new HerdrSlashEchoTracker({
-      readScreen: async () => currentScreen,
+      readScreen: async () => {
+        readCalls++
+        return currentScreen
+      },
       getSnapshot: () => ({
         bindingKey: 'file:agy:s1',
         engine: 'agy',
@@ -716,51 +763,69 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
         readyCalls++
       },
       agyInitialWaitMs: 15,
-      agyPollIntervalMs: 50,
+      agyPollIntervalMs: 35,
       agyMaxTrackMs: 400,
       now: () => nowMs,
     })
 
-    tracker.schedule('t-agy', {
-      command: '/usage',
-      commandName: 'usage',
-      beforeScreen: `${rule}\n❯ \n${rule}`,
-      sentAtMs: nowMs,
-      engine: 'agy',
-    })
+    try {
+      tracker.schedule('t-agy', {
+        command: '/usage',
+        commandName: 'usage',
+        beforeScreen: `${rule}\n❯ \n${rule}`,
+        sentAtMs: nowMs,
+        engine: 'agy',
+      })
 
-    await Bun.sleep(35)
-    nowMs += 40
-    let merged = tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages)
-    expect(merged).toHaveLength(2)
-    expect(parseSlashEchoMessage(merged[1]!)).toMatchObject({
-      command: '/usage',
-      output: 'Loading usage quota…',
-    })
+      await waitUntil(
+        () =>
+          tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages).length ===
+          2,
+        'initial agy loading echo',
+      )
+      nowMs += 40
+      let merged = tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages)
+      expect(merged).toHaveLength(2)
+      expect(parseSlashEchoMessage(merged[1]!)).toMatchObject({
+        command: '/usage',
+        output: 'Loading usage quota…',
+      })
 
-    currentScreen = [
-      rule,
-      '❯ ',
-      rule,
-      '  Gemini 3 Pro: 92% remaining (resets in 4h)',
-    ].join('\n')
-    await Bun.sleep(70)
-    nowMs += 70
-    merged = tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages)
-    expect(merged).toHaveLength(2)
-    expect(parseSlashEchoMessage(merged[1]!)).toMatchObject({
-      command: '/usage',
-      output: 'Gemini 3 Pro: 92% remaining (resets in 4h)',
-    })
-    expect(readyCalls).toBeGreaterThanOrEqual(2)
+      currentScreen = [
+        rule,
+        '❯ ',
+        rule,
+        '  Gemini 3 Pro: 92% remaining (resets in 4h)',
+      ].join('\n')
+      nowMs += 70
+      await waitUntil(() => {
+        const cur = tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages)
+        return (
+          cur.length === 2 &&
+          parseSlashEchoMessage(cur[1]!)?.output ===
+            'Gemini 3 Pro: 92% remaining (resets in 4h)'
+        )
+      }, 'updated agy quota echo')
+      merged = tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages)
+      expect(merged).toHaveLength(2)
+      expect(parseSlashEchoMessage(merged[1]!)).toMatchObject({
+        command: '/usage',
+        output: 'Gemini 3 Pro: 92% remaining (resets in 4h)',
+      })
+      expect(readyCalls).toBeGreaterThanOrEqual(2)
 
-    currentScreen = `${rule}\n❯ \n${rule}`
-    await Bun.sleep(70)
-    merged = tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages)
-    expect(parseSlashEchoMessage(merged[1]!)?.output).toBe(
-      'Gemini 3 Pro: 92% remaining (resets in 4h)',
-    )
-
-    tracker.dispose()
+      currentScreen = `${rule}\n❯ \n${rule}`
+      const readsAtClose = readCalls
+      await waitUntil(
+        () => readCalls >= readsAtClose + 1,
+        'poll after agy panel closed',
+      )
+      merged = tracker.mergeMessages('t-agy', 'file:agy:s1', baseMessages)
+      expect(parseSlashEchoMessage(merged[1]!)?.output).toBe(
+        'Gemini 3 Pro: 92% remaining (resets in 4h)',
+      )
+    } finally {
+      tracker.dispose()
+    }
   })
 })
