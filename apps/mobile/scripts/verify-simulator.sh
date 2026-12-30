@@ -99,9 +99,10 @@ cp -R Vela.xcodeproj Vela VelaTests VelaUITests Info.plist "$scratch/"
 ln -s "$PWD/Packages" "$scratch/Packages"
 testFile="$scratch/VelaUITests/ChatStageUITests.swift"
 run_child bun --no-env-file -e '
-  const {compiled,text} = await Bun.file(process.argv[1]).json()
+  const {compiled,text,displaySegments} = await Bun.file(process.argv[1]).json()
   const data = Buffer.from(JSON.stringify(compiled))
-  if (data.length > 64000) throw Error("Oversized WS frame")
+  const segData = Buffer.from(JSON.stringify(displaySegments))
+  if (data.length > 64000 || segData.length > 64000) throw Error("Oversized WS frame")
   const fixture = await Bun.file("VelaUITests/ChatStageUITests.swift").text()
   const source = fixture.replaceAll("Self.transcriptPayload(for: terminal)", "Self.smokeTranscript(terminal)")
     .replace(`case "getTranscript":`, `case "compile":
@@ -111,6 +112,7 @@ run_child bun --no-env-file -e '
         case "getTranscript":`)
   console.log(source)
   console.log(`private let smokeBody = ${JSON.stringify(text)}`)
+  console.log(`private let smokeDisplaySegmentsBase64 = ${JSON.stringify(segData.toString("base64"))}`)
 ' "$scratch/reply.json" > "$testFile"
 cat >> "$testFile" <<'SWIFT'
 
@@ -120,8 +122,10 @@ extension Slice5BridgeStubServer {
         let message = ["id": "reply", "role": "assistant", "sessionId": terminal,
                        "text": body, "createdAt": "2026-12-20T06:10:00.000Z"]
         let segment = ["kind": "markdown", "id": "md", "text": body]
+        let displaySegmentsData = Data(base64Encoded: smokeDisplaySegmentsBase64)!
+        let displaySegments = try! JSONSerialization.jsonObject(with: displaySegmentsData)
         let turn: [String: Any] = ["id": "turn", "message": message,
-            "mergedMessageIds": ["reply"], "segments": [segment]]
+            "mergedMessageIds": ["reply"], "segments": [segment], "displaySegments": displaySegments]
         var state = transcriptPayload(for: terminal)
         state["messages"] = [message]
         state["canonicalTurns"] = [turn]
@@ -178,11 +182,12 @@ bridge=FAIL
 result=$scratch/bridge.xcresult
 code=0
 run_child xcodebuild "${args[@]}" -parallel-testing-enabled NO -collect-test-diagnostics never -resultBundlePath "$result" \
-  -only-testing:VelaUITests/ChatStageUITests/testBridgeTranscriptSmoke test > "$evidence/test.log" 2>&1 || code=$?
+  -only-testing:VelaUITests/ChatStageUITests/testBridgeTranscriptSmoke \
+  -only-testing:VelaTests/ProjectDisplaySegmentsRenderTests test > "$evidence/test.log" 2>&1 || code=$?
 if [[ -d "$result" ]]; then
   run_child xcrun xcresulttool export attachments --path "$result" --output-path "$evidence/screenshots"
 fi
-if (( code )) || ! grep -q 'testBridgeTranscriptSmoke.*passed' "$evidence/test.log"; then
+if (( code )) || ! grep -q 'testBridgeTranscriptSmoke.*passed' "$evidence/test.log" || ! grep -q 'ProjectDisplaySegmentsRenderTests.*passed' "$evidence/test.log"; then
   tail -45 "$evidence/test.log" >&2
   exit 1
 fi
