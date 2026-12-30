@@ -218,8 +218,11 @@ export function useSessionArtifacts({
     workspaceCwd,
     title: openArtifactsTitle,
     running: openArtifactsRunning,
-    attachLifecycle: ownsScopeLifecycle && attachOpenArtifacts,
-    onHostOpen: attachOpenArtifacts ? handleHostOpen : undefined,
+    attachLifecycle: Boolean(openArtifactsSessionKey && attachOpenArtifacts),
+    onHostOpen:
+      openArtifactsSessionKey && attachOpenArtifacts
+        ? handleHostOpen
+        : undefined,
   })
   openArtifactsRef.current = openArtifacts
 

@@ -261,26 +261,22 @@ export function ThreadFullscreenDialog({
     onClosePanel: handleCloseSplit,
     onSendFeedback: sendThreadFeedback,
   })
-  const handleOpenSessionArtifact = useCallback(
-    (artifactId: string) => {
-      if (artifactId) sessionArtifactsCtx?.selectArtifact(artifactId)
-      const matched =
-        (artifactId
-          ? sessionArtifactsCtx?.artifacts.find(
-              (item) => item.id === artifactId,
-            )
-          : undefined) ??
-        sessionArtifactsCtx?.artifacts.find(
-          (item) => item.id === sessionArtifactsCtx.activeArtifactId,
-        ) ??
-        sessionArtifactsCtx?.artifacts.at(-1) ??
-        null
-      if (matched) setLocalExtraArtifact(matched)
-      setSplitArtifactId(artifactId || matched?.id || null)
-      setSplitOpen(true)
-    },
-    [sessionArtifactsCtx],
-  )
+  const sessionArtifactsCtxRef = useRef(sessionArtifactsCtx)
+  sessionArtifactsCtxRef.current = sessionArtifactsCtx
+  const handleOpenSessionArtifact = useCallback((artifactId: string) => {
+    const ctx = sessionArtifactsCtxRef.current
+    if (artifactId) ctx?.selectArtifact(artifactId)
+    const matched =
+      (artifactId
+        ? ctx?.artifacts.find((item) => item.id === artifactId)
+        : undefined) ??
+      ctx?.artifacts.find((item) => item.id === ctx.activeArtifactId) ??
+      ctx?.artifacts.at(-1) ??
+      null
+    if (matched) setLocalExtraArtifact(matched)
+    setSplitArtifactId(artifactId || matched?.id || null)
+    setSplitOpen(true)
+  }, [])
 
   const splitStage = useMemo(
     () =>

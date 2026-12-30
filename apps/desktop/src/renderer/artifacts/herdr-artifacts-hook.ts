@@ -203,23 +203,28 @@ export function useHerdrSessionArtifacts({
     () => ({ kind: 'herdr' as const, address }),
     [address],
   )
+  const onOpenArtifactExternalRef = useRef(onOpenArtifactExternal)
+  onOpenArtifactExternalRef.current = onOpenArtifactExternal
+  const onCloseArtifactExternalRef = useRef(onCloseArtifactExternal)
+  onCloseArtifactExternalRef.current = onCloseArtifactExternal
+
   const openArtifactsDrawer = useCallback(
     (artifactId?: string) => {
-      if (onOpenArtifactExternal) {
-        onOpenArtifactExternal(artifactId ?? '')
+      if (onOpenArtifactExternalRef.current) {
+        onOpenArtifactExternalRef.current(artifactId ?? '')
         return
       }
       drawerCtrl.openDrawer('artifacts')
     },
-    [onOpenArtifactExternal, drawerCtrl.openDrawer],
+    [drawerCtrl.openDrawer],
   )
   const closeArtifactsDrawer = useCallback(() => {
-    if (onCloseArtifactExternal) {
-      onCloseArtifactExternal()
+    if (onCloseArtifactExternalRef.current) {
+      onCloseArtifactExternalRef.current()
       return
     }
     drawerCtrl.closeDrawer()
-  }, [onCloseArtifactExternal, drawerCtrl.closeDrawer])
+  }, [drawerCtrl.closeDrawer])
 
   const handleFeedback = useCallback(
     async (
@@ -305,11 +310,11 @@ export function useHerdrSessionArtifacts({
 
   const handleToggleTopbarDrawer = useCallback(
     (tab: HerdrDrawerTab) => {
-      if (tab === 'artifacts' && onOpenArtifactExternal) {
-        if (externalArtifactPanelOpen && onCloseArtifactExternal) {
-          onCloseArtifactExternal()
+      if (tab === 'artifacts' && onOpenArtifactExternalRef.current) {
+        if (externalArtifactPanelOpen && onCloseArtifactExternalRef.current) {
+          onCloseArtifactExternalRef.current()
         } else {
-          onOpenArtifactExternal(
+          onOpenArtifactExternalRef.current(
             state.activeArtifactId ?? state.artifacts.at(-1)?.id ?? '',
           )
         }
@@ -318,9 +323,7 @@ export function useHerdrSessionArtifacts({
       drawerCtrl.toggleDrawer(tab)
     },
     [
-      onOpenArtifactExternal,
       externalArtifactPanelOpen,
-      onCloseArtifactExternal,
       state.activeArtifactId,
       state.artifacts,
       drawerCtrl.toggleDrawer,

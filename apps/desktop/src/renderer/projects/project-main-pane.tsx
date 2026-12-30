@@ -285,14 +285,13 @@ export function ProjectMainPane({
     onClosePanel: handleCloseArtifactModal,
     onSendFeedback: sendMainFeedback,
   })
-  const handleOpenSessionArtifact = useCallback(
-    (artifactId: string) => {
-      if (artifactId) sessionArtifactsCtx?.selectArtifact(artifactId)
-      setModalActiveArtifactId(artifactId || null)
-      setArtifactModalOpen(true)
-    },
-    [sessionArtifactsCtx],
-  )
+  const sessionArtifactsCtxRef = useRef(sessionArtifactsCtx)
+  sessionArtifactsCtxRef.current = sessionArtifactsCtx
+  const handleOpenSessionArtifact = useCallback((artifactId: string) => {
+    if (artifactId) sessionArtifactsCtxRef.current?.selectArtifact(artifactId)
+    setModalActiveArtifactId(artifactId || null)
+    setArtifactModalOpen(true)
+  }, [])
 
   const useSessionModalSource =
     effectivePaneMode === 'session' && sessionArtifactsCtx !== null

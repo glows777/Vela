@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { createElement } from 'react'
+import { createElement, useCallback, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   SessionArtifactsContext,
   type SessionArtifactsContextValue,
 } from '../../src/renderer/artifacts/artifact-context.tsx'
 import type { SessionArtifactItem } from '../../src/renderer/artifacts/artifact-types.ts'
-import { resolveHerdrArtifactDrawerVisibility } from '../../src/renderer/artifacts/herdr-artifacts-hook.ts'
+import {
+  resolveHerdrArtifactDrawerVisibility,
+  useHerdrSessionArtifacts,
+} from '../../src/renderer/artifacts/herdr-artifacts-hook.ts'
 import { discoverProjectMessageArtifacts } from '../../src/renderer/artifacts/project-message-artifacts.ts'
 import { discardComposerDraft } from '../../src/renderer/components/composer-drafts.ts'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
@@ -474,5 +479,133 @@ describe('Project artifacts hook helpers & split modal contracts', () => {
       hideMainStage: true,
       shouldCloseStaleArtifactsDrawer: false,
     })
+  })
+
+  test('useHerdrSessionArtifacts settles without a render loop when parent stores context and passes unstable external artifact callbacks', async () => {
+    const prevDoc = (globalThis as { document?: unknown }).document
+    const prevNav = (globalThis as { navigator?: unknown }).navigator
+    const prevWin = (globalThis as { window?: unknown }).window
+    const prevIframe = (globalThis as { HTMLIFrameElement?: unknown })
+      .HTMLIFrameElement
+    const container: Record<string, unknown> = {
+      nodeType: 1,
+      nodeName: 'DIV',
+      tagName: 'DIV',
+      childNodes: [],
+      appendChild() {},
+      removeChild() {},
+      insertBefore() {},
+      addEventListener() {},
+      removeEventListener() {},
+    }
+    const stubDoc = {
+      nodeType: 9,
+      documentElement: container,
+      body: container,
+      createElement: () => ({ ...container }),
+      createTextNode: () => ({ nodeType: 3, nodeValue: '' }),
+      createComment: () => ({ nodeType: 8, nodeValue: '' }),
+      addEventListener() {},
+      removeEventListener() {},
+    }
+    container.ownerDocument = stubDoc
+    ;(globalThis as { document?: unknown }).document = stubDoc
+    ;(globalThis as { navigator?: unknown }).navigator = { userAgent: 'bun' }
+    ;(globalThis as { window?: unknown }).window = globalThis
+    ;(globalThis as { HTMLIFrameElement?: unknown }).HTMLIFrameElement =
+      function HTMLIFrameElement() {}
+
+    const root = createRoot(container as unknown as Element)
+    const opened: string[] = []
+    let renderCount = 0
+    let publishCount = 0
+    let latestCtx: SessionArtifactsContextValue | null = null
+
+    const stableTerminal = { address: 'main-vela-core', machine: null }
+    const stableMessages = [
+      {
+        id: 'm1',
+        sessionId: 's1',
+        role: 'assistant' as const,
+        text: '```html\n<!doctype html><h1>Loop Check</h1>\n```',
+        createdAt: '2026-12-30T14:00:00Z',
+      },
+    ]
+
+    function Harness() {
+      renderCount += 1
+      const [ctx, setCtx] = useState<SessionArtifactsContextValue | null>(null)
+      const activeAddressRef = useRef('main-vela-core')
+      const noop = useCallback(() => {}, [])
+      const handleSend = useCallback(async () => true, [])
+      const setFocusSignal = useCallback(() => {}, [])
+      const drawerCtrl = {
+        effectiveDrawer: null,
+        isMaximized: false,
+        openDrawer: noop,
+        closeDrawer: noop,
+        toggleDrawer: noop,
+        setViewMode: noop,
+      }
+      useHerdrSessionArtifacts({
+        terminal: stableTerminal,
+        cwd: '/tmp/vela',
+        messages: stableMessages,
+        isLive: true,
+        isGuiChat: true,
+        drawerCtrl,
+        activeAddressRef,
+        handleSend,
+        setComposerFocusSignal: setFocusSignal,
+        disableDrawer: true,
+        // Intentionally unstable inline callbacks closing over parent state (worst-case caller)
+        onOpenArtifactExternal: (id) => {
+          void ctx
+          opened.push(id)
+        },
+        onCloseArtifactExternal: () => {
+          void ctx
+        },
+        externalArtifactPanelOpen: false,
+        onSessionArtifactsChange: (next) => {
+          if (next) {
+            publishCount += 1
+            latestCtx = next
+            setCtx(next)
+          }
+        },
+      })
+      return null
+    }
+
+    try {
+      flushSync(() => {
+        root.render(createElement(Harness))
+      })
+      await Bun.sleep(100)
+      expect(renderCount).toBeLessThanOrEqual(5)
+      expect(publishCount).toBeLessThanOrEqual(2)
+      expect(latestCtx).not.toBeNull()
+      latestCtx!.openArtifact('inline-1')
+      expect(opened).toEqual(['inline-1'])
+    } finally {
+      flushSync(() => root.unmount())
+      // Drain React's post-unmount passive-effect scheduler tick before tearing down stub window.
+      await Bun.sleep(30)
+      if (prevDoc === undefined)
+        delete (globalThis as { document?: unknown }).document
+      else (globalThis as { document?: unknown }).document = prevDoc
+      if (prevNav === undefined)
+        delete (globalThis as { navigator?: unknown }).navigator
+      else (globalThis as { navigator?: unknown }).navigator = prevNav
+      if (prevWin === undefined)
+        delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWin
+      if (prevIframe === undefined)
+        delete (globalThis as { HTMLIFrameElement?: unknown }).HTMLIFrameElement
+      else
+        (globalThis as { HTMLIFrameElement?: unknown }).HTMLIFrameElement =
+          prevIframe
+    }
   })
 })
