@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-30
+
 ### Added
 
 - **Projects v3 Live Turn Status, Error Surfacing, Unified Composer with Attachments, & Default-Collapsed Main↔Thread Messages (Desktop + iOS 26)**: added live `project_turn_state_changed` turn-status tracking (`waking`, `working`, `nudging`, `holding`, `silent`, `completed`, `error`, hydrated with `listMessages`), inline `ProjectTurnStatusBar` / iOS `ProjectTurnStatusBannerView` with shimmer + elapsed timer, quiet `Holding` / `No reply needed` / `Worked Xs` summaries, and actionable `Retry` / `View Session` error bars; upgraded `sendMessage` with image/file attachments (including attachment-only messages and cold-start deferred upload path backfill) and unified Desktop/iOS project inputs onto the shared `<Composer />` / `ChatComposerView` (in-box attachments, model/permission/context ring, and Stop control); and defaulted bidirectional Main↔Thread relay messages (`[Wake Context]`) to compact collapsible cards across Desktop and iOS 26. [#1374](https://github.com/glows777/Vela/issues/1374)
