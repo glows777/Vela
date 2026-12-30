@@ -396,14 +396,36 @@ export function useOpenArtifactsSession(options: {
     if (!oaSessionKey) return
     const listener: HostOpenListener = (request) => {
       if (request.session && request.session !== oaSessionKey) return
-      if (!request.session && !attachLifecycle) return
+      if (!request.session) {
+        if (!attachLifecycle) return
+        const resolvedId = resolveOpenArtifactsHostId(
+          request.url,
+          snapshot.cards,
+        )
+        const knownCard = snapshot.cards.find(
+          (card) =>
+            card.url === request.url ||
+            (resolvedId !== null && `oa:${card.id}` === resolvedId),
+        )
+        if (
+          knownCard &&
+          !isUnownedOpenArtifactsCard(knownCard) &&
+          !matchesOpenArtifactsSessionFilter(
+            knownCard,
+            oaSessionKey,
+            stableNativeBinding,
+          )
+        ) {
+          return
+        }
+      }
       onHostOpenRef.current?.(request)
     }
     hostOpenListeners.add(listener)
     return () => {
       hostOpenListeners.delete(listener)
     }
-  }, [oaSessionKey, attachLifecycle])
+  }, [oaSessionKey, attachLifecycle, stableNativeBinding])
 
   return useMemo(() => {
     if (!isConnected || !oaSessionKey || state.cards.length === 0) return []

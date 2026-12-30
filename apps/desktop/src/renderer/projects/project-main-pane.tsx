@@ -12,13 +12,7 @@
  *   debugging / terminal access.
  */
 
-import {
-  Folder,
-  MoreVertical,
-  PanelLeft,
-  PanelRight,
-  Settings,
-} from 'lucide-react'
+import { Folder } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   HerdrQueueAttachmentInput,
@@ -36,19 +30,32 @@ import {
   type ProjectKey,
   type RemoteHostSummary,
 } from '../../shared/remote-hosts.ts'
+import {
+  SessionArtifactsContext,
+  type SessionArtifactsContextValue,
+} from '../artifacts/artifact-context.tsx'
+import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
-import { HerdrViewModeSwitch } from '../herdr/herdr-topbar.tsx'
 import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
-import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
+import {
+  ProjectArtifactModal,
+  type ProjectArtifactModalPayload,
+} from './project-artifact-modal.tsx'
+import {
+  createProjectMessageFeedbackSender,
+  mergeProjectArtifactsWithExtras,
+  resolveProjectActiveArtifactId,
+  useProjectMessageArtifacts,
+} from './project-artifacts-hook.ts'
 import type { ProjectCardCallbacks } from './project-inline-context.tsx'
+import { ProjectMainTopbar } from './project-main-topbar.tsx'
 import {
   type ProjectConversationViewMode,
   ProjectMessageComposer,
-  ProjectMessageModeSwitch,
 } from './project-message-controls.tsx'
 import { collectProjectMessagesInlineCardIds } from './project-message-helpers.ts'
 import { ProjectMessageStream } from './project-message-stream.tsx'
@@ -63,234 +70,7 @@ import { projectStyles as styles } from './project-styles.ts'
 import { useOptionalHerdrTranscript } from './project-turn-status-bar.tsx'
 import { projectRecordKey } from './projects-store.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
-import { RemoteHostStatusDot, RemoteHostStrip } from './remote-host-strip.tsx'
-
-function ProjectMainTopbar({
-  project,
-  projectKey,
-  remoteHost,
-  isRemoteOffline,
-  sidebarCollapsed,
-  isMac,
-  paneMode,
-  onChangePaneMode,
-  canInspectSession,
-  canToggleViewMode,
-  viewMode,
-  onChangeViewMode,
-  overviewOpen,
-  waitingCount,
-  previousMainCount,
-  hasOtherProjects,
-  handoffBusy,
-  onToggleSidebar,
-  onToggleOverview,
-  onOpenSettings,
-  onHandoffMain,
-  onOpenPreviousMains,
-  onOpenSendP2P,
-}: {
-  project: ProjectRecord
-  projectKey: ProjectKey
-  remoteHost?: RemoteHostSummary
-  isRemoteOffline: boolean
-  sidebarCollapsed: boolean
-  isMac: boolean
-  paneMode: ProjectConversationViewMode
-  onChangePaneMode: (mode: ProjectConversationViewMode) => void
-  canInspectSession: boolean
-  canToggleViewMode: boolean
-  viewMode: HerdrViewMode
-  onChangeViewMode: (mode: HerdrViewMode) => void
-  overviewOpen: boolean
-  waitingCount: number
-  previousMainCount: number
-  hasOtherProjects: boolean
-  handoffBusy: boolean
-  onToggleSidebar?: () => void
-  onToggleOverview: () => void
-  onOpenSettings?: (projectKey: ProjectKey) => void
-  onHandoffMain: () => void
-  onOpenPreviousMains: () => void
-  onOpenSendP2P: () => void
-}) {
-  const { t } = useI18n()
-  const menu = useAnchoredPopover()
-  const primaryRepo = project.repos[0]
-  const repoSubtitle = primaryRepo ? formatHerdrCwd(primaryRepo.path) : ''
-  const shortcutHint = isMac ? '⌘J' : 'Ctrl+J'
-  const isRemote = !isLocalProjectHostId(project.hostId)
-  const hostChipLabel = isRemote
-    ? remoteHost?.name || project.hostName || project.hostId
-    : null
-
-  return (
-    <header
-      className={styles.mainHeader}
-      data-project-main-topbar={projectKey}
-      data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
-      data-mac={isMac ? 'true' : undefined}
-    >
-      <div className={styles.headerLeft}>
-        {sidebarCollapsed && onToggleSidebar ? (
-          <button
-            type="button"
-            className={styles.iconBtn}
-            aria-label={t('nav.header.showSidebar')}
-            title={t('nav.header.showSidebarTitle', {
-              shortcut: isMac ? '⌘\\' : 'Ctrl+\\',
-            })}
-            onClick={onToggleSidebar}
-          >
-            <PanelLeft size={15} aria-hidden="true" />
-          </button>
-        ) : null}
-        <div className={styles.titleWrap}>
-          <h1 className={styles.projectTitle}>{project.name}</h1>
-          {hostChipLabel ? (
-            <span
-              className={styles.hostChip}
-              data-project-host-chip={project.hostId}
-              title={remoteHost?.baseUrl || hostChipLabel}
-            >
-              <RemoteHostStatusDot
-                state={remoteHost?.status.state ?? 'connected'}
-              />
-              <span className="truncate">{hostChipLabel}</span>
-            </span>
-          ) : null}
-          {repoSubtitle ? (
-            <span className={styles.projectSubtitle} title={primaryRepo?.path}>
-              {repoSubtitle}
-            </span>
-          ) : null}
-        </div>
-      </div>
-
-      <div className={styles.headerRight}>
-        <ProjectMessageModeSwitch
-          value={paneMode}
-          onChange={onChangePaneMode}
-          sessionDisabled={!canInspectSession}
-          dataAttr={`main:${projectKey}`}
-        />
-
-        {paneMode === 'session' && canToggleViewMode ? (
-          <HerdrViewModeSwitch
-            viewMode={viewMode}
-            onChangeViewMode={onChangeViewMode}
-            shortcutHint={shortcutHint}
-          />
-        ) : null}
-
-        <button
-          type="button"
-          className={styles.overviewToggle}
-          data-active={overviewOpen ? 'true' : undefined}
-          aria-pressed={overviewOpen}
-          data-project-overview-toggle="true"
-          title={t('projects.topbar.overviewToggleTitle')}
-          onClick={onToggleOverview}
-        >
-          <PanelRight size={14} aria-hidden="true" />
-          <span>{t('projects.topbar.overview')}</span>
-          {!overviewOpen && waitingCount > 0 ? (
-            <span
-              className={styles.overviewDot}
-              data-overview-waiting-dot="true"
-              aria-hidden="true"
-            />
-          ) : null}
-        </button>
-
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label={t('projects.topbar.settingsAria')}
-          title={t('projects.topbar.settingsAria')}
-          data-project-settings-btn={projectKey}
-          onClick={() => onOpenSettings?.(projectKey)}
-        >
-          <Settings size={15} aria-hidden="true" />
-        </button>
-
-        <div ref={menu.wrapRef} className={styles.menuWrap}>
-          <button
-            type="button"
-            className={styles.iconBtn}
-            data-active={menu.open ? 'true' : undefined}
-            aria-haspopup="menu"
-            aria-expanded={menu.open}
-            aria-label={t('projects.topbar.moreAria')}
-            title={t('projects.topbar.moreAria')}
-            data-project-more-btn="true"
-            onClick={() => menu.setOpen((prev) => !prev)}
-          >
-            <MoreVertical size={15} aria-hidden="true" />
-          </button>
-          {menu.present ? (
-            <div
-              ref={menu.contentRef}
-              role="menu"
-              data-overlay-layer="popover"
-              data-state={menu.open ? 'open' : 'closed'}
-              aria-hidden={!menu.open || undefined}
-              inert={!menu.open}
-              className={cn(
-                'vela-dropdown origin-top-right',
-                styles.dropdownMenu,
-              )}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.dropdownItem}
-                disabled={handoffBusy || isRemoteOffline}
-                data-project-menu-handoff="true"
-                onClick={() => {
-                  menu.setOpen(false)
-                  onHandoffMain()
-                }}
-              >
-                <span>{t('projects.topbar.handoffMain')}</span>
-                <span className={styles.dropdownHint}>
-                  {t('projects.topbar.handoffHint')}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.dropdownItem}
-                data-project-menu-prev-mains="true"
-                onClick={() => {
-                  menu.setOpen(false)
-                  onOpenPreviousMains()
-                }}
-              >
-                <span>{t('projects.topbar.previousMains')}</span>
-                <span className={styles.dropdownHint}>{previousMainCount}</span>
-              </button>
-              <hr className={styles.dropdownSep} />
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.dropdownItem}
-                disabled={!hasOtherProjects || isRemoteOffline}
-                data-project-menu-p2p="true"
-                onClick={() => {
-                  menu.setOpen(false)
-                  onOpenSendP2P()
-                }}
-              >
-                <span>{t('projects.topbar.messageAnotherProject')}</span>
-              </button>
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </header>
-  )
-}
+import { RemoteHostStrip } from './remote-host-strip.tsx'
 
 const NOOP_NOTICE = () => {}
 
@@ -355,6 +135,7 @@ export function ProjectMainPane({
   onOpenPreviousMains,
   onOpenSendP2P,
   onMainDraftChange,
+  requestedLibraryArtifact = null,
   onOpenThread,
   onStartProposalItem,
   onDismissProposalItem,
@@ -386,6 +167,7 @@ export function ProjectMainPane({
   onOpenPreviousMains: () => void
   onOpenSendP2P: () => void
   onMainDraftChange?: (hasDraft: boolean) => void
+  requestedLibraryArtifact?: { item: SessionArtifactItem; seq: number } | null
 }) {
   const { t } = useI18n()
   const mainRef = useRef<HTMLElement | null>(null)
@@ -398,12 +180,39 @@ export function ProjectMainPane({
     useState<ProjectConversationViewMode>('messages')
   const [sessionInitialView, setSessionInitialView] =
     useState<HerdrViewMode>('chat')
+  const [artifactModalOpen, setArtifactModalOpen] = useState(false)
+  const [modalActiveArtifactId, setModalActiveArtifactId] = useState<
+    string | null
+  >(null)
+  const [extraLibraryArtifact, setExtraLibraryArtifact] =
+    useState<SessionArtifactItem | null>(null)
+  const [sessionArtifactsCtx, setSessionArtifactsCtx] =
+    useState<SessionArtifactsContextValue | null>(null)
+  const appliedLibrarySeqRef = useRef(0)
   const [trackedKey, setTrackedKey] = useState(projectKey)
   if (trackedKey !== projectKey) {
     setTrackedKey(projectKey)
     setPaneMode('messages')
     setSessionInitialView('chat')
+    setArtifactModalOpen(false)
+    setModalActiveArtifactId(null)
+    setExtraLibraryArtifact(null)
+    setSessionArtifactsCtx(null)
   }
+
+  useEffect(() => {
+    if (!requestedLibraryArtifact) return
+    if (requestedLibraryArtifact.seq === appliedLibrarySeqRef.current) return
+    appliedLibrarySeqRef.current = requestedLibraryArtifact.seq
+    setExtraLibraryArtifact(requestedLibraryArtifact.item)
+    setModalActiveArtifactId(requestedLibraryArtifact.item.id)
+    setArtifactModalOpen(true)
+  }, [requestedLibraryArtifact])
+
+  const handleCloseArtifactModal = useCallback(() => {
+    setArtifactModalOpen(false)
+    setExtraLibraryArtifact(null)
+  }, [])
 
   const handleChangePaneMode = useCallback(
     (next: ProjectConversationViewMode) => {
@@ -440,6 +249,151 @@ export function ProjectMainPane({
   const mainTranscript = useOptionalHerdrTranscript(
     mainTerminal,
     !isRemoteOffline && effectivePaneMode === 'messages',
+  )
+
+  const extraMainArtifacts = useMemo(
+    () => (extraLibraryArtifact ? [extraLibraryArtifact] : undefined),
+    [extraLibraryArtifact],
+  )
+  const sendMainFeedback = useMemo(
+    () =>
+      createProjectMessageFeedbackSender({
+        projectKey,
+        target: 'channel',
+        disabled: isRemoteOffline,
+      }),
+    [projectKey, isRemoteOffline],
+  )
+  const handleOpenMessagesArtifact = useCallback((artifactId: string) => {
+    setModalActiveArtifactId(artifactId || null)
+    setArtifactModalOpen(true)
+  }, [])
+  const mainMessagesArtifacts = useProjectMessageArtifacts({
+    scope: `project-main:${projectKey}`,
+    projectKey,
+    isRemote,
+    messages: feed.messages,
+    terminal: mainTerminal,
+    transcript: mainTranscript,
+    workspaceCwd: mainTerminal?.cwd ?? project.repos[0]?.path,
+    title: project.name,
+    attachOpenArtifacts: effectivePaneMode === 'messages',
+    ownsScopeLifecycle: true,
+    extraArtifacts: extraMainArtifacts,
+    panelOpen: artifactModalOpen && effectivePaneMode === 'messages',
+    onOpenArtifact: handleOpenMessagesArtifact,
+    onClosePanel: handleCloseArtifactModal,
+    onSendFeedback: sendMainFeedback,
+  })
+  const sessionArtifactsCtxRef = useRef(sessionArtifactsCtx)
+  sessionArtifactsCtxRef.current = sessionArtifactsCtx
+  const handleOpenSessionArtifact = useCallback((artifactId: string) => {
+    if (artifactId) sessionArtifactsCtxRef.current?.selectArtifact(artifactId)
+    setModalActiveArtifactId(artifactId || null)
+    setArtifactModalOpen(true)
+  }, [])
+
+  const useSessionModalSource =
+    effectivePaneMode === 'session' && sessionArtifactsCtx !== null
+  const modalArtifacts = useMemo(
+    () =>
+      useSessionModalSource
+        ? mergeProjectArtifactsWithExtras(
+            sessionArtifactsCtx.artifacts,
+            extraMainArtifacts,
+          )
+        : mainMessagesArtifacts.artifacts,
+    [
+      useSessionModalSource,
+      sessionArtifactsCtx,
+      extraMainArtifacts,
+      mainMessagesArtifacts.artifacts,
+    ],
+  )
+  const resolvedModalArtifactId = useMemo(
+    () =>
+      resolveProjectActiveArtifactId(
+        modalArtifacts,
+        modalActiveArtifactId,
+        extraLibraryArtifact,
+        useSessionModalSource
+          ? sessionArtifactsCtx.activeArtifactId
+          : mainMessagesArtifacts.activeArtifactId,
+      ),
+    [
+      modalArtifacts,
+      modalActiveArtifactId,
+      extraLibraryArtifact,
+      useSessionModalSource,
+      sessionArtifactsCtx,
+      mainMessagesArtifacts.activeArtifactId,
+    ],
+  )
+  const activeModalArtifact = useMemo(
+    () =>
+      modalArtifacts.find((item) => item.id === resolvedModalArtifactId) ??
+      null,
+    [modalArtifacts, resolvedModalArtifactId],
+  )
+  const handleSelectModalArtifact = useCallback(
+    (artifactId: string) => {
+      setModalActiveArtifactId(artifactId)
+      if (useSessionModalSource) {
+        sessionArtifactsCtx.selectArtifact(artifactId)
+      } else {
+        mainMessagesArtifacts.selectArtifact(artifactId)
+      }
+    },
+    [useSessionModalSource, sessionArtifactsCtx, mainMessagesArtifacts],
+  )
+  const topbarArtifactCount = useSessionModalSource
+    ? sessionArtifactsCtx.artifacts.length
+    : mainMessagesArtifacts.discoveredCount
+  const handleToggleMainArtifacts = useCallback(() => {
+    if (artifactModalOpen) {
+      handleCloseArtifactModal()
+      return
+    }
+    setModalActiveArtifactId(null)
+    setArtifactModalOpen(true)
+  }, [artifactModalOpen, handleCloseArtifactModal])
+
+  const artifactModalPayload = useMemo<ProjectArtifactModalPayload | null>(
+    () =>
+      artifactModalOpen && modalArtifacts.length > 0
+        ? {
+            projectKey,
+            scope:
+              useSessionModalSource &&
+              activeModalArtifact?.source.kind !== 'project-library'
+                ? sessionArtifactsCtx.scope
+                : mainMessagesArtifacts.contextValue.scope,
+            artifacts: modalArtifacts,
+            activeArtifactId: resolvedModalArtifactId,
+            onSendFeedback: useSessionModalSource
+              ? sessionArtifactsCtx.sendFeedbackToChat
+              : mainMessagesArtifacts.contextValue.sendFeedbackToChat,
+          }
+        : null,
+    [
+      artifactModalOpen,
+      modalArtifacts,
+      projectKey,
+      useSessionModalSource,
+      activeModalArtifact?.source.kind,
+      sessionArtifactsCtx,
+      mainMessagesArtifacts.contextValue.scope,
+      mainMessagesArtifacts.contextValue.sendFeedbackToChat,
+      resolvedModalArtifactId,
+    ],
+  )
+
+  const artifactModalNode = (
+    <ProjectArtifactModal
+      payload={artifactModalPayload}
+      onSelectArtifact={handleSelectModalArtifact}
+      onClose={handleCloseArtifactModal}
+    />
   )
 
   const handleSendChannelMessage = useCallback(
@@ -539,6 +493,9 @@ export function ProjectMainPane({
     paneMode: effectivePaneMode,
     onChangePaneMode: handleChangePaneMode,
     canInspectSession: Boolean(mainTerminal),
+    artifactCount: topbarArtifactCount,
+    artifactsOpen: artifactModalOpen,
+    onOpenArtifacts: handleToggleMainArtifacts,
     overviewOpen,
     waitingCount,
     previousMainCount,
@@ -567,49 +524,56 @@ export function ProjectMainPane({
         ? false
         : herdrSnapshot?.herdrAppAvailable
     return (
-      <div
-        className={styles.mainCol}
-        data-project-main-pane={projectKey}
-        data-project-main-mode="session"
-      >
-        <HerdrChatView
-          terminal={mainTerminal}
-          snapshot={herdrSnapshot}
-          herdrAppAvailable={canOpenInHerdr}
-          sidebarCollapsed={sidebarCollapsed}
-          isMac={isMac}
-          onToggleSidebar={onToggleSidebar}
-          initialViewMode={sessionInitialView}
-          disableDrawer
-          shortcutsDisabled={shortcutsDisabled}
-          bannerSlot={
-            remoteStrip || bannerError ? (
-              <div className="flex flex-col gap-2">
-                {remoteStrip}
-                {bannerError ? (
-                  <div
-                    className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-                    role="alert"
-                  >
-                    {bannerError}
-                  </div>
-                ) : null}
-              </div>
-            ) : undefined
-          }
-          topbarSlot={({ viewMode, setViewMode, isLive, isGuiChat }) => (
-            <ProjectMainTopbar
-              {...sharedTopbarProps}
-              canToggleViewMode={isLive && isGuiChat}
-              viewMode={viewMode}
-              onChangeViewMode={setViewMode}
-            />
-          )}
-          streamFooterSlot={({ inlineProposalIds, inlineP2PIds }) =>
-            renderLiveCards(inlineProposalIds, inlineP2PIds, true)
-          }
-        />
-      </div>
+      <>
+        <div
+          className={styles.mainCol}
+          data-project-main-pane={projectKey}
+          data-project-main-mode="session"
+        >
+          <HerdrChatView
+            terminal={mainTerminal}
+            snapshot={herdrSnapshot}
+            herdrAppAvailable={canOpenInHerdr}
+            sidebarCollapsed={sidebarCollapsed}
+            isMac={isMac}
+            onToggleSidebar={onToggleSidebar}
+            initialViewMode={sessionInitialView}
+            disableDrawer
+            onOpenArtifactExternal={handleOpenSessionArtifact}
+            onCloseArtifactExternal={handleCloseArtifactModal}
+            externalArtifactPanelOpen={artifactModalOpen}
+            onSessionArtifactsChange={setSessionArtifactsCtx}
+            shortcutsDisabled={shortcutsDisabled || artifactModalOpen}
+            bannerSlot={
+              remoteStrip || bannerError ? (
+                <div className="flex flex-col gap-2">
+                  {remoteStrip}
+                  {bannerError ? (
+                    <div
+                      className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
+                      role="alert"
+                    >
+                      {bannerError}
+                    </div>
+                  ) : null}
+                </div>
+              ) : undefined
+            }
+            topbarSlot={({ viewMode, setViewMode, isLive, isGuiChat }) => (
+              <ProjectMainTopbar
+                {...sharedTopbarProps}
+                canToggleViewMode={isLive && isGuiChat}
+                viewMode={viewMode}
+                onChangeViewMode={setViewMode}
+              />
+            )}
+            streamFooterSlot={({ inlineProposalIds, inlineP2PIds }) =>
+              renderLiveCards(inlineProposalIds, inlineP2PIds, true)
+            }
+          />
+        </div>
+        {artifactModalNode}
+      </>
     )
   }
 
@@ -628,129 +592,136 @@ export function ProjectMainPane({
   )
 
   return (
-    <main
-      ref={mainRef}
-      className={styles.mainCol}
-      data-project-main-pane={projectKey}
-      data-project-main-mode="messages"
-    >
-      <ProjectMainTopbar
-        {...sharedTopbarProps}
-        canToggleViewMode={false}
-        viewMode="chat"
-        onChangeViewMode={() => {}}
-      />
+    <>
+      <main
+        ref={mainRef}
+        className={styles.mainCol}
+        data-project-main-pane={projectKey}
+        data-project-main-mode="messages"
+      >
+        <ProjectMainTopbar
+          {...sharedTopbarProps}
+          canToggleViewMode={false}
+          viewMode="chat"
+          onChangeViewMode={() => {}}
+        />
 
-      {remoteStrip}
+        {remoteStrip}
 
-      {isFreshEmptyProject ? (
-        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
-          <div className="w-full max-w-[720px] mx-auto my-auto flex flex-col gap-5">
-            {bannerError || feed.error ? (
-              <div
-                className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-                role="alert"
-              >
-                {bannerError || feed.error}
-              </div>
-            ) : null}
-
-            <div className="flex flex-col gap-2">
-              <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-ink">
-                {project.name}
-              </h2>
-              <p className="m-0 text-[13.5px] text-muted leading-[1.55]">
-                {project.goal || t('projects.main.emptySubtitle')}
-              </p>
-              {project.repos.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  {project.repos.map((repo) => (
-                    <span
-                      key={repo.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-fill-quiet text-muted font-mono text-[11.5px]"
-                    >
-                      <Folder size={12} aria-hidden="true" />
-                      <span>{formatHerdrCwd(repo.path)}</span>
-                      {repo.machine ? (
-                        <span className="text-subtle">
-                          {t('projects.main.sshRepoTag', {
-                            machine: repo.machine,
-                          })}
-                        </span>
-                      ) : null}
-                    </span>
-                  ))}
+        {isFreshEmptyProject ? (
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
+            <div className="w-full max-w-[720px] mx-auto my-auto flex flex-col gap-5">
+              {bannerError || feed.error ? (
+                <div
+                  className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
+                  role="alert"
+                >
+                  {bannerError || feed.error}
                 </div>
               ) : null}
-            </div>
 
-            {liveCards}
+              <div className="flex flex-col gap-2">
+                <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-ink">
+                  {project.name}
+                </h2>
+                <p className="m-0 text-[13.5px] text-muted leading-[1.55]">
+                  {project.goal || t('projects.main.emptySubtitle')}
+                </p>
+                {project.repos.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {project.repos.map((repo) => (
+                      <span
+                        key={repo.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-fill-quiet text-muted font-mono text-[11.5px]"
+                      >
+                        <Folder size={12} aria-hidden="true" />
+                        <span>{formatHerdrCwd(repo.path)}</span>
+                        {repo.machine ? (
+                          <span className="text-subtle">
+                            {t('projects.main.sshRepoTag', {
+                              machine: repo.machine,
+                            })}
+                          </span>
+                        ) : null}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {liveCards}
+            </div>
           </div>
-        </div>
-      ) : (
-        <ProjectMessageStream
-          projectSlug={projectKey}
+        ) : (
+          <SessionArtifactsContext.Provider
+            value={mainMessagesArtifacts.contextValue}
+          >
+            <ProjectMessageStream
+              projectSlug={projectKey}
+              target="channel"
+              messages={feed.messages}
+              hasMore={feed.hasMore}
+              loading={feed.loading}
+              loadingEarlier={feed.loadingEarlier}
+              loaded={feed.loaded}
+              error={isRemoteOffline ? null : bannerError || feed.error}
+              legacySessionHint={
+                hasLegacyMain && mainTerminal
+                  ? t('projects.v3.messages.legacyMainHint')
+                  : null
+              }
+              onOpenSession={
+                mainTerminal ? () => handleChangePaneMode('session') : undefined
+              }
+              onLoadEarlier={handleLoadEarlier}
+              onSendFollowUp={
+                isRemoteOffline ? undefined : handleSendChannelMessage
+              }
+              footerSlot={liveCards}
+            />
+          </SessionArtifactsContext.Provider>
+        )}
+
+        {mainTerminal && mainTerminal.state === 'live' && !isRemoteOffline ? (
+          <ProjectMainApprovalSlot
+            projectSlug={projectKey}
+            terminal={mainTerminal}
+            queue={herdrSnapshot?.queues?.[mainTerminal.address]}
+            onOpenSessionTerminal={handleOpenSessionTerminal}
+            onFocusComposer={handleFocusMainComposer}
+          />
+        ) : null}
+
+        <ProjectMessageComposer
+          key={`channel:${projectKey}`}
+          draftKey={`${projectKey}:channel`}
           target="channel"
           messages={feed.messages}
-          hasMore={feed.hasMore}
-          loading={feed.loading}
-          loadingEarlier={feed.loadingEarlier}
-          loaded={feed.loaded}
-          error={isRemoteOffline ? null : bannerError || feed.error}
-          legacySessionHint={
-            hasLegacyMain && mainTerminal
-              ? t('projects.v3.messages.legacyMainHint')
-              : null
-          }
+          turnStatus={turnStatus}
+          herdrSnapshot={herdrSnapshot}
+          placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
+          sendAria={t('projects.v3.messages.sendAria')}
+          disabled={isRemoteOffline}
+          terminal={mainTerminal}
+          boundTranscript={mainTranscript}
+          fallbackEngine={coordEngine}
+          fallbackModel={project.engineDefaults.coordinator.model}
+          typeFocusContainerRef={mainRef}
+          inputDataAttr={`channel:${projectKey}`}
+          sendDataAttr={`channel:${projectKey}`}
+          onSend={handleSendChannelMessage}
+          onDraftChange={onMainDraftChange}
           onOpenSession={
             mainTerminal ? () => handleChangePaneMode('session') : undefined
           }
-          onLoadEarlier={handleLoadEarlier}
-          onSendFollowUp={
-            isRemoteOffline ? undefined : handleSendChannelMessage
+          onOpenTerminal={mainTerminal ? handleOpenSessionTerminal : undefined}
+          onOpenSettings={
+            onOpenSettings ? () => onOpenSettings(projectKey) : undefined
           }
-          footerSlot={liveCards}
+          hint={!mainTerminal ? t('projects.main.startHint') : undefined}
         />
-      )}
-
-      {mainTerminal && mainTerminal.state === 'live' && !isRemoteOffline ? (
-        <ProjectMainApprovalSlot
-          projectSlug={projectKey}
-          terminal={mainTerminal}
-          queue={herdrSnapshot?.queues?.[mainTerminal.address]}
-          onOpenSessionTerminal={handleOpenSessionTerminal}
-          onFocusComposer={handleFocusMainComposer}
-        />
-      ) : null}
-
-      <ProjectMessageComposer
-        key={`channel:${projectKey}`}
-        draftKey={`${projectKey}:channel`}
-        target="channel"
-        messages={feed.messages}
-        turnStatus={turnStatus}
-        herdrSnapshot={herdrSnapshot}
-        placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
-        sendAria={t('projects.v3.messages.sendAria')}
-        disabled={isRemoteOffline}
-        terminal={mainTerminal}
-        boundTranscript={mainTranscript}
-        fallbackEngine={coordEngine}
-        fallbackModel={project.engineDefaults.coordinator.model}
-        typeFocusContainerRef={mainRef}
-        inputDataAttr={`channel:${projectKey}`}
-        sendDataAttr={`channel:${projectKey}`}
-        onSend={handleSendChannelMessage}
-        onDraftChange={onMainDraftChange}
-        onOpenSession={
-          mainTerminal ? () => handleChangePaneMode('session') : undefined
-        }
-        onOpenTerminal={mainTerminal ? handleOpenSessionTerminal : undefined}
-        onOpenSettings={
-          onOpenSettings ? () => onOpenSettings(projectKey) : undefined
-        }
-        hint={!mainTerminal ? t('projects.main.startHint') : undefined}
-      />
-    </main>
+      </main>
+      {artifactModalNode}
+    </>
   )
 }

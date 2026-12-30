@@ -1,4 +1,7 @@
 {
+  "projects.artifacts.mainModalAria": "项目 Artifacts",
+  "projects.artifacts.splitResizerLabel": "调整 Artifacts 与 Thread 分栏宽度",
+  "projects.artifacts.threadSplitStageAria": "Thread Artifacts 预览",
   "projects.ask.conflictRefreshed": "审批提示已变更（409），已刷新至最新请求。",
   "projects.ask.heading": "需要审批",
   "projects.ask.lockVersion": "v{version}",
@@ -414,6 +417,8 @@
   "projects.threads.tasksAria": "Thread 任务清单",
   "projects.threads.tasksHeading": "任务",
   "projects.threads.todoPillTitle": "已完成 {done}/{total} 项任务",
+  "projects.topbar.artifacts": "Artifacts",
+  "projects.topbar.artifactsCountAria": "打开 Artifacts（{count}）",
   "projects.topbar.handoffHint": "保留记忆与线程",
   "projects.topbar.handoffMain": "交接主会话",
   "projects.topbar.messageAnotherProject": "向其他项目发信…",

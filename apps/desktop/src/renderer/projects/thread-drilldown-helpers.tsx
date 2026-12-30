@@ -4,7 +4,16 @@
  * while preserving all existing exports and tests.
  */
 
-import { CheckCircle2, Circle, CircleDashed } from 'lucide-react'
+import {
+  CheckCircle2,
+  Circle,
+  CircleDashed,
+  Maximize2,
+  Pin,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrTranscriptBinding,
@@ -16,7 +25,9 @@ import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 
 type DrilldownTranscriptView = {
@@ -168,5 +179,142 @@ export function NativeTodoList({ todo }: { todo: ProjectThreadTodoSummary }) {
         )
       })}
     </>
+  )
+}
+
+export function ThreadDrilldownHeader({
+  thread,
+  isDone,
+  canCleanupWorktree,
+  isRemoteOffline,
+  reopening,
+  sending,
+  onBack,
+  onPin,
+  onOpenCleanup,
+  onReopen,
+  onResolve,
+  onOpenFullscreen,
+  onCloseOverview,
+}: {
+  thread: ProjectThreadRef
+  isDone: boolean
+  canCleanupWorktree: boolean
+  isRemoteOffline: boolean
+  reopening: boolean
+  sending: boolean
+  onBack: () => void
+  onPin: () => void
+  onOpenCleanup: () => void
+  onReopen: () => void
+  onResolve: () => void
+  onOpenFullscreen: () => void
+  onCloseOverview: () => void
+}) {
+  const { t } = useI18n()
+  return (
+    <header className={styles.rightHead}>
+      <div className={styles.breadcrumb}>
+        <button
+          type="button"
+          className={styles.crumbBack}
+          data-thread-drilldown-back="true"
+          onClick={onBack}
+        >
+          {t('projects.overview.tabThreads')}
+        </button>
+        <span className={styles.crumbSep} aria-hidden="true">
+          ›
+        </span>
+        <span className={styles.crumbCurrent} title={thread.title}>
+          {thread.title}
+        </span>
+      </div>
+      <div className={styles.rightHeadActions}>
+        <button
+          type="button"
+          className={styles.iconBtn}
+          disabled={isRemoteOffline}
+          data-active={thread.pinned ? 'true' : undefined}
+          data-thread-pin-btn={thread.id}
+          aria-pressed={thread.pinned}
+          aria-label={
+            thread.pinned
+              ? t('projects.thread.unpin')
+              : t('projects.thread.pin')
+          }
+          title={
+            thread.pinned
+              ? t('projects.thread.unpin')
+              : t('projects.thread.pin')
+          }
+          onClick={onPin}
+        >
+          <Pin size={14} aria-hidden="true" />
+        </button>
+        {isDone ? (
+          <>
+            {canCleanupWorktree ? (
+              <button
+                type="button"
+                className={styles.iconBtn}
+                aria-label={t('projects.thread.cleanupWorktree')}
+                title={t('projects.thread.cleanupWorktree')}
+                data-thread-cleanup-worktree-btn={thread.id}
+                onClick={onOpenCleanup}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={styles.iconBtn}
+              disabled={isRemoteOffline || reopening || sending}
+              aria-label={t('projects.thread.reopen')}
+              title={t('projects.thread.reopen')}
+              data-thread-reopen-btn={thread.id}
+              onClick={onReopen}
+            >
+              {reopening ? (
+                <StatusMark state="loading" size={14} />
+              ) : (
+                <RotateCcw size={14} aria-hidden="true" />
+              )}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className={styles.iconBtn}
+            disabled={isRemoteOffline}
+            aria-label={t('projects.thread.resolve')}
+            title={t('projects.thread.resolve')}
+            data-thread-resolve-btn={thread.id}
+            onClick={onResolve}
+          >
+            <CheckCircle2 size={14} aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className={styles.iconBtn}
+          aria-label={t('projects.thread.openFullscreenAria')}
+          title={t('projects.thread.openFullscreenAria')}
+          data-thread-fullscreen-btn={thread.id}
+          onClick={onOpenFullscreen}
+        >
+          <Maximize2 size={14} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={styles.iconBtn}
+          aria-label={t('projects.overview.closeAria')}
+          title={t('projects.overview.closeAria')}
+          onClick={onCloseOverview}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+    </header>
   )
 }

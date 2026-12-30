@@ -8,10 +8,13 @@ import {
   type RefObject,
   type SetStateAction,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
 } from 'react'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import {
+  type HerdrTerminal,
   type HerdrTranscriptBinding,
   terminalMachineOf,
 } from '../../shared/herdr.ts'
@@ -24,7 +27,11 @@ import {
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { HerdrDrawerController } from '../herdr/herdr-drawer-controller.ts'
-import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
+import type { HerdrDrawerTab } from '../herdr/view-helpers.ts'
+import type {
+  ArtifactFeedbackOutcome,
+  SessionArtifactsContextValue,
+} from './artifact-context.tsx'
 import {
   prependActiveOpenArtifactContext,
   readActiveOpenArtifactContextPrefix,
@@ -97,9 +104,46 @@ export function prependHerdrOpenArtifactContext(
   })
 }
 
+/**
+ * Resolves drawer & `<main>` visibility for `HerdrChatView` when internal drawers are disabled
+ * (`disableDrawer`) or artifacts are delegated to an external Project modal/split stage.
+ */
+export function resolveHerdrArtifactDrawerVisibility(opts: {
+  disableDrawer?: boolean
+  hasExternalArtifactHandler: boolean
+  externalArtifactPanelOpen?: boolean
+  effectiveDrawer: HerdrDrawerTab | null
+  isMaximized: boolean
+}): {
+  topbarEffectiveDrawer: HerdrDrawerTab | null
+  suppressInternalDrawer: boolean
+  hideMainStage: boolean
+  shouldCloseStaleArtifactsDrawer: boolean
+} {
+  const shouldCloseStaleArtifactsDrawer =
+    opts.hasExternalArtifactHandler && opts.effectiveDrawer === 'artifacts'
+  const topbarEffectiveDrawer: HerdrDrawerTab | null =
+    opts.hasExternalArtifactHandler
+      ? opts.externalArtifactPanelOpen
+        ? 'artifacts'
+        : opts.effectiveDrawer === 'artifacts'
+          ? null
+          : opts.effectiveDrawer
+      : opts.effectiveDrawer
+  const suppressInternalDrawer = Boolean(
+    opts.disableDrawer || shouldCloseStaleArtifactsDrawer,
+  )
+  const hideMainStage = !suppressInternalDrawer && opts.isMaximized
+  return {
+    topbarEffectiveDrawer,
+    suppressInternalDrawer,
+    hideMainStage,
+    shouldCloseStaleArtifactsDrawer,
+  }
+}
+
 export function useHerdrSessionArtifacts({
-  address,
-  machine,
+  terminal,
   cwd,
   title,
   running,
@@ -112,9 +156,13 @@ export function useHerdrSessionArtifacts({
   activeAddressRef,
   handleSend,
   setComposerFocusSignal,
+  onOpenArtifactExternal,
+  onCloseArtifactExternal,
+  externalArtifactPanelOpen,
+  onSessionArtifactsChange,
+  disableDrawer = false,
 }: {
-  address: string
-  machine?: string | null
+  terminal: Pick<HerdrTerminal, 'address' | 'machine'>
   cwd: string
   title?: string
   running?: boolean
@@ -125,7 +173,12 @@ export function useHerdrSessionArtifacts({
   isGuiChat: boolean
   drawerCtrl: Pick<
     HerdrDrawerController,
-    'effectiveDrawer' | 'openDrawer' | 'closeDrawer' | 'setViewMode'
+    | 'effectiveDrawer'
+    | 'isMaximized'
+    | 'openDrawer'
+    | 'closeDrawer'
+    | 'toggleDrawer'
+    | 'setViewMode'
   >
   activeAddressRef: RefObject<string>
   handleSend: (
@@ -134,15 +187,44 @@ export function useHerdrSessionArtifacts({
     isCurrent: () => boolean,
   ) => Promise<boolean>
   setComposerFocusSignal: Dispatch<SetStateAction<number>>
-}): SessionArtifactsState {
+  onOpenArtifactExternal?: (artifactId: string) => void
+  onCloseArtifactExternal?: () => void
+  externalArtifactPanelOpen?: boolean
+  onSessionArtifactsChange?: (ctx: SessionArtifactsContextValue | null) => void
+  disableDrawer?: boolean
+}): SessionArtifactsState & {
+  topbarEffectiveDrawer: HerdrDrawerTab | null
+  handleToggleTopbarDrawer: (tab: HerdrDrawerTab) => void
+  suppressInternalDrawer: boolean
+  hideMainStage: boolean
+} {
+  const { address, machine } = terminal
   const workspaceTarget = useMemo(
     () => ({ kind: 'herdr' as const, address }),
     [address],
   )
+  const onOpenArtifactExternalRef = useRef(onOpenArtifactExternal)
+  onOpenArtifactExternalRef.current = onOpenArtifactExternal
+  const onCloseArtifactExternalRef = useRef(onCloseArtifactExternal)
+  onCloseArtifactExternalRef.current = onCloseArtifactExternal
+
   const openArtifactsDrawer = useCallback(
-    () => drawerCtrl.openDrawer('artifacts'),
+    (artifactId?: string) => {
+      if (onOpenArtifactExternalRef.current) {
+        onOpenArtifactExternalRef.current(artifactId ?? '')
+        return
+      }
+      drawerCtrl.openDrawer('artifacts')
+    },
     [drawerCtrl.openDrawer],
   )
+  const closeArtifactsDrawer = useCallback(() => {
+    if (onCloseArtifactExternalRef.current) {
+      onCloseArtifactExternalRef.current()
+      return
+    }
+    drawerCtrl.closeDrawer()
+  }, [drawerCtrl.closeDrawer])
 
   const handleFeedback = useCallback(
     async (
@@ -193,7 +275,7 @@ export function useHerdrSessionArtifacts({
     [bindingHarness, bindingSessionId],
   )
 
-  return useSessionArtifacts({
+  const state = useSessionArtifacts({
     scope: `herdr:${address}`,
     messages,
     workspaceTarget,
@@ -206,9 +288,72 @@ export function useHerdrSessionArtifacts({
     openArtifactsTitle: title,
     openArtifactsRunning: running,
     attachOpenArtifacts: isLive,
-    panelOpen: drawerCtrl.effectiveDrawer === 'artifacts',
+    panelOpen: onOpenArtifactExternal
+      ? Boolean(externalArtifactPanelOpen)
+      : drawerCtrl.effectiveDrawer === 'artifacts',
     onOpenPanel: openArtifactsDrawer,
-    onClosePanel: drawerCtrl.closeDrawer,
+    onClosePanel: closeArtifactsDrawer,
     onSendFeedback: handleFeedback,
   })
+
+  const onSessionArtifactsChangeRef = useRef(onSessionArtifactsChange)
+  onSessionArtifactsChangeRef.current = onSessionArtifactsChange
+  useEffect(() => {
+    onSessionArtifactsChangeRef.current?.(state.contextValue)
+  }, [state.contextValue])
+  useEffect(
+    () => () => {
+      onSessionArtifactsChangeRef.current?.(null)
+    },
+    [],
+  )
+
+  const handleToggleTopbarDrawer = useCallback(
+    (tab: HerdrDrawerTab) => {
+      if (tab === 'artifacts' && onOpenArtifactExternalRef.current) {
+        if (externalArtifactPanelOpen && onCloseArtifactExternalRef.current) {
+          onCloseArtifactExternalRef.current()
+        } else {
+          onOpenArtifactExternalRef.current(
+            state.activeArtifactId ?? state.artifacts.at(-1)?.id ?? '',
+          )
+        }
+        return
+      }
+      drawerCtrl.toggleDrawer(tab)
+    },
+    [
+      externalArtifactPanelOpen,
+      state.activeArtifactId,
+      state.artifacts,
+      drawerCtrl.toggleDrawer,
+    ],
+  )
+
+  const {
+    topbarEffectiveDrawer,
+    suppressInternalDrawer,
+    hideMainStage,
+    shouldCloseStaleArtifactsDrawer,
+  } = resolveHerdrArtifactDrawerVisibility({
+    disableDrawer,
+    hasExternalArtifactHandler: Boolean(onOpenArtifactExternal),
+    externalArtifactPanelOpen,
+    effectiveDrawer: drawerCtrl.effectiveDrawer,
+    isMaximized: drawerCtrl.isMaximized,
+  })
+
+  useEffect(() => {
+    if (shouldCloseStaleArtifactsDrawer) {
+      drawerCtrl.closeDrawer()
+    }
+  }, [shouldCloseStaleArtifactsDrawer, drawerCtrl.closeDrawer])
+
+  return {
+    ...state,
+    topbarEffectiveDrawer,
+    handleToggleTopbarDrawer,
+    suppressInternalDrawer,
+    hideMainStage,
+  }
 }

@@ -34,6 +34,7 @@ import type {
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
+import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import {
   ResizableRightDrawer,
   useResizableRightDrawer,
@@ -43,6 +44,7 @@ import { getLocaleState, useI18n } from '../i18n.tsx'
 import { velaFadeSlide, velaMotion } from '../ui/motion.ts'
 import type { OverviewDecisionProps } from './overview-pending-decisions.tsx'
 import { OverviewThreadsTab } from './overview-threads.tsx'
+import type { ProjectConversationViewMode } from './project-message-controls.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
 import { projectRecordKey } from './projects-store.ts'
@@ -169,6 +171,7 @@ export function OverviewCard({
   onBackToThreads,
   onOpenNewThread,
   onOpenFullscreen,
+  onOpenThreadArtifact,
   onClose,
   onStartProposalItem,
   onDismissProposalItem,
@@ -195,6 +198,14 @@ export function OverviewCard({
   onBackToThreads: () => void
   onOpenNewThread: () => void
   onOpenFullscreen: (threadId: string) => void
+  onOpenThreadArtifact?: (
+    threadId: string,
+    opts: {
+      artifactId: string
+      viewMode: ProjectConversationViewMode
+      item?: SessionArtifactItem
+    },
+  ) => void
   onClose: () => void
 }) {
   const { t } = useI18n()
@@ -362,6 +373,11 @@ export function OverviewCard({
                     onBack={onBackToThreads}
                     onCloseOverview={onClose}
                     onOpenFullscreen={() => onOpenFullscreen(activeThread.id)}
+                    onOpenArtifact={
+                      onOpenThreadArtifact
+                        ? (opts) => onOpenThreadArtifact(activeThread.id, opts)
+                        : undefined
+                    }
                   />
                 ) : (
                   <>

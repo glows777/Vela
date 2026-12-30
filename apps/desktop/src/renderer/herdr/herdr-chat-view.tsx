@@ -92,7 +92,6 @@ export function HerdrChatView({
   topbarExtraRight,
   streamFooterSlot,
   composerTopSlot,
-  disableDrawer = false,
   foldLeadingForwardedPrompt = 'auto',
   shortcutsDisabled = false,
   allowShortcutsInDialog = false,
@@ -108,6 +107,7 @@ export function HerdrChatView({
   startupLaunch = null,
   onStartupComplete,
   onRemoved,
+  ...artifactDelegation
 }: HerdrChatViewProps) {
   const { t } = useI18n()
   const chatSnap = useHerdrChatSnapshot(
@@ -469,8 +469,7 @@ export function HerdrChatView({
   )
 
   const sessionArtifacts = useHerdrSessionArtifacts({
-    address: terminal.address,
-    machine: terminal.machine,
+    terminal,
     cwd,
     title,
     running: approval.isWorking,
@@ -483,6 +482,7 @@ export function HerdrChatView({
     activeAddressRef,
     handleSend,
     setComposerFocusSignal,
+    ...artifactDelegation,
   })
   const intelligentUi = useHerdrIntelligentUi({
     address: terminal.address,
@@ -516,7 +516,7 @@ export function HerdrChatView({
         className={cn(
           styles.main,
           'vela-session-wrap',
-          drawerCtrl.isMaximized && 'hidden',
+          sessionArtifacts.hideMainStage && 'hidden',
         )}
         data-has-topbar="true"
         data-session-view={isGuiChat ? 'true' : undefined}
@@ -540,7 +540,7 @@ export function HerdrChatView({
             cwd={cwd}
             isGuiChat={isGuiChat}
             viewMode={drawerCtrl.effectiveViewMode}
-            effectiveDrawer={drawerCtrl.effectiveDrawer}
+            effectiveDrawer={sessionArtifacts.topbarEffectiveDrawer}
             artifactCount={sessionArtifacts.count}
             changedCount={inspectorStatus.changedCount}
             ongoing={snapshot?.ongoing?.[terminal.address]}
@@ -552,7 +552,7 @@ export function HerdrChatView({
             onToggleSidebar={onToggleSidebar}
             onChangeViewMode={drawerCtrl.setViewMode}
             onToggleViewMode={drawerCtrl.toggleViewMode}
-            onToggleDrawer={drawerCtrl.toggleDrawer}
+            onToggleDrawer={sessionArtifacts.handleToggleTopbarDrawer}
             onOpenInHerdr={actions.handleOpenInHerdr}
             openFolderTerminalLabel={actions.openFolderTerminalLabel}
             onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}
@@ -712,7 +712,7 @@ export function HerdrChatView({
           ) : null}
         </div>
       </main>
-      {!disableDrawer ? (
+      {!sessionArtifacts.suppressInternalDrawer ? (
         <HerdrChatDrawer
           key={terminal.address}
           controller={drawerCtrl}

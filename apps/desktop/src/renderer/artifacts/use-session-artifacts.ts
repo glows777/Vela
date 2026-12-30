@@ -49,7 +49,7 @@ export type UseSessionArtifactsOptions = {
    */
   attachOpenArtifacts?: boolean
   panelOpen: boolean
-  onOpenPanel: () => void
+  onOpenPanel: (artifactId?: string) => void
   onClosePanel: () => void
   onSendFeedback: (
     text: string,
@@ -70,6 +70,103 @@ export type SessionArtifactsState = {
   activeArtifactId: string | null
   selectArtifact: (artifactId: string) => void
   contextValue: SessionArtifactsContextValue
+}
+
+export function useBuildSessionArtifactsContext({
+  scope,
+  artifacts,
+  activeArtifactId,
+  workspaceTarget,
+  workspaceCwd,
+  isLocalWorkspace,
+  panelOpen,
+  openArtifact,
+  onClosePanel,
+  onSendFeedback,
+  includeNonInlineMermaidCards = false,
+}: {
+  scope: string
+  artifacts: readonly SessionArtifactItem[]
+  activeArtifactId: string | null
+  workspaceTarget?: WorkspaceInspectorTarget
+  workspaceCwd?: string
+  isLocalWorkspace?: boolean
+  panelOpen: boolean
+  openArtifact: (artifactId: string) => void
+  onClosePanel: () => void
+  onSendFeedback: (
+    text: string,
+    mode?: 'send' | 'draft',
+  ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
+  includeNonInlineMermaidCards?: boolean
+}): {
+  selectArtifact: (artifactId: string) => void
+  contextValue: SessionArtifactsContextValue
+} {
+  const selectArtifact = useCallback(
+    (artifactId: string) => {
+      setSelectedArtifactForScope(scope, artifactId)
+    },
+    [scope],
+  )
+
+  const findInlineArtifact = useCallback(
+    (opts: { messageId?: string; language: string; source: string }) =>
+      matchInlineCodeArtifact(artifacts, opts),
+    [artifacts],
+  )
+
+  const workspaceArtifactsForMessage = useCallback(
+    (messageId: string, mergedMessageIds?: readonly string[]) => {
+      const idSet = mergedMessageIds?.length
+        ? new Set([messageId, ...mergedMessageIds])
+        : null
+      return artifacts.filter(
+        (item) =>
+          !item.inlineBlockCard &&
+          (includeNonInlineMermaidCards
+            ? !(item.source.kind === 'inline' && item.kind === 'mermaid')
+            : item.kind !== 'mermaid') &&
+          (idSet ? idSet.has(item.messageId) : item.messageId === messageId),
+      )
+    },
+    [artifacts, includeNonInlineMermaidCards],
+  )
+
+  const contextValue = useMemo<SessionArtifactsContextValue>(
+    () => ({
+      scope,
+      workspaceTarget,
+      workspaceCwd,
+      isLocalWorkspace,
+      artifacts,
+      activeArtifactId,
+      panelOpen,
+      findInlineArtifact,
+      workspaceArtifactsForMessage,
+      openArtifact,
+      selectArtifact,
+      closeArtifacts: onClosePanel,
+      sendFeedbackToChat: onSendFeedback,
+    }),
+    [
+      scope,
+      workspaceTarget,
+      workspaceCwd,
+      isLocalWorkspace,
+      artifacts,
+      activeArtifactId,
+      panelOpen,
+      findInlineArtifact,
+      workspaceArtifactsForMessage,
+      openArtifact,
+      selectArtifact,
+      onClosePanel,
+      onSendFeedback,
+    ],
+  )
+
+  return { selectArtifact, contextValue }
 }
 
 export function useSessionArtifacts({
@@ -93,7 +190,7 @@ export function useSessionArtifacts({
   const openArtifact = useCallback(
     (artifactId: string) => {
       setSelectedArtifactForScope(scope, artifactId)
-      onOpenPanel()
+      onOpenPanel(artifactId)
     },
     [scope, onOpenPanel],
   )
@@ -121,8 +218,11 @@ export function useSessionArtifacts({
     workspaceCwd,
     title: openArtifactsTitle,
     running: openArtifactsRunning,
-    attachLifecycle: ownsScopeLifecycle && attachOpenArtifacts,
-    onHostOpen: handleHostOpen,
+    attachLifecycle: Boolean(openArtifactsSessionKey && attachOpenArtifacts),
+    onHostOpen:
+      openArtifactsSessionKey && attachOpenArtifacts
+        ? handleHostOpen
+        : undefined,
   })
   openArtifactsRef.current = openArtifacts
 
@@ -169,66 +269,18 @@ export function useSessionArtifacts({
     }
   }, [scope, ownsScopeLifecycle])
 
-  const selectArtifact = useCallback(
-    (artifactId: string) => {
-      setSelectedArtifactForScope(scope, artifactId)
-    },
-    [scope],
-  )
-
-  const findInlineArtifact = useCallback(
-    (opts: { messageId?: string; language: string; source: string }) =>
-      matchInlineCodeArtifact(artifacts, opts),
-    [artifacts],
-  )
-
-  const workspaceArtifactsForMessage = useCallback(
-    (messageId: string, mergedMessageIds?: readonly string[]) => {
-      const idSet = mergedMessageIds?.length
-        ? new Set([messageId, ...mergedMessageIds])
-        : null
-      return artifacts.filter(
-        (item) =>
-          !item.inlineBlockCard &&
-          item.kind !== 'mermaid' &&
-          (idSet ? idSet.has(item.messageId) : item.messageId === messageId),
-      )
-    },
-    [artifacts],
-  )
-
-  const contextValue = useMemo<SessionArtifactsContextValue>(
-    () => ({
-      scope,
-      workspaceTarget,
-      workspaceCwd,
-      isLocalWorkspace,
-      artifacts,
-      activeArtifactId,
-      panelOpen,
-      findInlineArtifact,
-      workspaceArtifactsForMessage,
-      openArtifact,
-      selectArtifact,
-      closeArtifacts: onClosePanel,
-      sendFeedbackToChat: onSendFeedback,
-    }),
-    [
-      scope,
-      workspaceTarget,
-      workspaceCwd,
-      isLocalWorkspace,
-      artifacts,
-      activeArtifactId,
-      panelOpen,
-      findInlineArtifact,
-      workspaceArtifactsForMessage,
-      openArtifact,
-      selectArtifact,
-      onClosePanel,
-      onSendFeedback,
-    ],
-  )
+  const { selectArtifact, contextValue } = useBuildSessionArtifactsContext({
+    scope,
+    artifacts,
+    activeArtifactId,
+    workspaceTarget,
+    workspaceCwd,
+    isLocalWorkspace,
+    panelOpen,
+    openArtifact,
+    onClosePanel,
+    onSendFeedback,
+  })
 
   return {
     artifacts,

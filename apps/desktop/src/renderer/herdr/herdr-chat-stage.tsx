@@ -24,6 +24,7 @@ import type {
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
+import type { SessionArtifactsContextValue } from '../artifacts/artifact-context.tsx'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import {
@@ -88,6 +89,10 @@ export type HerdrChatViewProps = {
   streamFooterSlot?: ReactNode | ((ctx: InlineCardIdSets) => ReactNode)
   composerTopSlot?: ReactNode
   disableDrawer?: boolean
+  onOpenArtifactExternal?: (artifactId: string) => void
+  onCloseArtifactExternal?: () => void
+  externalArtifactPanelOpen?: boolean
+  onSessionArtifactsChange?: (ctx: SessionArtifactsContextValue | null) => void
   foldLeadingForwardedPrompt?: boolean | 'auto'
   shortcutsDisabled?: boolean
   allowShortcutsInDialog?: boolean

@@ -11,15 +11,7 @@
  * - `Session` mode: existing `HerdrTranscriptBody` + `Steer` composer.
  */
 
-import {
-  CheckCircle2,
-  CornerDownLeft,
-  Maximize2,
-  Pin,
-  RotateCcw,
-  Trash2,
-  X,
-} from 'lucide-react'
+import { CornerDownLeft, Maximize2, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
@@ -32,6 +24,8 @@ import type {
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { classifyLeadingThreadForwardedMessage } from '../../shared/projects-forwarded.ts'
+import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
+import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import {
@@ -39,8 +33,15 @@ import {
   useHerdrTranscript,
 } from '../herdr/herdr-transcript.tsx'
 import { useI18n } from '../i18n.tsx'
+import { IntelligentUiContext } from '../intelligent-ui/index.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
+import {
+  createProjectMessageFeedbackSender,
+  useProjectMessageArtifacts,
+  useThreadDrilldownIntelligentUi,
+  useThreadDrilldownSessionArtifacts,
+} from './project-artifacts-hook.ts'
 import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
 import {
   type ProjectConversationViewMode,
@@ -67,6 +68,7 @@ import { ThreadAskCard } from './thread-ask-card.tsx'
 import {
   buildDrilldownTranscriptView,
   NativeTodoList,
+  ThreadDrilldownHeader,
 } from './thread-drilldown-helpers.tsx'
 import {
   buildFallbackThreadTerminal,
@@ -90,6 +92,7 @@ export function ThreadDrilldown({
   onBack,
   onCloseOverview,
   onOpenFullscreen,
+  onOpenArtifact,
 }: {
   projectSlug: string
   isRemoteProject?: boolean
@@ -104,6 +107,11 @@ export function ThreadDrilldown({
   onBack: () => void
   onCloseOverview: () => void
   onOpenFullscreen: () => void
+  onOpenArtifact?: (opts: {
+    artifactId: string
+    viewMode: ProjectConversationViewMode
+    item?: SessionArtifactItem
+  }) => void
 }) {
   const { t } = useI18n()
   const parsedProject = splitProjectKey(projectSlug)
@@ -277,6 +285,75 @@ export function ThreadDrilldown({
       buildDrilldownTranscriptView(thread, liveTranscript.state, readMessages),
     [thread, liveTranscript.state, readMessages],
   )
+
+  const handleAfterSteer = useCallback(() => {
+    if (isLiveTerminal) void liveTranscript.refresh()
+    else setReadSeq((n) => n + 1)
+  }, [isLiveTerminal, liveTranscript])
+
+  const sendThreadFeedback = useMemo(
+    () =>
+      createProjectMessageFeedbackSender({
+        projectKey: projectSlug,
+        target: thread.id,
+        disabled: isRemoteOffline || reopening,
+      }),
+    [projectSlug, thread.id, isRemoteOffline, reopening],
+  )
+  const noopClosePanel = useCallback(() => {}, [])
+  const messagesArtifactsRef = useRef<readonly SessionArtifactItem[]>([])
+  const handleOpenMessagesArtifact = useCallback(
+    (artifactId: string) => {
+      const targetId =
+        artifactId || messagesArtifactsRef.current.at(-1)?.id || ''
+      const item = targetId
+        ? messagesArtifactsRef.current.find((a) => a.id === targetId)
+        : undefined
+      onOpenArtifact?.({ artifactId: targetId, viewMode: 'messages', item })
+    },
+    [onOpenArtifact],
+  )
+  const messagesArtifacts = useProjectMessageArtifacts({
+    scope: `project-thread-drilldown:${projectSlug}:${thread.id}`,
+    projectKey: projectSlug,
+    isRemote,
+    messages: threadMessages.feed.messages,
+    terminal,
+    transcript: liveTranscript.state,
+    workspaceCwd: effectiveTerminal.cwd,
+    title: thread.title,
+    attachOpenArtifacts: !fullscreenOpen && viewMode === 'messages',
+    ownsScopeLifecycle: false,
+    panelOpen: false,
+    onOpenArtifact: handleOpenMessagesArtifact,
+    onClosePanel: noopClosePanel,
+    onSendFeedback: sendThreadFeedback,
+  })
+  messagesArtifactsRef.current = messagesArtifacts.artifacts
+  const handleOpenSessionArtifact = useCallback(
+    (artifactId: string, item?: SessionArtifactItem) => {
+      onOpenArtifact?.({ artifactId, viewMode: 'session', item })
+    },
+    [onOpenArtifact],
+  )
+  const sessionArtifacts = useThreadDrilldownSessionArtifacts({
+    projectSlug,
+    threadId: thread.id,
+    threadTitle: thread.title,
+    isRemote,
+    terminal,
+    effectiveTerminal,
+    transcriptState: drilldownView.transcriptState,
+    attachOpenArtifacts: !fullscreenOpen && viewMode === 'session',
+    onOpenArtifact: handleOpenSessionArtifact,
+    onSendFeedback: sendThreadFeedback,
+  })
+  const sessionIui = useThreadDrilldownIntelligentUi({
+    projectSlug,
+    threadId: thread.id,
+    disabled: isRemoteOffline || reopening,
+    onAfterSteer: handleAfterSteer,
+  })
 
   const pendingOptimisticMessages = useMemo<Message[]>(() => {
     if (optimisticSteers.length === 0) return []
@@ -514,109 +591,21 @@ export function ThreadDrilldown({
       data-project-thread-drilldown={thread.id}
       data-thread-drilldown-mode={viewMode}
     >
-      <header className={styles.rightHead}>
-        <div className={styles.breadcrumb}>
-          <button
-            type="button"
-            className={styles.crumbBack}
-            data-thread-drilldown-back="true"
-            onClick={onBack}
-          >
-            {t('projects.overview.tabThreads')}
-          </button>
-          <span className={styles.crumbSep} aria-hidden="true">
-            ›
-          </span>
-          <span className={styles.crumbCurrent} title={thread.title}>
-            {thread.title}
-          </span>
-        </div>
-        <div className={styles.rightHeadActions}>
-          <button
-            type="button"
-            className={styles.iconBtn}
-            disabled={isRemoteOffline}
-            data-active={thread.pinned ? 'true' : undefined}
-            data-thread-pin-btn={thread.id}
-            aria-pressed={thread.pinned}
-            aria-label={
-              thread.pinned
-                ? t('projects.thread.unpin')
-                : t('projects.thread.pin')
-            }
-            title={
-              thread.pinned
-                ? t('projects.thread.unpin')
-                : t('projects.thread.pin')
-            }
-            onClick={() => void handlePin()}
-          >
-            <Pin size={14} aria-hidden="true" />
-          </button>
-          {isDone ? (
-            <>
-              {canCleanupWorktree ? (
-                <button
-                  type="button"
-                  className={styles.iconBtn}
-                  aria-label={t('projects.thread.cleanupWorktree')}
-                  title={t('projects.thread.cleanupWorktree')}
-                  data-thread-cleanup-worktree-btn={thread.id}
-                  onClick={() => setCleanupDialogOpen(true)}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className={styles.iconBtn}
-                disabled={isRemoteOffline || reopening || sending}
-                aria-label={t('projects.thread.reopen')}
-                title={t('projects.thread.reopen')}
-                data-thread-reopen-btn={thread.id}
-                onClick={() => void handleReopen()}
-              >
-                {reopening ? (
-                  <StatusMark state="loading" size={14} />
-                ) : (
-                  <RotateCcw size={14} aria-hidden="true" />
-                )}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className={styles.iconBtn}
-              disabled={isRemoteOffline}
-              aria-label={t('projects.thread.resolve')}
-              title={t('projects.thread.resolve')}
-              data-thread-resolve-btn={thread.id}
-              onClick={() => void handleResolve()}
-            >
-              <CheckCircle2 size={14} aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            className={styles.iconBtn}
-            aria-label={t('projects.thread.openFullscreenAria')}
-            title={t('projects.thread.openFullscreenAria')}
-            data-thread-fullscreen-btn={thread.id}
-            onClick={onOpenFullscreen}
-          >
-            <Maximize2 size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className={styles.iconBtn}
-            aria-label={t('projects.overview.closeAria')}
-            title={t('projects.overview.closeAria')}
-            onClick={onCloseOverview}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+      <ThreadDrilldownHeader
+        thread={thread}
+        isDone={isDone}
+        canCleanupWorktree={canCleanupWorktree}
+        isRemoteOffline={isRemoteOffline}
+        reopening={reopening}
+        sending={sending}
+        onBack={onBack}
+        onPin={() => void handlePin()}
+        onOpenCleanup={() => setCleanupDialogOpen(true)}
+        onReopen={() => void handleReopen()}
+        onResolve={() => void handleResolve()}
+        onOpenFullscreen={onOpenFullscreen}
+        onCloseOverview={onCloseOverview}
+      />
 
       <div className={styles.drilldownModeBar}>
         <ProjectMessageModeSwitch
@@ -636,65 +625,77 @@ export function ThreadDrilldown({
           className="flex flex-1 flex-col min-h-0 bg-paper"
           data-thread-drilldown-stream="true"
         >
-          <ProjectMessageStream
-            projectSlug={projectSlug}
-            target={thread.id}
-            messages={threadMessages.feed.messages}
-            hasMore={threadMessages.feed.hasMore}
-            loading={threadMessages.feed.loading}
-            loadingEarlier={threadMessages.feed.loadingEarlier}
-            loaded={threadMessages.feed.loaded}
-            error={threadMessages.feed.error}
-            compact
-            quotedRoot={threadMessages.quotedRoot}
-            leadSlot={
-              todoSummary && todoSummary.total > 0 ? (
-                <div
-                  className={styles.inlineTasksCard}
-                  data-thread-native-todo={thread.id}
-                >
-                  <NativeTodoList todo={todoSummary} />
-                </div>
-              ) : undefined
-            }
-            legacySessionHint={
-              threadMessages.feed.loaded &&
-              threadMessages.feed.messages.length === 0
-                ? t('projects.v3.messages.legacyThreadHint')
-                : null
-            }
-            onOpenSession={() => setViewMode('session')}
-            onLoadEarlier={threadMessages.loadEarlier}
-            onSendFollowUp={
-              isRemoteOffline ? undefined : handleSendThreadMessage
-            }
-          />
+          <SessionArtifactsContext.Provider
+            value={messagesArtifacts.contextValue}
+          >
+            <ProjectMessageStream
+              projectSlug={projectSlug}
+              target={thread.id}
+              messages={threadMessages.feed.messages}
+              hasMore={threadMessages.feed.hasMore}
+              loading={threadMessages.feed.loading}
+              loadingEarlier={threadMessages.feed.loadingEarlier}
+              loaded={threadMessages.feed.loaded}
+              error={threadMessages.feed.error}
+              compact
+              quotedRoot={threadMessages.quotedRoot}
+              leadSlot={
+                todoSummary && todoSummary.total > 0 ? (
+                  <div
+                    className={styles.inlineTasksCard}
+                    data-thread-native-todo={thread.id}
+                  >
+                    <NativeTodoList todo={todoSummary} />
+                  </div>
+                ) : undefined
+              }
+              legacySessionHint={
+                threadMessages.feed.loaded &&
+                threadMessages.feed.messages.length === 0
+                  ? t('projects.v3.messages.legacyThreadHint')
+                  : null
+              }
+              onOpenSession={() => setViewMode('session')}
+              onLoadEarlier={threadMessages.loadEarlier}
+              onSendFollowUp={
+                isRemoteOffline ? undefined : handleSendThreadMessage
+              }
+            />
+          </SessionArtifactsContext.Provider>
         </div>
       ) : (
         <div
           className="flex flex-1 flex-col min-h-0 [--vela-fade-bg:var(--vela-paper)]"
           data-thread-drilldown-stream="true"
         >
-          <HerdrTranscriptBody
-            terminal={effectiveTerminal}
-            title={thread.title}
-            state={drilldownView.transcriptState}
-            place={`project-thread:${projectSlug}:${thread.id}`}
-            compact
-            foldLeadingForwardedPrompt={false}
-            leadSlots={sessionLeadSlots}
-            emptyContent={emptySessionContent}
-            livePreview={isLiveTerminal ? liveTranscript.livePreview : null}
-            loading={hydrating}
-            revalidating={isLiveTerminal && liveTranscript.revalidating}
-            silentSyncSeq={isLiveTerminal ? liveTranscript.silentSyncSeq : 0}
-            optimisticMessages={pendingOptimisticMessages}
-            loadingEarlier={isLiveTerminal && liveTranscript.loadingEarlier}
-            loadEarlierError={
-              isLiveTerminal ? liveTranscript.loadEarlierError : null
-            }
-            onLoadEarlier={handleLoadEarlierTranscript}
-          />
+          <IntelligentUiContext.Provider value={sessionIui}>
+            <SessionArtifactsContext.Provider
+              value={sessionArtifacts.contextValue}
+            >
+              <HerdrTranscriptBody
+                terminal={effectiveTerminal}
+                title={thread.title}
+                state={drilldownView.transcriptState}
+                place={`project-thread:${projectSlug}:${thread.id}`}
+                compact
+                foldLeadingForwardedPrompt={false}
+                leadSlots={sessionLeadSlots}
+                emptyContent={emptySessionContent}
+                livePreview={isLiveTerminal ? liveTranscript.livePreview : null}
+                loading={hydrating}
+                revalidating={isLiveTerminal && liveTranscript.revalidating}
+                silentSyncSeq={
+                  isLiveTerminal ? liveTranscript.silentSyncSeq : 0
+                }
+                optimisticMessages={pendingOptimisticMessages}
+                loadingEarlier={isLiveTerminal && liveTranscript.loadingEarlier}
+                loadEarlierError={
+                  isLiveTerminal ? liveTranscript.loadEarlierError : null
+                }
+                onLoadEarlier={handleLoadEarlierTranscript}
+              />
+            </SessionArtifactsContext.Provider>
+          </IntelligentUiContext.Provider>
         </div>
       )}
 

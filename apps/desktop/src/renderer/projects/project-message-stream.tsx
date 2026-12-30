@@ -28,16 +28,23 @@ import {
 } from 'react'
 import {
   isProjectInterAgentMessage,
+  normalizeSafeLibraryRelativePath,
   type ProjectAttachedOutput,
   type ProjectMessage,
 } from '../../shared/projects.ts'
+import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
+import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import { DisplaySegmentsView } from '../components/display-segments-view.tsx'
 import { styles as msgStyles } from '../components/message-styles.ts'
 import { formatClock, formatFullTime } from '../format.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
-import { IntelligentUiContext } from '../intelligent-ui/index.ts'
-import type { IntelligentUiContextValue } from '../intelligent-ui/intelligent-ui-context.tsx'
+import {
+  IntelligentUiContext,
+  type IntelligentUiContextValue,
+  useIntelligentUiScopeCleanup,
+} from '../intelligent-ui/index.ts'
+import { boundIntelligentUiId } from '../intelligent-ui/intelligent-ui-lifecycle.ts'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { useRevealableDisclosure } from './project-forwarded-turn.tsx'
@@ -52,17 +59,45 @@ import type { QuotedRootSnapshot } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
 function ProjectAttachedOutputs({
+  messageId,
   outputs,
   sourceThreadId,
 }: {
+  messageId?: string
   outputs: readonly ProjectAttachedOutput[]
   sourceThreadId?: string
 }) {
   const { t } = useI18n()
   const inlineCtx = useProjectInlineContext()
+  const artifactsCtx = useSessionArtifactsContext()
   const [outputError, setOutputError] = useState<string | null>(null)
 
-  if (outputs.length === 0) return null
+  const renderedArtifactPaths = useMemo(() => {
+    if (!artifactsCtx || !messageId) return null
+    const cards = artifactsCtx.workspaceArtifactsForMessage(messageId)
+    if (cards.length === 0) return null
+    const paths = new Set<string>()
+    for (const item of cards) {
+      if (item.source.kind === 'project-library') {
+        paths.add(item.source.path)
+      }
+    }
+    return paths.size > 0 ? paths : null
+  }, [artifactsCtx, messageId])
+
+  const visibleOutputs = useMemo(
+    () =>
+      renderedArtifactPaths
+        ? outputs.filter((output) => {
+            if (output.kind !== 'artifact') return true
+            const rel = normalizeSafeLibraryRelativePath(output.pathOrUrl)
+            return !rel || !renderedArtifactPaths.has(rel)
+          })
+        : outputs,
+    [outputs, renderedArtifactPaths],
+  )
+
+  if (visibleOutputs.length === 0) return null
 
   const handleActivate = async (output: ProjectAttachedOutput) => {
     setOutputError(null)
@@ -81,7 +116,7 @@ function ProjectAttachedOutputs({
 
   return (
     <div className={styles.attachedList} data-project-attached-outputs="true">
-      {outputs.map((output, idx) => {
+      {visibleOutputs.map((output, idx) => {
         const key = `${output.kind}:${output.pathOrUrl}:${idx}`
         const kindLabel =
           output.kind === 'artifact'
@@ -302,8 +337,10 @@ function ProjectCollapsedRelayRow({
                 messageId={message.id}
               />
             ) : null}
+            <MessageArtifactCards messageId={message.id} />
             {message.attachedOutputs?.length ? (
               <ProjectAttachedOutputs
+                messageId={message.id}
                 outputs={message.attachedOutputs}
                 sourceThreadId={sourceThreadId}
               />
@@ -466,8 +503,10 @@ function ProjectMessageRow({
         sessionId={`project:${projectSlug}:${target}`}
         messageId={message.id}
       />
+      <MessageArtifactCards messageId={message.id} />
       {message.attachedOutputs?.length ? (
         <ProjectAttachedOutputs
+          messageId={message.id}
           outputs={message.attachedOutputs}
           sourceThreadId={sourceThreadId}
         />
@@ -555,16 +594,22 @@ export function ProjectMessageStream({
     setShowJump(!nearBottom && messages.length > 0)
   }, [messages.length])
 
+  const iuiScope = useMemo(
+    () => boundIntelligentUiId(`project:${projectSlug}:${target}`),
+    [projectSlug, target],
+  )
+  useIntelligentUiScopeCleanup(iuiScope)
+
   const iuiValue = useMemo<IntelligentUiContextValue>(
     () => ({
-      scope: `project:${projectSlug}:${target}`,
+      scope: iuiScope,
       sendToAgent: onSendFollowUp
         ? async (text) => {
             await onSendFollowUp(text)
           }
         : undefined,
     }),
-    [projectSlug, target, onSendFollowUp],
+    [iuiScope, onSendFollowUp],
   )
 
   const emptyLabel =
@@ -674,6 +719,7 @@ export function ProjectMessageStream({
               ))
             )}
 
+            <MessageArtifactCards messageId="project:open-artifacts" />
             {footerSlot}
           </div>
         </div>
