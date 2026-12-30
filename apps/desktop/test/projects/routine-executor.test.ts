@@ -549,19 +549,28 @@ describe('Desktop routine executor (v3 MCP-only)', () => {
       routineId: routine.id,
     }) as Promise<{ status: string; silent: boolean; error?: string }>
 
+    const mainState = () =>
+      herdrRuntime.client
+        .getSnapshot()
+        .terminals.find((t) => t.address === mainAddr)?.status?.state
+
     await waitFor(() => sendCount() === 1, 2_000, 'initial routine wake sent')
+    await Bun.sleep(20)
     // First idle triggers the 1 allowed Unclosed Turn Guard nudge
     emit('status', {
       status: { state: 'working', app: 'claude' },
       status_ms: 10,
     })
+    await waitFor(() => mainState() === 'working', 2_000, 'first working seen')
     emit('status', { status: { state: 'done', app: 'claude' }, status_ms: 20 })
     await waitFor(() => sendCount() === 2, 2_000, 'unclosed turn nudge sent')
+    await Bun.sleep(20)
     // Second idle exhausts nudges -> UnrecoverableTurnFailure rejects routine immediately
     emit('status', {
       status: { state: 'working', app: 'claude' },
       status_ms: 30,
     })
+    await waitFor(() => mainState() === 'working', 2_000, 'second working seen')
     emit('status', { status: { state: 'done', app: 'claude' }, status_ms: 40 })
 
     const res = await runPromise
