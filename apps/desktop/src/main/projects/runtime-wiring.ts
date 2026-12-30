@@ -236,7 +236,6 @@ export function createProjectRuntimeSubsystems(
     rpcAuth,
     herdr,
     sleepPolicy,
-    handoff,
     getOrchestrator: () => orchestrator,
     launchMain,
     spawnThread,
@@ -269,7 +268,6 @@ export function createProjectRuntimeSubsystems(
   orchestrator = new ProjectOrchestrator({
     store,
     launcher,
-    handoff,
     herdrClient: herdr.client,
     transcriptService: herdr.transcriptService,
     approval: herdr.approval,
@@ -327,7 +325,6 @@ export function createProjectRuntimeSubsystems(
     herdr,
     rpcAuth,
     tokenTracker,
-    handoff,
     sleepPolicy,
     mcpSessionProvider,
     getDefaultBypassPermissions: options.getDefaultBypassPermissions,
@@ -620,7 +617,6 @@ export async function executeRuntimeReconcilePass(ctx: {
   isDisposed: () => boolean
   store: ProjectStore
   herdr: ProjectRuntimeHerdrHost
-  handoff: ProjectHandoffService
   rpcAuth: ProjectRpcAuthService
   now: () => number
   resolveSessionIdentity: ProjectSessionIdentityResolver | null
@@ -662,7 +658,7 @@ export async function executeRuntimeReconcilePass(ctx: {
     activeWakeKeyByThread: ctx.activeWakeKeyByThread,
     now: ctx.now(),
   })
-  const { changedSlugs, freshWakes } = filterFreshReconcileWakes(
+  const freshWakes = filterFreshReconcileWakes(
     result,
     snapshot,
     ctx.activeWakeKeyByThread,
@@ -676,9 +672,6 @@ export async function executeRuntimeReconcilePass(ctx: {
     rpcAuth: ctx.rpcAuth,
     reportBackgroundError: ctx.reportBackgroundError,
   })
-  for (const slug of changedSlugs) {
-    await ctx.handoff.syncActiveWork(slug).catch(() => {})
-  }
   if (freshWakes.length > 0) {
     ctx.emit({ type: 'wake_events', events: freshWakes })
     await ctx

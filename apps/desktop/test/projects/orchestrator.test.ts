@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import { ProjectHandoffService } from '../../src/main/projects/handoff.ts'
 import {
   type ProjectHerdrClient,
   ProjectLauncher,
@@ -177,16 +176,10 @@ function createOrchestratorHarness(opts?: {
     herdrClient,
     launchOptions: { home: fakeHome, env: {} },
   })
-  const handoff = new ProjectHandoffService({
-    store,
-    launcher,
-    herdrClient,
-  })
 
   const orchestrator = new ProjectOrchestrator({
     store,
     launcher,
-    handoff,
     herdrClient,
     transcriptService: {
       async getTranscript(address) {
@@ -267,9 +260,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
     )
     expect(prop.status).toBe('pending')
     expect(prop.items).toHaveLength(3)
-    expect(await h.store.readActiveWork(proj.slug)).toContain(
-      'Pending thread proposals',
-    )
+    expect(await h.store.listProposals(proj.slug)).toHaveLength(1)
 
     const afterDismiss = await h.orchestrator.dismissProposedThread(
       proj.slug,
@@ -347,9 +338,11 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
         .catch(() => {})
     })
     expect(spawned.thread.title).toBe('Immediate Unambiguous Task')
-
-    const activeWork = await h.store.readActiveWork(proj.slug)
-    expect(activeWork).toContain(`[[thread:${spawned.thread.id}]]`)
+    expect(
+      (await h.store.listThreads(proj.slug)).some(
+        (t) => t.id === spawned.thread.id,
+      ),
+    ).toBe(true)
   })
 
   test('preserves quoteMessageId across proposeThreads -> startProposedThread and notifies onProposedThreadStarted', async () => {

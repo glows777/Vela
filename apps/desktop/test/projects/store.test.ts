@@ -153,13 +153,6 @@ describe('ProjectStore atomic CRUD', () => {
         'x'.repeat(PROJECT_INSTRUCTIONS_MAX_CHARS + 1),
       ),
     ).rejects.toThrow(/16000/)
-
-    // active-work.md round-trips cleanly
-    await store.writeActiveWork(
-      proj.slug,
-      '## Active work\n- Slice A1 in progress\n',
-    )
-    expect(await store.readActiveWork(proj.slug)).toContain('Slice A1')
   })
 
   test('manages threads.json, routines.json, and throws loudly on corrupt JSON', async () => {

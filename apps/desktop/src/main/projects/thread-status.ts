@@ -514,7 +514,7 @@ export function resolveWakeBypassPermissions(
   return defaultBypass ?? undefined
 }
 
-/** Resolves managed trust policy for a waking Project thread (`worktree`, legacy `projectDir`, or isolated `workspaceDir`). */
+/** Resolves managed trust policy for a waking Project thread (`worktree` or isolated `workspaceDir`). */
 export function resolveProjectThreadWakeTrustPolicy(input: {
   worktreePath?: string
   matchedRepoPath?: string | null
@@ -528,11 +528,7 @@ export function resolveProjectThreadWakeTrustPolicy(input: {
   }
   const effectiveWorkspaceDir =
     input.workspaceDir?.trim() || join(input.projectDir, 'workspace')
-  const normalizedWakeCwd = resolve(input.wakeCwd)
-  if (
-    normalizedWakeCwd === resolve(input.projectDir) ||
-    normalizedWakeCwd === resolve(effectiveWorkspaceDir)
-  ) {
+  if (resolve(input.wakeCwd) === resolve(effectiveWorkspaceDir)) {
     return {
       kind: 'vela_owned_project_dir',
       projectsRoot: input.projectsRoot,
@@ -753,7 +749,7 @@ export function buildZeroPtyWakeLaunchSpec(input: {
     input.currentTerm?.cwd?.trim() ||
     input.matchedRepoPath?.trim() ||
     input.workspaceDir?.trim() ||
-    input.projectDir
+    join(input.projectDir, 'workspace')
   const effectiveBypass = resolveWakeBypassPermissions(
     input.currentTerm,
     allowedFlags,

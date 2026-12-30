@@ -343,7 +343,6 @@ public struct ProjectsLiveState: Sendable, Equatable {
             infoBySlug[slug] = ProjectInfoResult(
                 project: record,
                 instructions: "",
-                activeWork: "",
                 threads: result.threads,
                 pendingProposals: pendingProposals,
                 pendingP2PApprovals: [],
@@ -762,7 +761,6 @@ public struct ProjectsLiveState: Sendable, Equatable {
             infoBySlug[slug] = ProjectInfoResult(
                 project: record,
                 instructions: "",
-                activeWork: "",
                 threads: [thread],
                 pendingProposals: [],
                 pendingP2PApprovals: [],

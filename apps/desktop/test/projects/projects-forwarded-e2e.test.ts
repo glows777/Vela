@@ -43,23 +43,27 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
   ].join('\n')
 
   const singleUpdateText = [
-    '[Project Thread Update]',
+    '[Wake Context — applies to this wake turn only]',
+    'current_time: 2026-12-30T01:29:00.000Z',
+    'wake_reason: thread_message',
+    'user_presence: present',
     '',
-    '- [[thread:th-1]] (Diagnose handoff failure logs) — waiting for human input · agy',
-    '  Approval required: Do you trust the contents of this project? [version=2, fingerprint=sha256:e28d9a206ec669248dad99fa79f1585813c429a0c14eb28b7e6e322b47867adc]',
-    '  Output (head 1/3 + tail 2/3):',
-    '  Sign in required',
-    '',
-    'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
+    '--- Event (type=thread_message, time=2026-12-30T01:29:00.000Z, thread_id=th-1, thread_title="Diagnose handoff failure logs") ---',
+    'Approval required: Do you trust the contents of this project?',
+    'Sign in required',
   ].join('\n')
 
   const coalescedUpdateText = [
-    '[Project Thread Update · 2 updates coalesced]',
+    '[Wake Context — applies to this wake turn only]',
+    'current_time: 2026-12-30T01:30:00.000Z',
+    'wake_reason: thread_message',
+    'user_presence: present',
     '',
-    '- [[thread:th-1]] (Diagnose handoff failure logs) — completed · agy',
-    '- [[thread:th-2]] (Verify patch) — failed · codex · exit 1',
+    '--- Event (type=thread_message, time=2026-12-30T01:29:00.000Z, thread_id=th-1, thread_title="Diagnose handoff failure logs") ---',
+    'Completed.',
     '',
-    'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
+    '--- Event (type=thread_message, time=2026-12-30T01:30:00.000Z, thread_id=th-2, thread_title="Verify patch") ---',
+    'Failed with exit 1.',
   ].join('\n')
 
   const crossProjectText = [
@@ -72,7 +76,7 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
   const routineTriggerText = [
     '[Routine: Nightly Log Audit (cron)]',
     'Check overnight handoff failures.',
-    'If nothing requires action or reporting, reply with exactly: (no output)',
+    'If anything requires attention or reporting, post your findings with post_message(target="channel", ...). If nothing requires action or reporting, conclude silently with no_reply_needed({ reason: "nothing_to_add" }).',
   ].join('\n')
 
   const humanPromptText =
@@ -501,11 +505,11 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
       'explain [Project Thread Update] behavior',
     )
 
-    // Expand and collapse the single [Project Thread Update] disclosure with zero horizontal overflow.
+    // Expand and collapse the single v3 thread_message disclosure with zero horizontal overflow.
     const singleUpdateRow = page.locator('[data-reading-id="m-upd-1"]')
     const singleToggle = singleUpdateRow.locator('button[aria-expanded]')
     expect(await singleToggle.innerText()).toContain(
-      'Thread update · Diagnose handoff failure logs (waiting for input)',
+      'Thread update · Diagnose handoff failure logs',
     )
     await singleToggle.click()
     expect(await singleToggle.getAttribute('aria-expanded')).toBe('true')

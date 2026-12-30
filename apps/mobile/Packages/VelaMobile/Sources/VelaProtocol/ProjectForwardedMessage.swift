@@ -1,12 +1,6 @@
 import Foundation
 
-// MARK: - Projects v2 Forwarded & Runtime-Injected User Message Classifier (`projects-forwarded.ts`)
-
-public enum ProjectForwardedWakeState: String, Sendable, Equatable {
-    case waitingHuman = "waiting_human"
-    case completed = "completed"
-    case failed = "failed"
-}
+// MARK: - Projects Forwarded & Runtime-Injected User Message Classifier (`projects-forwarded.ts`)
 
 public enum ProjectForwardedRoutineTriggerKind: String, Sendable, Equatable {
     case cron
@@ -30,7 +24,6 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
     public var threadTitle: String?
     public var threadId: String?
     public var routineName: String?
-    public var state: ProjectForwardedWakeState?
     public var mode: String?
     public var fromName: String?
     public var fromSlug: String?
@@ -47,7 +40,6 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
         threadTitle: String? = nil,
         threadId: String? = nil,
         routineName: String? = nil,
-        state: ProjectForwardedWakeState? = nil,
         mode: String? = nil,
         fromName: String? = nil,
         fromSlug: String? = nil,
@@ -63,7 +55,6 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
         self.threadTitle = threadTitle
         self.threadId = threadId
         self.routineName = routineName
-        self.state = state
         self.mode = mode
         self.fromName = fromName
         self.fromSlug = fromSlug
@@ -77,13 +68,11 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
 }
 
 public enum ProjectForwardedParser {
-    private static let threadUpdatePrefix = "[Project Thread Update"
     private static let crossProjectPrefix = "[Cross-Project Message"
     private static let mainHandoffPrefix = "# Project Main Coordinator Handoff — "
     private static let routinePrefix = "[Routine:"
     private static let wakeContextHeader = "[Wake Context — applies to this wake turn only]"
-    private static let routineNoOutputFooter =
-        "If nothing requires action or reporting, reply with exactly: (no output)"
+    private static let routineV3SilentMarker = #"no_reply_needed({ reason: "nothing_to_add" })"#
 
     private static func isAsciiWhitespace(_ scalar: UnicodeScalar) -> Bool {
         scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar == "\u{000C}"
@@ -100,41 +89,6 @@ public enum ProjectForwardedParser {
             }
         }
         return true
-    }
-
-    private static func isDigitsOnly(_ value: String) -> Bool {
-        guard !value.isEmpty else { return false }
-        return value.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
-    }
-
-    private static func parseThreadUpdateHeader(_ firstLine: String) -> Int? {
-        if firstLine == "[Project Thread Update]" {
-            return 0
-        }
-        guard firstLine.hasPrefix(threadUpdatePrefix), firstLine.hasSuffix("]") else {
-            return nil
-        }
-        let inner = String(firstLine.dropFirst(threadUpdatePrefix.count).dropLast())
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard inner.hasPrefix("·") else { return nil }
-        let afterDot = String(inner.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-        let suffix: String
-        if afterDot.hasSuffix("updates coalesced") {
-            suffix = "updates coalesced"
-        } else if afterDot.hasSuffix("update coalesced") {
-            suffix = "update coalesced"
-        } else {
-            return nil
-        }
-        let beforeSuffix = String(afterDot.dropLast(suffix.count))
-        guard let lastScalar = beforeSuffix.unicodeScalars.last, isAsciiWhitespace(lastScalar) else {
-            return nil
-        }
-        let digits = beforeSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isDigitsOnly(digits), let count = Int(digits), count >= 1 else {
-            return nil
-        }
-        return count
     }
 
     private static func parseCrossProjectHeader(
@@ -224,81 +178,6 @@ public enum ProjectForwardedParser {
             return nil
         }
         return (routineName, triggerKind)
-    }
-
-    private static func parseWakeStateToken(_ token: String?) -> ProjectForwardedWakeState? {
-        switch token?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "waiting for human input":
-            return .waitingHuman
-        case "completed":
-            return .completed
-        case "failed":
-            return .failed
-        default:
-            return nil
-        }
-    }
-
-    private static func splitWakeBullet(
-        _ bulletLine: String
-    ) -> (left: String, state: ProjectForwardedWakeState?)? {
-        let sep = " — "
-        let bodyStart = bulletLine.index(bulletLine.startIndex, offsetBy: min(2, bulletLine.count))
-        var searchStart = bodyStart
-        var fallbackLower: String.Index?
-
-        while searchStart < bulletLine.endIndex,
-            let sepRange = bulletLine.range(of: sep, range: searchStart..<bulletLine.endIndex)
-        {
-            fallbackLower = sepRange.lowerBound
-            let right = String(bulletLine[sepRange.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let state = parseWakeStateToken(right.components(separatedBy: " · ").first) {
-                let left = String(bulletLine[bodyStart..<sepRange.lowerBound])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return (left, state)
-            }
-            searchStart = sepRange.upperBound
-        }
-
-        guard let fallbackLower else { return nil }
-        let left = String(bulletLine[bodyStart..<fallbackLower])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (left, nil)
-    }
-
-    private static func parseSingleWakeBullet(
-        _ bulletLine: String
-    ) -> (threadTitle: String?, threadId: String?, routineName: String?, state: ProjectForwardedWakeState?) {
-        guard let split = splitWakeBullet(bulletLine) else {
-            return (nil, nil, nil, nil)
-        }
-        let left = split.left
-        let state = split.state
-
-        if left.hasPrefix("[[thread:"), let closeRange = left.range(of: "]]") {
-            let idStart = left.index(left.startIndex, offsetBy: 9)
-            if idStart < closeRange.lowerBound {
-                let rawId = String(left[idStart..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let threadId = rawId.isEmpty ? nil : rawId
-                let suffix = String(left[closeRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let threadTitle: String?
-                if suffix.hasPrefix("(") && suffix.hasSuffix(")") && suffix.count >= 2 {
-                    let inner = String(suffix.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-                    threadTitle = inner.isEmpty ? nil : inner
-                } else {
-                    threadTitle = nil
-                }
-                return (threadTitle, threadId, nil, state)
-            }
-        }
-
-        if left.hasPrefix("Routine `") && left.hasSuffix("`") && left.count > 10 {
-            let rawName = String(left.dropFirst(9).dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-            return (nil, nil, rawName.isEmpty ? nil : rawName, state)
-        }
-
-        return (nil, nil, nil, state)
     }
 
     private static func parseWakeEventMeta(
@@ -427,7 +306,7 @@ public enum ProjectForwardedParser {
         return nil
     }
 
-    /// Parses a runtime-prefixed Projects v2/v3 forwarded/injected `role: 'user'` turn.
+    /// Parses a runtime-prefixed Projects forwarded/injected `role: 'user'` turn.
     /// Uses strictly linear `O(N)` header parsing mirroring `projects-forwarded.ts`.
     public static func parse(_ rawText: String) -> ParsedProjectForwardedMessage? {
         let normalized = rawText
@@ -442,25 +321,6 @@ public enum ProjectForwardedParser {
         if let v3Wake = parseV3WakeContextEnvelope(lines: lines, normalized: normalized) {
             return v3Wake
         }
-
-        if let coalescedCount = parseThreadUpdateHeader(firstLine) {
-            let bullets = lines.filter { $0.hasPrefix("- ") }
-            guard !bullets.isEmpty else { return nil }
-            let count = coalescedCount >= 1 ? coalescedCount : bullets.count
-            let single = count == 1
-                ? parseSingleWakeBullet(bullets[0])
-                : (threadTitle: nil, threadId: nil, routineName: nil, state: nil)
-            return ParsedProjectForwardedMessage(
-                kind: .threadUpdate,
-                count: count,
-                threadTitle: single.threadTitle,
-                threadId: single.threadId,
-                routineName: single.routineName,
-                state: single.state,
-                body: normalized
-            )
-        }
-
         if let p2p = parseCrossProjectHeader(firstLine) {
             let secondLine = lines.count > 1 ? lines[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
             guard secondLine.hasPrefix("correlationId: ") else { return nil }
@@ -474,11 +334,9 @@ public enum ProjectForwardedParser {
         }
 
         if let handoff = parseMainHandoffHeader(firstLine) {
-            let hasMarker = lines.contains { line in
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed == "## Next Steps" || trimmed == "## Active work"
+            guard lines.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "## Next Steps" }) else {
+                return nil
             }
-            guard hasMarker else { return nil }
             return ParsedProjectForwardedMessage(
                 kind: .mainHandoff,
                 projectName: handoff.projectName,
@@ -488,7 +346,7 @@ public enum ProjectForwardedParser {
         }
 
         if let routine = parseRoutineHeader(firstLine) {
-            guard lines.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == routineNoOutputFooter }) else {
+            guard lines.contains(where: { $0.contains(routineV3SilentMarker) }) else {
                 return nil
             }
             return ParsedProjectForwardedMessage(

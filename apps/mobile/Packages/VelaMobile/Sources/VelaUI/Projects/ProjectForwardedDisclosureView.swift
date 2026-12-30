@@ -1,23 +1,8 @@
 import Foundation
 import VelaProtocol
 
-/// Localized single-line summary formatter for folded Projects v2 messages.
+/// Localized single-line summary formatter for folded Projects messages.
 public enum ProjectForwardedFormatter {
-    private static func wakeStateLabel(
-        _ state: ProjectForwardedWakeState,
-        locale: Locale,
-        bundle: Bundle
-    ) -> String {
-        switch state {
-        case .waitingHuman:
-            return VelaL10n.tr("waiting for input", locale: locale, bundle: bundle)
-        case .completed:
-            return VelaL10n.tr("completed", locale: locale, bundle: bundle)
-        case .failed:
-            return VelaL10n.tr("failed", locale: locale, bundle: bundle)
-        }
-    }
-
     public static func label(
         for item: ParsedProjectForwardedMessage,
         locale: Locale = .current,
@@ -30,14 +15,10 @@ public enum ProjectForwardedFormatter {
             if item.count > 1 {
                 return VelaL10n.tr("\(item.count) thread updates forwarded", locale: locale, bundle: bundle)
             }
-            if let target = item.threadTitle ?? item.routineName ?? item.threadId, !target.isEmpty {
-                if let state = item.state {
-                    let stateText = wakeStateLabel(state, locale: locale, bundle: bundle)
-                    return VelaL10n.tr("Thread update · \(target) (\(stateText))", locale: locale, bundle: bundle)
-                }
+            if let target = item.threadTitle ?? item.threadId, !target.isEmpty {
                 return VelaL10n.tr("Thread update · \(target)", locale: locale, bundle: bundle)
             }
-            return VelaL10n.tr("1 thread update forwarded", locale: locale, bundle: bundle)
+            return VelaL10n.tr("Project wake", locale: locale, bundle: bundle)
         case .crossProject:
             let project = item.fromName ?? item.fromSlug ?? ""
             return VelaL10n.tr("Message forwarded from \(project)", locale: locale, bundle: bundle)

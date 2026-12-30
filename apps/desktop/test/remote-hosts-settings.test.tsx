@@ -521,7 +521,6 @@ async function installRemoteHostsSettingsBridge(
                     updatedAt: 1_000,
                   },
                   instructions: '',
-                  activeWork: '',
                   threads: [],
                   pendingProposals: [],
                   pendingP2PApprovals: [],

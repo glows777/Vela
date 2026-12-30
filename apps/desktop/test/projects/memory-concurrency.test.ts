@@ -489,7 +489,6 @@ const allowMissing = (error: unknown) => {
 
 for (let i = 0; i < 4; i++) {
   await store.writeInstructions(slug, \`inst-\${idx}-\${i}\`).catch(allowMissing)
-  await store.writeActiveWork(slug, \`work-\${idx}-\${i}\`).catch(allowMissing)
   await store.upsertThread(slug, {
     id: \`thr_\${idx}_\${i}\`,
     title: \`Thread \${idx}-\${i}\`,

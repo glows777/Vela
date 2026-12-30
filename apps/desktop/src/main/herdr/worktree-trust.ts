@@ -44,6 +44,7 @@ import {
   hasInvalidControlChars,
   isCodexProjectTrustedInToml,
   isManagedTrustEngine,
+  isProjectWorkspaceDirUnderRoot,
   isStrictlyInsideDir,
   looksLikeManagedProjectDir,
   looksLikeManagedWorktreePath,
@@ -314,7 +315,9 @@ function assertLocalTargetAllowed(
         ]
     return candidateRoots.some((rawRoot) => {
       const root = resolveLocalPathStrict(rawRoot)
-      return root !== null && isStrictlyInsideDir(canonicalTarget, root, null)
+      return (
+        root !== null && isProjectWorkspaceDirUnderRoot(canonicalTarget, root)
+      )
     })
   }
   const wtRoot = resolveLocalPathStrict(
@@ -635,7 +638,7 @@ export async function applyManagedDirectoryTrustToArgv(input: {
         )
         if (
           devProjectsRoot &&
-          isStrictlyInsideDir(matchCwd, devProjectsRoot, null)
+          isProjectWorkspaceDirUnderRoot(matchCwd, devProjectsRoot)
         ) {
           policy = {
             kind: 'vela_owned_project_dir',

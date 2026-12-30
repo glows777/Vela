@@ -343,12 +343,12 @@ describe('projects paths and isolation', () => {
     )
   })
 
-  test('resolveProjectThreadWakeTrustPolicy accepts both legacy projectDir and isolated workspaceDir while rejecting memoryDir', () => {
+  test('resolveProjectThreadWakeTrustPolicy accepts isolated workspaceDir while rejecting legacy projectDir and memoryDir', () => {
     const base = makeTempDir('vela-trust-policy-')
     const rootLayout = resolveProjectsRootLayout({ agentDir: base, env: {} })
     const layout = resolveProjectLayout(rootLayout, 'trust-demo')
 
-    // Legacy Main cwd = projectDir -> vela_owned_project_dir
+    // Legacy Main cwd = projectDir is rejected (only isolated workspaceDir receives vela_owned_project_dir trust)
     expect(
       resolveProjectThreadWakeTrustPolicy({
         wakeCwd: layout.projectDir,
@@ -356,10 +356,7 @@ describe('projects paths and isolation', () => {
         workspaceDir: layout.workspaceDir,
         projectsRoot: layout.projectsRoot,
       }),
-    ).toEqual({
-      kind: 'vela_owned_project_dir',
-      projectsRoot: layout.projectsRoot,
-    })
+    ).toBeUndefined()
 
     // Isolated Main cwd = workspaceDir -> vela_owned_project_dir (both explicit and default-derived)
     expect(
@@ -402,10 +399,7 @@ describe('projects paths and isolation', () => {
         workspaceDir: layout.workspaceDir,
         projectsRoot: layout.projectsRoot,
       }),
-    ).toEqual({
-      kind: 'vela_owned_project_dir',
-      projectsRoot: layout.projectsRoot,
-    })
+    ).toBeUndefined()
 
     // Worktree inherits trust from parent repo
     expect(

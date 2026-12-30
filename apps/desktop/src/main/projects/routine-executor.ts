@@ -3,16 +3,15 @@
  * - Dispatches routines through `ProjectV3Harness.dispatchRoutineWake`
  *   (`ProjectWakeScheduler` single-flight queue + `turn-state.json`) to an
  *   isolated worker thread (when repos exist) or Main Coordinator.
- * - Instructs v3 agents to report non-empty findings via `post_message` or
- *   conclude silently via `no_reply_needed({ reason: "nothing_to_add" })`,
- *   reading outcomes from `ChannelStore` messages (zero raw-transcript scraping
- *   required on 0-trailing-text engines), while preserving fallback completion
- *   detection, loud error surfacing, and leak-free `dispose()` cancellation.
+ * - Strictly v3 MCP completion: agents report non-empty findings via
+ *   `post_message` or conclude silently via
+ *   `no_reply_needed({ reason: "nothing_to_add" })` (zero raw-transcript
+ *   scraping), while monitoring terminal crash/exit/error/disappear and
+ *   providing leak-free `dispose()` cancellation.
  *
  * Strictly Electron-free so Node/unit tests exercise the real execution loop.
  */
 
-import type { Message } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   ProjectRecord,
@@ -23,7 +22,10 @@ import type { HerdrRuntime } from '../herdr/runtime.ts'
 import type { ProjectRoutineExecutor } from './routines-service.ts'
 import type { ProjectRuntime } from './runtime.ts'
 import { isErroredFinishedTerminal } from './thread-status.ts'
-import { extractThreadOutputExcerpt } from './truncation.ts'
+import type {
+  RoutineWakeOutcome,
+  RoutineWakeSettledOutcome,
+} from './v3-harness-extensions.ts'
 
 const DEFAULT_ROUTINE_TIMEOUT_MS = 15 * 60_000
 
@@ -58,36 +60,17 @@ function buildDesktopRoutinePrompt(
   return parts.join('\n')
 }
 
-function lastAssistantMessageId(
-  messages: readonly Pick<Message, 'id' | 'role'>[] | undefined,
-): string | null {
-  if (!messages?.length) return null
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]!
-    if (msg.role === 'assistant') return msg.id
-  }
-  return null
-}
-
-function sliceMessagesAfterBaseline(
-  messages: readonly Message[] | undefined,
-  baselineMsgCount: number,
-  baselineAssistantId: string | null,
-): readonly Message[] {
-  if (!messages?.length) return []
-  if (baselineAssistantId) {
-    const idx = messages.findIndex((m) => m.id === baselineAssistantId)
-    if (idx >= 0) return messages.slice(idx + 1)
-  }
-  return baselineMsgCount > 0 ? messages.slice(baselineMsgCount) : messages
-}
-
 function formatFinishedTerminalError(
   routineName: string,
   term: HerdrTerminal,
 ): Error {
   if (term.status?.state === 'error' && term.status.msg?.trim()) {
     return new Error(term.status.msg.trim())
+  }
+  if (!isErroredFinishedTerminal(term)) {
+    return new Error(
+      `Routine "${routineName}" exited before concluding via post_message or no_reply_needed.`,
+    )
   }
   const detail = term.signal
     ? `signal ${term.signal}`
@@ -113,21 +96,9 @@ function waitForRoutineCompletion(options: {
   timeoutMs: number
   isDisposed: () => boolean
   activeAborts: Set<() => void>
-  mcpOutcomePromise: Promise<{
-    output: string
-    alreadyPostedToChannel: boolean
-    viaMcp: boolean
-    terminalAddress?: string
-  }>
-}): Promise<
-  | {
-      kind: 'mcp'
-      output: string
-      alreadyPostedToChannel: boolean
-      terminalAddress?: string
-    }
-  | { kind: 'terminal'; terminal: HerdrTerminal }
-> {
+  getSettledOutcome: () => RoutineWakeSettledOutcome | undefined
+  mcpOutcomePromise: Promise<RoutineWakeOutcome>
+}): Promise<RoutineWakeOutcome> {
   const {
     herdrRuntime,
     getTerminalAddress,
@@ -140,16 +111,21 @@ function waitForRoutineCompletion(options: {
     timeoutMs,
     isDisposed,
     activeAborts,
+    getSettledOutcome,
     mcpOutcomePromise,
   } = options
 
+  const alreadySettled = getSettledOutcome()
+  if (alreadySettled) {
+    return alreadySettled.ok
+      ? Promise.resolve(alreadySettled.value)
+      : Promise.reject(alreadySettled.error)
+  }
+
   if (!reusedMain && initialTerminal && initialTerminal.state !== 'live') {
-    if (isErroredFinishedTerminal(initialTerminal)) {
-      return Promise.reject(
-        formatFinishedTerminalError(routineName, initialTerminal),
-      )
-    }
-    return Promise.resolve({ kind: 'terminal', terminal: initialTerminal })
+    return Promise.reject(
+      formatFinishedTerminalError(routineName, initialTerminal),
+    )
   }
 
   return new Promise((resolve, reject) => {
@@ -159,17 +135,7 @@ function waitForRoutineCompletion(options: {
     let unsubscribe: (() => void) | null = null
     let timer: ReturnType<typeof setTimeout> | null = null
 
-    const finish = (outcome: {
-      value?:
-        | {
-            kind: 'mcp'
-            output: string
-            alreadyPostedToChannel: boolean
-            terminalAddress?: string
-          }
-        | { kind: 'terminal'; terminal: HerdrTerminal }
-      error?: Error
-    }) => {
+    const finish = (outcome: { value?: RoutineWakeOutcome; error?: Error }) => {
       if (settled) return
       settled = true
       if (timer) {
@@ -212,7 +178,6 @@ function waitForRoutineCompletion(options: {
       (res) => {
         finish({
           value: {
-            kind: 'mcp',
             output: res.output,
             alreadyPostedToChannel: res.alreadyPostedToChannel,
             ...(res.terminalAddress
@@ -230,13 +195,22 @@ function waitForRoutineCompletion(options: {
 
     const evaluate = (snap: HerdrSnapshot) => {
       if (settled) return
+      const settledMcp = getSettledOutcome()
+      if (settledMcp) {
+        finish(
+          settledMcp.ok
+            ? { value: settledMcp.value }
+            : { error: settledMcp.error },
+        )
+        return
+      }
       if (isDisposed()) {
         abort()
         return
       }
       if (snap.connection !== 'connected') return
       // When a routine wake is queued behind an in-flight Coordinator turn, do not
-      // inspect terminal completion transitions until our wake is actually dispatched.
+      // inspect terminal health transitions until our wake is actually dispatched.
       if (reusedMain && !isWakeDispatched()) return
       const terminalAddress = getTerminalAddress()
       if (!terminalAddress) return
@@ -256,19 +230,12 @@ function waitForRoutineCompletion(options: {
       const statusAdvanced =
         term.status_ms !== null && term.status_ms !== getBaselineStatusMs()
       const st = term.status?.state
-      // Only real work or turn progression marks the routine active; a startup
-      // `idle` TUI-ready ping or idle heartbeat refreshing `status_ms` must not
-      // prematurely resolve before the agent actually runs.
       if (st === 'working' || st === 'thinking' || turnAdvanced) {
         sawActive = true
       }
 
       if (term.state !== 'live') {
-        if (isErroredFinishedTerminal(term)) {
-          finish({ error: formatFinishedTerminalError(routineName, term) })
-          return
-        }
-        finish({ value: { kind: 'terminal', terminal: term } })
+        finish({ error: formatFinishedTerminalError(routineName, term) })
         return
       }
 
@@ -279,20 +246,13 @@ function waitForRoutineCompletion(options: {
               `Routine "${routineName}" reported an agent error.`,
           ),
         })
-        return
-      }
-
-      if (
-        (st === 'done' && (!reusedMain || sawActive || statusAdvanced)) ||
-        (st === 'idle' && sawActive) ||
-        (st === undefined && sawActive && turnAdvanced)
-      ) {
-        finish({ value: { kind: 'terminal', terminal: term } })
       }
     }
 
     unsubscribe = herdrRuntime.subscribeSnapshot(evaluate)
-    evaluate(herdrRuntime.client.getSnapshot())
+    queueMicrotask(() => {
+      if (!settled) evaluate(herdrRuntime.client.getSnapshot())
+    })
   })
 }
 
@@ -333,8 +293,6 @@ export function createDesktopRoutineExecutor(deps: {
     let reusedMain = false
     let baselineTurn = 0
     let baselineStatusMs: number | null = null
-    let baselineMsgCount = 0
-    let baselineAssistantId: string | null = null
 
     if (target === 'thread') {
       if (ctx.project.repos.length === 0) {
@@ -355,13 +313,10 @@ export function createDesktopRoutineExecutor(deps: {
         .getSnapshot()
         .terminals.find((t) => t.address === terminalAddress)
       if (latestThreadTerm && latestThreadTerm.state !== 'live') {
-        if (isErroredFinishedTerminal(latestThreadTerm)) {
-          throw Object.assign(
-            formatFinishedTerminalError(ctx.routine.name, latestThreadTerm),
-            { threadId, terminalAddress },
-          )
-        }
-        return { output: '', threadId, terminalAddress }
+        throw Object.assign(
+          formatFinishedTerminalError(ctx.routine.name, latestThreadTerm),
+          { threadId, terminalAddress },
+        )
       }
     } else {
       const liveMain = ctx.project.mainTerminalAddress
@@ -377,16 +332,10 @@ export function createDesktopRoutineExecutor(deps: {
         terminalAddress = liveMain.address
         baselineTurn = liveMain.turn
         baselineStatusMs = liveMain.status_ms ?? null
-        const prevTranscript = await herdrRuntime.transcriptService
-          .getTranscript(liveMain.address, false, false)
-          .catch(() => null)
-        baselineMsgCount = prevTranscript?.messages.length ?? 0
-        baselineAssistantId = lastAssistantMessageId(prevTranscript?.messages)
       }
     }
 
     let sendDispatched = false
-    let dispatchTranscriptRefresh: Promise<void> | null = null
     const routineWake = await runtime.dispatchRoutineWake({
       projectSlug: ctx.project.slug,
       target,
@@ -404,16 +353,6 @@ export function createDesktopRoutineExecutor(deps: {
         if (liveTerm) {
           baselineTurn = liveTerm.turn
           baselineStatusMs = liveTerm.status_ms ?? null
-        }
-        if (reusedMain) {
-          dispatchTranscriptRefresh = herdrRuntime.transcriptService
-            .getTranscript(addr, false, false)
-            .then((latest) => {
-              if (!latest) return
-              baselineMsgCount = latest.messages.length
-              baselineAssistantId = lastAssistantMessageId(latest.messages)
-            })
-            .catch(() => {})
         }
         sendDispatched = true
       },
@@ -437,14 +376,7 @@ export function createDesktopRoutineExecutor(deps: {
       }
     }
 
-    let completion:
-      | {
-          kind: 'mcp'
-          output: string
-          alreadyPostedToChannel: boolean
-          terminalAddress?: string
-        }
-      | { kind: 'terminal'; terminal: HerdrTerminal }
+    let completion: RoutineWakeOutcome
     try {
       completion = await waitForRoutineCompletion({
         herdrRuntime,
@@ -459,6 +391,7 @@ export function createDesktopRoutineExecutor(deps: {
         timeoutMs,
         isDisposed,
         activeAborts,
+        getSettledOutcome: routineWake.getSettledOutcome,
         mcpOutcomePromise: routineWake.promise,
       })
     } catch (cause) {
@@ -475,67 +408,13 @@ export function createDesktopRoutineExecutor(deps: {
     }
 
     const resolvedTerminalAddress =
-      (completion.kind === 'mcp'
-        ? completion.terminalAddress
-        : completion.terminal.address) ??
+      completion.terminalAddress ??
       routineWake.getTerminalAddress() ??
       terminalAddress
 
-    if (completion.kind === 'mcp') {
-      return {
-        output: completion.output,
-        alreadyPostedToChannel: completion.alreadyPostedToChannel,
-        ...(threadId ? { threadId } : {}),
-        ...(resolvedTerminalAddress
-          ? { terminalAddress: resolvedTerminalAddress }
-          : {}),
-      }
-    }
-
-    // Legacy / non-MCP terminal completion fallback: prefer any ChannelStore
-    // messages posted during this wake before falling back to transcript scraping,
-    // and clear our routine wake slot if the non-MCP session never called MCP close.
-    await releaseUnclosedWakeSlot()
-
-    const mcpOutput = routineWake.getCollectedOutput()
-    if (mcpOutput) {
-      return {
-        output: mcpOutput,
-        alreadyPostedToChannel: routineWake.wasPostedToChannel(),
-        ...(threadId ? { threadId } : {}),
-        ...(resolvedTerminalAddress
-          ? { terminalAddress: resolvedTerminalAddress }
-          : {}),
-      }
-    }
-
-    await dispatchTranscriptRefresh
-    const finalTerminal = completion.terminal
-    const transcript = resolvedTerminalAddress
-      ? await herdrRuntime.transcriptService
-          .getTranscript(resolvedTerminalAddress, false, true)
-          .catch(() => null)
-      : null
-    const freshMessages = reusedMain
-      ? sliceMessagesAfterBaseline(
-          transcript?.messages,
-          baselineMsgCount,
-          baselineAssistantId,
-        )
-      : (transcript?.messages ?? [])
-
-    const statusFresh =
-      !reusedMain ||
-      finalTerminal.status_ms !== baselineStatusMs ||
-      finalTerminal.turn > baselineTurn
-    const excerpt = extractThreadOutputExcerpt({
-      messages: freshMessages,
-      statusMessage: statusFresh ? (finalTerminal.status?.msg ?? null) : null,
-      maxChars: 2_000,
-    })
-
     return {
-      output: excerpt?.text ?? '',
+      output: completion.output,
+      alreadyPostedToChannel: completion.alreadyPostedToChannel,
       ...(threadId ? { threadId } : {}),
       ...(resolvedTerminalAddress
         ? { terminalAddress: resolvedTerminalAddress }

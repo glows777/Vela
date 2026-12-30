@@ -27,7 +27,6 @@ import { getRemoteHostSummary } from './remote-hosts-store.ts'
 export type ProjectDetailState = {
   project: ProjectRecord
   instructions: string
-  activeWork: string
   threads: ProjectThreadRef[]
   pendingProposals: ProjectThreadProposal[]
   pendingP2PApprovals: P2PApprovalRequest[]

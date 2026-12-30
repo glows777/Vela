@@ -1,13 +1,13 @@
 /**
  * Standard 5-field Cron scheduler, GitHub Webhook trigger matcher, and
- * quiet-completion (`no_reply_needed` / empty / `(no output)`) gate for
- * Vela Projects v3 Routines.
+ * quiet-completion (`no_reply_needed` / empty output) gate for Vela Projects v3
+ * Routines.
  *
  * - Pure JS 5-field cron (`minute hour day-of-month month day-of-week`) with
  *   optional IANA timezone support and minute-slot deduplication.
  * - `unref()`ed scheduler timer with clean `dispose()` (`leaks=0`).
- * - Recognizes empty `no_reply_needed` completions and legacy `(no output)`
- *   sentinels, marks run records `silent: true`, and suppresses notifications.
+ * - Recognizes empty `no_reply_needed` completions, marks run records
+ *   `silent: true` (`status: 'no_output'`), and suppresses notifications.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -27,10 +27,6 @@ export { matchesCronSchedule, parseCronExpression }
 const DEFAULT_CRON_POLL_INTERVAL_MS = 30_000
 const MAX_RECENT_RUN_RECORDS = 100
 const ROUTINE_SUMMARY_MAX_CHARS = 400
-
-// Conservative exact-sentinel check so real prose mentioning "no output" is never suppressed.
-const NO_OUTPUT_SENTINEL_RE =
-  /^(?:`?(?:\(no\s+output\)|\[no\s+output\]|no_output)`?\.?)$/i
 
 type ProjectRoutineExecutionContext = {
   project: ProjectRecord
@@ -77,15 +73,6 @@ export type ProjectRoutinesServiceOptions = {
     record: ProjectRoutineRunRecord,
   ) => Promise<void> | void
   onError?: (error: Error) => void
-}
-
-/** Recognizes the `(no output)` / empty silent sentinel for automated routines. */
-export function isRoutineNoOutputSentinel(
-  rawOutput: string | null | undefined,
-): boolean {
-  const trimmed = (rawOutput ?? '').trim()
-  if (!trimmed) return true
-  return NO_OUTPUT_SENTINEL_RE.test(trimmed)
 }
 
 function readNestedPayloadValue(
@@ -208,8 +195,8 @@ export function matchesGitHubWebhookTrigger(
 }
 
 /**
- * Project Routines scheduler and GitHub Webhook dispatcher with `(no output)`
- * silent-sentinel suppression.
+ * Project Routines scheduler and GitHub Webhook dispatcher with empty-output
+ * (`no_reply_needed`) quiet-run suppression.
  */
 export class ProjectRoutinesService {
   private readonly store: ProjectStore
@@ -394,9 +381,9 @@ export class ProjectRoutinesService {
   }
 
   /**
-   * Evaluates a routine's output string against the `(no output)` silent sentinel,
-   * updates `routines.json`, records the run, and fires non-silent wake/notify hooks
-   * ONLY when `silent === false`.
+   * Evaluates a routine's output (empty output from `no_reply_needed` marks
+   * `silent: true` / `status: 'no_output'`), updates `routines.json`, records
+   * the run, and fires non-silent hooks ONLY when `silent === false`.
    */
   async recordRoutineOutput(
     slug: string,
@@ -418,19 +405,19 @@ export class ProjectRoutinesService {
     const finishedAt = input.finishedAt ?? this.now()
     const startedAt = input.startedAt ?? finishedAt
     const hasError = Boolean(input.error?.trim())
-    const silent = !hasError && isRoutineNoOutputSentinel(input.output)
+    const trimmedOutput = input.output?.trim() ?? ''
+    const silent = !hasError && trimmedOutput.length === 0
     const status: ProjectRoutineRunRecord['status'] = hasError
       ? 'error'
       : silent
         ? 'no_output'
         : 'ok'
 
-    const trimmedOutput = input.output?.trim()
     const summary = hasError
       ? truncateHeadTail(input.error!.trim(), ROUTINE_SUMMARY_MAX_CHARS).text
       : silent
-        ? '(no output)'
-        : truncateHeadTail(trimmedOutput ?? '', ROUTINE_SUMMARY_MAX_CHARS).text
+        ? undefined
+        : truncateHeadTail(trimmedOutput, ROUTINE_SUMMARY_MAX_CHARS).text
 
     const record: ProjectRoutineRunRecord = {
       id: `rrun_${this.idGenerator()}`,
@@ -465,8 +452,12 @@ export class ProjectRoutinesService {
             ...cur,
             lastRunAt: finishedAt,
             lastRunStatus: status,
-            lastRunSummary: summary,
             updatedAt: Math.max(finishedAt, cur.updatedAt + 1),
+          }
+          if (summary !== undefined) {
+            patched.lastRunSummary = summary
+          } else {
+            delete patched.lastRunSummary
           }
           const next = [...existing]
           next[idx] = patched

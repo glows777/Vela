@@ -15,29 +15,13 @@ import { ChevronRight } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import { type TransitionEvent, useEffect, useRef, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
-import type {
-  ParsedProjectForwardedMessage,
-  ProjectForwardedWakeState,
-} from '../../shared/projects-forwarded.ts'
+import type { ParsedProjectForwardedMessage } from '../../shared/projects-forwarded.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
 const CLOSE_SECONDS = 0.14
-
-function formatWakeStateLabel(
-  state: ProjectForwardedWakeState,
-  t: TranslateFn,
-): string {
-  if (state === 'waiting_human') {
-    return t('projects.v2.forwarded.stateWaiting')
-  }
-  if (state === 'completed') {
-    return t('projects.v2.forwarded.stateCompleted')
-  }
-  return t('projects.v2.forwarded.stateFailed')
-}
 
 /** Formats a concise localized single-line summary for a folded project message. */
 export function formatProjectForwardedLabel(
@@ -53,14 +37,8 @@ export function formatProjectForwardedLabel(
           count: item.count,
         })
       }
-      const target = item.threadTitle || item.routineName || item.threadId
+      const target = item.threadTitle || item.threadId
       if (target) {
-        if (item.state) {
-          return t('projects.v2.forwarded.threadUpdateWithState', {
-            target,
-            state: formatWakeStateLabel(item.state, t),
-          })
-        }
         return t('projects.v2.forwarded.threadUpdate', { target })
       }
       return t('projects.v2.forwarded.threadUpdateGeneric')

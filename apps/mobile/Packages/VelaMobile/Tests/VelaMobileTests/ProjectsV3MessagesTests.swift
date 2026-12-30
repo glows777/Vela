@@ -265,7 +265,6 @@ struct ProjectsV3MessagesTests {
             ProjectInfoResult(
                 project: project,
                 instructions: "",
-                activeWork: "",
                 threads: [waiting, working, done],
                 pendingProposals: [pendingProposal, resolvedProposal],
                 pendingP2PApprovals: [pendingP2P, deniedP2P],

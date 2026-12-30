@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import { ProjectHandoffService } from '../../src/main/projects/handoff.ts'
 import {
   type ProjectHerdrClient,
   ProjectLauncher,
@@ -18,11 +17,7 @@ import {
 } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
-import {
-  extractThreadOutputExcerpt,
-  truncateHeadTail,
-} from '../../src/main/projects/truncation.ts'
-import type { Message } from '../../src/shared/bridge-messages.ts'
+import { truncateHeadTail } from '../../src/main/projects/truncation.ts'
 import type {
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
@@ -129,27 +124,6 @@ describe('Head 1/3 + Tail 2/3 tail-preserving truncation', () => {
     expect(emojiTrunc.text.length).toBeLessThanOrEqual(150)
     expect(emojiTrunc.text.includes('\uFFFD')).toBe(false)
   })
-
-  test('extractThreadOutputExcerpt reads only latest assistant message (never entire transcript)', () => {
-    const msgs: Pick<Message, 'role' | 'text'>[] = [
-      { role: 'user', text: 'Run audit' },
-      { role: 'assistant', text: 'OLD_TURN_SECRET_SHOULD_NOT_BE_COPIED' },
-      { role: 'user', text: 'Now fix it' },
-      {
-        role: 'assistant',
-        text: `${'step '.repeat(200)}DONE_PR_URL: https://github.com/glows777/Vela/pull/777`,
-      },
-    ]
-    const excerpt = extractThreadOutputExcerpt({
-      messages: msgs,
-      maxChars: 240,
-    })
-    expect(excerpt).not.toBeNull()
-    expect(excerpt!.text).not.toContain('OLD_TURN_SECRET_SHOULD_NOT_BE_COPIED')
-    expect(excerpt!.text).toContain(
-      'DONE_PR_URL: https://github.com/glows777/Vela/pull/777',
-    )
-  })
 })
 
 describe('Unified Ask 409 optimistic lock', () => {
@@ -254,15 +228,9 @@ describe('Unified Ask 409 optimistic lock', () => {
       herdrClient,
       launchOptions: { home: fakeHome, env: {} },
     })
-    const handoff = new ProjectHandoffService({
-      store,
-      launcher,
-      herdrClient,
-    })
     const orchestrator = new ProjectOrchestrator({
       store,
       launcher,
-      handoff,
       herdrClient,
       approval: approvalAdapter,
     })
