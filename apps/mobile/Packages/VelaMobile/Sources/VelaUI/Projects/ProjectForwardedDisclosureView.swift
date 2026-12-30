@@ -11,6 +11,14 @@ public enum ProjectForwardedFormatter {
         switch item.kind {
         case .forwardedPrompt:
             return VelaL10n.tr("1 message forwarded from project chat", locale: locale, bundle: bundle)
+        case .threadUpdate:
+            if item.count > 1 {
+                return VelaL10n.tr("\(item.count) thread updates forwarded", locale: locale, bundle: bundle)
+            }
+            if let target = item.threadTitle ?? item.threadId, !target.isEmpty {
+                return VelaL10n.tr("Thread update · \(target)", locale: locale, bundle: bundle)
+            }
+            return VelaL10n.tr("Project wake", locale: locale, bundle: bundle)
         case .crossProject:
             let project = item.fromName ?? item.fromSlug ?? ""
             return VelaL10n.tr("Message forwarded from \(project)", locale: locale, bundle: bundle)
@@ -20,6 +28,24 @@ public enum ProjectForwardedFormatter {
         case .routineTrigger:
             let name = item.routineName ?? ""
             return VelaL10n.tr("Routine triggered · \(name)", locale: locale, bundle: bundle)
+        case .coordinatorRelay:
+            return VelaL10n.tr("Message from Coordinator", locale: locale, bundle: bundle)
+        case .projectWake:
+            switch item.wakeReason {
+            case "event":
+                if let eventKind = item.eventKind, !eventKind.isEmpty {
+                    return VelaL10n.tr("Project event · \(eventKind)", locale: locale, bundle: bundle)
+                }
+                return VelaL10n.tr("Project wake", locale: locale, bundle: bundle)
+            case "turn_unclosed_nudge":
+                return VelaL10n.tr("Turn completion reminder", locale: locale, bundle: bundle)
+            case "routine":
+                return VelaL10n.tr("Routine wake", locale: locale, bundle: bundle)
+            case "time_limit_wake", "quiet_wake", "catch_up_wake":
+                return VelaL10n.tr("Follow-up wake", locale: locale, bundle: bundle)
+            default:
+                return VelaL10n.tr("Project wake", locale: locale, bundle: bundle)
+            }
         }
     }
 }

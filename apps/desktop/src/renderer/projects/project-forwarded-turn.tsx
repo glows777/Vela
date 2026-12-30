@@ -78,14 +78,7 @@ export function formatProjectForwardedLabel(
   }
 }
 
-export function ProjectForwardedTurn({
-  item,
-  messageId,
-}: {
-  item: ParsedProjectForwardedMessage
-  messageId?: string
-}) {
-  const { t } = useI18n()
+export function useRevealableDisclosure() {
   const motionReduced = useReducedMotion()
   const reduced =
     typeof window === 'undefined'
@@ -96,7 +89,6 @@ export function ProjectForwardedTurn({
   const [open, setOpen] = useState(false)
   const [settledClosed, setSettledClosed] = useState(true)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const label = formatProjectForwardedLabel(item, t)
 
   if (open && settledClosed) {
     setSettledClosed(false)
@@ -130,6 +122,27 @@ export function ProjectForwardedTurn({
       setSettledClosed(true)
     }
   }
+
+  return { open, setOpen, settledClosed, reduced, bodyRef, handleTransitionEnd }
+}
+
+export function ProjectForwardedTurn({
+  item,
+  messageId,
+}: {
+  item: ParsedProjectForwardedMessage
+  messageId?: string
+}) {
+  const { t } = useI18n()
+  const {
+    open,
+    setOpen,
+    settledClosed,
+    reduced,
+    bodyRef,
+    handleTransitionEnd,
+  } = useRevealableDisclosure()
+  const label = formatProjectForwardedLabel(item, t)
 
   return (
     <div

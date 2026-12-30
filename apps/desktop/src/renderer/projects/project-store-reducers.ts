@@ -261,6 +261,7 @@ export function reduceProjectsBridgeEvent(
     case 'main_handed_off': {
       const key = formatProjectKey(hostId, event.projectSlug)
       return {
+        forwardMessageEvent: true,
         update: (prev) => {
           const cur = prev.detailsByKey[key]
           return {
@@ -317,6 +318,9 @@ export function reduceProjectsBridgeEvent(
     case 'thread_worktree_cleaned': {
       const key = formatProjectKey(hostId, event.projectSlug)
       return {
+        ...(event.type === 'thread_resolved'
+          ? { forwardMessageEvent: true }
+          : {}),
         update: (prev) => {
           const cur = prev.detailsByKey[key]
           if (!cur) return prev

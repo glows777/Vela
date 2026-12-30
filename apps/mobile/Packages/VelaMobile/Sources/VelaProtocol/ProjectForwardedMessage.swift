@@ -9,14 +9,20 @@ public enum ProjectForwardedRoutineTriggerKind: String, Sendable, Equatable {
 }
 
 public enum ProjectForwardedKind: String, Sendable, Equatable {
+    case threadUpdate = "thread_update"
     case crossProject = "cross_project"
     case mainHandoff = "main_handoff"
     case routineTrigger = "routine_trigger"
     case forwardedPrompt = "forwarded_prompt"
+    case coordinatorRelay = "coordinator_relay"
+    case projectWake = "project_wake"
 }
 
 public struct ParsedProjectForwardedMessage: Sendable, Equatable {
     public var kind: ProjectForwardedKind
+    public var count: Int
+    public var threadTitle: String?
+    public var threadId: String?
     public var routineName: String?
     public var mode: String?
     public var fromName: String?
@@ -24,10 +30,15 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
     public var projectName: String?
     public var projectSlug: String?
     public var triggerKind: ProjectForwardedRoutineTriggerKind?
+    public var wakeReason: String?
+    public var eventKind: String?
     public var body: String
 
     public init(
         kind: ProjectForwardedKind,
+        count: Int = 1,
+        threadTitle: String? = nil,
+        threadId: String? = nil,
         routineName: String? = nil,
         mode: String? = nil,
         fromName: String? = nil,
@@ -35,9 +46,14 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
         projectName: String? = nil,
         projectSlug: String? = nil,
         triggerKind: ProjectForwardedRoutineTriggerKind? = nil,
+        wakeReason: String? = nil,
+        eventKind: String? = nil,
         body: String
     ) {
         self.kind = kind
+        self.count = count
+        self.threadTitle = threadTitle
+        self.threadId = threadId
         self.routineName = routineName
         self.mode = mode
         self.fromName = fromName
@@ -45,6 +61,8 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
         self.projectName = projectName
         self.projectSlug = projectSlug
         self.triggerKind = triggerKind
+        self.wakeReason = wakeReason
+        self.eventKind = eventKind
         self.body = body
     }
 }
@@ -53,6 +71,7 @@ public enum ProjectForwardedParser {
     private static let crossProjectPrefix = "[Cross-Project Message"
     private static let mainHandoffPrefix = "# Project Main Coordinator Handoff — "
     private static let routinePrefix = "[Routine:"
+    private static let wakeContextHeader = "[Wake Context — applies to this wake turn only]"
     private static let routineV3SilentMarker = #"no_reply_needed({ reason: "nothing_to_add" })"#
 
     private static func isAsciiWhitespace(_ scalar: UnicodeScalar) -> Bool {
@@ -161,6 +180,132 @@ public enum ProjectForwardedParser {
         return (routineName, triggerKind)
     }
 
+    private static func parseWakeEventMeta(
+        _ line: String
+    ) -> (threadId: String?, threadTitle: String?, eventKind: String?) {
+        guard line.hasPrefix("--- Event ("), line.hasSuffix(") ---") else {
+            return (nil, nil, nil)
+        }
+        let inner = String(line.dropFirst("--- Event (".count).dropLast(") ---".count))
+        func extractToken(_ key: String) -> String? {
+            let parts = inner.components(separatedBy: ", ")
+            for part in parts where part.hasPrefix("\(key)=") {
+                let value = String(part.dropFirst(key.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return value.isEmpty ? nil : value
+            }
+            return nil
+        }
+        let threadId = extractToken("thread_id")
+        let eventKind = extractToken("event")
+        var threadTitle: String?
+        let needle = "thread_title=\""
+        var searchRange = inner.startIndex..<inner.endIndex
+        while let range = inner.range(of: needle, range: searchRange) {
+            let isAnchored = range.lowerBound == inner.startIndex
+                || inner[..<range.lowerBound].hasSuffix(", ")
+            if isAnchored {
+                let quoteStart = inner.index(before: range.upperBound)
+                var idx = range.upperBound
+                var escaped = false
+                while idx < inner.endIndex {
+                    let ch = inner[idx]
+                    if escaped {
+                        escaped = false
+                    } else if ch == "\\" {
+                        escaped = true
+                    } else if ch == "\"" {
+                        let quoted = String(inner[quoteStart...idx])
+                        if let data = quoted.data(using: .utf8),
+                           let decoded = try? JSONDecoder().decode(String.self, from: data)
+                        {
+                            let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty { threadTitle = trimmed }
+                        }
+                        break
+                    }
+                    idx = inner.index(after: idx)
+                }
+                break
+            }
+            searchRange = range.upperBound..<inner.endIndex
+        }
+        return (threadId, threadTitle, eventKind)
+    }
+
+    private static func parseV3WakeContextEnvelope(
+        lines: [String],
+        normalized: String
+    ) -> ParsedProjectForwardedMessage? {
+        guard lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) == wakeContextHeader else {
+            return nil
+        }
+        var wakeReason = ""
+        let limit = min(lines.count, 14)
+        for idx in 1..<limit {
+            let trimmed = lines[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { break }
+            if trimmed.hasPrefix("wake_reason:") {
+                wakeReason = String(trimmed.dropFirst("wake_reason:".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        guard !wakeReason.isEmpty, wakeReason != "user_message" else { return nil }
+
+        let eventLines = lines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.hasPrefix("--- Event (") && $0.hasSuffix(") ---") }
+        let firstMeta: (threadId: String?, threadTitle: String?, eventKind: String?) =
+            eventLines.first.map(parseWakeEventMeta) ?? (threadId: nil, threadTitle: nil, eventKind: nil)
+
+        if wakeReason == "relay" {
+            return ParsedProjectForwardedMessage(
+                kind: .coordinatorRelay,
+                threadId: firstMeta.threadId,
+                body: normalized
+            )
+        }
+        if wakeReason == "thread_message" {
+            return ParsedProjectForwardedMessage(
+                kind: .threadUpdate,
+                count: max(1, eventLines.count),
+                threadTitle: firstMeta.threadTitle,
+                threadId: firstMeta.threadId,
+                body: normalized
+            )
+        }
+        if wakeReason == "p2p_message" {
+            for line in lines {
+                if let p2p = parseCrossProjectHeader(line.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    return ParsedProjectForwardedMessage(
+                        kind: .crossProject,
+                        mode: p2p.mode,
+                        fromName: p2p.fromName,
+                        fromSlug: p2p.fromSlug,
+                        body: normalized
+                    )
+                }
+            }
+            return ParsedProjectForwardedMessage(
+                kind: .projectWake,
+                wakeReason: "event",
+                eventKind: "p2p_message",
+                body: normalized
+            )
+        }
+        if ["event", "time_limit_wake", "quiet_wake", "catch_up_wake", "turn_unclosed_nudge", "routine"]
+            .contains(wakeReason)
+        {
+            return ParsedProjectForwardedMessage(
+                kind: .projectWake,
+                wakeReason: wakeReason,
+                eventKind: firstMeta.eventKind,
+                body: normalized
+            )
+        }
+        return nil
+    }
+
     /// Parses a runtime-prefixed Projects forwarded/injected `role: 'user'` turn.
     /// Uses strictly linear `O(N)` header parsing mirroring `projects-forwarded.ts`.
     public static func parse(_ rawText: String) -> ParsedProjectForwardedMessage? {
@@ -173,6 +318,9 @@ public enum ProjectForwardedParser {
         let firstLine = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !firstLine.isEmpty else { return nil }
 
+        if let v3Wake = parseV3WakeContextEnvelope(lines: lines, normalized: normalized) {
+            return v3Wake
+        }
         if let p2p = parseCrossProjectHeader(firstLine) {
             let secondLine = lines.count > 1 ? lines[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
             guard secondLine.hasPrefix("correlationId: ") else { return nil }

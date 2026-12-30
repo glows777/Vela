@@ -26,6 +26,12 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     @State private var isPinnedToBottom = true
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var lastDistanceFromBottom: CGFloat = 0
+    @State private var composerError: String?
+    @State private var showModelSheet = false
+    @State private var modelState: HerdrModelState?
+    @State private var isLoadingModel = false
+    @State private var isApplyingModel = false
+    @State private var modelError: String?
 
     public init(
         session: BridgeSessionModel,
@@ -64,6 +70,17 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         )
     }
 
+    private var attachments: [PendingChatAttachment] {
+        projectsModel.messageDraftAttachments(for: projectSlug, target: target)
+    }
+
+    private var attachmentsBinding: Binding<[PendingChatAttachment]> {
+        Binding(
+            get: { projectsModel.messageDraftAttachments(for: projectSlug, target: target) },
+            set: { projectsModel.setMessageDraftAttachments($0, slug: projectSlug, target: target) }
+        )
+    }
+
     private var isChannel: Bool {
         target == ProjectsMessagesHelpers.channelTarget
     }
@@ -83,6 +100,64 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
     private var messages: [ProjectMessage] {
         projectsModel.messages(for: projectSlug, target: target)
+    }
+
+    private var turnStatus: ProjectTurnStatus? {
+        projectsModel.turnStatus(for: projectSlug, target: target)
+    }
+
+    private var targetTerminal: HerdrTerminal? {
+        let addr: String? = isChannel ? project?.mainTerminalAddress : currentThread?.terminalAddress
+        guard let addr, !addr.isEmpty else { return nil }
+        return session.snapshot?.terminals.first(where: { $0.address == addr })
+    }
+
+    private var isLiveTerminal: Bool {
+        targetTerminal?.isLive == true
+    }
+
+    private var isTurnWorking: Bool {
+        if let phase = turnStatus?.phase, phase == .waking || phase == .working || phase == .nudging {
+            return true
+        }
+        return targetTerminal?.isLive == true && targetTerminal?.status?.state == "working"
+    }
+
+    private var retryableHumanPromptText: String? {
+        guard turnStatus?.phase == .error,
+              turnStatus?.reason == nil || turnStatus?.reason == "user_message" else {
+            return nil
+        }
+        for msg in messages.reversed() {
+            if ProjectsMessagesHelpers.isInterAgentMessage(target: target, author: msg.author) {
+                continue
+            }
+            guard case .human = msg.author else { return nil }
+            let trimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : msg.content
+        }
+        return nil
+    }
+
+    private var lastMessageIsAgent: Bool {
+        guard let last = messages.last else { return false }
+        if isChannel {
+            if case .coordinator = last.author { return true }
+            return false
+        }
+        if case .thread = last.author { return true }
+        return false
+    }
+
+    private var fallbackModelLabel: String? {
+        if let active = modelState?.current.model, !active.isEmpty { return active }
+        if isChannel {
+            if let configured = project?.engineDefaults.coordinator.model, !configured.isEmpty {
+                return configured
+            }
+            return project?.engineDefaults.coordinator.engine.rawValue
+        }
+        return currentThread?.engine.rawValue
     }
 
     private var hasMore: Bool {
@@ -128,88 +203,59 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 errorBanner(errorText, colors: colors)
             }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        if !isChannel {
-                            threadContextHeader(colors: colors)
-                        }
+            messagesScrollView(colors: colors)
 
-                        if hasMore {
-                            loadEarlierButton(colors: colors)
-                        }
-
-                        if messages.isEmpty {
-                            emptyOrLoadingView(colors: colors)
-                        } else {
-                            let headerQuotedId = quotedRoot?.id
-                            ForEach(messages) { message in
-                                ProjectMessageRowView(
-                                    message: message,
-                                    threads: threads,
-                                    snapshot: session.snapshot,
-                                    textSize: session.chatTextSize,
-                                    session: session,
-                                    suppressQuotedMessageId: headerQuotedId,
-                                    onOpenThread: onOpenThread,
-                                    onOpenLibraryNode: onOpenLibraryNode
-                                )
-                                .id(message.id)
-                            }
-                        }
-
-                        Color.clear.frame(height: 1).id("pmsg-bottom")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectStyle(.soft, for: .all)
-                .onScrollPhaseChange { oldPhase, newPhase in
-                    scrollPhase = newPhase
-                    if newPhase == .idle && oldPhase != .idle && !isLoadingEarlier {
-                        isPinnedToBottom = lastDistanceFromBottom <= 64
-                    }
-                }
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    max(0, (geo.contentSize.height + geo.contentInsets.bottom) - geo.visibleRect.maxY)
-                } action: { _, distance in
-                    lastDistanceFromBottom = distance
-                    if scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating {
-                        isPinnedToBottom = distance <= 64
-                    }
-                }
-                .refreshable {
-                    await projectsModel.loadMessages(slug: projectSlug, target: target)
-                    if !isChannel {
-                        await projectsModel.loadSubscriptions(slug: projectSlug, threadId: target)
-                    }
-                }
-                .onChange(of: messages.last?.id) { _, _ in
-                    guard isPinnedToBottom, !isLoadingEarlier else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        proxy.scrollTo("pmsg-bottom", anchor: .bottom)
-                    }
-                }
-            }
+            ProjectTurnStatusBannerView(
+                target: target,
+                turnStatus: turnStatus,
+                terminal: targetTerminal,
+                isSnoozed: targetTerminal.map { session.snapshot?.snoozed?[$0.address] != nil } ?? false,
+                isDisconnected: targetTerminal.map { session.snapshot?.disconnected?[$0.address] != nil } ?? false,
+                lastMessageIsAgent: lastMessageIsAgent,
+                onRetry: retryableHumanPromptText.map { prompt in
+                    { Task { await retryLastPrompt(prompt) } }
+                },
+                onOpenSession: onSwitchToSession
+            )
 
             bottomOverlay()
 
             composerDock(colors: colors)
         }
         .background(colors.canvas)
-        .onAppear {
-            let nonEmpty = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            lastReportedDraftNonEmpty = nonEmpty
-            onDraftNonEmptyChanged?(nonEmpty)
+        .sheet(isPresented: $showModelSheet) {
+            ChatModelSheetView(
+                modelState: modelState,
+                currentModel: modelState?.current.model ?? fallbackModelLabel,
+                currentEffort: modelState?.current.effort,
+                currentMode: modelState?.current.mode,
+                isLoading: isLoadingModel,
+                isApplying: isApplyingModel,
+                errorMessage: modelError,
+                onApply: { change in Task { await applyModelChange(change) } },
+                onRefresh: { Task { await loadModelControl(refresh: true) } },
+                onSwitchInTerminal: {
+                    showModelSheet = false
+                    onSwitchToSession()
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
-        .onChange(of: draft) { _, newValue in
-            let nonEmpty = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if nonEmpty != lastReportedDraftNonEmpty {
-                lastReportedDraftNonEmpty = nonEmpty
-                onDraftNonEmptyChanged?(nonEmpty)
-            }
+        .onAppear {
+            syncDraftPresence()
+        }
+        .onChange(of: draft) { _, _ in
+            syncDraftPresence()
+        }
+        .onChange(of: attachments) { _, _ in
+            syncDraftPresence()
+        }
+        .onChange(of: targetTerminal?.address) { _, _ in
+            modelState = nil
+            modelError = nil
+            isLoadingModel = false
+            isApplyingModel = false
         }
         .onDisappear {
             if lastReportedDraftNonEmpty {
@@ -218,6 +264,83 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             }
         }
         .accessibilityIdentifier("projectMessageStream_\(projectSlug)_\(target)")
+    }
+
+    private func syncDraftPresence() {
+        let nonEmpty = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        if nonEmpty != lastReportedDraftNonEmpty {
+            lastReportedDraftNonEmpty = nonEmpty
+            onDraftNonEmptyChanged?(nonEmpty)
+        }
+    }
+
+    private func messagesScrollView(colors: VelaMonoColors) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if !isChannel {
+                        threadContextHeader(colors: colors)
+                    }
+
+                    if hasMore {
+                        loadEarlierButton(colors: colors)
+                    }
+
+                    if messages.isEmpty {
+                        emptyOrLoadingView(colors: colors)
+                    } else {
+                        let headerQuotedId = quotedRoot?.id
+                        ForEach(messages) { message in
+                            ProjectMessageRowView(
+                                message: message,
+                                target: target,
+                                threads: threads,
+                                snapshot: session.snapshot,
+                                textSize: session.chatTextSize,
+                                session: session,
+                                suppressQuotedMessageId: headerQuotedId,
+                                onOpenThread: onOpenThread,
+                                onOpenLibraryNode: onOpenLibraryNode
+                            )
+                            .id(message.id)
+                        }
+                    }
+
+                    Color.clear.frame(height: 1).id("pmsg-bottom")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollDismissesKeyboard(.interactively)
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .onScrollPhaseChange { oldPhase, newPhase in
+                scrollPhase = newPhase
+                if newPhase == .idle && oldPhase != .idle && !isLoadingEarlier {
+                    isPinnedToBottom = lastDistanceFromBottom <= 64
+                }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geo in
+                max(0, (geo.contentSize.height + geo.contentInsets.bottom) - geo.visibleRect.maxY)
+            } action: { _, distance in
+                lastDistanceFromBottom = distance
+                if scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating {
+                    isPinnedToBottom = distance <= 64
+                }
+            }
+            .refreshable {
+                await projectsModel.loadMessages(slug: projectSlug, target: target)
+                if !isChannel {
+                    await projectsModel.loadSubscriptions(slug: projectSlug, threadId: target)
+                }
+            }
+            .onChange(of: messages.last?.id) { _, _ in
+                guard isPinnedToBottom, !isLoadingEarlier else { return }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo("pmsg-bottom", anchor: .bottom)
+                }
+            }
+        }
     }
 
     // MARK: - Thread Header (Verbatim Quoted Root Message + Active PR / URL Subscriptions)
@@ -501,65 +624,151 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         .background(colors.blockedSoft)
     }
 
-    // MARK: - Composer Dock
+    // MARK: - Composer Dock (Unified `ChatComposerView`)
 
     private func composerDock(colors: VelaMonoColors) -> some View {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let placeholder = isChannel
             ? VelaL10n.r("Message Coordinator…", locale: locale)
             : VelaL10n.r("Message thread…", locale: locale)
+        let supportsModel = isLiveTerminal && targetTerminal.map { HerdrChatHelpers.detectModelVia($0) != nil } == true
 
-        return HStack(alignment: .bottom, spacing: 8) {
-            TextField(placeholder, text: draftBinding, axis: .vertical)
-                .font(.callout)
-                .lineLimit(1...4)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(colors.hairlineStrong, lineWidth: 0.75)
-                )
-                .accessibilityIdentifier(isChannel ? "projectChannelMessageInput" : "projectThreadMessageInput")
-
-            Button {
-                Task { await submitMessage() }
-            } label: {
-                Group {
-                    if isSending {
-                        ProgressView().controlSize(.mini).tint(colors.onProminent)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.footnote.weight(.bold))
-                            .foregroundStyle(colors.onProminent)
-                    }
-                }
-                .frame(width: 36, height: 36)
-                .background(trimmed.isEmpty ? colors.inkTertiary : colors.prominentFill, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isSending || !session.connectionStatus.isConnected || trimmed.isEmpty)
-            .accessibilityLabel(VelaL10n.r("Send message", locale: locale))
-            .accessibilityIdentifier(isChannel ? "projectChannelSendButton" : "projectThreadSendButton")
-        }
+        return ChatComposerView(
+            draft: draftBinding,
+            attachments: attachmentsBinding,
+            slashItems: [],
+            supportsSideChat: false,
+            supportsModelControl: supportsModel,
+            isWorking: isTurnWorking && isLiveTerminal,
+            isSending: isSending,
+            isConnected: session.connectionStatus.isConnected,
+            modelLabel: fallbackModelLabel,
+            effortLabel: modelState?.current.effort,
+            modeLabel: modelState?.current.mode,
+            contextUsage: nil,
+            composerError: composerError,
+            placeholder: placeholder,
+            inputIdentifier: isChannel ? "projectChannelMessageInput" : "projectThreadMessageInput",
+            sendIdentifier: isChannel ? "projectChannelSendButton" : "projectThreadSendButton",
+            onSend: { Task { await submitMessage() } },
+            onInterrupt: { Task { await interruptCurrentTerminal() } },
+            onOpenModelSheet: {
+                guard supportsModel else { return }
+                showModelSheet = true
+                Task { await loadModelControl(refresh: false) }
+            },
+            onSelectSlashItem: { _ in },
+            onTapBtw: {},
+            onAttachmentError: { composerError = $0 }
+        )
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.top, 6)
         .padding(.bottom, 10)
         .background(colors.canvas)
     }
 
     private func submitMessage() async {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSending else { return }
-        let previous = draft
+        guard (!trimmed.isEmpty || !attachments.isEmpty), !isSending else { return }
+        let previousText = draft
+        let previousAttachments = attachments
+        let queueAttachments: [HerdrQueueAttachmentInput]? = previousAttachments.isEmpty
+            ? nil
+            : previousAttachments.map { item in
+                let ext = (item.name as NSString).pathExtension.lowercased()
+                let isImg = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
+                return HerdrQueueAttachmentInput(
+                    name: item.name,
+                    mimeType: isImg ? "image/\(ext == "jpg" ? "jpeg" : ext)" : nil,
+                    isImage: isImg,
+                    size: item.data.count,
+                    dataBase64: item.data.base64EncodedString()
+                )
+            }
         projectsModel.setMessageDraft("", slug: projectSlug, target: target)
+        projectsModel.setMessageDraftAttachments([], slug: projectSlug, target: target)
+        composerError = nil
         isPinnedToBottom = true
         do {
-            _ = try await projectsModel.sendMessage(slug: projectSlug, target: target, content: trimmed)
+            _ = try await projectsModel.sendMessage(
+                slug: projectSlug,
+                target: target,
+                content: trimmed,
+                attachments: queueAttachments
+            )
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            projectsModel.setMessageDraft(previous, slug: projectSlug, target: target)
+            projectsModel.setMessageDraft(previousText, slug: projectSlug, target: target)
+            projectsModel.setMessageDraftAttachments(previousAttachments, slug: projectSlug, target: target)
+            composerError = error.localizedDescription
             UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    private func retryLastPrompt(_ prompt: String) async {
+        guard !isSending else { return }
+        composerError = nil
+        do {
+            _ = try await projectsModel.sendMessage(slug: projectSlug, target: target, content: prompt)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            composerError = error.localizedDescription
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    private func interruptCurrentTerminal() async {
+        guard let addr = targetTerminal?.address, isLiveTerminal else { return }
+        do {
+            _ = try await session.interruptTerminal(addr)
+        } catch {
+            composerError = error.localizedDescription
+        }
+    }
+
+    private func loadModelControl(refresh: Bool) async {
+        guard let addr = targetTerminal?.address, isLiveTerminal else { return }
+        isLoadingModel = true
+        modelError = nil
+        defer {
+            if targetTerminal?.address == addr {
+                isLoadingModel = false
+            }
+        }
+        do {
+            let loaded = try await session.getModelControl(terminal: addr, refresh: refresh)
+            guard targetTerminal?.address == addr else { return }
+            modelState = loaded
+        } catch {
+            guard targetTerminal?.address == addr else { return }
+            modelError = error.localizedDescription
+        }
+    }
+
+    private func applyModelChange(_ change: HerdrModelChange) async {
+        guard let addr = targetTerminal?.address, let binding = modelState?.binding else { return }
+        isApplyingModel = true
+        modelError = nil
+        defer {
+            if targetTerminal?.address == addr {
+                isApplyingModel = false
+            }
+        }
+        do {
+            let res = try await session.applyModelChange(
+                HerdrModelChangeInput(terminal: addr, binding: binding, change: change)
+            )
+            guard targetTerminal?.address == addr else { return }
+            switch res {
+            case .ok(_, let nextState):
+                modelState = nextState
+                showModelSheet = false
+            case .error(_, let message, let nextState):
+                if let nextState { modelState = nextState }
+                modelError = message
+            }
+        } catch {
+            guard targetTerminal?.address == addr else { return }
+            modelError = error.localizedDescription
         }
     }
 }

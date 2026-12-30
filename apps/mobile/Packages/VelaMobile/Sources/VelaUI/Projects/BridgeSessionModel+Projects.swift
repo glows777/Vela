@@ -672,7 +672,8 @@ extension BridgeSessionModel {
         target: String? = nil,
         content: String,
         quoteMessageId: String? = nil,
-        attachedOutputs: [ProjectAttachedOutput]? = nil
+        attachedOutputs: [ProjectAttachedOutput]? = nil,
+        attachments: [HerdrQueueAttachmentInput]? = nil
     ) async throws -> ProjectSendMessageResult {
         try await client.sendRequest(
             scope: .projects,
@@ -681,7 +682,8 @@ extension BridgeSessionModel {
                 target: target,
                 content: content,
                 quoteMessageId: quoteMessageId,
-                attachedOutputs: attachedOutputs
+                attachedOutputs: attachedOutputs,
+                attachments: attachments
             ),
             as: ProjectSendMessageResult.self,
             timeoutSeconds: Self.projectLaunchTimeoutSeconds

@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
-import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { AgentIcon } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { useI18n } from '../i18n.tsx'
@@ -29,9 +29,14 @@ import {
   ProjectMessageModeSwitch,
   ProjectSubscriptionBadges,
 } from './project-message-controls.tsx'
+import { buildFallbackThreadTerminal } from './project-message-helpers.ts'
 import { ProjectMessageStream } from './project-message-stream.tsx'
+
+export { buildFallbackThreadTerminal }
+
 import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
+import { useOptionalHerdrTranscript } from './project-turn-status-bar.tsx'
 import {
   reopenProjectThread,
   resolveProjectThread,
@@ -61,51 +66,6 @@ export function shouldAutoWakeProjectThread({
   if (sleeping) return true
   if (!terminal) return true
   return terminal.state !== 'live'
-}
-
-/** Builds a synthetic finished `HerdrTerminal` shell for offline/cleaned thread transcript rendering. */
-export function buildFallbackThreadTerminal(
-  thread: Pick<
-    ProjectThreadRef,
-    | 'terminalAddress'
-    | 'machine'
-    | 'title'
-    | 'worktreePath'
-    | 'cwd'
-    | 'engine'
-    | 'createdAt'
-  >,
-): HerdrTerminal {
-  return {
-    address: thread.terminalAddress,
-    machine: thread.machine,
-    name: thread.title,
-    title: thread.title,
-    cwd: thread.worktreePath ?? thread.cwd ?? '',
-    argv: [thread.engine],
-    state: 'finished',
-    created_ms: thread.createdAt,
-    finished_ms: null,
-    pid: null,
-    cols: 80,
-    rows: 24,
-    keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 0,
-    reported: false,
-    status: null,
-    status_ms: null,
-    parent: null,
-    labels: {},
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
-    identity: '',
-    engine: thread.engine,
-  }
 }
 
 export function runThreadAutoWake(opts: {
@@ -158,6 +118,7 @@ export function ThreadFullscreenDialog({
   const currentKeyRef = useRef<string | null>(null)
   const resolvedLocallyRef = useRef(false)
   const mountedRef = useRef(true)
+  const messagesPaneRef = useRef<HTMLDivElement>(null)
   const {
     open,
     present,
@@ -201,6 +162,10 @@ export function ThreadFullscreenDialog({
     projectSlug,
     activeThread,
     open && !isRemoteOffline,
+  )
+  const fullscreenTranscript = useOptionalHerdrTranscript(
+    activeTerminal,
+    open && viewMode === 'messages' && !isRemoteOffline,
   )
 
   useEffect(() => {
@@ -423,7 +388,7 @@ export function ThreadFullscreenDialog({
           data-fullscreen-mode={viewMode}
         >
           {viewMode === 'messages' ? (
-            <div className="flex flex-1 flex-col min-h-0">
+            <div ref={messagesPaneRef} className="flex flex-1 flex-col min-h-0">
               <header className="flex flex-none items-center justify-between gap-3 h-[52px] px-4 border-b border-b-hairline bg-canvas">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <AgentIcon engine={activeThread.engine} size={15} />
@@ -477,11 +442,20 @@ export function ThreadFullscreenDialog({
               <ProjectMessageComposer
                 key={`fullscreen:${activeThread.id}`}
                 draftKey={`${projectSlug}:${activeThread.id}`}
+                target={activeThread.id}
+                messages={threadMessages.feed.messages}
+                turnStatus={threadMessages.turnStatus}
+                herdrSnapshot={herdrSnapshot}
                 placeholder={t('projects.v3.messages.sendPlaceholderThread')}
                 sendAria={t('projects.v3.messages.sendAria')}
                 disabled={isRemoteOffline || reopening}
+                terminal={activeTerminal}
+                boundTranscript={fullscreenTranscript}
+                fallbackEngine={activeThread.engine}
+                typeFocusContainerRef={messagesPaneRef}
                 inputDataAttr={`fullscreen:${activeThread.id}`}
                 sendDataAttr={`fullscreen:${activeThread.id}`}
+                onOpenSession={() => setViewMode('session')}
                 statusSlot={
                   isWorktreeCleaned ? (
                     <div
@@ -504,12 +478,6 @@ export function ThreadFullscreenDialog({
                   ) : undefined
                 }
                 onSend={threadMessages.sendMessage}
-                footerRight={
-                  <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-muted">
-                    <AgentIcon engine={activeThread.engine} size={12} />
-                    <span>{agentDisplayName(activeThread.engine)}</span>
-                  </span>
-                }
               />
             </div>
           ) : activeTerminal ? (

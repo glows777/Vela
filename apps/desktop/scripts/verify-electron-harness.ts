@@ -249,7 +249,7 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
     const app = await _electron.launch({
       executablePath: dev.electronPath,
       cwd: root,
-      args: [root, `--user-data-dir=${profile}`],
+      args: [root, `--user-data-dir=${profile}`, '--use-mock-keychain'],
       env,
       timeout: 45000,
     })

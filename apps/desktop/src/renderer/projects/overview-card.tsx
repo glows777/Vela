@@ -19,7 +19,11 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { HerdrSleepState, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrSleepState,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import {
   createTranslator,
   type TranslateFn,
@@ -151,6 +155,7 @@ export function OverviewCard({
   activeThreadId,
   fullscreenThreadId,
   terminalsByAddress,
+  herdrSnapshot,
   sleepingByAddress,
   todosByThreadId,
   worktreeMetaById,
@@ -179,6 +184,7 @@ export function OverviewCard({
   activeThreadId: string | null
   fullscreenThreadId: string | null
   terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
+  herdrSnapshot?: HerdrSnapshot
   sleepingByAddress?: Readonly<Record<string, HerdrSleepState>>
   todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
   worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
@@ -347,6 +353,7 @@ export function OverviewCard({
                     terminal={terminalsByAddress.get(
                       activeThread.terminalAddress,
                     )}
+                    herdrSnapshot={herdrSnapshot}
                     sleeping={Boolean(
                       sleepingByAddress?.[activeThread.terminalAddress],
                     )}

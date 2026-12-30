@@ -22,7 +22,11 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
-import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrQueueAttachmentInput,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
@@ -78,6 +82,7 @@ export function ThreadDrilldown({
   isRemoteOffline = false,
   thread,
   terminal,
+  herdrSnapshot,
   sleeping = false,
   todoSummary,
   fullscreenOpen,
@@ -91,6 +96,7 @@ export function ThreadDrilldown({
   isRemoteOffline?: boolean
   thread: ProjectThreadRef
   terminal?: HerdrTerminal
+  herdrSnapshot?: HerdrSnapshot
   sleeping?: boolean
   todoSummary: ProjectThreadTodoSummary | null
   fullscreenOpen: boolean
@@ -210,7 +216,7 @@ export function ThreadDrilldown({
 
   const liveTranscript = useHerdrTranscript(
     effectiveTerminal,
-    !isRemoteOffline && isLiveTerminal && viewMode === 'session',
+    !isRemoteOffline && isLiveTerminal,
   )
 
   useEffect(() => {
@@ -286,10 +292,10 @@ export function ThreadDrilldown({
   }, [isLiveTerminal, liveTranscript])
 
   const handleSendThreadMessage = useCallback(
-    async (text: string) => {
+    async (text: string, attachments?: HerdrQueueAttachmentInput[]) => {
       if (isRemoteOffline) return
       setActionError(null)
-      await threadMessages.sendMessage(text)
+      await threadMessages.sendMessage(text, attachments)
     },
     [isRemoteOffline, threadMessages],
   )
@@ -709,16 +715,23 @@ export function ThreadDrilldown({
         <ProjectMessageComposer
           key={`thread:${thread.id}`}
           draftKey={`${projectSlug}:${thread.id}`}
+          target={thread.id}
+          messages={threadMessages.feed.messages}
+          turnStatus={threadMessages.turnStatus}
+          herdrSnapshot={herdrSnapshot}
           placeholder={t('projects.v3.messages.sendPlaceholderThread')}
           sendAria={t('projects.v3.messages.sendAria')}
           disabled={isRemoteOffline || reopening}
           compact
+          terminal={terminal}
+          boundTranscript={liveTranscript.state}
+          fallbackEngine={thread.engine}
           inputDataAttr={`thread:${thread.id}`}
           sendDataAttr={`thread:${thread.id}`}
           statusSlot={composerStatusBanner}
+          toolbarExtraRight={composerFooterRight}
+          onOpenSession={() => setViewMode('session')}
           onSend={handleSendThreadMessage}
-          footerLeft={composerFooterLeft}
-          footerRight={composerFooterRight}
         />
       ) : (
         <div className={styles.threadComposerWrap}>

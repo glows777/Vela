@@ -8,12 +8,14 @@
  */
 
 import { useCallback, useEffect, useMemo } from 'react'
+import type { HerdrQueueAttachmentInput } from '../../shared/herdr.ts'
 import type {
   ProjectAttachedOutput,
   ProjectMessage,
   ProjectPresenceView,
   ProjectSubscriptionSummary,
   ProjectThreadRef,
+  ProjectTurnStatus,
 } from '../../shared/projects.ts'
 import type {
   ProjectsBridge,
@@ -22,6 +24,8 @@ import type {
 import { formatProjectKey, type ProjectKey } from '../../shared/remote-hosts.ts'
 import {
   clearEphemeralHerdrDraftAddresses,
+  composerDraft,
+  discardComposerDraft,
   setEphemeralHerdrDraftAddress,
 } from '../components/composer-drafts.ts'
 import { shallowEqual } from '../desktop-store.ts'
@@ -55,7 +59,7 @@ type ProjectSubscriptionsState = {
 export type ProjectMessagesStoreState = {
   feedsByKey: Record<string, ProjectMessageFeedState>
   subscriptionsByKey: Record<ProjectKey, ProjectSubscriptionsState>
-  draftsByKey: Record<string, string>
+  turnStatusByKey: Record<string, ProjectTurnStatus>
 }
 
 export const EMPTY_MESSAGE_FEED: ProjectMessageFeedState = {
@@ -77,7 +81,7 @@ const EMPTY_SUBSCRIPTIONS: ProjectSubscriptionsState = {
 const INITIAL_STATE: ProjectMessagesStoreState = {
   feedsByKey: {},
   subscriptionsByKey: {},
-  draftsByKey: {},
+  turnStatusByKey: {},
 }
 
 let state: ProjectMessagesStoreState = INITIAL_STATE
@@ -88,6 +92,22 @@ const inflightSubscriptions = new Map<
   Promise<ProjectSubscriptionSummary[]>
 >()
 const lastPresenceByKey = new Map<ProjectKey, string>()
+const trackedProjectDraftKeys = new Set<string>()
+
+const PROJECT_MSG_DRAFT_PREFIX = 'project-msg:'
+
+export function projectMessageComposerDraftKey(draftKey: string): string {
+  return `${PROJECT_MSG_DRAFT_PREFIX}${draftKey}`
+}
+
+function discardTrackedDraftsWithPrefix(prefix: string): void {
+  for (const key of [...trackedProjectDraftKeys]) {
+    if (key.startsWith(prefix)) {
+      trackedProjectDraftKeys.delete(key)
+      discardComposerDraft(projectMessageComposerDraftKey(key))
+    }
+  }
+}
 
 function emit(): void {
   for (const listener of [...listeners]) listener()
@@ -118,6 +138,7 @@ function clearProjectMessageEntries(projectKey: ProjectKey): void {
   lastPresenceByKey.delete(projectKey)
   setEphemeralHerdrDraftAddress(`project-main:${projectKey}`, null)
   const prefix = `${projectKey}:`
+  discardTrackedDraftsWithPrefix(prefix)
   updateState((prev) => {
     let changed = false
     const nextFeeds: Record<string, ProjectMessageFeedState> = {}
@@ -125,10 +146,10 @@ function clearProjectMessageEntries(projectKey: ProjectKey): void {
       if (k.startsWith(prefix)) changed = true
       else nextFeeds[k] = v
     }
-    const nextDrafts: Record<string, string> = {}
-    for (const [k, v] of Object.entries(prev.draftsByKey)) {
+    const nextTurnStatus: Record<string, ProjectTurnStatus> = {}
+    for (const [k, v] of Object.entries(prev.turnStatusByKey)) {
       if (k.startsWith(prefix)) changed = true
-      else nextDrafts[k] = v
+      else nextTurnStatus[k] = v
     }
     const nextSubs = { ...prev.subscriptionsByKey }
     if (projectKey in nextSubs) {
@@ -139,13 +160,14 @@ function clearProjectMessageEntries(projectKey: ProjectKey): void {
     return {
       feedsByKey: nextFeeds,
       subscriptionsByKey: nextSubs,
-      draftsByKey: nextDrafts,
+      turnStatusByKey: nextTurnStatus,
     }
   })
 }
 
 export function clearProjectMessagesForHost(hostId: string): void {
   const hostPrefix = `@${hostId}/`
+  discardTrackedDraftsWithPrefix(hostPrefix)
   for (const key of [...lastPresenceByKey.keys()]) {
     if (key.startsWith(hostPrefix)) {
       lastPresenceByKey.delete(key)
@@ -159,10 +181,10 @@ export function clearProjectMessagesForHost(hostId: string): void {
       if (k.startsWith(hostPrefix)) changed = true
       else nextFeeds[k] = v
     }
-    const nextDrafts: Record<string, string> = {}
-    for (const [k, v] of Object.entries(prev.draftsByKey)) {
+    const nextTurnStatus: Record<string, ProjectTurnStatus> = {}
+    for (const [k, v] of Object.entries(prev.turnStatusByKey)) {
       if (k.startsWith(hostPrefix)) changed = true
-      else nextDrafts[k] = v
+      else nextTurnStatus[k] = v
     }
     const nextSubs: Record<ProjectKey, ProjectSubscriptionsState> = {}
     for (const [k, v] of Object.entries(prev.subscriptionsByKey)) {
@@ -173,7 +195,7 @@ export function clearProjectMessagesForHost(hostId: string): void {
     return {
       feedsByKey: nextFeeds,
       subscriptionsByKey: nextSubs,
-      draftsByKey: nextDrafts,
+      turnStatusByKey: nextTurnStatus,
     }
   })
 }
@@ -229,6 +251,41 @@ export function applyProjectMessageEvent(event: ProjectsBridgeEvent): void {
         },
       },
     }))
+    return
+  }
+
+  if (event.type === 'project_turn_state_changed') {
+    const projectKey = formatProjectKey(event.hostId, event.projectSlug)
+    const key = projectMessageFeedKey(projectKey, event.target)
+    updateState((prev) => {
+      const cur = prev.turnStatusByKey[key]
+      if (cur && event.status.updatedAt < cur.updatedAt) return prev
+      return {
+        ...prev,
+        turnStatusByKey: {
+          ...prev.turnStatusByKey,
+          [key]: event.status,
+        },
+      }
+    })
+    return
+  }
+
+  if (
+    event.type === 'main_launched' ||
+    event.type === 'main_handed_off' ||
+    event.type === 'thread_resolved'
+  ) {
+    const projectKey = formatProjectKey(event.hostId, event.projectSlug)
+    const target =
+      event.type === 'thread_resolved' ? event.thread.id : 'channel'
+    const key = projectMessageFeedKey(projectKey, target)
+    updateState((prev) => {
+      if (!(key in prev.turnStatusByKey)) return prev
+      const nextTurnStatus = { ...prev.turnStatusByKey }
+      delete nextTurnStatus[key]
+      return { ...prev, turnStatusByKey: nextTurnStatus }
+    })
     return
   }
 
@@ -295,6 +352,7 @@ export async function loadProjectMessages(
     }
   })
 
+  const reqStartedAt = Date.now()
   const task = (async (): Promise<ProjectMessage[]> => {
     try {
       const res = await bridge.listMessages({
@@ -318,6 +376,27 @@ export async function loadProjectMessages(
           hasMore: Boolean(res?.hasMore),
         })
         merged = nextPage.messages
+        let nextTurnStatus = prev.turnStatusByKey
+        if (!isPagination) {
+          const existingStatus = prev.turnStatusByKey[key]
+          if (res?.turnStatus) {
+            if (
+              !existingStatus ||
+              res.turnStatus.updatedAt >= existingStatus.updatedAt
+            ) {
+              nextTurnStatus = {
+                ...prev.turnStatusByKey,
+                [key]: res.turnStatus,
+              }
+            }
+          } else if (
+            existingStatus &&
+            existingStatus.updatedAt < reqStartedAt
+          ) {
+            nextTurnStatus = { ...prev.turnStatusByKey }
+            delete nextTurnStatus[key]
+          }
+        }
         return {
           ...prev,
           feedsByKey: {
@@ -331,6 +410,7 @@ export async function loadProjectMessages(
               error: null,
             },
           },
+          turnStatusByKey: nextTurnStatus,
         }
       })
       return merged
@@ -369,6 +449,7 @@ export async function sendProjectMessageV3(
   opts?: {
     quoteMessageId?: string
     attachedOutputs?: ProjectAttachedOutput[]
+    attachments?: HerdrQueueAttachmentInput[]
   },
 ): Promise<ProjectMessage> {
   const bridge = getBridge()
@@ -384,6 +465,9 @@ export async function sendProjectMessageV3(
     ...(opts?.quoteMessageId ? { quoteMessageId: opts.quoteMessageId } : {}),
     ...(opts?.attachedOutputs && opts.attachedOutputs.length > 0
       ? { attachedOutputs: opts.attachedOutputs }
+      : {}),
+    ...(opts?.attachments && opts.attachments.length > 0
+      ? { attachments: opts.attachments }
       : {}),
   })
   const stored = res.message
@@ -534,27 +618,18 @@ export function reportProjectPresenceView(
 }
 
 export function getProjectMessageDraft(draftKey: string): string {
-  return state.draftsByKey[draftKey] ?? ''
-}
-
-/** Reactively subscribes to the shared per-stream draft text (`draftKey`). */
-export function useProjectMessageDraft(draftKey: string | undefined): string {
-  return useProjectMessagesSelector(
-    (snap) => (draftKey ? (snap.draftsByKey[draftKey] ?? '') : ''),
-    Object.is,
-  )
+  if (!draftKey) return ''
+  return composerDraft(projectMessageComposerDraftKey(draftKey)).text
 }
 
 export function setProjectMessageDraft(draftKey: string, text: string): void {
   if (!draftKey) return
-  updateState((prev) => {
-    const cur = prev.draftsByKey[draftKey] ?? ''
-    if (cur === text) return prev
-    const nextDrafts = { ...prev.draftsByKey }
-    if (text) nextDrafts[draftKey] = text
-    else delete nextDrafts[draftKey]
-    return { ...prev, draftsByKey: nextDrafts }
-  })
+  if (text) trackedProjectDraftKeys.add(draftKey)
+  composerDraft(projectMessageComposerDraftKey(draftKey)).write(text)
+}
+
+export function trackProjectMessageDraftKey(draftKey: string): void {
+  if (draftKey) trackedProjectDraftKeys.add(draftKey)
 }
 
 /**
@@ -573,6 +648,10 @@ export function setProjectMainMessagesDraft(
 
 export function resetProjectMessagesStoreForTest(): void {
   clearEphemeralHerdrDraftAddresses()
+  for (const key of [...trackedProjectDraftKeys]) {
+    discardComposerDraft(projectMessageComposerDraftKey(key))
+  }
+  trackedProjectDraftKeys.clear()
   lastPresenceByKey.clear()
   inflightFeeds.clear()
   inflightSubscriptions.clear()
@@ -618,6 +697,7 @@ export function useProjectThreadMessages(
     threadFeed: threadId
       ? (snap.feedsByKey[threadFeedKey] ?? EMPTY_MESSAGE_FEED)
       : EMPTY_MESSAGE_FEED,
+    turnStatus: threadId ? (snap.turnStatusByKey[threadFeedKey] ?? null) : null,
     channelMessages:
       snap.feedsByKey[channelFeedKey]?.messages ?? EMPTY_MESSAGE_FEED.messages,
     subscriptions: snap.subscriptionsByKey[projectKey] ?? EMPTY_SUBSCRIPTIONS,
@@ -677,15 +757,21 @@ export function useProjectThreadMessages(
   ])
 
   const sendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, attachments?: HerdrQueueAttachmentInput[]) => {
       if (!threadId) return
-      await sendProjectMessageV3(projectKey, threadId, text)
+      await sendProjectMessageV3(
+        projectKey,
+        threadId,
+        text,
+        attachments && attachments.length > 0 ? { attachments } : undefined,
+      )
     },
     [projectKey, threadId],
   )
 
   return {
     feed: slice.threadFeed,
+    turnStatus: slice.turnStatus,
     subscriptions: threadSubscriptions,
     quotedRoot,
     loadEarlier,

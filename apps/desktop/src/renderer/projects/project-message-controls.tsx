@@ -9,19 +9,53 @@
 import {
   ChevronDown,
   ChevronUp,
-  CornerDownLeft,
   GitPullRequest,
   Globe,
+  Paperclip,
   Quote,
 } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import type { ProjectSubscriptionSummary } from '../../shared/projects.ts'
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
+import type {
+  HerdrQueueAttachmentInput,
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../../shared/herdr.ts'
+import type {
+  ProjectMessage,
+  ProjectSubscriptionSummary,
+  ProjectTurnStatus,
+} from '../../shared/projects.ts'
+import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import { Composer } from '../components/composer.tsx'
+import { composerDraft } from '../components/composer-drafts.ts'
+import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
 import { errorMessage } from '../errors.ts'
 import { formatClock, formatFullTime } from '../format.ts'
+import {
+  prepareHerdrSendAttachments,
+  toHerdrQueueAttachments,
+} from '../herdr/herdr-chat-hooks.ts'
+import { chatStyles } from '../herdr/herdr-chat-styles.ts'
+import { HerdrContextRing } from '../herdr/herdr-context-ring.tsx'
+import {
+  HerdrModelControl,
+  type HerdrModelControlHandle,
+} from '../herdr/herdr-model-picker.tsx'
+import { HerdrPermissionChip } from '../herdr/herdr-permission-chip.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
-import { StatusMark } from '../ui/status-mark.tsx'
+import { vela } from '../vela.ts'
 import {
   buildSafePrUrl,
   formatSubscriptionUrlLabel,
@@ -29,12 +63,16 @@ import {
   parseSafeHttpUrl,
 } from './project-message-helpers.ts'
 import {
-  getProjectMessageDraft,
+  projectMessageComposerDraftKey,
   type QuotedRootSnapshot,
-  setProjectMessageDraft,
-  useProjectMessageDraft,
+  trackProjectMessageDraftKey,
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
+import {
+  findRetryableHumanPrompt,
+  isProjectTurnActive,
+  ProjectTurnStatusBar,
+} from './project-turn-status-bar.tsx'
 
 export type ProjectConversationViewMode = 'messages' | 'session'
 
@@ -226,48 +264,98 @@ export function ProjectQuotedRootBanner({
 
 export function ProjectMessageComposer({
   draftKey,
+  target,
+  messages,
+  turnStatus,
+  herdrSnapshot,
   placeholder,
   sendAria,
   disabled = false,
   compact = false,
+  running,
+  terminal,
+  boundTranscript,
+  fallbackEngine,
+  fallbackModel,
+  typeFocusContainerRef,
   inputDataAttr,
   sendDataAttr,
   statusSlot,
-  footerLeft,
-  footerRight,
+  toolbarExtraRight,
+  hint,
   onSend,
+  onStop,
+  onOpenSession,
+  onOpenTerminal,
+  onOpenSettings,
   onDraftChange,
 }: {
   draftKey?: string
+  target?: 'channel' | string
+  messages?: readonly ProjectMessage[]
+  turnStatus?: ProjectTurnStatus | null
+  herdrSnapshot?: HerdrSnapshot
   placeholder: string
   sendAria: string
   disabled?: boolean
   compact?: boolean
+  running?: boolean
+  terminal?: HerdrTerminal
+  boundTranscript?: HerdrTranscriptState<Message> | null
+  fallbackEngine?: string
+  fallbackModel?: string
+  typeFocusContainerRef?: RefObject<HTMLElement | null>
   inputDataAttr: string
   sendDataAttr: string
   statusSlot?: ReactNode
-  footerLeft?: ReactNode
-  footerRight?: ReactNode
-  onSend: (text: string) => Promise<void>
+  toolbarExtraRight?: ReactNode
+  hint?: ReactNode
+  onSend: (
+    text: string,
+    attachments?: HerdrQueueAttachmentInput[],
+  ) => Promise<void>
+  onStop?: () => void
+  onOpenSession?: () => void
+  onOpenTerminal?: () => void
+  onOpenSettings?: () => void
   onDraftChange?: (hasDraft: boolean) => void
 }) {
-  const sharedDraft = useProjectMessageDraft(draftKey)
-  const [localText, setLocalText] = useState('')
-  const text = draftKey ? sharedDraft : localText
-  const [sending, setSending] = useState(false)
+  const { t } = useI18n()
+  const effectiveKey = draftKey
+    ? projectMessageComposerDraftKey(draftKey)
+    : `project-msg:ephemeral:${inputDataAttr}`
+  useEffect(() => {
+    if (draftKey) trackProjectMessageDraftKey(draftKey)
+  }, [draftKey])
+
+  const draft = composerDraft(effectiveKey)
+  useSyncExternalStore(draft.subscribe, draft.snapshot, draft.snapshot)
   const [sendError, setSendError] = useState<string | null>(null)
+  const [modelErrorSlot, setModelErrorSlot] = useState<HTMLDivElement | null>(
+    null,
+  )
+  const internalModelRef = useRef<HerdrModelControlHandle>(null)
   const onDraftChangeRef = useRef(onDraftChange)
   onDraftChangeRef.current = onDraftChange
 
-  const updateText = useCallback(
-    (next: string) => {
-      if (draftKey) setProjectMessageDraft(draftKey, next)
-      else setLocalText(next)
-    },
-    [draftKey],
+  const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
+  const isTurnRunning = running ?? isProjectTurnActive(turnStatus, terminal)
+  const retryableHumanPrompt =
+    target !== undefined && messages
+      ? findRetryableHumanPrompt(target, messages, turnStatus)
+      : null
+  const lastMsg = messages?.[messages.length - 1]
+  const lastMessageIsAgent = Boolean(
+    lastMsg &&
+      (target === 'channel'
+        ? lastMsg.author.kind === 'coordinator'
+        : lastMsg.author.kind === 'thread'),
   )
 
-  const hasDraft = text.trim().length > 0
+  const hasDraft =
+    draft.text.trim().length > 0 ||
+    draft.files.length > 0 ||
+    draft.replyQuotes.length > 0
   useEffect(() => {
     onDraftChangeRef.current?.(hasDraft)
   }, [hasDraft])
@@ -279,30 +367,85 @@ export function ProjectMessageComposer({
     [],
   )
 
-  const submit = useCallback(async () => {
-    const trimmed = text.trim()
-    if (!trimmed || sending || disabled) return
-    setSending(true)
-    setSendError(null)
-    updateText('')
-    try {
-      await onSend(trimmed)
-    } catch (cause) {
-      if (!draftKey || getProjectMessageDraft(draftKey) === '') {
-        updateText(trimmed)
-      }
-      setSendError(errorMessage(cause))
-    } finally {
-      setSending(false)
+  const isBlocked = Boolean(terminal && terminal.status?.state === 'blocked')
+  const resolvedEngine =
+    fallbackEngine || terminal?.engine || terminal?.argv[0] || 'claude'
+  const resolvedModelText =
+    boundTranscript?.model || fallbackModel || agentDisplayName(resolvedEngine)
+
+  const handleStop = useCallback(() => {
+    if (onStop) {
+      onStop()
+      return
     }
-  }, [draftKey, text, sending, disabled, onSend, updateText])
+    if (terminal?.state !== 'live') return
+    void vela.herdr.interrupt(terminal.address).catch((cause) => {
+      setSendError(errorMessage(cause))
+    })
+  }, [onStop, terminal])
+
+  const handleComposerSend = useCallback(
+    async (
+      text: string,
+      attachments: ComposerAttachment[] | undefined,
+    ): Promise<boolean> => {
+      if (disabled) return false
+      const prepared = prepareHerdrSendAttachments(attachments, t)
+      if (!prepared.ok) {
+        setSendError(prepared.error)
+        return false
+      }
+      const queueAttachments = toHerdrQueueAttachments(attachments)
+      if (
+        !text.trim() &&
+        (!queueAttachments || queueAttachments.length === 0)
+      ) {
+        return false
+      }
+      setSendError(null)
+      try {
+        await onSend(text, queueAttachments)
+        return true
+      } catch (cause) {
+        setSendError(errorMessage(cause))
+        return false
+      }
+    },
+    [disabled, onSend, t],
+  )
+
+  const staticEngineChip =
+    onOpenSettings && !disabled ? (
+      <button
+        type="button"
+        className={cn(
+          chatStyles.engineBadge,
+          'vela-tactile border-0 bg-transparent cursor-default hover:bg-fill-quiet hover:text-ink',
+        )}
+        title={t('projects.v3.composer.modelSettingsTitle')}
+        data-project-composer-model-fallback="true"
+        onClick={onOpenSettings}
+      >
+        <AgentIcon engine={resolvedEngine} size={13} />
+        <span className="truncate">{resolvedModelText}</span>
+      </button>
+    ) : (
+      <span
+        className={chatStyles.engineBadge}
+        title={resolvedModelText}
+        data-project-composer-model-fallback="true"
+      >
+        <AgentIcon engine={resolvedEngine} size={13} />
+        <span className="truncate">{resolvedModelText}</span>
+      </span>
+    )
 
   return (
     <div
       className={
         compact
-          ? styles.threadComposerWrap
-          : 'flex-none px-6 pb-4 pt-2 bg-canvas'
+          ? 'flex-none px-3 pt-2 pb-3 border-t border-t-hairline bg-paper flex flex-col gap-1.5'
+          : 'flex-none px-6 pb-4 pt-1.5 bg-canvas'
       }
     >
       <div
@@ -311,70 +454,114 @@ export function ProjectMessageComposer({
           !compact && 'max-w-[720px] mx-auto w-full',
         )}
       >
+        {target !== undefined ? (
+          <ProjectTurnStatusBar
+            target={target}
+            turnStatus={turnStatus ?? null}
+            terminal={terminal}
+            herdrSnapshot={herdrSnapshot}
+            boundTranscript={boundTranscript}
+            lastMessageIsAgent={lastMessageIsAgent}
+            compact={compact}
+            disabled={disabled}
+            onRetry={
+              !disabled && retryableHumanPrompt
+                ? () =>
+                    void onSend(retryableHumanPrompt).catch((cause) => {
+                      setSendError(errorMessage(cause))
+                    })
+                : undefined
+            }
+            onSwitchModel={
+              !disabled && isLiveTerminal
+                ? () => {
+                    internalModelRef.current?.openModel()
+                  }
+                : undefined
+            }
+            onOpenSession={onOpenSession}
+            onOpenTerminal={onOpenTerminal}
+          />
+        ) : null}
         {statusSlot}
         {sendError ? (
           <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
             {sendError}
           </p>
         ) : null}
-        <div
-          className={
-            compact
-              ? styles.threadComposerBox
-              : 'flex items-end gap-2 py-2.5 pr-3 pl-4 rounded-[16px] bg-paper border border-paper-edge shadow-paper focus-within:border-border-strong focus-within:shadow-[0_0_0_3px_var(--vela-focus-ring)]'
+        <div ref={setModelErrorSlot} className="empty:hidden" />
+        <Composer
+          label={placeholder}
+          runningPlaceholder={placeholder}
+          draftKey={effectiveKey}
+          running={isTurnRunning}
+          disabled={disabled}
+          allowAttachments={!disabled}
+          inputDataAttr={inputDataAttr}
+          sendDataAttr={sendDataAttr}
+          mentionTarget={
+            isLiveTerminal && terminal && !disabled
+              ? { kind: 'herdr', address: terminal.address }
+              : null
           }
-        >
-          <textarea
-            rows={1}
-            className={
-              compact
-                ? styles.threadComposerInput
-                : 'flex-1 min-w-0 border-0 outline-none bg-transparent text-ink text-[14px] leading-[1.45] resize-none max-h-[120px] py-px placeholder:text-subtle'
-            }
-            aria-label={placeholder}
-            placeholder={placeholder}
-            value={text}
-            disabled={sending || disabled}
-            data-project-msg-input={inputDataAttr}
-            onChange={(e) => updateText(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === 'Enter' &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault()
-                void submit()
-              }
-            }}
-          />
-          <button
-            type="button"
-            className={styles.sendBtn}
-            data-ready={hasDraft ? 'true' : undefined}
-            disabled={sending || disabled || !hasDraft}
-            aria-label={sendAria}
-            title={sendAria}
-            data-project-msg-send={sendDataAttr}
-            onClick={() => void submit()}
-          >
-            {sending ? (
-              <StatusMark state="loading" size={14} className="text-current" />
-            ) : (
-              <CornerDownLeft size={14} aria-hidden="true" />
-            )}
-          </button>
-        </div>
-        {footerLeft || footerRight ? (
-          <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-subtle">
-            <div className="min-w-0 flex items-center gap-1.5">
-              {footerLeft}
-            </div>
-            <div className="flex-none flex items-center gap-1.5">
-              {footerRight}
-            </div>
-          </div>
-        ) : null}
+          typeFocusContainerRef={typeFocusContainerRef}
+          enableTypeFocus={!compact && !disabled}
+          sendLabel={sendAria}
+          sendTitle={sendAria}
+          onSend={handleComposerSend}
+          onStop={
+            isTurnRunning && !disabled && (onStop || isLiveTerminal)
+              ? handleStop
+              : undefined
+          }
+          stopPatienceMs={HERDR_STOP_PATIENCE_MS}
+          hint={hint}
+          toolbarEnd={
+            <>
+              <HerdrContextRing usage={boundTranscript?.contextUsage} />
+              {toolbarExtraRight}
+            </>
+          }
+          renderToolbar={({ pickFiles }) => (
+            <>
+              <button
+                type="button"
+                className={chatStyles.attachBtn}
+                disabled={disabled}
+                aria-label={t('herdr.composer.attachAria')}
+                title={t('herdr.composer.attachTitle')}
+                data-project-composer-attach="true"
+                onClick={pickFiles}
+              >
+                <Paperclip size={15} aria-hidden="true" />
+              </button>
+              {!disabled && isLiveTerminal && terminal ? (
+                <HerdrModelControl
+                  controlRef={internalModelRef}
+                  terminal={terminal}
+                  transcriptModel={boundTranscript?.model}
+                  transcriptEffort={boundTranscript?.effort}
+                  transcriptMode={boundTranscript?.permissionMode}
+                  fallbackLabel={resolvedModelText}
+                  fallbackClassName={chatStyles.engineBadge}
+                  onOpenTerminal={onOpenTerminal ?? onOpenSession}
+                  errorContainer={modelErrorSlot}
+                  fallback={staticEngineChip}
+                />
+              ) : (
+                staticEngineChip
+              )}
+              {!compact && isLiveTerminal && terminal ? (
+                <HerdrPermissionChip
+                  terminal={terminal}
+                  transcriptPermissionMode={boundTranscript?.permissionMode}
+                  disabled={disabled || isBlocked}
+                  onError={setSendError}
+                />
+              ) : null}
+            </>
+          )}
+        />
       </div>
     </div>
   )

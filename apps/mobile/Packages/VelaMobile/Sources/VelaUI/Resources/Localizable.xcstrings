@@ -5273,6 +5273,38 @@
         }
       }
     },
+    "Finished · No reply needed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finished · No reply needed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 · 无需回复"
+          }
+        }
+      }
+    },
+    "Finishing response…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finishing response…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在收尾回复…"
+          }
+        }
+      }
+    },
     "Fix in chat": {
       "localizations": {
         "en": {
@@ -5333,6 +5365,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文件夹"
+          }
+        }
+      }
+    },
+    "Follow-up wake": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow-up wake"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后续唤醒"
           }
         }
       }
@@ -5605,6 +5653,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "高"
+          }
+        }
+      }
+    },
+    "Holding updates · will summarize shortly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Holding updates · will summarize shortly"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂存进展 · 稍后统一汇报"
           }
         }
       }
@@ -7285,6 +7349,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "来自 %@ 的跨项目转发消息"
+          }
+        }
+      }
+    },
+    "Message from Coordinator": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message from Coordinator"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自 Coordinator 的转发消息"
           }
         }
       }
@@ -9785,6 +9865,22 @@
         }
       }
     },
+    "Project event · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project event · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目事件 · %@"
+          }
+        }
+      }
+    },
     "Project goal": {
       "localizations": {
         "en": {
@@ -9845,6 +9941,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "项目线程 %@"
+          }
+        }
+      }
+    },
+    "Project wake": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project wake"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目唤醒"
           }
         }
       }
@@ -11339,6 +11451,22 @@
         }
       }
     },
+    "Routine wake": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routine wake"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务唤醒"
+          }
+        }
+      }
+    },
     "Routines": {
       "localizations": {
         "en": {
@@ -12687,6 +12815,22 @@
         }
       }
     },
+    "Something went wrong while running this turn.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Something went wrong while running this turn."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮执行出错，请重试或查看会话日志。"
+          }
+        }
+      }
+    },
     "Soon": {
       "localizations": {
         "en": {
@@ -12957,6 +13101,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已启动"
+          }
+        }
+      }
+    },
+    "Starting Coordinator…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting Coordinator…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在启动 Coordinator…"
           }
         }
       }
@@ -14097,6 +14257,38 @@
         }
       }
     },
+    "Turn completion reminder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn completion reminder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回合收尾提醒"
+          }
+        }
+      }
+    },
+    "Turn failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行出错"
+          }
+        }
+      }
+    },
     "Turns": {
       "localizations": {
         "en": {
@@ -14881,6 +15073,22 @@
         }
       }
     },
+    "Waking thread…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waking thread…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在唤醒 Thread…"
+          }
+        }
+      }
+    },
     "Watched URL": {
       "localizations": {
         "en": {
@@ -14929,6 +15137,22 @@
         }
       }
     },
+    "Worked %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worked %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已运行 %@"
+          }
+        }
+      }
+    },
     "Working": {
       "localizations": {
         "en": {
@@ -14973,6 +15197,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作区干净"
+          }
+        }
+      }
+    },
+    "Working…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Working…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在处理…"
           }
         }
       }

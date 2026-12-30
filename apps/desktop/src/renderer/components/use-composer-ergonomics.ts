@@ -85,7 +85,11 @@ export function useComposerErgonomics({
   const textRef = useRef(text)
   textRef.current = text
 
-  const stashEntries = useSyncExternalStore(subscribeStash, getStashEntries)
+  const stashEntries = useSyncExternalStore(
+    subscribeStash,
+    getStashEntries,
+    getStashEntries,
+  )
 
   if (trackedKey !== draftKey) {
     setTrackedKey(draftKey)
