@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-30
+
 ### Added
 
 - **Projects Full Artifacts & Intelligent UI Parity on Desktop (Main Artifact Modal, Thread Split Modal, & `2A` Dual-Track Open Artifacts)**: wired `ProjectMessageStream`, `ProjectMainPane`, `ThreadDrilldown`, `ThreadFullscreenDialog`, and `Overview › Library` onto the unified `SessionArtifactsContext` and `<ArtifactsPanel />` pipeline with `2A` dual-track Open Artifacts surfacing (strictly suppressed on remote Projects); added the centered Vela Paper **Main Artifact Modal** (preserving right-hand `Overview` untouched behind it, surfacing a quiet `Artifacts · N` topbar trigger, and fixing the `Main Session` `disableDrawer` silent-noop bug); added the unified **Thread Artifact Split Modal** (`Left: <ArtifactsPanel />` main stage with a drag-resizable divider + `Right: This Thread` with single live composer and zero nested drawers or stacked modals); routed previewable `Overview › Library` artifacts directly to the Thread Split Modal (when matching `sourceThreadId`) or Main Artifact Modal while preserving `LibraryPreviewDialog` for non-previewable files; added interactive `IntelligentUiContext` (`steerProjectThread`) in `ThreadDrilldown` `Session` mode plus automatic QuickJS scope disposal (`useIntelligentUiScopeCleanup`) across Projects views; and updated `vela-project-mcp` `post_message` tool documentation to advertise native Intelligent UI MDX, fenced artifacts, and automatic Open Artifacts surfacing. [#1388](https://github.com/glows777/Vela/issues/1388)
