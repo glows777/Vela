@@ -18,6 +18,7 @@ import type {
 import { ProjectTurnStatusTracker } from './turn-status.ts'
 import * as H from './wake-scheduler-helpers.ts'
 import {
+  applyWakeDeliveredState,
   ProjectWakeHoldManager,
   runSessionIdleGuard,
   runUnstartedWakeTimeout,
@@ -324,7 +325,7 @@ export class ProjectWakeScheduler {
               ).targetMainTerminalAddress ??
               (result as { terminalAddress?: unknown }).terminalAddress)
             : undefined
-        this.markWakeDelivered(
+        const replayIdle = this.markWakeDelivered(
           slot,
           active,
           typeof maybeAddr === 'string' && maybeAddr.trim()
@@ -336,6 +337,9 @@ export class ProjectWakeScheduler {
           H.COORDINATOR_TARGET,
           active,
         )
+        if (replayIdle) {
+          this.scheduleIdleReplay(projectSlug, H.COORDINATOR_TARGET)
+        }
       }
       item.onDispatched?.({ wakeId: active.wakeId })
       return { mode: 'delivered', result }
@@ -409,12 +413,19 @@ export class ProjectWakeScheduler {
             slot.inFlight === turn.active &&
             !turn.active.turnClosed
           ) {
-            this.markWakeDelivered(slot, turn.active, delivered ?? undefined)
+            const replayIdle = this.markWakeDelivered(
+              slot,
+              turn.active,
+              delivered ?? undefined,
+            )
             this.turnTracker.recordWorking(
               slot.projectSlug,
               slot.target,
               turn.active,
             )
+            if (replayIdle) {
+              this.scheduleIdleReplay(slot.projectSlug, slot.target)
+            }
           }
           const terminalAddress = delivered?.terminalAddress
           for (const it of items) {
@@ -556,25 +567,30 @@ export class ProjectWakeScheduler {
     await this.holdMgr.armFollowUpWakes(projectSlug)
   }
 
+  private scheduleIdleReplay(
+    projectSlug: string,
+    target: H.ProjectWakeTarget,
+  ): void {
+    void Promise.resolve().then(() => {
+      if (this.disposed) return
+      void this.onSessionIdle(projectSlug, target, {
+        prevWasWorking: true,
+      }).catch((cause) => this.reportError(cause, projectSlug))
+    })
+  }
+
   private markWakeDelivered(
     slot: H.SessionWakeSlot,
     active: H.ActiveWakeState,
     delivered?: H.DeliveredWakeInfo,
-  ): void {
-    active.delivered = true
-    active.deliveredAt = this.cfg.now()
-    if (delivered?.terminalAddress) {
-      active.terminalAddress = delivered.terminalAddress
-    }
-    if (typeof delivered?.baselineTurn === 'number') {
-      active.deliveredTurn = delivered.baselineTurn
-    }
-    if (delivered?.startedWorking) {
-      active.sawWorking = true
-      H.clearUnstartedWakeTimer(this.cfg.timers, active)
-      return
-    }
-    this.armUnstartedWakeWatchdog(slot, active)
+  ): boolean {
+    return applyWakeDeliveredState({
+      cfg: this.cfg,
+      slot,
+      active,
+      delivered,
+      armWatchdog: (s, a) => this.armUnstartedWakeWatchdog(s, a),
+    })
   }
 
   private armUnstartedWakeWatchdog(
@@ -599,6 +615,7 @@ export class ProjectWakeScheduler {
         turnTracker: this.turnTracker,
         holdMgr: this.holdMgr,
         isSlotAlive: (s) => this.isSlotAlive(s),
+        rearmWatchdog: (s, a) => this.armUnstartedWakeWatchdog(s, a),
         enqueueWake: (slug, target, item) =>
           this.enqueueWake(slug, target, item),
         drainSlot: (s) => this.drainSlot(s),
@@ -618,26 +635,34 @@ export class ProjectWakeScheduler {
     const slot = this.slots.get(H.sessionSlotKey(projectSlug, target))
     if (!slot?.inFlight || slot.inFlight.turnClosed) return
     slot.inFlight.sawWorking = true
+    slot.inFlight.pendingIdleAfterDeliver = false
     H.clearUnstartedWakeTimer(this.cfg.timers, slot.inFlight)
   }
 
   async onSessionIdle(
     projectSlug: string,
     target: H.ProjectWakeTarget,
-    options?: { terminalTurn?: number; prevWasWorking?: boolean },
+    options?: {
+      terminalTurn?: number
+      prevWasWorking?: boolean
+      isDone?: boolean
+    },
   ): Promise<H.SessionIdleGuardResult> {
     this.assertUsable()
     const slot = this.slots.get(H.sessionSlotKey(projectSlug, target))
-    if (
-      !slot?.inFlight ||
-      slot.inFlight.turnClosed ||
-      slot.inFlight.nudging ||
-      !slot.inFlight.delivered
-    ) {
+    if (!slot?.inFlight || slot.inFlight.turnClosed) {
       return { action: 'noop' }
     }
 
     const active = slot.inFlight
+    if (!active.delivered || active.nudging) {
+      if (active.sawWorking || options?.prevWasWorking || options?.isDone) {
+        active.sawWorking = true
+        active.pendingIdleAfterDeliver = true
+      }
+      return { action: 'noop' }
+    }
+
     if (
       options &&
       !active.sawWorking &&
@@ -656,6 +681,7 @@ export class ProjectWakeScheduler {
       holdMgr: this.holdMgr,
       isSlotAlive: (s) => this.isSlotAlive(s),
       markWakeDelivered: (s, a, d) => this.markWakeDelivered(s, a, d),
+      replayIdle: (slug, t) => this.scheduleIdleReplay(slug, t),
       enqueueWake: (slug, t, item) => this.enqueueWake(slug, t, item),
       drainSlot: (s) => this.drainSlot(s),
       reportError: (cause, slug) => this.reportError(cause, slug),

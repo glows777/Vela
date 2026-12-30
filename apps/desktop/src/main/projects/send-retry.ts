@@ -15,6 +15,7 @@ import type {
   HerdrSendOptions,
   HerdrSendResult,
   HerdrSnapshot,
+  HerdrTerminal,
 } from '../../shared/herdr.ts'
 import {
   type DeliverHardenedPromptOptions,
@@ -250,6 +251,7 @@ async function sendWithSettlingRetry(input: {
 
 export type ProjectDeliverableHerdrClient = {
   getSnapshot(): Pick<HerdrSnapshot, 'terminals'>
+  get?(terminal: string): Promise<HerdrTerminal>
   send?(
     terminal: string,
     text: string,
@@ -264,6 +266,13 @@ export type ProjectDeliverableHerdrClient = {
     opts: HerdrAttachOptions,
     handlers: { onData: (data: Uint8Array) => void },
   ): Promise<HerdrAttachHandle>
+}
+
+class DeliveryAbortedError extends Error {
+  constructor() {
+    super('Terminal send aborted')
+    this.name = 'DeliveryAbortedError'
+  }
 }
 
 /**
@@ -328,36 +337,67 @@ export async function deliverProjectTerminalText(input: {
     })
   }
 
-  let targetAddress = input.address
-  try {
-    const pre = await runSendPrecheck({
-      attempt: 0,
-      address: targetAddress,
-      isAborted: input.isAborted,
-      beforeAttempt: input.beforeAttempt,
-    })
-    if (!pre.ok) return pre.outcome
-    targetAddress = pre.address
-  } catch (cause) {
-    const classified = classifyHerdrSendError(cause)
-    return { ok: false, attempts: 0, ...classified }
+  // Run attempt 0 precheck outside try/catch so caller authorization errors
+  // (e.g. `ProjectP2PError`) propagate identically to the `!readScreen` path.
+  const pre = await runSendPrecheck({
+    attempt: 0,
+    address: input.address,
+    isAborted: input.isAborted,
+    beforeAttempt: input.beforeAttempt,
+  })
+  if (!pre.ok) return pre.outcome
+  const targetAddress = pre.address
+
+  const assertNotAborted = () => {
+    if (input.isAborted?.()) throw new DeliveryAbortedError()
   }
 
-  let totalAttempts = 0
-  let lastFailedOutcome: Exclude<
-    SendWithSettlingRetryResult,
-    { ok: true }
-  > | null = null
+  const resolvedTerminal =
+    input.hardenedOptions?.terminal ??
+    input.client
+      .getSnapshot()
+      .terminals.find((t) => t.address === targetAddress) ??
+    (input.client.get
+      ? await input.client.get(targetAddress).catch(() => undefined)
+      : undefined)
+  if (input.isAborted?.()) return abortedOutcome(0)
+
+  const state: {
+    attempts: number
+    precheckCalls: number
+    lastFailed: Exclude<SendWithSettlingRetryResult, { ok: true }> | null
+    precheckThrown: { error: unknown } | null
+  } = {
+    attempts: 0,
+    precheckCalls: 0,
+    lastFailed: null,
+    precheckThrown: null,
+  }
+
   const adapterClient: HerdrPromptDeliveryClient = {
     getSnapshot: () => input.client.getSnapshot(),
-    readScreen: (addr) => input.client.readScreen!(addr),
+    readScreen: (addr) => {
+      assertNotAborted()
+      return input.client.readScreen!(addr)
+    },
     ...(input.client.keys
-      ? { keys: (addr, keys) => input.client.keys!(addr, keys) }
+      ? {
+          keys: (addr, keys) => {
+            assertNotAborted()
+            return input.client.keys!(addr, keys)
+          },
+        }
       : {}),
     ...(input.client.attach
-      ? { attach: (opts, handlers) => input.client.attach!(opts, handlers) }
+      ? {
+          attach: (opts, handlers) => {
+            assertNotAborted()
+            return input.client.attach!(opts, handlers)
+          },
+        }
       : {}),
     send: async (addr, text, opts) => {
+      const firstSend = state.precheckCalls === 0
       const outcome = await sendWithSettlingRetry({
         send: rawSend,
         address: addr,
@@ -366,19 +406,47 @@ export async function deliverProjectTerminalText(input: {
         retryDelaysMs: input.retryDelaysMs,
         isAborted: input.isAborted,
         beforeAttempt: input.beforeAttempt
-          ? (attempt) => input.beforeAttempt!(attempt + 1)
+          ? async (attempt) => {
+              if (firstSend && attempt === 0) {
+                state.precheckCalls += 1
+                return { ok: true, address: addr }
+              }
+              const idx = state.precheckCalls++
+              try {
+                return await input.beforeAttempt!(idx)
+              } catch (error) {
+                state.precheckThrown = { error }
+                throw error
+              }
+            }
           : undefined,
         wait: input.wait,
       })
-      totalAttempts += outcome.attempts
+      state.attempts += outcome.attempts
       if (!outcome.ok) {
-        lastFailedOutcome = outcome
+        state.lastFailed = outcome
         throw outcome.error
       }
-      lastFailedOutcome = null
+      state.lastFailed = null
       return outcome.result
     },
   }
+
+  const baseSleep = input.hardenedOptions?.sleep
+  const abortAwareSleep = input.isAborted
+    ? async (ms: number) => {
+        assertNotAborted()
+        if (baseSleep) {
+          await baseSleep(ms)
+        } else if (input.wait) {
+          const keepGoing = await input.wait(ms)
+          if (!keepGoing) throw new DeliveryAbortedError()
+        } else {
+          await defaultWait(ms)
+        }
+        assertNotAborted()
+      }
+    : baseSleep
 
   try {
     const result = await deliverHardenedPrompt(
@@ -387,19 +455,25 @@ export async function deliverProjectTerminalText(input: {
       input.text,
       {
         ...input.hardenedOptions,
+        ...(resolvedTerminal ? { terminal: resolvedTerminal } : {}),
+        ...(abortAwareSleep ? { sleep: abortAwareSleep } : {}),
         sendOpts: input.opts,
         freshStart: input.freshStart,
       },
     )
-    return { ok: true, attempts: Math.max(1, totalAttempts), result }
+    return { ok: true, attempts: Math.max(1, state.attempts), result }
   } catch (cause) {
-    if (lastFailedOutcome && cause === lastFailedOutcome.error) {
-      return lastFailedOutcome
+    if (state.precheckThrown) throw state.precheckThrown.error
+    if (cause instanceof DeliveryAbortedError || input.isAborted?.()) {
+      return abortedOutcome(state.attempts)
+    }
+    if (state.lastFailed && cause === state.lastFailed.error) {
+      return state.lastFailed
     }
     const classified = classifyHerdrSendError(cause)
     return {
       ok: false,
-      attempts: totalAttempts,
+      attempts: state.attempts,
       ...classified,
     }
   }

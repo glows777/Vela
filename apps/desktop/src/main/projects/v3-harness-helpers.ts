@@ -82,6 +82,7 @@ export async function deliverProjectWakePacket(params: {
     )
   }
   let targetAddress: string
+  let targetTerminal: HerdrTerminal | undefined
   let sessionThreadId: string
 
   if (packet.target.role === 'coordinator') {
@@ -108,9 +109,11 @@ export async function deliverProjectWakePacket(params: {
       )?.engineOverride
       const launched = await params.launchMainAuto(project.slug, override)
       targetAddress = launched.terminal.address
+      targetTerminal = launched.terminal
       sessionThreadId = launched.threadId
     } else {
       targetAddress = liveMain.address
+      targetTerminal = liveMain
       sessionThreadId =
         liveMain.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || 'main'
     }
@@ -124,6 +127,7 @@ export async function deliverProjectWakePacket(params: {
       )
     }
     targetAddress = woken.terminal.address
+    targetTerminal = woken.terminal
     sessionThreadId = threadId
   }
 
@@ -197,6 +201,9 @@ export async function deliverProjectWakePacket(params: {
       },
       address: targetAddress,
       text: wakeText,
+      hardenedOptions: targetTerminal
+        ? { terminal: targetTerminal }
+        : undefined,
     })
   } catch (error) {
     await turnState.rollback()

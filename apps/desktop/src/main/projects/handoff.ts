@@ -290,6 +290,7 @@ export class ProjectHandoffService {
           address: launched.terminal.address,
           text: bootstrapMessage,
           retryDelaysMs: this.sendRetryDelaysMs,
+          hardenedOptions: { terminal: launched.terminal },
         })
         if (!sent.ok) {
           throw sent.error

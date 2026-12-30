@@ -230,11 +230,11 @@ async function waitForStartupInputBox(
 }
 
 function isClaudeStartupReadyScreen(screen: string): boolean {
+  if (isClaudeLimitMenuOpen(screen) || isClaudeSigningIn(screen)) return true
+  if (waitsOnPerson(screen) || isScreenDialog(screen)) return false
   return (
     inputBoxShows(screen, { allowBorderlessCodex: false }) ||
-    hasComposerBox(screen, 'claude') ||
-    isClaudeLimitMenuOpen(screen) ||
-    isClaudeSigningIn(screen)
+    hasComposerBox(screen, 'claude')
   )
 }
 
@@ -317,23 +317,28 @@ export async function ensureTerminalStartupReady(input: {
   const isFreshStart = input.explicitFreshStart ?? autoFreshStart
   if (!isFreshStart) return
 
+  let ranGuard = false
   try {
     if (input.engine === 'agy') {
+      ranGuard = true
       await waitForStartupInputBox(input.io, isAgyInputBoxShows, {
         waitMs: input.startupWaitMs,
         pollMs: input.pollMs,
       })
     } else if (input.guardEngine === 'claude') {
+      ranGuard = true
       await waitForStartupInputBox(input.io, isClaudeStartupReadyScreen, {
         waitMs: input.startupWaitMs,
         pollMs: input.pollMs,
       })
     } else if (input.guardEngine === 'codex') {
+      ranGuard = true
       await waitForStartupInputBox(input.io, isCodexStartupReadyScreen, {
         waitMs: input.startupWaitMs,
         pollMs: input.pollMs,
       })
     } else if (input.guardEngine === 'pi' || input.engine === 'vela') {
+      ranGuard = true
       await waitForPiStartupReady(input.io, {
         readyMs: input.piReadyMs,
         stillMs: input.piStillMs,
@@ -348,7 +353,7 @@ export async function ensureTerminalStartupReady(input: {
     throw error
   }
 
-  if (autoFreshStart) {
+  if (autoFreshStart && ranGuard) {
     commitTerminalFreshStart(input.address, input.terminal, now())
   }
 }

@@ -7,11 +7,50 @@ import type { ProjectPresenceSnapshot } from './presence.ts'
 import type { ProjectTurnStatusTracker } from './turn-status.ts'
 import * as H from './wake-scheduler-helpers.ts'
 
+export function applyWakeDeliveredState(deps: {
+  cfg: H.ResolvedWakeSchedulerConfig
+  slot: H.SessionWakeSlot
+  active: H.ActiveWakeState
+  delivered?: H.DeliveredWakeInfo
+  armWatchdog: (slot: H.SessionWakeSlot, active: H.ActiveWakeState) => void
+}): boolean {
+  const { cfg, slot, active, delivered } = deps
+  active.delivered = true
+  active.deliveredAt = cfg.now()
+  if (delivered?.terminalAddress) {
+    active.terminalAddress = delivered.terminalAddress
+  }
+  const inspected = active.terminalAddress
+    ? cfg.inspectDeliveredTerminal?.(
+        slot.projectSlug,
+        slot.target,
+        active.terminalAddress,
+      )
+    : undefined
+  if (typeof delivered?.baselineTurn === 'number') {
+    active.deliveredTurn = delivered.baselineTurn
+  } else if (inspected) {
+    active.deliveredTurn = inspected.turn
+  }
+  if (delivered?.startedWorking || inspected?.statusState === 'working') {
+    active.sawWorking = true
+  }
+  const replayIdle = active.sawWorking && active.pendingIdleAfterDeliver
+  active.pendingIdleAfterDeliver = false
+  if (active.sawWorking) {
+    H.clearUnstartedWakeTimer(cfg.timers, active)
+  } else {
+    deps.armWatchdog(slot, active)
+  }
+  return replayIdle
+}
+
 export async function runUnstartedWakeTimeout(deps: {
   cfg: H.ResolvedWakeSchedulerConfig
   turnTracker: ProjectTurnStatusTracker
   holdMgr: ProjectWakeHoldManager
   isSlotAlive: (slot: H.SessionWakeSlot) => boolean
+  rearmWatchdog: (slot: H.SessionWakeSlot, active: H.ActiveWakeState) => void
   enqueueWake: (
     slug: string,
     target: H.ProjectWakeTarget,
@@ -34,11 +73,19 @@ export async function runUnstartedWakeTimeout(deps: {
   ) {
     return
   }
+  if (slot.draining) {
+    deps.rearmWatchdog(slot, active)
+    return
+  }
   const inspected = cfg.inspectDeliveredTerminal?.(
     slot.projectSlug,
     slot.target,
     active.terminalAddress,
   )
+  if (inspected === null) {
+    deps.rearmWatchdog(slot, active)
+    return
+  }
   if (inspected?.state !== 'live') return
   if (
     inspected.statusState === 'working' ||
@@ -49,36 +96,45 @@ export async function runUnstartedWakeTimeout(deps: {
     return
   }
   const nowMs = cfg.now()
-  slot.inFlight = null
+  let completed = false
+  slot.draining = true
   try {
-    await cfg.onRollbackUnstartedTurnState?.(
+    slot.inFlight = null
+    try {
+      await cfg.onRollbackUnstartedTurnState?.(
+        slot.projectSlug,
+        slot.target,
+        active.wakeId,
+        active.terminalAddress,
+      )
+    } catch (cause) {
+      deps.reportError(cause, slot.projectSlug)
+    }
+    if (!deps.isSlotAlive(slot)) return
+    const failure = H.buildUnrecoverableTurnFailure(
       slot.projectSlug,
       slot.target,
-      active.wakeId,
-      active.terminalAddress,
+      active,
+      nowMs,
+      'never_started',
     )
-  } catch (cause) {
-    deps.reportError(cause, slot.projectSlug)
+    const msg = H.buildUnstartedWakeErrorMessage(
+      slot.projectSlug,
+      slot.target,
+      active,
+    )
+    deps.turnTracker.recordError(slot.projectSlug, slot.target, active, msg)
+    try {
+      await cfg.onUnrecoverableTurnFailure?.(failure)
+    } catch (cause) {
+      deps.reportError(cause, slot.projectSlug)
+    }
+    if (!deps.isSlotAlive(slot)) return
+    completed = true
+  } finally {
+    slot.draining = false
   }
-  const failure = H.buildUnrecoverableTurnFailure(
-    slot.projectSlug,
-    slot.target,
-    active,
-    nowMs,
-    'never_started',
-  )
-  const msg = H.buildUnstartedWakeErrorMessage(
-    slot.projectSlug,
-    slot.target,
-    active,
-  )
-  deps.turnTracker.recordError(slot.projectSlug, slot.target, active, msg)
-  try {
-    await cfg.onUnrecoverableTurnFailure?.(failure)
-  } catch (cause) {
-    deps.reportError(cause, slot.projectSlug)
-  }
-  if (!deps.isSlotAlive(slot)) return
+  if (!completed || !deps.isSlotAlive(slot)) return
   if (slot.target.role === 'thread') {
     await deps.enqueueWake(
       slot.projectSlug,
@@ -86,9 +142,18 @@ export async function runUnstartedWakeTimeout(deps: {
       H.buildThreadNeverStartedWakeItem(slot.target.threadId, active, nowMs),
     )
   } else {
-    deps.reportError(new Error(msg), slot.projectSlug)
+    deps.reportError(
+      new Error(
+        H.buildUnstartedWakeErrorMessage(slot.projectSlug, slot.target, active),
+      ),
+      slot.projectSlug,
+    )
   }
-  if (slot.pending.length > 0 && deps.isSlotAlive(slot)) {
+  if (
+    slot.inFlight === null &&
+    slot.pending.length > 0 &&
+    deps.isSlotAlive(slot)
+  ) {
     await deps.drainSlot(slot)
   }
   if (slot.target.role === 'coordinator') {
@@ -106,7 +171,8 @@ export async function runSessionIdleGuard(deps: {
     slot: H.SessionWakeSlot,
     active: H.ActiveWakeState,
     delivered?: H.DeliveredWakeInfo,
-  ) => void
+  ) => boolean
+  replayIdle: (slug: string, target: H.ProjectWakeTarget) => void
   enqueueWake: (
     slug: string,
     target: H.ProjectWakeTarget,
@@ -122,6 +188,7 @@ export async function runSessionIdleGuard(deps: {
   const { cfg, projectSlug, target, slot, active } = deps
   H.clearUnstartedWakeTimer(cfg.timers, active)
   const nowMs = cfg.now()
+  let replayAfterNudge = false
   active.nudging = true
   try {
     if (active.nudgeCount < cfg.maxUnclosedTurnNudges) {
@@ -153,13 +220,18 @@ export async function runSessionIdleGuard(deps: {
       deps.turnTracker.recordNudging(projectSlug, target, active, attempt)
       try {
         active.sawWorking = false
+        active.pendingIdleAfterDeliver = false
         const nudgeDelivered = await cfg.deliverWake(packet)
         if (
           deps.isSlotAlive(slot) &&
           slot.inFlight === active &&
           !active.turnClosed
         ) {
-          deps.markWakeDelivered(slot, active, nudgeDelivered ?? undefined)
+          replayAfterNudge = deps.markWakeDelivered(
+            slot,
+            active,
+            nudgeDelivered ?? undefined,
+          )
         }
       } catch (cause) {
         const wasActive =
@@ -234,6 +306,14 @@ export async function runSessionIdleGuard(deps: {
     return { action: 'failed', failure }
   } finally {
     active.nudging = false
+    if (
+      replayAfterNudge &&
+      deps.isSlotAlive(slot) &&
+      slot.inFlight === active &&
+      !active.turnClosed
+    ) {
+      deps.replayIdle(projectSlug, target)
+    }
   }
 }
 

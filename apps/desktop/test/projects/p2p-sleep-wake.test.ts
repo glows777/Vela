@@ -4,8 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
+import { markTerminalAgentStarted } from '../../src/main/herdr/startup-readiness.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { ProjectP2PError } from '../../src/main/projects/p2p-delivery.ts'
 import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
+import { deliverProjectTerminalText } from '../../src/main/projects/send-retry.ts'
 import type {
   HerdrRunInput,
   HerdrSleepState,
@@ -480,5 +483,100 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     })
     const deadMainWake = await sleepService.wakeTerminal(mainTermA.address)
     expect(deadMainWake).toEqual({ woken: false, reason: 'not_sleeping' })
+  })
+
+  test('deliverProjectTerminalText propagates beforeAttempt ProjectP2PError unwrapped and waits for lagging snapshot terminals via client.get', async () => {
+    // 1. beforeAttempt authorization error (403 p2p_disabled) propagates unwrapped on readScreen clients.
+    const authErr = new ProjectP2PError('p2p_disabled', 'P2P disabled')
+    let sendCalls = 0
+    await expect(
+      deliverProjectTerminalText({
+        client: {
+          getSnapshot: () => ({ terminals: [] }),
+          readScreen: async () => ({
+            text: defaultReadyScreenForEngine('claude'),
+            complete: true,
+            how: 'screen',
+            why: null,
+          }),
+          send: async () => {
+            sendCalls += 1
+            return { turn: 1, started: true, status: 'working' }
+          },
+        },
+        address: 't-p2p',
+        text: 'hello peer',
+        beforeAttempt: async () => {
+          throw authErr
+        },
+      }),
+    ).rejects.toBe(authErr)
+    expect(sendCalls).toBe(0)
+
+    // 2. Lagging HerdrClient.getSnapshot() (missing freshly spawned agy) still resolves via client.get
+    //    and runs waitForStartupInputBox without consuming the marker prematurely.
+    let agyReads = 0
+    const laggingAgy: HerdrTerminal = {
+      address: 't-lag-agy',
+      machine: null,
+      engine: 'agy',
+      name: null,
+      title: 'agy',
+      labels: {},
+      argv: ['agy'],
+      cwd: '/repo',
+      state: 'live',
+      created_ms: Date.now(),
+      finished_ms: null,
+      pid: 991,
+      parent: null,
+      cols: 120,
+      rows: 40,
+      keep: true,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 0,
+      reported: false,
+      status: null,
+      status_ms: 0,
+      records: {},
+      foreground: null,
+      first_message: null,
+      template: null,
+      identity: '',
+    }
+    markTerminalAgentStarted(laggingAgy.address)
+    const outcome = await deliverProjectTerminalText({
+      client: {
+        getSnapshot: () => ({ terminals: [] }),
+        get: async () => laggingAgy,
+        readScreen: async () => {
+          agyReads += 1
+          return {
+            text:
+              agyReads >= 3
+                ? defaultReadyScreenForEngine('agy')
+                : 'Starting language server...',
+            complete: true,
+            how: 'screen',
+            why: null,
+          }
+        },
+        send: async () => {
+          sendCalls += 1
+          return { turn: 1, started: true, status: 'working' }
+        },
+      },
+      address: laggingAgy.address,
+      text: 'wake lagging agy',
+      hardenedOptions: {
+        sleep: async () => {},
+        pollMs: 10,
+      },
+    })
+    expect(outcome.ok).toBe(true)
+    expect(agyReads).toBeGreaterThanOrEqual(3)
+    expect(sendCalls).toBe(1)
   })
 })

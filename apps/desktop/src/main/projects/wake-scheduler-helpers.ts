@@ -226,6 +226,7 @@ export type ActiveWakeState = {
   terminalAddress: string | null
   deliveredTurn: number | null
   sawWorking: boolean
+  pendingIdleAfterDeliver: boolean
   turnClosed: boolean
   nudgeCount: number
   nudging: boolean
@@ -276,6 +277,7 @@ function buildActiveWakeState(
     terminalAddress: null,
     deliveredTurn: null,
     sawWorking: false,
+    pendingIdleAfterDeliver: false,
     turnClosed: false,
     nudgeCount: 0,
     nudging: false,

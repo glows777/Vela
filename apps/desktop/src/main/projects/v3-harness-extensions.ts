@@ -187,11 +187,12 @@ export function observeV3HarnessSnapshot(params: {
       (prev.state === 'working' || term.turn > prev.turn)
     if (becameIdle && target) {
       const inFlight = wakeScheduler.getInFlightWake(slug, target)
-      if (inFlight?.delivered && !inFlight.turnClosed) {
+      if (inFlight && !inFlight.turnClosed) {
         void wakeScheduler
           .onSessionIdle(slug, target, {
             terminalTurn: term.turn,
             prevWasWorking: prev.state === 'working',
+            isDone: curState === 'done',
           })
           .catch(params.reportBackgroundError)
       }
