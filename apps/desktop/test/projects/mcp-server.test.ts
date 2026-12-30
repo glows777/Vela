@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
 import { ProjectEventWatcher } from '../../src/main/projects/event-watcher.ts'
 import {
+  handleProjectMcpHttpRequest,
   type ProjectMcpRuntimePorts,
   type ProjectMcpServerHandle,
   type ProjectMcpTurnCloseEvent,
@@ -19,7 +20,6 @@ import {
   VELA_PROJECT_TOOL_DESCRIPTIONS,
 } from '../../src/main/projects/prompts.ts'
 import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
-import { handleProjectMcpHttpRequest } from '../../src/main/projects/rpc-http.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 
 const cleanupDirs: string[] = []

@@ -15,15 +15,10 @@ import {
   type ProjectsPastSessionsBridge,
 } from '../main/projects/past-sessions-bridge.ts'
 import {
-  type ProjectRpcSocketServerHandle,
-  startProjectsRpcSocketServer,
-} from '../main/projects/rpc-server.ts'
-import {
   ProjectRuntime,
   type ProjectRuntimeHerdrHost,
 } from '../main/projects/runtime.ts'
 import { ProjectsControllerLockError } from '../main/projects/socket-lock.ts'
-import type { HostServiceRouter } from '../main/protocol-router/router.ts'
 import { isLoopbackHost } from '../main/remote-hosts/url-policy.ts'
 
 function createProjectRuntimeHerdrHost(
@@ -56,13 +51,11 @@ export type BridgeProjectBootstrapResult = {
   readonly projectRuntime?: ProjectRuntime
   readonly ownsProjectRuntime: boolean
   readonly lockContentionError?: ProjectsControllerLockError
-  startLocalSocket(router: HostServiceRouter): Promise<void>
   setBaseUrl(baseUrl: string): void
-  getSocketPath(): string | null
   dispose(): Promise<void>
 }
 
-function toReachableProjectsRpcUrl(baseUrl: string): string | null {
+function toReachableBridgeBaseUrl(baseUrl: string): string | null {
   const trimmed = baseUrl.trim()
   if (!trimmed) return null
   try {
@@ -71,53 +64,50 @@ function toReachableProjectsRpcUrl(baseUrl: string): string | null {
   } catch {
     return null
   }
-  return `${trimmed.replace(/\/+$/, '')}/v1/projects/rpc`
+  return trimmed.replace(/\/+$/, '')
 }
 
 export async function bootstrapBridgeProjectRuntime(options: {
   runtime: HerdrRuntime
   providedProjectRuntime?: ProjectRuntime
   enableProjects?: boolean
-  enableProjectsSocket?: boolean
   velaAgentDir?: string
   controllerOwner?: string
   onError?: (context: string, error: unknown) => void
 }): Promise<BridgeProjectBootstrapResult> {
   if (options.providedProjectRuntime) {
     const provided = options.providedProjectRuntime
-    let appliedRpcUrl: string | null = null
+    let appliedBaseUrl: string | null = null
     let disposed = false
     return {
       projectRuntime: provided,
       ownsProjectRuntime: false,
-      async startLocalSocket() {},
       setBaseUrl(baseUrl: string): void {
         if (disposed) return
-        const nextUrl = toReachableProjectsRpcUrl(baseUrl)
+        const nextUrl = toReachableBridgeBaseUrl(baseUrl)
         if (nextUrl === null) {
           if (
-            appliedRpcUrl !== null &&
-            provided.getRemoteApiBaseUrl() === appliedRpcUrl
+            appliedBaseUrl !== null &&
+            provided.getRemoteApiBaseUrl() === appliedBaseUrl
           ) {
             provided.setRemoteApiBaseUrl(null)
           }
-          appliedRpcUrl = null
+          appliedBaseUrl = null
           return
         }
-        appliedRpcUrl = nextUrl
+        appliedBaseUrl = nextUrl
         provided.setRemoteApiBaseUrl(nextUrl)
       },
-      getSocketPath: () => null,
       async dispose(): Promise<void> {
         if (disposed) return
         disposed = true
         if (
-          appliedRpcUrl !== null &&
-          provided.getRemoteApiBaseUrl() === appliedRpcUrl
+          appliedBaseUrl !== null &&
+          provided.getRemoteApiBaseUrl() === appliedBaseUrl
         ) {
           provided.setRemoteApiBaseUrl(null)
         }
-        appliedRpcUrl = null
+        appliedBaseUrl = null
       },
     }
   }
@@ -126,9 +116,7 @@ export async function bootstrapBridgeProjectRuntime(options: {
     return {
       projectRuntime: undefined,
       ownsProjectRuntime: false,
-      async startLocalSocket() {},
       setBaseUrl() {},
-      getSocketPath: () => null,
       async dispose() {},
     }
   }
@@ -154,16 +142,13 @@ export async function bootstrapBridgeProjectRuntime(options: {
         projectRuntime: undefined,
         ownsProjectRuntime: false,
         lockContentionError: error,
-        async startLocalSocket() {},
         setBaseUrl() {},
-        getSocketPath: () => null,
         async dispose() {},
       }
     }
     throw error
   }
 
-  let socketServer: ProjectRpcSocketServerHandle | null = null
   let pastSessionsBridge: ProjectsPastSessionsBridge | null =
     attachProjectsPastSessionsBridge(projectRuntime, options.runtime)
   void pastSessionsBridge.refresh()
@@ -172,29 +157,15 @@ export async function bootstrapBridgeProjectRuntime(options: {
   return {
     projectRuntime,
     ownsProjectRuntime: true,
-    async startLocalSocket(router: HostServiceRouter): Promise<void> {
-      if (disposed || options.enableProjectsSocket === false) return
-      socketServer = await startProjectsRpcSocketServer({
-        runtime: projectRuntime,
-        router,
-        onError: (error) => options.onError?.('projects:socket', error),
-      })
-    },
     setBaseUrl(baseUrl: string): void {
       if (disposed) return
-      projectRuntime.setRemoteApiBaseUrl(toReachableProjectsRpcUrl(baseUrl))
+      projectRuntime.setRemoteApiBaseUrl(toReachableBridgeBaseUrl(baseUrl))
     },
-    getSocketPath: () => socketServer?.socketPath ?? null,
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
       pastSessionsBridge?.dispose()
       pastSessionsBridge = null
-      if (socketServer) {
-        const handle = socketServer
-        socketServer = null
-        await handle.close().catch(() => {})
-      }
       await projectRuntime.dispose().catch(() => {})
     },
   }

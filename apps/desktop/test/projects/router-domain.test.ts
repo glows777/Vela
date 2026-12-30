@@ -20,7 +20,6 @@ import { createHostServiceRouter } from '../../src/main/protocol-router/index.ts
 import { HOST_PROTOCOL_CONTRACTS } from '../../src/shared/protocol/index.ts'
 import {
   isBridgeExposed,
-  isExposureAllowed,
   isLocalElectronOnly,
   PROJECTS_METHODS,
 } from '../../src/shared/protocol/methods.ts'
@@ -98,8 +97,7 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
       'src/main/projects/p2p-store.ts',
       'src/main/projects/p2p-delivery.ts',
       'src/main/projects/rpc-auth.ts',
-      'src/main/projects/rpc-http.ts',
-      'src/main/projects/rpc-server.ts',
+      'src/main/projects/rpc-auth-acl.ts',
       'src/main/projects/router-domain.ts',
       'src/main/projects/router-domain-resources.ts',
       'src/bridge/server.ts',
@@ -126,7 +124,7 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
     expect(collectTransitiveElectronImports(electronFree)).toEqual([])
   })
 
-  test('projects domain mounts onto HostServiceRouter with exact F2 Bridge + Swift + project-token exposure matrix', async () => {
+  test('projects domain mounts onto HostServiceRouter with exact Bridge + Swift exposure matrix', async () => {
     const homeDir = makeTempDir('vp-rcov-')
     const core = new FakeHerdrCore()
     activeCores.push(core)
@@ -193,7 +191,6 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
     expect(swiftContent).toContain('enum ProjectsRpcMethod:')
     expect(swiftContent).not.toContain('case deleteProject')
 
-    let projectTokenCount = 0
     let bridgeExposedCount = 0
     let localOnlyCount = 0
 
@@ -212,24 +209,6 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
         expect(sharedRouter.canInvoke('projects', method, 'bridge')).toBe(false)
         await expect(
           sharedRouter.dispatch('projects', { method }, { caller: 'bridge' }),
-        ).rejects.toMatchObject({ code: 'unauthorized' })
-      }
-
-      if (isExposureAllowed(spec.exposure, 'project-token')) {
-        projectTokenCount++
-        expect(
-          sharedRouter.canInvoke('projects', method, 'project-token'),
-        ).toBe(true)
-      } else {
-        expect(
-          sharedRouter.canInvoke('projects', method, 'project-token'),
-        ).toBe(false)
-        await expect(
-          sharedRouter.dispatch(
-            'projects',
-            { method },
-            { caller: 'project-token', projectId: 'proj_any' },
-          ),
         ).rejects.toMatchObject({ code: 'unauthorized' })
       }
     }
@@ -253,7 +232,6 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
       ).rejects.toMatchObject({ code: 'unauthorized' })
     }
 
-    expect(projectTokenCount).toBe(17)
     expect(bridgeExposedCount).toBe(33)
     expect(localOnlyCount).toBe(1)
 
@@ -262,24 +240,14 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
       { method: 'report', summary: 'Removed method' },
       { method: 'pendingMainUpdates', action: 'list', projectSlug: 'alpha' },
     ]) {
-      for (const caller of [
-        'local-electron-only',
-        'bridge',
-        'project-token',
-      ] as const) {
+      for (const caller of ['local-electron-only', 'bridge'] as const) {
         await expect(
-          sharedRouter.dispatch(
-            'projects',
-            removed,
-            caller === 'project-token'
-              ? { caller, projectId: 'proj_any' }
-              : { caller },
-          ),
+          sharedRouter.dispatch('projects', removed, { caller }),
         ).rejects.toMatchObject({ code: 'invalid_request' })
       }
     }
 
-    // Projects v3 message/subscription/presence RPCs are exposed to local + bridge and denied for project-token callers.
+    // Projects v3 message/subscription/presence RPCs are exposed to local + bridge callers.
     for (const v3Method of [
       'listMessages',
       'sendMessage',
@@ -288,8 +256,8 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
     ] as const) {
       expect(sharedRouter.canInvoke('projects', v3Method, 'bridge')).toBe(true)
       expect(
-        sharedRouter.canInvoke('projects', v3Method, 'project-token'),
-      ).toBe(false)
+        sharedRouter.canInvoke('projects', v3Method, 'local-electron-only'),
+      ).toBe(true)
     }
   })
 })

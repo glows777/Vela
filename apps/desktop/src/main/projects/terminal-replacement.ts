@@ -39,10 +39,7 @@ import {
 import { formatVelaSessionLabel } from '../herdr/session-identity.ts'
 import { ensurePrivateDir, PRIVATE_DIR_MODE } from './atomic-fs.ts'
 import type { ProjectHandoffService } from './handoff.ts'
-import type {
-  ProjectMcpSessionProvider,
-  ProjectRemoteApiProvider,
-} from './launcher.ts'
+import type { ProjectMcpSessionProvider } from './launcher.ts'
 import {
   attachProjectSessionBundleToArgv,
   buildProjectEngineArgv,
@@ -280,7 +277,6 @@ export function createProjectTerminalReplacer(deps: {
   tokenTracker: ProjectThreadTokenTracker
   handoff: ProjectHandoffService
   sleepPolicy: ProjectSleepPolicy
-  remoteApiProvider: ProjectRemoteApiProvider
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   getDefaultBypassPermissions?: () => boolean
   getDefaultInjectHostContext?: () => boolean
@@ -465,12 +461,10 @@ export function createProjectTerminalReplacer(deps: {
           engine: input.engine,
           machine: sourceTerminal.machine,
           agentDir: deps.store.root.agentDir,
-          projectsSockFile: deps.store.root.projectsSockFile,
           mcpSessionProvider: deps.mcpSessionProvider,
           machineExec: deps.herdr.client.machineExec?.bind(deps.herdr.client),
           injectHostContext: effectiveInjectHostContext,
           home: deps.launchHome,
-          remoteApiProvider: deps.remoteApiProvider,
           onBundleReady: (bundle) => {
             mainBundle = bundle
           },
@@ -634,12 +628,10 @@ export function createProjectTerminalReplacer(deps: {
         engine: input.engine,
         machine,
         agentDir: deps.store.root.agentDir,
-        projectsSockFile: deps.store.root.projectsSockFile,
         mcpSessionProvider: deps.mcpSessionProvider,
         machineExec: deps.herdr.client.machineExec?.bind(deps.herdr.client),
         injectHostContext: effectiveInjectHostContext,
         home: deps.launchHome,
-        remoteApiProvider: deps.remoteApiProvider,
         onTokenMinted: (tok) => {
           mintedRawToken = tok
         },

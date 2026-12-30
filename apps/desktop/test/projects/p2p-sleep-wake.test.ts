@@ -31,7 +31,7 @@ afterEach(async () => {
 })
 
 describe('HerdrSleepService wake token/env injection and dead-resume cold-launch fallback (Slice C3)', () => {
-  test('wake injects fresh VELA_PROJECT_TOKEN/SOCK/API, revokes slept token, and falls back to cold launchMain if woken Main exits', async () => {
+  test('wake refreshes v3 session bundle token, revokes slept token, omits legacy SOCK/API env, and falls back to cold launchMain if woken Main exits', async () => {
     const root = makeTempDir('vp-slpwk-')
     const home = join(root, 'h')
     let seq = 1
@@ -271,7 +271,8 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
 
     const wokenMainAddr = receipt1.targetMainTerminalAddress!
     const wokenMainEnv = envsByAddr.get(wokenMainAddr)!
-    expect(wokenMainEnv.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
+    expect(wokenMainEnv.VELA_PROJECT_SOCK).toBeUndefined()
+    expect(wokenMainEnv.VELA_PROJECT_API).toBeUndefined()
     expect(wokenMainEnv.VELA_PROJECT_V3).toBe('1')
     expect(wokenMainEnv.VELA_PROJECT_ROLE).toBe('main')
     expect(wokenMainEnv.VELA_PROJECT_SLUG).toBe('proj-b')
@@ -308,7 +309,8 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     expect(wokenWorker.woken).toBe(true)
     if (wokenWorker.woken) {
       const wEnv = envsByAddr.get(wokenWorker.terminal.address)!
-      expect(wEnv.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
+      expect(wEnv.VELA_PROJECT_SOCK).toBeUndefined()
+      expect(wEnv.VELA_PROJECT_API).toBeUndefined()
       expect(wEnv.VELA_PROJECT_V3).toBe('1')
       const wTok = readProjectSessionToken({
         env: wEnv,
@@ -365,7 +367,8 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
       await sleepService.ensureAwakeForSend(fallbackAddr)
     expect(directWokenMainAddr).not.toBe(fallbackAddr)
     const directMainEnv = envsByAddr.get(directWokenMainAddr)!
-    expect(directMainEnv.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
+    expect(directMainEnv.VELA_PROJECT_SOCK).toBeUndefined()
+    expect(directMainEnv.VELA_PROJECT_API).toBeUndefined()
     expect(directMainEnv.VELA_PROJECT_V3).toBe('1')
     expect(directMainEnv.VELA_PROJECT_ROLE).toBe('main')
     expect(directMainEnv.VELA_PROJECT_SLUG).toBe('proj-b')
@@ -405,9 +408,9 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
       await sleepService.ensureAwakeForSend(liveWorkerAddr)
     expect(directWokenWorkerAddr).not.toBe(liveWorkerAddr)
     const directWorkerEnv = envsByAddr.get(directWokenWorkerAddr)!
-    expect(directWorkerEnv.VELA_PROJECT_SOCK).toBe(
-      runtime.root.projectsSockFile,
-    )
+    expect(directWorkerEnv.VELA_PROJECT_SOCK).toBeUndefined()
+    expect(directWorkerEnv.VELA_PROJECT_API).toBeUndefined()
+    expect(directWorkerEnv.VELA_PROJECT_V3).toBe('1')
     expect(directWorkerEnv.VELA_PROJECT_ROLE).toBe('thread')
     expect(directWorkerEnv.VELA_PROJECT_SLUG).toBe('proj-b')
     expect(directWorkerEnv.VELA_THREAD_ID).toBe(worker.thread.id)

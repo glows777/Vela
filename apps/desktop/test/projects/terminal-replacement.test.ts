@@ -21,7 +21,6 @@ import {
 } from '../../src/main/projects/desktop-wiring.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { createSupersededTerminalDetacher } from '../../src/main/projects/rpc-auth-reconcile.ts'
-import { sendProjectsSocketRequest } from '../../src/main/projects/rpc-server.ts'
 import type { ProjectRuntimeEvent } from '../../src/main/projects/runtime.ts'
 import type {
   HerdrReconnectDisconnectedResult,
@@ -49,7 +48,6 @@ const scratchDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
 
 function makeTempDir(prefix: string): string {
-  // Keep path short so `<agentDir>/projects.sock` stays <= 103 bytes on macOS.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   scratchDirs.push(dir)
   return dir
@@ -138,19 +136,47 @@ async function execProjectCli(
   if (!token) {
     return { exitCode: 3, stdout: '', stderr: 'Missing VELA_PROJECT_TOKEN' }
   }
-  const socketPath =
-    env.VELA_PROJECT_SOCK?.trim() || join(agentDir, 'projects.sock')
-  const method = argv[0] === 'handoff' ? 'handoff' : 'info'
-  const res = await sendProjectsSocketRequest({
-    socketPath,
-    token,
-    request: { method },
-  })
-  if (res.ok) {
-    return { exitCode: 0, stdout: JSON.stringify(res.data), stderr: '' }
+  const portFile = join(agentDir, 'projects-mcp.port')
+  if (!existsSync(portFile)) {
+    return { exitCode: 1, stdout: '', stderr: 'Missing projects-mcp.port' }
   }
-  const exitCode = res.status === 401 ? 3 : res.status === 403 ? 4 : 1
-  return { exitCode, stdout: '', stderr: res.error.message }
+  const port = readFileSync(portFile, 'utf8').trim()
+  const toolCall =
+    argv[0] === 'handoff'
+      ? {
+          name: 'create_thread',
+          arguments: { title: 'Role probe', prompt: 'verify role boundary' },
+        }
+      : { name: 'get_project_info', arguments: {} }
+  const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: toolCall,
+    }),
+  })
+  if (res.status === 401) {
+    return { exitCode: 3, stdout: '', stderr: 'Unauthorized' }
+  }
+  const json = (await res.json()) as {
+    result?: { content?: Array<{ text?: string }>; isError?: boolean }
+    error?: { message?: string; data?: { statusCode?: number } }
+  }
+  if (json.error) {
+    const exitCode = json.error.data?.statusCode === 403 ? 4 : 1
+    return { exitCode, stdout: '', stderr: json.error.message ?? 'MCP error' }
+  }
+  return {
+    exitCode: 0,
+    stdout: json.result?.content?.[0]?.text ?? '{}',
+    stderr: '',
+  }
 }
 
 function createFakeReplacementFixture() {
@@ -1482,54 +1508,64 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
       liveClaudeBin,
       `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
-import { createConnection } from 'node:net'
 import { join } from 'node:path'
 const args = process.argv.slice(2)
 const mode = args.includes('--resume') ? 'resumed' : 'initial'
-const readSessionToken = () => {
-  const fromEnv = (process.env.VELA_PROJECT_TOKEN || '').trim()
-  if (fromEnv) return fromEnv
+const readSessionAuth = () => {
+  let token = (process.env.VELA_PROJECT_TOKEN || '').trim()
+  let url = ''
   const idx = args.indexOf('--mcp-config')
   if (idx >= 0 && args[idx + 1] && existsSync(args[idx + 1])) {
     try {
       const cfg = JSON.parse(readFileSync(args[idx + 1], 'utf8'))
-      const auth = cfg?.mcpServers?.vela_project?.headers?.Authorization || ''
-      if (auth.startsWith('Bearer ')) return auth.slice(7).trim()
+      const srv = cfg?.mcpServers?.vela_project
+      if (typeof srv?.url === 'string') url = srv.url.trim()
+      const auth = srv?.headers?.Authorization || ''
+      if (!token && auth.startsWith('Bearer ')) token = auth.slice(7).trim()
     } catch {}
   }
-  return ''
+  if (!url) {
+    const portFile = join(${JSON.stringify(agentDir)}, 'projects-mcp.port')
+    if (existsSync(portFile)) {
+      url = 'http://127.0.0.1:' + readFileSync(portFile, 'utf8').trim() + '/mcp'
+    }
+  }
+  return { token, url }
 }
 const runProbe = async (tag) => {
-  const token = readSessionToken()
-  if (!token) {
+  const { token, url } = readSessionAuth()
+  if (!token || !url) {
     appendFileSync(${JSON.stringify(probeOutFile)}, JSON.stringify({
       tag, argv: args, status: 3, stdout: '', stderr: 'Missing VELA_PROJECT_TOKEN',
     }) + '\\n')
     return
   }
-  const sock = (process.env.VELA_PROJECT_SOCK || '').trim() || join(${JSON.stringify(agentDir)}, 'projects.sock')
-  const res = await new Promise((resolve) => {
-    const conn = createConnection(sock)
-    let buf = ''
-    conn.on('connect', () => {
-      conn.write(JSON.stringify({ id: 'p1', token, request: { method: 'info' } }) + '\\n')
+  let res
+  try {
+    const httpRes = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_project_info', arguments: {} },
+      }),
     })
-    conn.on('data', (chunk) => {
-      buf += chunk.toString('utf8')
-      const nl = buf.indexOf('\\n')
-      if (nl !== -1) {
-        const line = buf.slice(0, nl)
-        conn.end()
-        try {
-          const parsed = JSON.parse(line)
-          resolve(parsed.ok ? { status: 0, stdout: JSON.stringify(parsed.data), stderr: '' } : { status: parsed.status === 401 ? 3 : 1, stdout: '', stderr: parsed.error?.message || 'rpc error' })
-        } catch (e) {
-          resolve({ status: 1, stdout: '', stderr: String(e) })
-        }
-      }
-    })
-    conn.on('error', (err) => resolve({ status: 1, stdout: '', stderr: String(err) }))
-  })
+    const parsed = await httpRes.json()
+    if (httpRes.status === 401) {
+      res = { status: 3, stdout: '', stderr: parsed.error?.message || 'unauthorized' }
+    } else if (parsed.error) {
+      res = { status: 1, stdout: '', stderr: parsed.error.message || 'mcp error' }
+    } else {
+      res = { status: 0, stdout: parsed.result?.content?.[0]?.text || '{}', stderr: '' }
+    }
+  } catch (e) {
+    res = { status: 1, stdout: '', stderr: String(e) }
+  }
   appendFileSync(${JSON.stringify(probeOutFile)}, JSON.stringify({ tag, argv: args, ...res }) + '\\n')
 }
 await runProbe(mode + ':boot')
@@ -1745,6 +1781,6 @@ setInterval(() => {}, 5_000)
     expect(resumedBoot.argv).toContain('--add-dir')
     expect(resumedBoot.argv).toContain(repoDir)
     expect(afterRestart.status).toBe(0)
-    expect(JSON.parse(afterRestart.stdout).project.slug).toBe('live-proj')
+    expect(JSON.parse(afterRestart.stdout).slug).toBe('live-proj')
   }, 30_000)
 })

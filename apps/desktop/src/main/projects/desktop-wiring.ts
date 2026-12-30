@@ -4,9 +4,9 @@
  * Instantiates `ProjectRuntime` in-process alongside `HerdrRuntime` (sharing
  * `HerdrClient`, `GitWorktreeService`, `HerdrTranscriptService`,
  * `HerdrSleepService`, and `HostServiceRouter`), mounts the `'projects'` domain,
- * starts the `<agentDir>/projects.sock` (`0600`) Unix socket RPC server with
- * PID controller lock, sanitizes live `ProjectsBridgeEvent` updates (redacting
- * all tokens/secrets), and cleanly disposes everything on shutdown.
+ * holds the single-controller PID lock (`.projects-controller.lock`), sanitizes
+ * live `ProjectsBridgeEvent` updates (redacting all tokens/secrets), and cleanly
+ * disposes everything on shutdown.
  */
 
 import {
@@ -47,10 +47,6 @@ import {
 import { registerProjectsDomain } from './router-domain.ts'
 import { createDesktopRoutineExecutor } from './routine-executor.ts'
 import {
-  type ProjectRpcSocketServerHandle,
-  startProjectsRpcSocketServer,
-} from './rpc-server.ts'
-import {
   ProjectRuntime,
   type ProjectRuntimeEvent,
   type ProjectRuntimeOptions,
@@ -61,7 +57,6 @@ export type DesktopProjectsWiringOptions = {
   router?: HostServiceRouter
   agentDir: string
   controllerOwner?: string
-  socketPath?: string
   routineTimeoutMs?: number
   isMainWindowFocused?: () => boolean
   runtimeOptions?: Omit<
@@ -75,7 +70,6 @@ export type DesktopProjectsWiring = {
   readonly runtime: ProjectRuntime
   readonly router: HostServiceRouter
   getActiveRuntime(): ProjectRuntime | undefined
-  getSocketServer(): ProjectRpcSocketServerHandle | null
   getLocalRoots(): string[]
   start(): Promise<void>
   subscribeEvents(listener: (event: ProjectsBridgeEvent) => void): () => void
@@ -186,7 +180,6 @@ export function toProjectsBridgeEvent(
       return {
         type: 'started',
         owner: event.lock.owner,
-        socketPath: event.lock.socketPath,
         acquiredAt: event.lock.acquiredAt,
       }
     case 'disposed':
@@ -505,7 +498,6 @@ export function createDesktopProjectsWiring(
   })
 
   let domainHandle: HostDomainHandle | null = null
-  let socketServer: ProjectRpcSocketServerHandle | null = null
   let pastSessionsBridge: ProjectsPastSessionsBridge | null = null
   let startPromise: Promise<void> | null = null
   let disposePromise: Promise<void> | null = null
@@ -515,7 +507,7 @@ export function createDesktopProjectsWiring(
     if (disposed) {
       throw new Error('Desktop Projects wiring is already disposed.')
     }
-    if (started && socketServer) return
+    if (started) return
     if (startPromise) return await startPromise
     startPromise = (async () => {
       await runtime.start()
@@ -524,24 +516,8 @@ export function createDesktopProjectsWiring(
         return
       }
       domainHandle = registerProjectsDomain(router, runtime, { replace: true })
-      try {
-        socketServer = await startProjectsRpcSocketServer({
-          runtime,
-          router,
-          socketPath: options.socketPath,
-          onError: options.onError,
-        })
-      } catch (error) {
-        domainHandle.dispose()
-        domainHandle = null
-        await runtime.dispose().catch(() => {})
-        throw error
-      }
       if (disposed) {
-        const handle = socketServer
-        socketServer = null
-        await handle?.close().catch(() => {})
-        domainHandle?.dispose()
+        domainHandle.dispose()
         domainHandle = null
         await runtime.dispose().catch(() => {})
         return
@@ -575,11 +551,6 @@ export function createDesktopProjectsWiring(
       pastSessionsBridge = null
       eventListeners.clear()
       await startPromise?.catch(() => {})
-      const handle = socketServer
-      socketServer = null
-      if (handle) {
-        await handle.close().catch(() => {})
-      }
       domainHandle?.dispose()
       domainHandle = null
       await runtime.dispose()
@@ -591,7 +562,6 @@ export function createDesktopProjectsWiring(
     runtime,
     router,
     getActiveRuntime: () => (started && !disposed ? runtime : undefined),
-    getSocketServer: () => socketServer,
     getLocalRoots: () => [...cachedLocalRoots],
     start,
     subscribeEvents(listener) {

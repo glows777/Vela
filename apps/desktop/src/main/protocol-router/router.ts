@@ -2,11 +2,10 @@
  * Electron-free unified single-core `HostServiceRouter`.
  *
  * Mounts declarative Zod v4 domain contracts (`herdr`, `workspace`, `bridge`,
- * `ui`, `integrations`, and future `projects`) onto one shared router instance
- * consumed identically by:
- * - Electron `ipcMain` (`caller: 'local-electron-only'`),
- * - Mobile Bridge HTTP/WS (`caller: 'bridge'`), and
- * - Scoped project-token / `projects.sock` / CLI RPC (`caller: 'project-token'`).
+ * `ui`, `integrations`, `projects`, `usage`, `models`, `artifacts`, `openArtifacts`)
+ * onto one shared router instance consumed identically by:
+ * - Electron `ipcMain` (`caller: 'local-electron-only'`), and
+ * - Mobile Bridge HTTP/WS (`caller: 'bridge'`).
  *
  * Enforces per-method `exposure` gates loudly BEFORE parameter validation or
  * handler invocation so forbidden local-only or over-privileged endpoints fail
@@ -28,20 +27,9 @@ import {
   type RpcMethodExposure,
 } from '../../shared/protocol/methods.ts'
 
-type HostServiceAuthorizeHook = (input: {
-  readonly scope: string
-  readonly method: string
-  readonly exposure: RpcMethodExposure
-  readonly request: Record<string, unknown>
-}) => void | Promise<void>
-
 type HostServiceCallerContext<TSender = unknown> = {
   readonly caller: RpcCallerContext
   readonly sender?: TSender
-  /** Optional bound project identifier for `project-token` callers (C3/D1). */
-  readonly projectId?: string
-  /** Optional per-request authorization hook (e.g. project token ACL check). */
-  readonly authorize?: HostServiceAuthorizeHook
 }
 
 type HostServicePreAuthorizeHook = (input: {
@@ -226,15 +214,6 @@ export class HostServiceRouter {
         throw entry.mapValidationError(error)
       }
       throw error
-    }
-
-    if (ctx.authorize) {
-      await ctx.authorize({
-        scope,
-        method: resolved.method,
-        exposure: resolved.spec.exposure,
-        request: parsed as Record<string, unknown>,
-      })
     }
 
     return await entry.handler(parsed, ctx as HostServiceCallerContext<unknown>)

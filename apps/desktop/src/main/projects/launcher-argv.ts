@@ -84,11 +84,6 @@ export const ENGINE_CLI_CAPABILITIES: Readonly<
   },
 }
 
-export type ProjectRemoteApiCredentials = {
-  apiUrl?: string
-  token?: string
-}
-
 export type ProjectMcpSessionCredentials = {
   url: string
   token: string
@@ -108,7 +103,6 @@ export type ProjectMcpSessionProvider = (context: {
 
 export async function prepareProjectSessionLaunch(input: {
   agentDir: string
-  projectsSockFile: string
   project: ProjectRecord
   threadId: string
   role: ProjectRole
@@ -120,11 +114,6 @@ export async function prepareProjectSessionLaunch(input: {
   injectHostContext?: boolean
   home?: string
   env?: Record<string, string | undefined>
-  explicitRemoteApi?: ProjectRemoteApiCredentials | null
-  resolveRemoteApi?: () =>
-    | Promise<ProjectRemoteApiCredentials | null>
-    | ProjectRemoteApiCredentials
-    | null
   explicitMcpSession?: ProjectMcpSessionCredentials | null
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   machineExec?: ProjectRemoteMachineExec | null
@@ -193,32 +182,14 @@ export async function prepareProjectSessionLaunch(input: {
       bypassPermissions: input.bypassPermissions,
       sessionBundle,
     })
-    // When a v3 sessionBundle supplies MCP auth, never invoke remoteApiProvider
-    // (avoids minting an orphaned token) and strip any explicit token from non-Codex env.
-    const remoteApi = sessionBundle
-      ? (input.explicitRemoteApi ?? null)
-      : input.explicitRemoteApi !== undefined
-        ? input.explicitRemoteApi
-        : input.resolveRemoteApi
-          ? await input.resolveRemoteApi()
-          : null
-    let effectiveRemoteApi: ProjectRemoteApiCredentials | null = remoteApi
-    if (sessionBundle) {
-      const baseApiUrl = remoteApi?.apiUrl
-      effectiveRemoteApi =
-        input.target.engine === 'codex' && mcpToken
-          ? { ...(baseApiUrl ? { apiUrl: baseApiUrl } : {}), token: mcpToken }
-          : baseApiUrl
-            ? { apiUrl: baseApiUrl }
-            : null
-    }
+    const codexMcpToken =
+      sessionBundle && input.target.engine === 'codex' ? mcpToken : null
     const env = buildProjectEnv({
       project: input.project,
       threadId: input.threadId,
       role: input.role,
-      projectsSockFile: input.projectsSockFile,
-      remoteApi: effectiveRemoteApi,
-      isV3Session: Boolean(sessionBundle),
+      mcpToken: codexMcpToken,
+      hasV3Bundle: Boolean(sessionBundle),
     })
     return {
       argv: built.argv,
@@ -382,32 +353,21 @@ export function buildProjectEngineArgv(input: {
   return { argv, nativeMountedDirs, unmountedDirs }
 }
 
-export function buildProjectEnv(input: {
+function buildProjectEnv(input: {
   project: ProjectRecord
   threadId: string
   role: ProjectRole
-  projectsSockFile: string
-  remoteApi?: ProjectRemoteApiCredentials | null
-  isV3Session?: boolean
+  mcpToken?: string | null
+  hasV3Bundle?: boolean
 }): Record<string, string> {
   const env: Record<string, string> = {
     VELA_PROJECT_ID: input.project.id,
     VELA_PROJECT_SLUG: input.project.slug,
     VELA_THREAD_ID: input.threadId,
     VELA_PROJECT_ROLE: input.role,
-    VELA_PROJECT_SOCK: input.projectsSockFile,
-    ...(input.isV3Session ? { VELA_PROJECT_V3: '1' } : {}),
+    ...(input.hasV3Bundle ? { VELA_PROJECT_V3: '1' } : {}),
   }
-  const apiUrl = input.remoteApi?.apiUrl?.trim()
-  if (apiUrl) {
-    if (CONTROL_CHARS_RE.test(apiUrl)) {
-      throw new Error(
-        'Invalid VELA_PROJECT_API URL: control characters rejected.',
-      )
-    }
-    env.VELA_PROJECT_API = apiUrl
-  }
-  const token = input.remoteApi?.token?.trim()
+  const token = input.mcpToken?.trim()
   if (token) {
     if (CONTROL_CHARS_RE.test(token)) {
       throw new Error(
@@ -651,27 +611,16 @@ export async function buildProjectWakeEnv(input: {
   engine?: ProjectEngineId
   machine?: string | null
   agentDir?: string
-  projectsSockFile: string
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   machineExec?: ProjectRemoteMachineExec | null
   injectHostContext?: boolean
   home?: string
   env?: Record<string, string | undefined>
-  remoteApiProvider?:
-    | ((ctx: {
-        project: ProjectRecord
-        threadId: string
-        role: 'main' | 'thread'
-        machine: string | null
-      }) =>
-        | Promise<Parameters<typeof buildProjectEnv>[0]['remoteApi']>
-        | Parameters<typeof buildProjectEnv>[0]['remoteApi'])
-    | null
   onTokenMinted?: (token: string) => void
   onBundleReady?: (bundle: MaterializedProjectSessionBundle) => void
   now?: () => number
 }): Promise<Record<string, string>> {
-  const { project, threadId, role, projectsSockFile } = input
+  const { project, threadId, role } = input
   const machine = input.machine ?? null
   const engine =
     input.engine ??
@@ -708,9 +657,8 @@ export async function buildProjectWakeEnv(input: {
           project,
           threadId,
           role,
-          projectsSockFile,
-          remoteApi: codexToken ? { token: codexToken } : null,
-          isV3Session: true,
+          mcpToken: codexToken,
+          hasV3Bundle: true,
         })
       }
       if (machine !== null) {
@@ -734,28 +682,17 @@ export async function buildProjectWakeEnv(input: {
             project,
             threadId,
             role,
-            projectsSockFile,
-            remoteApi: engine === 'codex' ? { token: creds.token } : null,
-            isV3Session: true,
+            mcpToken: engine === 'codex' ? creds.token : null,
+            hasV3Bundle: true,
           })
         }
       }
     }
   }
-  const remoteApi = input.remoteApiProvider
-    ? await input.remoteApiProvider({
-        project,
-        threadId,
-        role,
-        machine,
-      })
-    : null
-  if (remoteApi?.token) input.onTokenMinted?.(remoteApi.token)
   return buildProjectEnv({
     project,
     threadId,
     role,
-    projectsSockFile,
-    remoteApi,
+    hasV3Bundle: false,
   })
 }

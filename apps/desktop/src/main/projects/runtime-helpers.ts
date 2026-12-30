@@ -32,7 +32,6 @@ import type {
   LaunchWorkerThreadInput,
   LaunchWorkerThreadResult,
   ProjectHerdrClient,
-  ProjectRemoteApiProvider,
 } from './launcher.ts'
 import type {
   ProjectLibraryService,
@@ -214,7 +213,6 @@ export type ProjectRuntimeOptions = {
   getDefaultBypassPermissions?: () => boolean
   /** Default host-context injection policy (inherited from `HerdrSettings.injectHostContext`). */
   getDefaultInjectHostContext?: () => boolean
-  remoteApiProvider?: ProjectRemoteApiProvider | null
   remoteApiBaseUrl?: string | null
   rpcAuth?: ProjectRpcAuthService
   p2pOptions?: Pick<

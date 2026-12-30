@@ -10,6 +10,10 @@
 
 - **Antigravity (`agy`) Native Double-`Esc` Chat-Only Rewind Outside Git Repositories (Desktop + iOS 26)**: updated `rewind-agy.ts` and `HerdrRewindService.listRewindPoints` so `agy` conversation-only rewind (including GUI Rewind `conversation` mode, **Retry**, and **Edit & resend**, both local and remote SSH) drives `agy`'s native double-`Esc` `Rewind Conversation (chat only)` picker directly with header + selected-row verification and zero Git dependency or disk rewrites; cleanly exits full-screen transcript mode (`altScreenMode: "always"`) via `Esc` and falls back to the pre-keystroke shadow-Git snapshot + `/rewind` + restore path inside Git repositories (or returns an actionable error outside Git). [#1373](https://github.com/glows777/Vela/issues/1373)
 
+### Removed
+
+- **Legacy Projects v2 Unix Socket & HTTP RPC Control Plane (`projects.sock`, `POST /v1/projects/rpc`, & `VELA_PROJECT_SOCK`/`VELA_PROJECT_API`)**: removed `rpc-server.ts`, `rpc-http.ts` (consolidating `handleProjectsMcpBridgeHttpRequest` into `mcp-server.ts`), Bridge `POST /v1/projects/rpc` (now `404`), legacy v2 CLI ACL allowlists (`authorizeProjectRpcRequest` / `authorizeRequest`), dead `'project-token'` `HostServiceRouter` exposure, and `VELA_PROJECT_SOCK`/`VELA_PROJECT_API`/`remoteApiProvider` plumbing so all local and remote SSH project sessions communicate exclusively over Projects v3 Streamable HTTP `vela-project-mcp` (`POST /mcp` and `POST /v1/projects/mcp`), passing pure non-loopback Bridge base URLs cleanly, failing loudly when launching remote SSH project sessions without a reachable Host Bridge URL, and preserving `0600` `.projects-controller.lock` PID ownership (with backward-safe detection of live `0.17.0` locks) and fail-closed MCP ACLs. [#1372](https://github.com/glows777/Vela/issues/1372)
+
 ## [0.17.0] - 2026-12-29
 
 ### Added

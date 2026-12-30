@@ -54,7 +54,7 @@ const MCP_SERVER_INFO = { name: 'vela-project', version: '3.0.0' } as const
 
 type JsonRpcId = string | number | null
 
-export function sendHttpJson(
+function sendHttpJson(
   res: ServerResponse,
   status: number,
   payload: unknown,
@@ -98,7 +98,7 @@ function sendJsonRpcError(
   )
 }
 
-export function readBoundedHttpBody(
+function readBoundedHttpBody(
   req: IncomingMessage,
   maxBytes: number,
   label = 'Request body',
@@ -536,4 +536,34 @@ export async function startProjectMcpServer(
       })
     },
   }
+}
+
+/**
+ * Handles remote HTTP `/v1/projects/mcp` on `bridge/server-http.ts`.
+ * Routes directly through the shared Streamable HTTP MCP handler with
+ * fail-closed scoped Bearer token authentication.
+ */
+export async function handleProjectsMcpBridgeHttpRequest(params: {
+  req: IncomingMessage
+  res: ServerResponse
+  rpcAuth?: ProjectRpcAuthService | null
+  ports?: ProjectMcpRuntimePorts | null
+}): Promise<void> {
+  const { req, res, rpcAuth, ports } = params
+  if (!rpcAuth || !ports) {
+    sendJsonRpcError(
+      res,
+      503,
+      null,
+      -32000,
+      'Projects MCP runtime is not attached to this Host Bridge.',
+    )
+    return
+  }
+  await handleProjectMcpHttpRequest({
+    req,
+    res,
+    rpcAuth,
+    ports,
+  })
 }

@@ -269,7 +269,7 @@ export const HERDR_CONNECTION_STATES = [
   'disabled',
 ] as const
 
-type RpcExposure = 'bridge' | 'local-electron-only' | 'project-token'
+type RpcExposure = 'bridge' | 'local-electron-only'
 
 export type RpcMethodExposure = RpcExposure | readonly RpcExposure[]
 
@@ -281,10 +281,7 @@ export function isExposureAllowed(
 ): boolean {
   if (caller === 'local-electron-only') return true
   if (typeof exposure === 'string') {
-    if (caller === 'bridge') {
-      return exposure === 'bridge' || exposure === 'project-token'
-    }
-    return exposure === 'project-token'
+    return exposure === 'bridge'
   }
   return exposure.includes(caller)
 }
@@ -294,10 +291,7 @@ export function isBridgeExposed(exposure: RpcMethodExposure): boolean {
 }
 
 export function isLocalElectronOnly(exposure: RpcMethodExposure): boolean {
-  return (
-    !isExposureAllowed(exposure, 'bridge') &&
-    !isExposureAllowed(exposure, 'project-token')
-  )
+  return !isExposureAllowed(exposure, 'bridge')
 }
 
 export type BridgeErrorCode =

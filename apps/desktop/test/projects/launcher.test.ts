@@ -327,10 +327,6 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
           return { stdout: '{"terminal":"wrong"}', stderr: '' }
         },
       },
-      remoteApiProvider: ({ project, role }) => ({
-        apiUrl: `http://100.64.0.1:4123/projects/${project.slug}`,
-        token: `tok_${role}`,
-      }),
     })
 
     const proj = await store.createProject({
@@ -387,9 +383,6 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       VELA_PROJECT_SLUG: proj.slug,
       VELA_THREAD_ID: launched.threadId,
       VELA_PROJECT_ROLE: 'main',
-      VELA_PROJECT_SOCK: store.root.projectsSockFile,
-      VELA_PROJECT_API: `http://100.64.0.1:4123/projects/${proj.slug}`,
-      VELA_PROJECT_TOKEN: 'tok_main',
     })
 
     // Only existing local repo + live linked folder + libraryDir mounted via --add-dir; projectDir/memoryDir never mounted; broken linked skipped; remote repo in bootstrapContext
@@ -511,10 +504,10 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       worktreeService,
       herdrClient: herdr.client,
       launchOptions: { home: fakeHome, env: {} },
-      remoteApiProvider: ({ machine, threadId }) =>
+      mcpSessionProvider: ({ machine, threadId }) =>
         machine
           ? {
-              apiUrl: 'https://controller.tailnet:4123/projects',
+              url: 'https://controller.tailnet:4123/v1/projects/mcp',
               token: `scoped_${threadId}`,
             }
           : null,
@@ -572,7 +565,7 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
     expect(localWorker.env.VELA_PROJECT_ROLE).toBe('thread')
     expect(localWorker.env.VELA_THREAD_ID).toBe(localWorker.thread.id)
 
-    // 2. Remote SSH Worker Thread: no local --add-dir, passes `on: 'mbp'` + VELA_PROJECT_API/TOKEN
+    // 2. Remote SSH Worker Thread (codex): no local --add-dir, passes `on: 'mbp'` + MCP bundle + VELA_PROJECT_TOKEN (no VELA_PROJECT_API/SOCK)
     const remoteWorker = await launcher.launchWorkerThread(proj.slug, {
       title: 'Remote build check',
       repoId: 'remote-mbp',
@@ -583,9 +576,9 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
     expect(remoteWorker.terminal.address.startsWith('mbp/')).toBe(true)
     expect(remoteWorker.argv).not.toContain('--add-dir')
     expect(remoteWorker.bootstrapContext.nativeMountedDirs).toEqual([])
-    expect(remoteWorker.env.VELA_PROJECT_API).toBe(
-      'https://controller.tailnet:4123/projects',
-    )
+    expect(remoteWorker.env.VELA_PROJECT_V3).toBe('1')
+    expect(remoteWorker.env.VELA_PROJECT_SOCK).toBeUndefined()
+    expect(remoteWorker.env.VELA_PROJECT_API).toBeUndefined()
     expect(remoteWorker.env.VELA_PROJECT_TOKEN).toBe(
       `scoped_${remoteWorker.thread.id}`,
     )

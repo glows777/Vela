@@ -2,19 +2,17 @@
  * Zod v4 Control Plane RPC contract for Vela Projects v3 (`scope: 'projects'`).
  *
  * Mounted once onto `HostServiceRouter` to drive:
- * - Local `~/.vela/projects.sock` (0600) for local control-plane RPC
- * - Remote scoped Bearer Token `POST /v1/projects/rpc` on Host Bridge
  * - Mobile Bridge WebSocket (`scope: 'projects'`, paired device Bearer token)
  *   + generated Swift `ProjectsProtocol.generated.swift`
  * - Local Electron IPC (`local-electron-only`) for Desktop UI
  *
+ * Agent-side project operations use the dedicated Streamable HTTP
+ * `vela-project-mcp` server (`POST /mcp` locally and `POST /v1/projects/mcp`
+ * on Host Bridge) with scoped `vpt_*` tokens and `authorizeProjectMcpToolCall`.
+ *
  * Exposure policy:
- * - `ALL_CALLERS`: mobile-safe methods also callable by scoped project tokens
- *   (with `ProjectRpcAuthService` enforcing role/project ACL on `project-token` and
- *   `assertBridgeAllowedProjectsRequest` blocking host-path `library` mutations on `bridge`).
- * - `LOCAL_AND_BRIDGE`: paired human controller operations (project CRUD, launching Main,
- *   starting/dismissing proposals, resolving `Ask` approvals with `409` lock, adopting terminals);
- *   scoped agent tokens fail closed at `HostServiceRouter`.
+ * - `LOCAL_AND_BRIDGE`: paired human controller operations (`assertBridgeAllowedProjectsRequest`
+ *   blocks host-path `library` mutations on `bridge`).
  * - `LOCAL_ONLY`: destructive host filesystem deletion (`deleteProject`).
  */
 
@@ -44,7 +42,6 @@ import {
 } from './projects-schemas.ts'
 import { PROJECTS_PROTOCOL_MODELS } from './projects-wire-results.ts'
 
-const ALL_CALLERS = ['local-electron-only', 'bridge', 'project-token'] as const
 const LOCAL_AND_BRIDGE = ['local-electron-only', 'bridge'] as const
 const LOCAL_ONLY = 'local-electron-only' as const
 
@@ -65,7 +62,7 @@ export const projectsRpcContract = defineRpcContract({
   label: 'Projects RPC',
   methods: {
     info: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('info'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -142,7 +139,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     threads: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('threads'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -151,7 +148,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     propose: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('propose'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -194,7 +191,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     spawn: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('spawn'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -213,7 +210,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     read: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('read'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -225,7 +222,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     steer: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('steer'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -237,7 +234,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     resolve: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('resolve'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -246,7 +243,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     reopen: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('reopen'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -266,7 +263,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     getApproval: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('getApproval'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -306,7 +303,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     sleepThread: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('sleepThread'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -317,7 +314,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     wakeThread: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('wakeThread'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -326,27 +323,27 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     memory: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: ProjectMemoryParamsSchema,
       result: z.unknown(),
     },
     library: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: ProjectLibraryParamsSchema,
       result: z.unknown(),
     },
     message: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: ProjectMessageParamsSchema,
       result: z.unknown(),
     },
     routines: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: ProjectRoutinesParamsSchema,
       result: z.unknown(),
     },
     handoff: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: z.object({
         method: z.literal('handoff'),
         projectSlug: ProjectSlugSchema.optional(),
@@ -360,7 +357,7 @@ export const projectsRpcContract = defineRpcContract({
       result: z.unknown(),
     },
     instructions: {
-      exposure: ALL_CALLERS,
+      exposure: LOCAL_AND_BRIDGE,
       params: ProjectInstructionsParamsSchema,
       result: z.unknown(),
     },

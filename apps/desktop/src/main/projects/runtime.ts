@@ -22,7 +22,6 @@ import type {
   LaunchMainOptions,
   LaunchWorkerThreadInput,
   ProjectLauncher,
-  ProjectRemoteApiProvider,
 } from './launcher.ts'
 import type { ProjectLibraryService } from './library-service.ts'
 import type { ProjectMcpRuntimePorts } from './mcp-server.ts'
@@ -118,7 +117,6 @@ export class ProjectRuntime {
     | 'tokenTracker'
     | 'prepareReconcileSnapshot'
     | 'clearPendingDetach'
-    | 'setRemoteApiProvider'
     | 'setRemoteApiBaseUrl'
     | 'getRemoteApiBaseUrl'
   >
@@ -218,8 +216,6 @@ export class ProjectRuntime {
   getMcpServerUrl = (): string | null => this.v3.getMcpServerUrl()
   getMcpPorts = (): ProjectMcpRuntimePorts => this.v3.getMcpPorts()
 
-  setRemoteApiProvider = (provider: ProjectRemoteApiProvider | null) =>
-    this.remoteApiCtrl.setRemoteApiProvider(provider)
   setRemoteApiBaseUrl = (url: string | null) =>
     this.remoteApiCtrl.setRemoteApiBaseUrl(url)
   getRemoteApiBaseUrl = () => this.remoteApiCtrl.getRemoteApiBaseUrl()

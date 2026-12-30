@@ -543,7 +543,10 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
     expect(existsSync(workerB.worktree.worktreePath)).toBe(true)
     expect(existsSync(workerC.worktree.worktreePath)).toBe(true)
 
-    // 8. Scoped project-token ACL checks: Main can reopen; Worker cannot; neither can cleanupWorktree.
+    // 8. Scoped MCP tool ACL checks: Main can resolve_thread; Worker cannot; neither can call non-MCP reopen/cleanupWorktree.
+    const { authorizeProjectMcpToolCall } = await import(
+      '../../src/main/projects/rpc-auth-acl.ts'
+    )
     const mainToken = runtime.rpcAuth.mintToken({
       projectId: project.id,
       projectSlug: project.slug,
@@ -557,26 +560,25 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
       role: 'thread',
     })
     await expect(
-      runtime.rpcAuth.authorizeRequest(mainToken.claims, 'reopen', {
-        method: 'reopen',
-        projectSlug: project.slug,
-        threadId: workerA.thread.id,
+      authorizeProjectMcpToolCall(mainToken.claims, 'resolve_thread', {
+        thread_id: workerA.thread.id,
       }),
     ).resolves.toBeUndefined()
     await expect(
-      runtime.rpcAuth.authorizeRequest(workerToken.claims, 'reopen', {
-        method: 'reopen',
-        projectSlug: project.slug,
-        threadId: workerA.thread.id,
+      authorizeProjectMcpToolCall(workerToken.claims, 'resolve_thread', {
+        thread_id: workerA.thread.id,
       }),
     ).rejects.toThrow(/not authorized/i)
     await expect(
-      runtime.rpcAuth.authorizeRequest(mainToken.claims, 'cleanupWorktree', {
-        method: 'cleanupWorktree',
-        projectSlug: project.slug,
-        threadId: workerA.thread.id,
+      authorizeProjectMcpToolCall(mainToken.claims, 'reopen', {
+        thread_id: workerA.thread.id,
       }),
-    ).rejects.toThrow(/not authorized/i)
+    ).rejects.toThrow(/unknown or unauthorized/i)
+    await expect(
+      authorizeProjectMcpToolCall(mainToken.claims, 'cleanupWorktree', {
+        thread_id: workerA.thread.id,
+      }),
+    ).rejects.toThrow(/unknown or unauthorized/i)
 
     await runtime.dispose()
     worktreeService.dispose()
@@ -620,7 +622,6 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
       touchActivity() {},
     }
 
-    let remoteTokenCalls = 0
     const runtime = new ProjectRuntime({
       herdr: fake.host,
       paths: { agentDir },
@@ -629,13 +630,6 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
       sleepPolicyOptions: {
         sleepService,
         sweepIntervalMs: 0,
-        remoteApiProvider: () => {
-          remoteTokenCalls += 1
-          return {
-            baseUrl: 'http://127.0.0.1:1',
-            token: `tok-${remoteTokenCalls}`,
-          }
-        },
       },
       worktreeGcOptions: {
         graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
@@ -685,11 +679,11 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
     await runtime.resolveThread(project.slug, worker.thread.id)
     await runtime.cleanupThreadWorktree(project.slug, worker.thread.id)
     await runtime.updateProject(project.slug, { repos: [] })
-    const callsBeforeFailedWake = remoteTokenCalls
+    const tokensBeforeFailedWake = runtime.rpcAuth.activeTokenCount
     await expect(
       runtime.wakeThread(project.slug, worker.thread.id),
     ).rejects.toThrow(/matching repository is no longer configured/i)
-    expect(remoteTokenCalls).toBe(callsBeforeFailedWake)
+    expect(runtime.rpcAuth.activeTokenCount).toBe(tokensBeforeFailedWake)
 
     await runtime.dispose()
     worktreeService.dispose()

@@ -1,6 +1,6 @@
 /**
- * Fail-closed Scoped Bearer Token Registry & Role/Project ACL for Vela Projects v2
- * Control Plane RPC (Slice C3 — REDLINE).
+ * Fail-closed Scoped Bearer Token Registry for Vela Projects v3
+ * (`vela-project-mcp` Streamable HTTP callers).
  *
  * Security invariants:
  * - Mints cryptographically random 256-bit tokens (`vpt_<64 hex>`) bound strictly to
@@ -8,15 +8,7 @@
  * - Stores ONLY SHA-256 token digests in memory and verifies presented tokens with
  *   constant-time `crypto.timingSafeEqual` across active tokens (no short-circuiting).
  * - Automatic revocation by tokenId, threadId, projectSlug/projectId, or runtime dispose.
- * - Strict fail-closed ACL:
- *   - Project A tokens CANNOT access project B on ANY non-P2P endpoint.
- *   - `'thread'` role tokens CANNOT call Main-only operations (`handoff`, `propose`,
- *     `spawn`, `steer`, `resolve`, `sleepThread`, `wakeThread`, `message`, etc.).
- *   - Scoped tokens CANNOT self-approve P2P requests (`message.resolveApproval`),
- *     revoke grants, toggle `p2pEnabled`, approve human prompts (`resolveApproval`),
- *     link arbitrary host folders (`library.linkFolder`), read arbitrary host files
- *     (`library.upload` / `registerArtifact` with `sourcePath`), mutate `instructions`,
- *     mutate `routines`, or write/delete `account` memory.
+ * - Role/project/path ACL enforcement lives in `authorizeProjectMcpToolCall` (`rpc-auth-acl.ts`).
  */
 
 import {
@@ -26,11 +18,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto'
 import type { ProjectRole } from '../../shared/projects.ts'
-import {
-  authorizeProjectRpcRequest,
-  ProjectRpcAuthError,
-  type ProjectRpcAuthorizeOptions,
-} from './rpc-auth-acl.ts'
+import { ProjectRpcAuthError } from './rpc-auth-acl.ts'
 import {
   loadPersistedRpcTokens,
   type ProjectRpcTokenStorage,
@@ -47,7 +35,6 @@ const INVALID_TOKEN_CHARS_RE = /[\x00-\x20\x7f]/
 
 export {
   ProjectRpcAuthError,
-  type ProjectRpcAuthorizeOptions,
   type ProjectRpcTokenStorage,
   type ProjectScopedTokenClaims,
 }
@@ -282,6 +269,7 @@ export class ProjectRpcAuthService {
   verifyToken(
     rawToken: string | null | undefined,
   ): ProjectScopedTokenClaims | null {
+    if (this.closing || this.closed) return null
     if (
       typeof rawToken !== 'string' ||
       rawToken.length < TOKEN_PREFIX.length + 16 ||
@@ -384,19 +372,5 @@ export class ProjectRpcAuthService {
     this.pendingStartupTokenIds.clear()
     if (count > 0) this.schedulePersist()
     return count
-  }
-
-  /**
-   * Fail-closed authorization check for a verified `project-token` caller.
-   * Throws `ProjectRpcAuthError(403, ...)` on ANY cross-project, role, or
-   * privileged sub-action violation.
-   */
-  async authorizeRequest(
-    claims: ProjectScopedTokenClaims,
-    method: string,
-    request: Record<string, unknown>,
-    options?: ProjectRpcAuthorizeOptions,
-  ): Promise<void> {
-    await authorizeProjectRpcRequest(claims, method, request, options)
   }
 }

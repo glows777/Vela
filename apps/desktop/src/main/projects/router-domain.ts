@@ -3,10 +3,7 @@
  * shared Electron-free `HostServiceRouter` (Slice C3).
  */
 
-import {
-  BridgeRpcError,
-  type RpcCallerContext,
-} from '../../shared/protocol/methods.ts'
+import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import {
   type ProjectsContractRequest,
   projectsRpcContract,
@@ -19,42 +16,17 @@ import {
   handleProjectsLibraryRpc,
   handleProjectsMemoryRpc,
   handleProjectsRoutinesRpc,
-  resolveScopedProjectSlug,
+  requireProjectSlug,
 } from './router-domain-resources.ts'
-import {
-  ProjectRpcAuthError,
-  type ProjectScopedTokenClaims,
-} from './rpc-auth.ts'
 import type { ProjectRuntime } from './runtime.ts'
-
-function extractClaims(
-  caller: RpcCallerContext,
-  sender: unknown,
-): ProjectScopedTokenClaims | null {
-  if (caller !== 'project-token') return null
-  if (
-    !sender ||
-    typeof sender !== 'object' ||
-    typeof (sender as ProjectScopedTokenClaims).projectSlug !== 'string' ||
-    typeof (sender as ProjectScopedTokenClaims).projectId !== 'string' ||
-    typeof (sender as ProjectScopedTokenClaims).threadId !== 'string'
-  ) {
-    throw new ProjectRpcAuthError(
-      401,
-      'Missing verified scoped project token claims.',
-    )
-  }
-  return sender as ProjectScopedTokenClaims
-}
 
 async function handleMessageRpc(
   runtime: ProjectRuntime,
   req: Extract<ProjectsContractRequest, { method: 'message' }>,
-  claims: ProjectScopedTokenClaims | null,
 ): Promise<unknown> {
   switch (req.action) {
     case 'notify': {
-      const fromSlug = resolveScopedProjectSlug(req.fromProjectSlug, claims)
+      const fromSlug = requireProjectSlug(req.fromProjectSlug)
       return await runtime.sendP2PMessage({
         fromProjectSlug: fromSlug,
         toProjectSlug: req.toProjectSlug,
@@ -62,11 +34,11 @@ async function handleMessageRpc(
         body: req.body,
         correlationId: req.correlationId,
         hop: req.hop,
-        fromThreadId: claims ? claims.threadId : req.fromThreadId,
+        fromThreadId: req.fromThreadId,
       })
     }
     case 'ask': {
-      const fromSlug = resolveScopedProjectSlug(req.fromProjectSlug, claims)
+      const fromSlug = requireProjectSlug(req.fromProjectSlug)
       return await runtime.sendP2PMessage({
         fromProjectSlug: fromSlug,
         toProjectSlug: req.toProjectSlug,
@@ -75,32 +47,24 @@ async function handleMessageRpc(
         correlationId: req.correlationId,
         hop: req.hop,
         timeoutMs: req.timeoutMs,
-        fromThreadId: claims ? claims.threadId : req.fromThreadId,
+        fromThreadId: req.fromThreadId,
       })
     }
     case 'reply': {
-      const fromSlug = resolveScopedProjectSlug(req.fromProjectSlug, claims)
+      const fromSlug = requireProjectSlug(req.fromProjectSlug)
       return await runtime.replyP2PMessage({
         fromProjectSlug: fromSlug,
         correlationId: req.correlationId,
         body: req.body,
-        fromThreadId: claims ? claims.threadId : req.fromThreadId,
+        fromThreadId: req.fromThreadId,
       })
     }
-    case 'listPendingApprovals': {
-      const slug = claims
-        ? resolveScopedProjectSlug(req.projectSlug, claims)
-        : req.projectSlug
-      return await runtime.listPendingP2PApprovals(slug)
-    }
+    case 'listPendingApprovals':
+      return await runtime.listPendingP2PApprovals(req.projectSlug)
     case 'resolveApproval':
       return await runtime.resolveP2PApproval(req.approvalId, req.decision)
-    case 'listGrants': {
-      const slug = claims
-        ? resolveScopedProjectSlug(req.projectSlug, claims)
-        : req.projectSlug
-      return await runtime.listP2PGrants(slug)
-    }
+    case 'listGrants':
+      return await runtime.listP2PGrants(req.projectSlug)
     case 'revokeGrant':
       return {
         revoked: await runtime.revokeP2PGrant(
@@ -114,11 +78,10 @@ async function handleMessageRpc(
 async function dispatchProjectsRequest(
   runtime: ProjectRuntime,
   req: ProjectsContractRequest,
-  claims: ProjectScopedTokenClaims | null,
 ): Promise<unknown> {
   switch (req.method) {
     case 'info': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       const project = await runtime.getProject(slug)
       if (!project) {
         throw new BridgeRpcError(
@@ -219,17 +182,17 @@ async function dispatchProjectsRequest(
         bypassPermissions: req.bypassPermissions,
       })
     case 'threads': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       const threads = await runtime.listThreads(slug)
       if (!req.includeProposals) return threads
       const proposals = await runtime.listProposals(slug)
       return { projectSlug: slug, threads, proposals }
     }
     case 'propose': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.proposeThreads(slug, req.proposals, {
         summary: req.summary,
-        createdByThreadId: claims ? claims.threadId : req.createdByThreadId,
+        createdByThreadId: req.createdByThreadId,
         quoteMessageId: req.quoteMessageId,
       })
     }
@@ -253,7 +216,7 @@ async function dispatchProjectsRequest(
         req.overrides,
       )
     case 'spawn': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.spawnThread(slug, {
         title: req.title,
         repoId: req.repoId,
@@ -264,13 +227,13 @@ async function dispatchProjectsRequest(
         engineOverride: req.engineOverride,
         initialPrompt: req.initialPrompt,
         rootMessageId: req.rootMessageId,
-        origin: claims?.role === 'main' ? 'main_spawn' : 'manual',
+        origin: 'manual',
         runSetupScript: req.runSetupScript,
         bypassPermissions: req.bypassPermissions,
       })
     }
     case 'read': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.readThread(slug, req.threadId, {
         limit: req.limit,
         includeScreen: req.includeScreen,
@@ -278,7 +241,7 @@ async function dispatchProjectsRequest(
       })
     }
     case 'steer': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.steerThread(slug, req.threadId, {
         text: req.text,
         force: req.force,
@@ -286,11 +249,11 @@ async function dispatchProjectsRequest(
       })
     }
     case 'resolve': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.resolveThread(slug, req.threadId)
     }
     case 'reopen': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.reopenThread(slug, req.threadId)
     }
     case 'cleanupWorktree':
@@ -303,7 +266,7 @@ async function dispatchProjectsRequest(
         },
       )
     case 'getApproval': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.getThreadApproval(slug, req.threadId, {
         probeUnreported: req.probeUnreported,
       })
@@ -328,26 +291,26 @@ async function dispatchProjectsRequest(
         repoId: req.repoId,
       })
     case 'sleepThread': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.sleepThread(slug, req.threadId, {
         manual: req.manual,
         reclaimZeroPty: req.reclaimZeroPty,
       })
     }
     case 'wakeThread': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.wakeThread(slug, req.threadId)
     }
     case 'memory':
-      return await handleProjectsMemoryRpc(runtime, req, claims)
+      return await handleProjectsMemoryRpc(runtime, req)
     case 'library':
-      return await handleProjectsLibraryRpc(runtime, req, claims)
+      return await handleProjectsLibraryRpc(runtime, req)
     case 'message':
-      return await handleMessageRpc(runtime, req, claims)
+      return await handleMessageRpc(runtime, req)
     case 'routines':
-      return await handleProjectsRoutinesRpc(runtime, req, claims)
+      return await handleProjectsRoutinesRpc(runtime, req)
     case 'handoff': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       return await runtime.handoffMain(slug, {
         engine: req.engine,
         model: req.model,
@@ -358,7 +321,7 @@ async function dispatchProjectsRequest(
       })
     }
     case 'instructions': {
-      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const slug = requireProjectSlug(req.projectSlug)
       if (req.action === 'read') {
         return {
           projectSlug: slug,
@@ -505,9 +468,8 @@ export function registerProjectsDomain(
             req as unknown as Record<string, unknown>,
           )
         }
-        const claims = extractClaims(ctx.caller, ctx.sender)
         return redactProjectRpcSecrets(
-          await dispatchProjectsRequest(runtime, req, claims),
+          await dispatchProjectsRequest(runtime, req),
         )
       },
     },

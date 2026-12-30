@@ -38,7 +38,6 @@ import type {
   LaunchMainResult,
   ProjectHerdrClient,
   ProjectLauncher,
-  ProjectRemoteApiCredentials,
 } from './launcher.ts'
 import { mergeProjectEngineTarget } from './launcher-argv.ts'
 import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
@@ -65,7 +64,6 @@ export type HandoffMainOptions = {
   bypassPermissions?: boolean
   injectHostContext?: boolean
   extraLabels?: Record<string, string>
-  remoteApi?: ProjectRemoteApiCredentials | null
   /**
    * How to deliver the concise handoff pointer message to the new Main:
    * - `'initial_prompt'` (default): passed as the initial user prompt argument.
@@ -280,13 +278,13 @@ export class ProjectHandoffService {
     this.launcher = deps.launcher
     this.herdrClient = deps.herdrClient
     this.onMainRolledBack = deps.onMainRolledBack
-    this.resolveActiveBinding = deps.resolveActiveBinding ?? null
-    this.resolveSessionIdentity = deps.resolveSessionIdentity ?? null
-    this.persistedSessionLabels = deps.persistedSessionLabels
     this.sendRetryDelaysMs = deps.sendRetryDelaysMs
+    this.now = deps.now ?? Date.now
     this.idGenerator =
       deps.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
-    this.now = deps.now ?? Date.now
+    this.persistedSessionLabels = deps.persistedSessionLabels
+    this.resolveActiveBinding = deps.resolveActiveBinding ?? null
+    this.resolveSessionIdentity = deps.resolveSessionIdentity ?? null
   }
 
   setSessionIdentityResolver(
@@ -428,7 +426,6 @@ export class ProjectHandoffService {
       bypassPermissions: options.bypassPermissions,
       injectHostContext: options.injectHostContext,
       extraLabels: options.extraLabels,
-      remoteApi: options.remoteApi,
     })
 
     const existingHistory = project.previousMainSessions ?? []

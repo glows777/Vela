@@ -144,7 +144,6 @@ describe('End-to-end HerdrRuntime + Mobile Bridge WS background intelligence', (
       userDataDir: join(dir, 'userdata'),
       velaAgentDir: join(dir, 'agent'),
       enableProjects: false,
-      enableProjectsSocket: false,
       heartbeatIntervalMs: 0,
     })
     activeBridges.push(bridge)

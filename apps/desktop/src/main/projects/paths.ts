@@ -45,7 +45,6 @@ export type VelaProjectsRootLayout = {
   accountMemoryDir: string
   accountMemoryIndexFile: string
   p2pGrantsFile: string
-  projectsSockFile: string
   rpcTokensFile: string
 }
 
@@ -494,7 +493,7 @@ export function resolveVelaDataRoot(options: ProjectPathsOptions = {}): string {
   return candidate
 }
 
-/** Resolves top-level Projects v2 root paths under `agentDir`. */
+/** Resolves top-level Projects root paths under `agentDir`. */
 export function resolveProjectsRootLayout(
   options: ProjectPathsOptions = {},
 ): VelaProjectsRootLayout {
@@ -512,10 +511,6 @@ export function resolveProjectsRootLayout(
     projectsRoot,
     join(projectsRoot, 'p2p-grants.json'),
   )
-  const projectsSockFile = assertContainedPath(
-    agentDir,
-    join(agentDir, 'projects.sock'),
-  )
   const rpcTokensFile = assertContainedPath(
     agentDir,
     join(agentDir, '.projects-rpc-tokens.json'),
@@ -526,7 +521,6 @@ export function resolveProjectsRootLayout(
     accountMemoryDir,
     accountMemoryIndexFile,
     p2pGrantsFile,
-    projectsSockFile,
     rpcTokensFile,
   }
 }

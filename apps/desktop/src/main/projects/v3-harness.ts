@@ -210,17 +210,25 @@ export class ProjectV3Harness {
     })
 
     this.mcpSessionProvider = async (ctx) => {
-      const url =
-        ctx.machine === null
-          ? (this.mcpServer?.url ?? null)
-          : (() => {
-              const base = deps
-                .getRemoteApiBaseUrl()
-                ?.trim()
-                .replace(/\/v1\/projects\/rpc\/?$/, '')
-                .replace(/\/+$/, '')
-              return base ? `${base}/v1/projects/mcp` : null
-            })()
+      if (ctx.machine !== null) {
+        const base = deps.getRemoteApiBaseUrl()?.trim().replace(/\/+$/, '')
+        if (!base) {
+          throw new Error(
+            `Cannot launch remote SSH project session on "${ctx.machine}" without a reachable Host Bridge URL. Enable Settings → Devices & Mobile → Tailscale HTTPS (or run the headless Host Bridge on a non-loopback Tailnet address) so the remote agent can connect to /v1/projects/mcp.`,
+          )
+        }
+        const token = await deps.mintAndFlushToken({
+          project: ctx.project,
+          threadId: ctx.threadId,
+          role: ctx.role,
+        })
+        return {
+          url: `${base}/v1/projects/mcp`,
+          token,
+          sessionId: projectSessionIdFor(ctx.project.slug, ctx.threadId),
+        }
+      }
+      const url = this.mcpServer?.url ?? null
       if (!url) return null
       const token = await deps.mintAndFlushToken({
         project: ctx.project,

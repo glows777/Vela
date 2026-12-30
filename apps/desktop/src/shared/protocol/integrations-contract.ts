@@ -1,7 +1,6 @@
 /**
  * Zod v4 RPC contract for Local Integrations (`window.vela.integrations`).
- * Strictly `local-electron-only` (never exposed over the remote Mobile Bridge
- * or scoped project-token channels).
+ * Strictly `local-electron-only` (never exposed over the remote Mobile Bridge).
  */
 
 import { z } from 'zod'

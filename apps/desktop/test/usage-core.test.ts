@@ -1148,15 +1148,6 @@ describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sy
     )) as { includedEngines: Record<string, boolean> }
     expect(readBack.includedEngines).toEqual({ codex: true, agy: true })
 
-    // Scoped project-token caller fails closed with unauthorized
-    await expect(
-      router.dispatch(
-        'usage',
-        { method: 'getStats' },
-        { caller: 'project-token', projectId: 'proj_1' },
-      ),
-    ).rejects.toMatchObject({ code: 'unauthorized' })
-
     // Boundary validation rejects bad date format and control characters
     await expect(
       router.dispatch(

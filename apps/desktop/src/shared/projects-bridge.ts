@@ -111,7 +111,7 @@ type ProjectPresenceViewResult = {
  * `PROJECTS_EVENT` to Desktop renderer windows.
  */
 type ProjectsBridgeEventPayload =
-  | { type: 'started'; owner: string; socketPath: string; acquiredAt: number }
+  | { type: 'started'; owner: string; acquiredAt: number }
   | { type: 'disposed' }
   | { type: 'project_created'; project: ProjectRecord }
   | { type: 'project_updated'; project: ProjectRecord }

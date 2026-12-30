@@ -18,11 +18,10 @@ import type { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
 import { createDirectHerdrVelaAdapters } from '../main/herdr/vela-direct-read.ts'
-import type { ProjectMcpRuntimePorts } from '../main/projects/mcp-server.ts'
 import {
   handleProjectsMcpBridgeHttpRequest,
-  handleProjectsRpcHttpRequest,
-} from '../main/projects/rpc-http.ts'
+  type ProjectMcpRuntimePorts,
+} from '../main/projects/mcp-server.ts'
 import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import { listLocalVelaModelsDirect } from '../main/settings/models-direct.ts'
 import { verifyBearerHeader } from './auth.ts'
@@ -147,7 +146,7 @@ export function createBridgeHttpServer(params: {
         void handleProjectsMcpBridgeHttpRequest({
           req,
           res,
-          runtime: projectRuntime,
+          rpcAuth: projectRuntime?.rpcAuth,
           ports: projectMcpPorts,
         }).catch((error) => {
           onError?.('http:projects-mcp', error)
@@ -161,30 +160,6 @@ export function createBridgeHttpServer(params: {
                 error: {
                   code: -32603,
                   message: 'Internal projects MCP error.',
-                },
-              }),
-            )
-          }
-        })
-        return
-      }
-      if (req.method === 'POST' && pathname === '/v1/projects/rpc') {
-        void handleProjectsRpcHttpRequest({
-          req,
-          res,
-          router: routerSession.router,
-          runtime: projectRuntime,
-        }).catch((error) => {
-          onError?.('http:projects-rpc', error)
-          if (!res.headersSent) {
-            sendJsonResponse(
-              res,
-              500,
-              JSON.stringify({
-                ok: false,
-                error: {
-                  code: 'internal_error',
-                  message: 'Internal projects RPC error.',
                 },
               }),
             )

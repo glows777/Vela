@@ -287,7 +287,6 @@ describe('RemoteHostBridgeClient against real createBridgeServer', () => {
         herdrOptions: { socketPath: core.socketPath, home: dir },
         velaAgentDir: join(dir, '.vela'),
         enableProjects: true,
-        enableProjectsSocket: false,
       }),
     )
     await waitFor(
@@ -810,7 +809,7 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
     expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
     bootstrap.setBaseUrl('http://100.75.47.115:4747/')
     expect(projectRuntime.getRemoteApiBaseUrl()).toBe(
-      'http://100.75.47.115:4747/v1/projects/rpc',
+      'http://100.75.47.115:4747',
     )
     await bootstrap.dispose()
     expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
@@ -887,7 +886,7 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
     // Enabling Tailscale Serve immediately promotes remoteApiBaseUrl to the private HTTPS endpoint.
     await controller.enableTailscale()
     expect(projectRuntime.getRemoteApiBaseUrl()).toBe(
-      'https://studio.tailnet.ts.net:8443/v1/projects/rpc',
+      'https://studio.tailnet.ts.net:8443',
     )
 
     // Disabling Tailscale Serve clears remoteApiBaseUrl.
@@ -897,7 +896,7 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
     // Re-enabling Tailscale Serve then disabling Bridge clears remoteApiBaseUrl on stop.
     await controller.enableTailscale()
     expect(projectRuntime.getRemoteApiBaseUrl()).toBe(
-      'https://studio.tailnet.ts.net:8443/v1/projects/rpc',
+      'https://studio.tailnet.ts.net:8443',
     )
     await controller.setEnabled(false)
     expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()
@@ -905,7 +904,7 @@ describe('Embedded Desktop Bridge setBaseUrl / setRemoteApiBaseUrl synchronizati
     // Starting Bridge while Tailscale Serve is already active immediately syncs HTTPS URL.
     await controller.setEnabled(true)
     expect(projectRuntime.getRemoteApiBaseUrl()).toBe(
-      'https://studio.tailnet.ts.net:8443/v1/projects/rpc',
+      'https://studio.tailnet.ts.net:8443',
     )
     await controller.dispose()
     expect(projectRuntime.getRemoteApiBaseUrl()).toBeNull()

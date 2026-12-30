@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBridgeServer } from '../../src/bridge/server.ts'
-import { sendProjectsSocketRequest } from '../../src/main/projects/rpc-server.ts'
 import {
   FakeHerdrCore,
   makeTerminalRecord,
@@ -28,14 +27,14 @@ afterEach(async () => {
 })
 
 describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
-  test('headless enableProjects starts ProjectRuntime + projects.sock and respects single-controller PID lock cleanly', async () => {
+  test('headless enableProjects starts ProjectRuntime without projects.sock and respects single-controller PID lock cleanly', async () => {
     const root = makeShortTempDir('vp-f2-lock-')
     const agentDir = join(root, 'a')
     const core = new FakeHerdrCore()
     cleanupFns.push(() => core.close())
     await core.listen()
 
-    // Bridge #1 owns the single-controller PID lock + local projects.sock
+    // Bridge #1 owns the single-controller PID lock (no legacy projects.sock / controller token file)
     const bridge1 = await createBridgeServer({
       host: '127.0.0.1',
       port: 0,
@@ -45,12 +44,13 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       userDataDir: root,
       velaAgentDir: agentDir,
       enableProjects: true,
-      enableProjectsSocket: true,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge1.dispose())
     expect(bridge1.isProjectsEnabled()).toBe(true)
     expect(bridge1.projectRuntime).not.toBeNull()
+    expect(existsSync(join(agentDir, 'projects.sock'))).toBe(false)
+    expect(existsSync(join(agentDir, '.projects-controller.token'))).toBe(false)
 
     const ws1 = await openProjectsBridgeWs(bridge1, cleanupFns)
     const created = await ws1.request('projects', {
@@ -60,17 +60,19 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
     })
     expect(created.ok).toBe(true)
 
-    // Verify local projects.sock ALSO works against headless Bridge #1
-    const controllerToken = readFileSync(
-      join(agentDir, '.projects-controller.token'),
-      'utf8',
-    ).trim()
-    const sockRes = await sendProjectsSocketRequest({
-      socketPath: join(agentDir, 'projects.sock'),
-      token: controllerToken,
-      request: { method: 'listProjects' },
+    // Retired POST /v1/projects/rpc returns 404 while POST /v1/projects/mcp enforces auth (401 without Bearer)
+    const deadRpcRes = await fetch(`${bridge1.baseUrl}/v1/projects/rpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'listProjects' }),
     })
-    expect(sockRes.ok).toBe(true)
+    expect(deadRpcRes.status).toBe(404)
+    const unauthMcpRes = await fetch(`${bridge1.baseUrl}/v1/projects/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })
+    expect(unauthMcpRes.status).toBe(401)
 
     // Bridge #2 pointing at the SAME agentDir MUST NOT steal the live PID lock!
     const lockErrors: string[] = []
@@ -83,7 +85,6 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       userDataDir: root,
       velaAgentDir: agentDir,
       enableProjects: true,
-      enableProjectsSocket: true,
       heartbeatIntervalMs: 0,
       onError: (ctx, err) => {
         if (ctx === 'projects:lock') {
@@ -122,7 +123,6 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       userDataDir: root,
       velaAgentDir: agentDir,
       enableProjects: true,
-      enableProjectsSocket: true,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge3.dispose())
@@ -171,7 +171,6 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       userDataDir: root,
       velaAgentDir: agentDir,
       enableProjects: true,
-      enableProjectsSocket: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge.dispose())
