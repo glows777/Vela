@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-30
+
 ### Fixed
 
 - **Five-Engine Projects Startup Readiness, Cold-Boot Idle Gating, & Unstarted-Wake Watchdog (`agy`, `claude`, `codex`, `pi`, `vela`)**: routed all Projects PTY deliveries (`deliverProjectWakePacket`, `handoffMain`, `deliverP2PMessageToMain`, `steerProjectThread`) through shared `deliverProjectTerminalText` (`deliverHardenedPrompt` + `sendWithSettlingRetry`, classifying `agent_blocked`/`not_submitted`/`open_elsewhere` as non-retryable), extended `ensureTerminalStartupReady` and `launchHerdrTerminal`/`HerdrSleepService` fresh-start markers across all 5 engines (`agy`, `claude` including custom `statusLine` composer boxes via `hasComposerBox`, `codex`, `pi`, and `vela`), gated `ProjectWakeScheduler.onSessionIdle` on `delivered` and post-delivery work/turn progression so cold-boot `idle` / `turn: 0→1` transitions never fire premature `turn_unclosed_nudge` reminders, and added a bounded `15s` unstarted-wake watchdog that rolls back `turn-state.json`, clears `slot.inFlight` so queued follow-up messages drain cleanly, marks stalled threads `waiting_human`, and escalates to the Coordinator. [#1382](https://github.com/glows777/Vela/issues/1382)
