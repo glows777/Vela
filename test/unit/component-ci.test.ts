@@ -144,19 +144,21 @@ test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid red
     ),
   ).toBe(false)
 
-  // CI Core and CI CLI keep macos-runner opt-in on workflow_call (default false so release.yml skips slow macOS queues).
+  // CI Core and CI CLI default macos-runner on for manual dispatch and off for workflow_call (so release.yml skips slow macOS queues).
   for (const name of ['CI Core', 'CI CLI']) {
     const wf = byName[name]!
     expect(wf.on.push).toBeUndefined()
     expect(wf.on.pull_request.types).toContain('ready_for_review')
+    expect(wf.on.workflow_dispatch.inputs.run_macos).toMatchObject({
+      type: 'boolean',
+      default: true,
+    })
     expect(wf.on.workflow_call.inputs.run_macos).toEqual({
       type: 'boolean',
       default: false,
     })
     expect(wf.jobs['macos-runner']['runs-on']).toStartWith('macos-')
-    expect(wf.jobs['macos-runner'].if).toBe(
-      "github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_call' && inputs.run_macos == true)",
-    )
+    expect(wf.jobs['macos-runner'].if).toBe('inputs.run_macos == true')
     expect(
       wf.jobs.check.steps.some((step: { run?: string }) =>
         step.run?.includes('scripts/check-changelog-pr.ts'),

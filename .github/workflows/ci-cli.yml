@@ -2,6 +2,11 @@ name: CI CLI
 
 on:
   workflow_dispatch:
+    inputs:
+      run_macos:
+        description: 'Run macOS runner checks'
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       ref:
@@ -48,7 +53,7 @@ concurrency:
 
 jobs:
   macos-runner:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_call' && inputs.run_macos == true)
+    if: inputs.run_macos == true
     runs-on: macos-15
     timeout-minutes: 10
     steps:

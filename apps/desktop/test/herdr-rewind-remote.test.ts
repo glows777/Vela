@@ -654,7 +654,11 @@ describe('End-to-end remote SSH Rewind, Resend, Branch & Runtime turn-edge check
       checkpoints,
       transcriptService,
       homeDir: remoteHome,
-      sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 200))),
+      sleep: (ms) =>
+        new Promise((r) => {
+          const timer = setTimeout(r, ms >= 800 ? 5_000 : Math.min(ms, 200))
+          timer.unref?.()
+        }),
       agyTiming: {
         sendEnterDelayMs: 0,
         openPollMs: 1,
