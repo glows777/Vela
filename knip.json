@@ -27,7 +27,6 @@
         "src/extension-api.ts!",
         "src/testing/index.ts!",
         "src/cli/main.ts!",
-        "src/cli/update-worker.ts!",
         "test/**/*.test.ts"
       ],
       "project": ["src/**/*.ts!", "test/**/*.ts"]
@@ -35,7 +34,6 @@
     "apps/desktop": {
       "entry": [
         "src/main/index.ts!",
-        "src/main/daemon.ts!",
         "src/main/updates/worker.ts!",
         "src/main/intelligent-ui/sandbox-worker.ts!",
         "src/bridge/cli.ts!",

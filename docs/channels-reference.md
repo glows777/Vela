@@ -4,7 +4,7 @@ This page is for building on the channel interface: writing a channel, the gatew
 
 ## SDK host access
 
-An embedded SDK host uses `createRuntime()` (or connects to `vela daemon` via `connectRuntime()`) and interacts with registered Runtime channels through `runtime.channels`:
+An embedded SDK host uses `createRuntime()` and interacts with registered Runtime channels through `runtime.channels`:
 
 ```ts
 import { createLarkChannelAdapter, createRuntime } from '@glows777/vela'
@@ -21,7 +21,7 @@ off()
 await runtime.dispose()
 ```
 
-`runtime.channels` provides JSON-serializable host operations (`list`, `setEnabled`, `chats`, `subscribe`), while `runtime.timers`, `runtime.bindings`, `runtime.sessions`, and `runtime.events` manage scheduling, channel bindings, sessions, and live delta/status streams uniformly across CLI, daemon, and SDK hosts.
+`runtime.channels` provides JSON-serializable host operations (`list`, `setEnabled`, `chats`, `subscribe`), while `runtime.timers`, `runtime.bindings`, `runtime.sessions`, and `runtime.events` manage scheduling, channel bindings, sessions, and live delta/status streams uniformly across `vela lark`, CLI, and SDK hosts.
 
 ### Connection state
 
@@ -29,7 +29,7 @@ await runtime.dispose()
 
 ### Lark groups and visible history
 
-With `createLarkChannelAdapter(options)` registered on `LocalVelaRuntime` via `await runtime.registerChannel(adapter)` (or hosted by `vela daemon`), hosts query configured groups via `runtime.channels.chats('lark')`, inspect channel-backed sessions via `runtime.sessions.list()`, and read history via `runtime.sessions.messages(...)`. Live updates stream over `runtime.events.subscribe(...)` and `runtime.events.subscribeDeltas(...)`.
+With `createLarkChannelAdapter(options)` registered on `LocalVelaRuntime` via `await runtime.registerChannel(adapter)` (or hosted by `vela lark`), hosts query configured groups via `runtime.channels.chats('lark')`, inspect channel-backed sessions via `runtime.sessions.list()`, and read history via `runtime.sessions.messages(...)`. Live updates stream over `runtime.events.subscribe(...)` and `runtime.events.subscribeDeltas(...)`.
 
 Persisted assistant replies carry the run's structured `thinking` and tool-call/result content plus its `delivery` receipt (`channel`, `externalMessageId`, `outboxId`, `sentAt`), and user rows carry any `clientMessageIds` passed to `runtime.prompt(...)` or `runtime.steer(...)`.
 
@@ -48,7 +48,7 @@ Register a `ChannelAdapter` with `await runtime.registerChannel(adapter)`. The a
 
 ### Messages and runtime
 
-`ChannelAdapterContext` provides `{ ingest }` at minimum, and daemon/runtime hosts wire full durable ingress into `inbox_events` (`channel_bindings`), outbox delivery (`outbox`), and timers (`timers`) in `vela.db`. Outbound replies, topic starts, and routine announcements are persisted in SQLite `outbox` and retried safely until `deliver(...)` acknowledges delivery.
+`ChannelAdapterContext` provides `{ ingest }` at minimum, and `vela lark` / runtime hosts wire full durable ingress into `inbox_events` (`channel_bindings`), outbox delivery (`outbox`), and timers (`timers`) in `vela.db`. Outbound replies, topic starts, and routine announcements are persisted in SQLite `outbox` and retried safely until `deliver(...)` acknowledges delivery.
 
 ### Shared topic capabilities
 

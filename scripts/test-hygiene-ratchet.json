@@ -42,19 +42,19 @@
     "apps/desktop/test/intelligent-ui-primitives.test.ts": 1217,
     "apps/desktop/test/mobile-bridge-controller.test.ts": 1263,
     "apps/desktop/test/projects/terminal-replacement.test.ts": 1786,
-    "apps/desktop/test/terminal-profile.test.ts": 1512,
+    "apps/desktop/test/terminal-profile.test.ts": 1498,
     "apps/desktop/test/terminal-xterm-ui.test.ts": 2833,
     "apps/desktop/test/terminal-xterm.test.ts": 1680,
     "apps/desktop/test/usage-e2e.test.ts": 1780,
     "apps/desktop/test/usage-regressions.test.ts": 1566,
     "apps/desktop/test/workspace-inspector-ui.test.tsx": 1278,
     "scripts/eval/graders.test.ts": 2346,
-    "test/e2e/cli.test.ts": 2688,
+    "test/e2e/cli.test.ts": 2672,
     "test/e2e/native-search.test.ts": 1584,
     "test/e2e/tui.test.ts": 2919
   },
   "inFlightOversizedTestCeilings": {},
   "legacyInlineStaticGuardTests": [],
   "legacySourceReadTests": [],
-  "bunSleepCeiling": 389
+  "bunSleepCeiling": 374
 }

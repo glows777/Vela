@@ -12,7 +12,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import core from '../../../packages/vela/package.json'
-import { DAEMON_PROTOCOL_VERSION } from '../../../packages/vela/src/daemon/protocol.ts'
 import desktop from '../package.json'
 import { updateFeed } from '../scripts/update-feed.ts'
 import { verifyMacosArchive } from '../scripts/verify-macos-archive.ts'
@@ -23,6 +22,7 @@ import {
 import {
   checkDesktopFeed,
   createDesktopFeed,
+  DESKTOP_UPDATE_PROTOCOL_VERSION,
   desktopAssets,
   desktopChannel,
   digestArtifact,
@@ -113,7 +113,7 @@ test('the tagged producer requires matching keys and all three downloads, then v
       expect(target).toMatchObject({
         version: desktop.version,
         coreVersion: core.version,
-        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        protocolVersion: DESKTOP_UPDATE_PROTOCOL_VERSION,
         platform: request.platform,
         arch: request.arch,
         url: asset.url,
@@ -759,7 +759,7 @@ test('verifyPublishedRelease checks 2-asset and 3-asset manifests, API digests, 
         publicKey: pin,
         localDir: fx.fixtureDir,
         expectedCoreVersion: core.version,
-        expectedProtocolVersion: DAEMON_PROTOCOL_VERSION,
+        expectedProtocolVersion: DESKTOP_UPDATE_PROTOCOL_VERSION,
         platform: 'darwin',
         fetchRelease: async () => fx.releaseRecord,
         downloadManifest: async (_repo, _tag, dst) => {

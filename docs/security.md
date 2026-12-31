@@ -15,9 +15,9 @@ This page describes what Vela protects and what it does not. To report a vulnera
 | Members of an enabled Lark chat | Yes, all members | Full access: bash, files, memory and extension tools |
 | Model output, tool results, file contents, web pages | No | Can steer the model (prompt injection) |
 
-**The trust boundary is the whole Vela instance, not an individual chat or session.** Every enabled chat reaches the same Vela daemon, extensions, and shared memory store. Members of chat A can use local file and shell tools to read chat B's sessions, workspaces, and `~/.vela/auth.json` on the host, while extensions, global memory notes, and daemon host operations are shared on the host. Separate transcripts, memory scopes and working directories organize data; they do not provide multi-tenant host isolation on their own.
+**The trust boundary is the whole Vela instance, not an individual chat or session.** Every enabled chat reaches the same `vela lark` host process, extensions, and shared memory store. Members of chat A can use local file and shell tools to read chat B's sessions, workspaces, and `~/.vela/auth.json` on the host, while extensions, global memory notes, and host operations are shared on the host. Separate transcripts, memory scopes and working directories organize data; they do not provide multi-tenant host isolation on their own.
 
-Lark enforces a chat allowlist before invoking the model. Enabling a chat trusts every current and future member with this instance-wide access. Local daemon socket ownership checks control admission, not what admitted input can make the agent access. Use separate OS users, containers or virtual machines when callers must not share trust.
+Lark enforces a chat allowlist before invoking the model. Enabling a chat trusts every current and future member with this instance-wide access. Use separate OS users, containers or virtual machines when callers must not share trust.
 
 ## Tools run as you
 
@@ -27,7 +27,7 @@ The built-in tools (`read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`) run i
 - Vela does not filter `bash` commands: a command the model writes runs unless a user extension blocks the call. A pattern-based confirmation extension can catch mistakes, but is not a security control and is easy to get around.
 - Vela does not block risky tool calls by default unless you load a user extension with a `tool_call` hook (see [Block dangerous calls](#block-dangerous-calls)).
 
-Anyone in an enabled chat can make Vela run `bash` on the host. That shell runs as the Vela user with Vela's environment and working folder, so it can read `~/.vela/auth.json` (provider keys and OAuth tokens) and `~/.vela/config.json`: group members can read Vela's keys unless the daemon itself runs in a dedicated OS account, container, or VM. Run Vela as a dedicated user with its own home, or run it inside a dedicated container or VM holding only the files, credentials and network access the bot needs; the [`vela daemon` deploy recipe](deploy.md) sets up a dedicated host user.
+Anyone in an enabled chat can make Vela run `bash` on the host. That shell runs as the Vela user with Vela's environment and working folder, so it can read `~/.vela/auth.json` (provider keys and OAuth tokens) and `~/.vela/config.json`: group members can read Vela's keys unless `vela lark` runs in a dedicated OS account, container, or VM. Run Vela as a dedicated user with its own home, or run it inside a dedicated container or VM holding only the files, credentials and network access the bot needs; the [`vela lark` deploy recipe](deploy.md) sets up a dedicated host user.
 
 ## Extensions are trusted code
 
@@ -51,7 +51,7 @@ Project trust only controls what loads at startup. It does not limit what tools 
 
 ## Channels and instance access
 
-There are no roles (like pi). A channel's enabled-chat list controls who can invoke the instance; it is not an isolation boundary between chats. Sessions can select different tools, while all tools, extensions, and daemon host operations run as the same OS user.
+There are no roles (like pi). A channel's enabled-chat list controls who can invoke the instance; it is not an isolation boundary between chats. Sessions can select different tools, while all tools, extensions, and host operations run as the same OS user.
 
 ### Channel senders
 
@@ -59,7 +59,7 @@ Lark accepts only chats listed in `lark.chats`, plus direct chats from the open_
 
 **Everyone in an enabled chat shares one session and its full access.** They share its history, and can ask the agent to read/write files, run bash, access memory and use extension/MCP tools. Group members added later inherit this access. Enable only chats whose entire membership you trust, and restrict what the operating-system account can reach. Group @-mention gating controls when the bot runs; it is not a tool-permission boundary. Earlier group messages are sent to the model as context when someone mentions the bot.
 
-Channel ids now omit the sender id. Old per-sender sessions are not automatically combined into shared sessions; see [Gateway lifecycle](channels-reference.md#gateway-lifecycle). Different chats have separate transcripts, while chats, extensions, global memory notes, and daemon operations all share the host instance.
+Channel ids now omit the sender id. Old per-sender sessions are not automatically combined into shared sessions; see [Gateway lifecycle](channels-reference.md#gateway-lifecycle). Different chats have separate transcripts, while chats, extensions, global memory notes, and host operations all share the host instance.
 
 Every sender in a chat gets the same session and the same tools. A custom channel must enforce its own enablement boundary before delivering messages; there is no per-sender restriction, and it cannot hide earlier turns in a shared chat transcript.
 

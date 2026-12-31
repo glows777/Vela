@@ -2,16 +2,16 @@
 
 Website: [velab.si](https://velab.si) · Package: [@glows777/vela](https://www.npmjs.com/package/@glows777/vela) · Desktop: [GitHub Releases](https://github.com/glows777/Vela/releases)
 
-Vela is a self-hosted AI coworker and multi-agent workbench. Run **Vela Desktop** as a single-core workbench combining file-backed **Projects** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or use the headless **terminal CLI**, **TypeScript SDK**, and resident SQLite WAL **`vela daemon`** for **Lark** group chats and custom channels.
+Vela is a self-hosted AI coworker and multi-agent workbench. Run **Vela Desktop** as a single-core workbench combining file-backed **Projects** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or use the single-process **terminal CLI**, **TypeScript SDK**, and standalone **`vela lark`** host for **Lark** group chats and custom channels.
 
-The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. On top of that foundation, `@glows777/vela` adds a resident single-writer SQLite WAL daemon (`vela daemon`, `~/.vela/vela.db`), a standard [`ChannelAdapter`](docs/channels-reference.md) interface with **Lark** WebSocket group chats built in, TypeScript [extensions](docs/extensions.md), [MCP servers](docs/mcp.md), scoped memory, and routines. Independently, the Electron **Desktop** app (`desktop-v…` releases) runs **`ProjectRuntime` + `HerdrRuntime`** directly over `herdr-core` — spawning **zero `vela daemon` child processes** on cold start — to coordinate **Projects** and steer `claude`, `codex`, `pi`, `agy`, and `vela` CLIs across local and remote SSH machines.
+The CLI and SDK follow [pi](https://github.com/earendil-works/pi): fast single-process startup, the same agent loop with no turn limit, and pi's CLI modes and keybindings. On top of that foundation, `@glows777/vela` adds SQLite WAL persistence (`~/.vela/vela.db`), a standard [`ChannelAdapter`](docs/channels-reference.md) interface with a standalone **`vela lark`** WebSocket group-chat host built in, TypeScript [extensions](docs/extensions.md), [MCP servers](docs/mcp.md), scoped memory, and routines. Independently, the Electron **Desktop** app (`desktop-v…` releases) runs **`ProjectRuntime` + `HerdrRuntime`** directly over `herdr-core` to coordinate **Projects** and steer `claude`, `codex`, `pi`, `agy`, and `vela` CLIs across local and remote SSH machines.
 
-## Projects & Headless Daemon
+## Projects & Single-Process CLI / Lark Host
 
 Vela provides two cleanly separated runtime layers depending on whether you are working interactively on desktop/mobile or hosting headless chat bots and SDK services:
 
-- **Desktop Projects (single-core over `herdr-core`):** File-backed workspaces under `~/.vela/projects/<slug>/` (`project.json`, `instructions.md`, `MEMORY.md` + topic memory files, `library/`, `routines.json`) orchestrated by `ProjectRuntime` + `HerdrRuntime` over built-in Streamable HTTP `vela-project-mcp` (`POST /mcp` on loopback, `POST /v1/projects/mcp` over Host Bridge) under `.projects-controller.lock` (`0600`) with zero `vela daemon` spawned on cold start. Features symmetric dual floating cards — a left `240px` navigation card, a center **Main Coordinator** supporting clickable `[[thread:<id>]]` pills, **`Start new threads`** batch proposals, **Handoff Main**, and 3-button cross-project messaging approvals (**Allow once** / **Always allow** / **Deny**), and a right `440px` **`Overview`** card with strictly three tabs (**Threads**, **Library**, **Routines**) — plus borderless 3-Tab **Project Settings** (**General**, **Memory**, **Repositories**) and isolated local/remote Git worktree worker threads.
-- **Headless CLI, Lark & SDK daemon (`vela daemon`):** Persistent SQLite WAL runtime (`~/.vela/vela.db`) for **Lark** group chats over Lark's outbound WebSocket long connection (no public URL required) and custom [`ChannelAdapter`](docs/channels-reference.md) transports. Quick questions are answered in the group while larger jobs open a topic with a live progress card, Steer/Stop controls, scoped memory (with Dream consolidation), and routines.
+- **Desktop Projects (single-core over `herdr-core`):** File-backed workspaces under `~/.vela/projects/<slug>/` (`project.json`, `instructions.md`, `MEMORY.md` + topic memory files, `library/`, `routines.json`) orchestrated by `ProjectRuntime` + `HerdrRuntime` over built-in Streamable HTTP `vela-project-mcp` (`POST /mcp` on loopback, `POST /v1/projects/mcp` over Host Bridge) under `.projects-controller.lock` (`0600`). Features symmetric dual floating cards — a left `240px` navigation card, a center **Main Coordinator** supporting clickable `[[thread:<id>]]` pills, **`Start new threads`** batch proposals, **Handoff Main**, and 3-button cross-project messaging approvals (**Allow once** / **Always allow** / **Deny**), and a right `440px` **`Overview`** card with strictly three tabs (**Threads**, **Library**, **Routines**) — plus borderless 3-Tab **Project Settings** (**General**, **Memory**, **Repositories**) and isolated local/remote Git worktree worker threads.
+- **Single-Process CLI, SDK & Standalone `vela lark` Host:** Persistent SQLite WAL runtime (`~/.vela/vela.db`) shared cleanly across single-process `vela` CLI invocations, `createRuntime()` SDK apps, and the lightweight foreground **`vela lark`** host for **Lark** group chats over Lark's outbound WebSocket long connection (no public URL required) and custom [`ChannelAdapter`](docs/channels-reference.md) transports. Quick questions are answered in the group while larger jobs open a topic with a live progress card, Steer/Stop controls, scoped memory (with Dream consolidation), and routines.
 
 ## Vela Desktop & Herdr client
 
@@ -32,7 +32,7 @@ See the [Vela Desktop guide](docs/desktop.md) for setup, socket discovery, short
 
 Download the latest `desktop-v…` release for macOS (Apple Silicon `Vela-<version>-macos-arm64.tar.gz`, or optional `.dmg` when published) or Linux (x64 `Vela-<version>-linux-x64.tar.gz`) from [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow [Personal Mac installation](docs/upgrading.md#personal-mac-installation) to verify the download, extract `Vela.app`, and move it to `/Applications`. The Desktop app includes the `vela` CLI (installable from **Settings → Integrations → Command line**).
 
-### CLI & daemon
+### CLI & `vela lark`
 
 Vela needs Node.js 22.18 or newer, or Bun 1.4 or newer.
 
@@ -57,13 +57,13 @@ vela setup lark
 
 The wizard asks for the App ID and App Secret, checks them against Lark, then waits while you mention the bot in the group. Confirm the group to enable it. **Every member of an enabled group has full access to Vela's tools.**
 
-Start the background daemon:
+Run the standalone Lark host:
 
 ```bash
-vela daemon start
+vela lark
 ```
 
-It runs as the single-writer local daemon on `<VELA_DIR>/vela-ipc.sock`. To run it under a service manager such as systemd, follow [Deploy `vela daemon`](docs/deploy.md).
+It runs in the foreground with a `<VELA_DIR>/lark.pid` lock and hot `config.json` reload. To run it under a service manager such as systemd, follow [Deploy `vela lark`](docs/deploy.md).
 
 No API key yet? `VELA_MODEL=mock vela` runs a built-in offline demo model. See the [quickstart](docs/quickstart.md) for every setup screen and for manual provider configuration.
 
@@ -122,8 +122,8 @@ See [CLI](docs/cli.md) for flags, run modes, `vela sessions`, and keys.
 - [Vela Desktop & Herdr client](docs/desktop.md): single-core Projects, multi-machine Herdr client, JSONL + `OSC 7599` live streaming, local/remote Git worktrees, sandboxed Artifacts & MCP Apps, full-message streaming Intelligent UI, `Settings → Integrations`, Mobile Host Bridge, Mono/multi-theme & i18n, and shortcuts
 - [Vela for iPhone](apps/mobile/README.md): native iOS 26 Mono + Liquid Glass client for Projects and Herdr over the Tailscale Mobile Host Bridge (zero `WKWebView`)
 - Using the CLI: [CLI](docs/cli.md), [settings](docs/settings.md), [models](docs/models.md), [tools](docs/tools.md), [sessions](docs/sessions.md), [upgrading](docs/upgrading.md)
-- Automating: [JSON mode](docs/json.md), [SDK](docs/sdk.md) (`connectRuntime()`, `createRuntime()`)
-- Serving chats & background service: [channels](docs/channels.md), [deploy `vela daemon`](docs/deploy.md) under a dedicated user with systemd
+- Automating: [JSON mode](docs/json.md), [SDK](docs/sdk.md) (`createRuntime()`)
+- Serving chats: [channels](docs/channels.md), [deploy `vela lark`](docs/deploy.md) under a dedicated user with systemd
 - Building on Vela: [SDK](docs/sdk.md), [extensions](docs/extensions.md), [built-in extensions](docs/built-in-extensions.md), [MCP servers](docs/mcp.md), [channel reference](docs/channels-reference.md), [testing](docs/testing.md), [session format](docs/session-format.md)
 - [Security](docs/security.md): Tools run on the host with your user's permissions and no built-in OS sandbox. Read this before running Vela on untrusted input.
 
@@ -133,7 +133,7 @@ Vela publishes a single npm package, [`@glows777/vela`](packages/vela) (alongsid
 
 | Package | What it contains |
 | --- | --- |
-| [`@glows777/vela`](packages/vela) | The `vela` CLI, TUI, `vela daemon`, Runtime SDK (`createRuntime`, `connectRuntime`, daemon lifecycle, `createLarkChannelAdapter`, config & auth helpers), `@glows777/vela/extension-api`, `@glows777/vela/testing`, and built-in daemon/runtime capabilities |
+| [`@glows777/vela`](packages/vela) | The single-process `vela` CLI/TUI, `vela lark`, Runtime SDK (`createRuntime`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, credential stores, `createLocalExecutionEnv`, `silentLogger`), `@glows777/vela/extension-api`, and `@glows777/vela/testing` |
 
 ## Development
 

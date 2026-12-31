@@ -63,9 +63,9 @@ const SWIFT_DUPLICATION_IGNORE = [
  * Stops dodging the 800-line file limit via copy-pasted twin files; ceilings only come down.
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'packages/vela/src': 29,
+  'packages/vela/src': 23,
   'apps/desktop/src': 4,
-  'packages/vela/test': 91,
+  'packages/vela/test': 87,
   'apps/desktop/test': 920,
 }
 
@@ -151,6 +151,7 @@ const DESKTOP_DEAD_PRODUCTION_EXPORT_ALLOWLIST = new Set<string>()
 
 /** Desktop exports used by root `scripts/` (outside `--workspace apps/desktop`). */
 const DESKTOP_ROOT_SCRIPT_EXPORTS = new Set<string>([
+  'apps/desktop/src/main/updates/feed.ts:DESKTOP_UPDATE_PROTOCOL_VERSION',
   'apps/desktop/src/shared/protocol/methods.ts:isBridgeExposed',
 ])
 

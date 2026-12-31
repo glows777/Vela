@@ -11,7 +11,7 @@ Standalone Desktop, CLI and SDK chats start with `read`, `bash`, `edit` and `wri
 | `memory` | Cross-session memory: the `memory` tool, a memory index sent as a message, `/memory` and `/dream` |
 | `todo` | Task checklist: the `todo` tool, shown on the Lark progress card |
 | `web` | `web_fetch`, and `web_search` with a supported hosted search or a search API key |
-| `lark` | The Lark bot channel (run via `vela daemon` / `createLarkChannelAdapter`, see [Channels](channels.md)) |
+| `lark` | The Lark bot channel (run via `vela lark` / `createLarkChannelAdapter`, see [Channels](channels.md)) |
 | `mcp` | Tools of MCP servers, as `mcp__<server>__<tool>` (see [MCP servers](mcp.md)) |
 
 ## Loading
@@ -28,7 +28,7 @@ To turn one off, add `-builtin:<name>` to `extensions` in `config.json` (or `cre
 
 ## Configuration
 
-In `vela daemon` and the CLI, each built-in reads its top-level section (`web`, `memory`, `lark`, `mcpServers`) from [settings](settings.md) (`config.json`). String values support `$VAR` and `${VAR}`. When a key is not set in settings, the CLI falls back to an environment variable such as `TAVILY_API_KEY`; [CLI](cli.md#environment-variables) lists each variable and the key it fills. An empty string counts as unset. `memory` supports `dream` (`true` by default).
+In `vela lark` and the CLI, each built-in reads its top-level section (`web`, `memory`, `lark`, `mcpServers`) from [settings](settings.md) (`config.json`). String values support `$VAR` and `${VAR}`. When a key is not set in settings, the CLI falls back to an environment variable such as `TAVILY_API_KEY`; [CLI](cli.md#environment-variables) lists each variable and the key it fills. An empty string counts as unset. `memory` supports `dream` (`true` by default).
 
 ```json
 {

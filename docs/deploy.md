@@ -1,8 +1,8 @@
-# Deploy `vela daemon` and channel gateways
+# Deploy `vela lark` for group chats
 
-`vela daemon run` runs the single-writer Vela daemon in the foreground without a terminal, serving CLI clients, SDK `connectRuntime()` callers over `<VELA_DIR>/vela-ipc.sock`, and **Lark (`config.json` `lark`)** with automatic `config.json` / `SIGHUP` reload and live enablement via `vela.db`. (`vela serve` and the legacy SDK channel gateway are retired.)
+`vela lark` runs the standalone foreground Lark long-connection host without a terminal, serving **Lark (`config.json` `lark`)** directly against `<VELA_DIR>/vela.db` (SQLite WAL) with a single-instance `<VELA_DIR>/lark.pid` lock and automatic `config.json` hot reload. (`vela daemon` was retired in v0.15.0; interactive CLI commands run directly in a single process, and `vela serve` / the legacy SDK channel gateway were retired in v0.9.)
 
-The daemon has no sandbox: the operating-system account it runs under is the boundary, and anyone with access to its socket can use everything that account can. Run it as a dedicated user that holds only the files, keys and network access needed (see [Security](security.md#channel-senders)), from a systemd unit.
+`vela lark` has no local OS sandbox: the operating-system account it runs under is the boundary. Run it as a dedicated user that holds only the files, keys and network access needed (see [Security](security.md#channel-senders)), from a systemd unit.
 
 The steps below are for a Debian or Ubuntu host with systemd; adjust the package commands for other distributions. They use `vela` as the account name.
 
@@ -14,7 +14,7 @@ sudo -u vela mkdir -p /home/vela/workspace /home/vela/.vela
 sudo chmod 700 /home/vela/.vela
 ```
 
-The account has no shell and no sudo. `/home/vela/workspace` is the working folder Vela starts in; it selects the project data directory described under [Data and backups](#7-data-and-backups).
+The account has no shell and no sudo. `/home/vela/workspace` is the working folder Vela starts in; persistent data lives under `VELA_DIR` described under [Data and backups](#7-data-and-backups).
 
 ## 2. Install Node.js and Vela
 
@@ -51,11 +51,11 @@ systemd reads this file as root before it drops to `User=vela`, so the unit does
 
 ## 4. Install the unit
 
-Write `/etc/systemd/system/vela.service`:
+Write `/etc/systemd/system/vela-lark.service`:
 
 ```ini
 [Unit]
-Description=Vela daemon
+Description=Vela Lark host
 After=network-online.target
 Wants=network-online.target
 
@@ -66,7 +66,7 @@ Group=vela
 WorkingDirectory=/home/vela/workspace
 Environment=VELA_DIR=/home/vela/.vela
 EnvironmentFile=/etc/vela/vela.env
-ExecStart=/usr/bin/vela daemon run
+ExecStart=/usr/bin/vela lark
 Restart=on-failure
 RestartSec=5
 
@@ -74,50 +74,50 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-- `ExecStart` takes the absolute path from `command -v vela`. `daemon run` stays in the foreground until SIGTERM, which is what `Type=simple` expects.
+- `ExecStart` takes the absolute path from `command -v vela`. `vela lark` stays in the foreground until `SIGINT`/`SIGTERM`, which is what `Type=simple` expects.
 - `WorkingDirectory` is the default workspace directory for the service.
 - `EnvironmentFile` holds the secrets. A missing file fails the start instead of running without a key.
 - `Restart=on-failure` restarts after a crash or a non-zero exit, so a broken `config.json` shows up as repeated restarts in the journal rather than as a running service.
-- There is no `StandardOutput=` or shell redirection: `vela daemon run` writes logs to stderr, which journald already collects. Vela does not rotate its own log.
+- There is no `StandardOutput=` or shell redirection: `vela lark` writes logs to stderr, which journald already collects. Vela does not rotate its own log.
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now vela
-systemctl status --no-pager vela
+sudo systemctl enable --now vela-lark
+systemctl status --no-pager vela-lark
 ```
 
-`status` then shows `Active: active (running)` with the `vela daemon run` process as its main PID. `systemctl stop` sends SIGTERM; Vela reaps active background jobs, saves and closes sessions, removes `vela-ipc.sock` and exits 0.
+`status` then shows `Active: active (running)` with the `vela lark` process as its main PID. `systemctl stop` sends `SIGTERM`; Vela stops the Lark transport, reaps active background jobs, closes sessions, removes `<VELA_DIR>/lark.pid` and exits 0.
 
 ## 5. Logs
 
 ```sh
-journalctl -u vela -f
-journalctl -u vela -n 100 --no-pager
-journalctl -u vela --since today
+journalctl -u vela-lark -f
+journalctl -u vela-lark -n 100 --no-pager
+journalctl -u vela-lark --since today
 ```
 
-The journal holds the daemon's startup lines and operational logs ([CLI daemon](cli.md#daemon)). journald rotates and limits the journal, so no logrotate rule is needed.
+The journal holds the host's startup lines and operational logs ([CLI `vela lark`](cli.md#lark)). journald rotates and limits the journal, so no logrotate rule is needed.
 
 ## 6. Upgrade
 
-For `vela daemon`:
+For `vela lark`:
 
 ```sh
 sudo npm install -g @glows777/vela@latest
-sudo systemctl restart vela
-systemctl status --no-pager vela
+sudo systemctl restart vela-lark
+systemctl status --no-pager vela-lark
 ```
 
-The running process keeps the old code until the restart. A run in progress is stopped: SIGTERM saves and closes the sessions. Conversations are stored in `$VELA_DIR/vela.db`, so they remain available after the restart.
+The running process keeps the old code until the restart. A run in progress is stopped: `SIGTERM` saves and closes the sessions. Conversations are stored in `$VELA_DIR/vela.db`, so they remain available after the restart.
 
 ### Upgrading group workspaces (`<projectDataDir>` → `<VELA_DIR>`)
 
-If a group previously kept files under an older `<projectDataDir>/channels/.../workspace` path (or if you changed `$VELA_DIR` / `dataDir`), copy those workspace files into `<VELA_DIR>` before starting the daemon; otherwise the group starts with a fresh empty directory.
+If a group previously kept files under an older `<projectDataDir>/channels/.../workspace` path (or if you changed `$VELA_DIR` / `dataDir`), copy those workspace files into `<VELA_DIR>` before starting `vela lark`; otherwise the group starts with a fresh empty directory.
 
 To verify the cutover cleanly (do not only check that `/workspace` exists):
 
 1. Place a known marker file in the migrated group workspace under `<VELA_DIR>` and confirm the test group reads that marker file.
-2. Restart `vela daemon` (`sudo systemctl restart vela` or `vela daemon stop && vela daemon start`).
+2. Restart `vela lark` (`sudo systemctl restart vela-lark`).
 3. Confirm the test group reads the same marker file a second time after the restart.
 
 ## 7. Data and backups

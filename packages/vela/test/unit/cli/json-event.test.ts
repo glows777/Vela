@@ -1,21 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import { createCliShutdownController } from '../../../src/cli/shutdown.ts'
-import { startDaemonServer } from '../../../src/daemon/index.ts'
-import {
-  createFauxModel,
-  fauxText,
-  fauxToolCall,
-} from '../../../src/testing/core/faux.ts'
+import { createRuntime } from '../../../src/runtime-sdk.ts'
 
 const dirs: { cleanup(): void }[] = []
-const servers: Array<Awaited<ReturnType<typeof startDaemonServer>>> = []
 
 afterEach(async () => {
-  for (const server of servers.splice(0)) await server.close()
   for (const dir of dirs.splice(0)) dir.cleanup()
 })
 
@@ -25,14 +18,14 @@ const JSON_EVENT_TS = join(import.meta.dir, '../../../src/cli/json-event.ts')
 function baseCliEnv(
   rootPath: string,
   agentDir: string,
-  socketPath: string,
+  model?: string,
 ): Record<string, string | undefined> {
   return {
     PATH: process.env.PATH,
     HOME: rootPath,
     VELA_DIR: agentDir,
     VELA_TEST_ROOT: rootPath,
-    VELA_DAEMON_SOCKET: socketPath,
+    ...(model ? { VELA_MODEL: model } : {}),
     VELA_OFFLINE: '1',
     VELA_SKIP_VERSION_CHECK: '1',
   }
@@ -350,25 +343,21 @@ test('writeStdout handles EPIPE and ERR_STREAM_DESTROYED idempotently and suppre
   }
 })
 
-test('CLI --mode json stops active daemon run on stdout EPIPE so immediate sessions delete succeeds', async () => {
+test('CLI --mode json stops active run on stdout EPIPE so immediate sessions delete succeeds', async () => {
   const root = tempDir('vela-json-epipe-')
   dirs.push(root)
   const agentDir = join(root.path, 'agent')
-  const socketPath = join(root.path, 'ipc.sock')
+  const scenarioPath = join(root.path, 'scenario.json')
   const longText = Array.from({ length: 400 }, (_, i) => `chunk-${i} `).join('')
-  const server = await startDaemonServer({
-    agentDir,
-    socketPath,
-    hostEnv: {},
-    enableLark: false,
-    defaultModel: createFauxModel({
-      responses: [fauxText(longText)],
+  writeFileSync(
+    scenarioPath,
+    JSON.stringify({
       chunkSize: 4,
       chunkDelayMs: 15,
+      responses: [{ text: longText }],
     }),
-  })
-  servers.push(server)
-  const env = baseCliEnv(root.path, agentDir, socketPath)
+  )
+  const env = baseCliEnv(root.path, agentDir, `faux:${scenarioPath}`)
 
   const res = await runCliWithEarlyStdoutClose({
     cwd: root.path,
@@ -382,34 +371,42 @@ test('CLI --mode json stops active daemon run on stdout EPIPE so immediate sessi
   expect(res.stderr).not.toContain('EPIPE')
   expect(res.stderr).not.toContain('[Agent] Turn stopped')
 
-  // Active daemon run must already be stopped before the CLI exited,
+  // Active run must already be stopped before the CLI exited,
   // so deleting the session immediately succeeds without waiting.
   await deleteSessionViaCli(root.path, env, 's-epipe-stream')
-  expect(await server.runtime.sessions.get('s-epipe-stream')).toBeUndefined()
+  const verifyRt = createRuntime({ agentDir, ignoredChannels: ['lark'] })
+  try {
+    expect(await verifyRt.sessions.get('s-epipe-stream')).toBeUndefined()
+  } finally {
+    await verifyRt.dispose()
+  }
 }, 20_000)
 
 test('CLI --mode json stops an active bash tool loop on stdout EPIPE without leaking the child process', async () => {
   const root = tempDir('vela-json-epipe-bash-')
   dirs.push(root)
   const agentDir = join(root.path, 'agent')
-  const socketPath = join(root.path, 'ipc.sock')
   const pidFile = join(root.path, 'bash.pid')
-  const server = await startDaemonServer({
-    agentDir,
-    socketPath,
-    hostEnv: {},
-    enableLark: false,
-    defaultModel: createFauxModel({
+  const scenarioPath = join(root.path, 'scenario-bash.json')
+  writeFileSync(
+    scenarioPath,
+    JSON.stringify({
       responses: [
-        fauxToolCall('bash', {
-          command: `echo $$ > '${pidFile}'; for i in 1 2 3 4 5 6 7 8 9 10; do echo tick-$i; sleep 0.1; done; sleep 30`,
-        }),
-        fauxText('should never finish'),
+        {
+          toolCalls: [
+            {
+              name: 'bash',
+              input: {
+                command: `echo $$ > '${pidFile}'; for i in 1 2 3 4 5 6 7 8 9 10; do echo tick-$i; sleep 0.1; done; sleep 30`,
+              },
+            },
+          ],
+        },
+        { text: 'should never finish' },
       ],
     }),
-  })
-  servers.push(server)
-  const env = baseCliEnv(root.path, agentDir, socketPath)
+  )
+  const env = baseCliEnv(root.path, agentDir, `faux:${scenarioPath}`)
 
   const alive = (pid: number) => {
     try {

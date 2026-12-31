@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import { runSessionsCommand } from '../../../src/cli/sessions-command.ts'
 import { parseArgs, type SessionsCommand } from '../../../src/cli/setup.ts'
-import { startDaemonServer } from '../../../src/daemon/index.ts'
 import { openDatabase } from '../../../src/db/index.ts'
 import { appendDurableEvent } from '../../../src/runtime/event-bus.ts'
 import {
@@ -819,7 +818,7 @@ test('delete enforces --parent guard, idempotency on missing sessions, and CLI b
   expect(await rt.sessions.get('parent-sess')).toBeUndefined()
 })
 
-test('CLI spawn supports -- flag terminator and vela sessions list|read|delete over daemon IPC', async () => {
+test('CLI spawn supports -- flag terminator and vela sessions list|read|delete in single-process mode', async () => {
   const root = tempDir()
   dirs.push(root)
   const agentDir = join(root.path, 'agent')
@@ -833,23 +832,18 @@ test('CLI spawn supports -- flag terminator and vela sessions list|read|delete o
       })
     }\n`,
   )
-  const socketPath = join(root.path, 'ipc.sock')
+  const scenarioPath = join(root.path, 'dash-scenario.json')
+  writeFileSync(
+    scenarioPath,
+    JSON.stringify({ responses: [{ text: 'mock dash reply' }] }),
+  )
   const mainTs = join(import.meta.dir, '../../../src/cli/main.ts')
-  const server = await startDaemonServer({
-    agentDir,
-    socketPath,
-    hostEnv: {},
-    enableLark: false,
-    defaultModel: createFauxModel({
-      responses: [fauxText('mock dash reply')],
-    }),
-  })
   const baseEnv: Record<string, string | undefined> = {
     PATH: process.env.PATH,
     HOME: root.path,
     VELA_DIR: agentDir,
     VELA_TEST_ROOT: root.path,
-    VELA_DAEMON_SOCKET: socketPath,
+    VELA_MODEL: `faux:${scenarioPath}`,
     VELA_OFFLINE: '1',
     VELA_SKIP_VERSION_CHECK: '1',
   }
@@ -870,87 +864,86 @@ test('CLI spawn supports -- flag terminator and vela sessions list|read|delete o
     return { code, stdout, stderr }
   }
 
-  try {
-    // --help works without touching daemon
-    const help = await runCli(['sessions', '--help'])
-    expect(help.code, help.stderr).toBe(0)
-    expect(help.stdout).toContain('vela sessions list')
+  // --help works without opening DB
+  const help = await runCli(['sessions', '--help'])
+  expect(help.code, help.stderr).toBe(0)
+  expect(help.stdout).toContain('vela sessions list')
 
-    // -- flag terminator passes -foo --bar as prompt text
-    const promptRes = await runCli([
-      '-p',
-      '--session',
-      'dash-prompt-sess',
-      '--',
-      '-foo --bar',
-    ])
-    expect(promptRes.code, promptRes.stderr).toBe(0)
-    expect(promptRes.stdout.trim()).toBe('mock dash reply')
+  // -- flag terminator passes -foo --bar as prompt text
+  const promptRes = await runCli([
+    '-p',
+    '--session',
+    'dash-prompt-sess',
+    '--',
+    '-foo --bar',
+  ])
+  expect(promptRes.code, promptRes.stderr).toBe(0)
+  expect(promptRes.stdout.trim()).toBe('mock dash reply')
 
-    // sessions list without --cwd round-trips over daemon IPC with pure JSON stdout
-    const listRes = await runCli(['sessions', 'list', '--json'])
-    expect(listRes.code, listRes.stderr).toBe(0)
-    const listJson = JSON.parse(listRes.stdout) as {
-      sessions: Array<{ id: string; firstMessage: string }>
-    }
-    const found = listJson.sessions.find((s) => s.id === 'dash-prompt-sess')
-    expect(found).toBeDefined()
-    expect(found?.firstMessage).toBe('-foo --bar')
-
-    // Emit a durable notify event through the daemon and verify read --json surfaces usage + notices over IPC
-    await server.runtime.sessions.runCommand(
-      'dash-prompt-sess',
-      '/emitnotice daemon notice',
-    )
-
-    // sessions read returns pure JSON with the persisted -foo --bar message, usage, and post-reset notices
-    const readRes = await runCli([
-      'sessions',
-      'read',
-      'dash-prompt-sess',
-      '--recent',
-      '--json',
-    ])
-    expect(readRes.code, readRes.stderr).toBe(0)
-    const readJson = JSON.parse(readRes.stdout) as {
-      session: {
-        id: string
-        title?: string
-        usage?: { tokens: number; contextWindow: number; percent: number }
-      }
-      messages: Array<{ role: string; text: string }>
-      notices?: Array<{
-        seq: number
-        level: string
-        message: string
-        createdAt: string
-      }>
-    }
-    expect(readJson.session.id).toBe('dash-prompt-sess')
-    expect(readJson.session.title).toBe('-foo --bar')
-    expect(readJson.session.usage?.contextWindow).toBeGreaterThan(0)
-    expect(readJson.messages.some((m) => m.text === '-foo --bar')).toBe(true)
-    expect(readJson.notices).toHaveLength(1)
-    expect(readJson.notices![0]).toMatchObject({
-      level: 'warning',
-      message: 'daemon notice',
-    })
-    expect(readJson.notices![0]!.createdAt).toBeTruthy()
-
-    // sessions delete removes the session via daemon IPC
-    const delRes = await runCli([
-      'sessions',
-      'delete',
-      'dash-prompt-sess',
-      '--json',
-    ])
-    expect(delRes.code, delRes.stderr).toBe(0)
-    expect(JSON.parse(delRes.stdout)).toEqual({
-      ok: true,
-      deleted: true,
-      sessionId: 'dash-prompt-sess',
-    })
-  } finally {
-    await server.close()
+  // sessions list without --cwd returns pure JSON stdout
+  const listRes = await runCli(['sessions', 'list', '--json'])
+  expect(listRes.code, listRes.stderr).toBe(0)
+  const listJson = JSON.parse(listRes.stdout) as {
+    sessions: Array<{ id: string; firstMessage: string }>
   }
+  const found = listJson.sessions.find((s) => s.id === 'dash-prompt-sess')
+  expect(found).toBeDefined()
+  expect(found?.firstMessage).toBe('-foo --bar')
+
+  // Emit a durable notify event through the CLI and verify read --json surfaces usage + notices
+  const noticeRes = await runCli([
+    '-p',
+    '--session',
+    'dash-prompt-sess',
+    '/emitnotice cli notice',
+  ])
+  expect(noticeRes.code, noticeRes.stderr).toBe(0)
+
+  // sessions read returns pure JSON with the persisted -foo --bar message, usage, and post-reset notices
+  const readRes = await runCli([
+    'sessions',
+    'read',
+    'dash-prompt-sess',
+    '--recent',
+    '--json',
+  ])
+  expect(readRes.code, readRes.stderr).toBe(0)
+  const readJson = JSON.parse(readRes.stdout) as {
+    session: {
+      id: string
+      title?: string
+      usage?: { tokens: number; contextWindow: number; percent: number }
+    }
+    messages: Array<{ role: string; text: string }>
+    notices?: Array<{
+      seq: number
+      level: string
+      message: string
+      createdAt: string
+    }>
+  }
+  expect(readJson.session.id).toBe('dash-prompt-sess')
+  expect(readJson.session.title).toBe('-foo --bar')
+  expect(readJson.session.usage?.contextWindow).toBeGreaterThan(0)
+  expect(readJson.messages.some((m) => m.text === '-foo --bar')).toBe(true)
+  expect(readJson.notices).toHaveLength(1)
+  expect(readJson.notices![0]).toMatchObject({
+    level: 'warning',
+    message: 'cli notice',
+  })
+  expect(readJson.notices![0]!.createdAt).toBeTruthy()
+
+  // sessions delete removes the session directly
+  const delRes = await runCli([
+    'sessions',
+    'delete',
+    'dash-prompt-sess',
+    '--json',
+  ])
+  expect(delRes.code, delRes.stderr).toBe(0)
+  expect(JSON.parse(delRes.stdout)).toEqual({
+    ok: true,
+    deleted: true,
+    sessionId: 'dash-prompt-sess',
+  })
 }, 15_000)

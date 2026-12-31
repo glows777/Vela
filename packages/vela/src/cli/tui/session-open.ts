@@ -1,7 +1,7 @@
 import type { SelectItem } from '@earendil-works/pi-tui'
-import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
+import { cliSessions } from '../cli-sessions.ts'
 import { CliSessionClient, createCliSession } from '../runtime-client.ts'
 import { oneLine, sanitize } from './components.ts'
 import { isModelUsable } from './model-availability.ts'

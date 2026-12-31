@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
-import { DaemonLarkHost } from '../../packages/vela/src/daemon/lark-host.ts'
+import { LarkHost } from '../../packages/vela/src/lark/host.ts'
 import {
   createFauxModel,
   fauxText,
@@ -116,7 +116,7 @@ test('history search bounds pages, matches and characters and uses the logical g
     hostEnv: {},
     mcp: false,
   })
-  const host = new DaemonLarkHost(runtime, {
+  const host = new LarkHost(runtime, {
     agentDir,
     hostEnv: {},
     logger: { info() {}, warn() {}, error() {}, debug() {} },
@@ -270,7 +270,7 @@ test('history reports exact returned sender counts and ISO times without implyin
     hostEnv: {},
     mcp: false,
   })
-  const host = new DaemonLarkHost(runtime, {
+  const host = new LarkHost(runtime, {
     agentDir,
     hostEnv: {},
     logger: { info() {}, warn() {}, error() {}, debug() {} },

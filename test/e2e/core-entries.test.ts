@@ -150,3 +150,63 @@ test('JSON Schema construction requires the SDK wrapper and leaves ordinary sche
     }),
   ).toThrow('createJsonSchema()')
 })
+
+test('extension author journey: custom tool + tool_call lifecycle hook + onShutdown against createRuntime()', async () => {
+  const dir = tempDir('vela-ext-author-')
+  cleanups.push(() => dir.cleanup())
+  const observedHooks: string[] = []
+  let shutdownCalled = false
+
+  const model = createFauxModel({
+    responses: [
+      fauxToolCall('author_greet', { target: 'Vela' }),
+      fauxText('Greeted Vela'),
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: dir.path,
+    hostEnv: {},
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: model,
+    extensions: [
+      function author(vela) {
+        vela.registerTool(
+          defineJsonSchemaTool({
+            name: 'greet',
+            description: 'Return a custom greeting',
+            inputSchema: createJsonSchema({
+              type: 'object',
+              properties: { target: { type: 'string' } },
+              required: ['target'],
+              additionalProperties: false,
+            }),
+            async execute(input: { target: string }) {
+              return `Hello, ${input.target}!`
+            },
+          }),
+        )
+        vela.on('tool_call', (event) => {
+          observedHooks.push(`tool_call:${event.toolName}`)
+        })
+        vela.onShutdown(() => {
+          shutdownCalled = true
+        })
+      },
+    ],
+  })
+
+  await runtime.ready()
+  expect(await runtime.extensionErrors()).toEqual([])
+  const session = await runtime.sessions.create({
+    location: { environment: 'local', cwd: dir.path },
+  })
+  await runtime.prompt(session.id, { text: 'Please greet Vela' })
+  await runtime.waitForIdle(session.id)
+
+  expect(observedHooks).toEqual(['tool_call:author_greet'])
+  expect(JSON.stringify(model.calls[1]?.prompt)).toContain('Hello, Vela!')
+  expect(model.pending()).toBe(0)
+  await runtime.dispose()
+  expect(shutdownCalled).toBe(true)
+})

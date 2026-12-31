@@ -2,11 +2,6 @@ import { afterEach, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  connectRuntime,
-  DAEMON_PROTOCOL_VERSION,
-  startDaemonServer,
-} from '../../../src/daemon/index.ts'
 import { openDatabase, type VelaDatabase } from '../../../src/db/index.ts'
 import { listRuntimeOrChannelMessages } from '../../../src/runtime/channel-control.ts'
 import type { ChannelAdapter } from '../../../src/runtime/channels.ts'
@@ -360,9 +355,7 @@ test('listRuntimeSessionMessages handles exact page multiples, empty sessions, a
   )
 })
 
-test('backward message pagination and filtered/ordered event queries work locally and over daemon IPC (protocol v14)', async () => {
-  expect(DAEMON_PROTOCOL_VERSION).toBe(14)
-
+test('backward message pagination and filtered/ordered event queries work locally', async () => {
   const agentDir = makeTempDir('vhq-rt-')
   const sessionId = 's-hq'
   const seedDb = openDatabase({ path: join(agentDir, 'vela.db') })
@@ -383,51 +376,4 @@ test('backward message pagination and filtered/ordered event queries work locall
   } finally {
     await local.dispose()
   }
-
-  const daemon = await startDaemonServer({
-    agentDir,
-    hostEnv: {},
-    enableLark: false,
-    docs: false,
-    registerSignalHandlers: false,
-  })
-  cleanups.push(() => daemon.close('test-cleanup'))
-  expect(daemon.hello.protocolVersion).toBe(14)
-
-  // Handshake rejects protocol 13 client against protocol 14 daemon.
-  await expect(
-    connectRuntime({
-      agentDir,
-      socketPath: daemon.socketPath,
-      autoStart: false,
-      protocolVersion: 13,
-    }),
-  ).rejects.toThrow('expected 13, got 14')
-
-  const client = await connectRuntime({
-    agentDir,
-    socketPath: daemon.socketPath,
-    autoStart: false,
-  })
-  cleanups.push(() => client.dispose())
-  await assertRuntimeQueries(client, sessionId)
-
-  // Handshake rejects protocol 13 daemon against default protocol 14 client.
-  const oldDir = makeTempDir('vhq-old-')
-  const oldDaemon = await startDaemonServer({
-    agentDir: oldDir,
-    hostEnv: {},
-    protocolVersion: 13,
-    enableLark: false,
-    docs: false,
-    registerSignalHandlers: false,
-  })
-  cleanups.push(() => oldDaemon.close('test-cleanup'))
-  await expect(
-    connectRuntime({
-      agentDir: oldDir,
-      socketPath: oldDaemon.socketPath,
-      autoStart: false,
-    }),
-  ).rejects.toThrow('expected 14, got 13')
 })

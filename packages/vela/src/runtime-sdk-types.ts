@@ -68,22 +68,6 @@ import type { VelaLogger } from './shared/logger.ts'
 import type { OAuthRegistration } from './shared/oauth-registration.ts'
 import type { ModelInput } from './shared/provider-types.ts'
 import type { RoutineSchedule } from './shared/routine-time.ts'
-import type {
-  RuntimeLarkDiscoveryGroup,
-  RuntimeLarkSetupInput,
-  RuntimeModelSetupInput,
-  RuntimeSettingsState,
-} from './shared/settings-types.ts'
-
-export type {
-  RuntimeLarkDiscoveryGroup,
-  RuntimeLarkSetupInput,
-  RuntimeModelSetupInput,
-  RuntimeSettingsLarkState,
-  RuntimeSettingsModel,
-  RuntimeSettingsProvider,
-  RuntimeSettingsState,
-} from './shared/settings-types.ts'
 
 export type { RuntimeEvent, RuntimeSessionInspection }
 
@@ -104,11 +88,7 @@ export interface RuntimeRecoverySummary {
 }
 
 /**
- * Transport-compatible Runtime SDK contract implemented by in-process `createRuntime()`
- * and S4a's daemon IPC `connectRuntime()`. Domain records, cursors, events, and results
- * are plain JSON-serializable objects; `blobs.read`/`storeInbound` pass `Uint8Array`
- * buffers (base64 on the wire), `events.subscribe`/`subscribeDeltas` return sync
- * unsubscribe functions over the daemon stream, and `logout` supports `AbortSignal`.
+ * Core Runtime SDK contract implemented by in-process `createRuntime()`.
  */
 export interface VelaRuntime {
   readonly agentDir: string
@@ -335,16 +315,6 @@ export interface VelaRuntime {
     chats(channel: string): Promise<ChannelChatInfo[]>
     subscribe(listener: ChannelRuntimeEventListener): () => void
   }
-  readonly settings: {
-    get(): Promise<RuntimeSettingsState>
-    saveModel(input: RuntimeModelSetupInput): Promise<RuntimeSettingsState>
-    saveLark(input: RuntimeLarkSetupInput): Promise<RuntimeSettingsState>
-    discoverLarkGroup(options?: {
-      signal?: AbortSignal
-    }): Promise<RuntimeLarkDiscoveryGroup | undefined>
-    confirmLarkGroup(chatId: string): Promise<void>
-    cancelLarkSetup(): Promise<void>
-  }
   readonly blobs: {
     get(id: string): Promise<BlobRecord | undefined>
     list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>
@@ -391,7 +361,7 @@ export interface VelaRuntime {
 
 /**
  * In-process Runtime handle returned by `createRuntime()`, extending `VelaRuntime`
- * with host-local registration hooks that are not sent across daemon IPC.
+ * with host-local registration hooks for channel adapters and custom drivers.
  */
 export interface LocalVelaRuntime extends VelaRuntime {
   registerChannel(adapter: ChannelAdapter): Promise<void>
@@ -402,7 +372,7 @@ export interface LocalVelaRuntime extends VelaRuntime {
     larkError?: string
     disabledByExtension?: boolean
   }
-  /** @internal Syncs active `hub`/`topic` session defaults after daemon Lark group config changes. */
+  /** @internal Syncs active `hub`/`topic` session defaults after Lark group config changes. */
   reconcileGroupSessions?(
     hubSessionId: string,
     defaults: {
@@ -474,35 +444,21 @@ export interface CreateRuntimeOptions {
     | Promise<{ requireApproval?: boolean; summary?: string } | undefined>
     | { requireApproval?: boolean; summary?: string }
     | undefined
-  /** @internal Daemon hook invoked after `config.json` reloads Lark settings. */
+  /** @internal Host hook invoked after `config.json` reloads Lark settings. */
   onLarkConfigReloaded?: (config: {
     lark?: Record<string, unknown>
     larkError?: string
     disabledByExtension?: boolean
   }) => Promise<void> | void
-  /** @internal Daemon hook invoked when `channels.setEnabled()` toggles a channel. */
+  /** @internal Host hook invoked when `channels.setEnabled()` toggles a channel. */
   onChannelEnabledChange?: (
     name: string,
     enabled: boolean,
   ) => Promise<void> | void
-  /** @internal Daemon hook returning known configured channel names/errors. */
+  /** @internal Host hook returning known configured channel names/errors. */
   getKnownChannelInfo?: () => {
     names?: readonly string[]
     errors?: ReadonlyMap<string, string>
   }
-  /** @internal Daemon hook reporting whether Lark adapter is configured without startup errors. */
-  isLarkLoaded?: () => boolean
-  /** @internal Daemon hook returning current Lark configuration/sync error if any. */
-  getLarkConfigError?: () => string | undefined
-  /** @internal Daemon hook pausing Lark adapter during new-group mention discovery. */
-  onPauseLarkForDiscovery?: () => Promise<void>
-  /** @internal Daemon hook resuming Lark adapter after new-group mention discovery. */
-  onResumeLarkFromDiscovery?: () => Promise<void>
-  /** @internal Test hook supplying a fake LarkTransport for group discovery. */
-  onCreateLarkDiscoveryTransport?: () => Promise<
-    import('./lark/transport.ts').LarkTransport | undefined
-  >
-  /** @internal Test hook overriding Lark credential verification. */
-  onVerifyLarkCredentials?: (appId: string, appSecret: string) => Promise<void>
   logger?: VelaLogger
 }

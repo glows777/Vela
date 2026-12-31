@@ -1,6 +1,6 @@
 # SDK examples
 
-Programmatic use of Vela through `createRuntime()` (and `connectRuntime()` via [daemon-client.ts](../daemon-client.ts)). Each SDK example is a single file that runs offline: it uses the scripted faux model from `@glows777/vela/testing`, so no API key or network is needed.
+Programmatic use of Vela through `createRuntime()`. Each SDK example is a single file that runs offline: it uses the scripted faux model from `@glows777/vela/testing`, so no API key or network is needed.
 
 ## Examples
 

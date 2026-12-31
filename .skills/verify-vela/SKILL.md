@@ -28,7 +28,7 @@ VELA_EVIDENCE_ROOT=/tmp/vela-journeys-$$ bun run verify:journeys
   id=cli-$$
   cli="$PWD/packages/vela/src/cli/main.ts"
   vela_probe() { name=$1; shift; bash "$v" exec "$id" "$name" env VELA_TEST_ROOT="/tmp/vela-verify/$id" "$@"; }
-  trap 'vela_probe stop bun "$cli" daemon stop; bash "$v" cleanup "$id"; rm -f "/tmp/tmux-$(id -u)/vela-verify-$id"' EXIT
+  trap 'bash "$v" cleanup "$id"; rm -f "/tmp/tmux-$(id -u)/vela-verify-$id"' EXIT
   vela_probe version bun "$cli" --version
   vela_probe launch tmux -L "vela-verify-$id" new-session -d -s vela -x 120 -y 40 bun "$cli" --approve
   bash "$v" wait "$id" 'mock/mock-model|\(y/N\)' 30
@@ -36,7 +36,7 @@ VELA_EVIDENCE_ROOT=/tmp/vela-journeys-$$ bun run verify:journeys
 )
 ```
 
-The helper clears inherited environment variables. Pass the private test root inside `exec`. Under `set -e`, a failed daemon stop exits nonzero and keeps scratch. tmux 3.6 leaves its socket file after `kill-server`, so the trap removes it. Use `send`, `keys`, `wait` and `snap` to exercise the private tmux TUI. Use `exec` for SDK probes. Offline Lark tests cover local channel behavior. Verify real delivery separately when authorized.
+The helper clears inherited environment variables. Pass the private test root inside `exec`. tmux 3.6 leaves its socket file after `kill-server`, so the trap removes it. Use `send`, `keys`, `wait` and `snap` to exercise the private tmux TUI. Use `exec` for SDK probes. Offline Lark tests cover local channel behavior. Verify real delivery separately when authorized.
 
 ## 2. Desktop Projects and Lark
 

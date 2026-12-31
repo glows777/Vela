@@ -298,7 +298,7 @@ The demo model is not exported and not meant for tests: its answers are fixed En
 
 ## See also
 
-- [SDK](sdk.md) for `createRuntime()`, `connectRuntime()`, and sessions
+- [SDK](sdk.md) for `createRuntime()` and sessions
 - [Extensions](extensions.md) for the extension API under test
 - [SDK](sdk.md#events) for every event type
 - [CLI](cli.md) for `VELA_MODEL`, `VELA_RECORD` and the other environment variables

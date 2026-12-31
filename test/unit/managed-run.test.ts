@@ -9,13 +9,10 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { isPidAlive } from '../../packages/vela/src/daemon/probe.ts'
+import { isPidAlive } from '../../packages/vela/src/shared/process.ts'
 import { createRun, finishRun } from '../support/managed-run.ts'
 
 const root = resolve(import.meta.dir, '../..')
-const entry = join(root, 'packages/vela/src/cli/main.ts')
-const launcher = join(root, 'packages/vela/src/daemon/launcher.ts')
-const resources = join(root, 'test/support/managed-run.ts')
 
 async function run(source: string, ...args: string[]) {
   const dir = mkdtempSync(join(tmpdir(), 'runner-'))
@@ -186,26 +183,25 @@ test('explicit empty files and unmatched filters fail', async () => {
   expect(filtered.output).toContain('absent')
 })
 
-test('a mismatched endpoint preserves both the case and the unrelated directory', async () => {
+test('a mismatched case record preserves both the case and the unrelated directory', async () => {
   const run = createRun()
   const other = createRun()
   try {
     const dir = mkdtempSync(join(run.root, 'cases', 't-'))
     const agentDir = join(dir, 'home')
     mkdirSync(agentDir)
-    const socketPath = join(other.root, 'untouched')
-    writeFileSync(socketPath, 'fixture')
+    const untouched = join(other.root, 'untouched')
+    writeFileSync(untouched, 'fixture')
     writeFileSync(
       join(dir, 'record.json'),
       JSON.stringify({
-        runId: run.runId,
+        runId: 'wrong-run-id',
         test: 'mismatch',
         createdAt: import.meta.path,
         inode: lstatSync(dir).ino,
         agentDir,
         agentInode: lstatSync(agentDir).ino,
         tempDirs: [dir, agentDir],
-        socketPath,
       }),
     )
     const reports: string[] = []
@@ -215,40 +211,12 @@ test('a mismatched endpoint preserves both the case and the unrelated directory'
       reclaimed: false,
     })
     expect(existsSync(agentDir)).toBe(true)
-    expect(await Bun.file(socketPath).text()).toBe('fixture')
+    expect(await Bun.file(untouched).text()).toBe('fixture')
   } finally {
     rmSync(run.root, { recursive: true })
     rmSync(other.root, { recursive: true })
   }
 })
-
-test('a failed test stop fails the run even after verified recovery of a long-path daemon', async () => {
-  const { code, output } = await run(`
-    import { test, spyOn } from 'bun:test'
-    import * as launcher from ${JSON.stringify(launcher)}
-    import { withTestResources } from ${JSON.stringify(resources)}
-    test('stop fault', () => withTestResources('stop fault', import.meta.path, async ({env, agentDir, observe}) => {
-      const child = Bun.spawn([process.execPath, ${JSON.stringify(entry)}, 'daemon', 'start'], { cwd: agentDir, env, stderr: 'inherit' })
-      if (await child.exited !== 0) throw Error('Test daemon failed to start')
-      observe()
-      spyOn(launcher, 'stopDaemon').mockRejectedValue(new Error('injected stop failure'))
-    }, 'long'.repeat(30)), 20000)
-  `)
-  expect(code, output).not.toBe(0)
-  expect(output).toContain('injected stop failure')
-  const line = output.split('\n').find((line) => line.startsWith('{"leak":'))
-  expect(line, output).toBeTruthy()
-  const { record, reclaimed } = JSON.parse(line!)
-  expect(reclaimed, output).toBe(true)
-  expect(record.test).toBe('stop fault')
-  expect(record.createdAt).toEndWith('case.test.ts')
-  expect(record.instanceId).toBeTruthy()
-  expect(record.pid).toBeGreaterThan(0)
-  expect(isPidAlive(record.pid)).toBe(false)
-  expect(record.socketPath).not.toStartWith(record.tempDirs[0])
-  for (const path of [...record.tempDirs, record.socketPath])
-    expect(existsSync(path)).toBe(false)
-}, 30000)
 
 test('dead Codex app-server-daemon records do not block run cleanup or recoverRuns, while a live Codex PID preserves scratch (#1191)', async () => {
   const spawnExitedPid = () => {

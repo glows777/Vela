@@ -16,7 +16,7 @@ The CLI uses the first of these that is set:
 4. `model` in [settings](settings.md).
 5. The default model of the first built-in provider that has a credential, in the order `anthropic` (`claude-opus-4-8`), `openai` (`gpt-5.5`), `openrouter` (`moonshotai/kimi-k2.6`), `deepseek` (`deepseek-flash`); else the first available model. The first three retain pi's preference order.
 
-If none applies, interactive Vela starts the setup wizard and leaves the `/model` guidance out while it runs; cancelling it brings the hint back. Print mode exits with code 1 and points to `vela setup`; daemon IPC fails fast with an error.
+If none applies, interactive Vela starts the setup wizard and leaves the `/model` guidance out while it runs; cancelling it brings the hint back. Print mode exits with code 1 and points to `vela setup`; SDK calls fail fast with an error.
 
 Inside a session:
 

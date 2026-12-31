@@ -343,7 +343,7 @@ test('#359: checkDocsConsistency verifies VelaRuntime public members in docs/sdk
         '## createRuntime options',
         '| `agentDir` | none | Dir |',
         '',
-        '## connectRuntime() and VelaRuntime',
+        '## VelaRuntime',
         'Calls `dispose()`.',
       ].join('\n'),
     )
@@ -363,7 +363,7 @@ test('#359: checkDocsConsistency verifies VelaRuntime public members in docs/sdk
 
     const errors = (await checkDocsConsistency(root)).join('\n')
     expect(errors).toContain(
-      'docs/sdk.md: public VelaRuntime member "approvals" is missing from "## connectRuntime() and VelaRuntime" (#359)',
+      'docs/sdk.md: public VelaRuntime member "approvals" is missing from "## VelaRuntime" (#359)',
     )
     expect(errors).not.toContain('member "dispose"')
   } finally {

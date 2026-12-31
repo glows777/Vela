@@ -4,8 +4,7 @@ import { join } from 'node:path'
 import { startTui, stopTuis } from '../../../../../test/support/terminal.ts'
 import { createTestVela, tempDir } from '../../../../../test/support/vela.ts'
 import { parseArgs } from '../../../src/cli/setup.ts'
-import { runUpdateCommand } from '../../../src/cli/update.ts'
-import type { UpdateBindings } from '../../../src/cli/update-bindings.ts'
+import { runUpdateCommand, type UpdateApi } from '../../../src/cli/update.ts'
 import { newer } from '../../../src/cli/update-install.ts'
 
 test('only the two exact update forms bypass prompts', () => {
@@ -102,20 +101,17 @@ echo '{"version":"2.0.0","target":"2.1.0"}'
       const unexpected = (): never => {
         throw new Error('Standalone update invoked')
       }
-      const api: UpdateBindings = {
+      const api: UpdateApi = {
         currentDesktopInstallation: () => ({
           executable,
           root: home.path,
-          daemon: join(home.path, 'daemon.mjs'),
           cli: join(home.path, 'cli.mjs'),
           resources: home.path,
           version: '2.0.0',
           coreVersion: '1.0.0',
         }),
         currentInstallation: unexpected,
-        runUpdate: unexpected,
-        installationUpdateHooks: unexpected,
-        cancelUpdate: unexpected,
+        installUpdate: unexpected,
         readUpdate: () => ({
           id: '1',
           installationId: home.path,
@@ -124,7 +120,6 @@ echo '{"version":"2.0.0","target":"2.1.0"}'
           phase: 'failed',
           message: 'restart failed',
           installed: '1.0.1',
-          running: [],
           intervention: 'repair the service',
         }),
       }
@@ -164,20 +159,17 @@ test.skipIf(process.platform === 'win32')(
       const unexpected = (): never => {
         throw new Error('Standalone update invoked')
       }
-      const makeApi = (version: string): UpdateBindings => ({
+      const makeApi = (version: string): UpdateApi => ({
         currentDesktopInstallation: () => ({
           executable,
           root: home.path,
-          daemon: join(home.path, 'daemon.mjs'),
           cli: join(home.path, 'cli.mjs'),
           resources: home.path,
           version,
           coreVersion: '0.13.0-rc.1',
         }),
         currentInstallation: unexpected,
-        runUpdate: unexpected,
-        installationUpdateHooks: unexpected,
-        cancelUpdate: unexpected,
+        installUpdate: unexpected,
         readUpdate: () => undefined,
       })
       const writeWorker = (payload: Record<string, unknown>) =>

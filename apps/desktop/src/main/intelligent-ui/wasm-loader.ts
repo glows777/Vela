@@ -1,7 +1,7 @@
 /**
  * Offline loader for the QuickJS-NG WebAssembly binary (`quickjs-ng.wasm`).
  *
- * Mirrors Vela Desktop's `photon_rs_bg.wasm` / `daemon.mjs` resolution order so
+ * Mirrors Vela Desktop's `photon_rs_bg.wasm` / `cli.mjs` resolution order so
  * dev builds, packaged ASAR builds (`app.asar.unpacked/.vite/build/`), and Bun
  * tests all load the exact same MIT WASM artifact with zero network access.
  */

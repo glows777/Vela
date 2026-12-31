@@ -3,10 +3,7 @@ import { type VelaDatabase, withReadonlyDb } from './db/index.ts'
 import type { VelaExtension } from './driver/extensions/types.ts'
 import type { RuntimeMcpAdapter } from './driver/runtime-adapter.ts'
 import type { ResolveSpecialModelFn } from './driver/runtime-types.ts'
-import {
-  listGroupSessionIds,
-  resolveSessionGroupScope,
-} from './runtime/group-scope.ts'
+import { resolveSessionGroupScope } from './runtime/group-scope.ts'
 import type { ChannelBinding } from './runtime/index.ts'
 import type { VelaLogger } from './shared/logger.ts'
 import type { ModelInput } from './shared/provider-types.ts'
@@ -63,35 +60,6 @@ export function isLarkExtensionDisabled(
     }
   }
   return disabled
-}
-
-export function checkPendingLarkOutboxDeliveries(
-  db: VelaDatabase,
-  chatId?: string,
-): boolean {
-  const pending = db.all<{ session_id: string }>(
-    `SELECT session_id FROM outbox WHERE channel = 'lark' AND status IN ('pending', 'sending')`,
-  )
-  if (pending.length === 0) return false
-  if (!chatId) return true
-  const bindingRows = db.all<{
-    session_id: string | null
-    thread_id: string | null
-  }>(
-    `SELECT session_id, thread_id FROM channel_bindings WHERE channel = 'lark' AND external_id = ?`,
-    chatId,
-  )
-  const ownedSessionIds = new Set<string>()
-  for (const row of bindingRows) {
-    if (!row.session_id) continue
-    ownedSessionIds.add(row.session_id)
-    if (!row.thread_id) {
-      for (const sid of listGroupSessionIds(db, row.session_id, true)) {
-        ownedSessionIds.add(sid)
-      }
-    }
-  }
-  return pending.some((row) => ownedSessionIds.has(row.session_id))
 }
 
 export function createSpecialModelResolver(): ResolveSpecialModelFn {

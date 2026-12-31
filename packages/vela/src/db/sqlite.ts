@@ -65,10 +65,31 @@ function ensurePrivateDir(dir: string): void {
 }
 
 function chmodIfExists(path: string, mode: number): void {
-  if (existsSync(path)) chmodSync(path, mode)
+  try {
+    chmodSync(path, mode)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+  }
 }
 
 const MAX_STMT_CACHE = 128
+const OPEN_BUSY_RETRY_MS = 5_000
+const SLEEP_SIGNAL = new Int32Array(new SharedArrayBuffer(4))
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const errcode = (error as { errcode?: unknown }).errcode
+  if (typeof errcode === 'number') {
+    const primary = errcode & 0xff
+    if (primary === 5 || primary === 6) return true
+  }
+  return /database is locked|database table is locked/i.test(error.message)
+}
+
+function sleepSyncMs(ms: number): void {
+  if (ms <= 0) return
+  Atomics.wait(SLEEP_SIGNAL, 0, 0, ms)
+}
 
 /**
  * Thin cross-runtime SQLite wrapper backed by built-in `node:sqlite` (works natively
@@ -336,32 +357,53 @@ export function openDatabase(options: OpenDatabaseOptions): VelaDatabase {
     }
   }
 
-  let raw: DatabaseSync | undefined
-  try {
-    raw = readonly
-      ? new DatabaseSync(options.path, { readOnly: true })
-      : new DatabaseSync(options.path)
-    return initializeOpenedDatabase(raw, options, isMemory, readonly)
-  } catch (error) {
+  const deadline = Date.now() + OPEN_BUSY_RETRY_MS
+  let delayMs = 10
+  for (;;) {
+    let raw: DatabaseSync | undefined
     try {
-      raw?.close()
-    } catch {}
-    // Cleanly checkpointed + closed WAL databases unlink -wal/-shm; readonly open then hits
-    // SQLITE_CANTOPEN unless SQLite skips shm creation via immutable=1 when no sidecars exist.
-    if (
-      readonly &&
-      !isMemory &&
-      isSqliteReadonlyShmError(error) &&
-      existsSync(options.path) &&
-      !existsSync(`${options.path}-wal`) &&
-      !existsSync(`${options.path}-shm`)
-    ) {
-      const immutableUri = pathToFileURL(resolve(options.path))
-      immutableUri.searchParams.set('mode', 'ro')
-      immutableUri.searchParams.set('immutable', '1')
-      const immutableRaw = new DatabaseSync(immutableUri, { readOnly: true })
-      return initializeOpenedDatabase(immutableRaw, options, isMemory, readonly)
+      raw = readonly
+        ? new DatabaseSync(options.path, { readOnly: true })
+        : new DatabaseSync(options.path)
+      return initializeOpenedDatabase(raw, options, isMemory, readonly)
+    } catch (error) {
+      try {
+        raw?.close()
+      } catch {}
+      // Multiple single-process CLIs starting on a fresh DB can collide while SQLite
+      // upgrades from DELETE to WAL mode (which returns SQLITE_BUSY immediately without
+      // invoking busy_timeout). Retry with bounded jittered backoff until the deadline.
+      if (!isMemory && isSqliteBusyError(error)) {
+        const remaining = deadline - Date.now()
+        if (remaining > 0) {
+          const jitter = Math.floor(Math.random() * delayMs)
+          sleepSyncMs(Math.min(remaining, delayMs + jitter))
+          delayMs = Math.min(delayMs * 2, 100)
+          continue
+        }
+      }
+      // Cleanly checkpointed + closed WAL databases unlink -wal/-shm; readonly open then hits
+      // SQLITE_CANTOPEN unless SQLite skips shm creation via immutable=1 when no sidecars exist.
+      if (
+        readonly &&
+        !isMemory &&
+        isSqliteReadonlyShmError(error) &&
+        existsSync(options.path) &&
+        !existsSync(`${options.path}-wal`) &&
+        !existsSync(`${options.path}-shm`)
+      ) {
+        const immutableUri = pathToFileURL(resolve(options.path))
+        immutableUri.searchParams.set('mode', 'ro')
+        immutableUri.searchParams.set('immutable', '1')
+        const immutableRaw = new DatabaseSync(immutableUri, { readOnly: true })
+        return initializeOpenedDatabase(
+          immutableRaw,
+          options,
+          isMemory,
+          readonly,
+        )
+      }
+      throw error
     }
-    throw error
   }
 }

@@ -1,13 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { grade } from '../../../../../scripts/eval/graders.ts'
 import { runAttempt } from '../../../../../scripts/eval/worker.ts'
-import { stopDaemon } from '../../../src/daemon/launcher.ts'
-import { resolveDaemonPaths } from '../../../src/daemon/paths.ts'
-import { startDaemonServer } from '../../../src/daemon/server.ts'
 import { openDatabase } from '../../../src/db/index.ts'
+import { LarkHost } from '../../../src/lark/host.ts'
 import {
   createLarkChannelAdapter,
   type LarkMessageEvent,
@@ -58,8 +56,8 @@ function larkEvent(
   )
 }
 
-test('R2 #1,#2,#3,#10: identical reload keeps live readUntagged, explicit disable survives re-add, timezone reload preserves session model, early daemon.stop works, deferred webhook runs on connect', async () => {
-  const agentDir = makeTempDir('vela-r2-daemon-')
+test('R2 #1,#2,#3,#10: identical reload keeps live readUntagged, explicit disable survives re-add, timezone reload preserves session model, early host.stop works, deferred webhook runs on connect', async () => {
+  const agentDir = makeTempDir('vela-r2-lark-')
   const configPath = join(agentDir, 'config.json')
   writeFileSync(
     configPath,
@@ -78,7 +76,36 @@ test('R2 #1,#2,#3,#10: identical reload keeps live readUntagged, explicit disabl
     }),
   )
 
-  // #2: Hold getBotId open while calling daemon.stop early during startup wait
+  const openHostedLark = async (
+    dir: string,
+    transport: ReturnType<typeof createControlledTransport>['transport'],
+  ) => {
+    let host!: LarkHost
+    const runtime = createRuntime({
+      agentDir: dir,
+      logger: silentLogger,
+      onLarkConfigReloaded: (cfg) => host.sync(cfg),
+      onChannelEnabledChange: (name, enabled) =>
+        name === 'lark' ? host.onEnabledChanged(enabled) : undefined,
+      getKnownChannelInfo: () => host.knownChannelInfo(),
+    })
+    host = new LarkHost(runtime, {
+      agentDir: dir,
+      hostEnv: {},
+      logger: silentLogger,
+      transport,
+    })
+    return {
+      runtime,
+      host,
+      close: async () => {
+        await host.stop()
+        await runtime.dispose()
+      },
+    }
+  }
+
+  // #2: Hold getBotId open while calling host.stop early during startup wait
   let releaseBotId!: (id: string) => void
   const heldBotId = new Promise<string>((r) => {
     releaseBotId = r
@@ -86,33 +113,19 @@ test('R2 #1,#2,#3,#10: identical reload keeps live readUntagged, explicit disabl
   const heldTransport = createControlledTransport({
     getBotIdPromise: heldBotId,
   })
-  const daemonPaths = resolveDaemonPaths(agentDir)
-  const startPromise = startDaemonServer({
-    agentDir,
-    registerSignalHandlers: false,
-    larkTransport: heldTransport.transport,
-    logger: silentLogger,
-  })
-  await waitFor(
-    () => existsSync(daemonPaths.socketPath) && existsSync(daemonPaths.pidPath),
-    'daemon socket & pid present during lark startup',
-  )
-  const stopPromise = stopDaemon({ agentDir, timeoutMs: 5_000 })
-  await Bun.sleep(40)
+  const early = await openHostedLark(agentDir, heldTransport.transport)
+  const syncPromise = early.host.sync(early.runtime.getLarkConfig(), true)
+  await Bun.sleep(20)
+  const stopPromise = early.close()
   releaseBotId('ou_bot')
-  expect(await stopPromise).toBe(true)
-  const earlyHandle = await startPromise.catch(() => undefined)
-  await earlyHandle?.close('test').catch(() => {})
+  await Promise.all([syncPromise, stopPromise])
+  expect(early.host.isRegistered()).toBe(false)
 
-  // Now test #1 & #10 cleanly on a fresh daemon
+  // Now test #1 & #10 cleanly on a fresh hosted Lark runtime
   const fake = createControlledTransport()
-  const handle = await startDaemonServer({
-    agentDir,
-    registerSignalHandlers: false,
-    larkTransport: fake.transport,
-    logger: silentLogger,
-  })
-  cleanups.push(() => handle.close('test'))
+  const handle = await openHostedLark(agentDir, fake.transport)
+  cleanups.push(() => handle.close())
+  await handle.host.sync(handle.runtime.getLarkConfig(), true)
 
   const bindings = await handle.runtime.bindings.list({ channel: 'lark' })
   const rootBinding = bindings.find((b) => b.externalId === 'oc_chat_a')!
@@ -680,9 +693,9 @@ test('PR #601 Codex P2-1 & P2-2: busy steer preserves image/file attachments and
   })
 
   // P2-2: Removing `readUntagged: false` from lark chat config removes stale false on reload
-  const daemonDir = join(dir, 'daemon-p2')
-  mkdirSync(daemonDir, { recursive: true })
-  const cfgPath = join(daemonDir, 'config.json')
+  const hostDir = join(dir, 'host-p2')
+  mkdirSync(hostDir, { recursive: true })
+  const cfgPath = join(hostDir, 'config.json')
   writeFileSync(
     cfgPath,
     JSON.stringify({
@@ -692,14 +705,28 @@ test('PR #601 Codex P2-1 & P2-2: busy steer preserves image/file attachments and
       },
     }),
   )
-  const daemonFake = createControlledTransport()
-  const handle = await startDaemonServer({
-    agentDir: daemonDir,
-    registerSignalHandlers: false,
-    larkTransport: daemonFake.transport,
+  const hostFake = createControlledTransport()
+  let hostP2!: LarkHost
+  const runtimeP2 = createRuntime({
+    agentDir: hostDir,
     logger: silentLogger,
+    onLarkConfigReloaded: (cfg) => hostP2.sync(cfg),
+    onChannelEnabledChange: (name, enabled) =>
+      name === 'lark' ? hostP2.onEnabledChanged(enabled) : undefined,
+    getKnownChannelInfo: () => hostP2.knownChannelInfo(),
   })
-  cleanups.push(() => handle.close('test'))
+  hostP2 = new LarkHost(runtimeP2, {
+    agentDir: hostDir,
+    hostEnv: {},
+    logger: silentLogger,
+    transport: hostFake.transport,
+  })
+  cleanups.push(async () => {
+    await hostP2.stop()
+    await runtimeP2.dispose()
+  })
+  await hostP2.sync(runtimeP2.getLarkConfig(), true)
+  const handle = { runtime: runtimeP2 }
 
   const initial = (
     await handle.runtime.bindings.list({ channel: 'lark' })

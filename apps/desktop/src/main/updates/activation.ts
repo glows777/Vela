@@ -18,7 +18,6 @@ export function desktopPlan(
     installationId: current.resources,
     fromVersion: current.coreVersion,
     targetVersion: target.coreVersion,
-    targetProtocolVersion: target.protocolVersion,
     candidateId: target.sha256,
     verify: stage.verify,
     installedVersion: stage.installedVersion,
@@ -86,5 +85,5 @@ export function activationResult(
       `Installed Desktop ${expected.version}. Automatic relaunch or service connection was not confirmed. Reopen Vela and check Runtime.`,
     )
   }
-  return `Desktop ${expected.version} is active. Managed services ready · ${status.running.length}.`
+  return `Desktop ${expected.version} is active.`
 }

@@ -277,14 +277,6 @@
     summary: string
     tokensAfter: number
     tokensBefore: number
-  function connectRuntime: (options?: ConnectRuntimeOptions) => Promise<VelaRuntime>
-  interface ConnectRuntimeOptions
-    agentDir?: string | undefined
-    autoStart?: boolean | undefined
-    daemonCommand?: DaemonCommandOverride | undefined
-    hostEnv?: Record<string, string | undefined> | undefined
-    socketPath?: string | undefined
-    timeoutMs?: number | undefined
   interface ContextFile
     content: string
     path: string
@@ -360,54 +352,6 @@
     kind: string
     providerOptions?: ProviderOptions | undefined
     type: "custom"
-  class DaemonAlreadyRunningError
-    cause?: unknown
-    message: string
-    name: string
-    stack?: string | undefined
-  interface DaemonCommandOverride
-    args?: string[] | undefined
-    command: string
-    env?: Record<string, string | undefined> | undefined
-  interface DaemonHello
-    agentDir: string
-    appVersion: string
-    build?: string | undefined
-    environment?: string | undefined
-    instanceId?: string | undefined
-    pid: number
-    protocolVersion: number
-    socketPath: string
-    startedAt: string
-  interface DaemonLifecycleOptions
-    agentDir?: string | undefined
-    appVersion?: string | undefined
-    daemonCommand?: DaemonCommandOverride | undefined
-    hostEnv?: Record<string, string | undefined> | undefined
-    protocolVersion?: number | undefined
-    socketPath?: string | undefined
-    timeoutMs?: number | undefined
-  interface DaemonServerHandle
-    close: (reason?: string) => Promise<void>
-    readonly agentDir: string
-    readonly hello: DaemonHello
-    readonly pidPath: string
-    readonly runtime: LocalVelaRuntime
-    readonly socketPath: string
-    readonly startedAt: string
-  interface DaemonStatus
-    agentDir: string
-    appVersion?: string | undefined
-    build?: string | undefined
-    channels?: ChannelStatusInfo[] | undefined
-    environment?: string | undefined
-    logPath?: string | undefined
-    pid?: number | undefined
-    protocolVersion?: number | undefined
-    running: boolean
-    socketPath: string
-    startedAt?: string | undefined
-    uptimeMs?: number | undefined
   interface DocsPaths
     docs?: string | undefined
     examples?: string | undefined
@@ -526,7 +470,6 @@
   interface ForkOptions
     position?: "before" | "at" | undefined
     sessionId?: string | undefined
-  function getDaemonStatus: (options?: DaemonLifecycleOptions) => Promise<DaemonStatus>
   type HostedToolModel = ModelHandle & {
       hostedTools?: (options?: {
       reasoning?: string

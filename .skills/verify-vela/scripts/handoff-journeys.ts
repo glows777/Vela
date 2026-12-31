@@ -7,7 +7,7 @@ import {
   type FauxRequest,
   type FauxResponse,
 } from '@glows777/vela/testing'
-import { DaemonLarkHost } from '../../../packages/vela/src/daemon/lark-host.ts'
+import { LarkHost } from '../../../packages/vela/src/lark/host.ts'
 import { silentLogger } from '../../../packages/vela/src/shared/logger.ts'
 import { fakeLark, larkEvent } from '../../../test/support/lark.ts'
 import { prepareWorkspace } from './workspace.ts'
@@ -86,7 +86,7 @@ const runtime = createRuntime({
   defaultModel: model,
   mcp: false,
 })
-const host = new DaemonLarkHost(runtime, {
+const host = new LarkHost(runtime, {
   agentDir,
   hostEnv: {},
   logger: silentLogger,

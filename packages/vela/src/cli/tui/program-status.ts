@@ -102,10 +102,6 @@ export class TerminalProgramStatus {
     }
   }
 
-  markDisconnected(): void {
-    this.setState('error')
-  }
-
   stop(): void {
     this.sessionId = undefined
     this.revision++

@@ -1,13 +1,5 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import {
-  type LarkChat,
-  larkChatBindingConfig,
-  parseChats,
-} from '../lark/chats.ts'
-import { createLarkChannelAdapter } from '../lark/runtime-adapter.ts'
-import { inboundTasks } from '../lark/runtime-inbound.ts'
-import type { LarkTransport } from '../lark/transport.ts'
 import {
   parseGroupBindingDefaults,
   safeChatDirSegment,
@@ -16,11 +8,64 @@ import type { LocalVelaRuntime } from '../runtime-sdk-types.ts'
 import { entryEnvironment } from '../shared/environment.ts'
 import { errorMessage, type VelaLogger } from '../shared/logger.ts'
 import { routineTimezone } from '../shared/routine-time.ts'
+import { type LarkChat, larkChatBindingConfig, parseChats } from './chats.ts'
+import { createLarkChannelAdapter } from './runtime-adapter.ts'
+import { inboundTasks } from './runtime-inbound.ts'
+import type { LarkTransport } from './transport.ts'
 
-export interface DaemonLarkConfig {
+export interface LarkHostConfig {
   lark?: Record<string, unknown>
   larkError?: string
   disabledByExtension?: boolean
+}
+
+function ownerStatSig(file: string): string {
+  try {
+    const st = statSync(file)
+    return `${st.ino}:${st.mtimeMs}:${st.size}`
+  } catch {
+    return 'missing'
+  }
+}
+
+/** Polls owner `config.json` stat signatures so a running `vela lark` host reloads automatically. */
+export function startConfigWatcher(
+  agentDir: string,
+  reload: () => Promise<void>,
+  intervalMs = 1000,
+  onError?: (error: unknown) => void,
+  initialSig?: string,
+): { checkNow: () => Promise<void>; stop: () => void } {
+  const sig = () => ownerStatSig(join(agentDir, 'config.json'))
+  let lastSig = initialSig ?? sig()
+  let inflight: Promise<void> | undefined
+  let stopped = false
+  const checkNow = (): Promise<void> => {
+    if (stopped) return Promise.resolve()
+    if (inflight) return inflight
+    const next = sig()
+    if (next === lastSig) return Promise.resolve()
+    lastSig = next
+    inflight = reload()
+      .catch((error) => {
+        onError?.(error)
+      })
+      .finally(() => {
+        inflight = undefined
+      })
+    return inflight
+  }
+  const timer = setInterval(() => {
+    void checkNow()
+  }, intervalMs)
+  timer.unref?.()
+  return {
+    checkNow,
+    stop: () => {
+      stopped = true
+      clearInterval(timer)
+    },
+  }
 }
 
 function resolveChatWorkspace(
@@ -50,20 +95,19 @@ function hasAnyLarkEnv(env: Record<string, string | undefined>): boolean {
 }
 
 /**
- * Coordinates the daemon-hosted `LarkChannelAdapter`, syncing `config.json` `lark` chats
+ * Coordinates the hosted `LarkChannelAdapter`, syncing `config.json` `lark` chats
  * directly into hub `Session` + root `ChannelBinding` records (storing group defaults on
  * `channel_bindings.config_json`) and honoring live enablement toggles stored in `vela.db`.
  */
-export class DaemonLarkHost {
+export class LarkHost {
   private syncQueue: Promise<void> = Promise.resolve()
-  private lastConfig: DaemonLarkConfig = {}
+  private lastConfig: LarkHostConfig = {}
   private lastFingerprint = ''
   private registered = false
   private lastConfigError?: string
   private lastStartError?: string
   private configured = false
   private stopped = false
-  private pausedForDiscovery = false
   private currentAdapter?: ReturnType<typeof createLarkChannelAdapter>
 
   constructor(
@@ -107,20 +151,7 @@ export class DaemonLarkHost {
     return this.configured
   }
 
-  async pauseForDiscovery(): Promise<void> {
-    if (this.stopped) return
-    this.pausedForDiscovery = true
-    await this.syncQueue.catch(() => {})
-    await this.unregisterIfRegistered()
-  }
-
-  async resumeFromDiscovery(): Promise<void> {
-    this.pausedForDiscovery = false
-    if (this.stopped) return
-    await this.sync(this.lastConfig, true)
-  }
-
-  sync(config: DaemonLarkConfig, force = false): Promise<void> {
+  sync(config: LarkHostConfig, force = false): Promise<void> {
     if (this.stopped) return Promise.resolve()
     this.lastConfig = config
     const next = this.syncQueue
@@ -382,7 +413,7 @@ export class DaemonLarkHost {
   }
 
   private async applySync(
-    config: DaemonLarkConfig,
+    config: LarkHostConfig,
     force: boolean,
   ): Promise<void> {
     if (this.stopped) return
@@ -399,7 +430,7 @@ export class DaemonLarkHost {
       this.lastStartError = undefined
       await this.syncGroupBindings([]).catch((error) => {
         logger.warn(
-          `[daemon] Failed clearing Lark bindings after config removal: ${errorMessage(error)}`,
+          `[lark] Failed clearing Lark bindings after config removal: ${errorMessage(error)}`,
         )
       })
       await this.unregisterIfRegistered()
@@ -410,9 +441,7 @@ export class DaemonLarkHost {
     if (config.larkError) {
       this.lastConfigError = config.larkError
       this.lastStartError = undefined
-      logger.warn(
-        `[daemon] Invalid Lark configuration: ${this.lastConfigError}`,
-      )
+      logger.warn(`[lark] Invalid Lark configuration: ${this.lastConfigError}`)
       await this.unregisterIfRegistered()
       return
     }
@@ -435,9 +464,7 @@ export class DaemonLarkHost {
     } catch (error) {
       this.lastConfigError = errorMessage(error)
       this.lastStartError = undefined
-      logger.warn(
-        `[daemon] Invalid Lark configuration: ${this.lastConfigError}`,
-      )
+      logger.warn(`[lark] Invalid Lark configuration: ${this.lastConfigError}`)
       await this.unregisterIfRegistered()
       return
     }
@@ -452,17 +479,13 @@ export class DaemonLarkHost {
       await this.unregisterIfRegistered()
       return
     }
-    if (this.pausedForDiscovery) {
-      await this.unregisterIfRegistered()
-      return
-    }
 
     try {
       await this.syncGroupBindings(chats, validatedTimezone)
     } catch (error) {
       this.lastConfigError = errorMessage(error)
       this.lastStartError = undefined
-      logger.warn(`[daemon] Lark binding sync failed: ${this.lastConfigError}`)
+      logger.warn(`[lark] Lark binding sync failed: ${this.lastConfigError}`)
       await this.unregisterIfRegistered()
       return
     }
@@ -525,9 +548,7 @@ export class DaemonLarkHost {
       this.lastStartError = errorMessage(error)
       this.registered = false
       this.lastFingerprint = ''
-      logger.warn(
-        `[daemon] Lark channel could not start: ${this.lastStartError}`,
-      )
+      logger.warn(`[lark] Lark channel could not start: ${this.lastStartError}`)
     }
   }
 

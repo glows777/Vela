@@ -1,13 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connectRuntime } from '../../../src/daemon/client.ts'
-import {
-  acquireOwnerLock,
-  DaemonAlreadyRunningError,
-} from '../../../src/daemon/owner-lock.ts'
-import { startDaemonServer } from '../../../src/daemon/server.ts'
+import { acquireLarkPidLock } from '../../../src/cli/lark-command.ts'
 import { openDatabase } from '../../../src/db/sqlite.ts'
+import { LarkHost } from '../../../src/lark/host.ts'
 import {
   createLarkChannelAdapter,
   type LarkMessageEvent,
@@ -427,21 +423,30 @@ test('R1 #3,#4,#5,#6,#8,#32: reload preserves DB disable & SDK bindings, enforce
   )
 
   const fake = createProbeTransport()
-  const handle = await startDaemonServer({
+  const hostEnv = { LARK_APP_ID: 'cli_1', LARK_APP_SECRET: 'sec_1' }
+  let host!: LarkHost
+  const runtime = createRuntime({
     agentDir,
-    socketPath: join(dir, 'vela.sock'),
-    hostEnv: { LARK_APP_ID: 'cli_1', LARK_APP_SECRET: 'sec_1' },
-    enableLark: true,
-    larkTransport: fake.transport,
-    registerSignalHandlers: false,
+    hostEnv,
+    logger: silentLogger,
+    onLarkConfigReloaded: (cfg) => host.sync(cfg),
+    onChannelEnabledChange: (name, enabled) =>
+      name === 'lark' ? host.onEnabledChanged(enabled) : undefined,
+    getKnownChannelInfo: () => host.knownChannelInfo(),
   })
-  cleanups.push(() => handle.close('test'))
-
-  const client = await connectRuntime({
+  host = new LarkHost(runtime, {
     agentDir,
-    socketPath: handle.socketPath,
+    hostEnv,
+    logger: silentLogger,
+    transport: fake.transport,
   })
-  cleanups.push(() => client.dispose())
+  cleanups.push(async () => {
+    await host.stop()
+    await runtime.dispose()
+  })
+  await host.sync(runtime.getLarkConfig(), true)
+  const handle = { runtime }
+  const client = runtime
 
   // #5: inspected tools on hub and topic exclude 'bash' even though owner settings allow ['read', 'bash']
   const cfgBinding = (
@@ -758,21 +763,18 @@ test('R1 #9,#10,#11,#12,#13,#15,#24: per-route ordering, passive/explicit partit
   expect(fake.patches.length).toBe(patchCountAfterStop)
 })
 
-test('R1 Owner lock serializes concurrent stale-lock check safely', async () => {
+test('R1 Lark PID lock serializes concurrent stale-lock check safely', async () => {
   const dir = makeTempDir('vela-s4b2-lock-')
-  const lockPath = join(dir, 'daemon.lock')
+  const lockPath = join(dir, 'lark.pid')
   writeFileSync(
     lockPath,
-    JSON.stringify({ pid: 99999999, instanceId: 'dead-1' }),
+    JSON.stringify({ pid: 99999999, startedAt: new Date().toISOString() }),
   )
-  const ownerLockMod = join(
-    import.meta.dir,
-    '../../../src/daemon/owner-lock.ts',
-  )
+  const larkCmdMod = join(import.meta.dir, '../../../src/cli/lark-command.ts')
   const script = `
-    import { acquireOwnerLock } from ${JSON.stringify(ownerLockMod)};
+    import { acquireLarkPidLock } from ${JSON.stringify(larkCmdMod)};
     const id = process.argv[2];
-    const rel = acquireOwnerLock(${JSON.stringify(lockPath)}, id, ${JSON.stringify(join(dir, 'vela.sock'))});
+    const rel = acquireLarkPidLock(${JSON.stringify(dir)});
     console.log('ACQUIRED:' + id);
     await Bun.sleep(400);
     rel();
@@ -794,9 +796,7 @@ test('R1 Owner lock serializes concurrent stale-lock check safely', async () => 
   expect(acquired).toBe(1)
   expect([c1, c2].sort()).toEqual([0, 1])
 
-  const release = acquireOwnerLock(lockPath, 'live-3', join(dir, 'vela.sock'))
-  expect(() =>
-    acquireOwnerLock(lockPath, 'live-4', join(dir, 'vela.sock')),
-  ).toThrow(DaemonAlreadyRunningError)
+  const release = acquireLarkPidLock(dir)
+  expect(() => acquireLarkPidLock(dir)).toThrow(/already running/)
   release()
 })

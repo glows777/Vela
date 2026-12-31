@@ -3,9 +3,9 @@ import {
   isKeyRepeat,
   type Terminal,
 } from '@earendil-works/pi-tui'
-import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
+import { cliSessions } from '../cli-sessions.ts'
 import {
   clipboardFilesText,
   readClipboardFilePaths,
@@ -24,7 +24,6 @@ import type { InteractiveOptions, LogLevel } from './types.ts'
 
 export interface InteractiveKeyHost {
   readonly runtime: VelaRuntime
-  submissionPaused?(): boolean
   readonly editor: VelaEditor
   readonly draft: DraftImages
   readonly log: ChatLog
@@ -74,7 +73,6 @@ export function wireInteractiveKeys(
         question: session.displayedQuestion,
       }
     editing = Boolean(text)
-    editor.pauseSubmission(!!host.submissionPaused?.(), text)
     const next = text.trimStart().startsWith('!')
     if (next === bashMode) return
     bashMode = next
@@ -168,9 +166,7 @@ function wireIdleEscape(host: InteractiveKeyHost) {
   let previous: typeof pending
   let repeat = false
   const canOpenTree = (session: CliSessionClient) =>
-    !host.editor.getText() &&
-    !session.displayedQuestion &&
-    !host.submissionPaused?.()
+    !host.editor.getText() && !session.displayedQuestion
 
   function isIdleEditor() {
     const session = host.getSession()

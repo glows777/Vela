@@ -1,14 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import type { ProgramStatus, TuiAltScreen } from '@earendil-works/pi-tui'
-import type { VelaEditor } from '../../../src/cli/tui/editor.ts'
-import type { InteractiveEventHost } from '../../../src/cli/tui/event-bridge.ts'
+import {
+  type InteractiveEventHost,
+  subscribeInteractiveRuntimeEvents,
+} from '../../../src/cli/tui/event-bridge.ts'
 import {
   OSC_7599_MAX_CHUNK_BYTES,
   splitOsc7599Chunks,
   VelaOsc7599Emitter,
 } from '../../../src/cli/tui/osc-7599.ts'
 import { TerminalProgramStatus } from '../../../src/cli/tui/program-status.ts'
-import { connectInteractiveView } from '../../../src/cli/tui/reconnect.ts'
 import type {
   RuntimeEvent,
   StreamDeltaEvent,
@@ -344,17 +345,9 @@ describe('VelaOsc7599Emitter', () => {
       onRunFinished() {},
     } as unknown as InteractiveEventHost
 
-    const editor = {
-      pauseSubmission() {},
-      getText: () => '',
-      setText() {},
-      addToHistory() {},
-    } as unknown as VelaEditor
-
-    const conn = connectInteractiveView({
+    const sub = subscribeInteractiveRuntimeEvents({
       runtime,
       host,
-      editor,
       programStatus,
       writeTerminal: (data) => {
         for (const f of decodeFrames(data)) {
@@ -362,17 +355,10 @@ describe('VelaOsc7599Emitter', () => {
         }
       },
       bashListeners: new Map(),
-      session: () => undefined,
-      resetDialogs() {},
-      setWaitingRun() {},
-      refreshView() {},
+      activeSessionId: () => 's-ord',
     })
 
     try {
-      const activate = await conn.prepareSession('s-ord')
-      activate()
-      conn.subscribe()
-
       onEvent?.({
         type: 'run_started',
         sessionId: 's-ord',
@@ -424,7 +410,7 @@ describe('VelaOsc7599Emitter', () => {
         'osc7501:idle',
       ])
     } finally {
-      conn.stop()
+      sub.stop()
       programStatus.stop()
       if (prevHcId === undefined) delete process.env.HC_TERMINAL_ID
       else process.env.HC_TERMINAL_ID = prevHcId

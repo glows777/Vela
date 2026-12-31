@@ -17,7 +17,7 @@ interface CliSessions {
   prompt: VelaRuntime['prompt']
 }
 
-export const cliSessionReaders = new WeakMap<VelaRuntime, CliSessions>()
+const cliSessionReaders = new WeakMap<VelaRuntime, CliSessions>()
 
 export function cliSessions(runtime: VelaRuntime): CliSessions {
   const sessions = cliSessionReaders.get(runtime)

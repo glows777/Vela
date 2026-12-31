@@ -9,9 +9,6 @@ import {
   prepareInteractiveSession,
   resolveInitialSession,
 } from '../../../src/cli/tui/session-open.ts'
-import { connectRuntime } from '../../../src/daemon/client.ts'
-import { startDaemonServer } from '../../../src/daemon/server.ts'
-import { saveRuntimeLarkSetup } from '../../../src/daemon/settings-service.ts'
 import { openDatabase } from '../../../src/db/index.ts'
 import {
   buildSteeringMessage,
@@ -421,40 +418,26 @@ test('interactive --session creates missing session silently while preserving re
   ).toEqual({ id: 's-default', resume: false, createIfMissing: false })
 })
 
-test('daemon abortActiveDiscovery awaits teardown before saveLark completes and larkSetup avoids channels.setEnabled disable', async () => {
+test('larkSetup abort leaves channel_enabled intact', async () => {
   const agentDir = tempDir('vela-disc-await-')
-  let releaseTeardown!: () => void
-  const teardownGate = new Promise<void>((r) => {
-    releaseTeardown = r
-  })
-  const handle = await startDaemonServer({
+  const runtime = createRuntime({
     agentDir,
     hostEnv: {},
-    enableLark: true,
-    registerSignalHandlers: false,
-    onCreateLarkDiscoveryTransport: async () => makeMockLarkTransport(),
-    onVerifyLarkCredentials: async () => {},
+    logger: silentLogger,
   })
-  cleanups.push(() => handle.close('test'))
+  cleanups.push(() => runtime.dispose())
 
   writeFileSync(
     join(agentDir, 'config.json'),
     JSON.stringify({ lark: { appId: 'cli_a', appSecret: 'sec_a' } }),
     { mode: 0o600 },
   )
-  await handle.runtime.reloadConfig()
+  await runtime.reloadConfig()
 
-  const clientA = await connectRuntime({ agentDir, autoStart: false })
-  const clientB = await connectRuntime({ agentDir, autoStart: false })
-  cleanups.push(
-    () => clientA.dispose(),
-    () => clientB.dispose(),
-  )
-
-  // Disconnect/abort in larkSetup with mock runtime must not leave channel_enabled:lark = false
+  // Abort in larkSetup must not leave channel_enabled:lark = false
   await expect(
     larkSetup({
-      runtime: clientA,
+      runtime,
       agentDir,
       select: async (title) =>
         title.includes('Continue') ? 'continue' : 'keep',
@@ -464,28 +447,8 @@ test('daemon abortActiveDiscovery awaits teardown before saveLark completes and 
       signal: AbortSignal.abort(),
     }),
   ).resolves.toBe(false)
-  const statuses = await clientB.channels.list()
+  const statuses = await runtime.channels.list()
   expect(statuses.find((s) => s.name === 'lark')?.enabled).not.toBe(false)
-
-  // Async onBeforeCredentialWrite must settle before saveRuntimeLarkSetup resolves
-  let finished = false
-  const saving = saveRuntimeLarkSetup({
-    agentDir,
-    hostEnv: {},
-    runtime: handle.runtime,
-    input: { appId: 'cli_b', appSecret: 'sec_b' },
-    verifyCredentials: async () => {},
-    onBeforeCredentialWrite: async () => {
-      await teardownGate
-    },
-  }).then(() => {
-    finished = true
-  })
-  await new Promise((r) => setTimeout(r, 20))
-  expect(finished).toBe(false)
-  releaseTeardown()
-  await saving
-  expect(finished).toBe(true)
 })
 
 test('waiting_human turn awaits image steer blob flush and VELA_RECORD records auto-selected registry default', async () => {

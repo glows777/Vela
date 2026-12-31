@@ -30,26 +30,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import {
-  connectRuntime,
   createLarkChannelAdapter,
   createLocalExecutionEnv,
   createRuntime,
-  DaemonAlreadyRunningError,
   fileCredentialStore,
-  getDaemonStatus,
   LarkChannelAdapter,
   larkConfig,
   loadConfig,
   loadModels,
   memoryCredentialStore,
   silentLogger,
-  startDaemon,
-  startDaemonServer,
-  stopDaemon,
   type AgentDriverCapabilities,
-  type ConnectRuntimeOptions,
   type CreateRuntimeOptions,
-  type DaemonStatus,
   type ImageContent,
   type LarkChannelAdapterOptions,
   type LarkMessageEvent,
@@ -79,31 +71,31 @@ import {
 } from '@glows777/vela/testing'
 import { z } from 'zod'
 
-// Verify root package converges to the 16 Runtime/Daemon symbols (no legacy/retired exports).
+// Verify root package converges to the 10 Runtime symbols (no legacy/retired daemon exports).
 const rootExports = Object.entries(rootNamespace as Record<string, unknown>)
   .filter(([, value]) => value !== undefined)
   .map(([key]) => key)
   .sort()
 const expectedRootExports = [
-  'DaemonAlreadyRunningError',
   'LarkChannelAdapter',
-  'connectRuntime',
   'createLarkChannelAdapter',
   'createLocalExecutionEnv',
   'createRuntime',
   'fileCredentialStore',
-  'getDaemonStatus',
   'larkConfig',
   'loadConfig',
   'loadModels',
   'memoryCredentialStore',
   'silentLogger',
-  'startDaemon',
-  'startDaemonServer',
-  'stopDaemon',
 ].sort()
 assert.deepEqual(rootExports, expectedRootExports)
 for (const retired of [
+  'connectRuntime',
+  'startDaemon',
+  'startDaemonServer',
+  'stopDaemon',
+  'getDaemonStatus',
+  'DaemonAlreadyRunningError',
   'EnvironmentRegistry',
   'RuntimeWebhookReceiver',
   'createVela',
@@ -134,16 +126,11 @@ if (typeof SpilledToolOutput !== 'function')
   throw new Error('missing SpilledToolOutput export')
 if (typeof createLarkChannelAdapter !== 'function')
   throw new Error('missing createLarkChannelAdapter export')
-if (typeof connectRuntime !== 'function' || typeof startDaemonServer !== 'function')
-  throw new Error('missing daemon runtime exports')
 const _smokeChecks = (
-  _c?: ConnectRuntimeOptions,
-  _s?: DaemonStatus,
   _cap?: AgentDriverCapabilities,
   _kind?: SessionKind,
   _state?: SessionState,
   _cls?: typeof LarkChannelAdapter,
-  _err?: typeof DaemonAlreadyRunningError,
   _cfg?: typeof larkConfig,
   _lc?: typeof loadConfig,
   _lm?: typeof loadModels,
@@ -151,13 +138,10 @@ const _smokeChecks = (
   _mc?: typeof memoryCredentialStore,
   _le?: typeof createLocalExecutionEnv,
   _sl?: typeof silentLogger,
-  _gs?: typeof getDaemonStatus,
-  _sd?: typeof startDaemon,
-  _st?: typeof stopDaemon,
   _rt?: VelaRuntime,
 ) => void [
-  _c, _s, _cap, _kind, _state, _cls, _err, _cfg, _lc, _lm, _fc,
-  _mc, _le, _sl, _gs, _sd, _st, _rt,
+  _cap, _kind, _state, _cls, _cfg, _lc, _lm, _fc,
+  _mc, _le, _sl, _rt,
 ]
 void _smokeChecks
 
@@ -472,31 +456,6 @@ try {
   await larkRuntime.dispose()
 }
 
-// startDaemonServer() + connectRuntime() IPC round trip inside consumer package
-const ipcAgentDir = await mkdtemp(join(tmpdir(), 'vela-ipc-smoke-'))
-try {
-  const server = await startDaemonServer({
-    agentDir: ipcAgentDir,
-    defaultModel: createFauxModel({ responses: [fauxText('ipc daemon hello')] }),
-    enableLark: false,
-    registerSignalHandlers: false,
-  })
-  const ipcClient = await connectRuntime({ agentDir: ipcAgentDir })
-  try {
-    const sess = await ipcClient.sessions.create({ name: 'ipc-smoke' })
-    await ipcClient.prompt(sess.id, { text: 'hi ipc' })
-    await ipcClient.waitForIdle(sess.id)
-    const msgPage = await ipcClient.sessions.messages({ sessionId: sess.id })
-    assert(msgPage.messages.some((m) => m.text.includes('ipc daemon hello')))
-    console.log('startDaemonServer + connectRuntime IPC ok')
-  } finally {
-    await ipcClient.dispose()
-    await server.close('smoke-done')
-  }
-} finally {
-  rmSync(ipcAgentDir, { recursive: true, force: true })
-}
-
 const runtimeOpts: CreateRuntimeOptions = {
   ephemeral: true,
   defaultModel: createFauxModel({ responses: [fauxText('runtime ok')] }),
@@ -575,7 +534,7 @@ const packed = await (async () => {
   return packWorkspaces(ROOT, work)
 })()
 const byName = new Map(packed.map((p) => [p.name, p]))
-const byTar = new Map(packed.map((p) => ['/tar/' + p.key + '.tgz', p]))
+const byTar = new Map(packed.map((p) => [`/tar/${p.key}.tgz`, p]))
 let registryURL = ''
 const registry = Bun.serve({
   hostname: '127.0.0.1',
@@ -594,7 +553,7 @@ const registry = Bun.serve({
         [pkg.version]: {
           ...pkg.manifest,
           dist: {
-            tarball: registryURL + '/tar/' + pkg.key + '.tgz',
+            tarball: `${registryURL}/tar/${pkg.key}.tgz`,
             integrity: pkg.integrity,
           },
         },
@@ -606,202 +565,92 @@ registryURL = `http://127.0.0.1:${registry.port}`
 
 async function cli(app: string, runtime: string, version: string) {
   const home = join(app, 'home')
+  const agentDir = join(home, '.vela')
   await mkdir(home, { recursive: true })
   const env = {
     PATH: process.env.PATH ?? '',
     HOME: home,
     TMPDIR: tmpdir(),
-    VELA_DIR: join(home, '.vela'),
+    VELA_DIR: agentDir,
     VELA_MODEL: 'mock',
     VELA_OFFLINE: '1',
   }
-  try {
-    const output =
-      await $`${runtime} ./node_modules/.bin/vela -p hello < /dev/null`
-        .cwd(app)
-        .env(env)
-        .text()
-    if (!output.trim()) throw new Error('CLI printed no answer')
-    const actual = (
-      await $`${runtime} ./node_modules/.bin/vela --version`
-        .cwd(app)
-        .env(env)
-        .text()
-    ).trim()
-    if (actual !== version)
-      throw new Error(`CLI version ${actual}, expected ${version}`)
-    const file = join(app, 'node_modules/@glows777/vela/dist/cli/main.js')
-    if (!((await Bun.file(file).stat()).mode & 0o111))
-      throw new Error('CLI bin lost executable mode')
-    const retired = await $`${runtime} ./node_modules/.bin/vela serve`
+  const help = await $`${runtime} ./node_modules/.bin/vela --help`
+    .cwd(app)
+    .env(env)
+    .text()
+  if (!help.includes('vela lark') || help.includes('vela daemon start'))
+    throw new Error(`unexpected --help output:\n${help}`)
+  const larkHelp = await $`${runtime} ./node_modules/.bin/vela lark --help`
+    .cwd(app)
+    .env(env)
+    .text()
+  if (!larkHelp.includes('lark.pid'))
+    throw new Error(`unexpected vela lark --help output:\n${larkHelp}`)
+  const output = await $`${runtime} ./node_modules/.bin/vela -p hi < /dev/null`
+    .cwd(app)
+    .env(env)
+    .text()
+  if (!output.trim()) throw new Error('CLI printed no answer')
+  const sessions = await $`${runtime} ./node_modules/.bin/vela sessions list`
+    .cwd(app)
+    .env(env)
+    .text()
+  if (!sessions.trim() || sessions.includes('No sessions found'))
+    throw new Error(`expected saved session in vela sessions list: ${sessions}`)
+  // Single-process CLI must never create daemon files or spawn a daemon.
+  for (const forbidden of [
+    'daemon.pid',
+    'daemon.owner',
+    'daemon.lock',
+    'vela-ipc.sock',
+  ]) {
+    if (await Bun.file(join(agentDir, forbidden)).exists())
+      throw new Error(`unexpected legacy daemon artifact created: ${forbidden}`)
+  }
+  const actual = (
+    await $`${runtime} ./node_modules/.bin/vela --version`
       .cwd(app)
       .env(env)
-      .nothrow()
-      .quiet()
-    if (
-      retired.exitCode !== 2 ||
-      !retired.stderr.toString().includes('vela daemon')
-    )
-      throw new Error(
-        `retired serve check failed (${retired.exitCode}): ${retired.stderr.toString()}`,
-      )
-
-    const daemonDir = join(app, 'daemon-agent')
-    await mkdir(daemonDir, { recursive: true })
-    const scenario = join(app, 'daemon-faux.json')
-    await writeFile(
-      scenario,
-      JSON.stringify({ responses: [{ text: 'daemon received' }] }),
-    )
-    const daemonEnv = { ...env, VELA_MODEL: `faux:${scenario}` }
-    const proc = Bun.spawn(
-      [
-        runtime,
-        './node_modules/.bin/vela',
-        '--agent-dir',
-        daemonDir,
-        'daemon',
-        'run',
-      ],
-      {
-        cwd: app,
-        env: daemonEnv,
-        stdin: 'ignore',
-        stdout: 'pipe',
-        stderr: 'pipe',
-      },
-    )
-    let stderr = ''
-    const reading = (async () => {
-      for await (const chunk of proc.stderr)
-        stderr += new TextDecoder().decode(chunk)
-    })()
-    const stdout = new Response(proc.stdout).text()
-    try {
-      const deadline = Date.now() + 20000
-      while (true) {
-        if (Date.now() > deadline || proc.exitCode !== null)
-          throw new Error(`packed daemon failed to start: ${stderr}`)
-        const status =
-          await $`${runtime} ./node_modules/.bin/vela --agent-dir ${daemonDir} daemon status`
-            .cwd(app)
-            .env(daemonEnv)
-            .nothrow()
-            .quiet()
-        if (
-          status.exitCode === 0 &&
-          status.stdout.toString().includes('running')
-        )
-          break
-        await new Promise((done) => setTimeout(done, 50))
-      }
-      const reply = (
-        await $`${runtime} ./node_modules/.bin/vela --agent-dir ${daemonDir} -p ping < /dev/null`
-          .cwd(app)
-          .env(daemonEnv)
-          .text()
-      ).trim()
-      if (reply !== 'daemon received')
-        throw new Error(`packed daemon reply mismatch: ${reply}`)
-      proc.kill('SIGTERM')
-      const code = await proc.exited
-      await reading
-      if (code !== 0 || (await stdout) !== '')
-        throw new Error(`packed daemon lifecycle failed (${code}): ${stderr}`)
-      console.log('packaged daemon signal/disposal ok')
-    } finally {
-      if (proc.exitCode === null) proc.kill('SIGKILL')
-      await proc.exited
-      await reading
-      await stdout
-      await $`${runtime} ./node_modules/.bin/vela --agent-dir ${daemonDir} daemon stop`
-        .cwd(app)
-        .env(daemonEnv)
-        .nothrow()
-        .quiet()
-    }
-  } finally {
-    await $`${runtime} ./node_modules/.bin/vela daemon stop`
-      .cwd(app)
-      .env(env)
-      .nothrow()
-      .quiet()
-  }
-}
-
-async function nodeDaemonSmoke(app: string) {
-  const daemonDir = join(app, 'daemon-agent')
-  await mkdir(daemonDir, { recursive: true })
-  const daemonEnv = {
-    PATH: process.env.PATH ?? '',
-    HOME: join(app, 'home'),
-    TMPDIR: tmpdir(),
-    VELA_DIR: daemonDir,
-  }
-
-  const proc = Bun.spawn(
-    ['node', './node_modules/.bin/vela', 'daemon', 'run'],
-    {
-      cwd: app,
-      env: daemonEnv,
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'pipe',
-    },
+      .text()
+  ).trim()
+  if (actual !== version)
+    throw new Error(`CLI version ${actual}, expected ${version}`)
+  const file = join(app, 'node_modules/@glows777/vela/dist/cli/main.js')
+  if (!((await Bun.file(file).stat()).mode & 0o111))
+    throw new Error('CLI bin lost executable mode')
+  const retiredServe = await $`${runtime} ./node_modules/.bin/vela serve`
+    .cwd(app)
+    .env(env)
+    .nothrow()
+    .quiet()
+  if (
+    retiredServe.exitCode !== 2 ||
+    !retiredServe.stderr.toString().includes('vela lark')
   )
-  let stdout = ''
-  let stderr = ''
-  const readingStdout = (async () => {
-    for await (const chunk of proc.stdout)
-      stdout += new TextDecoder().decode(chunk)
-  })()
-  const readingStderr = (async () => {
-    for await (const chunk of proc.stderr)
-      stderr += new TextDecoder().decode(chunk)
-  })()
-  try {
-    const deadline = Date.now() + 20_000
-    let ready = false
-    while (Date.now() < deadline) {
-      if (proc.exitCode !== null)
-        throw new Error(
-          `packaged vela daemon exited before status check (${proc.exitCode}): ${stderr || stdout}`,
-        )
-      const status = await $`node ./node_modules/.bin/vela daemon status`
-        .cwd(app)
-        .env(daemonEnv)
-        .nothrow()
-        .quiet()
-      if (status.exitCode === 0 && /running/i.test(status.stdout.toString())) {
-        ready = true
-        break
-      }
-      await new Promise((done) => setTimeout(done, 50))
-    }
-    if (!ready)
-      throw new Error(
-        `packaged vela daemon did not become ready before timeout: ${stderr || stdout}`,
-      )
-
-    proc.kill('SIGTERM')
-    const code = await proc.exited
-    await Promise.all([readingStdout, readingStderr])
-    if (code !== 0)
-      throw new Error(
-        `packaged vela daemon SIGTERM exit failed (${code}): ${stderr || stdout}`,
-      )
-    console.log('packaged vela daemon lifecycle ok')
-  } finally {
-    if (proc.exitCode === null) proc.kill('SIGKILL')
-    await proc.exited
-    await Promise.all([readingStdout, readingStderr])
-  }
+    throw new Error(
+      `retired serve check failed (${retiredServe.exitCode}): ${retiredServe.stderr.toString()}`,
+    )
+  const retiredDaemon =
+    await $`${runtime} ./node_modules/.bin/vela daemon status`
+      .cwd(app)
+      .env(env)
+      .nothrow()
+      .quiet()
+  if (
+    retiredDaemon.exitCode !== 2 ||
+    !retiredDaemon.stderr.toString().includes('vela lark')
+  )
+    throw new Error(
+      `retired daemon check failed (${retiredDaemon.exitCode}): ${retiredDaemon.stderr.toString()}`,
+    )
+  console.log(`packaged single-process CLI ok (${runtime})`)
 }
 
 try {
   for (const pkg of packed)
     for (const runtime of ['node', 'bun']) {
-      const app = join(work, pkg.key + '-' + runtime)
+      const app = join(work, `${pkg.key}-${runtime}`)
       await mkdir(app, { recursive: true })
       await writeFile(
         join(app, '.npmrc'),
@@ -818,7 +667,7 @@ try {
       await writeFile(
         join(app, 'package.json'),
         JSON.stringify({
-          name: 'consumer-' + pkg.key + '-' + runtime,
+          name: `consumer-${pkg.key}-${runtime}`,
           private: true,
           type: 'module',
           dependencies: { [pkg.name]: pkg.version },
@@ -844,7 +693,6 @@ try {
         })
       if (component !== 'core') {
         await cli(app, runtime, pkg.version)
-        if (runtime === 'node') await nodeDaemonSmoke(app)
       }
       if (component === 'cli') continue
       await $`./node_modules/.bin/tsc -p .`.cwd(app)

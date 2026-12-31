@@ -3,9 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { registerCliRecovery } from './daemon/cli-recovery.ts'
-import { cliAdmission } from './daemon/cli-sessions.ts'
-import { registerRuntimeSettingsHooksResolver } from './daemon/settings-discovery.ts'
+import { cliAdmission, registerCliSessions } from './cli/cli-sessions.ts'
 import { openDatabase } from './db/index.ts'
 import { savedTrust, saveTrust } from './db/trust.ts'
 import { defaultAgentDir } from './driver/config/paths.ts'
@@ -20,13 +18,11 @@ import { ModelRegistry } from './providers/models/index.ts'
 import { assertSafePathSegment } from './runtime/driver.ts'
 import {
   hasChannelEnabledInDb,
-  isChannelEnabledInDb,
   SqliteOAuthRegistrationStore,
   setChannelEnabledInDb,
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import { MemoryRegistry } from './runtime/memory/index.ts'
-import { updateControls } from './runtime/update-admission.ts'
 import {
   assertEditableSession,
   branchBusy,
@@ -38,7 +34,6 @@ import {
 } from './runtime-sdk-config.ts'
 import { resolveRegisteredDriver } from './runtime-sdk-driver-controls.ts'
 import {
-  checkPendingLarkOutboxDeliveries,
   createLazyRuntimeMcpAdapter,
   createSpecialModelResolver,
   enrichLarkBindingsWithTimezone,
@@ -53,7 +48,6 @@ import type {
   CreateRuntimeOptions,
   LocalVelaRuntime,
   RuntimePromptInput,
-  VelaRuntime,
 } from './runtime-sdk-types.ts'
 import { defaultDocsPaths } from './shared/docs-paths.ts'
 import type { ExecutionLocation } from './shared/execution.ts'
@@ -62,21 +56,13 @@ import { silentLogger } from './shared/logger.ts'
 export type {
   CreateRuntimeOptions,
   LocalVelaRuntime,
-  RuntimeLarkDiscoveryGroup,
-  RuntimeLarkSetupInput,
-  RuntimeModelSetupInput,
   RuntimePromptInput,
   RuntimeRecoverySummary,
-  RuntimeSettingsLarkState,
-  RuntimeSettingsModel,
-  RuntimeSettingsProvider,
-  RuntimeSettingsState,
   VelaRuntime,
 } from './runtime-sdk-types.ts'
 
 /**
  * Creates an in-process `LocalVelaRuntime` backed by `<agentDir>/vela.db` (or `:memory:` when `ephemeral: true`).
- * Implements the same `VelaRuntime` contract that `connectRuntime()` exposes over `vela-ipc.sock`.
  */
 export function createRuntime(
   options: CreateRuntimeOptions = {},
@@ -345,36 +331,6 @@ export function createRuntime(
     })
     const { maybeRefreshConfig, withRefresh } = configController
 
-    const hasPendingOutboxDeliveries = (chatId?: string): boolean =>
-      checkPendingLarkOutboxDeliveries(db, chatId)
-
-    let settingsApiPromise: Promise<VelaRuntime['settings']> | undefined
-    const getSettingsApi = (): Promise<VelaRuntime['settings']> => {
-      settingsApiPromise ??= import('./daemon/settings-discovery.ts').then(
-        (svc) =>
-          svc.createRuntimeSettingsApi({
-            agentDir,
-            hostEnv,
-            runtime: runtimeHandle,
-            ephemeral: isEphemeral,
-            credentials,
-            hasCustomCredentials: options.credentials !== undefined,
-            extraProviders: options.providers,
-            blockLocalOnlyOAuth: options.allowLocalOnlyOAuth === false,
-            directModel: Boolean(options.defaultModel),
-            isLarkLoaded: options.isLarkLoaded,
-            isLarkEnabledInDb: () => isChannelEnabledInDb(db, 'lark'),
-            getLarkConfigError: options.getLarkConfigError,
-            pauseLark: options.onPauseLarkForDiscovery,
-            resumeLark: options.onResumeLarkFromDiscovery,
-            createDiscoveryTransport: options.onCreateLarkDiscoveryTransport,
-            verifyCredentials: options.onVerifyLarkCredentials,
-            hasPendingOutboxDeliveries,
-          }),
-      )
-      return settingsApiPromise
-    }
-
     const runtimeHandle: LocalVelaRuntime = {
       agentDir: engine.agentDir,
       ready: () => velaDriver.control.ready(),
@@ -586,19 +542,6 @@ export function createRuntime(
         chats: (channel) => engine.listChannelChats(channel),
         subscribe: (listener) => engine.subscribeChannelEvents(listener),
       },
-      settings: {
-        get: () => getSettingsApi().then((s) => s.get()),
-        saveModel: (input) => getSettingsApi().then((s) => s.saveModel(input)),
-        saveLark: (input) => getSettingsApi().then((s) => s.saveLark(input)),
-        discoverLarkGroup: (opts) =>
-          getSettingsApi().then((s) => s.discoverLarkGroup(opts)),
-        confirmLarkGroup: (chatId) =>
-          getSettingsApi().then((s) => s.confirmLarkGroup(chatId)),
-        cancelLarkSetup: () =>
-          settingsApiPromise
-            ? settingsApiPromise.then((s) => s.cancelLarkSetup())
-            : Promise.resolve(),
-      },
       blobs: {
         get: async (id) => engine.blobs.get(id),
         list: async (sessionId, direction) =>
@@ -625,9 +568,6 @@ export function createRuntime(
       },
       dispose() {
         disposing ??= (async () => {
-          await settingsApiPromise
-            ?.then((s) => s.cancelLarkSetup())
-            .catch(() => {})
           try {
             await configController.waitForReload()
             await engine.dispose()
@@ -640,15 +580,7 @@ export function createRuntime(
         return disposing
       },
     }
-    updateControls.set(runtimeHandle, engine)
-    registerCliRecovery(runtimeHandle, db)
-    registerRuntimeSettingsHooksResolver(runtimeHandle, () =>
-      getSettingsApi().then((s) =>
-        import('./daemon/settings-discovery.ts').then(
-          (m) => m.getSettingsOwnerHooks(s)!,
-        ),
-      ),
-    )
+    registerCliSessions(runtimeHandle, db)
     return runtimeHandle
   } catch (error) {
     if (ownsDb && db.open) db.close()

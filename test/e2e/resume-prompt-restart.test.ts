@@ -10,7 +10,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { stopDaemon } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
 const roots: string[] = []
@@ -21,12 +20,8 @@ const fixture = new URL(
   import.meta.url,
 ).pathname
 const followup = 'What happened? Do not repeat the commands.'
-afterEach(async () => {
+afterEach(() => {
   for (const cwd of roots.splice(0)) {
-    await stopDaemon({
-      agentDir: join(cwd, 'agent'),
-      hostEnv: process.env,
-    })
     rmSync(cwd, { recursive: true, force: true })
   }
 })
@@ -120,7 +115,9 @@ for (const mode of ['text', 'json']) {
     mkdirSync(join(cwd, 'home'))
     writeFileSync(
       join(cwd, 'scenario.json'),
-      JSON.stringify({ responses: [{ text: 'RECOVERED' }] }),
+      JSON.stringify({
+        responses: [{ text: 'Interrupted run settled' }, { text: 'RECOVERED' }],
+      }),
     )
     const child = Bun.spawn(
       [

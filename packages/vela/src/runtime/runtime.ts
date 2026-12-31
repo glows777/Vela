@@ -92,13 +92,10 @@ export class VelaRuntimeEngine {
   private readonly channels = new Map<string, ChannelAdapter>()
   private readonly channelStatuses: ChannelStatusTracker
   private readonly activeWorkers = new Map<string, ActiveWorker>()
-  readonly admission = new TurnAdmission(
-    (id) => {
-      if (!this.disposed && this.db.open && this.canWakeSessionNow(id))
-        this.scheduleSession(id)
-    },
-    () => this.syncWakeTimer(),
-  )
+  readonly admission = new TurnAdmission((id) => {
+    if (!this.disposed && this.db.open && this.canWakeSessionNow(id))
+      this.scheduleSession(id)
+  })
   private readonly inFlightDeliveries = new Set<string>()
   private readonly activeOwners = new Set<string>()
   private transientBlobDir?: string
@@ -515,7 +512,7 @@ export class VelaRuntimeEngine {
       clearTimeout(this.nextWakeTimer)
       this.nextWakeTimer = undefined
     }
-    if (this.disposed || !this.db.open || this.admission.updating) return
+    if (this.disposed || !this.db.open) return
     const registeredChannels = [...this.channels.keys()].filter(
       (name) =>
         this.readyChannel(name) !== undefined &&
@@ -551,15 +548,6 @@ export class VelaRuntimeEngine {
       for (const driver of this.drivers.values())
         if (driver.waitForBackground) await driver.waitForBackground()
     } while (workers.size)
-  }
-
-  updateBusy() {
-    if (this.disposed) throw Error('Runtime is closing')
-    if (this.activeWorkers.size || this.activeOwners.size)
-      return 'active or starting turn'
-    if (this.inFlightDeliveries.size || this.outbox.busy)
-      return 'channel delivery'
-    if (this.admission.busy) return 'session change in progress'
   }
 
   private transientBlobsRoot(): string {

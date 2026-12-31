@@ -29,6 +29,7 @@ import { keyLabel, VelaEditor } from './tui/editor.ts'
 import {
   type InteractiveEventHost,
   renderSessionBranchHistory,
+  subscribeInteractiveRuntimeEvents,
 } from './tui/event-bridge.ts'
 import { Footer } from './tui/footer.ts'
 import { DraftImages } from './tui/images.ts'
@@ -48,10 +49,6 @@ import {
 import { readHideThinkingBlock } from './tui/preferences.ts'
 import { TerminalProgramStatus } from './tui/program-status.ts'
 import {
-  connectInteractiveView,
-  handleConnectionInput,
-} from './tui/reconnect.ts'
-import {
   type InteractiveSessionTarget,
   pickSavedSessionInTui,
   prepareInteractiveSession,
@@ -63,7 +60,6 @@ import { registerInteractiveSignalHandlers } from './tui/terminal-signals.ts'
 import { editorTheme, theme } from './tui/theme.ts'
 import type { InteractiveOptions, LogLevel } from './tui/types.ts'
 import { interactiveUpdate } from './tui/update.ts'
-import type { TuiConnection } from './tui-connection.ts'
 
 export type { InteractiveOptions } from './tui/types.ts'
 
@@ -99,10 +95,8 @@ export class InteractiveMode {
   setupSummary?: string
   readonly tui: TuiAltScreen
   private readonly programStatus: TerminalProgramStatus
-  private readonly connection: TuiConnection
-  private get runtime() {
-    return this.connection.runtime
-  }
+  private runtimeSubscription?: { reset: () => void; stop: () => void }
+  private readonly runtime: InteractiveOptions['runtime']
   private readonly options: InteractiveOptions
   private fdPath?: string
   private refreshCompletion?: () => void
@@ -148,32 +142,11 @@ export class InteractiveMode {
       this.editorArea,
       this.footer,
     )
+    this.runtime = options.runtime
     this.programStatus = new TerminalProgramStatus(this.tui, options.runtime)
     this.editor = new VelaEditor(this.tui, editorTheme, { paddingX: 1 })
     this.dispatch = createCliDispatcher(options.runtime)
     this.statusLine = new StatusLine(this.tui, this.status)
-    this.connection = connectInteractiveView({
-      runtime: options.runtime,
-      open: options.reconnect,
-      host: this.eventHost(),
-      editor: this.editor,
-      programStatus: this.programStatus,
-      writeTerminal: (data) => this.tui.terminal.write(data),
-      bashListeners: this.bashOutputListeners,
-      session: () => this.session,
-      resetDialogs: () => {
-        this.waitingRunId = undefined
-        this.sessionDialogAbort.abort()
-        this.sessionDialogAbort = new AbortController()
-      },
-      setWaitingRun: (id) => {
-        this.waitingRunId = id
-      },
-      refreshView: () => {
-        this.updatePending()
-        this.updateBorder()
-      },
-    })
     for (const child of [
       this.banner,
       this.log.container,
@@ -253,11 +226,15 @@ export class InteractiveMode {
     this.programStatus.start()
     options.attachLogger?.((level, message) => this.addNotice(message, level))
 
-    this.connection.subscribe()
-    const unsubscribe = options.registerDisconnectHandler?.(
-      this.connection.disconnected,
-    )
-    if (unsubscribe) this.cleanups.push(unsubscribe)
+    this.runtimeSubscription = subscribeInteractiveRuntimeEvents({
+      runtime,
+      host: this.eventHost(),
+      programStatus: this.programStatus,
+      writeTerminal: (data) => this.tui.terminal.write(data),
+      bashListeners: this.bashOutputListeners,
+      activeSessionId: () => this.session?.id,
+    })
+    this.cleanups.push(() => this.runtimeSubscription?.stop())
 
     const initial = await resolveInitialSession(options, () =>
       this.pickSession(),
@@ -343,7 +320,6 @@ export class InteractiveMode {
 
   private async openSession(target: InteractiveSessionTarget) {
     const startup = target.startup ?? false
-    const displaySession = await this.connection.prepareSession(target.id)
     const { session, inspection, resumed, resumeFailure, setupNext } =
       await prepareInteractiveSession(
         this.runtime,
@@ -357,8 +333,7 @@ export class InteractiveMode {
     this.sessionDialogAbort.abort()
     this.sessionDialogAbort = new AbortController()
     this.session = session
-    displaySession()
-    session.trackSubmissions = !!this.options.reconnect
+    this.runtimeSubscription?.reset()
     this.programStatus.showSession(session.id)
     this.resetChat()
     if (resumeFailure) {
@@ -530,7 +505,6 @@ export class InteractiveMode {
         get runtime() {
           return mode.runtime
         },
-        submissionPaused: () => this.connection.offline,
         editor: this.editor,
         draft: this.draft,
         log: this.log,
@@ -585,7 +559,6 @@ export class InteractiveMode {
   }
 
   async submit(raw: string, images?: ImageContent[]): Promise<void> {
-    if (handleConnectionInput(this.connection, this.editor, raw)) return
     await submitInteractiveInput(
       {
         runtime: this.runtime,
@@ -775,7 +748,7 @@ export class InteractiveMode {
   async shutdown(options: { fromSignal?: boolean } = {}): Promise<void> {
     if (this.shuttingDown) return
     this.shuttingDown = true
-    this.connection.stop()
+    this.runtimeSubscription?.stop()
     this.setupAbort.abort()
     this.sessionDialogAbort.abort()
     this.statusLine.stop()

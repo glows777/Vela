@@ -1,11 +1,11 @@
 # Vela documentation
 
-Vela is a self-hosted AI coworker and multi-agent workbench. Use **Vela Desktop** as a single-core workbench combining file-backed **Projects** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or run the headless `pi`-style terminal **CLI**, TypeScript **SDK**, and SQLite WAL **`vela daemon`** for **Lark** group chats and custom channels.
+Vela is a self-hosted AI coworker and multi-agent workbench. Use **Vela Desktop** as a single-core workbench combining file-backed **Projects** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or use the single-process `pi`-style terminal **CLI**, TypeScript **SDK**, and standalone **`vela lark`** host for **Lark** group chats and custom channels.
 
 ## Run Vela in group chats
 
 - [Channels](channels.md): enabling chats, topics, schedules, costs and permissions.
-- [Deploy](deploy.md): run `vela daemon run` under a dedicated user.
+- [Deploy](deploy.md): run `vela lark` under a dedicated user.
 - [Security](security.md): what a chat member can make Vela do, and how to limit it.
 
 ## Use Vela in your terminal
@@ -34,7 +34,7 @@ Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interac
 ## Automate or embed Vela
 
 - [JSON mode](json.md) streams the events of one run as JSON lines.
-- The [SDK](sdk.md) embeds Vela in your application (`createRuntime()`) or connects over the local daemon socket with `connectRuntime()`; [Packages](sdk.md#packages) describes the package exports.
+- The [SDK](sdk.md) embeds Vela in your application with `createRuntime()`; [Packages](sdk.md#packages) describes the package exports.
 
 ## Extend Vela
 
@@ -49,4 +49,4 @@ Runnable examples are in [examples/](../examples/).
 
 ## Work safely
 
-Vela's tools run on the host with your user's permissions and no local OS sandbox. Read [Security](security.md) before running Vela on untrusted repositories, connecting a channel or leaving it unattended. For a background service, [deploy `vela daemon`](deploy.md) under a dedicated user.
+Vela's tools run on the host with your user's permissions and no local OS sandbox. Read [Security](security.md) before running Vela on untrusted repositories, connecting a channel or leaving it unattended. For a background Lark host, [deploy `vela lark`](deploy.md) under a dedicated user.

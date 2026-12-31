@@ -7,7 +7,6 @@ import { resolveRuntimeApproval } from '../../../src/runtime/approvals.ts'
 import { PROCESS_OWNER_PREFIX } from '../../../src/runtime/driver.ts'
 import { enqueueInboxEvent } from '../../../src/runtime/inbox.ts'
 import { VelaRuntimeEngine } from '../../../src/runtime/index.ts'
-import { inspectWork } from '../../../src/runtime/update-admission.ts'
 import {
   claimNextTurnInDb,
   recoverRuntimeState,
@@ -272,7 +271,11 @@ test('recoverRuntimeState interrupts stale runs on archived standalone sessions 
     }>(
       `SELECT status, owner_token, finished_at FROM runs WHERE id = 'r-noprog'`,
     )
-    const work = inspectWork(db)
+    const work = db.get<{ runs: number; processing: number; inbox: number }>(
+      `SELECT (SELECT count(*) FROM runs WHERE status IN ('running', 'queued')) runs,
+              (SELECT count(*) FROM inbox_events WHERE status='processing') processing,
+              (SELECT count(*) FROM inbox_events WHERE status='pending') inbox`,
+    )!
 
     expect({
       recoveredRuns: rec.recoveredRuns,
@@ -389,7 +392,10 @@ test('recoverRuntimeState drops orphaned processing and pre-archive pending stee
       'SELECT status, wake, processed_at FROM inbox_events WHERE id = ?',
       steer.id,
     )
-    const work = inspectWork(db)
+    const work = db.get<{ processing: number; inbox: number }>(
+      `SELECT EXISTS(SELECT 1 FROM inbox_events WHERE status='processing') processing,
+              (SELECT count(*) FROM inbox_events WHERE status='pending') inbox`,
+    )!
     expect({
       inWake: rec.sessionsToWake.has(session.id),
       orphanStatus: orphanRow?.status,

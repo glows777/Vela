@@ -1,6 +1,6 @@
 /**
- * Public entry point of the Vela SDK (`createRuntime()`, `connectRuntime()`, daemon hosting,
- * Lark adapter, config/credential loading, and local execution environment).
+ * Public entry point of the Vela SDK (`createRuntime()`, Lark adapter,
+ * config/credential loading, and local execution environment).
  *
  * Extension authors import authoring helpers and hook types from `@glows777/vela/extension-api`.
  * Test helpers live in `@glows777/vela/testing`.
@@ -8,21 +8,6 @@
  * run `bun run api:update` after changing public exports.
  */
 
-export {
-  type ConnectRuntimeOptions,
-  connectRuntime,
-  DaemonAlreadyRunningError,
-  type DaemonCommandOverride,
-  type DaemonHello,
-  type DaemonLifecycleOptions,
-  type DaemonServerHandle,
-  type DaemonStatus,
-  getDaemonStatus,
-  type StartDaemonServerOptions,
-  startDaemon,
-  startDaemonServer,
-  stopDaemon,
-} from './daemon/index.ts'
 export {
   type ApiKeyCredential,
   type AuthEvent,
@@ -200,15 +185,8 @@ export {
   type CreateRuntimeOptions,
   createRuntime,
   type LocalVelaRuntime,
-  type RuntimeLarkDiscoveryGroup,
-  type RuntimeLarkSetupInput,
-  type RuntimeModelSetupInput,
   type RuntimePromptInput,
   type RuntimeRecoverySummary,
-  type RuntimeSettingsLarkState,
-  type RuntimeSettingsModel,
-  type RuntimeSettingsProvider,
-  type RuntimeSettingsState,
   type VelaRuntime,
 } from './runtime-sdk.ts'
 export type {

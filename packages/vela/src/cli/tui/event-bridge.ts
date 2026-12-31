@@ -11,8 +11,11 @@ import {
 } from '../../driver/index.ts'
 import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from '../../runtime/events.ts'
+import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import type { ChatLog } from './chat-log.ts'
 import { errorMessage, oneLine, sanitize } from './components.ts'
+import { VelaOsc7599Emitter } from './osc-7599.ts'
+import type { TerminalProgramStatus } from './program-status.ts'
 import type { StatusLine } from './status-line.ts'
 
 export interface InteractiveEventHost {
@@ -112,7 +115,7 @@ function renderEntry(log: ChatLog, entry: SessionEntry): void {
 }
 
 /** Handles one v0.9 `RuntimeEvent` for the active TUI session. */
-export function handleRuntimeEventForTui(
+function handleRuntimeEventForTui(
   host: InteractiveEventHost,
   event: RuntimeEvent,
   activeSessionId: string,
@@ -225,7 +228,7 @@ export function handleRuntimeEventForTui(
 }
 
 /** Handles one v0.9 `StreamDeltaEvent` for the active TUI session. */
-export function handleRuntimeDeltaForTui(
+function handleRuntimeDeltaForTui(
   host: InteractiveEventHost,
   delta: StreamDeltaEvent,
   activeSessionId: string,
@@ -250,4 +253,55 @@ export function handleRuntimeDeltaForTui(
     bashHandlers.get(delta.bashId)?.(delta.delta)
   }
   host.requestRender()
+}
+
+/**
+ * Subscribes a TUI view to `VelaRuntime` events and deltas, keeping OSC 7599 terminal
+ * boundaries strictly ordered ahead of OSC 7501 `done`/`idle` state transitions.
+ */
+export function subscribeInteractiveRuntimeEvents(options: {
+  runtime: VelaRuntime
+  host: InteractiveEventHost
+  programStatus: TerminalProgramStatus
+  writeTerminal?: (data: string) => void
+  bashListeners: Map<string, (chunk: string) => void>
+  activeSessionId: () => string | undefined
+}): { reset: () => void; stop: () => void } {
+  const osc7599 = options.writeTerminal
+    ? new VelaOsc7599Emitter(options.writeTerminal)
+    : undefined
+  const unsubEvents = options.runtime.events.subscribe((event) => {
+    const sessionId = options.activeSessionId()
+    if (!sessionId || event.sessionId !== sessionId) return
+    const isTerminalBoundary =
+      event.type === 'run_finished' || event.type === 'session_reset'
+    if (isTerminalBoundary) {
+      // Emit OSC 7599 `e` before OSC 7501 `done`/`idle` so observers decode final frames before closing.
+      osc7599?.handleEvent(event)
+      options.programStatus.handleEvent(event)
+    } else {
+      options.programStatus.handleEvent(event)
+      osc7599?.handleEvent(event)
+    }
+    handleRuntimeEventForTui(options.host, event, sessionId)
+  })
+  const unsubDeltas = options.runtime.events.subscribeDeltas((delta) => {
+    const sessionId = options.activeSessionId()
+    if (!sessionId || delta.sessionId !== sessionId) return
+    osc7599?.handleDelta(delta)
+    handleRuntimeDeltaForTui(
+      options.host,
+      delta,
+      sessionId,
+      options.bashListeners,
+    )
+  })
+  return {
+    reset: () => osc7599?.reset(),
+    stop: () => {
+      unsubEvents()
+      unsubDeltas()
+      osc7599?.reset()
+    },
+  }
 }

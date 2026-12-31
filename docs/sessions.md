@@ -94,7 +94,7 @@ One Vela can run many sessions at once. They share tool definitions, extensions,
 
 Background child completions and failures notify the project hub. A hub can call `skip_reply` to finish a notification turn silently. The child status and summary arrive in the notification message.
 
-The CLI opens one session at a time on the resident daemon; `connectRuntime()` and `createRuntime()` can drive as many sessions concurrently as you need. See [03-multi-session.ts](../examples/sdk/03-multi-session.ts).
+The CLI opens one session at a time in process against `<VELA_DIR>/vela.db`; `createRuntime()` can drive as many sessions concurrently as you need. See [03-multi-session.ts](../examples/sdk/03-multi-session.ts).
 
 ## Queueing: steer
 
@@ -104,7 +104,7 @@ A session runs one agent loop at a time. Input that arrives while it runs can be
 |---|---|---|---|
 | steer | After the current tool call finishes, skipping remaining queued calls in the step before the next model request | Enter | `runtime.steer(sessionId, text)` |
 
-By default one queued message is taken at a time (`steeringMode` can be set to `all`). If the loop ends early on an error, the remaining messages run in a new loop. After an abort the loop stops and the queue is kept (and stays paused across restarts until you submit a new run). An acknowledged `steer()` is persisted before it returns: if the daemon crashes before the active step consumes it, the steered input survives — startup recovery finishes the interrupted run first when it already had committed progress, or claims the requeued original input and steered input together when the crash happened before any progress committed — while unconfirmed image steers whose blobs did not finish writing are dropped.
+By default one queued message is taken at a time (`steeringMode` can be set to `all`). If the loop ends early on an error, the remaining messages run in a new loop. After an abort the loop stops and the queue is kept (and stays paused across restarts until you submit a new run). An acknowledged `steer()` is persisted before it returns: if the process crashes before the active step consumes it, the steered input survives — startup recovery finishes the interrupted run first when it already had committed progress, or claims the requeued original input and steered input together when the crash happened before any progress committed — while unconfirmed image steers whose blobs did not finish writing are dropped.
 
 In interactive mode the queue is shown above the editor. Alt+Up (macOS: Option+Up) moves queued messages back into the editor; Esc aborts the run and moves them back too.
 

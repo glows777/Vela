@@ -112,15 +112,15 @@ The wizard asks, in order:
 
 To add another group later, run `vela setup lark` again and mention the bot there.
 
-## 4. Run the daemon
+## 4. Run the Lark host
 
-Manage the resident background daemon:
+Start the standalone foreground Lark host:
 
 ```bash
-vela daemon start
+vela lark
 ```
 
-The CLI uses `vela daemon` (`start`, `status`, `stop`, or foreground `run`) to own `<VELA_DIR>/vela.db`, host built-in Lark adapters, and serve local clients on `<VELA_DIR>/vela-ipc.sock` (standalone `vela serve` was retired in v0.9). To run the daemon under a service manager, follow [Deploy `vela daemon`](deploy.md).
+`vela lark` owns the Lark long connection against `<VELA_DIR>/vela.db` with a single-instance `<VELA_DIR>/lark.pid` lock and automatic `config.json` hot reload (`vela daemon` was retired in v0.15.0; interactive `vela` CLI sessions run directly in a single process). To run `vela lark` under a service manager, follow [Deploy `vela lark`](deploy.md).
 
 ## 5. Use Vela in a terminal
 

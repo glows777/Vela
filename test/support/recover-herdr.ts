@@ -8,8 +8,18 @@ import {
 } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
 import { basename, dirname, join, resolve, sep } from 'node:path'
-import { assertSocketOwnership } from '../../packages/vela/src/daemon/paths.ts'
-import { isPidAlive } from '../../packages/vela/src/daemon/probe.ts'
+import { isPidAlive } from '../../packages/vela/src/shared/process.ts'
+
+function assertSocketOwnership(socketPath: string): void {
+  const info = lstatSync(socketPath, { throwIfNoEntry: false })
+  if (!info) return
+  if (!info.isSocket()) {
+    throw Error(`Refusing non-socket path at ${socketPath}`)
+  }
+  if (process.getuid && info.uid !== process.getuid()) {
+    throw Error(`Refusing unowned socket at ${socketPath}`)
+  }
+}
 
 export interface HerdrRunRecord {
   runId: string

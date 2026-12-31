@@ -8,17 +8,17 @@ vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>
      [--approve | --no-approve] [--model provider/id] [--thinking <level>]
      [--agent-dir <dir>] [-h | --help] [-v | --version] [-- prompt...]
 vela sessions <list | read | delete> [options]
-vela daemon [start | stop | status | run | transfer --confirm]
+vela lark [--agent-dir <dir>]
 vela update [--check]
 vela setup [lark]
 vela setup hooks [--yes] [--dry-run] [--remove]
 ```
 
-An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela serve`, `--mode rpc`, and `vela project`) also exit with code 2 with migration guidance. Use `--` to stop option parsing and treat every remaining argument as a prompt (for example, a prompt starting with `-`).
+An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela daemon`, `vela serve`, `--mode rpc`, and `vela project`) also exit with code 2 with migration guidance. Use `--` to stop option parsing and treat every remaining argument as a prompt (for example, a prompt starting with `-`).
 
 ## Run the CLI from Desktop
 
-Released Vela Desktop includes the full CLI on macOS and Linux. No separate Node, Bun or Vela installation is required. The CLI and Desktop share the same background service and history when they use the same `VELA_DIR` (default `~/.vela`). A launcher uses the app's bundled Core version, shown by `vela --version`. The Desktop version can differ.
+Released Vela Desktop includes the full CLI on macOS and Linux. No separate Node, Bun or Vela installation is required. The CLI and Desktop share the same history when they use the same `VELA_DIR` (default `~/.vela`). A launcher uses the app's bundled Core version, shown by `vela --version`. The Desktop version can differ.
 
 1. Move Vela.app to a permanent, writable Applications folder or extract the complete Linux archive to a writable folder you intend to keep. Reopen Vela there.
 2. Open **Settings → Integrations → Command line**. Check `command -v vela` in your terminal as well. Desktop can see a different PATH from your shell.
@@ -32,9 +32,9 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 
 | Option | Description |
 |---|---|
-| `sessions <list\|read\|delete> [options]` | List, read, or delete standalone local Vela sessions over the daemon IPC socket. See [Managing sessions from the CLI](#managing-sessions-from-the-cli). |
-| `daemon [start\|stop\|status\|run\|transfer --confirm]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela-ipc.sock`). Default subcommand is `status`. See [daemon](#daemon). |
-| `update [--check]` | Check the invoked installation or review an update. See [Updating Vela](#updating-vela). |
+| `sessions <list\|read\|delete> [options]` | List, read, or delete standalone local Vela sessions directly in `<VELA_DIR>/vela.db`. See [Managing sessions from the CLI](#managing-sessions-from-the-cli). |
+| `lark [--agent-dir <dir>]` | Run the standalone foreground Lark long-connection host (`<VELA_DIR>/lark.pid`). See [lark](#lark). |
+| `update [--check]` | Check the invoked installation or install an update. See [Updating Vela](#updating-vela). |
 | `prompt...` | Outside management commands, every argument that is not an option is a prompt. Several prompts are sent one after another. |
 | `@file` | Attach a file to the first prompt: images are detected by header; text is inlined as `<file name="…">…</file>`. A missing or unreadable file exits 1. |
 | `-p`, `--print` | Run the prompts, write the last assistant answer to stdout, then exit. |
@@ -74,9 +74,9 @@ An extension that fails to load is reported on stderr (or in the chat log) and s
 
 ## Updating Vela
 
-Run `vela update --check` to see which installation you invoked, its version, the latest stable release and any recorded service transition. It can run with the daemon stopped or unreachable. It does not start a daemon, open Desktop or install anything.
+Run `vela update --check` to see which installation you invoked, its version, and the latest stable release. It does not open Desktop or install anything.
 
-Run `vela update` or type `/update` in the terminal editor to review an update. A global npm or Bun installation asks for confirmation in an interactive terminal. The bundled CLI opens Desktop for confirmation there. If a standalone update is already waiting, run the command again to review or cancel it. You can close the terminal after the worker starts. Use `vela update --check` to follow its progress. A package can be current while a service restart is pending or failed. See [installation ownership and transition steps](upgrading.md#updating-an-existing-installation).
+Run `vela update` or type `/update` in the terminal editor to review an update. A global npm or Bun installation asks for confirmation in an interactive terminal and updates directly through its package manager. The bundled CLI opens Desktop for confirmation there. See [installation ownership and transition steps](upgrading.md#updating-an-existing-installation).
 
 Only the exact argument lists `update` and `update --check` select management mode. For a literal prompt use `vela -p update`, `vela --mode json update` or pipe the text to `vela`. Longer prompts such as `vela update docs` retain their normal meaning. Model replies, chat messages and script input do not dispatch the local editor command.
 
@@ -88,23 +88,21 @@ The interactive terminal checks for updates in the background and caches the tar
 
 ## Development and verification
 
-| Entry | Data and background service |
+| Entry | Data directory |
 | --- | --- |
 | Vela | Released Desktop, its CLI and independently installed CLIs share `~/.vela` or the selected custom directory. Running one from a checkout leaves that choice unchanged. |
 | Vela Dev | `bun run start`, checkout `dist`, Desktop development, preview and local packages use `~/.vela-dev/<checkout-id>`. The ID hashes the physical checkout path. Branch changes and symlink aliases keep it stable. Moving a checkout or creating another worktree gives it a new directory. A local app keeps the ID of the checkout that built it. |
-| Vela Test | Verification scripts create a fresh temporary root and HOME per run. The app, its CLI and service share that root across a restart. The driver removes its own fixtures on exit. |
+| Vela Test | Verification scripts create a fresh temporary root and HOME per run. The app and its CLI share that root across restarts. The driver removes its own fixtures on exit. |
 
-Use `bun run start daemon status` in each checkout and `vela daemon status` for the installed command. Compare the directory, service build, PID and socket. Desktop shows the directory and version diagnostics in **Settings → About & Data**. To restart Dev after its work finishes, use `bun run start daemon stop` and `bun run start daemon start` in the same checkout.
+Run `bun run build` to refresh checkout dist. Rebuild a local Desktop package with `bun run desktop:package`. Desktop shows the directory and version diagnostics in **Settings → About & Data**.
 
-Run `bun run build` to refresh checkout dist. Rebuild a local Desktop package with `bun run desktop:package`. On the next start a changed Dev build requests an idle restart. If work is active the new client reports the reason and leaves the old service running. Retry after the work finishes. Reopen older clients if they report a changed build. Matching clients reuse the same service in either launch order.
-
-Clear conflicting `VELA_DIR`, `--agent-dir`, `VELA_DAEMON_SOCKET` and Desktop preference or profile overrides before retrying. Keep configuration, `auth.json` and database files private to their directory. A `.vela-environment` marker records the environment of a custom or isolated service directory. If it conflicts, use the original entry or a fresh directory. Dev and Test disable release updates and real Lark connections. Test journeys can supply fake transports.
+Clear conflicting `VELA_DIR`, `--agent-dir`, and Desktop preference or profile overrides before retrying. Keep configuration, `auth.json` and database files private to their directory. A `.vela-environment` marker records the environment of a custom or isolated directory. If it conflicts, use the original entry or a fresh directory. Dev and Test disable release updates and real Lark connections. Test journeys can supply fake transports.
 
 ## Run modes
 
 Vela picks the mode at startup:
 
-1. `daemon` manages the single-writer local daemon (`start`, `stop`, `status`, or foreground `run`).
+1. `lark` runs the standalone foreground Lark long-connection host.
 2. `--mode json` selects JSON mode.
 3. `-p`, `--mode text`, or a stdin or stdout that is not a terminal selects print mode.
 4. Otherwise Vela opens the interactive terminal UI.
@@ -114,30 +112,16 @@ vela                                         # interactive
 vela -p "Summarize this repository"          # print the answer and exit
 git diff | vela -p "Review this change"      # piped stdin
 vela --mode json "List the TODOs" > events.jsonl
-vela daemon start                            # start the resident local daemon
-vela daemon status                           # inspect daemon PID & socket path
+vela lark                                    # run the standalone Lark group-chat host
 ```
 
-### daemon
+### lark
 
-Local CLI sessions connect over `<VELA_DIR>/vela-ipc.sock` to a resident single-writer daemon (`vela.db` is opened only in that process, auto-started on demand).
+Each `vela` CLI invocation runs directly in a single process against `<VELA_DIR>/vela.db` (SQLite WAL) with zero background daemon processes. To serve **Lark** group chats, run `vela lark` in the foreground (or under systemd; see [Deploy `vela lark`](deploy.md)).
 
-The CLI, Desktop and SDK reuse a compatible protocol v14 daemon across app versions, including at the previous default socket. `vela daemon start` reports the running instance. Check its version and actual socket with `vela daemon status`. A protocol mismatch or failed identity check leaves it running. Check `VELA_DIR` and any `VELA_DAEMON_SOCKET` override, then use a compatible client. See [upgrading a shared daemon](upgrading.md#upgrading-a-shared-daemon) before mixing releases or switching the service.
-
-If the connection drops, the interactive CLI keeps the current session and editor draft open and briefly retries the existing socket. Once the daemon returns, missed replies appear in the transcript and you can submit again. If the daemon stays offline, use `/reconnect` to start it from the same window. With a draft in the editor, add `/reconnect` on a separate last line and press Enter to keep the draft. If the protocol changed, reopen the saved session with `vela --session <id>` using a compatible CLI.
-
-If a submission loses its acknowledgement, the CLI checks whether the daemon received it. When a recovered draft included images, the notice prompts you to reopen the session with the original `@file` arguments to attach the image data again.
-
-- `vela daemon start`: ensures the daemon is running and prints its PID and socket path.
-- `vela daemon status`: shows the command source, owner, installed and running core versions, PID, and socket path. If the socket is unreachable and ownership records indicate a live service or cannot be verified, the command exits 1. Check `VELA_DIR` and use the same `VELA_DAEMON_SOCKET` as the service.
-- `vela daemon transfer --confirm`: switches to the installation running this command. This starts a stopped service to verify the new owner. For a running service, Vela waits for idle, checks that the previous process exited, then verifies the replacement before recording it.
-- `vela daemon stop`: stops the daemon cleanly and reaps any active background jobs.
-- `vela daemon run`: runs the daemon in the foreground (used by auto-launch and systemd units).
-- `vela serve` and `--mode rpc` were retired in v0.9 and exit with code 2 (`connectRuntime()` from `@glows777/vela` replaces `--mode rpc`).
-
-The first successful launch from a global npm or Bun installation or packaged Desktop selects the installation for that directory. Source checkouts, temporary runs, translocated apps and SDK consumers do not claim it. Vela stores the binding and last socket under `~/.local/state/vela/installations`, independently of the live process lock. A later cold start verifies the original installation and reuses its socket unless you specify another endpoint.
-
-If the installation moved or its files changed, inspect `vela daemon status`. Restore the original installation or run `vela daemon transfer --confirm` from the verified replacement with the same `VELA_DIR`. Vela publishes the replacement only after startup succeeds. For an externally managed service, use the original service manager instead. Keep the private registry and its key together when backing up this account.
+- `vela lark [--agent-dir <dir>]`: acquires a single-instance `<VELA_DIR>/lark.pid` lock (`0600`, automatically reclaiming stale dead PIDs), starts the Lark long-connection transport, watches `config.json` for hot reloads, and shuts down cleanly on `SIGINT` / `SIGTERM`.
+- Concurrent `vela` CLI commands and `vela lark` safely share `<VELA_DIR>/vela.db` over SQLite WAL: `vela` CLI ignores the `lark` channel (`ignoredChannels: ['lark']`), and PID-liveness ownership checks ensure neither process interrupts live runs or background jobs belonging to the other.
+- `vela daemon`, `vela serve`, `--mode rpc`, and `vela project` are retired and exit with code 2.
 
 ### Print mode
 
@@ -153,7 +137,7 @@ Print mode has no UI: confirmation dialogs from extensions answer "no" and recor
 
 ### JSON mode
 
-`--mode json` writes a `session` header line followed by one v0.9 `RuntimeEvent` or `StreamDeltaEvent` JSON line per event of the session. Stdout carries only protocol records; diagnostics go to stderr. See [JSON mode](json.md). For long-lived bidirectional automation, use `connectRuntime()` from `@glows777/vela`.
+`--mode json` writes a `session` header line followed by one v0.9 `RuntimeEvent` or `StreamDeltaEvent` JSON line per event of the session. Stdout carries only protocol records; diagnostics go to stderr. See [JSON mode](json.md). For programmatic in-process control, use `createRuntime()` from `@glows777/vela`.
 
 ## Sessions
 
@@ -186,7 +170,7 @@ A resumed session restores its history, name, thinking level and model (if the m
 
 ### Managing sessions from the CLI
 
-`vela sessions` connects to the resident local daemon (it never opens `vela.db` directly) and operates strictly on standalone local Vela sessions without channel bindings. Project, channel and external agent sessions are never listed, read or deleted. Pass `--json` for single-line machine-readable JSON on stdout (diagnostics go to stderr).
+`vela sessions` operates directly against `<VELA_DIR>/vela.db` in a single process and operates strictly on standalone local Vela sessions without channel bindings. Project, channel and external agent sessions are never listed, read or deleted. Pass `--json` for single-line machine-readable JSON on stdout (diagnostics go to stderr).
 
 - `vela sessions list [--cwd <dir>] [--limit <n>] [--json]`: list saved standalone sessions, optionally filtered by working directory (`--limit` defaults to `20`, range `1`–`50`).
 - `vela sessions read <sessionId> [--recent | --before <seq>] [--limit <n>] [--json]`: read active-branch messages and session metadata (`--recent` by default, `--limit` defaults to `80`, range `1`–`500`; `--recent` and `--before` are mutually exclusive). Exits `1` if the session does not exist or is ineligible. With `--json`, `session` includes optional `usage` (`{ tokens, contextWindow, percent }`) when finite usage with `tokens >= 0`, `contextWindow > 0`, and `percent >= 0` is available (omitted otherwise); on recent tail reads (when `--before` is omitted), the response also includes top-level `notices` (`Array<{ seq, level, message, createdAt }>`) containing up to the 50 most recent non-empty durable `notify` events in ascending `seq` order after the latest `session_reset` or navigation `branch_changed` boundary (omitted when empty or when `--before` is passed).
@@ -194,7 +178,7 @@ A resumed session restores its history, name, thinking level and model (if the m
 
 ## Interactive mode
 
-Interactive TUI connects to the local daemon (without channel adapters, which stay separate from the interactive chat log).
+Interactive TUI runs directly in-process against `<VELA_DIR>/vela.db` (ignoring the `lark` channel so it never contends with `vela lark`).
 
 AI SDK warnings (for example a provider compatibility notice) appear in the chat log as notices instead of on the terminal, once per session even when the provider repeats them. Print and JSON modes keep them on stderr.
 
@@ -206,7 +190,7 @@ The banner is the transcript's first block, so it scrolls up out of view as the 
 
 Text you send while the agent is running is a steering message: it is inserted after the current tool call. Slash commands run immediately even while the agent is running.
 
-`!command` runs a shell command yourself, like pi: the output streams into a green block, and the command and its output go to the model as part of your next message. `!!command` runs it without sending it to the model (the block is dim). Both are saved in the session and work while the agent runs (the result is recorded when the run ends, so it never lands between a tool call and its result). Esc cancels the command. These commands don't go through tool selection checks or hooks: they are yours. The editor border turns green while the input starts with `!`. `connectRuntime()` clients have the same via `runtime.sessions.execBash()`.
+`!command` runs a shell command yourself, like pi: the output streams into a green block, and the command and its output go to the model as part of your next message. `!!command` runs it without sending it to the model (the block is dim). Both are saved in the session and work while the agent runs (the result is recorded when the run ends, so it never lands between a tool call and its result). Esc cancels the command. These commands don't go through tool selection checks or hooks: they are yours. The editor border turns green while the input starts with `!`. `createRuntime()` callers have the same via `runtime.sessions.execBash()`.
 
 When a project has untrusted configuration, Vela asks once at startup whether to trust it. See [Project trust](settings.md#project-trust).
 
@@ -265,7 +249,7 @@ A turn's process folds into one line above its answer, like Claude Code: `Though
 
 If a turn ends with only thinking or tool output, its details open automatically, including when you resume the session. After an interruption, press Ctrl+O once to collapse the open details and again to expand all turns. The summary and `Interrupted` stay visible. If the request fails, the fold keeps its current setting and the error and recovery hint remain visible below it.
 
-Inside an open turn each tool call is a block showing the tool and its key argument and its full output, like pi. `bash` shows how long it took; `edit` shows the diff of its change. Ctrl+T hides or shows thinking inside open turns and saves `hideThinkingBlock` in the active profile's `cli-preferences.json`. The preference applies to live and replayed turns without reloading the daemon. Open the turn to see a failed tool call and its error output in the order it ran. Notices, permission prompts and your own `!` commands appear outside the fold. `!` commands show the last 20 lines and expand with Ctrl+O. A resumed session draws the same folds with diffs.
+Inside an open turn each tool call is a block showing the tool and its key argument and its full output, like pi. `bash` shows how long it took; `edit` shows the diff of its change. Ctrl+T hides or shows thinking inside open turns and saves `hideThinkingBlock` in the active profile's `cli-preferences.json`. The preference applies to live and replayed turns immediately. Open the turn to see a failed tool call and its error output in the order it ran. Notices, permission prompts and your own `!` commands appear outside the fold. `!` commands show the last 20 lines and expand with Ctrl+O. A resumed session draws the same folds with diffs.
 
 If the terminal goes away (the window is closed or the SSH connection drops), Vela exits: on SIGHUP it saves and closes the sessions first, and when reading or writing the terminal fails it exits at once with code 129.
 
@@ -299,8 +283,7 @@ In interactive mode, a line that starts with `/` is a command; any other text, i
 |---|---|
 | `/new` | Start a new session. |
 | `/resume` | Pick a saved session and switch to it. |
-| `/update` | Review an update for the installation running this terminal, including while disconnected. |
-| `/reconnect` | Reconnect this window to the daemon, starting it if needed. |
+| `/update` | Review or install an update for the installation running this terminal. |
 | `/name [name]` | Show or set the session name. |
 | `/model [provider/id]` | Open the searchable model picker. Enter switches the current session and Ctrl+S also saves the user default. With an argument, switch the current session directly. |
 | `/login [provider]` | Sign in to a provider (Sign in with ChatGPT, OpenRouter, or an API key) and store the credential in `~/.vela/auth.json`. See [Models](models.md#credentials-and-login). |
