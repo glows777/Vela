@@ -60,6 +60,19 @@ afterEach(() => {
   }
 })
 
+function createSilentOngoingClient(snap: ReturnType<typeof makeSnapshot>) {
+  return {
+    getSnapshot: () => snap,
+    readScreen: async () => ({
+      text: '',
+      complete: true,
+      how: 'screen' as const,
+      why: null,
+    }),
+    setOngoing: () => {},
+  }
+}
+
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
@@ -726,16 +739,7 @@ describe('HerdrSleepService auto-sleep guard for ongoing work and imminent snooz
     })
     const snap = makeSnapshot([velaTerm, bigTerm])
     const svc = new HerdrOngoingService({
-      client: {
-        getSnapshot: () => snap,
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        setOngoing: () => {},
-      },
+      client: createSilentOngoingClient(snap),
       velaAgentDir: agentDir,
       pollIntervalMs: 0,
       now: () => now,
@@ -862,16 +866,7 @@ describe('HerdrSleepService auto-sleep guard for ongoing work and imminent snooz
     })
     const snap = makeSnapshot([term])
     const svc = new HerdrOngoingService({
-      client: {
-        getSnapshot: () => snap,
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        setOngoing: () => {},
-      },
+      client: createSilentOngoingClient(snap),
       pollIntervalMs: 0,
       now: () => now,
       resolveActiveBinding: async () => ({
