@@ -4,6 +4,7 @@
  */
 
 import { basename } from 'node:path'
+import { stripTranscriptExtension } from '../herdr/transcript-store/addressing.ts'
 import type {
   CodexTotalSnapshot,
   NormalizedUsageEvent,
@@ -126,8 +127,7 @@ function eventTotalTokens(ev: NormalizedUsageEvent): number {
 }
 
 function deriveFileStem(filePath: string): string {
-  const base = basename(filePath)
-  return base.endsWith('.jsonl') ? base.slice(0, -6) : base
+  return stripTranscriptExtension(basename(filePath))
 }
 
 function deriveAgyConversationId(filePath: string): string {

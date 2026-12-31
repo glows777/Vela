@@ -6,7 +6,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { findAgyPresenceLock } from '../../agy-lock.ts'
-import { parseAgyTranscript, stripAgyUserEnvelope } from '../../parsers/agy.ts'
+import { parseAgyTranscript } from '../../parsers/agy.ts'
 import {
   allowedRootRelative,
   isValidSessionId,
@@ -19,15 +19,16 @@ import { sideChatFail } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   boundTranscriptPath,
+  builtinCommand as builtin,
   collectLiveAndArgvClaims,
   extractArgvFlagValue,
-  extractTitleFromJsonlHead,
   listEngineFileCandidates,
   makeFileBinding,
   resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { agyCapabilityDriver } from './driver.ts'
 import {
   buildAgyLaunchArgv,
   buildAgyResumeArgv,
@@ -35,8 +36,6 @@ import {
 } from './launch.ts'
 
 const AGY_LOG_SUFFIX = '.system_generated/logs/transcript.jsonl'
-const AGY_PATH_RE =
-  /\/brain\/([^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/
 const MAX_AGY_ANCESTOR_DEPTH = 32
 const AGY_PROJECT_ROOTS = ['.agents', '_agents', '.agent', '_agent'] as const
 
@@ -99,19 +98,6 @@ function collectAgyProjectAncestors(cwd: string, homeDir: string): string[] {
   return chain
 }
 
-function builtin(
-  name: string,
-  description: string,
-  opensTerminal = false,
-): HerdrSlashCommand {
-  return {
-    name,
-    description,
-    source: 'builtin',
-    ...(opensTerminal ? { opensTerminal: true } : {}),
-  }
-}
-
 const AGY_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('compact', 'Compact conversation context to free up space'),
   builtin('clear', 'Clear conversation history and start fresh'),
@@ -158,18 +144,11 @@ export function buildAgyFileBinding(
   }
 }
 
-function agyIdFromPath(filePath: string): string | null {
-  const id = AGY_PATH_RE.exec(filePath.replaceAll('\\', '/'))?.[1]
-  return id && isValidSessionId(id) ? id : null
-}
+const agyIdFromPath = (filePath: string): string | null =>
+  agyCapabilityDriver.transcript.idFromPath!(filePath)
 
-function extractAgyTitleFromHead(headText: string): string | undefined {
-  return extractTitleFromJsonlHead(headText, (rec) =>
-    rec.type === 'USER_INPUT' && typeof rec.content === 'string'
-      ? stripAgyUserEnvelope(rec.content)
-      : undefined,
-  )
-}
+const extractAgyTitleFromHead = (headText: string): string | undefined =>
+  agyCapabilityDriver.title.extractFromHead(headText)
 
 export const agyAdapter: HerdrEngineAdapter = {
   id: 'agy',

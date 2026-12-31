@@ -14,6 +14,7 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
+import { getEngineCapabilityDriver } from './adapters/engine-driver.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import {
   type HerdrLaunchClient,
@@ -37,13 +38,12 @@ import {
   recoverRemotePointText,
 } from './rewind-remote.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
+import { isZstdTranscriptPath } from './transcript-store/addressing.ts'
 import {
   type ResolvedActiveBinding,
   toBindingTerminal,
 } from './transcript-watch.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
-
-const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
 
 export type LocalVelaSessionForker = (input: {
   sessionId: string
@@ -70,11 +70,6 @@ export type HerdrBranchServiceDeps = {
 
 export type HerdrBranchServiceLike = {
   branchSession(input: HerdrBranchInput): Promise<HerdrBranchResult>
-}
-
-function isBranchableHerdrEngine(engine: string | null | undefined): boolean {
-  const normalized = normalizeHerdrEngine(engine)
-  return Boolean(normalized && BRANCHABLE_ENGINES.has(normalized))
 }
 
 function branchFail(
@@ -127,11 +122,13 @@ export async function branchHerdrSession(
         ? detected
         : normalizeHerdrEngine(terminal.engine)
 
+  const driver = getEngineCapabilityDriver(resolvedEngine)
+
   if (
     terminal.machine !== null &&
-    (resolvedEngine === 'vela' ||
-      binding?.kind === 'vela-rpc' ||
-      binding?.engine === 'vela')
+    (binding?.kind === 'vela-rpc' ||
+      (driver?.rewind.supportsBranchLocal &&
+        !driver.rewind.supportsBranchRemote))
   ) {
     return branchFail(
       'remote_unsupported',
@@ -139,7 +136,7 @@ export async function branchHerdrSession(
     )
   }
 
-  if (!resolvedEngine || !isBranchableHerdrEngine(resolvedEngine)) {
+  if (!resolvedEngine || !driver?.rewind.supportsBranchLocal) {
     return branchFail(
       'unsupported_agent',
       t('main.herdr.branch.unsupportedAgent', {
@@ -195,10 +192,13 @@ export async function branchHerdrSession(
       })
       discovered = discoverVelaRewindPoints(page.messages)
     } else {
-      if (binding.engine === 'agy') {
+      const bindingDriver = getEngineCapabilityDriver(binding.engine)
+      if (!bindingDriver || bindingDriver.rewind.fileForkKind === 'none') {
         return branchFail(
           'unsupported_agent',
-          t('main.herdr.branch.unsupportedAgent', { agent: 'Antigravity' }),
+          t('main.herdr.branch.unsupportedAgent', {
+            agent: binding.engine === 'agy' ? 'Antigravity' : binding.engine,
+          }),
         )
       }
       discovered = await discoverTranscriptPointsForSession({
@@ -254,7 +254,7 @@ export async function branchHerdrSession(
       argv = adapter.buildResumeArgv({ sessionId: res.sessionId })
     } else if (target.fresh) {
       argv = adapter.buildLaunchArgv('')
-    } else if (binding.engine === 'pi') {
+    } else if (driver.rewind.fileForkKind === 'tree-entry') {
       forkedFile = await forkTranscriptForSession({
         machine: terminal.machine,
         machineExec,
@@ -266,15 +266,12 @@ export async function branchHerdrSession(
         now,
       })
       forkedSessionId = forkedFile.sessionId
-      argv = adapter.buildResumeArgv({
-        sessionId: forkedFile.sessionId,
-        path: forkedFile.file,
-      })
+      argv = adapter.buildResumeArgv(driver.rewind.buildResumeRef(forkedFile))
     } else {
       const cutByteOffset =
         target.cutBefore && target.cutBefore.byteOffset >= 0
           ? target.cutBefore.byteOffset
-          : terminal.machine !== null
+          : terminal.machine !== null || isZstdTranscriptPath(binding.path)
             ? discovered.fileSizeBytes
             : statTranscriptSize(binding.path)
       forkedFile = await forkTranscriptForSession({
@@ -287,7 +284,7 @@ export async function branchHerdrSession(
         now,
       })
       forkedSessionId = forkedFile.sessionId
-      argv = adapter.buildResumeArgv({ sessionId: forkedFile.sessionId })
+      argv = adapter.buildResumeArgv(driver.rewind.buildResumeRef(forkedFile))
     }
   } catch (error) {
     await cleanupForkedSessionFile({
@@ -310,13 +307,9 @@ export async function branchHerdrSession(
     DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
   const injectHostContext =
     settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
-  const labels: Record<string, string> = {}
-  if (forkedSessionId) {
-    labels['vela.session'] = `${resolvedEngine}:id:${forkedSessionId}`
-    if (resolvedEngine === 'pi' && forkedFile?.file) {
-      labels['pi.session_file'] = forkedFile.file
-    }
-  }
+  const labels: Record<string, string> = forkedSessionId
+    ? driver.transcript.buildSessionLabels(forkedSessionId, forkedFile?.file)
+    : {}
 
   const runInput = {
     argv,

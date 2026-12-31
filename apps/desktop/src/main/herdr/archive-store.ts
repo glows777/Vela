@@ -27,6 +27,12 @@ import {
   displayTitleOf,
   pathBasename,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
+import {
+  getEngineCapabilityDriver,
+  type HerdrEngineId,
+  isHerdrEngineId,
+  requireEngineCapabilityDriver,
+} from './adapters/engine-driver.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import {
   assertUnderAllowedRoot,
@@ -42,7 +48,10 @@ import {
   normalizeIdentitySessionId,
   resolveTerminalSessionIdentity,
 } from './session-identity.ts'
-import { toBindingTerminal } from './transcript-watch.ts'
+import {
+  resolveLocalTranscriptWithZstdFallback,
+  toBindingTerminal,
+} from './transcript-store/io.ts'
 
 export const PAST_MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000
 export const PAST_PER_WORKSPACE_PER_ENGINE = 20
@@ -56,7 +65,7 @@ const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g
 const WHITESPACE_RE =
   /[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g
 
-export type PastEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
+export type PastEngineId = HerdrEngineId
 
 export type PastWorkspaceSeed = {
   cwd: string
@@ -83,13 +92,7 @@ export type ArchiveStoreData = {
 }
 
 export function isPastEngineId(value: string): value is PastEngineId {
-  return (
-    value === 'claude' ||
-    value === 'codex' ||
-    value === 'agy' ||
-    value === 'pi' ||
-    value === 'vela'
-  )
+  return isHerdrEngineId(value)
 }
 
 export function isDiscoverableSessionId(
@@ -404,15 +407,19 @@ export function writeArchiveStoreAtomic(
 export function makeSyntheticArchivedTerminal(
   chat: HerdrArchivedChat,
 ): HerdrTerminal {
+  const driver = getEngineCapabilityDriver(chat.engine)
+  const sessionLabels = chat.sessionId
+    ? driver
+      ? driver.transcript.buildSessionLabels(
+          chat.sessionId,
+          chat.transcriptPath,
+        )
+      : { 'vela.session': `${chat.engine}:id:${chat.sessionId}` }
+    : {}
   const labels: Record<string, string> = {
     [HERDR_TITLE_LABEL]: chat.title,
     ...(chat.spaceId ? { [HERDR_SPACE_LABEL]: chat.spaceId } : {}),
-    ...(chat.sessionId
-      ? { 'vela.session': `${chat.engine}:id:${chat.sessionId}` }
-      : {}),
-    ...(chat.engine === 'pi' && chat.transcriptPath
-      ? { 'pi.session_file': chat.transcriptPath }
-      : {}),
+    ...sessionLabels,
   }
   return {
     address: `archived:${chat.id}`,
@@ -469,6 +476,7 @@ export function resolveArchivedBinding(
     isValidSessionId(chat.sessionId)
   ) {
     const isLocal = chat.machine === null
+    const driver = requireEngineCapabilityDriver(chat.engine)
     try {
       let safePath = assertUnderAllowedRoot(
         chat.engine,
@@ -480,34 +488,21 @@ export function resolveArchivedBinding(
           ...(isLocal && codexHome ? { codexHome } : {}),
         },
       )
-      if (
-        chat.engine === 'codex' &&
-        isLocal &&
-        !existsSync(safePath) &&
-        safePath.endsWith('.jsonl')
-      ) {
-        try {
-          const zstPath = assertUnderAllowedRoot(
-            'codex',
-            `${safePath}.zst`,
-            homeDir,
-            {
-              verifyLocal: true,
-              ...(codexHome ? { codexHome } : {}),
-            },
-          )
-          if (existsSync(zstPath)) {
-            safePath = zstPath
-          }
-        } catch {
-          // Compressed fallback is absent or fails symlink/containment checks.
-        }
+      if (isLocal && driver.transcript.supportsZstdFallback) {
+        const resolved = resolveLocalTranscriptWithZstdFallback({
+          engine: chat.engine,
+          candidatePath: safePath,
+          homeDir,
+          supportsZstdFallback: true,
+          ...(codexHome ? { codexHome } : {}),
+        })
+        if (resolved) safePath = resolved
       }
       let fullPath: string | undefined
-      if (chat.engine === 'agy') {
+      if (driver.transcript.hasSiblingFullTranscript) {
         try {
           const siblingFull = assertUnderAllowedRoot(
-            'agy',
+            chat.engine,
             posix.join(posix.dirname(safePath), 'transcript_full.jsonl'),
             homeDir,
             {

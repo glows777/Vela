@@ -12,12 +12,7 @@ import {
 import { stripAnsi } from '../../ansi.ts'
 import { isExcludedCodexLeftSession } from '../../codex-left-session.ts'
 import { parseCodexTranscript } from '../../parsers/codex.ts'
-import {
-  asRecord,
-  extractTextContent,
-  isValidPid,
-  isValidSessionId,
-} from '../../parsers/normalize.ts'
+import { isValidPid, isValidSessionId } from '../../parsers/normalize.ts'
 import type { BindingTerminal } from '../../parsers/types.ts'
 import {
   extractOsc7577Claim,
@@ -39,9 +34,8 @@ import {
 } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
-  extractTitleFromJsonlHead,
+  builtinCommand as builtin,
   findUniqueEngineFile,
-  jsonlStem,
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
@@ -49,6 +43,7 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { codexCapabilityDriver } from './driver.ts'
 import {
   findCodexOpenSession,
   isStaleUncorroboratedCodexLaunch,
@@ -59,8 +54,6 @@ import {
   prepareCodexLaunch,
 } from './launch.ts'
 
-const CODEX_UUID_RE =
-  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i
 const EXACT_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const CODEX_SCREEN_RESUME_LINE_RE =
@@ -116,19 +109,6 @@ function extractCodexArgvResumeId(
   )
 }
 
-function builtin(
-  name: string,
-  description: string,
-  opensTerminal = false,
-): HerdrSlashCommand {
-  return {
-    name,
-    description,
-    source: 'builtin',
-    ...(opensTerminal ? { opensTerminal: true } : {}),
-  }
-}
-
 const CODEX_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('compact', 'Compact conversation context to free up space'),
   builtin('clear', 'Clear conversation history and start fresh'),
@@ -147,49 +127,11 @@ const CODEX_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('help', 'Show available Codex commands'),
 ]
 
-function codexIdFromPath(filePath: string): string | null {
-  const stem = jsonlStem(filePath)
-  if (!stem) return null
-  const uuid = CODEX_UUID_RE.exec(stem)?.[1]
-  if (uuid) return uuid
-  if (!stem.startsWith('rollout-')) return null
-  const tail = stem.slice(stem.lastIndexOf('-') + 1)
-  return isValidSessionId(tail) ? tail : null
-}
+const codexIdFromPath = (filePath: string): string | null =>
+  codexCapabilityDriver.transcript.idFromPath!(filePath)
 
-function codexUserText(value: unknown): string {
-  const plain = extractTextContent(value)
-  if (plain) return plain
-  if (!Array.isArray(value)) return ''
-  return value
-    .map((item) => {
-      const rec = asRecord(item)
-      return rec &&
-        typeof rec.text === 'string' &&
-        (rec.type === 'input_text' || rec.type === 'text')
-        ? rec.text
-        : ''
-    })
-    .filter((t) => t && !t.trimStart().startsWith('<environment_context>'))
-    .join(' ')
-}
-
-function extractCodexTitleFromHead(headText: string): string | undefined {
-  return extractTitleFromJsonlHead(headText, (rec) => {
-    const payload = asRecord(rec.payload)
-    if (rec.type === 'event_msg' && payload?.type === 'user_message') {
-      return codexUserText(payload.message)
-    }
-    if (
-      rec.type === 'response_item' &&
-      payload?.type === 'message' &&
-      payload.role === 'user'
-    ) {
-      return codexUserText(payload.content)
-    }
-    return undefined
-  })
-}
+const extractCodexTitleFromHead = (headText: string): string | undefined =>
+  codexCapabilityDriver.title.extractFromHead(headText)
 
 function extractPersistedCodexSessionId(
   raw: string | undefined,

@@ -6,6 +6,10 @@
 
 import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
+import {
+  getEngineCapabilityDriver,
+  requireEngineCapabilityDriver,
+} from './adapters/engine-driver.ts'
 import type { RemoteCheckpointExecFn } from './checkpoints-remote.ts'
 import { allowedRootRelative, isValidSessionId } from './parsers/normalize.ts'
 import type { TranscriptEngine } from './parsers/types.ts'
@@ -16,9 +20,6 @@ import {
   type DiscoveredTranscriptPoints,
   discoverFileRewindPoints,
   type ForkedSessionFile,
-  forkClaudeJsonl,
-  forkCodexJsonl,
-  forkPiJsonl,
   formatLocalDateSegments,
 } from './rewind-fork.ts'
 import { REMOTE_REWIND_PYTHON_SCRIPT } from './rewind-remote-script.ts'
@@ -371,27 +372,17 @@ export async function forkTranscriptForSession(input: {
       now: input.now,
     })
   }
-  if (input.engine === 'pi') {
-    return forkPiJsonl({
-      sourcePath: input.sourcePath,
-      targetEntryId: input.targetEntryId,
-      includeTarget: Boolean(input.includeTarget),
-      homeDir: input.homeDir,
-      now: input.now,
-    })
+  const driver = requireEngineCapabilityDriver(input.engine)
+  if (!driver.rewind.forkLocalFile) {
+    throw new Error(`Engine ${input.engine} does not support local file fork`)
   }
-  if (input.engine === 'codex') {
-    return forkCodexJsonl({
-      sourcePath: input.sourcePath,
-      cutByteOffset: input.cutByteOffset ?? 0,
-      homeDir: input.homeDir,
-      now: input.now,
-    })
-  }
-  return forkClaudeJsonl({
+  return driver.rewind.forkLocalFile({
     sourcePath: input.sourcePath,
-    cutByteOffset: input.cutByteOffset ?? 0,
     homeDir: input.homeDir,
+    cutByteOffset: input.cutByteOffset ?? 0,
+    targetEntryId: input.targetEntryId,
+    includeTarget: Boolean(input.includeTarget),
+    now: input.now,
   })
 }
 
@@ -407,18 +398,19 @@ export async function cleanupForkedSessionFile(input: {
     rmSync(input.forkedFile.file, { force: true })
     return
   }
+  const driver = getEngineCapabilityDriver(input.engine)
   if (
     !input.machineExec ||
-    (input.engine !== 'claude' &&
-      input.engine !== 'codex' &&
-      input.engine !== 'pi')
+    !driver ||
+    driver.rewind.fileForkKind === 'none' ||
+    (driver.id !== 'claude' && driver.id !== 'codex' && driver.id !== 'pi')
   ) {
     return
   }
   await cleanupRemoteForkedFile({
     machineExec: input.machineExec,
     machine: input.machine,
-    engine: input.engine,
+    engine: driver.id,
     filePath: input.forkedFile.file,
   }).catch(() => {})
 }
