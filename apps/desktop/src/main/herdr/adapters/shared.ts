@@ -299,14 +299,18 @@ export async function findUniqueEngineFile(
       : null
   }
   const glob = isCodexForkPrefix
-    ? `rollout-*${suffix}*.jsonl*`
+    ? `rollout-*${suffix}*.jsonl`
     : isCodex
-      ? `rollout-*${codexStemSuffix}.jsonl*`
+      ? `rollout-*${codexStemSuffix}.jsonl`
       : isClaude
         ? suffix
         : `*${suffix}`
-  const rawHits = await remoteFindFiles(on, rel, depth, glob, io)
-  const hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
+  let rawHits = await remoteFindFiles(on, rel, depth, glob, io)
+  let hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
+  if (isCodex && hits.length === 0) {
+    rawHits = await remoteFindFiles(on, rel, depth, `${glob}.zst`, io)
+    hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
+  }
   const chosen = selectPreferredUniquePath(engine, hits)
   return chosen ? validateTranscriptPath(engine, chosen, on, io) : null
 }
