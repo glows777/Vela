@@ -8,13 +8,14 @@ import { isValidVelaSessionId } from '../../parsers/normalize.ts'
 import type { IdentityClaim } from '../../session-identity.ts'
 import { runVelaFirstTurn, runVelaFollowUpTurn } from '../../side-chat-vela.ts'
 import { listRemoteVelaCandidates } from '../../vela-remote.ts'
-import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   builtinCommand as builtin,
+  commandScanSpec,
   extractArgvFlagValue,
   resolveAdapterClaimsBinding,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { velaCapabilityDriver } from './driver.ts'
 import {
   buildVelaLaunchArgv,
   buildVelaResumeArgv,
@@ -67,8 +68,17 @@ const VELA_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
 ]
 
 export const velaAdapter: HerdrEngineAdapter = {
-  id: 'vela',
-  capabilities: ADAPTER_CAPABILITIES.vela,
+  ...velaCapabilityDriver,
+  capabilities: {
+    liveStreamMode: 'osc-7599',
+    modelControlMode: 'slash',
+    supportsSideChat: true,
+    supportsBypassPermissions: false,
+    closesMention: false,
+    supportsModes: false,
+    supportsModelSwitch: true,
+    supportsEffortSwitch: true,
+  },
   builtinCommands: VELA_BUILTIN_COMMANDS,
   prefixDiscoveredSkills: true,
 
@@ -77,13 +87,7 @@ export const velaAdapter: HerdrEngineAdapter = {
   prepareLaunch: prepareVelaLaunch,
 
   buildCommandScanSpecs(homeDir: string) {
-    return [
-      {
-        baseDir: homeDir,
-        segments: ['.agents', 'skills'],
-        kind: 'skills',
-      },
-    ]
+    return [commandScanSpec(homeDir, ['.agents', 'skills'], 'skills')]
   },
 
   argvHint(argv: readonly string[]) {

@@ -29,14 +29,8 @@ import {
   UUID_RE,
 } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import { inspectTerminalScreen } from './screen-state/index.ts'
 import { hasBlockingShellPrompt } from './shell-rest.ts'
-import {
-  extractClaudeComposer,
-  extractCodexComposer,
-  extractGrokComposer,
-  extractPiComposer,
-  isScreenBlockedOrModal,
-} from './submit-screen.ts'
 
 export type DisconnectedParseContext = {
   /** Prior normalized agent engine observed or inferred from terminal metadata. */
@@ -320,11 +314,8 @@ export function isBareShellScreen(screen: string): boolean {
   const bottom = lastNonEmptyLine(clean)
   if (!looksLikeBarePromptLine(bottom)) return false
   if (hasBlockingShellPrompt(screen) !== null) return false
-  if (isScreenBlockedOrModal(screen)) return false
-  if (extractClaudeComposer(screen) !== null) return false
-  if (extractCodexComposer(screen) !== null) return false
-  if (extractGrokComposer(screen) !== null) return false
-  if (extractPiComposer(screen) !== null) return false
+  const { facts } = inspectTerminalScreen({ screen })
+  if (facts.blockedOrModal || facts.composer !== null) return false
 
   const rawLines = clean.split(/\r?\n/)
   for (let i = rawLines.length - 1, seen = 0; i >= 0 && seen < 8; i--) {

@@ -17,6 +17,10 @@ import {
   HerdrQueueService,
 } from '../src/main/herdr/queue-service.ts'
 import {
+  inspectTerminalScreen,
+  screenComposerHolds,
+} from '../src/main/herdr/screen-state/index.ts'
+import {
   BRACKETED_PASTE_END,
   BRACKETED_PASTE_START,
   clearDraftBytes,
@@ -28,17 +32,6 @@ import {
   NOT_SUBMITTED_MESSAGE,
   resolvePromptDeliveryMode,
 } from '../src/main/herdr/submit-guard.ts'
-import {
-  composerDraft,
-  composerHolds,
-  extractClaudeComposer,
-  extractCodexComposer,
-  extractGrokComposer,
-  extractPiComposer,
-  isPickerOpen,
-  isScreenBlockedOrModal,
-  waitsOnPerson,
-} from '../src/main/herdr/submit-screen.ts'
 import type {
   HerdrAttachHandle,
   HerdrSnapshot,
@@ -104,43 +97,77 @@ function grokScreen(body: string): string {
 describe('submit-guard: composer extractors, placeholders, and modal guards', () => {
   test('extracts composer boxes across Claude, Codex, pi, and Grok including wrapped lines', () => {
     expect(
-      extractClaudeComposer(claudeScreen('fix the build\n  and tests')),
+      inspectTerminalScreen({
+        screen: claudeScreen('fix the build\n  and tests'),
+        engine: 'claude',
+      }).facts.composer?.text ?? null,
     ).toBe('fix the build\nand tests')
-    expect(extractCodexComposer(codexScreen('check auth\n  regression'))).toBe(
-      'check auth\nregression',
-    )
-    expect(extractPiComposer(piScreen('explain parser\nline 2'))).toBe(
-      'explain parser\nline 2',
-    )
-    expect(extractGrokComposer(grokScreen('run benchmarks'))).toBe(
-      'run benchmarks',
-    )
+    expect(
+      inspectTerminalScreen({
+        screen: codexScreen('check auth\n  regression'),
+        engine: 'codex',
+      }).facts.composer?.text ?? null,
+    ).toBe('check auth\nregression')
+    expect(
+      inspectTerminalScreen({
+        screen: piScreen('explain parser\nline 2'),
+        engine: 'pi',
+      }).facts.composer?.text ?? null,
+    ).toBe('explain parser\nline 2')
+    expect(
+      inspectTerminalScreen({
+        screen: grokScreen('run benchmarks'),
+        engine: 'grok',
+      }).facts.composer?.text ?? null,
+    ).toBe('run benchmarks')
 
     // Codex `›` in scrollback followed by an assistant `•` response is NOT the active composer.
     const codexHistoryOnly = ['› old prompt', '', '• Working on it...'].join(
       '\n',
     )
-    expect(extractCodexComposer(codexHistoryOnly)).toBeNull()
+    expect(
+      inspectTerminalScreen({ screen: codexHistoryOnly, engine: 'codex' }).facts
+        .composer,
+    ).toBeNull()
   })
 
-  test('ignores dimmed ANSI and plain-text placeholders for both composerDraft and composerHolds', () => {
+  test('ignores dimmed ANSI and plain-text placeholders for both draft and screenComposerHolds', () => {
     const claudePlaceholder = claudeScreen('Try "refactor auth.ts"')
-    expect(composerDraft('claude', claudePlaceholder)).toBe('')
     expect(
-      composerHolds(claudePlaceholder, 'Try "refactor auth.ts"', 'claude'),
+      inspectTerminalScreen({ screen: claudePlaceholder, engine: 'claude' })
+        .facts.draft,
+    ).toBe('')
+    expect(
+      screenComposerHolds(
+        claudePlaceholder,
+        'Try "refactor auth.ts"',
+        'claude',
+      ),
     ).toBe(false)
 
     const claudeQueuedHint = claudeScreen('Press up to edit queued messages')
-    expect(composerDraft('claude', claudeQueuedHint)).toBe('')
+    expect(
+      inspectTerminalScreen({ screen: claudeQueuedHint, engine: 'claude' })
+        .facts.draft,
+    ).toBe('')
 
     const codexPlaceholder = codexScreen('Write tests for @filename')
-    expect(composerDraft('codex', codexPlaceholder)).toBe('')
     expect(
-      composerHolds(codexPlaceholder, 'Write tests for @filename', 'codex'),
+      inspectTerminalScreen({ screen: codexPlaceholder, engine: 'codex' }).facts
+        .draft,
+    ).toBe('')
+    expect(
+      screenComposerHolds(
+        codexPlaceholder,
+        'Write tests for @filename',
+        'codex',
+      ),
     ).toBe(false)
 
     const piEmptyGlyph = piScreen('❯')
-    expect(composerDraft('pi', piEmptyGlyph)).toBe('')
+    expect(
+      inspectTerminalScreen({ screen: piEmptyGlyph, engine: 'pi' }).facts.draft,
+    ).toBe('')
 
     // ANSI SGR faint / muted-gray placeholder text is treated as dimmed placeholder.
     const ansiDimClaude = [
@@ -148,20 +175,39 @@ describe('submit-guard: composer extractors, placeholders, and modal guards', ()
       '❯ \x1b[2mhello dimmed hint\x1b[0m',
       '────────────────────────────────────────',
     ].join('\n')
-    expect(composerDraft('claude', ansiDimClaude)).toBe('')
-    expect(composerHolds(ansiDimClaude, 'hello dimmed hint', 'claude')).toBe(
-      false,
-    )
+    expect(
+      inspectTerminalScreen({ screen: ansiDimClaude, engine: 'claude' }).facts
+        .draft,
+    ).toBe('')
+    expect(
+      screenComposerHolds(ansiDimClaude, 'hello dimmed hint', 'claude'),
+    ).toBe(false)
 
     // Non-dimmed real user draft is detected.
-    expect(composerDraft('claude', claudeScreen('partial typing'))).toBe(
-      'partial typing',
-    )
-    expect(composerDraft('codex', codexScreen('wip prompt'))).toBe('wip prompt')
     expect(
-      composerDraft('pi', piScreen('/mo', ['  /model   Switch model'])),
+      inspectTerminalScreen({
+        screen: claudeScreen('partial typing'),
+        engine: 'claude',
+      }).facts.draft,
+    ).toBe('partial typing')
+    expect(
+      inspectTerminalScreen({
+        screen: codexScreen('wip prompt'),
+        engine: 'codex',
+      }).facts.draft,
+    ).toBe('wip prompt')
+    expect(
+      inspectTerminalScreen({
+        screen: piScreen('/mo', ['  /model   Switch model']),
+        engine: 'pi',
+      }).facts.draft,
     ).toBe('/mo')
-    expect(composerDraft('agy', claudeScreen('ignored'))).toBe('')
+    expect(
+      inspectTerminalScreen({
+        screen: claudeScreen('ignored'),
+        engine: 'agy',
+      }).facts.draft,
+    ).toBe('')
   })
 
   test('detects approval dialogs, pickers, confirm prompts, and Agy subagent bars without false positives', () => {
@@ -171,9 +217,13 @@ describe('submit-guard: composer extractors, placeholders, and modal guards', ()
       '  2. No',
       'Esc to cancel',
     ].join('\n')
-    expect(waitsOnPerson(numberedApproval)).toBe(true)
-    expect(isScreenBlockedOrModal(numberedApproval)).toBe(true)
-    expect(composerDraft('claude', numberedApproval)).toBe('')
+    const approvalFacts = inspectTerminalScreen({
+      screen: numberedApproval,
+      engine: 'claude',
+    }).facts
+    expect(approvalFacts.waitsOnPerson).toBe(true)
+    expect(approvalFacts.blockedOrModal).toBe(true)
+    expect(approvalFacts.draft).toBe('')
 
     const piSelector = [
       'Select model',
@@ -183,9 +233,13 @@ describe('submit-guard: composer extractors, placeholders, and modal guards', ()
       '────────────────────────────────────────',
       '~/repo',
     ].join('\n')
-    expect(isPickerOpen(piSelector)).toBe(true)
-    expect(extractPiComposer(piSelector)).toBeNull()
-    expect(composerDraft('pi', piSelector)).toBe('')
+    const piSelectorFacts = inspectTerminalScreen({
+      screen: piSelector,
+      engine: 'pi',
+    }).facts
+    expect(piSelectorFacts.pickerOpen).toBe(true)
+    expect(piSelectorFacts.composer).toBeNull()
+    expect(piSelectorFacts.draft).toBe('')
 
     const agyBar = [
       ' ┃ self needs approval for Bash',
@@ -195,10 +249,14 @@ describe('submit-guard: composer extractors, placeholders, and modal guards', ()
       '────────────────────────────────────────',
       '>',
     ].join('\n')
-    expect(waitsOnPerson(agyBar)).toBe(true)
+    expect(inspectTerminalScreen({ screen: agyBar }).facts.waitsOnPerson).toBe(
+      true,
+    )
 
     const confirmScreen = 'Overwrite file? [Y/n]'
-    expect(waitsOnPerson(confirmScreen)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: confirmScreen }).facts.waitsOnPerson,
+    ).toBe(true)
 
     // Numbered prose list above an active composer is NOT blocked.
     const proseAboveBox = [
@@ -209,8 +267,12 @@ describe('submit-guard: composer extractors, placeholders, and modal guards', ()
       '❯ next task',
       '────────────────────────────────────────',
     ].join('\n')
-    expect(waitsOnPerson(proseAboveBox)).toBe(false)
-    expect(composerDraft('claude', proseAboveBox)).toBe('next task')
+    const proseFacts = inspectTerminalScreen({
+      screen: proseAboveBox,
+      engine: 'claude',
+    }).facts
+    expect(proseFacts.waitsOnPerson).toBe(false)
+    expect(proseFacts.draft).toBe('next task')
   })
 
   test('clearDraftBytes formats single-line, multi-line, capped 12-line, and pi slash escape sequences without Ctrl+C', () => {
@@ -226,52 +288,64 @@ describe('submit-guard: composer extractors, placeholders, and modal guards', ()
     expect(clearDraftBytes('anything', true)).not.toContain('\x03')
   })
 
-  test('composerHolds detects stuck text, wrapped CJK, scrolled tail, and [Image #N] / [Pasted Content] placeholders', () => {
+  test('screenComposerHolds detects stuck text, wrapped CJK, scrolled tail, and [Image #N] / [Pasted Content] placeholders', () => {
     expect(
-      composerHolds(
+      screenComposerHolds(
         claudeScreen('fix the authentication bug'),
         'fix the authentication bug',
         'claude',
       ),
     ).toBe(true)
     expect(
-      composerHolds(
+      screenComposerHolds(
         claudeScreen('请帮我\n排查这个问题'),
         '请帮我排查这个问题',
         'claude',
       ),
     ).toBe(true)
     expect(
-      composerHolds(
+      screenComposerHolds(
         claudeScreen('[Image #1]'),
         '/tmp/uploads/shot.png',
         'claude',
       ),
     ).toBe(true)
     expect(
-      composerHolds(
+      screenComposerHolds(
         claudeScreen('[Pasted text #1 +42 lines]'),
         'long prompt text',
         'claude',
       ),
     ).toBe(true)
     expect(
-      composerHolds(
+      screenComposerHolds(
         codexScreen('[Pasted Content 1288 chars]'),
         'very long prompt text',
         'codex',
       ),
     ).toBe(true)
     expect(
-      composerHolds(codexScreen('[Pasted Content]'), 'long prompt', 'codex'),
+      screenComposerHolds(
+        codexScreen('[Pasted Content]'),
+        'long prompt',
+        'codex',
+      ),
     ).toBe(true)
 
     const longPrompt = 'abcdefghijklmnopqrstuvwxyz0123456789-final-tail-segment'
     expect(
-      composerHolds(claudeScreen('final-tail-segment'), longPrompt, 'claude'),
+      screenComposerHolds(
+        claudeScreen('final-tail-segment'),
+        longPrompt,
+        'claude',
+      ),
     ).toBe(true)
     expect(
-      composerHolds(claudeScreen('unrelated other text'), 'fix bug', 'claude'),
+      screenComposerHolds(
+        claudeScreen('unrelated other text'),
+        'fix bug',
+        'claude',
+      ),
     ).toBe(false)
   })
 
@@ -632,10 +706,14 @@ describe('submit-guard: end-to-end FakeHerdrCore delivery wiring', () => {
       '  2. Opus',
       '↑/↓ to navigate · Esc to close',
     ].join('\n')
-    expect(waitsOnPerson(claudeModelPicker)).toBe(false)
-    expect(isPickerOpen(claudeModelPicker)).toBe(true)
-    expect(waitsOnPerson(piModelPicker)).toBe(false)
-    expect(isPickerOpen(piModelPicker)).toBe(true)
+    const claudePickerFacts = inspectTerminalScreen({
+      screen: claudeModelPicker,
+    }).facts
+    expect(claudePickerFacts.waitsOnPerson).toBe(false)
+    expect(claudePickerFacts.pickerOpen).toBe(true)
+    const piPickerFacts = inspectTerminalScreen({ screen: piModelPicker }).facts
+    expect(piPickerFacts.waitsOnPerson).toBe(false)
+    expect(piPickerFacts.pickerOpen).toBe(true)
     core.onRpc = (call) => {
       if (call.method === 'terminal.read') {
         const addr = String(call.params.terminal)

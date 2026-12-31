@@ -11,7 +11,6 @@ import type {
   HerdrModelVia,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import { getHerdrAdapterCapabilities } from './adapters/capabilities.ts'
 import {
   countClaudeSetEffortLines,
   countClaudeSetModelLines,
@@ -27,6 +26,7 @@ import {
   parseAdapterModelScreen,
 } from './adapters/fallback-model-dispatch.ts'
 import { detectPiModelSelector } from './adapters/pi/fallback-screen.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import {
   countVelaSetEffortLines,
   countVelaSetModelLines,
@@ -638,7 +638,8 @@ export async function executeModeChange(
   initialState: HerdrModelState,
 ): Promise<HerdrModelChangeResult> {
   if (
-    getHerdrAdapterCapabilities(via)?.modelControlMode !== 'tui-picker-fallback'
+    getHerdrEngineAdapter(via)?.capabilities.modelControlMode !==
+    'tui-picker-fallback'
   ) {
     return fail(
       'unsupported',

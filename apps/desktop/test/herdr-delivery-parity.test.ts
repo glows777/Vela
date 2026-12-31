@@ -11,21 +11,15 @@ import {
   toIndexedLines,
 } from '../src/main/herdr/parsers/index.ts'
 import {
+  inspectTerminalScreen,
+  screenComposerHolds,
+} from '../src/main/herdr/screen-state/index.ts'
+import {
   HerdrAgentStartupBlockedError,
   markTerminalAgentStarted,
   PI_DROPPED_MESSAGE,
 } from '../src/main/herdr/startup-readiness.ts'
 import { HerdrPromptNotSubmittedError } from '../src/main/herdr/submit-guard.ts'
-import {
-  composerHolds,
-  extractPiComposer,
-  isAgyInputBoxShows,
-  isClaudeSigningIn,
-  isCodexGoalPromptOpen,
-  isPickerOpen,
-  isScreenBlockedOrModal,
-  waitsOnPerson,
-} from '../src/main/herdr/submit-screen.ts'
 import { setMainLocale } from '../src/main/i18n.ts'
 import { normalizeUserTurnDisplay } from '../src/shared/display-projection/plain-preview.ts'
 import {
@@ -158,7 +152,7 @@ describe('Slice 2: G8 PlainPrompt shell-hijack protection & PlainMark transcript
     )
 
     const claudeStuck = '────\n❯ !766 第一行 第二行\n────\n  ? for shortcuts'
-    expect(composerHolds(claudeStuck, wire, 'claude')).toBe(true)
+    expect(screenComposerHolds(claudeStuck, wire, 'claude')).toBe(true)
 
     const checks = [
       parseTranscript(
@@ -254,13 +248,33 @@ describe('Slice 2: G5 Codex open-elsewhere, G6 goal popup, G7 pi 1.12, and G11-C
     const working =
       '  Resume paused goal?\n  › 1. Resume goal\n    2. Leave paused\n• Working (12s • esc to interrupt)\n› Ask Codex to do anything'
 
-    expect(isCodexGoalPromptOpen(GOAL_PROMPT_WIDE)).toBe(true)
-    expect(isCodexGoalPromptOpen(narrow)).toBe(true)
-    expect(isCodexGoalPromptOpen(overlapping)).toBe(true)
-    expect(isScreenBlockedOrModal(GOAL_PROMPT_WIDE)).toBe(true)
-    expect(isCodexGoalPromptOpen(GOAL_PROMPT_CLOSED)).toBe(false)
-    expect(isCodexGoalPromptOpen(quoted)).toBe(false)
-    expect(isCodexGoalPromptOpen(working)).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: GOAL_PROMPT_WIDE, engine: 'codex' }).facts
+        .codexGoalPromptOpen,
+    ).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: narrow, engine: 'codex' }).facts
+        .codexGoalPromptOpen,
+    ).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: overlapping, engine: 'codex' }).facts
+        .codexGoalPromptOpen,
+    ).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: GOAL_PROMPT_WIDE }).facts.blockedOrModal,
+    ).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: GOAL_PROMPT_CLOSED, engine: 'codex' })
+        .facts.codexGoalPromptOpen,
+    ).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: quoted, engine: 'codex' }).facts
+        .codexGoalPromptOpen,
+    ).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: working, engine: 'codex' }).facts
+        .codexGoalPromptOpen,
+    ).toBe(false)
   })
 
   test('isClaudeSigningIn guards all 3 Claude sign-in steps without false positives on conversation prose', () => {
@@ -272,9 +286,10 @@ describe('Slice 2: G5 Codex open-elsewhere, G6 goal popup, G7 pi 1.12, and G11-C
       ' Logged in as a@b.example\n Login successful. Press Enter to continue…\n\n'
 
     for (const s of [step1, step2, step3]) {
-      expect(isClaudeSigningIn(s)).toBe(true)
-      expect(waitsOnPerson(s)).toBe(true)
-      expect(isScreenBlockedOrModal(s)).toBe(true)
+      const f = inspectTerminalScreen({ screen: s, engine: 'claude' }).facts
+      expect(f.claudeSigningIn).toBe(true)
+      expect(f.waitsOnPerson).toBe(true)
+      expect(f.blockedOrModal).toBe(true)
     }
     const rule = '─'.repeat(50)
     for (const phrase of [
@@ -283,25 +298,35 @@ describe('Slice 2: G5 Codex open-elsewhere, G6 goal popup, G7 pi 1.12, and G11-C
       'Press Enter to continue…',
     ]) {
       const inConversation = `⏺ Docs:\n\n  ${phrase}\n\n${rule}\n❯ \n${rule}\n  ? for shortcuts\n`
-      expect(isClaudeSigningIn(inConversation)).toBe(false)
-      expect(waitsOnPerson(inConversation)).toBe(false)
+      const f = inspectTerminalScreen({
+        screen: inConversation,
+        engine: 'claude',
+      }).facts
+      expect(f.claudeSigningIn).toBe(false)
+      expect(f.waitsOnPerson).toBe(false)
     }
   })
 
   test('pi 1.12 spinner rule border, [paste #N] detection, and Agy esc-to-cancel idle/swarm box safety', () => {
     const piSpinnerBox =
       ' hi\n── ⠋ Retrying (1/3) in 2s... (escape to cancel) ──────\nfix the build\n────────────────────────\n~/w'
-    expect(extractPiComposer(piSpinnerBox)).toBe('fix the build')
     expect(
-      extractPiComposer(' ── ⠋ said in passing\n────────────────────────\n~/w'),
+      inspectTerminalScreen({ screen: piSpinnerBox, engine: 'pi' }).facts
+        .composer?.text ?? null,
+    ).toBe('fix the build')
+    expect(
+      inspectTerminalScreen({
+        screen: ' ── ⠋ said in passing\n────────────────────────\n~/w',
+        engine: 'pi',
+      }).facts.composer?.text ?? null,
     ).toBeNull()
 
     const piPaste1 =
       'hi\n────────────────────────\n[paste #1 +40 lines]\n────────────────────────\n~/w'
     const piPaste2 =
       'hi\n────────────────────────\n[paste #2 1234 chars]\n────────────────────────\n~/w'
-    expect(composerHolds(piPaste1, 'line\n'.repeat(40), 'pi')).toBe(true)
-    expect(composerHolds(piPaste2, 'line\n'.repeat(40), 'pi')).toBe(true)
+    expect(screenComposerHolds(piPaste1, 'line\n'.repeat(40), 'pi')).toBe(true)
+    expect(screenComposerHolds(piPaste2, 'line\n'.repeat(40), 'pi')).toBe(true)
 
     const agyFalseBlocked = [
       '1. First decision item',
@@ -315,10 +340,14 @@ describe('Slice 2: G5 Codex open-elsewhere, G6 goal popup, G7 pi 1.12, and G11-C
       '────────────────────────────────────────────────────────────',
       'esc to cancel                                     accept-edits · Gemini Neon · xhigh',
     ].join('\n')
-    expect(isAgyInputBoxShows(agyFalseBlocked)).toBe(true)
-    expect(isPickerOpen(agyFalseBlocked)).toBe(false)
-    expect(waitsOnPerson(agyFalseBlocked)).toBe(false)
-    expect(isScreenBlockedOrModal(agyFalseBlocked)).toBe(false)
+    const agyFalseFacts = inspectTerminalScreen({
+      screen: agyFalseBlocked,
+      engine: 'agy',
+    }).facts
+    expect(agyFalseFacts.agyInputBoxVisible).toBe(true)
+    expect(agyFalseFacts.pickerOpen).toBe(false)
+    expect(agyFalseFacts.waitsOnPerson).toBe(false)
+    expect(agyFalseFacts.blockedOrModal).toBe(false)
 
     const agyWrappedQuestion = [
       'Question 1/1: Which database would you like to use?',
@@ -331,9 +360,13 @@ describe('Slice 2: G5 Codex open-elsewhere, G6 goal popup, G7 pi 1.12, and G11-C
       '  ↑/↓ Navigate · enter Select · esc Skip',
       'esc to cancel                                     auto · Gemini 4 Neon · high',
     ].join('\n')
-    expect(isAgyInputBoxShows(agyWrappedQuestion)).toBe(false)
-    expect(waitsOnPerson(agyWrappedQuestion)).toBe(true)
-    expect(isScreenBlockedOrModal(agyWrappedQuestion)).toBe(true)
+    const agyWrappedFacts = inspectTerminalScreen({
+      screen: agyWrappedQuestion,
+      engine: 'agy',
+    }).facts
+    expect(agyWrappedFacts.agyInputBoxVisible).toBe(false)
+    expect(agyWrappedFacts.waitsOnPerson).toBe(true)
+    expect(agyWrappedFacts.blockedOrModal).toBe(true)
   })
 })
 

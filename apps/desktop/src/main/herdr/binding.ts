@@ -82,7 +82,7 @@ async function resolveRef(
   if (ref.path) {
     const abs = validateTranscriptPath(ref.engine, ref.path, on, io)
     const id = abs
-      ? (ref.sessionId ?? adapter?.idFromPath?.(abs) ?? null)
+      ? (ref.sessionId ?? adapter?.transcript.idFromPath?.(abs) ?? null)
       : null
     if (!abs || !id || !isValidSessionId(id)) return null
     return ref.engine === 'agy'

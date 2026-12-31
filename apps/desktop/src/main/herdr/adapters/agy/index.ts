@@ -16,11 +16,11 @@ import type { FileSessionBinding, TranscriptIO } from '../../parsers/types.ts'
 import { isStrictlyInside } from '../../safe-fs.ts'
 import { runAgyFirstTurn, runAgyFollowUpTurn } from '../../side-chat-agy.ts'
 import { sideChatFail } from '../../side-chat-io.ts'
-import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   boundTranscriptPath,
   builtinCommand as builtin,
   collectLiveAndArgvClaims,
+  commandScanSpec,
   extractArgvFlagValue,
   listEngineFileCandidates,
   makeFileBinding,
@@ -144,15 +144,19 @@ export function buildAgyFileBinding(
   }
 }
 
-const agyIdFromPath = (filePath: string): string | null =>
-  agyCapabilityDriver.transcript.idFromPath!(filePath)
-
-const extractAgyTitleFromHead = (headText: string): string | undefined =>
-  agyCapabilityDriver.title.extractFromHead(headText)
-
 export const agyAdapter: HerdrEngineAdapter = {
-  id: 'agy',
-  capabilities: ADAPTER_CAPABILITIES.agy,
+  ...agyCapabilityDriver,
+  capabilities: {
+    liveStreamMode: 'jsonl',
+    modelControlMode: 'tui-picker-fallback',
+    supportsSideChat: true,
+    supportsBypassPermissions: true,
+    bypassFlag: '--dangerously-skip-permissions',
+    closesMention: false,
+    supportsModes: true,
+    supportsModelSwitch: true,
+    supportsEffortSwitch: true,
+  },
   builtinCommands: AGY_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildAgyLaunchArgv,
@@ -163,51 +167,25 @@ export const agyAdapter: HerdrEngineAdapter = {
     const specs: ReturnType<HerdrEngineAdapter['buildCommandScanSpecs']> = []
     for (const dir of collectAgyProjectAncestors(cwd, homeDir)) {
       for (const root of AGY_PROJECT_ROOTS) {
-        specs.push({
-          baseDir: dir,
-          segments: [root, 'skills'],
-          kind: 'skills',
-        })
+        specs.push(commandScanSpec(dir, [root, 'skills'], 'skills'))
       }
       for (const root of AGY_PROJECT_ROOTS) {
-        specs.push({
-          baseDir: dir,
-          segments: [root, 'workflows'],
-          kind: 'markdown',
-        })
+        specs.push(commandScanSpec(dir, [root, 'workflows'], 'markdown'))
       }
     }
     specs.push(
-      {
-        baseDir: homeDir,
-        segments: ['.gemini', 'config', 'skills'],
-        kind: 'skills',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.gemini', 'config', 'global_workflows'],
-        kind: 'markdown',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.gemini', 'config', 'workflows'],
-        kind: 'markdown',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.gemini', 'skills'],
-        kind: 'skills',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.agents', 'skills'],
-        kind: 'skills',
-      },
+      commandScanSpec(homeDir, ['.gemini', 'config', 'skills'], 'skills'),
+      commandScanSpec(
+        homeDir,
+        ['.gemini', 'config', 'global_workflows'],
+        'markdown',
+      ),
+      commandScanSpec(homeDir, ['.gemini', 'config', 'workflows'], 'markdown'),
+      commandScanSpec(homeDir, ['.gemini', 'skills'], 'skills'),
+      commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
     )
     return specs
   },
-
-  idFromPath: agyIdFromPath,
 
   argvHint(argv: readonly string[]) {
     if (argv.length < 2) return null
@@ -285,7 +263,6 @@ export const agyAdapter: HerdrEngineAdapter = {
   },
 
   parseTranscript: parseAgyTranscript,
-  extractTitleFromHead: extractAgyTitleFromHead,
 
   async listCandidates(ctx) {
     return listEngineFileCandidates({
@@ -293,8 +270,7 @@ export const agyAdapter: HerdrEngineAdapter = {
       depth: 4,
       localFilter: (name) => name === 'transcript.jsonl',
       remoteGlob: 'transcript.jsonl',
-      idFromPath: agyIdFromPath,
-      extractTitleFromHead: extractAgyTitleFromHead,
+      driver: agyCapabilityDriver,
       on: ctx.on,
       io: ctx.io,
       limit: ctx.limit,

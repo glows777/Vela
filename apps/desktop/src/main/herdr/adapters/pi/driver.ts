@@ -98,7 +98,7 @@ function extractPiSkillName(attrs: string): string | undefined {
  * in linear O(N) time. Returns trailing user text as `prompt`, or `/skill:<name>`
  * as `skillFallback` when a turn consists solely of a skill wrapper.
  */
-export function cleanPiUserPromptTitle(text: string): {
+function cleanPiUserPromptTitle(text: string): {
   prompt?: string
   skillFallback?: string
 } {
@@ -137,7 +137,7 @@ export function cleanPiUserPromptTitle(text: string): {
   return {}
 }
 
-export function extractPiTitleFromHead(headText: string): string | undefined {
+function extractPiTitleFromHead(headText: string): string | undefined {
   let sessionName: string | undefined
   let firstPrompt: string | undefined
   let firstSkillFallback: string | undefined

@@ -28,12 +28,11 @@ import {
   pathBasename,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
 import {
-  getEngineCapabilityDriver,
+  getHerdrEngineAdapter,
   type HerdrEngineId,
   isHerdrEngineId,
-  requireEngineCapabilityDriver,
-} from './adapters/engine-driver.ts'
-import { getHerdrEngineAdapter } from './adapters/registry.ts'
+  requireHerdrEngineAdapter,
+} from './adapters/registry.ts'
 import {
   assertUnderAllowedRoot,
   detectTerminalEngine,
@@ -407,7 +406,7 @@ export function writeArchiveStoreAtomic(
 export function makeSyntheticArchivedTerminal(
   chat: HerdrArchivedChat,
 ): HerdrTerminal {
-  const driver = getEngineCapabilityDriver(chat.engine)
+  const driver = getHerdrEngineAdapter(chat.engine)
   const sessionLabels = chat.sessionId
     ? driver
       ? driver.transcript.buildSessionLabels(
@@ -476,7 +475,7 @@ export function resolveArchivedBinding(
     isValidSessionId(chat.sessionId)
   ) {
     const isLocal = chat.machine === null
-    const driver = requireEngineCapabilityDriver(chat.engine)
+    const driver = requireHerdrEngineAdapter(chat.engine)
     try {
       let safePath = assertUnderAllowedRoot(
         chat.engine,

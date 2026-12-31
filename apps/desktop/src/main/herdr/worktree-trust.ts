@@ -1,7 +1,7 @@
 /**
  * Five-engine managed directory trust inheritance & cleanup (`claude`, `codex`,
  * `agy`, `pi`, `vela`) across local and remote SSH hosts (Liam `1A`), backed
- * by the 5-engine capability driver registry (`adapters/engine-driver.ts`).
+ * by the unified five-engine adapter registry (`adapters/registry.ts`).
  *
  * Security invariants:
  * - Standalone managed worktrees ONLY inherit trust when their parent `repoRoot` is already trusted.
@@ -18,10 +18,6 @@ import { lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import {
-  listEngineCapabilityDrivers,
-  requireEngineCapabilityDriver,
-} from './adapters/engine-driver.ts'
-import {
   canonicalLocalPath,
   localPathCandidates,
   readRegularUtf8,
@@ -30,6 +26,10 @@ import {
   resolveTrustHome,
   untrustedResult,
 } from './adapters/engine-driver-helpers.ts'
+import {
+  listHerdrEngineAdapters,
+  requireHerdrEngineAdapter,
+} from './adapters/registry.ts'
 import {
   assertValidMachineName,
   execWorktreeCommand,
@@ -206,7 +206,7 @@ async function prepareLocalManagedDirectoryTrust(
       return untrustedResult('untrusted_pr_worktree')
     }
   }
-  return requireEngineCapabilityDriver(input.engine).trust.prepareLocal(ctx, {
+  return requireHerdrEngineAdapter(input.engine).trust.prepareLocal(ctx, {
     canonicalTarget,
     policy: input.policy,
   })
@@ -228,7 +228,7 @@ async function revokeLocalManagedWorktreeTrust(
     return
   }
   const cands = localPathCandidates(worktreePath)
-  for (const driver of listEngineCapabilityDrivers()) {
+  for (const driver of listHerdrEngineAdapters()) {
     if (driver.trust.revokesOnWorktreeRemove && driver.trust.revokeLocal) {
       await driver.trust.revokeLocal(ctx, cands)
     }
@@ -374,7 +374,7 @@ export async function applyManagedDirectoryTrustToArgv(input: {
     })
     .catch(() => null)
   if (res?.trusted && res.extraArgv.length > 0) {
-    return requireEngineCapabilityDriver(input.engine).trust.applyTrustArgv(
+    return requireHerdrEngineAdapter(input.engine).trust.applyTrustArgv(
       input.argv,
       res.extraArgv,
     )

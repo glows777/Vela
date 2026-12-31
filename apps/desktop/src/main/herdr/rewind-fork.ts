@@ -1,21 +1,21 @@
 /**
  * Pure session rewind-point discovery and session JSONL forking for Herdr engines
- * (`claude`, `codex`, `pi`, `vela`), backed by the 5-engine capability driver
- * registry (`adapters/engine-driver.ts`) and unified `.jsonl`/`.jsonl.zst`
+ * (`claude`, `codex`, `pi`, `vela`), backed by the unified five-engine adapter
+ * registry (`adapters/registry.ts`) and unified `.jsonl`/`.jsonl.zst`
  * transcript store (`transcript-store/`).
  */
 
 import { lstatSync } from 'node:fs'
 import type { Message } from '../../shared/bridge.ts'
 import {
-  type EngineDiscoveredPoint,
-  type EngineForkedSessionFile,
-  requireEngineCapabilityDriver,
-} from './adapters/engine-driver.ts'
-import {
   buildRewindPointsFromMessages,
   formatLocalDateSegments,
 } from './adapters/engine-driver-helpers.ts'
+import {
+  type EngineDiscoveredPoint,
+  type EngineForkedSessionFile,
+  requireHerdrEngineAdapter,
+} from './adapters/registry.ts'
 import { parseTranscript } from './parsers/index.ts'
 import { assertUnderAllowedRoot } from './parsers/normalize.ts'
 import type { TranscriptEngine } from './parsers/types.ts'
@@ -81,7 +81,7 @@ export function buildDiscoveredTranscriptPointsFromLines(input: {
   const { indexedLines, parseLines, resolveLocation } =
     buildTranscriptLineIndex(rawLines, lineByteOffsets, input.idMode ?? 'line')
   const parsed = parseTranscript(input.engine, parseLines, input.sessionId)
-  const driver = requireEngineCapabilityDriver(input.engine)
+  const driver = requireHerdrEngineAdapter(input.engine)
   const points =
     driver.rewind.extractRewindPoints?.({
       sessionId: input.sessionId,
@@ -158,7 +158,7 @@ export function forkClaudeJsonl(input: {
   homeDir: string
   newSessionId?: string
 }): ForkedSessionFile {
-  return requireEngineCapabilityDriver('claude').rewind.forkLocalFile!(input)
+  return requireHerdrEngineAdapter('claude').rewind.forkLocalFile!(input)
 }
 
 /** Forks a Codex rollout (`.jsonl` or `.jsonl.zst`) via the Codex capability driver. */
@@ -169,7 +169,7 @@ export function forkCodexJsonl(input: {
   newSessionId?: string
   now?: Date
 }): ForkedSessionFile {
-  return requireEngineCapabilityDriver('codex').rewind.forkLocalFile!(input)
+  return requireHerdrEngineAdapter('codex').rewind.forkLocalFile!(input)
 }
 
 /** Forks a `pi` tree JSONL session file via the Pi capability driver. */
@@ -181,7 +181,7 @@ export function forkPiJsonl(input: {
   newSessionId?: string
   now?: Date
 }): ForkedSessionFile {
-  return requireEngineCapabilityDriver('pi').rewind.forkLocalFile!(input)
+  return requireHerdrEngineAdapter('pi').rewind.forkLocalFile!(input)
 }
 
 /**

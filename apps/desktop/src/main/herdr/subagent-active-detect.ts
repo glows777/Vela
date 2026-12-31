@@ -1,13 +1,13 @@
 /**
  * Multi-engine incremental transcript scanner for active background subagents
  * and teammates across `claude`, `pi`, `agy`, and `codex`, dispatched through
- * the 5-engine capability driver registry (`adapters/engine-driver.ts`).
+ * the unified five-engine adapter registry (`adapters/registry.ts`).
  */
 
 import {
   type EngineSubagentActiveFoldState,
-  requireEngineCapabilityDriver,
-} from './adapters/engine-driver.ts'
+  requireHerdrEngineAdapter,
+} from './adapters/registry.ts'
 import type { TranscriptEngine } from './parsers/types.ts'
 import {
   discoverUnfinishedClaudeSidecars,
@@ -26,7 +26,7 @@ export type PendingSubagentFoldState = EngineSubagentActiveFoldState
 export function createPendingSubagentFoldState(
   engine: TranscriptEngine,
 ): PendingSubagentFoldState {
-  const driver = requireEngineCapabilityDriver(engine).subagentActive
+  const driver = requireHerdrEngineAdapter(engine).subagentActive
   if (!driver) {
     throw new Error(`Engine ${engine} does not define subagentActive driver`)
   }
@@ -38,7 +38,7 @@ export function foldPendingSubagentLine(
   raw: string,
   fallbackMs: number,
 ): void {
-  requireEngineCapabilityDriver(state.kind).subagentActive?.foldLine(
+  requireHerdrEngineAdapter(state.kind).subagentActive?.foldLine(
     state,
     raw,
     fallbackMs,
@@ -49,8 +49,7 @@ export function snapshotPendingSubagents(
   state: PendingSubagentFoldState,
 ): PendingSubagentRecord[] {
   return (
-    requireEngineCapabilityDriver(state.kind).subagentActive?.snapshot(state) ??
-    []
+    requireHerdrEngineAdapter(state.kind).subagentActive?.snapshot(state) ?? []
   )
 }
 

@@ -41,7 +41,7 @@ import {
 } from './native-queue-state.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { CLAUDE_STEER_CSI, readLiveHerdrTerminal } from './queue-dispatch.ts'
-import { composerDraft, isScreenBlockedOrModal } from './submit-screen.ts'
+import { inspectTerminalScreen } from './screen-state/index.ts'
 
 export { isNativeQueueItemId }
 
@@ -228,7 +228,10 @@ export class HerdrNativeQueueController {
       let keys = cached?.rawItems.at(-1)?.sendKeys
       if (this.client.readScreen) {
         const screen = (await this.client.readScreen(address)).text
-        if (isScreenBlockedOrModal(screen)) {
+        if (
+          screen &&
+          inspectTerminalScreen({ screen, engine: 'agy' }).facts.blockedOrModal
+        ) {
           throw new HerdrNativeQueueError(
             'agent_blocked',
             messages.agent_blocked,
@@ -269,10 +272,11 @@ export class HerdrNativeQueueController {
     }
     if (this.client.readScreen) {
       const screen = (await this.client.readScreen(address)).text
-      if (isScreenBlockedOrModal(screen)) {
+      const { facts } = inspectTerminalScreen({ screen, engine: 'claude' })
+      if (facts.blockedOrModal) {
         throw new HerdrNativeQueueError('agent_blocked', messages.agent_blocked)
       }
-      if (composerDraft('claude', screen) !== '') {
+      if (facts.draft !== '') {
         throw new HerdrNativeQueueError('cli_draft', messages.cli_draft)
       }
     }
@@ -694,9 +698,8 @@ export class HerdrNativeQueueController {
     if (canSendNow && this.client.readScreen) {
       try {
         const screen = (await this.client.readScreen(address)).text
-        canSendNow =
-          !isScreenBlockedOrModal(screen) &&
-          composerDraft('claude', screen) === ''
+        const { facts } = inspectTerminalScreen({ screen, engine: 'claude' })
+        canSendNow = !facts.blockedOrModal && facts.draft === ''
       } catch {
         canSendNow = false
       }

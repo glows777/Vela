@@ -28,7 +28,7 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
   test('exposes vela reference adapter capabilities, launch argv, commands, and binding', async () => {
     const adapter = getHerdrEngineAdapter('vela')
     expect(adapter).toBeDefined()
-    expect(ADAPTER_REGISTRY.get('vela')).toBe(adapter)
+    expect(ADAPTER_REGISTRY.vela).toBe(adapter)
     expect(adapter!.capabilities).toEqual({
       liveStreamMode: 'osc-7599',
       modelControlMode: 'slash',
@@ -99,7 +99,7 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
       ]),
     ).toEqual({ sessionId: '11111111-1111-4111-8111-111111111111' })
     expect(
-      claude?.idFromPath?.(
+      claude?.transcript.idFromPath?.(
         '/tmp/.claude/projects/proj/11111111-1111-4111-8111-111111111111.jsonl',
       ),
     ).toBe('11111111-1111-4111-8111-111111111111')
@@ -111,14 +111,14 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
     expect(pi?.prefixDiscoveredSkills).toBe(true)
     expect(pi?.buildLaunchArgv('Fix bug')).toEqual(['pi', '--', 'Fix bug'])
     expect(
-      pi?.idFromPath?.(
+      pi?.transcript.idFromPath?.(
         '/tmp/.pi/agent/sessions/proj/2026-01-01_11111111-1111-4111-8111-111111111111.jsonl',
       ),
     ).toBe('11111111-1111-4111-8111-111111111111')
   })
 
   test('exposes codex and agy adapters and covers all 5 engines in registry', () => {
-    expect([...ADAPTER_REGISTRY.keys()].sort()).toEqual([
+    expect(Object.keys(ADAPTER_REGISTRY).sort()).toEqual([
       'agy',
       'claude',
       'codex',
@@ -145,12 +145,12 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
       ]),
     ).toEqual({ sessionId: '22222222-2222-4222-8222-222222222222' })
     expect(
-      codex?.idFromPath?.(
+      codex?.transcript.idFromPath?.(
         '/tmp/.codex/sessions/2026/04/rollout-2026-04-22222222-2222-4222-8222-222222222222.jsonl',
       ),
     ).toBe('22222222-2222-4222-8222-222222222222')
     expect(
-      codex?.idFromPath?.(
+      codex?.transcript.idFromPath?.(
         '/tmp/.codex/sessions/2026/12/rollout-2026-12-23T10-00-00-22222222-2222-4222-8222-222222222222_33333333-3333-4333-8333-333333333333.jsonl',
       ),
     ).toBe('22222222-2222-4222-8222-222222222222')
@@ -171,7 +171,7 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
       '--prompt-interactive=Inspect logs',
     ])
     expect(
-      agy?.idFromPath?.(
+      agy?.transcript.idFromPath?.(
         '/tmp/.gemini/antigravity/brain/33333333-3333-4333-8333-333333333333/.system_generated/logs/transcript.jsonl',
       ),
     ).toBe('33333333-3333-4333-8333-333333333333')

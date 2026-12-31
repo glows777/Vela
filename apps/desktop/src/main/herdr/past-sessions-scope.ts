@@ -20,7 +20,7 @@ import {
   collectHerdrDocSpacesForMachine,
   stripHerdrMachinePrefix,
 } from '../../shared/herdr-space.ts'
-import { requireEngineCapabilityDriver } from './adapters/engine-driver.ts'
+import { requireHerdrEngineAdapter } from './adapters/registry.ts'
 import {
   normalizePastSessionId,
   type PastWorkspaceSeed,
@@ -480,7 +480,7 @@ export function parseClaudePastHead(
   headText: string,
 ): { title: string; ask: string; cwd?: string } | null {
   const res =
-    requireEngineCapabilityDriver('claude').title.parsePastHead?.(headText)
+    requireHerdrEngineAdapter('claude').title.parsePastHead?.(headText)
   if (!res?.ask) return null
   return {
     title: res.title,
@@ -496,8 +496,7 @@ export function parseClaudePastHead(
 export function parsePiPastHead(
   headText: string,
 ): { title: string; cwd?: string } | null {
-  const res =
-    requireEngineCapabilityDriver('pi').title.parsePastHead?.(headText)
+  const res = requireHerdrEngineAdapter('pi').title.parsePastHead?.(headText)
   return res ? { title: res.title, ...(res.cwd ? { cwd: res.cwd } : {}) } : null
 }
 
@@ -530,7 +529,7 @@ export function resolveValidatedTranscriptFile(
   homeDir: string,
   options?: { agyDataDir?: string; codexHome?: string },
 ): string | undefined {
-  const driver = requireEngineCapabilityDriver(engine)
+  const driver = requireHerdrEngineAdapter(engine)
   return resolveLocalTranscriptWithZstdFallback({
     engine,
     candidatePath,
