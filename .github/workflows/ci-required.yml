@@ -16,4 +16,5 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Retired Docker integration suites placeholder
-        run: echo "Docker integration suites retired in #1474; safe to delete once removed from Ruleset #27524316."
+        run: |
+          echo "Docker integration suites retired in #1474; safe to delete once removed from Ruleset #27524316."
