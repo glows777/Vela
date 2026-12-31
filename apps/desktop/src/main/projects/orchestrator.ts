@@ -154,6 +154,7 @@ export class ProjectOrchestrator {
   private readonly onProposedThreadStarted?: ProjectOrchestratorOptions['onProposedThreadStarted']
   private readonly onThreadResolved?: ProjectOrchestratorOptions['onThreadResolved']
   private readonly onEvent?: (event: ProjectOrchestratorEvent) => void
+  private readonly onError?: (error: Error) => void
   private readonly launchingProposalItems = new Set<string>()
 
   constructor(options: ProjectOrchestratorOptions) {
@@ -168,6 +169,7 @@ export class ProjectOrchestrator {
     this.onProposedThreadStarted = options.onProposedThreadStarted
     this.onThreadResolved = options.onThreadResolved
     this.onEvent = options.onEvent
+    this.onError = options.onError
 
     this.approvalLock = new ProjectApprovalLockManager({
       store: options.store,
