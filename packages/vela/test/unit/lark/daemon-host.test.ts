@@ -37,7 +37,7 @@ function createMinimalTransport() {
   }
 }
 
-test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reload, invalid config surface, and live channel toggle', async () => {
+test('DaemonLarkHost syncs config/env into hub sessions+bindings, supports hot-reload, invalid config surface, and live channel toggle', async () => {
   const dir = makeTempDir()
   const agentDir = join(dir, 'agent')
   mkdirSync(agentDir, { recursive: true })
@@ -81,49 +81,51 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
   })
   cleanups.push(() => client.dispose())
 
-  // 1. Initial project + binding synced with topicModel/defaultTools preserved
-  const projects = await handle.runtime.projects.list()
-  const chatProject = projects.find((p) => p.name === 'oc_chat_a')
-  expect(chatProject).toBeDefined()
-  expect(chatProject?.dataDir).toBe(
-    join(realpathSync(agentDir), 'channels', 'lark', 'oc_chat_a'),
-  )
-  expect(chatProject?.defaultModel).toBe('eval/main-model')
-  expect(chatProject?.defaultThinkingLevel).toBe('medium')
-  expect(chatProject?.defaultTools).toEqual(['read', 'grep'])
-  expect(chatProject?.config).toEqual({
-    topicModel: 'eval/topic-model',
-    topicThinkingLevel: 'high',
+  // 1. Initial hub session + root binding synced with topicModel/defaultTools preserved
+  const initialBindings = await handle.runtime.bindings.list({
+    channel: 'lark',
   })
+  expect(initialBindings).toHaveLength(1)
+  const rootBindingA = initialBindings[0]!
+  expect(rootBindingA).toMatchObject({
+    externalId: 'oc_chat_a',
+    enabled: true,
+    config: {
+      readUntagged: false,
+      dataDir: join(realpathSync(agentDir), 'channels', 'lark', 'oc_chat_a'),
+      defaultModel: 'eval/main-model',
+      defaultThinkingLevel: 'medium',
+      defaultTools: ['read', 'grep'],
+      topicModel: 'eval/topic-model',
+      topicThinkingLevel: 'high',
+    },
+  })
+  expect(rootBindingA.sessionId).toBeTruthy()
+  const hubSession = await handle.runtime.sessions.get(rootBindingA.sessionId!)
+  expect(hubSession?.model).toBe('eval/main-model')
+  expect(hubSession?.thinkingLevel).toBe('medium')
 
-  // Creating a topic session under the synced project inherits topicModel/topicThinkingLevel
+  // Creating a topic session under the synced group hub inherits topicModel/topicThinkingLevel
   const topicSession = await handle.runtime.sessions.create({
-    projectId: chatProject!.id,
+    parentSessionId: rootBindingA.sessionId!,
     kind: 'topic',
     externalSessionId: 'omt_1',
   })
   expect(topicSession.model).toBe('eval/topic-model')
   expect(topicSession.thinkingLevel).toBe('high')
 
-  const initialBindings = await handle.runtime.bindings.list({
-    channel: 'lark',
-  })
-  expect(initialBindings).toHaveLength(1)
-  expect(initialBindings[0]).toMatchObject({
-    externalId: 'oc_chat_a',
-    enabled: true,
-    config: { readUntagged: false },
-  })
   expect(fake.getStarts()).toBe(1)
 
   const channels1 = await client.channels.list()
   expect(channels1.some((c) => c.name === 'lark' && c.connected)).toBe(true)
 
   // A CLI session previously used the new channel's workspace.
-  const cliProject = await client.projects.create({
+  const cliSession = await client.sessions.create({
     name: 'Implicit CLI',
-    cwd: join(agentDir, 'channels', 'lark', 'oc_chat_b', 'workspace'),
-    config: { cliImplicit: true },
+    location: {
+      environment: 'local',
+      cwd: join(agentDir, 'channels', 'lark', 'oc_chat_b', 'workspace'),
+    },
   })
 
   // 2. Hot reload adds chat_b, removes chat_a -> disables old binding
@@ -137,7 +139,7 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
     }),
   )
   await handle.runtime.reloadConfig()
-  expect(await client.projects.get(cliProject.id)).toEqual(cliProject)
+  expect(await client.sessions.get(cliSession.id)).toEqual(cliSession)
   const updatedBindings = await handle.runtime.bindings.list({
     channel: 'lark',
   })
@@ -172,15 +174,16 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
     },
   })
   const workerConfig = {
+    defaultDriver: 'custom-main',
+    defaultModel: 'main-native',
+    defaultThinkingLevel: 'medium',
     threadDriver: 'custom-worker',
     threadModel: 'worker',
     threadThinkingLevel: 'high',
   }
-  await client.projects.update(bB!.projectId!, {
-    defaultDriver: 'custom-main',
-    defaultModel: 'main-native',
-    defaultThinkingLevel: 'medium',
-    config: workerConfig,
+  await client.bindings.upsert({
+    ...bB!,
+    config: { ...(bB!.config ?? {}), ...workerConfig },
   })
 
   // 3. Invalid Lark config surfaces lastError in channel status without crashing
@@ -214,14 +217,10 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
     (await client.channels.list()).find((c) => c.name === 'lark')?.connected,
   ).toBe(true)
 
-  expect(await client.projects.get(bB!.projectId!)).toMatchObject({
-    defaultDriver: 'custom-main',
-    defaultModel: 'main-native',
-    defaultThinkingLevel: 'medium',
-  })
-  expect((await client.projects.get(bB!.projectId!))?.config).toMatchObject(
-    workerConfig,
+  const reloadedB = (await client.bindings.list({ channel: 'lark' })).find(
+    (b) => b.externalId === 'oc_chat_b' && b.threadId === null,
   )
+  expect(reloadedB?.config).toMatchObject(workerConfig)
   const afterDisable = await client.channels.setEnabled('lark', false)
   expect(afterDisable.enabled).toBe(false)
   expect(afterDisable.connected).toBe(false)

@@ -47,10 +47,8 @@ test('createRuntime() ephemeral mode runs prompts, streams events/deltas, manage
   try {
     const chat = await runtime.sessions.create({
       id: 'chat-1',
-      projectId: null,
       name: 'Direct Chat',
     })
-    expect(chat.projectId).toBeNull()
     expect(chat.name).toBe('Direct Chat')
 
     const stored = await runtime.blobs.storeInbound({
@@ -103,7 +101,7 @@ test('createRuntime() ephemeral mode runs prompts, streams events/deltas, manage
   }
 })
 
-test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, pagination, approvals, steer/stop, timers, bindings, channels', async () => {
+test('createRuntime() persistent <agentDir>/vela.db covers sessions, pagination, approvals, steer/stop, timers, bindings, channels', async () => {
   const root = tempRoot('vela-s3c2-runtime-')
   const agentDir = join(root, 'agent')
   const projectDir = join(root, 'workspace')
@@ -165,20 +163,9 @@ test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, p
     await runtime.unregisterChannel('mockchan')
     expect(unregisterDone).toBe(true)
 
-    const proj = await runtime.projects.create({
-      name: 'Proj A',
-      cwd: projectDir,
-    })
-    expect((await runtime.projects.get(proj.id))?.name).toBe('Proj A')
-    expect((await runtime.projects.getByCwd(projectDir))?.id).toBe(proj.id)
-    expect(await runtime.projects.list()).toHaveLength(1)
-    expect(
-      (await runtime.projects.update(proj.id, { name: 'Proj Alpha' })).name,
-    ).toBe('Proj Alpha')
-
     const sess = await runtime.sessions.create({
       id: 'sess-main',
-      projectId: proj.id,
+      location: { environment: 'local', cwd: projectDir },
     })
     const renamed = await runtime.sessions.rename(sess.id, 'Main Work')
     expect(renamed.name).toBe('Main Work')
@@ -236,16 +223,14 @@ test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, p
     expect(await runtime.stop(sess.id, 'cancel hang')).toBe(true)
     await runtime.waitForIdle(sess.id)
 
-    // Timers, subscriptions, bindings CRUD
+    // Timers and bindings CRUD
     const routine = await runtime.timers.createRoutine({
-      projectId: proj.id,
       sessionId: sess.id,
       message: 'Daily ping',
       schedule: { time: '09:00' },
       timezone: 'UTC',
     })
     const followup = await runtime.timers.createFollowup({
-      projectId: proj.id,
       sessionId: sess.id,
       message: 'Follow up',
       fireAt: new Date(Date.now() + 60_000).toISOString(),
@@ -260,7 +245,6 @@ test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, p
       channel: 'mockchan',
       externalId: 'chat_1',
       kind: 'group',
-      projectId: proj.id,
       sessionId: sess.id,
     })
     expect((await runtime.bindings.get(binding.id))?.externalId).toBe('chat_1')
@@ -270,7 +254,7 @@ test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, p
     expect(await runtime.bindings.list({ channel: 'mockchan' })).toHaveLength(1)
     expect(await runtime.bindings.remove(binding.id)).toBe(true)
 
-    // Reset & delete session + remove project without deleting workspace on disk
+    // Reset & delete session without deleting workspace on disk
     expect(sess.id).toBeTruthy()
     expect((await runtime.sessions.get(sess.id))?.leafMessageId).not.toBeNull()
     const resetSess = await runtime.sessions.reset(sess.id)
@@ -278,7 +262,6 @@ test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, p
     expect(resetSess.leafMessageId).toBeNull()
     expect(resetSess.state).toBe('idle')
     expect(await runtime.sessions.delete(resetSess.id)).toBe(true)
-    expect(await runtime.projects.remove(proj.id)).toBe(true)
     expect(existsSync(join(projectDir, 'keep.txt'))).toBe(true)
   } finally {
     await runtime.dispose()
@@ -344,8 +327,8 @@ test('Round 1 regressions: prompt routing, run_finished steer fallback, and acti
   })
 
   try {
-    await runtime.sessions.create({ id: 'sess-a', projectId: null })
-    await runtime.sessions.create({ id: 'sess-b', projectId: null })
+    await runtime.sessions.create({ id: 'sess-a' })
+    await runtime.sessions.create({ id: 'sess-b' })
 
     // P1-1: extra sessionId inside input must not reroute prompt('sess-a', ...) to 'sess-b'
     const bogusPayload = {
@@ -549,7 +532,6 @@ test('Round 1 regressions: resume restores saved location on failure, offline ex
       await runtime.ready()
       const chat = await runtime.sessions.create({
         id: 'chan-rt',
-        projectId: null,
       })
       await runtime.bindings.upsert({
         channel: 'lark',

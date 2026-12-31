@@ -14,11 +14,11 @@ const runtime = createRuntime({
 
 try {
   await runtime.ready()
-  const project = await runtime.projects.create({
+  const session = await runtime.sessions.create({
     name: 'main',
-    cwd: process.cwd(),
+    location: { environment: 'local', cwd: process.cwd() },
   })
-  const sessionId = project.hubSessionId!
+  const sessionId = session.id
   const off = runtime.events.subscribeDeltas((delta) => {
     if (delta.sessionId === sessionId && delta.type === 'text_delta') {
       process.stdout.write(delta.delta)
@@ -37,7 +37,7 @@ try {
 }
 ```
 
-`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages projects, concurrent sessions, extensions, models, timers, and channel adapters through the same asynchronous `VelaRuntime` contract that `connectRuntime()` exposes over `<agentDir>/vela-ipc.sock` (or Windows named pipe).
+`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages concurrent sessions, extensions, models, timers, and channel adapters through the same asynchronous `VelaRuntime` contract that `connectRuntime()` exposes over `<agentDir>/vela-ipc.sock` (or Windows named pipe).
 
 When `ephemeral` is `false` or omitted, `createRuntime()` loads `<agentDir>/config.json` and `<agentDir>/auth.json`, with `hostEnv` defaulting to `{}` (pass `hostEnv: process.env` explicitly if you want ambient API-key env vars or `VELA_DIR`). When `ephemeral: true`, it isolates completely from on-disk `config.json`, `auth.json`, and user MCP configuration unless explicitly passed.
 
@@ -102,8 +102,8 @@ Key `VelaRuntime` namespaces and methods:
 | Area | Members |
 |---|---|
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
-| Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove,getInstructions,saveInstructions,usage}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
-| Owner configuration | `memory.{list,get,save,delete,lint}` |
+| Trust & OAuth | `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
+| Owner memory | `memory.{list,get,save,delete,lint}` |
 | Sessions | `sessions.{list,listSummaries,activity,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,branchInfo,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?, options?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `bindings`, `channels.{list,setEnabled,chats,subscribe}` |
@@ -116,23 +116,19 @@ Key `VelaRuntime` namespaces and methods:
 
 Built-in headless external drivers (`claude-code`, `codex`, and `pi`) were retired from `@glows777/vela` (use Vela Desktop / Herdr for interactive external CLIs). Existing `~/.vela/vela.db` rows for those drivers remain readable via `sessions.list()`, `sessions.get()`, `sessions.messages()`, and `sessions.branchInfo()`, while attempting to create sessions or run turns for an unregistered retired driver fails loudly with an actionable error.
 
-To host a custom execution engine in process, pass `AgentDriver` implementations to `createRuntime({ drivers })` or call `registerDriver(driver)`. Project defaults and new sessions accept any registered driver. Main sessions use project `defaultDriver`, `defaultModel` and `defaultThinkingLevel`; worker threads use `config.threadDriver`, `threadModel` and `threadThinkingLevel`, with legacy `topicModel` and `topicThinkingLevel` as fallbacks when the worker uses the Main engine. Drivers declaring `capabilities.executionEnv: 'self'` require a `local` execution environment and refuse non-local projects or sessions.
+To host a custom execution engine in process, pass `AgentDriver` implementations to `createRuntime({ drivers })` or call `registerDriver(driver)`. New sessions accept any registered driver. Group hubs and topic children resolve their defaults (`defaultModel`, `defaultThinkingLevel`, `topicModel`, `topicThinkingLevel`, `defaultTools`, `timezone`) from the root `channel_bindings.config_json` entry. Drivers declaring `capabilities.executionEnv: 'self'` require a `local` execution environment and refuse non-local sessions.
 
 `sessions.messages({ sessionId, recent: true, limit: 32 })` returns the most recent persisted branch rows in chronological order, without contacting a channel or engine.
 
 ### Owner configuration and inspection
 
-Use `memory.list(projectId?)`, `get(filename, projectId?)`, `delete(filename, projectId?)`, and `lint(projectId?)` on the same store. Omit the project ID or pass `null` for global memory. An explicit ID must identify an existing project. Save returns the note's basename. Keep it when editing the note's title or type.
+Use `memory.list()`, `get(filename)`, `save(entry, { targetFilename? })`, `delete(filename)`, and `lint()` on the owner's global memory store (`<agentDir>/memory`). Group channel sessions (such as Lark groups) automatically maintain shared group memory under `<agentDir>/channels/<channel>/<safeChatId>/memory`. Save returns the note's basename; keep it when editing the note's title or type.
 
 ```ts
 const note = { name: 'Release notes', type: 'project' as const, description: 'Release process', content: 'Ask the maintainer before tagging.' }
-const filename = await runtime.memory.save(note, { projectId })
-await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targetFilename: filename })
+const filename = await runtime.memory.save(note)
+await runtime.memory.save({ ...note, name: 'Tagging policy' }, { targetFilename: filename })
 ```
-
-`projects.getInstructions(id)` and `saveInstructions(id, content)` return `{ path, content, exists, environment, trusted }` for the project's own `AGENTS.md`. They use its saved workspace, including group workspaces. A missing file in an available workspace returns empty content and `exists: false`. Reading and saving preserve the existing trust decision and running turns' instruction snapshots.
-
-`projects.usage(id)` returns the retained run count, usage record count, input/output and cache read/write tokens, `knownCostUsd` (the sum of priced records, or `null` if none were priced), and `unknownCostRecords`. A usage record can identify the project directly or through its session. Direct attribution survives thread deletion.
 
 `settings.get().logPath` and `getDaemonStatus().logPath` point to the owner's resolved daemon log file.
 
@@ -143,7 +139,7 @@ await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targ
 
 ### Multiple sessions & prompting
 
-One Runtime can run many sessions concurrently (`projects.create` + `sessions.create`). A session's queue accepts `steer(sessionId, text)` while running, or `prompt(sessionId, input)` to queue model input into `inbox_events` (`prompt()` resolves once queued—`await runtime.waitForIdle(sessionId)` before reading completed messages). To execute a built-in command (`/memory`, `/dream`, `/tasks`, `/bashes`, `/cache`) or extension command, call `await runtime.sessions.runCommand(sessionId, '/dream')` rather than `prompt()`.
+One Runtime can run many sessions concurrently (`sessions.create`). A session's queue accepts `steer(sessionId, text)` while running, or `prompt(sessionId, input)` to queue model input into `inbox_events` (`prompt()` resolves once queued—`await runtime.waitForIdle(sessionId)` before reading completed messages). To execute a built-in command (`/memory`, `/dream`, `/tasks`, `/bashes`, `/cache`) or extension command, call `await runtime.sessions.runCommand(sessionId, '/dream')` rather than `prompt()`.
 
 See [03-multi-session.ts](../examples/sdk/03-multi-session.ts) and [daemon-client.ts](../examples/daemon-client.ts).
 
@@ -165,19 +161,13 @@ The resolver saves the selected label (or your supplied, trimmed reason) as `dec
 
 To answer in your own words, call `runtime.prompt(sessionId, { text })`. Ordinary replies resolve a pending human question and leave extension tool approvals pending. Channel-bound extensions can request tool approval through the same resolver. Execution waits for an explicit approval, and an extension can still block the tool directly.
 
-### Local project coordinators
-
-`projects.create({ name, cwd })` creates a Project with a coordinator hub. CLI conversations in the same folder belong to the Workspace and keep their session IDs and history when a Project is created. Pass `hubSessionId: false` or `null` to keep the project hubless. Updating `hubSessionId` to `null` also persists that choice.
-
-Use `await runtime.projects.ensureHub(id)` when opening a project. It returns the project (or `undefined` for an unknown ID) and links a coordinator for an eligible legacy Local Project. Archived, channel-bound, implicit CLI and opted-out projects retain their current configuration. The `list`, `get` and `getByCwd` reads never create a hub.
-
 ## Sessions
 
 Use `runtime.sessions.*` to create, inspect, list, rename, delete, reset, pause/resume (`waitForIdle`), configure (`model`, `thinkingLevel`, `tools`, `cwd`), and export sessions backed by `vela.db`.
 
-Resolve a thread with `await runtime.sessions.setArchived(id, true)` and reopen it with `false`. Resolving preserves history. A fresh, accepted, non-passive wake also reopens the thread, including a forward from its coordinator. To archive a whole project, use `projects.update(projectId, { archived: true })`.
+Resolve a thread with `await runtime.sessions.setArchived(id, true)` and reopen it with `false`. Resolving preserves history. A fresh, accepted, non-passive wake also reopens the thread, including a forward from its hub coordinator.
 
-Use `sessions.list({ projectId, includeArchived: true })` for all project threads. `sessions.listSummaries` accepts the same options and returns sessions with saved messages. Its optional `lastMessage` previews up to 160 characters of the latest visible user or assistant text on the active branch.
+Use `sessions.list({ parentSessionId, includeArchived: true })` to list child threads under a group hub (or omit `parentSessionId` for all sessions). `sessions.listSummaries({ cwd?, includeArchived?, excludeChannels? })` returns sessions with saved messages. Its optional `lastMessage` previews up to 160 characters of the latest visible user or assistant text on the active branch.
 
 Pass a message ID (such as one from `sessions.activity(...)`) to `runtime.sessions.messages({ sessionId, aroundMessageId, limit: 51 })` to read a chronological window around it. The limit defaults to 100 and caps at 500. At either edge, the window fills from the other side. An anchor belongs to one session and must remain on its active branch. A missing anchor or a request combining an anchor with `recent` or `cursor` raises an error. Continue forward by passing the returned `nextCursor` to the same session. Both anchor and continuation read persisted history, including for channel-backed sessions.
 
@@ -202,7 +192,7 @@ A `reasoning_state` frame carries `sessionId`, `runId` and an `active` boolean. 
 
 To attach to a running session without drawing text twice, subscribe to deltas first, then read `events.bufferedDeltas(sessionId)`. Drop captured live frames whose `seq` is at or below the buffer's last `seq`; the replay and the live stream then share one cursor and never overlap.
 
-On reconnect, replay `events.list({ sessionId, afterSeq })` or filter by `projectId`. Pass optional `types` (a list of non-empty event type strings; `[]` returns `[]`) to filter rows in SQLite before deserializing payloads, and `order: 'asc' | 'desc'` (default `'asc'`) to control sequence order.
+On reconnect, replay `events.list({ sessionId, afterSeq })`. Pass optional `types` (a list of non-empty event type strings; `[]` returns `[]`) to filter rows in SQLite before deserializing payloads, and `order: 'asc' | 'desc'` (default `'asc'`) to control sequence order.
 
 See [02-events.ts](../examples/sdk/02-events.ts) and [JSON mode](json.md). For in-process extension hook events (`vela.on(...)` / `VelaEvent` from `@glows777/vela/extension-api`), see [Extensions](extensions.md#notification-events).
 

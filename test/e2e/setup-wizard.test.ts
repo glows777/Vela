@@ -128,10 +128,9 @@ test('setup preserves an existing custom DeepSeek provider and applies its defau
   )
   const runtime = createRuntime({ agentDir: dir, hostEnv: {} })
   await runtime.ready()
-  const project = await runtime.projects.create({ name: 'test', cwd: dir })
   const initial = await runtime.sessions.create({
     id: 'initial',
-    projectId: project.id,
+    location: { environment: 'local', cwd: dir },
   })
   const session = new CliSessionClient(
     runtime,
@@ -174,7 +173,7 @@ test('setup preserves an existing custom DeepSeek provider and applies its defau
     })
     const nextRecord = await runtime.sessions.create({
       id: 'new',
-      projectId: project.id,
+      location: { environment: 'local', cwd: dir },
     })
     const next = await runtime.sessions.inspect(nextRecord.id)
     expect(saved).toBe(true)
@@ -197,10 +196,9 @@ test('empty-home DeepSeek setup uses the built-in Responses provider for its fir
   const authPath = join(dir, 'auth.json')
   const runtime = createRuntime({ agentDir: dir, hostEnv: {} })
   await runtime.ready()
-  const project = await runtime.projects.create({ name: 'test', cwd: dir })
   const initial = await runtime.sessions.create({
     id: 'initial',
-    projectId: project.id,
+    location: { environment: 'local', cwd: dir },
   })
   const session = new CliSessionClient(
     runtime,
@@ -267,7 +265,7 @@ test('empty-home DeepSeek setup uses the built-in Responses provider for its fir
     expect(session.modelInfo?.ref).toBe('deepseek/deepseek-flash')
     const nextRecord = await runtime.sessions.create({
       id: 'new',
-      projectId: project.id,
+      location: { environment: 'local', cwd: dir },
     })
     const next = await runtime.sessions.inspect(nextRecord.id)
     expect(next.modelInfo?.ref).toBe('deepseek/deepseek-flash')

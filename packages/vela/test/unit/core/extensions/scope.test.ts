@@ -17,7 +17,6 @@ test('project runner composes host/project/core order, session cwd and own dispo
     messages: [],
     registry: new ToolRegistry(),
     store,
-    projectId: null,
   })
   const seen: string[] = []
   const warnings: string[] = []

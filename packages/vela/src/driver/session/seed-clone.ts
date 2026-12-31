@@ -374,7 +374,6 @@ export async function prepareSeedBranch(
           continue
         const copy = await targetBlobs.storeInbound({
           sessionId: targetId,
-          projectId: source.projectId,
           filename: source.filename,
           mimeType: source.mimeType ?? undefined,
           bytes,
@@ -415,8 +414,8 @@ export function insertClonedToolCalls(
       runIdMap.set(row.run_id, clonedRunId)
       db.run(
         `INSERT INTO runs (
-           id, session_id, project_id, driver, trigger, status, model, started_at, finished_at, updated_at
-         ) VALUES (?, ?, NULL, 'vela', 'session', 'completed', ?, ?, ?, ?)`,
+           id, session_id, driver, trigger, status, model, started_at, finished_at, updated_at
+         ) VALUES (?, ?, 'vela', 'session', 'completed', ?, ?, ?, ?)`,
         clonedRunId,
         sessionId,
         modelName ?? null,

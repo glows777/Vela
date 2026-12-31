@@ -24,7 +24,6 @@ export interface ConfigControlDeps {
   loadStore: (sessionId: string) => Promise<{
     store: SessionStore
     saved: Awaited<ReturnType<SessionStore['loadSaved']>>
-    projectId: string | null
   }>
 }
 
@@ -119,7 +118,7 @@ export function createConfigControl(deps: ConfigControlDeps) {
         }
         return
       }
-      const { store, saved, projectId } = await loadStore(sessionId)
+      const { store, saved } = await loadStore(sessionId)
       if (override.cwd) {
         const row = state.db.get<{ location_json: string | null }>(
           'SELECT location_json FROM sessions WHERE id = ?',
@@ -201,7 +200,6 @@ export function createConfigControl(deps: ConfigControlDeps) {
         const prepared = await prepareSessionSetup({
           state,
           sessionId,
-          projectId,
           saved,
           store,
           messages: [...(saved?.messages ?? [])],
@@ -273,11 +271,10 @@ export function createConfigControl(deps: ConfigControlDeps) {
           `Thinking level must be one of ${THINKING_LEVELS.join(' / ')}`,
         )
       }
-      const { store, saved, projectId } = await loadStore(sessionId)
+      const { store, saved } = await loadStore(sessionId)
       const prepared = await prepareSessionSetup({
         state,
         sessionId,
-        projectId,
         saved,
         store,
         messages: saved?.messages ?? [],

@@ -27,7 +27,6 @@ export function buildPreparedSystemPrompt(
 export function prepareControlSession(params: {
   state: DriverSharedState
   sessionId: string
-  projectId: string | null
   saved: Awaited<ReturnType<SessionStore['loadSaved']>>
   store: SessionStore
   messages: ModelMessage[]
@@ -48,7 +47,6 @@ export async function openControlSession(params: {
     saved: Awaited<ReturnType<SessionStore['loadSaved']>>
   }>
   sessionId: string
-  projectId: string | null
   allowNoModel: boolean
   existing?: {
     store: SessionStore
@@ -68,7 +66,6 @@ export async function openControlSession(params: {
   const prepared = await prepareControlSession({
     state: params.state,
     sessionId: params.sessionId,
-    projectId: params.projectId,
     saved,
     store,
     messages,
@@ -82,7 +79,6 @@ export async function openControlSession(params: {
 export function createPreparedExtensionView(params: {
   state: DriverSharedState
   sessionId: string
-  projectId: string | null
   store: SessionStore
   messages: ModelMessage[]
   prepared: PreparedSessionEnv
@@ -92,7 +88,6 @@ export function createPreparedExtensionView(params: {
   const {
     state,
     sessionId,
-    projectId,
     store,
     messages,
     prepared,
@@ -108,7 +103,6 @@ export function createPreparedExtensionView(params: {
     registry: prepared.registry,
     store,
     eventBus: state.options.eventBus,
-    projectId,
     signal,
     buildSystem: (sections, override) =>
       override ?? buildPreparedSystemPrompt(prepared, sessionId, sections),

@@ -174,7 +174,6 @@ export function createVelaAgentDriver(
     state.activeSteering.set(request.sessionId, [])
     state.activeSteeringRun.set(request.sessionId, {
       runId: request.runId,
-      projectId: request.projectId,
     })
     const deferredSteering: ModelMessage[] = []
     const pendingCommitSteering: ModelMessage[] = []
@@ -188,7 +187,6 @@ export function createVelaAgentDriver(
             db: options.db,
             blobs: options.blobs,
             sessionId: request.sessionId,
-            projectId: request.projectId,
             activeSteering: state.activeSteering,
             activeSteeringInboxIds: state.activeSteeringInboxIds,
             pendingSteerAttaches: state.pendingSteerAttaches,
@@ -237,7 +235,6 @@ export function createVelaAgentDriver(
       isSilent = runState.isSilent
       state.activeRunMeta.set(request.sessionId, {
         runId: request.runId,
-        projectId: request.projectId,
         replyToMessageId: inputMeta.replyToMessageId,
         handoffDepth: runState.handoffDepth,
         channelTarget: inputMeta.channelTarget,
@@ -266,7 +263,6 @@ export function createVelaAgentDriver(
       prepared = await prepareSessionSetup({
         state,
         sessionId: request.sessionId,
-        projectId: request.projectId,
         runId: request.runId,
         saved,
         store: activeStore,
@@ -322,7 +318,6 @@ export function createVelaAgentDriver(
         store: activeStore,
         eventBus: options.eventBus,
         runId: request.runId,
-        projectId: request.projectId,
         signal: controller.signal,
         onEmit: (ev) => extensionRunner.notify(ev, extView),
         onSetActiveTools: (names) =>
@@ -638,7 +633,7 @@ export function createVelaAgentDriver(
                   db: options.db,
                   activeDreams: state.activeDreams,
                   localStore: prepared!.memoryStores.local,
-                  projectId: request.projectId,
+                  dreamScope: prepared!.memoryStores.dreamScope,
                   sessionId: request.sessionId,
                   userEntryId: turnUserMsg.userEntryId,
                   hasHumanText: turnUserMsg.hasHumanText,
@@ -695,7 +690,7 @@ export function createVelaAgentDriver(
             db: options.db,
             activeDreams: state.activeDreams,
             localStore: prepared.memoryStores.local,
-            projectId: request.projectId,
+            dreamScope: prepared.memoryStores.dreamScope,
             sessionId: request.sessionId,
             userEntryId: turnUserMsg.userEntryId,
             hasHumanText: turnUserMsg.hasHumanText,
@@ -706,7 +701,7 @@ export function createVelaAgentDriver(
           activeDreams: state.activeDreams,
           pendingBackgroundTasks: state.pendingBackgroundTasks,
           localStore: prepared.memoryStores.local,
-          projectId: request.projectId,
+          dreamScope: prepared.memoryStores.dreamScope,
           sessionId: request.sessionId,
           dreamEnabled: state.reloadable.dreamEnabled,
           resolved,

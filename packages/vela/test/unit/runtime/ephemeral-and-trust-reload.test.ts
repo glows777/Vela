@@ -555,7 +555,7 @@ test('reloadConfig clears removed config keys and retries after malformed config
   expect(after.limits.maxRetries).not.toBe(7)
 })
 
-test('a workspace conversation cannot see explicit Project memory in the same folder', async () => {
+test('a workspace conversation cannot see channel group memory in the same folder', async () => {
   const agentDir = makeTempDir('vela-r2-projmem-agent-')
   const cwdA = makeTempDir('vela-r2-proj-a-')
   const runtime = createRuntime({
@@ -564,13 +564,25 @@ test('a workspace conversation cannot see explicit Project memory in the same fo
   })
   cleanups.push(() => runtime.dispose())
 
-  const project = await runtime.projects.create({ name: 'Explicit', cwd: cwdA })
-  const memDirA = join(agentDir, 'projects', project.id, 'memory')
+  const hub = await runtime.sessions.create({
+    kind: 'hub',
+    name: 'oc_explicit',
+    location: { environment: 'local', cwd: cwdA },
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_explicit',
+    threadId: null,
+    kind: 'group',
+    sessionId: hub.id,
+    enabled: true,
+    config: { cwd: cwdA },
+  })
+  const memDirA = join(agentDir, 'channels', 'lark', 'oc_explicit', 'memory')
   mkdirSync(memDirA, { recursive: true })
   writeFileSync(join(memDirA, 'only-a.md'), '# Only A\nAlpha secret\n')
 
   const sB = await createCliSession(runtime, 'workspace-chat', cwdA)
-  expect(sB.projectId).toBeNull()
   const snapB = await runtime.sessions.inspect(sB.id, { previewPrompt: true })
   expect(snapB.promptSnapshot?.systemPrompt).not.toContain('Alpha secret')
 })

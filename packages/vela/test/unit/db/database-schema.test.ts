@@ -39,17 +39,14 @@ const EXPECTED_TABLES = [
   'kv_meta',
   'oauth_registrations',
   'outbox',
-  'projects',
   'runs',
   'schema_migrations',
   'sessions',
-  'subscriptions',
   'timers',
   'trusted_paths',
   'usage_records',
   'vela_messages',
   'vela_tool_calls',
-  'worktrees',
 ]
 
 test('openDatabase initializes WAL, pragmas, 0700/0600 permissions without mutating existing parent dir, and all runtime tables', () => {
@@ -110,6 +107,7 @@ test('openDatabase initializes WAL, pragmas, 0700/0600 permissions without mutat
     { version: 2, name: '002_worktrees' },
     { version: 3, name: '003_cli_workspace_sessions' },
     { version: 4, name: '004_message_search' },
+    { version: 5, name: '005_retire_legacy_core' },
   ])
   expect(Object.getPrototypeOf(migrations[0])).toBe(Object.prototype)
 
@@ -267,7 +265,7 @@ test('enforces NOT NULL primary keys, partial unique indexes, and CASCADE / SET 
 
   expect(() =>
     db.run(
-      "INSERT INTO projects (id, name, created_at, updated_at) VALUES (NULL, 'Null', ?, ?)",
+      "INSERT INTO sessions (id, kind, created_at, updated_at) VALUES (NULL, 'chat', ?, ?)",
       now,
       now,
     ),
@@ -275,28 +273,23 @@ test('enforces NOT NULL primary keys, partial unique indexes, and CASCADE / SET 
 
   db.transaction(() => {
     db.run(
-      "INSERT INTO projects (id, name, hub_session_id, created_at, updated_at) VALUES ('p1', 'P1', 's_hub', ?, ?)",
+      "INSERT INTO sessions (id, kind, created_at, updated_at) VALUES ('s_hub', 'hub', ?, ?)",
       now,
       now,
     )
     db.run(
-      "INSERT INTO sessions (id, project_id, kind, created_at, updated_at) VALUES ('s_hub', 'p1', 'hub', ?, ?)",
+      "INSERT INTO sessions (id, parent_session_id, kind, created_at, updated_at) VALUES ('s1', 's_hub', 'work', ?, ?)",
       now,
       now,
     )
   })
   db.run(
-    "INSERT INTO sessions (id, project_id, kind, created_at, updated_at) VALUES ('s1', 'p1', 'work', ?, ?)",
+    "INSERT INTO runs (id, session_id, trigger, status, started_at, updated_at) VALUES ('r1', 's1', 'user', 'running', ?, ?)",
     now,
     now,
   )
   db.run(
-    "INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, updated_at) VALUES ('r1', 's1', 'p1', 'user', 'running', ?, ?)",
-    now,
-    now,
-  )
-  db.run(
-    "INSERT INTO usage_records (id, session_id, project_id, kind, model, created_at) VALUES ('u1', 's1', 'p1', 'main', 'deepseek-flash', ?)",
+    "INSERT INTO usage_records (id, session_id, kind, model, created_at) VALUES ('u1', 's1', 'main', 'deepseek-flash', ?)",
     now,
   )
 
@@ -321,31 +314,31 @@ test('enforces NOT NULL primary keys, partial unique indexes, and CASCADE / SET 
   ).toThrow()
 
   db.run(
-    "INSERT INTO channel_bindings (id, channel, external_id, kind, project_id, created_at, updated_at) VALUES ('b1', 'lark', 'oc_1', 'group', 'p1', ?, ?)",
+    "INSERT INTO channel_bindings (id, channel, external_id, kind, session_id, created_at, updated_at) VALUES ('b1', 'lark', 'oc_1', 'group', 's_hub', ?, ?)",
     now,
     now,
   )
   expect(() =>
     db.run(
-      "INSERT INTO channel_bindings (id, channel, external_id, kind, project_id, created_at, updated_at) VALUES ('b2', 'lark', 'oc_1', 'group', 'p1', ?, ?)",
+      "INSERT INTO channel_bindings (id, channel, external_id, kind, session_id, created_at, updated_at) VALUES ('b2', 'lark', 'oc_1', 'group', 's_hub', ?, ?)",
       now,
       now,
     ),
   ).toThrow()
   // Multiple topic bindings under the same group chat coexist while duplicate thread_ids fail
   db.run(
-    "INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, project_id, session_id, created_at, updated_at) VALUES ('b_t1', 'lark', 'oc_1', 'om_thread_1', 'group', 'p1', 's1', ?, ?)",
+    "INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, session_id, created_at, updated_at) VALUES ('b_t1', 'lark', 'oc_1', 'om_thread_1', 'group', 's1', ?, ?)",
     now,
     now,
   )
   db.run(
-    "INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, project_id, session_id, created_at, updated_at) VALUES ('b_t2', 'lark', 'oc_1', 'om_thread_2', 'group', 'p1', 's1', ?, ?)",
+    "INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, session_id, created_at, updated_at) VALUES ('b_t2', 'lark', 'oc_1', 'om_thread_2', 'group', 's1', ?, ?)",
     now,
     now,
   )
   expect(() =>
     db.run(
-      "INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, project_id, session_id, created_at, updated_at) VALUES ('b_t1_dup', 'lark', 'oc_1', 'om_thread_1', 'group', 'p1', 's1', ?, ?)",
+      "INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, session_id, created_at, updated_at) VALUES ('b_t1_dup', 'lark', 'oc_1', 'om_thread_1', 'group', 's1', ?, ?)",
       now,
       now,
     ),
@@ -364,12 +357,17 @@ test('enforces NOT NULL primary keys, partial unique indexes, and CASCADE / SET 
     ),
   ).toThrow()
 
-  // Deleting hub session nulls projects.hub_session_id
+  // Deleting hub session nulls channel_bindings.session_id and child parent_session_id
   db.run("DELETE FROM sessions WHERE id = 's_hub'")
   expect(
-    db.get<{ hub_session_id: string | null }>(
-      "SELECT hub_session_id FROM projects WHERE id = 'p1'",
-    )?.hub_session_id,
+    db.get<{ session_id: string | null }>(
+      "SELECT session_id FROM channel_bindings WHERE id = 'b1'",
+    )?.session_id,
+  ).toBeNull()
+  expect(
+    db.get<{ parent_session_id: string | null }>(
+      "SELECT parent_session_id FROM sessions WHERE id = 's1'",
+    )?.parent_session_id,
   ).toBeNull()
 
   // Deleting work session cascades runs/inbox/tool_calls and nulls usage_records.session_id
@@ -382,10 +380,10 @@ test('enforces NOT NULL primary keys, partial unique indexes, and CASCADE / SET 
     db.get<{ n: number }>('SELECT count(*) AS n FROM vela_tool_calls')?.n,
   ).toBe(0)
   expect(
-    db.get<{ session_id: string | null; project_id: string | null }>(
-      "SELECT session_id, project_id FROM usage_records WHERE id = 'u1'",
+    db.get<{ session_id: string | null }>(
+      "SELECT session_id FROM usage_records WHERE id = 'u1'",
     ),
-  ).toEqual({ session_id: null, project_id: 'p1' })
+  ).toEqual({ session_id: null })
 })
 
 test('composite (session_id, id) allows identical 8-char IDs across sessions and recursive CTE reconstructs compacted branch without prefix or siblings', () => {
@@ -466,7 +464,7 @@ test('Node.js and Bun independently initialize WAL DBs, cross-reopen each other,
     const db = openDatabase({ path: ${JSON.stringify(dbPath)} });
     const now = '2026-11-24T00:00:00Z';
     db.transaction(() => {
-      db.run("INSERT OR IGNORE INTO projects (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)", ${JSON.stringify(tag)}, ${JSON.stringify(tag)}, now, now);
+      db.run("INSERT OR IGNORE INTO sessions (id, name, kind, created_at, updated_at) VALUES (?, ?, 'chat', ?, ?)", ${JSON.stringify(tag)}, ${JSON.stringify(tag)}, now, now);
     });
     const mode = db.get('PRAGMA journal_mode')?.journal_mode;
     const sync = db.get('PRAGMA synchronous')?.synchronous;
@@ -507,7 +505,7 @@ test('Node.js and Bun independently initialize WAL DBs, cross-reopen each other,
   cleanup.push({ db: bunReadsNode })
   expect(
     bunReadsNode.get<{ id: string }>(
-      "SELECT id FROM projects WHERE id = 'from-node'",
+      "SELECT id FROM sessions WHERE id = 'from-node'",
     )?.id,
   ).toBe('from-node')
   bunReadsNode.close()
@@ -517,7 +515,7 @@ test('Node.js and Bun independently initialize WAL DBs, cross-reopen each other,
     [
       '--input-type=module',
       '-e',
-      `import { openDatabase } from ${JSON.stringify(dbModule)}; const db = openDatabase({ path: ${JSON.stringify(bunDbPath)} }); console.log(db.get("SELECT id FROM projects WHERE id = 'from-bun'")?.id); db.close();`,
+      `import { openDatabase } from ${JSON.stringify(dbModule)}; const db = openDatabase({ path: ${JSON.stringify(bunDbPath)} }); console.log(db.get("SELECT id FROM sessions WHERE id = 'from-bun'")?.id); db.close();`,
     ],
     { encoding: 'utf8' },
   )

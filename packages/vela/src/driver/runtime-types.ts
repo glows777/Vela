@@ -260,7 +260,6 @@ type RuntimeToolApprovalDecision = {
 
 export interface ActiveRunMeta {
   runId: string
-  projectId: string | null
   replyToMessageId?: string
   handoffDepth?: number
   channelTarget?: { channel: string; externalChatId: string; threadId?: string }
@@ -280,7 +279,6 @@ export interface ActiveRunMeta {
 
 export type RuntimeSummaryListOptions = {
   cwd?: string
-  projectId?: string | null
   includeArchived?: boolean
   excludeChannels?: boolean
 }

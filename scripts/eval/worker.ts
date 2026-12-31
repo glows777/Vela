@@ -419,8 +419,9 @@ mock.module(${JSON.stringify(modulePath)}, () => ({ ...actual, sumPositive(numbe
       const workspaceDir = join(
         config.artifactDir,
         'data',
-        'projects',
-        `${paths.channelName}-oc_group`,
+        'channels',
+        paths.channelName,
+        'oc_group',
         'workspace',
       )
       const baseline = new Map<string, string>()

@@ -189,9 +189,6 @@ test('connectRuntime performs full RPC, event/delta streaming, blobs Uint8Array,
   await client.ready()
   expect(await client.extensionErrors()).toEqual([])
 
-  const proj = await client.projects.create({ name: 'demo', cwd: workDir })
-  expect((await client.projects.getByCwd(workDir))?.id).toBe(proj.id)
-
   await client.trust.approve(workDir, true)
   expect(await client.trust.check(workDir)).toBe(true)
 
@@ -214,7 +211,7 @@ test('connectRuntime performs full RPC, event/delta streaming, blobs Uint8Array,
 
   const session = await client.sessions.create({
     id: 'ipc-s1',
-    projectId: proj.id,
+    location: { environment: 'local', cwd: workDir },
   })
   const rawBytes = new Uint8Array([10, 20, 30, 40])
   const storedBlob = await client.blobs.storeInbound({
@@ -408,10 +405,10 @@ test('graceful daemon close reaps active background jobs', async () => {
   const client = await connectRuntime({ agentDir, autoStart: false })
   cleanupTasks.push(() => client.dispose())
 
-  const proj = await client.projects.create({ name: 'reap', cwd: workDir })
   const session = await client.sessions.create({
     id: 'reap-s1',
-    projectId: proj.id,
+    kind: 'hub',
+    location: { environment: 'local', cwd: workDir },
   })
   await client.sessions.configure(session.id, { model: 'mock', cwd: workDir })
 

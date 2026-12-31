@@ -63,30 +63,32 @@ async function until(check: () => boolean, ms = 5000) {
 
 try {
   await runtime.ready()
-  const p1 = await runtime.projects.create({
+  const h1 = await runtime.sessions.create({
+    kind: 'hub',
     name: 'project',
-    cwd: process.cwd(),
-    hubSessionId: true,
+    location: { environment: 'local', cwd: process.cwd() },
   })
   await runtime.bindings.upsert({
     channel: 'fixture',
     externalId: 'project',
     threadId: null,
     kind: 'group',
-    projectId: p1.id,
+    sessionId: h1.id,
+    config: { cwd: process.cwd() },
     enabled: true,
   })
-  const p2 = await runtime.projects.create({
+  const h2 = await runtime.sessions.create({
+    kind: 'hub',
     name: 'other-project',
-    cwd: process.cwd(),
-    hubSessionId: true,
+    location: { environment: 'local', cwd: process.cwd() },
   })
   await runtime.bindings.upsert({
     channel: 'other',
     externalId: 'other-project',
     threadId: null,
     kind: 'group',
-    projectId: p2.id,
+    sessionId: h2.id,
+    config: { cwd: process.cwd() },
     enabled: true,
   })
   await runtime.registerChannel(

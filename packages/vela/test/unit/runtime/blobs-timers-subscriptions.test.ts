@@ -2,12 +2,10 @@ import { afterEach, expect, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../../../src/db/sqlite.ts'
 import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
@@ -16,23 +14,14 @@ import { SessionStore } from '../../../src/driver/session/index.ts'
 import { BlobStore, VelaRuntimeEngine } from '../../../src/runtime/index.ts'
 import {
   MAX_FOLLOWUP_STREAK,
-  MAX_ROUTINES_PER_PROJECT,
+  MAX_ROUTINES_PER_GROUP,
   TimerScheduler,
 } from '../../../src/runtime/timers.ts'
+import { createCleanupTracker } from '../../support/runtime-fixtures.ts'
 
-const dirs: string[] = []
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function tempRoot(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  dirs.push(dir)
-  return dir
-}
+const tracker = createCleanupTracker('vela-blobs-')
+const tempRoot = (prefix: string) => tracker.tempDir(prefix)
+afterEach(() => tracker.run())
 
 test('BlobStore assigns unique paths for duplicate image.png uploads, captures outbound artifacts, and replaces uploads.ts', async () => {
   expect(
@@ -138,17 +127,16 @@ test('TimerScheduler enforces routine limits, single downtime catch-up, and foll
   const runtime = new VelaRuntimeEngine({ db, agentDir })
 
   try {
-    const project = runtime.projects.create({
+    const hub = runtime.sessions.create({
+      kind: 'hub',
       name: 'Timer Project',
-      cwd: root,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: root },
     })
-    const sessionId = project.hubSessionId!
+    const sessionId = hub.id
 
-    // Max 20 routines per project
-    for (let i = 0; i < MAX_ROUTINES_PER_PROJECT; i++) {
+    // Max 20 routines per group
+    for (let i = 0; i < MAX_ROUTINES_PER_GROUP; i++) {
       runtime.timers.createRoutine({
-        projectId: project.id,
         sessionId,
         message: `Routine ${i}`,
         schedule: { time: '10:00' },
@@ -158,7 +146,6 @@ test('TimerScheduler enforces routine limits, single downtime catch-up, and foll
     }
     expect(() =>
       runtime.timers.createRoutine({
-        projectId: project.id,
         sessionId,
         message: 'Routine 21',
         schedule: { time: '10:00' },
@@ -168,11 +155,10 @@ test('TimerScheduler enforces routine limits, single downtime catch-up, and foll
     ).toThrow(/maximum of 20/)
 
     // Single catch-up after multi-day downtime
-    for (const r of runtime.timers.list({ projectId: project.id })) {
+    for (const r of runtime.timers.list({ sessionId })) {
       runtime.timers.delete(r.id)
     }
     const catchupRoutine = runtime.timers.createRoutine({
-      projectId: project.id,
       sessionId,
       message: 'Daily standup',
       schedule: { time: '09:00' },

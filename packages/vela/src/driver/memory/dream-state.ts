@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 import z from 'zod'
 import type { VelaDatabase } from '../../db/index.ts'
+import { safeChatDirSegment } from '../../runtime/group-scope.ts'
 import {
   MAX_NOTE_CHARS,
   MEMORY_RULES,
@@ -9,7 +10,8 @@ import {
 import type { ModelMessage } from '../messages.ts'
 
 export type DreamScope =
-  | { kind: 'project'; projectId: string }
+  | { kind: 'channel'; channel: string; externalId: string }
+  | { kind: 'hub'; hubSessionId: string }
   | { kind: 'global' }
   | { kind: 'tagged'; key: string }
 
@@ -61,7 +63,10 @@ export const DEFAULT_DREAM_KV_STATE: DreamKvState = {
 }
 
 export function dreamKvKey(scope: DreamScope): string {
-  if (scope.kind === 'project') return `memory_dream:project:${scope.projectId}`
+  if (scope.kind === 'channel') {
+    return `memory_dream:channel:${scope.channel}:${safeChatDirSegment(scope.externalId)}`
+  }
+  if (scope.kind === 'hub') return `memory_dream:hub:${scope.hubSessionId}`
   if (scope.kind === 'global') return 'memory_dream:global'
   return `memory_dream:${scope.key}`
 }

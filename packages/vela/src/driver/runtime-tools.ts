@@ -12,6 +12,11 @@ import {
   startProjectSession,
 } from '../runtime/control-ops.ts'
 import type { RuntimeEventBus } from '../runtime/event-bus.ts'
+import {
+  listGroupSessionIds,
+  resolveSessionGroupScope,
+  type SessionGroupScope,
+} from '../runtime/group-scope.ts'
 import type {
   BlobStore,
   ChannelBinding,
@@ -275,39 +280,30 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       inputSchema: timersToolSchema,
       execute: async (input: z.infer<typeof timersToolSchema>, ctx) => {
         const run = requireRun(deps, ctx)
-        const ownScopeFilter = run.projectId
-          ? { projectId: run.projectId }
+        const scope = resolveSessionGroupScope(
+          deps.db,
+          run.sessionId,
+          run.runId,
+        )
+        const groupSessionIds = scope.hubSessionId
+          ? listGroupSessionIds(deps.db, scope.hubSessionId, true)
+          : undefined
+        const ownScopeFilter = groupSessionIds
+          ? { sessionIds: groupSessionIds }
           : { sessionId: run.sessionId }
-        const ownsTimer = (timer: {
-          projectId: string | null
-          sessionId: string | null
-        }) =>
-          run.projectId
-            ? timer.projectId === run.projectId
+        const groupSessionSet = groupSessionIds
+          ? new Set(groupSessionIds)
+          : undefined
+        const ownsTimer = (timer: { sessionId: string | null }) =>
+          groupSessionSet
+            ? Boolean(timer.sessionId && groupSessionSet.has(timer.sessionId))
             : timer.sessionId === run.sessionId
 
-        const projectDefaultTimezone = (() => {
-          if (run.projectId) {
-            const row = deps.db.get<{ config_json: string | null }>(
-              'SELECT config_json FROM projects WHERE id = ?',
-              run.projectId,
-            )
-            if (row?.config_json) {
-              try {
-                const parsed = JSON.parse(row.config_json) as {
-                  timezone?: unknown
-                }
-                if (
-                  typeof parsed.timezone === 'string' &&
-                  parsed.timezone.trim()
-                ) {
-                  return parsed.timezone.trim()
-                }
-              } catch {}
-            }
-          }
+        const groupDefaultTimezone = (() => {
+          if (scope.defaults.timezone) return scope.defaults.timezone
           const channelName =
             run.channelTarget?.channel ??
+            scope.rootBinding?.channel ??
             deps.db.get<{ channel: string }>(
               'SELECT channel FROM channel_bindings WHERE session_id = ? AND enabled = 1 LIMIT 1',
               run.sessionId,
@@ -319,7 +315,7 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
 
         if (input.action === 'list') {
           return {
-            timezone: routineTimezone(projectDefaultTimezone),
+            timezone: routineTimezone(groupDefaultTimezone),
             timers: deps.timers.list(ownScopeFilter),
           }
         }
@@ -397,10 +393,9 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           if (!fireAt) {
             throw new Error('followup timers require fire_at or delay_seconds')
           }
-          const zone = routineTimezone(input.timezone ?? projectDefaultTimezone)
+          const zone = routineTimezone(input.timezone ?? groupDefaultTimezone)
           return deps.timers.createFollowup({
             sessionId: run.sessionId,
-            projectId: run.projectId,
             target: run.channelTarget,
             ...(run.humanProvenance?.senderId
               ? { creatorId: run.humanProvenance.senderId }
@@ -417,13 +412,12 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
         if (!input.schedule) {
           throw new Error('routine timers require schedule')
         }
-        const zone = routineTimezone(input.timezone ?? projectDefaultTimezone)
+        const zone = routineTimezone(input.timezone ?? groupDefaultTimezone)
         const schedule =
           'at' in input.schedule
             ? { at: localRoutineInstant(input.schedule.at, zone) }
             : input.schedule
         return deps.timers.createRoutine({
-          projectId: run.projectId,
           sessionId: run.sessionId,
           target: run.channelTarget,
           ...(run.humanProvenance?.senderId
@@ -582,7 +576,6 @@ export function adaptChannelTools(
     | { binding: ChannelBinding; tools: readonly ChannelToolSpec[] }
     | undefined,
   sessionId: string,
-  projectId: string | null,
   db?: VelaDatabase,
 ): ToolDefinition[] {
   if (!resolved) return []
@@ -629,7 +622,6 @@ export function adaptChannelTools(
       }
       return await spec.execute(input, {
         sessionId,
-        projectId,
         channel: binding.channel,
         externalChatId: binding.externalId,
         threadId: binding.threadId,
@@ -640,51 +632,51 @@ export function adaptChannelTools(
   }))
 }
 
-/** Apply configured Project defaults, including per-chat Lark selections. */
-export function applyRuntimeProjectToolSelection(
-  db: VelaDatabase,
+/** Apply configured group binding tool defaults (e.g. per-chat Lark `tools`). */
+export function applyRuntimeGroupToolSelection(
   registry: ToolRegistry,
   options: {
-    projectId: string | null
+    groupScope: SessionGroupScope
     hasChannelBinding: boolean
     sessionKind: string
     excludeTools?: readonly string[]
   },
 ): void {
-  const { projectId } = options
+  const { groupScope } = options
+  const rawTools =
+    groupScope.rootBinding?.config?.defaultTools ??
+    groupScope.rootBinding?.config?.tools
+  if (rawTools === undefined || rawTools === null) return
+  if (
+    !Array.isArray(rawTools) ||
+    !rawTools.every((item) => typeof item === 'string')
+  ) {
+    throw new Error(
+      `Invalid group tools config for binding ${groupScope.rootBinding?.id}: expected an array of tool names`,
+    )
+  }
+  const list = rawTools as string[]
   const excludeSet = options.excludeTools?.length
     ? new Set(options.excludeTools)
     : undefined
-  if (projectId) {
-    const proj = db.get<{ default_tools_json: string | null }>(
-      'SELECT default_tools_json FROM projects WHERE id = ?',
-      projectId,
+  if (
+    list.length > 0 &&
+    list.every((name) => name.startsWith('+') || name.startsWith('-'))
+  ) {
+    const excludeModifiers = options.excludeTools?.map((t) => `-${t}`) ?? []
+    registry.setDefaultToolModifiers([...list, ...excludeModifiers])
+  } else {
+    registry.setDefaultToolModifiers([])
+    const preserved = preserveRuntimeControlTools(list, {
+      hasChannelBinding: options.hasChannelBinding,
+      sessionKind: options.sessionKind,
+      inGroup: groupScope.inGroup,
+      excludeTools: options.excludeTools,
+    })
+    registry.setSelection(
+      excludeSet
+        ? preserved.filter((name) => !excludeSet.has(name))
+        : preserved,
     )
-    if (proj?.default_tools_json) {
-      const list = JSON.parse(proj.default_tools_json) as unknown
-      if (
-        !Array.isArray(list) ||
-        !list.every((item) => typeof item === 'string')
-      ) {
-        throw new Error(
-          `Invalid default_tools_json for project ${projectId}: expected a JSON array of tool names`,
-        )
-      }
-      if (
-        list.length > 0 &&
-        list.every((name) => name.startsWith('+') || name.startsWith('-'))
-      ) {
-        const excludeModifiers = options.excludeTools?.map((t) => `-${t}`) ?? []
-        registry.setDefaultToolModifiers([...list, ...excludeModifiers])
-      } else {
-        registry.setDefaultToolModifiers([])
-        const preserved = preserveRuntimeControlTools(list, options)
-        registry.setSelection(
-          excludeSet
-            ? preserved.filter((name) => !excludeSet.has(name))
-            : preserved,
-        )
-      }
-    }
   }
 }

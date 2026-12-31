@@ -122,7 +122,6 @@ export function claimNextTurnInDb(params: {
       const existingInputs = listProcessingInboxForRun(db, orphaned.id)
       eventBus.append({
         sessionId,
-        projectId: session.projectId,
         runId: orphaned.id,
         payload: {
           type: 'run_started',
@@ -200,7 +199,6 @@ export function claimNextTurnInDb(params: {
       setSessionStateInTx(db, sessionId, 'running', null, now)
       eventBus.append({
         sessionId,
-        projectId: session.projectId,
         runId: waitingRun.id,
         payload: {
           type: 'run_started',
@@ -229,11 +227,10 @@ export function claimNextTurnInDb(params: {
     const trigger = triggerFromInbox(batch)
     db.run(
       `INSERT INTO runs (
-         id, session_id, project_id, driver, trigger, status, model, owner_token, started_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
+         id, session_id, driver, trigger, status, model, owner_token, started_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
       runId,
       sessionId,
-      session.projectId,
       session.driver,
       trigger,
       session.model,
@@ -265,7 +262,6 @@ export function claimNextTurnInDb(params: {
     setSessionStateInTx(db, sessionId, 'running', null, now)
     eventBus.append({
       sessionId,
-      projectId: session.projectId,
       runId,
       payload: {
         type: 'run_started',
@@ -357,7 +353,6 @@ export function commitCompletedTurnInTx(params: {
   )
   eventBus.append({
     sessionId: claimed.session.id,
-    projectId: claimed.session.projectId,
     runId: claimed.runId,
     payload: {
       type: 'run_finished',
@@ -454,7 +449,6 @@ export function finalizeTurnInDb(params: {
         )
         eventBus.append({
           sessionId: claimed.session.id,
-          projectId: claimed.session.projectId,
           runId: claimed.runId,
           payload: {
             type: 'approval_resolved',
@@ -493,7 +487,6 @@ export function finalizeTurnInDb(params: {
     )
     eventBus.append({
       sessionId: claimed.session.id,
-      projectId: claimed.session.projectId,
       runId: claimed.runId,
       payload: {
         type: 'run_finished',
@@ -645,20 +638,6 @@ export function resolveOutboxTargetInDb(
       externalChatId: direct.external_id,
       ...(direct.thread_id ? { threadId: direct.thread_id } : {}),
     })
-  }
-  if (session.projectId && session.kind === 'hub') {
-    const root = db.get<{ channel: string; external_id: string }>(
-      `SELECT channel, external_id FROM channel_bindings
-       WHERE project_id = ? AND thread_id IS NULL AND enabled = 1
-       ORDER BY created_at ASC, rowid ASC LIMIT 1`,
-      session.projectId,
-    )
-    if (root) {
-      return applyFlags({
-        channel: root.channel,
-        externalChatId: root.external_id,
-      })
-    }
   }
   return undefined
 }

@@ -59,20 +59,17 @@ test('session controls select the registered driver for a persisted session', as
         return { status: 'completed' }
       },
     })
-    const project = await rt.projects.create({
-      name: 'local',
-      defaultDriver: 'codex',
-    })
-    const hub = project.hubSessionId!
-    await rt.projects.update(project.id, {
-      defaultLocation: { environment: 'docker-project', cwd: '/workspace' },
-    })
-    await rt.prompt(hub, { text: 'continue' })
-    await rt.waitForIdle(hub)
-    expect(runs).toBe(0)
-    expect(JSON.stringify(await rt.events.list({ sessionId: hub }))).toContain(
-      'Docker environment docker-project',
+    await expect(
+      rt.sessions.create({
+        name: 'local',
+        kind: 'hub',
+        driver: 'codex',
+        location: { environment: 'docker-project', cwd: '/workspace' },
+      }),
+    ).rejects.toThrow(
+      'Driver codex cannot run in non-local environment docker-project',
     )
+    expect(runs).toBe(0)
   } finally {
     await rt.dispose()
   }

@@ -106,21 +106,20 @@ try {
   )
   console.log('Lark host: topic continued, wait_for_input recorded')
 
-  const proj = await runtime.projects.create({
+  const direct = await runtime.sessions.create({
+    kind: 'chat',
     name: 'Local check',
-    cwd: process.cwd(),
-    hubSessionId: true,
+    location: { environment: 'local', cwd: process.cwd() },
   })
-  await runtime.prompt(proj.hubSessionId!, { text: 'Direct hello' })
+  await runtime.prompt(direct.id, { text: 'Direct hello' })
   await until(() => model.calls.length >= 4)
-  await runtime.waitForIdle(proj.hubSessionId!)
-  console.log('Direct project session coexists with Lark bindings cleanly')
+  await runtime.waitForIdle(direct.id)
+  console.log('Direct session coexists with Lark bindings cleanly')
 
   const binding = (await runtime.bindings.list({ channel: 'lark' })).find(
     (b) => b.threadId === 'thread_owned-root',
   )!
   const reminder = await runtime.timers.createRoutine({
-    projectId: binding.projectId,
     sessionId: binding.sessionId,
     message: 'Review report',
     schedule: { time: '09:00' },
@@ -150,7 +149,7 @@ try {
   const hubSession = (await runtime.sessions.list()).find(
     (s) =>
       s.kind === 'hub' &&
-      (s.name === 'oc_group' || s.projectId === topicSession.projectId),
+      (s.name === 'oc_group' || s.id === topicSession.parentSessionId),
   )!
   const activeRunId = (await runtime.sessions.status(hubSession.id)).activeRunId
   assert.ok(activeRunId, 'held run must have an activeRunId')

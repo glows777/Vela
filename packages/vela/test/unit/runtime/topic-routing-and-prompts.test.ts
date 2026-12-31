@@ -63,11 +63,16 @@ test.each([
         return { externalMessageId: `out-${delivered.length}` }
       },
     })
-    const project = runtime.projects.create({ name: 'Release', cwd: root })
-    const hubId = project.hubSessionId!
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'Release',
+      location: { environment: 'local', cwd: root },
+    })
+    const hubId = hub.id
     const child = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hubId,
       kind: 'topic',
+      location: { environment: 'local', cwd: root },
     })
     for (const [sessionId, threadId] of [
       [hubId, undefined],
@@ -79,7 +84,7 @@ test.each([
         externalId: 'release-chat',
         threadId,
         kind: 'group',
-        projectId: project.id,
+        ...(threadId ? {} : { config: { cwd: root } }),
       })
     }
     runtime.submitPrompt({ sessionId: child.id, text: 'Plan the release' })
@@ -165,9 +170,17 @@ test.each(['work', 'topic'] as const)(
     })
     const delivered: ChannelOutboundMessage[] = []
     try {
-      const project = runtime.projects.create({ name: 'Release', cwd: root })
-      const hubId = project.hubSessionId!
-      const child = runtime.sessions.create({ projectId: project.id, kind })
+      const hub = runtime.sessions.create({
+        kind: 'hub',
+        name: 'Release',
+        location: { environment: 'local', cwd: root },
+      })
+      const hubId = hub.id
+      const child = runtime.sessions.create({
+        parentSessionId: hubId,
+        kind,
+        location: { environment: 'local', cwd: root },
+      })
       if (kind === 'topic') {
         await runtime.registerChannel({
           name: 'lark',
@@ -183,7 +196,6 @@ test.each(['work', 'topic'] as const)(
           externalId: 'release-chat',
           threadId: 'release-topic',
           kind: 'group',
-          projectId: project.id,
           sessionId: child.id,
         })
       }
@@ -262,11 +274,16 @@ test('a GitHub answer forwarded by the hub leaves a real tool approval pending',
         : undefined,
   })
   try {
-    const project = runtime.projects.create({ name: 'Release', cwd: root })
-    const hubId = project.hubSessionId!
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'Release',
+      location: { environment: 'local', cwd: root },
+    })
+    const hubId = hub.id
     const child = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hubId,
       kind: 'work',
+      location: { environment: 'local', cwd: root },
     })
     runtime.submitPrompt({ sessionId: child.id, text: 'Check the release' })
     await runtime.waitForIdle(child.id)
@@ -321,10 +338,12 @@ test('control ops enforce missing topic routing identity, null leaf read, non-hu
   })
 
   try {
-    const project = runtime.projects.create({ name: 'p', cwd: root })
-    const hub = runtime.sessions.get(project.hubSessionId!)!
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
     const child = runtime.sessions.create({
-      projectId: project.id,
       kind: 'work',
       parentSessionId: hub.id,
       location: { environment: 'local', cwd: root },
@@ -372,9 +391,9 @@ test('control ops enforce missing topic routing identity, null leaf read, non-hu
       channel: 'lark',
       externalId: 'chat-empty',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
+      config: { cwd: root },
     })
     const badChild = await startProjectSession(
       {
@@ -405,7 +424,7 @@ test('control ops enforce missing topic routing identity, null leaf read, non-hu
 })
 
 test('runtime prompts preserve passive discussion and project handoff guidance', () => {
-  const group = { projectId: 'p1', hasChannelBinding: true }
+  const group = { inGroup: true, hasChannelBinding: true }
   const hub = buildRuntimePromptSections({ ...group, kind: 'hub' })
   expect(hub.channelGuide).toContain(
     'For untagged group discussion (`[Passive group message...]`)',
@@ -437,7 +456,7 @@ test('runtime prompts preserve passive discussion and project handoff guidance',
 test('prompt sections filter inactive tools', () => {
   const hubSections = buildRuntimePromptSections({
     kind: 'hub',
-    projectId: 'p1',
+    inGroup: true,
     hasChannelBinding: true,
     activeTools: new Set(['read']),
   })
@@ -473,23 +492,26 @@ test('R2: topic readiness matches claim predicate, failed topic notifies hub wit
   })
 
   try {
-    const project = runtime.projects.create({ name: 'p2', cwd: root })
-    const hub = runtime.sessions.get(project.hubSessionId!)!
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p2',
+      location: { environment: 'local', cwd: root },
+    })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-A',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
+      config: { cwd: root },
     })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-B',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
+      config: { cwd: root },
     })
 
     // 1. Topic readiness + 5-failure settlement
@@ -551,7 +573,6 @@ test('R2: topic readiness matches claim predicate, failed topic notifies hub wit
     // 2. Partial attachment cloning rollback leaves zero orphan rows
     const validBlob = await runtime.blobs.storeInbound({
       sessionId: hub.id,
-      projectId: project.id,
       filename: 'ok.txt',
       bytes: new TextEncoder().encode('ok'),
     })
@@ -580,7 +601,6 @@ test('R2: topic readiness matches claim predicate, failed topic notifies hub wit
 
     // 3. Approval resumption + batched rooms + room-B timer delivery
     const childWaiting = runtime.sessions.create({
-      projectId: project.id,
       kind: 'work',
       parentSessionId: hub.id,
       location: { environment: 'local', cwd: root },
@@ -590,16 +610,14 @@ test('R2: topic readiness matches claim predicate, failed topic notifies hub wit
       childWaiting.id,
     )
     db.run(
-      `INSERT INTO runs (id, session_id, project_id, driver, trigger, status, started_at, updated_at)
-       VALUES ('run-wait-c', ?, ?, 'vela', 'session', 'waiting_human', ?, ?)`,
+      `INSERT INTO runs (id, session_id, driver, trigger, status, started_at, updated_at)
+       VALUES ('run-wait-c', ?, 'vela', 'session', 'waiting_human', ?, ?)`,
       childWaiting.id,
-      project.id,
       new Date().toISOString(),
       new Date().toISOString(),
     )
     createApprovalRequest(db, runtime.eventBus, {
       sessionId: childWaiting.id,
-      projectId: project.id,
       runId: 'run-wait-c',
       toolCallRowId: null,
       toolCallId: null,
@@ -759,9 +777,7 @@ test('R3 Codex P1: wait_for_input resolved via resolveApproval preserves origina
   )
 
   try {
-    const project = runtime.projects.create({ name: 'multi-wait', cwd: root })
     const hub = runtime.sessions.create({
-      projectId: project.id,
       kind: 'topic',
       location: { environment: 'local', cwd: root },
     })
@@ -769,7 +785,6 @@ test('R3 Codex P1: wait_for_input resolved via resolveApproval preserves origina
       channel: 'lark',
       externalId: 'chat-room-A',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
     })
@@ -777,7 +792,6 @@ test('R3 Codex P1: wait_for_input resolved via resolveApproval preserves origina
       channel: 'lark',
       externalId: 'chat-room-B',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
     })

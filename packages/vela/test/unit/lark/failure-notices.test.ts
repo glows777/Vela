@@ -46,19 +46,19 @@ async function failureFixture(responses: FauxStep[]) {
     logger: silentLogger,
   })
   cleanups.push(() => runtime.dispose())
-  const project = await runtime.projects.create({
+  const hub = await runtime.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
-    config: { readUntagged: true },
+    config: { cwd: dir, readUntagged: true },
   })
   const adapter = () =>
     createLarkChannelAdapter({
@@ -74,7 +74,7 @@ async function failureFixture(responses: FauxStep[]) {
   runtime.events.subscribe((event) => {
     if (event.type === 'run_finished') finished.push(event)
   })
-  return { fake, runtime, model, finished, dir, project, adapter, registered }
+  return { fake, runtime, model, finished, dir, hub, adapter, registered }
 }
 
 test('Lark failure notice explains a terminal safety refusal even without a reaction', async () => {
@@ -235,9 +235,14 @@ test('Lark failure notice stays silent after a successful retry or an existing r
 
 test('Lark failure notice stays silent for passive, skipped, background, scheduled and stopped runs', async () => {
   const fail = fauxError('400 Provider failure')
-  const { fake, runtime, model, finished, dir, project } = await failureFixture(
-    [fail, fauxToolCall('skip_reply', {}), fail, fail, fail, fauxHang()],
-  )
+  const { fake, runtime, model, finished, dir, hub } = await failureFixture([
+    fail,
+    fauxToolCall('skip_reply', {}),
+    fail,
+    fail,
+    fail,
+    fauxHang(),
+  ])
   fake.deliver(
     larkMsg({ mentions: [], content: JSON.stringify({ text: 'discussion' }) }),
   )
@@ -246,12 +251,11 @@ test('Lark failure notice stays silent for passive, skipped, background, schedul
   await waitFor(() => finished.length === 2, 'failure after skip_reply')
   const db = openDatabase({ path: join(dir, 'vela.db'), mustExist: true })
   cleanups.push(() => db.close())
-  const sessionId = project.hubSessionId!
+  const sessionId = hub.id
   for (const source of ['job', 'timer']) {
     await runtime.waitForIdle()
     enqueueInboxEvent(db, {
       sessionId,
-      projectId: project.id,
       source,
       payload:
         source === 'job'

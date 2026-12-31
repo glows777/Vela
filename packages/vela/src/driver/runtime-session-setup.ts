@@ -13,6 +13,7 @@ import {
   getBoundChannelForSession,
 } from '../runtime/control-ops.ts'
 import type { SessionRecord } from '../runtime/domain.ts'
+import { resolveSessionGroupScope } from '../runtime/group-scope.ts'
 import {
   MEMORY_RULES,
   type MemoryDirs,
@@ -32,6 +33,7 @@ import { resolveLocation } from './execution/location.ts'
 import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
 import type { ExtensionRunner } from './extensions/runner.ts'
 import type { ExtensionSession } from './extensions/types.ts'
+import type { DreamScope } from './memory/dream.ts'
 import type { ModelMessage } from './messages.ts'
 import type { SystemPromptBuilder } from './prompt/index.ts'
 import {
@@ -54,7 +56,7 @@ import {
 } from './runtime-resources.ts'
 import {
   adaptChannelTools,
-  applyRuntimeProjectToolSelection,
+  applyRuntimeGroupToolSelection,
   createRuntimeSessionToolRegistry,
 } from './runtime-tools.ts'
 import type {
@@ -99,7 +101,12 @@ export interface PreparedSessionEnv {
   ensureSessionStarted: (extView: ExtensionSession) => Promise<void>
   extensionErrors: string[]
   mcpLease?: RuntimeMcpLease
-  memoryStores: { local: MemoryStore; global: MemoryStore; dirs: MemoryDirs }
+  memoryStores: {
+    local: MemoryStore
+    global: MemoryStore
+    dirs: MemoryDirs
+    dreamScope: DreamScope
+  }
   memoryActive: boolean
   builder: SystemPromptBuilder
   runtimeSections: Record<string, string>
@@ -139,7 +146,6 @@ export function resolveSessionModels(
 export async function prepareSessionSetup(params: {
   state: DriverSharedState
   sessionId: string
-  projectId: string | null
   runId?: string
   saved?: Awaited<ReturnType<SessionStore['loadSaved']>>
   store: SessionStore
@@ -154,7 +160,6 @@ export async function prepareSessionSetup(params: {
   const {
     state,
     sessionId,
-    projectId,
     runId,
     saved,
     signal,
@@ -163,10 +168,15 @@ export async function prepareSessionSetup(params: {
     wakeSession,
     flushOutbox,
   } = params
+  const groupScope = resolveSessionGroupScope(state.db, sessionId, runId)
   const override = state.sessionOverrides.get(sessionId)
   const location: ExecutionLocation = resolveLocation(
     saved?.location ??
-      (override?.cwd ? { environment: 'local', cwd: override.cwd } : undefined),
+      (override?.cwd
+        ? { environment: 'local', cwd: override.cwd }
+        : groupScope.defaults.cwd
+          ? { environment: 'local', cwd: groupScope.defaults.cwd }
+          : undefined),
   )
   const resolvedChannelTools = state.options.getChannelTools?.(sessionId, runId)
   const boundChannel =
@@ -189,7 +199,7 @@ export async function prepareSessionSetup(params: {
     name: string | null
   }>('SELECT kind, created_at, name FROM sessions WHERE id = ?', sessionId)
   const sessionKind = (sessionRow?.kind ??
-    (projectId ? 'work' : 'chat')) as SessionRecord['kind']
+    (groupScope.inGroup ? 'work' : 'chat')) as SessionRecord['kind']
 
   if (location.environment !== 'local') {
     throw new Error(
@@ -225,8 +235,8 @@ export async function prepareSessionSetup(params: {
     db: state.db,
     registry: state.memoryRegistry,
     agentDir: state.options.agentDir,
-    projectId,
-    cwd: location.cwd,
+    groupScope,
+    location,
   })
 
   const trustOverride = await sessionTrustOverride(
@@ -443,7 +453,7 @@ export async function prepareSessionSetup(params: {
   const extraExtensions = override?.extensions ?? []
   const noExtensions = Boolean(override?.noExtensions)
   const profile = resolveBuiltinProfile({
-    projectId,
+    inGroup: groupScope.inGroup,
     kind: sessionKind,
     hasChannelBinding,
     host: hostLease.snapshot.builtins,
@@ -543,7 +553,6 @@ export async function prepareSessionSetup(params: {
   const channelTools = adaptChannelTools(
     resolvedChannelTools,
     sessionId,
-    projectId,
     state.db,
   )
   const extraTools =
@@ -602,9 +611,14 @@ export async function prepareSessionSetup(params: {
   if (boundChannel) {
     registry.setChannel(boundChannel)
   }
-  const scope = { hasChannelBinding, sessionKind, projectId }
+  const scope = {
+    hasChannelBinding,
+    sessionKind,
+    inGroup: groupScope.inGroup,
+    groupScope,
+  }
   const explicitTools = override?.tools !== undefined || override?.noTools
-  if (explicitTools) applyRuntimeProjectToolSelection(state.db, registry, scope)
+  if (explicitTools) applyRuntimeGroupToolSelection(registry, scope)
 
   const ownerTools = state.reloadable.defaultTools
     ? [...state.reloadable.defaultTools]
@@ -649,10 +663,10 @@ export async function prepareSessionSetup(params: {
       registry.setDefaultToolModifiers(loadout.modifiers)
     }
   }
-  // Project defaultTools (e.g. per-chat Lark `tools`) takes precedence over global/workspace tool lists
+  // Group defaultTools (e.g. per-chat Lark `tools`) takes precedence over global/workspace tool lists
   // unless an explicit per-run override selected tools, while keeping explicit excludeTools intact.
   if (!explicitTools) {
-    applyRuntimeProjectToolSelection(state.db, registry, {
+    applyRuntimeGroupToolSelection(registry, {
       ...scope,
       excludeTools: override?.excludeTools,
     })
@@ -690,7 +704,7 @@ export async function prepareSessionSetup(params: {
     runtimeSections = {
       ...buildRuntimePromptSections({
         kind: sessionKind,
-        projectId,
+        inGroup: groupScope.inGroup,
         hasChannelBinding,
         activeTools: currentNames,
       }),

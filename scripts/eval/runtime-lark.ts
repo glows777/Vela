@@ -113,9 +113,14 @@ export async function runRuntimeLarkAttempt(params: {
         ? ['g8_store', 'g8_recall']
         : ['g7_store', 'g7_recall']
 
-  const projectId = `${channelName}-oc_group`
   const dataDir = join(artifactDir, 'data')
-  const workspace = join(dataDir, 'projects', projectId, 'workspace')
+  const workspace = join(
+    dataDir,
+    'channels',
+    channelName,
+    'oc_group',
+    'workspace',
+  )
   mkdirSync(workspace, { recursive: true })
   const git = (...args: string[]) =>
     execFileSync('git', args, {
@@ -324,18 +329,13 @@ export async function runRuntimeLarkAttempt(params: {
   signal?.addEventListener('abort', onAbort, { once: true })
 
   try {
-    const project = await runtime.projects.create({
-      id: projectId,
+    const hub = await runtime.sessions.create({
+      kind: 'hub',
       name: 'oc_group',
-      cwd: workspace,
-      dataDir: dirname(workspace),
-      hubSessionId: true,
-      defaultLocation: { environment: 'local', cwd: workspace },
+      location: { environment: 'local', cwd: workspace },
     })
-    hubSessionId = project.hubSessionId ?? undefined
-    if (hubSessionId) {
-      logicalBySessionId.set(hubSessionId, `${channelName}-oc_group`)
-    }
+    hubSessionId = hub.id
+    logicalBySessionId.set(hubSessionId, `${channelName}-oc_group`)
     if (recallScenario) {
       evidence.recallPaths = {
         workspace: resolve(workspace),
@@ -348,8 +348,9 @@ export async function runRuntimeLarkAttempt(params: {
       externalId: 'oc_group',
       threadId: null,
       kind: 'group',
-      projectId: project.id,
+      sessionId: hub.id,
       enabled: true,
+      config: { cwd: workspace, dataDir: dirname(workspace) },
     })
 
     const adapter = larkAdapterMod.createLarkChannelAdapter({
@@ -387,7 +388,7 @@ export async function runRuntimeLarkAttempt(params: {
         // These scenarios model two existing topics sharing the staged files and group memory directory.
         const threadId = `thread_${topicRootId}`
         const session = await runtime.sessions.create({
-          projectId,
+          parentSessionId: hub.id,
           kind: 'topic',
           name: text.slice(0, 60),
           location: { environment: 'local', cwd: workspace },
@@ -397,7 +398,6 @@ export async function runRuntimeLarkAttempt(params: {
           externalId: 'oc_group',
           kind: 'group',
           threadId,
-          projectId,
           sessionId: session.id,
           enabled: true,
           config: { rootId: topicRootId },
@@ -459,7 +459,11 @@ export async function runRuntimeLarkAttempt(params: {
           const { MemoryStore, resolveMemoryDirs } = await load<
             typeof import('../../packages/vela/src/runtime/memory/index.ts')
           >(runtimePath, memoryStorePath)
-          const dirs = resolveMemoryDirs(dataDir, project.id)
+          const dirs = resolveMemoryDirs(dataDir, {
+            kind: 'channel',
+            channel: channelName,
+            externalId: 'oc_group',
+          })
           const projectStore = new MemoryStore(dirs.localDir)
           const globalStore = new MemoryStore(dirs.globalDir)
           const combined = [...projectStore.list(), ...globalStore.list()]

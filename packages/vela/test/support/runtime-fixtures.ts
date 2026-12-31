@@ -5,7 +5,11 @@ import { join } from 'node:path'
 import { openDatabase } from '../../src/db/sqlite.ts'
 import { createVelaAgentDriver } from '../../src/driver/runtime-adapter.ts'
 import type { createRuntimeMcpAdapter } from '../../src/mcp/index.ts'
-import { VelaRuntimeEngine } from '../../src/runtime/index.ts'
+import {
+  type ChannelAdapter,
+  type ChannelOutboundMessage,
+  VelaRuntimeEngine,
+} from '../../src/runtime/index.ts'
 import type { LocalVelaRuntime } from '../../src/runtime-sdk.ts'
 import { createFauxModel, type FauxStep } from '../../src/testing/core/index.ts'
 
@@ -53,12 +57,33 @@ export function initGitRepo(cwd: string): void {
   execFileSync('git', ['init', '-q'], { cwd })
 }
 
+export async function registerRecordingChannel(
+  runtime: VelaRuntimeEngine,
+  channel = 'lark',
+) {
+  const delivered: ChannelOutboundMessage[] = []
+  let ingest!: Parameters<ChannelAdapter['start']>[0]['ingest']
+  await runtime.registerChannel({
+    name: channel,
+    start: async (ctx) => {
+      ingest = ctx.ingest
+    },
+    stop: async () => {},
+    deliver: async (msg) => {
+      delivered.push(msg)
+      return { externalMessageId: `out-${delivered.length}` }
+    },
+  })
+  return { delivered, ingest }
+}
+
 export function createRuntimeWithDriver(options: {
   root: string
   responses: FauxStep[]
   agentDir?: string
   offline?: boolean
   mcp?: ReturnType<typeof createRuntimeMcpAdapter>
+  tools?: Parameters<typeof createVelaAgentDriver>[0]['tools']
   toolApprovalCheck?: Parameters<
     typeof createVelaAgentDriver
   >[0]['toolApprovalCheck']
@@ -77,6 +102,7 @@ export function createRuntimeWithDriver(options: {
     defaultModel: model,
     offline: options.offline ?? true,
     mcp: options.mcp,
+    tools: options.tools,
     toolApprovalCheck: options.toolApprovalCheck,
   })
   runtime.registerDriver(driver)

@@ -10,5 +10,9 @@ export interface MigrationDatabase {
     sql: string,
     ...params: (string | number | bigint | Uint8Array | null)[]
   ): T | undefined
+  all<T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    ...params: (string | number | bigint | Uint8Array | null)[]
+  ): T[]
   transaction<T>(fn: () => T, mode?: 'IMMEDIATE' | 'DEFERRED'): T
 }

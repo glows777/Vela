@@ -25,14 +25,11 @@ export type {
 } from './channels.ts'
 export * from './control-ops.ts'
 export type {
-  CreateProjectInput,
   CreateSessionInput,
-  ProjectRecord,
   SessionKind,
   SessionRecord,
   SessionState,
   SessionStatusInfo,
-  UpdateProjectInput,
   UpsertChannelBindingInput,
 } from './domain.ts'
 export type {

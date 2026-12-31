@@ -55,7 +55,6 @@ test('StreamDeltaEvent carries a per-session monotonic cursor across steps and r
 
   bus.append({
     sessionId,
-    projectId: null,
     runId: 'r1',
     payload: {
       type: 'message_committed',
@@ -75,7 +74,6 @@ test('StreamDeltaEvent carries a per-session monotonic cursor across steps and r
 
   bus.append({
     sessionId,
-    projectId: null,
     runId: 'r1',
     payload: { type: 'run_finished', runId: 'r1', status: 'stopped' },
   })

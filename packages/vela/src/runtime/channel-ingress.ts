@@ -11,11 +11,11 @@ import type {
 import type {
   ChannelBindingStore,
   CreateSessionInput,
-  ProjectStore,
   SessionRecord,
   SessionStoreControl,
 } from './domain.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import { parseGroupBindingDefaults } from './group-scope.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { type ControlShortcut, parseControlShortcut } from './shortcuts.ts'
 
@@ -72,44 +72,57 @@ export function setChannelEnabledInDb(
   )
 }
 
-function getActiveHubSession(
+function ensureHubSessionForRootBinding(
   db: VelaDatabase,
-  projects: ProjectStore,
   sessions: SessionStoreControl,
-  projectId: string,
+  root: ChannelBinding,
+  allowCreate: boolean,
 ): SessionRecord | undefined {
-  const project = projects.get(projectId)
-  if (!project) return undefined
-  if (project.hubSessionId) {
-    const linked = sessions.get(project.hubSessionId)
-    if (linked && !linked.archived) return linked
+  if (root.sessionId) {
+    const existing = sessions.get(root.sessionId)
+    if (existing && !existing.archived) return existing
   }
-  const existingHub = db.get<{ id: string }>(
-    `SELECT id FROM sessions
-     WHERE project_id = ? AND kind = 'hub' AND archived = 0
-     ORDER BY created_at ASC, rowid ASC LIMIT 1`,
-    projectId,
-  )
-  return existingHub ? sessions.get(existingHub.id) : undefined
+  if (!allowCreate || root.kind !== 'group' || root.threadId) return undefined
+  return db.transaction(() => {
+    const fresh = db.get<{ session_id: string | null }>(
+      'SELECT session_id FROM channel_bindings WHERE id = ?',
+      root.id,
+    )
+    if (fresh?.session_id) {
+      const linked = sessions.get(fresh.session_id)
+      if (linked && !linked.archived) return linked
+    }
+    const defaults = parseGroupBindingDefaults(root.config)
+    const hub = sessions.create({
+      kind: 'hub',
+      name: root.externalId,
+      ...(defaults.cwd
+        ? { location: { environment: 'local', cwd: defaults.cwd } }
+        : {}),
+      ...(defaults.defaultModel ? { model: defaults.defaultModel } : {}),
+      ...(defaults.defaultThinkingLevel
+        ? { thinkingLevel: defaults.defaultThinkingLevel }
+        : {}),
+    })
+    db.run(
+      'UPDATE channel_bindings SET session_id = ?, updated_at = ? WHERE id = ?',
+      hub.id,
+      new Date().toISOString(),
+      root.id,
+    )
+    return hub
+  })
 }
 
 type ChannelTarget = { binding: ChannelBinding; session: SessionRecord }
 function resolveChannelTargetInDb(params: {
   db: VelaDatabase
-  projects: ProjectStore
   sessions: SessionStoreControl
   bindings: ChannelBindingStore
   msg: ChannelInboundMessage
   allowCreateTopic?: boolean
 }): ChannelTarget | undefined {
-  const {
-    db,
-    projects,
-    sessions,
-    bindings,
-    msg,
-    allowCreateTopic = true,
-  } = params
+  const { db, sessions, bindings, msg, allowCreateTopic = true } = params
   const exact = bindings.findByExternal(
     msg.channel,
     msg.externalChatId,
@@ -131,7 +144,6 @@ function resolveChannelTargetInDb(params: {
             externalId: exact.externalId,
             threadId: exact.threadId,
             kind: exact.kind,
-            projectId: exact.projectId,
             sessionId: exact.sessionId,
             enabled: exact.enabled,
             config: { ...(exact.config ?? {}), rootId: msg.threadRootId },
@@ -139,20 +151,13 @@ function resolveChannelTargetInDb(params: {
         : exact
     const session = effectiveBinding.sessionId
       ? sessions.get(effectiveBinding.sessionId)
-      : effectiveBinding.projectId
-        ? allowCreateTopic
-          ? getOrCreateHubSession(
-              db,
-              projects,
-              sessions,
-              effectiveBinding.projectId,
-            )
-          : getActiveHubSession(
-              db,
-              projects,
-              sessions,
-              effectiveBinding.projectId,
-            )
+      : !effectiveBinding.threadId && effectiveBinding.kind === 'group'
+        ? ensureHubSessionForRootBinding(
+            db,
+            sessions,
+            effectiveBinding,
+            allowCreateTopic,
+          )
         : undefined
     return session ? { binding: effectiveBinding, session } : undefined
   }
@@ -167,7 +172,6 @@ function resolveChannelTargetInDb(params: {
       externalId: msg.externalChatId,
       threadId: null,
       kind: 'direct',
-      projectId: null,
       sessionId: dmSession.id,
       enabled: true,
     })
@@ -175,15 +179,7 @@ function resolveChannelTargetInDb(params: {
   }
   if (!msg.threadId || !allowCreateTopic) return undefined
   const root = bindings.findByExternal(msg.channel, msg.externalChatId)
-  if (!root?.enabled || !root.projectId) return undefined
-  const input: CreateSessionInput = {
-    projectId: root.projectId,
-    kind: 'topic',
-    driver: msg.topicEngine?.driver,
-    model: msg.topicEngine?.model,
-    thinkingLevel: msg.topicEngine?.thinkingLevel,
-    name: (msg.rawText ?? msg.text).trim().slice(0, 60) || 'Topic',
-  }
+  if (!root?.enabled || root.kind !== 'group') return undefined
   return db.transaction(() => {
     const existing = bindings.findByExternal(
       msg.channel,
@@ -196,40 +192,27 @@ function resolveChannelTargetInDb(params: {
         : undefined
       return session ? { binding: existing, session } : undefined
     }
+    const hub = ensureHubSessionForRootBinding(db, sessions, root, true)
+    if (!hub) return undefined
+    const input: CreateSessionInput = {
+      kind: 'topic',
+      parentSessionId: hub.id,
+      driver: msg.topicEngine?.driver,
+      model: msg.topicEngine?.model,
+      thinkingLevel: msg.topicEngine?.thinkingLevel,
+      name: (msg.rawText ?? msg.text).trim().slice(0, 60) || 'Topic',
+    }
     const topicSession = sessions.create(input)
     const topicBinding = bindings.upsert({
       channel: msg.channel,
       externalId: msg.externalChatId,
       threadId: msg.threadId,
       kind: 'group',
-      projectId: root.projectId,
       sessionId: topicSession.id,
       enabled: true,
       ...(msg.threadRootId ? { config: { rootId: msg.threadRootId } } : {}),
     })
     return { binding: topicBinding, session: topicSession }
-  })
-}
-
-function getOrCreateHubSession(
-  db: VelaDatabase,
-  projects: ProjectStore,
-  sessions: SessionStoreControl,
-  projectId: string,
-): SessionRecord | undefined {
-  return db.transaction(() => {
-    const project = projects.get(projectId)
-    if (!project) return undefined
-    const existing = getActiveHubSession(db, projects, sessions, projectId)
-    if (existing && project.hubSessionId === existing.id) return existing
-    const hub = existing ?? sessions.create({ projectId, kind: 'hub' })
-    db.run(
-      `UPDATE projects SET hub_session_id = ?, updated_at = ? WHERE id = ?`,
-      hub.id,
-      new Date().toISOString(),
-      projectId,
-    )
-    return hub
   })
 }
 
@@ -260,7 +243,6 @@ function findExistingChannelInboxId(
 export async function ingestChannelMessageInRuntime(params: {
   db: VelaDatabase
   blobs: BlobStore
-  projects: ProjectStore
   sessions: SessionStoreControl
   bindings: ChannelBindingStore
   eventBus?: RuntimeEventBus
@@ -270,7 +252,6 @@ export async function ingestChannelMessageInRuntime(params: {
   executeShortcut: (input: {
     command: ControlShortcut
     sessionId: string
-    projectId?: string | null
     channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
@@ -278,7 +259,6 @@ export async function ingestChannelMessageInRuntime(params: {
   const {
     db,
     blobs,
-    projects,
     sessions,
     bindings,
     eventBus,
@@ -313,14 +293,13 @@ export async function ingestChannelMessageInRuntime(params: {
     if (shortcut) {
       const resolved = resolveChannelTargetInDb({
         db,
-        projects,
         sessions,
         bindings,
         msg,
         allowCreateTopic: false,
       })
       if (!resolved) return { admitted: false, reason: 'no-target' }
-      const { binding, session } = resolved
+      const { session } = resolved
       const shortcutKey = channelDedupeKey
         ? `channel_shortcut:${channelDedupeKey}`
         : undefined
@@ -338,7 +317,6 @@ export async function ingestChannelMessageInRuntime(params: {
       const outcome = await executeShortcut({
         command: shortcut,
         sessionId: session.id,
-        projectId: binding.projectId,
         channel: msg.channel,
       })
       if (outcome.text) {
@@ -380,14 +358,13 @@ export async function ingestChannelMessageInRuntime(params: {
 
     const resolved = resolveChannelTargetInDb({
       db,
-      projects,
       sessions,
       bindings,
       msg,
       allowCreateTopic: msg.requireExistingSession !== true,
     })
     if (!resolved) return { admitted: false, reason: 'no-target' }
-    const { binding, session } = resolved
+    const { session } = resolved
 
     const attachments: Array<{
       blobId: string
@@ -426,7 +403,6 @@ export async function ingestChannelMessageInRuntime(params: {
         const bytes = await adapter.fetchAttachment(att.ref)
         const blob = await blobs.storeInbound({
           sessionId: session.id,
-          projectId: binding.projectId,
           filename: att.name,
           mimeType: att.mimeType,
           bytes,
@@ -457,7 +433,6 @@ export async function ingestChannelMessageInRuntime(params: {
         }
         const enqueued = enqueueInboxEvent(db, {
           sessionId: session.id,
-          projectId: binding.projectId,
           source: 'channel',
           dedupeKey: channelDedupeKey,
           wake,

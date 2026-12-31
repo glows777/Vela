@@ -132,14 +132,8 @@ test('ingestChannelMessageInRuntime preserves caller-owned blobs on validation e
   const engine = new VelaRuntimeEngine({ db, agentDir: dir })
   cleanups.push(() => engine.dispose())
 
-  const project = engine.projects.create({
-    id: 'proj-blob',
-    name: 'Proj Blob',
-    cwd: dir,
-  })
   const session = engine.sessions.create({
     id: 'sess-blob',
-    projectId: project.id,
     kind: 'hub',
     location: { environment: 'local', cwd: dir },
   })
@@ -147,14 +141,13 @@ test('ingestChannelMessageInRuntime preserves caller-owned blobs on validation e
     channel: 'lark',
     externalId: 'oc_blob',
     kind: 'group',
-    projectId: project.id,
     sessionId: session.id,
     enabled: true,
+    config: { cwd: dir },
   })
 
   const ownedBlob = await engine.blobs.storeInbound({
     sessionId: session.id,
-    projectId: project.id,
     filename: 'owned.txt',
     mimeType: 'text/plain',
     bytes: Buffer.from('keep me\n'),
@@ -177,7 +170,6 @@ test('ingestChannelMessageInRuntime preserves caller-owned blobs on validation e
     ingestChannelMessageInRuntime({
       db,
       blobs: engine.blobs,
-      projects: engine.projects,
       sessions: engine.sessions,
       bindings: engine.bindings,
       adapter,
@@ -213,7 +205,6 @@ test('ingestChannelMessageInRuntime preserves caller-owned blobs on validation e
   const first = await ingestChannelMessageInRuntime({
     db,
     blobs: engine.blobs,
-    projects: engine.projects,
     sessions: engine.sessions,
     bindings: engine.bindings,
     adapter,
@@ -244,7 +235,6 @@ test('ingestChannelMessageInRuntime preserves caller-owned blobs on validation e
   const duplicate = await ingestChannelMessageInRuntime({
     db,
     blobs: engine.blobs,
-    projects: engine.projects,
     sessions: engine.sessions,
     bindings: engine.bindings,
     adapter,
@@ -288,14 +278,8 @@ test('ingestChannelMessageInRuntime uses rawText for wait_for_input decision_rea
   const engine = new VelaRuntimeEngine({ db, agentDir: dir })
   cleanups.push(() => engine.dispose())
 
-  const project = engine.projects.create({
-    id: 'proj-raw',
-    name: 'Proj Raw',
-    cwd: dir,
-  })
   const session = engine.sessions.create({
     id: 'sess-raw',
-    projectId: project.id,
     kind: 'hub',
     location: { environment: 'local', cwd: dir },
   })
@@ -303,18 +287,17 @@ test('ingestChannelMessageInRuntime uses rawText for wait_for_input decision_rea
     channel: 'lark',
     externalId: 'oc_raw',
     kind: 'group',
-    projectId: project.id,
     sessionId: session.id,
     enabled: true,
+    config: { cwd: dir },
   })
   const runId = 'run-raw-1'
   const now = new Date().toISOString()
   db.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, updated_at)
-     VALUES (?, ?, ?, 'channel', 'waiting_human', ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, updated_at)
+     VALUES (?, ?, 'channel', 'waiting_human', ?, ?)`,
     runId,
     session.id,
-    project.id,
     now,
     now,
   )
@@ -340,7 +323,6 @@ test('ingestChannelMessageInRuntime uses rawText for wait_for_input decision_rea
   await ingestChannelMessageInRuntime({
     db,
     blobs: engine.blobs,
-    projects: engine.projects,
     sessions: engine.sessions,
     bindings: engine.bindings,
     adapter,

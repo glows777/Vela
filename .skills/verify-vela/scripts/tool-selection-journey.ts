@@ -33,12 +33,11 @@ prepareWorkspace()
   })
   try {
     await runtime.ready()
-    const project = await runtime.projects.create({
+    const created = await runtime.sessions.create({
       name: 'BlockedHook',
-      cwd,
-      hubSessionId: true,
+      location: { environment: 'local', cwd },
     })
-    const sessionId = project.hubSessionId!
+    const sessionId = created.id
     await runtime.prompt(sessionId, { text: 'Delete junk.txt' })
     await runtime.waitForIdle(sessionId)
     const output = model.calls[1]!.toolResults[0]!.output

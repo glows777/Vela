@@ -653,10 +653,10 @@ export function persistAssistantStepTx(options: {
     const usageNow = new Date(stepRecord.ts).toISOString()
     db.run(
       `INSERT INTO usage_records (
-         id, session_id, project_id, run_id, message_id, kind, model,
+         id, session_id, run_id, message_id, kind, model,
          input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
          cost_usd, duration_ms, raw_json, created_at
-       ) VALUES (?, ?, NULL, ?, ?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, 'main', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       crypto.randomUUID(),
       sessionId,
       runId,

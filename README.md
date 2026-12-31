@@ -86,8 +86,11 @@ const runtime = createRuntime({
   hostEnv: process.env,
 })
 await runtime.ready()
-const project = await runtime.projects.create({ name: 'main', cwd: process.cwd() })
-const sessionId = project.hubSessionId!
+const session = await runtime.sessions.create({
+  name: 'main',
+  location: { environment: 'local', cwd: process.cwd() },
+})
+const sessionId = session.id
 
 const off = runtime.events.subscribeDeltas((delta) => {
   if (delta.sessionId === sessionId && delta.type === 'text_delta')

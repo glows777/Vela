@@ -211,16 +211,11 @@ export class BackgroundJobManager {
         input.id,
       )
       if (res.changes === 1 && !input.silent) {
-        const session = this.db.get<{ project_id: string | null }>(
-          'SELECT project_id FROM sessions WHERE id = ?',
-          existing.sessionId,
-        )
         const { inserted } = enqueueInboxEvent(this.db, {
           ...(existing.runId
             ? { id: `job_${existing.runId}_${randomUUID()}` }
             : {}),
           sessionId: existing.sessionId,
-          projectId: session?.project_id ?? null,
           source: 'job',
           dedupeKey: `job:${existing.id}`,
           wake: true,
@@ -397,13 +392,8 @@ export class BackgroundJobManager {
         )
         this.db.run('DELETE FROM kv_meta WHERE key = ?', jobOwnerKey(job.id))
         this.db.run('DELETE FROM kv_meta WHERE key = ?', jobStopKey(job.id))
-        const session = this.db.get<{ project_id: string | null }>(
-          'SELECT project_id FROM sessions WHERE id = ?',
-          job.sessionId,
-        )
         enqueueInboxEvent(this.db, {
           sessionId: job.sessionId,
-          projectId: session?.project_id ?? null,
           source: 'job',
           dedupeKey: `job-interrupted:${job.id}`,
           wake: true,

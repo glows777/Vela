@@ -9,7 +9,7 @@ import {
 } from './driver.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RunEndStatus } from './events.ts'
-import { assertDriverLocation } from './project-reconcile.ts'
+import { assertDriverLocation } from './group-scope.ts'
 import {
   type ClaimedTurn,
   commitCompletedTurnInTx,
@@ -102,15 +102,9 @@ export async function executeRuntimeClaimedTurn(params: {
         ? claimed
         : { ...claimed, inputs: announced.inputs }
 
-    assertDriverLocation(
-      db,
-      driver,
-      claimed.session.projectId,
-      claimed.session.location,
-    )
+    assertDriverLocation(driver, claimed.session.location)
     result = await driver.runTurn({
       sessionId: effectiveClaimed.session.id,
-      projectId: effectiveClaimed.session.projectId,
       runId: effectiveClaimed.runId,
       ownerToken: effectiveClaimed.ownerToken,
       trigger: effectiveClaimed.trigger,
@@ -132,7 +126,6 @@ export async function executeRuntimeClaimedTurn(params: {
         }
         eventBus.append({
           sessionId: claimed.session.id,
-          projectId: claimed.session.projectId,
           runId: claimed.runId,
           payload,
         })

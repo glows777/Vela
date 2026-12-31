@@ -1,5 +1,17 @@
 # Upgrading Vela
 
+## Retired Core Projects subsystem and Schema v5 migration
+
+The legacy Core SQLite `projects` subsystem was retired from `@glows777/vela` and `lark/` group state was decoupled onto `channel_bindings` and `sessions` (`v0.15.0` Wave 2 · Slice 2.3):
+
+- **Atomic Schema `v4 -> v5` migration (`005_retire_legacy_core`, `SCHEMA_VERSION = 5`)**: On the first writable open of an existing Schema v4 `vela.db`, Vela writes a consistent `0600` pre-upgrade snapshot (`vela.db.bak-<timestamp>-<id>-schema4`) and upgrades atomically inside a transaction guarded by `PRAGMA foreign_key_check`:
+  - Backfills active Lark group hub sessions onto root `channel_bindings.session_id` (`thread_id IS NULL`) and group defaults (`cwd`, `dataDir`, `defaultModel`, `defaultThinkingLevel`, `topicModel`, `topicThinkingLevel`, `defaultTools`, `timezone`, `legacyProjectId`) onto root `channel_bindings.config_json`.
+  - Links group topic/work children via `sessions.parent_session_id = rootBinding.sessionId`, copies any remaining `projects.cwd` onto `sessions.location_json`, backfills project-scoped `timers.session_id`, and migrates `memory_dream:project:<id>` `kv_meta` records.
+  - Drops retired `projects`, `worktrees`, `subscriptions`, and FTS5 tables/triggers (`vela_messages_fts`, `vela_search_documents`, `vela_search_*` triggers) while preserving `sessions`, `vela_messages`, `vela_tool_calls`, `usage_records`, `blobs`, `timers`, `channel_bindings`, `trusted_paths`, `oauth_registrations`, `kv_meta`, and the `vela_search_visible` view.
+  - Read-only opens against an unmigrated Schema v4 database fail loudly with an actionable error; open once with a writable runtime/CLI or restore a pre-upgrade snapshot to roll back.
+- **Lark group memory path**: Group memory now lives at `<agentDir>/channels/lark/<safeChatId>/memory`. If an existing `<agentDir>/projects/<legacyProjectId>/memory` directory exists for a migrated group, Vela migrates it transparently on first access (falling back read-only if moving fails).
+- **SDK migration**: Remove usage of `runtime.projects.*`, `ProjectRecord`, `CreateProjectInput`, `UpdateProjectInput`, `ProjectInstructions`, `ProjectUsage`, and `projectId` fields/filters on sessions, bindings, timers, blobs, events, and `runtime.memory.*`. Use `runtime.sessions.create({ location: { environment: 'local', cwd } })` for standalone sessions (or `kind: 'hub'` + root `channel_bindings` with `config` for group hubs), `sessions.list({ parentSessionId })` for child sessions, and `bindings.list({ sessionId })` / `timers.list({ sessionId })` for scoped queries. Desktop's file-backed Projects (`~/.vela/projects/<slug>/`), local `.vela/` config discovery, `vela` CLI/TUI (`/fork`, `/tree`), `mcp/`, and all Lark features remain intact.
+
 ## Retired Docker sandbox execution environments
 
 Built-in Docker sandbox execution environments (`environments` in `config.json`, `guest.cjs`, and the Docker CI integration job) were retired from `@glows777/vela` (`v0.15.0` Wave 2 · Slice 2.2):
@@ -90,7 +102,7 @@ New daemons default to `vela-ipc.sock` (a private hashed socket on long paths or
 
 ## Workspace history
 
-Protocol v11 introduced `sessions.activity`, and protocol v12 added run-targeted external steering and live reasoning activity. Protocol v13 added backward message pagination (`before` / `prevCursor` on `sessions.messages`) and server-side `types` filtering and `order` selection on `events.list`. Protocol v14 remains current while retiring `sessions.getLiveState` and `sessions.subscribeLiveState` alongside legacy Desktop Core glue. The SQLite schema remains at version 4. Reading history leaves existing conversation names untouched.
+Protocol v11 introduced `sessions.activity`, and protocol v12 added run-targeted external steering and live reasoning activity. Protocol v13 added backward message pagination (`before` / `prevCursor` on `sessions.messages`) and server-side `types` filtering and `order` selection on `events.list`. Protocol v14 remains current while retiring `sessions.getLiveState` and `sessions.subscribeLiveState` alongside legacy Desktop Core glue. Reading history leaves existing conversation names untouched.
 
 ## Schema 4 message search
 

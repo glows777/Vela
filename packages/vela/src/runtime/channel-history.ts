@@ -75,26 +75,5 @@ export function resolveSessionChannelBinding(
     const binding = bindings.get(row.id)
     if (binding && matches(binding)) return binding
   }
-  if (session.projectId) {
-    const project = db.get<{ hub_session_id: string | null }>(
-      'SELECT hub_session_id FROM projects WHERE id = ?',
-      session.projectId,
-    )
-    const isProjectHub = project?.hub_session_id
-      ? project.hub_session_id === session.id
-      : session.kind === 'hub'
-    if (isProjectHub) {
-      const rootRows = db.all<{ id: string }>(
-        `SELECT id FROM channel_bindings
-         WHERE project_id = ? AND thread_id IS NULL
-         ORDER BY enabled DESC, created_at ASC, rowid ASC`,
-        session.projectId,
-      )
-      for (const row of rootRows) {
-        const binding = bindings.get(row.id)
-        if (binding && matches(binding)) return binding
-      }
-    }
-  }
   return undefined
 }

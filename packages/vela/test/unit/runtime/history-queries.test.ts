@@ -122,29 +122,26 @@ function seedFixture(db: VelaDatabase, sessionId: string): void {
   const bus = new RuntimeEventBus(db)
   bus.append({
     sessionId,
-    projectId: null,
     payload: { type: 'run_started', runId: 'r1', trigger: 'user' },
   })
   db.run(
-    `INSERT INTO events (session_id, project_id, run_id, type, payload_json, created_at)
-     VALUES (?, NULL, 'r1', 'tool_finished', '{not-valid-json', ?)`,
+    `INSERT INTO events (session_id, run_id, type, payload_json, created_at)
+     VALUES (?, 'r1', 'tool_finished', '{not-valid-json', ?)`,
     sessionId,
     now,
   )
   bus.append({
     sessionId,
-    projectId: null,
     payload: { type: 'run_finished', runId: 'r1', status: 'completed' },
   })
   db.run(
-    `INSERT INTO events (session_id, project_id, run_id, type, payload_json, created_at)
-     VALUES (?, NULL, 'r2', 'message_committed', '{also-invalid', ?)`,
+    `INSERT INTO events (session_id, run_id, type, payload_json, created_at)
+     VALUES (?, 'r2', 'message_committed', '{also-invalid', ?)`,
     sessionId,
     now,
   )
   bus.append({
     sessionId,
-    projectId: null,
     payload: { type: 'run_finished', runId: 'r2', status: 'failed' },
   })
 }

@@ -190,10 +190,8 @@ test('read-only-session: setActiveTools narrows the tools of one session only', 
     responses: [fauxText('review'), fauxText('default')],
   })
   await t.ready()
-  const project = (await t.runtime.projects.getByCwd(t.cwd))!
   await t.runtime.sessions.create({
     id: 'review-1',
-    projectId: project.id,
     kind: 'work',
     location: { environment: 'local', cwd: t.cwd },
   })
@@ -226,18 +224,19 @@ test('echo-channel: senders in one chat share its session and tools', async () =
       ],
     }),
   })
-  const project = await runtime.projects.create({
-    name: 'demo',
-    cwd: dir.path,
-    hubSessionId: true,
-  })
   try {
     await runtime.ready()
+    const hub = await runtime.sessions.create({
+      kind: 'hub',
+      name: 'demo',
+      location: { environment: 'local', cwd: dir.path },
+    })
     await runtime.bindings.upsert({
       channel: 'echo',
       externalId: 'demo',
       kind: 'group',
-      projectId: project.id,
+      sessionId: hub.id,
+      config: { cwd: dir.path },
       enabled: true,
     })
     await runtime.registerChannel(echo.adapter)

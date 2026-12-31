@@ -37,13 +37,7 @@ export function scheduleSessionTitle(
   const first = request.inputs.find(
     (i) => i.source === 'user' && typeof i.payload.initialTitle === 'string',
   )
-  if (
-    !first ||
-    state.disposed ||
-    request.projectId !== null ||
-    request.abortSignal.aborted
-  )
-    return
+  if (!first || state.disposed || request.abortSignal.aborted) return
   const initial = first.payload.initialTitle
   const text = first.payload.text
   if (typeof initial !== 'string' || typeof text !== 'string' || !text.trim())
@@ -56,7 +50,8 @@ export function scheduleSessionTitle(
     const eligible = () =>
       db.get(
         `SELECT 1 FROM sessions s JOIN runs r ON r.session_id=s.id
-      WHERE s.id=? AND s.name=? AND s.archived=0 AND s.project_id IS NULL
+      WHERE s.id=? AND s.name=? AND s.archived=0 AND s.parent_session_id IS NULL
+        AND s.kind IN ('chat', 'work')
         AND r.id=? AND r.status='completed' AND s.driver='vela'
         AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id=s.id)`,
         sessionId,

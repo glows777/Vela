@@ -78,15 +78,16 @@ test.concurrent('daemon enforces guarded prompts, queue, parked decisions and di
   }
 }, 30000)
 
-test.concurrent('a Lark project binding protects its hub and allows edits in a local work thread', async () => {
+test.concurrent('a Lark group binding protects its hub and allows edits in a local work thread', async () => {
   const t = createTestVela({ responses: [fauxText('reply')] })
   await t.ready()
-  const project = await t.runtime.projects.create({
-    name: 'Lark project',
-    cwd: t.agentDir,
-  })
   const sessions = t.runtime.sessions
-  const work = await sessions.create({ projectId: project.id, kind: 'work' })
+  const hub = await sessions.create({
+    kind: 'hub',
+    name: 'Lark group',
+    location: { environment: 'local', cwd: t.agentDir },
+  })
+  const work = await sessions.create({ parentSessionId: hub.id, kind: 'work' })
   await t.runtime.prompt(work.id, { text: 'local question' })
   await t.runtime.waitForIdle(work.id)
   const leaf = (await sessions.tree(work.id)).leafId!
@@ -95,12 +96,13 @@ test.concurrent('a Lark project binding protects its hub and allows edits in a l
     externalId: 'group',
     kind: 'group',
     threadId: null,
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: t.agentDir },
   })
-  await expect(
-    sessions.setLabel(project.hubSessionId!, leaf, 'blocked'),
-  ).rejects.toThrow('Lark')
+  await expect(sessions.setLabel(hub.id, leaf, 'blocked')).rejects.toThrow(
+    'Lark',
+  )
   await sessions.setLabel(work.id, leaf, 'local')
   expect(
     (await sessions.branchInfo(work.id)).entries.find((e) => e.id === leaf)
@@ -268,10 +270,8 @@ test.concurrent('SDK fork and clone roll back child blobs on publish failure and
     responses: [fauxText('source'), fauxText('main')],
   })
   await t.ready()
-  const project = await t.runtime.projects.getByCwd(t.cwd)
   const s = t.runtime.sessions
   const parent = await s.create({
-    projectId: project!.id,
     kind: 'work',
     location: { environment: 'local', cwd: t.cwd },
   })

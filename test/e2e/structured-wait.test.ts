@@ -273,7 +273,7 @@ test('an existing reason-only pending row still accepts an ordinary numeric repl
   }
 })
 
-test.each(['session', 'project hub'] as const)(
+test.each(['session', 'group hub'] as const)(
   'the approval bridge checks every binding for its adapter on a %s and reads the committed choice',
   async (kind) => {
     const dir = tempDir('vela-channel-approval-scope-')
@@ -285,7 +285,7 @@ test.each(['session', 'project hub'] as const)(
         name === 'read' ? { requireApproval: true } : undefined,
       defaultModel: createFauxModel({
         responses:
-          kind === 'project hub'
+          kind === 'group hub'
             ? [fauxToolCall('read', { path: 'fixture.txt' }), fauxText('Saved')]
             : [
                 fauxToolCall('wait_for_input', { question, options }),
@@ -305,16 +305,14 @@ test.each(['session', 'project hub'] as const)(
         stop: async () => {},
         deliver: async () => ({}),
       })
-      const create = () =>
+      const create = (sessionKind: 'chat' | 'hub' = 'chat') =>
         runtime.sessions.create({
+          kind: sessionKind,
           location: { environment: 'local', cwd: dir.path },
         })
       const local = await create()
-      const project =
-        kind === 'project hub'
-          ? await runtime.projects.create({ name: 'Scope', cwd: dir.path })
-          : undefined
-      const boundId = project ? project.hubSessionId! : (await create()).id
+      const isGroupHub = kind === 'group hub'
+      const boundId = (await create(isGroupHub ? 'hub' : 'chat')).id
       await runtime.bindings.upsert({
         channel: 'older-adapter',
         kind: 'direct',
@@ -337,9 +335,10 @@ test.each(['session', 'project hub'] as const)(
       })
       const binding = await runtime.bindings.upsert({
         channel: 'fixture',
-        kind: project ? 'group' : 'direct',
+        kind: isGroupHub ? 'group' : 'direct',
         externalId: 'active',
-        ...(project ? { projectId: project.id } : { sessionId: boundId }),
+        sessionId: boundId,
+        ...(isGroupHub ? { config: { cwd: dir.path } } : {}),
       })
       await runtime.prompt(boundId, { text: 'Ask' })
       await runtime.waitForIdle(boundId)
@@ -349,7 +348,7 @@ test.each(['session', 'project hub'] as const)(
       const decision = {
         approvalId: record!.id,
         decision: 'approved',
-        ...(project ? {} : { optionId: 'fri' }),
+        ...(isGroupHub ? {} : { optionId: 'fri' }),
         reason: 'A different reason',
         decidedBy: 'Fixture member',
       } as const
@@ -369,7 +368,7 @@ test.each(['session', 'project hub'] as const)(
       expect(ctx.listApprovals!(boundId)).toEqual([])
       expect(ctx.getApproval!(boundId, record!.id)).toMatchObject({
         status: 'approved',
-        ...(project ? {} : { optionId: 'fri' }),
+        ...(isGroupHub ? {} : { optionId: 'fri' }),
         decisionReason: 'A different reason',
         decidedBy: 'Fixture member',
       })

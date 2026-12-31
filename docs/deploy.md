@@ -126,11 +126,10 @@ To verify the cutover cleanly (do not only check that `/workspace` exists):
 
 | Path | What |
 |---|---|
-| `config.json`, `vela.db` | Unified configuration (model, channels, providers) and saved project-trust decisions (`trusted_paths`) |
+| `config.json`, `vela.db` | Unified configuration (model, channels, providers) and SQLite WAL database holding conversations, tool calls, runs, approvals, usage records, and saved trust decisions (`trusted_paths`, mode `0600` in `0700` directories) |
 | `auth.json` | Provider credentials saved by `/login`, mode `0600` |
-| `projects/<working folder>/vela.db` | SQLite WAL database holding conversations, tool calls, runs, approvals, and usage records (mode `0600` in `0700` directories) |
-| `projects/<working folder>/sessions/` | Per-session spilled long tool outputs (`tool-results/`) and upload metadata |
-| `projects/<working folder>/channels/<chat>/` | Each group's shared `workspace/`, `memory/` and attachments |
+| `sessions/` | Per-session spilled long tool outputs (`tool-results/`) and upload metadata |
+| `channels/<channel>/<chat>/` | Each group's shared `workspace/`, `memory/`, and attachments |
 
 Back up that directory rather than the workspace alone: it holds the credentials and the full transcripts, including tool output.
 

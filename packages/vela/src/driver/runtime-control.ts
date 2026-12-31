@@ -171,10 +171,9 @@ export function createRuntimeControl(
   ): Promise<{
     store: SessionStore
     saved: Awaited<ReturnType<SessionStore['loadSaved']>>
-    projectId: string | null
   }> => {
-    const row = state.db.get<{ project_id: string | null }>(
-      'SELECT project_id FROM sessions WHERE id = ?',
+    const row = state.db.get<{ id: string }>(
+      'SELECT id FROM sessions WHERE id = ?',
       sessionId,
     )
     if (!row) throw new Error(`Session ${sessionId} not found`)
@@ -183,18 +182,16 @@ export function createRuntimeControl(
       logger: state.logger,
     })
     const saved = await store.loadSaved()
-    return { store, saved, projectId: row.project_id }
+    return { store, saved }
   }
 
   const emitNotify = (
     sessionId: string,
-    projectId: string | null,
     message: string,
     level: 'info' | 'warning' | 'error' = 'info',
   ) => {
     state.options.eventBus?.append({
       sessionId,
-      projectId,
       payload: { type: 'notify', level, message },
     })
   }
@@ -204,9 +201,8 @@ export function createRuntimeControl(
     saved: Awaited<ReturnType<SessionStore['loadSaved']>>
     prepared: PreparedSessionEnv
     sessionId: string
-    projectId: string | null
   }) => {
-    const { store, saved, prepared, sessionId, projectId } = options
+    const { store, saved, prepared, sessionId } = options
     const tracker = new TokenTracker((record) =>
       store.recordUsageRecord(record),
     )
@@ -236,14 +232,12 @@ export function createRuntimeControl(
         if (event.type === 'compaction_start') {
           state.options.eventBus?.append({
             sessionId,
-            projectId,
             payload: { type: 'compaction_started', reason: event.reason },
           })
         } else if (event.type === 'compaction_end') {
           if (event.result) {
             state.options.eventBus?.append({
               sessionId,
-              projectId,
               payload: {
                 type: 'compaction_finished',
                 reason: event.reason,
@@ -255,7 +249,6 @@ export function createRuntimeControl(
           } else if (event.aborted || event.errorMessage) {
             state.options.eventBus?.append({
               sessionId,
-              projectId,
               payload: {
                 type: 'compaction_failed',
                 reason: event.reason,
@@ -301,11 +294,6 @@ export function createRuntimeControl(
     compact(sessionId: string, instructions?: string) {
       return withSessionLock(sessionId, async () => {
         assertIdle(sessionId, 'compacting')
-        const row = state.db.get<{ project_id: string | null }>(
-          'SELECT project_id FROM sessions WHERE id = ?',
-          sessionId,
-        )
-        if (!row) throw new Error(`Session ${sessionId} not found`)
         const { store, saved } = await loadStore(sessionId)
         const controller = new AbortController()
         let resolveDone!: () => void
@@ -320,7 +308,6 @@ export function createRuntimeControl(
           prepared = await prepareControlSession({
             state,
             sessionId,
-            projectId: row.project_id,
             saved,
             store,
             messages,
@@ -332,7 +319,6 @@ export function createRuntimeControl(
             saved,
             prepared,
             sessionId,
-            projectId: row.project_id,
           })
           const systemPrompt = buildPreparedSystemPrompt(prepared, sessionId)
           const snapshot = await resolveRequestSnapshot(

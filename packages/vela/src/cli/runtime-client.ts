@@ -62,7 +62,6 @@ export function createCliSession(
   return runtime.sessions.create({
     id,
     driver: 'vela',
-    projectId: null,
     location: { environment: 'local', cwd: canonicalLocalPath(cwd) },
   })
 }

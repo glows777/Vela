@@ -22,9 +22,8 @@ afterEach(cleanupTestVelas)
 
 async function projectMemory(t: TestVela) {
   await t.ready()
-  const project = (await t.runtime.projects.getByCwd(t.cwd))!
-  const memoryDir = resolveMemoryDirs(t.agentDir, project.id).localDir
-  return { projectId: project.id, memoryDir }
+  const memoryDir = resolveMemoryDirs(t.agentDir).localDir
+  return { memoryDir }
 }
 
 async function readNote(t: TestVela, filename: string) {
@@ -43,12 +42,11 @@ const result = (ops: unknown[] = []) =>
   fauxText(JSON.stringify({ ops, report: 'Consolidated recent evidence' }))
 
 async function dreamAudit(t: TestVela) {
-  const { projectId, memoryDir } = await projectMemory(t)
+  const { memoryDir } = await projectMemory(t)
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
     return new MemoryDream(new MemoryStore(memoryDir), db, {
-      kind: 'project',
-      projectId,
+      kind: 'global',
     }).auditState()
   } finally {
     db.close()
@@ -61,11 +59,10 @@ async function status(t: TestVela) {
 }
 
 async function runIn(t: TestVela, sid: string, input: string) {
-  const { projectId } = await projectMemory(t)
+  await t.ready()
   if (!(await t.runtime.sessions.get(sid))) {
     await t.runtime.sessions.create({
       id: sid,
-      projectId,
       kind: 'work',
       location: { environment: 'local', cwd: t.cwd },
     })

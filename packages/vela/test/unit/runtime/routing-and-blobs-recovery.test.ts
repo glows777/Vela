@@ -1,12 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { openDatabase } from '../../../src/db/sqlite.ts'
@@ -18,8 +11,6 @@ import { ToolExecutionResult } from '../../../src/driver/tools/types.ts'
 import { BackgroundJobManager } from '../../../src/runtime/background-jobs.ts'
 import { enqueueInboxEvent } from '../../../src/runtime/inbox.ts'
 import {
-  type ChannelAdapter,
-  type ChannelOutboundMessage,
   type RuntimeEvent,
   VelaRuntimeEngine,
 } from '../../../src/runtime/index.ts'
@@ -29,66 +20,38 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../../src/testing/core/index.ts'
+import {
+  createCleanupTracker,
+  createRuntimeWithDriver,
+  registerRecordingChannel,
+} from '../../support/runtime-fixtures.ts'
 
-const dirs: string[] = []
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function tempRoot(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  dirs.push(dir)
-  return dir
-}
+const tracker = createCleanupTracker('vela-routing-')
+const tempRoot = (prefix: string) => tracker.tempDir(prefix)
+afterEach(() => tracker.run())
 
 test('R1 P0: approval continuation delivers reply to originating chat B (never chat A)', async () => {
   const root = tempRoot('vela-r1-p0-chat-')
-  const db = openDatabase({ path: join(root, 'vela.db') })
-  const delivered: ChannelOutboundMessage[] = []
-  let ingest!: (
-    msg: Parameters<Parameters<ChannelAdapter['start']>[0]['ingest']>[0],
-  ) => Promise<void>
-
-  const runtime = new VelaRuntimeEngine({ db, agentDir: root })
-  runtime.registerDriver(
-    createVelaAgentDriver({
-      db,
-      agentDir: root,
-      blobs: runtime.blobs,
-      defaultModel: createFauxModel({
-        responses: [
-          fauxToolCall('danger_op', {}),
-          fauxText('Done for chat B only'),
-        ],
-      }),
-      tools: [
-        {
-          name: 'danger_op',
-          description: 'Sensitive',
-          inputSchema: z.object({}),
-          execute: async () => new ToolExecutionResult('OK', 'OK'),
-        },
-      ],
-      toolApprovalCheck: (name) =>
-        name === 'danger_op'
-          ? { requireApproval: true, summary: 'Approve' }
-          : undefined,
-    }),
-  )
-  await runtime.registerChannel({
-    name: 'lark',
-    start: async (ctx) => {
-      ingest = ctx.ingest
-    },
-    stop: async () => {},
-    deliver: async (msg) => {
-      delivered.push(msg)
-      return { externalMessageId: `out-${delivered.length}` }
-    },
+  const { db, runtime } = createRuntimeWithDriver({
+    root,
+    responses: [
+      fauxToolCall('danger_op', {}),
+      fauxText('Done for chat B only'),
+    ],
+    tools: [
+      {
+        name: 'danger_op',
+        description: 'Sensitive',
+        inputSchema: z.object({}),
+        execute: async () => new ToolExecutionResult('OK', 'OK'),
+      },
+    ],
+    toolApprovalCheck: (name) =>
+      name === 'danger_op'
+        ? { requireApproval: true, summary: 'Approve' }
+        : undefined,
   })
+  const { delivered, ingest } = await registerRecordingChannel(runtime, 'lark')
 
   try {
     const sess = runtime.sessions.create({ id: 'shared-s', kind: 'chat' })
@@ -462,22 +425,25 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
   })
 
   try {
-    // 2. Passive input defaults wake=false; overlapping subscriptions dedup per session
-    const projA = runtime.projects.create({
-      id: 'proj-a',
+    // 2. Passive input defaults wake=false; sessions scoped by location.cwd stay isolated
+    const hubA = runtime.sessions.create({
+      id: 'hub-a',
+      kind: 'hub',
       name: 'A',
-      cwd: projACwd,
-      defaultTools: ['read'],
+      location: { environment: 'local', cwd: projACwd },
     })
-    const projB = runtime.projects.create({
-      id: 'proj-b',
-      name: 'B',
-      cwd: projBCwd,
+    runtime.bindings.upsert({
+      channel: 'mock-a',
+      externalId: 'grp-a',
+      kind: 'group',
+      sessionId: hubA.id,
+      enabled: true,
+      config: { cwd: projACwd, defaultTools: ['read'] },
     })
     const sA = runtime.sessions.create({
       id: 's-proj-a',
-      projectId: projA.id,
-      location: { environment: 'local', cwd: projBCwd },
+      parentSessionId: hubA.id,
+      location: { environment: 'local', cwd: projACwd },
     })
     const passiveRes = enqueueInboxEvent(db, {
       sessionId: sA.id,
@@ -487,7 +453,7 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
     })
     expect(passiveRes.event.wake).toBe(false)
 
-    // db-queries: owned by projA must NOT appear in projB cwd listing
+    // db-queries: session in projACwd must NOT appear in projBCwd listing
     const storeA = new SessionStore(sA.id, db, {
       blobsDir: runtime.blobs.rootDir,
     })
@@ -497,7 +463,7 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
       listSessionSummariesFromDb(db, false, { cwd: projBCwd }).map((x) => x.id),
     ).not.toContain(sA.id)
 
-    // 3. Routine project cap derived from sessionId & overdue edit preserves deadline & future wakeup works
+    // 3. Routine cap derived from sessionId & overdue edit preserves deadline & future wakeup works
     for (let i = 0; i < 20; i++) {
       runtime.timers.createRoutine({
         sessionId: sA.id,
@@ -514,8 +480,10 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
     ).toThrow(/maximum of 20/)
 
     const dueTimer = runtime.timers.createRoutine({
-      sessionId: runtime.sessions.create({ id: 's-timer', projectId: projB.id })
-        .id,
+      sessionId: runtime.sessions.create({
+        id: 's-timer',
+        location: { environment: 'local', cwd: projBCwd },
+      }).id,
       message: 'overdue',
       schedule: { at: '2099-01-01T00:00:00.000Z' },
     })
@@ -555,20 +523,20 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
     await firstFlush
 
     // 7. Topic deletion cleans binding + kv_meta; disabled root gates existing topic; channel dedup skips attachments & shortcut repeat
-    const groupProj = runtime.projects.create({
+    const groupHub = runtime.sessions.create({
+      kind: 'hub',
       name: 'grp',
-      hubSessionId: true,
     })
     const rootB = runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'grp-1',
       kind: 'group',
-      projectId: groupProj.id,
+      sessionId: groupHub.id,
       enabled: true,
     })
     const topicSess = runtime.sessions.create({
       id: 'topic-1',
-      projectId: groupProj.id,
+      parentSessionId: groupHub.id,
       kind: 'topic',
     })
     runtime.bindings.upsert({
@@ -576,7 +544,6 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
       externalId: 'grp-1',
       threadId: 'thr-1',
       kind: 'group',
-      projectId: groupProj.id,
       sessionId: topicSess.id,
       enabled: true,
     })
@@ -585,7 +552,7 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
       channel: 'lark',
       externalId: 'grp-1',
       kind: 'group',
-      projectId: groupProj.id,
+      sessionId: groupHub.id,
       enabled: false,
     })
     // Disabled root prevents existing topic message from entering inbox
@@ -649,7 +616,7 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
 
     const sBg = runtime.sessions.create({
       id: 's-bg-driver',
-      projectId: projB.id,
+      kind: 'hub',
       location: { environment: 'local', cwd: projBCwd },
     })
     runtime.submitPrompt({ sessionId: sBg.id, text: 'run bg' })

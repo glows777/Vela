@@ -1,6 +1,7 @@
 export {
   type MemoryDirs,
   MemoryRegistry,
+  type MemoryScope,
   resolveMemoryDirs,
 } from './registry.ts'
 export { bm25Search } from './search.ts'

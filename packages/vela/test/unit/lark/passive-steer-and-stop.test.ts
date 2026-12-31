@@ -100,20 +100,19 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
   })
   cleanups.push(() => rt.dispose())
 
-  const proj = await rt.projects.create({
+  const hub = await rt.sessions.create({
+    kind: 'hub',
     name: 'oc_chat_a',
-    cwd: dir,
-    hubSessionId: true,
-    defaultTools: ['read', 'bash'],
+    location: { environment: 'local', cwd: dir },
   })
   await rt.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_chat_a',
     threadId: null,
     kind: 'group',
-    projectId: proj.id,
+    sessionId: hub.id,
     enabled: true,
-    config: { readUntagged: true },
+    config: { cwd: dir, defaultTools: ['read', 'bash'], readUntagged: true },
   })
   const adapter = createLarkChannelAdapter({
     appId: 'ou_bot',
@@ -212,9 +211,9 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
     seenPrompts.some((p) => p.includes('use green background instead')),
   ).toBe(true)
 
-  // #6: excludeTools removes bash even when project.defaultTools allows bash
-  await rt.sessions.configure(proj.hubSessionId!, { excludeTools: ['bash'] })
-  const inspected = await rt.sessions.inspect(proj.hubSessionId!)
+  // #6: excludeTools removes bash even when group defaultTools allows bash
+  await rt.sessions.configure(hub.id, { excludeTools: ['bash'] })
+  const inspected = await rt.sessions.inspect(hub.id)
   expect(inspected.activeTools).not.toContain('bash')
   expect(inspected.activeTools).toContain('read')
 
@@ -254,8 +253,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
           externalId: 'oc_chat_a',
           threadId: null,
           kind: 'group',
-          projectId: proj.id,
-          sessionId: proj.hubSessionId!,
+          sessionId: hub.id,
           enabled: true,
         },
       ],
@@ -294,8 +292,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
     fn({
       type: 'run_started',
       seq: 1,
-      sessionId: proj.hubSessionId!,
-      projectId: proj.id,
+      sessionId: hub.id,
       runId: 'run_p',
       trigger: 'channel',
       inboxEventIds: ['inb_old', 'inb_new'],
@@ -305,7 +302,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
   for (const fn of pmDeltas) {
     fn({
       type: 'text_delta',
-      sessionId: proj.hubSessionId!,
+      sessionId: hub.id,
       runId: 'run_p',
       delta: 'Noted.',
     })
@@ -314,8 +311,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
     fn({
       type: 'run_finished',
       seq: 2,
-      sessionId: proj.hubSessionId!,
-      projectId: proj.id,
+      sessionId: hub.id,
       runId: 'run_p',
       status: 'completed',
       timestamp: new Date().toISOString(),
@@ -343,8 +339,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
     fn({
       type: 'run_started',
       seq: 3,
-      sessionId: proj.hubSessionId!,
-      projectId: proj.id,
+      sessionId: hub.id,
       runId: 'run_commentary',
       trigger: 'channel',
       inboxEventIds: ['inb_commentary'],
@@ -354,7 +349,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
   for (const fn of pmDeltas) {
     fn({
       type: 'commentary_delta',
-      sessionId: proj.hubSessionId!,
+      sessionId: hub.id,
       runId: 'run_commentary',
       contentIndex: 0,
       delta: 'Checking internally…',
@@ -364,8 +359,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
     fn({
       type: 'run_finished',
       seq: 4,
-      sessionId: proj.hubSessionId!,
-      projectId: proj.id,
+      sessionId: hub.id,
       runId: 'run_commentary',
       status: 'completed',
       timestamp: new Date().toISOString(),
@@ -382,18 +376,19 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
     logger: silentLogger,
   })
   cleanups.push(() => hungRt.dispose())
-  const hungProj = await hungRt.projects.create({
+  const hungHub = await hungRt.sessions.create({
+    kind: 'hub',
     name: 'hung',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await hungRt.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_chat_a',
     threadId: null,
     kind: 'group',
-    projectId: hungProj.id,
+    sessionId: hungHub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   await hungRt.registerChannel(
     createLarkChannelAdapter({
@@ -444,8 +439,12 @@ test('Lark group !stop/!restart control shortcuts require isOwner while preservi
           : { requireApproval: false },
     },
   })
-  await rt.projects.update((await rt.sessions.get(sessionId))!.projectId!, {
-    defaultTools: ['bash'],
+  const rootBinding = (await rt.bindings.list({ channel: 'lark' })).find(
+    (b) => b.externalId === 'oc_chat_a' && b.threadId === null,
+  )!
+  await rt.bindings.upsert({
+    ...rootBinding,
+    config: { ...(rootBinding.config ?? {}), defaultTools: ['bash'] },
   })
 
   const sendMention = (id: string, text: string, sender: string) =>

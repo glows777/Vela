@@ -146,15 +146,14 @@ engine.registerDriver(
 )
 
 if (mode === 'crash') {
-  const project = engine.projects.create({ name: 'oc_group', cwd: dir, hubSessionId: true })
-  const topic = engine.sessions.create({ projectId: project.id, kind: 'topic', name: 'Crash Topic' })
-  engine.bindings.upsert({ channel: 'lark', externalId: 'oc_group', threadId: null, kind: 'group', projectId: project.id, enabled: true })
+  const hub = engine.sessions.create({ kind: 'hub', name: 'oc_group', location: { environment: 'local', cwd: dir } })
+  const topic = engine.sessions.create({ parentSessionId: hub.id, kind: 'topic', name: 'Crash Topic', location: { environment: 'local', cwd: dir } })
+  engine.bindings.upsert({ channel: 'lark', externalId: 'oc_group', threadId: null, kind: 'group', sessionId: hub.id, enabled: true, config: { cwd: dir } })
   engine.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_crash',
     kind: 'group',
-    projectId: project.id,
     sessionId: topic.id,
     enabled: true,
     config: { rootId: 'om_root_crash' },
@@ -319,30 +318,31 @@ test('#643: startup reconciliation retires stale cards when run is already stopp
   const db1 = openDatabase({ path: dbPath })
   const engine1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
 
-  const project = engine1.projects.create({
+  const hub = engine1.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   const topic = engine1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Reconcile Topic',
+    location: { environment: 'local', cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_rec',
     kind: 'group',
-    projectId: project.id,
     sessionId: topic.id,
     enabled: true,
     config: { rootId: 'om_root_rec' },
@@ -350,10 +350,9 @@ test('#643: startup reconciliation retires stale cards when run is already stopp
   const now = new Date().toISOString()
   // Case A: stopped run with a leftover progress card
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
-     VALUES ('run_stopped', ?, ?, 'user', 'stopped', ?, ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_stopped', ?, 'user', 'stopped', ?, ?, ?)`,
     topic.id,
-    project.id,
     now,
     now,
     now,
@@ -374,10 +373,9 @@ test('#643: startup reconciliation retires stale cards when run is already stopp
   )
   // Case B: completed run whose outbox already recorded 'sent' before crash
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
-     VALUES ('run_sent', ?, ?, 'user', 'completed', ?, ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_sent', ?, 'user', 'completed', ?, ?, ?)`,
     topic.id,
-    project.id,
     now,
     now,
     now,
@@ -405,10 +403,9 @@ test('#643: startup reconciliation retires stale cards when run is already stopp
   )
   // Case C: mid-run interrupted run with durable progress -> resumes same runId and reuses card_resumed
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, updated_at)
-     VALUES ('run_resume', ?, ?, 'user', 'running', ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, updated_at)
+     VALUES ('run_resume', ?, 'user', 'running', ?, ?)`,
     topic.id,
-    project.id,
     now,
     now,
   )
@@ -499,40 +496,40 @@ test('#643: recover() before registerChannel() still finalizes a persisted progr
   const dbPath = join(dir, 'vela.db')
   const db1 = openDatabase({ path: dbPath })
   const engine1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
-  const project = engine1.projects.create({
+  const hub = engine1.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   const topic = engine1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Order Topic',
+    location: { environment: 'local', cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_order',
     kind: 'group',
-    projectId: project.id,
     sessionId: topic.id,
     enabled: true,
     config: { rootId: 'om_root_order' },
   })
   const now = new Date().toISOString()
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
-     VALUES ('run_order', ?, ?, 'user', 'completed', ?, ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_order', ?, 'user', 'completed', ?, ?, ?)`,
     topic.id,
-    project.id,
     now,
     now,
     now,
@@ -609,35 +606,37 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
   const db1 = openDatabase({ path: dbPath })
   const engine1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
 
-  const project = engine1.projects.create({
+  const hub = engine1.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   const disabledTopic = engine1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Disabled Topic',
+    location: { environment: 'local', cwd: dir },
   })
   const retryTopic = engine1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Retry Topic',
+    location: { environment: 'local', cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_disabled',
     kind: 'group',
-    projectId: project.id,
     sessionId: disabledTopic.id,
     enabled: false,
     config: { rootId: 'om_root_disabled' },
@@ -647,23 +646,20 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
     externalId: 'oc_group',
     threadId: 'omt_retry',
     kind: 'group',
-    projectId: project.id,
     sessionId: retryTopic.id,
     enabled: true,
     config: { rootId: 'om_root_retry' },
   })
   const now = new Date().toISOString()
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
-     VALUES ('run_disabled', ?, ?, 'user', 'stopped', ?, ?, ?),
-            ('run_retry', ?, ?, 'user', 'stopped', ?, ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_disabled', ?, 'user', 'stopped', ?, ?, ?),
+            ('run_retry', ?, 'user', 'stopped', ?, ?, ?)`,
     disabledTopic.id,
-    project.id,
     now,
     now,
     now,
     retryTopic.id,
-    project.id,
     now,
     now,
     now,
@@ -790,7 +786,6 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
   // Legacy UTC timer formats next run in deployment timezone (Asia/Shanghai)
   const legacyFollowup = engine2.timers.createFollowup({
     sessionId: retryTopic.id,
-    projectId: project.id,
     channel: 'lark',
     creatorName: 'Liam',
     message: 'Legacy UTC wake',
@@ -800,7 +795,6 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
   const shortcutOut = await engine2.executeShortcut({
     command: 'timers',
     sessionId: retryTopic.id,
-    projectId: project.id,
   })
   expect(shortcutOut.text).toContain(legacyFollowup.id)
   expect(shortcutOut.text).toContain('(UTC)')
@@ -916,40 +910,40 @@ test('Codex R1 regressions: reattached running card publishes fresh Stop token a
   const dbPath = join(dir, 'vela.db')
   const db1 = openDatabase({ path: dbPath })
   const engine1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
-  const project = engine1.projects.create({
+  const hub = engine1.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   const topic = engine1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Token Topic',
+    location: { environment: 'local', cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   engine1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_tok',
     kind: 'group',
-    projectId: project.id,
     sessionId: topic.id,
     enabled: true,
     config: { rootId: 'om_root_tok' },
   })
   const now = new Date().toISOString()
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, updated_at)
-     VALUES ('run_reattach', ?, ?, 'user', 'running', ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, updated_at)
+     VALUES ('run_reattach', ?, 'user', 'running', ?, ?)`,
     topic.id,
-    project.id,
     now,
     now,
   )

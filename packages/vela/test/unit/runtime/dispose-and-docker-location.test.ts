@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { runtimePaths } from '../../../../../scripts/eval/layout.ts'
@@ -21,22 +20,12 @@ import {
   finalizeTurnInDb,
   stopSessionRunsInDb,
 } from '../../../src/runtime/worker.ts'
+import { createCleanupTracker } from '../../support/runtime-fixtures.ts'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../../../..')
-
-const dirs: string[] = []
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  dirs.push(dir)
-  return dir
-}
+const tracker = createCleanupTracker('vela-dispose-')
+const tempDir = (prefix: string) => tracker.tempDir(prefix)
+afterEach(() => tracker.run())
 
 test('R2-P1-1: dispose stops channel adapters concurrently with workers so blocked flushOutboxBestEffort settles cleanly', async () => {
   const dir = tempDir('vela-r2-p1-1-')

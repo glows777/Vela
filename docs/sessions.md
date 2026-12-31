@@ -10,9 +10,9 @@ Every session has an id (`sessions.id`). Ids use letters, digits, `.`, `_` and `
 
 - The CLI starts a new session on every launch with an id made from the local time and four random characters, such as `20261008-081441-da14`.
 - Channel sessions get `<channel>-<conversationId>`, one shared session per chat (hashed when the ids have other characters). See [Channels](channels.md).
-- In the SDK, use `await runtime.sessions.create({ id, name })` to create a session. Creating a local project with `await runtime.projects.create({ name, cwd })` also creates its default hub session.
+- In the SDK, use `await runtime.sessions.create({ id, name, location: { environment: 'local', cwd } })` to create a session (or `kind: 'hub'` plus a root `channel_bindings` entry for a group hub).
 
-In the CLI, Vela persists active sessions in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`, `SCHEMA_VERSION = 4`: `sessions`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`), while spilled long tool outputs for a session live under `<dataDir>/sessions/<id>/tool-results/` inside the [project data directory](settings.md#data-directory). CLI runs create standalone sessions (`project_id = NULL`, `kind = 'chat'`) without creating a Project. Standalone CLI sessions remain accessible from the CLI (`vela -c`, `vela -r`, `vela sessions`) and SDK, while Vela Desktop focuses on Projects and [Herdr client](desktop.md#herdr-client) agents (including local and remote `vela` CLI sessions). `--no-session` (`ephemeralSessions: true`) uses an in-memory SQLite database (`:memory:`) and a temporary spill directory removed when the session closes. Memory is unchanged.
+In the CLI, Vela persists active sessions in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`, `SCHEMA_VERSION = 5`: `sessions`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`), while spilled long tool outputs for a session live under `<dataDir>/sessions/<id>/tool-results/` inside the [data directory](settings.md#data-directory). CLI runs create standalone sessions (`kind = 'chat'`) bound to their working directory. Standalone CLI sessions remain accessible from the CLI (`vela -c`, `vela -r`, `vela sessions`) and SDK, while Vela Desktop focuses on file-backed Projects and [Herdr client](desktop.md#herdr-client) agents (including local and remote `vela` CLI sessions). `--no-session` (`ephemeralSessions: true`) uses an in-memory SQLite database (`:memory:`) and a temporary spill directory removed when the session closes. Memory is unchanged.
 
 Persistent session deletion is manual. Before deleting a session's rows from `vela.db` or removing `<dataDir>/sessions/<id>/`, record the exact session ID and any spilled outputs you want to retain. Canonical downloads belong to the chat's private `files/` directory and can be shared across topics. Archiving and closing a persistent session preserve its files.
 
@@ -56,7 +56,7 @@ Use Desktop's **New Main session…** rather than generic `sessions.reset` whene
 
 ## Inspect and list saved sessions
 
-`runtime.sessions.listSummaries()` returns saved sessions with summary metadata from SQLite. Pass `projectId: null` to select standalone conversations, optionally with `cwd` for a specific folder. A Project ID selects its threads. `includeArchived` includes archived sessions and `excludeChannels` filters out channel conversations.
+`runtime.sessions.listSummaries()` returns saved sessions with summary metadata from SQLite. Pass `cwd` to filter to a specific folder, `includeArchived` to include archived sessions, and `excludeChannels` to filter out channel conversations. Use `runtime.sessions.list({ parentSessionId })` to list child threads under a group hub.
 
 ## Session tree
 

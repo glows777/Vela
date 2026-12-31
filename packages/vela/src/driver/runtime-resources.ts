@@ -8,13 +8,14 @@ import {
   reasoningOption,
   type ThinkingLevel,
 } from '../providers/models/index.ts'
+import type { SessionGroupScope } from '../runtime/group-scope.ts'
 import type {
   MemoryDirs,
   MemoryRegistry,
+  MemoryScope,
   MemoryStore,
 } from '../runtime/memory/index.ts'
 import { resolveMemoryDirs } from '../runtime/memory/index.ts'
-import { projectWorkspace } from '../runtime/project-workspace.ts'
 import { isReleaseProject } from '../shared/environment.ts'
 import { resolveHostSkillDirs } from './config/paths.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
@@ -26,6 +27,7 @@ import {
   tavilySearchTool,
   webFetchTool,
 } from './extensions/web/tools.ts'
+import type { DreamScope } from './memory/dream.ts'
 import {
   type ContextFile,
   loadAgentContextFile,
@@ -230,41 +232,77 @@ function promptLayer(label: string, store: MemoryStore): string | null {
 }
 
 /**
- * Formats the `[memory]` custom message content for a Runtime session (project-local + read-only global
- * for project sessions, or global for standalone sessions).
+ * Resolves memory stores and dream scope for a Runtime session:
+ * - Channel group sessions share `<agentDir>/channels/<channel>/<safeChatId>/memory` (+ read-only global).
+ * - Non-channel hub groups share `<agentDir>/sessions/<hubSessionId>/memory` (+ read-only global).
+ * - Standalone and DM sessions use global `<agentDir>/memory`.
  */
 export function resolveRuntimeMemoryStores(options: {
   registry: MemoryRegistry
   agentDir: string
-  projectId: string | null
+  groupScope: SessionGroupScope
   db: VelaDatabase
-  cwd: string
-}): { local: MemoryStore; global: MemoryStore; dirs: MemoryDirs } {
-  const dirs = resolveMemoryDirs(options.agentDir, options.projectId)
-  const target = options.projectId
-    ? projectWorkspace(options.db, options.projectId)
-    : undefined
+  location: ExecutionLocation
+}): {
+  local: MemoryStore
+  global: MemoryStore
+  dirs: MemoryDirs
+  dreamScope: DreamScope
+} {
+  const { groupScope, agentDir, db, location } = options
+  let memoryScope: MemoryScope = { kind: 'global' }
+  let dreamScope: DreamScope = { kind: 'global' }
+  if (groupScope.inGroup) {
+    if (groupScope.rootBinding) {
+      memoryScope = {
+        kind: 'channel',
+        channel: groupScope.rootBinding.channel,
+        externalId: groupScope.rootBinding.externalId,
+        ...(groupScope.defaults.legacyProjectId
+          ? { legacyProjectId: groupScope.defaults.legacyProjectId }
+          : {}),
+      }
+      dreamScope = {
+        kind: 'channel',
+        channel: groupScope.rootBinding.channel,
+        externalId: groupScope.rootBinding.externalId,
+      }
+    } else if (groupScope.hubSessionId) {
+      memoryScope = { kind: 'hub', hubSessionId: groupScope.hubSessionId }
+      dreamScope = { kind: 'hub', hubSessionId: groupScope.hubSessionId }
+    }
+  }
+
+  const dirs = resolveMemoryDirs(agentDir, memoryScope, {
+    readonly: db.readonly,
+  })
+  const groupWorkspace: ExecutionLocation = groupScope.defaults.cwd
+    ? { environment: 'local', cwd: groupScope.defaults.cwd }
+    : location
   const global = options.registry.global(
-    options.agentDir,
-    options.projectId ? '.' : options.cwd,
+    agentDir,
+    memoryScope.kind === 'global' ? location.cwd : '.',
   )
-  const local = options.projectId
-    ? options.registry.forProject(options.agentDir, options.projectId, target)
-    : global
-  return { local, global, dirs }
+  const local =
+    memoryScope.kind === 'global'
+      ? global
+      : options.registry.forGroup(agentDir, memoryScope, groupWorkspace, {
+          readonly: db.readonly,
+        })
+  return { local, global, dirs, dreamScope }
 }
 
 export function formatRuntimeMemoryContent(options: {
   local: MemoryStore
   global: MemoryStore
-  isProject: boolean
+  isGroup: boolean
   hadPreviousMemoryMessage: boolean
 }): string | null {
-  const index = options.isProject
+  const index = options.isGroup
     ? [
-        promptLayer('Project memory', options.local),
+        promptLayer('Group memory', options.local),
         promptLayer(
-          'Global notes (read/search with scope: global; project writes stay in project memory)',
+          'Global notes (read/search with scope: global; group writes stay in group memory)',
           options.global,
         ),
       ]

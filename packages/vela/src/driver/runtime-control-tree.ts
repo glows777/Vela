@@ -57,7 +57,6 @@ export interface TreeControlDeps {
     saved: Awaited<ReturnType<SessionStore['loadSaved']>>
     prepared: PreparedSessionEnv
     sessionId: string
-    projectId: string | null
   }) => { contextManager: ContextManager }
 }
 
@@ -85,13 +84,12 @@ export function createTreeControl(deps: TreeControlDeps) {
     withSessionLock(sessionId, async () => {
       assertIdle(sessionId, 'forking')
       const row = state.db.get<{
-        project_id: string | null
         kind: string
         driver: string
         model: string | null
         thinking_level: ThinkingLevel | null
       }>(
-        'SELECT project_id, kind, driver, model, thinking_level FROM sessions WHERE id = ?',
+        'SELECT kind, driver, model, thinking_level FROM sessions WHERE id = ?',
         sessionId,
       )
       if (!row) throw new Error(`Session ${sessionId} not found`)
@@ -102,7 +100,6 @@ export function createTreeControl(deps: TreeControlDeps) {
         state,
         loadStore,
         sessionId,
-        projectId: row.project_id,
         allowNoModel: true,
         existing: { store, saved },
       })
@@ -110,7 +107,6 @@ export function createTreeControl(deps: TreeControlDeps) {
         const extView = createPreparedExtensionView({
           state,
           sessionId,
-          projectId: row.project_id,
           store,
           messages,
           prepared,
@@ -167,9 +163,7 @@ export function createTreeControl(deps: TreeControlDeps) {
                 publish: () =>
                   destination.publish({
                     location,
-                    projectId: row.project_id,
-                    kind:
-                      row.project_id || row.kind === 'work' ? 'work' : 'chat',
+                    kind: row.kind === 'work' ? 'work' : 'chat',
                     driver: row.driver,
                     model: forkModel,
                     thinkingLevel: forkThinking,
@@ -211,11 +205,6 @@ export function createTreeControl(deps: TreeControlDeps) {
     }> {
       return withSessionLock(sessionId, async () => {
         assertIdle(sessionId, 'navigating the session tree')
-        const row = state.db.get<{ project_id: string | null }>(
-          'SELECT project_id FROM sessions WHERE id = ?',
-          sessionId,
-        )
-        if (!row) throw new Error(`Session ${sessionId} not found`)
         const { store, saved } = await loadStore(sessionId)
         const target = store.getEntry(targetId)
         if (!target) {
@@ -239,7 +228,6 @@ export function createTreeControl(deps: TreeControlDeps) {
           state,
           loadStore,
           sessionId,
-          projectId: row.project_id,
           allowNoModel: !options.summarize,
           existing: { store, saved },
         })
@@ -249,13 +237,11 @@ export function createTreeControl(deps: TreeControlDeps) {
             saved,
             prepared,
             sessionId,
-            projectId: row.project_id,
           })
           const systemPrompt = buildPreparedSystemPrompt(prepared, sessionId)
           const extView = createPreparedExtensionView({
             state,
             sessionId,
-            projectId: row.project_id,
             store,
             messages,
             prepared,

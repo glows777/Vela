@@ -30,7 +30,6 @@ function reserveImages(images: readonly { mimeType: string }[]) {
 async function storeSteeringImageAttachments(
   blobs: BlobStore,
   sessionId: string,
-  projectId: string | null,
   images: readonly { data: string; mimeType: string }[],
   attachments = reserveImages(images),
 ): Promise<SteeringAttachment[]> {
@@ -38,7 +37,6 @@ async function storeSteeringImageAttachments(
     await blobs.storeInbound({
       id: att.blobId,
       sessionId,
-      ...(projectId ? { projectId } : {}),
       filename: att.name,
       mimeType: att.mimeType,
       bytes: Buffer.from(images[i]!.data, 'base64'),
@@ -83,7 +81,6 @@ export function enqueueDurableSteer(
   }
   const enqueued = enqueueInboxEvent(db, {
     sessionId,
-    projectId: activeRun?.projectId ?? null,
     source: 'user',
     wake: false,
     passive: false,
@@ -96,13 +93,7 @@ export function enqueueDurableSteer(
   const attachPromise = (async (): Promise<boolean> => {
     if (state.disposed) return false
     try {
-      await storeSteeringImageAttachments(
-        blobs,
-        sessionId,
-        activeRun?.projectId ?? null,
-        images!,
-        pending,
-      )
+      await storeSteeringImageAttachments(blobs, sessionId, images!, pending)
       if (state.disposed) return false
       db.run(
         `UPDATE inbox_events
@@ -381,7 +372,6 @@ export async function flushSessionSteering(params: {
   db: VelaDatabase
   blobs?: BlobStore
   sessionId: string
-  projectId: string | null
   activeSteering: Map<string, ModelMessage[]>
   activeSteeringInboxIds: WeakMap<ModelMessage, string>
   pendingSteerAttaches?: Map<string, Set<Promise<void>>>
@@ -395,7 +385,6 @@ export async function flushSessionSteering(params: {
     db,
     blobs,
     sessionId,
-    projectId,
     activeSteering,
     activeSteeringInboxIds,
     pendingSteerAttaches,
@@ -475,7 +464,6 @@ export async function flushSessionSteering(params: {
     db,
     blobs,
     sessionId,
-    projectId,
     unconsumed: standalone,
     wake,
     shouldWakeSession,
@@ -500,7 +488,6 @@ async function flushUnconsumedSteering(options: {
   db: VelaDatabase
   blobs?: BlobStore
   sessionId: string
-  projectId: string | null
   unconsumed: readonly ModelMessage[]
   wake: boolean
   shouldWakeSession: boolean
@@ -523,7 +510,6 @@ async function flushUnconsumedSteering(options: {
           ? await storeSteeringImageAttachments(
               options.blobs,
               options.sessionId,
-              options.projectId,
               imageParts,
             )
           : []
@@ -532,7 +518,6 @@ async function flushUnconsumedSteering(options: {
       if (!text) continue
       const res = enqueueInboxEvent(options.db, {
         sessionId: options.sessionId,
-        projectId: options.projectId,
         source: 'user',
         wake: options.wake,
         passive: false,

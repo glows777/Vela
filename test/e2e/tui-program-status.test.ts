@@ -236,7 +236,6 @@ test.skipIf(process.platform === 'win32')(
     for (const session of sessions)
       expect(session).toMatchObject({
         driver: 'vela',
-        projectId: null,
         kind: 'chat',
       })
     expect(sessions.filter((s) => s.parentSessionId)).toHaveLength(2)

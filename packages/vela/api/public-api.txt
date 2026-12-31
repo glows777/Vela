@@ -97,7 +97,6 @@
     id: string
     messageId: string | null
     mimeType: string | null
-    projectId: string | null
     sessionId: string | null
     sha256: string
     sizeBytes: number
@@ -136,12 +135,11 @@
   interface ChannelAdapterContext
     discardInboxEvent?: ((inboxEventId: string) => boolean) | undefined
     getApproval?: ((sessionId: string, approvalId: string) => (ApprovalRecord & { optionId?: string; }) | undefined) | undefined
-    getProject?: ((id: string) => ProjectRecord | undefined) | undefined
     getSession?: ((id: string) => SessionRecord | undefined) | undefined
     ingest: (message: ChannelInboundMessage) => Promise<void>
     ingestWithReceipt?: ((message: ChannelInboundMessage) => Promise<ChannelIngestReceipt>) | undefined
     listApprovals?: ((sessionId: string) => ApprovalRecord[]) | undefined
-    listBindings?: ((filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }) => ChannelBinding[]) | undefined
+    listBindings?: ((filter?: { channel?: string; sessionId?: string; enabledOnly?: boolean; }) => ChannelBinding[]) | undefined
     reportStatus?: ((status: ChannelConnectionState) => void) | undefined
     resolveApproval?: ((sessionId: string, input: ResolveApprovalInput) => ApprovalRecord) | undefined
     steerInboxEvent?: ((sessionId: string, inboxEventId: string, text: string, expectedRunId?: string) => Promise<boolean>) | undefined
@@ -164,7 +162,6 @@
     externalId: string
     id: string
     kind: ChannelBindingKind
-    projectId: string | null
     sessionId: string | null
     threadId?: string | null | undefined
   type ChannelBindingKind = 'group' | 'direct'
@@ -254,7 +251,6 @@
     channel: string
     externalChatId: string
     kind: ChannelBindingKind
-    projectId: string | null
     sessionId: string
     signal?: AbortSignal | undefined
     threadId?: string | null | undefined
@@ -294,18 +290,6 @@
     path: string
   function createLarkChannelAdapter: (options?: LarkChannelAdapterOptions) => LarkChannelAdapter
   function createLocalExecutionEnv: (options: { cwd: string; shellPath?: string; }) => ExecutionEnv
-  interface CreateProjectInput
-    config?: Record<string, unknown> | null | undefined
-    cwd?: string | null | undefined
-    dataDir?: string | null | undefined
-    defaultDriver?: string | undefined
-    defaultLocation?: ExecutionLocation | null | undefined
-    defaultModel?: string | null | undefined
-    defaultThinkingLevel?: string | null | undefined
-    defaultTools?: string[] | null | undefined
-    hubSessionId?: string | boolean | null | undefined
-    id?: string | undefined
-    name: string
   function createRuntime: (options?: CreateRuntimeOptions) => LocalVelaRuntime
   interface CreateRuntimeOptions
     agentDir?: string | undefined
@@ -346,7 +330,6 @@
     model?: string | null | undefined
     name?: string | null | undefined
     parentSessionId?: string | null | undefined
-    projectId?: string | null | undefined
     thinkingLevel?: string | null | undefined
   type Credential = ApiKeyCredential | OAuthCredential
   interface CredentialStore
@@ -450,7 +433,6 @@
     onEvent: (payload: RuntimeEventPayload) => void
     onTerminalCommitInTx?: ((outcome: DriverTerminalOutcome) => void) | undefined
     ownerToken: string
-    projectId: string | null
     recoverPending: boolean
     runId: string
     sessionId: string

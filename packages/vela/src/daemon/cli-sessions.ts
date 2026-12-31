@@ -29,9 +29,10 @@ export function cliSessions(runtime: VelaRuntime): CliSessions {
 export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
   function eligible(id: string) {
     const row = db.get<{ allowed: number }>(
-      `SELECT driver = 'vela' AND project_id IS NULL AND kind IN ('chat', 'work')
+      `SELECT driver = 'vela' AND kind IN ('chat', 'work')
          AND (location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')
          AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id = sessions.id)
+         AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id AND p.kind = 'hub')
          AS allowed FROM sessions WHERE id = ?`,
       id,
     )
@@ -62,10 +63,10 @@ export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
         `SELECT id FROM sessions
          WHERE id IN (${placeholders})
            AND driver = 'vela'
-           AND project_id IS NULL
            AND kind IN ('chat', 'work')
            AND (location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')
-           AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id = sessions.id)`,
+           AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id = sessions.id)
+           AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id AND p.kind = 'hub')`,
         ...chunk,
       )
       for (const row of rows) {
@@ -79,7 +80,6 @@ export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
     check: async (id, allowMissing) => check(id, allowMissing),
     async list(cwd) {
       const summaries = await runtime.sessions.listSummaries({
-        projectId: null,
         ...(cwd !== undefined ? { cwd } : {}),
         excludeChannels: true,
       })

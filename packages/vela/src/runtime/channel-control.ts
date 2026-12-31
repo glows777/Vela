@@ -28,11 +28,7 @@ import type {
   ChannelStatusInfo,
   ChannelToolSpec,
 } from './channels.ts'
-import type {
-  ChannelBindingStore,
-  ProjectStore,
-  SessionStoreControl,
-} from './domain.ts'
+import type { ChannelBindingStore, SessionStoreControl } from './domain.ts'
 import type { AgentDriver } from './driver.ts'
 import {
   cancelPendingInboxEventInDb,
@@ -219,7 +215,6 @@ async function steerInboxEventInRuntime(params: {
 export function createChannelAdapterContext(params: {
   db: VelaDatabase
   blobs: import('./blobs.ts').BlobStore
-  projects: ProjectStore
   sessions: SessionStoreControl
   bindings: ChannelBindingStore
   eventBus: import('./event-bus.ts').RuntimeEventBus
@@ -229,7 +224,6 @@ export function createChannelAdapterContext(params: {
   executeShortcut: (input: {
     command: import('./shortcuts.ts').ControlShortcut
     sessionId: string
-    projectId?: string | null
     channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
@@ -258,7 +252,6 @@ export function createChannelAdapterContext(params: {
     const receipt = await ingestChannelMessageInRuntime({
       db: params.db,
       blobs: params.blobs,
-      projects: params.projects,
       sessions: params.sessions,
       bindings: params.bindings,
       eventBus: params.eventBus,
@@ -314,7 +307,6 @@ export function createChannelAdapterContext(params: {
       }),
     listBindings: (filter) => params.bindings.list(filter),
     getSession: (id) => params.sessions.get(id),
-    getProject: (id) => params.projects.get(id),
     ...(params.reportStatus ? { reportStatus: params.reportStatus } : {}),
   }
   attachChannelAdapterStateStore(ctx, params.db, params.adapter.name)
@@ -400,7 +392,6 @@ export async function steerSessionInRuntime(params: {
             const ext = img.mimeType.split('/')[1] || 'png'
             const blob = await blobs.storeInbound({
               sessionId,
-              ...(session.projectId ? { projectId: session.projectId } : {}),
               filename: `image-${i + 1}.${ext}`,
               mimeType: img.mimeType,
               bytes: Buffer.from(img.data, 'base64'),

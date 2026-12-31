@@ -360,7 +360,6 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
           emitEvent({
             seq: 1,
             sessionId: 'shared-s',
-            projectId: null,
             timestamp: new Date().toISOString(),
             type: 'run_started',
             runId: 'foreign-run',
@@ -370,7 +369,6 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
           emitEvent({
             seq: 2,
             sessionId: 'shared-s',
-            projectId: null,
             timestamp: new Date().toISOString(),
             type: 'approval_requested',
             runId: 'foreign-run',
@@ -383,7 +381,6 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
           emitEvent({
             seq: 3,
             sessionId: 'shared-s',
-            projectId: null,
             timestamp: new Date().toISOString(),
             type: 'run_started',
             runId: 'own-run',
@@ -393,7 +390,6 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
           emitEvent({
             seq: 4,
             sessionId: 'shared-s',
-            projectId: null,
             timestamp: new Date().toISOString(),
             type: 'message_committed',
             runId: 'own-run',
@@ -403,7 +399,6 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
           emitEvent({
             seq: 5,
             sessionId: 'shared-s',
-            projectId: null,
             timestamp: new Date().toISOString(),
             type: 'run_finished',
             runId: 'own-run',
@@ -413,7 +408,6 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
           emitEvent({
             seq: 6,
             sessionId: 'shared-s',
-            projectId: null,
             timestamp: new Date().toISOString(),
             type: 'run_started',
             runId: 'foreign-job-run',
@@ -423,7 +417,6 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
           emitEvent({
             seq: 7,
             sessionId: 'shared-s',
-            projectId: null,
             timestamp: new Date().toISOString(),
             type: 'approval_requested',
             runId: 'foreign-job-run',
@@ -497,7 +490,6 @@ test('TUI approval helpers sanitize control chars, leave Esc dismissal pending, 
     {
       seq: 1,
       sessionId: sess.id,
-      projectId: null,
       timestamp: new Date().toISOString(),
       type: 'approval_requested',
       runId: pending[0]!.runId,
@@ -602,18 +594,18 @@ test.each(['approved', 'denied', 'block'] as const)(
       stop: async () => {},
       deliver: async () => ({ externalMessageId: 'm1' }),
     })
-    const proj = await rt.projects.create({
+    const hub = await rt.sessions.create({
+      kind: 'hub',
       name: 'ChatProj',
-      cwd: dir,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: dir },
     })
     await rt.bindings.upsert({
       channel: 'mockchat',
       externalId: 'chat_1',
       kind: 'group',
-      projectId: proj.id,
-      sessionId: proj.hubSessionId!,
+      sessionId: hub.id,
       enabled: true,
+      config: { cwd: dir },
     })
     const send = (text: string) =>
       ingest({
@@ -628,8 +620,8 @@ test.each(['approved', 'denied', 'block'] as const)(
         timestamp: new Date().toISOString(),
       })
     await send('run in channel')
-    await rt.waitForIdle(proj.hubSessionId!)
-    const id = proj.hubSessionId!
+    await rt.waitForIdle(hub.id)
+    const id = hub.id
     const effect = join(dir, 'channel-effect.txt')
     expect(existsSync(effect)).toBe(false)
     const pending = await rt.approvals.list(id)
@@ -741,9 +733,7 @@ test('open session keeps prompt-cache snapshot stable across disk edits until ne
   cleanups.push(() => rt.dispose())
   await rt.ready()
 
-  const proj = await rt.projects.create({ name: 'Work', cwd: workDir })
   const sess = await rt.sessions.create({
-    projectId: proj.id,
     kind: 'work',
     location: { environment: 'local', cwd: workDir },
   })
@@ -760,7 +750,6 @@ test('open session keeps prompt-cache snapshot stable across disk edits until ne
 
   // A new session immediately reads the updated AGENTS.md
   const freshSess = await rt.sessions.create({
-    projectId: proj.id,
     kind: 'work',
     location: { environment: 'local', cwd: workDir },
   })
@@ -776,7 +765,7 @@ test('open session keeps prompt-cache snapshot stable across disk edits until ne
   expect(model.calls[3]?.system).toContain('Updated workspace rule v2')
 })
 
-test('hubless Local Project default routine never hijacks a user session named Routines and cleans up ownership on delete', async () => {
+test('routine timers require an explicit target session and only wake their own session', async () => {
   const dir = tempDir('vela-routine-target-')
   const db = openDatabase({ path: join(dir, 'vela.db') })
   cleanups.push(() => db.close())
@@ -789,21 +778,19 @@ test('hubless Local Project default routine never hijacks a user session named R
   cleanups.push(() => rt.dispose())
   await rt.ready()
 
-  const localProj = await rt.projects.create({
-    name: 'LocalNoHub',
-    cwd: dir,
-    hubSessionId: false,
-  })
-  // User work session happens to share display name "Routines"
   const humanNamedRoutines = await rt.sessions.create({
-    projectId: localProj.id,
     kind: 'work',
     name: 'Routines',
+    location: { environment: 'local', cwd: dir },
+  })
+  const dedicated = await rt.sessions.create({
+    kind: 'work',
+    name: 'Nightly Worker',
+    location: { environment: 'local', cwd: dir },
   })
 
   const routine = await rt.timers.createRoutine({
-    projectId: localProj.id,
-    sessionId: null,
+    sessionId: dedicated.id,
     message: 'Nightly check',
     schedule: { time: '00:00' },
     timezone: 'UTC',
@@ -812,13 +799,6 @@ test('hubless Local Project default routine never hijacks a user session named R
   const scheduler = new TimerScheduler(db)
   const fired = scheduler.tick(Date.parse('2026-11-29T01:00:00Z'))
   expect(fired.fired).toEqual([routine.id])
-
-  const allProjectSessions = await rt.sessions.list({ projectId: localProj.id })
-  expect(allProjectSessions.length).toBe(2)
-  const dedicated = allProjectSessions.find(
-    (s) => s.id !== humanNamedRoutines.id,
-  )!
-  expect(dedicated).toBeDefined()
 
   const queuedOnHuman = db.all<{ id: string }>(
     'SELECT id FROM inbox_events WHERE session_id = ?',
@@ -830,18 +810,9 @@ test('hubless Local Project default routine never hijacks a user session named R
   )
   expect(queuedOnHuman).toEqual([])
   expect(queuedOnDedicated.length).toBe(1)
-
-  // Deleting the scheduler-owned session clears project_routine_session:<projectId>
-  await rt.sessions.delete(dedicated.id)
-  expect(
-    db.get(
-      'SELECT value_json FROM kv_meta WHERE key = ?',
-      `project_routine_session:${localProj.id}`,
-    ),
-  ).toBeUndefined()
 })
 
-test('CachedSessionRunner disposal is idempotent and rejected projects.remove preserves prepared snapshots', async () => {
+test('CachedSessionRunner disposal is idempotent and rejected sessions.delete preserves prepared snapshots', async () => {
   const { releaseCachedSessionRunner, retireOrDisposeCachedRunner } =
     await import('../../../src/driver/runtime-dispose.ts')
   let sessionShutdowns = 0
@@ -875,7 +846,7 @@ test('CachedSessionRunner disposal is idempotent and rejected projects.remove pr
     hostReleases: 1,
   })
 
-  // Refused projects.remove (due to active run) must NOT invalidate prepared session snapshot
+  // Refused sessions.delete (due to active run) must NOT invalidate prepared session snapshot
   const agentDir = tempDir('vela-refused-rm-agent-')
   const workDir = tempDir('vela-refused-rm-work-')
   writeFileSync(join(workDir, 'AGENTS.md'), 'Pinned rule v1')
@@ -911,9 +882,7 @@ test('CachedSessionRunner disposal is idempotent and rejected projects.remove pr
   cleanups.push(() => rt.dispose())
   await rt.ready()
 
-  const proj = await rt.projects.create({ name: 'BusyProj', cwd: workDir })
   const sess = await rt.sessions.create({
-    projectId: proj.id,
     kind: 'work',
     location: { environment: 'local', cwd: workDir },
   })
@@ -928,7 +897,7 @@ test('CachedSessionRunner disposal is idempotent and rejected projects.remove pr
   await startedPromise
 
   writeFileSync(join(workDir, 'AGENTS.md'), 'Edited rule v2')
-  await expect(rt.projects.remove(proj.id)).rejects.toThrow(/Cannot delete/)
+  await expect(rt.sessions.delete(sess.id)).rejects.toThrow(/Cannot delete/)
 
   unblockTool()
   await rt.waitForIdle(sess.id)

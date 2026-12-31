@@ -651,18 +651,19 @@ export async function assertLarkScopeIdle(
       .map((b) => b.sessionId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0),
   )
-  const larkProjectIds = new Set(
+  const larkHubIds = new Set(
     bindings
-      .map((b) => b.projectId)
+      .filter((b) => !b.threadId && b.kind === 'group')
+      .map((b) => b.sessionId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0),
   )
   const [allSessions, approvals] = await Promise.all([
     runtime.sessions.list({ includeArchived: true }),
     runtime.approvals.list().catch(() => []),
   ])
-  const isInLarkScope = (s: { id: string; projectId?: string | null }) =>
+  const isInLarkScope = (s: { id: string; parentSessionId?: string | null }) =>
     larkSessionIds.has(s.id) ||
-    Boolean(s.projectId && larkProjectIds.has(s.projectId))
+    Boolean(s.parentSessionId && larkHubIds.has(s.parentSessionId))
 
   for (const s of allSessions) {
     if (s.archived || !isInLarkScope(s)) continue

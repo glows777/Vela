@@ -1,18 +1,19 @@
+import type { VelaDatabase } from '../db/index.ts'
 import { routineLocalTime, routineTimezone } from '../shared/routine-time.ts'
 import type { ChannelAdapter } from './channels.ts'
 import type {
   ChannelBindingStore,
-  ProjectStore,
   SessionStatusInfo,
   SessionStoreControl,
 } from './domain.ts'
+import { listGroupSessionIds, resolveSessionGroupScope } from './group-scope.ts'
 import type { TimerRecord, TimerScheduler } from './timers.ts'
 
 export type ControlShortcut = 'stop' | 'restart' | 'status' | 'timers'
 
 /**
  * Parses direct Runtime control shortcuts (`!stop`, `!restart`, `!status`, `!timers`).
- * Legacy `!routines` is intentionally not supported in v0.9.
+ * Legacy `!routines` is intentionally not supported.
  */
 export function parseControlShortcut(
   text: string,
@@ -37,16 +38,14 @@ interface ShortcutTarget {
   restartSession(sessionId: string): Promise<void>
   sessionStatus(sessionId: string): SessionStatusInfo
   listTimers(filter: {
-    projectId?: string
     sessionId?: string
+    sessionIds?: readonly string[]
     enabledOnly?: boolean
   }): TimerRecord[]
   getSession?: (
     id: string,
   ) => { id: string; kind: string; name: string | null } | undefined
-  getProject?: (
-    id: string,
-  ) => { id: string; hubSessionId: string | null } | undefined
+  groupSessionIds?: readonly string[]
   defaultTimezone?: string
 }
 
@@ -79,10 +78,6 @@ function formatTimerTarget(
     }
     return session.name ? `session "${session.name}"` : `session ${session.id}`
   }
-  if (timer.projectId) {
-    const project = runtime.getProject?.(timer.projectId)
-    return project?.hubSessionId ? 'group' : 'project'
-  }
   return timer.sessionId ? `session ${timer.sessionId}` : 'direct'
 }
 
@@ -91,7 +86,6 @@ async function executeControlShortcut(
   input: {
     command: ControlShortcut
     sessionId: string
-    projectId?: string | null
   },
 ): Promise<{ text: string; stopped?: boolean }> {
   switch (input.command) {
@@ -119,8 +113,8 @@ async function executeControlShortcut(
     case 'timers': {
       const timers = runtime
         .listTimers({
-          ...(input.projectId
-            ? { projectId: input.projectId }
+          ...(runtime.groupSessionIds?.length
+            ? { sessionIds: runtime.groupSessionIds }
             : { sessionId: input.sessionId }),
           enabledOnly: true,
         })
@@ -144,7 +138,7 @@ async function executeControlShortcut(
 
 export function executeRuntimeShortcut(
   deps: {
-    projects: ProjectStore
+    db: VelaDatabase
     sessions: SessionStoreControl
     bindings: ChannelBindingStore
     channels: ReadonlyMap<string, ChannelAdapter>
@@ -155,32 +149,25 @@ export function executeRuntimeShortcut(
   input: {
     command: ControlShortcut
     sessionId: string
-    projectId?: string | null
     channel?: string
   },
 ): Promise<{ text: string; stopped?: boolean }> {
-  const project = input.projectId
-    ? deps.projects.get(input.projectId)
+  const scope = resolveSessionGroupScope(deps.db, input.sessionId)
+  const groupSessionIds = scope.hubSessionId
+    ? listGroupSessionIds(deps.db, scope.hubSessionId, true)
     : undefined
-  const projectZone =
-    typeof project?.config?.timezone === 'string' &&
-    project.config.timezone.trim()
-      ? project.config.timezone.trim()
-      : undefined
+  const groupZone = scope.defaults.timezone
   const invokingChannelZone = input.channel
     ? deps.channels.get(input.channel)?.timezone
     : undefined
-  const binding = invokingChannelZone
-    ? undefined
-    : deps.bindings
-        .list({ enabledOnly: true })
-        .find((b) =>
-          input.projectId
-            ? b.projectId === input.projectId
-            : b.sessionId === input.sessionId,
-        )
+  const binding =
+    invokingChannelZone || scope.rootBinding
+      ? scope.rootBinding
+      : deps.bindings
+          .list({ enabledOnly: true })
+          .find((b) => b.sessionId === input.sessionId)
   const defaultTimezone =
-    projectZone ??
+    groupZone ??
     invokingChannelZone ??
     (binding ? deps.channels.get(binding.channel)?.timezone : undefined)
   return executeControlShortcut(
@@ -190,7 +177,7 @@ export function executeRuntimeShortcut(
       sessionStatus: (sid) => deps.sessions.status(sid),
       listTimers: (filter) => deps.timers.list(filter),
       getSession: (sid) => deps.sessions.get(sid),
-      getProject: (pid) => deps.projects.get(pid),
+      groupSessionIds,
       defaultTimezone,
     },
     input,

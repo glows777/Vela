@@ -13,11 +13,14 @@ import { DatabaseSync } from 'node:sqlite'
 import { entryEnvironment } from '../shared/environment.ts'
 import { migrateMessageSearch } from './message-search-index.ts'
 import type { MigrationDatabase } from './migration-database.ts'
+import { migrateRetireLegacyCore } from './migration-v5.ts'
 import { INITIAL_SCHEMA_SQL, SCHEMA_VERSION } from './schema.ts'
 
 interface Migration {
   version: number
   name: string
+  /** Runs `PRAGMA foreign_keys = OFF` outside the transaction and restores `ON` in `finally`. */
+  disableForeignKeys?: boolean
   migrate(db: MigrationDatabase): void
 }
 
@@ -96,6 +99,12 @@ export const MIGRATIONS: readonly Migration[] = [
     },
   },
   { version: 4, name: '004_message_search', migrate: migrateMessageSearch },
+  {
+    version: 5,
+    name: '005_retire_legacy_core',
+    disableForeignKeys: true,
+    migrate: migrateRetireLegacyCore,
+  },
 ]
 
 function supportedSchemaVersion(db: MigrationDatabase): number {
@@ -170,25 +179,34 @@ export function applyMigrations(
 
   let firstMigration = true
   for (const migration of pending) {
-    db.transaction(() => {
-      const liveVersion = supportedSchemaVersion(db)
-      if (liveVersion >= migration.version) return
-      if (
-        firstMigration &&
-        db.path !== ':memory:' &&
-        (liveVersion > 0 || db.get('SELECT 1 FROM sqlite_schema LIMIT 1'))
-      ) {
-        backUpBeforeMigration(db.path, liveVersion)
+    if (migration.disableForeignKeys) {
+      db.exec('PRAGMA foreign_keys = OFF')
+    }
+    try {
+      db.transaction(() => {
+        const liveVersion = supportedSchemaVersion(db)
+        if (liveVersion >= migration.version) return
+        if (
+          firstMigration &&
+          db.path !== ':memory:' &&
+          (liveVersion > 0 || db.get('SELECT 1 FROM sqlite_schema LIMIT 1'))
+        ) {
+          backUpBeforeMigration(db.path, liveVersion)
+        }
+        firstMigration = false
+        migration.migrate(db)
+        db.run(
+          'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          migration.version,
+          migration.name,
+          new Date().toISOString(),
+        )
+        db.exec(`PRAGMA user_version = ${migration.version}`)
+      }, 'IMMEDIATE')
+    } finally {
+      if (migration.disableForeignKeys) {
+        db.exec('PRAGMA foreign_keys = ON')
       }
-      firstMigration = false
-      migration.migrate(db)
-      db.run(
-        'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
-        migration.version,
-        migration.name,
-        new Date().toISOString(),
-      )
-      db.exec(`PRAGMA user_version = ${migration.version}`)
-    }, 'IMMEDIATE')
+    }
   }
 }

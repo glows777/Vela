@@ -1,20 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDatabase } from '../../../src/db/sqlite.ts'
 import { projectDataDir } from '../../../src/driver/config/paths.ts'
 import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
-import {
-  ProjectStore,
-  SessionStoreControl,
-} from '../../../src/runtime/domain.ts'
+import { SessionStoreControl } from '../../../src/runtime/domain.ts'
 import {
   enqueueInboxEvent,
   listDeferredWakeSessionIds,
@@ -37,20 +27,11 @@ import {
   fauxHang,
   fauxText,
 } from '../../../src/testing/core/index.ts'
+import { createCleanupTracker } from '../../support/runtime-fixtures.ts'
 
-const dirs: string[] = []
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function tempRoot(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  dirs.push(dir)
-  return dir
-}
+const tracker = createCleanupTracker('vela-domain-')
+const tempRoot = (prefix: string) => tracker.tempDir(prefix)
+afterEach(() => tracker.run())
 
 test('single <agentDir>/vela.db isolates multi-project listSessions/searchSessions and supports --export', async () => {
   const root = tempRoot('vela-s3b-single-db-')
@@ -120,7 +101,7 @@ test('single <agentDir>/vela.db isolates multi-project listSessions/searchSessio
   }
 })
 
-test('Project/Session/ChannelBinding domain CRUD, multi-topic partial unique indexes, and projects.remove disk safety', async () => {
+test('Session/ChannelBinding domain CRUD, multi-topic partial unique indexes, and sessions.delete disk safety', async () => {
   const root = tempRoot('vela-s3b-domain-')
   const agentDir = join(root, 'agent')
   const diskProjDir = join(root, 'user-repo')
@@ -132,65 +113,57 @@ test('Project/Session/ChannelBinding domain CRUD, multi-topic partial unique ind
   const runtime = new VelaRuntimeEngine({ db, agentDir })
 
   try {
-    // Local project without hub triage session
-    const localProj = runtime.projects.create({
-      name: 'Local Repo',
-      cwd: diskProjDir,
-      hubSessionId: null,
-    })
-    expect(localProj.hubSessionId).toBeNull()
-
-    // Quick Chat (projectId = null)
+    // Quick Chat (standalone)
     const quickChat = runtime.sessions.create({
       id: 'quick-1',
-      projectId: null,
       kind: 'chat',
       name: 'Quick Chat',
+      location: { environment: 'local', cwd: diskProjDir },
     })
-    expect(quickChat.projectId).toBeNull()
     expect(quickChat.kind).toBe('chat')
 
-    // Rename, status, delete
+    // Rename, status, delete (preserves user folder on disk)
     const renamed = runtime.sessions.rename('quick-1', 'Renamed Chat')
     expect(renamed.name).toBe('Renamed Chat')
     expect(runtime.sessions.status('quick-1').session.name).toBe('Renamed Chat')
     expect(runtime.sessions.delete('quick-1')).toBe(true)
     expect(runtime.sessions.get('quick-1')).toBeUndefined()
+    expect(existsSync(join(diskProjDir, 'README.md'))).toBe(true)
 
-    // Lark project with auto hub session & multiple topic bindings
-    const larkProj = runtime.projects.create({
+    // Lark group hub session & multiple topic bindings
+    const larkHub = runtime.sessions.create({
+      kind: 'hub',
       name: 'Lark Group',
-      cwd: diskProjDir,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: diskProjDir },
     })
-    expect(larkProj.hubSessionId).toBeTruthy()
-    expect(runtime.sessions.get(larkProj.hubSessionId!)?.kind).toBe('hub')
+    expect(larkHub.kind).toBe('hub')
 
     const rootBinding = runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'oc_group_1',
       kind: 'group',
-      projectId: larkProj.id,
-      sessionId: larkProj.hubSessionId,
+      sessionId: larkHub.id,
+      config: { cwd: diskProjDir },
     })
     expect(rootBinding.threadId).toBeNull()
 
     const topic1 = runtime.sessions.create({
-      projectId: larkProj.id,
+      parentSessionId: larkHub.id,
       kind: 'topic',
       name: 'Topic 1',
+      location: { environment: 'local', cwd: diskProjDir },
     })
     const topic2 = runtime.sessions.create({
-      projectId: larkProj.id,
+      parentSessionId: larkHub.id,
       kind: 'topic',
       name: 'Topic 2',
+      location: { environment: 'local', cwd: diskProjDir },
     })
     const bTopic1 = runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'oc_group_1',
       threadId: 'thread_1',
       kind: 'group',
-      projectId: larkProj.id,
       sessionId: topic1.id,
     })
     const bTopic2 = runtime.bindings.upsert({
@@ -198,7 +171,6 @@ test('Project/Session/ChannelBinding domain CRUD, multi-topic partial unique ind
       externalId: 'oc_group_1',
       threadId: 'thread_2',
       kind: 'group',
-      projectId: larkProj.id,
       sessionId: topic2.id,
     })
     expect(bTopic1.id).not.toBe(bTopic2.id)
@@ -209,11 +181,6 @@ test('Project/Session/ChannelBinding domain CRUD, multi-topic partial unique ind
     expect(
       runtime.bindings.list({ channel: 'lark', enabledOnly: true }),
     ).toHaveLength(2)
-
-    // Removing project unlinks DB rows but preserves user folder on disk
-    expect(runtime.projects.remove(localProj.id)).toBe(true)
-    expect(runtime.projects.get(localProj.id)).toBeUndefined()
-    expect(existsSync(join(diskProjDir, 'README.md'))).toBe(true)
   } finally {
     await runtime.dispose()
     db.close()
@@ -264,21 +231,20 @@ test('!stop / !restart / !status / !timers shortcuts bypass inbox_events while !
 
   try {
     await runtime.registerChannel(adapter)
-    const project = runtime.projects.create({
+    const hub = runtime.sessions.create({
+      kind: 'hub',
       name: 'Chat Project',
-      cwd: root,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: root },
     })
-    const sessionId = project.hubSessionId!
+    const sessionId = hub.id
     runtime.bindings.upsert({
       channel: 'mockchan',
       externalId: 'chat_1',
       kind: 'group',
-      projectId: project.id,
       sessionId,
+      config: { cwd: root },
     })
     runtime.timers.createRoutine({
-      projectId: project.id,
       sessionId,
       message: 'Check CI',
       schedule: { time: '09:00' },
@@ -388,13 +354,12 @@ test('inbox acceptance, archive transition and hub notification commit together 
   const db = openDatabase({ path: ':memory:' })
   const runtime = new VelaRuntimeEngine({ db, agentDir })
   try {
-    const project = runtime.projects.create({ name: 'Local' })
+    const hub = runtime.sessions.create({ kind: 'hub', name: 'Local' })
     const { id: sessionId } = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hub.id,
       kind: 'work',
     })
-    const events = () =>
-      runtime.eventBus.list({ sessionId: project.hubSessionId! })
+    const events = () => runtime.eventBus.list({ sessionId: hub.id })
     for (const source of [
       'user',
       'channel',
@@ -453,9 +418,9 @@ test('a durable listener registered during dispatch starts with the next event',
     agentDir: tempRoot('vela-events-'),
   })
   try {
-    const project = runtime.projects.create({ name: 'Local' })
+    const hub = runtime.sessions.create({ kind: 'hub', name: 'Local' })
     const child = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hub.id,
       kind: 'work',
     })
     const received: string[] = []
@@ -469,12 +434,10 @@ test('a durable listener registered during dispatch starts with the next event',
     db.transaction(() => {
       runtime.eventBus.append({
         sessionId: child.id,
-        projectId: project.id,
         payload: { type: 'notify', level: 'info', message: 'first' },
       })
       runtime.eventBus.append({
         sessionId: child.id,
-        projectId: project.id,
         payload: { type: 'notify', level: 'info', message: 'second' },
       })
     })
@@ -485,40 +448,26 @@ test('a durable listener registered during dispatch starts with the next event',
   }
 })
 
-test('failed hub creation rolls back promotion, and an archived legacy hub retains its row', () => {
+test('hub sessions refuse direct archiving while child sessions remain queryable via parentSessionId', () => {
   const db = openDatabase({ path: ':memory:' })
-  const projects = new ProjectStore(db)
   const sessions = new SessionStoreControl(db)
   try {
-    const input = {
-      name: 'CLI',
-      cwd: '/fixture',
-      config: { cliImplicit: true },
-    }
-    const cli = projects.create(input)
-    const child = sessions.create({ projectId: cli.id, kind: 'work' })
-    db.exec(
-      "CREATE TEMP TRIGGER reject_hub BEFORE INSERT ON sessions WHEN NEW.kind = 'hub' BEGIN SELECT RAISE(ABORT, 'hub unavailable'); END",
-    )
-    expect(() => projects.create({ name: 'Promoted', cwd: input.cwd })).toThrow(
-      'hub unavailable',
-    )
-    expect(projects.list()).toEqual([cli])
-    expect(sessions.list({ projectId: cli.id })).toEqual([child])
-    db.exec('DROP TRIGGER reject_hub')
-    const promoted = projects.create({ name: 'Promoted', cwd: input.cwd })
-    expect(promoted.id).toBe(cli.id)
-    const oldHub = promoted.hubSessionId!
-    db.run('UPDATE sessions SET archived = 1 WHERE id = ?', oldHub)
-    const replacement = projects.ensureHub(cli.id)!.hubSessionId!
-    expect(replacement).not.toBe(oldHub)
-    expect(sessions.get(oldHub)?.archived).toBe(true)
-    expect(sessions.get(replacement)).toMatchObject({
-      projectId: cli.id,
+    const hub = sessions.create({
       kind: 'hub',
-      archived: false,
+      name: 'Group Hub',
+      location: { environment: 'local', cwd: '/fixture' },
     })
-    expect(projects.ensureHub(cli.id)?.hubSessionId).toBe(replacement)
+    const child = sessions.create({ parentSessionId: hub.id, kind: 'work' })
+    expect(sessions.list({ parentSessionId: hub.id })).toEqual([child])
+    expect(() => sessions.setArchived(hub.id, true)).toThrow(
+      /Hub sessions cannot be archived directly/,
+    )
+    expect(sessions.get(hub.id)?.archived).toBe(false)
+    sessions.setArchived(child.id, true)
+    expect(sessions.list({ parentSessionId: hub.id })).toEqual([])
+    expect(
+      sessions.list({ parentSessionId: hub.id, includeArchived: true }),
+    ).toEqual([expect.objectContaining({ id: child.id, archived: true })])
   } finally {
     db.close()
   }

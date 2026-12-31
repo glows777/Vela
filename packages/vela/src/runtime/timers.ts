@@ -6,10 +6,10 @@ import {
   type RoutineSchedule,
   routineTimezone,
 } from '../shared/routine-time.ts'
-import { SessionStoreControl } from './domain.ts'
+import { listGroupSessionIds, resolveSessionGroupScope } from './group-scope.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 
-export const MAX_ROUTINES_PER_PROJECT = 20
+export const MAX_ROUTINES_PER_GROUP = 20
 export const MAX_FOLLOWUP_STREAK = 3
 
 export type TimerKind = 'routine' | 'followup'
@@ -23,7 +23,6 @@ export interface TimerTarget {
 export interface TimerRecord {
   id: string
   kind: TimerKind
-  projectId: string | null
   sessionId: string | null
   channel: string | null
   creatorId: string | null
@@ -42,7 +41,6 @@ export interface TimerRecord {
 interface TimerRow {
   id: string
   kind: string
-  project_id: string | null
   session_id: string | null
   channel: string | null
   creator_id: string | null
@@ -62,7 +60,6 @@ function rowToTimer(row: TimerRow): TimerRecord {
   return {
     id: row.id,
     kind: row.kind as TimerKind,
-    projectId: row.project_id,
     sessionId: row.session_id,
     channel: row.channel,
     creatorId: row.creator_id,
@@ -104,48 +101,50 @@ export class TimerScheduler {
     private readonly db: VelaDatabase,
     private readonly onWakeSession?: (sessionId: string) => void,
     private readonly onScheduleChanged?: () => void,
-    private readonly sessions = new SessionStoreControl(db),
   ) {}
 
   private assertRoutineCapacityInTx(
-    projectId: string | null,
     sessionId: string | null,
     excludeTimerId?: string,
   ): void {
+    if (!sessionId) return
     const excludeClause = excludeTimerId ? ' AND id != ?' : ''
     const extra = excludeTimerId ? [excludeTimerId] : []
-    if (projectId) {
+    const scope = resolveSessionGroupScope(this.db, sessionId)
+    if (scope.hubSessionId) {
+      const groupIds = listGroupSessionIds(this.db, scope.hubSessionId, true)
+      if (!groupIds.length) return
+      const placeholders = groupIds.map(() => '?').join(', ')
       const count =
         this.db.get<{ n: number }>(
           `SELECT count(*) AS n FROM timers
-           WHERE project_id = ? AND kind = 'routine' AND enabled = 1${excludeClause}`,
-          projectId,
+           WHERE session_id IN (${placeholders}) AND kind = 'routine' AND enabled = 1${excludeClause}`,
+          ...groupIds,
           ...extra,
         )?.n ?? 0
-      if (count >= MAX_ROUTINES_PER_PROJECT) {
+      if (count >= MAX_ROUTINES_PER_GROUP) {
         throw new Error(
-          `Project ${projectId} already has the maximum of ${MAX_ROUTINES_PER_PROJECT} routines`,
+          `Group ${scope.hubSessionId} already has the maximum of ${MAX_ROUTINES_PER_GROUP} routines`,
         )
       }
-    } else if (sessionId) {
-      const count =
-        this.db.get<{ n: number }>(
-          `SELECT count(*) AS n FROM timers
-           WHERE session_id = ? AND project_id IS NULL AND kind = 'routine' AND enabled = 1${excludeClause}`,
-          sessionId,
-          ...extra,
-        )?.n ?? 0
-      if (count >= MAX_ROUTINES_PER_PROJECT) {
-        throw new Error(
-          `Session ${sessionId} already has the maximum of ${MAX_ROUTINES_PER_PROJECT} routines`,
-        )
-      }
+      return
+    }
+    const count =
+      this.db.get<{ n: number }>(
+        `SELECT count(*) AS n FROM timers
+         WHERE session_id = ? AND kind = 'routine' AND enabled = 1${excludeClause}`,
+        sessionId,
+        ...extra,
+      )?.n ?? 0
+    if (count >= MAX_ROUTINES_PER_GROUP) {
+      throw new Error(
+        `Session ${sessionId} already has the maximum of ${MAX_ROUTINES_PER_GROUP} routines`,
+      )
     }
   }
 
   createRoutine(input: {
     id?: string
-    projectId?: string | null
     sessionId?: string | null
     channel?: string | null
     target?: TimerTarget
@@ -167,33 +166,21 @@ export class TimerScheduler {
 
     const id = input.id ?? randomUUID()
     const created = this.db.transaction(() => {
-      let resolvedProjectId = input.projectId ?? null
       if (input.sessionId) {
-        const session = this.db.get<{ project_id: string | null }>(
-          'SELECT project_id FROM sessions WHERE id = ?',
+        const session = this.db.get<{ id: string }>(
+          'SELECT id FROM sessions WHERE id = ?',
           input.sessionId,
         )
         if (!session) throw new Error(`Session ${input.sessionId} not found`)
-        if (
-          input.projectId &&
-          session.project_id &&
-          input.projectId !== session.project_id
-        ) {
-          throw new Error(
-            `Session ${input.sessionId} belongs to project ${session.project_id}, not ${input.projectId}`,
-          )
-        }
-        resolvedProjectId ??= session.project_id
       }
-      this.assertRoutineCapacityInTx(resolvedProjectId, input.sessionId ?? null)
+      this.assertRoutineCapacityInTx(input.sessionId ?? null)
       this.db.run(
         `INSERT INTO timers (
-           id, kind, project_id, session_id, channel, creator_id, creator_name,
+           id, kind, session_id, channel, creator_id, creator_name,
            message, schedule_json, timezone, enabled, next_fire_at,
            schedule_updated_at, created_at, updated_at
-         ) VALUES (?, 'routine', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+         ) VALUES (?, 'routine', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
         id,
-        resolvedProjectId,
         input.sessionId ?? null,
         input.target?.channel ?? input.channel ?? null,
         input.creatorId ?? null,
@@ -223,7 +210,6 @@ export class TimerScheduler {
   createFollowup(input: {
     id?: string
     sessionId: string
-    projectId?: string | null
     channel?: string | null
     target?: TimerTarget
     message: string
@@ -241,11 +227,8 @@ export class TimerScheduler {
     const zone = routineTimezone(input.timezone)
 
     const created = this.db.transaction(() => {
-      const session = this.db.get<{
-        project_id: string | null
-        followup_streak: number
-      }>(
-        'SELECT project_id, followup_streak FROM sessions WHERE id = ?',
+      const session = this.db.get<{ followup_streak: number }>(
+        'SELECT followup_streak FROM sessions WHERE id = ?',
         input.sessionId,
       )
       if (!session) throw new Error(`Session ${input.sessionId} not found`)
@@ -256,12 +239,11 @@ export class TimerScheduler {
       }
       this.db.run(
         `INSERT INTO timers (
-           id, kind, project_id, session_id, channel, creator_id, creator_name,
+           id, kind, session_id, channel, creator_id, creator_name,
            message, schedule_json, timezone, enabled, next_fire_at,
            schedule_updated_at, created_at, updated_at
-         ) VALUES (?, 'followup', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+         ) VALUES (?, 'followup', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
         id,
-        input.projectId ?? session.project_id ?? null,
         input.sessionId,
         input.target?.channel ?? input.channel ?? null,
         input.creatorId ?? null,
@@ -298,17 +280,21 @@ export class TimerScheduler {
 
   list(
     filter: {
-      projectId?: string
       sessionId?: string
+      sessionIds?: readonly string[]
       kind?: TimerKind
       enabledOnly?: boolean
     } = {},
   ): TimerRecord[] {
+    if (filter.sessionIds !== undefined && filter.sessionIds.length === 0) {
+      return []
+    }
     const where: string[] = []
     const params: Array<string | number> = []
-    if (filter.projectId !== undefined) {
-      where.push('project_id = ?')
-      params.push(filter.projectId)
+    if (filter.sessionIds !== undefined) {
+      const placeholders = filter.sessionIds.map(() => '?').join(', ')
+      where.push(`session_id IN (${placeholders})`)
+      params.push(...filter.sessionIds)
     }
     if (filter.sessionId !== undefined) {
       where.push('session_id = ?')
@@ -372,11 +358,7 @@ export class TimerScheduler {
       const current = this.get(id)
       if (!current) return undefined
       if (enabled && !current.enabled && current.kind === 'routine') {
-        this.assertRoutineCapacityInTx(
-          current.projectId,
-          current.sessionId,
-          current.id,
-        )
+        this.assertRoutineCapacityInTx(current.sessionId, current.id)
       }
       this.db.run(
         `UPDATE timers
@@ -401,14 +383,14 @@ export class TimerScheduler {
 
   delete(
     id: string,
-    filter?: { projectId?: string; kind?: TimerKind },
+    filter?: { sessionId?: string; kind?: TimerKind },
   ): boolean {
     const res = this.db.transaction(() => {
       const clauses = ['id = ?']
       const params: Array<string> = [id]
-      if (filter?.projectId !== undefined) {
-        clauses.push('project_id = ?')
-        params.push(filter.projectId)
+      if (filter?.sessionId !== undefined) {
+        clauses.push('session_id = ?')
+        params.push(filter.sessionId)
       }
       if (filter?.kind !== undefined) {
         clauses.push('kind = ?')
@@ -497,7 +479,7 @@ export class TimerScheduler {
       for (const raw of dueRows) {
         const timer = rowToTimer(raw)
         if (isIgnoredTimer?.(timer)) continue
-        const targetSessionId = this.resolveTargetSessionId(timer)
+        const targetSessionId = timer.sessionId ?? undefined
         if (!targetSessionId) {
           if (timer.kind === 'followup') {
             this.db.run(
@@ -550,7 +532,6 @@ export class TimerScheduler {
           )
           enqueueInboxEvent(this.db, {
             sessionId: targetSessionId,
-            projectId: timer.projectId,
             source: 'timer',
             dedupeKey: `followup:${timer.id}:${nowIso}`,
             wake: true,
@@ -615,7 +596,6 @@ export class TimerScheduler {
         }
         enqueueInboxEvent(this.db, {
           sessionId: targetSessionId,
-          projectId: timer.projectId,
           source: 'timer',
           dedupeKey: `timer:${timer.id}:${fireIso}`,
           wake: true,
@@ -647,64 +627,5 @@ export class TimerScheduler {
     }
     this.onScheduleChanged?.()
     return { fired, guardrailBlocked }
-  }
-
-  private resolveTargetSessionId(timer: TimerRecord): string | undefined {
-    if (timer.sessionId) return timer.sessionId
-    if (!timer.projectId) return undefined
-    const project = this.db.get<{ hub_session_id: string | null }>(
-      'SELECT hub_session_id FROM projects WHERE id = ?',
-      timer.projectId,
-    )
-    if (!project) return undefined
-    if (project.hub_session_id) return project.hub_session_id
-    if (timer.kind !== 'routine') {
-      const latest = this.db.get<{ id: string }>(
-        'SELECT id FROM sessions WHERE project_id = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 1',
-        timer.projectId,
-      )
-      return latest?.id
-    }
-    const routineMetaKey = `project_routine_session:${timer.projectId}`
-    const savedRoutineMeta = this.db.get<{ value_json: string }>(
-      'SELECT value_json FROM kv_meta WHERE key = ?',
-      routineMetaKey,
-    )
-    if (savedRoutineMeta) {
-      try {
-        const parsed = JSON.parse(savedRoutineMeta.value_json) as {
-          sessionId?: unknown
-          createdAt?: unknown
-        }
-        if (typeof parsed.sessionId === 'string') {
-          const existing = this.db.get<{ id: string; created_at: string }>(
-            'SELECT id, created_at FROM sessions WHERE id = ? AND project_id = ? AND archived = 0',
-            parsed.sessionId,
-            timer.projectId,
-          )
-          if (
-            existing &&
-            (typeof parsed.createdAt !== 'string' ||
-              existing.created_at === parsed.createdAt)
-          ) {
-            return existing.id
-          }
-        }
-      } catch {}
-      this.db.run('DELETE FROM kv_meta WHERE key = ?', routineMetaKey)
-    }
-    const { id: sessionId, createdAt: now } = this.sessions.create({
-      projectId: timer.projectId,
-      kind: 'work',
-      name: 'Routines',
-    })
-    this.db.run(
-      `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-      routineMetaKey,
-      JSON.stringify({ sessionId, createdAt: now }),
-      now,
-    )
-    return sessionId
   }
 }

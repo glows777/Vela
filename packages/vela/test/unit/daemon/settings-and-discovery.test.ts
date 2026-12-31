@@ -94,12 +94,7 @@ test('daemon settings toggle Lark via vela.db without writing runInApp to config
   const diskConfig = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
   expect(diskConfig.lark.runInApp).toBeUndefined()
 
-  const proj = await client.projects.create({
-    name: 'LocalStayLive',
-    hubSessionId: false,
-  })
   const sess = await client.sessions.create({
-    projectId: proj.id,
     kind: 'work',
   })
   const prompted = await client.prompt(sess.id, {
@@ -221,7 +216,6 @@ test('CLI sessions persist the canonical workspace path across directory aliases
   const second = await createCliSession(client, 'two', `${projDir}/./`)
   expect(first.location?.cwd).toBe(realpathSync(projDir))
   expect(second.location).toEqual(first.location)
-  expect(await client.projects.list()).toEqual([])
 })
 
 test('larkStartupDiagnostic maps config errors to fixed diagnostic copy', () => {
@@ -474,8 +468,7 @@ test('removeChat rejects while pending outbox exists and disabled Lark falls bac
   const binding = (await client.bindings.list({ channel: 'lark' })).find(
     (b) => b.externalId === 'oc_busy',
   )!
-  const project = (await client.projects.ensureHub(binding.projectId!))!
-  const hubSessionId = project.hubSessionId!
+  const hubSessionId = binding.sessionId!
   await client.prompt(hubSessionId, { text: 'Check busy delivery' })
   await sendBlocked
   await expect(
@@ -744,14 +737,13 @@ test('confirmLarkGroup re-validates approval after idle check and credential rep
           id: 'b1',
           channel: 'lark',
           externalId: 'oc_one',
-          projectId: 'p1',
           sessionId: 's1',
           enabled: true,
         },
       ],
     },
     sessions: {
-      list: async () => [{ id: 's1', projectId: 'p1', state: 'idle' }],
+      list: async () => [{ id: 's1', state: 'idle' }],
       status: async () => {
         if (gateNextIdleCheck) {
           gateNextIdleCheck = false
@@ -814,15 +806,12 @@ test('unbound work session keeps DB transcript and enabled custom adapter withou
     },
   })
 
-  const groupProj = await rt.projects.create({ name: 'Team Group' })
   const hub = await rt.sessions.create({
-    projectId: groupProj.id,
     kind: 'hub',
     name: 'Hub',
   })
-  await rt.projects.update(groupProj.id, { hubSessionId: hub.id })
   const work = await rt.sessions.create({
-    projectId: groupProj.id,
+    parentSessionId: hub.id,
     kind: 'work',
     name: 'Unbound Work',
   })
@@ -830,7 +819,6 @@ test('unbound work session keeps DB transcript and enabled custom adapter withou
     channel: 'team',
     kind: 'group',
     externalId: 'chat-team-1',
-    projectId: groupProj.id,
     sessionId: hub.id,
     enabled: true,
   })

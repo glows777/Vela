@@ -181,9 +181,8 @@ export function recoverRuntimeState(params: {
     const waitingRuns = db.all<{
       id: string
       session_id: string
-      project_id: string | null
     }>(
-      `SELECT id, session_id, project_id FROM runs WHERE status = 'waiting_human' ORDER BY started_at ASC`,
+      `SELECT id, session_id FROM runs WHERE status = 'waiting_human' ORDER BY started_at ASC`,
     )
     for (const run of waitingRuns) {
       if (skipSession(run.session_id)) continue
@@ -222,7 +221,6 @@ export function recoverRuntimeState(params: {
         const epoch = `${resolvedStats?.cnt ?? 0}:${resolvedStats?.latest ?? ''}`
         enqueueInboxEvent(db, {
           sessionId: run.session_id,
-          projectId: run.project_id,
           source: 'approval',
           dedupeKey: `approval-resume:${run.id}:${epoch}`,
           wake: true,
@@ -558,7 +556,6 @@ export function stopSessionRunsInDb(
       if (eventBus && updated.changes > 0) {
         eventBus.append({
           sessionId,
-          projectId: session?.projectId ?? null,
           runId: r.id,
           payload: {
             type: 'run_finished',

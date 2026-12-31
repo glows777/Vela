@@ -135,15 +135,15 @@ test('shared exclusions apply only where a collaboration tool is available', asy
   })
   try {
     await runtime.ready()
-    const project = await runtime.projects.create({
+    const hubSession = await runtime.sessions.create({
+      kind: 'hub',
       name: 'shared',
-      cwd: dir.path,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: dir.path },
     })
     const plain = await runtime.sessions.create({
       location: { environment: 'local', cwd: dir.path },
     })
-    for (const id of [plain.id, project.hubSessionId!]) {
+    for (const id of [plain.id, hubSession.id]) {
       await runtime.sessions.inspect(id)
       await runtime.sessions.configure(id, {
         excludeTools: ['session_mess*', 'skip_reply'],
@@ -212,28 +212,33 @@ test('standalone, Hub, bound topic and DM keep role-scoped requests across resta
       try {
         await runtime.ready()
         if (!restart) {
-          const project = await runtime.projects.create({
+          const hubSession = await runtime.sessions.create({
+            kind: 'hub',
             name: 'bound',
-            cwd: dir.path,
-            hubSessionId: true,
-            defaultTools: ['read', 'memory', 'timers'],
+            location,
           })
-          ids[1] = project.hubSessionId!
+          ids[1] = hubSession.id
           for (const id of ['plain', 'dm'])
             await runtime.sessions.create({ id, location })
           await runtime.sessions.create({
             id: 'topic',
             location,
-            projectId: project.id,
+            parentSessionId: hubSession.id,
             kind: 'topic',
           })
           const room = {
             channel: 'lark',
             kind: 'group',
             externalId: 'room',
-            projectId: project.id,
           } as const
-          await runtime.bindings.upsert({ ...room, sessionId: ids[1] })
+          await runtime.bindings.upsert({
+            ...room,
+            sessionId: ids[1],
+            config: {
+              cwd: dir.path,
+              defaultTools: ['read', 'memory', 'timers'],
+            },
+          })
           await runtime.bindings.upsert({
             ...room,
             sessionId: 'topic',

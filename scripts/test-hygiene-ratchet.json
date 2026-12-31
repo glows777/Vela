@@ -49,7 +49,7 @@
     "apps/desktop/test/usage-regressions.test.ts": 1566,
     "apps/desktop/test/workspace-inspector-ui.test.tsx": 1278,
     "scripts/eval/graders.test.ts": 2346,
-    "test/e2e/cli.test.ts": 2689,
+    "test/e2e/cli.test.ts": 2688,
     "test/e2e/native-search.test.ts": 1584,
     "test/e2e/tui.test.ts": 2919
   },

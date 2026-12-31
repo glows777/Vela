@@ -26,7 +26,6 @@ import {
 import type { LoadedSessionContext } from './options.ts'
 
 export interface SessionListFilter {
-  projectId?: string | null
   cwd?: string
   excludeChannels?: boolean
 }
@@ -123,34 +122,14 @@ export function listSessionSummariesFromDb(
   includeArchived = false,
   filter?: SessionListFilter,
 ): SessionSummary[] {
-  const sessions =
-    filter?.projectId !== undefined
-      ? db.all<SessionRow>(
-          `SELECT * FROM sessions
-         WHERE project_id IS ?${includeArchived ? '' : ' AND archived = 0'}
-         ORDER BY updated_at DESC`,
-          filter.projectId,
-        )
-      : db.all<SessionRow>(
-          `SELECT * FROM sessions
-         ${includeArchived ? '' : 'WHERE archived = 0'}
-         ORDER BY updated_at DESC`,
-        )
+  const sessions = db.all<SessionRow>(
+    `SELECT * FROM sessions
+     ${includeArchived ? '' : 'WHERE archived = 0'}
+     ORDER BY updated_at DESC`,
+  )
   if (sessions.length === 0) return []
 
   const targetCwd = filter?.cwd ? canonicalLocalPath(filter.cwd) : undefined
-  const matchingProjectIds = new Set<string>()
-  if (targetCwd && filter?.projectId === undefined) {
-    const projects = db.all<{ id: string; cwd: string | null }>(
-      'SELECT id, cwd FROM projects WHERE cwd IS NOT NULL',
-    )
-    for (const p of projects) {
-      if (p.cwd && canonicalLocalPath(p.cwd) === targetCwd) {
-        matchingProjectIds.add(p.id)
-      }
-    }
-  }
-
   const channels = loadAllSessionChannels(db)
   const candidates: Array<{
     session: SessionRow
@@ -161,15 +140,12 @@ export function listSessionSummariesFromDb(
     const location = session.location_json
       ? (JSON.parse(session.location_json) as { cwd?: string })
       : undefined
-    if (targetCwd && !filter?.projectId) {
-      if (session.project_id !== null) {
-        if (!matchingProjectIds.has(session.project_id)) continue
-      } else if (
-        location?.cwd === undefined ||
-        canonicalLocalPath(location.cwd) !== targetCwd
-      ) {
-        continue
-      }
+    if (
+      targetCwd &&
+      (location?.cwd === undefined ||
+        canonicalLocalPath(location.cwd) !== targetCwd)
+    ) {
+      continue
     }
     const channel = channels.get(session.id)
     if (filter?.excludeChannels && channel) continue

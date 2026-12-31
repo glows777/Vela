@@ -13,7 +13,6 @@ export type ChannelRuntimeEventListener = (event: ChannelRuntimeEvent) => void
 
 export interface ListEventsOptions {
   sessionId?: string
-  projectId?: string
   afterSeq?: number
   limit?: number
   types?: readonly RuntimeEvent['type'][]
@@ -23,7 +22,6 @@ export interface ListEventsOptions {
 interface EventRow {
   seq: number
   session_id: string
-  project_id: string | null
   run_id: string | null
   type: string
   payload_json: string
@@ -36,14 +34,12 @@ function rowToEvent(row: EventRow): RuntimeEvent {
     ...payload,
     seq: row.seq,
     sessionId: row.session_id,
-    projectId: row.project_id,
     timestamp: row.created_at,
   }
 }
 
 interface EventInput {
   sessionId: string
-  projectId: string | null
   runId?: string | null
   payload: RuntimeEventPayload
 }
@@ -81,10 +77,9 @@ export function appendDurableEvent(
       ? input.payload.runId
       : null)
   const res = db.run(
-    `INSERT INTO events (session_id, project_id, run_id, type, payload_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO events (session_id, run_id, type, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
     input.sessionId,
-    input.projectId,
     runId,
     input.payload.type,
     payloadJson,
@@ -94,7 +89,6 @@ export function appendDurableEvent(
     ...input.payload,
     seq: Number(res.lastInsertRowid),
     sessionId: input.sessionId,
-    projectId: input.projectId,
     timestamp: createdAt,
   }
   db.afterCommit(() => {
@@ -160,10 +154,6 @@ export class RuntimeEventBus {
     if (options.sessionId !== undefined) {
       where.push('session_id = ?')
       params.push(options.sessionId)
-    }
-    if (options.projectId !== undefined) {
-      where.push('project_id = ?')
-      params.push(options.projectId)
     }
     if (options.afterSeq !== undefined) {
       where.push('seq > ?')

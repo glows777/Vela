@@ -167,13 +167,11 @@ export type {
   ChannelStatusInfo,
   ChannelToolContext,
   ChannelToolSpec,
-  CreateProjectInput,
   CreateSessionInput,
   DriverInboxItem,
   DriverTerminalOutcome,
   DriverTurnRequest,
   DriverTurnResult,
-  ProjectRecord,
   RunEndStatus,
   RunTrigger,
   RuntimeEvent,
@@ -192,7 +190,6 @@ export type {
   TimerKind,
   TimerRecord,
   TimerTarget,
-  UpdateProjectInput,
   UpsertChannelBindingInput,
 } from './runtime/index.ts'
 export type {
@@ -214,10 +211,6 @@ export {
   type RuntimeSettingsState,
   type VelaRuntime,
 } from './runtime-sdk.ts'
-export type {
-  ProjectInstructions,
-  ProjectUsage,
-} from './runtime-sdk-types.ts'
 export type {
   BranchEntrySummary,
   SessionBranchInfo,

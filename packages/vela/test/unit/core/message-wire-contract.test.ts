@@ -124,7 +124,6 @@ test('RuntimeEvent(seq), StreamDeltaEvent, and ChannelAdapter contracts are stru
   const persisted: RuntimeEvent = {
     seq: 1,
     sessionId: 's1',
-    projectId: 'p1',
     timestamp: '2026-11-23T00:00:00.000Z',
     type: 'run_started',
     runId: 'r1',

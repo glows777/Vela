@@ -465,16 +465,16 @@ test('-c continues the latest non-channel session matching canonical cwd', async
   try {
     const now = new Date(Date.now() + 60_000).toISOString()
     db.run(
-      `INSERT INTO sessions (id, project_id, kind, driver, name, archived, location_json, discovered_tools_json, state, followup_streak, created_at, updated_at)
-       VALUES (?, NULL, 'chat', 'vela', NULL, 0, ?, '[]', 'idle', 0, ?, ?)`,
+      `INSERT INTO sessions (id, kind, driver, name, archived, location_json, discovered_tools_json, state, followup_streak, created_at, updated_at)
+       VALUES (?, 'chat', 'vela', NULL, 0, ?, '[]', 'idle', 0, ?, ?)`,
       'channel-newer',
       JSON.stringify({ environment: 'local', cwd: canonicalLocalPath(dirA) }),
       now,
       now,
     )
     db.run(
-      `INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, project_id, session_id, enabled, created_at, updated_at)
-       VALUES ('b1', 'lark', 'chat-1', NULL, 'direct', NULL, 'channel-newer', 1, ?, ?)`,
+      `INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, session_id, enabled, created_at, updated_at)
+       VALUES ('b1', 'lark', 'chat-1', NULL, 'direct', 'channel-newer', 1, ?, ?)`,
       now,
       now,
     )

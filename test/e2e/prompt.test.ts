@@ -42,9 +42,13 @@ test.each(['topic', 'work'] as const)(
       ],
     })
     await t.ready()
-    const project = await t.runtime.projects.getByCwd(t.cwd)
+    const hub = await t.runtime.sessions.create({
+      kind: 'hub',
+      location: { environment: 'local', cwd: t.cwd },
+    })
     const { id } = await t.runtime.sessions.create({
-      projectId: project!.id,
+      parentSessionId: hub.id,
+      location: { environment: 'local', cwd: t.cwd },
       kind,
     })
     await t.runtime.prompt(id, { text: 'Configure the preview' })

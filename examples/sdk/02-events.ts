@@ -32,12 +32,11 @@ const runtime = createRuntime({
 
 try {
   await runtime.ready()
-  const project = await runtime.projects.create({
+  const session = await runtime.sessions.create({
     name: 'EventsDemo',
-    cwd,
-    hubSessionId: true,
+    location: { environment: 'local', cwd },
   })
-  const sessionId = project.hubSessionId!
+  const sessionId = session.id
 
   let streaming = false
   const offDeltas = runtime.events.subscribeDeltas((delta) => {

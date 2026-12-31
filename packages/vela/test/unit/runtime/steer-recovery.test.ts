@@ -70,18 +70,18 @@ test('Condition C: channel steerInboxEvent reuses its existing inbox row without
     },
   })
   try {
-    const project = await runtime.projects.create({
+    const hub = await runtime.sessions.create({
+      kind: 'hub',
       name: 'lark-group',
-      cwd: agentDir,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: agentDir },
     })
     await runtime.bindings.upsert({
-      projectId: project.id,
-      sessionId: project.hubSessionId!,
+      sessionId: hub.id,
       channel: 'lark',
       externalId: 'oc_group',
       kind: 'group',
       enabled: true,
+      config: { cwd: agentDir },
     })
     const receipt = await ctxRef!.ingestWithReceipt!({
       channel: 'lark',

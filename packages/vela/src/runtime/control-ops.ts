@@ -9,13 +9,14 @@ import {
 } from '../shared/messages.ts'
 import * as approvals from './approvals.ts'
 import type { BlobStore } from './blobs.ts'
-import {
-  ProjectStore,
-  type SessionRecord,
-  SessionStoreControl,
-} from './domain.ts'
+import { type SessionRecord, SessionStoreControl } from './domain.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { externalQuestion } from './external-question.ts'
+import {
+  isSessionInGroup,
+  listGroupSessionIds,
+  resolveSessionGroupScope,
+} from './group-scope.ts'
 import { currentForwardOrigin, enqueueInboxEvent } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
 import { MAX_HANDOFF_DEPTH } from './run-state.ts'
@@ -51,68 +52,45 @@ function extractMessageText(
   return extractContentText(parsed.content)
 }
 
-function requireProjectSession(
+function requireGroupSession(
   db: VelaDatabase,
   callerSessionId: string,
   action: string,
+  callerRunId?: string,
 ) {
   const sessions = new SessionStoreControl(db)
-  const projects = new ProjectStore(db)
   const caller = sessions.get(callerSessionId)
   if (!caller) throw new Error(`Session ${callerSessionId} not found`)
-  if (!caller.projectId) {
-    throw new Error(`${action} requires a project session`)
+  const scope = resolveSessionGroupScope(db, callerSessionId, callerRunId)
+  if (!scope.inGroup || !scope.hubSessionId) {
+    throw new Error(`${action} requires a group hub or child session`)
   }
-  const project = projects.get(caller.projectId)
-  if (!project) throw new Error(`Project ${caller.projectId} not found`)
-  return { sessions, projects, caller, project }
+  return {
+    sessions,
+    caller,
+    hubSessionId: scope.hubSessionId,
+    isHub: scope.isHub,
+    rootBinding: scope.rootBinding,
+  }
 }
 
-function resolveRootBindingForCaller(
+function resolveEnabledRootBinding(
   db: VelaDatabase,
-  projectId: string,
+  hubSessionId: string,
   callerRunId?: string,
 ): { channel: string; externalId: string } | undefined {
-  if (callerRunId) {
-    const stored = db.get<{ value_json: string }>(
-      'SELECT value_json FROM kv_meta WHERE key = ?',
-      `run_target:${callerRunId}`,
-    )
-    if (stored) {
-      try {
-        const target = JSON.parse(stored.value_json) as {
-          channel?: string
-          externalChatId?: string
-        }
-        if (target.channel && target.externalChatId) {
-          const matchingRoot = db.get<{
-            channel: string
-            external_id: string
-          }>(
-            `SELECT channel, external_id FROM channel_bindings
-             WHERE project_id = ? AND channel = ? AND external_id = ? AND thread_id IS NULL AND enabled = 1
-             ORDER BY created_at ASC LIMIT 1`,
-            projectId,
-            target.channel,
-            target.externalChatId,
-          )
-          if (matchingRoot) {
-            return {
-              channel: matchingRoot.channel,
-              externalId: matchingRoot.external_id,
-            }
-          }
-        }
-      } catch {
-        /* fall back to project root binding */
-      }
+  const scope = resolveSessionGroupScope(db, hubSessionId, callerRunId)
+  if (scope.rootBinding?.enabled) {
+    return {
+      channel: scope.rootBinding.channel,
+      externalId: scope.rootBinding.externalId,
     }
   }
   const fallback = db.get<{ channel: string; external_id: string }>(
     `SELECT channel, external_id FROM channel_bindings
-     WHERE project_id = ? AND thread_id IS NULL AND enabled = 1
-     ORDER BY created_at ASC LIMIT 1`,
-    projectId,
+     WHERE session_id = ? AND thread_id IS NULL AND enabled = 1
+     ORDER BY created_at ASC, rowid ASC LIMIT 1`,
+    hubSessionId,
   )
   return fallback
     ? { channel: fallback.channel, externalId: fallback.external_id }
@@ -158,18 +136,19 @@ export async function startProjectSession(
     )
   }
 
-  const { sessions, caller, project } = requireProjectSession(
+  const { sessions, caller, hubSessionId, isHub } = requireGroupSession(
     ctx.db,
     input.callerSessionId,
     'session_start',
+    input.callerRunId,
   )
-  if (project.hubSessionId && project.hubSessionId !== caller.id) {
-    throw new Error('Only the project hub session can start child sessions')
+  if (!isHub) {
+    throw new Error('Only the group hub session can start child sessions')
   }
 
-  const rootBinding = resolveRootBindingForCaller(
+  const rootBinding = resolveEnabledRootBinding(
     ctx.db,
-    project.id,
+    hubSessionId,
     input.callerRunId,
   )
   const childKind: 'topic' | 'work' = rootBinding ? 'topic' : 'work'
@@ -187,7 +166,6 @@ export async function startProjectSession(
         const cloned = await ctx.blobs.cloneForSession(
           att.blobId,
           null,
-          project.id,
           caller.id,
         )
         clonedAttachments.push({
@@ -201,7 +179,6 @@ export async function startProjectSession(
 
     child = ctx.db.transaction(() => {
       const created = sessions.create({
-        projectId: project.id,
         kind: childKind,
         name: title,
         driver: input.driver,
@@ -219,7 +196,6 @@ export async function startProjectSession(
 
       enqueueInboxEvent(ctx.db, {
         sessionId: created.id,
-        projectId: project.id,
         source: 'session',
         wake: true,
         payload: {
@@ -307,15 +283,14 @@ export function forwardToProjectSession(
     )
   }
 
-  const { sessions, caller, project } = requireProjectSession(
+  const { sessions, caller, hubSessionId, isHub } = requireGroupSession(
     ctx.db,
     input.callerSessionId,
     'session_forward',
+    input.callerRunId,
   )
-  if (project.hubSessionId && project.hubSessionId !== caller.id) {
-    throw new Error(
-      'Only the project hub session can forward to child sessions',
-    )
+  if (!isHub) {
+    throw new Error('Only the group hub session can forward to child sessions')
   }
   if (input.targetSessionId === caller.id) {
     throw new Error('Cannot forward a session to itself')
@@ -323,12 +298,11 @@ export function forwardToProjectSession(
   const target = sessions.get(input.targetSessionId)
   if (
     !target ||
-    target.projectId !== project.id ||
-    (target.archived &&
-      (caller.id !== project.hubSessionId || target.kind === 'hub'))
+    !isSessionInGroup(ctx.db, target.id, hubSessionId) ||
+    (target.archived && (!isHub || target.kind === 'hub'))
   ) {
     throw new Error(
-      `Session ${input.targetSessionId} is not an active session in this project`,
+      `Session ${input.targetSessionId} is not an active session in this group`,
     )
   }
 
@@ -372,7 +346,7 @@ export function forwardToProjectSession(
           `Session ${target.id} is waiting for tool approval. Ask an authorized person to resolve it on the approval card in the target thread or through an authenticated client.`,
         )
       }
-      if (caller.id === project.hubSessionId && input.callerRunId) {
+      if (isHub && input.callerRunId) {
         const origin = currentForwardOrigin(
           ctx.db,
           caller.id,
@@ -409,7 +383,6 @@ export function forwardToProjectSession(
 
     enqueueInboxEvent(ctx.db, {
       sessionId: target.id,
-      projectId: project.id,
       source: targetBinding ? 'channel' : 'session',
       wake: true,
       payload: {
@@ -462,13 +435,14 @@ export function listProjectSessions(
   updatedAt: string
   archived?: boolean
 }> {
-  const { sessions, project } = requireProjectSession(
+  const { sessions, hubSessionId } = requireGroupSession(
     db,
     input.callerSessionId,
     'session_list',
   )
-  return sessions
-    .list({ projectId: project.id, includeArchived: input.includeArchived })
+  return listGroupSessionIds(db, hubSessionId, input.includeArchived)
+    .map((id) => sessions.get(id))
+    .filter((session): session is SessionRecord => Boolean(session))
     .map((session) => ({
       id: session.id,
       kind: session.kind,
@@ -489,15 +463,15 @@ export function readProjectSessionMessages(
   state: SessionRecord['state']
   messages: Array<{ id: string; role: string; text: string; createdAt: string }>
 } {
-  const { sessions, project } = requireProjectSession(
+  const { sessions, hubSessionId } = requireGroupSession(
     db,
     input.callerSessionId,
     'session_read',
   )
   const target = sessions.get(input.targetSessionId)
-  if (!target || target.projectId !== project.id) {
+  if (!target || !isSessionInGroup(db, target.id, hubSessionId)) {
     throw new Error(
-      `Session ${input.targetSessionId} does not belong to this project`,
+      `Session ${input.targetSessionId} does not belong to this group`,
     )
   }
   const limit = Math.max(1, Math.min(input.limit ?? 50, 200))
@@ -558,19 +532,20 @@ export function sendProjectSessionMessage(
     )
   }
 
-  const { sessions, caller, project } = requireProjectSession(
+  const { sessions, caller, hubSessionId } = requireGroupSession(
     ctx.db,
     input.callerSessionId,
     'session_message',
+    input.callerRunId,
   )
-  const targetId =
-    input.target === 'hub' ? project.hubSessionId : input.target.trim()
-  if (!targetId) {
-    throw new Error('This project has no hub session to message')
-  }
+  const targetId = input.target === 'hub' ? hubSessionId : input.target.trim()
   const target = sessions.get(targetId)
-  if (!target || target.projectId !== project.id || target.archived) {
-    throw new Error(`${input.target} is not an active session in this project`)
+  if (
+    !target ||
+    !isSessionInGroup(ctx.db, target.id, hubSessionId) ||
+    target.archived
+  ) {
+    throw new Error(`${input.target} is not an active session in this group`)
   }
   if (target.id === caller.id) {
     throw new Error('A session cannot message itself')
@@ -583,7 +558,6 @@ export function sendProjectSessionMessage(
   ctx.db.transaction(() => {
     enqueueInboxEvent(ctx.db, {
       sessionId: target.id,
-      projectId: project.id,
       source: 'handoff',
       wake: true,
       payload: {
@@ -594,24 +568,19 @@ export function sendProjectSessionMessage(
         text: `Message from Vela's ${callerLabel} (not from a person):\n${text}`,
       },
     })
-    if (target.id === project.hubSessionId && input.callerRunId) {
+    if (target.id === hubSessionId && input.callerRunId) {
       ctx.db.run(
         `INSERT OR IGNORE INTO kv_meta (key, value_json, updated_at) VALUES (?, 'true', ?)`,
         `run_hub_message:${input.callerRunId}`,
         new Date().toISOString(),
       )
     }
-    if (
-      project.hubSessionId &&
-      caller.id !== project.hubSessionId &&
-      target.id !== project.hubSessionId
-    ) {
+    if (caller.id !== hubSessionId && target.id !== hubSessionId) {
       const targetLabel = target.name
         ? `session "${target.name}" (${target.id})`
         : `${target.kind} session (${target.id})`
       enqueueInboxEvent(ctx.db, {
-        sessionId: project.hubSessionId,
-        projectId: project.id,
+        sessionId: hubSessionId,
         source: 'handoff',
         wake: false,
         payload: {
@@ -638,7 +607,6 @@ export function recordWaitForInput(
   if (!session) throw new Error(`Session ${input.sessionId} not found`)
   const approval = approvals.createApprovalRequest(ctx.db, ctx.eventBus, {
     sessionId: input.sessionId,
-    projectId: session.projectId,
     runId: input.runId,
     toolCallRowId: null,
     toolCallId: null,
@@ -720,7 +688,6 @@ export async function sendSessionFile(
 
   const blob = await ctx.blobs.storeOutboundFromEnv({
     sessionId: session.id,
-    projectId: session.projectId,
     env: input.env,
     sourcePath: resolvedRes.value,
     filename: basename(filePath),

@@ -58,32 +58,12 @@ export function getActiveChannelForSession(
     }
     return row.channel
   }
-  if (session.projectId && session.kind === 'hub') {
-    const roots = db.all<{ channel: string }>(
-      `SELECT channel FROM channel_bindings
-       WHERE project_id = ? AND thread_id IS NULL AND enabled = 1
-       ORDER BY created_at ASC, rowid ASC`,
-      session.projectId,
-    )
-    for (const row of roots) {
-      const enabledRow = db.get<{ value_json: string }>(
-        'SELECT value_json FROM kv_meta WHERE key = ?',
-        `channel_enabled:${row.channel}`,
-      )
-      if (enabledRow) {
-        try {
-          if (JSON.parse(enabledRow.value_json) === false) continue
-        } catch {}
-      }
-      return row.channel
-    }
-  }
   return undefined
 }
 
 /**
- * Resolves any channel bound to `sessionId` (directly or via its project root)
- * even if the channel is temporarily toggled off or `session.kind !== 'hub'`.
+ * Resolves any channel bound to `sessionId` (directly or via its parent hub session)
+ * even if the channel is temporarily toggled off.
  * Used for security boundaries like `localOnly` OAuth blocking.
  */
 export function getBoundChannelForSession(
@@ -121,14 +101,14 @@ export function getBoundChannelForSession(
   for (const row of direct) {
     return row.channel
   }
-  if (session.projectId) {
-    const root = db.get<{ channel: string }>(
+  if (session.parentSessionId) {
+    const parentRoot = db.get<{ channel: string }>(
       `SELECT channel FROM channel_bindings
-       WHERE project_id = ? AND thread_id IS NULL
+       WHERE session_id = ? AND thread_id IS NULL
        ORDER BY created_at ASC, rowid ASC LIMIT 1`,
-      session.projectId,
+      session.parentSessionId,
     )
-    if (root) return root.channel
+    if (parentRoot) return parentRoot.channel
   }
   return undefined
 }

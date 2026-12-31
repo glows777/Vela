@@ -13,7 +13,7 @@ import {
   type LarkMessageEvent,
 } from '../../../src/lark/index.ts'
 import { BackgroundJobManager } from '../../../src/runtime/background-jobs.ts'
-import { ProjectStore } from '../../../src/runtime/domain.ts'
+import { SessionStoreControl } from '../../../src/runtime/domain.ts'
 import {
   claimInboxBatchInTx,
   enqueueInboxEvent,
@@ -124,13 +124,13 @@ test('R2 #1,#2,#3,#10: identical reload keeps live readUntagged, explicit disabl
     config: { ...(rootBinding.config ?? {}), readUntagged: false },
   })
   // Set per-session model override on hub & topic session
-  const project = (await handle.runtime.projects.get(rootBinding.projectId!))!
+  const hubSessionId = rootBinding.sessionId!
   await handle.runtime.sessions.setModel(
-    project.hubSessionId!,
+    hubSessionId,
     'anthropic/claude-haiku-4-5',
   )
   const topic = await handle.runtime.sessions.create({
-    projectId: project.id,
+    parentSessionId: hubSessionId,
     kind: 'topic',
     externalSessionId: 'omt_tz',
   })
@@ -160,9 +160,9 @@ test('R2 #1,#2,#3,#10: identical reload keeps live readUntagged, explicit disabl
     }),
   )
   await handle.runtime.reloadConfig()
-  expect(
-    (await handle.runtime.sessions.get(project.hubSessionId!))?.model,
-  ).toBe('anthropic/claude-haiku-4-5')
+  expect((await handle.runtime.sessions.get(hubSessionId))?.model).toBe(
+    'anthropic/claude-haiku-4-5',
+  )
   expect((await handle.runtime.sessions.get(topic.id))?.model).toBe(
     'anthropic/claude-haiku-5-5',
   )
@@ -198,18 +198,17 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   // #4 unit check on SQLite inbox_events
   const db = openDatabase({ path: ':memory:' })
   cleanups.push(() => db.close())
-  const projects = new ProjectStore(db)
-  const proj = projects.create({
+  const sessions = new SessionStoreControl(db)
+  const hub = sessions.create({
+    kind: 'hub',
     name: 'p',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
-  const sid = proj.hubSessionId!
+  const sid = hub.id
 
   // Sequence: passive A, explicit B, passive C -> [A], [B], [C]
   enqueueInboxEvent(db, {
     sessionId: sid,
-    projectId: proj.id,
     source: 'channel',
     dedupeKey: 'a',
     wake: true,
@@ -222,7 +221,6 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   })
   enqueueInboxEvent(db, {
     sessionId: sid,
-    projectId: proj.id,
     source: 'channel',
     dedupeKey: 'b',
     wake: true,
@@ -235,7 +233,6 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   })
   enqueueInboxEvent(db, {
     sessionId: sid,
-    projectId: proj.id,
     source: 'channel',
     dedupeKey: 'c',
     wake: true,
@@ -259,7 +256,6 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   // Oversized non-waking passive row before waking passive row -> waking row still claims (no [] spin!)
   enqueueInboxEvent(db, {
     sessionId: sid,
-    projectId: proj.id,
     source: 'channel',
     dedupeKey: 'big-nonwake',
     wake: false,
@@ -272,7 +268,6 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   })
   enqueueInboxEvent(db, {
     sessionId: sid,
-    projectId: proj.id,
     source: 'channel',
     dedupeKey: 'wake-small',
     wake: true,
@@ -295,7 +290,6 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   // #15: recoverRuntimeState drops queued passive rows while keeping explicit rows
   enqueueInboxEvent(db, {
     sessionId: sid,
-    projectId: proj.id,
     source: 'channel',
     dedupeKey: 'p-drop',
     wake: true,
@@ -304,7 +298,6 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   })
   enqueueInboxEvent(db, {
     sessionId: sid,
-    projectId: proj.id,
     source: 'channel',
     dedupeKey: 'e-keep',
     wake: true,
@@ -411,8 +404,9 @@ test('R2 #8,#18,#19 & zero legacy-channels import in Runtime eval path', async (
   const g10Workspace = join(
     artG10,
     'data',
-    'projects',
-    'lark-oc_group',
+    'channels',
+    'lark',
+    'oc_group',
     'workspace',
   )
   const modelG10 = createFauxModel({
@@ -496,18 +490,19 @@ test('PR #601 Codex P2-1 & P2-2: busy steer preserves image/file attachments and
   })
   cleanups.push(() => rt.dispose())
 
-  const proj = await rt.projects.create({
+  const hub = await rt.sessions.create({
+    kind: 'hub',
     name: 'oc_chat_a',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await rt.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_chat_a',
     threadId: null,
     kind: 'group',
-    projectId: proj.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   await rt.registerChannel(
     createLarkChannelAdapter({
@@ -552,7 +547,7 @@ test('PR #601 Codex P2-1 & P2-2: busy steer preserves image/file attachments and
     }),
   )
   await waitFor(async () => {
-    const sessions = await rt.sessions.list({ projectId: proj.id })
+    const sessions = await rt.sessions.list({ parentSessionId: hub.id })
     const topic = sessions.find((s) => s.kind === 'topic')
     if (!topic) return false
     const inspected = await rt.sessions.inspect(topic.id)
@@ -606,12 +601,12 @@ test('PR #601 Codex P2-1 & P2-2: busy steer preserves image/file attachments and
     logger: silentLogger,
   })
   cleanups.push(() => inlineRt.dispose())
-  const inlineProj = await inlineRt.projects.create({
+  const inlineHub = await inlineRt.sessions.create({
+    kind: 'hub',
     name: 'inline',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
-  const inlineSessId = inlineProj.hubSessionId!
+  const inlineSessId = inlineHub.id
   let inlineCtx!: Parameters<
     Parameters<typeof inlineRt.registerChannel>[0]['start']
   >[0]
@@ -633,8 +628,9 @@ test('PR #601 Codex P2-1 & P2-2: busy steer preserves image/file attachments and
     externalId: 'chat_inline',
     threadId: null,
     kind: 'group',
-    projectId: inlineProj.id,
+    sessionId: inlineHub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   await inlineCtx.ingestWithReceipt!({
     channel: 'mock-inline',

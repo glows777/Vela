@@ -1,6 +1,6 @@
 # Session format and export
 
-Vela persists active sessions in SQLite (`$VELA_DIR/vela.db` in the CLI, or `<agentDir>/vela.db` in `createRuntime({ agentDir })`, currently `SCHEMA_VERSION = 4`: `sessions`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`, etc.) rather than per-session JSONL files on disk. The append-only JSONL tree layout below describes the **export format** written by `runtime.sessions.export(id, 'jsonl')` (compatible with pi's session format) and the logical entry tree stored in `vela_messages`.
+Vela persists active sessions in SQLite (`$VELA_DIR/vela.db` in the CLI, or `<agentDir>/vela.db` in `createRuntime({ agentDir })`, currently `SCHEMA_VERSION = 5`: `sessions`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`, etc.) rather than per-session JSONL files on disk. The append-only JSONL tree layout below describes the **export format** written by `runtime.sessions.export(id, 'jsonl')` (compatible with pi's session format) and the logical entry tree stored in `vela_messages`.
 
 Like pi, entries form a tree: each entry names its `parentId`, and moving back to an earlier entry ([`/tree`](sessions.md#session-tree)) and continuing from there starts a new branch without deleting prior entries. A summary does not delete the messages it replaces; it adds a `compaction` entry, and the model context is rebuilt from the entries of the current branch when a session is resumed.
 
@@ -15,7 +15,7 @@ $VELA_DIR/vela.db                     CLI SQLite database (or SDK <agentDir>/vel
 <dataDir>/sessions/<id>/tool-results/ environment-allocated spilled tool outputs
 ```
 
-In the CLI, `vela.db` lives at `$VELA_DIR/vela.db` (`~/.vela/vela.db`), while `<dataDir>` is the [project data directory](settings.md#data-directory) under `~/.vela/projects/` for spilled tool outputs and per-project memory. `<id>` is the session id (letters, digits, `.`, `_`, `-`; see [Sessions](sessions.md#session-ids-and-storage)). Opening and closing an empty session leaves no rows in `vela.db`; the first conversation entry or explicit location move persists the session row. Call `runtime.sessions.export(id, 'jsonl', path)` to write a single branch as an exported `.jsonl` file starting with a `SessionHeader` line.
+In the CLI, `vela.db` lives at `$VELA_DIR/vela.db` (`~/.vela/vela.db`), while `<dataDir>` defaults to `$VELA_DIR` (`<agentDir>/sessions/<id>/tool-results/` for spilled tool outputs, `<agentDir>/memory/` for global memory, and `<agentDir>/channels/lark/<safeChatId>/memory/` for Lark group memory; see [Data directory](settings.md#data-directory)). `<id>` is the session id (letters, digits, `.`, `_`, `-`; see [Sessions](sessions.md#session-ids-and-storage)). Opening and closing an empty session leaves no rows in `vela.db`; the first conversation entry or explicit location move persists the session row. Call `runtime.sessions.export(id, 'jsonl', path)` to write a single branch as an exported `.jsonl` file starting with a `SessionHeader` line.
 
 ## Header
 
@@ -58,7 +58,7 @@ In `vela_messages`, each row carries its tree `id`, `parent_id`, `seq`, `created
 
 The `vela_search_visible` SQLite view projects human-visible user and assistant text, bash commands and branch summaries for `sessions.branchInfo()` and `sessions.activity()`.
 
-Metadata such as `project_id` (`NULL` for standalone CLI/Workspace sessions), `driver`, `external_session_id`, model choice, thinking level, display name, `archived`, and active `leaf_message_id` live directly on the `sessions` table in `vela.db` (and per-entry model/thinking snapshots live in `vela_messages.choice_json`), while labels live on `vela_messages.label`.
+Metadata such as `kind` (`'chat'` for standalone CLI/Workspace sessions, `'hub'` / `'topic'` / `'work'` for group sessions), `parent_session_id`, `driver`, `external_session_id`, model choice, thinking level, display name, `archived`, and active `leaf_message_id` live directly on the `sessions` table in `vela.db` (and per-entry model/thinking snapshots live in `vela_messages.choice_json`), while labels live on `vela_messages.label`.
 
 ### Rebuilding the context
 
@@ -78,7 +78,7 @@ Model and thinking level restore from `sessions.model` / `sessions.thinking_leve
 
 ## Versions
 
-`SESSION_FORMAT_VERSION` is the version Vela writes for JSONL exports (`2`). SQLite database migrations live in `packages/vela/src/db/migrations.ts` (currently `SCHEMA_VERSION = 4`: `001_initial`, `002_worktrees`, `003_cli_workspace_sessions`, and `004_message_search_fts`; legacy `worktrees`, `subscriptions`, and FTS5 tables remain unmigrated for backward database compatibility while the `vela_search_visible` view remains active).
+`SESSION_FORMAT_VERSION` is the version Vela writes for JSONL exports (`2`). SQLite database migrations live in `packages/vela/src/db/migrations.ts` (currently `SCHEMA_VERSION = 5`: `001_initial`, `002_worktrees`, `003_cli_workspace_sessions`, `004_message_search`, and `005_retire_legacy_core`, which atomically retires `projects`, `worktrees`, `subscriptions`, and FTS5 tables/triggers while preserving the `vela_search_visible` view and migrating active Lark bindings onto `channel_bindings` and `sessions`).
 
 ## Messages
 

@@ -18,7 +18,7 @@ const INTER_SESSION_NOTE =
  */
 export function buildRuntimePromptSections(options: {
   kind: SessionRecord['kind']
-  projectId: string | null
+  inGroup: boolean
   hasChannelBinding: boolean
   activeTools?: ReadonlySet<string>
 }): Record<string, string> {
@@ -26,7 +26,7 @@ export function buildRuntimePromptSections(options: {
   const active = options.activeTools
   const has = (name: string) => !active || active.has(name)
 
-  if (options.projectId) {
+  if (options.inGroup) {
     if (options.kind === 'hub') {
       const parts = [HUB_BASE]
       if (has('timers')) {
@@ -95,16 +95,16 @@ export function preserveRuntimeControlTools(
   options: {
     hasChannelBinding?: boolean
     sessionKind?: string
-    projectId?: string | null
+    inGroup?: boolean
     excludeTools?: readonly string[]
   },
 ): string[] {
-  const projectHub = options.projectId && options.sessionKind === 'hub'
-  if (!options.hasChannelBinding && !projectHub) return [...selection]
+  const groupHub = options.inGroup && options.sessionKind === 'hub'
+  if (!options.hasChannelBinding && !groupHub) return [...selection]
   const excluded = new Set(options.excludeTools ?? [])
   const preserved = [
     'skip_reply',
-    ...(options.hasChannelBinding && options.projectId
+    ...(options.hasChannelBinding && options.inGroup
       ? [
           'session_list',
           'session_read',

@@ -39,7 +39,6 @@ import {
 } from './control-inbox.ts'
 import {
   ChannelBindingStore,
-  ProjectStore,
   type SessionRecord,
   SessionStoreControl,
 } from './domain.ts'
@@ -80,7 +79,6 @@ export class VelaRuntimeEngine {
   readonly db: VelaDatabase
   readonly agentDir: string
   readonly blobs: BlobStore
-  readonly projects: ProjectStore
   readonly sessions: SessionStoreControl
   readonly bindings: ChannelBindingStore
   readonly eventBus: RuntimeEventBus
@@ -123,7 +121,6 @@ export class VelaRuntimeEngine {
       options.resolveDriver,
       (name: string) => this.drivers.get(name),
     ] as const
-    this.projects = new ProjectStore(...storeArgs)
     this.sessions = new SessionStoreControl(...storeArgs)
     this.bindings = new ChannelBindingStore(this.db)
     this.eventBus = new RuntimeEventBus(this.db)
@@ -147,7 +144,6 @@ export class VelaRuntimeEngine {
       this.db,
       (sessionId) => this.scheduleSession(sessionId),
       () => this.syncWakeTimer(),
-      this.sessions,
     )
     this.backgroundJobs = new BackgroundJobManager(this.db, (sessionId) =>
       this.scheduleSession(sessionId),
@@ -174,7 +170,6 @@ export class VelaRuntimeEngine {
       {
         db: this.db,
         blobs: this.blobs,
-        projects: this.projects,
         sessions: this.sessions,
         bindings: this.bindings,
         eventBus: this.eventBus,
@@ -323,10 +318,7 @@ export class VelaRuntimeEngine {
   }): ApprovalRecord {
     const session = this.sessions.get(input.sessionId)
     if (!session) throw new Error(`Session ${input.sessionId} not found`)
-    return createApprovalRequest(this.db, this.eventBus, {
-      ...input,
-      projectId: session.projectId,
-    })
+    return createApprovalRequest(this.db, this.eventBus, input)
   }
 
   listPendingApprovals(sessionId?: string): ApprovalRecord[] {
@@ -383,12 +375,11 @@ export class VelaRuntimeEngine {
   async executeShortcut(input: {
     command: ControlShortcut
     sessionId: string
-    projectId?: string | null
     channel?: string
   }): Promise<{ text: string; stopped?: boolean }> {
     return executeRuntimeShortcut(
       {
-        projects: this.projects,
+        db: this.db,
         sessions: this.sessions,
         bindings: this.bindings,
         channels: this.channels,
