@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Projects v3 `Messages` clean empty state (Desktop + iOS 26)**: removed the obsolete pre-v3 legacy session history hint card (`legacyMainHint` / `legacyThreadHint` on Desktop and `hasLegacySession` pre-v3 banner on iOS 26) from Main and Thread `Messages` views (preserving `[ Messages | Session ]` toggles and error/silent-bar `View Session` actions), and kept empty Main/Thread message streams cleanly blank while a turn is actively `waking`, `working`, or `nudging` so quiet empty text only appears when idle. [#1445](https://github.com/glows777/Vela/issues/1445)
+
 ## [0.17.6] - 2026-12-31
 
 ### Changed

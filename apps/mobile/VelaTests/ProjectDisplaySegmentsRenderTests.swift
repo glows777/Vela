@@ -459,5 +459,159 @@ final class ProjectDisplaySegmentsRenderTests: XCTestCase {
             "Expected human raster image output to request thumbnail via Bridge readAttachmentImage RPC"
         )
     }
+
+    func testProjectMessageStreamEmptyStatesRenderWithoutLegacyHintInLightAndDark() async throws {
+        let token = "proj-empty-stream-1445-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let projectWithMain = ProjectRecord(
+            schemaVersion: 1,
+            id: "proj_vela_ios",
+            slug: "vela-ios",
+            name: "Vela iOS",
+            goal: "Keep empty streams clean",
+            repos: [ProjectRepo(id: "r1", path: "/Users/dev/Vela", machine: nil, defaultBranch: "main")],
+            engineDefaults: ProjectEngineDefaults(
+                coordinator: ProjectEngineTarget(engine: .claude),
+                defaultThread: ProjectEngineTarget(engine: .codex)
+            ),
+            useAccountMemory: true,
+            p2pEnabled: false,
+            autoSleepIdleThreads: true,
+            worktreeSetupScript: "",
+            pinned: false,
+            archived: false,
+            mainTerminalAddress: "t-main",
+            createdAt: 1_798_000_000_000,
+            updatedAt: 1_798_004_000_000
+        )
+        let workingThread = ProjectThreadRef(
+            id: "thr_work_empty",
+            title: "Active Empty Thread",
+            terminalAddress: "t-work-empty",
+            engine: .codex,
+            worktreePath: "/tmp/wt/work",
+            status: .working,
+            pinned: false,
+            createdAt: 1_798_000_000_000,
+            updatedAt: 1_798_004_000_000
+        )
+        let idleThread = ProjectThreadRef(
+            id: "thr_idle_empty",
+            title: "Idle Empty Thread",
+            terminalAddress: "t-idle-empty",
+            engine: .claude,
+            worktreePath: "/tmp/wt/idle",
+            status: .readyForReview,
+            pinned: false,
+            createdAt: 1_798_000_000_000,
+            updatedAt: 1_798_004_000_000
+        )
+
+        session.projects.liveState.setInfo(
+            ProjectInfoResult(
+                project: projectWithMain,
+                instructions: "",
+                threads: [workingThread, idleThread],
+                pendingProposals: [],
+                pendingP2PApprovals: [],
+                p2pGrants: []
+            )
+        )
+        session.projects.liveState.setTurnStatus(
+            ProjectTurnStatus(
+                projectSlug: "vela-ios",
+                target: "thr_work_empty",
+                phase: .working,
+                startedAt: 1_798_004_000_000,
+                updatedAt: 1_798_004_001_000
+            ),
+            projectSlug: "vela-ios",
+            target: "thr_work_empty"
+        )
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let locale = Locale(identifier: style == .light ? "en" : "zh-Hans")
+            await renderInWindow(
+                ProjectMessageStreamView(
+                    session: session,
+                    projectSlug: "vela-ios",
+                    target: "thr_work_empty",
+                    terminalAddress: "t-work-empty",
+                    onOpenThread: { _ in },
+                    onSwitchToSession: {},
+                    onOpenLibraryNode: { _ in }
+                ),
+                style: style,
+                locale: locale,
+                minPumpSeconds: 0.2
+            )
+            await renderInWindow(
+                ProjectMessageStreamView(
+                    session: session,
+                    projectSlug: "vela-ios",
+                    target: "thr_idle_empty",
+                    terminalAddress: "t-idle-empty",
+                    onOpenThread: { _ in },
+                    onSwitchToSession: {},
+                    onOpenLibraryNode: { _ in }
+                ),
+                style: style,
+                locale: locale,
+                minPumpSeconds: 0.2
+            )
+            await renderInWindow(
+                ProjectMessageStreamView(
+                    session: session,
+                    projectSlug: "vela-ios",
+                    target: ProjectsMessagesHelpers.channelTarget,
+                    terminalAddress: "t-main",
+                    onOpenThread: { _ in },
+                    onSwitchToSession: {},
+                    onOpenLibraryNode: { _ in }
+                ),
+                style: style,
+                locale: locale,
+                minPumpSeconds: 0.2
+            )
+        }
+
+        XCTAssertEqual(
+            ProjectsMessagesHelpers.emptyStreamPresentation(
+                isLoading: false,
+                isChannel: false,
+                hasMainSession: false,
+                turnStatus: session.projects.turnStatus(for: "vela-ios", target: "thr_work_empty"),
+                terminal: nil,
+                thread: workingThread
+            ),
+            .workingBlank
+        )
+        XCTAssertEqual(
+            ProjectsMessagesHelpers.emptyStreamPresentation(
+                isLoading: false,
+                isChannel: false,
+                hasMainSession: false,
+                turnStatus: nil,
+                terminal: nil,
+                thread: idleThread
+            ),
+            .quietEmptyThread
+        )
+        XCTAssertEqual(
+            ProjectsMessagesHelpers.emptyStreamPresentation(
+                isLoading: false,
+                isChannel: true,
+                hasMainSession: true,
+                turnStatus: nil,
+                terminal: nil
+            ),
+            .quietEmptyChannel
+        )
+    }
 }
 #endif

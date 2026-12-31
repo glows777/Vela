@@ -10,7 +10,7 @@
  *   `no_reply_needed` bubbles.
  */
 
-import { ArrowDown, ChevronRight, History, Paperclip } from 'lucide-react'
+import { ArrowDown, ChevronRight, Paperclip } from 'lucide-react'
 import {
   type ReactNode,
   useCallback,
@@ -494,8 +494,7 @@ export function ProjectMessageStream({
   composerDraftKey,
   leadSlot,
   footerSlot,
-  legacySessionHint,
-  onOpenSession,
+  isWorking = false,
   onLoadEarlier,
   onSendFollowUp,
   onQuoteMessage,
@@ -514,8 +513,7 @@ export function ProjectMessageStream({
   composerDraftKey?: string
   leadSlot?: ReactNode
   footerSlot?: ReactNode
-  legacySessionHint?: string | null
-  onOpenSession?: () => void
+  isWorking?: boolean
   onLoadEarlier?: () => void
   onSendFollowUp?: (text: string) => Promise<void>
   onQuoteMessage?: (quote: ReplyQuote) => void
@@ -721,31 +719,7 @@ export function ProjectMessageStream({
                     <span>{t('projects.v3.messages.loading')}</span>
                   </div>
                 ) : messages.length === 0 ? (
-                  legacySessionHint && onOpenSession ? (
-                    <div
-                      className={styles.legacyHintCard}
-                      data-project-legacy-history-hint={projectSlug}
-                    >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <History
-                          size={14}
-                          className="text-muted flex-none mt-0.5"
-                          aria-hidden="true"
-                        />
-                        <span className="leading-[1.45]">
-                          {legacySessionHint}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className={cn(styles.btnOutline, 'flex-none')}
-                        data-project-legacy-open-session="true"
-                        onClick={onOpenSession}
-                      >
-                        {t('projects.v3.messages.openSession')}
-                      </button>
-                    </div>
-                  ) : (
+                  isWorking ? null : (
                     <p
                       className="m-0 py-8 text-center text-[12.5px] text-subtle"
                       data-project-message-empty="true"

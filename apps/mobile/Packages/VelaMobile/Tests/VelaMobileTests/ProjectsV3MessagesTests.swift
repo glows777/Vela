@@ -726,4 +726,46 @@ struct ProjectsV3MessagesTests {
         #expect(parsedAdv?.kind == .threadUpdate)
         #expect(parsedAdv?.threadTitle == "Real Title")
     }
+
+    @Test("Empty message stream stays blank while working, preserves fresh channel starter, and shows quiet empty copy when idle")
+    func emptyMessageStreamPresentationStates() {
+        func term(_ state: String, turn: Int = 1) -> HerdrTerminal {
+            HerdrTerminal(
+                address: "t-1", title: "Worker", labels: [:], argv: ["claude"], cwd: "/repo",
+                state: "live", createdMs: 1_000, cols: 80, rows: 24, keep: true, turn: turn,
+                reported: true, status: HerdrStatus(state: state, app: "claude"), records: [:], identity: "id-1"
+            )
+        }
+        func present(
+            loading: Bool = false, channel: Bool = false, hasMain: Bool = false,
+            phase: ProjectTurnPhase? = nil, terminal: HerdrTerminal? = nil, thread: ProjectThreadRef? = nil
+        ) -> ProjectMessageStreamEmptyPresentation {
+            let status = phase.map { ProjectTurnStatus(projectSlug: "apollo", target: channel ? "channel" : "thr_1", phase: $0, updatedAt: 1_000) }
+            return ProjectsMessagesHelpers.emptyStreamPresentation(
+                isLoading: loading, isChannel: channel, hasMainSession: hasMain,
+                turnStatus: status, terminal: terminal, thread: thread
+            )
+        }
+        let idleT0 = term("idle", turn: 0), idleT1 = term("idle", turn: 1)
+        let workingT = term("working"), blockedT = term("blocked")
+        let workThr = Self.makeThread(id: "thr_work", title: "Working", status: .working)
+        let idleThr = Self.makeThread(id: "thr_idle", title: "Idle", status: .readyForReview)
+
+        #expect(present(loading: true, terminal: workingT, thread: workThr) == .loading)
+        for phase in [ProjectTurnPhase.waking, .working, .nudging] {
+            #expect(present(phase: phase, terminal: idleT1, thread: idleThr) == .workingBlank)
+            #expect(present(channel: true, hasMain: true, phase: phase, terminal: idleT1) == .workingBlank)
+        }
+        #expect(present(terminal: workingT, thread: idleThr) == .workingBlank)
+        #expect(present(terminal: idleT0, thread: workThr) == .workingBlank)
+        #expect(present(terminal: nil, thread: workThr) == .workingBlank)
+
+        #expect(present(terminal: idleT1, thread: workThr) == .quietEmptyThread)
+        #expect(present(terminal: blockedT, thread: workThr) == .quietEmptyThread)
+        for settled in [ProjectTurnPhase.error, .silent, .completed, .holding] {
+            #expect(present(phase: settled, terminal: idleT0, thread: workThr) == .quietEmptyThread)
+        }
+        #expect(present(channel: true, hasMain: false) == .freshChannelStarter)
+        #expect(present(channel: true, hasMain: true, terminal: idleT1) == .quietEmptyChannel)
+    }
 }

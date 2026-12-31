@@ -756,7 +756,7 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
     expect(html).not.toContain('Thought for')
   })
 
-  test('renders Quoted Root banner, Subscription badges, legacy Session hint, and bilingual [Messages | Session] toggle', () => {
+  test('renders Quoted Root banner, Subscription badges, and bilingual [Messages | Session] toggle', () => {
     const subs: ProjectSubscriptionSummary[] = [
       {
         id: 'sub-pr',
