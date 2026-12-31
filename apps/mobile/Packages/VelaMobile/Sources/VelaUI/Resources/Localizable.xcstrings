@@ -3177,6 +3177,22 @@
         }
       }
     },
+    "Collapse": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
+          }
+        }
+      }
+    },
     "Color Scheme": {
       "localizations": {
         "en": {
@@ -4393,6 +4409,22 @@
         }
       }
     },
+    "Details": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Details"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "详情"
+          }
+        }
+      }
+    },
     "Diagram": {
       "localizations": {
         "en": {
@@ -4613,6 +4645,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭"
+          }
+        }
+      }
+    },
+    "Dismiss all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss all"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部忽略"
           }
         }
       }
@@ -6361,6 +6409,22 @@
         }
       }
     },
+    "Less": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Less"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
+          }
+        }
+      }
+    },
     "Library": {
       "localizations": {
         "en": {
@@ -7589,6 +7653,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "模型与引擎"
+          }
+        }
+      }
+    },
+    "More": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开"
           }
         }
       }
@@ -8997,6 +9077,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "在线"
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开"
           }
         }
       }
@@ -13105,6 +13201,38 @@
         }
       }
     },
+    "Started %lld threads": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started %lld threads"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启动 %lld 条线程"
+          }
+        }
+      }
+    },
+    "Started 1 thread": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started 1 thread"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启动 1 条线程"
+          }
+        }
+      }
+    },
     "Starting Coordinator…": {
       "localizations": {
         "en": {
@@ -14097,6 +14225,22 @@
         }
       }
     },
+    "Too many pending actions; wait for the current send to finish.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many pending actions; wait for the current send to finish."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待发操作过多，请等待当前发送完成后再试。"
+          }
+        }
+      }
+    },
     "Tool": {
       "localizations": {
         "en": {
@@ -14285,22 +14429,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "回合收尾提醒"
-          }
-        }
-      }
-    },
-    "Too many pending actions; wait for the current send to finish.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Too many pending actions; wait for the current send to finish."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "待发操作过多，请等待当前发送完成后再试。"
           }
         }
       }
@@ -15181,6 +15309,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已运行 %@"
+          }
+        }
+      }
+    },
+    "Worker prompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worker prompt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worker Prompt"
           }
         }
       }

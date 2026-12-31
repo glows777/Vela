@@ -50,6 +50,7 @@ function validateProposalItem(
     raw[key] === undefined
       ? undefined
       : assertNonEmptyString(raw[key], `${label}.${key}`, filePath)
+  const description = opt('description')
   const prompt = opt('prompt')
   const quoteMessageId = opt('quoteMessageId')
   const repoId = opt('repoId')
@@ -79,6 +80,7 @@ function validateProposalItem(
   return {
     id,
     title,
+    ...(description !== undefined ? { description } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(quoteMessageId !== undefined ? { quoteMessageId } : {}),
     ...(repoId !== undefined ? { repoId } : {}),

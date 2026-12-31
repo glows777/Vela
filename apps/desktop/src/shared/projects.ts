@@ -9,6 +9,7 @@ import type { CanonicalDisplaySegment } from './display-projection/types.ts'
 
 export const PROJECT_GOAL_MAX_CHARS = 8_000
 export const PROJECT_INSTRUCTIONS_MAX_CHARS = 16_000
+export const PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS = 280
 export const PROJECT_MEMORY_INDEX_FILE = 'MEMORY.md'
 export const PROJECT_MEMORY_MAX_INDEX_LINES = 200
 export const PROJECT_MEMORY_MAX_NOTE_CHARS = 16_000
@@ -305,6 +306,8 @@ export type ProjectThreadProposalItemStatus =
 export type ProjectThreadProposalItem = {
   id: string
   title: string
+  /** Optional 1-line human-facing plain-text summary shown on proposal cards. */
+  description?: string
   prompt?: string
   quoteMessageId?: string
   repoId?: string
@@ -318,6 +321,90 @@ export type ProjectThreadProposalItem = {
   error?: string
   startedAt?: number
   dismissedAt?: number
+}
+
+const FENCED_CODE_RE = /```[\s\S]*?```/g
+const MARKDOWN_LINK_RE = /\[([^\]\n]+)\]\([^)\n]+\)/g
+const INLINE_CODE_RE = /`([^`\n]+)`/g
+const BOLD_STAR_RE = /\*\*([^*\n]+)\*\*/g
+const BOLD_UNDER_RE = /__([^_\n]+)__/g
+const HEADING_PREFIX_RE = /^(?:#{1,6}\s+)+/
+const LIST_OR_QUOTE_PREFIX_RE = /^(?:>\s+|[-*+]\s+|\d+[.)]\s+)+/
+const SECTION_BREAK_RE = /(?:^|\s)#{2,6}\s+/
+
+/**
+ * Collapses Markdown-heavy worker instructions or descriptions into a clean
+ * single-line plain-text excerpt for compact proposal cards.
+ */
+export function stripMarkdownToPlainExcerpt(
+  raw: string,
+  maxChars = 200,
+): string {
+  const withoutFences = raw.replace(FENCED_CODE_RE, ' ').trim()
+  if (!withoutFences) return ''
+
+  // Stop before inline/subsequent Markdown subheadings (`## Scope & Rules`, etc.)
+  // when there is already meaningful lead text before them.
+  let lead = withoutFences
+  const sectionMatch = SECTION_BREAK_RE.exec(withoutFences)
+  if (sectionMatch && sectionMatch.index >= 12) {
+    lead = withoutFences.slice(0, sectionMatch.index)
+  }
+
+  const lines = lead
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .trim()
+        .replace(HEADING_PREFIX_RE, '')
+        .replace(LIST_OR_QUOTE_PREFIX_RE, '')
+        .trim(),
+    )
+    .filter(Boolean)
+
+  let text = lines
+    .join(' ')
+    .replace(MARKDOWN_LINK_RE, '$1')
+    .replace(INLINE_CODE_RE, '$1')
+    .replace(BOLD_STAR_RE, '$1')
+    .replace(BOLD_UNDER_RE, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!text) return ''
+
+  // Prefer the opening sentence when the raw text is long.
+  if (text.length > maxChars) {
+    const sentenceEnd = text.search(/[。！？]|(?:\.\s+(?=[A-Z0-9#]))/)
+    if (sentenceEnd >= 24 && sentenceEnd < maxChars) {
+      text = text.slice(0, sentenceEnd + 1).trim()
+    }
+  }
+
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
+}
+
+/**
+ * Resolves the human-facing single-line summary for a thread proposal item:
+ * prefers explicit `description`, falling back to a cleaned excerpt of `prompt`.
+ */
+export function formatProposalItemSummary(
+  item: Pick<ProjectThreadProposalItem, 'description' | 'prompt'>,
+  maxChars = 200,
+): string | null {
+  const explicit = item.description?.trim()
+  if (explicit) {
+    const cleaned = stripMarkdownToPlainExcerpt(
+      explicit,
+      PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
+    )
+    if (cleaned) return cleaned
+  }
+  const prompt = item.prompt?.trim()
+  if (!prompt) return null
+  const excerpt = stripMarkdownToPlainExcerpt(prompt, maxChars)
+  return excerpt || null
 }
 
 export type ProjectThreadProposalStatus = 'pending' | 'resolved' | 'dismissed'

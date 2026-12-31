@@ -176,7 +176,7 @@ export const VELA_PROJECT_TOOL_DESCRIPTIONS: Readonly<
   resolve_thread:
     'Coordinator only. Mark a completed or obsolete thread resolved, clean up its active event subscriptions, and persist an optional closing summary into the thread log.',
   propose_threads:
-    "Coordinator only. Present a batch thread proposal card for the person to review and start. Include quote_message_id so approved threads inherit the person's verbatim original message.",
+    "Coordinator only. Present a compact batch thread proposal card for the person to review and start. Keep summary to a concise one-line batch heading, set each item's description to a one-line plain-text summary (<=280 chars) for the human card, keep full worker instructions in prompt, and include quote_message_id so approved threads inherit the person's verbatim original message.",
   subscribe_pr_activity:
     'Thread only. Subscribe to GitHub pull request activity (ci_status, review_comment, issue_comment, review_state, merged, closed) using ETag-cached polling. Accepts GitHub "owner/repo" or a configured project repo_id. The harness wakes your thread directly on changes without involving the Coordinator. Returns subscription_id and current_snapshot.',
   unsubscribe_pr_activity:

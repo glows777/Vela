@@ -217,19 +217,31 @@
   "projects.previousMains.desc": "已交接的历次 Main Coordinator 只读历史记录。",
   "projects.previousMains.empty": "暂无历史主对话。",
   "projects.previousMains.title": "历史主对话",
-  "projects.proposal.allStarted": "已全部启动并在 Working 中执行",
-  "projects.proposal.autoWorktree": "自动建 Worktree",
+  "projects.proposal.collapse": "收起",
+  "projects.proposal.collapseSummary": "收起",
+  "projects.proposal.copyPrompt": "复制 Prompt",
+  "projects.proposal.details": "详情",
   "projects.proposal.dismiss": "忽略",
+  "projects.proposal.dismissAll": "全部忽略",
   "projects.proposal.dismissAria": "忽略 {title}",
+  "projects.proposal.expandSummary": "展开",
   "projects.proposal.heading": "启动新 Threads",
   "projects.proposal.open": "打开",
   "projects.proposal.pendingCount": {
     "other": "提议启动 {count} 条 Thread"
   },
+  "projects.proposal.prompt": "Prompt",
+  "projects.proposal.promptChars": "{count} 字",
+  "projects.proposal.retry": "重试",
   "projects.proposal.start": "启动",
   "projects.proposal.startBatch": {
     "other": "一键启动 {count} 条 Threads"
   },
+  "projects.proposal.startedBatch": {
+    "other": "已启动 {count} 条 Threads"
+  },
+  "projects.proposal.startedProgress": "已启动 {started} / {total}",
+  "projects.proposal.workerPrompt": "Worker Prompt",
   "projects.remote.authRequired": "{host} 需要重新认证，连接令牌可能已轮换。",
   "projects.remote.connecting": "正在连接 {host}… 当前为缓存只读视图。",
   "projects.remote.disconnected": "{host} 已离线 — 当前为缓存只读视图。",

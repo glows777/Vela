@@ -266,6 +266,7 @@ export const ProjectThreadProposalItemSchema = z
   .object({
     id: z.string(),
     title: z.string(),
+    description: z.string().optional(),
     prompt: z.string().optional(),
     quoteMessageId: z.string().optional(),
     repoId: z.string().optional(),

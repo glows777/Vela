@@ -47,6 +47,7 @@ export {
 export type ProposeThreadItemInput = {
   id?: string
   title: string
+  description?: string
   prompt?: string
   quoteMessageId?: string
   repoId?: string
@@ -227,6 +228,9 @@ export class ProjectOrchestrator {
       return {
         id,
         title,
+        ...(raw.description?.trim()
+          ? { description: raw.description.trim() }
+          : {}),
         ...(raw.prompt?.trim() ? { prompt: raw.prompt.trim() } : {}),
         ...(quoteMessageId ? { quoteMessageId } : {}),
         ...(raw.repoId?.trim() ? { repoId: raw.repoId.trim() } : {}),

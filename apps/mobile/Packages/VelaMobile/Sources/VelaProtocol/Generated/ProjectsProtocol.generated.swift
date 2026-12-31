@@ -2546,6 +2546,7 @@ public extension GeneratedProtocol {
     struct ProjectThreadProposalItem: Codable, Sendable, Equatable {
         public var id: String
         public var title: String
+        public var description: String?
         public var prompt: String?
         public var quoteMessageId: String?
         public var repoId: String?
@@ -2563,6 +2564,7 @@ public extension GeneratedProtocol {
         public init(
             id: String,
             title: String,
+            description: String? = nil,
             prompt: String? = nil,
             quoteMessageId: String? = nil,
             repoId: String? = nil,
@@ -2579,6 +2581,7 @@ public extension GeneratedProtocol {
         ) {
             self.id = id
             self.title = title
+            self.description = description
             self.prompt = prompt
             self.quoteMessageId = quoteMessageId
             self.repoId = repoId

@@ -496,11 +496,39 @@ describe('vela-project-mcp Streamable HTTP server, all 18 tools, and fail-closed
       {
         summary: 'Parallel tracks',
         quote_message_id: humanMsg.id,
-        proposals: [{ title: 'Track A', engine: 'claude' }],
+        proposals: [
+          {
+            title: 'Track A',
+            description: 'One-line human summary for Track A.',
+            prompt: 'Full worker instructions for Track A.',
+            engine: 'claude',
+          },
+          {
+            title: 'Track B',
+            prompt: 'Legacy prompt-only item without description.',
+          },
+        ],
       },
     )
     expect(proposeRes.payload?.ok).toBe(true)
     expect(h.proposedBatches).toHaveLength(1)
+    expect(h.proposedBatches[0]?.proposals[0]?.description).toBe(
+      'One-line human summary for Track A.',
+    )
+    expect(h.proposedBatches[0]?.proposals[1]?.description).toBeUndefined()
+
+    // Reject oversized description (>280 chars) loudly
+    const oversizedDescRes = await callTool(
+      h.server.url,
+      h.mainA.token,
+      'propose_threads',
+      {
+        summary: 'Too long desc',
+        proposals: [{ title: 'Track C', description: 'x'.repeat(281) }],
+      },
+    )
+    expect(oversizedDescRes.error).toBeDefined()
+    expect(oversizedDescRes.error?.message).toContain('description')
 
     const listRes = await callTool(
       h.server.url,
