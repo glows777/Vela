@@ -216,7 +216,7 @@ export function createHerdrLifecycleServices(params: {
     launchTerminal: launchTerminalWithReclamation,
     prepareShellWakeArgv: launchOptions.worktreeService
       ?.prepareManagedDirectoryTrust
-      ? (rec, resumeArgv) =>
+      ? (rec, resumeArgv, managedTrustPolicy) =>
           applyManagedDirectoryTrustToArgv({
             engine: rec.agent,
             machine: null,
@@ -224,6 +224,7 @@ export function createHerdrLifecycleServices(params: {
             argv: resumeArgv,
             home: launchOptions.home ?? homeDir,
             env: launchOptions.env,
+            explicitPolicy: managedTrustPolicy,
             prepareTrust: (req) =>
               launchOptions.worktreeService!.prepareManagedDirectoryTrust!(req),
             resolveRepoRoot: launchOptions.worktreeService!

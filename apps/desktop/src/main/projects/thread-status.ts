@@ -524,7 +524,7 @@ export function resolveProjectThreadWakeTrustPolicy(input: {
   projectsRoot: string
 }): ManagedTrustPolicy | undefined {
   if (input.worktreePath?.trim() && input.matchedRepoPath?.trim()) {
-    return { kind: 'inherit', parentRepoPath: input.matchedRepoPath.trim() }
+    return { kind: 'vela_project_worktree' }
   }
   const effectiveWorkspaceDir =
     input.workspaceDir?.trim() || join(input.projectDir, 'workspace')

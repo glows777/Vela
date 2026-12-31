@@ -610,10 +610,12 @@ export class ProjectLauncher {
       terminal = await launchHerdrTerminal(this.herdrClient, runInput, {
         ...this.launchOptions,
         worktreeService: this.worktreeService,
-        managedTrustPolicy: {
-          kind: 'inherit',
-          parentRepoPath: worktree.repoRoot,
-        },
+        managedTrustPolicy: repo.repoId
+          ? { kind: 'vela_project_worktree' }
+          : {
+              kind: 'inherit',
+              parentRepoPath: worktree.repoRoot,
+            },
       })
     } catch (error) {
       await this.disposeBundleQuietly(sessionBundle)

@@ -644,7 +644,7 @@ export class WorktreePrService {
 }
 
 /** Marker stored inside a PR worktree's private Git metadata dir (outside the working tree). */
-const UNTRUSTED_PR_WORKTREE_SENTINEL = 'vela-untrusted-pr'
+export const UNTRUSTED_PR_WORKTREE_SENTINEL = 'vela-untrusted-pr'
 
 /** Writes the private untrusted-PR sentinel inside `<gitDir>` (local or remote SSH). */
 export async function markPrWorktreeUntrusted(

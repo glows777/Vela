@@ -33,6 +33,7 @@ import {
   wakeSleepingTerminalWithEnv,
 } from '../herdr/terminal-lifecycle/index.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
+import type { ManagedTrustPolicy } from '../herdr/worktree-trust.ts'
 import type {
   ProjectHerdrClient,
   ProjectMcpSessionProvider,
@@ -57,6 +58,7 @@ import {
   requireProjectThread,
   resolveAndWriteThroughIdentity,
   resolveProjectTerminalIdentity,
+  resolveProjectThreadWakeTrustPolicy,
   resolveSleepingProjectEngine,
   type ThreadWakePatch,
 } from './thread-status.ts'
@@ -253,6 +255,7 @@ export class ProjectSleepPolicy {
     addr: string
     sourceTerminal: HerdrTerminal | null
     labels: Record<string, string>
+    managedTrustPolicy?: ManagedTrustPolicy
     target: WakeEnvTarget
     rollback: () => void
     ensureLabels: (term: HerdrTerminal) => Promise<HerdrTerminal>
@@ -269,6 +272,7 @@ export class ProjectSleepPolicy {
         backend: this.backend!,
         rollback: params.rollback,
         labels: params.labels,
+        managedTrustPolicy: params.managedTrustPolicy,
         prepareEnv: () => this.prepareWakeEnv(params.target),
         attachBundleToArgv: attachProjectSessionBundleToArgv,
         afterWake: async (term) => {
@@ -534,12 +538,29 @@ export class ProjectSleepPolicy {
         await reclaimProjectTerminalZeroPty(this.herdrClient, addr, true)
       }
     } else if (isSleeping) {
+      const layout = this.store.layoutFor(project.slug)
+      const wakeCwd =
+        active.worktreePath?.trim() ||
+        active.cwd?.trim() ||
+        currentTerm?.foreground?.cwd?.trim() ||
+        currentTerm?.cwd?.trim() ||
+        matchedRepoPath?.trim() ||
+        layout.workspaceDir
+      const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
+        worktreePath: active.worktreePath,
+        matchedRepoPath,
+        wakeCwd,
+        projectDir: layout.projectDir,
+        workspaceDir: layout.workspaceDir,
+        projectsRoot: this.store.root.projectsRoot,
+      })
       const projectLabels = buildProjectThreadLabels(project, active)
       const wakeRes = await this.wakeSleepingWithOverlay({
         wakeKey: `${project.slug}\0${active.id}`,
         addr,
         sourceTerminal: currentTerm,
         labels: projectLabels,
+        managedTrustPolicy,
         target: {
           project,
           threadId: active.id,
@@ -688,6 +709,10 @@ export class ProjectSleepPolicy {
       addr,
       sourceTerminal: existing,
       labels: mainLabels,
+      managedTrustPolicy: {
+        kind: 'vela_owned_project_dir',
+        projectsRoot: this.store.root.projectsRoot,
+      },
       target: { project, threadId: mainThreadId, role: 'main', engine },
       rollback: () => this.opts.onRevokeMainTokens?.(project.slug),
       ensureLabels: (term) => {

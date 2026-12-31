@@ -26,9 +26,51 @@ const REMOTE_TRUST_TIMEOUT_MS = 10_000
 const REMOTE_TRUST_PYTHON = `
 import json, os, re, sqlite3, sys
 from urllib.parse import quote
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+def darwin_canon(p):
+    cur = p
+    missing = []
+    while True:
+        try:
+            fd = os.open(cur, os.O_RDONLY)
+            try:
+                raw = fcntl.fcntl(fd, fcntl.F_GETPATH, b'\\x00' * 1024)
+                got = raw.split(b'\\x00', 1)[0].decode('utf-8', 'surrogateescape')
+                if got:
+                    return os.path.join(got, *reversed(missing)) if missing else got
+            finally:
+                os.close(fd)
+        except OSError:
+            if os.path.islink(cur):
+                return p
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return p
+            missing.append(os.path.basename(cur))
+            cur = parent
 
 def realp(p):
-    return os.path.realpath(os.path.abspath(os.path.expanduser(p)))
+    rp = os.path.realpath(os.path.abspath(os.path.expanduser(p)))
+    if sys.platform == 'darwin' and fcntl is not None and hasattr(fcntl, 'F_GETPATH'):
+        return darwin_canon(rp)
+    return rp
+
+def has_untrusted_pr_sentinel(wt_dir):
+    dot_git = os.path.join(wt_dir, '.git')
+    if not os.path.isfile(dot_git) or os.path.islink(dot_git):
+        return False
+    raw = read_regular_text(dot_git)
+    if not raw:
+        return False
+    m = re.search(r'^gitdir:\\s*(.+)$', raw, re.M)
+    if not m:
+        return False
+    gdir = os.path.normpath(os.path.join(wt_dir, m.group(1).strip()))
+    return os.path.lexists(os.path.join(gdir, 'vela-untrusted-pr')) or os.path.lexists(os.path.join(realp(gdir), 'vela-untrusted-pr'))
 
 def candidate_set(p):
     out = set()
@@ -340,13 +382,18 @@ if op == 'revoke':
     emit({'revoked': True})
     sys.exit(0)
 
-engine, target_raw, parent_raw = sys.argv[2], sys.argv[3], sys.argv[4]
+direct = (op == 'prepare-project-worktree')
+engine, target_raw = sys.argv[2], sys.argv[3]
+parent_raw = '' if direct else sys.argv[4]
 target = realp(target_raw)
 wt_root = os.path.join(home, '.vela', 'herdr-worktrees')
 if not inside_dir(target, wt_root):
     emit({'trusted': False, 'reason': 'outside_managed_root'})
     sys.exit(0)
-parent_cands = candidate_set(parent_raw)
+if has_untrusted_pr_sentinel(target):
+    emit({'trusted': False, 'reason': 'untrusted_pr_worktree'})
+    sys.exit(0)
+parent_cands = set() if direct else candidate_set(parent_raw)
 
 if engine == 'claude':
     cdir = os.environ.get('CLAUDE_CONFIG_DIR')
@@ -356,14 +403,24 @@ if engine == 'claude':
         emit({'trusted': False, 'reason': 'config_missing'})
         sys.exit(0)
     data = json.loads(raw_c)
+    if not isinstance(data, dict):
+        emit({'trusted': False, 'reason': 'config_invalid'})
+        sys.exit(0)
     projs = data.get('projects')
     if not isinstance(projs, dict):
-        emit({'trusted': False, 'reason': 'parent_not_trusted'})
-        sys.exit(0)
-    parent_ok = any(isinstance(projs.get(k), dict) and projs[k].get('hasTrustDialogAccepted') is True for k in parent_cands)
-    if not parent_ok:
-        emit({'trusted': False, 'reason': 'parent_not_trusted'})
-        sys.exit(0)
+        if not direct:
+            emit({'trusted': False, 'reason': 'parent_not_trusted'})
+            sys.exit(0)
+        projs = {}
+        data['projects'] = projs
+    if not direct:
+        parent_ok = any(
+            isinstance(v, dict) and v.get('hasTrustDialogAccepted') is True and (k in parent_cands or realp(k) in parent_cands)
+            for k, v in projs.items()
+        )
+        if not parent_ok:
+            emit({'trusted': False, 'reason': 'parent_not_trusted'})
+            sys.exit(0)
     cur = projs.get(target)
     if not (isinstance(cur, dict) and cur.get('hasTrustDialogAccepted') is True):
         nxt_entry = dict(cur) if isinstance(cur, dict) else {}
@@ -376,16 +433,22 @@ elif engine == 'codex':
     tfile = os.path.join(chome, 'config.toml')
     raw = read_regular_text(tfile)
     if raw is None:
-        emit({'trusted': False, 'reason': 'config_missing'})
+        if not direct:
+            emit({'trusted': False, 'reason': 'config_missing'})
+            sys.exit(0)
+        atomic_write_0600(tfile, f'[projects.{toml_basic(target)}]\\ntrust_level = "trusted"\\n')
+        emit({'trusted': True, 'mode': 'config_write', 'target': target})
         sys.exit(0)
     lines, sections, has_unparseable_proj = parse_toml_sections(raw)
-    parent_ok = False
-    for sec in sections:
-        if sec['path'] in parent_cands:
-            parent_ok = (sec['level'] == 'trusted')
-    if not parent_ok:
-        emit({'trusted': False, 'reason': 'parent_not_trusted'})
-        sys.exit(0)
+    if not direct:
+        parent_ok = False
+        for sec in sections:
+            sp = sec['path']
+            if sp is not None and (sp in parent_cands or realp(sp) in parent_cands):
+                parent_ok = (sec['level'] == 'trusted')
+        if not parent_ok:
+            emit({'trusted': False, 'reason': 'parent_not_trusted'})
+            sys.exit(0)
     matching = [sec for sec in sections if sec['path'] == target]
     if matching:
         last = matching[-1]
@@ -408,6 +471,9 @@ elif engine == 'codex':
         atomic_write_0600(tfile, '\\n'.join(lines) + '\\n')
     emit({'trusted': True, 'mode': 'config_write', 'target': target})
 elif engine == 'agy':
+    if direct:
+        emit({'trusted': True, 'mode': 'cli_flag', 'target': target})
+        sys.exit(0)
     sfile = os.path.join(home, '.gemini', 'antigravity-cli', 'settings.json')
     raw_s = read_regular_text(sfile)
     if raw_s is None:
@@ -418,6 +484,9 @@ elif engine == 'agy':
     ok = isinstance(ws, list) and any(isinstance(x, str) and x.strip() and (x in parent_cands or realp(x) in parent_cands) for x in ws)
     emit({'trusted': ok, 'mode': 'cli_flag' if ok else 'none', 'target': target})
 elif engine == 'pi':
+    if direct:
+        emit({'trusted': True, 'mode': 'cli_flag', 'target': target})
+        sys.exit(0)
     pdir = os.environ.get('PI_CODING_AGENT_DIR') or os.path.join(home, '.pi', 'agent')
     tfile = os.path.join(pdir, 'trust.json')
     raw_p = read_regular_text(tfile)
@@ -443,6 +512,9 @@ elif engine == 'pi':
             cur = nxt
     emit({'trusted': ok, 'mode': 'cli_flag' if ok else 'none', 'target': target})
 elif engine == 'vela':
+    if direct:
+        emit({'trusted': True, 'mode': 'cli_flag', 'target': target})
+        sys.exit(0)
     vdir = os.environ.get('VELA_AGENT_DIR') or os.environ.get('VELA_DIR') or os.path.join(home, '.vela')
     dbp = os.path.join(vdir, 'vela.db')
     if not os.path.isfile(dbp) or os.path.islink(dbp):
@@ -453,7 +525,10 @@ elif engine == 'vela':
         uri = f'file:{quote(dbp)}?mode=ro' + ('&immutable=1' if immutable else '')
         conn = sqlite3.connect(uri, uri=True)
         try:
-            return dict((r[0], r[1] == 1) for r in conn.execute('SELECT path, trusted FROM trusted_paths'))
+            out = {}
+            for r in conn.execute('SELECT path, trusted FROM trusted_paths'):
+                out[realp(r[0])] = (r[1] == 1)
+            return out
         finally:
             conn.close()
     try:
@@ -492,7 +567,10 @@ export async function prepareRemoteManagedDirectoryTrust(
   ctx: WorktreeExecContext,
   input: PrepareManagedTrustInput & { machine: string },
 ): Promise<PrepareManagedTrustResult> {
-  if (input.policy.kind !== 'inherit') {
+  if (
+    input.policy.kind !== 'inherit' &&
+    input.policy.kind !== 'vela_project_worktree'
+  ) {
     return {
       trusted: false,
       mode: 'none',
@@ -500,17 +578,15 @@ export async function prepareRemoteManagedDirectoryTrust(
       reason: 'remote_project_dir_unsupported',
     }
   }
-  const parentRepoPath = input.policy.parentRepoPath
+  const remoteArgs =
+    input.policy.kind === 'vela_project_worktree'
+      ? ['prepare-project-worktree', input.engine, input.targetPath]
+      : ['prepare', input.engine, input.targetPath, input.policy.parentRepoPath]
   const runExec = () =>
     execWorktreeCommand(ctx, {
       machine: input.machine,
       cwd: '',
-      argv: buildRemoteArgv([
-        'prepare',
-        input.engine,
-        input.targetPath,
-        parentRepoPath,
-      ]),
+      argv: buildRemoteArgv(remoteArgs),
       timeoutMs: REMOTE_TRUST_TIMEOUT_MS,
     })
   const driver = requireEngineCapabilityDriver(input.engine)

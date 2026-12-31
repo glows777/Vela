@@ -12,8 +12,10 @@ import { applyApproveTrustArgv } from '../../worktree-trust-toml.ts'
 import {
   canonicalLocalPath,
   listStandardRewindPointModes,
+  resolveLocalPathStrict,
   resolveTrustEnv,
   resolveTrustHome,
+  resolveTrustPolicyAccess,
   untrustedResult,
 } from '../engine-driver-helpers.ts'
 import type {
@@ -45,7 +47,9 @@ function isLocalVelaTrusted(dbPath: string, parentRepoPath: string): boolean {
     const map = new Map<string, boolean>()
     for (const row of rows) {
       if (typeof row.path === 'string' && typeof row.trusted === 'number') {
-        map.set(row.path, row.trusted === 1)
+        const trusted = row.trusted === 1
+        const canonical = resolveLocalPathStrict(row.path)
+        map.set(canonical ?? row.path, trusted)
       }
     }
     let cur = canonicalLocalPath(parentRepoPath)
@@ -113,11 +117,9 @@ export const velaCapabilityDriver: EngineCapabilityDriver = {
     applyTrustArgv: (argv, extra) =>
       applyApproveTrustArgv(argv, extra, VELA_APPROVE_FLAGS),
     async prepareLocal(ctx, { policy }) {
-      const directVelaDir = policy.kind === 'vela_owned_project_dir'
-      const parentRepo =
-        policy.kind === 'inherit' ? policy.parentRepoPath : null
+      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
       const allowed =
-        directVelaDir ||
+        directManaged ||
         (parentRepo !== null &&
           isLocalVelaTrusted(resolveVelaDbPath(ctx), parentRepo))
       if (!allowed) return untrustedResult('parent_not_trusted')

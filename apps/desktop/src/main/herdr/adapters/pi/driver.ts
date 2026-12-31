@@ -53,6 +53,7 @@ import {
   resolveLocalPathStrict,
   resolveTrustEnv,
   resolveTrustHome,
+  resolveTrustPolicyAccess,
   summarizeHeadTitle,
   TITLE_HEAD_BYTES,
   TITLE_REMOTE_HEAD_LINES,
@@ -639,11 +640,9 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
       applyApproveTrustArgv(argv, extra, PI_APPROVE_FLAGS),
     async prepareLocal(ctx, { policy }) {
       const home = resolveTrustHome(ctx)
-      const directVelaDir = policy.kind === 'vela_owned_project_dir'
-      const parentRepo =
-        policy.kind === 'inherit' ? policy.parentRepoPath : null
+      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
       const allowed =
-        directVelaDir ||
+        directManaged ||
         (parentRepo !== null &&
           isLocalPiTrusted(resolvePiTrustPath(ctx), parentRepo, home))
       if (!allowed) return untrustedResult('parent_not_trusted')

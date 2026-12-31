@@ -12,6 +12,7 @@ export type ManagedTrustEngine = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
 export type ManagedTrustPolicy =
   | { kind: 'inherit'; parentRepoPath: string }
   | { kind: 'vela_owned_project_dir'; projectsRoot?: string }
+  | { kind: 'vela_project_worktree' }
 
 export type PrepareManagedTrustInput = {
   engine: ManagedTrustEngine
@@ -450,13 +451,21 @@ function parseCodexSections(content: string): {
 export function isCodexProjectTrustedInToml(
   content: string,
   candidatePaths: ReadonlySet<string>,
+  normalizePath?: (rawPath: string) => string | null,
 ): boolean {
   const { sections } = parseCodexSections(content)
   let trusted = false
   for (const sec of sections) {
-    if (sec.projectPath === null || !candidatePaths.has(sec.projectPath)) {
-      continue
-    }
+    if (sec.projectPath === null) continue
+    const matches =
+      candidatePaths.has(sec.projectPath) ||
+      (() => {
+        const canonical = normalizePath?.(sec.projectPath)
+        return canonical !== null && canonical !== undefined
+          ? candidatePaths.has(canonical)
+          : false
+      })()
+    if (!matches) continue
     trusted = sec.trustLevel === 'trusted'
   }
   return trusted

@@ -41,6 +41,7 @@ import {
   oneLineTitle,
   parseJsonObjectLines,
   readRegularUtf8,
+  resolveLocalPathStrict,
   resolveTrustEnv,
   resolveTrustHome,
   resolveTrustPolicyAccess,
@@ -250,9 +251,15 @@ function isLocalClaudeTrusted(
   projects: Record<string, unknown>,
   parentRepoPath: string,
 ): boolean {
-  for (const key of localPathCandidates(parentRepoPath)) {
+  const cands = localPathCandidates(parentRepoPath)
+  for (const key of cands) {
     const entry = asRecord(projects[key])
     if (entry?.hasTrustDialogAccepted === true) return true
+  }
+  for (const [key, value] of Object.entries(projects)) {
+    if (asRecord(value)?.hasTrustDialogAccepted !== true) continue
+    const canonical = resolveLocalPathStrict(key)
+    if (canonical !== null && cands.has(canonical)) return true
   }
   return false
 }
@@ -527,7 +534,7 @@ export const claudeCapabilityDriver: EngineCapabilityDriver = {
     ...CONFIG_WRITE_TRUST_BASE,
     async prepareLocal(ctx, { canonicalTarget, policy }) {
       const claudeFile = resolveClaudeConfigPath(ctx)
-      const { directVelaDir, parentRepo } = resolveTrustPolicyAccess(policy)
+      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
       return withConfigFileLock(claudeFile, () => {
         const raw = readRegularUtf8(claudeFile)
         if (!raw) return untrustedResult('config_missing')
@@ -543,7 +550,7 @@ export const claudeCapabilityDriver: EngineCapabilityDriver = {
           ? { ...(parsedObj.projects as Record<string, unknown>) }
           : {}
         const allowed =
-          directVelaDir ||
+          directManaged ||
           (parentRepo !== null && isLocalClaudeTrusted(projects, parentRepo))
         if (!allowed) return untrustedResult('parent_not_trusted')
         const existing = asRecord(projects[canonicalTarget])

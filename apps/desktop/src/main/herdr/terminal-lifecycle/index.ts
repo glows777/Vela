@@ -54,6 +54,7 @@ export type {
   HubDeliverTextInput,
   ManagedTerminalDeliverTextResult,
   ManagedTerminalLifecycle,
+  ManagedTerminalSpawnFn,
   ManagedTerminalWakeOptions,
   TerminalOwnerLease,
 } from './types.ts'
