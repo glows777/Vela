@@ -43,7 +43,7 @@ To exercise the packaged CLI and launcher with a disposable home, stripped PATH 
 
 Each `desktop-vVERSION` release carries `desktop-update.json`. The public releases list supplies candidate tags only. Desktop selects the highest newer version on its channel and checks the signature, tag, channel and exact platform layout. A cached highest verified version can reject a stale index or manifest. A missing or invalid manifest fails the check. Retry the check after the release is available.
 
-The envelope contains a UTF-8 JSON string `payload` and a base64 Ed25519 `signature` over its exact bytes. Schema 1 signs the Desktop version, channel, required bundled Core version and daemon protocol, plus the platform, architecture, format, version-specific GitHub download URL, byte length and SHA-256 of each asset. Verify the archive against this metadata before extraction. The two required update archives contain `Vela.app/` on Apple Silicon and `Vela-linux-x64/` on Linux; the macOS `.dmg` installer is optional and verified whenever included.
+The envelope contains a UTF-8 JSON string `payload` and a base64 Ed25519 `signature` over its exact bytes. Schema 1 signs the Desktop version, channel, required bundled Core version and daemon protocol, plus the platform, architecture, format, version-specific GitHub download URL, byte length and SHA-256 of each asset. Verify the archive against this metadata before extraction. The two required release archives (used for both first-time installation and in-app updates) contain `Vela.app/` on Apple Silicon and `Vela-linux-x64/` on Linux; the macOS `.dmg` installer is optional and verified whenever included.
 
 ### Release owner setup
 

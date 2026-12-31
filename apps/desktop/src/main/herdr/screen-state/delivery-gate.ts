@@ -21,12 +21,33 @@ import {
   type TerminalScreenState,
 } from './types.ts'
 
+const BLOCKING_DIALOG_KINDS: ReadonlySet<BlockingDialogKind> = new Set([
+  'sign_in',
+  'folder_trust',
+  'approval',
+  'question',
+  'confirmation',
+  'credential',
+  'continuation',
+  'picker',
+  'generic_dialog',
+])
+
+export function normalizeBlockingDialogKind(raw: unknown): BlockingDialogKind {
+  return typeof raw === 'string' &&
+    BLOCKING_DIALOG_KINDS.has(raw as BlockingDialogKind)
+    ? (raw as BlockingDialogKind)
+    : 'generic_dialog'
+}
+
 export type StartupBlockedErrorDetails = {
   engine?: ScreenEngine | string | null
   dialogKind?: BlockingDialogKind
   reason?: string
   message?: string
   locale?: SupportedLocale
+  autoRecovering?: boolean
+  turnErrorReason?: string
 }
 
 /**
@@ -38,20 +59,47 @@ export function formatStartupBlockedMessage(
   engine: ScreenEngine,
   dialogKind: BlockingDialogKind,
   locale?: SupportedLocale,
+  opts?: { autoRecover?: boolean },
 ): string {
   const t = getMainTranslator(locale)
   const agent = screenEngineDisplayName(engine, locale)
+  const auto = opts?.autoRecover === true
   switch (dialogKind) {
     case 'sign_in':
-      return t('main.herdr.submit.startupBlockedSignIn', { agent })
+      return t(
+        auto
+          ? 'main.herdr.submit.startupBlockedSignInAutoRecover'
+          : 'main.herdr.submit.startupBlockedSignIn',
+        { agent },
+      )
     case 'folder_trust':
-      return t('main.herdr.submit.startupBlockedFolderTrust', { agent })
+      return t(
+        auto
+          ? 'main.herdr.submit.startupBlockedFolderTrustAutoRecover'
+          : 'main.herdr.submit.startupBlockedFolderTrust',
+        { agent },
+      )
     case 'credential':
-      return t('main.herdr.submit.startupBlockedCredential', { agent })
+      return t(
+        auto
+          ? 'main.herdr.submit.startupBlockedCredentialAutoRecover'
+          : 'main.herdr.submit.startupBlockedCredential',
+        { agent },
+      )
     case 'picker':
-      return t('main.herdr.submit.startupBlockedPicker', { agent })
+      return t(
+        auto
+          ? 'main.herdr.submit.startupBlockedPickerAutoRecover'
+          : 'main.herdr.submit.startupBlockedPicker',
+        { agent },
+      )
     default:
-      return t('main.herdr.submit.startupBlockedGeneric', { agent })
+      return t(
+        auto
+          ? 'main.herdr.submit.startupBlockedGenericAutoRecover'
+          : 'main.herdr.submit.startupBlockedGeneric',
+        { agent },
+      )
   }
 }
 
@@ -60,6 +108,8 @@ export class HerdrAgentStartupBlockedError extends Error {
   readonly engine: ScreenEngine
   readonly dialogKind: BlockingDialogKind
   readonly reason: string
+  readonly autoRecovering?: boolean
+  readonly turnErrorReason?: string
 
   constructor(
     input?: string | StartupBlockedErrorDetails,
@@ -74,12 +124,20 @@ export class HerdrAgentStartupBlockedError extends Error {
     const resolvedLocale = details.locale ?? locale
     const message =
       details.message ??
-      formatStartupBlockedMessage(engine, dialogKind, resolvedLocale)
+      formatStartupBlockedMessage(engine, dialogKind, resolvedLocale, {
+        autoRecover: details.autoRecovering,
+      })
     super(message)
     this.name = 'HerdrAgentStartupBlockedError'
     this.engine = engine
     this.dialogKind = dialogKind
     this.reason = details.reason ?? dialogKind
+    if (details.autoRecovering !== undefined) {
+      this.autoRecovering = details.autoRecovering
+    }
+    if (details.turnErrorReason !== undefined) {
+      this.turnErrorReason = details.turnErrorReason
+    }
   }
 }
 

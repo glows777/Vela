@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { Glob } from 'bun'
 import ts from 'typescript'
+import { parse as parseYaml } from 'yaml'
 import { BUILTIN_PROVIDERS } from '../packages/vela/src/providers/models-config.ts'
 import { renderPackageReadme } from './build.ts'
 
@@ -46,6 +47,189 @@ const RETIRED_OPERATIONAL_PATTERNS = [
 
 const RETIREMENT_NOTICE_RE =
   /\b(?:retired|removed|replaced|replaces|instead of|migration|upgrading|removed in v0\.9|legacy channel gateway|exit(?:s|ing)?\s+(?:with\s+)?code\s+2|fail(?:s|ing)?\s+fast)\b/i
+
+const MACOS_TAR_SUBJECT =
+  '(?:`?(?:\\bVela-[^\\s`]+-)?\\bmacos-arm64\\.tar\\.gz`?|\\bmacOS\\s+(?:`?\\.?tar\\.gz`?|tar(?:\\.gz)?)(?:\\s+archive)?)'
+
+const MACOS_TAR_UPDATER_ONLY_PATTERNS = [
+  new RegExp(
+    `${MACOS_TAR_SUBJECT}(?:\\s+archive)?\\s+is\\s+(?:(?:only\\s+)?used\\s+(?:only\\s+)?by|(?:only\\s+)?for)\\s+the\\s+(?:in-app\\s+)?updater\\b`,
+    'i',
+  ),
+  new RegExp(
+    `${MACOS_TAR_SUBJECT}[^.\\n]*\\b(?:is\\s+(?:only\\s+(?:used\\s+by|for)|used\\s+only\\s+by)\\s+the\\s+(?:in-app\\s+)?updater|updater-only|for\\s+updates\\s+only)\\b`,
+    'i',
+  ),
+] as const
+
+const MACOS_DMG_ONLY_INSTALL_PATTERNS = [
+  {
+    label: 'unconditional DMG download instruction',
+    pattern: /\bdownload\s+(?:the|a)\s+`?\.?dmg`?\b/i,
+  },
+  {
+    label: 'unconditional "before opening a/the DMG" instruction',
+    pattern: /\bbefore\s+opening\s+(?:the|a)\s+`?\.?dmg`?\b/i,
+  },
+] as const
+
+const README_MACOS_DMG_ONLY_RE =
+  /\bmacOS\s+Apple\s+Silicon\s+`?\.dmg`?\s+and\s+Linux\b/i
+
+function splitTopLevelOr(expr: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let quote: "'" | '"' | null = null
+  let start = 0
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i]!
+    if (quote) {
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (ch === '(') {
+      depth++
+      continue
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1)
+      continue
+    }
+    if (depth === 0 && ch === '|' && expr[i + 1] === '|') {
+      parts.push(expr.slice(start, i).trim())
+      i++
+      start = i + 1
+    }
+  }
+  parts.push(expr.slice(start).trim())
+  return parts
+}
+
+function parseBinaryFlagLiteral(raw: string): '0' | '1' | null {
+  const match = /^(?:'([01])'|"([01])"|([01]))$/.exec(raw.trim())
+  if (!match) return null
+  return (match[1] ?? match[2] ?? match[3]) as '0' | '1'
+}
+
+function stripOuterParens(expr: string): string {
+  let trimmed = expr.trim()
+  while (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+    let depth = 0
+    let quote: "'" | '"' | null = null
+    let wrapsWhole = true
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i]!
+      if (quote) {
+        if (ch === quote) quote = null
+        continue
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch
+        continue
+      }
+      if (ch === '(') depth++
+      else if (ch === ')') {
+        depth--
+        if (depth === 0 && i < trimmed.length - 1) {
+          wrapsWhole = false
+          break
+        }
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break
+    trimmed = trimmed.slice(1, -1).trim()
+  }
+  return trimmed
+}
+
+/**
+ * Resolves the `desktop-v*` tag-push default of `env.VELA_DESKTOP_INCLUDE_DMG`
+ * from `.github/workflows/release-desktop.yml`, returning `null` if missing or unrecognized.
+ */
+export function parseDesktopReleaseIncludeDmgDefault(
+  workflowYaml: string,
+): '0' | '1' | null {
+  let parsed: unknown
+  try {
+    parsed = parseYaml(workflowYaml)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object') return null
+  const env = (parsed as { env?: unknown }).env
+  if (!env || typeof env !== 'object') return null
+  const raw = (env as Record<string, unknown>).VELA_DESKTOP_INCLUDE_DMG
+  if (raw === 0 || raw === '0') return '0'
+  if (raw === 1 || raw === '1') return '1'
+  if (typeof raw !== 'string') return null
+  const exprMatch = /^\$\{\{\s*([\s\S]+?)\s*\}\}$/.exec(raw.trim())
+  if (!exprMatch?.[1]) return null
+  const expr = stripOuterParens(exprMatch[1])
+  const direct = parseBinaryFlagLiteral(expr)
+  if (direct) return direct
+
+  const branches = splitTopLevelOr(expr)
+  if (branches.length >= 2) {
+    const first = stripOuterParens(branches[0]!)
+    const rest = stripOuterParens(branches.slice(1).join(' || '))
+    if (
+      /^github\.event_name\s*==\s*['"]workflow_dispatch['"]\s*&&\s*[\s\S]+$/.test(
+        first,
+      )
+    ) {
+      return parseBinaryFlagLiteral(rest)
+    }
+    const pushBranchMatch =
+      /^github\.event_name\s*(?:==\s*['"]push['"]|!=\s*['"]workflow_dispatch['"])\s*&&\s*(['"][01]['"]|[01])$/.exec(
+        first,
+      )
+    if (pushBranchMatch?.[1]) {
+      return parseBinaryFlagLiteral(pushBranchMatch[1])
+    }
+  }
+  return null
+}
+
+function extractMarkdownSectionAtLevel(doc: string, heading: string): string {
+  const headingMatch = /^(#{1,6})\s+/.exec(heading.trim())
+  if (!headingMatch) return ''
+  const level = headingMatch[1]!.length
+  const normalized = heading.trim()
+  const lines = doc.replaceAll('\r\n', '\n').split('\n')
+  let inFence = false
+  let startIdx = -1
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (!inFence && trimmed === normalized) {
+      startIdx = i
+      break
+    }
+  }
+  if (startIdx === -1) return ''
+  const endRe = new RegExp(`^#{1,${level}}\\s+`)
+  inFence = false
+  let endIdx = lines.length
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    const line = lines[i]!
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence
+      continue
+    }
+    if (!inFence && endRe.test(line)) {
+      endIdx = i
+      break
+    }
+  }
+  return lines.slice(startIdx, endIdx).join('\n')
+}
 
 function extractInterfaceKeys(
   publicApi: string,
@@ -396,6 +580,124 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
       errors.push(
         'CONTRIBUTING.md: references retired multi-package ("all six") workspace',
       )
+    }
+  }
+
+  // #1415: when release-desktop.yml defaults tag pushes to VELA_DESKTOP_INCLUDE_DMG=0
+  // (.tar.gz-only), first-install docs must describe installing Vela.app from macos-arm64.tar.gz
+  // and must not claim the macOS .tar.gz archive is updater-only.
+  const releaseDesktopWorkflowPath = join(
+    root,
+    '.github/workflows/release-desktop.yml',
+  )
+  if (existsSync(releaseDesktopWorkflowPath)) {
+    const workflowText = await readFile(releaseDesktopWorkflowPath, 'utf8')
+    const includeDmgDefault = parseDesktopReleaseIncludeDmgDefault(workflowText)
+    if (includeDmgDefault === null) {
+      errors.push(
+        '.github/workflows/release-desktop.yml: unable to determine VELA_DESKTOP_INCLUDE_DMG tag-push default (#1415)',
+      )
+    } else if (includeDmgDefault === '0') {
+      const macInstallDocs = [
+        {
+          rel: 'docs/desktop.md',
+          heading: '## Download and updates',
+        },
+        {
+          rel: 'docs/index.md',
+          heading: '## Run Vela Desktop',
+        },
+        {
+          rel: 'docs/upgrading.md',
+          heading: '### Personal Mac installation',
+        },
+      ] as const
+
+      for (const { rel, heading } of macInstallDocs) {
+        const abs = join(root, rel)
+        if (!existsSync(abs)) {
+          errors.push(
+            `${rel}: missing Desktop first-install doc while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+          )
+          continue
+        }
+        const docText = await readFile(abs, 'utf8')
+        const lines = docText.replaceAll('\r\n', '\n').split('\n')
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i]!
+          if (
+            MACOS_TAR_UPDATER_ONLY_PATTERNS.some((pattern) =>
+              pattern.test(line),
+            )
+          ) {
+            errors.push(
+              `${rel}:${i + 1}: claims macOS .tar.gz archive is updater-only while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+            )
+          }
+        }
+        const section = extractMarkdownSectionAtLevel(docText, heading)
+        if (!section) {
+          errors.push(
+            `${rel}: missing "${heading}" section for macOS first-install guidance while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+          )
+          continue
+        }
+        const macOnlySection = section
+          .replace(/^\s*-\s+\*\*Linux\b[^\n]*$/gim, '')
+          .replace(/\bOn\s+x64\s+Linux\b[^.\n]*\.?/gi, '')
+        for (const { label, pattern } of MACOS_DMG_ONLY_INSTALL_PATTERNS) {
+          if (pattern.test(macOnlySection)) {
+            errors.push(
+              `${rel}: "${heading}" contains ${label} while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+            )
+          }
+        }
+        if (!/\bmacos-arm64\.tar\.gz\b/.test(macOnlySection)) {
+          errors.push(
+            `${rel}: "${heading}" must document first-install from macos-arm64.tar.gz while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+          )
+        }
+        if (
+          !/\bextract(?:ing|s)?\b/i.test(macOnlySection) ||
+          !/\bVela\.app\b/.test(macOnlySection) ||
+          !/(?:\/Applications\b|\bApplications\s+folder\b)/i.test(
+            macOnlySection,
+          )
+        ) {
+          errors.push(
+            `${rel}: "${heading}" must explain extracting Vela.app and moving/copying it to /Applications while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+          )
+        }
+      }
+
+      if (rootReadme !== undefined) {
+        const readmeLines = rootReadme.replaceAll('\r\n', '\n').split('\n')
+        for (let i = 0; i < readmeLines.length; i++) {
+          const line = readmeLines[i]!
+          if (
+            MACOS_TAR_UPDATER_ONLY_PATTERNS.some((pattern) =>
+              pattern.test(line),
+            )
+          ) {
+            errors.push(
+              `README.md:${i + 1}: claims macOS .tar.gz archive is updater-only while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+            )
+          }
+          if (README_MACOS_DMG_ONLY_RE.test(line)) {
+            errors.push(
+              `README.md:${i + 1}: describes macOS Desktop releases as .dmg-only while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+            )
+          }
+        }
+        if (
+          /\bVela Desktop\b/.test(rootReadme) &&
+          !/\bmacos-arm64\.tar\.gz\b/.test(rootReadme)
+        ) {
+          errors.push(
+            `README.md: must document macos-arm64.tar.gz for macOS Desktop releases while release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to '0' (#1415)`,
+          )
+        }
+      }
     }
   }
 

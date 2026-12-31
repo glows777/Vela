@@ -13,6 +13,7 @@ export {
   evaluateDeliveryGate,
   formatStartupBlockedMessage,
   HerdrAgentStartupBlockedError,
+  normalizeBlockingDialogKind,
 } from './delivery-gate.ts'
 export {
   ENGINE_SCREEN_RULES,

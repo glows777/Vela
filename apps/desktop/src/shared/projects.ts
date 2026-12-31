@@ -186,6 +186,9 @@ export function isProjectInterAgentMessage(
   return false
 }
 
+/** `ProjectTurnStatus.reason` marker emitted while `BlockedWakeRecoveryManager` holds a stashed wake for automatic delivery. */
+export const STARTUP_BLOCKED_RECOVERING_REASON = 'startup_blocked_recovering'
+
 type ProjectTurnPhase =
   | 'waking'
   | 'working'

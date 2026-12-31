@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { formatStartupBlockedMessage } from '../../src/main/herdr/screen-state/index.ts'
 import {
   discardComposerDraft,
   listHerdrDraftAddresses,
@@ -45,16 +46,21 @@ import {
   setProjectMessageDraft,
 } from '../../src/renderer/projects/project-messages-store.ts'
 import {
+  findRetryableHumanPrompt,
+  ProjectTurnStatusBar,
+} from '../../src/renderer/projects/project-turn-status-bar.tsx'
+import {
   applyProjectsBridgeEvent,
   resetProjectsStoreForTest,
 } from '../../src/renderer/projects/projects-store.ts'
-import type {
-  P2PApprovalRequest,
-  ProjectAttachedOutput,
-  ProjectMessage,
-  ProjectSubscriptionSummary,
-  ProjectThreadProposal,
-  ProjectThreadRef,
+import {
+  type P2PApprovalRequest,
+  type ProjectAttachedOutput,
+  type ProjectMessage,
+  type ProjectSubscriptionSummary,
+  type ProjectThreadProposal,
+  type ProjectThreadRef,
+  STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../src/shared/projects.ts'
 
 const origWindow = (globalThis as { window?: unknown }).window
@@ -943,5 +949,69 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
     expect(renderComposer('thread:th-1')).not.toContain(
       'Updated from fullscreen',
     )
+  })
+
+  test('ProjectTurnStatusBar suppresses Retry and renders auto-recovering copy for startup_blocked_recovering in EN & zh-Hans while keeping Retry for manual resend', () => {
+    const humanMsg = makeMessage('m-human', {
+      content: 'Audit auth flow',
+    })
+    for (const locale of ['en', 'zh-Hans'] as const) {
+      applyLocalePreference(locale, undefined, false)
+      const autoCopy = formatStartupBlockedMessage('codex', 'sign_in', locale, {
+        autoRecover: true,
+      })
+      const autoStatus = {
+        projectSlug: 'vela-core',
+        target: 'channel',
+        phase: 'error' as const,
+        reason: STARTUP_BLOCKED_RECOVERING_REASON,
+        error: autoCopy,
+        updatedAt: 5_000,
+      }
+      expect(
+        findRetryableHumanPrompt('channel', [humanMsg], autoStatus),
+      ).toBeNull()
+
+      const autoHtml = renderToStaticMarkup(
+        createElement(ProjectTurnStatusBar, {
+          target: 'channel',
+          turnStatus: autoStatus,
+          onRetry: () => {},
+          onOpenSession: () => {},
+        }),
+      )
+      expect(autoHtml).toContain('data-project-turn-error="true"')
+      expect(autoHtml).toContain(autoCopy)
+      expect(autoHtml).not.toMatch(/then send again|再重新发送/i)
+      expect(autoHtml).not.toContain('data-project-turn-retry="true"')
+      expect(autoHtml).toContain('data-project-turn-open-session="true"')
+
+      const manualCopy = formatStartupBlockedMessage('codex', 'sign_in', locale)
+      const manualStatus = {
+        projectSlug: 'vela-core',
+        target: 'channel',
+        phase: 'error' as const,
+        reason: 'user_message',
+        error: manualCopy,
+        updatedAt: 6_000,
+      }
+      expect(
+        findRetryableHumanPrompt('channel', [humanMsg], manualStatus),
+      ).toBe('Audit auth flow')
+
+      const manualHtml = renderToStaticMarkup(
+        createElement(ProjectTurnStatusBar, {
+          target: 'channel',
+          turnStatus: manualStatus,
+          onRetry: () => {},
+          onOpenSession: () => {},
+        }),
+      )
+      expect(manualHtml).toContain('data-project-turn-error="true"')
+      expect(manualHtml).toContain(manualCopy)
+      expect(manualHtml).toMatch(/then send again|再重新发送/i)
+      expect(manualHtml).toContain('data-project-turn-retry="true"')
+      expect(manualHtml).toContain('data-project-turn-open-session="true"')
+    }
   })
 })

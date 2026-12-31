@@ -150,6 +150,21 @@ export class ProjectWakeScheduler {
     return this.turnTracker.get(projectSlug, target)
   }
 
+  recordRecoveryFallbackError(
+    slug: string,
+    target: H.ProjectWakeTarget,
+    error: string,
+    reason: ProjectWakeReason,
+  ): boolean {
+    if (this.disposed || this.isTargetBusy(slug, target)) return false
+    return this.turnTracker.recordRecoveryFallbackError(
+      slug,
+      target,
+      error,
+      reason,
+    )
+  }
+
   getInFlightWake(projectSlug: string, target: H.ProjectWakeTarget) {
     const active = this.slots.get(
       H.sessionSlotKey(projectSlug, target),
@@ -271,6 +286,23 @@ export class ProjectWakeScheduler {
     })
   }
 
+  private finishWakeDelivery(
+    slot: H.SessionWakeSlot,
+    active: H.ActiveWakeState,
+    delivered?: H.DeliveredWakeInfo,
+  ): void {
+    if (
+      !this.isSlotAlive(slot) ||
+      slot.inFlight !== active ||
+      active.turnClosed
+    ) {
+      return
+    }
+    const replayIdle = this.markWakeDelivered(slot, active, delivered)
+    this.turnTracker.recordWorking(slot.projectSlug, slot.target, active)
+    if (replayIdle) this.scheduleIdleReplay(slot, active)
+  }
+
   /** Runs a custom Coordinator wake delivery atomically inside the single-flight slot when idle. */
   async runSerializedCoordinatorDelivery<T>(
     projectSlug: string,
@@ -306,37 +338,23 @@ export class ProjectWakeScheduler {
       this.turnTracker.recordWaking(projectSlug, H.COORDINATOR_TARGET, active)
       item.onDispatchStart?.({ wakeId: active.wakeId })
       const result = await deliver(turn.packet)
-      if (
-        this.isSlotAlive(slot) &&
-        slot.inFlight === active &&
-        !active.turnClosed
-      ) {
-        const maybeAddr =
-          result && typeof result === 'object'
-            ? ((
-                result as {
-                  targetMainTerminalAddress?: unknown
-                  terminalAddress?: unknown
-                }
-              ).targetMainTerminalAddress ??
-              (result as { terminalAddress?: unknown }).terminalAddress)
-            : undefined
-        const replayIdle = this.markWakeDelivered(
-          slot,
-          active,
-          typeof maybeAddr === 'string' && maybeAddr.trim()
-            ? { terminalAddress: maybeAddr.trim() }
-            : undefined,
-        )
-        this.turnTracker.recordWorking(
-          projectSlug,
-          H.COORDINATOR_TARGET,
-          active,
-        )
-        if (replayIdle) {
-          this.scheduleIdleReplay(slot, active)
-        }
-      }
+      const maybeAddr =
+        result && typeof result === 'object'
+          ? ((
+              result as {
+                targetMainTerminalAddress?: unknown
+                terminalAddress?: unknown
+              }
+            ).targetMainTerminalAddress ??
+            (result as { terminalAddress?: unknown }).terminalAddress)
+          : undefined
+      this.finishWakeDelivery(
+        slot,
+        active,
+        typeof maybeAddr === 'string' && maybeAddr.trim()
+          ? { terminalAddress: maybeAddr.trim() }
+          : undefined,
+      )
       item.onDispatched?.({ wakeId: active.wakeId })
       return { mode: 'delivered', result }
     } catch (error) {
@@ -348,12 +366,11 @@ export class ProjectWakeScheduler {
         !active!.turnClosed
       if (active && slot.inFlight === active) slot.inFlight = null
       if (wasActive && active) {
-        const msg = error instanceof Error ? error.message : String(error)
-        this.turnTracker.recordError(
+        this.turnTracker.recordCaughtError(
           projectSlug,
           H.COORDINATOR_TARGET,
           active,
-          msg,
+          error,
         )
       }
       throw error
@@ -404,25 +421,7 @@ export class ProjectWakeScheduler {
         }
         try {
           const delivered = await this.cfg.deliverWake(turn.packet)
-          if (
-            this.isSlotAlive(slot) &&
-            slot.inFlight === turn.active &&
-            !turn.active.turnClosed
-          ) {
-            const replayIdle = this.markWakeDelivered(
-              slot,
-              turn.active,
-              delivered ?? undefined,
-            )
-            this.turnTracker.recordWorking(
-              slot.projectSlug,
-              slot.target,
-              turn.active,
-            )
-            if (replayIdle) {
-              this.scheduleIdleReplay(slot, turn.active)
-            }
-          }
+          this.finishWakeDelivery(slot, turn.active, delivered ?? undefined)
           const terminalAddress = delivered?.terminalAddress
           for (const it of items) {
             it.onDispatched?.({
@@ -439,11 +438,11 @@ export class ProjectWakeScheduler {
           if (slot.inFlight === turn.active) slot.inFlight = null
           const err = cause instanceof Error ? cause : new Error(String(cause))
           if (wasActive) {
-            this.turnTracker.recordError(
+            this.turnTracker.recordCaughtError(
               slot.projectSlug,
               slot.target,
               turn.active,
-              err.message,
+              err,
             )
           }
           for (const it of items) it.onDeliveryError?.(err)
