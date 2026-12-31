@@ -38,7 +38,7 @@
     "apps/desktop/test/herdr-turn-merge.test.ts": 1841,
     "apps/desktop/test/herdr-ui-renderer.ts": 3945,
     "apps/desktop/test/herdr/session-identity.test.ts": 1327,
-    "apps/desktop/test/intelligent-ui-e2e.test.ts": 1868,
+    "apps/desktop/test/intelligent-ui-e2e.test.ts": 1865,
     "apps/desktop/test/intelligent-ui-primitives.test.ts": 1217,
     "apps/desktop/test/mobile-bridge-controller.test.ts": 1263,
     "apps/desktop/test/projects/terminal-replacement.test.ts": 1786,

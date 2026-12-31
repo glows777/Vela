@@ -12,13 +12,15 @@ import { resolve, sep } from 'node:path'
 const REGISTERED_KEY = Symbol.for('vela.internalPluginRegistered')
 const globalState = globalThis as Record<symbol, boolean | undefined>
 
-if (!globalState[REGISTERED_KEY]) {
-  globalState[REGISTERED_KEY] = true
-  const velaSrcRoot = resolve(import.meta.dir, '../packages/vela/src')
-  const velaSrcPrefix = `${velaSrcRoot}${sep}`
+export function createVelaInternalPlugin(
+  target: 'src' | 'dist' = 'src',
+): Bun.BunPlugin {
+  const rootDir = resolve(import.meta.dir, '../packages/vela', target)
+  const rootPrefix = `${rootDir}${sep}`
+  const ext = target === 'src' ? '.ts' : '.js'
 
-  Bun.plugin({
-    name: 'vela-internal',
+  return {
+    name: `vela-internal-${target}`,
     setup(build) {
       build.onResolve({ filter: /^@glows777\/vela\/internal\// }, (args) => {
         const rawSubpath = args.path.slice('@glows777/vela/internal/'.length)
@@ -26,12 +28,38 @@ if (!globalState[REGISTERED_KEY]) {
           rawSubpath === 'desktop-installation'
             ? 'shared/desktop-installation'
             : rawSubpath.replace(/\.(?:js|ts)$/, '')
-        const candidate = resolve(velaSrcRoot, `${normalized}.ts`)
-        if (candidate.startsWith(velaSrcPrefix) && existsSync(candidate)) {
+        const candidate = resolve(rootDir, `${normalized}${ext}`)
+        if (candidate.startsWith(rootPrefix) && existsSync(candidate)) {
           return { path: candidate }
         }
         return undefined
       })
     },
+  }
+}
+
+/** Bundles a Desktop main/preload test harness entry with `@glows777/vela/internal/*` resolved to `packages/vela/dist`. */
+export async function bundleDesktopMain(
+  entrypoint: string,
+  outdir: string,
+  naming: string,
+  format: 'cjs' | 'esm',
+): Promise<void> {
+  const built = await Bun.build({
+    entrypoints: [entrypoint],
+    outdir,
+    naming,
+    target: 'node',
+    format,
+    external: ['electron'],
+    plugins: [createVelaInternalPlugin('dist')],
   })
+  if (!built.success) {
+    throw new Error(built.logs.map((log) => log.message).join('\n'))
+  }
+}
+
+if (!globalState[REGISTERED_KEY]) {
+  globalState[REGISTERED_KEY] = true
+  Bun.plugin(createVelaInternalPlugin('src'))
 }
