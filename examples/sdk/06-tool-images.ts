@@ -60,12 +60,11 @@ const runtime = createRuntime(options)
 let restored: ReturnType<typeof createRuntime> | undefined
 try {
   await runtime.ready()
-  const project = await runtime.projects.create({
+  const session = await runtime.sessions.create({
     name: 'ToolImages',
-    cwd: workspace,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: workspace },
   })
-  const sessionId = project.hubSessionId!
+  const sessionId = session.id
   await runtime.prompt(sessionId, { text: 'Read picture.txt as an image.' })
   await runtime.waitForIdle(sessionId)
 

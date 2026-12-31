@@ -43,40 +43,40 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
   const dbPath1 = join(dir1, 'vela.db')
   const dbInit1 = openDatabase({ path: dbPath1 })
   const engInit1 = new VelaRuntimeEngine({ db: dbInit1, agentDir: dir1 })
-  const proj1 = engInit1.projects.create({
+  const hub1 = engInit1.sessions.create({
+    kind: 'hub',
     name: 'oc_group_dis',
-    cwd: dir1,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir1 },
   })
   const topicDis = engInit1.sessions.create({
-    projectId: proj1.id,
+    parentSessionId: hub1.id,
     kind: 'topic',
     name: 'Disabled Root Topic',
+    location: { environment: 'local', cwd: dir1 },
   })
   engInit1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group_dis',
     threadId: null,
     kind: 'group',
-    projectId: proj1.id,
+    sessionId: hub1.id,
     enabled: false,
+    config: { cwd: dir1 },
   })
   engInit1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group_dis',
     threadId: 'omt_dis_child',
     kind: 'group',
-    projectId: proj1.id,
     sessionId: topicDis.id,
     enabled: true,
     config: { rootId: 'om_root_dis_child' },
   })
   const now1 = new Date().toISOString()
   dbInit1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, updated_at)
-     VALUES ('run_dis_child', ?, ?, 'user', 'running', ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, updated_at)
+     VALUES ('run_dis_child', ?, 'user', 'running', ?, ?)`,
     topicDis.id,
-    proj1.id,
     now1,
     now1,
   )
@@ -196,30 +196,31 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
       }),
     }),
   )
-  const projLock = engLock.projects.create({
+  const hubLock = engLock.sessions.create({
+    kind: 'hub',
     name: 'oc_lock',
-    cwd: dir2,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir2 },
   })
   const topicLock = engLock.sessions.create({
-    projectId: projLock.id,
+    parentSessionId: hubLock.id,
     kind: 'topic',
     name: 'Lock Topic',
+    location: { environment: 'local', cwd: dir2 },
   })
   engLock.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_lock',
     threadId: null,
     kind: 'group',
-    projectId: projLock.id,
+    sessionId: hubLock.id,
     enabled: true,
+    config: { cwd: dir2 },
   })
   engLock.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_lock',
     threadId: 'omt_lock',
     kind: 'group',
-    projectId: projLock.id,
     sessionId: topicLock.id,
     enabled: true,
     config: { rootId: 'om_root_lock' },
@@ -332,30 +333,31 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
       }),
     }),
   )
-  const projStop = engStop.projects.create({
+  const hubStop = engStop.sessions.create({
+    kind: 'hub',
     name: 'oc_late',
-    cwd: dir3,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir3 },
   })
   const topicStop = engStop.sessions.create({
-    projectId: projStop.id,
+    parentSessionId: hubStop.id,
     kind: 'topic',
     name: 'Late Send Topic',
+    location: { environment: 'local', cwd: dir3 },
   })
   engStop.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_late',
     threadId: null,
     kind: 'group',
-    projectId: projStop.id,
+    sessionId: hubStop.id,
     enabled: true,
+    config: { cwd: dir3 },
   })
   engStop.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_late',
     threadId: 'omt_late',
     kind: 'group',
-    projectId: projStop.id,
     sessionId: topicStop.id,
     enabled: true,
     config: { rootId: 'om_root_late' },
@@ -430,30 +432,31 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
       ingestShanghai = ctx.ingest
     }),
   )
-  const projTz = engTz.projects.create({
+  const hubTz = engTz.sessions.create({
+    kind: 'hub',
     name: 'multi-tz',
-    cwd: dir4,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir4 },
   })
   engTz.bindings.upsert({
     channel: 'chan_utc',
     externalId: 'ext_utc',
     threadId: null,
     kind: 'group',
-    projectId: projTz.id,
+    sessionId: hubTz.id,
     enabled: true,
+    config: { cwd: dir4 },
   })
   engTz.bindings.upsert({
     channel: 'chan_shanghai',
     externalId: 'ext_sh',
     threadId: null,
     kind: 'group',
-    projectId: projTz.id,
+    sessionId: hubTz.id,
     enabled: true,
+    config: { cwd: dir4 },
   })
   engTz.timers.createFollowup({
-    sessionId: projTz.hubSessionId!,
-    projectId: projTz.id,
+    sessionId: hubTz.id,
     channel: 'chan_shanghai',
     creatorName: 'Liam',
     message: 'TZ check wake',
@@ -484,35 +487,40 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
   const db1 = openDatabase({ path: dbPath })
   const eng1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
 
-  const project = eng1.projects.create({
+  const hub = eng1.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   const runningTopic = eng1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Late Start Running Topic',
+    location: { environment: 'local', cwd: dir },
   })
   const awaitingTopic = eng1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Awaiting Outbox Topic',
+    location: { environment: 'local', cwd: dir },
   })
   const partialTopic = eng1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Partial Reaction Topic',
+    location: { environment: 'local', cwd: dir },
   })
   const permTopic = eng1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Permanent 404 Topic',
+    location: { environment: 'local', cwd: dir },
   })
   const silentTopic = eng1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Silent Topic',
+    location: { environment: 'local', cwd: dir },
   })
 
   eng1.bindings.upsert({
@@ -520,8 +528,9 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   for (const [threadId, sessionId, rootId] of [
     ['omt_late_attach', runningTopic.id, 'om_root_la'],
@@ -535,7 +544,6 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
       externalId: 'oc_group',
       threadId,
       kind: 'group',
-      projectId: project.id,
       sessionId,
       enabled: true,
       config: { rootId },
@@ -544,33 +552,28 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
 
   const now = new Date().toISOString()
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
-     VALUES ('run_late_attach', ?, ?, 'user', 'running', ?, NULL, ?),
-            ('run_await_outbox', ?, ?, 'user', 'completed', ?, ?, ?),
-            ('run_partial', ?, ?, 'user', 'completed', ?, ?, ?),
-            ('run_perm404', ?, ?, 'user', 'stopped', ?, ?, ?),
-            ('run_silent_rec', ?, ?, 'user', 'completed', ?, ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_late_attach', ?, 'user', 'running', ?, NULL, ?),
+            ('run_await_outbox', ?, 'user', 'completed', ?, ?, ?),
+            ('run_partial', ?, 'user', 'completed', ?, ?, ?),
+            ('run_perm404', ?, 'user', 'stopped', ?, ?, ?),
+            ('run_silent_rec', ?, 'user', 'completed', ?, ?, ?)`,
     runningTopic.id,
-    project.id,
     now,
     now,
     awaitingTopic.id,
-    project.id,
     now,
     now,
     now,
     partialTopic.id,
-    project.id,
     now,
     now,
     now,
     permTopic.id,
-    project.id,
     now,
     now,
     now,
     silentTopic.id,
-    project.id,
     now,
     now,
     now,
@@ -588,10 +591,9 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
     runningTopic.id,
   )
   db1.run(
-    `INSERT INTO events (session_id, project_id, run_id, type, payload_json, created_at)
-     VALUES (?, ?, 'run_silent_rec', 'run_finished', ?, ?)`,
+    `INSERT INTO events (session_id, run_id, type, payload_json, created_at)
+     VALUES (?, 'run_silent_rec', 'run_finished', ?, ?)`,
     silentTopic.id,
-    project.id,
     JSON.stringify({
       type: 'run_finished',
       runId: 'run_silent_rec',
@@ -877,35 +879,37 @@ test('Codex P2 (#4754343668): persisted retry deadline auto-arms timer on idle a
   const dbPath = join(dir, 'vela.db')
   const db1 = openDatabase({ path: dbPath })
   const eng1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
-  const project = eng1.projects.create({
+  const hub = eng1.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   const topicAuto = eng1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Auto Retry Topic',
+    location: { environment: 'local', cwd: dir },
   })
   const topicStop = eng1.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Stopped Retry Topic',
+    location: { environment: 'local', cwd: dir },
   })
   eng1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   eng1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_auto_retry',
     kind: 'group',
-    projectId: project.id,
     sessionId: topicAuto.id,
     enabled: true,
     config: { rootId: 'om_root_auto' },
@@ -915,23 +919,20 @@ test('Codex P2 (#4754343668): persisted retry deadline auto-arms timer on idle a
     externalId: 'oc_group',
     threadId: 'omt_stop_retry',
     kind: 'group',
-    projectId: project.id,
     sessionId: topicStop.id,
     enabled: true,
     config: { rootId: 'om_root_stop' },
   })
   const now = new Date().toISOString()
   db1.run(
-    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
-     VALUES ('run_auto_retry', ?, ?, 'user', 'stopped', ?, ?, ?),
-            ('run_stop_retry', ?, ?, 'user', 'stopped', ?, ?, ?)`,
+    `INSERT INTO runs (id, session_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_auto_retry', ?, 'user', 'stopped', ?, ?, ?),
+            ('run_stop_retry', ?, 'user', 'stopped', ?, ?, ?)`,
     topicAuto.id,
-    project.id,
     now,
     now,
     now,
     topicStop.id,
-    project.id,
     now,
     now,
     now,

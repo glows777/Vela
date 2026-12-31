@@ -155,16 +155,14 @@ test('createRuntime switches project command discovery and handles project comma
   const unsub = runtime.events.subscribe((ev) => events.push(ev))
   try {
     await runtime.ready()
-    const pAlpha = await runtime.projects.create({
-      name: 'alpha',
-      cwd: projects.alpha,
+    await runtime.sessions.create({
+      id: 'A',
+      location: { environment: 'local', cwd: projects.alpha },
     })
-    const pBeta = await runtime.projects.create({
-      name: 'beta',
-      cwd: projects.beta,
+    await runtime.sessions.create({
+      id: 'B',
+      location: { environment: 'local', cwd: projects.beta },
     })
-    await runtime.sessions.create({ id: 'A', projectId: pAlpha.id })
-    await runtime.sessions.create({ id: 'B', projectId: pBeta.id })
 
     for (const [id, own, other] of [
       ['A', 'alpha-only', 'beta-only'],

@@ -27,12 +27,11 @@ test('createRuntime() and the testing helpers import by package name', async () 
   })
   try {
     await runtime.ready()
-    const project = await runtime.projects.create({
+    const created = await runtime.sessions.create({
       name: 'SDK',
-      cwd: dir.path,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: dir.path },
     })
-    const sessionId = project.hubSessionId!
+    const sessionId = created.id
     const events: RuntimeEvent[] = []
     runtime.events.subscribe((event) => events.push(event))
     await runtime.prompt(sessionId, { text: 'hello' })
@@ -213,12 +212,11 @@ test('core writes nothing to the terminal; diagnostics go to the injected logger
   })
   try {
     await runtime.ready()
-    const project = await runtime.projects.create({
+    const created = await runtime.sessions.create({
       name: 'LoggerTest',
-      cwd: dir.path,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: dir.path },
     })
-    const sessionId = project.hubSessionId!
+    const sessionId = created.id
     await runtime.prompt(sessionId, { text: 'Check the status' })
     await runtime.waitForIdle(sessionId)
 

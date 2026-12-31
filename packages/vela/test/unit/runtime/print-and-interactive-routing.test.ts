@@ -72,7 +72,6 @@ test('runPrintMode correlates reply and failure to its own inboxEventId across c
             seq: 1,
             timestamp: '2026-11-28T00:00:00.000Z',
             sessionId: 's-print',
-            projectId: null,
             type: 'run_started',
             trigger: 'timer',
             runId: 'run-timer',
@@ -82,7 +81,6 @@ test('runPrintMode correlates reply and failure to its own inboxEventId across c
             seq: 2,
             timestamp: '2026-11-28T00:00:01.000Z',
             sessionId: 's-print',
-            projectId: null,
             type: 'message_committed',
             runId: 'run-timer',
             messageId: 'm-timer',
@@ -92,7 +90,6 @@ test('runPrintMode correlates reply and failure to its own inboxEventId across c
             seq: 3,
             timestamp: '2026-11-28T00:00:02.000Z',
             sessionId: 's-print',
-            projectId: null,
             type: 'run_finished',
             runId: 'run-timer',
             status: 'completed',
@@ -101,7 +98,6 @@ test('runPrintMode correlates reply and failure to its own inboxEventId across c
             seq: 4,
             timestamp: '2026-11-28T00:00:03.000Z',
             sessionId: 's-print',
-            projectId: null,
             type: 'run_started',
             trigger: 'user',
             runId: 'run-own',
@@ -111,7 +107,6 @@ test('runPrintMode correlates reply and failure to its own inboxEventId across c
             seq: 5,
             timestamp: '2026-11-28T00:00:04.000Z',
             sessionId: 's-print',
-            projectId: null,
             type: 'message_committed',
             runId: 'run-own',
             messageId: 'm-own',
@@ -121,7 +116,6 @@ test('runPrintMode correlates reply and failure to its own inboxEventId across c
             seq: 6,
             timestamp: '2026-11-28T00:00:05.000Z',
             sessionId: 's-print',
-            projectId: null,
             type: 'run_finished',
             runId: 'run-own',
             status: 'completed',
@@ -559,7 +553,6 @@ test('Round 2 regressions: export guard, steering preservation, slow adapter wak
       db: steerDb,
       blobs: failingBlobs,
       sessionId: 's-fail',
-      projectId: null,
       activeSteering: new Map(),
       activeSteeringInboxIds: new WeakMap(),
       deferredSteering: deferred,
@@ -636,13 +629,10 @@ test('Round 2 regressions: export guard, steering preservation, slow adapter wak
     }),
   })
   cleanups.push(() => slowRt.dispose())
-  const slowProj = await slowRt.projects.create({ name: 'Slow', cwd: slowDir })
   const slowSess = await slowRt.sessions.create({
-    projectId: slowProj.id,
     location: { environment: 'local', cwd: slowDir },
   })
   await slowRt.bindings.upsert({
-    projectId: slowProj.id,
     sessionId: slowSess.id,
     channel: 'deferred-ch',
     externalId: 'chat-def',
@@ -653,7 +643,6 @@ test('Round 2 regressions: export guard, steering preservation, slow adapter wak
   cleanups.push(() => slowDb.close())
   enqueueInboxEvent(slowDb, {
     sessionId: slowSess.id,
-    projectId: slowProj.id,
     source: 'webhook',
     wake: true,
     passive: false,
@@ -746,7 +735,6 @@ test('Round 2 regressions: export guard, steering preservation, slow adapter wak
         externalId: 'oc_ev',
         threadId: null,
         kind: 'group',
-        projectId: 'p-ev',
         sessionId: 's-ev-0',
         enabled: true,
         createdAt: now,
@@ -775,7 +763,6 @@ test('Round 2 regressions: export guard, steering preservation, slow adapter wak
       seq: i * 2 + 1,
       timestamp: now,
       sessionId: sid,
-      projectId: 'p-ev',
       runId: rid,
       type: 'run_started',
       trigger: 'channel',
@@ -786,7 +773,6 @@ test('Round 2 regressions: export guard, steering preservation, slow adapter wak
       timestamp: now,
       sessionId: sid,
       runId: rid,
-      projectId: 'p-ev',
       type: 'run_finished',
       status: 'completed',
       replyPending: true,

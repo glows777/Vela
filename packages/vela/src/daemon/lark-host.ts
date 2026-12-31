@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
@@ -9,6 +8,10 @@ import {
 import { createLarkChannelAdapter } from '../lark/runtime-adapter.ts'
 import { inboundTasks } from '../lark/runtime-inbound.ts'
 import type { LarkTransport } from '../lark/transport.ts'
+import {
+  parseGroupBindingDefaults,
+  safeChatDirSegment,
+} from '../runtime/group-scope.ts'
 import type { LocalVelaRuntime } from '../runtime-sdk-types.ts'
 import { entryEnvironment } from '../shared/environment.ts'
 import { errorMessage, type VelaLogger } from '../shared/logger.ts'
@@ -25,9 +28,7 @@ function resolveChatWorkspace(
   chat: LarkChat,
   savedDataDir?: string | null,
 ): string {
-  const safeId = chat.id.replace(/[^A-Za-z0-9._-]/g, '_') || 'chat'
-  if (safeId === '.' || safeId === '..')
-    throw Error('Invalid Lark chat directory')
+  const safeId = safeChatDirSegment(chat.id)
   const dir = join(
     savedDataDir ?? join(agentDir, 'channels', 'lark', safeId),
     'workspace',
@@ -50,8 +51,8 @@ function hasAnyLarkEnv(env: Record<string, string | undefined>): boolean {
 
 /**
  * Coordinates the daemon-hosted `LarkChannelAdapter`, syncing `config.json` `lark` chats
- * into `Runtime` `Project` + root `ChannelBinding` records and honoring live enablement
- * toggles stored in `vela.db`.
+ * directly into hub `Session` + root `ChannelBinding` records (storing group defaults on
+ * `channel_bindings.config_json`) and honoring live enablement toggles stored in `vela.db`.
  */
 export class DaemonLarkHost {
   private syncQueue: Promise<void> = Promise.resolve()
@@ -151,7 +152,7 @@ export class DaemonLarkHost {
     await this.runtime.unregisterChannel('lark').catch(() => {})
   }
 
-  private async syncProjectAndBindings(
+  private async syncGroupBindings(
     chats: readonly LarkChat[],
     timezone?: string,
   ): Promise<void> {
@@ -167,71 +168,57 @@ export class DaemonLarkHost {
 
     for (const chat of chats) {
       const existing = rootBindingsByChat.get(chat.id)
-      const existingProject = existing?.projectId
-        ? await this.runtime.projects.get(existing.projectId)
-        : null
-      let projectId = existingProject?.id ?? null
+      const existingDefaults = parseGroupBindingDefaults(existing?.config)
+      const existingHub = existing?.sessionId
+        ? await this.runtime.sessions.get(existing.sessionId)
+        : undefined
+      const activeHub =
+        existingHub && !existingHub.archived ? existingHub : undefined
+
       const cwd = resolveChatWorkspace(
         this.options.agentDir,
         chat,
-        existingProject?.dataDir,
+        existingDefaults.dataDir,
       )
+      const dataDir = dirname(cwd)
       const desiredLocation = { environment: 'local', cwd }
       const desiredTools = chat.tools ? [...chat.tools] : null
-      // Chat configuration owns the legacy keys. Preserve Desktop's worker slot and other project settings.
-      const projectConfig = { ...existingProject?.config }
-      for (const [key, value] of Object.entries({
-        topicModel: chat.topicModel,
-        topicThinkingLevel: chat.topicThinkingLevel,
-        timezone,
-      })) {
-        if (value === undefined) delete projectConfig[key]
-        else projectConfig[key] = value
-      }
-      const desiredProjectConfig = Object.keys(projectConfig).length
-        ? projectConfig
-        : null
       const desiredSemanticConfig = larkChatBindingConfig(chat)
-      const desiredConfig: Record<string, unknown> = {
-        ...desiredSemanticConfig,
-        ...(timezone ? { effectiveTimezone: timezone } : {}),
-        managed: true,
-        synced: desiredSemanticConfig,
-      }
-      const dataDir = dirname(cwd)
-      if (existingProject && projectId) {
+
+      const rawPrevSynced = existing?.config?.synced
+      const prevSynced =
+        rawPrevSynced &&
+        typeof rawPrevSynced === 'object' &&
+        !Array.isArray(rawPrevSynced)
+          ? (rawPrevSynced as Record<string, unknown>)
+          : undefined
+
+      // Reapply an owner setting when chat config changes; preserve manual session choices on unrelated reloads.
+      const desiredModel =
+        prevSynced && prevSynced.model === chat.model
+          ? (activeHub?.model ?? existingDefaults.defaultModel ?? null)
+          : (chat.model ?? null)
+      const desiredThinking =
+        prevSynced && prevSynced.thinkingLevel === chat.thinkingLevel
+          ? (activeHub?.thinkingLevel ??
+            existingDefaults.defaultThinkingLevel ??
+            null)
+          : (chat.thinkingLevel ?? null)
+      const desiredTopicModel = chat.topicModel ?? null
+      const desiredTopicThinking = chat.topicThinkingLevel ?? null
+
+      let hubSessionId = activeHub?.id ?? null
+      if (activeHub && hubSessionId) {
         const locationChanged =
-          existingProject.cwd !== cwd ||
-          existingProject.defaultLocation?.environment !==
-            desiredLocation.environment ||
-          existingProject.defaultLocation?.cwd !== desiredLocation.cwd
-        // Reapply an owner setting when the chat config changes. An unrelated reload must preserve choices made in Project Settings.
-        const synced = existing?.config?.synced as
-          | Record<string, unknown>
-          | undefined
-        const desiredModel =
-          synced && synced.model === chat.model
-            ? existingProject.defaultModel
-            : (chat.model ?? null)
-        const desiredThinking =
-          synced && synced.thinkingLevel === chat.thinkingLevel
-            ? existingProject.defaultThinkingLevel
-            : (chat.thinkingLevel ?? null)
-        const modelChanged = existingProject.defaultModel !== desiredModel
-        const thinkingChanged =
-          existingProject.defaultThinkingLevel !== desiredThinking
+          existingDefaults.cwd !== cwd ||
+          activeHub.location?.environment !== desiredLocation.environment ||
+          activeHub.location?.cwd !== desiredLocation.cwd
+        const modelChanged = activeHub.model !== desiredModel
+        const thinkingChanged = activeHub.thinkingLevel !== desiredThinking
         const topicModelChanged =
-          (existingProject.config?.topicModel ?? undefined) !==
-          (chat.topicModel ?? undefined)
+          (existingDefaults.topicModel ?? null) !== desiredTopicModel
         const topicThinkingChanged =
-          (existingProject.config?.topicThinkingLevel ?? undefined) !==
-          (chat.topicThinkingLevel ?? undefined)
-        const toolsChanged =
-          stableJson(existingProject.defaultTools ?? null) !==
-          stableJson(desiredTools)
-        const configChanged =
-          stableJson(existingProject.config ?? null) !==
-          stableJson(desiredProjectConfig)
+          (existingDefaults.topicThinkingLevel ?? null) !== desiredTopicThinking
         const reconcileFields = {
           location: locationChanged,
           model: modelChanged,
@@ -239,49 +226,31 @@ export class DaemonLarkHost {
           topicModel: topicModelChanged || modelChanged,
           topicThinkingLevel: topicThinkingChanged || thinkingChanged,
         }
-        const hasSessionDefaultChange =
-          Object.values(reconcileFields).some(Boolean)
-        if (
-          hasSessionDefaultChange ||
-          toolsChanged ||
-          configChanged ||
-          (dataDir && !existingProject.dataDir)
-        ) {
-          await this.runtime.projects.update(projectId, {
-            cwd,
-            dataDir,
-            defaultLocation: desiredLocation,
-            defaultModel: desiredModel,
-            defaultThinkingLevel: desiredThinking,
-            defaultTools: desiredTools,
-            config: desiredProjectConfig,
-          })
-          if (hasSessionDefaultChange) {
-            await this.runtime.reconcileProjectSessions?.(
-              projectId,
-              reconcileFields,
-            )
-          }
+        if (Object.values(reconcileFields).some(Boolean)) {
+          await this.runtime.reconcileGroupSessions?.(
+            hubSessionId,
+            {
+              location: desiredLocation,
+              driver: activeHub.driver,
+              model: desiredModel,
+              thinkingLevel: desiredThinking,
+              topicModel: desiredTopicModel ?? desiredModel,
+              topicThinkingLevel: desiredTopicThinking ?? desiredThinking,
+            },
+            reconcileFields,
+          )
         }
       }
 
-      if (!projectId) {
-        const created = await this.runtime.projects.create({
-          // A managed channel owns a distinct project even if the CLI has used this cwd.
-          id: randomUUID(),
+      if (!hubSessionId) {
+        const createdHub = await this.runtime.sessions.create({
+          kind: 'hub',
           name: chat.id,
-          cwd,
-          hubSessionId: true,
-          dataDir,
-          defaultLocation: desiredLocation,
-          ...(chat.model ? { defaultModel: chat.model } : {}),
-          ...(chat.thinkingLevel
-            ? { defaultThinkingLevel: chat.thinkingLevel }
-            : {}),
-          ...(desiredTools ? { defaultTools: desiredTools } : {}),
-          ...(desiredProjectConfig ? { config: desiredProjectConfig } : {}),
+          location: desiredLocation,
+          ...(desiredModel ? { model: desiredModel } : {}),
+          ...(desiredThinking ? { thinkingLevel: desiredThinking } : {}),
         })
-        projectId = created.id
+        hubSessionId = createdHub.id
       }
 
       const wasManagedDisabled = existing?.config?.disabledBySync === true
@@ -299,51 +268,93 @@ export class DaemonLarkHost {
               ? { readUntagged: existing.config.readUntagged }
               : {}),
           }) !== stableJson(desiredSemanticConfig)
+
+      const mergedConfig: Record<string, unknown> = (() => {
+        const base: Record<string, unknown> = existing?.config
+          ? (() => {
+              const {
+                disabledBySync: _disabled,
+                synced: _prevSynced,
+                ...rest
+              } = existing.config
+              const cleaned: Record<string, unknown> = { ...rest }
+              if (syncedChanged) {
+                if (prevSynced) {
+                  for (const key of Object.keys(prevSynced)) {
+                    delete cleaned[key]
+                  }
+                } else {
+                  delete cleaned.readUntagged
+                }
+              }
+              return cleaned
+            })()
+          : {}
+        if (syncedChanged || !existing) {
+          Object.assign(base, desiredSemanticConfig)
+        }
+        base.cwd = cwd
+        base.dataDir = dataDir
+        if (desiredModel) {
+          base.model = desiredModel
+          base.defaultModel = desiredModel
+        } else {
+          delete base.model
+          delete base.defaultModel
+        }
+        if (desiredThinking) {
+          base.thinkingLevel = desiredThinking
+          base.defaultThinkingLevel = desiredThinking
+        } else {
+          delete base.thinkingLevel
+          delete base.defaultThinkingLevel
+        }
+        if (desiredTopicModel) {
+          base.topicModel = desiredTopicModel
+        } else {
+          delete base.topicModel
+        }
+        if (desiredTopicThinking) {
+          base.topicThinkingLevel = desiredTopicThinking
+        } else {
+          delete base.topicThinkingLevel
+        }
+        if (desiredTools) {
+          base.tools = desiredTools
+          base.defaultTools = desiredTools
+        } else {
+          delete base.tools
+          delete base.defaultTools
+        }
+        if (timezone) {
+          base.timezone = timezone
+          base.effectiveTimezone = timezone
+        } else {
+          delete base.timezone
+          delete base.effectiveTimezone
+        }
+        base.managed = true
+        base.synced = desiredSemanticConfig
+        return base
+      })()
+
+      const configChanged =
+        stableJson(existing?.config ?? null) !== stableJson(mergedConfig)
       const needsUpdate =
         !existing ||
         existing.enabled !== nextEnabled ||
         wasManagedDisabled ||
-        existing.projectId !== projectId ||
+        existing.sessionId !== hubSessionId ||
         syncedChanged ||
-        !hasSyncedSnapshot
+        !hasSyncedSnapshot ||
+        configChanged
       if (needsUpdate) {
-        const mergedConfig: Record<string, unknown> = existing?.config
-          ? (() => {
-              const {
-                disabledBySync: _disabled,
-                synced: rawPrevSynced,
-                ...rest
-              } = existing.config
-              const cleanedRest: Record<string, unknown> = { ...rest }
-              if (syncedChanged) {
-                const prevSynced =
-                  rawPrevSynced &&
-                  typeof rawPrevSynced === 'object' &&
-                  !Array.isArray(rawPrevSynced)
-                    ? (rawPrevSynced as Record<string, unknown>)
-                    : undefined
-                if (prevSynced) {
-                  for (const key of Object.keys(prevSynced)) {
-                    delete cleanedRest[key]
-                  }
-                } else {
-                  delete cleanedRest.readUntagged
-                }
-              }
-              return {
-                ...cleanedRest,
-                ...(syncedChanged ? desiredSemanticConfig : {}),
-                managed: true,
-                synced: desiredSemanticConfig,
-              }
-            })()
-          : desiredConfig
         await this.runtime.bindings.upsert({
           channel: 'lark',
           externalId: chat.id,
           threadId: null,
           kind: 'group',
-          projectId,
+          sessionId: hubSessionId,
           enabled: nextEnabled,
           config: mergedConfig,
         })
@@ -362,7 +373,7 @@ export class DaemonLarkHost {
           externalId: binding.externalId,
           threadId: null,
           kind: 'group',
-          projectId: binding.projectId,
+          sessionId: binding.sessionId,
           enabled: false,
           config: { ...(binding.config ?? {}), disabledBySync: true },
         })
@@ -386,7 +397,7 @@ export class DaemonLarkHost {
       this.configured = false
       this.lastConfigError = undefined
       this.lastStartError = undefined
-      await this.syncProjectAndBindings([]).catch((error) => {
+      await this.syncGroupBindings([]).catch((error) => {
         logger.warn(
           `[daemon] Failed clearing Lark bindings after config removal: ${errorMessage(error)}`,
         )
@@ -447,13 +458,11 @@ export class DaemonLarkHost {
     }
 
     try {
-      await this.syncProjectAndBindings(chats, validatedTimezone)
+      await this.syncGroupBindings(chats, validatedTimezone)
     } catch (error) {
       this.lastConfigError = errorMessage(error)
       this.lastStartError = undefined
-      logger.warn(
-        `[daemon] Lark project/binding sync failed: ${this.lastConfigError}`,
-      )
+      logger.warn(`[daemon] Lark binding sync failed: ${this.lastConfigError}`)
       await this.unregisterIfRegistered()
       return
     }

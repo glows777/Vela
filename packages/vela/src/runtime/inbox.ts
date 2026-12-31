@@ -7,7 +7,6 @@ type InboxStatus = 'pending' | 'processing' | 'done' | 'dropped'
 export interface InboxEventRecord {
   id: string
   sessionId: string | null
-  projectId: string | null
   source: string
   dedupeKey: string | null
   wake: boolean
@@ -22,7 +21,6 @@ export interface InboxEventRecord {
 export interface EnqueueInboxInput {
   id?: string
   sessionId: string
-  projectId?: string | null
   source: string
   dedupeKey?: string | null
   wake?: boolean
@@ -33,7 +31,6 @@ export interface EnqueueInboxInput {
 type InboxRow = {
   id: string
   session_id: string | null
-  project_id: string | null
   source: string
   dedupe_key: string | null
   wake: number
@@ -49,7 +46,6 @@ function rowToInbox(row: InboxRow): InboxEventRecord {
   return {
     id: row.id,
     sessionId: row.session_id,
-    projectId: row.project_id,
     source: row.source,
     dedupeKey: row.dedupe_key,
     wake: row.wake === 1,
@@ -88,12 +84,11 @@ export function enqueueInboxEvent(
   return db.transaction(() => {
     const res = db.run(
       `INSERT OR IGNORE INTO inbox_events (
-         id, session_id, project_id, source, dedupe_key, wake, passive,
+         id, session_id, source, dedupe_key, wake, passive,
          status, payload_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       id,
       input.sessionId,
-      input.projectId ?? null,
       input.source,
       dedupeKey,
       wake,

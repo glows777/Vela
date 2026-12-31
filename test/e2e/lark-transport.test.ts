@@ -212,15 +212,12 @@ async function start(
   const rootBinding = (await runtime.bindings.list({ channel: 'lark' })).find(
     (b) => b.externalId === 'oc_group' && !b.threadId,
   )
-  const project = rootBinding?.projectId
-    ? await runtime.projects.get(rootBinding.projectId)
-    : undefined
   return {
     agentDir,
     runtime,
     host,
     model,
-    groupSessionId: project!.hubSessionId!,
+    groupSessionId: rootBinding!.sessionId!,
   }
 }
 
@@ -635,10 +632,11 @@ test.each(['create', 'reply'] as const)(
       [fauxToolCall('read', { path: 'fixture.txt' }), fauxText('Finished')],
       [confirm],
     )
-    const project = (await runtime.projects.list()).find(
-      (p) => p.hubSessionId === groupSessionId,
-    )!
-    await writeFile(join(project.cwd!, 'fixture.txt'), 'fixture contents')
+    const groupSession = (await runtime.sessions.get(groupSessionId))!
+    await writeFile(
+      join(groupSession.location!.cwd, 'fixture.txt'),
+      'fixture contents',
+    )
     if (method === 'create')
       await runtime.prompt(groupSessionId, { text: 'Read the fixture' })
     else await receive({})

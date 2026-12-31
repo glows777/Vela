@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
@@ -9,9 +10,12 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { openDatabase } from '../../../../packages/vela/src/db/index.ts'
 import { INITIAL_SCHEMA_SQL } from '../../../../packages/vela/src/db/schema.ts'
 import { createImageThumbnailCache } from '../../src/main/herdr/image-cache.ts'
 import { isMissingTranscriptError } from '../../src/main/herdr/parsers/normalize.ts'
+import { discoverLocalPastSessions } from '../../src/main/herdr/past-sessions.ts'
+import { REMOTE_PAST_SESSIONS_PYTHON_SCRIPT } from '../../src/main/herdr/past-sessions-remote-script.ts'
 import { HerdrTranscriptService } from '../../src/main/herdr/transcript-service.ts'
 import {
   createDirectHerdrVelaAdapters,
@@ -940,5 +944,124 @@ describe('vela-remote decoupling & direct read-only vela.db query (0 vela daemon
       maxTokens: null,
       percent: null,
     })
+  })
+
+  test('direct read, local past discovery, and remote Python script work seamlessly on Schema v5 vela.db without project_id', async () => {
+    const root = makeTempDir('vela-db-v5-compat-')
+    const fakeHome = join(root, 'home')
+    const velaDir = join(fakeHome, '.vela')
+    mkdirSync(velaDir, { recursive: true })
+    const wsPath = '/workspaces/schema-v5-compat'
+    const nowMs = Date.UTC(2026, 11, 31, 12, 0, 0)
+    const nowIso = new Date(nowMs - 5_000).toISOString()
+    const locJson = JSON.stringify({ environment: 'local', cwd: wsPath })
+
+    // Create a genuine Schema v5 vela.db (sessions table has NO project_id column)
+    const dbPath = join(velaDir, 'vela.db')
+    const v5Db = openDatabase({ path: dbPath })
+    try {
+      expect(v5Db.schemaVersion).toBe(5)
+      const cols = v5Db
+        .all<{ name: string }>('PRAGMA table_info(sessions)')
+        .map((c) => c.name)
+      expect(cols).not.toContain('project_id')
+
+      const insertSess = (
+        id: string,
+        kind: 'chat' | 'hub' | 'topic' | 'work',
+        name: string | null,
+        parentSessionId: string | null,
+        leafMessageId: string | null,
+      ) => {
+        v5Db.run(
+          `INSERT INTO sessions (
+             id, kind, driver, name, archived, location_json, leaf_message_id,
+             parent_session_id, state, followup_streak, created_at, updated_at
+           ) VALUES (?, ?, 'vela', ?, 0, ?, ?, ?, 'idle', 0, ?, ?)`,
+          id,
+          kind,
+          name,
+          locJson,
+          leafMessageId,
+          parentSessionId,
+          nowIso,
+          nowIso,
+        )
+      }
+
+      insertSess('sess-v5-standalone', 'chat', 'Standalone v5 Chat', null, 'm1')
+      insertSess('sess-v5-hub', 'hub', 'Lark Group Hub', null, null)
+      insertSess('sess-v5-topic', 'topic', 'Lark Topic', 'sess-v5-hub', null)
+      insertSess(
+        'sess-v5-child-work',
+        'work',
+        'Lark Group Work Child',
+        'sess-v5-hub',
+        null,
+      )
+      insertSess('sess-v5-bound', 'chat', 'Direct Bound Chat', null, null)
+
+      v5Db.run(
+        `INSERT INTO vela_messages (
+           session_id, id, parent_id, seq, kind, role, content_json, created_at
+         ) VALUES ('sess-v5-standalone', 'm1', NULL, 1, 'message', 'user', ?, ?)`,
+        JSON.stringify({ role: 'user', content: 'Hello from Schema v5' }),
+        nowIso,
+      )
+      v5Db.run(
+        `INSERT INTO channel_bindings (
+           id, channel, external_id, kind, session_id, enabled, created_at, updated_at
+         ) VALUES ('cb-v5-direct', 'lark', 'oc_dm', 'direct', 'sess-v5-bound', 1, ?, ?)`,
+        nowIso,
+        nowIso,
+      )
+      v5Db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    } finally {
+      v5Db.close()
+    }
+
+    // 1. Direct Herdr candidate discovery (vela-direct-read.ts)
+    const candidates = await listLocalVelaCandidatesDirect(velaDir, wsPath, 10)
+    expect(candidates.map((c) => c.sessionId)).toEqual(['sess-v5-standalone'])
+    expect(candidates[0]?.title).toBe('Standalone v5 Chat')
+
+    // 2. Local Past Sessions discovery (past-sessions.ts)
+    const localPast = discoverLocalPastSessions({
+      workspaces: [{ cwd: wsPath, machine: null }],
+      homeDir: fakeHome,
+      velaAgentDir: velaDir,
+      nowMs,
+    })
+    expect(localPast.hadErrors).toBe(false)
+    expect(localPast.sessions.map((s) => s.sessionId)).toEqual([
+      'sess-v5-standalone',
+    ])
+
+    // 3. Remote SSH Python script (past-sessions-remote-script.ts)
+    if (process.platform !== 'win32') {
+      const py = spawnSync(
+        'python3',
+        ['-c', REMOTE_PAST_SESSIONS_PYTHON_SCRIPT],
+        {
+          input: JSON.stringify({
+            workspaces: [wsPath],
+            cutoffMs: nowMs - 60_000,
+            limitPerWorkspace: 10,
+          }),
+          encoding: 'utf8',
+          env: { ...process.env, HOME: fakeHome },
+        },
+      )
+      expect(py.status).toBe(0)
+      expect(py.stderr).toBe('')
+      const parsed = JSON.parse(py.stdout) as {
+        sessions: Array<{ engine: string; sessionId: string; title: string }>
+      }
+      expect(
+        parsed.sessions
+          .filter((s) => s.engine === 'vela')
+          .map((s) => [s.sessionId, s.title]),
+      ).toEqual([['sess-v5-standalone', 'Standalone v5 Chat']])
+    }
   })
 })

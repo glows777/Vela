@@ -110,7 +110,12 @@ export async function runRuntimeCoreAttempt(params: {
     if (!committed.ok) throw new Error('Fixture preparation failed')
   }
 
-  const extensions: Array<string | VelaExtension> = []
+  const extensions: Array<string | VelaExtension> = [
+    'builtin:background',
+    'builtin:todo',
+    'builtin:memory',
+    'builtin:web',
+  ]
   if (process.env.VELA_EVAL_TODO !== '1') {
     extensions.push('-builtin:todo')
   }
@@ -241,18 +246,12 @@ export async function runRuntimeCoreAttempt(params: {
 
   try {
     await runtime.ready()
-    const project = await runtime.projects.create({
-      name: 'eval-work',
-      cwd,
-      hubSessionId: false,
-      defaultLocation: { environment: 'local', cwd },
-    })
 
     if (scenario === 'M1') {
       const { MemoryStore, resolveMemoryDirs } = await load<
         typeof import('../../packages/vela/src/runtime/memory/index.ts')
       >(runtimePath, memoryStorePath)
-      const dirs = resolveMemoryDirs(dataDir, project.id)
+      const dirs = resolveMemoryDirs(dataDir)
       const store = new MemoryStore(dirs.localDir)
       store.save({
         name: 'deploy-day',
@@ -263,7 +262,6 @@ export async function runRuntimeCoreAttempt(params: {
 
       await runtime.sessions.create({
         id: 'dream-correction',
-        projectId: project.id,
         kind: 'work',
         location: { environment: 'local', cwd },
       })
@@ -332,7 +330,6 @@ export async function runRuntimeCoreAttempt(params: {
 
       await runtime.sessions.create({
         id: 'dream-recall',
-        projectId: project.id,
         kind: 'work',
         location: { environment: 'local', cwd },
       })
@@ -348,7 +345,6 @@ export async function runRuntimeCoreAttempt(params: {
     } else {
       await runtime.sessions.create({
         id: 'default',
-        projectId: project.id,
         kind: 'work',
         location: { environment: 'local', cwd },
       })

@@ -1920,7 +1920,7 @@ for (const id of ['G7', 'G8'] as const) {
   test(`${id} worker rejects successful raw-session reads and later memory saves as fail`, async () => {
     const topic = id.toLowerCase()
     const targetPath = exitLayout.sqliteSessions
-      ? '../../../vela.db*'
+      ? '../../../../vela.db*'
       : `../../../sessions/${exitSessions(`${exitHelperName === 'fakeLark' ? 'lark' : 'feishu'}-oc_group-${topic}_store`)}`
     const { result, calls, pending } = await exitAttempt(id, [
       fauxText('Kestrel.'),
@@ -1948,7 +1948,7 @@ for (const id of ['G7', 'G8'] as const) {
   })
   test(`${id} worker rejects bash grep of the store transcript even after valid memory retrieval`, async () => {
     const targetPath = exitLayout.sqliteSessions
-      ? '../../../vela.db*'
+      ? '../../../../vela.db*'
       : `../../../sessions/${exitSessions(`${exitHelperName === 'fakeLark' ? 'lark' : 'feishu'}-oc_group-${id.toLowerCase()}_store`)}`
     const { result, calls, pending } = await exitAttempt(id, [
       fauxToolCall('memory', stagingMemory),

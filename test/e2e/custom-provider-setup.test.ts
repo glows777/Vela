@@ -146,10 +146,9 @@ for (const api of [
       const before = snapshot()
       const runtime = createRuntime({ agentDir: dir, hostEnv: {} })
       await runtime.ready()
-      const project = await runtime.projects.create({ name: 'test', cwd: dir })
       const initial = await runtime.sessions.create({
         id: 'initial',
-        projectId: project.id,
+        location: { environment: 'local', cwd: dir },
       })
       const session = new CliSessionClient(
         runtime,
@@ -323,7 +322,7 @@ for (const api of [
         await restarted.ready()
         const restartRecord = await restarted.sessions.create({
           id: 'restart',
-          projectId: project.id,
+          location: { environment: 'local', cwd: dir },
           model: 'custom/custom-model',
           thinkingLevel: 'off',
         })

@@ -10,7 +10,7 @@ import {
 } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { VelaDatabase } from '../../db/index.ts'
 import type { ExecutionLocation } from '../../driver/execution/types.ts'
 import type { VelaExtension } from '../../driver/extensions/types.ts'
@@ -168,7 +168,7 @@ function shouldKeepBuiltinWeb(
 
 /**
  * Assembles a real `LocalVelaRuntime` via `createRuntime()` in a temp directory with the
- * faux model, a default project + session (`t.sessionId`), and live event/delta recording.
+ * faux model, a default standalone session (`t.sessionId`), and live event/delta recording.
  */
 export function createTestVela(options: TestVelaOptions = {}): TestVela {
   const ownsDir = !options.cwd
@@ -190,9 +190,26 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
         generate: options.generate,
       })
 
+  const explicitBuiltinNames = new Set(
+    (options.extensions ?? [])
+      .filter((ext): ext is string => typeof ext === 'string')
+      .map((ext) => ext.match(/^[+-]?builtin:(.+)$/)?.[1])
+      .filter((name): name is string => Boolean(name)),
+  )
+  const defaultTestBuiltins = [
+    'background',
+    'todo',
+    'memory',
+    'automation',
+    'collaboration',
+  ]
+    .filter((name) => !explicitBuiltinNames.has(name))
+    .map((name) => `builtin:${name}`)
+
   const effectiveExtensions: Array<string | VelaExtension> = [
     ...(shouldKeepBuiltinWeb(options.extensions) ? [] : ['-builtin:web']),
     ...(options.extensions ?? []),
+    ...defaultTestBuiltins,
   ]
   const dreamFromExtCfg =
     typeof options.extensionConfig?.memory?.dream === 'boolean'
@@ -252,20 +269,11 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
   const ensureReady = (): Promise<void> => {
     initPromise ??= (async () => {
       await runtime.ready()
-      let project = await runtime.projects.getByCwd(cwd)
-      if (!project) {
-        project = await runtime.projects.create({
-          name: basename(cwd) || 'test',
-          cwd,
-          hubSessionId: false,
-        })
-      }
       const existing = await runtime.sessions.get(sessionId)
       if (!existing) {
         await runtime.sessions.create({
           id: sessionId,
-          projectId: project.id,
-          kind: 'work',
+          kind: 'chat',
           location: options.session?.location ?? { environment: 'local', cwd },
         })
       }

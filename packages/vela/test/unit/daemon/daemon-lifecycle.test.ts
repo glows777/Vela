@@ -183,7 +183,7 @@ for (const fallback of ['private', 'public']) {
         autoStart,
       })
       cleanupTasks.push(() => client.dispose())
-      expect(Array.isArray(await client.projects.list())).toBe(true)
+      expect(Array.isArray(await client.sessions.list())).toBe(true)
     }
     expect(await startDaemon({ agentDir: longDir, hostEnv: {} })).toEqual(
       legacyDaemon.hello,
@@ -263,7 +263,7 @@ test('startDaemonServer honors ambient VELA_DAEMON_SOCKET like connectRuntime', 
     expect(handle.socketPath).toBe(customSock)
     const client = await connectRuntime({ autoStart: false })
     cleanupTasks.push(() => client.dispose())
-    expect(Array.isArray(await client.projects.list())).toBe(true)
+    expect(Array.isArray(await client.sessions.list())).toBe(true)
   } finally {
     if (prevDir === undefined) delete process.env.VELA_DIR
     else process.env.VELA_DIR = prevDir

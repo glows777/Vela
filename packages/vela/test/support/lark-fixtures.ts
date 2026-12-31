@@ -425,21 +425,19 @@ export async function createLarkGroupHarness(options: {
     ...options.runtimeOptions,
   })
   options.tracker.add(() => runtime.dispose())
-  const project = await runtime.projects.create({
+  const hub = await runtime.sessions.create({
+    kind: 'hub',
     name: chatId,
-    cwd: dir,
-    hubSessionId: true,
-    ...(options.defaultLocation
-      ? { defaultLocation: { environment: 'local' as const, cwd: dir } }
-      : {}),
+    location: { environment: 'local', cwd: dir },
   })
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: chatId,
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   const adapter = createLarkChannelAdapter({
     appId: 'ou_bot',
@@ -454,8 +452,8 @@ export async function createLarkGroupHarness(options: {
     dir,
     fake,
     runtime,
-    project,
-    sessionId: project.hubSessionId!,
+    hub,
+    sessionId: hub.id,
     adapter,
   }
 }

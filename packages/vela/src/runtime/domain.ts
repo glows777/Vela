@@ -6,20 +6,7 @@ import {
   ChannelBindingStore,
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
-import { clearPendingBash } from './pending-bash.ts'
-import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
-import {
-  assertDriverLocation,
-  assertProjectDriverLocations,
-  type ProjectDefaultFields,
-  reconcileProjectDefaultsInDb,
-} from './project-reconcile.ts'
-import { sessionDefaults, threadDriver } from './session-defaults.ts'
-
-export { ChannelBindingStore, type UpsertChannelBindingInput }
-
 import type {
-  ProjectRecord,
   SessionKind,
   SessionRecord,
   SessionState,
@@ -31,51 +18,23 @@ import {
   isOwnerLive,
 } from './driver.ts'
 import {
-  cleanupProjectTimerTargetsInTx,
+  assertDriverLocation,
+  type GroupDefaultFields,
+  reconcileGroupSessionsInDb,
+  resolveGroupChildDefaults,
+  resolveSessionGroupScope,
+} from './group-scope.ts'
+import { clearPendingBash } from './pending-bash.ts'
+import {
   cleanupSessionMetadataInTx,
   unlinkOrphanedBlobPaths,
 } from './session-cleanup.ts'
 
-export type {
-  ProjectRecord,
-  SessionKind,
-  SessionRecord,
-  SessionState,
-  SessionStatusInfo,
-}
-
-export interface CreateProjectInput {
-  id?: string
-  name: string
-  cwd?: string | null
-  dataDir?: string | null
-  /** Explicit projects get a coordinator by default. Pass a session id to link it, or null/false to opt out. */
-  hubSessionId?: string | null | boolean
-  defaultDriver?: string
-  defaultLocation?: ExecutionLocation | null
-  defaultModel?: string | null
-  defaultThinkingLevel?: string | null
-  defaultTools?: string[] | null
-  config?: Record<string, unknown> | null
-}
-
-export interface UpdateProjectInput {
-  name?: string
-  cwd?: string | null
-  dataDir?: string | null
-  hubSessionId?: string | null
-  defaultDriver?: string
-  defaultLocation?: ExecutionLocation | null
-  defaultModel?: string | null
-  defaultThinkingLevel?: string | null
-  defaultTools?: string[] | null
-  config?: Record<string, unknown> | null
-  archived?: boolean
-}
+export type { SessionKind, SessionRecord, SessionState, SessionStatusInfo }
+export { ChannelBindingStore, type UpsertChannelBindingInput }
 
 export interface CreateSessionInput {
   id?: string
-  projectId?: string | null
   kind?: SessionKind
   driver?: string
   externalSessionId?: string | null
@@ -86,23 +45,6 @@ export interface CreateSessionInput {
   parentSessionId?: string | null
 }
 
-interface ProjectRow {
-  id: string
-  name: string
-  cwd: string | null
-  data_dir: string | null
-  hub_session_id: string | null
-  default_driver: string
-  default_location_json: string | null
-  default_model: string | null
-  default_thinking_level: string | null
-  default_tools_json: string | null
-  config_json: string | null
-  archived: number
-  created_at: string
-  updated_at: string
-}
-
 // A null leaf also represents the root of an existing tree during Edit & resend.
 const sessionSelect = `SELECT sessions.*,
   EXISTS(SELECT 1 FROM vela_messages m WHERE m.session_id=sessions.id) AS has_stored_entries
@@ -111,7 +53,6 @@ const sessionSelect = `SELECT sessions.*,
 interface SessionRow {
   has_stored_entries: number
   id: string
-  project_id: string | null
   kind: string
   driver: string
   external_session_id: string | null
@@ -135,29 +76,9 @@ function parseJson<T>(raw: string | null): T | null {
   return JSON.parse(raw) as T
 }
 
-function rowToProject(row: ProjectRow): ProjectRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    cwd: row.cwd,
-    dataDir: row.data_dir,
-    hubSessionId: row.hub_session_id,
-    defaultDriver: row.default_driver,
-    defaultLocation: parseJson<ExecutionLocation>(row.default_location_json),
-    defaultModel: row.default_model,
-    defaultThinkingLevel: row.default_thinking_level,
-    defaultTools: parseJson<string[]>(row.default_tools_json),
-    config: parseJson<Record<string, unknown>>(row.config_json),
-    archived: row.archived === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
-
 function rowToSession(row: SessionRow): SessionRecord {
   return {
     id: row.id,
-    projectId: row.project_id,
     kind: row.kind as SessionKind,
     driver: row.driver,
     externalSessionId: row.external_session_id,
@@ -178,282 +99,6 @@ function rowToSession(row: SessionRow): SessionRecord {
   }
 }
 
-/** Manages `projects` rows without touching user directories on disk. */
-export class ProjectStore {
-  constructor(
-    private readonly db: VelaDatabase,
-    private readonly onScheduleChanged?: () => void,
-    private readonly resolveDriver = (selected = 'vela') => selected,
-    private readonly getDriver?: (name: string) => AgentDriver | undefined,
-  ) {}
-
-  create(input: CreateProjectInput): ProjectRecord {
-    const id = input.id ?? randomUUID()
-    assertSafePathSegment(id, 'projectId')
-    const now = new Date().toISOString()
-    return this.db.transaction(() => {
-      const implicit = input.config?.cliImplicit === true
-      if (
-        !implicit &&
-        !input.id &&
-        input.cwd &&
-        typeof input.hubSessionId !== 'string'
-      ) {
-        const candidate = this.db.get<{ id: string; config_json: string }>(
-          `SELECT id, config_json FROM projects p
-           WHERE cwd = ? AND archived = 0 AND json_type(config_json, '$.cliImplicit') = 'true'
-             AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE project_id = p.id)
-           ORDER BY updated_at DESC LIMIT 1`,
-          input.cwd,
-        )
-        if (candidate) {
-          const { cliImplicit: _, ...config } = {
-            ...parseJson<Record<string, unknown>>(candidate.config_json),
-            ...input.config,
-          }
-          const promoted = this.update(candidate.id, {
-            name: input.name || undefined,
-            dataDir: input.dataDir,
-            defaultDriver: input.defaultDriver,
-            defaultLocation: input.defaultLocation,
-            defaultModel: input.defaultModel,
-            defaultThinkingLevel: input.defaultThinkingLevel,
-            defaultTools: input.defaultTools,
-            config:
-              input.config === null ||
-              (!Object.keys(config).length && !input.config)
-                ? null
-                : config,
-            hubSessionId:
-              input.hubSessionId === false || input.hubSessionId === null
-                ? null
-                : undefined,
-          })
-          return this.ensureHub(promoted.id)!
-        }
-      }
-
-      const resolvedDriver = this.resolveDriver(input.defaultDriver)
-      const worker = threadDriver(input.config)
-      if (worker) this.resolveDriver(worker)
-      assertProjectDriverLocations(
-        this.db,
-        input.defaultLocation,
-        this.getDriver?.(resolvedDriver),
-      )
-      this.db.run(
-        `INSERT INTO projects (
-           id, name, cwd, data_dir, hub_session_id, default_driver,
-           default_location_json, default_model, default_thinking_level,
-           default_tools_json, config_json, archived, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        id,
-        input.name,
-        input.cwd ?? null,
-        input.dataDir ?? null,
-        !implicit && typeof input.hubSessionId === 'string'
-          ? input.hubSessionId
-          : null,
-        resolvedDriver,
-        input.defaultLocation ? JSON.stringify(input.defaultLocation) : null,
-        input.defaultModel ?? null,
-        input.defaultThinkingLevel ?? null,
-        input.defaultTools ? JSON.stringify(input.defaultTools) : null,
-        input.config ? JSON.stringify(input.config) : null,
-        now,
-        now,
-      )
-
-      if (
-        !implicit &&
-        (input.hubSessionId === false || input.hubSessionId === null)
-      ) {
-        setHubOptOutInTx(this.db, id, true, now)
-      }
-      return implicit || typeof input.hubSessionId === 'string'
-        ? this.get(id)!
-        : this.ensureHub(id)!
-    })
-  }
-
-  ensureHub(id: string): ProjectRecord | undefined {
-    return this.db.transaction(() => {
-      const project = this.get(id)
-      if (!project) return undefined
-      return ensureProjectHubInTx(this.db, project, (hubId) => {
-        new SessionStoreControl(
-          this.db,
-          undefined,
-          this.resolveDriver,
-          this.getDriver,
-        ).create({
-          id: hubId,
-          projectId: id,
-          kind: 'hub',
-        })
-      })
-    })
-  }
-
-  get(id: string): ProjectRecord | undefined {
-    const row = this.db.get<Record<string, unknown>>(
-      'SELECT * FROM projects WHERE id = ?',
-      id,
-    ) as ProjectRow | undefined
-    return row ? rowToProject(row) : undefined
-  }
-
-  getByCwd(cwd: string): ProjectRecord | undefined {
-    const row = this.db.get<Record<string, unknown>>(
-      'SELECT * FROM projects WHERE cwd = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 1',
-      cwd,
-    ) as ProjectRow | undefined
-    return row ? rowToProject(row) : undefined
-  }
-
-  list(options: { includeArchived?: boolean } = {}): ProjectRecord[] {
-    const rows = this.db.all<Record<string, unknown>>(
-      `SELECT * FROM projects
-       ${options.includeArchived ? '' : 'WHERE archived = 0'}
-       ORDER BY updated_at DESC`,
-    ) as unknown as ProjectRow[]
-    return rows.map(rowToProject)
-  }
-
-  update(id: string, patch: UpdateProjectInput): ProjectRecord {
-    return this.db.transaction(() => {
-      const existing = this.get(id)
-      if (!existing) throw new Error(`Project ${id} not found`)
-      const now = new Date().toISOString()
-      const nextDriver =
-        patch.defaultDriver == null
-          ? existing.defaultDriver
-          : this.resolveDriver(patch.defaultDriver)
-      const nextConfig =
-        patch.config !== undefined ? patch.config : existing.config
-      const worker = threadDriver(nextConfig)
-      if (worker && worker !== threadDriver(existing.config))
-        this.resolveDriver(worker)
-      const nextConfigJson = nextConfig ? JSON.stringify(nextConfig) : null
-      this.db.run(
-        `UPDATE projects
-         SET name = ?, cwd = ?, data_dir = ?, hub_session_id = ?, default_driver = ?,
-             default_location_json = ?, default_model = ?, default_thinking_level = ?,
-             default_tools_json = ?, config_json = ?, archived = ?, updated_at = ?
-         WHERE id = ?`,
-        patch.name ?? existing.name,
-        patch.cwd !== undefined ? patch.cwd : existing.cwd,
-        patch.dataDir !== undefined ? patch.dataDir : existing.dataDir,
-        patch.hubSessionId !== undefined
-          ? patch.hubSessionId
-          : existing.hubSessionId,
-        nextDriver,
-        patch.defaultLocation !== undefined
-          ? patch.defaultLocation
-            ? JSON.stringify(patch.defaultLocation)
-            : null
-          : existing.defaultLocation
-            ? JSON.stringify(existing.defaultLocation)
-            : null,
-        patch.defaultModel !== undefined
-          ? patch.defaultModel
-          : existing.defaultModel,
-        patch.defaultThinkingLevel !== undefined
-          ? patch.defaultThinkingLevel
-          : existing.defaultThinkingLevel,
-        patch.defaultTools !== undefined
-          ? patch.defaultTools
-            ? JSON.stringify(patch.defaultTools)
-            : null
-          : existing.defaultTools
-            ? JSON.stringify(existing.defaultTools)
-            : null,
-        nextConfigJson,
-        (patch.archived ?? existing.archived) ? 1 : 0,
-        now,
-        id,
-      )
-      if (
-        patch.hubSessionId === null &&
-        (patch.config === undefined ? existing.config : patch.config)
-          ?.cliImplicit !== true
-      ) {
-        setHubOptOutInTx(this.db, id, true, now)
-      } else if (patch.hubSessionId !== undefined) {
-        setHubOptOutInTx(this.db, id, false)
-      }
-      return this.get(id)!
-    })
-  }
-
-  private assertDeletableSessions(sessionIds: readonly string[]): void {
-    for (const sid of sessionIds) {
-      const activeRuns = this.db.all<{
-        id: string
-        owner_token: string | null
-      }>(
-        `SELECT id, owner_token FROM runs WHERE session_id = ? AND status IN ('queued', 'running')`,
-        sid,
-      )
-      if (
-        activeRuns.some((r) => isOwnerLive(r.owner_token)) ||
-        hasLiveSessionJobs(this.db, sid)
-      ) {
-        throw new Error(
-          `Cannot delete session ${sid} while a run or background job is actively executing; stop it first`,
-        )
-      }
-    }
-  }
-
-  private cleanupSessionRowsInTx(sessionId: string): {
-    blobPaths: string[]
-    hadTimers: boolean
-  } {
-    return cleanupSessionMetadataInTx(this.db, sessionId)
-  }
-
-  /**
-   * Unlinks project metadata from `vela.db` (`channel_bindings`, `timers`, `subscriptions`
-   * cascade; `sessions.project_id` becomes `NULL` unless deleted separately).
-   * Never deletes user project folders on disk.
-   */
-  remove(id: string, options: { deleteSessions?: boolean } = {}): boolean {
-    const { removed, blobPaths, hadTimers } = this.db.transaction(() => {
-      const exists = this.get(id)
-      if (!exists) {
-        return { removed: false, blobPaths: [] as string[], hadTimers: false }
-      }
-      const sessionIds = this.db
-        .all<{ id: string }>('SELECT id FROM sessions WHERE project_id = ?', id)
-        .map((row) => row.id)
-      this.assertDeletableSessions(sessionIds)
-      let hadTimers = cleanupProjectTimerTargetsInTx(this.db, id)
-      const collectedPaths: string[] = []
-      if (options.deleteSessions) {
-        for (const sid of sessionIds) {
-          const cleaned = this.cleanupSessionRowsInTx(sid)
-          collectedPaths.push(...cleaned.blobPaths)
-          if (cleaned.hadTimers) hadTimers = true
-        }
-        this.db.run('DELETE FROM sessions WHERE project_id = ?', id)
-      }
-      setHubOptOutInTx(this.db, id, false)
-      const res = this.db.run('DELETE FROM projects WHERE id = ?', id)
-      return {
-        removed: res.changes > 0,
-        blobPaths: collectedPaths,
-        hadTimers,
-      }
-    })
-    unlinkOrphanedBlobPaths(this.db, blobPaths)
-    if (removed && hadTimers) {
-      this.onScheduleChanged?.()
-    }
-    return removed
-  }
-}
-
 /** Control-plane CRUD & status queries for `sessions`. */
 export class SessionStoreControl {
   constructor(
@@ -464,21 +109,33 @@ export class SessionStoreControl {
   ) {}
 
   defaults(input: CreateSessionInput) {
-    if (!input.projectId)
-      return {
-        driver: this.resolveDriver(input.driver),
-        model: input.model ?? null,
-        thinkingLevel: input.thinkingLevel ?? null,
-        location: input.location ?? null,
+    if (
+      input.parentSessionId &&
+      (input.kind === 'topic' || input.kind === 'work')
+    ) {
+      const parentScope = resolveSessionGroupScope(
+        this.db,
+        input.parentSessionId,
+      )
+      if (parentScope.isHub && parentScope.hubSessionId) {
+        const resolved = resolveGroupChildDefaults(this.db, {
+          hubSessionId: parentScope.hubSessionId,
+          rootBinding: parentScope.rootBinding,
+          driver: input.driver,
+          model: input.model,
+          thinkingLevel: input.thinkingLevel,
+          location: input.location,
+        })
+        this.resolveDriver(resolved.driver)
+        return resolved
       }
-    const row = this.db.get<Record<string, unknown>>(
-      'SELECT * FROM projects WHERE id = ?',
-      input.projectId,
-    ) as ProjectRow | undefined
-    if (!row) throw Error(`Project ${input.projectId} not found`)
-    const defaults = sessionDefaults(input, rowToProject(row))
-    this.resolveDriver(defaults.driver)
-    return defaults
+    }
+    return {
+      driver: this.resolveDriver(input.driver),
+      model: input.model ?? null,
+      thinkingLevel: input.thinkingLevel ?? null,
+      location: input.location ?? null,
+    }
   }
 
   create(input: CreateSessionInput = {}): SessionRecord {
@@ -491,21 +148,15 @@ export class SessionStoreControl {
       thinkingLevel: inheritedThinking,
       location: inheritedLocation,
     } = this.defaults(input)
-    assertDriverLocation(
-      this.db,
-      this.getDriver?.(driver),
-      input.projectId,
-      inheritedLocation,
-    )
+    assertDriverLocation(this.getDriver?.(driver), inheritedLocation)
     return this.db.transaction(() => {
       this.db.run(
         `INSERT INTO sessions (
-         id, project_id, kind, driver, external_session_id, name, archived,
+         id, kind, driver, external_session_id, name, archived,
          model, thinking_level, location_json, parent_session_id, state,
          created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?)`,
         id,
-        input.projectId ?? null,
         input.kind ?? 'chat',
         driver,
         input.externalSessionId ?? null,
@@ -530,18 +181,23 @@ export class SessionStoreControl {
   }
 
   list(
-    options: { projectId?: string | null; includeArchived?: boolean } = {},
+    options: {
+      includeArchived?: boolean
+      parentSessionId?: string | null
+    } = {},
   ): SessionRecord[] {
     const where: string[] = []
-    const params: Array<string | number> = []
-    if (options.projectId === null) {
-      where.push('project_id IS NULL')
-    } else if (options.projectId !== undefined) {
-      where.push('project_id = ?')
-      params.push(options.projectId)
-    }
+    const params: string[] = []
     if (!options.includeArchived) {
       where.push('archived = 0')
+    }
+    if (options.parentSessionId !== undefined) {
+      if (options.parentSessionId === null) {
+        where.push('parent_session_id IS NULL')
+      } else {
+        where.push('parent_session_id = ?')
+        params.push(options.parentSessionId)
+      }
     }
     const sql = `${sessionSelect} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC`
     const rows = this.db.all<Record<string, unknown>>(
@@ -572,13 +228,9 @@ export class SessionStoreControl {
     return this.db.transaction(() => {
       const session = this.get(id)
       if (!session) throw new Error(`Session ${id} not found`)
-      if (
-        archived &&
-        (session.kind === 'hub' ||
-          this.db.get('SELECT 1 FROM projects WHERE hub_session_id = ?', id))
-      ) {
+      if (archived && session.kind === 'hub') {
         throw new Error(
-          'Archive the whole project with projects.update(id, { archived: true })',
+          'Hub sessions cannot be archived directly; disable or remove the group channel binding instead',
         )
       }
       if (session.archived === archived) return session
@@ -605,11 +257,30 @@ export class SessionStoreControl {
     })
   }
 
-  reconcileProjectDefaults(
-    project: ProjectRecord,
-    fields?: ProjectDefaultFields,
+  reconcileGroupDefaults(
+    hubSessionId: string,
+    defaults: {
+      location?: ExecutionLocation | null
+      driver?: string
+      model?: string | null
+      thinkingLevel?: string | null
+      topicModel?: string | null
+      topicThinkingLevel?: string | null
+    },
+    fields?: GroupDefaultFields,
   ): void {
-    reconcileProjectDefaultsInDb(this.db, project, fields)
+    reconcileGroupSessionsInDb(this.db, hubSessionId, defaults, fields)
+  }
+
+  hasLiveRun(id: string): boolean {
+    const activeRuns = this.db.all<{
+      id: string
+      owner_token: string | null
+    }>(
+      `SELECT id, owner_token FROM runs WHERE session_id = ? AND status IN ('queued', 'running')`,
+      id,
+    )
+    return activeRuns.some((r) => isOwnerLive(r.owner_token))
   }
 
   delete(id: string): boolean {
@@ -618,17 +289,7 @@ export class SessionStoreControl {
       if (!existing) {
         return { deleted: false, blobPaths: [] as string[], hadTimers: false }
       }
-      const activeRuns = this.db.all<{
-        id: string
-        owner_token: string | null
-      }>(
-        `SELECT id, owner_token FROM runs WHERE session_id = ? AND status IN ('queued', 'running')`,
-        id,
-      )
-      if (
-        activeRuns.some((r) => isOwnerLive(r.owner_token)) ||
-        hasLiveSessionJobs(this.db, id)
-      ) {
+      if (this.hasLiveRun(id) || hasLiveSessionJobs(this.db, id)) {
         throw new Error(
           `Cannot delete session ${id} while a run or background job is actively executing; stop it first`,
         )

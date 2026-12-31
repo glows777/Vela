@@ -523,11 +523,12 @@ if is_safe_chain(home, [".vela"]):
               legacy_ids.add(k[len("legacy_session_channel:"):])
         wheres = [
           "driver = 'vela'",
-          "project_id IS NULL",
           "kind IN ('chat', 'work')",
           "archived = 0",
           "(location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')",
         ]
+        if "project_id" in cols:
+          wheres.append("project_id IS NULL")
         if "parent_session_id" in cols:
           wheres.append("parent_session_id IS NULL")
         if "channel_bindings" in tables:

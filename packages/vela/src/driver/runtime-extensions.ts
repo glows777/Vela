@@ -18,7 +18,7 @@ import { auditLog } from './extensions/audit.ts'
 import { tasks as formatTasksCommand } from './extensions/background/tasks.ts'
 import { ExtensionRunner, type LoadedExtension } from './extensions/runner.ts'
 import type { VelaExtension } from './extensions/types.ts'
-import type { MemoryDream } from './memory/dream.ts'
+import type { DreamScope, MemoryDream } from './memory/dream.ts'
 import type { RuntimeBackgroundController } from './runtime-background.ts'
 import { resolveRuntimeDream } from './runtime-dream.ts'
 import {
@@ -96,7 +96,7 @@ export async function runNativeRuntimeCommand(options: {
   memoryActive: boolean
   memoryStore: MemoryStore
   activeDreams: Map<string, MemoryDream>
-  projectId: string | null
+  dreamScope: DreamScope
   sessionId: string
   resolvedModel?: { model: ModelInput; cost?: ModelPricing }
   tracker?: TokenTracker
@@ -127,7 +127,7 @@ export async function runNativeRuntimeCommand(options: {
       db: options.db,
       activeDreams: options.activeDreams,
       localStore: local,
-      projectId: options.projectId,
+      dreamScope: options.dreamScope,
     })
     const lines = [
       `[memory] ${entries.length} memories, ${reports.length} with warnings`,
@@ -161,7 +161,7 @@ export async function runNativeRuntimeCommand(options: {
         db: options.db,
         activeDreams: options.activeDreams,
         localStore: options.memoryStore,
-        projectId: options.projectId,
+        dreamScope: options.dreamScope,
       })
       const report = await dream.run(
         {

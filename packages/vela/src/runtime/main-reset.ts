@@ -31,7 +31,6 @@ export async function restartSessionInRuntime(
     const resetSession = engine.sessions.reset(sessionId)
     engine.eventBus.append({
       sessionId,
-      projectId: resetSession.projectId,
       payload: { type: 'session_reset' },
     })
     return resetSession

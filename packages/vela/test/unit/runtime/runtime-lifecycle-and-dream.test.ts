@@ -275,52 +275,37 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
   )
 
   try {
-    // 1. Project removal sets inbox_events.project_id NULL (FK ON DELETE SET NULL)
-    const proj = runtime.projects.create({
-      name: 'P',
-      cwd: root,
-      hubSessionId: false,
-    })
+    // 1. Live active run lock blocks deleting the session
     const sess = runtime.sessions.create({
       id: 's-main',
-      projectId: proj.id,
-      kind: 'work',
+      kind: 'hub',
       location: { environment: 'local', cwd: root },
     })
     db.run(
-      `INSERT INTO inbox_events (id, session_id, project_id, source, dedupe_key, wake, passive, payload_json, status, created_at)
-       VALUES ('ev-fk', NULL, ?, 'user', 'k-fk', 0, 0, '{"text":"x"}', 'done', ?)`,
-      proj.id,
-      new Date().toISOString(),
-    )
-    db.run(
-      `INSERT INTO runs (id, session_id, project_id, driver, trigger, status, owner_token, started_at, updated_at)
-       VALUES ('r-live-lock', ?, ?, 'vela', 'user', 'running', ?, ?, ?)`,
+      `INSERT INTO runs (id, session_id, driver, trigger, status, owner_token, started_at, updated_at)
+       VALUES ('r-live-lock', ?, 'vela', 'user', 'running', ?, ?, ?)`,
       sess.id,
-      proj.id,
       `other-proc:${process.pid}:lock`,
       new Date().toISOString(),
       new Date().toISOString(),
     )
-    expect(() => runtime.projects.remove(proj.id)).toThrow(/actively executing/)
+    expect(() => runtime.sessions.delete(sess.id)).toThrow(/actively executing/)
     db.run(`DELETE FROM runs WHERE id = 'r-live-lock'`)
 
     // 3. Approvals: wait_for_input cancelled -> run stopped without waking
     const rId = 'r-wfi'
     const now = new Date().toISOString()
     db.run(
-      `INSERT INTO runs (id, session_id, project_id, driver, trigger, status, started_at, updated_at)
-       VALUES (?, ?, ?, 'vela', 'user', 'waiting_human', ?, ?)`,
+      `INSERT INTO runs (id, session_id, driver, trigger, status, started_at, updated_at)
+       VALUES (?, ?, 'vela', 'user', 'waiting_human', ?, ?)`,
       rId,
       sess.id,
-      proj.id,
       now,
       now,
     )
     db.run(`UPDATE sessions SET state = 'waiting_human' WHERE id = ?`, sess.id)
     const wfi = createApprovalRequest(db, new RuntimeEventBus(db), {
       sessionId: sess.id,
-      projectId: proj.id,
       runId: rId,
       toolName: 'wait_for_input',
       summary: 'Need input',
@@ -342,7 +327,6 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
     expect(() =>
       createApprovalRequest(db, new RuntimeEventBus(db), {
         sessionId: sess.id,
-        projectId: proj.id,
         runId: rId,
         toolName: 'bash',
         summary: 'late',
@@ -378,14 +362,12 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
       externalId: 'chat-1',
       kind: 'direct',
       sessionId: sess.id,
-      projectId: proj.id,
     })
     runtime.bindings.upsert({
       channel: 'chan-b',
       externalId: 'chat-1',
       kind: 'direct',
       sessionId: sess.id,
-      projectId: proj.id,
     })
     await runtime.registerChannel({
       name: 'chan-a',
@@ -535,14 +517,8 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
       db.get('SELECT key FROM kv_meta WHERE key = ?', `run_silent:${rId}`),
     ).toBeUndefined()
 
-    // Verify FK ON DELETE SET NULL
     runtime.sessions.delete(started.sessionId)
-    runtime.projects.remove(proj.id)
-    expect(
-      db.get<{ project_id: string | null }>(
-        `SELECT project_id FROM inbox_events WHERE id = 'ev-fk'`,
-      )?.project_id,
-    ).toBeNull()
+    expect(runtime.sessions.get(started.sessionId)).toBeUndefined()
   } finally {
     await runtime.dispose()
     db.close()

@@ -32,8 +32,12 @@ function projectRuntime(
     db.close()
     rmSync(root, { recursive: true, force: true })
   })
-  const project = runtime.projects.create({ name: 'Release', cwd: root })
-  const hubId = project.hubSessionId!
+  const hub = runtime.sessions.create({
+    kind: 'hub',
+    name: 'Release',
+    location: { environment: 'local', cwd: root },
+  })
+  const hubId = hub.id
   const hubInputs: DriverInboxItem[][] = []
   runtime.registerDriver({
     name: 'vela',
@@ -49,29 +53,27 @@ function projectRuntime(
       return { status: 'completed', replyText: 'Hub update' }
     },
   })
-  return { db, runtime, project, hubId, hubInputs, root }
+  return { db, runtime, hub, hubId, hubInputs, root }
 }
 
 test.each(['completed', 'failed', 'rolled back'] as const)(
   'a child with a %s turn wakes its hub and routes the hub reply to the group',
   async (path) => {
     const longDetail = `${'x'.repeat(820)} discarded tail`
-    const { runtime, project, hubId, hubInputs } = projectRuntime(
-      (request, db) => {
-        if (path === 'rolled back') {
-          db.transaction(() => {
-            request.onTerminalCommitInTx?.({
-              status: 'completed',
-              replyText: 'Discarded reply',
-            })
-            throw Error(longDetail)
+    const { runtime, hubId, hubInputs } = projectRuntime((request, db) => {
+      if (path === 'rolled back') {
+        db.transaction(() => {
+          request.onTerminalCommitInTx?.({
+            status: 'completed',
+            replyText: 'Discarded reply',
           })
-        }
-        return path === 'failed'
-          ? { status: 'failed', error: longDetail }
-          : { status: 'completed', replyText: longDetail }
-      },
-    )
+          throw Error(longDetail)
+        })
+      }
+      return path === 'failed'
+        ? { status: 'failed', error: longDetail }
+        : { status: 'completed', replyText: longDetail }
+    })
     const delivered: ChannelOutboundMessage[] = []
     await runtime.registerChannel({
       name: 'lark',
@@ -87,13 +89,12 @@ test.each(['completed', 'failed', 'rolled back'] as const)(
         channel: 'lark',
         externalId,
         kind: 'group',
-        projectId: project.id,
         sessionId: hubId,
       })
     }
     const child = runtime.sessions.create({
       kind: 'topic',
-      projectId: project.id,
+      parentSessionId: hubId,
       name: 'Release check',
     })
     runtime.bindings.upsert({
@@ -101,7 +102,6 @@ test.each(['completed', 'failed', 'rolled back'] as const)(
       externalId: 'release-chat',
       threadId: 'release-topic',
       kind: 'group',
-      projectId: project.id,
       sessionId: child.id,
     })
 
@@ -133,7 +133,7 @@ test.each(['completed', 'failed', 'rolled back'] as const)(
     })
     expect(reply?.threadId).toBeUndefined()
     expect(reply?.replyToMessageId).toBeUndefined()
-    const events = runtime.eventBus.list({ projectId: project.id })
+    const events = runtime.eventBus.list()
     const childFinished = events.find(
       (event) => event.sessionId === child.id && event.type === 'run_finished',
     )
@@ -146,25 +146,23 @@ test.each(['completed', 'failed', 'rolled back'] as const)(
 )
 
 test('a hub keeps a human reply anchor when a child status joins the turn', async () => {
-  const { db, runtime, project, hubId, hubInputs } = projectRuntime(() => ({
+  const { db, runtime, hubId, hubInputs } = projectRuntime(() => ({
     status: 'completed',
     replyText: 'Child result',
   }))
   const child = runtime.sessions.create({
     kind: 'topic',
-    projectId: project.id,
+    parentSessionId: hubId,
   })
   runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'release-chat',
     threadId: 'release-topic',
     kind: 'group',
-    projectId: project.id,
     sessionId: child.id,
   })
   enqueueInboxEvent(db, {
     sessionId: hubId,
-    projectId: project.id,
     source: 'channel',
     payload: {
       channel: 'lark',
@@ -193,20 +191,19 @@ test('a hub keeps a human reply anchor when a child status joins the turn', asyn
 })
 
 test('a hub uses its active binding when a child group binding is disabled', async () => {
-  const { runtime, project, hubId } = projectRuntime(() => ({
+  const { runtime, hubId } = projectRuntime(() => ({
     status: 'completed',
     replyText: 'Child result',
   }))
   const child = runtime.sessions.create({
     kind: 'topic',
-    projectId: project.id,
+    parentSessionId: hubId,
   })
   runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'old-chat',
     threadId: 'old-topic',
     kind: 'group',
-    projectId: project.id,
     sessionId: child.id,
     enabled: false,
   })
@@ -214,7 +211,6 @@ test('a hub uses its active binding when a child group binding is disabled', asy
     channel: 'lark',
     externalId: 'active-chat',
     kind: 'group',
-    projectId: project.id,
     sessionId: hubId,
   })
   runtime.submitPrompt({
@@ -294,18 +290,17 @@ const wakeCases = [
 }>
 
 test.each(wakeCases)('handles child status after $name', async (scenario) => {
-  const { db, runtime, project, hubId, hubInputs } = projectRuntime(() => ({
+  const { db, runtime, hubId, hubInputs } = projectRuntime(() => ({
     status: scenario.status,
     silent: scenario.silent,
     replyText: 'Child result',
   }))
   const child = runtime.sessions.create({
     kind: 'work',
-    projectId: project.id,
+    parentSessionId: hubId,
   })
   enqueueInboxEvent(db, {
     sessionId: child.id,
-    projectId: project.id,
     source: scenario.source ?? 'session',
     passive: scenario.passive,
     wake: true,
@@ -326,26 +321,27 @@ test.each(wakeCases)('handles child status after $name', async (scenario) => {
 })
 
 test('a driver that messages the hub and then fails does not wake the hub a second time', async () => {
-  const { db, runtime, project, hubId, hubInputs } = projectRuntime(
-    (request) => {
-      sendProjectSessionMessage(
-        {
-          db,
-          blobs: runtime.blobs,
-          eventBus: runtime.eventBus,
-          scheduleSession: request.wakeSession!,
-        },
-        {
-          callerSessionId: request.sessionId,
-          callerRunId: request.runId,
-          target: hubId,
-          text: 'A mid-run escalation',
-        },
-      )
-      throw Error('The child failed after escalating')
-    },
-  )
-  const child = runtime.sessions.create({ kind: 'work', projectId: project.id })
+  const { db, runtime, hubId, hubInputs } = projectRuntime((request) => {
+    sendProjectSessionMessage(
+      {
+        db,
+        blobs: runtime.blobs,
+        eventBus: runtime.eventBus,
+        scheduleSession: request.wakeSession!,
+      },
+      {
+        callerSessionId: request.sessionId,
+        callerRunId: request.runId,
+        target: hubId,
+        text: 'A mid-run escalation',
+      },
+    )
+    throw Error('The child failed after escalating')
+  })
+  const child = runtime.sessions.create({
+    kind: 'work',
+    parentSessionId: hubId,
+  })
   runtime.submitPrompt({
     sessionId: child.id,
     source: 'session',
@@ -364,18 +360,18 @@ test('a driver that messages the hub and then fails does not wake the hub a seco
 })
 
 test('a sibling handoff wakes the recipient and leaves a non-waking hub copy', async () => {
-  const { db, runtime, project, hubId, hubInputs } = projectRuntime(() => ({
+  const { db, runtime, hubId, hubInputs } = projectRuntime(() => ({
     status: 'completed',
     silent: true,
   }))
   const caller = runtime.sessions.create({
     kind: 'work',
-    projectId: project.id,
+    parentSessionId: hubId,
     name: 'Gather facts',
   })
   const target = runtime.sessions.create({
     kind: 'work',
-    projectId: project.id,
+    parentSessionId: hubId,
     name: 'Check facts',
   })
   sendProjectSessionMessage(
@@ -411,12 +407,13 @@ test('a sibling handoff wakes the recipient and leaves a non-waking hub copy', a
 })
 
 test('a queued interactive input keeps a mixed background turn from waking the hub', async () => {
-  const { db, runtime, project, hubId, hubInputs } = projectRuntime(
-    (request) => {
-      return { status: request.inputs.length === 2 ? 'completed' : 'failed' }
-    },
-  )
-  const child = runtime.sessions.create({ kind: 'work', projectId: project.id })
+  const { db, runtime, hubId, hubInputs } = projectRuntime((request) => {
+    return { status: request.inputs.length === 2 ? 'completed' : 'failed' }
+  })
+  const child = runtime.sessions.create({
+    kind: 'work',
+    parentSessionId: hubId,
+  })
   runtime.submitPrompt({
     sessionId: child.id,
     source: 'user',

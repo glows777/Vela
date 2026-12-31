@@ -1,28 +1,27 @@
 import type { ToolInputSchema } from '../shared/tool-schema.ts'
 import type { ApprovalRecord, ResolveApprovalInput } from './approval-types.ts'
-import type { ProjectRecord, SessionRecord } from './domain-types.ts'
+import type { SessionRecord } from './domain-types.ts'
 import type { RuntimeEventListener, StreamDeltaListener } from './event-bus.ts'
 import type { RuntimeMessagePage } from './messages.ts'
 import type { WaitForInput } from './wait-for-input.ts'
 
 /**
- * v0.9 Runtime-level channel adapter contracts, completely decoupled from `ExtensionAPI`.
+ * Runtime-level channel adapter contracts, completely decoupled from `ExtensionAPI`.
  *
  * Channels (e.g. Lark) attach directly to `Runtime` as first-class `ChannelAdapter`s bound to
- * a `Project` (group chat) or standalone `Session` (DM), rather than registering through the
+ * a group hub/topic `Session` or direct DM `Session`, rather than registering through the
  * tool/hook extension API.
  */
 
 export type ChannelBindingKind = 'group' | 'direct'
 
-/** Durable link between an external chat/thread and a Vela `Project` or `Session`. */
+/** Durable link between an external chat/thread and a Vela `Session`. */
 export interface ChannelBinding {
   id: string
   channel: string
   externalId: string
   threadId?: string | null
   kind: ChannelBindingKind
-  projectId: string | null
   sessionId: string | null
   enabled: boolean
   config?: Record<string, unknown>
@@ -136,7 +135,6 @@ export interface ChannelAnnouncementResult {
 
 export interface ChannelToolContext {
   sessionId: string
-  projectId: string | null
   channel: string
   externalChatId: string
   threadId?: string | null
@@ -197,11 +195,10 @@ export interface ChannelAdapterContext {
   ): Promise<boolean>
   listBindings?(filter?: {
     channel?: string
-    projectId?: string
+    sessionId?: string
     enabledOnly?: boolean
   }): ChannelBinding[]
   getSession?(id: string): SessionRecord | undefined
-  getProject?(id: string): ProjectRecord | undefined
   reportStatus?(status: ChannelConnectionState): void
 }
 

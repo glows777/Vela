@@ -248,12 +248,12 @@ test('runtime.stop honors expectedRunId and does not cancel a subsequent run', a
   try {
     await runtime.ready()
     await runtime.recover()
-    const project = await runtime.projects.create({
+    const session = await runtime.sessions.create({
+      kind: 'hub',
       name: 'StopTest',
-      cwd: agentDir,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: agentDir },
     })
-    const sessionId = project.hubSessionId!
+    const sessionId = session.id
     const runIds: string[] = []
     const off = runtime.events.subscribe((evt) => {
       if (evt.sessionId === sessionId && evt.type === 'run_started') {
@@ -292,7 +292,7 @@ test('runtime.stop honors expectedRunId and does not cancel a subsequent run', a
   }
 })
 
-test('timers.delete respects optional projectId and kind scope', async () => {
+test('timers.delete respects optional sessionId and kind scope', async () => {
   const runtime = createRuntime({
     ephemeral: true,
     defaultModel: createFauxModel(),
@@ -300,35 +300,34 @@ test('timers.delete respects optional projectId and kind scope', async () => {
   })
   try {
     await runtime.ready()
-    const projA = await runtime.projects.create({
+    const sessA = await runtime.sessions.create({
+      kind: 'hub',
       name: 'A',
-      hubSessionId: true,
     })
-    const projB = await runtime.projects.create({
+    const sessB = await runtime.sessions.create({
+      kind: 'hub',
       name: 'B',
-      hubSessionId: true,
     })
     const timerB = await runtime.timers.createRoutine({
-      projectId: projB.id,
-      sessionId: projB.hubSessionId,
+      sessionId: sessB.id,
       message: 'B routine',
       schedule: { time: '12:00' },
     })
     expect(
       await runtime.timers.delete(timerB.id, {
-        projectId: projA.id,
+        sessionId: sessA.id,
         kind: 'routine',
       }),
     ).toBe(false)
-    expect((await runtime.timers.list({ projectId: projB.id })).length).toBe(1)
+    expect((await runtime.timers.list({ sessionId: sessB.id })).length).toBe(1)
 
     expect(
       await runtime.timers.delete(timerB.id, {
-        projectId: projB.id,
+        sessionId: sessB.id,
         kind: 'routine',
       }),
     ).toBe(true)
-    expect((await runtime.timers.list({ projectId: projB.id })).length).toBe(0)
+    expect((await runtime.timers.list({ sessionId: sessB.id })).length).toBe(0)
   } finally {
     await runtime.dispose()
   }
@@ -364,12 +363,12 @@ test('autoCompaction config reloads via reloadConfig and registerChannel + chann
     runtime.events.subscribe((evt) => {
       if (evt.type === 'compaction_started') compactions.push(evt.reason)
     })
-    const proj = await runtime.projects.create({
+    const session = await runtime.sessions.create({
+      kind: 'hub',
       name: 'AC',
-      hubSessionId: true,
     })
-    await runtime.prompt(proj.hubSessionId!, { text: 'hi', source: 'user' })
-    await runtime.waitForIdle(proj.hubSessionId!)
+    await runtime.prompt(session.id, { text: 'hi', source: 'user' })
+    await runtime.waitForIdle(session.id)
     expect(compactions).toEqual([])
 
     writeFileSync(
@@ -380,7 +379,7 @@ test('autoCompaction config reloads via reloadConfig and registerChannel + chann
       }),
     )
     await runtime.reloadConfig()
-    expect(await runtime.sessions.get(proj.hubSessionId!)).toBeDefined()
+    expect(await runtime.sessions.get(session.id)).toBeDefined()
   } finally {
     await runtime.dispose()
   }
@@ -393,19 +392,18 @@ test('ignoredChannels skips channel recovery/timers and allowLocalOnlyOAuth:fals
     defaultModel: createFauxModel(),
     mcp: false,
   })
-  const proj = await runtimeA.projects.create({
+  const hub = await runtimeA.sessions.create({
+    kind: 'hub',
     name: 'LarkIgnored',
-    hubSessionId: true,
   })
   await runtimeA.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_pend',
     kind: 'group',
-    projectId: proj.id,
-    sessionId: proj.hubSessionId,
+    sessionId: hub.id,
     enabled: true,
   })
-  await runtimeA.prompt(proj.hubSessionId!, {
+  await runtimeA.prompt(hub.id, {
     text: 'should stay pending for daemon',
     source: 'user',
     wake: true,
@@ -454,7 +452,7 @@ test('ignoredChannels skips channel recovery/timers and allowLocalOnlyOAuth:fals
   try {
     await runtimeB.ready()
     const rec = await runtimeB.recover()
-    expect(rec.wokenSessions).not.toContain(proj.hubSessionId!)
+    expect(rec.wokenSessions).not.toContain(hub.id)
     const models = await runtimeB.models({ channel: undefined })
     expect(models.some((m) => m.provider === 'local-oauth-ext')).toBe(false)
   } finally {

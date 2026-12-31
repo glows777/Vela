@@ -29,7 +29,11 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../../src/testing/core/index.ts'
-import { createCleanupTracker } from '../../support/runtime-fixtures.ts'
+import {
+  createCleanupTracker,
+  createRuntimeWithDriver,
+  registerRecordingChannel,
+} from '../../support/runtime-fixtures.ts'
 
 const tracker = createCleanupTracker('vela-outbox-')
 const tempRoot = (prefix: string) => tracker.tempDir(prefix)
@@ -37,34 +41,11 @@ afterEach(() => tracker.run())
 
 test('R2 P0-1: passive channel input coalesced after wake cannot hijack outbox target', async () => {
   const root = tempRoot('vela-r2-passive-')
-  const db = openDatabase({ path: join(root, 'vela.db') })
-  const delivered: ChannelOutboundMessage[] = []
-  let ingest!: (
-    msg: Parameters<Parameters<ChannelAdapter['start']>[0]['ingest']>[0],
-  ) => Promise<void>
-
-  const runtime = new VelaRuntimeEngine({ db, agentDir: root })
-  runtime.registerDriver(
-    createVelaAgentDriver({
-      db,
-      agentDir: root,
-      blobs: runtime.blobs,
-      defaultModel: createFauxModel({
-        responses: [fauxText('Reply to active user only')],
-      }),
-    }),
-  )
-  await runtime.registerChannel({
-    name: 'lark',
-    start: async (ctx) => {
-      ingest = ctx.ingest
-    },
-    stop: async () => {},
-    deliver: async (msg) => {
-      delivered.push(msg)
-      return { externalMessageId: `out-${delivered.length}` }
-    },
+  const { db, runtime } = createRuntimeWithDriver({
+    root,
+    responses: [fauxText('Reply to active user only')],
   })
+  const { delivered, ingest } = await registerRecordingChannel(runtime, 'lark')
 
   try {
     const sess = runtime.sessions.create({ id: 'passive-s', kind: 'chat' })
@@ -226,8 +207,8 @@ test('R2 P1-1 & P1-4 & P1-5: run_started sees live owner, remote stop aborts cle
     const nowIso = new Date().toISOString()
     const extToken = `11111111-1111-1111-1111-111111111111:${process.ppid}:ext-live`
     db.run(
-      `INSERT INTO runs (id, session_id, project_id, driver, trigger, status, model, owner_token, started_at, updated_at)
-       VALUES ('ext-live-run', 'ext-live-s', NULL, 'mock-hang', 'user', 'running', NULL, ?, ?, ?)`,
+      `INSERT INTO runs (id, session_id, driver, trigger, status, model, owner_token, started_at, updated_at)
+       VALUES ('ext-live-run', 'ext-live-s', 'mock-hang', 'user', 'running', NULL, ?, ?, ?)`,
       extToken,
       nowIso,
       nowIso,
@@ -256,31 +237,22 @@ test('R2 P1-1 & P1-4 & P1-5: run_started sees live owner, remote stop aborts cle
 
 test('R2 P1-2 & P1-3: waiting_human crash does not replay prompt; stopped repair uses old run_id', async () => {
   const root = tempRoot('vela-r2-recover-')
-  const db = openDatabase({ path: join(root, 'vela.db') })
-  const runtime = new VelaRuntimeEngine({ db, agentDir: root })
-
-  runtime.registerDriver(
-    createVelaAgentDriver({
-      db,
-      agentDir: root,
-      blobs: runtime.blobs,
-      defaultModel: createFauxModel({
-        responses: [fauxToolCall('need_ok', {}), fauxText('After approval')],
-      }),
-      tools: [
-        {
-          name: 'need_ok',
-          description: 'Needs approval',
-          inputSchema: z.object({}),
-          execute: async () => new ToolExecutionResult('done', 'done'),
-        },
-      ],
-      toolApprovalCheck: (name) =>
-        name === 'need_ok'
-          ? { requireApproval: true, summary: 'Approve?' }
-          : undefined,
-    }),
-  )
+  const { db, runtime } = createRuntimeWithDriver({
+    root,
+    responses: [fauxToolCall('need_ok', {}), fauxText('After approval')],
+    tools: [
+      {
+        name: 'need_ok',
+        description: 'Needs approval',
+        inputSchema: z.object({}),
+        execute: async () => new ToolExecutionResult('done', 'done'),
+      },
+    ],
+    toolApprovalCheck: (name) =>
+      name === 'need_ok'
+        ? { requireApproval: true, summary: 'Approve?' }
+        : undefined,
+  })
 
   try {
     const sess = runtime.sessions.create({ id: 'rec-s', kind: 'chat' })
@@ -328,8 +300,8 @@ test('R2 P1-2 & P1-3: waiting_human crash does not replay prompt; stopped repair
     // Simulate unresolved stopped assistant tool step before a failed new run
     const nowTs = new Date().toISOString()
     db.run(
-      `INSERT INTO runs (id, session_id, project_id, driver, trigger, status, started_at, updated_at)
-       VALUES ('old-stopped-run', ?, NULL, 'vela', 'user', 'stopped', ?, ?)`,
+      `INSERT INTO runs (id, session_id, driver, trigger, status, started_at, updated_at)
+       VALUES ('old-stopped-run', ?, 'vela', 'user', 'stopped', ?, ?)`,
       sess.id,
       nowTs,
       nowTs,
@@ -366,7 +338,6 @@ test('R2 P1-2 & P1-3: waiting_human crash does not replay prompt; stopped repair
     })
     await driver.runTurn({
       sessionId: sess.id,
-      projectId: null,
       runId: 'new-run-1',
       ownerToken: 'owner-1',
       trigger: 'user',
@@ -493,10 +464,13 @@ test('R2 P1-6 & P1-10 & P2-2: outbox live lease not reclaimed, empty routine doe
       )?.status,
     ).toBe('sent')
 
-    // Overdue routine with no sessions advances next_fire_at so it doesn't spin
-    const proj = runtime.projects.create({ name: 'empty-proj' })
+    // Overdue routine advances next_fire_at so it doesn't spin
+    const routineSess = runtime.sessions.create({
+      id: 'routine-sess',
+      kind: 'hub',
+    })
     const timer = runtime.timers.createRoutine({
-      projectId: proj.id,
+      sessionId: routineSess.id,
       message: 'ping',
       schedule: { time: '00:00' },
     })
@@ -634,14 +608,22 @@ test('R2 P1-9 & P1 driver-step: invalid defaultTools fails closed; mid-stream ab
   )
 
   try {
-    const proj = runtime.projects.create({ name: 'bad-tools-proj' })
-    db.run(
-      `UPDATE projects SET default_tools_json = '{"bad":true}' WHERE id = ?`,
-      proj.id,
-    )
+    const badHub = runtime.sessions.create({
+      id: 'bad-tools-hub',
+      kind: 'hub',
+      name: 'bad-tools-proj',
+    })
+    runtime.bindings.upsert({
+      channel: 'lark',
+      externalId: 'oc_bad_tools',
+      kind: 'group',
+      sessionId: badHub.id,
+      enabled: true,
+      config: { defaultTools: { bad: true } },
+    })
     const badSess = runtime.sessions.create({
       id: 'bad-tools-s',
-      projectId: proj.id,
+      parentSessionId: badHub.id,
       kind: 'chat',
     })
     runtime.submitPrompt({ sessionId: badSess.id, text: 'Hi' })
@@ -702,7 +684,6 @@ test('R2 P2-3,4,6,8,9: case-sensitive cleanup, shortcut rollback, local blob for
     runtime.sessions.create({ id: 'case-a', kind: 'chat' })
     bus.append({
       sessionId: sess.id,
-      projectId: null,
       runId: 'r',
       payload: { type: 'run_started', runId: 'r', trigger: 'user' },
     })
@@ -739,31 +720,19 @@ test('R2 P2-3,4,6,8,9: case-sensitive cleanup, shortcut rollback, local blob for
       sessionId: sess.id,
       enabled: true,
     })
-    await expect(
-      ingest({
-        channel: 'lark',
-        externalChatId: 'sc-chat',
-        kind: 'direct',
-        dedupeKey: 'sc-msg-1',
-        senderId: 'u1',
-        senderName: 'Alice',
-        text: '!status',
-        timestamp: new Date().toISOString(),
-      }),
-    ).rejects.toThrow('network flake')
+    const shortcutMsg = {
+      channel: 'lark',
+      externalChatId: 'sc-chat',
+      kind: 'direct' as const,
+      dedupeKey: 'sc-msg-1',
+      senderId: 'u1',
+      senderName: 'Alice',
+      text: '!status',
+      timestamp: new Date().toISOString(),
+    }
+    await expect(ingest(shortcutMsg)).rejects.toThrow('network flake')
     failDeliver = false
-    await expect(
-      ingest({
-        channel: 'lark',
-        externalChatId: 'sc-chat',
-        kind: 'direct',
-        dedupeKey: 'sc-msg-1',
-        senderId: 'u1',
-        senderName: 'Alice',
-        text: '!status',
-        timestamp: new Date().toISOString(),
-      }),
-    ).resolves.toBeUndefined()
+    await expect(ingest(shortcutMsg)).resolves.toBeUndefined()
 
     // P2-6: live background job blocks deletion & case-sensitive kv_meta cleanup preserves case-a
     const now = new Date().toISOString()

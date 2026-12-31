@@ -3,7 +3,11 @@ import { type VelaDatabase, withReadonlyDb } from './db/index.ts'
 import type { VelaExtension } from './driver/extensions/types.ts'
 import type { RuntimeMcpAdapter } from './driver/runtime-adapter.ts'
 import type { ResolveSpecialModelFn } from './driver/runtime-types.ts'
-import type { ChannelBinding, ProjectRecord } from './runtime/index.ts'
+import {
+  listGroupSessionIds,
+  resolveSessionGroupScope,
+} from './runtime/group-scope.ts'
+import type { ChannelBinding } from './runtime/index.ts'
 import type { VelaLogger } from './shared/logger.ts'
 import type { ModelInput } from './shared/provider-types.ts'
 import { routineTimezone } from './shared/routine-time.ts'
@@ -72,23 +76,20 @@ export function checkPendingLarkOutboxDeliveries(
   if (!chatId) return true
   const bindingRows = db.all<{
     session_id: string | null
-    project_id: string | null
+    thread_id: string | null
   }>(
-    `SELECT session_id, project_id FROM channel_bindings WHERE channel = 'lark' AND external_id = ?`,
+    `SELECT session_id, thread_id FROM channel_bindings WHERE channel = 'lark' AND external_id = ?`,
     chatId,
   )
   const ownedSessionIds = new Set<string>()
-  const projectIds = new Set<string>()
   for (const row of bindingRows) {
-    if (row.session_id) ownedSessionIds.add(row.session_id)
-    if (row.project_id) projectIds.add(row.project_id)
-  }
-  for (const projectId of projectIds) {
-    const projectSessions = db.all<{ id: string }>(
-      'SELECT id FROM sessions WHERE project_id = ?',
-      projectId,
-    )
-    for (const s of projectSessions) ownedSessionIds.add(s.id)
+    if (!row.session_id) continue
+    ownedSessionIds.add(row.session_id)
+    if (!row.thread_id) {
+      for (const sid of listGroupSessionIds(db, row.session_id, true)) {
+        ownedSessionIds.add(sid)
+      }
+    }
   }
   return pending.some((row) => ownedSessionIds.has(row.session_id))
 }
@@ -179,17 +180,18 @@ export function seedEphemeralDbFromOwner(
   }
 }
 
-export function isLarkBoundProject(
+export function isLarkBoundSession(
   db: VelaDatabase,
-  projectId: string | null | undefined,
+  sessionId: string | null | undefined,
 ): boolean {
-  if (!projectId) return false
-  return Boolean(
-    db.get<{ ok: number }>(
-      "SELECT 1 AS ok FROM channel_bindings WHERE channel = 'lark' AND project_id = ? LIMIT 1",
-      projectId,
-    ),
+  if (!sessionId) return false
+  const direct = db.get<{ ok: number }>(
+    "SELECT 1 AS ok FROM channel_bindings WHERE channel = 'lark' AND session_id = ? LIMIT 1",
+    sessionId,
   )
+  if (direct) return true
+  const scope = resolveSessionGroupScope(db, sessionId)
+  return scope.rootBinding?.channel === 'lark'
 }
 
 export function resolveValidatedLarkTimezone(
@@ -230,18 +232,16 @@ export function enrichLarkBindingsWithTimezone(
 
 export function resolveEffectiveLarkRoutineTimezone(
   db: VelaDatabase,
-  project: ProjectRecord | undefined,
+  sessionId: string | null | undefined,
   larkSection: Record<string, unknown> | undefined,
   larkError: string | undefined,
 ): string | undefined {
   const larkTz = resolveValidatedLarkTimezone(larkSection, larkError)
-  const projTz =
-    typeof project?.config?.timezone === 'string' &&
-    project.config.timezone.trim()
-      ? routineTimezone(project.config.timezone.trim())
-      : undefined
-  if (projTz) return projTz
-  return project && isLarkBoundProject(db, project.id) ? larkTz : larkTz
+  const scope = sessionId ? resolveSessionGroupScope(db, sessionId) : undefined
+  if (scope?.defaults.timezone) {
+    return routineTimezone(scope.defaults.timezone)
+  }
+  return larkTz
 }
 
 export function trySteerSessionInboxEvent(params: {

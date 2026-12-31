@@ -16,8 +16,7 @@ test('canonical Lark adapter, config, and tools use the v0.9 Lark naming scheme'
       channel: 'lark',
       externalId: 'oc_group',
       kind: 'group',
-      projectId: 'proj-1',
-      sessionId: null,
+      sessionId: 'hub-1',
       enabled: true,
     }) ?? []
   const names = tools.map((tool) => tool.name)

@@ -47,9 +47,7 @@ import type {
   ChannelChatInfo,
   ChannelRuntimeEventListener,
   ChannelStatusInfo,
-  CreateProjectInput,
   CreateSessionInput,
-  ProjectRecord,
   RuntimeEvent,
   RuntimeEventListener,
   RuntimeMessagePage,
@@ -59,7 +57,6 @@ import type {
   TimerKind,
   TimerRecord,
   TimerTarget,
-  UpdateProjectInput,
   UpsertChannelBindingInput,
 } from './runtime/index.ts'
 import type {
@@ -94,25 +91,6 @@ type MemoryEntry = import('./runtime/memory/store.ts').MemoryEntry
 type MemoryReport =
   import('./runtime/memory/validator.ts').ValidationReport<MemoryEntry>
 
-export interface ProjectInstructions {
-  path: string
-  content: string
-  exists: boolean
-  trusted: boolean
-  environment: string
-}
-
-export interface ProjectUsage {
-  runs: number
-  records: number
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheWriteTokens: number
-  knownCostUsd: number | null
-  unknownCostRecords: number
-}
-
 export interface RuntimePromptInput
   extends Omit<SubmitRuntimePromptInput, 'sessionId'> {
   expectedLeafId?: string | null
@@ -138,32 +116,17 @@ export interface VelaRuntime {
   extensionErrors(): Promise<string[]>
   reloadConfig(): Promise<void>
   readonly memory: {
-    list(projectId?: string | null): Promise<MemoryEntry[]>
-    get(
-      filename: string,
-      projectId?: string | null,
-    ): Promise<MemoryEntry | null>
+    list(): Promise<MemoryEntry[]>
+    get(filename: string): Promise<MemoryEntry | null>
     save(
       entry: Pick<
         MemoryEntry,
         'name' | 'type' | 'description' | 'content' | 'sources'
       >,
-      options?: { projectId?: string | null; targetFilename?: string },
+      options?: { targetFilename?: string },
     ): Promise<string>
-    delete(filename: string, projectId?: string | null): Promise<boolean>
-    lint(projectId?: string | null): Promise<MemoryReport[]>
-  }
-  readonly projects: {
-    getInstructions(id: string): Promise<ProjectInstructions>
-    saveInstructions(id: string, content: string): Promise<ProjectInstructions>
-    usage(id: string): Promise<ProjectUsage>
-    list(options?: { includeArchived?: boolean }): Promise<ProjectRecord[]>
-    get(id: string): Promise<ProjectRecord | undefined>
-    ensureHub(id: string): Promise<ProjectRecord | undefined>
-    getByCwd(cwd: string): Promise<ProjectRecord | undefined>
-    create(input: CreateProjectInput): Promise<ProjectRecord>
-    update(id: string, patch: UpdateProjectInput): Promise<ProjectRecord>
-    remove(id: string, options?: { deleteSessions?: boolean }): Promise<boolean>
+    delete(filename: string): Promise<boolean>
+    lint(): Promise<MemoryReport[]>
   }
   readonly trust: {
     check(location: string | ExecutionLocation): Promise<boolean | undefined>
@@ -179,8 +142,8 @@ export interface VelaRuntime {
   }
   readonly sessions: {
     list(options?: {
-      projectId?: string | null
       includeArchived?: boolean
+      parentSessionId?: string | null
     }): Promise<SessionRecord[]>
     listSummaries(
       options?: RuntimeSummaryListOptions,
@@ -310,14 +273,13 @@ export interface VelaRuntime {
   }
   readonly timers: {
     list(filter?: {
-      projectId?: string
       sessionId?: string
+      sessionIds?: readonly string[]
       kind?: TimerKind
       enabledOnly?: boolean
     }): Promise<TimerRecord[]>
     createRoutine(input: {
       id?: string
-      projectId?: string | null
       sessionId?: string | null
       channel?: string | null
       target?: TimerTarget
@@ -331,7 +293,6 @@ export interface VelaRuntime {
     createFollowup(input: {
       id?: string
       sessionId: string
-      projectId?: string | null
       channel?: string | null
       target?: TimerTarget
       message: string
@@ -351,13 +312,13 @@ export interface VelaRuntime {
     ): Promise<TimerRecord | undefined>
     delete(
       id: string,
-      filter?: { projectId?: string; kind?: TimerKind },
+      filter?: { sessionId?: string; kind?: TimerKind },
     ): Promise<boolean>
   }
   readonly bindings: {
     list(filter?: {
       channel?: string
-      projectId?: string
+      sessionId?: string
       enabledOnly?: boolean
     }): Promise<ChannelBinding[]>
     get(id: string): Promise<ChannelBinding | undefined>
@@ -391,7 +352,6 @@ export interface VelaRuntime {
     storeInbound(input: {
       id?: string
       sessionId?: string | null
-      projectId?: string | null
       messageId?: string | null
       filename: string
       mimeType?: string
@@ -402,7 +362,6 @@ export interface VelaRuntime {
   readonly events: {
     list(options?: {
       sessionId?: string
-      projectId?: string
       afterSeq?: number
       limit?: number
       /** Restrict results to matching event types before deserializing payloads; an empty array returns `[]`. */
@@ -443,9 +402,17 @@ export interface LocalVelaRuntime extends VelaRuntime {
     larkError?: string
     disabledByExtension?: boolean
   }
-  /** @internal Syncs active `hub`/`topic` session defaults after daemon project config changes. */
-  reconcileProjectSessions?(
-    projectId: string,
+  /** @internal Syncs active `hub`/`topic` session defaults after daemon Lark group config changes. */
+  reconcileGroupSessions?(
+    hubSessionId: string,
+    defaults: {
+      location?: ExecutionLocation | null
+      driver?: string
+      model?: string | null
+      thinkingLevel?: string | null
+      topicModel?: string | null
+      topicThinkingLevel?: string | null
+    },
     fields?: {
       location?: boolean
       model?: boolean

@@ -32,8 +32,7 @@ const save = {
 
 async function projectMemoryDir(t: TestVela): Promise<string> {
   await t.ready()
-  const project = (await t.runtime.projects.getByCwd(t.cwd))!
-  return resolveMemoryDirs(t.agentDir, project.id).localDir
+  return resolveMemoryDirs(t.agentDir).localDir
 }
 
 test('a memory saved through the tool shows up in the next prompt and survives a restart', async () => {

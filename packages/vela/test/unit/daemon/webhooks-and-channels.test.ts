@@ -137,42 +137,53 @@ test('ChannelAdapter control plane: DM auto-bind, requireExistingSession, messag
   expect(dmBinding?.sessionId).toBeTruthy()
   expect(delivered.some((d) => d.text === 'DM reply')).toBe(true)
 
-  // Topic inherits topicModel/topicThinkingLevel when created on a project with topic overrides
-  const inheritProj = await runtime.projects.create({
+  // Topic inherits topicModel/topicThinkingLevel when created under a group hub with topic overrides
+  const inheritHub = await runtime.sessions.create({
+    kind: 'hub',
     name: 'InheritProj',
-    cwd: projDir,
-    defaultModel: 'openai/gpt-4o',
-    defaultThinkingLevel: 'low',
+    location: { environment: 'local', cwd: projDir },
+    model: 'openai/gpt-4o',
+    thinkingLevel: 'low',
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_inherit',
+    kind: 'group',
+    sessionId: inheritHub.id,
+    enabled: true,
     config: {
+      cwd: projDir,
+      defaultModel: 'openai/gpt-4o',
+      defaultThinkingLevel: 'low',
       topicModel: 'openai/gpt-4.1',
       topicThinkingLevel: 'high',
     },
   })
   const topicInherited = await runtime.sessions.create({
-    projectId: inheritProj.id,
+    parentSessionId: inheritHub.id,
     kind: 'topic',
     name: 'Inherited',
   })
   expect(topicInherited.model).toBe('openai/gpt-4.1')
   expect(topicInherited.thinkingLevel).toBe('high')
 
-  // Group project with explicit defaultTools + channel tool (uses injected faux defaultModel)
-  const proj = await runtime.projects.create({
+  // Group hub with explicit defaultTools + channel tool (uses injected faux defaultModel)
+  const hub = await runtime.sessions.create({
+    kind: 'hub',
     name: 'LarkGroup',
-    cwd: projDir,
-    hubSessionId: true,
-    defaultTools: ['read', 'search_history'],
+    location: { environment: 'local', cwd: projDir },
   })
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_grp',
     kind: 'group',
-    projectId: proj.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: projDir, defaultTools: ['read', 'search_history'] },
   })
 
   // Unknown thread with requireExistingSession=true does NOT create a topic session
-  const beforeCount = (await runtime.sessions.list({ projectId: proj.id }))
+  const beforeCount = (await runtime.sessions.list({ parentSessionId: hub.id }))
     .length
   await ctxRef.ingest({
     channel: 'lark',
@@ -187,13 +198,13 @@ test('ChannelAdapter control plane: DM auto-bind, requireExistingSession, messag
     requireExistingSession: true,
     timestamp: '2026-11-27T00:00:01Z',
   })
-  expect((await runtime.sessions.list({ projectId: proj.id })).length).toBe(
-    beforeCount,
-  )
+  expect(
+    (await runtime.sessions.list({ parentSessionId: hub.id })).length,
+  ).toBe(beforeCount)
 
   // Create topic with faux model to test channel tools, defaultTools preservation, preformatted, and inlineOnly
   const topicWork = await runtime.sessions.create({
-    projectId: proj.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'WorkTopic',
   })
@@ -202,7 +213,6 @@ test('ChannelAdapter control plane: DM auto-bind, requireExistingSession, messag
     externalId: 'oc_grp',
     threadId: 'omt_work',
     kind: 'group',
-    projectId: proj.id,
     sessionId: topicWork.id,
     enabled: true,
   })
@@ -281,12 +291,11 @@ test('ChannelAdapter control plane: DM auto-bind, requireExistingSession, messag
   expect(cmdPromptText).not.toContain('Bob: /custom_cmd')
 
   // Routine top-level announcement: success then fail-to-skip without LLM call
-  const hubId = proj.hubSessionId!
+  const hubId = hub.id
   await runtime.sessions.configure(hubId, { cwd: projDir })
   // First: failing announce skips LLM turn completely (model.calls stays at 3)
   failNextAnnounce = true
   const rFail = await runtime.timers.createRoutine({
-    projectId: proj.id,
     sessionId: hubId,
     target: { channel: 'lark', externalChatId: 'oc_grp' },
     creatorId: 'ou_alice',
@@ -304,7 +313,6 @@ test('ChannelAdapter control plane: DM auto-bind, requireExistingSession, messag
 
   // Second: succeeding announce posts ⏰ header and threads reply under ann-1
   await runtime.timers.createRoutine({
-    projectId: proj.id,
     sessionId: hubId,
     target: { channel: 'lark', externalChatId: 'oc_grp' },
     creatorId: 'ou_alice',

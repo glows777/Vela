@@ -17,26 +17,8 @@ export interface SessionStatusInfo {
   }
 }
 
-export interface ProjectRecord {
-  id: string
-  name: string
-  cwd: string | null
-  dataDir: string | null
-  hubSessionId: string | null
-  defaultDriver: string
-  defaultLocation: ExecutionLocation | null
-  defaultModel: string | null
-  defaultThinkingLevel: string | null
-  defaultTools: string[] | null
-  config: Record<string, unknown> | null
-  archived: boolean
-  createdAt: string
-  updatedAt: string
-}
-
 export interface SessionRecord {
   id: string
-  projectId: string | null
   kind: SessionKind
   driver: string
   externalSessionId: string | null

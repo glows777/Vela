@@ -67,7 +67,6 @@ async function seedStandaloneSession(
   await rt.sessions.create({
     id,
     driver: 'vela',
-    projectId: null,
     location: { environment: 'local', cwd },
   })
   for (const text of prompts) {
@@ -95,11 +94,15 @@ test('list supports optional --cwd, --limit, and excludes Project, Lark, and ext
   await rt.sessions.rename('standalone-a', 'Repo A Chat')
   await seedStandaloneSession(rt, 'standalone-b', dirB, ['hello from repo B'])
 
-  const project = await rt.projects.create({ name: 'Team', cwd: dirA })
+  const hub = await rt.sessions.create({
+    kind: 'hub',
+    name: 'Team',
+    location: { environment: 'local', cwd: dirA },
+  })
   await rt.sessions.create({
     id: 'project-sess',
     driver: 'vela',
-    projectId: project.id,
+    parentSessionId: hub.id,
     location: { environment: 'local', cwd: dirA },
   })
   await rt.prompt('project-sess', { text: 'project prompt' })
@@ -110,7 +113,6 @@ test('list supports optional --cwd, --limit, and excludes Project, Lark, and ext
     channel: 'lark',
     externalId: 'ou_user_1',
     kind: 'direct',
-    projectId: null,
     sessionId: 'lark-dm',
     enabled: true,
   })
@@ -128,7 +130,6 @@ test('list supports optional --cwd, --limit, and excludes Project, Lark, and ext
   await rt.sessions.create({
     id: 'external-other',
     driver: 'custom-other',
-    projectId: null,
     location: { environment: 'local', cwd: dirA },
   })
 
@@ -331,7 +332,6 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   await rt.sessions.create({
     id: 'blank-sess',
     driver: 'vela',
-    projectId: null,
     location: { environment: 'local', cwd: root.path },
   })
   const blankJsonRes = await execSessions(rt, ['read', 'blank-sess', '--json'])
@@ -353,12 +353,16 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
   expect(blankPlainRes.stdout).toContain('Session: blank-sess')
   expect(blankPlainRes.stdout).toContain('(no messages)')
 
-  // Ineligible Project and Lark sessions are refused
-  const project = await rt.projects.create({ name: 'Proj', cwd: root.path })
+  // Ineligible Group and Lark sessions are refused
+  const hub = await rt.sessions.create({
+    kind: 'hub',
+    name: 'Proj',
+    location: { environment: 'local', cwd: root.path },
+  })
   await rt.sessions.create({
     id: 'proj-read',
     driver: 'vela',
-    projectId: project.id,
+    parentSessionId: hub.id,
     location: { environment: 'local', cwd: root.path },
   })
   await rt.prompt('proj-read', { text: 'inside project' })
@@ -374,7 +378,6 @@ test('read supports --recent, --before pagination, metadata/title, missing and i
     channel: 'lark',
     externalId: 'ou_read_1',
     kind: 'direct',
-    projectId: null,
     sessionId: 'lark-read',
     enabled: true,
   })
@@ -395,7 +398,6 @@ test('read omits Model line and reports Thinking separately when session has no 
   await rt.sessions.create({
     id: 'no-model-sess',
     driver: 'vela',
-    projectId: null,
     location: { environment: 'local', cwd: root.path },
   })
 
@@ -604,30 +606,25 @@ test('read --json includes valid session.usage and post-reset notices with cap, 
   await rt.sessions.create({
     id: 'capped-sess',
     driver: 'vela',
-    projectId: null,
     location: { environment: 'local', cwd: root.path },
   })
   appendDurableEvent(db, {
     sessionId: 'capped-sess',
-    projectId: null,
     payload: { type: 'notify', level: 'info', message: 'stale pre-nav notice' },
   })
   appendDurableEvent(db, {
     sessionId: 'capped-sess',
-    projectId: null,
     payload: { type: 'branch_changed', navigation: true },
   })
   for (let i = 1; i <= 205; i++) {
     appendDurableEvent(db, {
       sessionId: 'capped-sess',
-      projectId: null,
       payload: { type: 'branch_changed', navigation: false },
     })
   }
   for (let i = 1; i <= 55; i++) {
     appendDurableEvent(db, {
       sessionId: 'capped-sess',
-      projectId: null,
       payload: { type: 'notify', level: 'info', message: `notice-${i}` },
     })
   }
@@ -635,7 +632,6 @@ test('read --json includes valid session.usage and post-reset notices with cap, 
   for (const empty of ['', '   ', '\n\t']) {
     appendDurableEvent(db, {
       sessionId: 'capped-sess',
-      projectId: null,
       payload: { type: 'notify', level: 'warning', message: empty },
     })
   }
@@ -749,12 +745,16 @@ test('delete enforces --parent guard, idempotency on missing sessions, and CLI b
     sessionId: 'child-sess',
   })
 
-  // Refuses deleting Project and Lark sessions and leaves them intact
-  const project = await rt.projects.create({ name: 'KeepMe', cwd: root.path })
+  // Refuses deleting Group and Lark sessions and leaves them intact
+  const hub = await rt.sessions.create({
+    kind: 'hub',
+    name: 'KeepMe',
+    location: { environment: 'local', cwd: root.path },
+  })
   await rt.sessions.create({
     id: 'proj-del',
     driver: 'vela',
-    projectId: project.id,
+    parentSessionId: hub.id,
     location: { environment: 'local', cwd: root.path },
   })
   await rt.prompt('proj-del', { text: 'keep project' })
@@ -771,7 +771,6 @@ test('delete enforces --parent guard, idempotency on missing sessions, and CLI b
     channel: 'lark',
     externalId: 'ou_del_1',
     kind: 'direct',
-    projectId: null,
     sessionId: 'lark-del',
     enabled: true,
   })
@@ -795,7 +794,6 @@ test('delete enforces --parent guard, idempotency on missing sessions, and CLI b
   await rt.sessions.create({
     id: 'external-other-del',
     driver: 'custom-other',
-    projectId: null,
     location: { environment: 'local', cwd: root.path },
   })
   const getSpy = spyOn(rt.sessions, 'get')

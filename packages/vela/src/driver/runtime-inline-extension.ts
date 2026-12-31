@@ -255,7 +255,6 @@ export function createExtensionSessionView(params: {
   store: SessionStore
   eventBus?: RuntimeEventBus
   runId?: string
-  projectId: string | null
   signal?: AbortSignal
   buildSystem?: (
     sections?: Record<string, string>,
@@ -312,7 +311,6 @@ export function createExtensionSessionView(params: {
       }
       params.eventBus?.append({
         sessionId: params.sessionId,
-        projectId: params.projectId,
         runId: params.runId ?? null,
         payload: {
           type: 'notify',
@@ -335,7 +333,6 @@ export function createExtensionSessionView(params: {
         ) {
           params.eventBus?.append({
             sessionId: params.sessionId,
-            projectId: params.projectId,
             runId: params.runId ?? null,
             payload: {
               type: 'audit',

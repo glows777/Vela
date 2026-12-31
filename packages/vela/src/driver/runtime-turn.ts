@@ -444,7 +444,7 @@ export async function prepareRuntimeTurnMessages(options: {
   memoryStores: {
     local: MemoryStore
     global: MemoryStore
-    dirs: { isProject: boolean }
+    dirs: { isGroup: boolean }
   }
   resolveEnv: () => Promise<ExecutionEnv>
   signal: AbortSignal
@@ -485,7 +485,7 @@ export async function prepareRuntimeTurnMessages(options: {
     const nextMemoryContent = formatRuntimeMemoryContent({
       local: memoryStores.local,
       global: memoryStores.global,
-      isProject: memoryStores.dirs.isProject,
+      isGroup: memoryStores.dirs.isGroup,
       hadPreviousMemoryMessage: previousMemoryText !== undefined,
     })
     if (

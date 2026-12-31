@@ -91,18 +91,19 @@ test('R1 #1,#2,#14: topic rootId persists across restart, thread replies & host 
     defaultModel: model,
     logger: silentLogger,
   })
-  const project = await rt1.projects.create({
+  const hub = await rt1.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await rt1.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   const adapter1 = createLarkChannelAdapter({
     appId: 'ou_bot',
@@ -229,23 +230,21 @@ test('R1 #697: a prompt-triggered session_forward without a source message ID po
     db.close()
   })
 
-  const project = await runtime.projects.create({
+  const hub = await runtime.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
-  const hub = (await runtime.sessions.get(project.hubSessionId!))!
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
     sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   const child = await runtime.sessions.create({
-    projectId: project.id,
     kind: 'topic',
     parentSessionId: hub.id,
     name: 'Review findings',
@@ -257,7 +256,6 @@ test('R1 #697: a prompt-triggered session_forward without a source message ID po
     externalId: 'oc_group',
     threadId: 'thread_om_root',
     kind: 'group',
-    projectId: project.id,
     sessionId: child.id,
     enabled: true,
     config: { rootId: 'om_root' },
@@ -446,37 +444,36 @@ test('R1 #3,#4,#5,#6,#8,#32: reload preserves DB disable & SDK bindings, enforce
   cleanups.push(() => client.dispose())
 
   // #5: inspected tools on hub and topic exclude 'bash' even though owner settings allow ['read', 'bash']
-  const proj = (await handle.runtime.projects.list()).find(
-    (p) => p.name === 'oc_chat_1',
-  )!
+  const cfgBinding = (
+    await handle.runtime.bindings.list({ channel: 'lark' })
+  ).find((b) => b.externalId === 'oc_chat_1' && b.threadId === null)!
+  const hubSessionId = cfgBinding.sessionId!
   const topic = await handle.runtime.sessions.create({
-    projectId: proj.id,
+    parentSessionId: hubSessionId,
     kind: 'topic',
   })
-  const hubInspect = await handle.runtime.sessions.inspect(proj.hubSessionId!)
+  const hubInspect = await handle.runtime.sessions.inspect(hubSessionId)
   const topicInspect = await handle.runtime.sessions.inspect(topic.id)
   expect(hubInspect.activeTools).not.toContain('bash')
   expect(hubInspect.activeTools).toContain('read')
   expect(topicInspect.activeTools).not.toContain('bash')
-  expect(proj.config?.timezone).toBe('Asia/Shanghai')
+  expect(cfgBinding.config?.timezone).toBe('Asia/Shanghai')
 
   // #3 + #4: SDK-created extra binding stays untouched; explicit DB disable stays disabled across reload and blocks host submits
-  const extraProj = await handle.runtime.projects.create({
+  const extraHub = await handle.runtime.sessions.create({
+    kind: 'hub',
     name: 'oc_sdk_only',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await handle.runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_sdk_only',
     threadId: null,
     kind: 'group',
-    projectId: extraProj.id,
+    sessionId: extraHub.id,
     enabled: true,
+    config: { cwd: dir },
   })
-  const cfgBinding = (
-    await handle.runtime.bindings.list({ channel: 'lark' })
-  ).find((b) => b.externalId === 'oc_chat_1')!
   await handle.runtime.bindings.setEnabled(cfgBinding.id, false)
 
   // #6: Reload updates environment/model -> existing hub & topic reconcile while keeping session IDs
@@ -508,7 +505,7 @@ test('R1 #3,#4,#5,#6,#8,#32: reload preserves DB disable & SDK bindings, enforce
     afterReloadBindings.find((b) => b.externalId === 'oc_sdk_only')?.enabled,
   ).toBe(true)
 
-  const hubAfter = await handle.runtime.sessions.get(proj.hubSessionId!)
+  const hubAfter = await handle.runtime.sessions.get(hubSessionId)
   const topicAfter = await handle.runtime.sessions.get(topic.id)
   expect(hubAfter?.model).toBe('eval/m2')
   expect(topicAfter?.model).toBe('eval/topic-m2')
@@ -613,18 +610,19 @@ test('R1 #9,#10,#11,#12,#13,#15,#24: per-route ordering, passive/explicit partit
   })
   cleanups.push(() => rt.dispose())
 
-  const proj = await rt.projects.create({
+  const hub = await rt.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await rt.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: proj.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   const adapter = createLarkChannelAdapter({
     appId: 'ou_bot',

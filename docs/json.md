@@ -49,16 +49,16 @@ The first line describes the session, followed by `RuntimeEvent` (persisted stat
 
 ```json
 {"type":"session","id":"20261127-010000-b74a","cwd":"/tmp/demo","model":"mock/mock-model","thinkingLevel":"medium"}
-{"type":"run_started","runId":"...","trigger":"user","seq":1,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.000Z"}
-{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"user","content":"list files"},"seq":2,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.001Z"}
+{"type":"run_started","runId":"...","trigger":"user","seq":1,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.000Z"}
+{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"user","content":"list files"},"seq":2,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.001Z"}
 {"type":"toolcall_end","sessionId":"20261127-010000-b74a","runId":"...","contentIndex":0,"toolCall":{"toolCallId":"call-1","toolName":"bash","input":{"command":"ls"}}}
-{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"assistant","content":[{"type":"tool_call","toolCallId":"call-1","toolName":"bash","input":{"command":"ls"}}]},"seq":3,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.010Z"}
-{"type":"tool_started","runId":"...","toolCallId":"call-1","toolName":"bash","input":{"command":"ls"},"seq":4,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.011Z"}
-{"type":"tool_finished","runId":"...","toolCallId":"call-1","toolName":"bash","isError":false,"durationMs":3,"result":"notes.txt\n","seq":5,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.014Z"}
-{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"tool","content":[{"type":"tool_result","toolCallId":"call-1","toolName":"bash","output":{"type":"text","value":"notes.txt\n"}}]},"seq":6,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.015Z"}
+{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"assistant","content":[{"type":"tool_call","toolCallId":"call-1","toolName":"bash","input":{"command":"ls"}}]},"seq":3,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.010Z"}
+{"type":"tool_started","runId":"...","toolCallId":"call-1","toolName":"bash","input":{"command":"ls"},"seq":4,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.011Z"}
+{"type":"tool_finished","runId":"...","toolCallId":"call-1","toolName":"bash","isError":false,"durationMs":3,"result":"notes.txt\n","seq":5,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.014Z"}
+{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"tool","content":[{"type":"tool_result","toolCallId":"call-1","toolName":"bash","output":{"type":"text","value":"notes.txt\n"}}]},"seq":6,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.015Z"}
 {"type":"text_delta","sessionId":"20261127-010000-b74a","runId":"...","contentIndex":0,"delta":"The tool returned:\nnotes.txt\n"}
-{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"assistant","content":[{"type":"text","text":"The tool returned:\nnotes.txt\n"}]},"seq":7,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.020Z"}
-{"type":"run_finished","runId":"...","status":"completed","seq":8,"sessionId":"20261127-010000-b74a","projectId":null,"timestamp":"2026-11-27T01:00:00.021Z"}
+{"type":"message_committed","runId":"...","messageId":"...","message":{"role":"assistant","content":[{"type":"text","text":"The tool returned:\nnotes.txt\n"}]},"seq":7,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.020Z"}
+{"type":"run_finished","runId":"...","status":"completed","seq":8,"sessionId":"20261127-010000-b74a","timestamp":"2026-11-27T01:00:00.021Z"}
 ```
 
 Core write/edit auditing also emits `{"type":"audit","runId":"...","toolName":"write","path":"..."}` events even under `--no-extensions`.

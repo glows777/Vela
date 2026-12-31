@@ -15,6 +15,7 @@ import {
   sanitizeBlobFilename,
 } from './blob-files.ts'
 import { assertSafePathSegment } from './driver.ts'
+import { resolveSessionGroupScope } from './group-scope.ts'
 
 export type BlobDirection = 'inbound' | 'outbound'
 
@@ -24,7 +25,6 @@ export type BlobRootDir = string | (() => string)
 export interface BlobRecord {
   id: string
   sessionId: string | null
-  projectId: string | null
   messageId: string | null
   direction: BlobDirection
   filename: string
@@ -37,7 +37,6 @@ export interface BlobRecord {
 
 type MaterializeUploadOptions = {
   sessionId: string
-  projectId?: string | null
   name: string
   hostPath: string
   mimeType?: string
@@ -46,7 +45,6 @@ type MaterializeUploadOptions = {
 type BlobWrite = {
   id?: string
   sessionId: string | null
-  projectId: string | null
   messageId: string | null
   direction: BlobDirection
   filename: string
@@ -58,7 +56,6 @@ type BlobWrite = {
 interface BlobRow {
   id: string
   session_id: string | null
-  project_id: string | null
   message_id: string | null
   direction: string
   filename: string
@@ -78,7 +75,6 @@ function rowToRecord(row: BlobRow): BlobRecord {
   return {
     id: row.id,
     sessionId: row.session_id,
-    projectId: row.project_id,
     messageId: row.message_id,
     direction: row.direction === 'outbound' ? 'outbound' : 'inbound',
     filename: row.filename,
@@ -119,7 +115,6 @@ export class BlobStore {
   async storeInbound(options: {
     id?: string
     sessionId?: string | null
-    projectId?: string | null
     messageId?: string | null
     filename: string
     mimeType?: string
@@ -137,7 +132,6 @@ export class BlobStore {
     return this.writeAndInsert({
       id: options.id,
       sessionId: options.sessionId ?? null,
-      projectId: options.projectId ?? null,
       messageId: options.messageId ?? null,
       direction: 'inbound',
       filename: options.filename,
@@ -156,7 +150,6 @@ export class BlobStore {
   async storeOutboundFromEnv(options: {
     id?: string
     sessionId?: string | null
-    projectId?: string | null
     messageId?: string | null
     env: ExecutionEnv
     sourcePath: string
@@ -186,7 +179,6 @@ export class BlobStore {
     return this.storeOutboundBytes({
       id: options.id,
       sessionId: options.sessionId ?? null,
-      projectId: options.projectId ?? null,
       messageId: options.messageId ?? null,
       filename: options.filename ?? basename(options.sourcePath),
       mimeType: options.mimeType ?? null,
@@ -266,7 +258,6 @@ export class BlobStore {
     }
     const blob = await this.storeInbound({
       sessionId: options.sessionId,
-      projectId: options.projectId,
       filename: options.name,
       mimeType: options.mimeType,
       bytes,
@@ -290,7 +281,6 @@ export class BlobStore {
     assertSafePathSegment(options.sessionId, 'sessionId')
     const blob = await this.storeInbound({
       sessionId: options.sessionId,
-      projectId: options.projectId,
       filename: options.name,
       mimeType: options.mimeType,
       hostPath: options.hostPath,
@@ -340,7 +330,6 @@ export class BlobStore {
   async cloneForSession(
     blobId: string,
     targetSessionId: string | null,
-    targetProjectId: string | null,
     callerSessionId?: string,
     signal?: AbortSignal,
   ): Promise<BlobRecord> {
@@ -351,17 +340,25 @@ export class BlobStore {
     if (
       callerSessionId &&
       source.sessionId &&
-      source.sessionId !== callerSessionId &&
-      (!targetProjectId || source.projectId !== targetProjectId)
+      source.sessionId !== callerSessionId
     ) {
-      throw new Error(
-        `Blob ${blobId} does not belong to caller session ${callerSessionId}`,
-      )
+      const callerHub = resolveSessionGroupScope(
+        this.db,
+        callerSessionId,
+      ).hubSessionId
+      const sourceHub = resolveSessionGroupScope(
+        this.db,
+        source.sessionId,
+      ).hubSessionId
+      if (!callerHub || callerHub !== sourceHub) {
+        throw new Error(
+          `Blob ${blobId} does not belong to caller session ${callerSessionId}`,
+        )
+      }
     }
     const bytes = await readCanonicalHostBytes(source.storagePath, signal)
     return this.storeInbound({
       sessionId: targetSessionId,
-      projectId: targetProjectId,
       filename: source.filename,
       ...(source.mimeType ? { mimeType: source.mimeType } : {}),
       bytes,
@@ -402,7 +399,6 @@ export class BlobStore {
   async inheritForFork(options: {
     parentSessionId: string
     targetSessionId: string
-    targetProjectId?: string | null
     onFailure?: (clean: () => Promise<void>) => void
     branchTexts: readonly string[]
     resolveEnv: () => Promise<ExecutionEnv>
@@ -468,7 +464,6 @@ export class BlobStore {
           )
           const clonedBlob = await this.storeInbound({
             sessionId: options.targetSessionId,
-            projectId: options.targetProjectId,
             filename: name,
             mimeType: sourceBlob.mimeType ?? undefined,
             bytes,
@@ -507,7 +502,6 @@ export class BlobStore {
         )
         const clonedBlob = await this.storeInbound({
           sessionId: options.targetSessionId,
-          projectId: options.targetProjectId,
           filename: source.filename,
           mimeType: source.mimeType ?? undefined,
           bytes,
@@ -624,24 +618,14 @@ export class BlobStore {
       )
       if (exists) boundSessionId = options.sessionId
     }
-    let boundProjectId: string | null = null
-    if (options.projectId) {
-      const exists = this.db.get<{ id: string }>(
-        'SELECT id FROM projects WHERE id = ?',
-        options.projectId,
-      )
-      if (exists) boundProjectId = options.projectId
-    }
-
     try {
       this.db.run(
         `INSERT INTO blobs (
-           id, session_id, project_id, message_id, direction, filename,
+           id, session_id, message_id, direction, filename,
            mime_type, size_bytes, sha256, storage_path, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         boundSessionId,
-        boundProjectId,
         options.messageId,
         options.direction,
         options.filename,
@@ -661,7 +645,6 @@ export class BlobStore {
     return {
       id,
       sessionId: boundSessionId,
-      projectId: boundProjectId,
       messageId: options.messageId,
       direction: options.direction,
       filename: options.filename,

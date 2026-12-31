@@ -78,7 +78,7 @@ export interface DriverSharedState {
   thresholdCompactions: Set<string>
   activeSteering: Map<string, ModelMessage[]>
   activeSteeringInboxIds: WeakMap<ModelMessage, string>
-  activeSteeringRun: Map<string, { runId: string; projectId: string | null }>
+  activeSteeringRun: Map<string, { runId: string }>
   pendingSteerAttaches: Map<string, Set<Promise<void>>>
   activeRunMeta: Map<string, ActiveRunMeta>
   sessionBackgrounds: Map<string, RuntimeBackgroundController>

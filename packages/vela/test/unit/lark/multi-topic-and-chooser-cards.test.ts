@@ -114,10 +114,10 @@ test('#640: multiple session_start calls from one group message open distinct th
   })
   cleanups.push(() => runtime.dispose())
 
-  const project = await runtime.projects.create({
+  const hub = await runtime.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await runtime.trust.approve({ environment: 'local', cwd: dir }, true)
   await runtime.bindings.upsert({
@@ -125,8 +125,9 @@ test('#640: multiple session_start calls from one group message open distinct th
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
 
   const adapter = createLarkChannelAdapter({
@@ -403,30 +404,31 @@ test('#642: !timers omits completed timers and displays schedule, deployment tim
   })
   cleanups.push(() => runtime.dispose())
 
-  const project = await runtime.projects.create({
+  const hub = await runtime.sessions.create({
+    kind: 'hub',
     name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: null,
     kind: 'group',
-    projectId: project.id,
+    sessionId: hub.id,
     enabled: true,
+    config: { cwd: dir },
   })
   const topicSession = await runtime.sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Reminder Topic',
+    location: { environment: 'local', cwd: dir },
   })
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_timers',
     kind: 'group',
-    projectId: project.id,
     sessionId: topicSession.id,
     enabled: true,
     config: { rootId: 'om_root_timers' },
@@ -443,7 +445,6 @@ test('#642: !timers omits completed timers and displays schedule, deployment tim
   await runtime.registerChannel(adapter)
 
   const completed = await runtime.timers.createFollowup({
-    projectId: project.id,
     sessionId: topicSession.id,
     channel: 'lark',
     creatorId: 'ou_alice',
@@ -454,7 +455,6 @@ test('#642: !timers omits completed timers and displays schedule, deployment tim
   await runtime.timers.update(completed.id, { enabled: false })
 
   await runtime.timers.createRoutine({
-    projectId: project.id,
     sessionId: topicSession.id,
     channel: 'lark',
     creatorId: 'ou_alice',
@@ -502,7 +502,7 @@ test('#642: !timers omits completed timers and displays schedule, deployment tim
   expect(replyText).toContain('2099-01-02 11:04')
 
   // Only completed timers -> "No active timers."
-  const allTimers = await runtime.timers.list({ projectId: project.id })
+  const allTimers = await runtime.timers.list({ sessionId: topicSession.id })
   for (const t of allTimers) {
     if (t.enabled) await runtime.timers.update(t.id, { enabled: false })
   }

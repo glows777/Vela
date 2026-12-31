@@ -1783,30 +1783,30 @@ test('/name, /new and /resume switch between saved sessions', async () => {
   expect(tui.screen()).toContain('Hi there')
 })
 
-test('-r picks a standalone workspace session and excludes Project and channel threads in the same folder', async () => {
+test('-r picks a standalone workspace session and excludes group and channel threads in the same folder', async () => {
   const t = createTestVela({
-    responses: [
-      fauxText('old answer'),
-      fauxText('project answer'),
-      fauxText('channel answer'),
-    ],
+    responses: ['old answer', 'group answer', 'channel answer'].map((s) =>
+      fauxText(s),
+    ),
   })
   await t.ready()
+  const runTurn = async (id: string, text: string) => {
+    await t.runtime.prompt(id, { text })
+    await t.runtime.waitForIdle(id)
+  }
+  const location = { environment: 'local' as const, cwd: t.cwd }
+  await t.runtime.sessions.create({ id: 'old', kind: 'work', location })
+  await runTurn('old', 'old question')
+  const hub = await t.runtime.sessions.create({ kind: 'hub', location })
   await t.runtime.sessions.create({
-    id: 'old',
-    kind: 'work',
-    location: { environment: 'local', cwd: t.cwd },
+    id: 'group-topic',
+    kind: 'topic',
+    parentSessionId: hub.id,
+    location,
   })
-  await t.runtime.prompt('old', { text: 'old question' })
-  await t.runtime.waitForIdle('old')
-  await t.runtime.prompt(t.sessionId, { text: 'project-only question' })
-  await t.runtime.waitForIdle(t.sessionId)
-  await t.runtime.sessions.create({
-    id: 'bound',
-    location: { environment: 'local', cwd: t.cwd },
-  })
-  await t.runtime.prompt('bound', { text: 'channel-only question' })
-  await t.runtime.waitForIdle('bound')
+  await runTurn('group-topic', 'group-only question')
+  await t.runtime.sessions.create({ id: 'bound', location })
+  await runTurn('bound', 'channel-only question')
   await t.runtime.bindings.upsert({
     channel: 'fixture',
     externalId: 'dm',
@@ -1815,7 +1815,7 @@ test('-r picks a standalone workspace session and excludes Project and channel t
   })
   const tui = await startTui(t, { pick: true })
   await tui.until('Resume Session')
-  expect(tui.screen()).not.toContain('project-only question')
+  expect(tui.screen()).not.toContain('group-only question')
   expect(tui.screen()).not.toContain('channel-only question')
   tui.terminal.press(KEYS.enter)
   await tui.started

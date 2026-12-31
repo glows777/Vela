@@ -210,8 +210,8 @@ export function claimRunInDb(options: {
       } else {
         db.run(
           `INSERT INTO runs (
-             id, session_id, project_id, driver, trigger, status, model, owner_token, started_at, updated_at
-           ) VALUES (?, ?, NULL, 'vela', ?, 'running', ?, ?, ?, ?)`,
+             id, session_id, driver, trigger, status, model, owner_token, started_at, updated_at
+           ) VALUES (?, ?, 'vela', ?, 'running', ?, ?, ?, ?)`,
           runId,
           sessionId,
           options.trigger ?? 'user',

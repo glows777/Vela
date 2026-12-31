@@ -141,33 +141,33 @@ test('LarkChannelAdapter supports passive group evaluation, skip_reply, readUnta
     }
   })
 
-  const p1 = await runtime.projects.create({
+  const h1 = await runtime.sessions.create({
+    kind: 'hub',
     name: 'oc_passive',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
-  const p2 = await runtime.projects.create({
+  const h2 = await runtime.sessions.create({
+    kind: 'hub',
     name: 'oc_strict',
-    cwd: dir,
-    hubSessionId: true,
+    location: { environment: 'local', cwd: dir },
   })
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_passive',
     threadId: null,
     kind: 'group',
-    projectId: p1.id,
+    sessionId: h1.id,
     enabled: true,
-    config: { readUntagged: true },
+    config: { cwd: dir, readUntagged: true },
   })
   await runtime.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_strict',
     threadId: null,
     kind: 'group',
-    projectId: p2.id,
+    sessionId: h2.id,
     enabled: true,
-    config: { readUntagged: false },
+    config: { cwd: dir, readUntagged: false },
   })
 
   await runtime.registerChannel(
@@ -530,7 +530,7 @@ test('persisted Lark history carries thinking, tool records, and the reply deliv
       }),
     ],
   })
-  const { runtime, project } = await createLarkGroupHarness({
+  const { runtime, sessionId } = await createLarkGroupHarness({
     tracker,
     dir,
     fake,
@@ -544,7 +544,6 @@ test('persisted Lark history carries thinking, tool records, and the reply deliv
     'structured reply',
   )
   await runtime.waitForIdle()
-  const sessionId = project.hubSessionId!
   const page = await runtime.sessions.messages({ sessionId })
   const assistant = page.messages.find(
     (message) =>

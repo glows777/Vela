@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
 import { registerCliRecovery } from './daemon/cli-recovery.ts'
 import { cliAdmission } from './daemon/cli-sessions.ts'
 import { registerRuntimeSettingsHooksResolver } from './daemon/settings-discovery.ts'
@@ -16,8 +17,7 @@ import {
   memoryCredentialStore,
 } from './providers/auth/store.ts'
 import { ModelRegistry } from './providers/models/index.ts'
-import { hasLiveSessionJobs } from './runtime/background-jobs.ts'
-import { assertSafePathSegment, isOwnerLive } from './runtime/driver.ts'
+import { assertSafePathSegment } from './runtime/driver.ts'
 import {
   hasChannelEnabledInDb,
   isChannelEnabledInDb,
@@ -42,13 +42,12 @@ import {
   createLazyRuntimeMcpAdapter,
   createSpecialModelResolver,
   enrichLarkBindingsWithTimezone,
-  isLarkBoundProject,
+  isLarkBoundSession,
   resolveEffectiveLarkRoutineTimezone,
   resolveValidatedLarkTimezone,
   seedEphemeralDbFromOwner,
   trySteerSessionInboxEvent,
 } from './runtime-sdk-helpers.ts'
-import { createProjectSettings } from './runtime-sdk-project-settings.ts'
 import { createSessionQueries } from './runtime-sdk-session-queries.ts'
 import type {
   CreateRuntimeOptions,
@@ -249,7 +248,16 @@ export function createRuntime(
     }
 
     const memoryRegistry = new MemoryRegistry(logger)
-    const projectSettings = createProjectSettings(engine, memoryRegistry)
+    const memoryNoteSchema = z.strictObject({
+      name: z.string().trim().min(1),
+      type: z.enum(['user', 'feedback', 'project', 'reference']),
+      description: z.string(),
+      content: z
+        .string()
+        .refine((text) => text.trim().length > 0, 'Enter note content'),
+      sources: z.array(z.string()).optional(),
+    })
+    const globalMemoryStore = () => memoryRegistry.global(engine.agentDir)
     const explicitExtensions = options.extensions
     const velaDriver = createVelaAgentDriver(
       {
@@ -372,59 +380,21 @@ export function createRuntime(
       ready: () => velaDriver.control.ready(),
       extensionErrors: withRefresh(() => velaDriver.control.extensionErrors()),
       reloadConfig: () => configController.reloadConfig(true),
-      memory: projectSettings.memory,
-      projects: {
-        ...projectSettings.projects,
-        list: async (opts) => engine.projects.list(opts),
-        get: async (id) => engine.projects.get(id),
-        ensureHub: async (id) => engine.projects.ensureHub(id),
-        getByCwd: async (cwd) => engine.projects.getByCwd(cwd),
-        create: withRefresh((input) => engine.projects.create(input), true),
-        update: withRefresh(
-          (id, patch) => engine.projects.update(id, patch),
-          true,
-        ),
-        remove: async (id, removeOptions) => {
-          const children = engine.sessions.list({
-            projectId: id,
-            includeArchived: true,
-          })
-          for (const child of children) {
-            const runs = engine.db.all<{ owner_token: string | null }>(
-              "SELECT owner_token FROM runs WHERE session_id=? AND status IN ('queued','running')",
-              child.id,
-            )
-            if (
-              runs.some((run) => isOwnerLive(run.owner_token)) ||
-              hasLiveSessionJobs(engine.db, child.id)
-            )
-              throw Error(
-                `Cannot delete session ${child.id} while a run or background job is actively executing; stop it first`,
-              )
+      memory: {
+        list: async () => globalMemoryStore().list(),
+        get: async (filename) => globalMemoryStore().get(filename),
+        delete: async (filename) => globalMemoryStore().delete(filename),
+        save: async (entry, saveOptions) => {
+          const store = globalMemoryStore()
+          if (saveOptions?.targetFilename !== undefined) {
+            store.memoryFile(saveOptions.targetFilename)
           }
-          if (removeOptions?.deleteSessions) {
-            for (const child of children) {
-              await engine
-                .stopSession(child.id, 'project_removed')
-                .catch(() => {})
-            }
-          }
-          const removed = engine.projects.remove(id, removeOptions)
-          if (removed) {
-            for (const child of children) {
-              if (removeOptions?.deleteSessions) {
-                await engine
-                  .getDriver(child.driver)
-                  ?.control?.closeSession?.(child.id)
-              } else {
-                engine
-                  .getDriver(child.driver)
-                  ?.control?.invalidateSessionResources?.(child.id)
-              }
-            }
-          }
-          return removed
+          return store.save(
+            memoryNoteSchema.parse(entry),
+            saveOptions?.targetFilename,
+          )
         },
+        lint: async () => globalMemoryStore().lint(),
       },
       trust: {
         check: async (location) => savedTrust(db, location, engine.agentDir),
@@ -451,6 +421,11 @@ export function createRuntime(
         delete: async (id) => {
           const existing = engine.sessions.get(id)
           if (existing) {
+            if (engine.sessions.hasLiveRun(id)) {
+              throw new Error(
+                `Cannot delete session ${id} while a run or background job is actively executing; stop it first`,
+              )
+            }
             await engine
               .getDriver(existing.driver)
               ?.control?.closeSession?.(id)
@@ -538,7 +513,12 @@ export function createRuntime(
       },
       timers: {
         list: async (filter) => {
-          if (isLarkBoundProject(db, filter?.projectId)) {
+          const larkTarget =
+            isLarkBoundSession(db, filter?.sessionId) ||
+            Boolean(
+              filter?.sessionIds?.some((id) => isLarkBoundSession(db, id)),
+            )
+          if (larkTarget) {
             await maybeRefreshConfig()
             const larkConfig = configController.getLarkConfig()
             resolveValidatedLarkTimezone(larkConfig.lark, larkConfig.larkError)
@@ -550,15 +530,12 @@ export function createRuntime(
           const isLarkTarget =
             input.channel === 'lark' ||
             input.target?.channel === 'lark' ||
-            isLarkBoundProject(db, input.projectId)
+            isLarkBoundSession(db, input.sessionId)
           if (isLarkTarget) {
-            const proj = input.projectId
-              ? engine.projects.get(input.projectId)
-              : undefined
             const larkConfig = configController.getLarkConfig()
             const effectiveTz = resolveEffectiveLarkRoutineTimezone(
               db,
-              proj,
+              input.sessionId,
               larkConfig.lark,
               larkConfig.larkError,
             )
@@ -643,18 +620,8 @@ export function createRuntime(
       unregisterChannel: (name) => engine.unregisterChannel(name),
       registerDriver: (driver) => engine.registerDriver(driver),
       getLarkConfig: configController.getLarkConfig,
-      reconcileProjectSessions: async (
-        projectId: string,
-        fields?: {
-          location?: boolean
-          model?: boolean
-          thinkingLevel?: boolean
-          topicModel?: boolean
-          topicThinkingLevel?: boolean
-        },
-      ) => {
-        const project = engine.projects.get(projectId)
-        if (project) engine.sessions.reconcileProjectDefaults(project, fields)
+      reconcileGroupSessions: async (hubSessionId, defaults, fields) => {
+        engine.sessions.reconcileGroupDefaults(hubSessionId, defaults, fields)
       },
       dispose() {
         disposing ??= (async () => {

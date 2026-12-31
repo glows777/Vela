@@ -111,7 +111,6 @@ export interface DriverTerminalOutcome {
 
 export interface DriverTurnRequest {
   sessionId: string
-  projectId: string | null
   runId: string
   ownerToken: string
   trigger: RunTrigger

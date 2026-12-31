@@ -346,25 +346,11 @@ function createSocketRuntimeClient(
     extensionErrors: () => rpc('runtime.extensionErrors'),
     reloadConfig: () => rpc('runtime.reloadConfig'),
     memory: {
-      get: (filename, projectId) => rpc('memory.get', { filename, projectId }),
-      list: (projectId) => rpc('memory.list', { projectId }),
+      get: (filename) => rpc('memory.get', { filename }),
+      list: () => rpc('memory.list'),
       save: (entry, options) => rpc('memory.save', { entry, options }),
-      delete: (filename, projectId) =>
-        rpc('memory.delete', { filename, projectId }),
-      lint: (projectId) => rpc('memory.lint', { projectId }),
-    },
-    projects: {
-      getInstructions: (id) => rpc('projects.getInstructions', { id }),
-      saveInstructions: (id, content) =>
-        rpc('projects.saveInstructions', { id, content }),
-      usage: (id) => rpc('projects.usage', { id }),
-      list: (opts) => rpc('projects.list', opts),
-      get: (id) => rpc('projects.get', { id }),
-      ensureHub: (id) => rpc('projects.ensureHub', { id }),
-      getByCwd: (cwd) => rpc('projects.getByCwd', { cwd }),
-      create: (input) => rpc('projects.create', input),
-      update: (id, patch) => rpc('projects.update', { id, patch }),
-      remove: (id, opts) => rpc('projects.remove', { id, options: opts }),
+      delete: (filename) => rpc('memory.delete', { filename }),
+      lint: () => rpc('memory.lint'),
     },
     trust: {
       check: (location) => rpc('trust.check', { location }),

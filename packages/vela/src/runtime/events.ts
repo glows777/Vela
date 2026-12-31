@@ -150,7 +150,6 @@ export type RuntimeEventPayload =
 export type RuntimeEvent = RuntimeEventPayload & {
   seq: number
   sessionId: string
-  projectId: string | null
   timestamp: string
 }
 

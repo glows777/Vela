@@ -10,15 +10,12 @@ export function resolveRuntimeDream(options: {
   db: VelaDatabase
   activeDreams: Map<string, MemoryDream>
   localStore: MemoryStore
-  projectId: string | null
+  dreamScope: DreamScope
 }): MemoryDream {
-  const dreamScope: DreamScope = options.projectId
-    ? { kind: 'project', projectId: options.projectId }
-    : { kind: 'global' }
-  const key = dreamKvKey(dreamScope)
+  const key = dreamKvKey(options.dreamScope)
   let dream = options.activeDreams.get(key)
   if (!dream) {
-    dream = new MemoryDream(options.localStore, options.db, dreamScope)
+    dream = new MemoryDream(options.localStore, options.db, options.dreamScope)
     options.activeDreams.set(key, dream)
   }
   return dream
@@ -28,7 +25,7 @@ export function recordRuntimeDreamTurn(options: {
   db: VelaDatabase
   activeDreams: Map<string, MemoryDream>
   localStore: MemoryStore
-  projectId: string | null
+  dreamScope: DreamScope
   sessionId: string
   userEntryId?: string
   hasHumanText?: boolean
@@ -44,7 +41,7 @@ export function scheduleRuntimeAutoDream(options: {
   activeDreams: Map<string, MemoryDream>
   pendingBackgroundTasks: Set<Promise<void>>
   localStore: MemoryStore
-  projectId: string | null
+  dreamScope: DreamScope
   sessionId: string
   dreamEnabled?: boolean
   resolved: ResolvedModel

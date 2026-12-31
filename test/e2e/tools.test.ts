@@ -428,10 +428,8 @@ test('a long bash in one session does not hold back file writes in another sessi
   })
 
   await t.ready()
-  const project = await t.runtime.projects.getByCwd(t.cwd)
   await t.runtime.sessions.create({
     id: 'other',
-    projectId: project?.id ?? null,
     location: { environment: 'local', cwd: t.cwd },
   })
 

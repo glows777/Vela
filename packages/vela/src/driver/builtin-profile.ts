@@ -19,7 +19,7 @@ export const BUILTIN_NATIVE_EXTENSIONS = new Set([
 
 /** Unset groups stay selectable by tool name. Explicitly disabled groups are not loaded. */
 export function resolveBuiltinProfile(options: {
-  projectId: string | null
+  inGroup: boolean
   hasChannelBinding: boolean
   kind: SessionRecord['kind']
   host: ReadonlyMap<string, boolean>
@@ -39,7 +39,7 @@ export function resolveBuiltinProfile(options: {
         groups.set(name, false)
     }
   } else {
-    if (options.projectId || options.hasChannelBinding) {
+    if (options.inGroup || options.hasChannelBinding) {
       for (const name of sessionGroups) groups.set(name, true)
     }
     for (const [name, enabled] of options.host) groups.set(name, enabled)
@@ -51,11 +51,11 @@ export function resolveBuiltinProfile(options: {
     const entry = parseBuiltinExtensionEntry(raw)
     if (entry) groups.set(entry.name, !entry.disabled)
   }
-  const hub = Boolean(options.projectId) && options.kind === 'hub'
+  const hub = options.inGroup && options.kind === 'hub'
   const collaboration = new Set(['send_file'])
   if (!hub) collaboration.add('wait_for_input')
   if (hub || options.hasChannelBinding) collaboration.add('skip_reply')
-  if (options.projectId) {
+  if (options.inGroup) {
     collaboration.add('session_list').add('session_read').add('session_message')
     if (hub) collaboration.add('session_start').add('session_forward')
   }

@@ -208,34 +208,47 @@ test('explicit session overrides and host limits beat project defaults, while sa
   }
 })
 
-test('updating project defaults affects work sessions created afterwards, not prepared or pending work sessions', async () => {
+test('updating group defaults affects work sessions created afterwards, not prepared or pending work sessions', async () => {
   const t = setup()
   try {
     const runtime = t.host()
     await runtime.ready()
-    const projB = await runtime.projects.create({
+    const hubB = await runtime.sessions.create({
+      kind: 'hub',
       name: 'B',
-      cwd: t.b,
+      location: { environment: 'local', cwd: t.b },
+    })
+    const rootB = await runtime.bindings.upsert({
+      channel: 'lark',
+      externalId: 'oc_defaults_b',
+      kind: 'group',
+      sessionId: hubB.id,
+      enabled: true,
+      config: { cwd: t.b },
     })
     await runtime.sessions.create({
       id: 'prepared',
-      projectId: projB.id,
+      parentSessionId: hubB.id,
       kind: 'work',
     })
     await runtime.sessions.create({
       id: 'pending',
-      projectId: projB.id,
+      parentSessionId: hubB.id,
       kind: 'work',
     })
     await t.runTurn(runtime, 'prepared', 'before defaults')
 
-    await runtime.projects.update(projB.id, {
-      defaultModel: 'fake/explicit',
-      defaultThinkingLevel: 'off',
+    await runtime.bindings.upsert({
+      ...rootB,
+      config: {
+        cwd: t.b,
+        defaultModel: 'fake/explicit',
+        defaultThinkingLevel: 'off',
+      },
     })
     await runtime.sessions.create({
       id: 'fresh',
-      projectId: projB.id,
+      parentSessionId: hubB.id,
       kind: 'work',
     })
 

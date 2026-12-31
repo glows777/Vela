@@ -8,7 +8,6 @@ export interface UpsertChannelBindingInput {
   externalId: string
   threadId?: string | null
   kind: ChannelBindingKind
-  projectId?: string | null
   sessionId?: string | null
   enabled?: boolean
   config?: Record<string, unknown>
@@ -20,7 +19,6 @@ interface ChannelBindingRow {
   external_id: string
   thread_id: string | null
   kind: string
-  project_id: string | null
   session_id: string | null
   enabled: number
   config_json: string | null
@@ -33,7 +31,6 @@ function rowToBinding(row: ChannelBindingRow): ChannelBinding {
     externalId: row.external_id,
     threadId: row.thread_id,
     kind: row.kind as ChannelBindingKind,
-    projectId: row.project_id,
     sessionId: row.session_id,
     enabled: row.enabled === 1,
     ...(row.config_json
@@ -67,10 +64,9 @@ export class ChannelBindingStore {
       if (existing) {
         this.db.run(
           `UPDATE channel_bindings
-           SET kind = ?, project_id = ?, session_id = ?, enabled = ?, config_json = ?, updated_at = ?
+           SET kind = ?, session_id = ?, enabled = ?, config_json = ?, updated_at = ?
            WHERE id = ?`,
           input.kind,
-          input.projectId !== undefined ? input.projectId : existing.projectId,
           input.sessionId !== undefined ? input.sessionId : existing.sessionId,
           enabled ? 1 : 0,
           configJson,
@@ -80,15 +76,14 @@ export class ChannelBindingStore {
       } else {
         this.db.run(
           `INSERT INTO channel_bindings (
-             id, channel, external_id, thread_id, kind, project_id, session_id,
+             id, channel, external_id, thread_id, kind, session_id,
              enabled, config_json, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           input.channel,
           input.externalId,
           threadId,
           input.kind,
-          input.projectId ?? null,
           input.sessionId ?? null,
           enabled ? 1 : 0,
           configJson,
@@ -131,7 +126,7 @@ export class ChannelBindingStore {
   list(
     filter: {
       channel?: string
-      projectId?: string
+      sessionId?: string
       enabledOnly?: boolean
     } = {},
   ): ChannelBinding[] {
@@ -141,9 +136,9 @@ export class ChannelBindingStore {
       where.push('channel = ?')
       params.push(filter.channel)
     }
-    if (filter.projectId !== undefined) {
-      where.push('project_id = ?')
-      params.push(filter.projectId)
+    if (filter.sessionId !== undefined) {
+      where.push('session_id = ?')
+      params.push(filter.sessionId)
     }
     if (filter.enabledOnly) {
       where.push('enabled = 1')

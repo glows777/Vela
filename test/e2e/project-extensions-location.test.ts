@@ -464,27 +464,23 @@ test('concurrent session inspections serialize factory startup, and resetting re
   }
 })
 
-test('a started hub session reconciled from project A to project B shuts down A and starts B exactly once', async () => {
+test('a started hub session reconciled from location A to location B shuts down A and starts B exactly once', async () => {
   const t = setup()
   try {
     await t.runtime.ready()
-    const proj = await t.runtime.projects.create({
-      name: 'movable',
-      cwd: t.a,
-    })
     await t.runtime.sessions.create({
       id: 'restore',
-      projectId: proj.id,
       kind: 'hub',
+      location: { environment: 'local', cwd: t.a },
     })
     const offset = t.read().length
     await t.runtime.sessions.runCommand('restore', '/where')
 
-    await t.runtime.projects.update(proj.id, {
-      cwd: t.b,
-      defaultLocation: { environment: 'local', cwd: t.b },
-    })
-    await t.runtime.reconcileProjectSessions?.(proj.id, { location: true })
+    await t.runtime.reconcileGroupSessions?.(
+      'restore',
+      { location: { environment: 'local', cwd: t.b } },
+      { location: true },
+    )
 
     await t.runtime.sessions.runCommand('restore', '/where')
     await t.runtime.sessions.delete('restore')

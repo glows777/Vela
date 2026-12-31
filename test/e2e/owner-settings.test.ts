@@ -1,12 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -16,7 +9,6 @@ import {
   type VelaRuntime,
 } from '@glows777/vela'
 import { startDaemonServer } from '../../packages/vela/src/daemon/index.ts'
-import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
 const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -50,123 +42,46 @@ async function open(agentDir: string, mode: string): Promise<VelaRuntime> {
 }
 
 for (const mode of ['SDK', 'daemon']) {
-  test(`${mode} edits scoped memory and workspace instructions and preserves historical usage`, async () => {
+  test(`${mode} edits global memory, manages workspace trust, and exposes daemon logPath`, async () => {
     const agentDir = directory()
     const cwd = directory()
     const runtime = await open(agentDir, mode)
-    const { id, hubSessionId } = await runtime.projects.create({
-      name: 'Atlas',
-      cwd,
-    })
     const note = {
       name: 'Guide',
       description: 'Workspace guide',
       type: 'project' as const,
       content: 'See guide.md',
     }
-    const filename = await runtime.memory.save(note, { projectId: id })
-    expect(await runtime.memory.list()).toEqual([])
-    expect(await runtime.memory.get(filename, null)).toBeNull()
-    await expect(runtime.memory.list('missing')).rejects.toThrow(/project/i)
-    expect(await runtime.memory.lint(id)).toHaveLength(1)
-    writeFileSync(join(cwd, 'guide.md'), 'Guide')
-    expect(await runtime.memory.lint(id)).toEqual([])
+    const filename = await runtime.memory.save(note)
+    expect(await runtime.memory.list()).toHaveLength(1)
+    expect(await runtime.memory.get(filename)).toMatchObject({
+      name: 'Guide',
+      type: 'project',
+    })
+    expect(await runtime.memory.lint()).toHaveLength(1)
     expect(
       await runtime.memory.save(
         { ...note, name: 'Edition', type: 'reference' },
-        { projectId: id, targetFilename: filename },
+        { targetFilename: filename },
       ),
     ).toBe(filename)
-    expect(await runtime.memory.list(id)).toHaveLength(1)
-    expect(await runtime.memory.get(filename, id)).toMatchObject({
+    expect(await runtime.memory.list()).toHaveLength(1)
+    expect(await runtime.memory.get(filename)).toMatchObject({
       name: 'Edition',
       type: 'reference',
     })
     for (const targetFilename of ['sub/note.md', 'MEMORY.md', '']) {
       await expect(
-        runtime.memory.save(note, { projectId: id, targetFilename }),
+        runtime.memory.save(note, { targetFilename }),
       ).rejects.toThrow()
     }
-    await runtime.memory.save(note)
-    expect(await runtime.memory.delete(filename, id)).toBe(true)
-    expect(await runtime.memory.list()).toHaveLength(1)
+    expect(await runtime.memory.delete(filename)).toBe(true)
+    expect(await runtime.memory.list()).toEqual([])
 
-    const before = await runtime.projects.getInstructions(id)
-    expect(before).toEqual({
-      path: join(cwd, 'AGENTS.md'),
-      exists: false,
-      content: '',
-      environment: 'local',
-      trusted: false,
-    })
-    expect(
-      await runtime.projects.saveInstructions(id, 'First edition'),
-    ).toEqual({ ...before, exists: true, content: 'First edition' })
     expect(await runtime.trust.check(cwd)).toBeUndefined()
     await runtime.trust.approve(cwd, true)
-    expect(await runtime.projects.getInstructions(id)).toMatchObject({
-      trusted: true,
-      content: 'First edition',
-    })
+    expect(await runtime.trust.check(cwd)).toBe(true)
 
-    const dataDir = directory()
-    const group = await runtime.projects.create({ name: 'Group', dataDir })
-    await runtime.bindings.upsert({
-      channel: 'fixture',
-      externalId: 'group',
-      kind: 'group',
-      projectId: group.id,
-    })
-    await expect(runtime.projects.getInstructions(group.id)).rejects.toThrow()
-    mkdirSync(join(dataDir, 'workspace'))
-    const groupFile = await runtime.projects.saveInstructions(
-      group.id,
-      'Group only',
-    )
-    expect(groupFile.path).toBe(join(dataDir, 'workspace', 'AGENTS.md'))
-    expect(readFileSync(groupFile.path, 'utf8')).toBe('Group only')
-    writeFileSync(join(dataDir, 'workspace', 'guide.md'), 'Group guide')
-    await runtime.memory.save(note, { projectId: group.id })
-    expect(await runtime.memory.lint(group.id)).toEqual([])
-    const unavailable = await runtime.projects.create({
-      name: 'Remote',
-      cwd,
-      defaultLocation: { environment: 'absent', cwd },
-    })
-    await expect(
-      runtime.projects.saveInstructions(unavailable.id, 'Remote only'),
-    ).rejects.toThrow()
-    expect(readFileSync(before.path, 'utf8')).toBe('First edition')
-
-    const child = await runtime.sessions.create({ projectId: id })
-    const other = await runtime.sessions.create()
-    const db = openDatabase({ path: join(agentDir, 'vela.db') })
-    try {
-      for (const [key, projectId, sessionId, cost] of [
-        ['hub', id, hubSessionId, 0.25],
-        ['child', id, child.id, null],
-        ['legacy', null, hubSessionId, 0.5],
-        ['else', null, other.id, 5],
-      ] as const) {
-        db.run(
-          "INSERT INTO usage_records(id,project_id,session_id,kind,model,input_tokens,cost_usd,created_at) VALUES(?,?,?,'main','test',10,?,?)",
-          key,
-          projectId,
-          sessionId,
-          cost,
-          new Date().toISOString(),
-        )
-      }
-    } finally {
-      db.close()
-    }
-    await runtime.sessions.delete(child.id)
-    expect(await runtime.projects.usage(id)).toMatchObject({
-      records: 3,
-      inputTokens: 30,
-      knownCostUsd: 0.75,
-      unknownCostRecords: 1,
-    })
     expect((await runtime.settings.get()).logPath).toBe(
       join(agentDir, 'daemon.log'),
     )

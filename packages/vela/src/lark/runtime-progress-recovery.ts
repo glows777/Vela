@@ -538,15 +538,7 @@ export function resolveActiveLarkBinding(params: {
             (b.threadId ?? undefined) === params.threadId,
         )
   if (!bindings?.length) return undefined
-  let binding = bindings.find((b) => b.sessionId === sessionId)
-  if (!binding) {
-    const session = ctx.getSession?.(sessionId)
-    if (session?.projectId && session.kind === 'hub') {
-      binding = bindings.find(
-        (b) => b.projectId === session.projectId && !b.threadId,
-      )
-    }
-  }
+  const binding = bindings.find((b) => b.sessionId === sessionId)
   if (!binding) return undefined
   if (binding.kind === 'group' && !isChatEnabled(binding.externalId)) {
     return undefined

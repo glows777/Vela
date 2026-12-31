@@ -585,12 +585,14 @@ function scanLocalVelaPast(
 
       const filters = [
         "driver = 'vela'",
-        'project_id IS NULL',
         "kind IN ('chat', 'work')",
         'archived = 0',
         "(location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')",
         'updated_at >= ?',
       ]
+      if (cols.has('project_id')) {
+        filters.push('project_id IS NULL')
+      }
       if (cols.has('parent_session_id')) {
         filters.push('parent_session_id IS NULL')
       }

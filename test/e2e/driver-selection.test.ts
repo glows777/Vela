@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createRuntime, loadConfig } from '@glows777/vela'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
-test('creation uses the live SDK driver registry for owner and project defaults', async () => {
+test('creation uses the live SDK driver registry for owner defaults', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-driver-default-'))
   writeFileSync(
     join(dir, 'config.json'),
@@ -15,11 +15,7 @@ test('creation uses the live SDK driver registry for owner and project defaults'
   try {
     const unknown = /team-runner.*cannot run turns.*vela/i
     await expect(rt.sessions.create()).rejects.toThrow(unknown)
-    await expect(
-      rt.projects.create({ name: 'invalid', hubSessionId: false }),
-    ).rejects.toThrow(unknown)
     expect(await rt.sessions.list()).toEqual([])
-    expect(await rt.projects.list()).toEqual([])
 
     rt.registerDriver({
       name: 'team-runner',
@@ -33,29 +29,13 @@ test('creation uses the live SDK driver registry for owner and project defaults'
         return { status: 'completed' }
       },
     })
-    const project = await rt.projects.create({ name: 'registered' })
-    expect(project.defaultDriver).toBe('team-runner')
-    expect((await rt.sessions.get(project.hubSessionId!))?.driver).toBe(
-      'team-runner',
-    )
+    const hub = await rt.sessions.create({ kind: 'hub', name: 'registered' })
+    expect(hub.driver).toBe('team-runner')
     expect((await rt.sessions.create()).driver).toBe('team-runner')
     const typo = /typo.*cannot run turns.*team-runner/i
     await expect(
-      rt.sessions.create({ projectId: project.id, driver: 'typo' }),
+      rt.sessions.create({ parentSessionId: hub.id, driver: 'typo' }),
     ).rejects.toThrow(typo)
-    await expect(
-      rt.projects.update(project.id, { defaultDriver: 'typo' }),
-    ).rejects.toThrow(typo)
-    expect((await rt.projects.get(project.id))?.defaultDriver).toBe(
-      'team-runner',
-    )
-    await expect(
-      rt.projects.create({
-        name: 'invalid worker',
-        config: { threadDriver: 'typo' },
-      }),
-    ).rejects.toThrow(typo)
-    expect(await rt.projects.list()).toHaveLength(1)
     expect(await rt.sessions.list()).toHaveLength(2)
   } finally {
     await rt.dispose()
@@ -97,13 +77,6 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
       await expect(rt.sessions.create({ driver: retired })).rejects.toThrow(
         pattern,
       )
-      await expect(
-        rt.projects.create({
-          name: `bad-${retired}`,
-          defaultDriver: retired,
-          hubSessionId: false,
-        }),
-      ).rejects.toThrow(pattern)
     }
     await expect(rt.sessions.create()).rejects.toThrow(
       /Driver "codex" cannot run turns/,
@@ -121,8 +94,8 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
     try {
       const now = new Date().toISOString()
       db.run(
-        `INSERT INTO sessions (id, project_id, kind, driver, external_session_id, name, archived, state, created_at, updated_at)
-         VALUES ('legacy-codex', NULL, 'chat', 'codex', 'thr_legacy', 'Legacy Codex', 0, 'idle', ?, ?)`,
+        `INSERT INTO sessions (id, kind, driver, external_session_id, name, archived, state, created_at, updated_at)
+         VALUES ('legacy-codex', 'chat', 'codex', 'thr_legacy', 'Legacy Codex', 0, 'idle', ?, ?)`,
         now,
         now,
       )
@@ -134,34 +107,9 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
       db.run(
         "UPDATE sessions SET leaf_message_id = 'm1' WHERE id = 'legacy-codex'",
       )
-      db.run(
-        `INSERT INTO projects (id, name, cwd, default_driver, config_json, archived, created_at, updated_at)
-         VALUES ('legacy-proj', 'Legacy Project', NULL, 'codex', '{"threadDriver":"codex"}', 0, ?, ?)`,
-        now,
-        now,
-      )
     } finally {
       db.close()
     }
-
-    // Legacy projects with retired defaultDriver / config.threadDriver can still be renamed, migrated, or archived.
-    expect(
-      await rt.projects.update('legacy-proj', { name: 'Renamed Legacy' }),
-    ).toMatchObject({ name: 'Renamed Legacy', defaultDriver: 'codex' })
-    expect(
-      await rt.projects.update('legacy-proj', { defaultDriver: 'vela' }),
-    ).toMatchObject({ defaultDriver: 'vela' })
-    expect(
-      await rt.projects.update('legacy-proj', { archived: true }),
-    ).toMatchObject({ archived: true })
-    await expect(
-      rt.projects.update('legacy-proj', { config: { threadDriver: 'pi' } }),
-    ).rejects.toThrow(/Driver "pi" cannot run turns/)
-    expect(
-      await rt.projects.update('legacy-proj', {
-        config: { threadDriver: 'vela' },
-      }),
-    ).toMatchObject({ config: { threadDriver: 'vela' } })
 
     const legacy = await rt.sessions.get('legacy-codex')
     expect(legacy).toMatchObject({

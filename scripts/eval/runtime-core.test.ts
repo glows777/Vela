@@ -52,7 +52,7 @@ test('Lark eval topic branches stay inside the attempt repository', async () => 
       createFauxModel({ responses: [fauxText('Reply in the topic.')] }),
     )
     expect(result.reason).toBeUndefined()
-    const workspace = join(artifactDir, 'data/projects/lark-oc_group/workspace')
+    const workspace = join(artifactDir, 'data/channels/lark/oc_group/workspace')
     expect(
       await command(workspace, ['git', 'rev-parse', '--git-common-dir']),
     ).toEqual({ ok: true, text: '.git\n' })

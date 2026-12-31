@@ -45,7 +45,6 @@ export function sessionBranchControls(
   function changed(id: string, navigation: boolean) {
     engine.eventBus.append({
       sessionId: id,
-      projectId: session(id).projectId,
       payload: { type: 'branch_changed', navigation },
     })
   }

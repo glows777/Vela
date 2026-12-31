@@ -18,16 +18,16 @@ export function isSessionInChannels(
     ...list,
   )
   if (direct) return true
-  const projectBound = db.get<{ ok: number }>(
+  const parentBound = db.get<{ ok: number }>(
     `SELECT 1 AS ok
      FROM sessions s
-     JOIN channel_bindings cb ON cb.project_id = s.project_id AND cb.thread_id IS NULL
+     JOIN channel_bindings cb ON cb.session_id = s.parent_session_id AND cb.thread_id IS NULL
      WHERE s.id = ? AND cb.channel IN (${placeholders})
      LIMIT 1`,
     sessionId,
     ...list,
   )
-  return Boolean(projectBound)
+  return Boolean(parentBound)
 }
 
 export function isTimerInChannels(
@@ -35,7 +35,6 @@ export function isTimerInChannels(
   timer: {
     channel: string | null
     sessionId: string | null
-    projectId?: string | null
   },
   channels: ReadonlySet<string>,
 ): boolean {
@@ -43,18 +42,6 @@ export function isTimerInChannels(
   if (timer.channel && channels.has(timer.channel)) return true
   if (timer.sessionId && isSessionInChannels(db, timer.sessionId, channels)) {
     return true
-  }
-  if (timer.projectId && db.open) {
-    const list = [...channels]
-    const placeholders = list.map(() => '?').join(', ')
-    const projectBound = db.get<{ ok: number }>(
-      `SELECT 1 AS ok FROM channel_bindings
-       WHERE project_id = ? AND thread_id IS NULL AND channel IN (${placeholders})
-       LIMIT 1`,
-      timer.projectId,
-      ...list,
-    )
-    if (projectBound) return true
   }
   return false
 }
@@ -68,10 +55,9 @@ function computeNextWakeDelayMs(
   const timerRows = db.all<{
     channel: string | null
     session_id: string | null
-    project_id: string | null
     next_fire_at: string
   }>(
-    `SELECT channel, session_id, project_id, next_fire_at FROM timers
+    `SELECT channel, session_id, next_fire_at FROM timers
      WHERE enabled = 1 AND next_fire_at IS NOT NULL
      ORDER BY next_fire_at ASC`,
   )
@@ -84,7 +70,6 @@ function computeNextWakeDelayMs(
         {
           channel: row.channel,
           sessionId: row.session_id,
-          projectId: row.project_id,
         },
         ignoredChannels,
       )

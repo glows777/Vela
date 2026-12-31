@@ -20,7 +20,6 @@ import type { LoadedSessionContext } from './options.ts'
 
 export type SessionRow = {
   id: string
-  project_id: string | null
   kind: string
   driver: string
   name: string | null
@@ -549,10 +548,10 @@ export function upsertSessionRecord(
   const createdAt = params.createdAt ?? now
   db.run(
     `INSERT INTO sessions (
-       id, project_id, kind, driver, name, archived, model, thinking_level,
+       id, kind, driver, name, archived, model, thinking_level,
        location_json, leaf_message_id, discovered_tools_json, parent_session_id,
        state, created_at, updated_at
-     ) VALUES (?, NULL, 'chat', 'vela', ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+     ) VALUES (?, 'chat', 'vela', ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name = COALESCE(excluded.name, sessions.name),
        model = COALESCE(excluded.model, sessions.model),
@@ -621,10 +620,10 @@ export function insertUsageRecord(
     : null
   db.run(
     `INSERT INTO usage_records (
-       id, session_id, project_id, run_id, message_id, kind, model,
+       id, session_id, run_id, message_id, kind, model,
        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
        cost_usd, duration_ms, raw_json, created_at
-     ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     crypto.randomUUID(),
     persistedSessionId,
     options.runId ?? null,

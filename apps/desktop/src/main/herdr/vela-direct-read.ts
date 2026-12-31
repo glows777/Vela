@@ -672,16 +672,29 @@ export async function listLocalVelaCandidatesDirect(
         ),
       )
 
+      const sessionCols = new Set(
+        (
+          db.prepare('PRAGMA table_info(sessions)').all() as Array<{
+            name?: unknown
+          }>
+        ).map((row) => (typeof row.name === 'string' ? row.name : '')),
+      )
+      const filters = [
+        "driver = 'vela'",
+        "kind IN ('chat', 'work')",
+        'archived = 0',
+        "(location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')",
+        'NOT EXISTS (SELECT 1 FROM channel_bindings cb WHERE cb.session_id = sessions.id)',
+      ]
+      if (sessionCols.has('project_id')) filters.push('project_id IS NULL')
+      if (sessionCols.has('parent_session_id'))
+        filters.push('parent_session_id IS NULL')
+
       const rows = db
         .prepare(
           `SELECT id, name, location_json, leaf_message_id, updated_at
            FROM sessions
-           WHERE driver = 'vela'
-             AND project_id IS NULL
-             AND kind IN ('chat', 'work')
-             AND archived = 0
-             AND (location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')
-             AND NOT EXISTS (SELECT 1 FROM channel_bindings cb WHERE cb.session_id = sessions.id)
+           WHERE ${filters.join(' AND ')}
            ORDER BY updated_at DESC`,
         )
         .all() as Array<{

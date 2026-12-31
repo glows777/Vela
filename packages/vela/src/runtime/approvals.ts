@@ -147,7 +147,6 @@ export function createApprovalRequest(
   input: {
     id?: string
     sessionId: string
-    projectId: string | null
     runId: string
     toolCallRowId?: string | null
     toolCallId?: string | null
@@ -178,7 +177,6 @@ export function createApprovalRequest(
     )
     eventBus.append({
       sessionId: input.sessionId,
-      projectId: input.projectId,
       runId: input.runId,
       payload: {
         type: 'approval_requested',
@@ -322,13 +320,8 @@ export function resolveRuntimeApproval(
       now,
     })
 
-    const sessionRow = db.get<{ project_id: string | null }>(
-      'SELECT project_id FROM sessions WHERE id = ?',
-      row.session_id,
-    )
     eventBus.append({
       sessionId: row.session_id,
-      projectId: sessionRow?.project_id ?? null,
       runId: row.run_id,
       payload: {
         type: 'approval_resolved',
@@ -346,7 +339,6 @@ export function resolveRuntimeApproval(
       const next = questionInput(answer.next)
       const card = createApprovalRequest(db, eventBus, {
         sessionId: row.session_id,
-        projectId: sessionRow?.project_id ?? null,
         runId: row.run_id,
         toolCallId: row.tool_call_id,
         toolName: 'wait_for_input',
@@ -471,7 +463,6 @@ export function resolveRuntimeApproval(
         if (nextRunStatus === 'stopped') {
           eventBus.append({
             sessionId: row.session_id,
-            projectId: sessionRow?.project_id ?? null,
             runId: row.run_id,
             payload: {
               type: 'run_finished',
@@ -494,7 +485,6 @@ export function resolveRuntimeApproval(
     if (shouldWake || (answer?.response && input.enqueueWake !== false)) {
       enqueueInboxEvent(db, {
         sessionId: row.session_id,
-        projectId: sessionRow?.project_id ?? null,
         source: 'approval',
         dedupeKey: `approval:${row.id}`,
         wake: true,

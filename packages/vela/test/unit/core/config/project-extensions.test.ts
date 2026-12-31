@@ -94,7 +94,7 @@ test('startup public extension view stays ordered while host provenance excludes
         join(projectB, 'project-listed.ts'),
       ]
       const profile = resolveBuiltinProfile({
-        projectId: null,
+        inGroup: false,
         kind: 'chat',
         hasChannelBinding: false,
         host: lease.snapshot.builtins,

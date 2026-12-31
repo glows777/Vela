@@ -1,14 +1,5 @@
-import { Database } from 'bun:sqlite'
 import { afterEach, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -35,34 +26,19 @@ import {
 } from '../../../src/runtime/outbox.ts'
 import { silentLogger } from '../../../src/shared/logger.ts'
 import { createFauxModel, fauxText } from '../../../src/testing/core/index.ts'
+import { createCleanupTracker } from '../../support/runtime-fixtures.ts'
 
-const dirs: string[] = []
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  dirs.push(dir)
-  return dir
-}
+const tracker = createCleanupTracker('vela-ingress-')
+const tempDir = (prefix: string) => tracker.tempDir(prefix)
+afterEach(() => tracker.run())
 
 test('P1-1 & P1-6: group channel ingress creates/links hub session without touching work session and dedupes legacy keys', async () => {
   const dir = tempDir('vela-r1-p1-1-')
   const db = openDatabase({ path: join(dir, 'vela.db') })
   const runtime = new VelaRuntimeEngine({ db, agentDir: dir })
 
-  const project = runtime.projects.create({
-    id: 'proj-1',
-    name: 'Proj 1',
-    cwd: dir,
-  })
   const work = runtime.sessions.create({
     id: 'work-private',
-    projectId: project.id,
     kind: 'work',
     location: { environment: 'local', cwd: dir },
   })
@@ -70,9 +46,9 @@ test('P1-1 & P1-6: group channel ingress creates/links hub session without touch
     channel: 'feishu',
     externalId: 'chat-group-1',
     kind: 'group',
-    projectId: project.id,
     sessionId: null,
     enabled: true,
+    config: { cwd: dir },
   })
 
   const woken: string[] = []
@@ -96,7 +72,6 @@ test('P1-1 & P1-6: group channel ingress creates/links hub session without touch
   await ingestChannelMessageInRuntime({
     db,
     blobs: runtime.blobs,
-    projects: runtime.projects,
     sessions: runtime.sessions,
     bindings: runtime.bindings,
     adapter,
@@ -105,20 +80,22 @@ test('P1-1 & P1-6: group channel ingress creates/links hub session without touch
     scheduleSession: (sid) => woken.push(sid),
   })
 
-  const updatedProject = runtime.projects.get(project.id)
-  expect(updatedProject?.hubSessionId).toBeTruthy()
-  const hubId = updatedProject!.hubSessionId!
+  const updatedBinding = runtime.bindings.findByExternal(
+    'feishu',
+    'chat-group-1',
+  )
+  expect(updatedBinding?.sessionId).toBeTruthy()
+  const hubId = updatedBinding!.sessionId!
   expect(hubId).not.toBe(work.id)
   expect(runtime.sessions.get(hubId)?.kind).toBe('hub')
   expect(woken).toEqual([hubId])
 
   // P1-6: pre-existing unprefixed channel dedupe_key prevents duplicate enqueue for the same channel
   db.run(
-    `INSERT INTO inbox_events (id, session_id, project_id, source, dedupe_key, wake, passive, status, payload_json, created_at)
-     VALUES (?, ?, ?, 'channel', ?, 1, 0, 'pending', ?, ?)`,
+    `INSERT INTO inbox_events (id, session_id, source, dedupe_key, wake, passive, status, payload_json, created_at)
+     VALUES (?, ?, 'channel', ?, 1, 0, 'pending', ?, ?)`,
     'legacy-inbox-1',
     hubId,
-    project.id,
     'legacy-key-1',
     JSON.stringify({ channel: 'feishu', text: 'legacy' }),
     new Date().toISOString(),
@@ -126,7 +103,6 @@ test('P1-1 & P1-6: group channel ingress creates/links hub session without touch
   await ingestChannelMessageInRuntime({
     db,
     blobs: runtime.blobs,
-    projects: runtime.projects,
     sessions: runtime.sessions,
     bindings: runtime.bindings,
     adapter,
@@ -146,14 +122,13 @@ test('P1-1 & P1-6: group channel ingress creates/links hub session without touch
     channel: 'slack',
     externalId: 'slack-group-1',
     kind: 'group',
-    projectId: project.id,
-    sessionId: null,
+    sessionId: hubId,
     enabled: true,
+    config: { cwd: dir },
   })
   await ingestChannelMessageInRuntime({
     db,
     blobs: runtime.blobs,
-    projects: runtime.projects,
     sessions: runtime.sessions,
     bindings: runtime.bindings,
     adapter: slackAdapter,
@@ -217,70 +192,35 @@ test('P1-2: SessionStore.appendCompaction discards stale compaction after concur
   db.close()
 })
 
-test('P1-3: openDatabase repairs legacy v1 inbox_events FK and duplicate subscriptions on the current schema', () => {
+test('P1-3: Schema v5 drops legacy projects/subscriptions/worktrees and cascades inbox_events on session delete', () => {
   const dir = tempDir('vela-r1-p1-3-')
   const dbPath = join(dir, 'vela.db')
 
-  // Seed a current DB, then replace inbox_events & subscriptions with pre-S3-fix schemas
-  const initDb = openDatabase({ path: dbPath })
-  initDb.close()
-
-  const raw = new Database(dbPath)
-  raw.exec('PRAGMA foreign_keys = OFF')
-  raw.exec(`
-    DROP TABLE inbox_events;
-    CREATE TABLE inbox_events (
-      id TEXT PRIMARY KEY NOT NULL,
-      session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
-      project_id TEXT REFERENCES projects(id),
-      source TEXT NOT NULL,
-      dedupe_key TEXT,
-      wake INTEGER NOT NULL DEFAULT 1 CHECK (wake IN (0, 1)),
-      passive INTEGER NOT NULL DEFAULT 0 CHECK (passive IN (0, 1)),
-      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'done', 'dropped')),
-      payload_json TEXT NOT NULL,
-      run_id TEXT,
-      created_at TEXT NOT NULL,
-      processed_at TEXT
-    );
-    DROP INDEX IF EXISTS idx_subscriptions_unique;
-    INSERT INTO projects (id, name, cwd, created_at, updated_at)
-      VALUES ('p1', 'P1', '${dir.replaceAll("'", "''")}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
-    INSERT INTO sessions (id, project_id, kind, state, location_json, driver, created_at, updated_at)
-      VALUES ('s1', 'p1', 'work', 'idle', '{"environment":"local","cwd":"."}', 'vela', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
-    INSERT INTO inbox_events (id, session_id, project_id, source, payload_json, created_at)
-      VALUES ('in1', 's1', 'p1', 'user', '{"text":"hi"}', '2026-01-01T00:00:00Z');
-    INSERT INTO subscriptions (id, source, event_key, project_id, session_id, created_at)
-      VALUES
-        ('sub-1', 'webhook', 'ci.fail', 'p1', 's1', '2026-01-01T00:00:00Z'),
-        ('sub-2', 'webhook', 'ci.fail', 'p1', 's1', '2026-01-02T00:00:00Z');
-  `)
-  raw.close()
-
-  const repaired = openDatabase({ path: dbPath })
+  const db = openDatabase({ path: dbPath })
   expect(
-    repaired.get<{ version: number }>(
+    db.get<{ version: number }>(
       'SELECT max(version) AS version FROM schema_migrations',
     )?.version,
   ).toBe(SCHEMA_VERSION)
 
-  const subs = repaired.all<{ id: string }>('SELECT id FROM subscriptions')
-  expect(subs.map((s) => s.id)).toEqual(['sub-1'])
-
-  const uniqueIdx = repaired.get<{ name: string }>(
-    `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_subscriptions_unique'`,
+  const legacyTables = db.all<{ name: string }>(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('projects', 'subscriptions', 'worktrees')`,
   )
-  expect(uniqueIdx?.name).toBe('idx_subscriptions_unique')
+  expect(legacyTables).toEqual([])
 
-  // Deleting project succeeds and sets inbox_events.project_id = NULL without failing FK
-  repaired.run('DELETE FROM projects WHERE id = ?', 'p1')
+  db.run(
+    `INSERT INTO sessions (id, kind, state, location_json, driver, created_at, updated_at)
+     VALUES ('s1', 'work', 'idle', '{"environment":"local","cwd":"."}', 'vela', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+  )
+  db.run(
+    `INSERT INTO inbox_events (id, session_id, source, payload_json, created_at)
+     VALUES ('in1', 's1', 'user', '{"text":"hi"}', '2026-01-01T00:00:00Z')`,
+  )
+  db.run('DELETE FROM sessions WHERE id = ?', 's1')
   expect(
-    repaired.get<{ project_id: string | null }>(
-      'SELECT project_id FROM inbox_events WHERE id = ?',
-      'in1',
-    )?.project_id,
-  ).toBeNull()
-  repaired.close()
+    db.get('SELECT id FROM inbox_events WHERE id = ?', 'in1'),
+  ).toBeUndefined()
+  db.close()
 })
 
 test('P1-4: rolled-back TX1 inside onTerminalCommitInTx marks run failed instead of completed', async () => {
@@ -655,16 +595,17 @@ test('P2-3, P2-4: routine re-enable enforces 20-cap, C5 new arm tools exist in r
   // P2-3: re-enabling a disabled routine enforces the 20-routine cap
   const db = openDatabase({ path: join(dir, 'vela.db') })
   const runtime = new VelaRuntimeEngine({ db, agentDir: dir })
-  const project = runtime.projects.create({
-    id: 'p-cap',
+  const capSession = runtime.sessions.create({
+    id: 's-cap',
+    kind: 'hub',
     name: 'Cap',
-    cwd: dir,
+    location: { environment: 'local', cwd: dir },
   })
   const createdIds: string[] = []
   for (let i = 0; i < 20; i++) {
     createdIds.push(
       runtime.timers.createRoutine({
-        projectId: project.id,
+        sessionId: capSession.id,
         message: `r-${i}`,
         schedule: { time: '09:00' },
       }).id,
@@ -672,7 +613,7 @@ test('P2-3, P2-4: routine re-enable enforces 20-cap, C5 new arm tools exist in r
   }
   runtime.timers.update(createdIds[0]!, { enabled: false })
   runtime.timers.createRoutine({
-    projectId: project.id,
+    sessionId: capSession.id,
     message: 'r-20',
     schedule: { time: '09:00' },
   })

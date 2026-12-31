@@ -91,7 +91,7 @@ function installSchema3(targetDb) {
   }
 }
 
-// Verify in-memory v3 -> v4 migration creates vela_search_visible across both SQLite engines.
+// Verify in-memory v3 -> v5 migration creates and preserves vela_search_visible across both SQLite engines.
 const memory = fixtureDatabase(':memory:')
 try {
   memory.exec('PRAGMA foreign_keys=ON')
@@ -105,14 +105,14 @@ try {
   )
   memory.exec("UPDATE vela_messages SET details_json='legacy metadata'")
   applyMigrations(memory)
-  assert.equal(memory.schemaVersion, 4)
+  assert.equal(memory.schemaVersion, 5)
   assert.deepEqual(
     memory.all("SELECT id, text FROM vela_search_visible WHERE session_id='s'"),
     [{ id: 'root', text: '甲乙丙' }],
   )
-  console.log('In-memory v3 to v4 migration and vela_search_visible passed')
+  console.log('In-memory v3 to v5 migration and vela_search_visible passed')
 } catch (error) {
-  console.error('In-memory v3 to v4 migration failed', error)
+  console.error('In-memory v3 to v5 migration failed', error)
   process.exitCode = 1
 } finally {
   memory.close()
@@ -159,7 +159,7 @@ try {
   db.exec('DROP TABLE vela_search_visible')
 
   applyMigrations(db)
-  assert.equal(db.schemaVersion, 4)
+  assert.equal(db.schemaVersion, 5)
   const visible = db.all(
     "SELECT id, text FROM vela_search_visible WHERE session_id='s' ORDER BY id",
   )
@@ -200,7 +200,7 @@ try {
       'bash',
     )
     applyMigrations(restored)
-    assert.equal(restored.schemaVersion, 4)
+    assert.equal(restored.schemaVersion, 5)
     assert.equal(
       restored.get(
         "SELECT text FROM vela_search_visible WHERE session_id='s' AND id='reply'",

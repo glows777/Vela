@@ -242,18 +242,17 @@ test('auth localOnly channel blocks local & lark (#4), $$ secret literal, live p
       (await planRuntime.sessions.inspect(cliSession.id)).modelInfo?.planLabel,
     ).toBe('Pro plan')
 
-    const proj = await planRuntime.projects.create({
+    const hub = await planRuntime.sessions.create({
+      kind: 'hub',
       name: 'lark-proj',
-      hubSessionId: true,
     })
     await planRuntime.bindings.upsert({
       channel: 'lark',
       externalId: 'oc_1',
       kind: 'group',
-      projectId: proj.id,
-      sessionId: proj.hubSessionId,
+      sessionId: hub.id,
     })
-    const larkInspected = await planRuntime.sessions.inspect(proj.hubSessionId!)
+    const larkInspected = await planRuntime.sessions.inspect(hub.id)
     expect(larkInspected.modelInfo?.planLabel).toBeUndefined()
   } finally {
     await planRuntime.dispose()

@@ -2,6 +2,7 @@ import type { VelaDatabase } from '../db/index.ts'
 import type { SessionRecord } from './domain.ts'
 import type { DriverInboxItem } from './driver.ts'
 import type { RunEndStatus } from './events.ts'
+import { resolveSessionGroupScope } from './group-scope.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { handoffDepthFromPayload, MAX_HANDOFF_DEPTH } from './run-state.ts'
 
@@ -21,18 +22,14 @@ export function recordChildStatusNoteForHubInTx(
 ): void {
   const { session, runId, inputs } = claimed
   if (
-    !session.projectId ||
     (session.kind !== 'topic' && session.kind !== 'work') ||
     (status === 'completed' && options.silent)
   ) {
     return
   }
   if (inputs.length > 0 && inputs.every((item) => item.passive)) return
-  const project = db.get<{ hub_session_id: string | null }>(
-    'SELECT hub_session_id FROM projects WHERE id = ?',
-    session.projectId,
-  )
-  const hubId = project?.hub_session_id
+  const scope = resolveSessionGroupScope(db, session.id)
+  const hubId = scope.hubSessionId
   if (!hubId || hubId === session.id) return
 
   const savedDepth = db.get<{ value_json: string }>(
@@ -55,10 +52,9 @@ export function recordChildStatusNoteForHubInTx(
   const groupRoute = wake
     ? db.get<{ channel: string; externalChatId: string }>(
         `SELECT channel, external_id AS externalChatId FROM channel_bindings
-         WHERE session_id = ? AND project_id = ? AND kind = 'group' AND enabled = 1
+         WHERE session_id = ? AND kind = 'group' AND enabled = 1
          ORDER BY created_at ASC, rowid ASC LIMIT 1`,
         session.id,
-        session.projectId,
       )
     : undefined
 
@@ -75,7 +71,6 @@ export function recordChildStatusNoteForHubInTx(
 
   const { inserted } = enqueueInboxEvent(db, {
     sessionId: hubId,
-    projectId: session.projectId,
     source: 'handoff',
     dedupeKey: `child-status:${runId}:${status}`,
     wake,

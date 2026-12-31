@@ -1,15 +1,15 @@
 /**
- * v0.9 SQLite WAL schema (`vela.db`).
+ * SQLite WAL schema (`vela.db`).
  *
- * Logical boundary:
- * - Platform control-plane tables (`projects`, `sessions`, `channel_bindings`, `inbox_events`,
- *   `runs`, `events`, `approvals`, `outbox`, `timers`, `subscriptions`, `background_jobs`,
- *   `blobs`, `usage_records`, `trusted_paths`, `oauth_registrations`, `kv_meta`) are driver-agnostic.
- * - `VelaDriver` private tables (`vela_messages`, `vela_tool_calls`) share the same SQLite
- *   connection for atomic step-level durability without leaking Vela internals into Runtime.
+ * `INITIAL_SCHEMA_SQL` defines the historical v1 baseline applied by `001_initial`;
+ * forward migrations in `migrations.ts` advance the database to `SCHEMA_VERSION` (v5),
+ * retiring legacy `projects`, `worktrees`, `subscriptions`, and FTS5 search tables while
+ * preserving `sessions`, `channel_bindings`, `timers`, `vela_messages`, `vela_tool_calls`,
+ * `usage_records`, `blobs`, `trusted_paths`, `oauth_registrations`, `kv_meta`, and the
+ * `vela_search_visible` view.
  */
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 export const INITIAL_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (

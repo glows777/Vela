@@ -1010,7 +1010,6 @@ for (const defaultDriver of ['pi', 'gemini']) {
       for (const id of [source!, child]) {
         expect(JSON.parse(readSavedSession(home, id)).session).toMatchObject({
           driver: 'vela',
-          project_id: null,
           kind: 'chat',
         })
       }
@@ -1058,14 +1057,16 @@ test(
           enabled: false,
         })
       }
-      const project = await rt.projects.create({
+      const hub = await rt.sessions.create({
+        id: 'group-hub',
+        kind: 'hub',
         name: 'Separate',
-        cwd,
-        hubSessionId: false,
+        location,
       })
       await rt.sessions.create({
-        id: 'project',
-        projectId: project.id,
+        id: 'group-child',
+        parentSessionId: hub.id,
+        kind: 'work',
         location,
       })
     } finally {
@@ -1085,7 +1086,7 @@ test(
       type: 'session',
       id: 'desktop',
     })
-    for (const id of ['external', 'project', 'blank', 'bound', 'legacy']) {
+    for (const id of ['external', 'group-child', 'blank', 'bound', 'legacy']) {
       const before = readSavedSession(agentDir, id)
       for (const flag of ['--session', '--fork']) {
         const result = await cli(
@@ -1727,43 +1728,41 @@ test('extensions are discovered in ~/.vela/extensions and configured from config
   )
 })
 
-test('new CLI conversations belong to their workspace even when a Project uses the same folder', async ({
+test('new CLI conversations belong to their workspace even when a group hub uses the same folder', async ({
   cli,
   agentDir: home,
   tempDir,
 }) => {
-  const workspace = tempDir('vela-cli-workspace-')
-  const options = {
-    cwd: workspace.path,
-    model: `faux:${scenario('hello')}`,
-  }
-  expect((await cli(['--session', 'first', '-p', 'hello'], options)).code).toBe(
-    0,
-  )
+  const cwd = tempDir('vela-cli-workspace-').path
+  const run = (args: string[]) =>
+    cli(args, { cwd, model: `faux:${scenario('hello')}` })
+  expect((await run(['--session', 'first', '-p', 'hello'])).code).toBe(0)
   const rt = await connectRuntime({ agentDir: home, autoStart: false })
   try {
-    expect(await rt.projects.list()).toEqual([])
-    const project = await rt.projects.create({
+    const hub = await rt.sessions.create({
+      kind: 'hub',
       name: 'Separate',
-      cwd: workspace.path,
+      location: { environment: 'local', cwd },
     })
-    expect(
-      (await cli(['--session', 'second', '-p', 'hello'], options)).code,
-    ).toBe(0)
-    expect((await rt.sessions.get('second'))?.projectId).toBeNull()
-    const hub = project.hubSessionId!
-    await rt.prompt(hub, { text: 'Project activity' })
-    await rt.waitForIdle(hub)
-    const before = await rt.sessions.messages({ sessionId: hub })
-    expect(
-      (await cli(['-c', '-p', 'continue in workspace'], options)).code,
-    ).toBe(0)
-    expect(await rt.sessions.messages({ sessionId: hub })).toEqual(before)
-    expect(
-      (await rt.sessions.messages({ sessionId: 'second' })).messages.some(
-        (m) => m.text === 'continue in workspace',
-      ),
-    ).toBe(true)
+    await rt.bindings.upsert({
+      channel: 'lark',
+      kind: 'group',
+      externalId: 'room-separate',
+      sessionId: hub.id,
+      config: { cwd },
+    })
+    expect((await run(['--session', 'second', '-p', 'hello'])).code).toBe(0)
+    expect(await rt.sessions.get('second')).toMatchObject({
+      kind: 'chat',
+      parentSessionId: null,
+    })
+    await rt.prompt(hub.id, { text: 'Group activity' })
+    await rt.waitForIdle(hub.id)
+    const before = await rt.sessions.messages({ sessionId: hub.id })
+    expect((await run(['-c', '-p', 'continue in workspace'])).code).toBe(0)
+    expect(await rt.sessions.messages({ sessionId: hub.id })).toEqual(before)
+    const { messages } = await rt.sessions.messages({ sessionId: 'second' })
+    expect(messages.some((m) => m.text === 'continue in workspace')).toBe(true)
   } finally {
     await rt.dispose()
   }

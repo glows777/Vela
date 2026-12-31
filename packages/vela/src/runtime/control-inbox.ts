@@ -149,7 +149,6 @@ export function submitPromptInRuntime(params: {
       source === 'user' &&
       wake &&
       !passive &&
-      session.projectId === null &&
       !session.parentSessionId &&
       (session.kind === 'chat' || session.kind === 'work') &&
       !session.externalSessionId &&
@@ -175,7 +174,6 @@ export function submitPromptInRuntime(params: {
         : undefined
     const enqueued = enqueueInboxEvent(db, {
       sessionId: input.sessionId,
-      projectId: session.projectId,
       source,
       dedupeKey: input.dedupeKey ?? null,
       wake,

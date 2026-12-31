@@ -1,5 +1,5 @@
 import type { AgentDriver } from './runtime/driver.ts'
-import { assertDriverLocation } from './runtime/project-reconcile.ts'
+import { assertDriverLocation } from './runtime/group-scope.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import type { VelaRuntime } from './runtime-sdk-types.ts'
 
@@ -35,7 +35,7 @@ export function driverSessionControls(
     if (!driver) {
       throw Error(`Driver ${session.driver} does not support ${name}`)
     }
-    assertDriverLocation(engine.db, driver, session.projectId, session.location)
+    assertDriverLocation(driver, session.location)
     const control = driver.control
     const handler = control?.[name]
     if (!handler)

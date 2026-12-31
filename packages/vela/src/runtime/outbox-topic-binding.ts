@@ -29,11 +29,6 @@ export function syncTopicBindingOnDeliveryInTx(
   now: string,
   rootId?: string,
 ): void {
-  const session = db.get<{ project_id: string | null }>(
-    'SELECT project_id FROM sessions WHERE id = ?',
-    row.sessionId,
-  )
-  const projectId = session?.project_id ?? null
   const existingByThread = db.get<{
     id: string
     session_id: string | null
@@ -55,9 +50,8 @@ export function syncTopicBindingOnDeliveryInTx(
     }
     db.run(
       `UPDATE channel_bindings
-       SET project_id = COALESCE(?, project_id), session_id = ?, enabled = 1, config_json = ?, updated_at = ?
+       SET session_id = ?, enabled = 1, config_json = ?, updated_at = ?
        WHERE id = ?`,
-      projectId,
       row.sessionId,
       mergeBindingConfigJson(existingByThread.config_json, rootId),
       now,
@@ -74,10 +68,9 @@ export function syncTopicBindingOnDeliveryInTx(
   if (existingBySession) {
     db.run(
       `UPDATE channel_bindings
-       SET thread_id = ?, project_id = COALESCE(?, project_id), enabled = 1, config_json = ?, updated_at = ?
+       SET thread_id = ?, enabled = 1, config_json = ?, updated_at = ?
        WHERE id = ?`,
       threadId,
-      projectId,
       mergeBindingConfigJson(existingBySession.config_json, rootId),
       now,
       existingBySession.id,
@@ -86,14 +79,13 @@ export function syncTopicBindingOnDeliveryInTx(
   }
   db.run(
     `INSERT INTO channel_bindings (
-       id, channel, external_id, thread_id, kind, project_id, session_id,
+       id, channel, external_id, thread_id, kind, session_id,
        enabled, config_json, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, 'group', ?, ?, 1, ?, ?, ?)`,
+     ) VALUES (?, ?, ?, ?, 'group', ?, 1, ?, ?, ?)`,
     randomUUID(),
     row.channel,
     row.externalChatId,
     threadId,
-    projectId,
     row.sessionId,
     mergeBindingConfigJson(null, rootId),
     now,

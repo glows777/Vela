@@ -100,22 +100,25 @@ test('a completed topic wakes its hub, which can inspect the result and reply to
       },
     })
 
-    const project = runtime.projects.create({ name: 'proj', cwd: root })
-    const hub = runtime.sessions.get(project.hubSessionId!)!
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'proj',
+      location: { environment: 'local', cwd: root },
+    })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'another-group',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
+      config: { cwd: root },
     })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-hub-1',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
+      config: { cwd: root },
     })
 
     await ingest({
@@ -132,7 +135,7 @@ test('a completed topic wakes its hub, which can inspect the result and reply to
     await runtime.waitForIdle(hub.id)
 
     const child = runtime.sessions
-      .list({ projectId: project.id })
+      .list({ parentSessionId: hub.id })
       .find((s) => s.kind === 'topic')!
     expect(child).toBeDefined()
     expect(child.name).toBe('Investigate flaky build')
@@ -180,14 +183,18 @@ test('session_message accepts the fifth handoff and rejects the sixth', async ()
     responses: [fauxText('pong')],
   })
   try {
-    const project = runtime.projects.create({ name: 'p', cwd: root })
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
     const workerA = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hub.id,
       kind: 'work',
       name: 'A',
     })
     const workerB = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hub.id,
       kind: 'work',
       name: 'B',
     })
@@ -249,15 +256,18 @@ test('timers tool creates and lists scoped records', async () => {
     ],
   })
   try {
-    const project = runtime.projects.create({ name: 'p', cwd: root })
-    const s = runtime.sessions.get(project.hubSessionId!)!
+    const s = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
     runtime.submitPrompt({
       sessionId: s.id,
       text: 'Set timer',
     })
     await runtime.waitForIdle(s.id)
 
-    expect(runtime.timers.list({ projectId: project.id })).toHaveLength(1)
+    expect(runtime.timers.list({ sessionId: s.id })).toHaveLength(1)
     const timerList = model.calls
       .flatMap((c) => c.toolResults)
       .find(
@@ -305,9 +315,13 @@ test('wait_for_input puts session into waiting_human, sets waiting_reason, and h
       },
     })
 
-    const project = runtime.projects.create({ name: 'p', cwd: root })
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
     const s = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hub.id,
       kind: 'topic',
       location: { environment: 'local', cwd: root },
     })
@@ -316,7 +330,6 @@ test('wait_for_input puts session into waiting_human, sets waiting_reason, and h
       externalId: 'chat-w1',
       threadId: 'thr-w1',
       kind: 'group',
-      projectId: project.id,
       sessionId: s.id,
       enabled: true,
     })
@@ -468,16 +481,16 @@ test('a local project hub can silently absorb a child status with a stable promp
     ],
   })
   try {
-    const project = runtime.projects.create({
+    const hub = runtime.sessions.create({
+      kind: 'hub',
       name: 'Local project',
-      cwd: root,
-      defaultTools: ['read'],
+      location: { environment: 'local', cwd: root },
     })
-    const hubId = project.hubSessionId!
+    const hubId = hub.id
     runtime.submitPrompt({ sessionId: hubId, text: 'Are you ready?' })
     await runtime.waitForIdle()
     const child = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hubId,
       kind: 'work',
       name: 'Prepare report',
     })
@@ -512,13 +525,14 @@ test('a child can message the hub during a turn without waking it twice', async 
     responses: [],
   })
   try {
-    const project = runtime.projects.create({
+    const hub = runtime.sessions.create({
+      kind: 'hub',
       name: 'Release project',
-      cwd: root,
+      location: { environment: 'local', cwd: root },
     })
-    const hubId = project.hubSessionId!
+    const hubId = hub.id
     const child = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hubId,
       kind: 'work',
     })
     model.push(
@@ -584,13 +598,14 @@ test('a channel-bound child that calls skip_reply leaves no completion note', as
     responses: [fauxToolCall('skip_reply', {}), fauxText('')],
   })
   try {
-    const project = runtime.projects.create({
+    const hub = runtime.sessions.create({
+      kind: 'hub',
       name: 'Release project',
-      cwd: root,
+      location: { environment: 'local', cwd: root },
     })
-    const hubId = project.hubSessionId!
+    const hubId = hub.id
     const child = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hubId,
       kind: 'topic',
     })
     runtime.bindings.upsert({
@@ -598,7 +613,6 @@ test('a channel-bound child that calls skip_reply leaves no completion note', as
       externalId: 'release-chat',
       threadId: 'release-topic',
       kind: 'group',
-      projectId: project.id,
       sessionId: child.id,
     })
     runtime.submitPrompt({
@@ -648,15 +662,18 @@ test('send_file snapshots workspace file to blob and enqueues outbox file item w
       },
     })
 
-    const project = runtime.projects.create({ name: 'p', cwd: root })
-    const hub = runtime.sessions.get(project.hubSessionId!)!
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-file',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
+      config: { cwd: root },
     })
     runtime.submitPrompt({ sessionId: hub.id, text: 'Send report.txt' })
     await runtime.waitForIdle(hub.id)
@@ -860,23 +877,26 @@ test('multi-room session_start routes topic to invoking room, clones attachments
   )
 
   try {
-    const project = runtime.projects.create({ name: 'proj', cwd: root })
-    const hub = runtime.sessions.get(project.hubSessionId!)!
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'proj',
+      location: { environment: 'local', cwd: root },
+    })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-room-1',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
+      config: { cwd: root },
     })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-room-2',
       kind: 'group',
-      projectId: project.id,
       sessionId: hub.id,
       enabled: true,
+      config: { cwd: root },
     })
 
     await ingest({
@@ -894,7 +914,7 @@ test('multi-room session_start routes topic to invoking room, clones attachments
     await runtime.waitForIdle(hub.id)
 
     const child = runtime.sessions
-      .list({ projectId: project.id })
+      .list({ parentSessionId: hub.id })
       .find((s) => s.id !== hub.id)!
     expect(child).toBeDefined()
     expect(child.kind).toBe('topic')

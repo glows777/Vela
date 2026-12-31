@@ -53,12 +53,12 @@ test('createRuntime() preserves inline and explicit path extensions across reloa
   })
   try {
     await runtime.ready()
-    const project = await runtime.projects.create({
+    const session = await runtime.sessions.create({
+      kind: 'hub',
       name: 'ExtPersist',
-      cwd: projectDir,
-      hubSessionId: true,
+      location: { environment: 'local', cwd: projectDir },
     })
-    const sid = project.hubSessionId!
+    const sid = session.id
     await runtime.prompt(sid, { text: 'first turn' })
     await runtime.waitForIdle(sid)
 

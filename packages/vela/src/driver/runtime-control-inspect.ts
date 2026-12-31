@@ -53,7 +53,6 @@ export interface InspectAndBashDeps {
   }>
   emitNotify: (
     sessionId: string,
-    projectId: string | null,
     message: string,
     level?: 'info' | 'warning' | 'error',
   ) => void
@@ -62,7 +61,6 @@ export interface InspectAndBashDeps {
     saved: Awaited<ReturnType<SessionStore['loadSaved']>>
     prepared: PreparedSessionEnv
     sessionId: string
-    projectId: string | null
   }) => { tracker: TokenTracker; effectiveLimits: VelaLimits }
 }
 
@@ -134,18 +132,13 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
       options?: SessionInspectionOptions,
     ): Promise<CliSessionInspection> {
       const row = state.db.get<{
-        project_id: string | null
         parent_session_id: string | null
-      }>(
-        'SELECT project_id, parent_session_id FROM sessions WHERE id = ?',
-        sessionId,
-      )
+      }>('SELECT parent_session_id FROM sessions WHERE id = ?', sessionId)
       if (!row) throw new Error(`Session ${sessionId} not found`)
       const { store, saved, messages, prepared } = await openControlSession({
         state,
         loadStore,
         sessionId,
-        projectId: row.project_id,
         allowNoModel: true,
       })
       try {
@@ -154,7 +147,6 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           saved,
           prepared,
           sessionId,
-          projectId: row.project_id,
         })
         const activeTools = prepared.registry.getActiveTools()
         const allTools = prepared.registry.getAllTools().map((t) => t.name)
@@ -366,11 +358,6 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         // Set once setup runs `session_start`; shutdown must then wait for it to finish
         let starting = false
         try {
-          const row = state.db.get<{ project_id: string | null }>(
-            'SELECT project_id FROM sessions WHERE id = ?',
-            sessionId,
-          )
-          if (!row) throw new Error(`Session ${sessionId} not found`)
           const { store, saved } = await loadStore(sessionId)
           let result: BashResult
           if (!controller.signal.aborted) {
@@ -379,7 +366,6 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
               prepared = await prepareControlSession({
                 state,
                 sessionId,
-                projectId: row.project_id,
                 saved,
                 store,
                 messages,
@@ -391,7 +377,6 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
               const extView = createPreparedExtensionView({
                 state,
                 sessionId,
-                projectId: row.project_id,
                 store,
                 messages,
                 prepared,
@@ -569,17 +554,11 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
       if (!match) return { handled: false }
       const cmdName = match[1]!
       const cmdArgs = (match[2] ?? '').trim()
-      const row = state.db.get<{ project_id: string | null }>(
-        'SELECT project_id FROM sessions WHERE id = ?',
-        sessionId,
-      )
-      if (!row) throw new Error(`Session ${sessionId} not found`)
       const { store, saved, controller, messages, prepared } =
         await openControlSession({
           state,
           loadStore,
           sessionId,
-          projectId: row.project_id,
           allowNoModel: true,
         })
       try {
@@ -588,7 +567,6 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           saved,
           prepared,
           sessionId,
-          projectId: row.project_id,
         })
 
         const bg = backgroundFor(sessionId, prepared.location)
@@ -596,7 +574,6 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         const extView = createPreparedExtensionView({
           state,
           sessionId,
-          projectId: row.project_id,
           store,
           messages,
           prepared,
@@ -612,7 +589,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           memoryActive: prepared.memoryActive,
           memoryStore: prepared.memoryStores.local,
           activeDreams: state.activeDreams,
-          projectId: row.project_id,
+          dreamScope: prepared.memoryStores.dreamScope,
           sessionId,
           resolvedModel: prepared.resolved
             ? {
@@ -625,8 +602,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           background: bg,
           setCacheEnabled: prepared.specialModel?.setCacheEnabled,
           signal: controller.signal,
-          notify: (msg, level) =>
-            emitNotify(sessionId, row.project_id, msg, level),
+          notify: (msg, level) => emitNotify(sessionId, msg, level),
         })
         if (handledNative) return { handled: true }
         const handledExt = await prepared.extensionRunner.runCommand(

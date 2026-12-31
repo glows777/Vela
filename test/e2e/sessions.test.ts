@@ -26,12 +26,8 @@ async function openSession(
   options?: { cwd?: string; name?: string },
 ) {
   await t.ready()
-  const project = options?.cwd
-    ? undefined
-    : await t.runtime.projects.getByCwd(t.cwd)
   return t.runtime.sessions.create({
     id,
-    projectId: project?.id ?? null,
     name: options?.name ?? null,
     location: {
       environment: 'local',

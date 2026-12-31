@@ -27,7 +27,6 @@ import { setChannelEnabledInDb } from '../../../src/runtime/channel-ingress.ts'
 import type { ChannelAdapterContext } from '../../../src/runtime/channels.ts'
 import {
   ChannelBindingStore,
-  ProjectStore,
   SessionStoreControl,
 } from '../../../src/runtime/domain.ts'
 import { enqueueInboxEvent } from '../../../src/runtime/inbox.ts'
@@ -80,13 +79,11 @@ test('steering helpers commit inbox done atomically with transcript append and r
   cleanups.push(() => db.close())
   const blobs = new BlobStore(db, join(dir, 'blobs'))
   const store = new SessionStore('s-steer', db, { blobsDir: blobs.rootDir })
-  const projects = new ProjectStore(db)
   const sessions = new SessionStoreControl(db)
-  const project = projects.create({
-    name: 'Steer',
-    cwd: dir,
+  const session = sessions.create({
+    kind: 'chat',
+    location: { environment: 'local', cwd: dir },
   })
-  const session = sessions.create({ projectId: project.id, kind: 'chat' })
   db.run(
     `INSERT INTO runs (id, session_id, trigger, status, started_at, updated_at) VALUES (?, ?, 'channel', 'running', ?, ?)`,
     'run-1',
@@ -97,13 +94,11 @@ test('steering helpers commit inbox done atomically with transcript append and r
 
   const inbox1 = enqueueInboxEvent(db, {
     sessionId: session.id,
-    projectId: project.id,
     source: 'lark',
     payload: { kind: 'user', text: 'claimed steer' },
   }).event
   const inbox2 = enqueueInboxEvent(db, {
     sessionId: session.id,
-    projectId: project.id,
     source: 'lark',
     payload: { kind: 'user', text: 'preserved inbox steer' },
   }).event
@@ -189,7 +184,6 @@ test('steering helpers commit inbox done atomically with transcript append and r
     db,
     blobs,
     sessionId: session.id,
-    projectId: project.id,
     activeSteering,
     activeSteeringInboxIds: inboxMap,
     deferredSteering: [preservedMsg],
@@ -229,21 +223,20 @@ test('steering helpers commit inbox done atomically with transcript append and r
 test('getBoundChannelForSession preserves localOnly OAuth restrictions even when bindings or group roots are disabled', () => {
   const db = openDatabase({ path: ':memory:' })
   cleanups.push(() => db.close())
-  const projects = new ProjectStore(db)
   const sessions = new SessionStoreControl(db)
   const bindings = new ChannelBindingStore(db)
-  const project = projects.create({
+  const hub = sessions.create({
+    kind: 'hub',
     name: 'Lark Project',
-    cwd: '/tmp/proj',
-    hubSessionId: true,
+    location: { environment: 'local', cwd: '/tmp/proj' },
   })
   const topicSession = sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'topic',
     name: 'Child topic',
   })
   const nonHub = sessions.create({
-    projectId: project.id,
+    parentSessionId: hub.id,
     kind: 'chat',
     name: 'Side session',
   })
@@ -251,8 +244,7 @@ test('getBoundChannelForSession preserves localOnly OAuth restrictions even when
     channel: 'lark',
     externalId: 'oc_root',
     kind: 'group',
-    projectId: project.id,
-    sessionId: project.hubSessionId!,
+    sessionId: hub.id,
     enabled: false,
   })
   bindings.upsert({
@@ -260,7 +252,6 @@ test('getBoundChannelForSession preserves localOnly OAuth restrictions even when
     externalId: 'oc_root',
     threadId: 'omt_child',
     kind: 'group',
-    projectId: project.id,
     sessionId: topicSession.id,
     enabled: true,
   })
@@ -269,14 +260,13 @@ test('getBoundChannelForSession preserves localOnly OAuth restrictions even when
     channel: 'lark',
     externalId: 'ou_dm',
     kind: 'direct',
-    projectId: null,
     sessionId: dm.id,
     enabled: false,
   })
   setChannelEnabledInDb(db, 'lark', false)
 
-  expect(getActiveChannelForSession(db, project.hubSessionId!)).toBeUndefined()
-  expect(getBoundChannelForSession(db, project.hubSessionId!)).toBe('lark')
+  expect(getActiveChannelForSession(db, hub.id)).toBeUndefined()
+  expect(getBoundChannelForSession(db, hub.id)).toBe('lark')
   expect(getBoundChannelForSession(db, topicSession.id)).toBe('lark')
   expect(getBoundChannelForSession(db, nonHub.id)).toBe('lark')
   expect(getBoundChannelForSession(db, dm.id)).toBe('lark')
@@ -372,28 +362,26 @@ test('startingAdapters hides half-started channel adapters from readyChannel loo
   expect(listChatsCalls).toBe(1)
 })
 
-test('recoverRuntimeState and scheduleRuntimeWakeTimer ignore passive inbox and project-bound timers for ignoredChannels', () => {
+test('recoverRuntimeState and scheduleRuntimeWakeTimer ignore passive inbox and group-bound timers for ignoredChannels', () => {
   const db = openDatabase({ path: ':memory:' })
   cleanups.push(() => db.close())
-  const projects = new ProjectStore(db)
+  const sessions = new SessionStoreControl(db)
   const bindings = new ChannelBindingStore(db)
 
-  const larkProj = projects.create({
+  const larkHub = sessions.create({
+    kind: 'hub',
     name: 'Lark Proj',
-    cwd: '/tmp/lark',
-    hubSessionId: true,
+    location: { environment: 'local', cwd: '/tmp/lark' },
   })
   bindings.upsert({
     channel: 'lark',
     externalId: 'oc_1',
     kind: 'group',
-    projectId: larkProj.id,
-    sessionId: larkProj.hubSessionId!,
+    sessionId: larkHub.id,
     enabled: true,
   })
   const passiveLarkMsg = enqueueInboxEvent(db, {
-    sessionId: larkProj.hubSessionId!,
-    projectId: larkProj.id,
+    sessionId: larkHub.id,
     source: 'lark',
     passive: true,
     wake: true,
@@ -401,11 +389,10 @@ test('recoverRuntimeState and scheduleRuntimeWakeTimer ignore passive inbox and 
   }).event
   const dueAt = new Date(Date.now() + 5_000).toISOString()
   db.run(
-    `INSERT INTO timers (id, kind, project_id, session_id, channel, message, schedule_json, timezone, enabled, next_fire_at, created_at, updated_at)
-     VALUES (?, 'routine', ?, ?, 'lark', 'ping', '{"cron":"* * * * *"}', 'UTC', 1, ?, ?, ?)`,
+    `INSERT INTO timers (id, kind, session_id, channel, message, schedule_json, timezone, enabled, next_fire_at, created_at, updated_at)
+     VALUES (?, 'routine', ?, 'lark', 'ping', '{"cron":"* * * * *"}', 'UTC', 1, ?, ?, ?)`,
     'timer-lark',
-    larkProj.id,
-    larkProj.hubSessionId!,
+    larkHub.id,
     dueAt,
     '2026-11-28T00:00:00.000Z',
     '2026-11-28T00:00:00.000Z',
@@ -424,7 +411,7 @@ test('recoverRuntimeState and scheduleRuntimeWakeTimer ignore passive inbox and 
     nowMs: Date.now(),
     ignoredChannels: new Set(['lark']),
   })
-  expect(recovered.sessionsToWake.has(larkProj.hubSessionId!)).toBe(false)
+  expect(recovered.sessionsToWake.has(larkHub.id)).toBe(false)
   const larkRow = db.get<{ status: string }>(
     'SELECT status FROM inbox_events WHERE id = ?',
     passiveLarkMsg.id,
@@ -583,7 +570,6 @@ test('LarkRuntimeProgressManager cleans up previous activeRuns and control token
           externalId: 'oc_1',
           threadId: null,
           kind: 'group',
-          projectId: 'p1',
           sessionId: 's1',
           enabled: true,
           createdAt: '2026-11-28T00:00:00.000Z',
@@ -615,7 +601,6 @@ test('LarkRuntimeProgressManager cleans up previous activeRuns and control token
     seq: 1,
     timestamp: '2026-11-28T00:00:00.000Z',
     sessionId: 's1',
-    projectId: 'p1',
     type: 'run_started',
     trigger: 'channel',
     runId: 'run-1',
@@ -634,7 +619,6 @@ test('LarkRuntimeProgressManager cleans up previous activeRuns and control token
     seq: 2,
     timestamp: '2026-11-28T00:00:01.000Z',
     sessionId: 's1',
-    projectId: 'p1',
     type: 'run_started',
     trigger: 'channel',
     runId: 'run-2',
@@ -675,7 +659,6 @@ test('LarkRuntimeProgressManager keeps awaitingOutbox alive past 30s timeout so 
         externalId: 'oc_slow',
         threadId: null,
         kind: 'group',
-        projectId: 'p-slow',
         sessionId: 's-slow',
         enabled: true,
         createdAt: '2026-11-28T00:00:00.000Z',
@@ -716,7 +699,6 @@ test('LarkRuntimeProgressManager keeps awaitingOutbox alive past 30s timeout so 
       seq: 1,
       timestamp: '2026-11-28T00:00:00.000Z',
       sessionId: 's-slow',
-      projectId: 'p-slow',
       type: 'run_started',
       trigger: 'channel',
       runId: 'run-slow',
@@ -726,7 +708,6 @@ test('LarkRuntimeProgressManager keeps awaitingOutbox alive past 30s timeout so 
       seq: 2,
       timestamp: '2026-11-28T00:00:01.000Z',
       sessionId: 's-slow',
-      projectId: 'p-slow',
       type: 'run_finished',
       runId: 'run-slow',
       status: 'completed',

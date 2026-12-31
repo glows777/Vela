@@ -398,13 +398,12 @@ try {
   })
   try {
     await mcpRuntime.ready()
-    const proj = await mcpRuntime.projects.create({
+    const mcpSession = await mcpRuntime.sessions.create({
       name: 'McpSmoke',
-      cwd: process.cwd(),
-      hubSessionId: true,
+      location: { environment: 'local', cwd: process.cwd() },
     })
-    await mcpRuntime.prompt(proj.hubSessionId!, { text: 'echo' })
-    await mcpRuntime.waitForIdle(proj.hubSessionId!)
+    await mcpRuntime.prompt(mcpSession.id, { text: 'echo' })
+    await mcpRuntime.waitForIdle(mcpSession.id)
     const echoResult = (mcpModel.calls[1]?.toolResults ?? []).find((r) => r.toolName === 'mcp__local__echo')
     const outputText = JSON.stringify(echoResult?.output ?? '')
     if (!echoResult || outputText.includes('AI_NoSuchToolError') || !outputText.includes('stdio works'))

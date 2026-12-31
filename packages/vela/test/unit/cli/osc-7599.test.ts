@@ -60,7 +60,6 @@ describe('VelaOsc7599Emitter', () => {
       runId: 'r1',
       trigger: 'user',
       seq: 1,
-      projectId: null,
       timestamp: '2026-12-24T00:00:00Z',
     } as RuntimeEvent
     const delta = {
@@ -101,7 +100,6 @@ describe('VelaOsc7599Emitter', () => {
       runId: 'run-1',
       trigger: 'user',
       seq: 1,
-      projectId: null,
       timestamp: '2026-12-24T00:00:00Z',
     })
     emitter.handleDelta({
@@ -128,7 +126,6 @@ describe('VelaOsc7599Emitter', () => {
       toolName: 'bash',
       input: { command: 'ls' },
       seq: 2,
-      projectId: null,
       timestamp: '2026-12-24T00:00:01Z',
     })
     emitter.handleEvent({
@@ -139,7 +136,6 @@ describe('VelaOsc7599Emitter', () => {
       toolName: 'bash',
       isError: false,
       seq: 3,
-      projectId: null,
       timestamp: '2026-12-24T00:00:02Z',
     })
     // Open a second tool that is interrupted before tool_finished arrives:
@@ -151,7 +147,6 @@ describe('VelaOsc7599Emitter', () => {
       toolName: 'bash',
       input: { command: 'sleep 99' },
       seq: 4,
-      projectId: null,
       timestamp: '2026-12-24T00:00:03Z',
     })
     emitter.handleEvent({
@@ -160,7 +155,6 @@ describe('VelaOsc7599Emitter', () => {
       runId: 'run-1',
       status: 'interrupted',
       seq: 5,
-      projectId: null,
       timestamp: '2026-12-24T00:00:04Z',
     })
 
@@ -196,7 +190,6 @@ describe('VelaOsc7599Emitter', () => {
       runId: 'run-collision',
       trigger: 'user',
       seq: 1,
-      projectId: null,
       timestamp: '2026-12-24T00:00:00Z',
     })
     emitter.handleEvent({
@@ -207,7 +200,6 @@ describe('VelaOsc7599Emitter', () => {
       toolName: 'bash',
       input: {},
       seq: 2,
-      projectId: null,
       timestamp: '2026-12-24T00:00:01Z',
     })
     emitter.handleEvent({
@@ -218,7 +210,6 @@ describe('VelaOsc7599Emitter', () => {
       toolName: 'bash',
       input: {},
       seq: 3,
-      projectId: null,
       timestamp: '2026-12-24T00:00:02Z',
     })
     emitter.handleEvent({
@@ -229,7 +220,6 @@ describe('VelaOsc7599Emitter', () => {
       toolName: 'bash',
       input: {},
       seq: 4,
-      projectId: null,
       timestamp: '2026-12-24T00:00:03Z',
     })
     emitter.handleEvent({
@@ -240,7 +230,6 @@ describe('VelaOsc7599Emitter', () => {
       toolName: 'bash',
       isError: false,
       seq: 5,
-      projectId: null,
       timestamp: '2026-12-24T00:00:04Z',
     })
     emitter.handleEvent({
@@ -249,7 +238,6 @@ describe('VelaOsc7599Emitter', () => {
       runId: 'run-collision',
       status: 'completed',
       seq: 6,
-      projectId: null,
       timestamp: '2026-12-24T00:00:05Z',
     })
 
@@ -391,7 +379,6 @@ describe('VelaOsc7599Emitter', () => {
         runId: 'run-1',
         trigger: 'user',
         seq: 1,
-        projectId: null,
         timestamp: '2026-12-24T00:00:00Z',
       })
       onDelta?.({
@@ -408,7 +395,6 @@ describe('VelaOsc7599Emitter', () => {
         runId: 'run-1',
         status: 'completed',
         seq: 2,
-        projectId: null,
         timestamp: '2026-12-24T00:00:01Z',
       })
       onEvent?.({
@@ -417,14 +403,12 @@ describe('VelaOsc7599Emitter', () => {
         runId: 'run-2',
         trigger: 'user',
         seq: 3,
-        projectId: null,
         timestamp: '2026-12-24T00:00:02Z',
       })
       onEvent?.({
         type: 'session_reset',
         sessionId: 's-ord',
         seq: 4,
-        projectId: null,
         timestamp: '2026-12-24T00:00:03Z',
       })
 

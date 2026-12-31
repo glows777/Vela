@@ -192,19 +192,26 @@ test('MemoryStore slug prevents collisions (C++ vs C# vs C, symbols, Unicode), m
   expect(existsSync(join(dir, '.dream'))).toBe(false)
 })
 
-test('MemoryRegistry caches singleton stores per directory and isolates project vs standalone chat stores', () => {
+test('MemoryRegistry caches singleton stores per directory and isolates group vs standalone chat stores', () => {
   const agentDir = tempDir('vela-s3c-memreg-')
   const reg = new MemoryRegistry()
-  const p1 = resolveMemoryDirs(agentDir, 'proj-1')
+  const groupScope = {
+    kind: 'channel' as const,
+    channel: 'lark',
+    externalId: 'oc_grp_1',
+  }
+  const p1 = resolveMemoryDirs(agentDir, groupScope)
   const chat = resolveMemoryDirs(agentDir, null)
-  expect(p1.isProject).toBe(true)
-  expect(p1.localDir).toBe(join(agentDir, 'projects', 'proj-1', 'memory'))
+  expect(p1.isGroup).toBe(true)
+  expect(p1.localDir).toBe(
+    join(agentDir, 'channels', 'lark', 'oc_grp_1', 'memory'),
+  )
   expect(p1.globalDir).toBe(join(agentDir, 'memory'))
-  expect(chat.isProject).toBe(false)
+  expect(chat.isGroup).toBe(false)
   expect(chat.localDir).toBe(join(agentDir, 'memory'))
 
-  const a = reg.forSession(agentDir, 'proj-1')
-  const b = reg.forSession(agentDir, 'proj-1')
+  const a = reg.forSession(agentDir, groupScope)
+  const b = reg.forSession(agentDir, groupScope)
   const c = reg.forSession(agentDir, null)
   expect(a.local).toBe(b.local)
   expect(a.global).toBe(c.local)
@@ -251,21 +258,23 @@ test('MemoryDream in Runtime uses vela.db kv_meta + vela_messages cursor with ze
   )
 
   try {
-    const project = runtime.projects.create({ name: 'p', cwd: root })
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
     const s = runtime.sessions.create({
-      projectId: project.id,
+      parentSessionId: hub.id,
       kind: 'work',
       location: { environment: 'local', cwd: root },
     })
     runtime.submitPrompt({ sessionId: s.id, text: 'Our API port is 8443' })
     await runtime.waitForIdle(s.id)
 
-    const projStore = new MemoryStore(
-      join(root, 'projects', project.id, 'memory'),
-    )
-    const dream = new MemoryDream(projStore, db, {
-      kind: 'project',
-      projectId: project.id,
+    const hubStore = new MemoryStore(join(root, 'sessions', hub.id, 'memory'))
+    const dream = new MemoryDream(hubStore, db, {
+      kind: 'hub',
+      hubSessionId: hub.id,
     })
     const report = await dream.run({
       sessionId: s.id,
@@ -273,10 +282,10 @@ test('MemoryDream in Runtime uses vela.db kv_meta + vela_messages cursor with ze
       recordUsage: () => {},
     })
     expect(report).toContain('1 changes')
-    expect(projStore.list().map((e) => e.name)).toContain('api-port')
-    expect(
-      existsSync(join(root, 'projects', project.id, 'memory', '.dream')),
-    ).toBe(false)
+    expect(hubStore.list().map((e) => e.name)).toContain('api-port')
+    expect(existsSync(join(root, 'sessions', hub.id, 'memory', '.dream'))).toBe(
+      false,
+    )
     expect(existsSync(join(root, 'memory', '.dream'))).toBe(false)
 
     const kv = readDreamKvState(db, dream.kvKey)
@@ -315,17 +324,16 @@ test('VelaAgentDriver injects initial [memory] index before user turn and system
   )
 
   try {
-    const project = runtime.projects.create({ name: 'p', cwd: root })
-    new MemoryStore(join(root, 'projects', project.id, 'memory')).save({
+    const s = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
+    new MemoryStore(join(root, 'sessions', s.id, 'memory')).save({
       name: 'preferred-db',
       description: 'Database choice',
       type: 'project',
       content: 'SQLite WAL',
-    })
-    const s = runtime.sessions.create({
-      projectId: project.id,
-      kind: 'hub',
-      location: { environment: 'local', cwd: root },
     })
     runtime.submitPrompt({ sessionId: s.id, text: 'What DB do we use?' })
     await runtime.waitForIdle(s.id)
@@ -390,18 +398,17 @@ test('memorySlug hashes >64-char collisions, save updates matching type+name, fr
     store.list().filter((e) => e.name === 'Release: candidate'),
   ).toHaveLength(1)
 
-  // projectId rejects path traversal in resolveMemoryDirs and ProjectStore.create
-  expect(() => resolveMemoryDirs(root, '..')).toThrow(/Invalid projectId/)
-  const db = openDatabase({ path: join(root, 'vela.db') })
-  try {
-    const runtime = new VelaRuntimeEngine({ db, agentDir: root })
-    expect(() =>
-      runtime.projects.create({ id: '../escape', name: 'bad', cwd: root }),
-    ).toThrow(/Invalid projectId/)
-    await runtime.dispose()
-  } finally {
-    db.close()
-  }
+  // hubSessionId / channel reject path traversal in resolveMemoryDirs
+  expect(() =>
+    resolveMemoryDirs(root, { kind: 'hub', hubSessionId: '..' }),
+  ).toThrow(/Invalid hubSessionId/)
+  expect(() =>
+    resolveMemoryDirs(root, {
+      kind: 'channel',
+      channel: '../escape',
+      externalId: 'oc_1',
+    }),
+  ).toThrow(/Invalid channel/)
 
   // lintAsync checks paths through ExecutionEnv rather than host filesystem
   store.save({
@@ -480,15 +487,18 @@ test('MemoryDream isolates scopes, excludes disabled/non-human turns, ignores ro
     )
 
     // Non-human Runtime turn (`session` source)
-    const p = runtime.projects.create({ name: 'p', cwd: root })
+    const hub = runtime.sessions.create({
+      kind: 'hub',
+      name: 'p',
+      location: { environment: 'local', cwd: root },
+    })
     const child = runtime.sessions.create({
-      projectId: p.id,
+      parentSessionId: hub.id,
       kind: 'work',
       location: { environment: 'local', cwd: root },
     })
     enqueueInboxEvent(db, {
       sessionId: child.id,
-      projectId: p.id,
       source: 'session',
       wake: true,
       payload: {
@@ -500,12 +510,12 @@ test('MemoryDream isolates scopes, excludes disabled/non-human turns, ignores ro
     runtime.scheduleSession(child.id)
     await runtime.waitForIdle(child.id)
 
-    const projDream = new MemoryDream(
-      new MemoryStore(join(root, 'projects', p.id, 'memory')),
+    const hubDream = new MemoryDream(
+      new MemoryStore(join(root, 'sessions', hub.id, 'memory')),
       db,
-      { kind: 'project', projectId: p.id },
+      { kind: 'hub', hubSessionId: hub.id },
     )
-    expect(projDream.auditState().pendingTurns).toHaveLength(0)
+    expect(hubDream.auditState().pendingTurns).toHaveLength(0)
 
     const globalDream = new MemoryDream(
       new MemoryStore(join(root, 'memory')),
@@ -792,18 +802,19 @@ test('MemoryDream writes before deleting with atomic MemoryStore and excludes no
       logger: silentLogger,
     })
     try {
-      const proj = await rt.projects.create({
+      const hub = await rt.sessions.create({
+        kind: 'hub',
         name: 'dream-group',
-        cwd: larkDir,
-        hubSessionId: true,
+        location: { environment: 'local', cwd: larkDir },
       })
       await rt.bindings.upsert({
         channel: 'lark',
         externalId: 'oc_dream_grp',
         threadId: null,
         kind: 'group',
-        projectId: proj.id,
+        sessionId: hub.id,
         enabled: true,
+        config: { cwd: larkDir },
       })
       await rt.registerChannel(
         createLarkChannelAdapter({
@@ -831,7 +842,7 @@ test('MemoryDream writes before deleting with atomic MemoryStore and excludes no
         () => fake.replies.some((m) => m.text.includes('Got Bob')),
         'bob reply',
       )
-      await rt.waitForIdle(proj.hubSessionId!)
+      await rt.waitForIdle(hub.id)
 
       fake.deliver(
         larkMessageEvent(
@@ -850,14 +861,19 @@ test('MemoryDream writes before deleting with atomic MemoryStore and excludes no
         () => fake.replies.some((m) => m.text.includes('Got Alice')),
         'alice reply',
       )
-      await rt.waitForIdle(proj.hubSessionId!)
+      await rt.waitForIdle(hub.id)
 
       const db = openDatabase({ path: join(larkDir, 'vela.db') })
       try {
-        const dirs = resolveMemoryDirs(larkDir, proj.id)
+        const dirs = resolveMemoryDirs(larkDir, {
+          kind: 'channel',
+          channel: 'lark',
+          externalId: 'oc_dream_grp',
+        })
         const pending = new MemoryDream(new MemoryStore(dirs.localDir), db, {
-          kind: 'project',
-          projectId: proj.id,
+          kind: 'channel',
+          channel: 'lark',
+          externalId: 'oc_dream_grp',
         }).auditState().pendingTurns
         const combined = pending.map((t) => t.user).join('\n')
         expect(combined).toContain('Alice says prefer spaces')
@@ -866,14 +882,14 @@ test('MemoryDream writes before deleting with atomic MemoryStore and excludes no
         const bobRow = db.get<{ id: string }>(
           `SELECT id FROM vela_messages
            WHERE session_id = ? AND kind = 'message' AND role = 'user' AND content_json LIKE '%Bob says prefer tabs%'`,
-          proj.hubSessionId!,
+          hub.id,
         )
         expect(bobRow?.id).toBeTruthy()
         const probeDream = new MemoryDream(new MemoryStore(dirs.localDir), db, {
           kind: 'tagged',
           key: 'probe-skip-non-owner',
         })
-        probeDream.recordMessages(proj.hubSessionId!, [
+        probeDream.recordMessages(hub.id, [
           { messageId: bobRow!.id, time: Date.now() },
         ])
         expect(probeDream.auditState().pendingTurns).toHaveLength(0)
