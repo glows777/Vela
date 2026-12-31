@@ -42,6 +42,7 @@ import { isCountdownTick } from '../src/renderer/ui/status-shimmer.tsx'
 import { installWindowFocusSync } from '../src/renderer/window-focus.ts'
 import type { Event } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
   globalThis,
@@ -66,37 +67,19 @@ function installMockLocalStorage() {
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: '',
-    labels: {},
     argv: ['claude'],
     cwd: '/work/vela',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: 2_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'id-t1',
     ...overrides,
-  }
+  })
 }
 
 afterEach(() => {

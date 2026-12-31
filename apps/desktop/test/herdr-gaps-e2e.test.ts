@@ -21,6 +21,7 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 declare global {
   interface Window {
@@ -74,42 +75,24 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
-    engine: 'claude',
-    name: null,
     title: address,
     labels: { 'herdr.space': 'sp-vela', 'herdr.seen': '1', 'vela.gui': '1' },
     argv: ['claude'],
     cwd: '/fixture/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 4200,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
-    status_ms: 1_700_000_010_000,
-    records: {},
     foreground: {
       pid: 4200,
       name: 'claude',
       argv: ['claude'],
       cwd: '/fixture/vela',
     },
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 let page: Page

@@ -18,6 +18,10 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-subagent-svc-'): string {
@@ -36,11 +40,9 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: address,
     labels: {
       'herdr.space': 'sp-vela',
@@ -49,53 +51,34 @@ function makeTerminal(
     },
     argv: ['claude'],
     cwd: '/workspace/app',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 2_000,
-    records: {},
     foreground: {
       pid: 101,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(
   terminals: HerdrTerminal[],
   extra: Partial<HerdrSnapshot> = {},
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/test.sock',
-    version: '0.1.24',
     coreName: 'test',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
     ...extra,
-  }
+  })
 }
 
 describe('HerdrActiveSubagentsService incremental folding and lifecycle catch-up', () => {

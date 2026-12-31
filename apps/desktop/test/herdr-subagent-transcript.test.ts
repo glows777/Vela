@@ -22,6 +22,7 @@ import {
   SUBAGENT_LAUNCH_GRACE_MS,
   SUBAGENT_STALE_MS,
 } from '../src/main/herdr/subagent-transcript-io.ts'
+import { makeLocalIO as makeBaseLocalIO } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-subagent-tx-'): string {
@@ -37,18 +38,7 @@ afterEach(() => {
 })
 
 function makeLocalIO(homeDir: string): TranscriptIO {
-  return {
-    homeDir,
-    isLocal: (on) => on === null || on === '',
-    exec: async () => ({ code: 1, stdout: '', stderr: 'not remote' }),
-    readLines: async () => ({
-      text: '',
-      lines: 0,
-      first: 1,
-      last: 0,
-      eof: true,
-    }),
-  }
+  return makeBaseLocalIO(homeDir)
 }
 
 function indexed(lines: string[]) {

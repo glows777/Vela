@@ -32,6 +32,7 @@ import type {
   HerdrSnoozeState,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-snooze-test-'): string {
@@ -50,42 +51,26 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: address,
-    labels: {},
     argv: ['claude'],
     cwd: '/repo/vela',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 2_000,
-    records: {},
     foreground: {
       pid: 101,
       name: 'claude',
       argv: ['claude'],
       cwd: '/repo/vela',
     },
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeFakeClient(initialTerminals: HerdrTerminal[]) {

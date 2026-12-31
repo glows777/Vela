@@ -42,6 +42,7 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const activeServices: HerdrTranscriptService[] = []
 const activeHubs: HerdrLiveStreamHub[] = []
@@ -82,42 +83,27 @@ afterEach(async () => {
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
     engine: 'pi',
-    name: null,
     title: 'pi',
-    labels: {},
     argv: ['pi'],
     cwd: '/workspace/demo',
-    state: 'live',
     created_ms: 1,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'pi' },
     status_ms: 1,
-    records: {},
     foreground: {
       pid: 101,
       name: 'pi',
       argv: ['pi'],
       cwd: '/workspace/demo',
     },
-    first_message: null,
-    template: null,
     identity: 'id-t1',
     ...overrides,
-  }
+  })
 }
 
 describe('Projects v2 project_inline tokens and structured cards', () => {

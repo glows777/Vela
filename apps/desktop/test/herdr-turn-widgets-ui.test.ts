@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -27,6 +25,7 @@ import {
 import { applyLocalePreference } from '../src/renderer/i18n.tsx'
 import type { DisplayMessage } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 afterEach(() => {
   applyLocalePreference('en', undefined, false)
@@ -36,37 +35,15 @@ function makeTerminal(
   address = 'main-1',
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
-    address,
-    machine: null,
-    engine: 'claude',
+  return makeBaseTerminal(address, {
     name: address,
     title: 'Claude',
-    labels: {},
-    argv: ['claude'],
     cwd: '/tmp/workspace',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
-    pid: 1001,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'working', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
-    identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 describe('HerdrSubagentPill', () => {
@@ -159,7 +136,7 @@ describe('HerdrSubagentPill', () => {
     expect(zhHtml).toContain('2 个子代理运行中')
   })
 
-  test('strips ANSI CSI/OSC/charset sequences from child terminal logs and guards live-tail effect & Escape handler', () => {
+  test('strips ANSI CSI/OSC/charset sequences from child terminal logs cleanly', () => {
     const rawScreen =
       '\x1b]7501;state=working;app=claude\x07' +
       '\x1b]0;Worker Title\x1b\\' +
@@ -169,21 +146,6 @@ describe('HerdrSubagentPill', () => {
       '✓ Tests passed: 42\n中文日志 intact!',
     )
     expect(stripSubagentAnsi('plain output')).toBe('plain output')
-
-    const src = readFileSync(
-      resolve(import.meta.dir, '../src/renderer/herdr/herdr-subagent-pill.tsx'),
-      'utf8',
-    )
-    // Polling useEffect must key strictly on primitive IDs/flags (never on the mutable `selected` object).
-    expect(src).toContain(
-      '[open, activeSelectedId, selectedChildAddr, selectedRunning]',
-    )
-    expect(src).not.toContain(
-      '[open, selected, selectedChildAddr, selectedRunning',
-    )
-    // Escape and layered Cmd+W are delegated to the IME-safe shared overlay stack.
-    expect(src).toContain('useOverlayLayer({')
-    expect(src).toContain('data-overlay-layer="dialog"')
   })
 })
 

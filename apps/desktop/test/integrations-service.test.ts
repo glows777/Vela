@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
+import { createBridgeServer } from '../src/bridge/server.ts'
 import type {
   OpenArtifactsAgentAction,
   OpenArtifactsAgentBridge,
@@ -500,19 +501,28 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
     expect(batchOa.ok).toBe(false)
     expect(batchOa.error).toContain('unavailable')
 
-    // Verify `vela:integrations:request` is strictly absent from Mobile Bridge sources
-    // (both main/mobile-bridge/ and the remote bridge/ server).
-    for (const relDir of [
-      join('..', 'src', 'main', 'mobile-bridge'),
-      join('..', 'src', 'bridge'),
-    ]) {
-      const dirPath = join(import.meta.dir, relDir)
-      for (const file of readdirSync(dirPath)) {
-        if (!file.endsWith('.ts')) continue
-        const content = readFileSync(join(dirPath, file), 'utf8')
-        expect(content).not.toContain('vela:integrations')
-        expect(content).not.toContain('IntegrationsService')
-      }
+    // Verify Mobile Bridge router never registers an `integrations` domain.
+    const bridgeCfgDir = makeTempDir('vela-int-bridge-cfg-')
+    const bridge = await createBridgeServer({
+      host: '127.0.0.1',
+      port: 0,
+      serverName: 'Integrations Isolation Test',
+      configOptions: { configPath: join(bridgeCfgDir, 'mobile-bridge.json') },
+      herdrOptions: { socketPath: join(bridgeCfgDir, 'missing.sock') },
+      notificationEnv: { VELA_OPEN_ARTIFACTS: 'off' },
+      heartbeatIntervalMs: 0,
+    })
+    try {
+      expect(bridge.router.hasDomain('integrations' as never)).toBe(false)
+      await expect(
+        bridge.router.dispatch(
+          'integrations' as never,
+          { method: 'getBadge' },
+          { caller: 'bridge' },
+        ),
+      ).rejects.toMatchObject({ code: 'unauthorized' })
+    } finally {
+      await bridge.dispose()
     }
 
     // Verify symlinked installs.json is ignored safely by fast getBadge().

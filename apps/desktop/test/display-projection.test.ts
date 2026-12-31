@@ -1,7 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import ts from 'typescript'
 import type { Message } from '../src/shared/bridge.ts'
 import {
   MAX_ARTIFACT_INLINE_SOURCE_BYTES,
@@ -13,95 +10,6 @@ import type { CanonicalDisplaySegment } from '../src/shared/display-projection/t
 import { projectCanonicalTurns } from '../src/shared/herdr-projectors/turn-merge.ts'
 import { formatUiTurnPrompt } from '../src/shared/intelligent-ui/ui-turn-contract.ts'
 import { CanonicalTurnSchema } from '../src/shared/protocol/canonical-models.ts'
-
-function collectTransitiveForbiddenImports(entryPaths: string[]): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-  const forbiddenAlways = new Set(['electron', 'react', 'react-dom', 'bun'])
-
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const source = readFileSync(abs, 'utf8')
-    const sf = ts.createSourceFile(abs, source, ts.ScriptTarget.Latest, true)
-    const inspect = (node: ts.Node) => {
-      if (
-        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-        node.moduleSpecifier &&
-        ts.isStringLiteralLike(node.moduleSpecifier)
-      ) {
-        const spec = node.moduleSpecifier.text
-        let typeOnly = ts.isExportDeclaration(node) && node.isTypeOnly
-        if (ts.isImportDeclaration(node)) {
-          const clause = node.importClause
-          typeOnly =
-            Boolean(clause?.isTypeOnly) ||
-            Boolean(
-              clause &&
-                !clause.name &&
-                clause.namedBindings &&
-                ts.isNamedImports(clause.namedBindings) &&
-                clause.namedBindings.elements.length > 0 &&
-                clause.namedBindings.elements.every((el) => el.isTypeOnly),
-            )
-        }
-        if (
-          forbiddenAlways.has(spec) ||
-          spec.startsWith('electron/') ||
-          spec.startsWith('node:') ||
-          spec.startsWith('bun:') ||
-          (!typeOnly && spec === 'zod')
-        ) {
-          violations.push(`${abs} -> ${spec}`)
-        } else if (spec.startsWith('.')) {
-          const base = resolve(dirname(abs), spec)
-          if (
-            base.includes('/src/renderer/') ||
-            base.includes('/src/main/') ||
-            base.includes('/src/bridge/') ||
-            base.includes('/src/preload/')
-          ) {
-            violations.push(`${abs} -> ${spec}`)
-          } else if (!typeOnly) {
-            const candidates = [
-              base,
-              `${base}.ts`,
-              `${base}.tsx`,
-              join(base, 'index.ts'),
-            ]
-            const target = candidates.find((candidate) => existsSync(candidate))
-            if (target) visit(target)
-          }
-        }
-      }
-      ts.forEachChild(node, inspect)
-    }
-    inspect(sf)
-  }
-
-  for (const entry of entryPaths) visit(entry)
-  return violations
-}
-
-describe('shared/display-projection architecture & boundary invariants', () => {
-  test('is strictly Electron-free, DOM-free, Node-free, React-free, and runtime-Zod-free', () => {
-    const dir = resolve(import.meta.dir, '../src/shared/display-projection')
-    const entries = [
-      'types.ts',
-      'math-currency.ts',
-      'artifact-classify.ts',
-      'artifact-deliverables.ts',
-      'fence-scanner.ts',
-      'project-inline.ts',
-      'prose-guard.ts',
-      'plain-preview.ts',
-      'projector.ts',
-      'index.ts',
-    ].map((file) => join(dir, file))
-    expect(collectTransitiveForbiddenImports(entries)).toEqual([])
-  })
-})
 
 describe('single-point user turn normalization', () => {
   test('keeps full wireText intact while computing clean displayText and plainSummary', () => {

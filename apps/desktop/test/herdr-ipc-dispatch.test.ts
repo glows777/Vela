@@ -9,18 +9,14 @@ import {
 import { SeenTracker } from '../src/main/herdr/labels.ts'
 import type { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
-    state: 'live',
     machine: null,
     cwd: '/repo',
     argv: ['vela'],
-    cols: 120,
-    rows: 40,
-    created_ms: 1_700_000_000_000,
-    pid: 1001,
     foreground: {
       pid: 1002,
       name: 'vela',
@@ -29,12 +25,8 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
     },
     labels: { 'vela.gui_launch': '1' },
     status: { state: 'idle', app: 'vela' },
-    records: {},
-    turn: 1,
-    first_message: null,
-    finished_ms: null,
     ...overrides,
-  }
+  })
 }
 
 function makeHarness(terminals: HerdrTerminal[]) {

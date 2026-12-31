@@ -57,6 +57,7 @@ const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
   'packages/vela/src': 54,
   'apps/desktop/src': 39,
   'packages/vela/test': 108,
+  'apps/desktop/test': 927,
 }
 
 interface CheckResult {
@@ -258,6 +259,15 @@ async function checkDuplication(): Promise<CheckResult> {
   const counts: string[] = []
   const errors: string[] = []
   const reminders: string[] = []
+
+  for (const sourceAbs of SOURCES) {
+    const relSource = relative(ROOT, sourceAbs).replaceAll('\\', '/')
+    if (!Object.hasOwn(DUPLICATION_CEILINGS, relSource)) {
+      errors.push(
+        `${relSource}: missing entry in DUPLICATION_CEILINGS in scripts/quality-check.ts; every SOURCES directory must be tracked`,
+      )
+    }
+  }
 
   for (const [source, ceiling] of Object.entries(DUPLICATION_CEILINGS)) {
     const report = getJscpdReport(

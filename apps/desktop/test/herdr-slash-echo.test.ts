@@ -41,6 +41,7 @@ import {
   parseNonJsonlSlashCommand,
   parseSlashEchoMessage,
 } from '../src/shared/herdr-slash-echo.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 afterEach(() => {
   applyLocalePreference('en', undefined, false)
@@ -50,37 +51,20 @@ function makeTerminal(
   address = 'claude-1',
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
     name: address,
     title: 'Claude',
     labels: { 'vela.gui': '1' },
     argv: ['claude'],
     cwd: '/tmp/repo',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 4321,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 describe('non-JSONL slash command parsing & optimistic bubble guard', () => {

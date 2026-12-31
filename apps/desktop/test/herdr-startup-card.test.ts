@@ -20,39 +20,24 @@ import {
 } from '../src/renderer/herdr/use-herdr-launch.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type { HerdrTerminal } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't42',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Claude',
     labels: { 'vela.gui': '1' },
     argv: ['claude'],
     cwd: '/work/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 0,
     reported: false,
     status: null,
     status_ms: null,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'id-t42',
     ...overrides,
-  }
+  })
 }
 
 function makeMsg(role: 'user' | 'assistant', text: string): Message {

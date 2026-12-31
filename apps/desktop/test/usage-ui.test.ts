@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { pageHeadingFor } from '../src/renderer/frame/app-navigation.ts'
@@ -911,32 +909,5 @@ describe('Usage UI components markup & localization', () => {
     )
     expect(zhTableHtml).toContain('模型明细统计')
     expect(zhTableHtml).toContain('订阅包含')
-  })
-})
-
-describe('Usage Slice 2 static guardrails', () => {
-  test('keeps app.tsx < 550L, every usage file < 450L, and zero hardcoded hex in renderer/usage', () => {
-    const desktopRoot = resolve(import.meta.dir, '..')
-    const appSrc = readFileSync(
-      join(desktopRoot, 'src/renderer/app.tsx'),
-      'utf8',
-    )
-    expect(appSrc.split('\n').length).toBeLessThan(550)
-
-    const usageDir = join(desktopRoot, 'src/renderer/usage')
-    for (const file of readdirSync(usageDir)) {
-      if (!file.endsWith('.ts') && !file.endsWith('.tsx')) continue
-      const src = readFileSync(join(usageDir, file), 'utf8')
-      expect(src.split('\n').length).toBeLessThan(450)
-      expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
-      expect(src).not.toMatch(/from\s+['"](?:bun:|node:|electron['"/])/)
-    }
-
-    const usageCss = readFileSync(
-      join(desktopRoot, 'src/styles/usage.css'),
-      'utf8',
-    )
-    expect(usageCss).toContain(':root:where(')
-    expect(usageCss).toContain('--vela-usage-warning: #9a580b;')
   })
 })

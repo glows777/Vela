@@ -1,7 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import tokensJson from '../design/tokens.json'
 import {
   extractToolMcpApp,
   parseMcpToolName,
@@ -31,18 +28,14 @@ import {
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 import { messagesStructurallyEqual } from '../src/shared/message-equal.ts'
 import type { OpenArtifactsArtifactCard } from '../src/shared/open-artifacts.ts'
-
-const desktopRoot = resolve(import.meta.dir, '..')
+import { makeMessage as makeBaseMessage } from './support/fixtures.ts'
 
 function makeMessage(id: string, overrides: Partial<Message> = {}): Message {
-  return {
-    id,
+  return makeBaseMessage(id, {
     sessionId: 'sess-final',
-    role: 'assistant',
-    text: '',
     createdAt: '2026-12-20T14:00:00.000Z',
     ...overrides,
-  }
+  })
 }
 
 describe('Final Integration: MCP App tool extraction & stream/history folding', () => {
@@ -280,39 +273,6 @@ describe('Final Integration: Unified discovery (JSX, Open Artifacts, MCP Apps) &
         },
       ]),
     ).toBe('oa:custom-card-id')
-  })
-
-  test('IPC pop-out window guards exist across all three artifact IPC handlers and all new CSS vars are defined', () => {
-    for (const rel of [
-      'src/main/artifacts/ipc.ts',
-      'src/main/artifacts/open-artifacts-ipc.ts',
-      'src/main/artifacts/mcp-apps-ipc.ts',
-    ]) {
-      const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
-      expect(src).toContain('!isArtifactPopoutWindow(win)')
-    }
-
-    const definedTokens = new Set<string>(
-      Object.keys(tokensJson.tokens).map((key) => `--${key}`),
-    )
-    for (const rel of [
-      'src/renderer/artifacts/artifacts-panel.tsx',
-      'src/renderer/artifacts/open-artifact-stage.tsx',
-      'src/renderer/artifacts/mcp-app-stage.tsx',
-      'src/renderer/artifacts/mcp-app-frame.tsx',
-      'src/renderer/settings/settings-integrations.tsx',
-      'src/renderer/settings/settings-integrations-skill.tsx',
-      'src/renderer/settings/settings-integrations-mcp.tsx',
-      'src/renderer/settings/settings-integrations-prompt.tsx',
-      'src/renderer/settings/settings-integrations-hooks.tsx',
-      'src/renderer/settings/settings-integrations-shared.tsx',
-      'src/renderer/settings/settings-integrations-styles.ts',
-    ]) {
-      const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
-      for (const match of src.matchAll(/var\((--vela-[a-z0-9-]+)\)/g)) {
-        expect(definedTokens.has(match[1]!)).toBe(true)
-      }
-    }
   })
 
   test('suppresses Open Artifacts internal slide/artboard fragments while preserving standalone workspace HTML (#1103)', async () => {

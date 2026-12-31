@@ -54,6 +54,10 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -70,53 +74,33 @@ afterEach(() => {
 })
 
 function makeTerminal(address: string, argv: string[]): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    parent: null,
     cwd: '/tmp/project',
     argv,
-    cols: 120,
-    rows: 40,
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 4242,
-    exit_code: null,
-    signal: null,
-    reason: null,
-    keep: true,
     name: '',
     title: '',
     turn: 0,
     reported: false,
     status_ms: null,
     status: null,
-    records: {},
-    labels: {},
-    foreground: null,
     engine: null,
-    template: null,
     identity: 'test-id',
-  }
+  })
 }
 
 function makeSnapshot(
   templates: HerdrSnapshot['templates'] = [],
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/herdr-test.sock',
     version: '1.0.0',
     coreName: 'herdr-core',
     features: [],
-    terminals: [],
-    machines: [],
-    docs: {},
     templates,
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 }
 
 describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {

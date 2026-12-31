@@ -23,6 +23,10 @@ import {
 import { HostServiceRouter } from '../src/main/protocol-router/index.ts'
 import type { HerdrTerminal } from '../src/shared/herdr.ts'
 import { herdrRpcContract } from '../src/shared/protocol/herdr-contract.ts'
+import {
+  makeLocalIO as makeBaseLocalIO,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-subagent-rpc-'): string {
@@ -38,18 +42,7 @@ afterEach(() => {
 })
 
 function makeLocalIO(homeDir: string): TranscriptIO {
-  return {
-    homeDir,
-    isLocal: (on) => on === null || on === '',
-    exec: async () => ({ code: 1, stdout: '', stderr: 'not remote' }),
-    readLines: async () => ({
-      text: '',
-      lines: 0,
-      first: 1,
-      last: 0,
-      eof: true,
-    }),
-  }
+  return makeBaseLocalIO(homeDir)
 }
 
 function makeRemoteIO(homeDir: string, remoteRoot: string): TranscriptIO {
@@ -95,42 +88,26 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: address,
-    labels: {},
     argv: ['claude'],
     cwd: '/workspace/app',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 2_000,
-    records: {},
     foreground: {
       pid: 101,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 describe('Sidechain subagent JSONL discovery, security guards, remote SSH & RPC', () => {

@@ -25,6 +25,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function jsonl(entries: unknown[]): IndexedLine[] {
   return entries.map((entry, idx) => ({
@@ -39,37 +40,20 @@ function makeTerminal(
 ): HerdrTerminal {
   const slash = address.indexOf('/')
   const machine = slash > 0 ? address.slice(0, slash) : null
-  return {
+  return makeBaseTerminal({
     address,
     machine,
-    engine: 'claude',
-    name: null,
     title: 'session',
-    labels: {},
     argv: ['claude'],
     cwd: '/repo',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1000,
-    parent: null,
-    cols: 120,
-    rows: 40,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_001_000,
-    records: {},
     foreground: { pid: 2000, name: 'claude', argv: ['claude'], cwd: '/repo' },
-    first_message: null,
-    template: null,
     identity: `id:${address}`,
     ...overrides,
-  }
+  })
 }
 
 function execOk(stdout: string): HerdrExecResult {

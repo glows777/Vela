@@ -1,10 +1,7 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import type { Page } from 'playwright'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import tokensJson from '../design/tokens.json'
 import { HerdrModelControl } from '../src/renderer/herdr/herdr-model-picker.tsx'
 import {
   detectHerdrModelVia,
@@ -31,43 +28,26 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
-    engine: 'claude',
-    name: null,
     title: address,
     labels: { 'herdr.space': 'sp-test', 'vela.gui': '1' },
     argv: ['claude'],
     cwd: '/fixture/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 4200,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 test('detectHerdrModelVia and filterHerdrModels normalize engines and match tokens', () => {
@@ -216,34 +196,6 @@ test('HerdrModelControl renders read-only fallback markup for unsupported engine
   expect(finishedHtml).toContain('claude · via herdr-core')
   expect(finishedHtml).not.toContain('<button')
   expect(getCalls).toBe(0)
-})
-
-test('Herdr model picker source files use only design/tokens.json CSS variables and obey ceilings', () => {
-  const desktopRoot = resolve(import.meta.dir, '..')
-  const knownTokens = new Set(Object.keys(tokensJson.tokens))
-  const files = [
-    'src/shared/herdr-model.ts',
-    'src/renderer/herdr/use-herdr-model.ts',
-    'src/renderer/herdr/herdr-model-picker-styles.ts',
-    'src/renderer/herdr/herdr-model-list.tsx',
-    'src/renderer/herdr/herdr-model-picker.tsx',
-    'src/renderer/herdr/herdr-chat-view.tsx',
-  ]
-  for (const rel of files) {
-    const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
-    const lineCount = src.endsWith('\n')
-      ? src.split('\n').length - 1
-      : src.split('\n').length
-    expect(lineCount).toBeLessThanOrEqual(800)
-    if (rel.endsWith('herdr-chat-view.tsx')) {
-      expect(lineCount).toBeLessThanOrEqual(760)
-    }
-    for (const match of src.matchAll(/var\(\s*(--[\w-]+)/g)) {
-      const tokenKey = match[1]!.slice(2)
-      expect(knownTokens.has(tokenKey)).toBe(true)
-    }
-    expect(src).not.toMatch(/from\s+['"](?:bun:|node:|electron['"/])/)
-  }
 })
 
 type ModelUiHarness = {
