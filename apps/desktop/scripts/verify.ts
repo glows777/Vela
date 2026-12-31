@@ -631,13 +631,10 @@ async function packaged(appPath: string) {
       ).isFile(),
       'Packaged app unpacks daemon.mjs for bundled CLI',
     )
-    assert(
-      (
-        await stat(
-          resolve(resources, 'app.asar.unpacked/.vite/build/guest.cjs'),
-        )
-      ).isFile(),
-      'Packaged app unpacks guest.cjs for bundled CLI Docker environments',
+    assert.equal(
+      files.some((file) => file.endsWith('/guest.cjs')),
+      false,
+      'Packaged app does not ship retired Docker guest.cjs',
     )
     assert(
       files.some((file) => file.endsWith('/photon_rs_bg.wasm')),

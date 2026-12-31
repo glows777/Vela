@@ -25,10 +25,7 @@ import type {
   ProviderDefinition,
   ThinkingLevel,
 } from '../../providers/models/index.ts'
-import type {
-  EnvironmentRegistry,
-  StreamDeltaEvent,
-} from '../../runtime/index.ts'
+import type { StreamDeltaEvent } from '../../runtime/index.ts'
 import { createRuntime } from '../../runtime-sdk.ts'
 import type { LocalVelaRuntime, RuntimeEvent } from '../../runtime-sdk-types.ts'
 import { defaultDocsPaths } from '../../shared/docs-paths.ts'
@@ -114,16 +111,8 @@ export interface TestVelaOptions {
   offline?: boolean
   dreamEnabled?: boolean
   autoCompaction?: boolean
-  environments?: Record<string, unknown> | EnvironmentRegistry
-  trustOverride?: (location: ExecutionLocation) => boolean | Promise<boolean>
-  toolApprovalCheck?: (
-    toolName: string,
-    input: unknown,
-    sessionId: string,
-  ) =>
-    | Promise<{ requireApproval?: boolean; summary?: string } | undefined>
-    | { requireApproval?: boolean; summary?: string }
-    | undefined
+  trustOverride?: import('../../runtime-sdk-types.ts').CreateRuntimeOptions['trustOverride']
+  toolApprovalCheck?: import('../../runtime-sdk-types.ts').CreateRuntimeOptions['toolApprovalCheck']
   /** Skip checking on cleanup that the faux script was fully used */
   allowPendingResponses?: boolean
 }
@@ -235,7 +224,6 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
     offline: options.offline,
     dreamEnabled: options.dreamEnabled ?? dreamFromExtCfg,
     autoCompaction: options.autoCompaction,
-    environments: options.environments,
     trustOverride: options.trustOverride ?? (() => true),
     toolApprovalCheck: options.toolApprovalCheck,
     logger: options.logger,

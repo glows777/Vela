@@ -7,7 +7,6 @@ import type { ExecutionEnv, FileError, Result } from '../shared/execution.ts'
 import {
   getChannelUploadMeta,
   saveChannelUploadMeta,
-  writeRemoteUploadAtomic,
 } from './blob-channel-uploads.ts'
 import {
   ensurePrivateDirSync,
@@ -232,23 +231,14 @@ export class BlobStore {
     blobOrId: BlobRecord | string,
     env: ExecutionEnv,
     sessionId: string,
-    signal?: AbortSignal,
+    _signal?: AbortSignal,
     allowUnbound = false,
-    created?: (path: string) => void,
   ): Promise<string> {
     const blob = this.requireOwnedBlob(blobOrId, sessionId, allowUnbound)
-    if (env.id === 'node:local') {
-      return blob.storagePath
+    if (env.id !== 'node:local') {
+      throw new Error(`Unsupported non-local execution environment: ${env.id}`)
     }
-    const safeName = sanitizeBlobFilename(blob.filename)
-    return writeRemoteUploadAtomic(
-      env,
-      sessionId,
-      `${blob.id}-${safeName}`,
-      () => readCanonicalHostBytes(blob.storagePath, signal),
-      signal,
-      created,
-    )
+    return blob.storagePath
   }
 
   async materializeChannelUpload(
@@ -257,21 +247,11 @@ export class BlobStore {
     signal?: AbortSignal,
   ): Promise<{ blob: BlobRecord; path: string }> {
     assertSafePathSegment(options.sessionId, 'sessionId')
+    if (env.id !== 'node:local') {
+      throw new Error(`Unsupported non-local execution environment: ${env.id}`)
+    }
     const bytes = await readCanonicalHostBytes(options.hostPath, signal)
-    const leaf = sanitizeBlobFilename(
-      basename(options.hostPath.replaceAll('\\', '/')),
-      255,
-    )
-    const dest =
-      env.id === 'node:local'
-        ? options.hostPath
-        : await writeRemoteUploadAtomic(
-            env,
-            options.sessionId,
-            leaf,
-            bytes,
-            signal,
-          )
+    const dest = options.hostPath
     const existingMeta = getChannelUploadMeta(
       this.db,
       options.sessionId,
@@ -453,13 +433,6 @@ export class BlobStore {
         )
         this.deleteRecordIfExists(blob.id)
       })
-    const trackRemote = (path: string) => {
-      const destination = env!
-      options.onFailure?.(async () => {
-        const result = await destination.remove(path, { force: true })
-        if (!result.ok) throw Error(`Retained ${path}: ${result.error}`)
-      })
-    }
 
     for (const text of options.branchTexts) {
       for (const match of text.matchAll(markerRe)) {
@@ -477,39 +450,17 @@ export class BlobStore {
           if (!sourceBlob || !existsSync(sourceBlob.storagePath)) continue
           seenPaths.add(savedPath)
           env ??= await options.resolveEnv()
+          if (env.id !== 'node:local') {
+            throw new Error(
+              `Unsupported non-local execution environment: ${env.id}`,
+            )
+          }
           let bytes: Uint8Array | undefined
           if (
             channelMeta.environment === 'node:local' &&
-            env.id === 'node:local'
+            existsSync(savedPath)
           ) {
-            if (existsSync(savedPath)) {
-              bytes = await readCanonicalHostBytes(savedPath, options.signal)
-            }
-          } else if (
-            env.id === channelMeta.environment &&
-            channelMeta.environment !== 'node:local'
-          ) {
-            const opened = await env.openBinaryReader(
-              savedPath,
-              { noFollow: true },
-              options.signal,
-            )
-            if (opened.ok) {
-              const reader = opened.value
-              try {
-                const { size } = unwrap(await reader.info(options.signal))
-                if (size > MAX_BLOB_BYTES) {
-                  throw new Error(
-                    'Cached upload exceeds the 20 MiB attachment limit',
-                  )
-                }
-                bytes = unwrap(await reader.read(0, size, options.signal))
-              } finally {
-                await reader.close(options.signal)
-              }
-            } else if (opened.error.code !== 'not_found') {
-              throw opened.error
-            }
+            bytes = await readCanonicalHostBytes(savedPath, options.signal)
           }
           bytes ??= await readCanonicalHostBytes(
             sourceBlob.storagePath,
@@ -524,28 +475,7 @@ export class BlobStore {
             signal: options.signal,
           })
           trackBlob(clonedBlob)
-          let dest: string
-          try {
-            const safeRemoteLeaf = sanitizeBlobFilename(
-              basename(savedPath.replaceAll('\\', '/')),
-              255,
-            )
-            dest =
-              env.id === 'node:local'
-                ? clonedBlob.storagePath
-                : await writeRemoteUploadAtomic(
-                    env,
-                    options.targetSessionId,
-                    safeRemoteLeaf,
-                    bytes,
-                    options.signal,
-                    trackRemote,
-                  )
-          } catch (error) {
-            this.deleteRecordIfExists(clonedBlob.id)
-            await rm(clonedBlob.storagePath, { force: true }).catch(() => {})
-            throw error
-          }
+          const dest = clonedBlob.storagePath
           saveChannelUploadMeta(this.db, {
             sessionId: options.targetSessionId,
             blobId: clonedBlob.id,
@@ -592,7 +522,6 @@ export class BlobStore {
             options.targetSessionId,
             options.signal,
             true,
-            trackRemote,
           )
         } catch (error) {
           this.deleteRecordIfExists(clonedBlob.id)

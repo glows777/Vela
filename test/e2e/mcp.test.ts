@@ -752,7 +752,6 @@ test('the runtime MCP adapter keeps discovery order on list refresh and removes 
     registry,
     agentDir: dir.path,
     cwd: dir.path,
-    environment: 'local',
     trusted: false,
   })
   try {

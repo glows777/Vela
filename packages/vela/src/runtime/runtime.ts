@@ -49,7 +49,6 @@ import {
   registerLiveOwner,
   unregisterLiveOwner,
 } from './driver.ts'
-import { EnvironmentRegistry } from './environments.ts'
 import {
   type ChannelRuntimeEventListener,
   type ListEventsOptions,
@@ -81,7 +80,6 @@ export class VelaRuntimeEngine {
   readonly db: VelaDatabase
   readonly agentDir: string
   readonly blobs: BlobStore
-  readonly environments: EnvironmentRegistry
   readonly projects: ProjectStore
   readonly sessions: SessionStoreControl
   readonly bindings: ChannelBindingStore
@@ -97,7 +95,6 @@ export class VelaRuntimeEngine {
   private readonly channelStatuses: ChannelStatusTracker
   private readonly activeWorkers = new Map<string, ActiveWorker>()
   readonly admission = new TurnAdmission(
-    (id) => this.sessions.get(id)?.location?.environment ?? 'local',
     (id) => {
       if (!this.disposed && this.db.open && this.canWakeSessionNow(id))
         this.scheduleSession(id)
@@ -120,10 +117,6 @@ export class VelaRuntimeEngine {
     } else {
       this.blobs = new BlobStore(this.db, join(this.agentDir, 'blobs'))
     }
-    this.environments =
-      options.environments ??
-      new EnvironmentRegistry({ dataDir: this.agentDir })
-    this.environments.setSkillAgentDir(this.agentDir)
     const storeArgs = [
       this.db,
       () => this.syncWakeTimer(),
@@ -603,7 +596,6 @@ export class VelaRuntimeEngine {
         workerPromises: [...this.activeWorkers.values()].map((w) => w.promise),
         drainOutbox: () => this.outbox.drain(),
         drivers: this.drivers.values(),
-        disposeEnvironments: () => this.environments.dispose(),
         logError: (msg) => this.logger.error(msg),
       })
     } finally {

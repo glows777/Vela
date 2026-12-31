@@ -22,7 +22,6 @@ import {
   probeReachableDaemon,
   readPidRecord,
 } from '../../packages/vela/src/daemon/probe.ts'
-import { recoverDocker } from './docker-owner.ts'
 import { recoverDaemon } from './recover-daemon.ts'
 import { releaseDetachedRootProcesses, releaseHerdr } from './recover-herdr.ts'
 
@@ -535,7 +534,6 @@ export async function finishRun(
   try {
     legacy = await releaseLegacy(root, worker)
     legacy += await releaseHerdr(root, runId, report)
-    legacy += await recoverDocker(root)
     if (stat(tmp)) releaseDesktop(tmp, runId)
     if (results.every(Boolean)) {
       legacy += await releaseDetachedRootProcesses(root, report)

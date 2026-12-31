@@ -51,36 +51,17 @@ export function createRuntimeMcpAdapter(
       registry,
       agentDir,
       cwd,
-      environment,
       trusted,
-      allowedServers,
-      network,
       env,
       waitMs = DIRECT_WAIT_MS,
       discoveredTools = [],
       signal,
     }): Promise<RuntimeMcpLease> {
-      const isLocal = environment === 'local'
-      if (
-        !isLocal &&
-        (!allowedServers?.length ||
-          (network !== 'on' && network !== 'restricted'))
-      ) {
-        if (allowedServers?.length && network === 'off')
-          options.logger?.warn(
-            `[mcp] MCP disabled for environment "${environment}" because network is off`,
-          )
-        return {
-          waitForAll: async () => {},
-          release: async () => {},
-        }
-      }
       const mergedEnv = { ...(options.hostEnv ?? {}), ...(env ?? {}) }
       const loaded = loadMcpServers({
         agentDir,
         projectDir: join(cwd, '.vela'),
-        trusted: isLocal && trusted && !isReleaseProject(cwd),
-        allowedServers: isLocal ? undefined : new Set(allowedServers),
+        trusted: trusted && !isReleaseProject(cwd),
         env: mergedEnv,
         skipUserConfig: options.skipUserConfig,
       })
@@ -159,7 +140,7 @@ export function createRuntimeMcpAdapter(
       }
 
       const lease = pool.acquire({
-        cwd: isLocal ? cwd : agentDir,
+        cwd,
         entries,
         errors,
         ...(options.createTransport

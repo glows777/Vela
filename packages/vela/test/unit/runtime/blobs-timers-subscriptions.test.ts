@@ -79,35 +79,18 @@ test('BlobStore assigns unique paths for duplicate image.png uploads, captures o
     expect(readFileSync(firstLocal.path, 'utf8')).toBe('first-image-bytes')
     expect(readFileSync(secondLocal.path, 'utf8')).toBe('second-image-bytes')
 
-    // Non-local env also gets unique <blobId>-image.png paths
-    const remoteRoot = join(root, 'remote-home')
+    // Non-local env fails loudly (Docker sandboxes were retired)
     const remoteEnv = new Proxy(localEnv, {
       get(target, prop) {
         if (prop === 'id') return 'docker:test'
-        if (prop === 'absolutePath') {
-          return (p: string, sig?: AbortSignal) =>
-            p.startsWith('~/')
-              ? localEnv.absolutePath(join(remoteRoot, p.slice(2)), sig)
-              : localEnv.absolutePath(p, sig)
-        }
         const val = Reflect.get(target, prop, target)
         return typeof val === 'function' ? val.bind(target) : val
       },
     }) as ExecutionEnv
 
-    const firstRemotePath = await blobs.materializeIntoEnv(
-      firstLocal.blob,
-      remoteEnv,
-      's-blob',
-    )
-    const secondRemotePath = await blobs.materializeIntoEnv(
-      secondLocal.blob,
-      remoteEnv,
-      's-blob',
-    )
-    expect(firstRemotePath).not.toBe(secondRemotePath)
-    expect(readFileSync(firstRemotePath, 'utf8')).toBe('first-image-bytes')
-    expect(readFileSync(secondRemotePath, 'utf8')).toBe('second-image-bytes')
+    await expect(
+      blobs.materializeIntoEnv(firstLocal.blob, remoteEnv, 's-blob'),
+    ).rejects.toThrow('Unsupported non-local execution environment')
 
     // Outbound send_file snapshot survives deletion of workspace source file
     const deliverable = join(workspace, 'report.txt')
@@ -129,7 +112,7 @@ test('BlobStore assigns unique paths for duplicate image.png uploads, captures o
     await parentStore.loadSaved()
     parentStore.appendMessage({
       role: 'user',
-      content: `Analyze [file: image.png, saved at ${firstRemotePath}]`,
+      content: `Analyze [file: image.png, saved at ${firstLocal.path}]`,
     })
     const childStore = new SessionStore('s-blob-child', db, {
       blobsDir: blobs.rootDir,
@@ -137,10 +120,10 @@ test('BlobStore assigns unique paths for duplicate image.png uploads, captures o
     await childStore.seedFrom(
       parentStore.getBranch(),
       { id: parentStore.id, store: parentStore },
-      async () => remoteEnv,
+      async () => localEnv,
     )
     const childText = JSON.stringify(childStore.buildContext().messages)
-    expect(childText).not.toContain(firstRemotePath)
+    expect(childText).not.toContain(firstLocal.path)
     expect(blobs.listBySession('s-blob-child', 'inbound')).toHaveLength(1)
   } finally {
     db.close()

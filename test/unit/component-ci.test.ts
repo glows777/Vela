@@ -209,10 +209,15 @@ test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid red
   expect(macos.jobs['macos-desktop']['runs-on']).toStartWith('macos-')
   expect(macos.jobs['macos-core-cli']['runs-on']).toStartWith('macos-')
 
-  // Retired wake-route workflow is gone.
+  // Retired wake-route and Docker required-integrations workflows are gone.
   expect(
     existsSync(
       resolve(import.meta.dir, '../../.github/workflows/wake-route.yml'),
+    ),
+  ).toBe(false)
+  expect(
+    existsSync(
+      resolve(import.meta.dir, '../../.github/workflows/ci-required.yml'),
     ),
   ).toBe(false)
 })

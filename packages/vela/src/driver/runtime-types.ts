@@ -10,13 +10,11 @@ import type {
   ThinkingLevel,
 } from '../providers/models/index.ts'
 import type { ProviderConfig } from '../providers/models-config.ts'
-import type { EnvironmentBoundaryPolicy } from '../runtime/environment-types.ts'
 import type { RuntimeEventBus } from '../runtime/event-bus.ts'
 import type {
   BlobStore,
   ChannelBinding,
   ChannelToolSpec,
-  EnvironmentRegistry,
   MemoryRegistry,
 } from '../runtime/index.ts'
 import type { TimerScheduler } from '../runtime/timers.ts'
@@ -45,10 +43,7 @@ export interface RuntimeMcpAdapter {
     registry: ToolRegistry
     agentDir: string
     cwd: string
-    environment: string
     trusted: boolean
-    allowedServers?: readonly string[]
-    network?: EnvironmentBoundaryPolicy['network']
     env?: Record<string, string | undefined>
     waitMs?: number
     discoveredTools?: readonly string[]
@@ -198,7 +193,6 @@ export interface VelaAgentDriverOptions {
   db: VelaDatabase
   agentDir: string
   blobs: BlobStore
-  environments: EnvironmentRegistry
   timers?: TimerScheduler
   eventBus?: RuntimeEventBus
   wakeSession?: (sessionId: string) => void
@@ -250,13 +244,18 @@ export interface VelaAgentDriverOptions {
     input: unknown,
     sessionId: string,
   ) =>
-    | Promise<{ requireApproval?: boolean; summary?: string } | undefined>
-    | { requireApproval?: boolean; summary?: string }
+    | Promise<RuntimeToolApprovalDecision | undefined>
+    | RuntimeToolApprovalDecision
     | undefined
   resolveSpecialModel?: ResolveSpecialModelFn
   spillRoot?: string
   onBeforeExtensionImport?: () => Promise<void> | void
   logger?: VelaLogger
+}
+
+type RuntimeToolApprovalDecision = {
+  requireApproval?: boolean
+  summary?: string
 }
 
 export interface ActiveRunMeta {

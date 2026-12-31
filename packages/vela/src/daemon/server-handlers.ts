@@ -100,13 +100,6 @@ export function createDaemonHandlers(deps: {
     'memory.save': (p) => runtime.memory.save(p.entry, p.options),
     'memory.delete': (p) => runtime.memory.delete(p.filename, p.projectId),
     'memory.lint': (p) => runtime.memory.lint(p.projectId),
-    'environments.list': () => runtime.environments.list(),
-    'environments.save': (p) =>
-      runtime.environments.save(p.name, p.definition, p.options),
-    'environments.delete': (p) => runtime.environments.delete(p.name),
-    'environments.restart': (p) =>
-      runtime.environments.restart(p.name, p.options),
-    'environments.catalog': () => runtime.environments.catalog(),
     'projects.list': (p) => runtime.projects.list(p),
     'projects.get': (p) => runtime.projects.get(p.id),
     'projects.ensureHub': (p) => runtime.projects.ensureHub(p.id),

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import { BackgroundJobManager, jobStopKey } from '../runtime/background-jobs.ts'
-import type { EnvironmentRegistry } from '../runtime/environments.ts'
 import { errorMessage } from '../shared/logger.ts'
 import type {
   ExecutionError,
@@ -29,8 +28,6 @@ function headOf(command: string): string {
 }
 
 interface LiveRuntimeJob {
-  environment: string
-  waitForRemoval?: ReturnType<EnvironmentRegistry['watchInstanceRemoval']>
   id: string
   token: string
   command: string
@@ -62,7 +59,6 @@ class LiveForeground {
     readonly toolCallId?: string,
     readonly runSignal?: AbortSignal,
     readonly excludeFromContext = false,
-    readonly waitForRemoval?: LiveRuntimeJob['waitForRemoval'],
     private readonly suspendTimeout?: () => (() => void) | undefined,
   ) {}
 
@@ -109,7 +105,6 @@ export interface RuntimeBackgroundController extends BackgroundCommands {
     location?: ExecutionLocation
   }): void
   hasRunningJobs(): boolean
-  forgetEnvironment(environment: string): void
 }
 
 /**
@@ -118,7 +113,6 @@ export interface RuntimeBackgroundController extends BackgroundCommands {
  */
 export function createRuntimeBackgroundController(params: {
   db: VelaDatabase
-  environments?: EnvironmentRegistry
   sessionId: string
   runId: string
   wakeSession?: (sessionId: string) => void
@@ -152,13 +146,10 @@ export function createRuntimeBackgroundController(params: {
     token: string
     command: string
     startedAt: number
-    waitForRemoval?: LiveRuntimeJob['waitForRemoval']
     controller: AbortController
     output: OutputTail
   }): { job: LiveRuntimeJob; clearPoll: () => void } => {
     const job: LiveRuntimeJob = {
-      environment: currentLocation.environment,
-      waitForRemoval: opts.waitForRemoval,
       id: opts.id,
       token: opts.token,
       command: opts.command,
@@ -216,7 +207,7 @@ export function createRuntimeBackgroundController(params: {
     }
   }
 
-  const settleJob = async (
+  const settleJob = (
     job: LiveRuntimeJob,
     clearPoll: () => void,
     status: 'completed' | 'failed' | 'stopped',
@@ -226,23 +217,6 @@ export function createRuntimeBackgroundController(params: {
   ) => {
     clearTimeout(job.deadline)
     clearPoll()
-    let interrupted = false
-    if (status === 'failed' && errText !== undefined && job.waitForRemoval) {
-      const removed = await job
-        .waitForRemoval(
-          AbortSignal.any([job.controller.signal, AbortSignal.timeout(1500)]),
-        )
-        .then(
-          () => true,
-          () => false,
-        )
-      if (job.stopped) status = 'stopped'
-      else if (removed) {
-        interrupted = true
-        jobs.delete(job.id)
-        outputPath = undefined
-      }
-    }
     job.state = 'exited'
     job.endedAt = Date.now()
     job.exitCode = exitCode
@@ -266,11 +240,11 @@ export function createRuntimeBackgroundController(params: {
         db.run('DELETE FROM kv_meta WHERE key = ?', jobStopKey(job.token))
         manager.recordFinish({
           id: job.token,
-          status: interrupted ? 'interrupted' : status,
+          status,
           exitCode: exitCode ?? null,
           outputPath: outputPath ?? null,
           summaryText,
-          silent: interrupted || Boolean(job.stopped && !job.timedOut),
+          silent: Boolean(job.stopped && !job.timedOut),
         })
       } catch {}
     }
@@ -332,7 +306,6 @@ export function createRuntimeBackgroundController(params: {
         id,
         token,
         command: entry.command,
-        waitForRemoval: entry.waitForRemoval,
         startedAt: entry.startedAt,
         controller: entry.controller,
         output: entry.output,
@@ -389,12 +362,6 @@ export function createRuntimeBackgroundController(params: {
       if (ctx.location) currentLocation = ctx.location
     },
 
-    forgetEnvironment(environment) {
-      for (const [id, job] of jobs) {
-        if (job.environment === environment) jobs.delete(id)
-      }
-    },
-
     hasRunningJobs(): boolean {
       for (const job of jobs.values()) {
         if (job.state === 'running') return true
@@ -424,9 +391,6 @@ export function createRuntimeBackgroundController(params: {
           token,
           command,
           startedAt: Date.now(),
-          waitForRemoval: params.environments?.watchInstanceRemoval(
-            currentLocation.environment,
-          ),
           controller,
           output,
         }))
@@ -519,7 +483,6 @@ export function createRuntimeBackgroundController(params: {
         toolCallId,
         signal,
         excludeFromContext === true,
-        params.environments?.watchInstanceRemoval(currentLocation.environment),
         suspendTimeout,
       )
       foreground.add(entry)

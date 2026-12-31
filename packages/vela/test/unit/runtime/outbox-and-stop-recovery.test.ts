@@ -49,7 +49,6 @@ test('R2 P0-1: passive channel input coalesced after wake cannot hijack outbox t
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: createFauxModel({
         responses: [fauxText('Reply to active user only')],
       }),
@@ -265,7 +264,6 @@ test('R2 P1-2 & P1-3: waiting_human crash does not replay prompt; stopped repair
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: createFauxModel({
         responses: [fauxToolCall('need_ok', {}), fauxText('After approval')],
       }),
@@ -358,7 +356,6 @@ test('R2 P1-2 & P1-3: waiting_human crash does not replay prompt; stopped repair
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: createFauxModel({
         responses: [
           () => {
@@ -539,7 +536,6 @@ test('R2 P1-8 & P2-6: bg jobs persist across turns, DB-scoped stop/checks isolat
       db: dbA,
       agentDir: join(root, 'a'),
       blobs: rtA.blobs,
-      environments: rtA.environments,
       extensions: ['builtin:background'],
       defaultModel: createFauxModel({
         responses: [
@@ -615,7 +611,6 @@ test('R2 P1-9 & P1 driver-step: invalid defaultTools fails closed; mid-stream ab
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: createFauxModel({
         responses: [fauxText('should not run')],
       }),
@@ -627,7 +622,6 @@ test('R2 P1-9 & P1 driver-step: invalid defaultTools fails closed; mid-stream ab
       db: db2,
       agentDir: join(root, 'rt2'),
       blobs: runtime2.blobs,
-      environments: runtime2.environments,
       defaultModel: createFauxModel({
         responses: [
           () => ({

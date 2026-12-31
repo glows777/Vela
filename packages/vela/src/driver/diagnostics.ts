@@ -7,7 +7,6 @@ export { isToolResultError } from './context/tool-result-output.ts'
 export { isToolContent } from './messages.ts'
 export {
   branchSummaryMessageText,
-  buildSessionPath,
   contextEntries,
   messageText as sessionContentText,
   summaryMessageText,

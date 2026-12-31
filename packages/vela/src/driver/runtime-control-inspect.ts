@@ -118,7 +118,6 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
       return existing
     }
     const background = createRuntimeBackgroundController({
-      environments: state.options.environments,
       db: state.db,
       sessionId,
       runId: randomUUID(),

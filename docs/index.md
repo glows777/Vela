@@ -5,7 +5,6 @@ Vela is a self-hosted AI coworker and multi-agent workbench. Use **Vela Desktop*
 ## Run Vela in group chats
 
 - [Channels](channels.md): enabling chats, topics, schedules, costs and permissions.
-- [Docker execution environment](docker.md): container isolation, `environments.<name>` boundary valves (`env`, `credentials`, `skills`, `mcp`, `prompts`) and restricted egress.
 - [Deploy](deploy.md): run `vela daemon run` under a dedicated user.
 - [Security](security.md): what a chat member can make Vela do, and how to limit it.
 
@@ -50,4 +49,4 @@ Runnable examples are in [examples/](../examples/).
 
 ## Work safely
 
-By default, Vela's tools run on the host with your user's permissions and no local OS sandbox. Sessions bound to a configured Docker environment run their file and shell tools inside that container, while extensions and daemon operations always execute on the host. Read [Security](security.md) before running Vela on untrusted repositories, connecting a channel or leaving it unattended. For a background service, [deploy `vela daemon`](deploy.md) under a dedicated user.
+Vela's tools run on the host with your user's permissions and no local OS sandbox. Read [Security](security.md) before running Vela on untrusted repositories, connecting a channel or leaving it unattended. For a background service, [deploy `vela daemon`](deploy.md) under a dedicated user.

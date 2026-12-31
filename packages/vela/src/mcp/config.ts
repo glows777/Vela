@@ -80,11 +80,7 @@ const stringRecord = (value: unknown): value is Record<string, string> =>
   Object.values(value).every((item) => typeof item === 'string')
 
 /** Validates one `mcpServers` entry; throws a message naming the problem. */
-function parseServerConfig(
-  name: string,
-  input: unknown,
-  allowDisabledUrlTemplates: boolean,
-): McpServerConfig {
+function parseServerConfig(name: string, input: unknown): McpServerConfig {
   const fail = (message: string): never => {
     throw new Error(`MCP server "${name}": ${message}`)
   }
@@ -143,15 +139,7 @@ function parseServerConfig(
     type === 'sse' ||
     (type === undefined && raw.url !== undefined)
   if (isHttp) {
-    // Disabled owner definitions retain their raw references until enabled.
-    const deferredUrl =
-      allowDisabledUrlTemplates &&
-      raw.enabled === false &&
-      typeof raw.url === 'string' &&
-      Array.from(raw.url.matchAll(HOST_REFERENCE)).some(
-        (match) => match[0] !== '$$',
-      )
-    if (typeof raw.url !== 'string' || (!URL.canParse(raw.url) && !deferredUrl))
+    if (typeof raw.url !== 'string' || !URL.canParse(raw.url))
       fail('url must be a valid URL')
     if (raw.headers !== undefined && !stringRecord(raw.headers))
       fail('headers must be an object of strings')
@@ -181,18 +169,13 @@ function parseServerConfig(
 export function parseServers(
   servers: Record<string, unknown>,
   sources: Record<string, string> = {},
-  options: { allowDisabledUrlTemplates?: boolean } = {},
 ): { entries: McpServerEntry[]; errors: string[] } {
   const entries: McpServerEntry[] = []
   const errors: string[] = []
   const keys = new Map<string, string>()
   for (const [name, raw] of Object.entries(servers)) {
     try {
-      const config = parseServerConfig(
-        name,
-        raw,
-        options.allowDisabledUrlTemplates === true,
-      )
+      const config = parseServerConfig(name, raw)
       const key = name.replaceAll('-', '_')
       const clash = keys.get(key)
       if (clash)
@@ -301,7 +284,6 @@ export function loadMcpServers(options: {
   trusted: boolean
   env: Env
   skipUserConfig?: boolean
-  allowedServers?: ReadonlySet<string>
 }): McpServersFile {
   const result: McpServersFile = { servers: {}, sources: {}, errors: [] }
   const failedUserServers = new Set<string>()
@@ -335,7 +317,6 @@ export function loadMcpServers(options: {
       continue
     }
     for (const [name, raw] of Object.entries(servers)) {
-      if (options.allowedServers && !options.allowedServers.has(name)) continue
       const existing = result.servers[name]
       if (
         isPlainObject(raw) &&

@@ -538,16 +538,12 @@ test('Round 1 regressions: resume restores saved location on failure, offline ex
       credentials: creds,
     })
 
-    // P2-6: createRuntime accepts declarative environments map cleanly without EnvironmentRegistry import
     const runtime = createRuntime({
       ephemeral: true,
       mcp: false,
       providers,
       credentials: creds,
       defaultModel: preResolvedHandle,
-      environments: {
-        sandbox: { image: 'alpine:3.20', network: 'off' },
-      },
     })
     try {
       await runtime.ready()

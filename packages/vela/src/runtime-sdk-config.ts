@@ -18,10 +18,6 @@ import {
 } from './providers/models/index.ts'
 import { loadModels } from './providers/models-config.ts'
 import {
-  EnvironmentRegistry,
-  updateEnvironmentRegistryConfig,
-} from './runtime/index.ts'
-import {
   isLarkExtensionDisabled,
   mergeExtensionConfig,
 } from './runtime-sdk-helpers.ts'
@@ -102,7 +98,6 @@ export function createRuntimeConfigController(params: {
   options: CreateRuntimeOptions
   logger: VelaLogger
   initial: RuntimeConfigState
-  environments: EnvironmentRegistry
   models: ModelRegistry
   credentials: CredentialStore
   registrations: OAuthRegistrationStore
@@ -117,7 +112,6 @@ export function createRuntimeConfigController(params: {
     options,
     logger,
     initial,
-    environments,
     models,
     credentials,
     registrations,
@@ -174,15 +168,6 @@ export function createRuntimeConfigController(params: {
         }
         const updated = computeConfigState()
         if (isDisposing()) return
-        if (
-          !(options.environments instanceof EnvironmentRegistry) &&
-          options.environments === undefined
-        ) {
-          updateEnvironmentRegistryConfig(
-            environments,
-            updated.ownerConfig.environments,
-          )
-        }
         defaultDriver = updated.ownerConfig.defaultDriver ?? 'vela'
         currentLarkConfig = {
           lark: updated.ownerConfig.lark,

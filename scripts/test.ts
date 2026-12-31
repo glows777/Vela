@@ -94,8 +94,6 @@ try {
     'VELA_TEST_CLAUDE',
     'VELA_TEST_PI',
     'VELA_TEST_REQUESTS',
-    'VELA_TEST_DOCKER_IMAGE',
-    'VELA_TEST_DOCKER_VOLUME_IMAGE',
   )
   // Force POSIX C locale so git and CLI subprocesses emit deterministic English messages across hosts.
   env.LC_ALL = 'C'
@@ -172,11 +170,9 @@ try {
     tests.flags.push('--reporter=junit', `--reporter-outfile=${report}`)
   const commands: Array<{ argv: string[]; env?: NodeJS.ProcessEnv }> = []
   if (desktop) {
-    // Desktop resolves the SDK through its built exports. A fresh checkout
-    // also needs the Docker asset for the daemon bundle test.
+    // Desktop resolves the SDK through its built exports.
     const distReady =
       existsSync(join(repo, 'packages/vela/dist/index.js')) &&
-      existsSync(join(repo, 'packages/vela/dist/docker/guest.cjs')) &&
       builtCheckout(repo).revision === checkoutBuild(repo).revision
     if (!distReady)
       commands.push({

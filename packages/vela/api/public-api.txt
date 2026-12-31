@@ -319,7 +319,6 @@
     docs?: false | DocsPaths | undefined
     dreamEnabled?: boolean | undefined
     drivers?: AgentDriver[] | undefined
-    environments?: Record<string, unknown> | EnvironmentRegistry | undefined
     ephemeral?: boolean | undefined
     ephemeralSessions?: boolean | undefined
     extensionConfig?: Record<string, Record<string, unknown>> | undefined
@@ -466,21 +465,6 @@
     replyText?: string | undefined
     silent?: boolean | undefined
     status: "completed" | "waiting_human" | "stopped" | "failed" | "interrupted"
-  class EnvironmentRegistry
-    dispose: () => Promise<void>
-    has: (environment: string) => boolean
-    hasDockerEnvironments: () => boolean
-    invalidate: (location: ExecutionLocation) => void
-    networkMode: (environment: string) => "on" | "off" | "restricted"
-    osFor: (environment: string) => string
-    readonly dataDir: string
-    resolve: (target: { sessionId: string; location: ExecutionLocation; }) => Promise<ExecutionEnv | undefined>
-  interface EnvironmentRegistryOptions
-    dataDir: string
-    dockerHost?: string | undefined
-    environments?: unknown
-    guestPath?: string | undefined
-    hostEnv?: Record<string, string | undefined> | undefined
   interface ExecutionEnv
     absolutePath: (path: string, signal?: AbortSignal) => Promise<Result<string, FileError>>
     canonicalPath: (path: string, signal?: AbortSignal) => Promise<Result<string, FileError>>
@@ -561,11 +545,6 @@
     position?: "before" | "at" | undefined
     sessionId?: string | undefined
   function getDaemonStatus: (options?: DaemonLifecycleOptions) => Promise<DaemonStatus>
-  interface HostAssetCatalog
-    builtinTools: { name: string; }[]
-    mcp: { name: string; transport: "http" | "stdio" | "sse"; }[]
-    prompts: { name: string; }[]
-    skills: { name: string; description: string; }[]
   type HostedToolModel = ModelHandle & {
       hostedTools?: (options?: {
       reasoning?: string

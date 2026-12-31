@@ -20,10 +20,6 @@ import {
 import { LarkRuntimeProgressManager } from '../../../src/lark/runtime-progress.ts'
 import type { ChannelAdapterContext } from '../../../src/runtime/channels.ts'
 import { SessionStoreControl } from '../../../src/runtime/domain.ts'
-import {
-  createEnvironmentRegistryForTest,
-  updateEnvironmentRegistryConfig,
-} from '../../../src/runtime/environments.ts'
 import { enqueueInboxEvent } from '../../../src/runtime/inbox.ts'
 import type { BlobStore } from '../../../src/runtime/index.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
@@ -537,7 +533,7 @@ test('waiting_human turn awaits image steer blob flush and VELA_RECORD records a
   expect(readFileSync(recordPath, 'utf8').length).toBeGreaterThan(0)
 })
 
-test('Round 2 regressions: export guard, steering preservation, slow adapter wake, docker key-order, print-mode, project remove teardown, and outbox eviction', async () => {
+test('Round 2 regressions: export guard, steering preservation, slow adapter wake, print-mode, project remove teardown, and outbox eviction', async () => {
   const agentDir = tempDir('vela-r2-all-')
 
   // #6: flushSessionSteering preserves failing item AND trailing messages on blob write error
@@ -572,19 +568,6 @@ test('Round 2 regressions: export guard, steering preservation, slow adapter wak
     }),
   ).rejects.toThrow('disk full')
   expect(deferred.length).toBe(2)
-
-  // #16: updateEnvironmentRegistryConfig ignores Docker definition key ordering
-  const envReg = createEnvironmentRegistryForTest({
-    dataDir: agentDir,
-    environments: { box: { image: 'alpine:3', network: 'none' } },
-    probeAlive: async () => true,
-  })
-  // Simulate opened definition in registry map cleanly via update without key diff throwing
-  expect(() =>
-    updateEnvironmentRegistryConfig(envReg, {
-      box: { network: 'none', image: 'alpine:3' },
-    }),
-  ).not.toThrow()
 
   // #14: runPrintMode fails cleanly when accepted prompt does not start a run (waiting_human)
   const printRt = createRuntime({

@@ -110,9 +110,9 @@ systemctl status --no-pager vela
 
 The running process keeps the old code until the restart. A run in progress is stopped: SIGTERM saves and closes the sessions. Conversations are stored in `$VELA_DIR/vela.db`, so they remain available after the restart.
 
-### Upgrading Docker / group workspaces (`<projectDataDir>` → `<VELA_DIR>`)
+### Upgrading group workspaces (`<projectDataDir>` → `<VELA_DIR>`)
 
-If a group or Docker environment previously kept files under an older `<projectDataDir>/channels/.../workspace` path (or if you changed `$VELA_DIR` / `dataDir` or the configured Docker `environment` name), copy those workspace files into `<VELA_DIR>` before starting the daemon; otherwise `/workspace` in the container will mount a fresh empty directory.
+If a group previously kept files under an older `<projectDataDir>/channels/.../workspace` path (or if you changed `$VELA_DIR` / `dataDir`), copy those workspace files into `<VELA_DIR>` before starting the daemon; otherwise the group starts with a fresh empty directory.
 
 To verify the cutover cleanly (do not only check that `/workspace` exists):
 

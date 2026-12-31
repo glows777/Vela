@@ -4,14 +4,13 @@ import { constants } from 'node:os'
 import { signalProcessTree } from '../tools/process-tree.ts'
 import { StreamDecoder } from './decode.ts'
 import { LocalFiles } from './local-files.ts'
-import {
-  type ExecutionEnv,
-  type ExecutionError,
-  type ExecutionErrorCode,
-  executionEnvOs,
-  type Result,
-  type ShellExecOptions,
-  type ShellExecResult,
+import type {
+  ExecutionEnv,
+  ExecutionError,
+  ExecutionErrorCode,
+  Result,
+  ShellExecOptions,
+  ShellExecResult,
 } from './types.ts'
 
 function error(
@@ -26,8 +25,7 @@ function error(
 }
 const STOP_GRACE_MS = 500
 
-export class LocalExecutionEnv extends LocalFiles implements ExecutionEnv {
-  readonly [executionEnvOs] = process.platform
+class LocalExecutionEnv extends LocalFiles implements ExecutionEnv {
   constructor(options: {
     cwd: string
     shellPath?: string
@@ -346,11 +344,6 @@ export class LocalExecutionEnv extends LocalFiles implements ExecutionEnv {
           this.groupStatus(child) === 'missing'
         )
           this.active.delete(child)
-  }
-  /** A command-scoped Docker guest may exit once its last descendant is gone. */
-  hasActiveGroups(): boolean {
-    this.pruneFinishedGroups()
-    return this.active.size > 0
   }
   async cleanup(): Promise<void> {
     await Promise.all(

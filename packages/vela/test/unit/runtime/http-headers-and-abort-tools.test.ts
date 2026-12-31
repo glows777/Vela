@@ -6,7 +6,6 @@ import { openDatabase } from '../../../src/db/index.ts'
 import type { ExtensionAPI } from '../../../src/driver/extensions/types.ts'
 import { startCallbackServer } from '../../../src/providers/auth/oauth/callback-server.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
-import { openGuestHttpsRouter } from '../../../src/shared/docker-guest-https-router.ts'
 import {
   createFauxModel,
   fauxHang,
@@ -21,7 +20,7 @@ const tracker = createCleanupTracker('vela-http-abort-')
 afterEach(() => tracker.run())
 
 describe('P3-6: Core HTTP nosniff headers and aborted discoveredTools prompt-cache guard', () => {
-  test('oauth callback-server and docker guest router emit X-Content-Type-Options: nosniff', async () => {
+  test('oauth callback-server emits X-Content-Type-Options: nosniff', async () => {
     const abort = new AbortController()
     const callback = await startCallbackServer({
       providerName: 'TestProvider',
@@ -38,13 +37,6 @@ describe('P3-6: Core HTTP nosniff headers and aborted discoveredTools prompt-cac
     )
     expect(cbRes.status).toBe(404)
     expect(cbRes.headers.get('x-content-type-options')).toBe('nosniff')
-
-    // Sibling local HTTP server: docker-guest-https-router
-    const router = await openGuestHttpsRouter({ url: 'http://127.0.0.1:1' }, [])
-    tracker.add(() => router.close())
-    const routerRes = await fetch(`${router.url}/`)
-    expect(routerRes.status).toBe(403)
-    expect(routerRes.headers.get('x-content-type-options')).toBe('nosniff')
   })
 
   test('runtime-adapter skips committing uncommitted discoveredTools when controller.signal is aborted', async () => {

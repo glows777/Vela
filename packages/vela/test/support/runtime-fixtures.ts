@@ -71,7 +71,6 @@ export function createRuntimeWithDriver(options: {
     db,
     agentDir,
     blobs: runtime.blobs,
-    environments: runtime.environments,
     timers: runtime.timers,
     eventBus: runtime.eventBus,
     wakeSession: (sid) => runtime.scheduleSession(sid),

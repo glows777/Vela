@@ -1,10 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { tempDir } from '@glows777/vela/testing'
-import { createLocalExecutionEnv } from '../../packages/vela/src/driver/execution/local.ts'
-import type { ExecutionEnv } from '../../packages/vela/src/driver/index.ts'
-import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 import {
   fauxText,
   fauxToolCall,
@@ -103,85 +99,6 @@ test('a long background command spills in the session environment, and read page
   expect((await Bun.file(log).text()).split('\n').length).toBe(20001)
   await t.run('read the log')
   expect(t.model.calls.length).toBe(6)
-})
-
-test('an adapter that only implements the published contract gets its own log named on exit', async () => {
-  const dir = tempDir()
-  // A host adapter written against today's `ExecutionEnv`: it forwards `onOutput` and keeps its own
-  // spill file, which it can name only once the command has finished.
-  const hostEnv = (cwd: string): ExecutionEnv => {
-    const base = createLocalExecutionEnv({ cwd })
-    const adapter: ExecutionEnv = Object.create(base)
-    adapter.exec = async (command, options, signal) => {
-      let collected = ''
-      const result = await base.exec(
-        command,
-        {
-          ...options,
-          spill: undefined,
-          onOutput: (chunk, chunkSignal, info) => {
-            collected += chunk
-            options?.onOutput?.(chunk, chunkSignal, info)
-          },
-        },
-        signal,
-      )
-      const full = await base.createTempFile(
-        { prefix: 'adapter-', suffix: '.log' },
-        signal,
-      )
-      if (!result.ok || !full.ok) return result
-      await base.writeFile(full.value, collected, signal)
-      return { ok: true, value: { ...result.value, spillPath: full.value } }
-    }
-    return adapter
-  }
-  let log = ''
-  const environments = createEnvironmentRegistryForTest({
-    dataDir: join(dir.path, '.data'),
-    environments: { adapter: { image: 'fixture' } },
-    openDocker: async (_opts, cwd) => hostEnv(cwd ?? dir.path),
-  })
-  const t = createTestVela({
-    cwd: dir.path,
-    dataDir: '.data',
-    sessionId: 'adapter',
-    environments,
-    session: { location: { environment: 'adapter', cwd: dir.path } },
-    responses: [
-      fauxToolCall('bash', { command: 'seq 1 20000', run_in_background: true }),
-      fauxText('Started it.'),
-      fauxText('The command finished.'),
-      () => fauxToolCall('read', { path: log, offset: 1, limit: 2 }),
-      (request) => {
-        expect(request.toolResults[0]!.output).toStartWith('1\n2\n')
-        return fauxText('Read the adapter log.')
-      },
-    ],
-  })
-  try {
-    await t.run('start the noisy command')
-    await until(() => t.model.calls.length === 3, 'the exit turn')
-    // The start names the job and its tail, never a file that is still empty.
-    const started = t.model.calls[1]!.toolResults[0]!.output
-    expect(started).toContain('Command running in background with ID: bg-1.')
-    expect(started).not.toContain('Full output')
-    // The exit notification names the file the adapter spilled to, not one the session created.
-    const delivery = t.model.calls[2]!.lastUserText
-    expect(delivery).toContain('Background command bg-1 finished')
-    log = /Full output: (\S+)/.exec(delivery)?.[1] ?? ''
-    expect(log).toContain('adapter-')
-    expect((await Bun.file(log).text()).trimEnd().split('\n')).toHaveLength(
-      20000,
-    )
-    // The exit started its own turn; wait for it to settle before prompting again.
-    await t.runtime.waitForIdle(t.sessionId)
-    await t.run('read the adapter log')
-    expect(t.model.calls.at(-1)!.toolResults[0]!.output).toStartWith('1\n2\n')
-  } finally {
-    await t.cleanup()
-    dir.cleanup()
-  }
 })
 
 test('a background command with no output says so and names no file', async () => {

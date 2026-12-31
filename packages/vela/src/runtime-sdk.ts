@@ -19,7 +19,6 @@ import { ModelRegistry } from './providers/models/index.ts'
 import { hasLiveSessionJobs } from './runtime/background-jobs.ts'
 import { assertSafePathSegment, isOwnerLive } from './runtime/driver.ts'
 import {
-  EnvironmentRegistry,
   hasChannelEnabledInDb,
   isChannelEnabledInDb,
   SqliteOAuthRegistrationStore,
@@ -38,7 +37,6 @@ import {
   createRuntimeConfigController,
 } from './runtime-sdk-config.ts'
 import { resolveRegisteredDriver } from './runtime-sdk-driver-controls.ts'
-import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
 import {
   checkPendingLarkOutboxDeliveries,
   createLazyRuntimeMcpAdapter,
@@ -135,16 +133,6 @@ export function createRuntime(
       registrations,
       { blockLocalOnlyOAuth: options.allowLocalOnlyOAuth === false },
     )
-    const environments =
-      options.environments instanceof EnvironmentRegistry
-        ? options.environments
-        : new EnvironmentRegistry({
-            dataDir: agentDir,
-            environments:
-              options.environments ??
-              (isEphemeral ? undefined : initial.ownerConfig.environments),
-            hostEnv,
-          })
     const mcpAdapter =
       options.mcpAdapter ??
       (options.mcp === false
@@ -158,7 +146,6 @@ export function createRuntime(
     const engine: VelaRuntimeEngine = new VelaRuntimeEngine({
       db,
       agentDir,
-      environments,
       drivers: options.drivers,
       resolveDriver: (selected = configController.getDefaultDriver()) =>
         resolveRegisteredDriver(engine, selected),
@@ -189,15 +176,12 @@ export function createRuntime(
     }
 
     const reservedForkIds = new Set<string>()
-    const resolveForkEnv = async (
-      sessionId: string,
-      location: ExecutionLocation,
-    ) => {
+    const resolveForkEnv = async (location: ExecutionLocation) => {
       if (location.environment === 'local')
         return createLocalExecutionEnv({ cwd: location.cwd })
-      const env = await engine.environments.resolve({ sessionId, location })
-      if (!env) throw Error(`Unavailable environment ${location.environment}`)
-      return env
+      throw Error(
+        `Execution environment "${location.environment}" is unavailable (Docker sandboxes were retired)`,
+      )
     }
     const forkHost: ForkSessionHost = {
       async run(sourceId, childId, body) {
@@ -223,7 +207,7 @@ export function createRuntime(
         }
         try {
           return await body({
-            sourceEnv: (location) => resolveForkEnv(sourceId, location),
+            sourceEnv: (location) => resolveForkEnv(location),
             revalidate: async () => {
               validateSource()
             },
@@ -273,7 +257,6 @@ export function createRuntime(
         db,
         agentDir,
         blobs: engine.blobs,
-        environments: engine.environments,
         timers: engine.timers,
         eventBus: engine.eventBus,
         wakeSession: (sid) => engine.scheduleSession(sid),
@@ -346,7 +329,6 @@ export function createRuntime(
       options,
       logger,
       initial,
-      environments,
       models,
       credentials,
       registrations,
@@ -390,7 +372,6 @@ export function createRuntime(
       ready: () => velaDriver.control.ready(),
       extensionErrors: withRefresh(() => velaDriver.control.extensionErrors()),
       reloadConfig: () => configController.reloadConfig(true),
-      environments: createEnvironmentSettings(engine, memoryRegistry, options),
       memory: projectSettings.memory,
       projects: {
         ...projectSettings.projects,
@@ -446,10 +427,9 @@ export function createRuntime(
         },
       },
       trust: {
-        check: async (location) =>
-          savedTrust(db, location, engine.environments.dataDir),
+        check: async (location) => savedTrust(db, location, engine.agentDir),
         approve: async (location, trusted) => {
-          saveTrust(db, location, trusted, engine.environments.dataDir)
+          saveTrust(db, location, trusted, engine.agentDir)
         },
       },
       oauthRegistrations: {

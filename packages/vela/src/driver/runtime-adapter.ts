@@ -32,7 +32,6 @@ import {
   recordRuntimeDreamTurn,
   scheduleRuntimeAutoDream,
 } from './runtime-dream.ts'
-import { flushEnvironmentResets } from './runtime-environment-reset.ts'
 import { createRuntimeEventForwarder } from './runtime-events.ts'
 import { createExtensionSessionView } from './runtime-extensions.ts'
 import {
@@ -83,8 +82,7 @@ export type VelaAgentDriverHandle = AgentDriver & {
 
 /**
  * Bridges `Runtime`'s driver-agnostic `AgentDriver` contract onto `VelaDriver`
- * (step-durable SQLite transactions, `SessionStore`, `ToolRegistry`, `ExtensionRunner`,
- * and `EnvironmentRegistry`).
+ * (step-durable SQLite transactions, `SessionStore`, `ToolRegistry`, and `ExtensionRunner`).
  */
 export function createVelaAgentDriver(
   options: VelaAgentDriverOptions,
@@ -298,7 +296,6 @@ export function createVelaAgentDriver(
       let bgController = state.sessionBackgrounds.get(request.sessionId)
       if (!bgController) {
         bgController = createRuntimeBackgroundController({
-          environments: options.environments,
           db: options.db,
           sessionId: request.sessionId,
           runId: request.runId,
@@ -467,15 +464,6 @@ export function createVelaAgentDriver(
 
       const deferWaitForInput =
         alreadyHasRunMessages && pendingToolCalls(messages).length > 0
-      const flushResets = () =>
-        flushEnvironmentResets(
-          options.db,
-          activeStore,
-          tracker,
-          messages,
-          request,
-          prepared!.location.environment,
-        )
       const prepareTurnMessages = (defer: boolean) =>
         prepareRuntimeTurnMessages({
           db: options.db,
@@ -492,7 +480,6 @@ export function createVelaAgentDriver(
           promptTemplates: prepared!.resources.promptTemplates,
           onlyWaitForInput: alreadyHasRunMessages,
           deferWaitForInput: defer,
-          flushEnvironmentResets: flushResets,
         })
       let turnUserMsg = await prepareTurnMessages(deferWaitForInput)
 
@@ -584,7 +571,6 @@ export function createVelaAgentDriver(
           ),
         systemPrompt: buildSystemPrompt,
         messages,
-        beforeModelStep: flushResets,
         prepareContext: (req, next) =>
           contextManager.prepare({ ...req, model: resolved.model }, next),
         transformContext: (msgs, producerForAttempt) =>

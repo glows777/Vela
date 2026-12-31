@@ -1,12 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  type CreateRuntimeOptions,
-  createLocalExecutionEnv,
-  createRuntime,
-  type ExecutionEnv,
-} from '@glows777/vela'
+import { type CreateRuntimeOptions, createRuntime } from '@glows777/vela'
 import {
   createFauxModel,
   fauxText,
@@ -14,7 +9,6 @@ import {
   tempDir,
 } from '@glows777/vela/testing'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 
 interface LedgerRecord {
   kind: string
@@ -26,10 +20,7 @@ interface LedgerRecord {
 
 function setup(
   denied = false,
-  host: Pick<
-    CreateRuntimeOptions,
-    'db' | 'environments' | 'ephemeralSessions'
-  > = {},
+  host: Pick<CreateRuntimeOptions, 'db' | 'ephemeralSessions'> = {},
 ) {
   const dir = tempDir()
   const a = join(dir.path, 'A')
@@ -699,82 +690,4 @@ test('Runtime memory stays host-owned across two projects without loading projec
     dir.cleanup()
   }
   expect(onModel.calls.length).toBeGreaterThanOrEqual(2)
-})
-
-test('preparing a same-cwd nonlocal target cannot inherit local project authority or prematurely replace its tools', async () => {
-  const db = openDatabase({ path: ':memory:' })
-  const envDir = tempDir('vela-guest-reg-')
-  let targetCwd = ''
-  const environments = createEnvironmentRegistryForTest({
-    dataDir: envDir.path,
-    environments: { guest: { image: 'alpine:3', network: 'off' } },
-    openDocker: async () => {
-      const env: ExecutionEnv = Object.assign(
-        createLocalExecutionEnv({ cwd: targetCwd }),
-        {
-          id: 'fixture:guest',
-          cleanup: async () => {},
-        },
-      )
-      return env
-    },
-    probeAlive: async () => true,
-  })
-  const t = setup(false, { db, environments })
-  targetCwd = t.a
-  try {
-    await t.runtime.ready()
-    const proj = await t.runtime.projects.create({
-      name: 'scoped-proj',
-      cwd: t.a,
-    })
-    await t.runtime.sessions.create({
-      id: 'scoped-move',
-      projectId: proj.id,
-      kind: 'hub',
-    })
-    const target = { environment: 'guest', cwd: t.a }
-    t.model.push(
-      fauxText('start'),
-      fauxToolCall('projectProbe_who', {}),
-      fauxText('old tool'),
-      fauxText('moved'),
-    )
-    await t.runTurn('scoped-move', 'source')
-    db.exec(`
-      CREATE TRIGGER refuse_location_update BEFORE UPDATE OF location_json ON sessions
-      BEGIN
-        SELECT RAISE(ABORT, 'write refused');
-      END;
-    `)
-    await t.runtime.projects.update(proj.id, { defaultLocation: target })
-    await expect(
-      t.runtime.reconcileProjectSessions!(proj.id, { location: true }),
-    ).rejects.toThrow('write refused')
-    db.exec('DROP TRIGGER refuse_location_update;')
-
-    await t.runTurn('scoped-move', 'which project')
-    expect(t.model.calls[2]!.toolResults[0]!.output).toContain('A_TOOL_1')
-    expect(t.model.calls[2]!.system).toBe(t.model.calls[0]!.system)
-    expect(t.read().filter((e) => e.kind === 'session_shutdown')).toHaveLength(
-      0,
-    )
-
-    await t.runtime.reconcileProjectSessions!(proj.id, { location: true })
-    const movedSnap = await t.runtime.sessions.inspect('scoped-move')
-    expect(movedSnap.activeTools).not.toContain('projectProbe_who')
-    expect(movedSnap.commands.some((c) => c.name === 'where')).toBe(false)
-
-    await t.runTurn('scoped-move', 'inspect guest')
-    expect(t.model.calls[3]!.system).not.toContain('A_VERSION_1')
-    expect(t.read().filter((e) => e.kind === 'factory')).toHaveLength(1)
-    expect(t.read().filter((e) => e.kind === 'session_shutdown')).toHaveLength(
-      1,
-    )
-  } finally {
-    await t.runtime.dispose()
-    db.close()
-    envDir.cleanup()
-    t.dir.cleanup()
-  }
 })

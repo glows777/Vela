@@ -16,7 +16,6 @@ import {
 const api = diagnostics as unknown as Record<string, unknown>
 test('experimental frontend helpers are the canonical core implementations', () => {
   const canonical: Record<string, unknown> = {
-    buildSessionPath: entries.buildSessionPath,
     contextEntries: (entries as unknown as Record<string, unknown>)
       .contextEntries,
     summaryMessageText: entries.summaryMessageText,

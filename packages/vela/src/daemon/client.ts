@@ -353,15 +353,6 @@ function createSocketRuntimeClient(
         rpc('memory.delete', { filename, projectId }),
       lint: (projectId) => rpc('memory.lint', { projectId }),
     },
-    environments: {
-      list: () => rpc('environments.list'),
-      save: (name, definition, options) =>
-        rpc('environments.save', { name, definition, options }),
-      delete: (name) => rpc('environments.delete', { name }),
-      restart: (name, options) =>
-        rpc('environments.restart', { name, options }),
-      catalog: () => rpc('environments.catalog'),
-    },
     projects: {
       getInstructions: (id) => rpc('projects.getInstructions', { id }),
       saveInstructions: (id, content) =>
