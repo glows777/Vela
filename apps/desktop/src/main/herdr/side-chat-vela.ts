@@ -1,34 +1,31 @@
 /**
  * Vela CLI (`/btw` & `/side`) read-only forked and stateless summary (`--no-session`)
- * side-chat builders, NDJSON output parser, and first/follow-up turn runners for
- * `HerdrSideChatService`. Kept free of `electron` imports for direct Bun unit testing.
+ * side-chat builders, NDJSON output parser, and first/follow-up turn runners.
  */
 
-import type {
-  HerdrSideChatAskResult,
-  HerdrSideChatVia,
-  HerdrTerminal,
-} from '../../shared/herdr.ts'
+import type { HerdrSideChatAskResult } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { asRecord, isValidVelaSessionId } from './parsers/normalize.ts'
-import type { SideChatCleanupRecord } from './side-chat-cleanup.ts'
 import {
   buildFollowUpSideQuestionPrompt,
-  buildSideQuestionPrompt,
   buildSummarySideQuestionPrompt,
-  clampSideAnswer,
+  clampSummaryText,
   formatTranscriptSummaryTurns,
   parseNdjsonRecords,
   type SideChatExchangeSummary,
 } from './side-chat-engines.ts'
 import {
-  type CommandRunResult,
+  type AdapterSideChatFirstTurnContext,
+  type AdapterSideChatHost,
+  type AdapterSideChatThread,
+  checkSideChatRunOutcome,
   localEnvVar,
-  type SideChatCommandRunner,
+  runForkFirstTurn,
+  runSimpleSidePrint,
   sideChatFail,
 } from './side-chat-io.ts'
 
-export type VelaSideParseResult =
+type VelaSideParseResult =
   | { ok: true; answer: string; copyId: string | null }
   | {
       ok: false
@@ -37,172 +34,97 @@ export type VelaSideParseResult =
       hadStructuredError: boolean
     }
 
-export type VelaSideServiceOptions = {
-  velaAgentDir?: string
-  deleteLocalVelaSideSession?: (
-    id: string,
-    parentSessionId: string,
-  ) => Promise<boolean>
-  readTranscriptSummary?: (address: string) => Promise<string>
-}
-
-export type VelaSideRunnerHost = {
-  runCommand: SideChatCommandRunner
-  trackCleanup: (record: SideChatCleanupRecord) => () => void
-  cleanupRecord: (record: SideChatCleanupRecord | null) => Promise<void>
-  readTranscriptSummary?: (address: string) => Promise<string>
-  saveThread: (extra: {
-    cwd: string
-    via: HerdrSideChatVia
-    copyId: string
-    cleanup: SideChatCleanupRecord | null
-    answer: string
-  }) => string | null
-}
-
-const VELA_READ_ONLY_TOOLS = 'read,grep,find,ls'
+const VELA_PRINT_TAIL = [
+  '-p',
+  '--mode',
+  'json',
+  '--no-extensions',
+  '--no-approve',
+  '-t',
+  'read,grep,find,ls',
+] as const
 const VELA_SUMMARY_TURNS = 12
-const VELA_SUMMARY_CHARS = 8_000
 const VELA_BUSY_FORK_RE =
   /is running; wait for it to finish or stop it before forking/i
 
-export function buildVelaForkArgv(parentSessionId: string): string[] {
-  return [
-    'vela',
-    '--fork',
-    parentSessionId,
-    '-p',
-    '--mode',
-    'json',
-    '--no-extensions',
-    '--no-approve',
-    '-t',
-    VELA_READ_ONLY_TOOLS,
-  ]
-}
+export const buildVelaForkArgv = (parentSessionId: string): string[] => [
+  'vela',
+  '--fork',
+  parentSessionId,
+  ...VELA_PRINT_TAIL,
+]
 
-export function buildVelaResumeArgv(copyId: string): string[] {
-  return [
-    'vela',
-    '--session',
-    copyId,
-    '-p',
-    '--mode',
-    'json',
-    '--no-extensions',
-    '--no-approve',
-    '-t',
-    VELA_READ_ONLY_TOOLS,
-  ]
-}
+export const buildVelaResumeArgv = (copyId: string): string[] => [
+  'vela',
+  '--session',
+  copyId,
+  ...VELA_PRINT_TAIL,
+]
 
-export function buildVelaNoSessionArgv(): string[] {
-  return [
-    'vela',
-    '--no-session',
-    '-p',
-    '--mode',
-    'json',
-    '--no-extensions',
-    '--no-approve',
-    '-t',
-    VELA_READ_ONLY_TOOLS,
-  ]
-}
+export const buildVelaNoSessionArgv = (): string[] => [
+  'vela',
+  '--no-session',
+  ...VELA_PRINT_TAIL,
+]
 
-export function buildVelaEnv(agentDir?: string): Record<string, string> {
-  return agentDir ? { VELA_DIR: agentDir } : {}
-}
-
-function clampVelaSummary(text: string): string {
-  if (text.length <= VELA_SUMMARY_CHARS) return text
-  return `… [earlier turns omitted]\n\n${text.slice(-VELA_SUMMARY_CHARS)}`
-}
+export const buildVelaEnv = (agentDir?: string): Record<string, string> =>
+  agentDir ? { VELA_DIR: agentDir } : {}
 
 /** Formats recent user/assistant messages (+ optional prior side Q/A) into a bounded summary. */
-export function formatVelaTranscriptSummary(
+export const formatVelaTranscriptSummary = (
   messages: readonly { role: string; text: string }[],
   priorExchanges?: readonly SideChatExchangeSummary[],
-): string {
-  return clampVelaSummary(
+): string =>
+  clampSummaryText(
     formatTranscriptSummaryTurns(
       messages,
       VELA_SUMMARY_TURNS,
       priorExchanges,
     ).join('\n\n'),
   )
-}
 
-function appendSummaryExchanges(
-  baseSummary: string,
-  priorExchanges: readonly SideChatExchangeSummary[],
-): string {
-  const parts: string[] = []
-  if (baseSummary.trim()) parts.push(baseSummary.trim())
+const velaAgentDirFor = (
+  machine: string | null,
+  explicit?: string,
+): string | undefined =>
+  machine === null ? (explicit ?? localEnvVar(machine, 'VELA_DIR')) : undefined
+
+async function buildVelaSummaryPrompt(
+  readTranscriptSummary: ((address: string) => Promise<string>) | undefined,
+  address: string,
+  question: string,
+  signal: AbortSignal,
+  priorExchanges: readonly SideChatExchangeSummary[] = [],
+): Promise<string | null> {
+  const base = (await readTranscriptSummary?.(address).catch(() => '')) ?? ''
+  if (signal.aborted) return null
+  const parts = base.trim() ? [base.trim()] : []
   for (const ex of priorExchanges) {
-    parts.push(`Prior side Q: ${ex.question.trim()}`)
-    parts.push(`Prior side A: ${ex.answer.trim()}`)
-  }
-  return clampVelaSummary(parts.join('\n\n'))
-}
-
-function firstMeaningfulStderrLine(stderr: string): string | null {
-  for (const rawLine of stderr.split(/\r?\n/)) {
-    const trimmed = rawLine.trim()
-    if (trimmed) return trimmed
-  }
-  return null
-}
-
-function checkVelaSideRunOutcome(
-  res: CommandRunResult,
-  parsed: VelaSideParseResult,
-  label: string,
-): HerdrSideChatAskResult | null {
-  if (res.aborted) {
-    return sideChatFail('side_question_cancelled', 'Side question cancelled.')
-  }
-  if (res.timedOut) {
-    return sideChatFail('side_question_timeout', 'Side question timed out.')
-  }
-  if (!parsed.ok && parsed.hadStructuredError) {
-    return sideChatFail('side_question_failed', parsed.message)
-  }
-  if (res.code !== 0) {
-    const detail = firstMeaningfulStderrLine(res.stderr)
-    return sideChatFail(
-      'side_question_failed',
-      detail ??
-        (!parsed.ok
-          ? parsed.message
-          : `${label} failed${res.code !== null ? ` (exit ${res.code})` : ''}.`),
+    parts.push(
+      `Prior side Q: ${ex.question.trim()}`,
+      `Prior side A: ${ex.answer.trim()}`,
     )
   }
-  if (!parsed.ok) {
-    return sideChatFail('side_question_failed', parsed.message)
-  }
-  return null
+  return buildSummarySideQuestionPrompt(
+    clampSummaryText(parts.join('\n\n')),
+    question,
+  )
 }
 
 function extractVelaAssistantText(content: unknown): string {
   if (typeof content === 'string') return content.trim()
   if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const item of content) {
-    const rec = asRecord(item)
-    if (rec?.type === 'text' && typeof rec.text === 'string') {
-      parts.push(rec.text)
-    }
-  }
-  return parts.join('').trim()
+  return content
+    .map((item) => {
+      const rec = asRecord(item)
+      return rec?.type === 'text' && typeof rec.text === 'string'
+        ? rec.text
+        : ''
+    })
+    .join('')
+    .trim()
 }
 
-/**
- * Parses NDJSON stdout emitted by `vela -p --mode json` (`packages/vela/src/cli/print-mode.ts`):
- * - `{ type: 'session', id }` captures `copyId` only when valid and distinct from `parentSessionId`
- * - `{ type: 'message_committed', message: { role: 'assistant', content } }` captures the latest non-empty text
- * - `{ type: 'run_finished', status, error, errorHint }` captures structured non-completed failures
- */
 export function parseVelaSideOutput(
   stdout: string,
   parentSessionId: string,
@@ -213,8 +135,6 @@ export function parseVelaSideOutput(
   const parentLower = parentSessionId.toLowerCase()
 
   for (const rec of parseNdjsonRecords(stdout)) {
-    if (typeof rec.type !== 'string') continue
-
     if (
       rec.type === 'session' &&
       typeof rec.id === 'string' &&
@@ -222,24 +142,16 @@ export function parseVelaSideOutput(
       rec.id.toLowerCase() !== parentLower
     ) {
       copyId = rec.id
-      continue
-    }
-
-    if (rec.type === 'message_committed') {
+    } else if (rec.type === 'message_committed') {
       const msg = asRecord(rec.message)
       if (msg?.role !== 'assistant') continue
       const text = extractVelaAssistantText(msg.content)
       if (text) lastAnswer = text
-      continue
-    }
-
-    if (rec.type === 'run_finished') {
+    } else if (rec.type === 'run_finished') {
       const status = typeof rec.status === 'string' ? rec.status : ''
       if (status === 'completed') {
         failureMessage = null
-        continue
-      }
-      if (
+      } else if (
         status === 'failed' ||
         status === 'stopped' ||
         status === 'waiting_human' ||
@@ -270,185 +182,134 @@ export function parseVelaSideOutput(
       hadStructuredError: true,
     }
   }
-  if (lastAnswer !== null) {
-    return { ok: true, answer: lastAnswer, copyId }
-  }
-  return {
-    ok: false,
-    message: getMainTranslator()('main.herdr.sideChat.velaNoText'),
-    copyId,
-    hadStructuredError: false,
-  }
+  return lastAnswer !== null
+    ? { ok: true, answer: lastAnswer, copyId }
+    : {
+        ok: false,
+        message: getMainTranslator()('main.herdr.sideChat.velaNoText'),
+        copyId,
+        hadStructuredError: false,
+      }
 }
 
 async function runVelaSummaryFirst(
-  host: VelaSideRunnerHost,
-  ctx: {
-    terminal: HerdrTerminal
-    parentSessionId: string
-    question: string
-    deadlineMs: number
-    signal: AbortSignal
-    cwd: string
-    agentDir?: string
-  },
+  host: AdapterSideChatHost,
+  ctx: AdapterSideChatFirstTurnContext,
+  cwd: string,
+  agentDir: string | undefined,
 ): Promise<HerdrSideChatAskResult> {
   if (ctx.deadlineMs <= Date.now()) {
     return sideChatFail('side_question_timeout', 'Side question timed out.')
   }
-  const summary =
-    (await host
-      .readTranscriptSummary?.(ctx.terminal.address)
-      .catch(() => '')) ?? ''
-  if (ctx.signal.aborted) {
+  const stdin = await buildVelaSummaryPrompt(
+    host.readTranscriptSummary,
+    ctx.terminal.address,
+    ctx.question,
+    ctx.signal,
+  )
+  if (stdin === null) {
     return sideChatFail('side_question_cancelled', 'Side question cancelled.')
   }
-  const res = await host.runCommand({
+  const out = await runSimpleSidePrint({
+    runCommand: host.runCommand,
     machine: ctx.terminal.machine,
     argv: buildVelaNoSessionArgv(),
-    cwd: ctx.cwd,
-    env: buildVelaEnv(ctx.agentDir),
-    stdin: buildSummarySideQuestionPrompt(summary, ctx.question),
-    timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
+    cwd,
+    env: buildVelaEnv(agentDir),
+    stdin,
+    deadlineMs: ctx.deadlineMs,
     signal: ctx.signal,
+    parseOutput: (stdout) => parseVelaSideOutput(stdout, ctx.binding.sessionId),
+    opName: 'Vela side question',
+    firstStderrLine: true,
   })
-  const parsed = parseVelaSideOutput(res.stdout, ctx.parentSessionId)
-  const err = checkVelaSideRunOutcome(res, parsed, 'Vela side question')
-  if (err || !parsed.ok) {
-    return (
-      err ?? sideChatFail('side_question_failed', 'Vela side question failed.')
-    )
-  }
-  const answer = clampSideAnswer(parsed.answer)
-  const threadId = host.saveThread({
-    cwd: ctx.cwd,
+  if (!out.ok) return out.result
+  return {
+    ok: true,
+    answer: out.answer,
     via: 'summary',
-    copyId: '',
-    cleanup: null,
-    answer,
-  })
-  return { ok: true, answer, via: 'summary', thread: threadId }
+    thread: host.saveThread(ctx, {
+      cwd,
+      via: 'summary',
+      copyId: '',
+      cleanup: null,
+      answer: out.answer,
+    }),
+  }
 }
 
 export async function runVelaFirstTurn(
-  host: VelaSideRunnerHost,
-  ctx: {
-    terminal: HerdrTerminal
-    parentSessionId: string
-    question: string
-    deadlineMs: number
-    signal: AbortSignal
-    agentDir?: string
-  },
+  host: AdapterSideChatHost,
+  ctx: AdapterSideChatFirstTurnContext,
 ): Promise<HerdrSideChatAskResult> {
-  if (!isValidVelaSessionId(ctx.parentSessionId)) {
+  if (ctx.binding.kind !== 'vela-rpc') {
+    return sideChatFail(
+      'side_question_unsupported',
+      getMainTranslator()('main.herdr.sideChat.velaRequiresBinding'),
+    )
+  }
+  const parentSessionId = ctx.binding.sessionId
+  if (!isValidVelaSessionId(parentSessionId)) {
     return sideChatFail(
       'side_question_invalid',
-      `Invalid Vela session ID: ${ctx.parentSessionId}`,
+      `Invalid Vela session ID: ${parentSessionId}`,
     )
   }
   const machine = ctx.terminal.machine
-  const agentDir =
-    machine === null
-      ? (ctx.agentDir ?? localEnvVar(machine, 'VELA_DIR'))
-      : undefined
+  const agentDir = velaAgentDirFor(machine, host.velaAgentDir)
   const cwd = ctx.terminal.foreground?.cwd || ctx.terminal.cwd
-
   if (ctx.terminal.status?.state === 'working') {
-    return runVelaSummaryFirst(host, { ...ctx, cwd, agentDir })
+    return runVelaSummaryFirst(host, ctx, cwd, agentDir)
   }
 
   const sinceMs = Date.now()
-  const makeCleanup = (id: string): SideChatCleanupRecord => ({
-    kind: 'vela',
-    id,
-    parentSessionId: ctx.parentSessionId,
+  return runForkFirstTurn(host, {
+    ctx,
     machine,
-    ...(agentDir ? { agentDir } : {}),
-    sinceMs,
-  })
-
-  const res = await host.runCommand({
-    machine,
-    argv: buildVelaForkArgv(ctx.parentSessionId),
+    argv: buildVelaForkArgv(parentSessionId),
     cwd,
     env: buildVelaEnv(agentDir),
-    stdin: buildSideQuestionPrompt(ctx.question),
-    timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
+    question: ctx.question,
+    deadlineMs: ctx.deadlineMs,
     signal: ctx.signal,
-    onLateRemoteSettle: (lateStdout) => {
-      const late = parseVelaSideOutput(lateStdout, ctx.parentSessionId)
-      if (late.copyId) {
-        const rec = makeCleanup(late.copyId)
-        const rel = host.trackCleanup(rec)
-        void host.cleanupRecord(rec).finally(rel)
-      }
+    parseOutput: (stdout) => parseVelaSideOutput(stdout, parentSessionId),
+    postCleanup: {
+      getCopyId: (parsed) => parsed.copyId,
+      makeCleanup: (id) => ({
+        kind: 'vela',
+        id,
+        parentSessionId,
+        machine,
+        ...(agentDir ? { agentDir } : {}),
+        sinceMs,
+      }),
     },
+    checkOutcome: (res, parsed) =>
+      checkSideChatRunOutcome(
+        res,
+        parsed,
+        `Vela side question failed${res.code !== null ? ` (exit ${res.code})` : ''}.`,
+        true,
+      ),
+    onFailure: (res, err) =>
+      !res.aborted &&
+      !res.timedOut &&
+      res.code !== 0 &&
+      VELA_BUSY_FORK_RE.test(res.stderr)
+        ? 'retry'
+        : (err ??
+          sideChatFail('side_question_failed', 'Vela side question failed.')),
+    onRetry: () => runVelaSummaryFirst(host, ctx, cwd, agentDir),
+    opName: 'Vela side question',
   })
-
-  const parsed = parseVelaSideOutput(res.stdout, ctx.parentSessionId)
-  const cleanup = parsed.copyId ? makeCleanup(parsed.copyId) : null
-  const rel = cleanup ? host.trackCleanup(cleanup) : null
-  let retrySummary = false
-  try {
-    const err = checkVelaSideRunOutcome(res, parsed, 'Vela side question')
-    if (err || !parsed.ok) {
-      await host.cleanupRecord(cleanup)
-      if (
-        !res.aborted &&
-        !res.timedOut &&
-        res.code !== 0 &&
-        VELA_BUSY_FORK_RE.test(res.stderr)
-      ) {
-        retrySummary = true
-      } else {
-        return (
-          err ??
-          sideChatFail('side_question_failed', 'Vela side question failed.')
-        )
-      }
-    } else {
-      const answer = clampSideAnswer(parsed.answer)
-      const threadId = parsed.copyId
-        ? host.saveThread({
-            cwd,
-            via: 'fork',
-            copyId: parsed.copyId,
-            cleanup,
-            answer,
-          })
-        : null
-      return { ok: true, answer, via: 'fork', thread: threadId }
-    }
-  } finally {
-    rel?.()
-  }
-
-  if (retrySummary) {
-    return runVelaSummaryFirst(host, { ...ctx, cwd, agentDir })
-  }
-  return sideChatFail('side_question_failed', 'Vela side question failed.')
 }
 
 export async function runVelaFollowUpTurn(
-  runCommand: SideChatCommandRunner,
-  thread: {
-    id: string
-    terminalAddress: string
-    machine: string | null
-    parentSessionId: string
-    cwd: string
-    via: HerdrSideChatVia
-    copyId: string
-    exchanges: SideChatExchangeSummary[]
-  },
+  host: AdapterSideChatHost,
+  thread: AdapterSideChatThread,
   question: string,
   deadlineMs: number,
   signal: AbortSignal,
-  opts?: {
-    localAgentDir?: string
-    readTranscriptSummary?: (address: string) => Promise<string>
-  },
 ): Promise<HerdrSideChatAskResult> {
   if (!isValidVelaSessionId(thread.parentSessionId)) {
     return sideChatFail(
@@ -456,62 +317,47 @@ export async function runVelaFollowUpTurn(
       `Invalid Vela session ID: ${thread.parentSessionId}`,
     )
   }
-  const agentDir =
-    thread.machine === null
-      ? (opts?.localAgentDir ?? localEnvVar(thread.machine, 'VELA_DIR'))
-      : undefined
-
+  let argv: string[]
+  let stdin: string
   if (thread.via === 'summary') {
-    const baseSummary =
-      (await opts
-        ?.readTranscriptSummary?.(thread.terminalAddress)
-        .catch(() => '')) ?? ''
-    if (signal.aborted) {
+    const prompt = await buildVelaSummaryPrompt(
+      host.readTranscriptSummary,
+      thread.terminalAddress,
+      question,
+      signal,
+      thread.exchanges,
+    )
+    if (prompt === null) {
       return sideChatFail('side_question_cancelled', 'Side question cancelled.')
     }
-    const combined = appendSummaryExchanges(baseSummary, thread.exchanges)
-    const res = await runCommand({
-      machine: thread.machine,
-      argv: buildVelaNoSessionArgv(),
-      cwd: thread.cwd,
-      env: buildVelaEnv(agentDir),
-      stdin: buildSummarySideQuestionPrompt(combined, question),
-      timeoutMs: Math.max(1_000, deadlineMs - Date.now()),
-      signal,
-    })
-    const parsed = parseVelaSideOutput(res.stdout, thread.parentSessionId)
-    const err = checkVelaSideRunOutcome(res, parsed, 'Vela follow-up')
-    if (err || !parsed.ok) {
-      return (
-        err ?? sideChatFail('side_question_failed', 'Vela follow-up failed.')
+    argv = buildVelaNoSessionArgv()
+    stdin = prompt
+  } else {
+    if (!isValidVelaSessionId(thread.copyId)) {
+      return sideChatFail(
+        'side_question_invalid',
+        `Invalid Vela side session ID: ${thread.copyId}`,
       )
     }
-    const answer = clampSideAnswer(parsed.answer)
-    thread.exchanges.push({ question, answer })
-    return { ok: true, answer, via: 'summary', thread: thread.id }
+    argv = buildVelaResumeArgv(thread.copyId)
+    stdin = buildFollowUpSideQuestionPrompt(question)
   }
 
-  if (!isValidVelaSessionId(thread.copyId)) {
-    return sideChatFail(
-      'side_question_invalid',
-      `Invalid Vela side session ID: ${thread.copyId}`,
-    )
-  }
-  const res = await runCommand({
+  const out = await runSimpleSidePrint({
+    runCommand: host.runCommand,
     machine: thread.machine,
-    argv: buildVelaResumeArgv(thread.copyId),
+    argv,
     cwd: thread.cwd,
-    env: buildVelaEnv(agentDir),
-    stdin: buildFollowUpSideQuestionPrompt(question),
-    timeoutMs: Math.max(1_000, deadlineMs - Date.now()),
+    env: buildVelaEnv(velaAgentDirFor(thread.machine, host.velaAgentDir)),
+    stdin,
+    deadlineMs,
     signal,
+    parseOutput: (stdout) =>
+      parseVelaSideOutput(stdout, thread.parentSessionId),
+    opName: 'Vela follow-up',
+    firstStderrLine: true,
   })
-  const parsed = parseVelaSideOutput(res.stdout, thread.parentSessionId)
-  const err = checkVelaSideRunOutcome(res, parsed, 'Vela follow-up')
-  if (err || !parsed.ok) {
-    return err ?? sideChatFail('side_question_failed', 'Vela follow-up failed.')
-  }
-  const answer = clampSideAnswer(parsed.answer)
-  thread.exchanges.push({ question, answer })
-  return { ok: true, answer, via: thread.via, thread: thread.id }
+  if (!out.ok) return out.result
+  thread.exchanges.push({ question, answer: out.answer })
+  return { ok: true, answer: out.answer, via: thread.via, thread: thread.id }
 }

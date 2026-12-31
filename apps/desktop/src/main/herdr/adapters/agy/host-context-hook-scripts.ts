@@ -40,49 +40,28 @@ export const AGY_HOST_CONTEXT_PLUGIN_JSON = `${JSON.stringify(
   2,
 )}\n`
 
-const SESSION_START_PAYLOAD_JSON = JSON.stringify({
-  injectSteps: [
-    { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
-  ],
-})
+const injectStepPayload = (systemMessage: string): string =>
+  JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage } }] })
 
-const SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON = JSON.stringify({
-  injectSteps: [
-    { systemMessage: { systemMessage: VELA_PROJECT_MAIN_CONTEXT } },
-  ],
-})
-
-const SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON = JSON.stringify({
-  injectSteps: [
-    { systemMessage: { systemMessage: VELA_PROJECT_THREAD_CONTEXT } },
-  ],
-})
-
-const SESSION_START_COMBINED_MAIN_PAYLOAD_JSON = JSON.stringify({
-  injectSteps: [
-    {
-      systemMessage: {
-        systemMessage: buildLaunchContextString({
-          injectHostContext: true,
-          projectContextRole: 'main',
-        })!,
-      },
-    },
-  ],
-})
-
-const SESSION_START_COMBINED_THREAD_PAYLOAD_JSON = JSON.stringify({
-  injectSteps: [
-    {
-      systemMessage: {
-        systemMessage: buildLaunchContextString({
-          injectHostContext: true,
-          projectContextRole: 'thread',
-        })!,
-      },
-    },
-  ],
-})
+const SESSION_START_PAYLOAD_JSON = injectStepPayload(VELA_DESKTOP_HOST_CONTEXT)
+const SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON = injectStepPayload(
+  VELA_PROJECT_MAIN_CONTEXT,
+)
+const SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON = injectStepPayload(
+  VELA_PROJECT_THREAD_CONTEXT,
+)
+const SESSION_START_COMBINED_MAIN_PAYLOAD_JSON = injectStepPayload(
+  buildLaunchContextString({
+    injectHostContext: true,
+    projectContextRole: 'main',
+  })!,
+)
+const SESSION_START_COMBINED_THREAD_PAYLOAD_JSON = injectStepPayload(
+  buildLaunchContextString({
+    injectHostContext: true,
+    projectContextRole: 'thread',
+  })!,
+)
 
 function buildHooksJson(
   sessionStartCommand: string,
@@ -112,18 +91,22 @@ function buildHooksJson(
   )}\n`
 }
 
+const POSIX_READ_STDIN = `  input=""
+  if [ ! -t 0 ]; then
+    input=$(cat 2>/dev/null || true)
+  fi`
+
+const POSIX_EXTRACT_CID = `  cid=$(printf '%s' "$input" | LC_ALL=C grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-][A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
+  if [ -z "$cid" ]; then
+    cid="\${ANTIGRAVITY_CONVERSATION_ID:-}"
+  fi`
+
 const POSIX_SESSION_START_SCRIPT = `#!/bin/sh
 ${MANAGED_SH_MARKER}
 # version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
 if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
-  input=""
-  if [ ! -t 0 ]; then
-    input=$(cat 2>/dev/null || true)
-  fi
-  cid=$(printf '%s' "$input" | LC_ALL=C grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-][A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
-  if [ -z "$cid" ]; then
-    cid="\${ANTIGRAVITY_CONVERSATION_ID:-}"
-  fi
+${POSIX_READ_STDIN}
+${POSIX_EXTRACT_CID}
   case "$cid" in
     ""|*[!A-Za-z0-9._-]*)
       hc label "$HC_TERMINAL_ID" "vela.phase=idle" >/dev/null 2>&1 || true
@@ -143,27 +126,15 @@ if [ "\${VELA_PROJECT_V3:-}" = "1" ]; then
 fi
 if [ "\${VELA_DESKTOP:-}" = "1" ] || [ -n "\${HC_TERMINAL_ID:-}" ] || [ -n "\${HERDR_PANE_ID:-}" ] || [ -n "\${HERDR_ENV:-}" ]; then
   case "\${VELA_PROJECT_ROLE:-}" in
-    main)
-      printf '%s\\n' '${SESSION_START_COMBINED_MAIN_PAYLOAD_JSON}'
-      ;;
-    thread)
-      printf '%s\\n' '${SESSION_START_COMBINED_THREAD_PAYLOAD_JSON}'
-      ;;
-    *)
-      printf '%s\\n' '${SESSION_START_PAYLOAD_JSON}'
-      ;;
+    main) printf '%s\\n' '${SESSION_START_COMBINED_MAIN_PAYLOAD_JSON}' ;;
+    thread) printf '%s\\n' '${SESSION_START_COMBINED_THREAD_PAYLOAD_JSON}' ;;
+    *) printf '%s\\n' '${SESSION_START_PAYLOAD_JSON}' ;;
   esac
 else
   case "\${VELA_PROJECT_ROLE:-}" in
-    main)
-      printf '%s\\n' '${SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON}'
-      ;;
-    thread)
-      printf '%s\\n' '${SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON}'
-      ;;
-    *)
-      printf '{}\\n'
-      ;;
+    main) printf '%s\\n' '${SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON}' ;;
+    thread) printf '%s\\n' '${SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON}' ;;
+    *) printf '{}\\n' ;;
   esac
 fi
 `
@@ -172,16 +143,10 @@ const POSIX_SESSION_BIND_SCRIPT = `#!/bin/sh
 ${MANAGED_SH_MARKER}
 # version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
 if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
-  input=""
-  if [ ! -t 0 ]; then
-    input=$(cat 2>/dev/null || true)
-  fi
+${POSIX_READ_STDIN}
   inv=$(printf '%s' "$input" | LC_ALL=C grep -o '"invocationNum"[[:space:]]*:[[:space:]]*[0-9][0-9]*' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*:[[:space:]]*//' || true)
   if [ -z "$inv" ] || [ "$inv" = "0" ]; then
-    cid=$(printf '%s' "$input" | LC_ALL=C grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-][A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
-    if [ -z "$cid" ]; then
-      cid="\${ANTIGRAVITY_CONVERSATION_ID:-}"
-    fi
+${POSIX_EXTRACT_CID}
     case "$cid" in
       ""|*[!A-Za-z0-9._-]*) ;;
       *)
@@ -195,9 +160,27 @@ fi
 printf '{}\\n'
 `
 
-const WIN32_HC_LABEL_HELPER = `const PIPE_RE = /^[\\\\/]{2}[.?][\\\\/]pipe[\\\\/]/i
+const WIN32_PREAMBLE = `${MANAGED_MJS_MARKER}
+// version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
+
+const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
+const PIPE_RE = /^[\\\\/]{2}[.?][\\\\/]pipe[\\\\/]/i
 const HC_SOCKET_TIMEOUT_MS = 1500
 const MAX_HC_REPLY_BYTES = 1024 * 1024
+
+function readStdinJson() {
+  if (process.stdin.isTTY) return { ok: true, value: null }
+  const raw = readFileSync(0, 'utf8')
+  if (!raw.trim()) return { ok: true, value: null }
+  try {
+    return { ok: true, value: JSON.parse(raw) }
+  } catch {
+    return { ok: false, value: null }
+  }
+}
 
 function hcSocketEndpoint() {
   const raw =
@@ -291,38 +274,31 @@ async function hcLabel(terminalId, pairs) {
   } catch {}
 }`
 
-const WIN32_SESSION_START_SCRIPT = `${MANAGED_MJS_MARKER}
-// version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
-import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { createConnection } from 'node:net'
+const WIN32_SESSION_START_SCRIPT = `${WIN32_PREAMBLE}
 
 const PAYLOAD = ${JSON.stringify(SESSION_START_PAYLOAD_JSON)}
 const PROJECT_MAIN_ONLY_PAYLOAD = ${JSON.stringify(SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON)}
 const PROJECT_THREAD_ONLY_PAYLOAD = ${JSON.stringify(SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON)}
 const COMBINED_MAIN_PAYLOAD = ${JSON.stringify(SESSION_START_COMBINED_MAIN_PAYLOAD_JSON)}
 const COMBINED_THREAD_PAYLOAD = ${JSON.stringify(SESSION_START_COMBINED_THREAD_PAYLOAD_JSON)}
-const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
-${WIN32_HC_LABEL_HELPER}
 
 try {
   const terminalId = process.env.HC_TERMINAL_ID?.trim() || ''
   if (terminalId) {
     let cid = ''
     try {
-      if (!process.stdin.isTTY) {
-        const raw = readFileSync(0, 'utf8')
-        const parsed = raw.trim() ? JSON.parse(raw) : null
-        if (parsed && typeof parsed.conversationId === 'string') {
-          cid = parsed.conversationId.trim()
-        }
+      const parsed = readStdinJson().value
+      if (parsed && typeof parsed.conversationId === 'string') {
+        cid = parsed.conversationId.trim()
       }
     } catch {}
     if (!cid) cid = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || ''
-    const labels = VALID_ID.test(cid)
-      ? ['vela.session=agy:id:' + cid, 'vela.phase=idle']
-      : ['vela.phase=idle']
-    await hcLabel(terminalId, labels)
+    await hcLabel(
+      terminalId,
+      VALID_ID.test(cid)
+        ? ['vela.session=agy:id:' + cid, 'vela.phase=idle']
+        : ['vela.phase=idle'],
+    )
   }
   if (process.env.VELA_PROJECT_V3 === '1') {
     process.stdout.write('{}\\n')
@@ -353,14 +329,7 @@ try {
 }
 `
 
-const WIN32_SESSION_BIND_SCRIPT = `${MANAGED_MJS_MARKER}
-// version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
-import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { createConnection } from 'node:net'
-
-const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
-${WIN32_HC_LABEL_HELPER}
+const WIN32_SESSION_BIND_SCRIPT = `${WIN32_PREAMBLE}
 
 try {
   const terminalId = process.env.HC_TERMINAL_ID?.trim() || ''
@@ -368,20 +337,18 @@ try {
     let cid = ''
     let inv = 0
     try {
-      if (!process.stdin.isTTY) {
-        const raw = readFileSync(0, 'utf8')
-        if (raw.trim()) {
-          const parsed = JSON.parse(raw)
-          if (parsed && typeof parsed === 'object') {
-            if (typeof parsed.invocationNum === 'number') {
-              inv = parsed.invocationNum
-            }
-            if (typeof parsed.conversationId === 'string') {
-              cid = parsed.conversationId.trim()
-            }
-          } else {
-            inv = -1
+      const res = readStdinJson()
+      if (!res.ok) inv = -1
+      else if (res.value !== null) {
+        if (typeof res.value === 'object') {
+          if (typeof res.value.invocationNum === 'number') {
+            inv = res.value.invocationNum
           }
+          if (typeof res.value.conversationId === 'string') {
+            cid = res.value.conversationId.trim()
+          }
+        } else {
+          inv = -1
         }
       }
     } catch {
@@ -408,35 +375,26 @@ export type HookBundleSpec = {
 }
 
 export function bundleForPlatform(platform: NodeJS.Platform): HookBundleSpec {
-  if (platform === 'win32') {
-    return {
-      sessionStartName: 'session-start.mjs',
-      sessionBindName: 'session-bind.mjs',
-      hooksJson: buildHooksJson(
-        'node ./hooks/session-start.mjs',
-        'node ./hooks/session-bind.mjs',
-      ),
-      sessionStartSource: WIN32_SESSION_START_SCRIPT,
-      sessionBindSource: WIN32_SESSION_BIND_SCRIPT,
-      allowedHooksEntries: new Set([
-        'session-start.mjs',
-        'session-bind.mjs',
-        '.DS_Store',
-      ]),
-    }
-  }
+  const win = platform === 'win32'
+  const sessionStartName = win ? 'session-start.mjs' : 'session-start.sh'
+  const sessionBindName = win ? 'session-bind.mjs' : 'session-bind.sh'
+  const runner = win ? 'node' : '/bin/sh'
   return {
-    sessionStartName: 'session-start.sh',
-    sessionBindName: 'session-bind.sh',
+    sessionStartName,
+    sessionBindName,
     hooksJson: buildHooksJson(
-      '/bin/sh ./hooks/session-start.sh',
-      '/bin/sh ./hooks/session-bind.sh',
+      `${runner} ./hooks/${sessionStartName}`,
+      `${runner} ./hooks/${sessionBindName}`,
     ),
-    sessionStartSource: POSIX_SESSION_START_SCRIPT,
-    sessionBindSource: POSIX_SESSION_BIND_SCRIPT,
+    sessionStartSource: win
+      ? WIN32_SESSION_START_SCRIPT
+      : POSIX_SESSION_START_SCRIPT,
+    sessionBindSource: win
+      ? WIN32_SESSION_BIND_SCRIPT
+      : POSIX_SESSION_BIND_SCRIPT,
     allowedHooksEntries: new Set([
-      'session-start.sh',
-      'session-bind.sh',
+      sessionStartName,
+      sessionBindName,
       '.DS_Store',
     ]),
   }

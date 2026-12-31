@@ -9,7 +9,10 @@ import { join, posix } from 'node:path'
 
 export { extractArgvFlagValue } from '../../../shared/herdr-resume.ts'
 
-import type { HerdrSlashCommand } from '../../../shared/herdr.ts'
+import type {
+  HerdrOngoingState,
+  HerdrSlashCommand,
+} from '../../../shared/herdr.ts'
 import {
   allowedRootPath,
   allowedRootRelative,
@@ -29,7 +32,6 @@ import {
   lookupRemoteUniqueEngineFile,
   type RemoteMachineLook,
 } from '../remote-look.ts'
-import { readLocalBoundedNoFollow } from '../safe-fs.ts'
 import {
   type IdentityClaim,
   identityToSessionBinding,
@@ -41,12 +43,17 @@ import {
   stripTranscriptExtension,
 } from '../transcript-store/addressing.ts'
 import { readTranscriptHeadAndTail } from '../transcript-store/io.ts'
-import type { EngineCapabilityDriver } from './engine-driver-types.ts'
+import type {
+  EngineCapabilityDriver,
+  HerdrEngineId,
+} from './engine-driver-types.ts'
 
 const FIND_TIMEOUT_SEC = 5
 const MAX_CWD_CHARS = 512
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0/DEL control chars in cwd metadata
 const CWD_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+const CODEX_FORK_TAIL_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl(?:\.zst)?$/i
 
 export const boundTranscriptPath = (
   abs: string,
@@ -130,11 +137,17 @@ export function hasFlagBeforeDoubleDash(
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i]!
     if (arg === '--') break
-    if (flags.has(arg)) return true
     const eq = arg.indexOf('=')
-    if (eq > 0 && flags.has(arg.slice(0, eq))) return true
+    if (flags.has(arg) || (eq > 0 && flags.has(arg.slice(0, eq)))) return true
   }
   return false
+}
+
+function resolveLocalRoot(engine: TranscriptEngine, io: TranscriptIO): string {
+  return allowedRootPath(engine, io.homeDir, io.agyDataDir, io.codexHome, {
+    piSessionDir: io.piSessionDir,
+    claudeConfigDir: io.claudeConfigDir,
+  })
 }
 
 async function walkLocalFiles(
@@ -165,28 +178,13 @@ async function walkLocalFiles(
   return out
 }
 
-async function remoteFindFiles(
+async function runRemoteLines(
   on: string,
-  relRoot: string,
-  maxDepth: number,
-  nameGlob: string,
+  argv: string[],
   io: TranscriptIO,
 ): Promise<string[]> {
   const res = await io
-    .exec({
-      on,
-      argv: [
-        'find',
-        relRoot,
-        '-maxdepth',
-        String(maxDepth),
-        '-type',
-        'f',
-        '-name',
-        nameGlob,
-      ],
-      timeout: FIND_TIMEOUT_SEC,
-    })
+    .exec({ on, argv, timeout: FIND_TIMEOUT_SEC })
     .catch(() => null)
   if (res?.code !== 0) return []
   return res.stdout
@@ -195,34 +193,35 @@ async function remoteFindFiles(
     .filter(Boolean)
 }
 
-async function remoteListDirEntries(
+function remoteFindFiles(
   on: string,
-  relDir: string,
+  relRoot: string,
+  maxDepth: number,
+  nameGlob: string,
   io: TranscriptIO,
 ): Promise<string[]> {
-  const res = await io
-    .exec({
-      on,
-      argv: ['ls', '-1', '--', relDir],
-      timeout: FIND_TIMEOUT_SEC,
-    })
-    .catch(() => null)
-  if (res?.code !== 0) return []
-  return res.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => Boolean(line) && !line.includes('/'))
+  return runRemoteLines(
+    on,
+    [
+      'find',
+      relRoot,
+      '-maxdepth',
+      String(maxDepth),
+      '-type',
+      'f',
+      '-name',
+      nameGlob,
+    ],
+    io,
+  )
 }
 
-const CODEX_FORK_TAIL_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl(?:\.zst)?$/i
-
 function selectPreferredUniquePath(
-  engine: 'pi' | 'codex' | 'claude',
+  preferUncompressed: boolean,
   paths: readonly string[],
 ): string | null {
   if (paths.length === 1) return paths[0]!
-  if (engine === 'codex' && paths.length > 1) {
+  if (preferUncompressed && paths.length > 1) {
     const uncompressed = paths.filter((p) => !isZstdTranscriptPath(p))
     if (uncompressed.length === 1) return uncompressed[0]!
   }
@@ -252,8 +251,9 @@ export async function findUniqueEngineFile(
         return false
       }
       const idx = name.indexOf(suffix)
-      if (idx < 0) return false
-      return CODEX_FORK_TAIL_RE.test(name.slice(idx + suffix.length))
+      return (
+        idx >= 0 && CODEX_FORK_TAIL_RE.test(name.slice(idx + suffix.length))
+      )
     }
     if (isCodex) {
       return (
@@ -264,27 +264,23 @@ export async function findUniqueEngineFile(
     }
     return name.endsWith(suffix)
   }
+
+  const accept = (p: string | null) =>
+    p ? validateTranscriptPath(engine, p, on, io) : null
+
   if (io.isLocal(on)) {
-    const root = allowedRootPath(
-      engine,
-      io.homeDir,
-      io.agyDataDir,
-      io.codexHome,
-      {
-        piSessionDir: io.piSessionDir,
-        claudeConfigDir: io.claudeConfigDir,
-      },
-    )
+    const root = resolveLocalRoot(engine, io)
     const hits = await walkLocalFiles(
       subDir ? join(root, subDir) : root,
       depth,
       matchesName,
     )
-    const chosen = selectPreferredUniquePath(
-      engine,
-      hits.map((h) => h.path),
+    return accept(
+      selectPreferredUniquePath(
+        isCodex,
+        hits.map((h) => h.path),
+      ),
     )
-    return chosen ? validateTranscriptPath(engine, chosen, on, io) : null
   }
   if (on === null) return null
   if (remoteLook) {
@@ -295,21 +291,17 @@ export async function findUniqueEngineFile(
       subDir,
       sessionId,
     )
-    if (fromLook.hit) {
-      return fromLook.path
-        ? validateTranscriptPath(engine, fromLook.path, on, io)
-        : null
-    }
+    if (fromLook.hit) return accept(fromLook.path)
   }
   const rel = subDir
     ? `${allowedRootRelative(engine)}/${subDir}`
     : allowedRootRelative(engine)
   if (!isCodex && subDir) {
-    const names = await remoteListDirEntries(on, rel, io)
+    const names = (
+      await runRemoteLines(on, ['ls', '-1', '--', rel], io)
+    ).filter((line) => !line.includes('/'))
     const hits = names.filter(matchesName).map((name) => `${rel}/${name}`)
-    return hits.length === 1
-      ? validateTranscriptPath(engine, hits[0]!, on, io)
-      : null
+    return accept(hits.length === 1 ? hits[0]! : null)
   }
   const glob = isCodexForkPrefix
     ? `rollout-*${suffix}*.jsonl`
@@ -318,67 +310,46 @@ export async function findUniqueEngineFile(
       : isClaude
         ? suffix
         : `*${suffix}`
-  let rawHits = await remoteFindFiles(on, rel, depth, glob, io)
-  let hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
-  if (isCodex && hits.length === 0) {
-    rawHits = await remoteFindFiles(on, rel, depth, `${glob}.zst`, io)
-    hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
-  }
-  const chosen = selectPreferredUniquePath(engine, hits)
-  return chosen ? validateTranscriptPath(engine, chosen, on, io) : null
+  const findFiltered = async (pattern: string) =>
+    (await remoteFindFiles(on, rel, depth, pattern, io)).filter((hit) =>
+      matchesName(posix.basename(hit)),
+    )
+  let hits = await findFiltered(glob)
+  if (isCodex && hits.length === 0) hits = await findFiltered(`${glob}.zst`)
+  return accept(selectPreferredUniquePath(isCodex, hits))
 }
 
 function sanitizeCandidateCwd(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
-  if (
-    !trimmed ||
-    trimmed.length > MAX_CWD_CHARS ||
-    !trimmed.startsWith('/') ||
-    CWD_CONTROL_CHARS_RE.test(trimmed)
-  ) {
-    return undefined
-  }
-  return trimmed
+  return trimmed &&
+    trimmed.length <= MAX_CWD_CHARS &&
+    trimmed.startsWith('/') &&
+    !CWD_CONTROL_CHARS_RE.test(trimmed)
+    ? trimmed
+    : undefined
 }
 
 function extractCwdFromJsonlHead(
-  engine: TranscriptEngine,
+  extractFromRecord: ((rec: Record<string, unknown>) => unknown) | undefined,
   headText: string,
 ): string | undefined {
-  if (engine === 'agy') return undefined
+  if (!extractFromRecord) return undefined
   for (const line of headText.split('\n')) {
     const trimmed = line.trim()
     if (!trimmed) continue
-    let parsed: unknown
     try {
-      parsed = JSON.parse(trimmed)
+      const rec = asRecord(JSON.parse(trimmed))
+      const cwd = rec ? sanitizeCandidateCwd(extractFromRecord(rec)) : undefined
+      if (cwd) return cwd
     } catch {
-      continue
+      // Ignore partial or malformed lines.
     }
-    const rec = asRecord(parsed)
-    if (!rec) continue
-    if (engine === 'codex') {
-      if (rec.type === 'session_meta') {
-        const cwd = sanitizeCandidateCwd(asRecord(rec.payload)?.cwd)
-        if (cwd) return cwd
-      }
-      continue
-    }
-    if (engine === 'pi') {
-      if (rec.type === 'session') {
-        const cwd = sanitizeCandidateCwd(rec.cwd)
-        if (cwd) return cwd
-      }
-      continue
-    }
-    const cwd = sanitizeCandidateCwd(rec.cwd)
-    if (cwd) return cwd
   }
   return undefined
 }
 
-export async function listEngineFileCandidates(input: {
+async function listEngineFileCandidates(input: {
   engine: TranscriptEngine
   depth: number
   localFilter: (name: string) => boolean
@@ -396,45 +367,35 @@ export async function listEngineFileCandidates(input: {
     string,
     { sessionId: string; path: string; updatedAtMs?: number }
   >()
-  const recordCandidate = (item: {
-    sessionId: string
-    path: string
-    updatedAtMs?: number
-  }) => {
-    const existing = bySession.get(item.sessionId)
-    if (!existing) {
-      bySession.set(item.sessionId, item)
-      return
-    }
-    const existingZst = isZstdTranscriptPath(existing.path)
-    const itemZst = isZstdTranscriptPath(item.path)
-    if (existingZst && !itemZst) {
-      bySession.set(item.sessionId, item)
-    } else if (
-      existingZst === itemZst &&
-      (item.updatedAtMs ?? 0) > (existing.updatedAtMs ?? 0)
+  const ingest = (rawPath: string, updatedAtMs?: number) => {
+    const abs = validateTranscriptPath(engine, rawPath, on, io)
+    const sessionId = abs ? idFromPath(abs) : null
+    if (!abs || !sessionId) return
+    const nextPath = io.isLocal(on) ? abs : boundTranscriptPath(abs, on, io)
+    const existing = bySession.get(sessionId)
+    const existingZst = existing ? isZstdTranscriptPath(existing.path) : false
+    const itemZst = isZstdTranscriptPath(nextPath)
+    if (
+      !existing ||
+      (existingZst && !itemZst) ||
+      (existingZst === itemZst &&
+        (updatedAtMs ?? 0) > (existing.updatedAtMs ?? 0))
     ) {
-      bySession.set(item.sessionId, item)
+      bySession.set(sessionId, {
+        sessionId,
+        path: nextPath,
+        ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
+      })
     }
   }
 
   if (io.isLocal(on)) {
-    const root = allowedRootPath(
-      engine,
-      io.homeDir,
-      io.agyDataDir,
-      io.codexHome,
-      {
-        piSessionDir: io.piSessionDir,
-        claudeConfigDir: io.claudeConfigDir,
-      },
-    )
-    for (const file of await walkLocalFiles(root, depth, localFilter)) {
-      const abs = validateTranscriptPath(engine, file.path, on, io)
-      const sessionId = abs ? idFromPath(abs) : null
-      if (abs && sessionId) {
-        recordCandidate({ sessionId, path: abs, updatedAtMs: file.mtimeMs })
-      }
+    for (const file of await walkLocalFiles(
+      resolveLocalRoot(engine, io),
+      depth,
+      localFilter,
+    )) {
+      ingest(file.path, file.mtimeMs)
     }
   } else if (on !== null) {
     for (const hit of await remoteFindFiles(
@@ -444,24 +405,15 @@ export async function listEngineFileCandidates(input: {
       remoteGlob,
       io,
     )) {
-      if (!localFilter(posix.basename(hit))) continue
-      const abs = validateTranscriptPath(engine, hit, on, io)
-      const sessionId = abs ? idFromPath(abs) : null
-      if (abs && sessionId) {
-        recordCandidate({
-          sessionId,
-          path: boundTranscriptPath(abs, on, io),
-        })
-      }
+      if (localFilter(posix.basename(hit))) ingest(hit)
     }
   }
 
-  const raw = [...bySession.values()]
-  if (io.isLocal(on)) {
-    raw.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
-  } else {
-    raw.sort((a, b) => b.path.localeCompare(a.path))
-  }
+  const raw = [...bySession.values()].sort((a, b) =>
+    io.isLocal(on)
+      ? (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)
+      : b.path.localeCompare(a.path),
+  )
 
   return Promise.all(
     raw.slice(0, Math.min(limit, 50)).map(async (item) => {
@@ -473,38 +425,27 @@ export async function listEngineFileCandidates(input: {
         source: 'manual',
       }
       const extractedTitle = await driver.title
-        .resolveTitle({
-          binding,
-          on,
-          io,
-        })
+        .resolveTitle({ binding, on, io })
         .catch(() => undefined)
-      let head: string | null = null
-      if (!extractedTitle || engine !== 'agy') {
-        if (isZstdTranscriptPath(item.path)) {
-          head = (
-            await readTranscriptHeadAndTail({
-              engine,
-              filePath: item.path,
-              on,
-              io,
-              headBytes: 16 * 1024,
-              remoteHeadLines: 6,
-            }).catch(() => ({ head: null }))
-          ).head
-        } else if (io.isLocal(on)) {
-          head = readLocalBoundedNoFollow(item.path, 16 * 1024)
-        } else {
-          const res = await io
-            .readLines({ on, path: item.path, offset: 1, limit: 6 })
-            .catch(() => null)
-          head = res && res.last >= res.first ? res.text : null
-        }
-      }
+      const head =
+        !extractedTitle || driver.transcript.extractCwdFromRecord
+          ? (
+              await readTranscriptHeadAndTail({
+                engine,
+                filePath: item.path,
+                on,
+                io,
+                headBytes: 16 * 1024,
+                remoteHeadLines: 6,
+              }).catch(() => ({ head: null }))
+            ).head
+          : null
       const title =
         extractedTitle ??
         (head ? driver.title.extractFromHead(head) : undefined)
-      const cwd = head ? extractCwdFromJsonlHead(engine, head) : undefined
+      const cwd = head
+        ? extractCwdFromJsonlHead(driver.transcript.extractCwdFromRecord, head)
+        : undefined
       return {
         engine,
         sessionId: item.sessionId,
@@ -519,51 +460,136 @@ export async function listEngineFileCandidates(input: {
   )
 }
 
+export function makeFileCandidateLister(spec: {
+  engine: TranscriptEngine
+  depth: number
+  localFilter: (name: string) => boolean
+  remoteGlob: string
+  driver: Pick<EngineCapabilityDriver, 'transcript' | 'title'>
+}) {
+  return (ctx: { on: string | null; io: TranscriptIO; limit: number }) =>
+    listEngineFileCandidates({ ...spec, ...ctx })
+}
+
 export function commandScanSpec(
   baseDir: string,
   segments: readonly string[],
   kind: 'markdown' | 'skills',
-): {
-  readonly baseDir: string
-  readonly segments: readonly string[]
-  readonly kind: 'markdown' | 'skills'
-} {
+) {
   return { baseDir, segments, kind }
 }
 
-export function builtinCommand(
-  name: string,
-  description: string,
-  opensTerminal = false,
-): HerdrSlashCommand {
-  return {
+export function builtinCommands(
+  rows: readonly (
+    | readonly [string, string]
+    | readonly [string, string, true]
+  )[],
+): HerdrSlashCommand[] {
+  return rows.map(([name, description, opensTerminal]) => ({
     name,
     description,
     source: 'builtin',
     ...(opensTerminal ? { opensTerminal: true } : {}),
+  }))
+}
+
+export function fileIdentityClaim(
+  tier: IdentityClaim['tier'],
+  source: IdentityClaim['source'],
+  bound: FileSessionBinding,
+): IdentityClaim {
+  return {
+    engine: bound.engine,
+    sessionId: bound.sessionId,
+    tier,
+    source,
+    path: bound.path,
+    ...(bound.fullPath ? { fullPath: bound.fullPath } : {}),
+    binding: bound,
+  }
+}
+
+export function pendingIdentityClaim(
+  engine: HerdrEngineId,
+  sessionId: string,
+  tier: IdentityClaim['tier'],
+  source: IdentityClaim['source'],
+): IdentityClaim {
+  return {
+    engine,
+    sessionId,
+    tier,
+    source,
+    pending: true,
+    binding: makePendingBinding(engine, sessionId),
+  }
+}
+
+export function fileOngoingDriver<TState>(
+  scanner: {
+    createState(): TState
+    shouldParseLine?(raw: string | Buffer, state: TState): boolean
+    foldLine(state: TState, line: string, nowMs: number): void
+  },
+  evaluate: (state: TState, nowMs: number) => HerdrOngoingState | null,
+) {
+  return {
+    evaluate(host: {
+      readonly binding: SessionBinding | null
+      readonly nowMs: number
+      scanFile<S>(
+        filePath: string,
+        s: {
+          createState(): S
+          shouldParseLine?(raw: string | Buffer, state: S): boolean
+          foldLine(state: S, line: string, nowMs: number): void
+        },
+      ): S | null
+    }): HerdrOngoingState | null {
+      if (host.binding?.kind !== 'file') return null
+      const state = host.scanFile(host.binding.path, scanner)
+      return state ? evaluate(state, host.nowMs) : null
+    },
   }
 }
 
 /** Shared claim collection for adapters with a P2 live proof and P4 argv hint. */
-export async function collectLiveAndArgvClaims(input: {
-  readonly phase?: 'live' | 'fallback' | 'all'
-  readonly isLive: boolean
-  readonly probePid: number | null
-  readonly collectLive: (pid: number) => Promise<IdentityClaim | null>
-  readonly collectArgv: () => Promise<IdentityClaim | null>
-}): Promise<IdentityClaim[]> {
-  const phase = input.phase ?? 'all'
+export async function collectLiveAndArgvClaims(
+  adapter: {
+    argvHint?: (argv: readonly string[]) => { sessionId?: string } | null
+    resolveById?: (
+      sessionId: string,
+      cwd: string,
+      source: FileSessionBinding['source'],
+      on: string | null,
+      io: TranscriptIO,
+      remoteLook?: RemoteMachineLook,
+    ) => Promise<FileSessionBinding | null>
+  },
+  ctx: {
+    readonly claimPhase?: 'live' | 'fallback' | 'all'
+    readonly isLive: boolean
+    readonly probePid: number | null
+    readonly argv: readonly string[]
+    readonly cwd: string
+    readonly on: string | null
+    readonly io: TranscriptIO
+    readonly remoteLook?: RemoteMachineLook
+  },
+  collectLive: (pid: number) => Promise<IdentityClaim | null>,
+): Promise<IdentityClaim[]> {
+  const phase = ctx.claimPhase ?? 'all'
   const claims: IdentityClaim[] = []
   let hasConfirmedLive = false
 
   if (
     (phase === 'all' || phase === 'live') &&
-    input.isLive &&
-    typeof input.probePid === 'number' &&
-    Number.isInteger(input.probePid) &&
-    input.probePid > 0
+    ctx.isLive &&
+    typeof ctx.probePid === 'number' &&
+    Number.isInteger(ctx.probePid) &&
+    ctx.probePid > 0
   ) {
-    const liveClaim = await input.collectLive(input.probePid)
+    const liveClaim = await collectLive(ctx.probePid)
     if (liveClaim) {
       claims.push(liveClaim)
       if (!liveClaim.pending) hasConfirmedLive = true
@@ -571,16 +597,25 @@ export async function collectLiveAndArgvClaims(input: {
   }
 
   if ((phase === 'all' || phase === 'fallback') && !hasConfirmedLive) {
-    const argvClaim = await input.collectArgv()
-    if (argvClaim) claims.push(argvClaim)
+    const sid = adapter.argvHint?.(ctx.argv)?.sessionId
+    const bound = sid
+      ? await adapter.resolveById?.(
+          sid,
+          ctx.cwd,
+          'argv',
+          ctx.on,
+          ctx.io,
+          ctx.remoteLook,
+        )
+      : null
+    if (bound) claims.push(fileIdentityClaim('P4', 'launch_argv', bound))
   }
-
   return claims
 }
 
 /**
  * Resolves a single adapter's factual `IdentityClaim`s through the canonical
- * `resolveSessionIdentity` arbiter so adapters never implement divergent priority logic.
+ * `resolveSessionIdentity` arbiter.
  */
 export async function resolveAdapterClaimsBinding<
   TCtx extends {
@@ -591,7 +626,7 @@ export async function resolveAdapterClaimsBinding<
   },
 >(
   adapter: {
-    readonly id: string
+    readonly id: HerdrEngineId
     collectIdentityClaims(ctx: TCtx): Promise<IdentityClaim[]>
   },
   ctx: TCtx,

@@ -11,7 +11,6 @@ import type {
   HerdrOngoingState,
 } from '../../shared/herdr.ts'
 import {
-  asObj,
   CRON_ONE_SHOT_MAX_MS,
   CRON_RECURRING_MAX_MS,
   computeNextCronMs,
@@ -20,15 +19,15 @@ import {
   GOAL_STALE_MS,
   LOOP_ROUND_MAX_MS,
   MAX_ONGOING_LINE_BYTES,
+  parseJsonRecord,
   parseTimestampMs,
   WAKEUP_MAX_MS,
   WAKEUP_SLACK_MS,
 } from './ongoing-cron.ts'
+import { asRecord } from './parsers/normalize.ts'
 
 export { computeNextCronMs } from './ongoing-cron.ts'
 export {
-  type AgyOngoingFoldState,
-  type CodexOngoingFoldState,
   createAgyOngoingFoldState,
   createCodexOngoingFoldState,
   createPiOngoingFoldState,
@@ -39,7 +38,6 @@ export {
   foldAgyOngoingLine,
   foldCodexOngoingLine,
   foldPiOngoingLine,
-  type PiOngoingFoldState,
   parseAgyScreenCrons,
   readCodexGoalFromSqlite,
   resolveCodexHomeFromRollout,
@@ -60,7 +58,7 @@ type ClaudePendingCall = {
   prompt?: string
 }
 
-export type ClaudeOngoingFoldState = {
+type ClaudeOngoingFoldState = {
   goal?: string
   goalAtMs: number
   goalSinceMs?: number
@@ -97,73 +95,41 @@ const CLAUDE_CRON_SCHEDULED_RE =
 
 /**
  * Byte-or-string fast pre-filter run before UTF-8 decoding / `JSON.parse` on Claude
- * JSONL transcript lines. Skips >2 MiB lines and non-pending `"tool_result"` lines
- * (which carry top-level `"type":"user"` and can contain arbitrary multi-MB file contents).
+ * JSONL transcript lines. Skips >2 MiB lines and non-pending `"tool_result"` lines.
  */
 export function shouldParseClaudeOngoingLine(
   raw: string | Buffer,
   pending: ReadonlyMap<string, unknown>,
 ): boolean {
   if (raw.length === 0 || raw.length > MAX_ONGOING_LINE_BYTES) return false
-
-  const isToolResult =
-    raw.includes('"type":"tool_result"') ||
-    raw.includes('"type": "tool_result"')
+  const hasType = (t: string) =>
+    raw.includes(`"type":"${t}"`) || raw.includes(`"type": "${t}"`)
   if (
-    isToolResult &&
-    !raw.includes('"type":"assistant"') &&
-    !raw.includes('"type": "assistant"') &&
-    !raw.includes('"type":"attachment"') &&
-    !raw.includes('"type": "attachment"')
+    hasType('tool_result') &&
+    !hasType('assistant') &&
+    !hasType('attachment')
   ) {
-    if (pending.size === 0) return false
     for (const id of pending.keys()) {
       if (raw.includes(id)) return true
     }
     return false
   }
-
   return (
     raw.includes('"goal_status"') ||
     raw.includes('"session_cron_carry"') ||
     raw.includes('"ScheduleWakeup"') ||
     raw.includes('"CronCreate"') ||
     raw.includes('"CronDelete"') ||
-    raw.includes('"type":"user"') ||
-    raw.includes('"type": "user"')
+    hasType('user')
   )
 }
 
-export function foldClaudeOngoingLine(
+function foldClaudeAttachment(
   state: ClaudeOngoingFoldState,
-  rawLine: string,
-  fallbackNowMs: number,
+  attachment: Record<string, unknown>,
+  atMs: number,
 ): void {
-  if (!shouldParseClaudeOngoingLine(rawLine, state.pending)) {
-    return
-  }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(rawLine)
-  } catch {
-    return
-  }
-  const line = asObj(parsed)
-  if (!line) return
-  const atMs = parseTimestampMs(line.timestamp) ?? fallbackNowMs
-  const type = line.type
-
-  if (type === 'user' && line.isMeta !== true) {
-    const msg = asObj(line.message)
-    const text = contentText(msg?.content).trim()
-    if (text && !text.startsWith('<')) {
-      state.promptAtMs = atMs
-    }
-  }
-
-  const attachment = asObj(line.attachment)
-  if (type === 'attachment' && attachment?.type === 'goal_status') {
+  if (attachment.type === 'goal_status') {
     const condition =
       typeof attachment.condition === 'string'
         ? attachment.condition.trim()
@@ -175,18 +141,18 @@ export function foldClaudeOngoingLine(
     const sentinel = attachment.sentinel === true
 
     if (met || failed || !condition) {
-      state.goalEnded = undefined
-      if (condition && !sentinel) {
-        const same = state.goal === condition
-        state.goalEnded = {
-          objective: condition,
-          status: failed ? 'failed' : 'met',
-          sinceMs: same && state.goalSinceMs ? state.goalSinceMs : atMs,
-          updatedAtMs: atMs,
-          checks: same ? state.goalCount + 1 : 1,
-          lastCheck: { atMs, met, reason },
-        }
-      }
+      const same = state.goal === condition
+      state.goalEnded =
+        condition && !sentinel
+          ? {
+              objective: condition,
+              status: failed ? 'failed' : 'met',
+              sinceMs: same && state.goalSinceMs ? state.goalSinceMs : atMs,
+              updatedAtMs: atMs,
+              checks: same ? state.goalCount + 1 : 1,
+              lastCheck: { atMs, met, reason },
+            }
+          : undefined
       state.goal = undefined
     } else {
       if (state.goal !== condition) {
@@ -208,47 +174,69 @@ export function foldClaudeOngoingLine(
     return
   }
 
-  if (type === 'attachment' && attachment?.type === 'session_cron_carry') {
+  if (attachment.type === 'session_cron_carry') {
     state.crons.clear()
-    const tasks = Array.isArray(attachment.tasks) ? attachment.tasks : []
-    for (const item of tasks) {
-      const task = asObj(item)
+    for (const item of Array.isArray(attachment.tasks)
+      ? attachment.tasks
+      : []) {
+      const task = asRecord(item)
       const id = typeof task?.id === 'string' ? task.id : ''
       if (!id) continue
-      const createdAt = parseTimestampMs(task?.createdAt) ?? atMs
       const cron = typeof task?.cron === 'string' ? task.cron : undefined
       const prompt = typeof task?.prompt === 'string' ? task.prompt : undefined
       state.crons.set(id, {
-        atMs: createdAt,
+        atMs: parseTimestampMs(task?.createdAt) ?? atMs,
         recurring: task?.recurring === true,
         ...(cron ? { cron } : {}),
         ...(prompt ? { prompt } : {}),
       })
     }
-    const wakeup = asObj(attachment.wakeup)
-    state.wakeupDueMs = parseTimestampMs(wakeup?.scheduledFor) ?? undefined
+    state.wakeupDueMs =
+      parseTimestampMs(asRecord(attachment.wakeup)?.scheduledFor) ?? undefined
     state.wakeupCallId = undefined
+  }
+}
+
+export function foldClaudeOngoingLine(
+  state: ClaudeOngoingFoldState,
+  rawLine: string,
+  fallbackNowMs: number,
+): void {
+  if (!shouldParseClaudeOngoingLine(rawLine, state.pending)) return
+  const line = parseJsonRecord(rawLine)
+  if (!line) return
+  const atMs = parseTimestampMs(line.timestamp) ?? fallbackNowMs
+  const type = line.type
+
+  if (type === 'user' && line.isMeta !== true) {
+    const text = contentText(asRecord(line.message)?.content).trim()
+    if (text && !text.startsWith('<')) state.promptAtMs = atMs
+  }
+
+  const attachment = asRecord(line.attachment)
+  if (type === 'attachment' && attachment) {
+    foldClaudeAttachment(state, attachment, atMs)
     return
   }
 
-  const message = asObj(line.message)
-  const content = Array.isArray(message?.content) ? message.content : null
-  if (!content) return
+  const content = asRecord(line.message)?.content
+  if (!Array.isArray(content)) return
 
   for (const item of content) {
-    const block = asObj(item)
+    const block = asRecord(item)
     if (!block) continue
     if (block.type === 'tool_use' && typeof block.id === 'string') {
-      const input = asObj(block.input)
-      const name = block.name
-      if (name === 'ScheduleWakeup') {
+      const input = asRecord(block.input)
+      if (block.name === 'ScheduleWakeup') {
         if (input?.stop === true) {
           state.wakeupDueMs = undefined
           state.wakeupCallId = undefined
         } else {
           const rawDelay = Number(input?.delaySeconds)
-          const delaySec = Number.isFinite(rawDelay) ? rawDelay : 0
-          const waitMs = Math.min(Math.max(delaySec, 60) * 1000, WAKEUP_MAX_MS)
+          const waitMs = Math.min(
+            Math.max(Number.isFinite(rawDelay) ? rawDelay : 0, 60) * 1000,
+            WAKEUP_MAX_MS,
+          )
           if (
             state.wakeupDueMs === undefined ||
             atMs > state.wakeupDueMs + LOOP_ROUND_MAX_MS ||
@@ -267,7 +255,7 @@ export function foldClaudeOngoingLine(
           state.wakeupCallId = block.id
         }
         state.pending.set(block.id, { name: 'ScheduleWakeup', atMs })
-      } else if (name === 'CronCreate') {
+      } else if (block.name === 'CronCreate') {
         state.pending.set(block.id, {
           name: 'CronCreate',
           atMs,
@@ -278,17 +266,17 @@ export function foldClaudeOngoingLine(
             ? { prompt: input.prompt }
             : {}),
         })
-      } else if (name === 'CronDelete' && typeof input?.id === 'string') {
+      } else if (block.name === 'CronDelete' && typeof input?.id === 'string') {
         state.pending.set(block.id, {
           name: 'CronDelete',
           atMs,
           jobId: input.id,
         })
       }
-      continue
-    }
-
-    if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+    } else if (
+      block.type === 'tool_result' &&
+      typeof block.tool_use_id === 'string'
+    ) {
       const call = state.pending.get(block.tool_use_id)
       if (!call) continue
       state.pending.delete(block.tool_use_id)
@@ -301,8 +289,7 @@ export function foldClaudeOngoingLine(
       } else if (call.name === 'CronCreate' && !failed) {
         const match = CLAUDE_CRON_SCHEDULED_RE.exec(contentText(block.content))
         if (match?.[2]) {
-          const jobId = match[2].replace(/\.$/, '')
-          state.crons.set(jobId, {
+          state.crons.set(match[2].replace(/\.$/, ''), {
             atMs: call.atMs,
             recurring: match[1] === 'recurring job',
             ...(call.cron ? { cron: call.cron } : {}),
@@ -342,12 +329,10 @@ export function evaluateClaudeOngoing(
   }
 
   let loop: HerdrOngoingLoop | undefined
-  let loopBlocks = false
   if (
     state.wakeupDueMs !== undefined &&
     nowMs < state.wakeupDueMs + WAKEUP_SLACK_MS
   ) {
-    loopBlocks = true
     loop = {
       prompt: state.wakeupPrompt,
       ...(state.wakeupEverySec !== undefined
@@ -364,11 +349,11 @@ export function evaluateClaudeOngoing(
     let newest: ClaudeCronJob | undefined
     for (const job of state.crons.values()) {
       const limit = job.recurring ? CRON_RECURRING_MAX_MS : CRON_ONE_SHOT_MAX_MS
-      if (nowMs - job.atMs >= limit) continue
-      if (!newest || job.atMs > newest.atMs) newest = job
+      if (nowMs - job.atMs < limit && (!newest || job.atMs > newest.atMs)) {
+        newest = job
+      }
     }
     if (newest) {
-      loopBlocks = true
       const nextAt = newest.cron ? computeNextCronMs(newest.cron, nowMs) : null
       loop = {
         prompt: newest.prompt ?? '',
@@ -383,6 +368,6 @@ export function evaluateClaudeOngoing(
   return {
     ...(goal ? { goal } : {}),
     ...(loop ? { loop } : {}),
-    blocksAutoSleep: goalBlocks || loopBlocks,
+    blocksAutoSleep: goalBlocks || Boolean(loop),
   }
 }

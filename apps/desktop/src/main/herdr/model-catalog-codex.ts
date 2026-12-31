@@ -7,27 +7,23 @@
 import { realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { HerdrModelChoice } from '../../shared/herdr.ts'
+import { expandLeadingTilde } from './adapters/engine-driver-helpers.ts'
 import type { HerdrClient } from './client.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from './safe-fs.ts'
 
 const MAX_CODEX_CONFIG_BYTES = 512 * 1024
 const MAX_CODEX_CATALOG_BYTES = 4 * 1024 * 1024
-
 const TOML_TABLE_RE = /^\[\s*(.+?)\s*\]\s*(?:#.*)?$/
 const TOML_KV_RE =
   /^([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$/
 
-export type CodexCatalogLookupResult = {
+type CodexCatalogLookupResult = {
   models: HerdrModelChoice[]
   activeConfigModel?: string
   error?: string
 }
 
-/**
- * 1-RTT argv-only POSIX `/bin/sh -c` probe reading remote `$CODEX_HOME/config.toml`
- * (extracting `model_catalog_json` for active profile or top-level without leaking
- * `config.toml` contents) and emitting safely contained, size-bounded catalog JSON.
- */
+/** 1-RTT argv-only POSIX `/bin/sh -c` probe reading remote `$CODEX_HOME/config.toml` and catalog JSON. */
 export const CODEX_REMOTE_CATALOG_SCRIPT = `
 real_dir() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
 r_home=$(real_dir "\${HOME:-}")
@@ -114,9 +110,7 @@ if [ -f "$cfg" ] && [ ! -L "$cfg" ] && command -v awk >/dev/null 2>&1; then
     case "$active_model" in *[!A-Za-z0-9._/:@-]*) active_model="" ;; esac
   fi
 fi
-if [ -n "$active_model" ]; then
-  printf 'VELA_CODEX_MODEL:%s\\n' "$active_model"
-fi
+[ -n "$active_model" ] && printf 'VELA_CODEX_MODEL:%s\\n' "$active_model"
 cache="$r_ch/models_cache.json"
 if [ -n "$custom" ]; then
   case "$custom" in
@@ -135,35 +129,25 @@ function splitTomlTable(header: string): string {
   let cur = ''
   let quote: '"' | "'" | '' = ''
   let esc = false
-  for (let i = 0; i < header.length; i++) {
-    const ch = header[i]!
+  for (const ch of header) {
     if (esc) {
       cur += ch
       esc = false
-      continue
-    }
-    if (quote === '"' && ch === '\\') {
+    } else if (quote === '"' && ch === '\\') {
       esc = true
-      continue
-    }
-    if (quote) {
+    } else if (quote) {
       if (ch === quote) quote = ''
       else cur += ch
-      continue
-    }
-    if (ch === '"' || ch === "'") {
+    } else if (ch === '"' || ch === "'") {
       quote = ch
-      continue
-    }
-    if (ch === '.') {
+    } else if (ch === '.') {
       parts.push(cur.trim())
       cur = ''
-      continue
+    } else {
+      cur += ch
     }
-    cur += ch
   }
-  parts.push(cur.trim())
-  return parts.join('.')
+  return [...parts, cur.trim()].join('.')
 }
 
 function parseCodexConfigMeta(configText: string): {
@@ -196,41 +180,36 @@ function parseCodexConfigMeta(configText: string): {
     if (table === null) continue
     const kv = TOML_KV_RE.exec(line)
     if (!kv) continue
-    const key = kv[1]!
     const value = (
       kv[2] !== undefined ? kv[2].replace(/\\(.)/g, '$1') : (kv[3] ?? '')
     ).trim()
     if (!value) continue
-    if (table === '' && key === 'profile') activeProfile = value
-    else if (table === '' && key === 'model_catalog_json') topCatalog = value
-    else if (table === '' && key === 'model') topModel = value
-    else if (table.startsWith('profiles.') && key === 'model_catalog_json') {
+    if (table === '' && kv[1] === 'profile') activeProfile = value
+    else if (table === '' && kv[1] === 'model_catalog_json') topCatalog = value
+    else if (table === '' && kv[1] === 'model') topModel = value
+    else if (table.startsWith('profiles.') && kv[1] === 'model_catalog_json') {
       profileCatalogs.set(table, value)
-    } else if (table.startsWith('profiles.') && key === 'model') {
+    } else if (table.startsWith('profiles.') && kv[1] === 'model') {
       profileModels.set(table, value)
     }
   }
 
-  const catalogPath =
-    (activeProfile && profileCatalogs.get(`profiles.${activeProfile}`)) ||
-    topCatalog ||
-    null
-  const activeModel =
-    (activeProfile && profileModels.get(`profiles.${activeProfile}`)) ||
-    topModel ||
-    null
-  return { catalogPath, activeModel }
+  return {
+    catalogPath:
+      (activeProfile && profileCatalogs.get(`profiles.${activeProfile}`)) ||
+      topCatalog ||
+      null,
+    activeModel:
+      (activeProfile && profileModels.get(`profiles.${activeProfile}`)) ||
+      topModel ||
+      null,
+  }
 }
 
-/**
- * Extracts `model_catalog_json` from Codex `config.toml`, honoring the active
- * top-level `profile` (`[profiles.<name>]`) over top-level `model_catalog_json`.
- */
-export function parseCodexConfigCatalogPath(configText: string): string | null {
-  return parseCodexConfigMeta(configText).catalogPath
-}
+export const parseCodexConfigCatalogPath = (
+  configText: string,
+): string | null => parseCodexConfigMeta(configText).catalogPath
 
-/** Parse sentinel-framed output from `CODEX_REMOTE_CATALOG_SCRIPT` (`CUSTOM` > `CACHE`). */
 function parseRemoteCodexCatalogOutput(
   stdoutBytes: Uint8Array,
   parseModels: (jsonText: string) => HerdrModelChoice[],
@@ -273,14 +252,12 @@ function parseRemoteCodexCatalogOutput(
       match[1]!,
       buf.subarray(bodyStart, bodyStart + size).toString('utf8'),
     )
-    offset = bodyStart + size
-    if (offset < buf.byteLength && buf[offset] === 0x0a) offset++
+    offset = bodyStart + size + (buf[bodyStart + size] === 0x0a ? 1 : 0)
   }
 
   for (const tag of ['CUSTOM', 'CACHE'] as const) {
     const text = sections.get(tag)
-    if (!text) continue
-    const models = parseModels(text)
+    const models = text ? parseModels(text) : []
     if (models.length > 0) {
       return {
         models,
@@ -296,25 +273,16 @@ function parseRemoteCodexCatalogOutput(
   }
 }
 
-function expandTildePath(raw: string, homeDir: string): string {
-  if (raw === '~') return homeDir
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    return join(homeDir, raw.slice(2))
-  }
-  return raw
-}
-
-function tryRealpath(path: string): string | null {
+const tryRealpath = (p: string): string | null => {
   try {
-    return realpathSync(path)
+    return realpathSync(p)
   } catch {
     return null
   }
 }
 
-function isInsideOrEqual(root: string, candidate: string): boolean {
-  return candidate === root || isStrictlyInside(root, candidate)
-}
+const isInsideOrEqual = (root: string, candidate: string) =>
+  candidate === root || isStrictlyInside(root, candidate)
 
 export function probeCodexLocalCatalog(opts: {
   localEnv: Record<string, string | undefined>
@@ -323,10 +291,11 @@ export function probeCodexLocalCatalog(opts: {
 }): CodexCatalogLookupResult {
   const { localEnv, localHomeDir, parseModels } = opts
   const rawCodexHome = localEnv.CODEX_HOME?.trim()
-  const codexHome = rawCodexHome
-    ? resolve(expandTildePath(rawCodexHome, localHomeDir))
-    : join(localHomeDir, '.codex')
-  const realCodexHome = tryRealpath(codexHome)
+  const realCodexHome = tryRealpath(
+    rawCodexHome
+      ? resolve(expandLeadingTilde(rawCodexHome, localHomeDir))
+      : join(localHomeDir, '.codex'),
+  )
   if (!realCodexHome) {
     return {
       models: [],
@@ -342,12 +311,11 @@ export function probeCodexLocalCatalog(opts: {
   const configMeta = configText
     ? parseCodexConfigMeta(configText)
     : { catalogPath: null, activeModel: null }
-  const rawCustom = configMeta.catalogPath
   const activeConfigModel = configMeta.activeModel ?? undefined
-  let sawReadableFile = false
 
-  if (rawCustom && !rawCustom.includes('\0')) {
-    const expanded = expandTildePath(rawCustom, localHomeDir)
+  const candidateFiles: string[] = []
+  if (configMeta.catalogPath && !configMeta.catalogPath.includes('\0')) {
+    const expanded = expandLeadingTilde(configMeta.catalogPath, localHomeDir)
     const resolved = isAbsolute(expanded)
       ? resolve(expanded)
       : resolve(realCodexHome, expanded)
@@ -357,37 +325,21 @@ export function probeCodexLocalCatalog(opts: {
       (isInsideOrEqual(realCodexHome, realParent) ||
         (realHome !== null && isInsideOrEqual(realHome, realParent)))
     ) {
-      const text = readLocalBoundedNoFollow(
-        join(realParent, basename(resolved)),
-        MAX_CODEX_CATALOG_BYTES,
-        { rejectOversize: true },
-      )
-      if (text !== null) {
-        sawReadableFile = true
-        const models = parseModels(text)
-        if (models.length > 0) {
-          return {
-            models,
-            ...(activeConfigModel ? { activeConfigModel } : {}),
-          }
-        }
-      }
+      candidateFiles.push(join(realParent, basename(resolved)))
     }
   }
+  candidateFiles.push(join(realCodexHome, 'models_cache.json'))
 
-  const cacheText = readLocalBoundedNoFollow(
-    join(realCodexHome, 'models_cache.json'),
-    MAX_CODEX_CATALOG_BYTES,
-    { rejectOversize: true },
-  )
-  if (cacheText !== null) {
+  let sawReadableFile = false
+  for (const filePath of candidateFiles) {
+    const text = readLocalBoundedNoFollow(filePath, MAX_CODEX_CATALOG_BYTES, {
+      rejectOversize: true,
+    })
+    if (text === null) continue
     sawReadableFile = true
-    const models = parseModels(cacheText)
+    const models = parseModels(text)
     if (models.length > 0) {
-      return {
-        models,
-        ...(activeConfigModel ? { activeConfigModel } : {}),
-      }
+      return { models, ...(activeConfigModel ? { activeConfigModel } : {}) }
     }
   }
 
