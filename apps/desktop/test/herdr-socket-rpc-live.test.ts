@@ -1,6 +1,16 @@
 import { describe, expect, test } from 'bun:test'
 import { execFile, execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer, type Socket } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
@@ -280,4 +290,71 @@ describe('Real isolated herdr-core persistent socket RPC verification (zero hc s
     },
     30_000,
   )
+
+  test('vela-pi-telemetry.mjs falls back to hc label on nonexistent socket transport failure without spawning hc on session_shutdown', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-pi-fallback-'))
+    const binDir = join(dir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const logPath = join(dir, 'hc-fallback.log')
+    const fakeHc = join(binDir, 'hc')
+    writeFileSync(
+      fakeHc,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logPath}"\n`,
+      'utf8',
+    )
+    chmodSync(fakeHc, 0o755)
+    const saved = {
+      HC_TERMINAL_ID: process.env.HC_TERMINAL_ID,
+      HC_TERMINAL_SOCKET: process.env.HC_TERMINAL_SOCKET,
+      PATH: process.env.PATH,
+    }
+    try {
+      const extPath = ensurePiTelemetryExtensionFile({ dir: join(dir, 'ext') })
+      expect(extPath).not.toBeNull()
+      process.env.PATH = `${binDir}:${saved.PATH ?? '/usr/bin:/bin'}`
+      process.env.HC_TERMINAL_ID = 't-fallback'
+      process.env.HC_TERMINAL_SOCKET = join(dir, 'does-not-exist.sock')
+      const mod = (await import(
+        `${pathToFileURL(extPath!).href}?fb=${Date.now()}`
+      )) as PiTelemetryModule
+      const handlers = new Map<string, PiExtHandler>()
+      mod.default({ on: (ev, fn) => handlers.set(ev, fn) })
+
+      // Transport failure (ENOENT socket) must resolve pending RPC with null -> fall back to `hc label`.
+      handlers.get('ui_prompt_start')!({}, { mode: 'print' })
+      await waitFor(() => existsSync(logPath), 3_000)
+      expect(readFileSync(logPath, 'utf8').trim()).toBe(
+        'label t-fallback vela.phase=blocked',
+      )
+
+      // Shutdown while a live socket RPC is still in-flight must settle with `{ shutdown: true }`
+      // and flush via sock.end() WITHOUT spawning a spurious `hc label` fallback.
+      const silentSockPath = join(dir, 'silent.sock')
+      const openSockets = new Set<Socket>()
+      const silentServer = createServer((s) => {
+        openSockets.add(s)
+        s.once('close', () => openSockets.delete(s))
+        s.on('error', () => {})
+      })
+      await new Promise<void>((r) => silentServer.listen(silentSockPath, r))
+      try {
+        process.env.HC_TERMINAL_SOCKET = silentSockPath
+        handlers.get('agent_end')!({}, { mode: 'print' })
+        handlers.get('session_shutdown')!({}, { mode: 'print' })
+        await new Promise((r) => setTimeout(r, 80))
+        expect(readFileSync(logPath, 'utf8').trim()).toBe(
+          'label t-fallback vela.phase=blocked',
+        )
+      } finally {
+        for (const s of openSockets) s.destroy()
+        await new Promise<void>((r) => silentServer.close(() => r()))
+      }
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v !== undefined) process.env[k] = v
+        else delete process.env[k]
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

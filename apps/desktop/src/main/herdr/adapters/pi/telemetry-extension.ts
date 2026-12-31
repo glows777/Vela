@@ -104,16 +104,20 @@ export default function velaPiTelemetry(pi) {
     return process.platform === 'win32' && !PIPE_RE.test(raw) ? '\\\\\\\\.\\\\pipe\\\\' + raw : raw
   }
 
+  const settlePendingRpcs = (value) => {
+    for (const entry of rpcPending.values()) {
+      clearTimeout(entry.timer)
+      entry.resolve(value)
+    }
+    rpcPending.clear()
+  }
+
   const resetHcSocket = () => {
     const sock = rpcSock
     rpcSock = null
     rpcEndpoint = ''
     rpcBuf = ''
-    for (const entry of rpcPending.values()) {
-      clearTimeout(entry.timer)
-      entry.resolve({ shutdown: true })
-    }
-    rpcPending.clear()
+    settlePendingRpcs(null)
     try {
       sock?.destroy()
     } catch {}
@@ -128,11 +132,7 @@ export default function velaPiTelemetry(pi) {
     rpcSock = null
     rpcEndpoint = ''
     rpcBuf = ''
-    for (const entry of rpcPending.values()) {
-      clearTimeout(entry.timer)
-      entry.resolve({ shutdown: true })
-    }
-    rpcPending.clear()
+    settlePendingRpcs({ shutdown: true })
     try {
       sock?.end()
       sock?.unref?.()
