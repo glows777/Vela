@@ -303,7 +303,31 @@ Details:
 
 `provider_stream_event` is a notification with the raw provider stream chunks (`provider`, `model`, `data`) before the AI SDK normalizes them (like pi). Vela asks the provider for raw chunks only while a handler is subscribed.
 
-Every other session event (`agent_start`, `message_start`, `message_update`, `message_end`, `tool_execution_start`, `tool_execution_end`, `usage`, `agent_end`, `compaction_start`, `compaction_end`, `channel_reply`, ...) is delivered to handlers as a notification: return values are ignored, async handlers are not awaited, and errors are logged. The `tool_call` and `tool_result` names refer to the intercepting events above. The event types and their fields are listed in [SDK](sdk.md#events).
+Every [`VelaEvent`](../packages/vela/src/driver/agent/events.ts) (exported from `@glows777/vela/extension-api` and included in [`ExtensionEvents`](../packages/vela/src/driver/extensions/events.ts)) is delivered to `vela.on(...)` handlers as a read-only notification: return values are ignored, async handlers are not awaited, and errors are logged. The `tool_call` and `tool_result` names refer to the intercepting events above. These are in-process driver events for extensions; external SDK subscribers and `vela --mode json` receive the separate v0.9 `RuntimeEvent` and `StreamDeltaEvent` streams documented in [SDK](sdk.md#events).
+
+| Event | Fields |
+|---|---|
+| `agent_start` | `input` |
+| `turn_start` | `turn` |
+| `message_start` | `message`, `custom?` |
+| `message_update` | `message`, `assistantMessageEvent` |
+| `message_end` | `message`, `stopReason?`, `errorMessage?`, `custom?` |
+| `tool_execution_start` | `toolCallId`, `toolName`, `args` |
+| `tool_execution_update` | `toolCallId`, `toolName`, `args`, `partialResult` |
+| `tool_execution_end` | `toolCallId`, `toolName`, `result`, `isError`, `details?`, `durationMs?` |
+| `auto_retry_start` | `attempt`, `maxAttempts`, `delayMs`, `errorMessage` |
+| `auto_retry_end` | `success`, `attempt`, `finalError?` |
+| `usage` | `modelId`, `usage`, `record?` |
+| `turn_end` | `turn`, `message`, `toolResults` |
+| `agent_end` | `messages`, `reason` (`done`, `aborted`, `error`, or `waiting_human`), `error?`, `errorKind?` |
+| `queue_update` | `steering` |
+| `approval_requested` | `approvalId`, `toolCallId`, `toolName`, `summary`, `input?` |
+| `agent_settled` | *(none beyond `type`)* |
+| `bash_execution_update` | `id?`, `delta` |
+| `compaction_start` | `reason` (`manual`, `threshold`, or `overflow`) |
+| `compaction_end` | `reason`, `result?`, `aborted`, `willRetry`, `errorMessage?` |
+| `audit` | `toolName`, `path` |
+| `notify` | `message`, `level` (`info`, `warning`, or `error`) |
 
 ## Messages
 
