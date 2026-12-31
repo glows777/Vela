@@ -3,6 +3,92 @@
 
 import Foundation
 public extension GeneratedProtocol {
+    struct CanonicalAskCard: Codable, Sendable, Equatable {
+        public var id: String
+        public var toolName: String
+        public var state: CanonicalAskCardState
+        public var rows: [CanonicalAskCardQuestionRow]
+        public var errorText: String?
+
+        public init(
+            id: String,
+            toolName: String,
+            state: CanonicalAskCardState,
+            rows: [CanonicalAskCardQuestionRow],
+            errorText: String? = nil
+        ) {
+            self.id = id
+            self.toolName = toolName
+            self.state = state
+            self.rows = rows
+            self.errorText = errorText
+        }
+    }
+
+    struct CanonicalAskCardOption: Codable, Sendable, Equatable {
+        public var label: String
+        public var displayLabel: String
+        public var recommended: Bool
+        public var description: String?
+
+        public init(
+            label: String,
+            displayLabel: String,
+            recommended: Bool,
+            description: String? = nil
+        ) {
+            self.label = label
+            self.displayLabel = displayLabel
+            self.recommended = recommended
+            self.description = description
+        }
+    }
+
+    struct CanonicalAskCardQuestion: Codable, Sendable, Equatable {
+        public var question: String
+        public var header: String?
+        public var options: [CanonicalAskCardOption]
+        public var multiSelect: Bool
+        public var isSecret: Bool?
+
+        public init(
+            question: String,
+            header: String? = nil,
+            options: [CanonicalAskCardOption],
+            multiSelect: Bool,
+            isSecret: Bool? = nil
+        ) {
+            self.question = question
+            self.header = header
+            self.options = options
+            self.multiSelect = multiSelect
+            self.isSecret = isSecret
+        }
+    }
+
+    struct CanonicalAskCardQuestionRow: Codable, Sendable, Equatable {
+        public var question: CanonicalAskCardQuestion
+        public var selected: [String]
+        public var custom: String
+
+        public init(
+            question: CanonicalAskCardQuestion,
+            selected: [String],
+            custom: String
+        ) {
+            self.question = question
+            self.selected = selected
+            self.custom = custom
+        }
+    }
+
+    enum CanonicalAskCardState: String, Codable, Sendable, Equatable {
+        case waiting
+        case answered
+        case unanswered
+        case dismissed
+    }
+
     struct CanonicalDisplayArtifactCard: Codable, Sendable, Equatable {
         public var artifactId: String
         public var kind: CanonicalDisplayArtifactKind
@@ -414,6 +500,56 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum CanonicalSystemNotice: Codable, Sendable, Equatable {
+        case compacted(summary: String)
+        case commandEcho(command: String, output: String, isEphemeral: Bool)
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case summary
+            case command
+            case output
+            case isEphemeral
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let kind = try container.decode(String.self, forKey: .kind)
+            switch kind {
+            case "compacted":
+                self = .compacted(
+                    summary: try container.decode(String.self, forKey: .summary)
+                )
+            case "command_echo":
+                self = .commandEcho(
+                    command: try container.decode(String.self, forKey: .command),
+                    output: try container.decode(String.self, forKey: .output),
+                    isEphemeral: try container.decode(Bool.self, forKey: .isEphemeral)
+                )
+            default:
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind,
+                    in: container,
+                    debugDescription: "Unknown CanonicalSystemNotice kind '\(kind)'"
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .compacted(let summary):
+                try container.encode("compacted", forKey: .kind)
+                try container.encode(summary, forKey: .summary)
+            case .commandEcho(let command, let output, let isEphemeral):
+                try container.encode("command_echo", forKey: .kind)
+                try container.encode(command, forKey: .command)
+                try container.encode(output, forKey: .output)
+                try container.encode(isEphemeral, forKey: .isEphemeral)
+            }
+        }
+    }
+
     struct CanonicalTurn: Codable, Sendable, Equatable {
         public var id: String
         public var message: ChatMessage
@@ -422,6 +558,8 @@ public extension GeneratedProtocol {
         public var displayText: String?
         public var displaySegments: [CanonicalDisplaySegment]?
         public var plainPreview: String?
+        public var turnChanges: CanonicalTurnChangesSummary?
+        public var systemNotice: CanonicalSystemNotice?
 
         public init(
             id: String,
@@ -430,7 +568,9 @@ public extension GeneratedProtocol {
             segments: [CanonicalTurnSegment],
             displayText: String? = nil,
             displaySegments: [CanonicalDisplaySegment]? = nil,
-            plainPreview: String? = nil
+            plainPreview: String? = nil,
+            turnChanges: CanonicalTurnChangesSummary? = nil,
+            systemNotice: CanonicalSystemNotice? = nil
         ) {
             self.id = id
             self.message = message
@@ -439,6 +579,90 @@ public extension GeneratedProtocol {
             self.displayText = displayText
             self.displaySegments = displaySegments
             self.plainPreview = plainPreview
+            self.turnChanges = turnChanges
+            self.systemNotice = systemNotice
+        }
+    }
+
+    struct CanonicalTurnChangedFile: Codable, Sendable, Equatable {
+        public var path: String
+        public var displayRel: String?
+        public var displayDir: String?
+        public var displayBase: String?
+        public var added: Int
+        public var removed: Int
+        public var hunks: [CanonicalTurnEditHunk]
+
+        public init(
+            path: String,
+            displayRel: String? = nil,
+            displayDir: String? = nil,
+            displayBase: String? = nil,
+            added: Int,
+            removed: Int,
+            hunks: [CanonicalTurnEditHunk]
+        ) {
+            self.path = path
+            self.displayRel = displayRel
+            self.displayDir = displayDir
+            self.displayBase = displayBase
+            self.added = added
+            self.removed = removed
+            self.hunks = hunks
+        }
+    }
+
+    struct CanonicalTurnChangesSummary: Codable, Sendable, Equatable {
+        public var files: [CanonicalTurnChangedFile]
+        public var totalAdded: Int
+        public var totalRemoved: Int
+
+        public init(
+            files: [CanonicalTurnChangedFile],
+            totalAdded: Int,
+            totalRemoved: Int
+        ) {
+            self.files = files
+            self.totalAdded = totalAdded
+            self.totalRemoved = totalRemoved
+        }
+    }
+
+    struct CanonicalTurnDiffLine: Codable, Sendable, Equatable {
+        public var kind: CanonicalTurnDiffLineKind
+        public var text: String
+
+        public init(
+            kind: CanonicalTurnDiffLineKind,
+            text: String
+        ) {
+            self.kind = kind
+            self.text = text
+        }
+    }
+
+    enum CanonicalTurnDiffLineKind: String, Codable, Sendable, Equatable {
+        case context
+        case add
+        case remove
+    }
+
+    struct CanonicalTurnEditHunk: Codable, Sendable, Equatable {
+        public var id: String
+        public var filePath: String?
+        public var startLine: Int?
+        public var previewLines: [CanonicalTurnDiffLine]
+
+        public init(
+            id: String,
+            filePath: String? = nil,
+            startLine: Int? = nil,
+            previewLines: [CanonicalTurnDiffLine]
+        ) {
+            self.id = id
+            self.filePath = filePath
+            self.startLine = startLine
+            self.previewLines = previewLines
         }
     }
 
@@ -512,6 +736,7 @@ public extension GeneratedProtocol {
         public var summaryLabel: String
         public var segmentKey: String?
         public var localizedSummary: HerdrLocalizedSummary?
+        public var askCards: [CanonicalAskCard]?
 
         public init(
             id: String,
@@ -522,7 +747,8 @@ public extension GeneratedProtocol {
             errorCount: Int,
             summaryLabel: String,
             segmentKey: String? = nil,
-            localizedSummary: HerdrLocalizedSummary? = nil
+            localizedSummary: HerdrLocalizedSummary? = nil,
+            askCards: [CanonicalAskCard]? = nil
         ) {
             self.id = id
             self.items = items
@@ -533,6 +759,7 @@ public extension GeneratedProtocol {
             self.summaryLabel = summaryLabel
             self.segmentKey = segmentKey
             self.localizedSummary = localizedSummary
+            self.askCards = askCards
         }
     }
 
@@ -808,6 +1035,8 @@ public extension GeneratedProtocol {
         public var title: String
         public var detail: [String]
         public var command: String?
+        public var formattedCommand: String?
+        public var commandDisplayRows: Int?
         public var notes: [String]
         public var queue: String?
         public var clipped: Bool?
@@ -818,6 +1047,8 @@ public extension GeneratedProtocol {
             title: String,
             detail: [String],
             command: String? = nil,
+            formattedCommand: String? = nil,
+            commandDisplayRows: Int? = nil,
             notes: [String],
             queue: String? = nil,
             clipped: Bool? = nil,
@@ -827,6 +1058,8 @@ public extension GeneratedProtocol {
             self.title = title
             self.detail = detail
             self.command = command
+            self.formattedCommand = formattedCommand
+            self.commandDisplayRows = commandDisplayRows
             self.notes = notes
             self.queue = queue
             self.clipped = clipped
@@ -860,6 +1093,7 @@ public extension GeneratedProtocol {
         public var free: Bool?
         public var detail: String?
         public var freeText: Bool?
+        public var isFreeTextPlaceholder: Bool?
 
         public init(
             label: String,
@@ -872,7 +1106,8 @@ public extension GeneratedProtocol {
             cycles: Bool? = nil,
             free: Bool? = nil,
             detail: String? = nil,
-            freeText: Bool? = nil
+            freeText: Bool? = nil,
+            isFreeTextPlaceholder: Bool? = nil
         ) {
             self.label = label
             self.keys = keys
@@ -885,6 +1120,7 @@ public extension GeneratedProtocol {
             self.free = free
             self.detail = detail
             self.freeText = freeText
+            self.isFreeTextPlaceholder = isFreeTextPlaceholder
         }
     }
 
@@ -897,6 +1133,7 @@ public extension GeneratedProtocol {
         public var observedAtMs: Int64
         public var unreported: Bool?
         public var promptKey: String?
+        public var askIdentityKey: String?
 
         public init(
             address: String,
@@ -906,7 +1143,8 @@ public extension GeneratedProtocol {
             parsed: HerdrParsedApproval,
             observedAtMs: Int64,
             unreported: Bool? = nil,
-            promptKey: String? = nil
+            promptKey: String? = nil,
+            askIdentityKey: String? = nil
         ) {
             self.address = address
             self.foregroundPid = foregroundPid
@@ -916,6 +1154,7 @@ public extension GeneratedProtocol {
             self.observedAtMs = observedAtMs
             self.unreported = unreported
             self.promptKey = promptKey
+            self.askIdentityKey = askIdentityKey
         }
 
         enum CodingKeys: String, CodingKey {
@@ -927,6 +1166,7 @@ public extension GeneratedProtocol {
             case observedAtMs
             case unreported
             case promptKey
+            case askIdentityKey
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -939,6 +1179,7 @@ public extension GeneratedProtocol {
             try container.encode(observedAtMs, forKey: .observedAtMs)
             try container.encodeIfPresent(unreported, forKey: .unreported)
             try container.encodeIfPresent(promptKey, forKey: .promptKey)
+            try container.encodeIfPresent(askIdentityKey, forKey: .askIdentityKey)
         }
     }
 
@@ -2172,17 +2413,20 @@ public extension GeneratedProtocol {
 
     struct HerdrReadResult: Codable, Sendable, Equatable {
         public var text: String
+        public var plainText: String?
         public var complete: Bool
         public var how: String
         public var why: String?
 
         public init(
             text: String,
+            plainText: String? = nil,
             complete: Bool,
             how: String,
             why: String? = nil
         ) {
             self.text = text
+            self.plainText = plainText
             self.complete = complete
             self.how = how
             self.why = why
@@ -2190,6 +2434,7 @@ public extension GeneratedProtocol {
 
         enum CodingKeys: String, CodingKey {
             case text
+            case plainText
             case complete
             case how
             case why
@@ -2198,6 +2443,7 @@ public extension GeneratedProtocol {
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(text, forKey: .text)
+            try container.encodeIfPresent(plainText, forKey: .plainText)
             try container.encode(complete, forKey: .complete)
             try container.encode(how, forKey: .how)
             try container.encode(why, forKey: .why)
@@ -3665,6 +3911,52 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrSubagentItem: Codable, Sendable, Equatable {
+        public var id: String
+        public var toolUseId: String?
+        public var title: String
+        public var agentKind: String
+        public var status: HerdrSubagentStatus
+        public var background: Bool?
+        public var prompt: String
+        public var output: String
+        public var startedAtMs: Int64?
+        public var durationMs: Double?
+        public var childTerminalAddress: String?
+
+        public init(
+            id: String,
+            toolUseId: String? = nil,
+            title: String,
+            agentKind: String,
+            status: HerdrSubagentStatus,
+            background: Bool? = nil,
+            prompt: String,
+            output: String,
+            startedAtMs: Int64? = nil,
+            durationMs: Double? = nil,
+            childTerminalAddress: String? = nil
+        ) {
+            self.id = id
+            self.toolUseId = toolUseId
+            self.title = title
+            self.agentKind = agentKind
+            self.status = status
+            self.background = background
+            self.prompt = prompt
+            self.output = output
+            self.startedAtMs = startedAtMs
+            self.durationMs = durationMs
+            self.childTerminalAddress = childTerminalAddress
+        }
+    }
+
+    enum HerdrSubagentStatus: String, Codable, Sendable, Equatable {
+        case running
+        case done
+        case error
+    }
+
     struct HerdrSubagentTranscriptInput: Codable, Sendable, Equatable {
         public var terminal: String
         public var toolUseId: String
@@ -3692,6 +3984,8 @@ public extension GeneratedProtocol {
         public var canonicalTurns: [CanonicalTurn]?
         public var totalLines: Int
         public var hasEarlier: Bool
+        public var toolCallCount: Int?
+        public var copyText: String?
         public var error: String?
 
         public init(
@@ -3705,6 +3999,8 @@ public extension GeneratedProtocol {
             canonicalTurns: [CanonicalTurn]? = nil,
             totalLines: Int,
             hasEarlier: Bool,
+            toolCallCount: Int? = nil,
+            copyText: String? = nil,
             error: String? = nil
         ) {
             self.status = status
@@ -3717,6 +4013,8 @@ public extension GeneratedProtocol {
             self.canonicalTurns = canonicalTurns
             self.totalLines = totalLines
             self.hasEarlier = hasEarlier
+            self.toolCallCount = toolCallCount
+            self.copyText = copyText
             self.error = error
         }
     }
@@ -4234,6 +4532,8 @@ public extension GeneratedProtocol {
         public var hasEarlier: Bool
         public var totalLines: Int
         public var backgroundRefresh: Bool?
+        public var chatBusyUntilMs: Int64?
+        public var subagents: [HerdrSubagentItem]?
         public var error: String?
 
         public init(
@@ -4250,6 +4550,8 @@ public extension GeneratedProtocol {
             hasEarlier: Bool = false,
             totalLines: Int = 0,
             backgroundRefresh: Bool? = nil,
+            chatBusyUntilMs: Int64? = nil,
+            subagents: [HerdrSubagentItem]? = nil,
             error: String? = nil
         ) {
             self.terminal = terminal
@@ -4265,6 +4567,8 @@ public extension GeneratedProtocol {
             self.hasEarlier = hasEarlier
             self.totalLines = totalLines
             self.backgroundRefresh = backgroundRefresh
+            self.chatBusyUntilMs = chatBusyUntilMs
+            self.subagents = subagents
             self.error = error
         }
     }

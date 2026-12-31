@@ -4,7 +4,15 @@
  */
 
 import type { Message, MessageToolCall } from './bridge.ts'
-import { computeLineDiff, splitDiffLines } from './line-diff.ts'
+import type {
+  CanonicalTurnChangesSummary,
+  CanonicalTurnDiffLine,
+} from './herdr-canonical.ts'
+import {
+  collapseLineDiff,
+  computeLineDiff,
+  splitDiffLines,
+} from './line-diff.ts'
 
 export type EditHunk = {
   key: string
@@ -38,7 +46,12 @@ const EDIT_TOOL_NAMES = new Set([
   'apply_patch',
 ])
 
-const WRITE_TOOL_NAMES = new Set(['write', 'write_file', 'write_to_file'])
+const WRITE_TOOL_NAMES = new Set([
+  'write',
+  'write_file',
+  'write_to_file',
+  'create_file',
+])
 
 const FILE_PATH_KEYS = [
   'file_path',
@@ -351,5 +364,62 @@ export function relativeDisplayPath(
     rel,
     dir: rel.slice(0, slash),
     base: rel.slice(slash + 1),
+  }
+}
+
+const MAX_CANONICAL_HUNK_PREVIEW_LINES = 80
+const MAX_CANONICAL_HUNK_LINE_CHARS = 4_096
+
+function buildHunkPreviewLines(
+  oldStr: string | undefined,
+  newStr: string | undefined,
+): CanonicalTurnDiffLine[] {
+  const diff = computeLineDiff(oldStr, newStr, { maxRows: 400 })
+  const collapsed = collapseLineDiff(diff.rows, 2)
+  const out: CanonicalTurnDiffLine[] = []
+  for (const entry of collapsed) {
+    if (entry.kind !== 'line') continue
+    if (out.length >= MAX_CANONICAL_HUNK_PREVIEW_LINES) break
+    const text =
+      entry.text.length > MAX_CANONICAL_HUNK_LINE_CHARS
+        ? `${entry.text.slice(0, MAX_CANONICAL_HUNK_LINE_CHARS)}…`
+        : entry.text
+    out.push({ kind: entry.op, text })
+  }
+  return out
+}
+
+/**
+ * Projects bounded, cross-client `CanonicalTurnChangesSummary` with relative
+ * display paths and compact inline hunk preview lines for wire transport.
+ */
+export function projectCanonicalTurnChanges(
+  tools: readonly MessageToolCall[] | undefined,
+  workspaceCwd?: string,
+): CanonicalTurnChangesSummary | undefined {
+  const summary = collectTurnChanges(tools)
+  if (summary.files.length === 0) return undefined
+  return {
+    files: summary.files.map((file) => {
+      const display = relativeDisplayPath(file.path, workspaceCwd)
+      return {
+        path: file.path,
+        displayRel: display.rel,
+        ...(display.dir ? { displayDir: display.dir } : {}),
+        displayBase: display.base,
+        added: file.added,
+        removed: file.removed,
+        hunks: file.hunks.map((hunk) => ({
+          id: hunk.key,
+          ...(hunk.filePath ? { filePath: hunk.filePath } : {}),
+          ...(hunk.startLine !== undefined
+            ? { startLine: hunk.startLine }
+            : {}),
+          previewLines: buildHunkPreviewLines(hunk.oldStr, hunk.newStr),
+        })),
+      }
+    }),
+    totalAdded: summary.totalAdded,
+    totalRemoved: summary.totalRemoved,
   }
 }

@@ -61,7 +61,7 @@ public struct VelaMarkdownView: View {
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let segments = isHostProjectedProse
-            ? SafeMarkdownGuard.prepareHostProse(markdown, hasMath: hostHasMath, baseId: baseId)
+            ? SafeMarkdownGuard.prepareHostProse(markdown, hasMath: hostHasMath ?? false, baseId: baseId)
             : SafeMarkdownGuard.prepare(markdown, baseId: baseId)
 
         if segments.count == 1, case .rich(let chunk, let enableMath) = segments[0] {

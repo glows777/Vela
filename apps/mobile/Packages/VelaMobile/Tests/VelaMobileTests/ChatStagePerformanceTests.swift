@@ -2,75 +2,58 @@ import Foundation
 import Testing
 @testable import VelaProtocol
 
-@Suite("ChatStage Performance: TurnChanges Cache, Bottom Anchor Policy & Optimistic Deduplication")
+@Suite("ChatStage Performance: Host TurnChanges Wire Payload, Bottom Anchor Policy & Optimistic Deduplication")
 struct ChatStagePerformanceTests {
-    @Test("HerdrTurnChangesExtractor.collectCached avoids recomputing unchanged turns and invalidates on tool mutations")
-    func turnChangesExtractorCache() {
-        HerdrTurnChangesExtractor.clearCache()
-        #expect(HerdrTurnChangesExtractor.cacheComputeCountForTesting == 0)
-
-        let editTool = MessageToolCall(
-            id: "edit-1",
-            name: "edit_file",
-            input: .object([
-                "file_path": .string("/repo/src/main.swift"),
-                "old_string": .string("let x = 1"),
-                "new_string": .string("let x = 2\nlet y = 3"),
-            ]),
-            status: .done
-        )
-        let turn = CanonicalTurn(
-            id: "turn-cache-1",
-            message: ChatMessage(
-                id: "turn-cache-1",
-                sessionId: "t-1",
-                role: .assistant,
-                text: "Applied edit.",
-                createdAt: "",
-                tools: [editTool]
-            ),
-            mergedMessageIds: ["turn-cache-1"],
-            segments: []
-        )
-
-        let first = HerdrTurnChangesExtractor.collectCached(from: turn)
-        #expect(first.files.count == 1)
-        #expect(first.totalAdded == 2)
-        #expect(first.totalRemoved == 1)
-        #expect(HerdrTurnChangesExtractor.cacheComputeCountForTesting == 1)
-
-        // Repeated SwiftUI body passes on the same turn must hit the cache (zero recompute).
-        let second = HerdrTurnChangesExtractor.collectCached(from: turn)
-        #expect(second == first)
-        #expect(HerdrTurnChangesExtractor.cacheComputeCountForTesting == 1)
-
-        // Mutating tool input invalidates immediately without stale summary.
-        let updatedTool = MessageToolCall(
-            id: "edit-1",
-            name: "edit_file",
-            input: .object([
-                "file_path": .string("/repo/src/main.swift"),
-                "old_string": .string("let x = 1"),
-                "new_string": .string("let x = 2\nlet y = 3\nlet z = 4"),
-            ]),
-            status: .done
-        )
-        let updatedTurn = CanonicalTurn(
-            id: "turn-cache-1",
-            message: ChatMessage(
-                id: "turn-cache-1",
-                sessionId: "t-1",
-                role: .assistant,
-                text: "Applied edit.",
-                createdAt: "",
-                tools: [updatedTool]
-            ),
-            mergedMessageIds: ["turn-cache-1"],
-            segments: []
-        )
-        let third = HerdrTurnChangesExtractor.collectCached(from: updatedTurn)
-        #expect(third.totalAdded == 3)
-        #expect(HerdrTurnChangesExtractor.cacheComputeCountForTesting == 2)
+    @Test("CanonicalTurn.turnChanges decodes precomputed host diff summary without client recomputation")
+    func hostProjectedTurnChangesDecoding() throws {
+        let json = #"""
+        {
+          "id": "turn-cache-1",
+          "message": {
+            "id": "turn-cache-1",
+            "sessionId": "t-1",
+            "role": "assistant",
+            "text": "Applied edit.",
+            "createdAt": ""
+          },
+          "mergedMessageIds": ["turn-cache-1"],
+          "segments": [],
+          "turnChanges": {
+            "files": [
+              {
+                "path": "/repo/src/main.swift",
+                "displayRel": "src/main.swift",
+                "displayDir": "src",
+                "displayBase": "main.swift",
+                "added": 2,
+                "removed": 1,
+                "hunks": [
+                  {
+                    "id": "edit-1:single",
+                    "filePath": "/repo/src/main.swift",
+                    "previewLines": [
+                      { "kind": "remove", "text": "let x = 1" },
+                      { "kind": "add", "text": "let x = 2" },
+                      { "kind": "add", "text": "let y = 3" }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "totalAdded": 2,
+            "totalRemoved": 1
+          }
+        }
+        """#
+        let turn = try JSONDecoder().decode(CanonicalTurn.self, from: Data(json.utf8))
+        let summary = try #require(turn.turnChanges)
+        #expect(!summary.isEmpty)
+        #expect(summary.files.count == 1)
+        #expect(summary.files[0].displayBase == "main.swift")
+        #expect(summary.files[0].displayDir == "src")
+        #expect(summary.totalAdded == 2)
+        #expect(summary.totalRemoved == 1)
+        #expect(summary.files[0].hunks[0].previewLines.count == 3)
     }
 
     @Test("ScrollBottomAnchorPolicy preserves bottom anchor on late content growth or viewport shrink without hijacking manual scrollback")

@@ -6,16 +6,25 @@
 
 import type { Message, MessageToolCall, ReplyBlock } from '../bridge.ts'
 import {
+  collectTurnTools,
   type ProjectMessageDisplayOptions,
   projectMessageDisplayTurn,
 } from '../display-projection/index.ts'
 import type { HerdrTranscriptState } from '../herdr.ts'
+import { transcriptChatBusyUntilMs } from '../herdr-approval-scroll.ts'
+import { parseAskCardData } from '../herdr-ask-card.ts'
 import type {
+  CanonicalAskCard,
   CanonicalStepItem,
+  CanonicalSystemNotice,
   CanonicalTurn,
   CanonicalTurnSegment,
   CanonicalTurnStepGroup,
 } from '../herdr-canonical.ts'
+import { parseCompactedMessage } from '../herdr-compaction.ts'
+import { parseSlashEchoMessage } from '../herdr-slash-echo.ts'
+import { extractTranscriptSubagents } from '../herdr-subagent-projection.ts'
+import { projectCanonicalTurnChanges } from '../turn-changes.ts'
 
 export type CanonicalDisplayMessage = Message & {
   mergedMessageIds?: string[]
@@ -378,6 +387,7 @@ function buildStepGroup(
   let commandCount = 0
   let runningCount = 0
   let errorCount = 0
+  const askCards: CanonicalAskCard[] = []
   for (const item of items) {
     if (item.kind === 'thought' || item.kind === 'commentary') {
       thoughtCount++
@@ -387,6 +397,14 @@ function buildStepGroup(
         runningCount++
       } else if (item.tool.status === 'error' || item.tool.isError) {
         errorCount++
+      }
+      const parsedAsk = parseAskCardData(item.tool)
+      if (parsedAsk) {
+        askCards.push({
+          id: item.tool.id,
+          toolName: item.tool.name,
+          ...parsedAsk,
+        })
       }
     }
   }
@@ -405,6 +423,7 @@ function buildStepGroup(
     runningCount,
     errorCount,
     summaryLabel: parts.length ? parts.join(' · ') : 'Steps',
+    ...(askCards.length > 0 ? { askCards } : {}),
   }
 }
 
@@ -495,6 +514,24 @@ function projectCanonicalTurnSegments(msg: Message): CanonicalTurnSegment[] {
   return out
 }
 
+function projectSystemNotice(msg: Message): CanonicalSystemNotice | undefined {
+  if (msg.role !== 'system') return undefined
+  const compacted = parseCompactedMessage(msg)
+  if (compacted) {
+    return { kind: 'compacted', summary: compacted.summary }
+  }
+  const echo = parseSlashEchoMessage(msg)
+  if (echo) {
+    return {
+      kind: 'command_echo',
+      command: echo.command,
+      output: echo.output,
+      isEphemeral: echo.ephemeral !== false,
+    }
+  }
+  return undefined
+}
+
 export function projectCanonicalTurns(
   messages: readonly Message[],
   options?: ProjectMessageDisplayOptions,
@@ -503,6 +540,14 @@ export function projectCanonicalTurns(
     const segments =
       msg.role === 'assistant' ? projectCanonicalTurnSegments(msg) : []
     const display = projectMessageDisplayTurn(msg, segments, options)
+    const turnChanges =
+      msg.role === 'assistant'
+        ? projectCanonicalTurnChanges(
+            collectTurnTools(msg, segments),
+            options?.workspaceCwd,
+          )
+        : undefined
+    const systemNotice = projectSystemNotice(msg)
     return {
       id: msg.id,
       message: msg,
@@ -515,6 +560,8 @@ export function projectCanonicalTurns(
         ? { displaySegments: display.displaySegments }
         : {}),
       plainPreview: display.plainPreview,
+      ...(turnChanges ? { turnChanges } : {}),
+      ...(systemNotice ? { systemNotice } : {}),
     }
   })
 }
@@ -523,8 +570,15 @@ export function withCanonicalTurns(
   state: HerdrTranscriptState<Message>,
   options?: ProjectMessageDisplayOptions,
 ): HerdrTranscriptState<Message> {
+  const canonicalTurns = projectCanonicalTurns(state.messages, options)
+  const chatBusyUntilMs = transcriptChatBusyUntilMs(state.messages)
+  const subagents = extractTranscriptSubagents(
+    canonicalTurns.map((turn) => turn.message),
+  )
   return {
     ...state,
-    canonicalTurns: projectCanonicalTurns(state.messages, options),
+    canonicalTurns,
+    ...(chatBusyUntilMs !== undefined ? { chatBusyUntilMs } : {}),
+    ...(subagents.length > 0 ? { subagents } : {}),
   }
 }

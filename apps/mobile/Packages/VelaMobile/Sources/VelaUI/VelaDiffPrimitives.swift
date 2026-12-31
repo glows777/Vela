@@ -42,9 +42,9 @@ public struct VelaDiffLineEntry: Identifiable, Sendable, Equatable {
         return VelaDiffLineEntry(id: row.id, tone: tone, text: row.text, oldLine: row.oldLine, newLine: row.newLine)
     }
 
-    public static func from(_ line: TurnDiffPreviewLine) -> VelaDiffLineEntry {
+    public static func from(_ line: TurnDiffPreviewLine, index: Int) -> VelaDiffLineEntry {
         let tone: VelaDiffLineTone = line.kind == .add ? .add : (line.kind == .remove ? .remove : .context)
-        return VelaDiffLineEntry(id: "\(line.id)", tone: tone, text: line.text)
+        return VelaDiffLineEntry(id: "\(index)", tone: tone, text: line.text)
     }
 
     public static func from(_ row: HerdrLineDiffRow, index: Int) -> VelaDiffLineEntry {

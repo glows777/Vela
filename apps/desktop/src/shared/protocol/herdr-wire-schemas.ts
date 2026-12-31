@@ -31,7 +31,10 @@ import {
   HerdrOngoingStateSchema,
   HerdrSnoozeStateSchema,
 } from './herdr-snooze-ongoing-schemas.ts'
-import { HerdrActiveSubagentsStateSchema } from './herdr-subagent-schemas.ts'
+import {
+  HerdrActiveSubagentsStateSchema,
+  HerdrSubagentItemSchema,
+} from './herdr-subagent-schemas.ts'
 
 export {
   HerdrDisconnectedInfoSchema,
@@ -329,6 +332,7 @@ export const HerdrPutResultSchema = z
 export const HerdrReadResultSchema = z
   .object({
     text: z.string(),
+    plainText: z.string().optional(),
     complete: z.boolean(),
     how: z.string(),
     why: z.string().nullable(),
@@ -488,6 +492,8 @@ export const HerdrTranscriptStateSchema = z
     hasEarlier: z.boolean(),
     totalLines: z.number().int(),
     backgroundRefresh: z.boolean().optional(),
+    chatBusyUntilMs: z.number().int().optional(),
+    subagents: z.array(HerdrSubagentItemSchema).optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrTranscriptState' })
@@ -505,6 +511,8 @@ const HerdrApprovalContextSchema = z
     title: z.string(),
     detail: z.array(z.string()),
     command: z.string().optional(),
+    formattedCommand: z.string().optional(),
+    commandDisplayRows: z.number().int().optional(),
     notes: z.array(z.string()),
     queue: z.string().optional(),
     clipped: z.boolean().optional(),
@@ -533,6 +541,7 @@ const HerdrApprovalOptionSchema = z
     free: z.boolean().optional(),
     detail: z.string().optional(),
     freeText: z.boolean().optional(),
+    isFreeTextPlaceholder: z.boolean().optional(),
   })
   .meta({ id: 'HerdrApprovalOption' })
 
@@ -567,6 +576,7 @@ export const HerdrApprovalSnapshotSchema = z
     observedAtMs: z.number().int(),
     unreported: z.boolean().optional(),
     promptKey: z.string().optional(),
+    askIdentityKey: z.string().optional(),
   })
   .meta({ id: 'HerdrApprovalSnapshot' })
 

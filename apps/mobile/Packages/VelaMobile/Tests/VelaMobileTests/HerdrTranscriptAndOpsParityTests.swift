@@ -24,6 +24,9 @@ struct HerdrTranscriptAndOpsParityTests {
             "IntelligentUIMdxExpr.swift",
             "IntelligentUIMdxStreamMask.swift",
             "ArtifactSessionExtractor.swift",
+            "SafeMarkdownImageSanitizer.swift",
+            "HerdrParityTranscriptModels.swift",
+            "HerdrTurnChangesModels.swift",
         ]
         for name in forbiddenFiles {
             let path = protocolDir.appendingPathComponent(name).path
@@ -118,80 +121,42 @@ struct HerdrTranscriptAndOpsParityTests {
         #expect(readScreen["styled"] as? Bool == false)
     }
 
-    // MARK: - AlignPrompt Helpers
+    // MARK: - Host-Projected Approval Helpers, Subagents & Turn Changes
 
-    @Test("HerdrApprovalHelpers merges scrolled numbered windows, folds long commands, and encodes promptKey")
+    @Test("HerdrApprovalHelpers reads host-projected formattedCommand/commandDisplayRows and falls back gracefully on legacy frames")
     func alignPromptHelpers() {
-        let prev = HerdrParsedApproval(
-            kind: .question,
-            mode: .numbered,
-            title: "Select model",
-            screen: "",
-            options: [
-                HerdrApprovalOption(label: "Sonnet", keys: ["1"], number: "1", selected: true),
-                HerdrApprovalOption(label: "Opus", keys: ["2"], number: "2", selected: false),
-            ],
-            moreBelow: 2
-        )
-        let next = HerdrParsedApproval(
-            kind: .question,
-            mode: .numbered,
-            title: "Select model",
-            screen: "",
-            options: [
-                HerdrApprovalOption(label: "Opus", keys: ["2"], number: "2", selected: false),
-                HerdrApprovalOption(label: "Haiku", keys: ["3"], number: "3", selected: true),
-                HerdrApprovalOption(label: "Codex", keys: ["4"], number: "4", selected: false),
-            ],
-            moreAbove: 1
-        )
-
-        let merged = HerdrApprovalHelpers.mergeScrolledApproval(previous: prev, current: next)
-        #expect(merged?.options?.count == 4)
-        #expect(merged?.options?.map(\.label) == ["Sonnet", "Opus", "Haiku", "Codex"])
-        #expect(merged?.moreAbove == nil)
-        #expect(merged?.moreBelow == nil)
-        #expect(merged?.cursor == 2)
-
         let longCmd = (0..<20).map { "echo step-\($0)" }.joined(separator: "\n")
-        let ctx = HerdrApprovalContext(title: "Bash", detail: ["Run deploy"], command: longCmd, notes: [], clipped: true)
-        let formatted = HerdrApprovalHelpers.formattedCommandText(for: ctx)
-        #expect(formatted?.hasPrefix("⋯\n") == true)
-        #expect(HerdrApprovalHelpers.countCommandDisplayRows(formatted ?? "") > HerdrApprovalHelpers.commandFoldLineThreshold)
+        let hostCtx = HerdrApprovalContext(
+            title: "Bash",
+            detail: ["Run deploy"],
+            command: longCmd,
+            formattedCommand: "⋯\n" + longCmd,
+            commandDisplayRows: 21,
+            notes: [],
+            clipped: true
+        )
+        let projected = HerdrApprovalHelpers.formattedCommand(for: hostCtx)
+        #expect(projected?.text.hasPrefix("⋯\n") == true)
+        #expect(projected?.rows == 21)
 
-        let key = HerdrApprovalHelpers.encodeApprovalPromptKey(merged!)
-        #expect(key.contains("Select model"))
-        #expect(key.contains("Codex"))
+        // Legacy frame without precomputed formattedCommand/commandDisplayRows degrades cleanly.
+        let legacyCtx = HerdrApprovalContext(title: "Bash", detail: ["Run deploy"], command: longCmd, notes: [], clipped: true)
+        let fallback = HerdrApprovalHelpers.formattedCommand(for: legacyCtx)
+        #expect(fallback?.text.hasPrefix("⋯\n") == true)
+        #expect((fallback?.rows ?? 0) > HerdrApprovalHelpers.commandFoldLineThreshold)
     }
 
-    // MARK: - Subagents & Turn Changes Extraction
-
-    @Test("HerdrSubagentExtractor discovers tool & child-terminal subagents and strips ANSI escapes")
-    func subagentExtractionAndAnsiStrip() {
-        let toolCall = MessageToolCall(
-            id: "sub-1",
-            name: "mcp__tools:invoke_subagent",
-            input: .object([
-                "description": .string("Audit Bridge RPCs"),
-                "subagent_type": .string("reviewer"),
-                "prompt": .string("Inspect all 92 Bridge RPCs"),
-            ]),
-            output: "All 92 verified.",
-            durationMs: 4_200,
-            status: .done
-        )
-        let turn = CanonicalTurn(
-            id: "a-1",
-            message: ChatMessage(
-                id: "a-1",
-                sessionId: "t-parent",
-                role: .assistant,
-                text: "Delegated.",
-                createdAt: "2026-12-26T10:00:00.000Z",
-                tools: [toolCall]
-            ),
-            mergedMessageIds: ["a-1"],
-            segments: []
+    @Test("HerdrSubagentProjection overlays child terminals onto host-projected subagents and HerdrReadResult exposes plainText")
+    func subagentOverlayAndPlainText() throws {
+        let hostSubagent = HerdrSubagentItem(
+            id: "tool:sub-1",
+            toolUseId: "sub-1",
+            title: "Audit Bridge RPCs",
+            agentKind: "reviewer",
+            status: .done,
+            prompt: "Inspect all Bridge RPCs",
+            output: "All verified.",
+            durationMs: 4_200
         )
         let childTerm = HerdrTerminal(
             address: "t-child",
@@ -203,86 +168,60 @@ struct HerdrTranscriptAndOpsParityTests {
         )
         let snapshot = HerdrSnapshot(connection: .connected, terminals: [childTerm])
 
-        let extracted = HerdrSubagentExtractor.extract(
-            from: [turn],
+        let resolved = HerdrSubagentProjection.resolveLiveSubagents(
+            transcriptSubagents: [hostSubagent],
             isWorking: true,
             snapshot: snapshot,
             parentAddress: "t-parent"
         )
-        #expect(extracted.count == 2)
-        #expect(extracted[0].title == "Audit Bridge RPCs")
-        #expect(extracted[0].agentKind == "reviewer")
-        #expect(extracted[0].status == .done)
-        #expect(extracted[1].childTerminalAddress == "t-child")
-        #expect(extracted[1].status == .running)
+        #expect(resolved.count == 2)
+        #expect(resolved[0].title == "Audit Bridge RPCs")
+        #expect(resolved[0].agentKind == "reviewer")
+        #expect(resolved[0].status == .done)
+        #expect(resolved[1].childTerminalAddress == "t-child")
+        #expect(resolved[1].status == .running)
 
-        let rawAnsi = "\u{001B}[32mPASS\u{001B}[0m \u{001B}]0;title\u{0007}ok"
-        #expect(HerdrSubagentExtractor.stripAnsi(rawAnsi) == "PASS ok")
+        let readRes = try JSONDecoder().decode(
+            HerdrReadResult.self,
+            from: Data(#"{"text":"\u001b[32mPASS\u001b[0m ok","plainText":"PASS ok","complete":true,"how":"screen","why":null}"#.utf8)
+        )
+        #expect(readRes.plainText == "PASS ok")
     }
 
-    @Test("HerdrTurnChangesExtractor aggregates edit, write, and apply_patch hunks accurately")
-    func turnChangesAggregation() {
-        let editTool = MessageToolCall(
-            id: "e-1",
-            name: "edit_file",
-            input: .object([
-                "path": .string("/repo/src/app.swift"),
-                "old_string": .string("let a = 1\nlet b = 2"),
-                "new_string": .string("let a = 1\nlet b = 20\nlet c = 30"),
-            ]),
-            status: .done
+    @Test("CanonicalTurn decodes host-projected turnChanges summary with relative display paths and diff preview lines")
+    func turnChangesWireParity() throws {
+        let summary = CanonicalTurnChangesSummary(
+            files: [
+                CanonicalTurnChangedFile(
+                    path: "/repo/src/app.swift",
+                    displayRel: "src/app.swift",
+                    displayDir: "src",
+                    displayBase: "app.swift",
+                    added: 2,
+                    removed: 1,
+                    hunks: [
+                        CanonicalTurnEditHunk(
+                            id: "e-1:single",
+                            filePath: "/repo/src/app.swift",
+                            previewLines: [
+                                CanonicalTurnDiffLine(kind: .context, text: "let a = 1"),
+                                CanonicalTurnDiffLine(kind: .remove, text: "let b = 2"),
+                                CanonicalTurnDiffLine(kind: .add, text: "let b = 20"),
+                                CanonicalTurnDiffLine(kind: .add, text: "let c = 30"),
+                            ]
+                        )
+                    ]
+                )
+            ],
+            totalAdded: 2,
+            totalRemoved: 1
         )
-        let patchTool = MessageToolCall(
-            id: "p-1",
-            name: "apply_patch",
-            input: .string("""
-            *** Begin Patch
-            *** Update File: /repo/src/util.swift
-            @@
-             let x = 1
-            -let y = 2
-            +let y = 3
-            +let z = 4
-            *** End Patch
-            """),
-            status: .done
-        )
-        let writeTool = MessageToolCall(
-            id: "w-1",
-            name: "write_file",
-            input: .object([
-                "file_path": .string("/repo/README.md"),
-                "content": .string("# Title\nBody"),
-            ]),
-            status: .done
-        )
-        let turn = CanonicalTurn(
-            id: "a-changes",
-            message: ChatMessage(
-                id: "a-changes",
-                sessionId: "t-1",
-                role: .assistant,
-                text: "Updated files.",
-                createdAt: "",
-                tools: [editTool, patchTool, writeTool]
-            ),
-            mergedMessageIds: ["a-changes"],
-            segments: []
-        )
-
-        let summary = HerdrTurnChangesExtractor.collect(from: turn)
-        #expect(summary.files.count == 3)
-        #expect(summary.totalAdded == 6) // 2 + 2 + 2
-        #expect(summary.totalRemoved == 2) // 1 + 1 + 0
-
-        let rel = HerdrTurnChangesExtractor.relativeDisplayPath("/repo/src/app.swift", workspaceRoot: "/repo")
-        #expect(rel.rel == "src/app.swift")
-        #expect(rel.dir == "src")
-        #expect(rel.base == "app.swift")
-
-        let diffLines = HerdrTurnChangesExtractor.previewLines(for: summary.files[0].hunks[0])
-        #expect(diffLines.contains(where: { $0.kind == .remove && $0.text == "let b = 2" }))
-        #expect(diffLines.contains(where: { $0.kind == .add && $0.text == "let c = 30" }))
+        let encoded = try JSONEncoder().encode(summary)
+        let decoded = try JSONDecoder().decode(CanonicalTurnChangesSummary.self, from: encoded)
+        #expect(decoded == summary)
+        #expect(decoded.files[0].displayRel == "src/app.swift")
+        #expect(decoded.files[0].hunks[0].previewLines.contains(where: { $0.kind == .remove && $0.text == "let b = 2" }))
+        #expect(decoded.files[0].hunks[0].previewLines.contains(where: { $0.kind == .add && $0.text == "let c = 30" }))
     }
 
     // MARK: - ByWord Smooth Streaming Reveal & Cross-Machine Search Spans
@@ -490,18 +429,20 @@ struct HerdrTranscriptAndOpsParityTests {
         #expect(!agyHint.contains("Git repository"))
     }
 
-    @Test("Slice 1 (G1, G2, G10): ChatBusy arbitration, empty approval guard, Write-in placeholder detection, and [150,350,700,1500]ms follow-up identity")
+    @Test("Slice 1 (G1, G2, G10): Host-projected ChatBusy deadline, empty approval guard, Write-in placeholder, and [150,350,700,1500]ms follow-up askIdentityKey")
     @MainActor
     func slice1ApprovalArbitrationWriteInAndFollowUp() {
-        // G2: Write-in... / Write-in… / Write-in reply* recognized as free-text placeholders
+        // G2: Host-projected isFreeTextPlaceholder + legacy Write-in fallback
         for label in ["Write-in...", "Write-in…", "Write-in reply", "Write-in reply..."] {
-            #expect(HerdrApprovalHelpers.isAgyWriteInLabel(label))
-            #expect(HerdrApprovalHelpers.isFreeTextPlaceholderLabel(label))
+            let projected = HerdrApprovalOption(label: label, keys: ["2"], number: "2", freeText: true, isFreeTextPlaceholder: true)
+            let legacy = HerdrApprovalOption(label: label, keys: ["2"], number: "2", freeText: true)
+            #expect(HerdrApprovalHelpers.isFreeTextPlaceholder(projected))
+            #expect(HerdrApprovalHelpers.isFreeTextPlaceholder(legacy))
         }
-        #expect(HerdrApprovalHelpers.isFreeTextPlaceholderLabel("Type something."))
-        #expect(!HerdrApprovalHelpers.isFreeTextPlaceholderLabel("Custom answer"))
+        #expect(HerdrApprovalHelpers.isFreeTextPlaceholder(HerdrApprovalOption(label: "Type something.", keys: ["2"], freeText: true)))
+        #expect(!HerdrApprovalHelpers.isFreeTextPlaceholder(HerdrApprovalOption(label: "Custom answer", keys: ["2"], freeText: true, isFreeTextPlaceholder: false)))
 
-        // G10: Multi-question follow-up poll delays and same-ask identity
+        // G10: Multi-question follow-up poll delays and Host-projected askIdentityKey comparison
         #expect(HerdrApprovalHelpers.followUpPollDelaysMs == [150, 350, 700, 1500])
         let q1Shut = HerdrParsedApproval(
             kind: .question,
@@ -510,7 +451,7 @@ struct HerdrTranscriptAndOpsParityTests {
             screen: "",
             options: [
                 HerdrApprovalOption(label: "Red", keys: ["1"], number: "1"),
-                HerdrApprovalOption(label: "Write-in...", keys: ["2"], number: "2", freeText: true),
+                HerdrApprovalOption(label: "Write-in...", keys: ["2"], number: "2", freeText: true, isFreeTextPlaceholder: true),
             ]
         )
         let q1Open = HerdrParsedApproval(
@@ -520,7 +461,7 @@ struct HerdrTranscriptAndOpsParityTests {
             screen: "",
             options: [
                 HerdrApprovalOption(label: "Red", keys: ["1"], number: "1"),
-                HerdrApprovalOption(label: "Write-in reply...", keys: ["2"], number: "2", freeText: true),
+                HerdrApprovalOption(label: "Write-in reply...", keys: ["2"], number: "2", freeText: true, isFreeTextPlaceholder: true),
             ]
         )
         let q2 = HerdrParsedApproval(
@@ -533,8 +474,11 @@ struct HerdrTranscriptAndOpsParityTests {
                 HerdrApprovalOption(label: "Large", keys: ["2"], number: "2"),
             ]
         )
-        #expect(HerdrApprovalHelpers.isSameAskPrompt(q1Shut, q1Open))
-        #expect(!HerdrApprovalHelpers.isSameAskPrompt(q1Shut, q2))
+        let snap1Shut = HerdrApprovalSnapshot(address: "t1md", foregroundPid: 100, turn: 114, statusKind: .question, parsed: q1Shut, observedAtMs: 9_000, askIdentityKey: "q1-key")
+        let snap1Open = HerdrApprovalSnapshot(address: "t1md", foregroundPid: 100, turn: 114, statusKind: .question, parsed: q1Open, observedAtMs: 9_100, askIdentityKey: "q1-key")
+        let snap2 = HerdrApprovalSnapshot(address: "t1md", foregroundPid: 100, turn: 114, statusKind: .question, parsed: q2, observedAtMs: 9_200, askIdentityKey: "q2-key")
+        #expect(HerdrApprovalHelpers.isSameAskPrompt(snap1Shut, snap1Open))
+        #expect(!HerdrApprovalHelpers.isSameAskPrompt(snap1Shut, snap2))
 
         // G1: Empty approval guard
         let emptyNumbered = HerdrParsedApproval(kind: .permission, mode: .numbered, title: "", screen: "  ", options: [])
@@ -543,66 +487,17 @@ struct HerdrTranscriptAndOpsParityTests {
         #expect(!HerdrApprovalHelpers.isEmptyApproval(emptyNumbered, errorMessage: "Screen unreachable"))
         #expect(!HerdrApprovalHelpers.isEmptyApproval(q1Shut))
 
-        // G1: ChatBusy transcript arbitration
+        // G1: Host-projected ChatBusy deadline arbitration
         let now = Date(timeIntervalSince1970: 1_798_500_000)
-        let fmt = ISO8601DateFormatter()
-        let userRecent = ChatMessage(
-            id: "u1",
-            sessionId: "s1",
-            role: .user,
-            text: "Build project",
-            createdAt: fmt.string(from: now.addingTimeInterval(-5))
-        )
-        let settledTool = ChatMessage(
-            id: "a-settled",
-            blocks: [
-                .text(text: "Running check", index: 0, commentary: true),
-                .tool(id: "t1", index: 1),
-            ],
-            sessionId: "s1",
-            role: .assistant,
-            text: "Running check",
-            createdAt: fmt.string(from: now.addingTimeInterval(-2)),
-            tools: [MessageToolCall(id: "t1", name: "Bash", status: .done)]
-        )
-        let pendingTool = ChatMessage(
-            id: "a-pending",
-            blocks: [.tool(id: "t2", index: 0)],
-            sessionId: "s1",
-            role: .assistant,
-            text: "",
-            createdAt: fmt.string(from: now.addingTimeInterval(-2)),
-            tools: [MessageToolCall(id: "t2", name: "Bash", status: .pending)]
-        )
-        let finalAnswer = ChatMessage(
-            id: "a-done",
-            blocks: [.text(text: "1. Done\n2. Verified", index: 0, commentary: false)],
-            sessionId: "s1",
-            role: .assistant,
-            text: "1. Done\n2. Verified",
-            createdAt: fmt.string(from: now.addingTimeInterval(-1))
-        )
-        let slashEcho = ChatMessage(
-            id: "herdr-slash-echo:cost",
-            sessionId: "s1",
-            role: .system,
-            text: "/cost\n\n$0.01",
-            createdAt: fmt.string(from: now)
-        )
-        let staleUser = ChatMessage(
-            id: "u-old",
-            sessionId: "s1",
-            role: .user,
-            text: "Old",
-            createdAt: fmt.string(from: now.addingTimeInterval(-660))
-        )
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let activeDeadline = nowMs + 300_000
+        let expiredDeadline = nowMs - 1_000
+        let optimistic = [ChatMessage(id: "opt-1", sessionId: "s1", role: .user, text: "Build", createdAt: "")]
 
-        #expect(HerdrApprovalHelpers.isChatBusy(messages: [userRecent], now: now))
-        #expect(HerdrApprovalHelpers.isChatBusy(messages: [userRecent, settledTool], now: now))
-        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [userRecent, pendingTool], now: now))
-        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [userRecent, pendingTool, slashEcho], now: now))
-        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [userRecent, finalAnswer], now: now))
-        #expect(!HerdrApprovalHelpers.isChatBusy(messages: [staleUser], now: now))
+        #expect(HerdrApprovalHelpers.isChatBusy(chatBusyUntilMs: activeDeadline, now: now))
+        #expect(!HerdrApprovalHelpers.isChatBusy(chatBusyUntilMs: expiredDeadline, now: now))
+        #expect(!HerdrApprovalHelpers.isChatBusy(chatBusyUntilMs: nil, now: now))
+        #expect(HerdrApprovalHelpers.isChatBusy(chatBusyUntilMs: nil, optimisticMessages: optimistic, now: now))
 
         // G1: boxShows + ChatBusy + screenAsk + sendRefusedBlocked arbitration
         let blockedAgy = HerdrTerminal(
@@ -616,7 +511,6 @@ struct HerdrTranscriptAndOpsParityTests {
         )
         let checkedKey = HerdrApprovalHelpers.blockedObservationKey(for: blockedAgy)
 
-        // When getApproval settled to nil (`boxShows == true`), effective blocked is false!
         #expect(
             !HerdrApprovalHelpers.isEffectivelyBlocked(
                 terminal: blockedAgy,
@@ -634,13 +528,12 @@ struct HerdrTranscriptAndOpsParityTests {
             )
         )
 
-        // When recent user message is <10m old (`ChatBusy == true`) and no screenAsk, effective working is true and blocked is false!
         #expect(
             !HerdrApprovalHelpers.isEffectivelyBlocked(
                 terminal: blockedAgy,
                 approvalSnapshot: nil,
                 approvalCheckedKey: nil,
-                messages: [userRecent],
+                chatBusyUntilMs: activeDeadline,
                 now: now
             )
         )
@@ -649,40 +542,30 @@ struct HerdrTranscriptAndOpsParityTests {
                 terminal: blockedAgy,
                 approvalSnapshot: nil,
                 approvalCheckedKey: nil,
-                messages: [userRecent],
+                chatBusyUntilMs: activeDeadline,
                 now: now
             )
         )
 
-        // When screenAsk dialog is present, blocked wins immediately even over ChatBusy!
-        let snap = HerdrApprovalSnapshot(
-            address: "t1md",
-            foregroundPid: 100,
-            turn: 114,
-            statusKind: .question,
-            parsed: q1Shut,
-            observedAtMs: 9_000
-        )
         #expect(
             HerdrApprovalHelpers.isEffectivelyBlocked(
                 terminal: blockedAgy,
-                approvalSnapshot: snap,
+                approvalSnapshot: snap1Shut,
                 approvalCheckedKey: nil,
-                messages: [userRecent],
+                chatBusyUntilMs: activeDeadline,
                 now: now
             )
         )
         #expect(
             !HerdrApprovalHelpers.isEffectivelyWorking(
                 terminal: blockedAgy,
-                approvalSnapshot: snap,
+                approvalSnapshot: snap1Shut,
                 approvalCheckedKey: nil,
-                messages: [userRecent],
+                chatBusyUntilMs: activeDeadline,
                 now: now
             )
         )
 
-        // Even an `.inlineTerminal` fallback snapshot (e.g. device-code auth screen) stays blocked during ChatBusy!
         let inlineFallbackSnap = HerdrApprovalSnapshot(
             address: "t1md",
             foregroundPid: 100,
@@ -701,7 +584,7 @@ struct HerdrTranscriptAndOpsParityTests {
                 terminal: blockedAgy,
                 approvalSnapshot: inlineFallbackSnap,
                 approvalCheckedKey: nil,
-                messages: [userRecent],
+                chatBusyUntilMs: activeDeadline,
                 now: now
             )
         )
@@ -710,12 +593,11 @@ struct HerdrTranscriptAndOpsParityTests {
                 terminal: blockedAgy,
                 approvalSnapshot: inlineFallbackSnap,
                 approvalCheckedKey: nil,
-                messages: [userRecent],
+                chatBusyUntilMs: activeDeadline,
                 now: now
             )
         )
 
-        // When send was refused with `is blocked`, blocked wins immediately even if snapshot is nil!
         #expect(HerdrApprovalHelpers.isBlockedSendRefusal("t1md is blocked (permission)"))
         #expect(
             HerdrApprovalHelpers.isEffectivelyBlocked(

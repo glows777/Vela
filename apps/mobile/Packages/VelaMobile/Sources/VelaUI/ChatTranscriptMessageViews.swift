@@ -197,15 +197,12 @@ struct ChatAssistantTurnView: View {
                 projectInlineHandlers: projectInlineHandlers
             )
 
-            if !isLiveTurn {
-                let turnChanges = HerdrTurnChangesExtractor.collectCached(from: display)
-                if !turnChanges.isEmpty {
-                    ChatTurnChangesPillView(
-                        summary: turnChanges,
-                        workspaceRoot: workspaceRoot,
-                        onOpenWorkspaceInspector: onOpenWorkspaceInspector
-                    )
-                }
+            if !isLiveTurn, let turnChanges = display.turnChanges, !turnChanges.isEmpty {
+                ChatTurnChangesPillView(
+                    summary: turnChanges,
+                    workspaceRoot: workspaceRoot,
+                    onOpenWorkspaceInspector: onOpenWorkspaceInspector
+                )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -278,7 +275,7 @@ struct ChatStepGroupCard: View {
                                 .foregroundStyle(colors.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         case .tool(_, let call):
-                            if let askCard = HerdrAskCardParser.parse(call) {
+                            if let askCard = group.askCards?.first(where: { $0.id == call.id }) {
                                 ChatAskQuestionCardView(card: askCard, textSize: textSize)
                             } else {
                                 toolCallRow(call, colors: colors)

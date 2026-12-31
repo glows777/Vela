@@ -15,9 +15,11 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import {
+  clearClientApprovalScroll,
   isAgyWriteInLabel,
   isFreeTextPlaceholderLabel,
   isWriteInOpenLabel,
+  mergeAndEnrichClientApproval,
 } from '../../shared/herdr-approval-scroll.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { stripAnsi } from './ansi.ts'
@@ -131,18 +133,24 @@ export async function getHerdrApproval(
     allowUnreported: probeUnreported,
     readPendingCalls: options?.readPendingCalls,
   })
-  if (!parsed) return null
-
-  return {
-    address,
-    foregroundPid: latest.foreground?.pid ?? null,
-    turn: latest.turn,
-    statusKind,
-    parsed,
-    observedAtMs: Date.now(),
-    ...(unreported ? { unreported: true } : {}),
-    promptKey: encodePromptKey(parsed),
+  if (!parsed) {
+    clearClientApprovalScroll(client, address)
+    return null
   }
+
+  return mergeAndEnrichClientApproval(
+    client,
+    {
+      address,
+      foregroundPid: latest.foreground?.pid ?? null,
+      turn: latest.turn,
+      statusKind,
+      parsed,
+      observedAtMs: Date.now(),
+      ...(unreported ? { unreported: true } : {}),
+    },
+    encodePromptKey,
+  )
 }
 
 async function attachAndWriteAutomatic(
@@ -371,6 +379,13 @@ export async function resolveHerdrApproval(
   options?: ResolveHerdrApprovalOptions,
 ): Promise<HerdrResolveApprovalResult> {
   const allowUnreported = input.allowUnreported === true
+  if (
+    input.action.kind !== 'scroll' &&
+    input.action.kind !== 'toggle' &&
+    input.action.kind !== 'cycle'
+  ) {
+    clearClientApprovalScroll(client, input.terminal)
+  }
   let live: HerdrTerminal
   try {
     live = await client.get(input.terminal)

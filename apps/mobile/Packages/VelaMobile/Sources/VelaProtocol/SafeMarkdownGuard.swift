@@ -1,590 +1,529 @@
 import Foundation
 
-// MARK: - Defense-in-Depth Safe Markdown Chunker & Scheme Guard for `VelaMarkdownView` (`Textual`)
+// MARK: - Minimal Defense-in-Depth Textual Crash Guard & URL Allowlist
+// Desktop Host (`apps/desktop/src/shared/display-projection/`) owns full Markdown/artifact
+// classification, reference-link splitting, math/currency protection, and image sanitization.
+// iOS keeps only a compact O(N) stack-safety slicer + URL allowlist for unprojected/offline text.
 
-/// Prepared segment safe to render inside `VelaMarkdownView` without overflowing
-/// iOS's 1 MB main-thread stack in `Textual`'s `TextBuilder` (`ConcatenatedTextStorage`).
 public enum SafeMarkdownSegment: Sendable, Equatable {
-    /// Safe bounded Markdown chunk suitable for `Textual.StructuredText`.
     case rich(String, enableMath: Bool)
-    /// Safe plain-text fallback chunk for pathological high-run single blocks (e.g., thousands
-    /// of inline code spans or unbroken minified dumps) rendered via flat SwiftUI `Text`.
     case plainText(String)
-    /// Extracted inline Artifact or oversized code fence rendered as a native Artifact Card.
     case artifactCard(CanonicalArtifactCard)
 }
 
 public enum SafeMarkdownGuard {
-    /// Maximum UTF-8 bytes per `StructuredText` chunk (sized so normal reports stay in 1 block
-    /// while multi-kilobyte transcripts chunk cleanly before `TextBuilder` recursion grows deep).
     public static let maxRichChunkBytes = 3_200
-    /// Maximum estimated inline `AttributedString` formatting runs per `StructuredText` chunk.
-    /// Guarantees `TextBuilder`'s `reduce(+)` chain stays far below iOS's 1 MB stack limit.
     public static let maxEstimatedInlineRuns = 120
-    /// Maximum characters rendered inline as plain `Text` fallback inside chat before
-    /// offloading the oversized dense/unformatted payload into a compact native Artifact Card.
-    /// Prevents multi-thousand-point eager `VStack` cells from overflowing `LazyVStack` scroll geometry.
     public static let maxInlinePlainTextChars = 1_600
-    /// Maximum `$` markers allowed before disabling `.math` pattern expansion on a chunk.
     public static let maxMathDelimitersPerChunk = 24
+    private static let safeInlineCodeMaxLines = 36
+    private static let safeInlineCodeMaxBytes = 1_500
+    private static let safeInlineCodeMaxLineChars = 280
 
-    /// Prepares arbitrary Markdown for safe native iOS 26 rendering:
-    /// 1. Extracts substantial inline artifacts (`html`/`svg`/`jsx`/`tsx`/`mermaid`) and oversized
-    ///    code blocks into `.artifactCard` so they never reach `Textual`'s Prism + `TextBuilder`.
-    /// 2. Neutralizes unsafe non-HTTP(S) image schemes (`vela-artifact:`, `open-artifacts:`,
-    ///    `file:`, `javascript:`, giant `data:`) into alt text while preserving `http:`/`https:`.
-    /// 3. Bounds each `.rich` `StructuredText` chunk by byte size and estimated inline run count,
-    ///    falling back to `.plainText` chunks for single pathological paragraphs.
-    public static func prepare(_ raw: String, baseId: String = "md") -> [SafeMarkdownSegment] {
-        guard !raw.isEmpty else { return [] }
-
-        let artifactParts = ArtifactContentSplitter.split(raw, baseId: baseId, isStreaming: false)
-        var out: [SafeMarkdownSegment] = []
-        var textCardOrdinal = 0
-        var inlinePlainCharsUsed = 0
-
-        for part in artifactParts {
-            switch part {
-            case .artifactCard(let card):
-                out.append(.artifactCard(card))
-            case .markdown(let md):
-                let sanitized = sanitizeUnsafeImageSchemes(md)
-                appendSafeMarkdownChunks(
-                    sanitized,
-                    baseId: baseId,
-                    textCardOrdinal: &textCardOrdinal,
-                    inlinePlainCharsUsed: &inlinePlainCharsUsed,
-                    into: &out
-                )
-            }
-        }
-
-        return out
+    /// URL scheme allowlist for opening links externally from chat Markdown.
+    public static func isAllowedExternalURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https" || scheme == "mailto"
     }
 
-    /// Prepares a host-projected `.prose` segment for `VelaMarkdownView` without re-running
-    /// client-side artifact/fence splitting (the host projector already extracted code/artifact/mdx
-    /// segments), while keeping unsafe image-scheme sanitization and `Textual` stack-safety chunking.
+    /// Fast path for host-projected `.prose` segments: Host already split artifacts, chunks,
+    /// reference links, math, and unsafe image schemes. Avoids re-scanning on every SwiftUI pass.
     public static func prepareHostProse(
         _ markdown: String,
         hasMath: Bool? = nil,
         baseId: String = "prose"
     ) -> [SafeMarkdownSegment] {
         guard !markdown.isEmpty else { return [] }
-        let sanitized = sanitizeUnsafeImageSchemes(markdown)
+        let safeMd = hasPotentialUnsafeImage(markdown) ? sanitizeUnsafeImageSchemes(markdown) : markdown
+        if safeMd.utf8.count <= maxRichChunkBytes && estimateInlineRunCount(safeMd) <= maxEstimatedInlineRuns {
+            guard !isBlank(safeMd) else { return [] }
+            let enableMath = hasMath.map { $0 && shouldEnableMath(for: safeMd) } ?? shouldEnableMath(for: safeMd)
+            return [.rich(safeMd, enableMath: enableMath)]
+        }
         var out: [SafeMarkdownSegment] = []
-        var textCardOrdinal = 0
-        var inlinePlainCharsUsed = 0
-        appendSafeMarkdownChunks(
-            sanitized,
-            baseId: baseId,
-            textCardOrdinal: &textCardOrdinal,
-            inlinePlainCharsUsed: &inlinePlainCharsUsed,
-            into: &out
-        )
-        guard let hasMath else { return out }
-        return out.map { segment in
-            switch segment {
-            case .rich(let chunk, let detectedMath):
-                return .rich(chunk, enableMath: hasMath && detectedMath)
-            case .plainText, .artifactCard:
-                return segment
+        var cardIdx = 0
+        var plainChars = 0
+        appendBoundedChunks(safeMd, baseId: baseId, hasMathOverride: hasMath, cardIdx: &cardIdx, plainChars: &plainChars, into: &out)
+        return out
+    }
+
+    /// Defense-in-depth crash guard for unprojected Markdown (side-chat, library/memory docs,
+    /// legacy hosts): offloads oversized/interactive code fences and pathological high-run prose
+    /// before `Textual`'s `TextBuilder` can overflow iOS's 1 MB main-thread stack.
+    public static func prepare(_ raw: String, baseId: String = "md") -> [SafeMarkdownSegment] {
+        guard !raw.isEmpty else { return [] }
+        var out: [SafeMarkdownSegment] = []
+        var cardIdx = 0
+        var plainChars = 0
+        let hasFence = raw.contains("```") || raw.contains("~~~")
+        guard hasFence else {
+            let safe = hasPotentialUnsafeImage(raw) ? sanitizeUnsafeImageSchemes(raw) : raw
+            appendBoundedChunks(safe, baseId: baseId, hasMathOverride: nil, cardIdx: &cardIdx, plainChars: &plainChars, into: &out)
+            return out
+        }
+
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+        var proseLines: [Substring] = []
+        var fence: (marker: Character, count: Int, lang: String, openLine: Substring)? = nil
+        var fenceBody: [Substring] = []
+
+        func flushProse() {
+            guard !proseLines.isEmpty else { return }
+            let chunk = proseLines.joined(separator: "\n")
+            proseLines.removeAll(keepingCapacity: true)
+            let safe = hasPotentialUnsafeImage(chunk) ? sanitizeUnsafeImageSchemes(chunk) : chunk
+            appendBoundedChunks(safe, baseId: baseId, hasMathOverride: nil, cardIdx: &cardIdx, plainChars: &plainChars, into: &out)
+        }
+
+        func emitFence(_ active: (marker: Character, count: Int, lang: String, openLine: Substring), closed: Bool) {
+            let body = fenceBody.joined(separator: "\n")
+            fenceBody.removeAll(keepingCapacity: true)
+            let bytes = body.utf8.count
+            let lineCount = body.isEmpty ? 0 : body.split(separator: "\n", omittingEmptySubsequences: false).count
+            let maxLine = body.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { max($0, $1.count) }
+            let interactiveKind = interactiveFenceKind(for: active.lang)
+            let oversized = lineCount > safeInlineCodeMaxLines || bytes > safeInlineCodeMaxBytes || maxLine > safeInlineCodeMaxLineChars
+            let offload = oversized || (interactiveKind != nil && (lineCount >= 3 || bytes >= 120))
+            if offload {
+                flushProse()
+                let kind = interactiveKind ?? .code
+                let lang = active.lang.isEmpty ? kind.rawValue : active.lang
+                out.append(.artifactCard(CanonicalArtifactCard(
+                    artifactId: "\(baseId):art:\(cardIdx)",
+                    kind: kind,
+                    title: lang.uppercased() == "TEXT" ? "Code Snippet" : "\(lang.uppercased()) Code",
+                    language: lang,
+                    lineCount: lineCount,
+                    byteLength: bytes,
+                    source: body
+                )))
+                cardIdx += 1
+            } else {
+                proseLines.append(active.openLine)
+                if !body.isEmpty { proseLines.append(Substring(body)) }
+                if closed { proseLines.append(Substring(String(repeating: active.marker, count: active.count))) }
             }
         }
+
+        for line in lines {
+            if let active = fence {
+                if isClosingFence(line, marker: active.marker, minCount: active.count) {
+                    emitFence(active, closed: true)
+                    fence = nil
+                } else {
+                    fenceBody.append(line)
+                }
+                continue
+            }
+            if let opened = openingFence(line) {
+                fence = (opened.marker, opened.count, opened.lang, line)
+            } else {
+                proseLines.append(line)
+            }
+        }
+        if let active = fence { emitFence(active, closed: false) }
+        flushProse()
+        return out
     }
 
-    /// Returns true when a URL scheme is safe to open externally from chat Markdown.
-    public static func isAllowedExternalURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https" || scheme == "mailto"
-    }
-
-    /// Neutralizes Markdown image syntax targeting unsupported or dangerous schemes
-    /// (`vela-artifact:`, `open-artifacts:`, `file:`, `javascript:`, huge `data:`) so
-    /// `Textual`'s `URLAttachmentLoader` never fetches them or decodes giant base64 blobs.
-    /// Preserves `http:` / `https:` image URLs, inline code spans, and top-level / container-nested fences.
-    public static func sanitizeUnsafeImageSchemes(_ markdown: String) -> String {
-        SafeMarkdownImageSanitizer.sanitizeUnsafeImageSchemes(markdown)
-    }
-
-    /// Estimates the number of distinct `AttributedString` runs `Textual` / Foundation Markdown
-    /// will emit for a prose block (counting inline code spans, emphasis markers, links, HTML
-    /// angle tokens, and math delimiters).
     public static func estimateInlineRunCount(_ text: String) -> Int {
         var markers = 0
         var prev: UInt8 = 0
-        for byte in text.utf8 {
-            switch byte {
-            case 0x60: // '`'
-                if prev != 0x60 { markers += 1 }
-            case 0x2A, 0x5F, 0x7E: // '*', '_', '~'
-                if prev != byte { markers += 1 }
-            case 0x5B, 0x24: // '[', '$'
+        for b in text.utf8 {
+            if b == 0x60 || b == 0x2A || b == 0x5F || b == 0x7E {
+                if prev != b { markers += 1 }
+            } else if b == 0x5B || b == 0x24 {
                 markers += 1
-            default:
-                break
             }
-            prev = byte
+            prev = b
         }
-        // Each marker pair produces ~2 runs (formatted + plain separator).
         return max(1, markers + 1)
     }
 
-    /// True when the chunk has balanced-looking `$` math delimiters outside code spans/fences
-    /// and stays within a safe delimiter count.
     public static func shouldEnableMath(for chunk: String) -> Bool {
-        guard chunk.contains("$") else { return false }
-        let bytes = Array(chunk.utf8)
-        let len = bytes.count
-        var dollarCount = 0
-        var i = 0
-        var inInlineCode = false
-
-        while i < len {
-            let b = bytes[i]
-            if b == 0x60 { // '`'
-                inInlineCode.toggle()
-                i += 1
+        let utf8 = chunk.utf8
+        var i = utf8.startIndex
+        let end = utf8.endIndex
+        var dollars = 0
+        var inCode = false
+        while i < end {
+            let b = utf8[i]
+            if b == 0x60 {
+                inCode.toggle()
+                utf8.formIndex(after: &i)
                 continue
             }
-            if !inInlineCode {
-                if b == 0x5C && i + 1 < len { // '\'
-                    i += 2
+            if !inCode {
+                if b == 0x5C {
+                    utf8.formIndex(after: &i)
+                    if i < end { utf8.formIndex(after: &i) }
                     continue
                 }
-                if b == 0x24 { // '$'
-                    dollarCount += 1
-                    if dollarCount > maxMathDelimitersPerChunk {
-                        return false
-                    }
-                    if i + 1 < len && bytes[i + 1] == 0x24 {
-                        i += 2
-                        continue
-                    }
+                if b == 0x24 {
+                    dollars += 1
+                    if dollars > maxMathDelimitersPerChunk { return false }
+                    utf8.formIndex(after: &i)
+                    if i < end && utf8[i] == 0x24 { utf8.formIndex(after: &i) }
+                    continue
                 }
             }
-            i += 1
+            utf8.formIndex(after: &i)
         }
-        return dollarCount >= 2
+        return dollars >= 2
     }
 
-    // MARK: - Chunking Helpers
+    /// Strictly O(N) defense-in-depth image URL scheme sanitizer neutralizing non-HTTP(S)
+    /// `![alt](dest)` images outside inline backtick spans and top-level / container-nested fences.
+    public static func sanitizeUnsafeImageSchemes(_ markdown: String) -> String {
+        guard hasPotentialUnsafeImage(markdown) else { return markdown }
+        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+        var out: [String] = []
+        out.reserveCapacity(lines.count)
+        var fence: (marker: Character, count: Int, bqDepth: Int, indent: Int)? = nil
 
-    private static func appendSafeMarkdownChunks(
-        _ markdown: String,
+        for line in lines {
+            if let f = fence {
+                let s = stripContainerPrefix(line, maxCloseIndent: f.indent + 3)
+                if s.bqDepth < f.bqDepth {
+                    fence = nil
+                } else {
+                    out.append(String(line))
+                    if isClosingFence(s.rest, marker: f.marker, minCount: f.count, maxSpaces: 0) { fence = nil }
+                    continue
+                }
+            }
+            let s = stripContainerPrefix(line, maxCloseIndent: nil)
+            if let opened = openingFence(s.rest) {
+                fence = (opened.marker, opened.count, s.bqDepth, s.indent)
+                out.append(String(line))
+            } else {
+                out.append(line.contains("![") ? sanitizeImagesOnLine(String(line)) : String(line))
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    // MARK: - Compact Private Helpers
+
+    /// Zero-allocation UTF-8 pre-check: returns false when `markdown` contains no `![`
+    /// or every simple `![alt](...)` image uses an `http://` or `https://` scheme.
+    private static func hasPotentialUnsafeImage(_ markdown: String) -> Bool {
+        let utf8 = markdown.utf8
+        var i = utf8.startIndex
+        let end = utf8.endIndex
+        while i < end {
+            if utf8[i] == 0x21 { // '!'
+                let br = utf8.index(after: i)
+                if br < end && utf8[br] == 0x5B { // '['
+                    var j = utf8.index(after: br)
+                    while j < end && utf8[j] != 0x5D {
+                        let c = utf8[j]
+                        if c == 0x5B || c == 0x5C || c == 0x0A { return true }
+                        utf8.formIndex(after: &j)
+                    }
+                    guard j < end else { return false }
+                    let pa = utf8.index(after: j)
+                    guard pa < end, utf8[pa] == 0x28 else { i = pa; continue }
+                    var k = utf8.index(after: pa)
+                    while k < end && (utf8[k] == 0x20 || utf8[k] == 0x09) { utf8.formIndex(after: &k) }
+                    if !hasHttpPrefix(utf8, at: k) { return true }
+                    i = k
+                    continue
+                }
+            }
+            utf8.formIndex(after: &i)
+        }
+        return false
+    }
+
+    private static func hasHttpPrefix(_ utf8: String.UTF8View, at start: String.UTF8View.Index) -> Bool {
+        let end = utf8.endIndex
+        @inline(__always) func match(_ idx: inout String.UTF8View.Index, _ lower: UInt8) -> Bool {
+            guard idx < end else { return false }
+            let b = utf8[idx]
+            let ok = (b | 0x20) == lower
+            utf8.formIndex(after: &idx)
+            return ok
+        }
+        var p = start
+        guard match(&p, 0x68), match(&p, 0x74), match(&p, 0x74), match(&p, 0x70) else { return false }
+        if p < end && (utf8[p] | 0x20) == 0x73 { utf8.formIndex(after: &p) } // optional 's'
+        guard p < end && utf8[p] == 0x3A else { return false } // ':'
+        utf8.formIndex(after: &p)
+        guard p < end && utf8[p] == 0x2F else { return false } // '/'
+        utf8.formIndex(after: &p)
+        return p < end && utf8[p] == 0x2F // '/'
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        var hasNonASCII = false
+        for b in text.utf8 {
+            if b >= 0x21 && b <= 0x7E { return false }
+            if b >= 0x80 { hasNonASCII = true }
+        }
+        return hasNonASCII ? text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : true
+    }
+
+    private static func interactiveFenceKind(for lang: String) -> ArtifactCardKind? {
+        switch lang {
+        case "html", "htm": .html
+        case "svg": .svg
+        case "jsx": .jsx
+        case "tsx": .tsx
+        case "mermaid", "mmd": .mermaid
+        default: nil
+        }
+    }
+
+    private static func appendBoundedChunks(
+        _ md: String,
         baseId: String,
-        textCardOrdinal: inout Int,
-        inlinePlainCharsUsed: inout Int,
+        hasMathOverride: Bool?,
+        cardIdx: inout Int,
+        plainChars: inout Int,
         into out: inout [SafeMarkdownSegment]
     ) {
-        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-
-        // Fast path: typical messages fit comfortably in a single StructuredText block.
-        if markdown.utf8.count <= maxRichChunkBytes && estimateInlineRunCount(markdown) <= maxEstimatedInlineRuns {
-            out.append(.rich(markdown, enableMath: shouldEnableMath(for: markdown)))
+        guard !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if md.utf8.count <= maxRichChunkBytes && estimateInlineRunCount(md) <= maxEstimatedInlineRuns {
+            let math = hasMathOverride.map { $0 && shouldEnableMath(for: md) } ?? shouldEnableMath(for: md)
+            out.append(.rich(md, enableMath: math))
             return
         }
 
-        // Collect Markdown reference-link definitions outside fences so splitting into
-        // multiple `.rich` chunks never breaks `[label][ref]` / `[ref]` link resolution.
-        let refDefinitions = extractReferenceLinkDefinitions(from: markdown)
-
-        // Split by blank lines while keeping fenced code blocks intact.
-        let blocks = splitTopLevelBlocks(markdown)
-        var pendingRich = ""
-        var pendingBytes = 0
-        var pendingRuns = 0
-
-        func flushPendingRich() {
-            guard !pendingRich.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                pendingRich = ""
-                pendingBytes = 0
-                pendingRuns = 0
-                return
+        // Split into blank-line-separated blocks while keeping small code fences intact.
+        var blocks: [String] = []
+        var cur: [Substring] = []
+        var fence: (marker: Character, count: Int)? = nil
+        for line in md.split(separator: "\n", omittingEmptySubsequences: false) {
+            if let f = fence {
+                cur.append(line)
+                if isClosingFence(line, marker: f.marker, minCount: f.count) { fence = nil }
+            } else if let o = openingFence(line) {
+                fence = (o.marker, o.count)
+                cur.append(line)
+            } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !cur.isEmpty { blocks.append(cur.joined(separator: "\n")); cur.removeAll(keepingCapacity: true) }
+            } else {
+                cur.append(line)
             }
-            if !refDefinitions.isEmpty && isOnlyReferenceDefinitionsBlock(pendingRich) {
-                pendingRich = ""
-                pendingBytes = 0
-                pendingRuns = 0
-                return
+        }
+        if !cur.isEmpty { blocks.append(cur.joined(separator: "\n")) }
+
+        var pending = ""
+        var pBytes = 0
+        var pRuns = 0
+        func flush() {
+            guard !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                pending = ""; pBytes = 0; pRuns = 0; return
             }
-            let enriched = attachReferencedDefinitions(to: pendingRich, definitions: refDefinitions)
-            out.append(.rich(enriched, enableMath: shouldEnableMath(for: enriched)))
-            pendingRich = ""
-            pendingBytes = 0
-            pendingRuns = 0
+            let math = hasMathOverride.map { $0 && shouldEnableMath(for: pending) } ?? shouldEnableMath(for: pending)
+            out.append(.rich(pending, enableMath: math))
+            pending = ""; pBytes = 0; pRuns = 0
+        }
+        func emitOversizedLine(_ text: String) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if plainChars + trimmed.count <= maxInlinePlainTextChars {
+                plainChars += trimmed.count
+                out.append(.plainText(text))
+            } else {
+                out.append(.artifactCard(CanonicalArtifactCard(
+                    artifactId: "\(baseId):text:\(cardIdx)",
+                    kind: .code,
+                    title: "Large Text Output",
+                    language: "text",
+                    lineCount: max(1, trimmed.split(separator: "\n", omittingEmptySubsequences: false).count),
+                    byteLength: trimmed.utf8.count,
+                    source: trimmed
+                )))
+                cardIdx += 1
+            }
         }
 
         for block in blocks {
-            if !refDefinitions.isEmpty && isOnlyReferenceDefinitionsBlock(block) {
-                continue
-            }
-
-            let blockBytes = block.utf8.count
-            let blockRuns = estimateInlineRunCount(block)
-
-            if blockBytes > maxRichChunkBytes || blockRuns > maxEstimatedInlineRuns {
-                flushPendingRich()
-                // Try splitting on single lines if multi-line; offload any oversized dense/plain
-                // fallback exceeding `maxInlinePlainTextChars` to a compact native Artifact Card.
-                appendOversizedBlock(
-                    block,
-                    baseId: baseId,
-                    refDefinitions: refDefinitions,
-                    textCardOrdinal: &textCardOrdinal,
-                    inlinePlainCharsUsed: &inlinePlainCharsUsed,
-                    into: &out
-                )
-                continue
-            }
-
-            if !pendingRich.isEmpty
-                && (pendingBytes + blockBytes + 2 > maxRichChunkBytes
-                    || pendingRuns + blockRuns > maxEstimatedInlineRuns)
-            {
-                flushPendingRich()
-            }
-
-            if pendingRich.isEmpty {
-                pendingRich = block
-                pendingBytes = blockBytes
-                pendingRuns = blockRuns
-            } else {
-                pendingRich += "\n\n" + block
-                pendingBytes += blockBytes + 2
-                pendingRuns += blockRuns
-            }
-        }
-        flushPendingRich()
-    }
-
-    private static func appendOversizedBlock(
-        _ block: String,
-        baseId: String,
-        refDefinitions: [ReferenceLinkDefinition],
-        textCardOrdinal: inout Int,
-        inlinePlainCharsUsed: inout Int,
-        into out: inout [SafeMarkdownSegment]
-    ) {
-        let lines = block.components(separatedBy: "\n")
-        if lines.count > 1 {
-            var lineGroup = ""
-            var groupBytes = 0
-            var groupRuns = 0
-
-            func flushGroup() {
-                guard !lineGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    lineGroup = ""
-                    groupBytes = 0
-                    groupRuns = 0
-                    return
-                }
-                let enriched = attachReferencedDefinitions(to: lineGroup, definitions: refDefinitions)
-                out.append(.rich(enriched, enableMath: shouldEnableMath(for: enriched)))
-                lineGroup = ""
-                groupBytes = 0
-                groupRuns = 0
-            }
-
-            for line in lines {
-                let lb = line.utf8.count
-                let lr = estimateInlineRunCount(line)
-                if lb > maxRichChunkBytes || lr > maxEstimatedInlineRuns {
-                    flushGroup()
-                    appendPlainTextOrCard(
-                        line,
-                        baseId: baseId,
-                        textCardOrdinal: &textCardOrdinal,
-                        inlinePlainCharsUsed: &inlinePlainCharsUsed,
-                        into: &out
-                    )
-                    continue
-                }
-                if !lineGroup.isEmpty
-                    && (groupBytes + lb + 1 > maxRichChunkBytes || groupRuns + lr > maxEstimatedInlineRuns)
-                {
-                    flushGroup()
-                }
-                if lineGroup.isEmpty {
-                    lineGroup = line
-                    groupBytes = lb
-                    groupRuns = lr
-                } else {
-                    lineGroup += "\n" + line
-                    groupBytes += lb + 1
-                    groupRuns += lr
-                }
-            }
-            flushGroup()
-            return
-        }
-
-        appendPlainTextOrCard(
-            block,
-            baseId: baseId,
-            textCardOrdinal: &textCardOrdinal,
-            inlinePlainCharsUsed: &inlinePlainCharsUsed,
-            into: &out
-        )
-    }
-
-    // MARK: - Reference-Link Definition Preservation Across Rich Chunks
-
-    private struct ReferenceLinkDefinition {
-        let normalizedLabel: String
-        let rawLine: String
-    }
-
-    private static let maxCollectedReferenceDefinitions = 128
-    private static let maxReferenceDefinitionsTotalBytes = 8_192
-
-    private static func normalizeReferenceLabel(_ raw: Substring) -> String {
-        raw.split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-            .lowercased()
-    }
-
-    private static func parseReferenceDefinitionLine(_ line: Substring) -> ReferenceLinkDefinition? {
-        var idx = line.startIndex
-        var leadingSpaces = 0
-        while idx < line.endIndex, line[idx] == " " {
-            leadingSpaces += 1
-            if leadingSpaces > 3 { return nil }
-            idx = line.index(after: idx)
-        }
-        guard idx < line.endIndex, line[idx] == "[" else { return nil }
-        let labelStart = line.index(after: idx)
-        var cursor = labelStart
-        while cursor < line.endIndex, line[cursor] != "]" {
-            if line[cursor] == "\\" {
-                cursor = line.index(after: cursor)
-                if cursor < line.endIndex { cursor = line.index(after: cursor) }
-                continue
-            }
-            if line[cursor] == "[" { return nil }
-            cursor = line.index(after: cursor)
-        }
-        guard cursor < line.endIndex, line[cursor] == "]" else { return nil }
-        let rawLabel = line[labelStart..<cursor]
-        guard !rawLabel.isEmpty, rawLabel.count <= 200 else { return nil }
-
-        let afterBracket = line.index(after: cursor)
-        guard afterBracket < line.endIndex, line[afterBracket] == ":" else { return nil }
-        var rest = line[line.index(after: afterBracket)...].drop { $0 == " " || $0 == "\t" }
-        guard !rest.isEmpty else { return nil }
-        // Must have a non-empty destination token (either `<...>` or non-whitespace URL/path).
-        if rest.first == "<" {
-            guard rest.dropFirst().contains(">") else { return nil }
-        } else {
-            let destToken = rest.prefix { $0 != " " && $0 != "\t" && $0 != "\r" }
-            guard !destToken.isEmpty else { return nil }
-            rest = rest.dropFirst(destToken.count)
-            _ = rest
-        }
-
-        let normalized = normalizeReferenceLabel(rawLabel)
-        guard !normalized.isEmpty else { return nil }
-        return ReferenceLinkDefinition(normalizedLabel: normalized, rawLine: String(line))
-    }
-
-    private static func forEachNonFencedLine(
-        in markdown: String,
-        _ visit: (Substring) -> Bool
-    ) {
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
-        var activeFence: (marker: Character, count: Int)? = nil
-        for line in lines {
-            if let fence = activeFence {
-                if isClosingFenceLine(line, marker: fence.marker, minCount: fence.count) {
-                    activeFence = nil
-                }
-                continue
-            }
-            if let opened = openingFenceLine(line) {
-                activeFence = opened
-                continue
-            }
-            if !visit(line) { break }
-        }
-    }
-
-    private static func extractReferenceLinkDefinitions(from markdown: String) -> [ReferenceLinkDefinition] {
-        guard markdown.contains("]:") else { return [] }
-        var defs: [ReferenceLinkDefinition] = []
-        var seen = Set<String>()
-        var totalBytes = 0
-
-        forEachNonFencedLine(in: markdown) { line in
-            if let def = parseReferenceDefinitionLine(line),
-                seen.insert(def.normalizedLabel).inserted
-            {
-                let lineBytes = def.rawLine.utf8.count + 1
-                if defs.count >= maxCollectedReferenceDefinitions
-                    || totalBytes + lineBytes > maxReferenceDefinitionsTotalBytes
-                {
-                    return false
-                }
-                defs.append(def)
-                totalBytes += lineBytes
-            }
-            return true
-        }
-        return defs
-    }
-
-    private static func isOnlyReferenceDefinitionsBlock(_ block: String) -> Bool {
-        let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
-        var sawDefinition = false
-        for line in lines {
-            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-            guard parseReferenceDefinitionLine(line) != nil else { return false }
-            sawDefinition = true
-        }
-        return sawDefinition
-    }
-
-    private static func attachReferencedDefinitions(
-        to chunk: String,
-        definitions: [ReferenceLinkDefinition]
-    ) -> String {
-        guard !definitions.isEmpty, chunk.contains("[") else { return chunk }
-
-        var localDefined = Set<String>()
-        if chunk.contains("]:") {
-            for def in extractReferenceLinkDefinitions(from: chunk) {
-                localDefined.insert(def.normalizedLabel)
-            }
-        }
-
-        // Collect all bracketed `[...]` spans in the chunk (O(N) linear scan outside fences).
-        var referencedLabels = Set<String>()
-
-        forEachNonFencedLine(in: chunk) { line in
-            if parseReferenceDefinitionLine(line) != nil { return true }
-
-            var idx = line.startIndex
-            while idx < line.endIndex {
-                if line[idx] == "\\" {
-                    idx = line.index(after: idx)
-                    if idx < line.endIndex { idx = line.index(after: idx) }
-                    continue
-                }
-                if line[idx] == "[" {
-                    let start = line.index(after: idx)
-                    var end = start
-                    var closed = false
-                    while end < line.endIndex {
-                        let ch = line[end]
-                        if ch == "\\" {
-                            end = line.index(after: end)
-                            if end < line.endIndex { end = line.index(after: end) }
-                            continue
-                        }
-                        if ch == "[" { break }
-                        if ch == "]" {
-                            closed = true
-                            break
-                        }
-                        end = line.index(after: end)
-                    }
-                    if closed {
-                        let rawLabel = line[start..<end]
-                        if !rawLabel.isEmpty && rawLabel.count <= 200 {
-                            let normalized = normalizeReferenceLabel(rawLabel)
-                            if !normalized.isEmpty {
-                                referencedLabels.insert(normalized)
-                            }
-                        }
-                        idx = line.index(after: end)
-                        continue
-                    }
-                }
-                idx = line.index(after: idx)
-            }
-            return true
-        }
-
-        guard !referencedLabels.isEmpty else { return chunk }
-        let needed = definitions.filter { def in
-            referencedLabels.contains(def.normalizedLabel) && !localDefined.contains(def.normalizedLabel)
-        }
-        guard !needed.isEmpty else { return chunk }
-        return chunk + "\n\n" + needed.map(\.rawLine).joined(separator: "\n")
-    }
-
-    private static func appendPlainTextOrCard(
-        _ text: String,
-        baseId: String,
-        textCardOrdinal: inout Int,
-        inlinePlainCharsUsed: inout Int,
-        into out: inout [SafeMarkdownSegment]
-    ) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        if inlinePlainCharsUsed + trimmed.count <= maxInlinePlainTextChars {
-            inlinePlainCharsUsed += trimmed.count
-            out.append(.plainText(text))
-            return
-        }
-
-        let stats = ArtifactContentSplitter.measureSource(trimmed)
-        let card = CanonicalArtifactCard(
-            artifactId: "\(baseId):text:\(textCardOrdinal)",
-            kind: .code,
-            title: "Large Text Output",
-            language: "text",
-            lineCount: stats.lineCount,
-            byteLength: stats.byteLength,
-            source: trimmed
-        )
-        textCardOrdinal += 1
-        out.append(.artifactCard(card))
-    }
-
-    private static func splitTopLevelBlocks(_ markdown: String) -> [String] {
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
-        var blocks: [String] = []
-        var current: [Substring] = []
-        var activeFence: (marker: Character, count: Int)? = nil
-
-        func flush() {
-            guard !current.isEmpty else { return }
-            let joined = current.joined(separator: "\n")
-            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                blocks.append(joined)
-            }
-            current.removeAll(keepingCapacity: true)
-        }
-
-        for line in lines {
-            if let fence = activeFence {
-                current.append(line)
-                if isClosingFenceLine(line, marker: fence.marker, minCount: fence.count) {
-                    activeFence = nil
-                }
-                continue
-            }
-            if let opened = openingFenceLine(line) {
-                activeFence = opened
-                current.append(line)
-                continue
-            }
-            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+            let bb = block.utf8.count
+            let br = estimateInlineRunCount(block)
+            if bb > maxRichChunkBytes || br > maxEstimatedInlineRuns {
                 flush()
-            } else {
-                current.append(line)
+                let subLines = block.split(separator: "\n", omittingEmptySubsequences: false)
+                if subLines.count <= 1 {
+                    emitOversizedLine(block)
+                    continue
+                }
+                for rawLine in subLines {
+                    let s = String(rawLine)
+                    let lb = s.utf8.count
+                    let lr = estimateInlineRunCount(s)
+                    if lb > maxRichChunkBytes || lr > maxEstimatedInlineRuns {
+                        flush(); emitOversizedLine(s); continue
+                    }
+                    if !pending.isEmpty && (pBytes + lb + 1 > maxRichChunkBytes || pRuns + lr > maxEstimatedInlineRuns) { flush() }
+                    if pending.isEmpty { pending = s; pBytes = lb } else { pending += "\n" + s; pBytes += lb + 1 }
+                    pRuns += lr
+                }
+                flush()
+                continue
             }
+            if !pending.isEmpty && (pBytes + bb + 2 > maxRichChunkBytes || pRuns + br > maxEstimatedInlineRuns) { flush() }
+            if pending.isEmpty { pending = block; pBytes = bb } else { pending += "\n\n" + block; pBytes += bb + 2 }
+            pRuns += br
         }
         flush()
-        return blocks
     }
 
-    private static func openingFenceLine(_ line: Substring) -> (marker: Character, count: Int)? {
-        SafeMarkdownImageSanitizer.openingFenceLine(line)
+    private static func openingFence(_ line: Substring) -> (marker: Character, count: Int, lang: String)? {
+        let trimmed = line.drop { $0 == " " }
+        guard line.count - trimmed.count <= 3, let marker = trimmed.first, marker == "`" || marker == "~" else { return nil }
+        let count = trimmed.prefix { $0 == marker }.count
+        guard count >= 3 else { return nil }
+        let info = trimmed.dropFirst(count)
+        if marker == "`", info.contains("`") { return nil }
+        let lang = info.trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).first.map { String($0).lowercased() } ?? ""
+        return (marker, count, lang)
     }
 
-    private static func isClosingFenceLine(_ line: Substring, marker: Character, minCount: Int) -> Bool {
-        SafeMarkdownImageSanitizer.isClosingFenceLine(line, marker: marker, minCount: minCount)
+    private static func isClosingFence(_ line: Substring, marker: Character, minCount: Int, maxSpaces: Int = 3) -> Bool {
+        let trimmed = line.drop { $0 == " " }
+        guard line.count - trimmed.count <= maxSpaces else { return false }
+        let count = trimmed.prefix { $0 == marker }.count
+        return count >= minCount && trimmed.dropFirst(count).allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
+    }
+
+    private static func stripContainerPrefix(_ line: Substring, maxCloseIndent: Int?) -> (rest: Substring, bqDepth: Int, indent: Int) {
+        var rest = line
+        var bqDepth = 0
+        var indent = 0
+        while true {
+            var probe = rest
+            var sp = 0
+            while sp < 3, probe.first == " " { probe = probe.dropFirst(); sp += 1 }
+            if probe.first == ">" {
+                probe = probe.dropFirst(); bqDepth += 1; indent += sp + 1
+                if probe.first == " " || probe.first == "\t" { probe = probe.dropFirst(); indent += 1 }
+                rest = probe; continue
+            }
+            if maxCloseIndent == nil, let f = probe.first {
+                if (f == "-" || f == "*" || f == "+"), let next = probe.dropFirst().first, next == " " || next == "\t" {
+                    indent += sp + 2; rest = probe.dropFirst(2); continue
+                }
+                if f.isASCII && f.isNumber {
+                    let digits = probe.prefix { $0.isASCII && $0.isNumber }
+                    let afterDigits = probe.dropFirst(digits.count)
+                    if digits.count <= 9, let p = afterDigits.first, p == "." || p == ")",
+                        let ws = afterDigits.dropFirst().first, ws == " " || ws == "\t"
+                    {
+                        indent += sp + digits.count + 2; rest = afterDigits.dropFirst(2); continue
+                    }
+                }
+            }
+            break
+        }
+        if let maxCloseIndent {
+            var stripped = 0
+            while stripped < maxCloseIndent, rest.first == " " { rest = rest.dropFirst(); stripped += 1 }
+        }
+        return (rest, bqDepth, indent)
+    }
+
+    private static func sanitizeImagesOnLine(_ line: String) -> String {
+        let b = Array(line.utf8)
+        let n = b.count
+        guard n >= 4 else { return line }
+        var codeEnd = [Int: Int]()
+        var unclosedTicks = Set<Int>()
+        var matchBr = [Int: Int]()
+        var matchPa = [Int: Int]()
+        var brStack: [Int] = []
+        var paStack: [Int] = []
+        var lastClosePa = -1
+        var s = 0
+        while s < n {
+            if b[s] == 0x5C { s += 2; continue }
+            if b[s] == 0x60 {
+                var t = 0
+                while s + t < n && b[s + t] == 0x60 { t += 1 }
+                if !unclosedTicks.contains(t) {
+                    var j = s + t
+                    var found = -1
+                    while j < n {
+                        if b[j] == 0x60 {
+                            var r = 0
+                            while j + r < n && b[j + r] == 0x60 { r += 1 }
+                            if r == t { found = j + r; break }
+                            j += r; continue
+                        }
+                        j += 1
+                    }
+                    if found > 0 { codeEnd[s] = found; s = found; continue }
+                    unclosedTicks.insert(t)
+                }
+                s += t; continue
+            }
+            if b[s] == 0x5B { brStack.append(s) }
+            else if b[s] == 0x5D, let o = brStack.popLast() { matchBr[o] = s }
+            else if b[s] == 0x28 { paStack.append(s) }
+            else if b[s] == 0x29 { lastClosePa = s; if let o = paStack.popLast() { matchPa[o] = s } }
+            s += 1
+        }
+        guard !matchBr.isEmpty else { return line }
+        var out: [UInt8] = []
+        out.reserveCapacity(n)
+        var i = 0
+        var noAngleFrom = n
+        func isSafeDest(_ dest: String) -> Bool {
+            guard let c = dest.firstIndex(of: ":") else { return false }
+            let sch = dest[..<c].lowercased()
+            return sch == "http" || sch == "https"
+        }
+        func emitAlt(_ start: Int, _ end: Int) {
+            if start < end { out.append(contentsOf: b[start..<end]) }
+            else { out.append(contentsOf: "[image]".utf8) }
+        }
+        while i < n {
+            if b[i] == 0x5C && i + 1 < n { out.append(b[i]); out.append(b[i + 1]); i += 2; continue }
+            if let end = codeEnd[i] { out.append(contentsOf: b[i..<end]); i = end; continue }
+            guard b[i] == 0x21, i + 1 < n, b[i + 1] == 0x5B, let altEnd = matchBr[i + 1], altEnd + 1 < n, b[altEnd + 1] == 0x28 else {
+                out.append(b[i]); i += 1; continue
+            }
+            var k = altEnd + 2
+            while k < n && (b[k] == 0x20 || b[k] == 0x09) { k += 1 }
+            if k < n && b[k] == 0x3C {
+                if k < noAngleFrom && k < lastClosePa {
+                    var gt = k + 1
+                    while gt < lastClosePa && b[gt] != 0x3E && b[gt] != 0x0A { gt += 1 }
+                    if gt < lastClosePa && b[gt] == 0x3E {
+                        var cp = gt + 1
+                        while cp <= lastClosePa && b[cp] != 0x29 { cp += 1 }
+                        if cp <= lastClosePa && b[cp] == 0x29 {
+                            let dest = String(decoding: b[(k + 1)..<gt], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if isSafeDest(dest) { out.append(contentsOf: b[i...cp]) } else { emitAlt(i + 2, altEnd) }
+                            i = cp + 1; continue
+                        }
+                    }
+                    noAngleFrom = min(noAngleFrom, k)
+                }
+                out.append(b[i]); i += 1; continue
+            }
+            if let cp = matchPa[altEnd + 1] {
+                var de = k; var depth = 0
+                while de < cp {
+                    if b[de] == 0x5C { de = min(de + 2, cp); continue }
+                    if b[de] == 0x28 { depth += 1 }
+                    else if b[de] == 0x29 && depth > 0 { depth -= 1 }
+                    else if (b[de] == 0x20 || b[de] == 0x09) && depth == 0 { break }
+                    de += 1
+                }
+                let dest = String(decoding: b[k..<de], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if isSafeDest(dest) { out.append(contentsOf: b[i...cp]) } else { emitAlt(i + 2, altEnd) }
+                i = cp + 1; continue
+            }
+            let pe = min(k + 32, n)
+            var de = k
+            while de < pe && b[de] != 0x20 && b[de] != 0x09 { de += 1 }
+            let prefix = String(decoding: b[k..<de], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if prefix.contains(":") && !isSafeDest(prefix) { emitAlt(i + 2, altEnd); break }
+            out.append(b[i]); i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }

@@ -3,7 +3,7 @@ import Testing
 @testable import VelaProtocol
 @testable import VelaUI
 
-@Suite("Structured Ask Q&A Cards, Compaction Folding, Command Echoes & Restart Agent")
+@Suite("Host-Projected Ask Q&A Cards, Compaction Folding, Command Echoes & Restart Agent")
 struct HerdrAskAndNoticesTests {
     @Test("Encodes HerdrScopeRequest.restartTerminal and decodes HerdrRestartTerminalResult")
     func restartTerminalRpcRoundTrip() throws {
@@ -20,120 +20,119 @@ struct HerdrAskAndNoticesTests {
         #expect(decodedFail == .false(code: .noSession, message: "No resumable session found."))
     }
 
-    @Test("HerdrAskCardParser parses Claude/Agy answers, (Recommended) badges, comma-in-option multi-select, custom write-in, and secret masking")
-    func askCardParserCoverage() throws {
-        let inputJson = """
+    @Test("Decodes host-projected CanonicalTurnStepGroup.askCards and splits them from step groups")
+    func hostProjectedAskCardDecodingAndSplitting() throws {
+        let groupJson = #"""
         {
-          "questions": [
+          "id": "a1:steps:0",
+          "items": [
+            { "kind": "thought", "id": "a1:th:0", "text": "Clarifying style." },
             {
-              "header": "Style",
-              "question": "Which style?",
-              "options": [
-                {"label": "Mono Card (Recommended)", "description": "Paper & Ink"},
-                {"label": "Raw JSON"}
+              "kind": "tool",
+              "id": "tool:call_ask_1",
+              "tool": { "id": "call_ask_1", "name": "AskUserQuestion", "status": "done" }
+            }
+          ],
+          "thoughtCount": 1,
+          "commandCount": 1,
+          "runningCount": 0,
+          "errorCount": 0,
+          "summaryLabel": "Thought · 1 command",
+          "askCards": [
+            {
+              "id": "call_ask_1",
+              "toolName": "AskUserQuestion",
+              "state": "answered",
+              "rows": [
+                {
+                  "question": {
+                    "question": "Which style?",
+                    "header": "Style",
+                    "options": [
+                      { "label": "Mono Card (Recommended)", "displayLabel": "Mono Card", "recommended": true, "description": "Paper & Ink" },
+                      { "label": "Raw JSON", "displayLabel": "Raw JSON", "recommended": false }
+                    ],
+                    "multiSelect": false
+                  },
+                  "selected": ["Mono Card (Recommended)"],
+                  "custom": ""
+                },
+                {
+                  "question": {
+                    "question": "Token?",
+                    "options": [],
+                    "multiSelect": false,
+                    "isSecret": true
+                  },
+                  "selected": [],
+                  "custom": "••••••"
+                }
               ]
-            },
-            {
-              "header": "Platforms",
-              "question": "Which platforms?",
-              "multiSelect": true,
-              "options": [
-                {"label": "Desktop, macOS"},
-                {"label": "iOS 26"}
-              ]
-            },
-            {
-              "question": "Extra note?",
-              "options": [{"label": "None"}]
             }
           ]
         }
-        """
-        let input = try JSONDecoder().decode(AnyJSON.self, from: Data(inputJson.utf8))
-        let call = MessageToolCall(
-            id: "call_ask_1",
-            name: "AskUserQuestion",
-            input: input,
-            output: #"User has answered your questions: "Which style?"="Mono Card (Recommended)", "Which platforms?"="Desktop, macOS, iOS 26", "Extra note?"="Check Dark Mode". You can now continue."#,
-            isError: false,
-            status: .done
-        )
+        """#
 
-        let parsed = try #require(HerdrAskCardParser.parse(call))
-        #expect(parsed.state == HerdrAskCardState.answered)
-        #expect(parsed.rows.count == 3)
-        #expect(parsed.rows[0].selected == ["Mono Card (Recommended)"])
-        #expect(parsed.rows[0].question.options[0].displayLabel == "Mono Card")
-        #expect(parsed.rows[0].question.options[0].recommended == true)
-        #expect(parsed.rows[1].selected == ["Desktop, macOS", "iOS 26"])
-        #expect(parsed.rows[2].selected.isEmpty)
-        #expect(parsed.rows[2].custom == "Check Dark Mode")
-
-        let unansweredCall = MessageToolCall(
-            id: "call_ask_2",
-            name: "ask_question",
-            input: input,
-            output: "The user did not answer the questions.",
-            isError: false,
-            status: .done
-        )
-        #expect(HerdrAskCardParser.parse(unansweredCall)?.state == HerdrAskCardState.unanswered)
-
-        let secretInput = try JSONDecoder().decode(
-            AnyJSON.self,
-            from: Data(#"{"question":"Token?","isSecret":true,"options":[]}"#.utf8)
-        )
-        let secretCall = MessageToolCall(
-            id: "call_ask_3",
-            name: "ask",
-            input: secretInput,
-            output: #"User answers: {"Token?":"sk-live-secret"}"#,
-            isError: false,
-            status: .done
-        )
-        let parsedSecret = try #require(HerdrAskCardParser.parse(secretCall))
-        #expect(parsedSecret.state == HerdrAskCardState.answered)
-        #expect(parsedSecret.rows[0].custom == "••••••")
+        let group = try JSONDecoder().decode(CanonicalTurnStepGroup.self, from: Data(groupJson.utf8))
+        let split = CanonicalRenderSegmentsPolicy.splitStepGroupAskCards(group)
+        #expect(split.askCards.count == 1)
+        #expect(split.askCards[0].state == .answered)
+        #expect(split.askCards[0].rows.count == 2)
+        #expect(split.askCards[0].rows[0].question.options[0].displayLabel == "Mono Card")
+        #expect(split.askCards[0].rows[0].question.options[0].recommended == true)
+        #expect(split.askCards[0].rows[1].custom == "••••••")
+        #expect(split.remainingGroup?.items.count == 1)
+        #expect(split.remainingGroup?.commandCount == 0)
     }
 
-    @Test("HerdrTranscriptNoticeParser parses Context compacted dividers and ephemeral/persisted command echoes")
-    func systemNoticeParserCoverage() {
-        let emptyCompact = HerdrTranscriptNoticeParser.parseCompacted(
-            id: "codex:s1:L10",
-            role: .system,
-            text: "Context compacted"
-        )
-        #expect(emptyCompact == HerdrCompactedNotice(id: "codex:s1:L10", summary: ""))
+    @Test("Decodes host-projected CanonicalTurn.systemNotice for compacted dividers and command echoes")
+    func hostProjectedSystemNotices() throws {
+        let compactedJson = #"""
+        {
+          "id": "codex:s1:L8",
+          "message": {
+            "id": "codex:s1:L8",
+            "sessionId": "s1",
+            "role": "system",
+            "text": "Context compacted\n\nSummary of prior turns.",
+            "createdAt": "2026-12-31T00:00:00Z"
+          },
+          "mergedMessageIds": ["codex:s1:L8"],
+          "segments": [],
+          "systemNotice": { "kind": "compacted", "summary": "Summary of prior turns." }
+        }
+        """#
+        let compactedTurn = try JSONDecoder().decode(CanonicalTurn.self, from: Data(compactedJson.utf8))
+        #expect(compactedTurn.systemNotice == .compacted(summary: "Summary of prior turns."))
 
-        let summaryCompact = HerdrTranscriptNoticeParser.parseCompacted(
-            id: "codex:s1:L8",
-            role: .system,
-            text: "Context compacted\n\nSummary of prior turns."
-        )
-        #expect(summaryCompact == HerdrCompactedNotice(id: "codex:s1:L8", summary: "Summary of prior turns."))
-
-        let localCmd = HerdrTranscriptNoticeParser.parseCommandEcho(
-            id: "claude:s1:L4:local-cmd",
-            role: .system,
-            text: "!git status -sb\n\n## main"
-        )
+        let echoJson = #"""
+        {
+          "id": "herdr-slash-echo:123:1:skills",
+          "message": {
+            "id": "herdr-slash-echo:123:1:skills",
+            "sessionId": "s1",
+            "role": "system",
+            "text": "/skills\n\nAvailable Skills (3)",
+            "createdAt": "2026-12-31T00:00:00Z"
+          },
+          "mergedMessageIds": ["herdr-slash-echo:123:1:skills"],
+          "segments": [],
+          "systemNotice": {
+            "kind": "command_echo",
+            "command": "/skills",
+            "output": "Available Skills (3)",
+            "isEphemeral": true
+          }
+        }
+        """#
+        let echoTurn = try JSONDecoder().decode(CanonicalTurn.self, from: Data(echoJson.utf8))
         #expect(
-            localCmd == HerdrCommandEchoNotice(
-                id: "claude:s1:L4:local-cmd",
-                command: "!git status -sb",
-                output: "## main",
-                isEphemeral: false
+            echoTurn.systemNotice == .commandEcho(
+                command: "/skills",
+                output: "Available Skills (3)",
+                isEphemeral: true
             )
         )
-
-        let agyEcho = HerdrTranscriptNoticeParser.parseCommandEcho(
-            id: "herdr-slash-echo:123:1:skills",
-            role: .system,
-            text: "/skills\n\nAvailable Skills (3)"
-        )
-        #expect(agyEcho?.isEphemeral == true)
-        #expect(agyEcho?.command == "/skills")
-        #expect(agyEcho?.output == "Available Skills (3)")
 
         #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "!echo SLICE3_BASH_OUTPUT_OK", engine: "claude") == true)
         #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "!git status", engine: "claude") == true)

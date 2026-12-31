@@ -30,8 +30,8 @@ struct ArchivedChatPreviewView: View {
     }
 
     private var archivedSubagents: [HerdrSubagentItem] {
-        HerdrSubagentExtractor.extract(
-            from: turns,
+        HerdrSubagentProjection.resolveLiveSubagents(
+            transcriptSubagents: transcript?.subagents ?? [],
             isWorking: false,
             snapshot: nil,
             parentAddress: "archived:\(chat.id)"

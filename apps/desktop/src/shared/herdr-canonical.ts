@@ -17,6 +17,11 @@ type SidebarItemWire = SidebarTreeWire['other'][number]
 type SidebarSpaceWire = SidebarTreeWire['machines'][number]['spaces'][number]
 type SidebarMachineWire = SidebarTreeWire['machines'][number]
 
+export type CanonicalAskCard = CanonM['CanonicalAskCard']
+export type CanonicalTurnDiffLine = CanonM['CanonicalTurnDiffLine']
+export type CanonicalTurnChangesSummary = CanonM['CanonicalTurnChangesSummary']
+export type CanonicalSystemNotice = CanonM['CanonicalSystemNotice']
+
 export type CanonicalStepItem<TTool = MessageToolCall> =
   | Exclude<CanonM['CanonicalStepItem'], { kind: 'tool' }>
   | { kind: 'tool'; id: string; tool: TTool }
