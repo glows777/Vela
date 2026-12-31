@@ -1,11 +1,11 @@
 /**
  * Oversized JSONL line compaction and bounded head/tail salvage for large
- * (> 64 MiB) Herdr transcripts, dispatched through the 5-engine capability
- * driver registry (`adapters/engine-driver.ts`).
+ * (> 64 MiB) Herdr transcripts, dispatched through the unified five-engine
+ * adapter registry (`adapters/registry.ts`).
  */
 
-import { requireEngineCapabilityDriver } from './adapters/engine-driver.ts'
 import { LARGE_OUTPUT_PLACEHOLDER } from './adapters/engine-driver-helpers.ts'
+import { requireHerdrEngineAdapter } from './adapters/registry.ts'
 import { asRecord } from './parsers/normalize.ts'
 import type { TranscriptEngine } from './parsers/types.ts'
 
@@ -31,7 +31,7 @@ export function compactOversizedLine(
   const rec = asRecord(parsed)
   if (!rec) return ''
   try {
-    const salvage = requireEngineCapabilityDriver(engine).salvage
+    const salvage = requireHerdrEngineAdapter(engine).salvage
     return salvage ? salvage.compactRecord(rec) : ''
   } catch {
     const sample = Buffer.from(rawText.slice(0, 65_536), 'utf8')
@@ -50,7 +50,7 @@ export function salvageTruncatedOversizedLine(
   tailBuf: Buffer,
   engine: TranscriptEngine,
 ): string {
-  const salvage = requireEngineCapabilityDriver(engine).salvage
+  const salvage = requireHerdrEngineAdapter(engine).salvage
   return salvage
     ? salvage.salvageHeadTail(
         headBuf.toString('utf8'),

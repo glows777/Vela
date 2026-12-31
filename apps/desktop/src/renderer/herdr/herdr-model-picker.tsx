@@ -10,9 +10,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type Ref,
+  useCallback,
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,6 +23,7 @@ import { createPortal, flushSync } from 'react-dom'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { ThinkingSlider } from '../components/thinking-slider.tsx'
+import { computeQuickPopoverCaretX } from '../components/thinking-slider-layout.ts'
 import { useI18n } from '../i18n.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
@@ -46,6 +49,7 @@ import {
 } from './use-herdr-model.ts'
 
 const SEARCH_THRESHOLD = 6
+const QUICK_EFFORT_ERROR_MIN_WIDTH = 280
 const SPINNER_ICON = (
   <Loader2
     size={12}
@@ -114,11 +118,75 @@ export function HerdrModelControl({
   const modeTriggerRef = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const quickSliderWidthRef = useRef<number | null>(null)
 
   const [modelOpen, setModelOpen] = useState(false)
   const [effortOpen, setEffortOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(-1)
+
+  const hasModelError = Boolean(model.error)
+
+  const syncQuickPopover = useCallback(
+    (idealSliderWidth?: number) => {
+      if (idealSliderWidth !== undefined) {
+        quickSliderWidthRef.current = idealSliderWidth
+      }
+      const dialog = effortPopRef.current
+      if (!dialog?.matches(':popover-open')) return
+
+      const sliderWidth = quickSliderWidthRef.current
+      if (sliderWidth !== null) {
+        const cs = getComputedStyle(dialog)
+        const chromeX =
+          (Number.parseFloat(cs.paddingLeft) || 0) +
+          (Number.parseFloat(cs.paddingRight) || 0) +
+          (Number.parseFloat(cs.borderLeftWidth) || 0) +
+          (Number.parseFloat(cs.borderRightWidth) || 0)
+        const minWidth = hasModelError ? QUICK_EFFORT_ERROR_MIN_WIDTH : 0
+        const targetSize = `${Math.ceil(Math.max(sliderWidth + chromeX, minWidth))}px`
+        if (
+          dialog.style.getPropertyValue('--vela-picker-size') !== targetSize
+        ) {
+          dialog.style.setProperty('--vela-picker-size', targetSize)
+        }
+      }
+
+      const trigger = effortTriggerRef.current
+      if (!trigger) return
+      const trigRect = trigger.getBoundingClientRect()
+      const trigCenter = trigRect.left + trigRect.width / 2
+      const popWidth = dialog.offsetWidth
+      const popRect = dialog.getBoundingClientRect()
+      const isScaled = popWidth > 0 && Math.abs(popRect.width - popWidth) >= 0.5
+      let popLeft = popRect.left
+      if (isScaled && popWidth > 0) {
+        const viewportW =
+          document.documentElement.clientWidth || window.innerWidth
+        popLeft =
+          dialog.offsetParent === null && dialog.offsetLeft > 0
+            ? dialog.offsetLeft
+            : Math.max(
+                10,
+                Math.min(viewportW - popWidth - 10, trigCenter - popWidth / 2),
+              )
+      }
+      const caretX = computeQuickPopoverCaretX(
+        trigCenter,
+        popLeft,
+        popWidth || popRect.width,
+      )
+      if (caretX !== null) {
+        const caretVal = `${caretX}px`
+        if (
+          dialog.style.getPropertyValue('--vela-picker-caret-x') !== caretVal
+        ) {
+          dialog.style.setProperty('--vela-picker-caret-x', caretVal)
+        }
+      }
+    },
+    [hasModelError],
+  )
 
   const state = model.state
   const canSwitchModel = state?.capabilities.model === 'live'
@@ -184,9 +252,34 @@ export function HerdrModelControl({
   useEffect(() => {
     if (!effortOpen || !canSwitchEffort) return
     const dismiss = () => effortPopRef.current?.hidePopover()
+    const onResize = () => syncQuickPopover()
+    const dialog = effortPopRef.current
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === dialog && event.propertyName === 'transform') {
+        syncQuickPopover()
+      }
+    }
+    const ro =
+      dialog && typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => syncQuickPopover())
+        : null
+    if (dialog) {
+      ro?.observe(dialog)
+      dialog.addEventListener('transitionend', onTransitionEnd)
+    }
     window.addEventListener('blur', dismiss)
-    return () => window.removeEventListener('blur', dismiss)
-  }, [effortOpen, canSwitchEffort])
+    window.addEventListener('resize', onResize)
+    return () => {
+      ro?.disconnect()
+      dialog?.removeEventListener('transitionend', onTransitionEnd)
+      window.removeEventListener('blur', dismiss)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [effortOpen, canSwitchEffort, syncQuickPopover])
+
+  useLayoutEffect(() => {
+    if (effortOpen && canSwitchEffort) syncQuickPopover()
+  }, [effortOpen, canSwitchEffort, syncQuickPopover])
 
   const busy = model.changing !== null
 
@@ -636,6 +729,7 @@ export function HerdrModelControl({
                 disabled={busy}
                 levels={model.activeEfforts}
                 value={displayedEffort ?? undefined}
+                onIdealWidthChange={syncQuickPopover}
                 onChange={(level, close) =>
                   void handleEffortSelect(level, close)
                 }

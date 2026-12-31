@@ -6,9 +6,16 @@
 
 import { z } from 'zod'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
-import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
+import {
+  defineRoutedRpcContract,
+  type InferContractParamsUnion,
+} from './contract.ts'
 import { safeGitRefSchema } from './herdr-input-schemas.ts'
-import { WORKSPACE_INSPECTOR_REQUEST } from './methods.ts'
+import {
+  type WORKSPACE_INSPECTOR_METHODS,
+  WORKSPACE_INSPECTOR_REQUEST,
+} from './methods.ts'
+import { routeByTerminal, type WorkspaceRoutingPolicy } from './routing.ts'
 
 const MAX_IDENTIFIER_LENGTH = 256
 const MAX_RELATIVE_PATH_LENGTH = 4096
@@ -361,176 +368,210 @@ const WorkspaceBranchDiffSchema = z
   })
   .meta({ id: 'WorkspaceBranchDiff' })
 
-export const workspaceRpcContract = defineRpcContract({
-  scope: 'workspace',
-  channel: WORKSPACE_INSPECTOR_REQUEST,
-  label: 'Workspace Inspector IPC',
-  methods: {
-    gitStatus: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('gitStatus'),
-        target: WorkspaceInspectorTargetSchema,
-      }),
-      result: WorkspaceGitStatusSchema,
+const WORKSPACE_TERMINAL_ROUTING = routeByTerminal('target.address', 'none')
+
+export const workspaceRpcContract =
+  defineRoutedRpcContract<WorkspaceRoutingPolicy>()({
+    scope: 'workspace',
+    channel: WORKSPACE_INSPECTOR_REQUEST,
+    label: 'Workspace Inspector IPC',
+    methods: {
+      gitStatus: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('gitStatus'),
+          target: WorkspaceInspectorTargetSchema,
+        }),
+        result: WorkspaceGitStatusSchema,
+      },
+      gitDiff: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('gitDiff'),
+          target: WorkspaceInspectorTargetSchema,
+          options: WorkspaceDiffOptionsSchema,
+        }),
+        result: WorkspaceDiffPatchSchema,
+      },
+      gitBranchDiff: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('gitBranchDiff'),
+          target: WorkspaceInspectorTargetSchema,
+          options: WorkspaceBranchDiffOptionsSchema.optional(),
+        }),
+        result: WorkspaceBranchDiffSchema,
+      },
+      stage: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('stage'),
+          target: WorkspaceInspectorTargetSchema,
+          paths: pathsOrAllSchema,
+        }),
+        result: WorkspaceGitStatusSchema,
+      },
+      unstage: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('unstage'),
+          target: WorkspaceInspectorTargetSchema,
+          paths: pathsOrAllSchema,
+        }),
+        result: WorkspaceGitStatusSchema,
+      },
+      discard: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('discard'),
+          target: WorkspaceInspectorTargetSchema,
+          path: relativePathSchema('path'),
+          untracked: z
+            .boolean({ error: 'untracked must be a boolean' })
+            .optional(),
+        }),
+        result: WorkspaceGitStatusSchema,
+      },
+      commit: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('commit'),
+          target: WorkspaceInspectorTargetSchema,
+          message: commitMessageSchema,
+          stageAll: z
+            .boolean({ error: 'stageAll must be a boolean' })
+            .optional(),
+        }),
+        result: WorkspaceCommitResultSchema,
+      },
+      push: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('push'),
+          target: WorkspaceInspectorTargetSchema,
+        }),
+        result: WorkspacePushResultSchema,
+      },
+      gitLog: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('gitLog'),
+          target: WorkspaceInspectorTargetSchema,
+          limit: z
+            .number({
+              error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]`,
+            })
+            .int({ error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]` })
+            .min(1, {
+              error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]`,
+            })
+            .max(MAX_LOG_LIMIT, {
+              error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]`,
+            })
+            .optional(),
+        }),
+        result: WorkspaceCommitLogSchema,
+      },
+      gitCommitDetail: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('gitCommitDetail'),
+          target: WorkspaceInspectorTargetSchema,
+          sha: gitShaSchema,
+        }),
+        result: WorkspaceCommitDetailSchema,
+      },
+      gitCommitDiff: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('gitCommitDiff'),
+          target: WorkspaceInspectorTargetSchema,
+          sha: gitShaSchema,
+          path: relativePathSchema('path'),
+        }),
+        result: WorkspaceDiffPatchSchema,
+      },
+      listDir: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('listDir'),
+          target: WorkspaceInspectorTargetSchema,
+          dir: optionalRelativeDirSchema,
+        }),
+        result: WorkspaceDirListingSchema,
+      },
+      searchFiles: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('searchFiles'),
+          target: WorkspaceInspectorTargetSchema,
+          query: searchQuerySchema,
+        }),
+        result: WorkspaceFileSearchResultSchema,
+      },
+      readFile: {
+        exposure: 'bridge' as const,
+        routing: WORKSPACE_TERMINAL_ROUTING,
+        params: z.object({
+          method: z.literal('readFile'),
+          target: WorkspaceInspectorTargetSchema,
+          path: relativePathSchema('path'),
+        }),
+        result: WorkspaceFilePreviewSchema,
+      },
     },
-    gitDiff: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('gitDiff'),
-        target: WorkspaceInspectorTargetSchema,
-        options: WorkspaceDiffOptionsSchema,
-      }),
-      result: WorkspaceDiffPatchSchema,
+    models: {
+      WorkspaceInspectorTarget: WorkspaceInspectorTargetSchema,
+      WorkspaceFileStatusCode: WorkspaceFileStatusCodeSchema,
+      WorkspaceChangedFile: WorkspaceChangedFileSchema,
+      WorkspaceGitStatus: WorkspaceGitStatusSchema,
+      WorkspaceDiffPatch: WorkspaceDiffPatchSchema,
+      WorkspaceCommitSummary: WorkspaceCommitSummarySchema,
+      WorkspaceCommitFile: WorkspaceCommitFileSchema,
+      WorkspaceCommitDetail: WorkspaceCommitDetailSchema,
+      WorkspaceCommitLog: WorkspaceCommitLogSchema,
+      WorkspaceFileEntryKind: WorkspaceFileEntryKindSchema,
+      WorkspaceFileEntry: WorkspaceFileEntrySchema,
+      WorkspaceDirListing: WorkspaceDirListingSchema,
+      WorkspaceFileSearchResult: WorkspaceFileSearchResultSchema,
+      WorkspaceFilePreview: WorkspaceFilePreviewSchema,
+      WorkspaceCommitResult: WorkspaceCommitResultSchema,
+      WorkspacePushResult: WorkspacePushResultSchema,
+      WorkspaceDiffOptions: WorkspaceDiffOptionsSchema,
+      WorkspaceBranchDiffOptions: WorkspaceBranchDiffOptionsSchema,
+      WorkspaceBranchDiffFile: WorkspaceBranchDiffFileSchema,
+      WorkspaceBranchDiff: WorkspaceBranchDiffSchema,
     },
-    gitBranchDiff: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('gitBranchDiff'),
-        target: WorkspaceInspectorTargetSchema,
-        options: WorkspaceBranchDiffOptionsSchema.optional(),
-      }),
-      result: WorkspaceBranchDiffSchema,
-    },
-    stage: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('stage'),
-        target: WorkspaceInspectorTargetSchema,
-        paths: pathsOrAllSchema,
-      }),
-      result: WorkspaceGitStatusSchema,
-    },
-    unstage: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('unstage'),
-        target: WorkspaceInspectorTargetSchema,
-        paths: pathsOrAllSchema,
-      }),
-      result: WorkspaceGitStatusSchema,
-    },
-    discard: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('discard'),
-        target: WorkspaceInspectorTargetSchema,
-        path: relativePathSchema('path'),
-        untracked: z
-          .boolean({ error: 'untracked must be a boolean' })
-          .optional(),
-      }),
-      result: WorkspaceGitStatusSchema,
-    },
-    commit: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('commit'),
-        target: WorkspaceInspectorTargetSchema,
-        message: commitMessageSchema,
-        stageAll: z.boolean({ error: 'stageAll must be a boolean' }).optional(),
-      }),
-      result: WorkspaceCommitResultSchema,
-    },
-    push: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('push'),
-        target: WorkspaceInspectorTargetSchema,
-      }),
-      result: WorkspacePushResultSchema,
-    },
-    gitLog: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('gitLog'),
-        target: WorkspaceInspectorTargetSchema,
-        limit: z
-          .number({
-            error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]`,
-          })
-          .int({ error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]` })
-          .min(1, {
-            error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]`,
-          })
-          .max(MAX_LOG_LIMIT, {
-            error: `limit must be an integer in [1, ${MAX_LOG_LIMIT}]`,
-          })
-          .optional(),
-      }),
-      result: WorkspaceCommitLogSchema,
-    },
-    gitCommitDetail: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('gitCommitDetail'),
-        target: WorkspaceInspectorTargetSchema,
-        sha: gitShaSchema,
-      }),
-      result: WorkspaceCommitDetailSchema,
-    },
-    gitCommitDiff: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('gitCommitDiff'),
-        target: WorkspaceInspectorTargetSchema,
-        sha: gitShaSchema,
-        path: relativePathSchema('path'),
-      }),
-      result: WorkspaceDiffPatchSchema,
-    },
-    listDir: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('listDir'),
-        target: WorkspaceInspectorTargetSchema,
-        dir: optionalRelativeDirSchema,
-      }),
-      result: WorkspaceDirListingSchema,
-    },
-    searchFiles: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('searchFiles'),
-        target: WorkspaceInspectorTargetSchema,
-        query: searchQuerySchema,
-      }),
-      result: WorkspaceFileSearchResultSchema,
-    },
-    readFile: {
-      exposure: 'bridge' as const,
-      params: z.object({
-        method: z.literal('readFile'),
-        target: WorkspaceInspectorTargetSchema,
-        path: relativePathSchema('path'),
-      }),
-      result: WorkspaceFilePreviewSchema,
-    },
-  },
-  models: {
-    WorkspaceInspectorTarget: WorkspaceInspectorTargetSchema,
-    WorkspaceFileStatusCode: WorkspaceFileStatusCodeSchema,
-    WorkspaceChangedFile: WorkspaceChangedFileSchema,
-    WorkspaceGitStatus: WorkspaceGitStatusSchema,
-    WorkspaceDiffPatch: WorkspaceDiffPatchSchema,
-    WorkspaceCommitSummary: WorkspaceCommitSummarySchema,
-    WorkspaceCommitFile: WorkspaceCommitFileSchema,
-    WorkspaceCommitDetail: WorkspaceCommitDetailSchema,
-    WorkspaceCommitLog: WorkspaceCommitLogSchema,
-    WorkspaceFileEntryKind: WorkspaceFileEntryKindSchema,
-    WorkspaceFileEntry: WorkspaceFileEntrySchema,
-    WorkspaceDirListing: WorkspaceDirListingSchema,
-    WorkspaceFileSearchResult: WorkspaceFileSearchResultSchema,
-    WorkspaceFilePreview: WorkspaceFilePreviewSchema,
-    WorkspaceCommitResult: WorkspaceCommitResultSchema,
-    WorkspacePushResult: WorkspacePushResultSchema,
-    WorkspaceDiffOptions: WorkspaceDiffOptionsSchema,
-    WorkspaceBranchDiffOptions: WorkspaceBranchDiffOptionsSchema,
-    WorkspaceBranchDiffFile: WorkspaceBranchDiffFileSchema,
-    WorkspaceBranchDiff: WorkspaceBranchDiffSchema,
-  },
-})
+  })
 
 export type WorkspaceContractRequest = InferContractParamsUnion<
   typeof workspaceRpcContract.methods
 >
+
+type _AssertWorkspaceMethodKeysAligned =
+  Exclude<
+    keyof typeof workspaceRpcContract.methods,
+    (typeof WORKSPACE_INSPECTOR_METHODS)[number]
+  > extends never
+    ? Exclude<
+        (typeof WORKSPACE_INSPECTOR_METHODS)[number],
+        keyof typeof workspaceRpcContract.methods
+      > extends never
+      ? true
+      : never
+    : never
+const _assertWorkspaceMethodKeysAligned: _AssertWorkspaceMethodKeysAligned = true
+void _assertWorkspaceMethodKeysAligned

@@ -25,11 +25,10 @@ import {
 import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { getMainTranslator } from '../i18n.ts'
 import {
-  getEngineCapabilityDriver,
+  getHerdrEngineAdapter,
   isHerdrEngineId,
   listConversationRewindEngines,
-} from './adapters/engine-driver.ts'
-import { getHerdrEngineAdapter } from './adapters/registry.ts'
+} from './adapters/registry.ts'
 import type { LocalVelaSessionForker } from './branch.ts'
 import {
   buildFileCheckpointPreview,
@@ -237,7 +236,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       }
     }
     const ctx = loaded.ctx
-    const driver = getEngineCapabilityDriver(ctx.engine)
+    const driver = getHerdrEngineAdapter(ctx.engine)
     const canConv =
       Boolean(driver && CONVERSATION_REWIND_ENGINES.has(driver.id)) &&
       (ctx.binding.kind !== 'vela-rpc' || Boolean(this.forkLocalVelaSession))
@@ -428,7 +427,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       )
     }
 
-    const driver = getEngineCapabilityDriver(ctx.engine)
+    const driver = getHerdrEngineAdapter(ctx.engine)
     const isTuiNative = driver?.rewind.conversationStrategy === 'tui-native'
     let codeCheckpoint: ResolvedCodeCheckpoint | null = null
     if (wantCode) {

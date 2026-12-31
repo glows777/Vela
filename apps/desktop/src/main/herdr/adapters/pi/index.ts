@@ -24,9 +24,9 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
-import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   builtinCommand as builtin,
+  commandScanSpec,
   extractArgvFlagValue,
   findUniqueEngineFile,
   listEngineFileCandidates,
@@ -36,18 +36,12 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
-import {
-  cleanPiUserPromptTitle,
-  extractPiTitleFromHead,
-  piCapabilityDriver,
-} from './driver.ts'
+import { piCapabilityDriver } from './driver.ts'
 import {
   buildPiLaunchArgv,
   buildPiResumeArgv,
   preparePiLaunch,
 } from './launch.ts'
-
-export { cleanPiUserPromptTitle, extractPiTitleFromHead }
 
 const PI_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('compact', 'Compact conversation context to free up space'),
@@ -65,13 +59,18 @@ const PI_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('help', 'Show available pi commands'),
 ]
 
-export function piIdFromPath(filePath: string): string | null {
-  return piCapabilityDriver.transcript.idFromPath!(filePath)
-}
-
 export const piAdapter: HerdrEngineAdapter = {
-  id: 'pi',
-  capabilities: ADAPTER_CAPABILITIES.pi,
+  ...piCapabilityDriver,
+  capabilities: {
+    liveStreamMode: 'osc-7599',
+    modelControlMode: 'slash',
+    supportsSideChat: true,
+    supportsBypassPermissions: true,
+    closesMention: false,
+    supportsModes: false,
+    supportsModelSwitch: true,
+    supportsEffortSwitch: true,
+  },
   builtinCommands: PI_BUILTIN_COMMANDS,
   prefixDiscoveredSkills: true,
 
@@ -81,20 +80,10 @@ export const piAdapter: HerdrEngineAdapter = {
 
   buildCommandScanSpecs(homeDir: string) {
     return [
-      {
-        baseDir: homeDir,
-        segments: ['.pi', 'agent', 'prompts'],
-        kind: 'markdown',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.agents', 'skills'],
-        kind: 'skills',
-      },
+      commandScanSpec(homeDir, ['.pi', 'agent', 'prompts'], 'markdown'),
+      commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
     ]
   },
-
-  idFromPath: piIdFromPath,
 
   argvHint(argv: readonly string[]) {
     if (argv.length < 2) return null
@@ -140,7 +129,7 @@ export const piAdapter: HerdrEngineAdapter = {
     const hint = piAdapter.argvHint?.(ctx.argv)
     if (hint?.path) {
       const abs = validateTranscriptPath('pi', hint.path, ctx.on, ctx.io)
-      const id = abs ? piIdFromPath(abs) : null
+      const id = abs ? piCapabilityDriver.transcript.idFromPath!(abs) : null
       if (abs && id) {
         const bound = makeFileBinding('pi', id, abs, 'argv', ctx.on, ctx.io)
         claims.push({
@@ -189,7 +178,6 @@ export const piAdapter: HerdrEngineAdapter = {
   },
 
   parseTranscript: parsePiTranscript,
-  extractTitleFromHead: extractPiTitleFromHead,
 
   async listCandidates(ctx) {
     return listEngineFileCandidates({
@@ -197,8 +185,7 @@ export const piAdapter: HerdrEngineAdapter = {
       depth: 2,
       localFilter: (name) => name.endsWith('.jsonl'),
       remoteGlob: '*.jsonl',
-      idFromPath: piIdFromPath,
-      extractTitleFromHead: extractPiTitleFromHead,
+      driver: piCapabilityDriver,
       on: ctx.on,
       io: ctx.io,
       limit: ctx.limit,

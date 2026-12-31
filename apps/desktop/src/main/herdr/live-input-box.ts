@@ -4,7 +4,7 @@
  * and Grok Build (`grok`).
  *
  * Shared by both approval screen parsing (`approval-parser.ts`, `approval-prompt-bare.ts`,
- * `approval-live-screen.ts`, `chat-busy.ts`) and prompt delivery guards (`submit-screen.ts`,
+ * `approval-live-screen.ts`, `chat-busy.ts`) and prompt delivery guards (`screen-state/`,
  * `submit-composer-extract.ts`, `limit-menu.ts`, `native-queue-agy.ts`).
  */
 

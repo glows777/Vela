@@ -34,10 +34,10 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
-import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   builtinCommand as builtin,
   collectLiveAndArgvClaims,
+  commandScanSpec,
   extractArgvFlagValue,
   findUniqueEngineFile,
   listEngineFileCandidates,
@@ -115,15 +115,19 @@ async function resolveClaudePid(
     : null
 }
 
-const claudeIdFromPath = (filePath: string): string | null =>
-  claudeCapabilityDriver.transcript.idFromPath!(filePath)
-
-const extractClaudeTitleFromHead = (headText: string): string | undefined =>
-  claudeCapabilityDriver.title.extractFromHead(headText)
-
 export const claudeAdapter: HerdrEngineAdapter = {
-  id: 'claude',
-  capabilities: ADAPTER_CAPABILITIES.claude,
+  ...claudeCapabilityDriver,
+  capabilities: {
+    liveStreamMode: 'jsonl',
+    modelControlMode: 'tui-picker-fallback',
+    supportsSideChat: true,
+    supportsBypassPermissions: true,
+    bypassFlag: '--dangerously-skip-permissions',
+    closesMention: true,
+    supportsModes: true,
+    supportsModelSwitch: true,
+    supportsEffortSwitch: true,
+  },
   builtinCommands: CLAUDE_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildClaudeLaunchArgv,
@@ -134,37 +138,15 @@ export const claudeAdapter: HerdrEngineAdapter = {
     return [
       ...(cwd
         ? [
-            {
-              baseDir: cwd,
-              segments: ['.claude', 'commands'],
-              kind: 'markdown' as const,
-            },
-            {
-              baseDir: cwd,
-              segments: ['.claude', 'skills'],
-              kind: 'skills' as const,
-            },
+            commandScanSpec(cwd, ['.claude', 'commands'], 'markdown'),
+            commandScanSpec(cwd, ['.claude', 'skills'], 'skills'),
           ]
         : []),
-      {
-        baseDir: homeDir,
-        segments: ['.claude', 'commands'],
-        kind: 'markdown',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.claude', 'skills'],
-        kind: 'skills',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.agents', 'skills'],
-        kind: 'skills',
-      },
+      commandScanSpec(homeDir, ['.claude', 'commands'], 'markdown'),
+      commandScanSpec(homeDir, ['.claude', 'skills'], 'skills'),
+      commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
     ]
   },
-
-  idFromPath: claudeIdFromPath,
 
   argvHint(argv: readonly string[]) {
     if (argv.length < 2) return null
@@ -286,7 +268,6 @@ export const claudeAdapter: HerdrEngineAdapter = {
   },
 
   parseTranscript: parseClaudeTranscript,
-  extractTitleFromHead: extractClaudeTitleFromHead,
 
   async listCandidates(ctx) {
     return listEngineFileCandidates({
@@ -294,8 +275,7 @@ export const claudeAdapter: HerdrEngineAdapter = {
       depth: 2,
       localFilter: (name) => name.endsWith('.jsonl'),
       remoteGlob: '*.jsonl',
-      idFromPath: claudeIdFromPath,
-      extractTitleFromHead: extractClaudeTitleFromHead,
+      driver: claudeCapabilityDriver,
       on: ctx.on,
       io: ctx.io,
       limit: ctx.limit,

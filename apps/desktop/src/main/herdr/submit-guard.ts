@@ -31,7 +31,9 @@ import {
   ENGINE_SCREEN_RULES,
   evaluateDeliveryGate,
   HerdrAgentStartupBlockedError,
+  normalizeScreenEngine,
   resolveTerminalScreenEngine,
+  screenComposerHolds,
 } from './screen-state/index.ts'
 import {
   checkPiPromptLanded,
@@ -43,7 +45,19 @@ import {
   preparePiSendTracker,
   waitOutPiRetrying,
 } from './startup-readiness.ts'
-import { composerHolds, toSubmitGuardEngine } from './submit-screen.ts'
+import type { SubmitGuardEngine } from './submit-composer-extract.ts'
+
+function toSubmitGuardEngine(
+  raw: string | null | undefined,
+): SubmitGuardEngine | null {
+  const norm = normalizeScreenEngine(raw)
+  return norm === 'claude' ||
+    norm === 'codex' ||
+    norm === 'pi' ||
+    norm === 'grok'
+    ? norm
+    : null
+}
 
 const SUBMIT_SETTLE_MS = 1_500
 const SUBMIT_TRIES = 3
@@ -203,7 +217,7 @@ export async function ensureSubmitted(
   const holds = async (): Promise<boolean> => {
     if (io.isBlocked?.()) return false
     const screen = await io.readScreen()
-    return screen !== null && composerHolds(screen, text, options?.engine)
+    return screen !== null && screenComposerHolds(screen, text, options?.engine)
   }
   const goes = async (windowMs: number): Promise<boolean> => {
     for (let waited = 0; ; waited += pollMs) {
@@ -599,7 +613,7 @@ export async function deliverHardenedPrompt(
       for (let attempt = 0; attempt < PI_SLASH_RETRY_TRIES; attempt++) {
         await sleep(retrySettleMs)
         const after = await safeReadScreenText(client, address)
-        if (after === null || !composerHolds(after, wireText, 'pi')) break
+        if (after === null || !screenComposerHolds(after, wireText, 'pi')) break
         await writeViaAttach(client, address, liveTerminal, (handle) => {
           if (
             handle.terminal.state === 'live' &&

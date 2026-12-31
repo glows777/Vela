@@ -10,7 +10,7 @@
  * - Fail-open on remote errors so a missing Python/config never blocks launching an agent.
  */
 
-import { requireEngineCapabilityDriver } from './adapters/engine-driver.ts'
+import { requireHerdrEngineAdapter } from './adapters/registry.ts'
 import {
   execWorktreeCommand,
   type WorktreeExecContext,
@@ -602,7 +602,7 @@ export async function prepareRemoteManagedDirectoryTrust(
       argv: buildRemoteArgv(remoteArgs),
       timeoutMs: REMOTE_TRUST_TIMEOUT_MS,
     })
-  const driver = requireEngineCapabilityDriver(input.engine)
+  const driver = requireHerdrEngineAdapter(input.engine)
   const res = driver.trust.needsRemoteWriteLock
     ? await withRemoteTrustLock(input.machine, runExec)
     : await runExec()

@@ -14,10 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
-import {
-  cleanPiUserPromptTitle,
-  extractPiTitleFromHead,
-} from '../src/main/herdr/adapters/pi/index.ts'
+import { requireHerdrEngineAdapter } from '../src/main/herdr/adapters/registry.ts'
 import {
   type HerdrArchiveClient,
   HerdrArchiveService,
@@ -49,6 +46,11 @@ import {
 } from '../src/main/herdr/transcript-store/zstd.ts'
 import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
 import type { HerdrArchivedChat, HerdrSnapshot } from '../src/shared/herdr.ts'
+
+const {
+  cleanUserPrompt: cleanPiUserPromptTitle,
+  extractFromHead: extractPiTitleFromHead,
+} = requireHerdrEngineAdapter('pi').title
 
 const tempDirs: string[] = []
 const activeServices: HerdrArchiveService[] = []

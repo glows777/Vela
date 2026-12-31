@@ -37,7 +37,7 @@ import {
   type SideChatFileReader,
   sleepAbortable,
 } from './side-chat-io.ts'
-import type { ResolvedActiveBinding } from './transcript-watch.ts'
+import type { ResolvedActiveBinding } from './transcript-store/types.ts'
 
 const AGY_FALLBACK_MIN_REMAINING_MS = 15_000
 

@@ -6,8 +6,14 @@
  */
 
 import { z } from 'zod'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import { boundedString, terminalSchema } from './herdr-input-schemas.ts'
 import { HerdrTerminalSchema } from './herdr-wire-schemas.ts'
+import {
+  type HerdrRoutingPolicy,
+  routeByTerminal,
+  routeLocalOnly,
+} from './routing.ts'
 
 const MAX_SEARCH_QUERY_LENGTH = 200
 const MAX_SEARCH_LIMIT = 60
@@ -122,6 +128,7 @@ const HerdrSetPermissionModeResultSchema = z
 export const HERDR_SEARCH_PERM_METHODS = {
   searchTranscripts: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('searchTranscripts'),
       input: HerdrTranscriptSearchInputSchema,
@@ -130,6 +137,7 @@ export const HERDR_SEARCH_PERM_METHODS = {
   },
   getPermissionState: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal-field'),
     params: z.object({
       method: z.literal('getPermissionState'),
       terminal: terminalSchema,
@@ -138,13 +146,14 @@ export const HERDR_SEARCH_PERM_METHODS = {
   },
   setPermissionMode: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal', 'nested-terminal'),
     params: z.object({
       method: z.literal('setPermissionMode'),
       input: HerdrSetPermissionModeInputSchema,
     }),
     result: HerdrSetPermissionModeResultSchema,
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_SEARCH_PERM_MODELS = {
   HerdrTranscriptSearchInput: HerdrTranscriptSearchInputSchema,

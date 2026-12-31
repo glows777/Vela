@@ -14,7 +14,6 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
-import { getEngineCapabilityDriver } from './adapters/engine-driver.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import {
   type HerdrLaunchClient,
@@ -122,7 +121,7 @@ export async function branchHerdrSession(
         ? detected
         : normalizeHerdrEngine(terminal.engine)
 
-  const driver = getEngineCapabilityDriver(resolvedEngine)
+  const driver = getHerdrEngineAdapter(resolvedEngine)
 
   if (
     terminal.machine !== null &&
@@ -192,7 +191,7 @@ export async function branchHerdrSession(
       })
       discovered = discoverVelaRewindPoints(page.messages)
     } else {
-      const bindingDriver = getEngineCapabilityDriver(binding.engine)
+      const bindingDriver = getHerdrEngineAdapter(binding.engine)
       if (!bindingDriver || bindingDriver.rewind.fileForkKind === 'none') {
         return branchFail(
           'unsupported_agent',

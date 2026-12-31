@@ -1,11 +1,11 @@
 /**
  * Read-only, bounded session title extraction dispatcher for all 5 Herdr AI
- * engines, backed by the 5-engine capability driver registry (`engine-driver.ts`)
+ * engines, backed by the unified five-engine adapter registry (`adapters/registry.ts`)
  * and unified `.jsonl` / `.jsonl.zst` transcript I/O (`transcript-store/io.ts`).
  */
 
 import { parsePbtxtTitle, unescapePbtxtString } from './adapters/agy/driver.ts'
-import { getEngineCapabilityDriver } from './adapters/engine-driver.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { normalizeSessionTitle } from './parsers/normalize.ts'
 import type { SessionBinding, TranscriptIO } from './parsers/types.ts'
 
@@ -25,7 +25,7 @@ export async function extractSessionTitleForBinding(input: {
   if (input.binding.kind !== 'file' && input.binding.kind !== 'vela-rpc') {
     return undefined
   }
-  const driver = getEngineCapabilityDriver(input.binding.engine)
+  const driver = getHerdrEngineAdapter(input.binding.engine)
   if (!driver) return undefined
   return driver.title.resolveTitle(input)
 }

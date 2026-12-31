@@ -1,4 +1,4 @@
-import { ArrowDownCircle } from 'lucide-react'
+import { AlertCircle, ArrowDownCircle } from 'lucide-react'
 import {
   createContext,
   type ReactNode,
@@ -90,45 +90,164 @@ export function UpdateControls({
   const busy = state.phase === 'waiting' || state.phase === 'preparing'
   const available = state.phase === 'available' && state.digest
   const isCurrent = state.phase === 'current'
+  const buttonSize = dialog ? 'md' : 'sm'
+  const showReleaseNotes = Boolean(state.digest && dialog)
+  const showCancel = busy
+  const showInstall = Boolean(available && dialog)
+  const showCheck =
+    !busy && (!available || !dialog) && state.phase !== 'switching'
+  const hasActions =
+    !state.disabled &&
+    (showReleaseNotes || showCancel || showInstall || showCheck)
+
+  const titleContent = (
+    <>
+      <span>
+        {state.targetCore
+          ? t('settings.updates.targetVersion', {
+              target: state.target ?? '',
+              core: state.targetCore,
+            })
+          : t('settings.about.updateCurrentTitle', {
+              version: state.version,
+            })}
+      </span>
+      {isCurrent ? (
+        <span className={cn(styles.statusInline, 'text-live-dot font-medium')}>
+          <span
+            className={cn(styles.statusDot, 'bg-live-dot')}
+            aria-hidden="true"
+          />
+          <span>{t('settings.about.updateLatestBadge')}</span>
+        </span>
+      ) : null}
+    </>
+  )
+
+  const actionButtons = (
+    <>
+      {showReleaseNotes ? (
+        <Button size={buttonSize} variant="ghost" onClick={() => act('notes')}>
+          {t('settings.updates.releaseNotes')}
+        </Button>
+      ) : null}
+      {showCancel ? (
+        <Button
+          size={buttonSize}
+          variant="secondary"
+          onClick={() => {
+            setBlocked(undefined)
+            act('cancel')
+          }}
+        >
+          {t('settings.updates.cancelUpdate')}
+        </Button>
+      ) : null}
+      {showInstall && available ? (
+        <Button
+          size={buttonSize}
+          onClick={() => {
+            const editing = updateBlocked()
+            setBlocked(editing)
+            if (!editing) act({ install: available })
+          }}
+        >
+          {t('settings.updates.installWhenIdle')}
+        </Button>
+      ) : null}
+      {showCheck ? (
+        <Button
+          size={buttonSize}
+          variant="secondary"
+          loading={state.phase === 'checking'}
+          onClick={() => {
+            setBlocked(undefined)
+            act('check')
+          }}
+        >
+          {state.phase === 'failed'
+            ? t('common.action.retry')
+            : t('settings.updates.checkForUpdates')}
+        </Button>
+      ) : null}
+    </>
+  )
+
+  if (dialog) {
+    return (
+      <div className="flex flex-col gap-3.5">
+        <div className="flex flex-col rounded-paper border-[0.5px] border-hairline bg-canvas p-4">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-ink text-[13.5px] font-semibold leading-[1.35] tracking-[-0.01em] tabular-nums">
+              {titleContent}
+            </div>
+            <p
+              role="status"
+              className={cn(
+                'm-0 w-full text-[12.5px] leading-[1.5] text-pretty wrap-anywhere',
+                state.phase === 'failed' ? 'text-accent-ink' : 'text-muted',
+              )}
+            >
+              {state.message}
+            </p>
+          </div>
+
+          {hasActions ? (
+            <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
+              {actionButtons}
+            </div>
+          ) : null}
+
+          <Collapsible open={Boolean(blocked && available)} animateOnMount>
+            {blocked ? (
+              <div className="pt-3">
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[var(--vela-radius-md)] border-[0.5px] border-accent/25 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] leading-[1.45] text-accent-ink"
+                >
+                  <AlertCircle
+                    size={14}
+                    className="mt-[1.5px] flex-none"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1">{blocked}</span>
+                </div>
+              </div>
+            ) : null}
+          </Collapsible>
+        </div>
+
+        {!state.disabled ? (
+          <div className="flex flex-col gap-0.5">
+            <Switch
+              className={cn(
+                styles.rowSwitch,
+                '[&_label]:text-[13.5px] [&_label]:font-medium [&_label]:leading-[1.35]',
+              )}
+              label={t('settings.updates.autoCheck')}
+              checked={state.automatic}
+              onCheckedChange={(automatic) => act({ automatic })}
+            />
+            <span className={cn(styles.cardSub, 'pr-11')}>
+              {t('settings.updates.autoCheckSub')}
+            </span>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <>
-      {!dialog ? (
-        <p className={styles.groupLabel}>{t('settings.updates.group')}</p>
-      ) : null}
+      <p className={styles.groupLabel}>{t('settings.updates.group')}</p>
       <div className={styles.card}>
         <div
-          id={dialog ? undefined : 'row-updates'}
-          data-search-hit={!dialog && highlighted ? 'true' : undefined}
-          className={styles.cardRow}
+          id="row-updates"
+          data-search-hit={highlighted ? 'true' : undefined}
+          className={cn(styles.cardRow, 'flex-wrap gap-y-2.5')}
         >
-          <div className={styles.cardMain}>
-            <div className={styles.cardTitle}>
-              <span>
-                {state.targetCore
-                  ? t('settings.updates.targetVersion', {
-                      target: state.target ?? '',
-                      core: state.targetCore,
-                    })
-                  : t('settings.about.updateCurrentTitle', {
-                      version: state.version,
-                    })}
-              </span>
-              {isCurrent ? (
-                <span
-                  className={cn(
-                    styles.statusInline,
-                    'text-live-dot font-medium',
-                  )}
-                >
-                  <span
-                    className={cn(styles.statusDot, 'bg-live-dot')}
-                    aria-hidden="true"
-                  />
-                  <span>{t('settings.about.updateLatestBadge')}</span>
-                </span>
-              ) : null}
-            </div>
+          <div className={cn(styles.cardMain, 'min-w-[min(100%,240px)]')}>
+            <div className={styles.cardTitle}>{titleContent}</div>
             <span
               role="status"
               className={
@@ -136,81 +255,31 @@ export function UpdateControls({
               }
             >
               {state.message}
-              {!dialog && state.core
+              {state.core
                 ? ` · ${t('settings.about.updateBundledCore', { core: state.core })}`
                 : ''}
             </span>
           </div>
 
-          {!state.disabled ? (
-            <div className={styles.rowActions}>
-              {state.digest && dialog ? (
-                <Button size="sm" variant="ghost" onClick={() => act('notes')}>
-                  {t('settings.updates.releaseNotes')}
-                </Button>
-              ) : null}
-              {busy ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => act('cancel')}
-                >
-                  {t('settings.updates.cancelUpdate')}
-                </Button>
-              ) : null}
-              {available && dialog ? (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    const editing = updateBlocked()
-                    setBlocked(editing)
-                    if (!editing) act({ install: available })
-                  }}
-                >
-                  {t('settings.updates.installWhenIdle')}
-                </Button>
-              ) : null}
-              {!busy &&
-              (!available || !dialog) &&
-              state.phase !== 'switching' ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  loading={state.phase === 'checking'}
-                  onClick={() => act('check')}
-                >
-                  {state.phase === 'failed'
-                    ? t('common.action.retry')
-                    : t('settings.updates.checkForUpdates')}
-                </Button>
-              ) : null}
-            </div>
+          {hasActions ? (
+            <div className={styles.rowActions}>{actionButtons}</div>
           ) : null}
         </div>
 
         {!state.disabled ? (
-          <>
-            <Collapsible open={Boolean(blocked && available)} animateOnMount>
-              {blocked ? (
-                <p role="alert" className={styles.cardRow}>
-                  {blocked}
-                </p>
-              ) : null}
-            </Collapsible>
-            <div className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <Switch
-                  className={styles.rowSwitch}
-                  label={t('settings.updates.autoCheck')}
-                  checked={state.automatic}
-                  onCheckedChange={(automatic) => act({ automatic })}
-                />
-                <span className={styles.cardSub}>
-                  {t('settings.updates.autoCheckSub')}
-                </span>
-              </div>
+          <div className={styles.cardRow}>
+            <div className={styles.cardMain}>
+              <Switch
+                className={styles.rowSwitch}
+                label={t('settings.updates.autoCheck')}
+                checked={state.automatic}
+                onCheckedChange={(automatic) => act({ automatic })}
+              />
+              <span className={styles.cardSub}>
+                {t('settings.updates.autoCheckSub')}
+              </span>
             </div>
-          </>
+          </div>
         ) : null}
       </div>
     </>

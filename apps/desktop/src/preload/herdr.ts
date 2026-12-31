@@ -27,16 +27,26 @@ import {
   createSnapshotDeltaReceiver,
   type HerdrSnapshotDeltaFrame,
 } from '../shared/herdr-snapshot-delta.ts'
-import {
-  type ContractMethodSpec,
-  createContractMethodProxy,
-} from './contract-proxy.ts'
+import { HERDR_PRELOAD_METHOD_SPECS } from '../shared/protocol/preload-specs.ts'
+import { createContractMethodProxy } from './contract-proxy.ts'
 
 const ask = <TResult = unknown>(request: HerdrRequest): Promise<TResult> =>
   ipcRenderer.invoke(HERDR_REQUEST, request) as Promise<TResult>
 
 const sendControl = (control: HerdrAttachControl) => {
   ipcRenderer.send(HERDR_ATTACH_CONTROL, control)
+}
+
+function subscribeChannel<T>(
+  channel: string,
+  listener: (payload: T) => void,
+): () => void {
+  const wrapped = (_event: Electron.IpcRendererEvent, payload: T) =>
+    listener(payload)
+  ipcRenderer.on(channel, wrapped)
+  return () => {
+    ipcRenderer.off(channel, wrapped)
+  }
 }
 
 type HerdrCustomBridgeKey =
@@ -54,115 +64,6 @@ type HerdrCustomBridgeKey =
 type HerdrProxiedBridge = Required<
   Omit<HerdrBridge<Message>, HerdrCustomBridgeKey>
 >
-
-const imageOptionsBuilder = (
-  terminal: unknown,
-  path: unknown,
-  options: unknown,
-): Record<string, unknown> => {
-  const thumb = (options as { thumbnail?: boolean } | undefined)?.thumbnail
-  return {
-    terminal,
-    path,
-    ...(thumb !== undefined ? { thumbnail: thumb } : {}),
-  }
-}
-
-const HERDR_PROXY_METHODS: Readonly<
-  Record<keyof HerdrProxiedBridge & HerdrRequest['method'], ContractMethodSpec>
-> = {
-  reconnect: [],
-  run: ['input'],
-  launchAgent: ['intent'],
-  resumeTerminal: ['terminal'],
-  sleepTerminal: ['terminal'],
-  wakeTerminal: ['terminal'],
-  reconnectDisconnected: ['terminal'],
-  get: ['terminal'],
-  kill: ['terminal'],
-  rm: ['terminal'],
-  restartTerminal: ['terminal'],
-  label: ['terminal', 'labels'],
-  rename: ['terminal', 'title'],
-  markSeen: ['terminal', 'again'],
-  markUnread: ['terminal'],
-  setPinned: ['terminal', 'pinned'],
-  send: ['terminal', 'text', 'opts'],
-  keys: ['terminal', 'keys'],
-  interrupt: ['terminal', 'timeout'],
-  put: ['terminal', 'name', 'dataBase64'],
-  readAttachmentImage: imageOptionsBuilder,
-  readAssistantImage: imageOptionsBuilder,
-  readScreen: (terminal, opts) => {
-    const styled = (opts as { styled?: boolean } | undefined)?.styled
-    return { terminal, ...(styled !== undefined ? { styled } : {}) }
-  },
-  openInHerdr: ['terminal'],
-  renameSpace: ['input'],
-  machineConnect: ['machine'],
-  machineAdd: ['input'],
-  machineRename: ['input'],
-  machineRm: ['machine'],
-  getTranscript: ['terminal', 'watch'],
-  getSubagentTranscript: ['input'],
-  unwatchTranscript: ['terminal'],
-  loadEarlierTranscript: ['terminal'],
-  listTranscriptCandidates: ['terminal'],
-  bindTranscript: ['terminal', 'sessionId', 'path'],
-  getApproval: (terminal, opts) => {
-    const probe = (opts as { probeUnreported?: boolean } | undefined)
-      ?.probeUnreported
-    return {
-      terminal,
-      ...(probe !== undefined ? { probeUnreported: probe } : {}),
-    }
-  },
-  resolveApproval: ['input'],
-  setActiveTerminal: ['terminal'],
-  setDraftTerminals: ['terminals'],
-  getSettings: [],
-  saveSettings: ['patch'],
-  askSideChat: ['input'],
-  cancelSideChat: ['input'],
-  closeSideChat: ['input'],
-  getModelControl: ['terminal', 'refresh'],
-  applyModelChange: ['input'],
-  listCommands: ['terminal'],
-  getReplySuggestions: ['terminal'],
-  getStepSummaries: ['terminal', 'keys'],
-  enqueueMessage: ['input'],
-  steerMessage: ['input'],
-  sendQueuedNow: ['input'],
-  takeQueuedMessage: ['input'],
-  removeQueuedMessage: ['input'],
-  clearQueue: ['terminal'],
-  listRewindPoints: ['terminal'],
-  previewRewind: ['terminal', 'messageId'],
-  executeRewind: ['input'],
-  rewindForResend: ['input'],
-  branchSession: ['input'],
-  setScheduledSend: ['input'],
-  cancelScheduledSend: ['terminal'],
-  sendScheduledNow: ['terminal'],
-  snoozeTerminal: ['input'],
-  resumeSnoozedNow: ['terminal'],
-  cancelSnooze: ['terminal'],
-  archiveTerminal: ['terminal'],
-  listArchivedChats: [],
-  getArchivedTranscript: ['archiveId'],
-  loadEarlierArchivedTranscript: ['archiveId'],
-  reopenArchivedChat: ['archiveId'],
-  forgetArchivedChat: ['archiveId'],
-  searchTranscripts: ['input'],
-  getPermissionState: ['terminal'],
-  setPermissionMode: ['input'],
-  listWorktreeBranches: ['input'],
-  inspectWorktree: ['input'],
-  removeWorktree: ['input'],
-  getWorktreePrStatus: ['input'],
-  lookupWorktreePr: ['input'],
-  checkoutPrWorktree: ['input'],
-}
 
 type StreamSlot = {
   listener: (event: HerdrAttachEvent) => void
@@ -224,7 +125,7 @@ export function createHerdrBridge(): HerdrBridge<Message> {
   return {
     ...createContractMethodProxy<HerdrProxiedBridge, HerdrRequest>(
       ask,
-      HERDR_PROXY_METHODS,
+      HERDR_PRELOAD_METHOD_SPECS,
     ),
     getSnapshot: () => snapshotReceiver.getSnapshot(),
     onSnapshot(listener) {
@@ -282,54 +183,22 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         )
       })
     },
-    onTranscriptUpdate(listener) {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        state: HerdrTranscriptState<Message>,
-      ) => listener(state)
-      ipcRenderer.on(HERDR_TRANSCRIPT_UPDATE, wrapped)
-      return () => {
-        ipcRenderer.off(HERDR_TRANSCRIPT_UPDATE, wrapped)
-      }
-    },
-    onLivePreview(listener) {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        preview: HerdrLivePreview,
-      ) => listener(preview)
-      ipcRenderer.on(HERDR_LIVE_PREVIEW, wrapped)
-      return () => {
-        ipcRenderer.off(HERDR_LIVE_PREVIEW, wrapped)
-      }
-    },
-    onReplySuggestions(listener) {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        state: HerdrReplySuggestionsState,
-      ) => listener(state)
-      ipcRenderer.on(HERDR_REPLY_SUGGESTIONS, wrapped)
-      return () => {
-        ipcRenderer.off(HERDR_REPLY_SUGGESTIONS, wrapped)
-      }
-    },
-    onStepSummary(listener) {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        update: HerdrStepSummaryUpdate,
-      ) => listener(update)
-      ipcRenderer.on(HERDR_STEP_SUMMARY, wrapped)
-      return () => {
-        ipcRenderer.off(HERDR_STEP_SUMMARY, wrapped)
-      }
-    },
-    onNavigateTerminal(listener) {
-      const wrapped = (_event: Electron.IpcRendererEvent, address: string) =>
-        listener(address)
-      ipcRenderer.on(HERDR_NAVIGATE_TERMINAL, wrapped)
-      return () => {
-        ipcRenderer.off(HERDR_NAVIGATE_TERMINAL, wrapped)
-      }
-    },
+    onTranscriptUpdate: (listener) =>
+      subscribeChannel<HerdrTranscriptState<Message>>(
+        HERDR_TRANSCRIPT_UPDATE,
+        listener,
+      ),
+    onLivePreview: (listener) =>
+      subscribeChannel<HerdrLivePreview>(HERDR_LIVE_PREVIEW, listener),
+    onReplySuggestions: (listener) =>
+      subscribeChannel<HerdrReplySuggestionsState>(
+        HERDR_REPLY_SUGGESTIONS,
+        listener,
+      ),
+    onStepSummary: (listener) =>
+      subscribeChannel<HerdrStepSummaryUpdate>(HERDR_STEP_SUMMARY, listener),
+    onNavigateTerminal: (listener) =>
+      subscribeChannel<string>(HERDR_NAVIGATE_TERMINAL, listener),
     getHostContextHookStatus: () =>
       ipcRenderer.invoke(HERDR_HOST_CONTEXT_HOOK, { method: 'getStatus' }),
     manageHostContextHook: (action) =>

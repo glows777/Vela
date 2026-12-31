@@ -7,6 +7,7 @@ export {
   classifyTerminalScreen,
   clearScreenClassifierCache,
   inspectTerminalScreen,
+  screenComposerHolds,
 } from './classifier.ts'
 export {
   type DeliveryGateDecision,

@@ -32,9 +32,9 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
-import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   builtinCommand as builtin,
+  commandScanSpec,
   findUniqueEngineFile,
   listEngineFileCandidates,
   makeFileBinding,
@@ -127,12 +127,6 @@ const CODEX_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('help', 'Show available Codex commands'),
 ]
 
-const codexIdFromPath = (filePath: string): string | null =>
-  codexCapabilityDriver.transcript.idFromPath!(filePath)
-
-const extractCodexTitleFromHead = (headText: string): string | undefined =>
-  codexCapabilityDriver.title.extractFromHead(headText)
-
 function extractPersistedCodexSessionId(
   raw: string | undefined,
 ): string | undefined {
@@ -142,8 +136,18 @@ function extractPersistedCodexSessionId(
 }
 
 export const codexAdapter: HerdrEngineAdapter = {
-  id: 'codex',
-  capabilities: ADAPTER_CAPABILITIES.codex,
+  ...codexCapabilityDriver,
+  capabilities: {
+    liveStreamMode: 'jsonl',
+    modelControlMode: 'tui-picker-fallback',
+    supportsSideChat: true,
+    supportsBypassPermissions: true,
+    bypassFlag: '--dangerously-bypass-approvals-and-sandbox',
+    closesMention: true,
+    supportsModes: true,
+    supportsModelSwitch: true,
+    supportsEffortSwitch: true,
+  },
   builtinCommands: CODEX_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildCodexLaunchArgv,
@@ -152,20 +156,10 @@ export const codexAdapter: HerdrEngineAdapter = {
 
   buildCommandScanSpecs(homeDir: string) {
     return [
-      {
-        baseDir: homeDir,
-        segments: ['.codex', 'skills'],
-        kind: 'skills',
-      },
-      {
-        baseDir: homeDir,
-        segments: ['.agents', 'skills'],
-        kind: 'skills',
-      },
+      commandScanSpec(homeDir, ['.codex', 'skills'], 'skills'),
+      commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
     ]
   },
-
-  idFromPath: codexIdFromPath,
 
   argvHint(argv: readonly string[]) {
     const sessionId = extractCodexResumeIdFromArgv(argv)
@@ -401,7 +395,6 @@ export const codexAdapter: HerdrEngineAdapter = {
   },
 
   parseTranscript: parseCodexTranscript,
-  extractTitleFromHead: extractCodexTitleFromHead,
 
   async listCandidates(ctx) {
     return listEngineFileCandidates({
@@ -409,8 +402,7 @@ export const codexAdapter: HerdrEngineAdapter = {
       depth: 4,
       localFilter: (name) => name.endsWith('.jsonl'),
       remoteGlob: '*.jsonl',
-      idFromPath: codexIdFromPath,
-      extractTitleFromHead: extractCodexTitleFromHead,
+      driver: codexCapabilityDriver,
       on: ctx.on,
       io: ctx.io,
       limit: ctx.limit,

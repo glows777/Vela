@@ -296,10 +296,8 @@ export function evaluateDeliveryGate(
   }
 
   const isRawBlocked = input.terminal?.status?.state === 'blocked'
-  const modalOnScreen =
-    facts.waitsOnPerson || facts.pickerOpen || facts.codexGoalPromptOpen
   const forceStaleBlocked =
-    (phase === 'blocked_recovery' || isRawBlocked) && !modalOnScreen
+    (phase === 'blocked_recovery' || isRawBlocked) && !facts.blockedOrModal
 
   return {
     action: 'allow',

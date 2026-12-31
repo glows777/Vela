@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   archiveIdSchema,
   HerdrArchivedChatSchema,
@@ -56,10 +57,16 @@ import {
   HerdrTranscriptStateSchema,
   HerdrWakeTerminalResultSchema,
 } from './herdr-wire-schemas.ts'
+import {
+  type HerdrRoutingPolicy,
+  routeByTerminal,
+  routeLocalOnly,
+} from './routing.ts'
 
 export const HERDR_OPS_REWIND_METHODS = {
   resumeTerminal: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'nested-terminal'),
     params: z.object({
       method: z.literal('resumeTerminal'),
       terminal: terminalSchema,
@@ -68,6 +75,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   sleepTerminal: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('sleepTerminal'),
       terminal: terminalSchema,
@@ -76,6 +84,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   wakeTerminal: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'nested-terminal'),
     params: z.object({
       method: z.literal('wakeTerminal'),
       terminal: terminalSchema,
@@ -84,6 +93,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   reconnectDisconnected: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'nested-terminal'),
     params: z.object({
       method: z.literal('reconnectDisconnected'),
       terminal: terminalSchema,
@@ -92,6 +102,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   enqueueMessage: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal'),
     params: z.object({
       method: z.literal('enqueueMessage'),
       input: HerdrEnqueueMessageInputSchema,
@@ -100,6 +111,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   steerMessage: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal'),
     params: z.object({
       method: z.literal('steerMessage'),
       input: HerdrSteerMessageInputSchema,
@@ -108,6 +120,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   sendQueuedNow: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal'),
     params: z.object({
       method: z.literal('sendQueuedNow'),
       input: HerdrSendQueuedNowInputSchema,
@@ -116,6 +129,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   takeQueuedMessage: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal'),
     params: z.object({
       method: z.literal('takeQueuedMessage'),
       input: HerdrQueueItemInputSchema,
@@ -124,6 +138,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   removeQueuedMessage: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal'),
     params: z.object({
       method: z.literal('removeQueuedMessage'),
       input: HerdrQueueItemInputSchema,
@@ -132,6 +147,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   clearQueue: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('clearQueue'),
       terminal: terminalSchema,
@@ -140,6 +156,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   listRewindPoints: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('listRewindPoints'),
       terminal: terminalSchema,
@@ -148,6 +165,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   previewRewind: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('previewRewind'),
       terminal: terminalSchema,
@@ -157,6 +175,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   executeRewind: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal', 'rewind-result'),
     params: z.object({
       method: z.literal('executeRewind'),
       input: HerdrRewindInputSchema,
@@ -165,6 +184,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   rewindForResend: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal', 'rewind-result'),
     params: z.object({
       method: z.literal('rewindForResend'),
       input: HerdrRewindForResendInputSchema,
@@ -173,6 +193,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   branchSession: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal', 'nested-terminal'),
     params: z.object({
       method: z.literal('branchSession'),
       input: HerdrBranchInputSchema,
@@ -181,6 +202,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   setScheduledSend: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal', 'terminal-field'),
     params: z.object({
       method: z.literal('setScheduledSend'),
       input: HerdrSetScheduledSendInputSchema,
@@ -189,6 +211,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   cancelScheduledSend: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('cancelScheduledSend'),
       terminal: terminalSchema,
@@ -197,6 +220,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   sendScheduledNow: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('sendScheduledNow'),
       terminal: terminalSchema,
@@ -205,6 +229,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   archiveTerminal: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal-address-field'),
     params: z.object({
       method: z.literal('archiveTerminal'),
       terminal: terminalSchema,
@@ -213,11 +238,13 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   listArchivedChats: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({ method: z.literal('listArchivedChats') }),
     result: z.array(HerdrArchivedChatSchema),
   },
   getArchivedTranscript: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('getArchivedTranscript'),
       archiveId: archiveIdSchema,
@@ -226,6 +253,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   loadEarlierArchivedTranscript: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('loadEarlierArchivedTranscript'),
       archiveId: archiveIdSchema,
@@ -234,6 +262,7 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   reopenArchivedChat: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('reopenArchivedChat'),
       archiveId: archiveIdSchema,
@@ -242,13 +271,14 @@ export const HERDR_OPS_REWIND_METHODS = {
   },
   forgetArchivedChat: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('forgetArchivedChat'),
       archiveId: archiveIdSchema,
     }),
     result: z.boolean(),
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_OPS_REWIND_MODELS = {
   HerdrDisconnectedInfo: HerdrDisconnectedInfoSchema,

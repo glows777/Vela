@@ -3,7 +3,18 @@
  * Strictly Electron-free and cycle-free.
  */
 
+import type { HerdrTerminal } from '../../../shared/herdr.ts'
+import type { SessionBinding } from '../parsers/types.ts'
+
 export type TranscriptIdMode = 'byte' | 'line'
+
+export type ResolvedActiveBinding = {
+  terminal: HerdrTerminal
+  binding: SessionBinding
+  homeDir: string
+  agyDataDir?: string
+  idMode?: TranscriptIdMode
+}
 
 export type TranscriptLineLocation = {
   lineNumber: number

@@ -12,7 +12,7 @@ import { type Dirent, lstatSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
-import { piIdFromPath } from './adapters/pi/index.ts'
+import { requireHerdrEngineAdapter } from './adapters/registry.ts'
 import {
   type DiscoveredPastSession,
   isDiscoverableSessionId,
@@ -706,7 +706,8 @@ export function discoverLocalPastSessions(
       engine: 'pi',
       rootDir: join(options.homeDir, '.pi', 'agent', 'sessions'),
       encodeCwd: encodePiCwd,
-      extractId: (full) => piIdFromPath(full),
+      extractId: (full) =>
+        requireHerdrEngineAdapter('pi').transcript.idFromPath!(full),
       parseHead: parsePiPastHead,
       buckets,
       homeDir: options.homeDir,
