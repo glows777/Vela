@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Unified Terminal Screen-State Classifier & Delivery Gate (`screen-state/`)**: consolidated scattered ANSI-stripping and per-engine screen heuristics across `startup-readiness.ts`, `submit-screen.ts`, `submit-guard.ts`, `live-input-box.ts`, `chat-busy.ts`, `approval-live-screen.ts`, `approval-parser.ts`, `approval-prompt-bare.ts`, `limit-menu.ts`, `snooze-parse.ts`, `snooze-service.ts`, `codex-takeover.ts`, `native-queue-agy.ts`, and `shell-rest.ts` into one Electron-free `apps/desktop/src/main/herdr/screen-state/` classifier (`TerminalScreenState` discriminated union + declarative 5-engine rule table across `agy`, `claude`, `codex`, `pi`, and `vela`) with per-`(address, rawScreen)` frame memoization and a single `evaluateDeliveryGate` decision boundary guaranteeing 0 bytes written when blocked. [#1393](https://github.com/glows777/Vela/issues/1393)
+
+### Fixed
+
+- **Engine- & dialog-aware startup-blocked errors (Codex sign-in no longer misreports Antigravity folder trust)**: made `HerdrAgentStartupBlockedError` carry the actual `engine` and detected `dialogKind` (`sign_in`, `folder_trust`, `credential`, `picker`, or generic confirmation) with parameterized `en` and `zh-Hans` localization (`main.herdr.submit.startupBlocked*`), eliminating hardcoded Antigravity folder-trust copy on non-Antigravity engines while guarding unsigned Codex and folder-trust prompts across both fresh-start and post-startup delivery gates. [#1384](https://github.com/glows777/Vela/issues/1384) [#1393](https://github.com/glows777/Vela/issues/1393)
+
 ## [0.17.3] - 2026-12-30
 
 ### Added

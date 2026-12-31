@@ -10,12 +10,9 @@ import type {
   HerdrApprovalOption,
   HerdrParsedApproval,
 } from '../../shared/herdr-interactions.ts'
-import { stripAnsi } from './ansi.ts'
 import {
   allIn,
-  blankHcNotes,
   ESC_RE,
-  hasAgySubagentApprovalRow,
   hintRow,
   stripFrameLeft,
   trimFrame,
@@ -25,6 +22,7 @@ import {
   isInsideLiveInputBox,
   underInputBox,
 } from './live-input-box.ts'
+import { inspectTerminalScreen } from './screen-state/index.ts'
 
 const BARE_CURSOR_RE = /^(\s*)([❯›→▶]|>)\s+(\S.*)$/u
 const BARE_MARK_RE = /^[✓✔]\s+/u
@@ -33,7 +31,6 @@ const SENTENCE_END_RE = /[.?!:;。？！：；…)）]$/u
 const BARE_VALUE_RE = /^(.*?\S)\s{2,}(‹\s*(.+?)\s*›|\S.*)$/u
 const LEAD_SPACE_RE = /^\s*/
 const AGY_KEYS_RE = /^Keyboard:\s/
-const AGY_MODEL_GO_BACK_RE = /^Keyboard:.*\besc\s+Go Back\b/im
 const AGY_DIALOG_TITLE_RE = /^Antigravity CLI\s{2,}\S/
 const BOX_BORDER_CHARS = '─━═╭╮╰╯├┤┌┐└┘┬┴┼╌┄┈╍▔▁'
 
@@ -104,26 +101,8 @@ function sliderLevel(
  * (and NOT the agent's live input box, e.g. `agy` `esc to cancel` under `>`).
  */
 export function isScreenDialog(screen: string): boolean {
-  const plain = stripAnsi(screen, 'screen')
-  const lines = blankHcNotes(plain.split(/\r?\n/))
-  if (hasAgySubagentApprovalRow(lines) >= 0) return true
-  const h = hintRow(lines)
-  return (
-    h >= 0 &&
-    !underInputBox(lines, h) &&
-    !inputBoxBelow(lines, h) &&
-    !isInsideLiveInputBox(lines, h, h, h)
-  )
-}
-
-/**
- * True when `screen` is Antigravity's user-opened `/model` picker (`Keyboard: ... esc Go Back`),
- * which should never surface as an unreported approval prompt (`AgyDialogAsks` parity).
- */
-export function isAgyModelGoBackScreen(screen: string): boolean {
-  const plain = stripAnsi(screen, 'screen')
-  const own = blankHcNotes(plain.split(/\r?\n/)).join('\n')
-  return AGY_MODEL_GO_BACK_RE.test(own)
+  if (!screen) return false
+  return inspectTerminalScreen({ screen }).facts.screenDialog
 }
 
 export type BarePromptMatch = {

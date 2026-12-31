@@ -30,8 +30,8 @@ import {
   hasUnansweredAskUserQuestion,
 } from './approval-prompt-align.ts'
 import type { HerdrArbitratedStatusOverride } from './client-snapshot.ts'
-import { inputBoxShows } from './live-input-box.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
+import { inspectTerminalScreen } from './screen-state/index.ts'
 
 export {
   CHAT_BUSY_STALE_MS,
@@ -244,7 +244,11 @@ export class HerdrAgyStatusArbitrator {
         .readScreen(terminal.address)
         .catch(() => null)
       if (this.disposed) return 'blocked'
-      if (read && inputBoxShows(read.text, { allowBorderlessCodex: false })) {
+      if (
+        read &&
+        inspectTerminalScreen({ screen: read.text, engine: 'agy', terminal })
+          .facts.agyInputBoxVisible
+      ) {
         this.applyOverride(terminal, busy ? 'working' : 'done')
         return busy ? 'false-blocked-busy' : 'false-blocked-done'
       }

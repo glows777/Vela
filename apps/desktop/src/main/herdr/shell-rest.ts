@@ -32,9 +32,11 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
-import { stripAnsi } from './ansi.ts'
+import {
+  classifyTerminalScreen,
+  type TerminalScreenState,
+} from './screen-state/index.ts'
 import { buildNonResizingAttachOptions } from './submit-guard.ts'
-import { isScreenBlockedOrModal } from './submit-screen.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -58,14 +60,6 @@ const RESTORABLE_SHELLS = new Set([
 const SAFE_PLAIN_WORD_RE = /^[A-Za-z0-9_@%+=:,./-]+$/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0/DEL control bytes in shell arguments
 const SHELL_ARG_CONTROL_RE = /[\x00-\x1f\x7f]/
-
-// Confirmation, continuation, and credential prompts that MUST block resting.
-const CONFIRM_PROMPT_RE =
-  /(?:\[nyae\]\??|\[(?:y\/n|yes\/no)\]|\((?:y\/n|yes\/no)\))\s*[:?]?$/i
-const CONTINUATION_PROMPT_RE =
-  /^(?:dquote|bquote|quote|heredoc|pipe|cmdsubst|subsh|cursh|for|while|if|then|else|elif|case|function|braceparam|math|select|repeat|array|cmdor|cmdand)?\s*>$/i
-const PASSWORD_PROMPT_RE =
-  /(?:^|\s)(?:password|passphrase|enter\s+pin|verification\s+code|\[sudo\])[^:\n]*:\s*$/i
 
 const SHELL_PROMPT_HELPER_RE =
   /(?:^|\/)(?:gitstatusd(?:-[^\s/]+)?|p10k|starship|oh-my-posh|caffeinate)\b/i
@@ -314,22 +308,22 @@ export function resolveRestorableShellArgv(
   return [rawFirst, ...restArgs]
 }
 
+function blockingPromptReasonOf(state: TerminalScreenState): string | null {
+  if (state.kind === 'dismissible_overlay') return 'modal_or_dialog'
+  if (state.kind !== 'modal_blocking') return null
+  if (state.dialogKind === 'continuation') return 'continuation_prompt'
+  if (state.dialogKind === 'credential') return 'credential_prompt'
+  if (state.dialogKind === 'confirmation') return 'confirmation_prompt'
+  return 'modal_or_dialog'
+}
+
 /**
  * Detects confirmation, credential, or modal prompts on an agent screen that MUST
  * prevent auto-sleeping (without falsely matching idle agent prompts such as `> `).
  */
 export function hasBlockingAgentPrompt(screenText: string): string | null {
-  if (isScreenBlockedOrModal(screenText)) return 'modal_or_dialog'
-  const clean = stripAnsi(screenText)
-  const lines = clean
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-  if (lines.length === 0) return null
-  const bottom = lines[lines.length - 1]!
-  if (CONFIRM_PROMPT_RE.test(bottom)) return 'confirmation_prompt'
-  if (PASSWORD_PROMPT_RE.test(bottom)) return 'credential_prompt'
-  return null
+  if (!screenText) return null
+  return blockingPromptReasonOf(classifyTerminalScreen({ screen: screenText }))
 }
 
 /**
@@ -337,17 +331,10 @@ export function hasBlockingAgentPrompt(screenText: string): string | null {
  * an interactive shell screen that MUST prevent resting.
  */
 export function hasBlockingShellPrompt(screenText: string): string | null {
-  const agentPrompt = hasBlockingAgentPrompt(screenText)
-  if (agentPrompt) return agentPrompt
-  const clean = stripAnsi(screenText)
-  const lines = clean
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-  if (lines.length === 0) return null
-  const bottom = lines[lines.length - 1]!
-  if (CONTINUATION_PROMPT_RE.test(bottom)) return 'continuation_prompt'
-  return null
+  if (!screenText) return null
+  return blockingPromptReasonOf(
+    classifyTerminalScreen({ screen: screenText, engine: 'shell' }),
+  )
 }
 
 function parseEtimeSeconds(raw: string): number {
