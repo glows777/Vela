@@ -12,6 +12,7 @@ import type { Page } from 'playwright'
 import type { DesktopBridge, SettingsState } from '../src/shared/bridge.ts'
 import type { HerdrSettings, HerdrSnapshot } from '../src/shared/herdr.ts'
 import type { MobileBridgeState } from '../src/shared/mobile-bridge.ts'
+import type { DesktopUpdate, UpdateAction } from '../src/shared/update.ts'
 import {
   initialSettings,
   setupRendererHarness,
@@ -23,6 +24,10 @@ declare global {
       savedPrefs: Array<Record<string, unknown>>
       copied: string[]
       setMobileBridgeState: (patch: Partial<MobileBridgeState>) => void
+    }
+    __updateModalTest?: {
+      actions: UpdateAction[]
+      emit: (next: DesktopUpdate, reveal?: boolean) => void
     }
   }
 }
@@ -695,6 +700,400 @@ describe('Global Settings Shell E2E', () => {
       expect(overflow).toBeLessThanOrEqual(2)
     } finally {
       await init.dispose()
+      await page.setViewportSize({ width: 1280, height: 860 })
+    }
+  }, 35_000)
+
+  test('Desktop updates modal stacks summary and actions cleanly across all phases and keeps inline Settings row responsive', async () => {
+    const initShell = await installSettingsShellBridge(page)
+    const initUpdates = await page.addInitScript(() => {
+      const listeners = new Set<(state: DesktopUpdate, open: boolean) => void>()
+      const actions: UpdateAction[] = []
+      let current: DesktopUpdate = {
+        version: '0.17.4',
+        core: '0.14.0',
+        automatic: true,
+        phase: 'current',
+        message: 'Vela is up to date.',
+      }
+      const emit = (next: DesktopUpdate, reveal = false) => {
+        current = structuredClone(next)
+        for (const fn of listeners) fn(structuredClone(current), reveal)
+      }
+      window.__updateModalTest = { actions, emit }
+      Object.defineProperty(window, 'vela', {
+        configurable: true,
+        writable: true,
+        value: {
+          ...(window.vela ?? {}),
+          onUpdate(listener: (state: DesktopUpdate, open: boolean) => void) {
+            listeners.add(listener)
+            return () => listeners.delete(listener)
+          },
+          async update(action: UpdateAction) {
+            actions.push(action)
+            if (typeof action === 'object' && 'automatic' in action) {
+              emit({ ...current, automatic: action.automatic }, false)
+            }
+            return structuredClone(current)
+          },
+        },
+      })
+    })
+    try {
+      await page.setViewportSize({ width: 1280, height: 860 })
+      await openRenderer()
+
+      const availableState: DesktopUpdate = {
+        version: '0.17.4',
+        core: '0.14.0',
+        automatic: true,
+        phase: 'available',
+        target: '0.17.5',
+        targetCore: '0.14.0',
+        digest: 'sha256-test-update',
+        message:
+          'Updates Desktop, the bundled CLI and its service. Vela waits for active work to finish, then restarts. Separate CLI installations stay unchanged.',
+      }
+
+      // Open the Desktop updates modal in `available` state at default 480px width.
+      await page.evaluate(
+        (next) => window.__updateModalTest?.emit(next, true),
+        availableState,
+      )
+      const dialog = page.locator('[data-update-dialog]')
+      await dialog.waitFor()
+      // Wait for DialogContent's 220ms scale-in entrance transition to settle at full 480px width.
+      await page.waitForFunction(() => {
+        const el = document.querySelector<HTMLElement>('[data-update-dialog]')
+        return Boolean(
+          el && Math.round(el.getBoundingClientRect().width) >= 478,
+        )
+      })
+
+      const availableMetrics = await dialog.evaluate((el) => {
+        const dialogRect = el.getBoundingClientRect()
+        const status = el.querySelector<HTMLElement>('[role="status"]')
+        const buttons = [...el.querySelectorAll<HTMLButtonElement>('button')]
+        const releaseNotes = buttons.find(
+          (b) => b.textContent?.trim() === 'Release notes',
+        )
+        const installBtn = buttons.find(
+          (b) => b.textContent?.trim() === 'Update and restart when idle',
+        )
+        const autoSwitch = el.querySelector<HTMLElement>('[role="switch"]')
+        const dialogBg = getComputedStyle(el).backgroundColor
+        const statusPanel = status?.parentElement?.parentElement
+        const panelBg = statusPanel
+          ? getComputedStyle(statusPanel).backgroundColor
+          : dialogBg
+        const titleEl = status?.previousElementSibling as HTMLElement | null
+        const statusRect = status?.getBoundingClientRect()
+        const titleRect = titleEl?.getBoundingClientRect()
+        const releaseRect = releaseNotes?.getBoundingClientRect()
+        const installRect = installBtn?.getBoundingClientRect()
+        const switchRect = autoSwitch?.getBoundingClientRect()
+        return {
+          dialogWidth: dialogRect.width,
+          dialogLeft: dialogRect.left,
+          dialogRight: dialogRect.right,
+          dialogBg,
+          panelBg,
+          titleWidth: titleRect?.width ?? 0,
+          titleHeight: titleRect?.height ?? 0,
+          descWidth: statusRect?.width ?? 0,
+          descBottom: statusRect?.bottom ?? 0,
+          descTop: statusRect?.top ?? 0,
+          releaseLeft: releaseRect?.left ?? 0,
+          releaseRight: releaseRect?.right ?? 0,
+          releaseTop: releaseRect?.top ?? 0,
+          releaseHeight: releaseRect?.height ?? 0,
+          installLeft: installRect?.left ?? 0,
+          installRight: installRect?.right ?? 0,
+          installTop: installRect?.top ?? 0,
+          installBottom: installRect?.bottom ?? 0,
+          installHeight: installRect?.height ?? 0,
+          switchTop: switchRect?.top ?? 0,
+        }
+      })
+
+      expect(availableMetrics.dialogWidth).toBeGreaterThanOrEqual(476)
+      expect(availableMetrics.dialogWidth).toBeLessThanOrEqual(484)
+      expect(availableMetrics.descWidth).toBeGreaterThanOrEqual(340)
+      expect(availableMetrics.titleHeight).toBeLessThanOrEqual(26)
+      expect(availableMetrics.releaseTop).toBeGreaterThanOrEqual(
+        availableMetrics.descBottom - 1,
+      )
+      expect(availableMetrics.installTop).toBeGreaterThanOrEqual(
+        availableMetrics.descBottom - 1,
+      )
+      expect(
+        Math.abs(availableMetrics.releaseTop - availableMetrics.installTop),
+      ).toBeLessThanOrEqual(2)
+      expect(availableMetrics.installLeft).toBeGreaterThanOrEqual(
+        availableMetrics.releaseRight + 4,
+      )
+      expect(availableMetrics.releaseLeft).toBeGreaterThanOrEqual(
+        availableMetrics.dialogLeft + 12,
+      )
+      expect(availableMetrics.installRight).toBeLessThanOrEqual(
+        availableMetrics.dialogRight - 12,
+      )
+      expect(availableMetrics.releaseHeight).toBeLessThanOrEqual(36)
+      expect(availableMetrics.installHeight).toBeLessThanOrEqual(36)
+      expect(availableMetrics.switchTop).toBeGreaterThanOrEqual(
+        availableMetrics.installBottom + 8,
+      )
+      expect(availableMetrics.panelBg).not.toBe(availableMetrics.dialogBg)
+
+      // Trigger blocked draft warning via a temporary unsaved-editor sentinel and verify styled alert strip.
+      await page.evaluate(() => {
+        const blocker = document.createElement('div')
+        blocker.id = '__test-update-blocker'
+        blocker.dataset.updateBlocked = 'true'
+        document.body.appendChild(blocker)
+      })
+      try {
+        await dialog
+          .getByRole('button', {
+            name: 'Update and restart when idle',
+            exact: true,
+          })
+          .click()
+        const alert = dialog.getByRole('alert')
+        await alert.waitFor()
+        await dialog.locator('.vela-collapsible[data-settled="true"]').waitFor()
+        expect(await alert.innerText()).toContain(
+          'Save or close open editors before updating.',
+        )
+        const alertMetrics = await dialog.evaluate((el) => {
+          const alertEl = el.querySelector<HTMLElement>('[role="alert"]')!
+          const installBtn = [
+            ...el.querySelectorAll<HTMLButtonElement>('button'),
+          ].find(
+            (b) => b.textContent?.trim() === 'Update and restart when idle',
+          )!
+          const autoSwitch = el.querySelector<HTMLElement>('[role="switch"]')!
+          const alertRect = alertEl.getBoundingClientRect()
+          const installRect = installBtn.getBoundingClientRect()
+          const switchRect = autoSwitch.getBoundingClientRect()
+          const alertCs = getComputedStyle(alertEl)
+          return {
+            width: alertRect.width,
+            top: alertRect.top,
+            bottom: alertRect.bottom,
+            installBottom: installRect.bottom,
+            switchTop: switchRect.top,
+            bg: alertCs.backgroundColor,
+            color: alertCs.color,
+            dialogBg: getComputedStyle(el).backgroundColor,
+            inkColor: getComputedStyle(el).color,
+          }
+        })
+        expect(alertMetrics.width).toBeGreaterThanOrEqual(340)
+        expect(alertMetrics.top).toBeGreaterThanOrEqual(
+          alertMetrics.installBottom + 4,
+        )
+        expect(alertMetrics.switchTop).toBeGreaterThanOrEqual(
+          alertMetrics.bottom + 4,
+        )
+        expect(alertMetrics.bg).not.toBe('rgba(0, 0, 0, 0)')
+        expect(alertMetrics.bg).not.toBe(alertMetrics.dialogBg)
+        expect(alertMetrics.color).not.toBe(alertMetrics.inkColor)
+      } finally {
+        await page.evaluate(() => {
+          document.getElementById('__test-update-blocker')?.remove()
+        })
+      }
+
+      // Clearing the blocker and clicking install again dispatches `{ install }` and collapses the alert.
+      await dialog
+        .getByRole('button', {
+          name: 'Update and restart when idle',
+          exact: true,
+        })
+        .click()
+      await dialog.getByRole('alert').waitFor({ state: 'hidden' })
+      expect(
+        await page.evaluate(() => window.__updateModalTest?.actions.at(-1)),
+      ).toEqual({ install: 'sha256-test-update' })
+
+      // Exercise waiting, preparing, switching, current, checking, failed, and disabled phases in dialog mode.
+      const checkPhaseStacked = async (
+        next: DesktopUpdate,
+        expectedButtons: string[],
+      ) => {
+        await page.evaluate(
+          (state) => window.__updateModalTest?.emit(state, true),
+          next,
+        )
+        await dialog.getByText(next.message, { exact: true }).waitFor()
+        const metrics = await dialog.evaluate((el) => {
+          const status = el.querySelector<HTMLElement>('[role="status"]')!
+          const statusRect = status.getBoundingClientRect()
+          const actionButtons = [
+            ...el.querySelectorAll<HTMLButtonElement>('button'),
+          ].filter(
+            (b) => b.getAttribute('role') !== 'switch' && !b.closest('header'),
+          )
+          return {
+            descWidth: statusRect.width,
+            descBottom: statusRect.bottom,
+            buttons: actionButtons.map((b) => {
+              const r = b.getBoundingClientRect()
+              return {
+                label: b.textContent?.trim() ?? '',
+                top: r.top,
+                height: r.height,
+                busy: b.getAttribute('aria-busy'),
+              }
+            }),
+            hasSwitch: Boolean(el.querySelector('[role="switch"]')),
+          }
+        })
+        expect(metrics.descWidth).toBeGreaterThanOrEqual(340)
+        expect(metrics.buttons.map((b) => b.label)).toEqual(expectedButtons)
+        for (const btn of metrics.buttons) {
+          expect(btn.top).toBeGreaterThanOrEqual(metrics.descBottom - 1)
+          expect(btn.height).toBeLessThanOrEqual(36)
+        }
+        return metrics
+      }
+
+      await checkPhaseStacked(
+        {
+          ...availableState,
+          phase: 'waiting',
+          message: 'Waiting for active work to finish before restarting.',
+        },
+        ['Release notes', 'Cancel update'],
+      )
+      await checkPhaseStacked(
+        {
+          ...availableState,
+          phase: 'preparing',
+          message: 'Downloading and verifying the release…',
+        },
+        ['Release notes', 'Cancel update'],
+      )
+      await checkPhaseStacked(
+        {
+          ...availableState,
+          phase: 'switching',
+          digest: undefined,
+          message: 'Switch in progress. Cancellation is no longer available.',
+        },
+        [],
+      )
+      const currentMetrics = await checkPhaseStacked(
+        {
+          version: '0.17.4',
+          core: '0.14.0',
+          automatic: true,
+          phase: 'current',
+          message: 'Vela is up to date.',
+        },
+        ['Check for Updates'],
+      )
+      expect(currentMetrics.hasSwitch).toBe(true)
+      expect(await dialog.getByText('Latest', { exact: true }).count()).toBe(1)
+
+      const checkingMetrics = await checkPhaseStacked(
+        {
+          version: '0.17.4',
+          core: '0.14.0',
+          automatic: true,
+          phase: 'checking',
+          message: 'Checking for updates…',
+        },
+        ['Check for Updates'],
+      )
+      expect(checkingMetrics.buttons[0]?.busy).toBe('true')
+
+      await checkPhaseStacked(
+        {
+          version: '0.17.4',
+          core: '0.14.0',
+          automatic: true,
+          phase: 'failed',
+          message:
+            'Install the signed Vela DMG or extract the Linux archive to a writable folder before updating.',
+        },
+        ['Retry'],
+      )
+
+      const disabledMetrics = await checkPhaseStacked(
+        {
+          version: '0.17.4',
+          core: '0.14.0',
+          disabled: true,
+          automatic: false,
+          phase: 'idle',
+          message: 'Release updates are disabled for Vela Dev.',
+        },
+        [],
+      )
+      expect(disabledMetrics.hasSwitch).toBe(false)
+
+      // Close modal and verify inline Settings › About & Data (`#row-updates`) stays horizontal on desktop
+      // and wraps gracefully without crushing description when narrowed.
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'hidden' })
+      await page.evaluate(
+        (next) => window.__updateModalTest?.emit(next, false),
+        availableState,
+      )
+      const sidebar = page.getByLabel('Sidebar')
+      await sidebar
+        .getByRole('button', { name: 'Settings', exact: true })
+        .click()
+      await page
+        .locator(
+          'nav[aria-label="Settings sections"] [data-settings-tab="about"]',
+        )
+        .click()
+      const inlineRow = page.locator('#row-updates')
+      await inlineRow.waitFor()
+
+      const desktopInline = await inlineRow.evaluate((el) => {
+        const status = el.querySelector<HTMLElement>('[role="status"]')!
+        const btn = el.querySelector<HTMLButtonElement>('button')!
+        const statusRect = status.getBoundingClientRect()
+        const btnRect = btn.getBoundingClientRect()
+        return {
+          descWidth: statusRect.width,
+          descRight: statusRect.right,
+          btnLeft: btnRect.left,
+        }
+      })
+      expect(desktopInline.descWidth).toBeGreaterThanOrEqual(300)
+      expect(desktopInline.btnLeft).toBeGreaterThanOrEqual(
+        desktopInline.descRight - 2,
+      )
+
+      await page.setViewportSize({ width: 620, height: 860 })
+      const narrowInline = await inlineRow.evaluate((el) => {
+        const status = el.querySelector<HTMLElement>('[role="status"]')!
+        const btn = el.querySelector<HTMLButtonElement>('button')!
+        const statusRect = status.getBoundingClientRect()
+        const btnRect = btn.getBoundingClientRect()
+        return {
+          descWidth: statusRect.width,
+          descBottom: statusRect.bottom,
+          btnTop: btnRect.top,
+          overflow:
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+        }
+      })
+      expect(narrowInline.descWidth).toBeGreaterThanOrEqual(260)
+      expect(narrowInline.btnTop).toBeGreaterThanOrEqual(
+        narrowInline.descBottom - 1,
+      )
+      expect(narrowInline.overflow).toBeLessThanOrEqual(2)
+    } finally {
+      await initUpdates.dispose()
+      await initShell.dispose()
       await page.setViewportSize({ width: 1280, height: 860 })
     }
   }, 35_000)
