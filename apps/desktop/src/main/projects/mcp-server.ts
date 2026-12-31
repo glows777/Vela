@@ -24,8 +24,13 @@ import { BRIDGE_MAX_JSON_BYTES } from '../../shared/protocol/bridge-contract.ts'
 import {
   executeProjectMcpToolCall,
   type ProjectMcpRuntimePorts,
+  readProjectTurnState,
 } from './mcp-handlers.ts'
-import { listMcpToolsForRole } from './mcp-tools.ts'
+import {
+  listMcpToolsForRole,
+  mutateProjectTurnState,
+  type ProjectSessionTurnState,
+} from './mcp-tools.ts'
 import { VELA_PROJECT_MCP_INSTRUCTIONS } from './prompts.ts'
 import {
   extractBearerToken,
@@ -367,6 +372,42 @@ export async function handleProjectMcpHttpRequest(params: {
 
   if (method === 'ping') {
     sendHttpJson(res, 200, { jsonrpc: '2.0', id, result: {} })
+    return
+  }
+
+  if (method === 'vela/turn_state') {
+    const reqParams =
+      msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null
+    const consumeTerminated = reqParams?.consumeTerminated === true
+    const fallbackState: ProjectSessionTurnState = {
+      wakeId: null,
+      closed: true,
+      terminated: false,
+      reason: null,
+      updatedAt: (ports.now ?? Date.now)(),
+    }
+    const loc = ports.resolveTurnStateFile?.(auth.claims)
+    if (!loc) {
+      sendHttpJson(res, 200, { jsonrpc: '2.0', id, result: fallbackState })
+      return
+    }
+    let state: ProjectSessionTurnState = fallbackState
+    if (consumeTerminated) {
+      const ts = (ports.now ?? Date.now)()
+      await mutateProjectTurnState(loc.filePath, loc.rootBoundary, (cur) => {
+        if (!cur) return null
+        state = { ...cur }
+        if (!cur.terminated) return null
+        return { ...cur, terminated: false, updatedAt: ts }
+      })
+    } else {
+      state =
+        (await readProjectTurnState(loc.filePath, loc.rootBoundary)) ??
+        fallbackState
+    }
+    sendHttpJson(res, 200, { jsonrpc: '2.0', id, result: state })
     return
   }
 

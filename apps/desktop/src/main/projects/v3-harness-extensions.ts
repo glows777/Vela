@@ -101,7 +101,9 @@ export async function startPersistedProjectMcpServer(params: {
     await writeFileAtomic(portFile, `${srv.port}\n`, {
       rootBoundary: canonicalDir,
       mode: PRIVATE_FILE_MODE,
-    }).catch(() => {})
+    }).catch((cause) => {
+      params.onError?.(cause)
+    })
   }
   return srv
 }

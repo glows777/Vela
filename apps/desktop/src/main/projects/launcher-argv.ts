@@ -28,6 +28,7 @@ import {
   attachProjectSessionBundleToArgv,
   buildProjectSessionBundleCliFlags,
   disposeProjectSessionBundle,
+  ensureProjectTurnStateInitialized,
   type MaterializedProjectSessionBundle,
   materializeProjectSessionBundle,
   projectSessionIdFor,
@@ -170,6 +171,17 @@ export async function prepareProjectSessionLaunch(input: {
             injectHostContext: input.injectHostContext,
             machineExec: input.machineExec,
           })
+    if (
+      sessionBundle?.remote &&
+      (input.target.engine === 'claude' || input.target.engine === 'agy')
+    ) {
+      await ensureProjectTurnStateInitialized({
+        agentDir: input.agentDir,
+        sessionId,
+        preserveExisting: true,
+        now: input.now,
+      })
+    }
     if (sessionBundle) {
       mcpToken = creds.token
     }
@@ -198,7 +210,12 @@ export async function prepareProjectSessionLaunch(input: {
       sessionBundle,
     }
   } catch (error) {
-    if (sessionBundle && !sessionBundle.remote) {
+    if (
+      sessionBundle &&
+      (!sessionBundle.remote ||
+        input.target.engine === 'claude' ||
+        input.target.engine === 'agy')
+    ) {
       await disposeProjectSessionBundle(
         input.agentDir,
         sessionBundle.sessionId,
@@ -675,6 +692,14 @@ export async function buildProjectWakeEnv(input: {
           machineExec: input.machineExec,
         })
         if (bundle) {
+          if (input.agentDir && (engine === 'claude' || engine === 'agy')) {
+            await ensureProjectTurnStateInitialized({
+              agentDir: input.agentDir,
+              sessionId,
+              preserveExisting: true,
+              now: input.now,
+            })
+          }
           input.onBundleReady?.(bundle)
           return buildProjectEnv({
             project,

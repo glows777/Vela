@@ -122,14 +122,17 @@ async function formatInboxItemText(
         text: `[Passive group message from ${sender}] ${String(p.text ?? '')}`,
       }
     }
+    const skipDream = p.kind === 'group' && p.senderIsOwner === false
     const rawBody = String(p.text ?? '')
     if (p.preformatted === true) {
       const hasRawText = typeof p.rawText === 'string'
-      const humanText = hasRawText
-        ? p.rawText
-          ? (p.rawText as string)
-          : undefined
-        : rawBody || undefined
+      const humanText = skipDream
+        ? undefined
+        : hasRawText
+          ? p.rawText
+            ? (p.rawText as string)
+            : undefined
+          : rawBody || undefined
       return { text: rawBody, ...(humanText ? { humanText } : {}) }
     }
     const body = await expandHumanText(
@@ -140,9 +143,12 @@ async function formatInboxItemText(
       options.signal,
     )
     if (rawBody.startsWith('/')) {
-      return { text: body, humanText: rawBody }
+      return { text: body, ...(skipDream ? {} : { humanText: rawBody }) }
     }
-    return { text: `${sender}: ${body}`, humanText: `${sender}: ${rawBody}` }
+    return {
+      text: `${sender}: ${body}`,
+      ...(skipDream ? {} : { humanText: `${sender}: ${rawBody}` }),
+    }
   }
   if (item.source === 'user') {
     const rawBody = String(p.text ?? '')
@@ -666,9 +672,14 @@ export async function prepareRuntimeTurnMessages(options: {
           : attachmentLines.join('\n')
       }
     }
+    const isNonOwnerGroupChannel =
+      item.source === 'channel' &&
+      item.payload.kind === 'group' &&
+      item.payload.senderIsOwner === false
     if (line) lines.push(line)
     if (
       worktree &&
+      !isNonOwnerGroupChannel &&
       (item.source === 'user' ||
         (item.source === 'channel' &&
           !item.passive &&
@@ -689,6 +700,14 @@ export async function prepareRuntimeTurnMessages(options: {
   }
 
   const dreamHumanText = humanLines.join('\n\n')
+  const dreamSkip =
+    !dreamHumanText &&
+    usableInputs.some(
+      (item) =>
+        item.source === 'channel' &&
+        item.payload.kind === 'group' &&
+        item.payload.senderIsOwner === false,
+    )
   const inputText = lines.join('\n\n')
   let combinedText = inputText
   if (worktree) {
@@ -723,6 +742,7 @@ export async function prepareRuntimeTurnMessages(options: {
       details: {
         ...(worktree ? { managedWorktreeModelText: combinedText } : {}),
         ...(dreamHumanText ? { dreamHumanText } : {}),
+        ...(dreamSkip ? { dreamSkip: true } : {}),
         inboxEventIds: usableInputs.map((i) => i.id),
         ...(originals.length ? { attachments: originals } : {}),
         ...(clientMessageIds.length > 0 ? { clientMessageIds } : {}),

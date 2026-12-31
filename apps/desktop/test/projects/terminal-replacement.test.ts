@@ -847,6 +847,11 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
       },
     })
     const main1 = await wiring.runtime.launchMain('beta')
+    const main1Addr = main1.terminal.address
+    const snapTerm = (addr: string) =>
+      herdrRuntime.client
+        .getSnapshot()
+        .terminals.find((t) => t.address === addr)
     const main1Session = '44444444-4444-4444-8444-444444444444'
     writeClaudeTranscript({
       homeDir: fx.homeDir,
@@ -854,12 +859,13 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
       sessionId: main1Session,
       turns: [{ userUuid: 'b1', userText: 'Hello', reply: 'Hi' }],
     })
-    await herdrRuntime.client.label(main1.terminal.address, {
+    await herdrRuntime.client.label(main1Addr, {
       'vela.session': `claude:id:${main1Session}`,
     })
 
     // Handoff Main archives `main1` as read-only `main_archive`.
     const handedOff = await wiring.runtime.handoffMain('beta')
+    const main2Addr = handedOff.launched.terminal.address
     const main2Session = '55555555-5555-4555-8555-555555555555'
     writeClaudeTranscript({
       homeDir: fx.homeDir,
@@ -867,48 +873,48 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
       sessionId: main2Session,
       turns: [{ userUuid: 'b2', userText: 'Active main', reply: 'Ready' }],
     })
-    await herdrRuntime.client.label(handedOff.launched.terminal.address, {
+    await herdrRuntime.client.label(main2Addr, {
       'vela.session': `claude:id:${main2Session}`,
     })
     await waitFor(
       () =>
-        herdrRuntime.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === main1.terminal.address)?.labels[
-          PROJECT_ROLE_LABEL_KEY
-        ] === 'main_archive',
+        snapTerm(main1Addr)?.labels[PROJECT_ROLE_LABEL_KEY] === 'main_archive',
     )
 
     // 1. Read-only `main_archive` must fail closed without killing `main1` or changing `mainTerminalAddress`.
-    const readonlyPerm = (await herdrRuntime.handleRequest(sender, {
-      method: 'setPermissionMode',
-      input: { terminal: main1.terminal.address, tier: 'bypass' },
-    })) as HerdrSetPermissionModeResult<HerdrTerminal>
-    expect(readonlyPerm.ok).toBe(false)
-    if (!readonlyPerm.ok) {
-      expect(readonlyPerm.message).toContain('read-only')
+    const setBypass = (terminal: string) =>
+      herdrRuntime.handleRequest(sender, {
+        method: 'setPermissionMode',
+        input: { terminal, tier: 'bypass' },
+      }) as Promise<HerdrSetPermissionModeResult<HerdrTerminal>>
+    const expectFail = (
+      res: HerdrSetPermissionModeResult<HerdrTerminal>,
+      needle: string,
+    ) => {
+      expect(res.ok).toBe(false)
+      if (!res.ok) expect(res.message).toContain(needle)
     }
-    expect(fx.core.terminals.get(main1.terminal.address)?.state).toBe('live')
+    expectFail(await setBypass(main1Addr), 'read-only')
+    expect(fx.core.terminals.get(main1Addr)?.state).toBe('live')
     expect((await wiring.runtime.getProject('beta'))?.mainTerminalAddress).toBe(
-      handedOff.launched.terminal.address,
+      main2Addr,
     )
 
-    // 2. Archived project must fail closed BEFORE `beforeSpawn` kills the live terminal!
+    // 2. Archiving stops owned live terminals (P1-5) and fails closed on resume & replacement.
+    // Even if a live terminal remains externally, setPermissionMode fails closed before killing it.
     await wiring.runtime.archiveProject('beta')
-    const archivedPerm = (await herdrRuntime.handleRequest(sender, {
-      method: 'setPermissionMode',
-      input: {
-        terminal: handedOff.launched.terminal.address,
-        tier: 'bypass',
-      },
-    })) as HerdrSetPermissionModeResult<HerdrTerminal>
-    expect(archivedPerm.ok).toBe(false)
-    if (!archivedPerm.ok) {
-      expect(archivedPerm.message).toContain('archived')
-    }
-    expect(
-      fx.core.terminals.get(handedOff.launched.terminal.address)?.state,
-    ).toBe('live')
+    expect(fx.core.terminals.get(main2Addr)?.state).toBe('finished')
+    await expect(
+      herdrRuntime.handleRequest(sender, {
+        method: 'resumeTerminal',
+        terminal: main2Addr,
+      }),
+    ).rejects.toThrow(/archived/)
+    const t2 = fx.core.terminals.get(main2Addr)!
+    fx.putTerminal({ ...t2, state: 'live', exit_code: null, finished_ms: null })
+    await waitFor(() => snapTerm(main2Addr)?.state === 'live')
+    expectFail(await setBypass(main2Addr), 'archived')
+    expect(fx.core.terminals.get(main2Addr)?.state).toBe('live')
     expect(wiring.runtime.rpcAuth.activeTokenCount).toBe(0)
 
     // 3. Standalone non-project terminal passes through untouched (`VELA_PROJECT_TOKEN` absent).
@@ -929,21 +935,15 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
         labels: { 'vela.session': `claude:id:${standaloneSid}` },
       }),
     )
-    await waitFor(() =>
-      herdrRuntime.client
-        .getSnapshot()
-        .terminals.some((t) => t.address === 't_standalone'),
-    )
+    await waitFor(() => Boolean(snapTerm('t_standalone')))
     const standaloneResumed = (await herdrRuntime.handleRequest(sender, {
       method: 'resumeTerminal',
       terminal: 't_standalone',
     })) as HerdrResumeTerminalResult
     expect(standaloneResumed.resumed).toBe(true)
     if (standaloneResumed.resumed) {
-      expect(
-        fx.runEnvsByAddress.get(standaloneResumed.terminal.address)
-          ?.VELA_PROJECT_TOKEN,
-      ).toBeUndefined()
+      const env = fx.runEnvsByAddress.get(standaloneResumed.terminal.address)
+      expect(env?.VELA_PROJECT_TOKEN).toBeUndefined()
     }
   })
 

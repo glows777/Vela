@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +12,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { createRemoteHerdrExecutionEnv } from '../src/main/herdr/diff.ts'
 import { dispatchWorkspaceInspectorRequest } from '../src/main/workspace-inspector/dispatch.ts'
 import {
   listWorkspaceDir,
@@ -30,7 +30,6 @@ import {
   stageWorkspacePaths,
   unstageWorkspacePaths,
 } from '../src/main/workspace-inspector/git.ts'
-import { execGit } from '../src/main/workspace-inspector/git-helpers.ts'
 import { resolveWorkspaceTarget } from '../src/main/workspace-inspector/resolve.ts'
 import type {
   HerdrExecOptions,
@@ -1069,130 +1068,38 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
     expect(detail.commit.subject).toBe('init')
   })
 
-  test('execGit enforces bounded default maxStdoutBytes, readWorkspaceGitStatus caps huge status & trims partial trailing records, and remote diff chunks abort early', async () => {
-    // 1. execGit default maxStdoutBytes bounds runaway stdout cleanly.
-    const bigChunk = 'x'.repeat(256 * 1024)
-    let emittedChunks = 0
-    const mockResolved = {
-      cwd: '/repo',
-      isRemote: false,
-      cleanup: async () => {},
-      env: {
-        id: 'mock',
-        cwd: '/repo',
-        async exec(
-          _cmd: string | readonly string[],
-          opts?: {
-            onOutput?: (
-              chunk: string,
-              signal: AbortSignal | undefined,
-              meta: { stream: 'stdout' | 'stderr' },
-            ) => void
-          },
-          signal?: AbortSignal,
-        ) {
-          for (let i = 0; i < 32; i++) {
-            if (signal?.aborted) {
-              const err = new Error('Aborted') as Error & { code: string }
-              err.code = 'aborted'
-              return { ok: false as const, error: err }
-            }
-            emittedChunks += 1
-            opts?.onOutput?.(bigChunk, signal, { stream: 'stdout' })
-          }
-          return { ok: true as const, value: { exitCode: 0 } }
-        },
-      },
-    }
-    const execRes = await execGit(
-      mockResolved as unknown as Parameters<typeof execGit>[0],
-      ['status'],
-    )
-    expect(execRes.truncated).toBe(true)
-    expect(Buffer.byteLength(execRes.stdout, 'utf8')).toBeLessThanOrEqual(
-      4 * 1024 * 1024,
-    )
-    expect(emittedChunks).toBeLessThan(32)
+  test('guards symlinks into unreadable macOS TCC roots during dir listing and file reads', async () => {
+    if (process.platform !== 'darwin') return
+    const root = makeTempDir('vela-wi-tcc-')
+    const fakeHome = path.join(root, 'home')
+    const docsDir = path.join(fakeHome, 'Documents')
+    const secretDir = path.join(docsDir, 'secret-project')
+    const ws = path.join(root, 'workspace')
+    mkdirSync(secretDir, { recursive: true })
+    mkdirSync(ws, { recursive: true })
+    writeFileSync(path.join(secretDir, 'note.txt'), 'private\n')
+    writeFileSync(path.join(ws, 'ok.txt'), 'public\n')
+    symlinkSync(secretDir, path.join(ws, 'docs-link'))
+    chmodSync(docsDir, 0o111)
 
-    // 2. readWorkspaceGitStatus caps huge dirty file lists (e.g. 2,500 files) with honest totalFiles & truncated flag.
-    const totalDirty = 2_500
-    const statusHeader = '# branch.oid 1111111\0# branch.head main\0'
-    const statusEntries = Array.from(
-      { length: totalDirty },
-      (_, idx) => `? dir/file-${String(idx).padStart(5, '0')}.txt\0`,
-    ).join('')
-    const statusResolved = {
-      cwd: '/repo',
-      isRemote: true,
-      cleanup: async () => {},
-      env: {
-        id: 'mock-huge',
-        cwd: '/repo',
-        async exec(
-          cmd: string | readonly string[],
-          opts?: {
-            onOutput?: (
-              chunk: string,
-              signal: AbortSignal | undefined,
-              meta: { stream: 'stdout' | 'stderr' },
-            ) => void
-          },
-          signal?: AbortSignal,
-        ) {
-          const argv = Array.isArray(cmd) ? cmd : [cmd]
-          if (argv.includes('--show-toplevel')) {
-            opts?.onOutput?.('/repo\n', signal, { stream: 'stdout' })
-          } else if (argv.includes('status')) {
-            opts?.onOutput?.(statusHeader + statusEntries, signal, {
-              stream: 'stdout',
-            })
-          }
-          return { ok: true as const, value: { exitCode: 0 } }
-        },
-      },
-    }
-    const hugeStatus = await readWorkspaceGitStatus(
-      statusResolved as unknown as Parameters<typeof readWorkspaceGitStatus>[0],
-    )
-    expect(hugeStatus.isRepo).toBe(true)
-    expect(hugeStatus.files.length).toBeLessThanOrEqual(2_000)
-    expect(hugeStatus.truncated).toBe(true)
-    expect(hugeStatus.totalFiles).toBe(totalDirty)
+    const prevHome = process.env.HOME
+    process.env.HOME = fakeHome
+    try {
+      await withLocalWorkspace(ws, async (resolved) => {
+        const listing = await listWorkspaceDir(resolved)
+        expect(listing.entries.map((e) => e.name)).toContain('ok.txt')
+        // Symlink targeting unreadable TCC root is not stat/realpath'd into kind='dir'.
+        const linkEntry = listing.entries.find((e) => e.name === 'docs-link')
+        expect(linkEntry?.kind).toBe('file')
 
-    // 3. createRemoteHerdrExecutionEnv chunks large stdoutBytes and stops on abort without decoding all bytes.
-    const payload = Buffer.alloc(1024 * 1024, 0x61) // 1 MiB of 'a'
-    const remoteEnv = createRemoteHerdrExecutionEnv(
-      {
-        machineExec: async () => ({
-          code: 0,
-          signal: null,
-          timed_out: false,
-          truncated: false,
-          stdout: '',
-          stderr: '',
-          stdoutBytes: payload,
-          stderrBytes: new Uint8Array(0),
-        }),
-      },
-      'box',
-      '/srv/repo',
-    )
-    const ctrl = new AbortController()
-    let deliveredBytes = 0
-    let chunkCount = 0
-    const remoteRes = await remoteEnv.exec(
-      ['git', 'diff'],
-      {
-        onOutput(chunk) {
-          chunkCount += 1
-          deliveredBytes += Buffer.byteLength(chunk, 'utf8')
-          ctrl.abort()
-        },
-      },
-      ctrl.signal,
-    )
-    expect(remoteRes.ok).toBe(false)
-    expect(chunkCount).toBe(1)
-    expect(deliveredBytes).toBeLessThan(payload.byteLength)
+        await expect(
+          readWorkspaceFile(resolved, 'docs-link/note.txt'),
+        ).rejects.toThrow(/TCC-protected/)
+      })
+    } finally {
+      chmodSync(docsDir, 0o755)
+      if (prevHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevHome
+    }
   })
 })

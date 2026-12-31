@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
+import { HerdrClient } from '../../src/main/herdr/client.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectConflictError } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
@@ -50,6 +52,7 @@ function createControllableHerdrHost(home: string) {
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
   const sentToMain: Array<{ terminal: string; text: string }> = []
+  const killed: string[] = []
   const worktreeService = new GitWorktreeService({ home })
 
   const buildSnapshot = (): HerdrSnapshot => ({
@@ -135,6 +138,21 @@ function createControllableHerdrHost(home: string) {
         sentToMain.push({ terminal, text })
         return { turn: 1, started: true, status: 'working' }
       },
+      async kill(address: string) {
+        killed.push(address)
+        const existing = terminals.get(address)
+        if (!existing) throw new Error(`Terminal not found: ${address}`)
+        const finished: HerdrTerminal = {
+          ...existing,
+          state: 'finished',
+          finished_ms: Date.now(),
+          exit_code: 0,
+          status: null,
+        }
+        terminals.set(address, finished)
+        emitSnapshot()
+        return finished
+      },
       async rm(address: string) {
         terminals.delete(address)
       },
@@ -192,6 +210,7 @@ function createControllableHerdrHost(home: string) {
     host,
     terminals,
     sentToMain,
+    killed,
     buildSnapshot,
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
       const existing = terminals.get(address)
@@ -534,4 +553,313 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
 
     await runtime.dispose()
   })
+
+  test('archiveProject and updateProject({ archived: true }) serialize via opQueue, stop owned live terminals, clear approvalLock, and default deleteProject stops owned terminals', async () => {
+    const agentDir = makeTempDir('vela-rt-archive-')
+    const fakeHome = makeTempDir('vela-rt-archive-home-')
+    const repo = initGitRepo('rt-archive')
+    const controllable = createControllableHerdrHost(fakeHome)
+    cleanupCallbacks.push(() => controllable.dispose())
+
+    const runtime = new ProjectRuntime({
+      herdr: controllable.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home: fakeHome, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupCallbacks.push(() => runtime.dispose())
+    await runtime.start()
+
+    // 1. Archive racing an in-flight launchWorkerThread: archive MUST wait on opQueue
+    //    and then stop BOTH Main and the just-spawned Worker, plus clear approvalLock.
+    const projA = await runtime.createProject({
+      name: 'Archive Race A',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    const mainA = await runtime.launchMain(projA.slug)
+    const workerA1 = await runtime.launchWorkerThread(projA.slug, {
+      title: 'Existing Worker',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    // Populate approvalLock (version 1) for workerA1
+    controllable.updateTerminal(workerA1.terminal.address, {
+      status: { state: 'blocked', msg: 'Allow bash?' },
+    })
+    const approvalBeforeArchive = await runtime.getThreadApproval(
+      projA.slug,
+      workerA1.thread.id,
+    )
+    expect(approvalBeforeArchive?.version).toBe(1)
+
+    let markWorkerEntered!: () => void
+    let releaseWorker!: () => void
+    const workerEntered = new Promise<void>((r) => {
+      markWorkerEntered = r
+    })
+    const workerBlocker = new Promise<void>((r) => {
+      releaseWorker = r
+    })
+    controllable.setRunGate(async () => {
+      markWorkerEntered()
+      await workerBlocker
+    })
+
+    const order: string[] = []
+    const inFlightLaunch = runtime
+      .launchWorkerThread(projA.slug, {
+        title: 'In-Flight Worker',
+        repoId: 'r1',
+        runSetupScript: false,
+      })
+      .then((res) => {
+        order.push('launch_done')
+        return res
+      })
+    await workerEntered
+
+    // Call archiveProject while launchWorkerThread is mid-flight
+    const archivePromise = runtime.archiveProject(projA.slug).then((p) => {
+      order.push('archive_done')
+      return p
+    })
+    // Yield a macrotask so an unserialized archive would settle ahead of launch
+    await new Promise((r) => setImmediate(r))
+    expect(order).toEqual([])
+
+    controllable.setRunGate(null)
+    releaseWorker()
+    const [launchedInFlight, archivedProjA] = await Promise.all([
+      inFlightLaunch,
+      archivePromise,
+    ])
+    expect(order).toEqual(['launch_done', 'archive_done'])
+    expect(archivedProjA.archived).toBe(true)
+
+    // Zero live terminals for projA remain burning tokens (Main + workerA1 + launchedInFlight all stopped)
+    const liveProjATerms = [...controllable.terminals.values()].filter(
+      (t) => t.labels['vela.project'] === projA.slug && t.state === 'live',
+    )
+    expect(liveProjATerms).toEqual([])
+    expect(controllable.killed).toContain(mainA.terminal.address)
+    expect(controllable.killed).toContain(workerA1.terminal.address)
+    expect(controllable.killed).toContain(launchedInFlight.terminal.address)
+
+    // Verify orchestrator.approvalLock was cleared for projA (re-reading after unarchive starts fresh at version 1 even with a different prompt)
+    await runtime.unarchiveProject(projA.slug)
+    controllable.updateTerminal(workerA1.terminal.address, {
+      state: 'live',
+      turn: 99,
+      status: { state: 'blocked', msg: 'Different prompt after unarchive?' },
+    })
+    const approvalAfterUnarchive = await runtime.getThreadApproval(
+      projA.slug,
+      workerA1.thread.id,
+    )
+    expect(approvalAfterUnarchive?.version).toBe(1)
+
+    // 2. updateProject({ archived: true }) racing startProposedThread also serializes and stops all live terminals
+    const prop = await runtime.proposeThreads(projA.slug, [
+      { title: 'Proposed Race Worker', repoId: 'r1' },
+    ])
+    let markPropEntered!: () => void
+    let releaseProp!: () => void
+    const propEntered = new Promise<void>((r) => {
+      markPropEntered = r
+    })
+    const propBlocker = new Promise<void>((r) => {
+      releaseProp = r
+    })
+    controllable.setRunGate(async () => {
+      markPropEntered()
+      await propBlocker
+    })
+    const propOrder: string[] = []
+    const inFlightProp = runtime
+      .startProposedThread(projA.slug, prop.id, prop.items[0]!.id, {
+        runSetupScript: false,
+      })
+      .then((res) => {
+        propOrder.push('proposal_done')
+        return res
+      })
+    await propEntered
+    const updateArchivePromise = runtime
+      .updateProject(projA.slug, { archived: true })
+      .then((res) => {
+        propOrder.push('update_archive_done')
+        return res
+      })
+    await new Promise((r) => setImmediate(r))
+    expect(propOrder).toEqual([])
+    controllable.setRunGate(null)
+    releaseProp()
+    const [propRes, updatedArchived] = await Promise.all([
+      inFlightProp,
+      updateArchivePromise,
+    ])
+    expect(propOrder).toEqual(['proposal_done', 'update_archive_done'])
+    expect(updatedArchived.archived).toBe(true)
+    expect(
+      [...controllable.terminals.values()].filter(
+        (t) => t.labels['vela.project'] === projA.slug && t.state === 'live',
+      ),
+    ).toEqual([])
+    expect(controllable.killed).toContain(propRes.launched.terminal.address)
+
+    // 3. Default deleteProject(slug) WITHOUT cleanupWorktrees MUST still stop owned live Main & Worker terminals
+    const projB = await runtime.createProject({
+      name: 'Default Delete B',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    const mainB = await runtime.launchMain(projB.slug)
+    const workerB = await runtime.launchWorkerThread(projB.slug, {
+      title: 'Delete Worker',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    const deletedB = await runtime.deleteProject(projB.slug)
+    expect(deletedB).toBe(true)
+    const liveProjBTerms = [...controllable.terminals.values()].filter(
+      (t) => t.labels['vela.project'] === projB.slug && t.state === 'live',
+    )
+    expect(liveProjBTerms).toEqual([])
+    expect(controllable.killed).toContain(mainB.terminal.address)
+    expect(controllable.killed).toContain(workerB.terminal.address)
+
+    await runtime.dispose()
+  })
+
+  test.skipIf(!Bun.which('hc'))(
+    'L3 live isolated herdr-core (hc): archiveProject kills owned OS PTYs while keeping finished records and default deleteProject kills+removes owned OS PTYs (leaks=0)',
+    async () => {
+      const isoHc = await startIsolatedHerdrCore({
+        prefix: 'proj-p1-5-l3-',
+        explicitSocket: true,
+        createdAt: import.meta.path,
+      })
+      if (!isoHc) return
+
+      const agentDir = join(isoHc.root, 'agent')
+      const repo = initGitRepo('l3-hc-repo')
+      const env = { ...isoHc.env, VELA_HERDR_SOCKET: isoHc.socketPath }
+      const client = new HerdrClient({ socketPath: isoHc.socketPath, env })
+
+      const waitSnap = async (
+        pred: (snap: HerdrSnapshot) => boolean,
+        label: string,
+      ) => {
+        const deadline = Date.now() + 8_000
+        while (Date.now() < deadline) {
+          if (pred(client.getSnapshot())) return
+          await Bun.sleep(25)
+        }
+        throw new Error(`Timed out waiting for snapshot: ${label}`)
+      }
+
+      const isPidAlive = (pid: number | null | undefined): boolean => {
+        if (!pid || pid <= 0) return false
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+
+      const runtime = new ProjectRuntime({
+        herdr: {
+          worktreeService: new GitWorktreeService({ home: isoHc.root }),
+          client: client as unknown as ProjectRuntimeHerdrHost['client'],
+          subscribeSnapshot: (listener) => client.subscribe(listener),
+        },
+        paths: { agentDir },
+      })
+      cleanupCallbacks.push(async () => {
+        await runtime.dispose().catch(() => {})
+        client.stop()
+        await isoHc.killAllTerminals().catch(() => {})
+        await isoHc.stop()
+      })
+
+      client.start()
+      await waitSnap(
+        (s) => s.connection === 'connected',
+        'isolated hc connected',
+      )
+
+      const spawnOwnedPair = async (name: string, threadId: string) => {
+        const proj = await runtime.createProject({
+          name,
+          repos: [
+            { id: 'r1', path: repo, machine: null, defaultBranch: 'main' },
+          ],
+        })
+        const tMain = await client.run({
+          argv: ['/bin/sleep', '60'],
+          cwd: repo,
+          keep: true,
+          labels: { 'vela.project': proj.slug, 'vela.project_role': 'main' },
+        })
+        const tWorker = await client.run({
+          argv: ['/bin/sleep', '60'],
+          cwd: repo,
+          keep: true,
+          labels: {
+            'vela.project': proj.slug,
+            'vela.project_role': 'thread',
+            'vela.project_thread': threadId,
+          },
+        })
+        await waitSnap(
+          (s) =>
+            s.terminals.some(
+              (t) => t.address === tMain.address && t.state === 'live',
+            ) &&
+            s.terminals.some(
+              (t) => t.address === tWorker.address && t.state === 'live',
+            ),
+          `${proj.slug} live PTYs in snapshot`,
+        )
+        expect(isPidAlive(tMain.pid)).toBe(true)
+        expect(isPidAlive(tWorker.pid)).toBe(true)
+        return { proj, tMain, tWorker }
+      }
+
+      // 1. Archive stops real OS PTYs (Main + Worker) while preserving finished records for resume
+      const {
+        proj: projA,
+        tMain: tMainA,
+        tWorker: tWorkerA,
+      } = await spawnOwnedPair('L3 Archive Live', 'thr_l3_a')
+      await runtime.archiveProject(projA.slug)
+      await waitSnap(
+        (s) =>
+          s.terminals
+            .filter((t) => t.labels['vela.project'] === projA.slug)
+            .every((t) => t.state !== 'live'),
+        'projA PTYs stopped on archive',
+      )
+      expect(isPidAlive(tMainA.pid)).toBe(false)
+      expect(isPidAlive(tWorkerA.pid)).toBe(false)
+
+      // 2. Default deleteProject (cleanupWorktrees omitted) kills AND removes real OS PTYs
+      const {
+        proj: projB,
+        tMain: tMainB,
+        tWorker: tWorkerB,
+      } = await spawnOwnedPair('L3 Delete Live', 'thr_l3_b')
+      expect(await runtime.deleteProject(projB.slug)).toBe(true)
+      await waitSnap(
+        (s) =>
+          s.terminals.filter((t) => t.labels['vela.project'] === projB.slug)
+            .length === 0,
+        'projB PTYs removed on default delete',
+      )
+      expect(isPidAlive(tMainB.pid)).toBe(false)
+      expect(isPidAlive(tWorkerB.pid)).toBe(false)
+    },
+    15_000,
+  )
 })

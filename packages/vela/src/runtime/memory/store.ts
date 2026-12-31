@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseFrontmatter } from '../../shared/frontmatter.ts'
@@ -39,10 +39,21 @@ export const MEMORY_RULES = [
   "- Use the memory tool's read action to read a memory; search for BM25 search; lint to check the store's health.",
 ].join('\n')
 
-/** Writes a memory file readable only by the owner (0600, like session files); also tightens an existing file. */
+/** Atomically writes a memory file readable only by the owner (0600, like session files). */
 function writePrivate(filePath: string, content: string): void {
-  fs.writeFileSync(filePath, content, { encoding: 'utf-8', mode: 0o600 })
-  fs.chmodSync(filePath, 0o600)
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf-8', mode: 0o600 })
+    fs.chmodSync(tmpPath, 0o600)
+    fs.renameSync(tmpPath, filePath)
+  } catch (error) {
+    try {
+      fs.unlinkSync(tmpPath)
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw error
+  }
 }
 
 function escapeRegExp(text: string): string {

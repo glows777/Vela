@@ -616,3 +616,97 @@ test('compaction & TokenTracker: cut avoids prior summary loop and mid-turn spli
   )
   expect(toolResultOutputToText(opaqueOut)).toBe('{"err":"bad","nested":{}}')
 })
+
+test('manual /compact registers activeAbort so runtime.stop cancels it and releases session lock', async () => {
+  const workDir = mkdtempSync(join(dir, 'manual-compact-stop-'))
+  let compactStarted = false
+  let compactAborted = false
+  let streamTurn = 0
+  const model: LanguageModelV4 = {
+    specificationVersion: 'v4',
+    provider: 'faux',
+    modelId: 'faux-compact-abort',
+    supportedUrls: {},
+    doGenerate: async (params) => {
+      compactStarted = true
+      return await new Promise((_resolve, reject) => {
+        const onAbort = () => {
+          compactAborted = true
+          reject(
+            params.abortSignal?.reason ??
+              new DOMException('Aborted', 'AbortError'),
+          )
+        }
+        if (params.abortSignal?.aborted) {
+          onAbort()
+          return
+        }
+        params.abortSignal?.addEventListener('abort', onAbort, { once: true })
+      })
+    },
+    doStream: async () => {
+      streamTurn++
+      const body = streamTurn === 1 ? 'reply '.repeat(180) : 'short ok'
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'stream-start', warnings: [] } as never)
+            controller.enqueue({ type: 'text-start', id: 't1' } as never)
+            controller.enqueue({
+              type: 'text-delta',
+              id: 't1',
+              delta: body,
+            } as never)
+            controller.enqueue({ type: 'text-end', id: 't1' } as never)
+            controller.enqueue({
+              type: 'finish',
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: {
+                inputTokens: {
+                  total: 20,
+                  noCache: 20,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                },
+                outputTokens: { total: 40, text: 40, reasoning: 0 },
+              },
+            } as never)
+            controller.close()
+          },
+        }),
+      }
+    },
+  }
+
+  const rt = createRuntime({
+    agentDir: workDir,
+    defaultModel: model,
+    limits: { maxInputTokens: 200 },
+  })
+  try {
+    const session = await rt.sessions.create({ kind: 'chat' })
+    await rt.prompt(session.id, { text: 'turn one '.repeat(120) })
+    await rt.waitForIdle(session.id)
+    await rt.prompt(session.id, { text: 'turn two '.repeat(80) })
+    await rt.waitForIdle(session.id)
+
+    const compactPromise = rt.sessions.compact(session.id)
+    const deadline = Date.now() + 2_000
+    while (!compactStarted && Date.now() < deadline) {
+      await Bun.sleep(10)
+    }
+    expect(compactStarted).toBe(true)
+
+    const stopped = await rt.stop(session.id)
+    expect(stopped).toBe(true)
+    await expect(compactPromise).rejects.toThrow()
+    expect(compactAborted).toBe(true)
+
+    // Session lock & activeAbort are released immediately: next prompt succeeds cleanly
+    await rt.prompt(session.id, { text: 'after stop' })
+    await rt.waitForIdle(session.id)
+    expect((await rt.sessions.get(session.id))?.state).toBe('idle')
+  } finally {
+    await rt.dispose()
+  }
+})

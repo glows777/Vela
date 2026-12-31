@@ -15,7 +15,12 @@ import type {
 import type { VelaEvent } from './agent/events.ts'
 import { isContextOverflow } from './agent/overflow.ts'
 import { isRetryable, retryDelayMs, sleep } from './agent/retry.ts'
-import { ABORTED_RESULT, errorMessageOf, StepMessage } from './agent/step.ts'
+import {
+  ABORTED_RESULT,
+  EMPTY_OTHER_FINISH_ERROR,
+  errorMessageOf,
+  StepMessage,
+} from './agent/step.ts'
 import type { ModelMessage, ToolCallPart } from './messages.ts'
 import type { SessionMessageEntry } from './session/entries.ts'
 import type { SessionStore } from './session/index.ts'
@@ -114,6 +119,24 @@ function recordMidStreamAbort(options: {
   })
 }
 
+const MAX_EMPTY_OTHER_RETRIES = 3
+
+function isEmptyOtherFinish(finalStep: ProviderStepFinal): boolean {
+  if (finalStep.finishReason !== 'other') return false
+  for (const msg of finalStep.messages) {
+    if (msg.role !== 'assistant') continue
+    if (typeof msg.content === 'string') {
+      if (msg.content.trim().length > 0) return false
+      continue
+    }
+    for (const part of msg.content) {
+      if (part.type === 'tool_call') return false
+      if (part.type === 'text' && part.text.trim().length > 0) return false
+    }
+  }
+  return true
+}
+
 export interface SdkToolError {
   toolCallId: string
   toolName: string
@@ -196,8 +219,32 @@ export async function streamSingleStepWithRetries(options: {
     new DOMException('Run interrupted by graceful shutdown', 'AbortError')
 
   let retried = 0
+  let emptyOtherRetries = 0
   let compactedForOverflow = false
   let attemptProducer = options.resolveProducer?.()
+  const awaitRetryBackoff = async (
+    attempt: number,
+    maxAttempts: number,
+    delay: number,
+    errorMessage: string,
+  ) => {
+    emit({
+      type: 'auto_retry_start',
+      attempt,
+      maxAttempts,
+      delayMs: delay,
+      errorMessage,
+    })
+    await sleep(delay, abortSignal).catch((sleepError) => {
+      emitEmptyTurnEnd()
+      throw sleepError
+    })
+    const nextProducer = options.resolveProducer?.()
+    if (nextProducer !== undefined && nextProducer !== attemptProducer) {
+      attemptProducer = nextProducer
+      requestMessages = await options.refreshMessages(nextProducer)
+    }
+  }
   const recoverOverflow = async () => {
     compactedForOverflow = true
     await compactOnOverflow?.(abortSignal)
@@ -205,14 +252,35 @@ export async function streamSingleStepWithRetries(options: {
     requestMessages = await options.refreshMessages(attemptProducer)
   }
 
+  const recordAttemptUsage = (
+    stepFinal: ProviderStepFinal,
+    attemptStartedAt: number,
+  ) => {
+    const norm = normalizeUsage(stepFinal.usage)
+    const modelId = typeof model === 'string' ? model : model.modelId
+    const rec = tracker.record(modelId || 'mock-model', norm, {
+      kind: 'main',
+      usage: stepFinal.usage,
+      durationMs: performance.now() - attemptStartedAt,
+    })
+    emit({
+      type: 'usage',
+      modelId: modelId || 'mock-model',
+      usage: norm,
+      record: rec,
+    })
+  }
+
   const startedAt = performance.now()
   for (;;) {
     if (isDraining?.()) throw shutdownError()
     abortSignal?.throwIfAborted()
+    const attemptStartedAt = performance.now()
     sources.clear()
     sourcesShown = false
     let stepHostedStarted = false
     let contextWindowExceeded = false
+    let emptyOtherFinish = false
     let finalStep!: ProviderStepFinal
     const sdkToolErrors: SdkToolError[] = []
     step = new StepMessage(emit)
@@ -312,6 +380,8 @@ export async function streamSingleStepWithRetries(options: {
 
       if (finalStep.rawFinishReason === 'model_context_window_exceeded') {
         contextWindowExceeded = true
+      } else if (isEmptyOtherFinish(finalStep)) {
+        emptyOtherFinish = true
       } else {
         if (streamFinishReason !== undefined) {
           showSources()
@@ -403,22 +473,7 @@ export async function streamSingleStepWithRetries(options: {
           limits.retryBaseMs,
           limits.retryMaxMs,
         )
-        emit({
-          type: 'auto_retry_start',
-          attempt: retried,
-          maxAttempts: limits.maxRetries,
-          delayMs: delay,
-          errorMessage,
-        })
-        await sleep(delay, abortSignal).catch((sleepError) => {
-          emitEmptyTurnEnd()
-          throw sleepError
-        })
-        const nextProducer = options.resolveProducer?.()
-        if (nextProducer !== undefined && nextProducer !== attemptProducer) {
-          attemptProducer = nextProducer
-          requestMessages = await options.refreshMessages(nextProducer)
-        }
+        await awaitRetryBackoff(retried, limits.maxRetries, delay, errorMessage)
         continue
       }
       if (retried) {
@@ -446,19 +501,7 @@ export async function streamSingleStepWithRetries(options: {
     }
 
     if (contextWindowExceeded) {
-      const norm = normalizeUsage(finalStep.usage)
-      const modelId = typeof model === 'string' ? model : model.modelId
-      const rec = tracker.record(modelId || 'mock-model', norm, {
-        kind: 'main',
-        usage: finalStep.usage,
-        durationMs: performance.now() - startedAt,
-      })
-      emit({
-        type: 'usage',
-        modelId: modelId || 'mock-model',
-        usage: norm,
-        record: rec,
-      })
+      recordAttemptUsage(finalStep, attemptStartedAt)
       step.endInterrupted('error', 'model_context_window_exceeded')
       if (!stepHostedStarted && !compactedForOverflow && compactOnOverflow) {
         try {
@@ -489,6 +532,54 @@ export async function streamSingleStepWithRetries(options: {
       }
       emitEmptyTurnEnd()
       throw new Error('Context overflow: model_context_window_exceeded')
+    }
+
+    if (emptyOtherFinish) {
+      recordAttemptUsage(finalStep, attemptStartedAt)
+      const maxEmptyOtherRetries = Math.min(
+        MAX_EMPTY_OTHER_RETRIES,
+        Math.max(0, limits.maxRetries),
+      )
+      if (!stepHostedStarted && emptyOtherRetries < maxEmptyOtherRetries) {
+        step.endInterrupted('error', EMPTY_OTHER_FINISH_ERROR)
+        emptyOtherRetries++
+        retried++
+        const delay = retryDelayMs(
+          new Error(EMPTY_OTHER_FINISH_ERROR),
+          emptyOtherRetries,
+          limits.retryBaseMs,
+          limits.retryMaxMs,
+        )
+        await awaitRetryBackoff(
+          emptyOtherRetries,
+          maxEmptyOtherRetries,
+          delay,
+          EMPTY_OTHER_FINISH_ERROR,
+        )
+        continue
+      }
+      if (retried) {
+        emit({
+          type: 'auto_retry_end',
+          success: false,
+          attempt: retried,
+          finalError: EMPTY_OTHER_FINISH_ERROR,
+        })
+      }
+      recordMidStreamAbort({
+        store,
+        tracker,
+        messages: options.messages,
+        newMessages: options.newMessages,
+        emit,
+        step,
+        stopReason: 'error',
+        errorMessage: EMPTY_OTHER_FINISH_ERROR,
+        turn,
+        runId,
+        onMessageCommittedInTx: options.onMessageCommittedInTx,
+      })
+      throw new Error(EMPTY_OTHER_FINISH_ERROR)
     }
   }
 }

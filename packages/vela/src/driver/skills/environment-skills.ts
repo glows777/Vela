@@ -1,3 +1,4 @@
+import { isMacTccSymlinkSafe } from '../../shared/macos-tcc-guard.ts'
 import type { ExecutionEnv, FileError, Result } from '../execution/types.ts'
 import { parseSkill } from './definition.ts'
 import {
@@ -28,10 +29,29 @@ export async function loadEnvironmentSkills(
     if (error.code !== 'not_found' && error.code !== 'not_directory')
       report({ path, message: error.message })
   }
+  const isLocalEnv = env.id === 'node:local'
+  const canTraverseLocalPath = async (
+    candidate: string,
+    checkDirectPath = false,
+  ): Promise<boolean> => {
+    if (!isLocalEnv) return true
+    const safe = await isMacTccSymlinkSafe(candidate, {
+      homeDir: hostHomeDir,
+      checkDirectPath,
+    })
+    if (!safe) {
+      report({
+        path: candidate,
+        message: 'skipped inaccessible macOS TCC-protected skill path',
+      })
+    }
+    return safe
+  }
   const found = new Map<string, SkillDefinition>()
   const visited = new Set<string>()
   const seenFiles = new Set<string>()
   const add = async (filePath: string) => {
+    if (!(await canTraverseLocalPath(filePath))) return
     const real = await env.canonicalPath(filePath, signal)
     if (!real.ok) return skip(real.error, filePath)
     if (seenFiles.has(real.value)) return
@@ -51,6 +71,7 @@ export async function loadEnvironmentSkills(
   }
   const scan = async (dir: string, rootFiles: boolean): Promise<void> => {
     signal?.throwIfAborted()
+    if (!(await canTraverseLocalPath(dir))) return
     const canonical = await env.canonicalPath(dir, signal)
     if (!canonical.ok) return skip(canonical.error, dir)
     if (visited.has(canonical.value)) return
@@ -63,6 +84,7 @@ export async function loadEnvironmentSkills(
     const kind = async (entry: (typeof ordered)[number]) => {
       if (entry.kind !== 'symlink') return entry.kind
       const path = await join(dir, entry.name)
+      if (!(await canTraverseLocalPath(path))) return
       const target = await env.canonicalPath(path, signal)
       if (!target.ok) {
         skip(target.error, path)
@@ -111,6 +133,7 @@ export async function loadEnvironmentSkills(
   }
   await scan(await join(cwd, '.skills'), true)
   for (const path of declaredPaths) {
+    if (!(await canTraverseLocalPath(path, true))) continue
     const info = await env.fileInfo(path, signal)
     if (!info.ok) {
       skip(info.error, path)

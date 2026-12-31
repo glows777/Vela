@@ -84,10 +84,7 @@ import {
   projectTranscriptTodoSummary,
 } from './todo-projector.ts'
 import type { ProjectWakeSchedulerOptions } from './wake-scheduler.ts'
-import type {
-  ProjectWorktreeGcEvent,
-  ProjectWorktreeGcService,
-} from './worktree-gc.ts'
+import type { ProjectWorktreeGcEvent } from './worktree-gc.ts'
 
 export type ProjectV3HarnessOptions = {
   mcpServer?: { enabled?: boolean; port?: number }
@@ -558,36 +555,6 @@ export class ProjectTodoTracker {
   clear(): void {
     this.todoByAddress.clear()
   }
-}
-
-export async function executeDeleteProject(input: {
-  store: ProjectStore
-  worktreeGc: ProjectWorktreeGcService
-  cleanupDeactivatedProject: (slug: string) => Promise<void>
-  emit: (event: ProjectRuntimeEvent) => void
-  slug: string
-  cleanupWorktrees?: boolean
-}) {
-  const capturedProject =
-    input.cleanupWorktrees === true
-      ? await input.store.getProject(input.slug)
-      : null
-  const capturedThreads =
-    capturedProject && input.cleanupWorktrees === true
-      ? await input.store.listThreads(capturedProject.slug).catch(() => [])
-      : []
-  const deleted = await input.store.deleteProject(input.slug)
-  if (!deleted) return { deleted: false }
-  await input.cleanupDeactivatedProject(input.slug)
-  input.emit({ type: 'project_deleted', slug: input.slug })
-  const cleanup =
-    capturedProject && input.cleanupWorktrees === true
-      ? await input.worktreeGc.cleanupCapturedProjectWorktreesOnDelete(
-          capturedProject,
-          capturedThreads,
-        )
-      : undefined
-  return { deleted: true, ...(cleanup ?? {}) }
 }
 
 export async function killProjectThread(input: {

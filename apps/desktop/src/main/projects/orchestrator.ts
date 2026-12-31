@@ -194,6 +194,10 @@ export class ProjectOrchestrator {
     this.launchingProposalItems.clear()
   }
 
+  clearProject(slug: string): void {
+    this.approvalLock.clearProject(slug)
+  }
+
   /** Syncs approval locks when live snapshots arrive. */
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (snapshot.connection !== 'connected') return

@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { isMacTccSymlinkSafeSync } from '../../shared/macos-tcc-guard.ts'
 import { parseFrontmatter } from '../prompt/frontmatter.ts'
 import {
   parseSkill,
@@ -21,7 +22,10 @@ export class SkillLoader {
   private problems: ResourceDiagnostic[] = []
 
   /** `paths`: skill directories or `.md` files, in priority order (the first skill with a name wins) */
-  constructor(private readonly paths: readonly string[] = ['.skills']) {}
+  constructor(
+    private readonly paths: readonly string[] = ['.skills'],
+    private readonly homeDir?: string,
+  ) {}
 
   load(): SkillDefinition[] {
     this.skills.clear()
@@ -29,6 +33,18 @@ export class SkillLoader {
     const seenFiles = new Set<string>()
     for (const entry of this.paths) {
       const resolved = path.resolve(entry)
+      if (
+        !isMacTccSymlinkSafeSync(resolved, {
+          checkDirectPath: true,
+          homeDir: this.homeDir,
+        })
+      ) {
+        this.problems.push({
+          message: 'skipped inaccessible macOS TCC-protected skill path',
+          path: resolved,
+        })
+        continue
+      }
       let isDir = false
       try {
         if (!fs.existsSync(resolved)) continue
@@ -106,7 +122,9 @@ export class SkillLoader {
     } catch {
       return []
     }
-    if (entries.some((e) => e.name === SKILL_FILE && isFile(dir, e))) {
+    if (
+      entries.some((e) => e.name === SKILL_FILE && isFile(dir, e, this.homeDir))
+    ) {
       const skill = this.loadFile(path.join(dir, SKILL_FILE))
       return skill ? [skill] : []
     }
@@ -114,11 +132,12 @@ export class SkillLoader {
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
       const full = path.join(dir, entry.name)
-      if (isDirectory(dir, entry)) skills.push(...this.loadDir(full, false))
+      if (isDirectory(dir, entry, this.homeDir))
+        skills.push(...this.loadDir(full, false))
       else if (
         includeRootFiles &&
         entry.name.endsWith('.md') &&
-        isFile(dir, entry)
+        isFile(dir, entry, this.homeDir)
       ) {
         const skill = this.loadFile(full)
         if (skill) skills.push(skill)
@@ -175,19 +194,23 @@ export function formatSkillsForPrompt(
   return lines.join('\n')
 }
 
-function isDirectory(dir: string, entry: fs.Dirent): boolean {
+function isDirectory(dir: string, entry: fs.Dirent, homeDir?: string): boolean {
   if (!entry.isSymbolicLink()) return entry.isDirectory()
+  const full = path.join(dir, entry.name)
+  if (!isMacTccSymlinkSafeSync(full, { homeDir })) return false
   try {
-    return fs.statSync(path.join(dir, entry.name)).isDirectory()
+    return fs.statSync(full).isDirectory()
   } catch {
     return false
   }
 }
 
-function isFile(dir: string, entry: fs.Dirent): boolean {
+function isFile(dir: string, entry: fs.Dirent, homeDir?: string): boolean {
   if (!entry.isSymbolicLink()) return entry.isFile()
+  const full = path.join(dir, entry.name)
+  if (!isMacTccSymlinkSafeSync(full, { homeDir })) return false
   try {
-    return fs.statSync(path.join(dir, entry.name)).isFile()
+    return fs.statSync(full).isFile()
   } catch {
     return false
   }
