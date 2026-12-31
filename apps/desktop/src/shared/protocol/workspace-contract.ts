@@ -5,7 +5,11 @@
  */
 
 import { z } from 'zod'
-import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+import {
+  identifierSchema,
+  PROTOCOL_CONTROL_CHARS_RE,
+  relativePathSchema,
+} from './common.ts'
 import {
   defineRoutedRpcContract,
   type InferContractParamsUnion,
@@ -17,71 +21,12 @@ import {
 } from './methods.ts'
 import { routeByTerminal, type WorkspaceRoutingPolicy } from './routing.ts'
 
-const MAX_IDENTIFIER_LENGTH = 256
 const MAX_RELATIVE_PATH_LENGTH = 4096
 const MAX_STAGE_PATHS = 2000
 const MAX_COMMIT_MESSAGE_LENGTH = 64 * 1024
 const MAX_SEARCH_QUERY_LENGTH = 512
 const MAX_LOG_LIMIT = 200
 const GIT_SHA_RE = /^[0-9a-f]{4,40}$/i
-
-function identifierSchema(label: string, maxLen = MAX_IDENTIFIER_LENGTH) {
-  return z
-    .string({ error: `${label} must be a string` })
-    .superRefine((val, ctx) => {
-      if (val.length === 0 || val.length > maxLen) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `${label} must be 1..${maxLen} characters`,
-        })
-        return
-      }
-      if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `${label} contains forbidden control characters`,
-        })
-      }
-    })
-}
-
-function relativePathSchema(label = 'path') {
-  return z
-    .string({ error: `${label} must be a string` })
-    .superRefine((raw, ctx) => {
-      if (raw.length === 0 || raw.length > MAX_RELATIVE_PATH_LENGTH) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `${label} must be 1..${MAX_RELATIVE_PATH_LENGTH} characters`,
-        })
-        return
-      }
-      if (PROTOCOL_CONTROL_CHARS_RE.test(raw) || raw.includes('\\')) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Invalid ${label}: contains forbidden characters`,
-        })
-        return
-      }
-      if (raw.startsWith('/')) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Invalid ${label}: absolute paths are not allowed`,
-        })
-        return
-      }
-      const segments = raw.split('/')
-      for (const segment of segments) {
-        if (segment === '' || segment === '.' || segment === '..') {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Invalid ${label}: path traversal or empty segment`,
-          })
-          return
-        }
-      }
-    })
-}
 
 const optionalRelativeDirSchema = z
   .unknown()
@@ -187,15 +132,11 @@ const searchQuerySchema = z
     }
   })
 
-const WorkspaceInspectorTargetSchema = z
+export const WorkspaceInspectorTargetSchema = z
   .discriminatedUnion('kind', [
     z.object({
       kind: z.literal('herdr'),
       address: identifierSchema('target.address'),
-    }),
-    z.object({
-      kind: z.literal('session'),
-      sessionId: identifierSchema('target.sessionId'),
     }),
   ])
   .meta({ id: 'WorkspaceInspectorTarget' })

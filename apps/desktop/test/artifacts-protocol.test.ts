@@ -49,6 +49,7 @@ import {
   resolveInlineBinaryArtifactKind,
 } from '../src/shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../src/shared/workspace-inspector.ts'
+import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -93,7 +94,7 @@ function registerInline(
 function registerWorkspace(
   registry: ArtifactRegistry,
   relPath: string,
-  target: WorkspaceInspectorTarget = { kind: 'session', sessionId: 's1' },
+  target: WorkspaceInspectorTarget = { kind: 'herdr', address: 'local-1' },
   scope = 'session:ws',
 ): ArtifactSessionHandle {
   return registry.register({
@@ -275,7 +276,9 @@ describe('vela-artifact:// isolation, method guards, uniform CSP, and LRU lifecy
     cleanupCallbacks.push(() => registry.dispose())
     const handler = createArtifactRequestHandler(
       registry,
-      createArtifactWorkspaceProxy({ resolveSessionCwd: async () => repo }),
+      createArtifactWorkspaceProxy(
+        makeLocalWorkspaceResolverDeps(repo, 'local-1'),
+      ),
     )
 
     for (const handle of [
@@ -293,7 +296,7 @@ describe('vela-artifact:// isolation, method guards, uniform CSP, and LRU lifecy
     const cappedHandler = createArtifactRequestHandler(
       registry,
       createArtifactWorkspaceProxy(
-        { resolveSessionCwd: async () => repo },
+        makeLocalWorkspaceResolverDeps(repo, 'local-1'),
         { maxBytes: 1024 },
       ),
     )

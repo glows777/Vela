@@ -34,6 +34,7 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
 
 const UUID_1 = '11111111-2222-3333-4444-555555555551'
 const UUID_2 = '11111111-2222-3333-4444-555555555552'
@@ -593,15 +594,8 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repo })
     writeFileSync(join(repo, 'hello.txt'), 'hello workspace\n', 'utf8')
 
-    const deps = {
-      resolveSessionCwd: async (sessionId: string) => {
-        if (sessionId !== 'sess-direct') {
-          throw new Error(`Unknown session: ${sessionId}`)
-        }
-        return repo
-      },
-    }
-    const target = { kind: 'session' as const, sessionId: 'sess-direct' }
+    const deps = makeLocalWorkspaceResolverDeps(repo, 'local-direct')
+    const target = { kind: 'herdr' as const, address: 'local-direct' }
 
     const listing = (await dispatchWorkspaceInspectorRequest(
       { method: 'listDir', target },

@@ -13,14 +13,18 @@ import { estimateMessagesTokens, type ModelMessage } from './messages.ts'
 import { appendPendingBash, queuePendingBash } from './pending-bash.ts'
 import { createRuntimeBackgroundController } from './runtime-background.ts'
 import {
-  createExtensionSessionView,
+  buildPreparedSystemPrompt,
+  createPreparedExtensionView,
+  openControlSession,
+  prepareControlSession,
+} from './runtime-control-helpers.ts'
+import {
   NATIVE_COMMANDS,
   runNativeRuntimeCommand,
 } from './runtime-extensions.ts'
-import {
-  type DriverSharedState,
-  type PreparedSessionEnv,
-  prepareSessionSetup,
+import type {
+  DriverSharedState,
+  PreparedSessionEnv,
 } from './runtime-session-setup.ts'
 import type {
   CliSessionInspection,
@@ -138,18 +142,11 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         sessionId,
       )
       if (!row) throw new Error(`Session ${sessionId} not found`)
-      const { store, saved } = await loadStore(sessionId)
-      const controller = new AbortController()
-      const messages: ModelMessage[] = [...(saved?.messages ?? [])]
-      const prepared = await prepareSessionSetup({
+      const { store, saved, messages, prepared } = await openControlSession({
         state,
+        loadStore,
         sessionId,
         projectId: row.project_id,
-        saved,
-        store,
-        messages,
-        signal: controller.signal,
-        attachMcp: false,
         allowNoModel: true,
       })
       try {
@@ -203,12 +200,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
 
         let promptSnapshot: RuntimePromptPreview | undefined
         if (options?.previewPrompt) {
-          const systemPrompt = prepared.builder.build({
-            sessionId,
-            activeTools,
-            deferredToolSummary: prepared.registry.getDeferredToolSummary(),
-            extensionSections: prepared.runtimeSections,
-          })
+          const systemPrompt = buildPreparedSystemPrompt(prepared, sessionId)
           const resolvedTools = await resolveProviderTools(
             prepared.resolved?.model ?? '',
             prepared.registry.toProviderTools(),
@@ -384,47 +376,28 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           let result: BashResult
           if (!controller.signal.aborted) {
             const setup = (async () => {
-              prepared = await prepareSessionSetup({
+              const messages = [...(saved?.messages ?? [])]
+              prepared = await prepareControlSession({
                 state,
                 sessionId,
                 projectId: row.project_id,
                 saved,
                 store,
-                messages: [...(saved?.messages ?? [])],
+                messages,
                 signal: controller.signal,
-                attachMcp: false,
                 allowNoModel: true,
               })
               const env = await prepared.resolveEnv()
               const bg = backgroundFor(sessionId, prepared.location)
-              const extView = createExtensionSessionView({
+              const extView = createPreparedExtensionView({
+                state,
                 sessionId,
-                cwd: prepared.location.cwd,
-                name: prepared.sessionName,
-                channel: prepared.boundChannel,
-                messages: [...(saved?.messages ?? [])],
-                registry: prepared.registry,
-                store,
-                eventBus: state.options.eventBus,
                 projectId: row.project_id,
+                store,
+                messages,
+                prepared,
                 signal: controller.signal,
-                buildSystem: (sections, override) =>
-                  override ??
-                  prepared!.builder.build({
-                    sessionId,
-                    activeTools: prepared!.registry.getActiveTools(),
-                    deferredToolSummary:
-                      prepared!.registry.getDeferredToolSummary(),
-                    extensionSections: {
-                      ...prepared!.runtimeSections,
-                      ...(sections ?? {}),
-                    },
-                  }),
-                onSetActiveTools: (names) =>
-                  state.sessionActiveTools.set(
-                    sessionId,
-                    names ? [...names] : undefined,
-                  ),
+                trackActiveTools: true,
               })
               // Cancelled while setting up: never start a session nobody will use
               if (controller.signal.aborted) return undefined
@@ -602,20 +575,14 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         sessionId,
       )
       if (!row) throw new Error(`Session ${sessionId} not found`)
-      const { store, saved } = await loadStore(sessionId)
-      const controller = new AbortController()
-      const messages: ModelMessage[] = [...(saved?.messages ?? [])]
-      const prepared = await prepareSessionSetup({
-        state,
-        sessionId,
-        projectId: row.project_id,
-        saved,
-        store,
-        messages,
-        signal: controller.signal,
-        attachMcp: false,
-        allowNoModel: true,
-      })
+      const { store, saved, controller, messages, prepared } =
+        await openControlSession({
+          state,
+          loadStore,
+          sessionId,
+          projectId: row.project_id,
+          allowNoModel: true,
+        })
       try {
         const { tracker } = buildTrackerAndContext({
           store,
@@ -627,33 +594,15 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
 
         const bg = backgroundFor(sessionId, prepared.location)
 
-        const extView = createExtensionSessionView({
+        const extView = createPreparedExtensionView({
+          state,
           sessionId,
-          cwd: prepared.location.cwd,
-          name: prepared.sessionName,
-          channel: prepared.boundChannel,
-          messages,
-          registry: prepared.registry,
-          store,
-          eventBus: state.options.eventBus,
           projectId: row.project_id,
+          store,
+          messages,
+          prepared,
           signal: controller.signal,
-          buildSystem: (sections, override) =>
-            override ??
-            prepared!.builder.build({
-              sessionId,
-              activeTools: prepared!.registry.getActiveTools(),
-              deferredToolSummary: prepared!.registry.getDeferredToolSummary(),
-              extensionSections: {
-                ...prepared!.runtimeSections,
-                ...(sections ?? {}),
-              },
-            }),
-          onSetActiveTools: (names) =>
-            state.sessionActiveTools.set(
-              sessionId,
-              names ? [...names] : undefined,
-            ),
+          trackActiveTools: true,
         })
         await prepared.ensureSessionStarted(extView)
 

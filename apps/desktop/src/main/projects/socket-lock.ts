@@ -40,8 +40,6 @@ export type ProjectsControllerLockInfo = {
   owner: string
   acquiredAt: number
   hostname: string
-  /** Optional legacy field from pre-v3 lockfiles; no longer written. */
-  socketPath?: string
 }
 
 export type ProjectsControllerLockErrorCode = 'LOCK_HELD' | 'LOCK_CORRUPT'
@@ -136,10 +134,6 @@ function parseControllerLockInfo(
   ) {
     return null
   }
-  const legacySocketPath =
-    typeof rec.socketPath === 'string' && rec.socketPath.trim()
-      ? rec.socketPath.trim()
-      : undefined
   return {
     pid: rec.pid,
     token: rec.token,
@@ -149,7 +143,6 @@ function parseControllerLockInfo(
       typeof rec.hostname === 'string' && rec.hostname.trim()
         ? rec.hostname.trim()
         : '',
-    ...(legacySocketPath ? { socketPath: legacySocketPath } : {}),
   }
 }
 

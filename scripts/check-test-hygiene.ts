@@ -73,6 +73,7 @@ const RATCHET_SCHEMA = z
     inFlightOversizedTestCeilings: ceilingRecord().default({}),
     legacyInlineStaticGuardTests: uniqueStringArray(),
     legacySourceReadTests: uniqueStringArray(),
+    bunSleepCeiling: z.number().int().nonnegative().default(0),
   })
   .strict()
 
@@ -119,6 +120,35 @@ interface WrapperReadEffect {
 function countLines(source: string): number {
   const newlines = source.split('\n').length - 1
   return source.endsWith('\n') ? newlines : newlines + 1
+}
+
+/** Counts actual `Bun.sleep(...)` call expressions via TS AST (ignoring comments and strings). */
+export function countBunSleepCalls(
+  relPath: string,
+  sourceText: string,
+): number {
+  if (!sourceText.includes('Bun.sleep')) return 0
+  const sf = ts.createSourceFile(
+    relPath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+  )
+  let count = 0
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'Bun' &&
+      node.expression.name.text === 'sleep'
+    ) {
+      count++
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return count
 }
 
 export function isSliceOrRoundNamedSpec(relPath: string): boolean {
@@ -1026,6 +1056,8 @@ export async function checkTestHygiene(
   const seenAllFiles = new Set<string>()
   const seenSpecFiles = new Set<string>()
   const fileLines = new Map<string, number>()
+  const bunSleepByFile = new Map<string, number>()
+  let bunSleepTotal = 0
   const specAnalysis = new Map<
     string,
     { inlineStaticGuard: boolean; readsRepoSrc: boolean }
@@ -1046,6 +1078,11 @@ export async function checkTestHygiene(
       const lines = countLines(sourceText)
       seenAllFiles.add(rel)
       fileLines.set(rel, lines)
+      const sleepCount = countBunSleepCalls(rel, sourceText)
+      if (sleepCount > 0) {
+        bunSleepTotal += sleepCount
+        bunSleepByFile.set(rel, sleepCount)
+      }
       const ceiling = ceilings[rel] ?? TEST_LINE_LIMIT
       if (lines > ceiling) {
         errors.push(
@@ -1165,6 +1202,21 @@ export async function checkTestHygiene(
         )
       }
     }
+  }
+
+  if (bunSleepTotal > ratchet.bunSleepCeiling) {
+    const topOffenders = [...bunSleepByFile.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 8)
+      .map(([path, count]) => `${path}:${count}`)
+      .join(', ')
+    errors.push(
+      `Bun.sleep() calls across tests: ${bunSleepTotal} exceeds ceiling of ${ratchet.bunSleepCeiling} (top files: ${topOffenders}). Wait on observable conditions with deadlines instead of adding fixed Bun.sleep() calls; bunSleepCeiling in scripts/test-hygiene-ratchet.json only comes down`,
+    )
+  } else if (bunSleepTotal < ratchet.bunSleepCeiling) {
+    errors.push(
+      `Bun.sleep() calls across tests: ${bunSleepTotal}, ${ratchet.bunSleepCeiling - bunSleepTotal} under its ceiling of ${ratchet.bunSleepCeiling}; lower bunSleepCeiling in scripts/test-hygiene-ratchet.json to ${bunSleepTotal}`,
+    )
   }
 
   return errors.sort()

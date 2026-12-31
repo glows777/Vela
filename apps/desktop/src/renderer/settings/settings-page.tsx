@@ -14,6 +14,7 @@ import {
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SettingsState } from '../../shared/bridge.ts'
+import { isMacPlatform } from '../../shared/platform.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
@@ -53,8 +54,7 @@ const SECTION_ICONS: Record<CanonicalSettingsSection, LucideIcon> = {
   about: Info,
 }
 
-const isMac =
-  typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+const isMac = isMacPlatform()
 
 /** Full-page Settings: sticky 3-cluster 7-tab rail with `⌘F` instant bilingual search. */
 export function SettingsPage({

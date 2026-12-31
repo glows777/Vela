@@ -7,7 +7,7 @@ import type { ExecutionEnv, FileError, Result } from '../shared/execution.ts'
 import {
   getChannelUploadMeta,
   saveChannelUploadMeta,
-  writeRemoteChannelUploadFile,
+  writeRemoteUploadAtomic,
 } from './blob-channel-uploads.ts'
 import {
   ensurePrivateDirSync,
@@ -34,6 +34,14 @@ export interface BlobRecord {
   sha256: string
   storagePath: string
   createdAt: string
+}
+
+type MaterializeUploadOptions = {
+  sessionId: string
+  projectId?: string | null
+  name: string
+  hostPath: string
+  mimeType?: string
 }
 
 type BlobWrite = {
@@ -256,46 +264,19 @@ export class BlobStore {
       return blob.storagePath
     }
     const safeName = sanitizeBlobFilename(blob.filename)
-    const root = unwrap(
-      await env.absolutePath(`~/.vela/uploads/${sessionId}`, signal),
+    return writeRemoteUploadAtomic(
+      env,
+      sessionId,
+      `${blob.id}-${safeName}`,
+      () => readCanonicalHostBytes(blob.storagePath, signal),
+      signal,
+      created,
     )
-    const dest = unwrap(
-      await env.joinPath([root, `${blob.id}-${safeName}`], signal),
-    )
-    const existing = await env.fileInfo(dest, signal)
-    if (existing.ok) {
-      if (existing.value.kind !== 'file') {
-        throw new Error('Upload destination is not a regular file')
-      }
-      return dest
-    }
-    if (existing.error.code !== 'not_found') throw existing.error
-
-    const bytes = await readCanonicalHostBytes(blob.storagePath, signal)
-    unwrap(await env.createDir(root, { recursive: true }, signal))
-    const tmp = unwrap(
-      await env.joinPath([root, `${randomUUID()}.part`], signal),
-    )
-    try {
-      unwrap(await env.writeFile(tmp, bytes, signal))
-      unwrap(await env.renameFile(tmp, dest, signal))
-    } catch (error) {
-      await env.remove(tmp, { force: true }).catch(() => {})
-      throw error
-    }
-    created?.(dest)
-    return dest
   }
 
   async materializeChannelUpload(
     env: ExecutionEnv,
-    options: {
-      sessionId: string
-      projectId?: string | null
-      name: string
-      hostPath: string
-      mimeType?: string
-    },
+    options: MaterializeUploadOptions,
     signal?: AbortSignal,
   ): Promise<{ blob: BlobRecord; path: string }> {
     assertSafePathSegment(options.sessionId, 'sessionId')
@@ -307,7 +288,7 @@ export class BlobStore {
     const dest =
       env.id === 'node:local'
         ? options.hostPath
-        : await writeRemoteChannelUploadFile(
+        : await writeRemoteUploadAtomic(
             env,
             options.sessionId,
             leaf,
@@ -346,13 +327,7 @@ export class BlobStore {
 
   async materializeHostUpload(
     env: ExecutionEnv,
-    options: {
-      sessionId: string
-      projectId?: string | null
-      name: string
-      hostPath: string
-      mimeType?: string
-    },
+    options: MaterializeUploadOptions,
     signal?: AbortSignal,
   ): Promise<{ blob: BlobRecord; path: string }> {
     assertSafePathSegment(options.sessionId, 'sessionId')
@@ -581,7 +556,7 @@ export class BlobStore {
             dest =
               env.id === 'node:local'
                 ? clonedBlob.storagePath
-                : await writeRemoteChannelUploadFile(
+                : await writeRemoteUploadAtomic(
                     env,
                     options.targetSessionId,
                     safeRemoteLeaf,

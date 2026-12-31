@@ -3,16 +3,21 @@
  */
 
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
-import { isAbsolute, relative, sep } from 'node:path'
+import path from 'node:path'
 
 /** Returns true when `candidate` is a strict descendant of `root` (never equal or outside). */
-export function isStrictlyInside(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate)
+export function isStrictlyInside(
+  root: string,
+  candidate: string,
+  pathImpl: Pick<typeof path, 'relative' | 'isAbsolute' | 'sep'> = path,
+): boolean {
+  const rel = pathImpl.relative(root, candidate)
   return (
     Boolean(rel) &&
+    rel !== '.' &&
     rel !== '..' &&
-    !rel.startsWith(`..${sep}`) &&
-    !isAbsolute(rel)
+    !rel.startsWith(`..${pathImpl.sep}`) &&
+    !pathImpl.isAbsolute(rel)
   )
 }
 

@@ -6,6 +6,7 @@
 
 import path from 'node:path'
 import { PROTOCOL_CONTROL_CHARS_RE } from '../../shared/protocol/common.ts'
+import { isStrictlyInside } from './safe-fs.ts'
 
 export type ManagedTrustEngine = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
 
@@ -57,15 +58,10 @@ export function isStrictlyInsideDir(
   machine: string | null,
 ): boolean {
   const pathImpl = machine === null ? path : path.posix
-  const normRoot = pathImpl.resolve(rootDir)
-  const normCand = pathImpl.resolve(candidate)
-  const rel = pathImpl.relative(normRoot, normCand)
-  return (
-    rel.length > 0 &&
-    rel !== '.' &&
-    rel !== '..' &&
-    !rel.startsWith(`..${pathImpl.sep}`) &&
-    !pathImpl.isAbsolute(rel)
+  return isStrictlyInside(
+    pathImpl.resolve(rootDir),
+    pathImpl.resolve(candidate),
+    pathImpl,
   )
 }
 

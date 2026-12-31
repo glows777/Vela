@@ -48,6 +48,7 @@ import type {
 import {
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeLocalWorkspaceResolverDeps,
 } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
@@ -128,8 +129,8 @@ async function withLocalWorkspace<T>(
   ) => Promise<T>,
 ): Promise<T> {
   const resolved = await resolveWorkspaceTarget(
-    { kind: 'session', sessionId: 'sess-1' },
-    { resolveSessionCwd: async () => cwd },
+    { kind: 'herdr', address: 'local-1' },
+    makeLocalWorkspaceResolverDeps(cwd, 'local-1'),
   )
   try {
     return await fn(resolved)
@@ -887,8 +888,8 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
     )
 
     const resolved = await resolveWorkspaceTarget(
-      { kind: 'session', sessionId: 'sess-merge' },
-      { resolveSessionCwd: async () => repo },
+      { kind: 'herdr', address: 'local-merge' },
+      makeLocalWorkspaceResolverDeps(repo, 'local-merge'),
     )
     try {
       const log = await readWorkspaceGitLog(resolved, 5)
@@ -1006,8 +1007,8 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
     execFileSync('git', ['add', 'a.txt'], { cwd: repo })
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo })
 
-    const deps = { resolveSessionCwd: async () => repo }
-    const target = { kind: 'session' as const, sessionId: 'sess-ok' }
+    const deps = makeLocalWorkspaceResolverDeps(repo, 'local-ok')
+    const target = { kind: 'herdr' as const, address: 'local-ok' }
 
     await expect(
       dispatchWorkspaceInspectorRequest(null, deps),

@@ -15,6 +15,7 @@ import { resolveWorkspaceTarget } from '../src/main/workspace-inspector/resolve.
 import { ChangedFileGroup } from '../src/renderer/inspector/change-branch-diff.tsx'
 import { shouldStageAllOnCommit } from '../src/renderer/inspector/change-panel.tsx'
 import type { WorkspaceChangedFile } from '../src/shared/workspace-inspector.ts'
+import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -102,8 +103,8 @@ describe('ChangedFileGroup bounded pagination and truncation summary', () => {
     runGit(repoDir, ['add', 'z-staged.txt'])
 
     const resolved = await resolveWorkspaceTarget(
-      { kind: 'session', sessionId: 'staged-cap' },
-      { resolveSessionCwd: async () => repoDir },
+      { kind: 'herdr', address: 'staged-cap' },
+      makeLocalWorkspaceResolverDeps(repoDir, 'staged-cap'),
     )
     try {
       const capped = await readWorkspaceGitStatus(resolved, { maxFiles: 10 })

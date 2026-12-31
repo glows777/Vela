@@ -40,6 +40,10 @@ import {
   UPGRADE_FAILED_BODY,
 } from './server-ws.ts'
 
+const FORBIDDEN_ORIGIN_BODY = JSON.stringify({
+  error: 'Browser Origin requests are not allowed',
+})
+
 export function readDesktopPackageVersion(): string {
   try {
     const raw = readFileSync(
@@ -123,24 +127,32 @@ export function createBridgeHttpServer(params: {
     onError,
   } = params
 
+  const authorizeBridgeHttpRequest = (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): boolean => {
+    if (req.headers.origin) {
+      sendJsonResponse(res, 403, FORBIDDEN_ORIGIN_BODY)
+      return false
+    }
+    syncConfigFromDisk()
+    if (!verifyBearerHeader(req.headers.authorization, getToken())) {
+      sendJsonResponse(res, 401, UNAUTHORIZED_BODY)
+      return false
+    }
+    return true
+  }
+
   const httpServer = createServer(
     (req: IncomingMessage, res: ServerResponse) => {
       const pathname = parseHttpPathname(req.url)
       if (req.method === 'GET' && pathname === '/v1/health') {
-        syncConfigFromDisk()
-        if (!verifyBearerHeader(req.headers.authorization, getToken())) {
-          sendJsonResponse(res, 401, UNAUTHORIZED_BODY)
-          return
-        }
+        if (!authorizeBridgeHttpRequest(req, res)) return
         sendJsonResponse(res, 200, JSON.stringify(buildHealth()))
         return
       }
       if (req.method === 'GET' && pathname === '/v1/ws') {
-        syncConfigFromDisk()
-        if (!verifyBearerHeader(req.headers.authorization, getToken())) {
-          sendJsonResponse(res, 401, UNAUTHORIZED_BODY)
-          return
-        }
+        if (!authorizeBridgeHttpRequest(req, res)) return
         sendJsonResponse(res, 400, UPGRADE_FAILED_BODY)
         return
       }
@@ -179,6 +191,10 @@ export function createBridgeHttpServer(params: {
       const pathname = parseHttpPathname(req.url)
       if (req.method !== 'GET' || pathname !== '/v1/ws') {
         rejectUpgradeResponse(socket, 404, 'Not Found', NOT_FOUND_BODY)
+        return
+      }
+      if (req.headers.origin) {
+        rejectUpgradeResponse(socket, 403, 'Forbidden', FORBIDDEN_ORIGIN_BODY)
         return
       }
       syncConfigFromDisk()

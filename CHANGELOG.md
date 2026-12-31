@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Changed
+
+- Synchronously validate attachment `blobId` session ownership at `runtime.prompt()` admission in `packages/vela/src/runtime/control-inbox.ts` (matching `runtime.steer()`), bypass the source-checkout `VELA_DIR` dev-directory guard for `--version`, `--help`, `daemon --help`, and `sessions --help` in `packages/vela/src/cli/main.ts`, deduplicate session-control setup/extension-view helpers (`runtime-control-{inspect,tree,control}`) and `.part` atomic remote blob staging (`blob-channel-uploads.ts` / `blobs.ts`), and add an AST-based `Bun.sleep()` test-hygiene ratchet (`scripts/check-test-hygiene.ts`). [#1448](https://github.com/glows777/Vela/issues/1448)
+
 ## [0.14.1] - 2026-12-31
 
 ### Added

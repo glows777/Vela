@@ -83,11 +83,15 @@ export function getChannelUploadMeta(
   return undefined
 }
 
-export async function writeRemoteChannelUploadFile(
+/**
+ * Atomically stages `safeName` under `~/.vela/uploads/<sessionId>` via a `.part`
+ * temporary file, returning the existing path without overwriting if already present.
+ */
+export async function writeRemoteUploadAtomic(
   env: ExecutionEnv,
   sessionId: string,
   safeName: string,
-  bytes: Uint8Array,
+  bytesOrLoader: Uint8Array | (() => Promise<Uint8Array>),
   signal?: AbortSignal,
   created?: (path: string) => void,
 ): Promise<string> {
@@ -103,6 +107,8 @@ export async function writeRemoteChannelUploadFile(
     return dest
   }
   if (existing.error.code !== 'not_found') throw existing.error
+  const bytes =
+    typeof bytesOrLoader === 'function' ? await bytesOrLoader() : bytesOrLoader
   unwrap(await env.createDir(root, { recursive: true }, signal))
   const tmp = unwrap(await env.joinPath([root, `${randomUUID()}.part`], signal))
   try {

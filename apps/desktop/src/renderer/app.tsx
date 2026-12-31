@@ -2,6 +2,7 @@ import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ThemeAppearance } from '../shared/bridge.ts'
 import type { LocalePreference } from '../shared/i18n/index.ts'
+import { isMacPlatform } from '../shared/platform.ts'
 import { styles } from './app-styles.ts'
 import {
   refresh,
@@ -64,7 +65,7 @@ import { useAppSettingsNavigation } from './settings/use-settings-menu-event.ts'
 import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 import { vela } from './vela.ts'
 
-const isMac = navigator.platform.startsWith('Mac')
+const isMac = isMacPlatform()
 const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
 const EMPTY_HERDR_TERMINALS: readonly import('../shared/herdr.ts').HerdrTerminal[] =
   []

@@ -4,7 +4,6 @@
  * direct `~/.vela` model/provider config operations.
  */
 
-import type { ModelSetup } from '../../shared/bridge-settings.ts'
 import { modelsRpcContract } from '../../shared/protocol/models-contract.ts'
 import {
   type DirectModelsConfigOptions,
@@ -41,11 +40,9 @@ export function registerModelsDomain(
           case 'getState':
             return readDirectModelsConfig(opts)
           case 'saveModel': {
-            const next = await saveDirectModelSetup(
-              opts,
-              req.input as unknown as ModelSetup,
-              { verify: req.verify },
-            )
+            const next = await saveDirectModelSetup(opts, req.input, {
+              verify: req.verify,
+            })
             deps.onConfigMutated?.()
             return next
           }

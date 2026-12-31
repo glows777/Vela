@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod'
+import { THINKING_LEVELS } from '../bridge-settings.ts'
 import { defineRpcContract } from './contract.ts'
 import { MODELS_CONFIG_REQUEST } from './methods.ts'
 
@@ -17,6 +18,52 @@ const EngineIdSchema = z.enum(['vela', 'claude-code', 'codex', 'pi'], {
 const ProviderApiSchema = z.enum(
   ['openai-completions', 'openai-responses', 'anthropic-messages'],
   { error: 'Invalid provider API' },
+)
+
+const ThinkingLevelSchema = z.enum(THINKING_LEVELS, {
+  error: 'Choose a supported thinking level',
+})
+
+const RESERVED_PROVIDER_NAMES = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
+const ModelSetupInputSchema = z.object(
+  {
+    provider: z
+      .string({ error: 'Enter a provider' })
+      .trim()
+      .min(1, { error: 'Enter a provider' })
+      .refine(
+        (name) => !name.includes('/') && !RESERVED_PROVIDER_NAMES.has(name),
+        { error: 'Invalid provider name' },
+      ),
+    model: z
+      .string({ error: 'Enter a model' })
+      .trim()
+      .min(1, { error: 'Enter a model' }),
+    key: z.string({ error: 'The API key must be text' }).optional(),
+    thinkingLevel: ThinkingLevelSchema.optional(),
+    custom: z
+      .object(
+        {
+          api: ProviderApiSchema,
+          baseUrl: z
+            .string({
+              error: 'Enter the base URL, such as https://example.com/v1',
+            })
+            .trim()
+            .min(1, {
+              error: 'Enter the base URL, such as https://example.com/v1',
+            }),
+        },
+        { error: 'custom provider must be an object' },
+      )
+      .optional(),
+  },
+  { error: 'saveModel input must be an object' },
 )
 
 const DirectModelProviderInputSchema = z.object({
@@ -48,9 +95,7 @@ export const modelsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('saveModel'),
-        input: z.record(z.string(), z.unknown(), {
-          error: 'saveModel input must be an object',
-        }),
+        input: ModelSetupInputSchema,
         verify: z.boolean().optional(),
       }),
       result: z.unknown(),

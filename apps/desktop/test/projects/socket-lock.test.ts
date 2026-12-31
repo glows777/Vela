@@ -65,7 +65,7 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
     expect(lock.isHeld()).toBe(true)
     expect(lock.info.pid).toBe(process.pid)
     expect(lock.info.owner).toBe('desktop')
-    expect(lock.info.socketPath).toBeUndefined()
+    expect('socketPath' in lock.info).toBe(false)
     expect(statSync(root.agentDir).mode & 0o777).toBe(PRIVATE_DIR_MODE)
     expect(statSync(lock.lockPath).mode & 0o777).toBe(PRIVATE_FILE_MODE)
 

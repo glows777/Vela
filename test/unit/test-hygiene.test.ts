@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import {
   analyzeTestSource,
   checkTestHygiene,
+  countBunSleepCalls,
   isSliceOrRoundNamedSpec,
   TEST_LINE_LIMIT,
   type TestHygieneRatchet,
@@ -42,6 +43,7 @@ function emptyRatchet(
     inFlightOversizedTestCeilings: {},
     legacyInlineStaticGuardTests: [],
     legacySourceReadTests: [],
+    bunSleepCeiling: 0,
     ...overrides,
   }
 }
@@ -484,6 +486,48 @@ expect(src.split('\\n').length).toBeLessThanOrEqual(800)
         ),
       ),
     ).toBe(true)
+  })
+
+  test('enforces Bun.sleep() count ratchet via AST while ignoring comments and string literals', async () => {
+    expect(
+      countBunSleepCalls(
+        'apps/desktop/test/sample.test.ts',
+        `// Bun.sleep(10) in comment
+const text = "await Bun.sleep(20)"
+await Bun.sleep(5)
+await Bun.sleep(15)
+`,
+      ),
+    ).toBe(2)
+
+    const repo = createFixtureRepo({
+      'apps/desktop/test/sleepy.test.ts':
+        "import { test } from 'bun:test'\ntest('sleeps', async () => { await Bun.sleep(10); await Bun.sleep(20) })\n",
+      'apps/desktop/test/clean.test.ts':
+        "import { expect, test } from 'bun:test'\ntest('ignores text', () => expect('Bun.sleep(1)').toContain('sleep'))\n",
+    })
+
+    const over = await checkTestHygiene(
+      repo,
+      emptyRatchet({ bunSleepCeiling: 1 }),
+    )
+    expect(over).toHaveLength(1)
+    expect(over[0]).toContain('2 exceeds ceiling of 1')
+    expect(over[0]).toContain('apps/desktop/test/sleepy.test.ts:2')
+
+    const exact = await checkTestHygiene(
+      repo,
+      emptyRatchet({ bunSleepCeiling: 2 }),
+    )
+    expect(exact).toEqual([])
+
+    const under = await checkTestHygiene(
+      repo,
+      emptyRatchet({ bunSleepCeiling: 4 }),
+    )
+    expect(under).toHaveLength(1)
+    expect(under[0]).toContain('lower bunSleepCeiling')
+    expect(under[0]).toContain('to 2')
   })
 
   test('live repository passes checkTestHygiene cleanly', async () => {

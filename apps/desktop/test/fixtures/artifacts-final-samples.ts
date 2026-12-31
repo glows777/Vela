@@ -227,8 +227,36 @@ const MCP_APP_HTML = ${JSON.stringify(SAMPLE_MCP_APP_HTML)}
 registerArtifactScheme()
 
 app.whenReady().then(() => {
+  const localTerminal = {
+    address: 't-final',
+    machine: null,
+    id: 't-final',
+    name: null,
+    title: 't-final',
+    state: 'live',
+    cwd: ${JSON.stringify(localWorkspace)},
+    argv: ['claude'],
+    pid: 1001,
+    cols: 120,
+    rows: 36,
+    parent: null,
+    created_ms: 1700000000000,
+    exit_code: null,
+    turn: 1,
+    engine: 'claude',
+    status: { state: 'idle', app: 'claude' },
+    status_ms: 1700000010000,
+    foreground: { name: 'claude', argv: ['claude'], cwd: ${JSON.stringify(localWorkspace)} },
+    labels: {},
+    records: {},
+    unread: false,
+  }
+  const fakeHerdrClient = {
+    getSnapshot: () => ({ terminals: [localTerminal] }),
+    get: async () => localTerminal,
+  }
   const getResolver = () => ({
-    resolveSessionCwd: async () => ${JSON.stringify(localWorkspace)},
+    getHerdrClient: () => fakeHerdrClient as never,
   })
   let popout: ReturnType<typeof createArtifactPopoutController> | undefined
   const registry = createArtifactRegistry({ onRevoke: (t) => { popout?.closeByToken(t) } })
@@ -289,7 +317,6 @@ app.whenReady().then(() => {
   })
   setupMcpAppsIpc({
     registry,
-    resolveSessionCwd: async () => ${JSON.stringify(localWorkspace)},
     backend: {
       async readUiResource(_server, uri) {
         return {

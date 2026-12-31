@@ -38,6 +38,7 @@ import {
   isTextReadableArtifactMime,
 } from '../src/shared/artifacts.ts'
 import { SAMPLE_PNG_BASE64 } from './fixtures/artifacts-slice2-samples.ts'
+import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
 
 describe('pan-zoom pure geometry & SVG intrinsic sizing', () => {
   test('clampScale enforces [0.25, 8] bounds and handles non-finite inputs', () => {
@@ -573,7 +574,7 @@ describe('dispatch.ts saveFile & copyImage validation boundaries', () => {
       scope: 's:copy',
       source: {
         kind: 'workspace',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 'local-1' },
         path: 'assets/preview.png',
       },
     })
@@ -702,15 +703,15 @@ describe('dispatch.ts saveFile & copyImage validation boundaries', () => {
 
     const registry = createArtifactRegistry()
     disposables.push(() => registry.dispose())
-    const proxy = createArtifactWorkspaceProxy({
-      resolveSessionCwd: async () => workspaceDir,
-    })
+    const proxy = createArtifactWorkspaceProxy(
+      makeLocalWorkspaceResolverDeps(workspaceDir, 'local-1'),
+    )
 
     const largeSvgHandle = registry.register({
       scope: 's:readtext',
       source: {
         kind: 'workspace',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 'local-1' },
         path: 'large.svg',
       },
     })
@@ -718,7 +719,7 @@ describe('dispatch.ts saveFile & copyImage validation boundaries', () => {
       scope: 's:readtext',
       source: {
         kind: 'workspace',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 'local-1' },
         path: 'shot.png',
       },
     })

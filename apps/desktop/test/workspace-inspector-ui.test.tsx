@@ -1147,8 +1147,8 @@ test('FilesPanel expands dirs, debounces search, filters Dirty files, previews s
 
 test('FilesPanel, ChangePanel, and CommitPanel preserve per-target state across remounts and honor explicit jump overrides', async () => {
   const scopeTarget: WorkspaceInspectorTarget = {
-    kind: 'session',
-    sessionId: 'sess-preserve-1',
+    kind: 'herdr',
+    address: 'local-preserve-1',
   }
 
   // FilesPanel: query + dirtyOnly + selectedPath + fileViewMode='code' survive remount; explicit initialPath overrides selection.

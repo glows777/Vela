@@ -3,6 +3,7 @@
  */
 
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
 import { isNotificationHudWindow } from './notification-hud-model.ts'
 
 export function isAuthorizedMainFrameSender(
@@ -11,8 +12,12 @@ export function isAuthorizedMainFrameSender(
 ): boolean {
   const win = BrowserWindow.fromWebContents(sender)
   return (
-    Boolean(win && !win.isDestroyed() && !isNotificationHudWindow(win)) &&
-    senderFrame === sender.mainFrame
+    Boolean(
+      win &&
+        !win.isDestroyed() &&
+        !isNotificationHudWindow(win) &&
+        !isArtifactPopoutWindow(win),
+    ) && senderFrame === sender.mainFrame
   )
 }
 

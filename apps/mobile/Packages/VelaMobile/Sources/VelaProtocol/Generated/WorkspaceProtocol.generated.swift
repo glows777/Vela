@@ -403,12 +403,10 @@ public extension GeneratedProtocol {
 
     enum WorkspaceInspectorTarget: Codable, Sendable, Equatable {
         case herdr(address: String)
-        case session(sessionId: String)
 
         enum CodingKeys: String, CodingKey {
             case kind
             case address
-            case sessionId
         }
 
         public init(from decoder: Decoder) throws {
@@ -418,10 +416,6 @@ public extension GeneratedProtocol {
             case "herdr":
                 self = .herdr(
                     address: try container.decode(String.self, forKey: .address)
-                )
-            case "session":
-                self = .session(
-                    sessionId: try container.decode(String.self, forKey: .sessionId)
                 )
             default:
                 throw DecodingError.dataCorruptedError(
@@ -438,9 +432,6 @@ public extension GeneratedProtocol {
             case .herdr(let address):
                 try container.encode("herdr", forKey: .kind)
                 try container.encode(address, forKey: .address)
-            case .session(let sessionId):
-                try container.encode("session", forKey: .kind)
-                try container.encode(sessionId, forKey: .sessionId)
             }
         }
     }

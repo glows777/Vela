@@ -1,10 +1,10 @@
 import { type RefObject, useEffect } from 'react'
+import { isMacPlatform } from '../../shared/platform.ts'
 import type { UsagePeriod } from '../../shared/usage.ts'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
 import { USAGE_PERIODS } from './usage-format.ts'
 
-const isMac =
-  typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+const isMac = isMacPlatform()
 
 const NON_TEXT_INPUT_TYPES = new Set([
   'radio',

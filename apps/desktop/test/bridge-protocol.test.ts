@@ -632,11 +632,18 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       expect(() =>
         parseContractRequest(workspace, {
           method: 'readFile',
-          target: { kind: 'session', sessionId: 's1' },
+          target: { kind: 'herdr', address: 't1' },
           path: badPath,
         }),
       ).toThrow()
     }
+    expect(() =>
+      parseContractRequest(workspace, {
+        method: 'readFile',
+        target: { kind: 'session', sessionId: 's1' },
+        path: 'README.md',
+      }),
+    ).toThrow()
     expect(() =>
       parseContractRequest(workspace, {
         method: 'commit',
@@ -654,21 +661,21 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     expect(() =>
       parseContractRequest(workspace, {
         method: 'gitCommitDetail',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 't1' },
         sha: 'xyz',
       }),
     ).toThrow('Invalid Git commit SHA')
     expect(() =>
       parseContractRequest(workspace, {
         method: 'gitLog',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 't1' },
         limit: 0,
       }),
     ).toThrow('limit must be an integer')
     expect(() =>
       parseContractRequest(workspace, {
         method: 'stage',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 't1' },
         paths: [],
       }),
     ).toThrow('paths must be')

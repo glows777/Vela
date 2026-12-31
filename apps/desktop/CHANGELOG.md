@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Tighten Desktop Host Service RPC Zod schemas (`artifacts-contract.ts`, `open-artifacts-contract.ts`, `models-contract.ts`) by replacing all 16 opaque `z.record(z.string(), z.unknown())` input definitions with structured schemas, remove redundant manual validation in `artifacts/dispatch.ts` and `artifacts/open-artifacts-security.ts`, deduplicate main-frame IPC registration across `artifacts/ipc.ts`, `mcp-apps-ipc.ts`, `open-artifacts-ipc.ts`, and `mobile-bridge/ipc.ts` via `contract-ipc.ts`, delete the dead `WorkspaceInspectorTarget` `session` branch and unused `resolveSessionCwd` plumbing, reject arbitrary browser `Origin` headers with HTTP `403` on Host Bridge `/v1/health` and `/v1/ws`, remove obsolete `socketPath` metadata from `projects/socket-lock.ts`, consolidate `navigator.platform` checks into `shared/platform.ts`, `.unref?.()` the default `HerdrModelService` sleep timer, and reuse `safe-fs.ts` path containment in `worktree-trust-toml.ts`. [#1448](https://github.com/glows777/Vela/issues/1448)
+
 ## [0.17.6] - 2026-12-31
 
 ### Changed

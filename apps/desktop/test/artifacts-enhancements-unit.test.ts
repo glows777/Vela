@@ -901,7 +901,7 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
       suggestedArtifactSaveName(
         makeItem('pdf', 'Summary Report', {
           kind: 'workspace',
-          target: { kind: 'session', sessionId: 's1' },
+          target: { kind: 'herdr', address: 'local-1' },
           path: 'docs/summary.pdf',
           mime: 'application/pdf',
         }),
@@ -1014,13 +1014,13 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
 
     const wsMd = makeItem('markdown', 'large-spec.md', {
       kind: 'workspace',
-      target: { kind: 'session', sessionId: 's1' },
+      target: { kind: 'herdr', address: 'local-1' },
       path: 'brain/conv-1/large-spec.md',
       mime: 'text/markdown; charset=utf-8',
     })
     const wsMmd = makeItem('mermaid', 'large-flow.mmd', {
       kind: 'workspace',
-      target: { kind: 'session', sessionId: 's1' },
+      target: { kind: 'herdr', address: 'local-1' },
       path: 'docs/large-flow.mmd',
       mime: 'text/plain; charset=utf-8',
     })
