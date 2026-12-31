@@ -4,8 +4,14 @@
 
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
+import { homedir } from 'node:os'
 import path, { join } from 'node:path'
-import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
+import {
+  createClaudeOngoingFoldState,
+  evaluateClaudeOngoing,
+  foldClaudeOngoingLine,
+  shouldParseClaudeOngoingLine,
+} from '../../ongoing-detect.ts'
 import { parseClaudeTranscript } from '../../parsers/claude.ts'
 import {
   allowedRootPath,
@@ -20,65 +26,86 @@ import {
   parseClaudePidSessionJson,
   type RemoteMachineLook,
 } from '../../remote-look.ts'
-import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
 import {
   buildClaudeEnv,
   buildClaudeForkArgv,
-  buildSideQuestionPrompt,
-  clampSideAnswer,
+  buildClaudeResumeArgv,
   extractClaudeSessionCwd,
   parseClaudeOutput,
+  removeCleanupTargets,
+  verifyLocalCleanupPaths,
 } from '../../side-chat-engines.ts'
 import {
-  checkSideChatRunOutcome,
   localEnvVar,
+  runForkFirstTurn,
   runForkFollowUpTurn,
+  type SideChatCleanupRecord,
   sideChatFail,
 } from '../../side-chat-io.ts'
 import {
-  builtinCommand as builtin,
+  builtinCommands,
   collectLiveAndArgvClaims,
   commandScanSpec,
   extractArgvFlagValue,
+  fileIdentityClaim,
+  fileOngoingDriver,
   findUniqueEngineFile,
-  listEngineFileCandidates,
   makeFileBinding,
+  makeFileCandidateLister,
   resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
 import { claudeCapabilityDriver } from './driver.ts'
 import {
-  buildClaudeLaunchArgv,
-  buildClaudeResumeArgv,
-  prepareClaudeLaunch,
-} from './launch.ts'
+  claudeModelDescriptor,
+  claudeScreenDescriptor,
+} from './fallback-picker.ts'
 
 const MAX_META_BYTES = 64 * 1024
+const REMOTE_CLAUDE_PROJECT_DIR_RE =
+  /^\.claude\/projects\/(?!\.\.?$)[A-Za-z0-9._-]+$/
 
-const CLAUDE_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
-  builtin('compact', 'Compact conversation context to free up space'),
-  builtin('clear', 'Clear conversation history and start fresh'),
-  builtin('cost', 'Show token usage and session cost'),
-  builtin('context', 'Inspect current context window usage'),
-  builtin('doctor', 'Check Claude Code installation health', true),
-  builtin('help', 'Show available Claude Code commands'),
-  builtin('init', 'Initialize project CLAUDE.md guide'),
-  builtin('login', 'Sign in or switch Anthropic account', true),
-  builtin('logout', 'Sign out of Anthropic account', true),
-  builtin('memory', 'View or edit CLAUDE.md memory files'),
-  builtin('model', 'Switch or inspect active model'),
-  builtin('effort', 'Set reasoning effort level'),
-  builtin('permissions', 'View or edit tool permission rules', true),
-  builtin('config', 'Open Claude Code configuration', true),
-  builtin('resume', 'Resume a saved conversation', true),
-  builtin('review', 'Request a code review of current changes'),
-  builtin('plan', 'Switch to or inspect plan mode'),
-  builtin('status', 'Show session, account, and connection status'),
-  builtin('usage', 'Show current plan usage limits'),
-  builtin('mcp', 'Manage MCP server connections', true),
-  builtin('skills', 'List available skills'),
-]
+const CLAUDE_BUILTIN_COMMANDS = builtinCommands([
+  ['compact', 'Compact conversation context to free up space'],
+  ['clear', 'Clear conversation history and start fresh'],
+  ['cost', 'Show token usage and session cost'],
+  ['context', 'Inspect current context window usage'],
+  ['doctor', 'Check Claude Code installation health', true],
+  ['help', 'Show available Claude Code commands'],
+  ['init', 'Initialize project CLAUDE.md guide'],
+  ['login', 'Sign in or switch Anthropic account', true],
+  ['logout', 'Sign out of Anthropic account', true],
+  ['memory', 'View or edit CLAUDE.md memory files'],
+  ['model', 'Switch or inspect active model'],
+  ['effort', 'Set reasoning effort level'],
+  ['permissions', 'View or edit tool permission rules', true],
+  ['config', 'Open Claude Code configuration', true],
+  ['resume', 'Resume a saved conversation', true],
+  ['review', 'Request a code review of current changes'],
+  ['plan', 'Switch to or inspect plan mode'],
+  ['status', 'Show session, account, and connection status'],
+  ['usage', 'Show current plan usage limits'],
+  ['mcp', 'Manage MCP server connections', true],
+  ['skills', 'List available skills'],
+])
+
+function claudeTranscriptTarget(
+  io: TranscriptIO,
+  on: string | null,
+  encodedCwd: string,
+  fileName: string,
+): string {
+  return io.isLocal(on) && io.claudeConfigDir
+    ? join(
+        allowedRootPath('claude', io.homeDir, undefined, undefined, {
+          claudeConfigDir: io.claudeConfigDir,
+        }),
+        encodedCwd,
+        fileName,
+      )
+    : `${allowedRootRelative('claude')}/${encodedCwd}/${fileName}`
+}
 
 async function resolveClaudePid(
   pid: number,
@@ -87,40 +114,39 @@ async function resolveClaudePid(
   remoteLook?: RemoteMachineLook,
 ): Promise<FileSessionBinding | null> {
   if (!isValidPid(pid)) return null
+  let rec: { sessionId: string; cwd: string } | null = null
   if (!io.isLocal(on) && remoteLook) {
     const looked = lookupRemoteClaudeSession(remoteLook, pid)
-    if (looked.hit) {
-      if (!looked.record) return null
-      const target = `${allowedRootRelative('claude')}/${encodeClaudeCwd(looked.record.cwd)}/${looked.record.sessionId}.jsonl`
-      const abs = validateTranscriptPath('claude', target, on, io)
-      return abs
-        ? makeFileBinding('claude', looked.record.sessionId, abs, 'pid', on, io)
-        : null
-    }
+    if (looked.hit) rec = looked.record
+  } else {
+    const rel = `.claude/sessions/${pid}.json`
+    const text = io.isLocal(on)
+      ? await io
+          .readLocalFile(
+            io.claudeConfigDir
+              ? join(io.claudeConfigDir, 'sessions', `${pid}.json`)
+              : join(io.homeDir, rel),
+            MAX_META_BYTES,
+          )
+          .catch(() => null)
+      : await io
+          .readLines({ on, path: rel, offset: 1, limit: 200 })
+          .then((res) => (res.last >= res.first ? res.text : null))
+          .catch(() => null)
+    rec = parseClaudePidSessionJson(text, pid, { allowWindowsAbs: true })
   }
-  const rel = `.claude/sessions/${pid}.json`
-  const localMetaPath = io.claudeConfigDir
-    ? join(io.claudeConfigDir, 'sessions', `${pid}.json`)
-    : join(io.homeDir, rel)
-  const text = io.isLocal(on)
-    ? await io.readLocalFile(localMetaPath, MAX_META_BYTES).catch(() => null)
-    : await io
-        .readLines({ on, path: rel, offset: 1, limit: 200 })
-        .then((res) => (res.last >= res.first ? res.text : null))
-        .catch(() => null)
-  const rec = parseClaudePidSessionJson(text, pid, { allowWindowsAbs: true })
   if (!rec) return null
-  const target =
-    io.isLocal(on) && io.claudeConfigDir
-      ? join(
-          allowedRootPath('claude', io.homeDir, undefined, undefined, {
-            claudeConfigDir: io.claudeConfigDir,
-          }),
-          encodeClaudeCwd(rec.cwd),
-          `${rec.sessionId}.jsonl`,
-        )
-      : `${allowedRootRelative('claude')}/${encodeClaudeCwd(rec.cwd)}/${rec.sessionId}.jsonl`
-  const abs = validateTranscriptPath('claude', target, on, io)
+  const abs = validateTranscriptPath(
+    'claude',
+    claudeTranscriptTarget(
+      io,
+      on,
+      encodeClaudeCwd(rec.cwd),
+      `${rec.sessionId}.jsonl`,
+    ),
+    on,
+    io,
+  )
   return abs
     ? makeFileBinding('claude', rec.sessionId, abs, 'pid', on, io)
     : null
@@ -139,27 +165,33 @@ export const claudeAdapter: HerdrEngineAdapter = {
     supportsModelSwitch: true,
     supportsEffortSwitch: true,
   },
+  screen: claudeScreenDescriptor,
+  model: claudeModelDescriptor,
+  ongoing: fileOngoingDriver(
+    {
+      createState: createClaudeOngoingFoldState,
+      shouldParseLine: (raw, s) => shouldParseClaudeOngoingLine(raw, s.pending),
+      foldLine: foldClaudeOngoingLine,
+    },
+    evaluateClaudeOngoing,
+  ),
   builtinCommands: CLAUDE_BUILTIN_COMMANDS,
+  buildLaunchArgv: (msg) =>
+    msg.trim() ? ['claude', '--', msg.trim()] : ['claude'],
+  buildResumeArgv: ({ sessionId }) => ['claude', '--resume', sessionId],
+  buildCommandScanSpecs: (homeDir, cwd) => [
+    ...(cwd
+      ? [
+          commandScanSpec(cwd, ['.claude', 'commands'], 'markdown'),
+          commandScanSpec(cwd, ['.claude', 'skills'], 'skills'),
+        ]
+      : []),
+    commandScanSpec(homeDir, ['.claude', 'commands'], 'markdown'),
+    commandScanSpec(homeDir, ['.claude', 'skills'], 'skills'),
+    commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
+  ],
 
-  buildLaunchArgv: buildClaudeLaunchArgv,
-  buildResumeArgv: buildClaudeResumeArgv,
-  prepareLaunch: prepareClaudeLaunch,
-
-  buildCommandScanSpecs(homeDir: string, cwd: string) {
-    return [
-      ...(cwd
-        ? [
-            commandScanSpec(cwd, ['.claude', 'commands'], 'markdown'),
-            commandScanSpec(cwd, ['.claude', 'skills'], 'skills'),
-          ]
-        : []),
-      commandScanSpec(homeDir, ['.claude', 'commands'], 'markdown'),
-      commandScanSpec(homeDir, ['.claude', 'skills'], 'skills'),
-      commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
-    ]
-  },
-
-  argvHint(argv: readonly string[]) {
+  argvHint(argv) {
     if (argv.length < 2) return null
     const val = extractArgvFlagValue(argv, ['--resume', '-r', '--session-id'])
     return val && isValidSessionId(val) ? { sessionId: val } : null
@@ -169,65 +201,32 @@ export const claudeAdapter: HerdrEngineAdapter = {
     if (!isValidSessionId(sessionId)) return null
     const encodedCwd = encodeClaudeCwd(cwd)
     const fileName = `${sessionId}.jsonl`
-    const rel =
-      io.isLocal(on) && io.claudeConfigDir
-        ? join(
-            allowedRootPath('claude', io.homeDir, undefined, undefined, {
-              claudeConfigDir: io.claudeConfigDir,
-            }),
-            encodedCwd,
-            fileName,
-          )
-        : `${allowedRootRelative('claude')}/${encodedCwd}/${fileName}`
-    const abs = validateTranscriptPath('claude', rel, on, io)
+    const abs = validateTranscriptPath(
+      'claude',
+      claudeTranscriptTarget(io, on, encodedCwd, fileName),
+      on,
+      io,
+    )
     if (io.isLocal(on)) {
-      if (abs) {
-        const stat = lstatSync(abs, { throwIfNoEntry: false })
-        if (stat?.isFile()) {
-          return makeFileBinding('claude', sessionId, abs, source, on, io)
-        }
+      if (abs && lstatSync(abs, { throwIfNoEntry: false })?.isFile()) {
+        return makeFileBinding('claude', sessionId, abs, source, on, io)
       }
-      const crossProject = await findUniqueEngineFile(
-        'claude',
-        fileName,
-        2,
-        on,
-        io,
-      )
-      if (crossProject) {
-        return makeFileBinding(
+      const cross = await findUniqueEngineFile('claude', fileName, 2, on, io)
+      if (cross)
+        return makeFileBinding('claude', sessionId, cross, source, on, io)
+    } else if (on !== null) {
+      for (const subDir of [encodedCwd, undefined]) {
+        const hit = await findUniqueEngineFile(
           'claude',
-          sessionId,
-          crossProject,
-          source,
+          fileName,
+          2,
           on,
           io,
+          subDir,
+          remoteLook,
         )
-      }
-    } else if (on !== null) {
-      const exactRemote = await findUniqueEngineFile(
-        'claude',
-        fileName,
-        2,
-        on,
-        io,
-        encodedCwd,
-        remoteLook,
-      )
-      if (exactRemote) {
-        return makeFileBinding('claude', sessionId, exactRemote, source, on, io)
-      }
-      const crossRemote = await findUniqueEngineFile(
-        'claude',
-        fileName,
-        2,
-        on,
-        io,
-        undefined,
-        remoteLook,
-      )
-      if (crossRemote) {
-        return makeFileBinding('claude', sessionId, crossRemote, source, on, io)
+        if (hit)
+          return makeFileBinding('claude', sessionId, hit, source, on, io)
       }
     }
     return abs
@@ -235,71 +234,74 @@ export const claudeAdapter: HerdrEngineAdapter = {
       : null
   },
 
-  async collectIdentityClaims(ctx) {
-    return collectLiveAndArgvClaims({
-      phase: ctx.claimPhase,
-      isLive: ctx.isLive,
-      probePid: ctx.probePid,
-      collectLive: async (pid) => {
-        const pidBound = await resolveClaudePid(
-          pid,
-          ctx.on,
-          ctx.io,
-          ctx.remoteLook,
-        )
-        return pidBound
-          ? {
-              engine: 'claude',
-              sessionId: pidBound.sessionId,
-              tier: 'P2',
-              source: 'live_pid_session',
-              path: pidBound.path,
-              binding: pidBound,
-            }
-          : null
-      },
-      collectArgv: async () => {
-        const hint = claudeAdapter.argvHint?.(ctx.argv)
-        if (!hint?.sessionId) return null
-        const bound = await claudeAdapter.resolveById?.(
-          hint.sessionId,
-          ctx.cwd,
-          'argv',
-          ctx.on,
-          ctx.io,
-          ctx.remoteLook,
-        )
-        return bound
-          ? {
-              engine: 'claude',
-              sessionId: bound.sessionId,
-              tier: 'P4',
-              source: 'launch_argv',
-              path: bound.path,
-              binding: bound,
-            }
-          : null
-      },
-    })
-  },
+  collectIdentityClaims: (ctx) =>
+    collectLiveAndArgvClaims(claudeAdapter, ctx, async (pid) => {
+      const bound = await resolveClaudePid(pid, ctx.on, ctx.io, ctx.remoteLook)
+      return bound ? fileIdentityClaim('P2', 'live_pid_session', bound) : null
+    }),
 
-  async resolveBinding(ctx) {
-    return resolveAdapterClaimsBinding(claudeAdapter, ctx)
-  },
-
+  resolveBinding: (ctx) => resolveAdapterClaimsBinding(claudeAdapter, ctx),
   parseTranscript: parseClaudeTranscript,
+  listCandidates: makeFileCandidateLister({
+    engine: 'claude',
+    depth: 2,
+    localFilter: (name) => name.endsWith('.jsonl'),
+    remoteGlob: '*.jsonl',
+    driver: claudeCapabilityDriver,
+  }),
 
-  async listCandidates(ctx) {
-    return listEngineFileCandidates({
-      engine: 'claude',
-      depth: 2,
-      localFilter: (name) => name.endsWith('.jsonl'),
-      remoteGlob: '*.jsonl',
-      driver: claudeCapabilityDriver,
-      on: ctx.on,
-      io: ctx.io,
-      limit: ctx.limit,
-    })
+  sideChatCleanup: {
+    requireUuid: true,
+    isValidRecord: (rec) =>
+      typeof rec.projectDir === 'string' &&
+      (rec.claudeConfigDir === undefined ||
+        typeof rec.claudeConfigDir === 'string'),
+    verifyOwnership(record, options) {
+      if (record.kind !== 'claude') {
+        return { ok: false, reason: 'Kind mismatch.' }
+      }
+      if (record.machine !== null) {
+        if (!REMOTE_CLAUDE_PROJECT_DIR_RE.test(record.projectDir)) {
+          return {
+            ok: false,
+            reason: `Invalid remote Claude project dir: ${record.projectDir}`,
+          }
+        }
+        return {
+          ok: true,
+          targets: [
+            `${record.projectDir}/${record.id}`,
+            `${record.projectDir}/${record.id}.jsonl`,
+          ],
+        }
+      }
+      const home = path.resolve(options.homeDir ?? homedir())
+      const root = record.claudeConfigDir
+        ? path.resolve(record.claudeConfigDir, 'projects')
+        : allowedRootPath('claude', home)
+      const projDir = path.resolve(record.projectDir)
+      return verifyLocalCleanupPaths(
+        root,
+        [
+          path.join(projDir, record.id),
+          path.join(projDir, `${record.id}.jsonl`),
+        ],
+        record.sinceMs,
+        [projDir],
+        `Claude projectDir escapes allowed root: ${record.projectDir}`,
+      )
+    },
+    async executeCleanup(record, proof, execFn) {
+      const [siblingDir, jsonlFile] = proof.targets ?? []
+      return siblingDir && jsonlFile
+        ? removeCleanupTargets(
+            record.machine,
+            [siblingDir, jsonlFile],
+            execFn,
+            [true, false],
+          )
+        : false
+    },
   },
 
   async runSideChatFirstTurn(host, ctx) {
@@ -328,61 +330,37 @@ export const claudeAdapter: HerdrEngineAdapter = {
       ...(claudeConfigDir ? { claudeConfigDir } : {}),
       sinceMs: Date.now(),
     }
-    const release = host.trackCleanup(cleanup)
-    let handOffLateSettle = false
-    try {
-      const headText = await host.readTextFile(
-        machine,
-        ctx.binding.path,
-        'head',
-      )
-      const cwd =
-        (headText ? extractClaudeSessionCwd(headText) : null) ??
-        ctx.terminal.foreground?.cwd ??
-        ctx.terminal.cwd
-      const res = await host.runCommand({
-        machine,
-        argv: buildClaudeForkArgv(ctx.binding.sessionId, copyId),
-        cwd,
-        env: buildClaudeEnv(claudeConfigDir),
-        stdin: buildSideQuestionPrompt(ctx.question),
-        timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
-        signal: ctx.signal,
-        onLateRemoteSettle: () => {
-          void host.cleanupRecord(cleanup).finally(release)
-        },
-      })
-      const parsed = parseClaudeOutput(res.stdout)
-      const err = checkSideChatRunOutcome(res, parsed, 'Claude side question')
-      if (err || !parsed.ok) {
-        if (res.aborted && machine !== null) {
-          handOffLateSettle = true
-        } else {
-          await host.cleanupRecord(cleanup)
-        }
-        return (
-          err ??
-          sideChatFail('side_question_failed', 'Claude side question failed.')
-        )
-      }
-      const answer = clampSideAnswer(parsed.answer)
-      const threadId = host.saveThread(ctx, {
-        cwd,
-        via: 'fork',
-        copyId,
-        cleanup,
-        answer,
-      })
-      return { ok: true, answer, via: 'fork', thread: threadId }
-    } finally {
-      if (!handOffLateSettle) release()
-    }
+    const headText = await host.readTextFile(machine, ctx.binding.path, 'head')
+    const cwd =
+      (headText ? extractClaudeSessionCwd(headText) : null) ??
+      ctx.terminal.foreground?.cwd ??
+      ctx.terminal.cwd
+    return runForkFirstTurn(host, {
+      ctx,
+      machine,
+      fixedCopyId: copyId,
+      preCleanup: cleanup,
+      argv: buildClaudeForkArgv(ctx.binding.sessionId, copyId),
+      cwd,
+      env: buildClaudeEnv(claudeConfigDir),
+      question: ctx.question,
+      deadlineMs: ctx.deadlineMs,
+      signal: ctx.signal,
+      parseOutput: parseClaudeOutput,
+      opName: 'Claude side question',
+    })
   },
 
   runSideChatFollowUp: (host, thread, question, deadlineMs, signal) =>
     runForkFollowUpTurn(
       host.runCommand,
-      thread as typeof thread & { engine: 'claude' },
+      thread,
+      {
+        argv: buildClaudeResumeArgv(thread.copyId),
+        env: buildClaudeEnv(localEnvVar(thread.machine, 'CLAUDE_CONFIG_DIR')),
+        parseOutput: parseClaudeOutput,
+        opName: 'claude follow-up',
+      },
       question,
       deadlineMs,
       signal,

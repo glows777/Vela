@@ -2,12 +2,9 @@
  * Main-process `/goal` & `/loop` Ongoing Autonomous Work service across all 5
  * Herdr engines (`claude`, `codex`, `agy`, `pi`, `vela`).
  *
- * Uses incremental file-offset transcript scanning (reading only appended bytes),
- * read-only `node:sqlite` queries for Codex `goals_1.sqlite` and local `vela.db`
- * session events, and a 5s-TTL cached live PTY screen check for Antigravity
- * (`agy`) cron task panels. Exposes `isOngoing(address)` and
- * `checkIsOngoingFresh(address)` so `HerdrSleepService` never auto-sleeps active
- * autonomous schedules while they wait for their next trigger.
+ * Delegates all engine-specific detection to `HerdrEngineAdapter.ongoing` while
+ * providing incremental file-offset transcript scanning, TTL-cached live PTY
+ * screen reads, and binding cache lookup.
  */
 
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
@@ -18,72 +15,31 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import {
+  isHerdrEngineId,
+  requireHerdrEngineAdapter,
+} from './adapters/registry.ts'
+import type {
+  HerdrEngineAdapter,
+  OngoingFileScanner,
+} from './adapters/types.ts'
 import type { HerdrClient } from './client.ts'
 import { MAX_ONGOING_LINE_BYTES } from './ongoing-cron.ts'
-import {
-  type AgyOngoingFoldState,
-  type ClaudeOngoingFoldState,
-  type CodexOngoingFoldState,
-  createAgyOngoingFoldState,
-  createClaudeOngoingFoldState,
-  createCodexOngoingFoldState,
-  createPiOngoingFoldState,
-  evaluateAgyOngoing,
-  evaluateClaudeOngoing,
-  evaluateCodexOngoing,
-  evaluatePiOngoing,
-  evaluateVelaOngoing,
-  foldAgyOngoingLine,
-  foldClaudeOngoingLine,
-  foldCodexOngoingLine,
-  foldPiOngoingLine,
-  type PiOngoingFoldState,
-  parseAgyScreenCrons,
-  readCodexGoalFromSqlite,
-  resolveCodexHomeFromRollout,
-  shouldParseClaudeOngoingLine,
-} from './ongoing-detect.ts'
 import type { SessionBinding } from './parsers/types.ts'
-import { withReadonlyVelaDb } from './vela-direct-read.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000
-const AGY_SCREEN_TTL_MS = 5_000
-const AGY_SCREEN_PRUNE_MS = 60_000
+const SCREEN_CACHE_TTL_MS = 5_000
+const SCREEN_CACHE_PRUNE_MS = 60_000
 const MAX_SCAN_ENTRIES = 512
 const READ_CHUNK_BYTES = 256 * 1024
 
-type ScanKind = 'claude' | 'codex' | 'agy' | 'pi'
-
-type ScanLineBuffer = {
+type FileScanEntry = {
   offset: number
   partialChunks: Buffer[]
   partialBytes: number
   skippingOversizedLine: boolean
   lastUsedMs: number
-}
-
-type FileScanEntry =
-  | (ScanLineBuffer & {
-      kind: 'claude'
-      state: ClaudeOngoingFoldState
-    })
-  | (ScanLineBuffer & {
-      kind: 'codex'
-      state: CodexOngoingFoldState
-    })
-  | (ScanLineBuffer & {
-      kind: 'agy'
-      state: AgyOngoingFoldState
-    })
-  | (ScanLineBuffer & {
-      kind: 'pi'
-      state: PiOngoingFoldState
-    })
-
-type AgyScreenCacheEntry = {
-  atMs: number
-  count: number
-  known: boolean
+  state: unknown
 }
 
 export type HerdrOngoingClient = Pick<
@@ -104,116 +60,42 @@ export type HerdrOngoingServiceOptions = {
   now?: () => number
 }
 
-function createFreshScanEntry(kind: ScanKind, nowMs: number): FileScanEntry {
-  const base: ScanLineBuffer = {
-    offset: 0,
-    partialChunks: [],
-    partialBytes: 0,
-    skippingOversizedLine: false,
-    lastUsedMs: nowMs,
-  }
-  switch (kind) {
-    case 'claude':
-      return {
-        ...base,
-        kind,
-        state: createClaudeOngoingFoldState(),
-      }
-    case 'codex':
-      return {
-        ...base,
-        kind,
-        state: createCodexOngoingFoldState(),
-      }
-    case 'agy':
-      return {
-        ...base,
-        kind,
-        state: createAgyOngoingFoldState(),
-      }
-    case 'pi':
-      return {
-        ...base,
-        kind,
-        state: createPiOngoingFoldState(),
-      }
-  }
-}
-
-function foldLineBufferForEntry(
-  entry: FileScanEntry,
+function foldLineBuffer<TState>(
+  state: TState,
   lineBuf: Buffer,
+  scanner: OngoingFileScanner<TState>,
   nowMs: number,
 ): void {
   if (lineBuf.length === 0 || lineBuf.length > MAX_ONGOING_LINE_BYTES) return
-  if (
-    entry.kind === 'claude' &&
-    !shouldParseClaudeOngoingLine(lineBuf, entry.state.pending)
-  ) {
+  if (scanner.shouldParseLine && !scanner.shouldParseLine(lineBuf, state)) {
     return
   }
   const line = lineBuf.toString('utf8')
-  if (!line.trim()) return
-  switch (entry.kind) {
-    case 'claude':
-      foldClaudeOngoingLine(entry.state, line, nowMs)
-      break
-    case 'codex':
-      foldCodexOngoingLine(entry.state, line, nowMs)
-      break
-    case 'agy':
-      foldAgyOngoingLine(entry.state, line, nowMs)
-      break
-    case 'pi':
-      foldPiOngoingLine(entry.state, line, nowMs)
-      break
-  }
+  if (line.trim()) scanner.foldLine(state, line, nowMs)
 }
 
-function readVelaSessionEvents(
-  agentDir: string,
-  sessionId: string,
-): Array<{ type: string; payloadJson: string; createdAt: string }> {
-  try {
-    return (
-      withReadonlyVelaDb(agentDir, (db) => {
-        const rows = db
-          .prepare(
-            "SELECT type, payload_json, created_at FROM events WHERE session_id = ? AND type IN ('mode_change', 'loop_scheduled', 'cron_scheduled', 'loop_cancelled', 'cron_cancelled') ORDER BY seq ASC",
-          )
-          .all(sessionId) as Array<{
-          type?: unknown
-          payload_json?: unknown
-          created_at?: unknown
-        }>
-        return rows
-          .filter((r) => typeof r.type === 'string')
-          .map((r) => ({
-            type: r.type as string,
-            payloadJson:
-              typeof r.payload_json === 'string' ? r.payload_json : '{}',
-            createdAt: typeof r.created_at === 'string' ? r.created_at : '',
-          }))
-      }) ?? []
-    )
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      console.error(
-        `[HerdrOngoingService] Failed reading Vela events for session ${sessionId}:`,
-        error,
-      )
-    }
-    return []
+function resolveTerminalAdapter(
+  terminal: HerdrTerminal,
+): HerdrEngineAdapter | null {
+  for (const raw of [
+    terminal.engine,
+    terminal.status?.app,
+    terminal.foreground?.name,
+    terminal.labels['vela.session']?.split(':')[0],
+  ]) {
+    const norm = normalizeHerdrEngine(raw)
+    if (norm && isHerdrEngineId(norm)) return requireHerdrEngineAdapter(norm)
   }
+  return null
 }
 
 export class HerdrOngoingService {
   private readonly opts: HerdrOngoingServiceOptions
-  private readonly now: () => number
-  private readonly homeDir: string
-  private readonly env: Record<string, string | undefined>
   private readonly scans = new Map<string, FileScanEntry>()
-  private readonly agyScreens = new Map<string, AgyScreenCacheEntry>()
+  private readonly screenCache = new Map<
+    string,
+    { atMs: number; value: unknown }
+  >()
   private readonly bindingCache = new Map<
     string,
     { sig: string; binding: SessionBinding | null; atMs: number }
@@ -227,10 +109,6 @@ export class HerdrOngoingService {
 
   constructor(options: HerdrOngoingServiceOptions) {
     this.opts = options
-    this.now = options.now ?? (() => Date.now())
-    this.homeDir = options.homeDir ?? homedir()
-    this.env = options.env ?? process.env
-
     const pollMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
     if (pollMs > 0) {
       this.pollTimer = setInterval(() => {
@@ -242,12 +120,12 @@ export class HerdrOngoingService {
     }
   }
 
+  private now(): number {
+    return (this.opts.now ?? Date.now)()
+  }
+
   getSnapshot(): Record<string, HerdrOngoingState> {
-    const out: Record<string, HerdrOngoingState> = {}
-    for (const [addr, state] of this.current) {
-      out[addr] = state
-    }
-    return out
+    return Object.fromEntries(this.current)
   }
 
   getForTerminal(address: string): HerdrOngoingState | undefined {
@@ -259,27 +137,21 @@ export class HerdrOngoingService {
     return this.current.get(address)?.blocksAutoSleep === true
   }
 
-  /**
-   * Authoritative async refresh for a single terminal right before
-   * `HerdrSleepService.sleepTerminal` commits to sleeping it.
-   */
+  /** Authoritative async refresh for a single terminal right before auto-sleep. */
   async checkIsOngoingFresh(address: string): Promise<boolean> {
     if (this.disposed) return false
-    const snapshot = this.opts.client.getSnapshot()
-    const terminal = snapshot.terminals.find((t) => t.address === address)
-    if (terminal?.state !== 'live' || terminal.machine !== null) {
-      return false
-    }
-    const next = await this.evaluateTerminal(terminal, { allowResolve: true })
+    const terminal = this.opts.client
+      .getSnapshot()
+      .terminals.find((t) => t.address === address)
+    if (terminal?.state !== 'live' || terminal.machine !== null) return false
+    const next = await this.evaluateTerminal(terminal, true)
     this.applySingleUpdate(address, next)
     return next?.blocksAutoSleep === true
   }
 
   setPaused(paused: boolean): void {
     this.paused = paused
-    if (!paused && !this.disposed) {
-      void this.refreshAll().catch(() => {})
-    }
+    if (!paused && !this.disposed) void this.refreshAll().catch(() => {})
   }
 
   observeSnapshot(snapshot: HerdrSnapshot): void {
@@ -299,30 +171,23 @@ export class HerdrOngoingService {
       if (terminal.state !== 'live' || terminal.machine !== null) continue
       liveAddrs.add(terminal.address)
       const sig = `${terminal.turn}:${terminal.status?.state ?? ''}:${terminal.status_ms ?? 0}`
-      const prevSig = this.prevTurnKey.get(terminal.address)
-      if (prevSig !== sig) {
+      if (this.prevTurnKey.get(terminal.address) !== sig) {
         this.prevTurnKey.set(terminal.address, sig)
-        if (terminal.status?.state !== 'working') {
-          toRefresh.push(terminal)
-        }
+        if (terminal.status?.state !== 'working') toRefresh.push(terminal)
       }
     }
 
     let pruned = false
     for (const addr of [...this.current.keys()]) {
       if (!liveAddrs.has(addr)) {
-        this.current.delete(addr)
-        this.agyScreens.delete(addr)
-        this.prevTurnKey.delete(addr)
+        this.dropTerminalCaches(addr, false)
         pruned = true
       }
     }
     if (pruned) this.publish()
 
-    if (toRefresh.length > 0) {
-      for (const terminal of toRefresh) {
-        void this.refreshTerminal(terminal).catch(() => {})
-      }
+    for (const terminal of toRefresh) {
+      void this.refreshTerminal(terminal).catch(() => {})
     }
   }
 
@@ -334,19 +199,13 @@ export class HerdrOngoingService {
     this.refreshing = true
     try {
       const nextMap = new Map<string, HerdrOngoingState>()
-      const liveLocal = snapshot.terminals.filter(
-        (t) => t.state === 'live' && t.machine === null,
-      )
-      for (const terminal of liveLocal) {
+      for (const terminal of snapshot.terminals) {
         if (this.disposed) break
-        const state = await this.evaluateTerminal(terminal, {
-          allowResolve: true,
-        })
+        if (terminal.state !== 'live' || terminal.machine !== null) continue
+        const state = await this.evaluateTerminal(terminal, true)
         if (state) nextMap.set(terminal.address, state)
       }
-      if (!this.disposed) {
-        this.replaceAll(nextMap)
-      }
+      if (!this.disposed) this.replaceAll(nextMap)
       return this.getSnapshot()
     } finally {
       this.refreshing = false
@@ -354,12 +213,14 @@ export class HerdrOngoingService {
   }
 
   forgetTerminal(address: string): void {
-    this.agyScreens.delete(address)
-    this.bindingCache.delete(address)
+    if (this.dropTerminalCaches(address, true)) this.publish()
+  }
+
+  private dropTerminalCaches(address: string, dropBinding: boolean): boolean {
+    this.screenCache.delete(address)
+    if (dropBinding) this.bindingCache.delete(address)
     this.prevTurnKey.delete(address)
-    if (this.current.delete(address)) {
-      this.publish()
-    }
+    return this.current.delete(address)
   }
 
   dispose(): void {
@@ -370,7 +231,7 @@ export class HerdrOngoingService {
       this.pollTimer = undefined
     }
     this.scans.clear()
-    this.agyScreens.clear()
+    this.screenCache.clear()
     this.bindingCache.clear()
     this.current.clear()
     this.prevTurnKey.clear()
@@ -378,42 +239,21 @@ export class HerdrOngoingService {
 
   private async refreshTerminal(terminal: HerdrTerminal): Promise<void> {
     if (this.disposed) return
-    const next = await this.evaluateTerminal(terminal, { allowResolve: true })
-    if (this.disposed) return
-    this.applySingleUpdate(terminal.address, next)
+    const next = await this.evaluateTerminal(terminal, true)
+    if (!this.disposed) this.applySingleUpdate(terminal.address, next)
   }
 
   private async evaluateTerminal(
     terminal: HerdrTerminal,
-    options: { allowResolve: boolean },
+    allowResolve: boolean,
   ): Promise<HerdrOngoingState | null> {
-    const labelEngine = terminal.labels['vela.session']?.split(':')[0]
-    const candidates = [
-      terminal.engine,
-      terminal.status?.app,
-      terminal.foreground?.name,
-      labelEngine,
-    ]
-    let engine: 'claude' | 'codex' | 'agy' | 'pi' | 'vela' | null = null
-    for (const raw of candidates) {
-      const norm = normalizeHerdrEngine(raw)
-      if (
-        norm === 'claude' ||
-        norm === 'codex' ||
-        norm === 'agy' ||
-        norm === 'pi' ||
-        norm === 'vela'
-      ) {
-        engine = norm
-        break
-      }
-    }
-    if (!engine) return null
+    const adapter = resolveTerminalAdapter(terminal)
+    if (!adapter?.ongoing) return null
 
     const nowMs = this.now()
     let binding: SessionBinding | null =
       this.opts.getCachedBinding?.(terminal.address) ?? null
-    if (!binding && options.allowResolve && this.opts.resolveActiveBinding) {
+    if (!binding && allowResolve && this.opts.resolveActiveBinding) {
       const bindSig = `${terminal.labels['vela.session'] ?? ''}:${terminal.foreground?.pid ?? terminal.pid ?? ''}:${terminal.turn}`
       const cachedBind = this.bindingCache.get(terminal.address)
       if (
@@ -435,120 +275,52 @@ export class HerdrOngoingService {
       }
     }
 
-    if (engine === 'vela') {
-      const sessionId =
-        binding?.kind === 'vela-rpc' ? binding.sessionId : undefined
-      const events =
-        sessionId && this.opts.velaAgentDir
-          ? readVelaSessionEvents(this.opts.velaAgentDir, sessionId)
-          : []
-      return evaluateVelaOngoing({ events, terminal, nowMs })
-    }
-
-    if (binding?.kind !== 'file') {
-      // Fallback for Codex if thread UUID is known via vela.session label even before transcript watch.
-      if (engine === 'codex') {
-        const label = terminal.labels['vela.session'] ?? ''
-        const m = /^codex:id:([A-Za-z0-9._-]+)$/.exec(label)
-        if (m?.[1]) {
-          const codexHome = resolveCodexHomeFromRollout(
-            undefined,
-            this.env.CODEX_HOME,
-            this.homeDir,
-          )
-          if (codexHome) {
-            const sqlRes = readCodexGoalFromSqlite(codexHome, m[1])
-            if (sqlRes.available) {
-              return evaluateCodexOngoing(sqlRes.goal, nowMs)
-            }
-          }
-        }
-      }
-      return null
-    }
-
-    if (engine === 'codex') {
-      const codexHome = resolveCodexHomeFromRollout(
-        binding.path,
-        this.env.CODEX_HOME,
-        this.homeDir,
-      )
-      if (codexHome) {
-        const sqlRes = readCodexGoalFromSqlite(codexHome, binding.sessionId)
-        if (sqlRes.available) {
-          return evaluateCodexOngoing(sqlRes.goal, nowMs)
-        }
-      }
-      const entry = this.scanIncremental('codex', binding.path, nowMs)
-      if (entry?.kind !== 'codex' || !entry.state.status) return null
-      return evaluateCodexOngoing(
-        {
-          objective: entry.state.objective ?? '',
-          status: entry.state.status,
-          sinceMs: entry.state.atMs,
-          updatedAtMs: entry.state.atMs,
-        },
-        nowMs,
-      )
-    }
-
-    if (engine === 'claude') {
-      const entry = this.scanIncremental('claude', binding.path, nowMs)
-      return entry && entry.kind === 'claude'
-        ? evaluateClaudeOngoing(entry.state, nowMs)
-        : null
-    }
-
-    if (engine === 'pi') {
-      const entry = this.scanIncremental('pi', binding.path, nowMs)
-      return entry && entry.kind === 'pi'
-        ? evaluatePiOngoing(entry.state, nowMs)
-        : null
-    }
-
-    // engine === 'agy'
-    const entry = this.scanIncremental('agy', binding.path, nowMs)
-    if (entry?.kind !== 'agy' || entry.state.crons.size === 0) {
-      return null
-    }
-    const screenCheck = await this.readAgyScreenCached(terminal.address, nowMs)
-    return evaluateAgyOngoing(entry.state, screenCheck, nowMs)
+    return adapter.ongoing.evaluate({
+      terminal,
+      binding,
+      nowMs,
+      homeDir: this.opts.homeDir ?? homedir(),
+      env: this.opts.env ?? process.env,
+      velaAgentDir: this.opts.velaAgentDir,
+      scanFile: (filePath, scanner) =>
+        this.scanIncremental(adapter.id, filePath, scanner, nowMs),
+      readScreenCached: (address, parse, fallback) =>
+        this.readScreenCached(address, parse, fallback, nowMs),
+    })
   }
 
-  private async readAgyScreenCached(
+  private async readScreenCached<TResult>(
     address: string,
+    parse: (text: string) => TResult,
+    fallback: TResult,
     nowMs: number,
-  ): Promise<{ count: number; known: boolean }> {
-    const cached = this.agyScreens.get(address)
-    if (cached && nowMs - cached.atMs < AGY_SCREEN_TTL_MS) {
-      return { count: cached.count, known: cached.known }
+  ): Promise<TResult> {
+    const cached = this.screenCache.get(address)
+    if (cached && nowMs - cached.atMs < SCREEN_CACHE_TTL_MS) {
+      return cached.value as TResult
     }
-    let count = 0
-    let known = false
+    let value = fallback
     try {
       const res = await this.opts.client.readScreen(address)
-      if (res?.text) {
-        const parsed = parseAgyScreenCrons(res.text)
-        count = parsed.count
-        known = parsed.known
-      }
+      if (res?.text) value = parse(res.text)
     } catch {
-      // Leave known = false so transcript crons still protect against auto-sleep.
+      // Fall back safely so transcript markers still protect against auto-sleep.
     }
-    this.agyScreens.set(address, { atMs: nowMs, count, known })
-    for (const [id, entry] of [...this.agyScreens]) {
-      if (nowMs - entry.atMs >= AGY_SCREEN_PRUNE_MS) {
-        this.agyScreens.delete(id)
+    this.screenCache.set(address, { atMs: nowMs, value })
+    for (const [id, entry] of [...this.screenCache]) {
+      if (nowMs - entry.atMs >= SCREEN_CACHE_PRUNE_MS) {
+        this.screenCache.delete(id)
       }
     }
-    return { count, known }
+    return value
   }
 
-  private scanIncremental(
-    kind: ScanKind,
+  private scanIncremental<TState>(
+    engineId: string,
     filePath: string,
+    scanner: OngoingFileScanner<TState>,
     nowMs: number,
-  ): FileScanEntry | null {
+  ): TState | null {
     let size: number
     try {
       const st = statSync(filePath)
@@ -558,10 +330,17 @@ export class HerdrOngoingService {
       return null
     }
 
-    const key = `${kind}:${filePath}`
+    const key = `${engineId}:${filePath}`
     let entry = this.scans.get(key)
     if (!entry || size < entry.offset) {
-      entry = createFreshScanEntry(kind, nowMs)
+      entry = {
+        offset: 0,
+        partialChunks: [],
+        partialBytes: 0,
+        skippingOversizedLine: false,
+        lastUsedMs: nowMs,
+        state: scanner.createState(),
+      }
       this.scans.set(key, entry)
     }
     entry.lastUsedMs = nowMs
@@ -575,8 +354,13 @@ export class HerdrOngoingService {
         )
         let pos = entry.offset
         while (pos < size) {
-          const toRead = Math.min(buf.length, size - pos)
-          const bytesRead = readSync(fd, buf, 0, toRead, pos)
+          const bytesRead = readSync(
+            fd,
+            buf,
+            0,
+            Math.min(buf.length, size - pos),
+            pos,
+          )
           if (bytesRead <= 0) break
           pos += bytesRead
           const slice = buf.subarray(0, bytesRead)
@@ -617,13 +401,13 @@ export class HerdrOngoingService {
                   )
             entry.partialChunks = []
             entry.partialBytes = 0
-            foldLineBufferForEntry(entry, lineBuf, nowMs)
+            foldLineBuffer(entry.state as TState, lineBuf, scanner, nowMs)
             lineStart = nlIdx + 1
           }
         }
         entry.offset = pos
       } catch {
-        return entry
+        return entry.state as TState
       } finally {
         if (fd !== undefined) {
           try {
@@ -635,27 +419,22 @@ export class HerdrOngoingService {
       }
     }
 
-    this.trimScanCache()
-    return entry
-  }
-
-  private trimScanCache(): void {
-    if (this.scans.size <= MAX_SCAN_ENTRIES) return
-    const ordered = [...this.scans.entries()].sort(
-      (a, b) => a[1].lastUsedMs - b[1].lastUsedMs,
-    )
-    const removeCount = this.scans.size - MAX_SCAN_ENTRIES
-    for (let i = 0; i < removeCount; i++) {
-      this.scans.delete(ordered[i]![0])
+    if (this.scans.size > MAX_SCAN_ENTRIES) {
+      const ordered = [...this.scans.entries()].sort(
+        (a, b) => a[1].lastUsedMs - b[1].lastUsedMs,
+      )
+      for (let i = 0; i < this.scans.size - MAX_SCAN_ENTRIES; i++) {
+        this.scans.delete(ordered[i]![0])
+      }
     }
+    return entry.state as TState
   }
 
   private applySingleUpdate(
     address: string,
     next: HerdrOngoingState | null,
   ): void {
-    const prev = this.current.get(address)
-    if (!next && !prev) return
+    if (!next && !this.current.has(address)) return
     if (next) this.current.set(address, next)
     else this.current.delete(address)
     this.publish()
@@ -669,7 +448,6 @@ export class HerdrOngoingService {
   }
 
   private publish(): void {
-    if (this.disposed) return
-    this.opts.client.setOngoing(this.getSnapshot())
+    if (!this.disposed) this.opts.client.setOngoing(this.getSnapshot())
   }
 }

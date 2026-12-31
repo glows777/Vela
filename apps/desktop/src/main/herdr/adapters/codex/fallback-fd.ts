@@ -47,22 +47,18 @@ export {
 }
 
 const execFileAsync = promisify(execFile)
-
 const PROBE_TIMEOUT_MS = 3_000
 const PROBE_TIMEOUT_SEC = 3
 const MAX_CHILD_PIDS = 16
-// Each Linux task has its own child list. Bound the scan instead of guessing past it.
 const MAX_TASKS = 256
 const MAX_PID = 0x7fffffff
-const REMOTE_HOME_TTL_MS = 5 * 60_000
-const MAX_REMOTE_HOME_CACHE = 64
+const MAX_REMOTE_LOCK_PATHS = 128
+const ORPHAN_FD_TAGS = new Set(['a', 'n'])
 
 const remoteHomeCache = createPerIoHostCache<string>({
-  ttlMs: REMOTE_HOME_TTL_MS,
-  maxEntries: MAX_REMOTE_HOME_CACHE,
+  ttlMs: 5 * 60_000,
+  maxEntries: 64,
 })
-
-const MAX_REMOTE_LOCK_PATHS = 128
 
 const REMOTE_LOCK_MTIME_SCRIPT = [
   'import os,stat,sys',
@@ -84,7 +80,6 @@ const REMOTE_LOCK_MTIME_SCRIPT = [
 ].join('\n')
 
 const REMOTE_LINUX_PROC_CHECK = '[ -d /proc/$$/fd ] || exit 42'
-// Exit 44 when the probed terminal has exited or belongs to another UID, so it never falls through to the daemon.
 const REMOTE_LINUX_ALIVE_CHECK =
   '[ -d "/proc/$1/fd" ] && [ -r "/proc/$1/fd" ] || exit 44'
 const REMOTE_LINUX_PROC_FD_BODY = [
@@ -110,34 +105,27 @@ const REMOTE_LINUX_PROC_FD_BODY = [
   'exit 0',
 ].join('\n')
 
-/**
- * Parse Linux `O_ACCMODE` (`O_RDONLY=0`, `O_WRONLY=1`, `O_RDWR=2`) from either
- * a raw octal `flags` token (e.g. `0100002`) or full `/proc/<pid>/fdinfo/<fd>` text.
- * Fails closed (`false`) on missing, malformed, or read-only flags.
- */
+const REMOTE_LINUX_CHILDREN_SCRIPT = [
+  'n=0',
+  'for f in /proc/"$0"/task/*/children; do',
+  '  n=$((n + 1))',
+  `  [ "$n" -le ${MAX_TASKS} ] || exit 45`,
+  '  cat "$f" 2>/dev/null',
+  'done',
+  'exit 0',
+].join('\n')
+
+/** Parse Linux `O_ACCMODE` (`O_RDONLY=0`, `O_WRONLY=1`, `O_RDWR=2`) from octal flags or `/proc/<pid>/fdinfo/<fd>`. */
 export function parseLinuxFdFlagsWritable(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed) return false
-  let octal: string | null = null
-  if (/^[0-7]+$/.test(trimmed)) {
-    octal = trimmed
-  } else {
-    for (const line of raw.split('\n')) {
-      if (line.startsWith('flags:')) {
-        const match = /^flags:\s*([0-7]+)\s*$/.exec(line)
-        octal = match?.[1] ?? null
-        break
-      }
-    }
-  }
+  const octal = /^[0-7]+$/.test(trimmed)
+    ? trimmed
+    : (/^flags:\s*([0-7]+)\s*$/m.exec(raw)?.[1] ?? null)
   if (!octal || octal.length > 17) return false
   const flags = Number.parseInt(octal, 8)
-  if (!Number.isSafeInteger(flags)) return false
-  const accMode = flags & 3
-  return accMode === 1 || accMode === 2
+  return Number.isSafeInteger(flags) && ((flags & 3) === 1 || (flags & 3) === 2)
 }
-
-const ORPHAN_FD_TAGS = new Set(['a', 'n'])
 
 /** Parse `lsof -nPbw -a -p <pids> -Ffan` output for numeric file descriptors of `expectedPids`. */
 export function parseCodexLsofFds(
@@ -173,16 +161,14 @@ function parseRemoteLinuxProcOutput(stdout: string): CodexOpenFd[] | null {
   if (stdout.length > MAX_LSOF_BYTES || !stdout.endsWith('\n')) return null
   const entries: CodexOpenFd[] = []
   for (const line of stdout.slice(0, -1).split('\n')) {
-    if (!line) continue
     const tab = line.indexOf('\t')
     if (tab < 0) continue
-    const rawFlags = line.slice(0, tab)
     const filePath = line.slice(tab + 1)
     if (hasUnsafePathChars(filePath)) continue
     if (entries.length >= MAX_FD_ENTRIES) return null
     entries.push({
       path: filePath,
-      writable: parseLinuxFdFlagsWritable(rawFlags),
+      writable: parseLinuxFdFlagsWritable(line.slice(0, tab)),
     })
   }
   return entries
@@ -218,7 +204,6 @@ async function defaultLocalExec(
       signal?: unknown
       stdout?: unknown
     }
-    // lsof exits 1 when one of several -p PIDs exited mid-probe while still printing live PIDs' FDs.
     if (
       file.endsWith('/lsof') &&
       e.code === 1 &&
@@ -232,21 +217,7 @@ async function defaultLocalExec(
   }
 }
 
-// Exit 45 when the task count exceeds the bound; a vanished task only drops its own list.
-const REMOTE_LINUX_CHILDREN_SCRIPT = [
-  'n=0',
-  'for f in /proc/"$0"/task/*/children; do',
-  '  n=$((n + 1))',
-  `  [ "$n" -le ${MAX_TASKS} ] || exit 45`,
-  '  cat "$f" 2>/dev/null',
-  'done',
-  'exit 0',
-].join('\n')
-
-/**
- * Read numeric descriptors and write-access flags from Linux `/proc/<pid>/fd` + `fdinfo`.
- * Returns `null` when the process no longer exists.
- */
+/** Read numeric descriptors and write-access flags from Linux `/proc/<pid>/fd` + `fdinfo`. */
 export async function readLinuxProcFds(
   pid: number,
   procRoot = '/proc',
@@ -255,7 +226,6 @@ export async function readLinuxProcFds(
   try {
     names = await readdir(`${procRoot}/${pid}/fd`)
   } catch {
-    // Exited (ENOENT/ESRCH) or recycled to another UID (EACCES/EPERM): never fall through.
     return null
   }
   if (names.length > MAX_FD_ENTRIES) return []
@@ -269,10 +239,7 @@ export async function readLinuxProcFds(
         `${procRoot}/${pid}/fdinfo/${name}`,
         'utf8',
       ).catch(() => '')
-      entries.push({
-        path: target,
-        writable: parseLinuxFdFlagsWritable(info),
-      })
+      entries.push({ path: target, writable: parseLinuxFdFlagsWritable(info) })
     } catch {
       // Descriptor closed between readdir and readlink.
     }
@@ -284,15 +251,14 @@ async function readLinuxDirectChildren(
   pid: number,
   procRoot = '/proc',
 ): Promise<number[] | null> {
-  // Linux attributes a child to the spawning task, often a Tokio worker.
   const tasks = `${procRoot}/${pid}/task`
   const tids = (await readdir(tasks).catch(() => [])).filter((tid) =>
     /^\d+$/.test(tid),
   )
   if (tids.length > MAX_TASKS) return null
   const lists = await Promise.all(
-    tids.map(
-      (tid) => readFile(`${tasks}/${tid}/children`, 'utf8').catch(() => ''), // The thread may have exited.
+    tids.map((tid) =>
+      readFile(`${tasks}/${tid}/children`, 'utf8').catch(() => ''),
     ),
   )
   return parseChildPids(lists.join(' '), pid)
@@ -301,7 +267,6 @@ async function readLinuxDirectChildren(
 type PidProbe = {
   own: CodexOpenFd[]
   readFds(pids: number[]): Promise<CodexOpenFd[] | null>
-  /** `null` when the child list is incomplete. */
   children(): Promise<number[] | null>
   readAppServerPid?(): Promise<AppServerPid>
   enrichLockMtimes?(
@@ -312,11 +277,33 @@ type PidProbe = {
 function hasCodexNoDaemonFlag(argv?: readonly string[]): boolean {
   if (!argv) return false
   for (let i = 1; i < argv.length; i++) {
-    const arg = argv[i]!
-    if (arg === '--') break
-    if (arg === '--no-daemon') return true
+    if (argv[i] === '--') break
+    if (argv[i] === '--no-daemon') return true
   }
   return false
+}
+
+function collectUncachedLockPaths(
+  entries: readonly CodexOpenFd[],
+  opts: Extract<SelectCodexSessionOptions, { local: false }>,
+): Set<string> {
+  const lockPaths = new Set<string>()
+  for (const entry of entries) {
+    if (!entry.writable || entry.mtimeMs !== undefined) continue
+    const matched = matchCodexLockEntry(entry, opts)
+    if (matched) lockPaths.add(matched.path)
+  }
+  return lockPaths
+}
+
+function applyLockMtimes(
+  entries: readonly CodexOpenFd[],
+  mtimes: ReadonlyMap<string, number>,
+): CodexOpenFd[] {
+  return entries.map((entry) => {
+    const ms = mtimes.get(posix.normalize(entry.path))
+    return ms !== undefined ? { ...entry, mtimeMs: ms } : entry
+  })
 }
 
 async function probeSession(
@@ -336,16 +323,15 @@ async function probeSession(
       : fds
     return entries && selectUniqueCodexSession(entries, opts, input.excluded)
   }
-  const { own } = probe
-  if (hasAnyCodexCandidate(own, opts)) {
+
+  if (hasAnyCodexCandidate(probe.own, opts)) {
     if (!noDaemon) {
-      // The caller may have already followed the TUI to its server PID.
       const server = await getServerPid()
       if (server.kind === 'pid' && server.pid === pid) {
-        return findDaemonSession(own, opts, input)
+        return findDaemonSession(probe.own, opts, input)
       }
     }
-    return direct(own)
+    return direct(probe.own)
   }
 
   if (noDaemon) {
@@ -357,12 +343,10 @@ async function probeSession(
       : null
   }
 
-  // Never pool the managed server's descriptors with a wrapper's private children.
   const [children, server] = await Promise.all([
     probe.children(),
     getServerPid(),
   ])
-  // Without the server PID, a daemon child is indistinguishable from a private one.
   if (!children || server.kind === 'unknown') return null
   const serverPid = server.kind === 'pid' ? server.pid : null
   const privatePids = children.filter((child) => child !== serverPid)
@@ -376,7 +360,6 @@ async function probeSession(
   return shared && findDaemonSession(shared, opts, input)
 }
 
-/** Returns `null` for an unsupported platform or a target PID that no longer exists. */
 async function localProbe(input: CodexProbeInput): Promise<PidProbe | null> {
   const { pid, platform = process.platform, procRoot } = input
   if (platform === 'linux') {
@@ -386,7 +369,6 @@ async function localProbe(input: CodexProbeInput): Promise<PidProbe | null> {
     if (!own) return null
     return {
       own,
-      // A child that exits mid-probe holds no session.
       readFds: async (pids) =>
         (await Promise.all(pids.map(read))).flatMap((fds) => fds ?? []),
       children: () => readLinuxDirectChildren(pid, procRoot),
@@ -397,22 +379,32 @@ async function localProbe(input: CodexProbeInput): Promise<PidProbe | null> {
   const lsof = (pids: number[]) =>
     exec('/usr/sbin/lsof', ['-nPbw', '-a', '-p', pids.join(','), '-Ffan'])
   const output = await lsof([pid])
-  // lsof emits a process record for every live process it may inspect.
   if (!output?.split('\n').includes(`p${pid}`)) return null
   const own = parseCodexLsofFds(output, new Set([pid]))
   if (!own) return null
   return {
     own,
-    async readFds(pids) {
+    readFds: async (pids) => {
       const out = await lsof(pids)
-      if (out === null) return null
-      return parseCodexLsofFds(out, new Set(pids))
+      return out === null ? null : parseCodexLsofFds(out, new Set(pids))
     },
-    async children() {
-      const output = await exec('/usr/bin/pgrep', ['-P', String(pid)])
-      return parseChildPids(output ?? '', pid)
-    },
+    children: async () =>
+      parseChildPids(
+        (await exec('/usr/bin/pgrep', ['-P', String(pid)])) ?? '',
+        pid,
+      ),
   }
+}
+
+async function execRemoteProbe(
+  io: Pick<TranscriptIO, 'exec'>,
+  on: string,
+  argv: string[],
+) {
+  const res = await io
+    .exec({ on, argv, timeout: PROBE_TIMEOUT_SEC })
+    .catch(() => null)
+  return res && !res.timedOut && !res.truncated ? res : null
 }
 
 async function resolveRemoteHome(
@@ -420,15 +412,8 @@ async function resolveRemoteHome(
   io: Pick<TranscriptIO, 'exec'>,
 ): Promise<string | null> {
   return remoteHomeCache.getOrResolve(io, on, async () => {
-    const res = await io
-      .exec({
-        on,
-        argv: ['printenv', 'HOME'],
-        timeout: PROBE_TIMEOUT_SEC,
-      })
-      .catch(() => null)
-    if (res?.code !== 0 || res.timedOut || res.truncated) return null
-    return normalizeRemoteHome(res.stdout)
+    const res = await execRemoteProbe(io, on, ['printenv', 'HOME'])
+    return res?.code === 0 ? normalizeRemoteHome(res.stdout) : null
   })
 }
 
@@ -439,29 +424,20 @@ async function readRemoteChildPids(
   preferProc: boolean,
 ): Promise<number[] | null> {
   if (preferProc) {
-    // Each procfs list is space-terminated.
-    const res = await io
-      .exec({
-        on,
-        argv: ['sh', '-c', REMOTE_LINUX_CHILDREN_SCRIPT, String(pid)],
-        timeout: PROBE_TIMEOUT_SEC,
-      })
-      .catch(() => null)
+    const res = await execRemoteProbe(io, on, [
+      'sh',
+      '-c',
+      REMOTE_LINUX_CHILDREN_SCRIPT,
+      String(pid),
+    ])
     if (res?.code === 45) return null
-    if (res?.code === 0 && !res.timedOut && !res.truncated) {
+    if (res?.code === 0) {
       const children = parseChildPids(res.stdout, pid)
       if (children.length) return children
     }
   }
-  const pgrepRes = await io
-    .exec({
-      on,
-      argv: ['pgrep', '-P', String(pid)],
-      timeout: PROBE_TIMEOUT_SEC,
-    })
-    .catch(() => null)
-  if (pgrepRes?.code !== 0 || pgrepRes.timedOut || pgrepRes.truncated) return []
-  return parseChildPids(pgrepRes.stdout, pid)
+  const pgrepRes = await execRemoteProbe(io, on, ['pgrep', '-P', String(pid)])
+  return pgrepRes?.code === 0 ? parseChildPids(pgrepRes.stdout, pid) : []
 }
 
 async function runRemoteLsof(
@@ -470,21 +446,19 @@ async function runRemoteLsof(
   io: Pick<TranscriptIO, 'exec'>,
   preferredBinary?: string,
 ): Promise<{ binary: string; stdout: string } | null> {
-  const candidates = preferredBinary
+  for (const binary of preferredBinary
     ? [preferredBinary]
-    : ['/usr/sbin/lsof', 'lsof']
-  for (const binary of candidates) {
-    const res = await io
-      .exec({
-        on,
-        argv: [binary, '-nPbw', '-a', '-p', pidList, '-Ffan'],
-        timeout: PROBE_TIMEOUT_SEC,
-      })
-      .catch(() => null)
+    : ['/usr/sbin/lsof', 'lsof']) {
+    const res = await execRemoteProbe(io, on, [
+      binary,
+      '-nPbw',
+      '-a',
+      '-p',
+      pidList,
+      '-Ffan',
+    ])
     if (
       res &&
-      !res.timedOut &&
-      !res.truncated &&
       (res.code === 0 || (preferredBinary !== undefined && res.code === 1))
     ) {
       return { binary, stdout: res.stdout }
@@ -505,24 +479,18 @@ async function runRemoteLinuxProcFds(
   | { kind: 'error' }
 > {
   if (pids.length === 0 || !pids.every(isValidPid)) return { kind: 'error' }
-  const res = await io
-    .exec({
-      on,
-      argv: [
-        'sh',
-        '-c',
-        [
-          REMOTE_LINUX_PROC_CHECK,
-          ...(requireAlive ? [REMOTE_LINUX_ALIVE_CHECK] : []),
-          REMOTE_LINUX_PROC_FD_BODY,
-        ].join('\n'),
-        '_',
-        ...pids.map(String),
-      ],
-      timeout: PROBE_TIMEOUT_SEC,
-    })
-    .catch(() => null)
-  if (!res || res.timedOut || res.truncated) return { kind: 'error' }
+  const res = await execRemoteProbe(io, on, [
+    'sh',
+    '-c',
+    [
+      REMOTE_LINUX_PROC_CHECK,
+      ...(requireAlive ? [REMOTE_LINUX_ALIVE_CHECK] : []),
+      REMOTE_LINUX_PROC_FD_BODY,
+    ].join('\n'),
+    '_',
+    ...pids.map(String),
+  ])
+  if (!res) return { kind: 'error' }
   if (res.code === 42) return { kind: 'no-proc' }
   if (res.code === 44) return { kind: 'gone' }
   if (res.code !== 0) return { kind: 'error' }
@@ -536,12 +504,7 @@ async function enrichRemoteLockMtimes(
   on: string,
   io: Pick<TranscriptIO, 'exec'>,
 ): Promise<readonly CodexOpenFd[] | null> {
-  const lockPaths = new Set<string>()
-  for (const entry of entries) {
-    if (!entry.writable || entry.mtimeMs !== undefined) continue
-    const matched = matchCodexLockEntry(entry, opts)
-    if (matched) lockPaths.add(matched.path)
-  }
+  const lockPaths = collectUncachedLockPaths(entries, opts)
   if (lockPaths.size <= 1) return entries
   if (lockPaths.size > MAX_REMOTE_LOCK_PATHS) return null
   const res = await io
@@ -551,7 +514,6 @@ async function enrichRemoteLockMtimes(
       timeout: PROBE_TIMEOUT_SEC,
     })
     .catch(() => null)
-  // Allow un-enriched fallback ONLY when python3 itself is unavailable.
   if (!res || res.code === 127) return entries
   if (res.code !== 0 || res.timedOut || res.truncated) return null
   const mtimes = new Map<string, number>()
@@ -562,11 +524,9 @@ async function enrichRemoteLockMtimes(
     const p = line.slice(tab + 1)
     if (Number.isFinite(ms) && p) mtimes.set(p, ms)
   }
-  if (mtimes.size !== lockPaths.size) return null
-  return entries.map((entry) => {
-    const ms = mtimes.get(posix.normalize(entry.path))
-    return ms !== undefined ? { ...entry, mtimeMs: ms } : entry
-  })
+  return mtimes.size === lockPaths.size
+    ? applyLockMtimes(entries, mtimes)
+    : null
 }
 
 async function remoteProbe(
@@ -578,7 +538,7 @@ async function remoteProbe(
   if (own.kind === 'ok') {
     return {
       own: own.entries,
-      async readFds(pids) {
+      readFds: async (pids) => {
         const result = await runRemoteLinuxProcFds(on, pids, io, false)
         return result.kind === 'ok' ? result.entries : null
       },
@@ -591,7 +551,7 @@ async function remoteProbe(
   if (!entries) return null
   return {
     own: entries,
-    async readFds(pids) {
+    readFds: async (pids) => {
       const result = await runRemoteLsof(on, pids.join(','), io, lsof.binary)
       return result && parseCodexLsofFds(result.stdout, new Set(pids))
     },
@@ -604,10 +564,14 @@ function buildRemoteLookCodexProbe(
   look: RemoteMachineLook,
   opts: Extract<SelectCodexSessionOptions, { local: false }>,
 ): { hit: true; probe: PidProbe | null } | { hit: false } {
-  if (!look.probedCodexPids.has(pid)) return { hit: false }
   const cx = look.codex
-  if (cx.mode === 'none') return { hit: false }
-  if (cx.mode === 'lsof' && !cx.lsofOk) return { hit: false }
+  if (
+    !look.probedCodexPids.has(pid) ||
+    cx.mode === 'none' ||
+    (cx.mode === 'lsof' && !cx.lsofOk)
+  ) {
+    return { hit: false }
+  }
   if (
     cx.gonePids.has(pid) ||
     !cx.alivePids.has(pid) ||
@@ -615,45 +579,39 @@ function buildRemoteLookCodexProbe(
   ) {
     return { hit: true, probe: null }
   }
-  const probe: PidProbe = {
-    own: cx.fdsByPid.get(pid) ?? [],
-    async readFds(pids) {
-      for (const p of pids) {
-        if (cx.overflowPids.has(p)) return null
-      }
-      return pids.flatMap((p) => cx.fdsByPid.get(p) ?? [])
-    },
-    async children() {
-      if (!cx.childrenByPid.has(pid)) return []
-      return cx.childrenByPid.get(pid) ?? null
-    },
-    async readAppServerPid() {
-      if (cx.appServerPid.kind === 'error') {
-        throw new Error('Unsafe or invalid Codex daemon PID in remote look')
-      }
-      return cx.appServerPid
-    },
-    async enrichLockMtimes(fds) {
-      const lockPaths = new Set<string>()
-      for (const entry of fds) {
-        if (!entry.writable || entry.mtimeMs !== undefined) continue
-        const matched = matchCodexLockEntry(entry, opts)
-        if (matched) lockPaths.add(matched.path)
-      }
-      if (lockPaths.size <= 1) return fds
-      if (lockPaths.size > MAX_REMOTE_LOCK_PATHS) return null
-      if (cx.lockMtimesState === 'unavailable') return fds
-      if (cx.lockMtimesState === 'error') return null
-      for (const p of lockPaths) {
-        if (!cx.lockMtimes.has(p)) return null
-      }
-      return fds.map((entry) => {
-        const ms = cx.lockMtimes.get(posix.normalize(entry.path))
-        return ms !== undefined ? { ...entry, mtimeMs: ms } : entry
-      })
+  return {
+    hit: true,
+    probe: {
+      own: cx.fdsByPid.get(pid) ?? [],
+      readFds: async (pids) =>
+        pids.some((p) => cx.overflowPids.has(p))
+          ? null
+          : pids.flatMap((p) => cx.fdsByPid.get(p) ?? []),
+      children: async () =>
+        cx.childrenByPid.has(pid) ? (cx.childrenByPid.get(pid) ?? null) : [],
+      readAppServerPid: async () => {
+        if (cx.appServerPid.kind === 'error') {
+          throw new Error('Unsafe or invalid Codex daemon PID in remote look')
+        }
+        return cx.appServerPid
+      },
+      enrichLockMtimes: async (fds) => {
+        const lockPaths = collectUncachedLockPaths(fds, opts)
+        if (lockPaths.size <= 1) return fds
+        if (
+          lockPaths.size > MAX_REMOTE_LOCK_PATHS ||
+          cx.lockMtimesState === 'error'
+        ) {
+          return null
+        }
+        if (cx.lockMtimesState === 'unavailable') return fds
+        for (const p of lockPaths) {
+          if (!cx.lockMtimes.has(p)) return null
+        }
+        return applyLockMtimes(fds, cx.lockMtimes)
+      },
     },
   }
-  return { hit: true, probe }
 }
 
 type CodexProbeInput = CodexTerminalHint & {
@@ -691,22 +649,22 @@ export async function findCodexOpenSession(
           remoteFromLook,
         )
         if (looked.hit) {
-          if (!looked.probe) return null
-          return await probeSession(input, remoteFromLook, looked.probe)
+          return looked.probe
+            ? await probeSession(input, remoteFromLook, looked.probe)
+            : null
         }
       }
       const remoteHome = await resolveRemoteHome(on, io)
       if (!remoteHome) return null
       const remote: RemoteProbe = { local: false, homeDir, remoteHome, on, io }
       const probe = await remoteProbe(pid, remote)
-      if (!probe) return null
-      return await probeSession(input, remote, probe)
+      return probe ? await probeSession(input, remote, probe) : null
     }
     const probe = await localProbe(input)
-    if (!probe) return null
-    return await probeSession(input, { local: true, homeDir }, probe)
+    return probe
+      ? await probeSession(input, { local: true, homeDir }, probe)
+      : null
   } catch {
-    // A failed probe cannot establish which transcript belongs to this terminal.
     return null
   }
 }

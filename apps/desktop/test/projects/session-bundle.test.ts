@@ -11,10 +11,8 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import {
-  mergeClaudeSettingsWithTelemetry,
-  prepareClaudeLaunch,
-} from '../../src/main/herdr/adapters/claude/launch.ts'
+import { mergeClaudeSettingsWithTelemetry } from '../../src/main/herdr/adapters/claude/launch.ts'
+import { prepareEngineLaunch } from '../../src/main/herdr/adapters/launch-prep.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
 import {
@@ -140,17 +138,18 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
     expect(ddIdx).toBeGreaterThan(builtWithPrompt.argv.indexOf('--mcp-config'))
     expect(builtWithPrompt.argv[ddIdx + 1]).toBe('Hello coordinator')
 
-    // prepareClaudeLaunch keeps strictly ONE --settings flag
-    const prepared = prepareClaudeLaunch({
+    // prepareEngineLaunch('claude', ...) keeps strictly ONE --settings flag
+    const prepared = prepareEngineLaunch('claude', {
       argv: builtWithPrompt.argv,
       labels: {},
+      bypassPermissions: false,
       telemetry: true,
       idGenerator: () => 'sid-123',
-    })
+    })!
     expect(prepared.argv.filter((a) => a === '--settings')).toHaveLength(1)
 
     // Inline JSON --settings is merged in-place with telemetry into ONE --settings flag
-    const inlinePrepared = prepareClaudeLaunch({
+    const inlinePrepared = prepareEngineLaunch('claude', {
       argv: [
         'claude',
         '--settings',
@@ -159,9 +158,10 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
         }),
       ],
       labels: {},
+      bypassPermissions: false,
       telemetry: true,
       idGenerator: () => 'sid-456',
-    })
+    })!
     expect(inlinePrepared.argv.filter((a) => a === '--settings')).toHaveLength(
       1,
     )

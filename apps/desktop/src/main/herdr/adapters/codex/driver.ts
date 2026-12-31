@@ -40,12 +40,12 @@ import {
   upsertCodexProjectTrustInToml,
 } from '../../worktree-trust-toml.ts'
 import {
-  buildRewindPointsFromMessages,
   CONFIG_WRITE_TRUST_BASE,
   compactContentArray,
   compactTextValue,
   copySmallFields,
   estimateJsonSize,
+  extractStandardRewindPoints,
   formatLocalDateSegments,
   isSafeLocalRegularPath,
   LARGE_OUTPUT_PLACEHOLDER,
@@ -84,8 +84,8 @@ const REMOTE_CODEX_HEAD_LINES = 30
 const REMOTE_CODEX_INDEX_LINES = 200
 const REMOTE_CODEX_INDEX_TTL_MS = 5_000
 const MAX_CODEX_INDEX_MACHINES = 32
-
 const MAX_ERROR_PREFIX_CHARS = 2_000
+
 const CODEX_FAILURE_HEAD_RE =
   /^(?:Script failed\b|Process exited with code [1-9]\d*|Exit code: [1-9]\d*|.*apply_patch verification failed)/m
 const CODEX_JSON_EXIT_RE = /"exit_code":\s*([1-9]\d*)/
@@ -102,21 +102,13 @@ const CODEX_PAYLOAD_SKIP = new Set(['message', 'content', 'text', 'summary'])
 const CODEX_CALL_SKIP = new Set(['arguments', 'input'])
 const CODEX_OUTPUT_SKIP = new Set(['output'])
 
-type CachedLocalCodexIndex = {
-  path: string
-  mtimeMs: number
-  size: number
-  titles: Map<string, string>
-}
-type CachedRemoteCodexIndex = {
-  expiresAt: number
-  titles: Map<string, string>
-}
-
-const localCodexIndexCache = new Map<string, CachedLocalCodexIndex>()
+const localCodexIndexCache = new Map<
+  string,
+  { path: string; mtimeMs: number; size: number; titles: Map<string, string> }
+>()
 const remoteCodexIndexCacheByIo = new WeakMap<
   TranscriptIO,
-  Map<string, CachedRemoteCodexIndex>
+  Map<string, { expiresAt: number; titles: Map<string, string> }>
 >()
 const remoteCodexIndexInFlightByIo = new WeakMap<
   TranscriptIO,
@@ -136,35 +128,18 @@ function codexIdFromPath(filePath: string): string | null {
 
 function cleanCodexUserPrompt(rawText: string): { prompt?: string } {
   const trimmed = rawText.trim()
-  if (!trimmed || CODEX_CONTEXT_ONLY_RE.test(trimmed)) return {}
-  return { prompt: trimmed }
+  return trimmed && !CODEX_CONTEXT_ONLY_RE.test(trimmed)
+    ? { prompt: trimmed }
+    : {}
 }
 
-function extractCodexUserPrompt(value: unknown): string {
-  if (typeof value === 'string') {
+function extractCodexText(value: unknown, forHead: boolean): string {
+  if (forHead) {
+    const plain = extractTextContent(value)
+    if (plain) return plain
+  } else if (typeof value === 'string') {
     return CODEX_CONTEXT_ONLY_RE.test(value.trim()) ? '' : value
   }
-  if (!Array.isArray(value)) return ''
-  const parts: string[] = []
-  for (const item of value) {
-    const rec = asRecord(item)
-    if (
-      rec &&
-      typeof rec.text === 'string' &&
-      (rec.type === 'input_text' || rec.type === 'text')
-    ) {
-      const trimmed = rec.text.trim()
-      if (trimmed && !CODEX_CONTEXT_ONLY_RE.test(trimmed)) {
-        parts.push(rec.text)
-      }
-    }
-  }
-  return parts.join(' ')
-}
-
-function codexHeadUserText(value: unknown): string {
-  const plain = extractTextContent(value)
-  if (plain) return plain
   if (!Array.isArray(value)) return ''
   return value
     .map((item) => {
@@ -175,45 +150,37 @@ function codexHeadUserText(value: unknown): string {
         ? rec.text
         : ''
     })
-    .filter((t) => t && !t.trimStart().startsWith('<environment_context>'))
+    .filter((t) =>
+      forHead
+        ? Boolean(t) && !t.trimStart().startsWith('<environment_context>')
+        : Boolean(t.trim()) && !CODEX_CONTEXT_ONLY_RE.test(t.trim()),
+    )
     .join(' ')
 }
 
-function extractCodexTitleFromHead(headText: string): string | undefined {
-  for (const rec of parseJsonObjectLines(headText)) {
-    const payload = asRecord(rec.payload)
-    let raw: string | undefined
-    if (rec.type === 'event_msg' && payload?.type === 'user_message') {
-      raw = codexHeadUserText(payload.message)
-    } else if (
-      rec.type === 'response_item' &&
-      payload?.type === 'message' &&
-      payload.role === 'user'
-    ) {
-      raw = codexHeadUserText(payload.content)
-    }
-    const title = raw ? summarizeHeadTitle(raw) : undefined
-    if (title) return title
-  }
-  return undefined
-}
-
-function titleFromCodexRollout(headText: string | null): string | undefined {
+function scanCodexRolloutTitle(
+  headText: string | null,
+  forHead: boolean,
+): string | undefined {
   for (const rec of parseJsonObjectLines(headText)) {
     const payload = asRecord(rec.payload)
     if (!payload) continue
-    let candidate = ''
+    let raw = ''
     if (rec.type === 'event_msg' && payload.type === 'user_message') {
-      candidate = extractCodexUserPrompt(payload.message)
+      raw = extractCodexText(payload.message, forHead)
     } else if (
       rec.type === 'response_item' &&
       payload.type === 'message' &&
       payload.role === 'user'
     ) {
-      candidate = extractCodexUserPrompt(payload.content)
+      raw = extractCodexText(payload.content, forHead)
     }
-    const norm = normalizeSessionTitle(candidate)
-    if (norm) return norm
+    const title = raw
+      ? forHead
+        ? summarizeHeadTitle(raw)
+        : normalizeSessionTitle(raw)
+      : undefined
+    if (title) return title
   }
   return undefined
 }
@@ -229,6 +196,13 @@ function parseCodexIndexTitles(indexText: string | null): Map<string, string> {
   return titles
 }
 
+function evictOldestIfFull<K, V>(map: Map<K, V>, cap: number): void {
+  if (map.size >= cap) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
+
 function loadLocalCodexIndexTitles(
   homeDir: string,
 ): Map<string, string> | null {
@@ -241,15 +215,13 @@ function loadLocalCodexIndexTitles(
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     return cached.titles
   }
-  const idxText = readLocalBoundedNoFollow(indexPath, CODEX_INDEX_TAIL_BYTES, {
-    fromTail: true,
-    emptyAsNull: true,
-  })
-  const titles = parseCodexIndexTitles(idxText)
-  if (localCodexIndexCache.size >= MAX_CODEX_INDEX_MACHINES) {
-    const oldest = localCodexIndexCache.keys().next().value
-    if (oldest !== undefined) localCodexIndexCache.delete(oldest)
-  }
+  const titles = parseCodexIndexTitles(
+    readLocalBoundedNoFollow(indexPath, CODEX_INDEX_TAIL_BYTES, {
+      fromTail: true,
+      emptyAsNull: true,
+    }),
+  )
+  evictOldestIfFull(localCodexIndexCache, MAX_CODEX_INDEX_MACHINES)
   localCodexIndexCache.set(indexPath, {
     path: indexPath,
     mtimeMs: stat.mtimeMs,
@@ -263,15 +235,13 @@ async function loadRemoteCodexIndexTitles(
   on: string,
   io: TranscriptIO,
 ): Promise<Map<string, string>> {
-  const now = Date.now()
   let cache = remoteCodexIndexCacheByIo.get(io)
   const hit = cache?.get(on)
-  if (hit && hit.expiresAt > now) return hit.titles
+  if (hit && hit.expiresAt > Date.now()) return hit.titles
 
   let inFlight = remoteCodexIndexInFlightByIo.get(io)
   const existing = inFlight?.get(on)
   if (existing) return existing
-
   if (!inFlight) {
     inFlight = new Map()
     remoteCodexIndexInFlightByIo.set(io, inFlight)
@@ -293,12 +263,11 @@ async function loadRemoteCodexIndexTitles(
     if (probe.last >= probe.lines && probe.last >= probe.first) {
       idxText = probe.text
     } else {
-      const offset = Math.max(1, probe.lines - REMOTE_CODEX_INDEX_LINES + 1)
       const tailRes = await io
         .readLines({
           on,
           path: indexRel,
-          offset,
+          offset: Math.max(1, probe.lines - REMOTE_CODEX_INDEX_LINES + 1),
           limit: REMOTE_CODEX_INDEX_LINES,
         })
         .catch(() => null)
@@ -310,10 +279,7 @@ async function loadRemoteCodexIndexTitles(
         cache = new Map()
         remoteCodexIndexCacheByIo.set(io, cache)
       }
-      if (cache.size >= MAX_CODEX_INDEX_MACHINES) {
-        const oldest = cache.keys().next().value
-        if (oldest !== undefined) cache.delete(oldest)
-      }
+      evictOldestIfFull(cache, MAX_CODEX_INDEX_MACHINES)
       cache.set(on, {
         expiresAt: Date.now() + REMOTE_CODEX_INDEX_TTL_MS,
         titles,
@@ -330,14 +296,8 @@ async function loadRemoteCodexIndexTitles(
   }
 }
 
-function isCodexActiveLine(line: string): boolean {
-  if (!line.includes('"response_item"')) return false
-  return CODEX_ACTIVE_TYPE_RE.test(line) || CODEX_ASSISTANT_RE.test(line)
-}
-
 function resolveCodexConfigPath(ctx: EngineLocalTrustContext): string {
-  const env = resolveTrustEnv(ctx)
-  const codexHome = env.CODEX_HOME?.trim()
+  const codexHome = resolveTrustEnv(ctx).CODEX_HOME?.trim()
   return codexHome
     ? path.join(path.resolve(codexHome), 'config.toml')
     : path.join(resolveTrustHome(ctx), '.codex', 'config.toml')
@@ -362,25 +322,24 @@ function extractCodexFailurePrefix(value: unknown, isRawJson = false): string {
   const lineMatch = CODEX_FAILURE_HEAD_RE.exec(head)
   if (lineMatch) return `${lineMatch[0]}\n`
   const jsonMatch = CODEX_JSON_EXIT_RE.exec(head)
-  if (jsonMatch) return `Exit code: ${jsonMatch[1]}\n`
-  return ''
+  return jsonMatch ? `Exit code: ${jsonMatch[1]}\n` : ''
 }
 
 function compactCodexRecord(rec: Record<string, unknown>): string {
   const payload = asRecord(rec.payload)
   if (!payload) return JSON.stringify(copySmallFields(rec, EMPTY_SKIP))
   const out = copySmallFields(rec, CODEX_TOP_SKIP)
-
   const itemType = typeof payload.type === 'string' ? payload.type : ''
+
   if (
     rec.type === 'response_item' &&
     (itemType === 'custom_tool_call_output' ||
       itemType === 'function_call_output')
   ) {
-    const prefix = extractCodexFailurePrefix(payload.output)
-    const nextPayload = copySmallFields(payload, CODEX_OUTPUT_SKIP)
-    nextPayload.output = `${prefix}${LARGE_OUTPUT_PLACEHOLDER}`
-    out.payload = nextPayload
+    out.payload = {
+      ...copySmallFields(payload, CODEX_OUTPUT_SKIP),
+      output: `${extractCodexFailurePrefix(payload.output)}${LARGE_OUTPUT_PLACEHOLDER}`,
+    }
     return JSON.stringify(out)
   }
 
@@ -401,15 +360,12 @@ function compactCodexRecord(rec: Record<string, unknown>): string {
   }
 
   const nextPayload = copySmallFields(payload, CODEX_PAYLOAD_SKIP)
-  if (typeof payload.message === 'string') {
-    nextPayload.message = compactTextValue(payload.message)
-  } else if (Array.isArray(payload.message)) {
-    nextPayload.message = compactContentArray(payload.message, 'codex')
-  }
-  if (typeof payload.content === 'string') {
-    nextPayload.content = compactTextValue(payload.content)
-  } else if (Array.isArray(payload.content)) {
-    nextPayload.content = compactContentArray(payload.content, 'codex')
+  for (const key of ['message', 'content'] as const) {
+    const val = payload[key]
+    if (typeof val === 'string') nextPayload[key] = compactTextValue(val)
+    else if (Array.isArray(val)) {
+      nextPayload[key] = compactContentArray(val, 'codex')
+    }
   }
   if (typeof payload.text === 'string') {
     nextPayload.text = compactTextValue(payload.text)
@@ -445,7 +401,6 @@ function salvageCodexHeadTail(head: string, tail: string): string {
       payload: { type: itemType, message: LARGE_OUTPUT_PLACEHOLDER },
     })
   }
-
   if (
     itemType === 'custom_tool_call_output' ||
     itemType === 'function_call_output'
@@ -455,34 +410,29 @@ function salvageCodexHeadTail(head: string, tail: string): string {
     const outputMatch =
       /"output"\s*:\s*"((?:[^"\\]|\\.){0,4000})/.exec(outputSlice) ??
       /"text"\s*:\s*"((?:[^"\\]|\\.){0,4000})/.exec(outputSlice)
-    const prefix = extractCodexFailurePrefix(outputMatch?.[1] ?? '', true)
     return JSON.stringify({
       type: 'response_item',
       ...(timestamp ? { timestamp } : {}),
       payload: {
         type: itemType,
         ...(callId ? { call_id: callId } : {}),
-        output: `${prefix}${LARGE_OUTPUT_PLACEHOLDER}`,
+        output: `${extractCodexFailurePrefix(outputMatch?.[1] ?? '', true)}${LARGE_OUTPUT_PLACEHOLDER}`,
       },
     })
   }
-
   if (itemType === 'custom_tool_call' || itemType === 'function_call') {
-    const name = payload?.strings.get('name') ?? 'tool'
     return JSON.stringify({
       type: 'response_item',
       ...(timestamp ? { timestamp } : {}),
       payload: {
         type: itemType,
-        name,
+        name: payload?.strings.get('name') ?? 'tool',
         ...(callId ? { call_id: callId } : {}),
-        ...(itemType === 'function_call'
-          ? { arguments: LARGE_OUTPUT_PLACEHOLDER }
-          : { input: LARGE_OUTPUT_PLACEHOLDER }),
+        [itemType === 'function_call' ? 'arguments' : 'input']:
+          LARGE_OUTPUT_PLACEHOLDER,
       },
     })
   }
-
   const role = payload?.strings.get('role')
   if (role === 'user' || role === 'assistant') {
     return JSON.stringify({
@@ -505,6 +455,34 @@ function salvageCodexHeadTail(head: string, tail: string): string {
 
 export const codexCapabilityDriver: EngineCapabilityDriver = {
   id: 'codex',
+  cli: {
+    supportsAddDir: true,
+    addDirFlag: '--add-dir',
+    modelFlag: '-m',
+    effortFlag: 'codex-config',
+    configEnvVar: 'CODEX_HOME',
+    addDirRequiresWorkspaceWriteSandbox: true,
+    passesMcpTokenInEnv: true,
+  },
+  permission: {
+    supported: true,
+    defaultTier: 'ask',
+    sourceOrder: ['argv', 'transcript', 'label'],
+    bareArgvImpliesAsk: true,
+    stopOnFirstArgvMatch: true,
+    bypassFlags: new Set([
+      '--dangerously-bypass-approvals-and-sandbox',
+      '--yolo',
+    ]),
+    valueFlags: [
+      { flags: ['-a', '--ask-for-approval'], bypassValues: new Set(['never']) },
+      {
+        flags: ['-c', '--config'],
+        configKey: 'approval_policy',
+        bypassValues: new Set(['never']),
+      },
+    ],
+  },
   transcript: {
     storageKind: 'file',
     rootRelative: '.codex/sessions',
@@ -512,28 +490,25 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
     supportsZstdFallback: true,
     hasSiblingFullTranscript: false,
     idFromPath: codexIdFromPath,
+    extractCwdFromRecord: (rec) =>
+      rec.type === 'session_meta' ? asRecord(rec.payload)?.cwd : undefined,
     buildSessionLabels: (sessionId) => ({
       'vela.session': `codex:id:${sessionId}`,
     }),
   },
   title: {
     cleanUserPrompt: cleanCodexUserPrompt,
-    extractFromHead: extractCodexTitleFromHead,
+    extractFromHead: (head) => scanCodexRolloutTitle(head, true),
     async resolveTitle({ binding, on, io }) {
       if (binding.kind !== 'file' || !isValidSessionId(binding.sessionId)) {
         return undefined
       }
-      if (io.isLocal(on)) {
-        const fromIndex = loadLocalCodexIndexTitles(io.homeDir)?.get(
-          binding.sessionId,
-        )
-        if (fromIndex) return fromIndex
-      } else if (on !== null) {
-        const fromIndex = (await loadRemoteCodexIndexTitles(on, io)).get(
-          binding.sessionId,
-        )
-        if (fromIndex) return fromIndex
-      }
+      const fromIndex = io.isLocal(on)
+        ? loadLocalCodexIndexTitles(io.homeDir)?.get(binding.sessionId)
+        : on !== null
+          ? (await loadRemoteCodexIndexTitles(on, io)).get(binding.sessionId)
+          : undefined
+      if (fromIndex) return fromIndex
       const { head } = await readTranscriptHeadAndTail({
         engine: 'codex',
         filePath: binding.path,
@@ -542,7 +517,7 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
         headBytes: TITLE_HEAD_BYTES,
         remoteHeadLines: REMOTE_CODEX_HEAD_LINES,
       })
-      return titleFromCodexRollout(head)
+      return scanCodexRolloutTitle(head, false)
     },
   },
   rewind: {
@@ -555,12 +530,7 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
     fileForkKind: 'byte-cut',
     listPointModes: listStandardRewindPointModes,
     buildResumeRef: ({ sessionId }) => ({ sessionId }),
-    extractRewindPoints(input) {
-      return buildRewindPointsFromMessages(input.messages, (msg) => {
-        const loc = input.resolveLocation(msg.id)
-        return { ...loc, textTruncated: input.isTruncatedLine(loc.lineNumber) }
-      })
-    },
+    extractRewindPoints: extractStandardRewindPoints,
     forkLocalFile(input) {
       const { safeSrc, newId, head, spans } = loadByteCutForkHead(
         'codex',
@@ -574,32 +544,32 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
       let cut = spans.length
       for (let i = spans.length - 1; i > 0; i--) {
         const line = head.subarray(spans[i]![0], spans[i]![1]).toString('utf8')
-        if (isCodexActiveLine(line)) break
+        if (
+          line.includes('"response_item"') &&
+          (CODEX_ACTIVE_TYPE_RE.test(line) || CODEX_ASSISTANT_RE.test(line))
+        ) {
+          break
+        }
         if (line.includes('"task_started"') && CODEX_EVENT_MSG_RE.test(line)) {
           cut = i
           break
         }
       }
 
-      const firstRaw = head
-        .subarray(spans[0]![0], spans[0]![1])
-        .toString('utf8')
-      const firstRec = asRecord(JSON.parse(firstRaw))
+      const firstRec = asRecord(
+        JSON.parse(head.subarray(spans[0]![0], spans[0]![1]).toString('utf8')),
+      )
       const payload = asRecord(firstRec?.payload)
       if (firstRec?.type !== 'session_meta' || !payload) {
         throw new Error('Codex session has no valid session_meta header')
       }
       payload.id = newId
-      if (Object.hasOwn(payload, 'session_id')) {
-        payload.session_id = newId
-      }
+      if (Object.hasOwn(payload, 'session_id')) payload.session_id = newId
 
       const rest =
         cut > 1
           ? `${head.subarray(spans[1]![0], spans[cut - 1]![1]).toString('utf8')}\n`
           : ''
-      const out = `${JSON.stringify(firstRec)}\n${rest}`
-
       const { yyyy, mm, dd, stamp } = formatLocalDateSegments(
         input.now ?? new Date(),
       )
@@ -609,15 +579,15 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
         idx >= 0
           ? safeSrc.slice(0, idx + sessionsToken.length - 1)
           : dirname(safeSrc)
-      const dest = join(
-        sessionsRoot,
-        yyyy,
-        mm,
-        dd,
-        `rollout-${stamp}-${newId}.jsonl`,
+      const safeDest = assertUnderAllowedRoot(
+        'codex',
+        join(sessionsRoot, yyyy, mm, dd, `rollout-${stamp}-${newId}.jsonl`),
+        input.homeDir,
       )
-      const safeDest = assertUnderAllowedRoot('codex', dest, input.homeDir)
-      writeFileAtomicNoFollow(safeDest, Buffer.from(out, 'utf8'))
+      writeFileAtomicNoFollow(
+        safeDest,
+        Buffer.from(`${JSON.stringify(firstRec)}\n${rest}`, 'utf8'),
+      )
       return { sessionId: newId, sessionArg: newId, file: safeDest }
     },
   },
@@ -630,8 +600,10 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
         const raw = readRegularUtf8(codexFile)
         if (raw === null) {
           if (!directManaged) return untrustedResult('config_missing')
-          const { next } = upsertCodexProjectTrustInToml('', canonicalTarget)
-          atomicWritePrivateUtf8(codexFile, next)
+          atomicWritePrivateUtf8(
+            codexFile,
+            upsertCodexProjectTrustInToml('', canonicalTarget).next,
+          )
           return { trusted: true, mode: 'config_write', extraArgv: [] }
         }
         const allowed =
@@ -653,9 +625,7 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
             `Unparseable [projects.*] header in ${codexFile}`,
           )
         }
-        if (changed) {
-          atomicWritePrivateUtf8(codexFile, next)
-        }
+        if (changed) atomicWritePrivateUtf8(codexFile, next)
         return { trusted: true, mode: 'config_write', extraArgv: [] }
       })
     },
@@ -669,9 +639,7 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
           candidates,
           resolveLocalPathStrict,
         )
-        if (changed) {
-          atomicWritePrivateUtf8(codexFile, next)
-        }
+        if (changed) atomicWritePrivateUtf8(codexFile, next)
       })
     },
   },
@@ -680,14 +648,17 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
     salvageHeadTail: salvageCodexHeadTail,
   },
   subagentActive: {
-    createFoldState(): EngineSubagentActiveFoldState {
-      return { kind: 'codex', data: createCodexPendingFoldState() }
-    },
-    foldLine(state, raw, fallbackMs) {
-      foldCodexPendingLine(state.data as CodexPendingFoldState, raw, fallbackMs)
-    },
-    snapshot(state) {
-      return snapshotCodexPending(state.data as CodexPendingFoldState)
-    },
+    createFoldState: (): EngineSubagentActiveFoldState => ({
+      kind: 'codex',
+      data: createCodexPendingFoldState(),
+    }),
+    foldLine: (state, raw, fallbackMs) =>
+      foldCodexPendingLine(
+        state.data as CodexPendingFoldState,
+        raw,
+        fallbackMs,
+      ),
+    snapshot: (state) =>
+      snapshotCodexPending(state.data as CodexPendingFoldState),
   },
 }

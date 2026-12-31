@@ -18,7 +18,10 @@ import {
 } from '../parsers/normalize.ts'
 import { isStrictlyInside } from '../safe-fs.ts'
 import { sliceBufferLineSpans } from '../transcript-store/addressing.ts'
-import { readLocalTranscriptFullBuffer } from '../transcript-store/io.ts'
+import {
+  readLocalTranscriptFullBuffer,
+  readTranscriptHeadAndTail,
+} from '../transcript-store/io.ts'
 import {
   type ManagedTrustPolicy,
   type PrepareManagedTrustResult,
@@ -26,8 +29,11 @@ import {
 } from '../worktree-trust-toml.ts'
 import type {
   EngineDiscoveredPoint,
+  EngineFileRewindExtractInput,
   EngineLocalFileForkInput,
   EngineLocalTrustContext,
+  EngineTitleDriver,
+  EngineTrustDriver,
 } from './engine-driver-types.ts'
 
 // ---------------------------------------------------------------------------
@@ -42,6 +48,18 @@ export const MAX_COMPACT_FIELD_CHARS = 64 * 1024
 const MAX_SMALL_STRING_CHARS = 8_192
 const MAX_SMALL_OBJECT_CHARS = 16_384
 const MAX_PASSTHROUGH_CHARS = 64_000
+const ATTACHMENT_TYPES = new Set([
+  'image',
+  'input_image',
+  'local_image',
+  'document',
+])
+const TEXT_BLOCK_TYPES = new Set([
+  'text',
+  'input_text',
+  'output_text',
+  'summary_text',
+])
 
 export function estimateJsonSize(value: unknown): number {
   if (typeof value === 'string') return value.length
@@ -54,83 +72,55 @@ export function estimateJsonSize(value: unknown): number {
 }
 
 export function compactTextValue(text: string): string {
-  if (text.length <= MAX_COMPACT_TEXT_CHARS) return text
-  return `${truncateUtf16(text, MAX_COMPACT_TEXT_CHARS)}\n${LARGE_OUTPUT_PLACEHOLDER}`
+  return text.length <= MAX_COMPACT_TEXT_CHARS
+    ? text
+    : `${truncateUtf16(text, MAX_COMPACT_TEXT_CHARS)}\n${LARGE_OUTPUT_PLACEHOLDER}`
 }
 
 export function compactContentArray(
   items: unknown[],
   engine: 'codex' | 'claude' | 'pi',
 ): unknown[] {
-  const out: unknown[] = []
-  for (const item of items) {
+  const textType = engine === 'codex' ? 'input_text' : 'text'
+  return items.map((item) => {
     const rec = asRecord(item)
-    if (!rec) {
-      out.push(item)
-      continue
-    }
+    if (!rec) return item
     const type = typeof rec.type === 'string' ? rec.type : ''
     if (
-      type === 'image' ||
-      type === 'input_image' ||
-      type === 'local_image' ||
-      type === 'document'
+      ATTACHMENT_TYPES.has(type) &&
+      estimateJsonSize(rec) > MAX_COMPACT_FIELD_CHARS
     ) {
-      if (estimateJsonSize(rec) > MAX_COMPACT_FIELD_CHARS) {
-        out.push({
-          type: engine === 'codex' ? 'input_text' : 'text',
-          text: LARGE_ATTACHMENT_PLACEHOLDER,
-        })
-        continue
-      }
+      return { type: textType, text: LARGE_ATTACHMENT_PLACEHOLDER }
     }
-    if (type === 'tool_result') {
-      if (estimateJsonSize(rec.content) > MAX_COMPACT_FIELD_CHARS) {
-        out.push({
-          type: 'tool_result',
-          ...(typeof rec.tool_use_id === 'string'
-            ? { tool_use_id: rec.tool_use_id }
-            : {}),
-          ...(rec.is_error === true ? { is_error: true } : {}),
-          content: LARGE_OUTPUT_PLACEHOLDER,
-        })
-        continue
+    if (
+      type === 'tool_result' &&
+      estimateJsonSize(rec.content) > MAX_COMPACT_FIELD_CHARS
+    ) {
+      return {
+        type: 'tool_result',
+        ...(typeof rec.tool_use_id === 'string'
+          ? { tool_use_id: rec.tool_use_id }
+          : {}),
+        ...(rec.is_error === true ? { is_error: true } : {}),
+        content: LARGE_OUTPUT_PLACEHOLDER,
       }
     }
     if (type === 'tool_use' || type === 'toolCall') {
       const argKey = type === 'tool_use' ? 'input' : 'arguments'
       if (estimateJsonSize(rec[argKey]) > MAX_COMPACT_FIELD_CHARS) {
-        out.push({
-          ...rec,
-          [argKey]: { summary: LARGE_OUTPUT_PLACEHOLDER },
-        })
-        continue
+        return { ...rec, [argKey]: { summary: LARGE_OUTPUT_PLACEHOLDER } }
       }
     }
     if (type === 'thinking' && typeof rec.thinking === 'string') {
-      out.push({ ...rec, thinking: compactTextValue(rec.thinking) })
-      continue
+      return { ...rec, thinking: compactTextValue(rec.thinking) }
     }
-    if (
-      (type === 'text' ||
-        type === 'input_text' ||
-        type === 'output_text' ||
-        type === 'summary_text') &&
-      typeof rec.text === 'string'
-    ) {
-      out.push({ ...rec, text: compactTextValue(rec.text) })
-      continue
+    if (TEXT_BLOCK_TYPES.has(type) && typeof rec.text === 'string') {
+      return { ...rec, text: compactTextValue(rec.text) }
     }
-    if (estimateJsonSize(rec) > MAX_COMPACT_FIELD_CHARS) {
-      out.push({
-        type: engine === 'codex' ? 'input_text' : 'text',
-        text: LARGE_OUTPUT_PLACEHOLDER,
-      })
-      continue
-    }
-    out.push(rec)
-  }
-  return out
+    return estimateJsonSize(rec) > MAX_COMPACT_FIELD_CHARS
+      ? { type: textType, text: LARGE_OUTPUT_PLACEHOLDER }
+      : rec
+  })
 }
 
 export function copySmallFields(
@@ -139,21 +129,16 @@ export function copySmallFields(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   let budget = MAX_PASSTHROUGH_CHARS
-  for (const key of Object.keys(src)) {
+  for (const [key, val] of Object.entries(src)) {
     if (skipKeys.has(key)) continue
-    const val = src[key]
     if (val === null || typeof val === 'number' || typeof val === 'boolean') {
       out[key] = val
-      continue
-    }
-    if (typeof val === 'string') {
+    } else if (typeof val === 'string') {
       if (val.length <= MAX_SMALL_STRING_CHARS && val.length <= budget) {
         out[key] = val
         budget -= val.length
       }
-      continue
-    }
-    if (typeof val === 'object') {
+    } else if (typeof val === 'object') {
       const size = estimateJsonSize(val)
       if (size <= MAX_SMALL_OBJECT_CHARS && size <= budget) {
         out[key] = val
@@ -164,14 +149,44 @@ export function copySmallFields(
   return out
 }
 
+/** Formats a salvaged tool-call summary list with engine-specific block shape. */
+export function formatSalvagedToolCalls(
+  calls: readonly { id?: string; name: string }[],
+  type: 'tool_use' | 'toolCall' | null,
+  argKey: 'input' | 'arguments' | 'args',
+): Record<string, unknown>[] {
+  return calls.map((call) => ({
+    ...(type ? { type } : {}),
+    ...(call.id ? { id: call.id } : {}),
+    name: call.name,
+    [argKey]: { summary: LARGE_OUTPUT_PLACEHOLDER },
+  }))
+}
+
+export function compactMessageRecord(
+  msg: Record<string, unknown>,
+  engine: 'claude' | 'pi',
+  skipKeys: ReadonlySet<string>,
+): Record<string, unknown> {
+  const next = copySmallFields(msg, skipKeys)
+  if (engine === 'pi' && msg.role === 'toolResult') {
+    next.content = [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }]
+  } else if (typeof msg.content === 'string') {
+    next.content = compactTextValue(msg.content)
+  } else if (Array.isArray(msg.content)) {
+    next.content = compactContentArray(msg.content, engine)
+  }
+  return next
+}
+
 // ---------------------------------------------------------------------------
 // Shared JSONL title & path primitives
 // ---------------------------------------------------------------------------
 
 export const TITLE_HEAD_BYTES = 16 * 1024
-export const TITLE_TAIL_BYTES = 32 * 1024
+const TITLE_TAIL_BYTES = 32 * 1024
 export const TITLE_REMOTE_HEAD_LINES = 12
-export const TITLE_REMOTE_TAIL_LINES = 40
+const TITLE_REMOTE_TAIL_LINES = 40
 const MAX_TITLE_CHARS = 120
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control chars from titles
@@ -185,8 +200,9 @@ export function oneLineTitle(raw: string, maxChars = MAX_TITLE_CHARS): string {
     .replace(TITLE_WS_RE, ' ')
     .trim()
   if (!single) return ''
-  if (single.length <= maxChars) return single
-  return `${truncateUtf16(single, maxChars - 1).trimEnd()}…`
+  return single.length <= maxChars
+    ? single
+    : `${truncateUtf16(single, maxChars - 1).trimEnd()}…`
 }
 
 export function summarizeHeadTitle(text: string): string | undefined {
@@ -215,6 +231,26 @@ export function parseJsonObjectLines(
   return records
 }
 
+export function resolveHeadTailTitle(
+  engine: 'claude' | 'pi',
+  extract: (head: string | null, tail: string | null) => string | undefined,
+): EngineTitleDriver['resolveTitle'] {
+  return async ({ binding, on, io }) => {
+    if (binding.kind !== 'file') return undefined
+    const { head, tail } = await readTranscriptHeadAndTail({
+      engine,
+      filePath: binding.path,
+      on,
+      io,
+      headBytes: TITLE_HEAD_BYTES,
+      tailBytes: TITLE_TAIL_BYTES,
+      remoteHeadLines: TITLE_REMOTE_HEAD_LINES,
+      remoteTailLines: TITLE_REMOTE_TAIL_LINES,
+    })
+    return extract(head, tail)
+  }
+}
+
 export function isSafeLocalRegularPath(
   root: string,
   candidate: string,
@@ -224,9 +260,8 @@ export function isSafeLocalRegularPath(
     const rootStat = lstatSync(root, { throwIfNoEntry: false })
     if (!rootStat || rootStat.isSymbolicLink()) return false
     const realRoot = realpathSync(root)
-    const segments = relative(root, candidate).split(sep).filter(Boolean)
     let cur = root
-    for (const seg of segments) {
+    for (const seg of relative(root, candidate).split(sep).filter(Boolean)) {
       cur = join(cur, seg)
       const st = lstatSync(cur, { throwIfNoEntry: false })
       if (!st || st.isSymbolicLink()) return false
@@ -242,12 +277,6 @@ export function isSafeLocalRegularPath(
 // ---------------------------------------------------------------------------
 // Shared rewind point projection & mode helpers
 // ---------------------------------------------------------------------------
-
-function parseIsoMs(iso?: string): number | null {
-  if (!iso) return null
-  const ms = Date.parse(iso)
-  return Number.isFinite(ms) ? ms : null
-}
 
 export function buildRewindPointsFromMessages(
   messages: readonly Message[],
@@ -277,9 +306,9 @@ export function buildRewindPointsFromMessages(
         messageIndex: i,
         ...(meta.textTruncated ? { textTruncated: true } : {}),
       })
-    } else if (msg.role === 'assistant') {
-      const ms = parseIsoMs(msg.createdAt)
-      if (ms !== null) {
+    } else if (msg.role === 'assistant' && msg.createdAt) {
+      const ms = Date.parse(msg.createdAt)
+      if (Number.isFinite(ms)) {
         lastActiveMs = ms
         for (
           let p = points.length - 1;
@@ -291,19 +320,27 @@ export function buildRewindPointsFromMessages(
       }
     }
   }
-
   return points
+}
+
+export function extractStandardRewindPoints(
+  input: EngineFileRewindExtractInput,
+): EngineDiscoveredPoint[] {
+  return buildRewindPointsFromMessages(input.messages, (msg) => {
+    const loc = input.resolveLocation(msg.id)
+    return { ...loc, textTruncated: input.isTruncatedLine(loc.lineNumber) }
+  })
 }
 
 export function listStandardRewindPointModes(ctx: {
   canConv: boolean
   canCode: boolean
 }): HerdrRewindMode[] {
-  const modes: HerdrRewindMode[] = []
-  if (ctx.canConv && ctx.canCode) modes.push('both')
-  if (ctx.canConv) modes.push('conversation')
-  if (ctx.canCode) modes.push('code')
-  return modes
+  return [
+    ...(ctx.canConv && ctx.canCode ? (['both'] as const) : []),
+    ...(ctx.canConv ? (['conversation'] as const) : []),
+    ...(ctx.canCode ? (['code'] as const) : []),
+  ]
 }
 
 export function formatLocalDateSegments(now: Date): {
@@ -316,10 +353,31 @@ export function formatLocalDateSegments(now: Date): {
   const yyyy = String(now.getFullYear())
   const mm = pad(now.getMonth() + 1)
   const dd = pad(now.getDate())
-  const hh = pad(now.getHours())
-  const mi = pad(now.getMinutes())
-  const ss = pad(now.getSeconds())
-  return { yyyy, mm, dd, stamp: `${yyyy}-${mm}-${dd}T${hh}-${mi}-${ss}` }
+  return {
+    yyyy,
+    mm,
+    dd,
+    stamp: `${yyyy}-${mm}-${dd}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`,
+  }
+}
+
+/** Validates source path, generates/checks `newId`, and reads the full local transcript buffer. */
+export function prepareLocalForkSource(
+  engine: 'claude' | 'codex' | 'pi',
+  engineLabel: string,
+  input: EngineLocalFileForkInput,
+): { safeSrc: string; newId: string; full: Buffer } {
+  const safeSrc = assertUnderAllowedRoot(
+    engine,
+    input.sourcePath,
+    input.homeDir,
+    { verifyLocal: true },
+  )
+  const newId = input.newSessionId ?? randomUUID()
+  if (!isValidSessionId(newId)) {
+    throw new Error(`Invalid new ${engineLabel} session ID: ${newId}`)
+  }
+  return { safeSrc, newId, full: readLocalTranscriptFullBuffer(safeSrc) }
 }
 
 /** Validates source path, generates/checks `newId`, reads `.jsonl`/`.jsonl.zst`, and slices head line spans. */
@@ -333,24 +391,24 @@ export function loadByteCutForkHead(
   head: Buffer
   spans: Array<[number, number]>
 } {
-  const safeSrc = assertUnderAllowedRoot(
+  const { safeSrc, newId, full } = prepareLocalForkSource(
     engine,
-    input.sourcePath,
-    input.homeDir,
-    { verifyLocal: true },
+    engineLabel,
+    input,
   )
-  const newId = input.newSessionId ?? randomUUID()
-  if (!isValidSessionId(newId)) {
-    throw new Error(`Invalid new ${engineLabel} session ID: ${newId}`)
-  }
-  const full = readLocalTranscriptFullBuffer(safeSrc)
-  const bounded = Math.max(
+  const head = full.subarray(
     0,
-    Math.min(full.byteLength, input.cutByteOffset ?? full.byteLength),
+    Math.max(
+      0,
+      Math.min(full.byteLength, input.cutByteOffset ?? full.byteLength),
+    ),
   )
-  const head = full.subarray(0, bounded)
   return { safeSrc, newId, head, spans: sliceBufferLineSpans(head) }
 }
+
+// ---------------------------------------------------------------------------
+// Shared local managed-trust helpers
+// ---------------------------------------------------------------------------
 
 export const CONFIG_WRITE_TRUST_BASE = {
   mode: 'config_write' as const,
@@ -372,9 +430,39 @@ export function resolveTrustPolicyAccess(policy: ManagedTrustPolicy): {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Shared local managed-trust helpers
-// ---------------------------------------------------------------------------
+export function makeCliFlagTrustDriver(spec: {
+  buildCliTrustFlags(canonicalTarget: string): string[]
+  applyTrustArgv(
+    argv: readonly string[],
+    extraArgv: readonly string[],
+  ): string[]
+  isParentTrusted(
+    ctx: EngineLocalTrustContext,
+    parentRepoPath: string,
+    home: string,
+  ): boolean
+}): EngineTrustDriver {
+  return {
+    mode: 'cli_flag',
+    needsRemoteWriteLock: false,
+    revokesOnWorktreeRemove: false,
+    buildCliTrustFlags: spec.buildCliTrustFlags,
+    applyTrustArgv: spec.applyTrustArgv,
+    async prepareLocal(ctx, { canonicalTarget, policy }) {
+      const home = resolveTrustHome(ctx)
+      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
+      const allowed =
+        directManaged ||
+        (parentRepo !== null && spec.isParentTrusted(ctx, parentRepo, home))
+      if (!allowed) return untrustedResult('parent_not_trusted')
+      return {
+        trusted: true,
+        mode: 'cli_flag',
+        extraArgv: spec.buildCliTrustFlags(canonicalTarget),
+      }
+    },
+  }
+}
 
 const configWriteQueues = new Map<string, Promise<void>>()
 
@@ -396,21 +484,20 @@ export function resolveTrustHome(ctx: EngineLocalTrustContext): string {
 }
 
 // Use OS `realpath(3)` (`realpathSync.native`) so macOS APFS canonicalizes
-// on-disk directory casing under Electron/Node.js (where JS `realpathSync`
-// preserves caller input casing).
+// on-disk directory casing under Electron/Node.js.
 const nativeRealpathSync = realpathSync.native ?? realpathSync
 
 export function resolveLocalPathStrict(rawPath: string): string | null {
-  const resolved = path.resolve(rawPath)
   const missing: string[] = []
-  let cur = resolved
+  let cur = path.resolve(rawPath)
   for (;;) {
     try {
       const real = nativeRealpathSync(cur)
       return missing.length > 0 ? path.join(real, ...missing.reverse()) : real
     } catch {
-      const st = lstatSync(cur, { throwIfNoEntry: false })
-      if (st?.isSymbolicLink()) return null
+      if (lstatSync(cur, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        return null
+      }
       const parent = path.dirname(cur)
       if (parent === cur) return null
       missing.push(cur.slice(parent.length).replace(/^[\\/]+/, ''))
@@ -423,12 +510,25 @@ export function canonicalLocalPath(rawPath: string): string {
   return resolveLocalPathStrict(rawPath) ?? path.resolve(rawPath)
 }
 
+export function isAncestorPathTrusted(
+  trustedMap: ReadonlyMap<string, boolean>,
+  parentRepoPath: string,
+): boolean {
+  let cur = canonicalLocalPath(parentRepoPath)
+  for (;;) {
+    const match = trustedMap.get(cur)
+    if (match !== undefined) return match
+    const parent = path.dirname(cur)
+    if (parent === cur) return false
+    cur = parent
+  }
+}
+
 export function expandLeadingTilde(rawPath: string, home: string): string {
   if (rawPath === '~') return home
-  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
-    return path.join(home, rawPath.slice(2))
-  }
-  return rawPath
+  return rawPath.startsWith('~/') || rawPath.startsWith('~\\')
+    ? path.join(home, rawPath.slice(2))
+    : rawPath
 }
 
 export function localPathCandidates(rawPath: string): Set<string> {
@@ -447,6 +547,18 @@ export function readRegularUtf8(filePath: string): string | null {
   if (!st || st.isSymbolicLink() || !st.isFile()) return null
   try {
     return readFileSync(filePath, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+export function readJsonObjectFile(
+  filePath: string,
+): Record<string, unknown> | null {
+  const raw = readRegularUtf8(filePath)
+  if (!raw) return null
+  try {
+    return asRecord(JSON.parse(raw))
   } catch {
     return null
   }

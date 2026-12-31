@@ -4,7 +4,6 @@
  * oversized-line salvage, and `pi-subagents` background fold scanning.
  */
 
-import { randomUUID } from 'node:crypto'
 import path, { dirname, join } from 'node:path'
 import {
   asRecord,
@@ -31,35 +30,28 @@ import {
   isTranscriptFilePath,
   transcriptFileStem,
 } from '../../transcript-store/addressing.ts'
-import {
-  readLocalTranscriptFullBuffer,
-  readTranscriptHeadAndTail,
-} from '../../transcript-store/io.ts'
-import { safeJsonParse } from '../../vela-direct-read.ts'
 import { writeFileAtomicNoFollow } from '../../workspace-path-guard.ts'
 import { applyApproveTrustArgv } from '../../worktree-trust-toml.ts'
 import {
   buildRewindPointsFromMessages,
-  canonicalLocalPath,
-  compactContentArray,
+  compactMessageRecord,
   compactTextValue,
   copySmallFields,
   expandLeadingTilde,
+  formatSalvagedToolCalls,
+  isAncestorPathTrusted,
   LARGE_OUTPUT_PLACEHOLDER,
   listStandardRewindPointModes,
+  makeCliFlagTrustDriver,
   oneLineTitle,
   parseJsonObjectLines,
-  readRegularUtf8,
+  prepareLocalForkSource,
+  readJsonObjectFile,
+  resolveHeadTailTitle,
   resolveLocalPathStrict,
   resolveTrustEnv,
   resolveTrustHome,
-  resolveTrustPolicyAccess,
   summarizeHeadTitle,
-  TITLE_HEAD_BYTES,
-  TITLE_REMOTE_HEAD_LINES,
-  TITLE_REMOTE_TAIL_LINES,
-  TITLE_TAIL_BYTES,
-  untrustedResult,
 } from '../engine-driver-helpers.ts'
 import type {
   EngineCapabilityDriver,
@@ -67,6 +59,7 @@ import type {
   EnginePastHeadResult,
   EngineSubagentActiveFoldState,
 } from '../engine-driver-types.ts'
+import { hasPiTelemetryExtensionArg } from './launch.ts'
 
 const PI_SKILL_OPEN = '<skill'
 const PI_SKILL_CLOSE = '</skill>'
@@ -89,14 +82,11 @@ function piIdFromPath(filePath: string): string | null {
 
 function extractPiSkillName(attrs: string): string | undefined {
   const match = PI_SKILL_NAME_ATTR_RE.exec(attrs)
-  const name = (match?.[1] ?? match?.[2] ?? '').trim()
-  return name || undefined
+  return (match?.[1] ?? match?.[2] ?? '').trim() || undefined
 }
 
 /**
- * Strips leading Pi `<skill ...>...</skill>` XML wrappers from a user prompt
- * in linear O(N) time. Returns trailing user text as `prompt`, or `/skill:<name>`
- * as `skillFallback` when a turn consists solely of a skill wrapper.
+ * Strips leading Pi `<skill ...>...</skill>` XML wrappers in linear O(N) time.
  */
 function cleanPiUserPromptTitle(text: string): {
   prompt?: string
@@ -104,7 +94,7 @@ function cleanPiUserPromptTitle(text: string): {
 } {
   let rest = text
   let firstSkillName: string | undefined
-  while (true) {
+  for (;;) {
     rest = rest.trimStart()
     if (
       !rest.startsWith(PI_SKILL_OPEN) ||
@@ -115,15 +105,11 @@ function cleanPiUserPromptTitle(text: string): {
     }
     const gt = rest.indexOf('>', PI_SKILL_OPEN.length)
     if (gt < 0) {
-      if (!firstSkillName) {
-        firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length))
-      }
+      firstSkillName ||= extractPiSkillName(rest.slice(PI_SKILL_OPEN.length))
       rest = ''
       break
     }
-    if (!firstSkillName) {
-      firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length, gt))
-    }
+    firstSkillName ||= extractPiSkillName(rest.slice(PI_SKILL_OPEN.length, gt))
     const closeIdx = rest.indexOf(PI_SKILL_CLOSE, gt + 1)
     if (closeIdx < 0) {
       rest = ''
@@ -133,177 +119,105 @@ function cleanPiUserPromptTitle(text: string): {
   }
   const prompt = rest.trim()
   if (prompt) return { prompt }
-  if (firstSkillName) return { skillFallback: `/skill:${firstSkillName}` }
-  return {}
+  return firstSkillName ? { skillFallback: `/skill:${firstSkillName}` } : {}
 }
 
-function extractPiTitleFromHead(headText: string): string | undefined {
-  let sessionName: string | undefined
-  let firstPrompt: string | undefined
-  let firstSkillFallback: string | undefined
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('{')) continue
-    const rec = asRecord(safeJsonParse(trimmed))
-    if (!rec) continue
-    if (rec.type === 'session_info' && typeof rec.name === 'string') {
-      const candidate = summarizeHeadTitle(rec.name)
-      if (candidate) sessionName = candidate
-      continue
+type PiTitleMeta = {
+  sessionName?: string
+  firstPrompt?: string
+  firstSkillFallback?: string
+  hasUserPrompt: boolean
+  cwd?: string
+}
+
+function scanPiTitleChunk(
+  text: string | null,
+  format: (raw: string) => string | undefined,
+  acc: PiTitleMeta,
+  allowFirstUser = true,
+): void {
+  for (const rec of parseJsonObjectLines(text)) {
+    if (
+      typeof rec.cwd === 'string' &&
+      rec.cwd.trim() &&
+      (rec.type === 'session' || !acc.cwd)
+    ) {
+      acc.cwd = rec.cwd.trim()
     }
-    if (rec.type === 'message' && !firstPrompt) {
+    if (rec.type === 'session_info' && typeof rec.name === 'string') {
+      const candidate = format(rec.name)
+      if (candidate) acc.sessionName = candidate
+    } else if (rec.type === 'message') {
       const msg = asRecord(rec.message)
-      if (msg?.role === 'user') {
-        const cleaned = cleanPiUserPromptTitle(extractTextContent(msg.content))
-        if (cleaned.prompt) {
-          const candidate = summarizeHeadTitle(cleaned.prompt)
-          if (candidate) firstPrompt = candidate
-        } else if (!firstSkillFallback && cleaned.skillFallback) {
-          firstSkillFallback = summarizeHeadTitle(cleaned.skillFallback)
-        }
+      if (msg?.role !== 'user') continue
+      const rawText = extractTextContent(msg.content)
+      if (rawText.trim()) acc.hasUserPrompt = true
+      if (!allowFirstUser || acc.firstPrompt) continue
+      const cleaned = cleanPiUserPromptTitle(rawText)
+      if (cleaned.prompt) {
+        const candidate = format(cleaned.prompt)
+        if (candidate) acc.firstPrompt = candidate
+      } else if (!acc.firstSkillFallback && cleaned.skillFallback) {
+        acc.firstSkillFallback = format(cleaned.skillFallback)
       }
     }
   }
-  return sessionName ?? firstPrompt ?? firstSkillFallback
+}
+
+function extractPiTitleFromHead(headText: string): string | undefined {
+  const acc: PiTitleMeta = { hasUserPrompt: false }
+  scanPiTitleChunk(headText, summarizeHeadTitle, acc)
+  return acc.sessionName ?? acc.firstPrompt ?? acc.firstSkillFallback
 }
 
 function titleFromPiChunks(
   headText: string | null,
   tailText: string | null,
 ): string | undefined {
-  let sessionName: string | undefined
-  let firstUser: string | undefined
-  let firstSkillFallback: string | undefined
-  const scan = (text: string | null, allowFirstUser: boolean) => {
-    for (const rec of parseJsonObjectLines(text)) {
-      if (rec.type === 'session_info' && typeof rec.name === 'string') {
-        const norm = normalizeSessionTitle(rec.name)
-        if (norm) sessionName = norm
-      } else if (allowFirstUser && !firstUser && rec.type === 'message') {
-        const msg = asRecord(rec.message)
-        if (msg?.role === 'user') {
-          const cleaned = cleanPiUserPromptTitle(
-            extractTextContent(msg.content),
-          )
-          if (cleaned.prompt) {
-            const norm = normalizeSessionTitle(cleaned.prompt)
-            if (norm) firstUser = norm
-          } else if (!firstSkillFallback && cleaned.skillFallback) {
-            const norm = normalizeSessionTitle(cleaned.skillFallback)
-            if (norm) firstSkillFallback = norm
-          }
-        }
-      }
-    }
+  const acc: PiTitleMeta = { hasUserPrompt: false }
+  scanPiTitleChunk(headText, normalizeSessionTitle, acc, true)
+  if (tailText) {
+    scanPiTitleChunk(tailText, normalizeSessionTitle, acc, !acc.firstPrompt)
   }
-  scan(headText, true)
-  if (tailText) scan(tailText, !firstUser)
-  return sessionName ?? firstUser ?? firstSkillFallback
+  return acc.sessionName ?? acc.firstPrompt ?? acc.firstSkillFallback
 }
 
 function parsePiPastHead(headText: string): EnginePastHeadResult | null {
-  let hasUserPrompt = false
-  let sessionName = ''
-  let firstUserPrompt = ''
-  let firstSkillFallback = ''
-  let cwd = ''
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('{')) continue
-    const rec = asRecord(safeJsonParse(trimmed))
-    if (!rec) continue
-    if (
-      rec.type === 'session' &&
-      typeof rec.cwd === 'string' &&
-      rec.cwd.trim()
-    ) {
-      cwd = rec.cwd.trim()
-    } else if (!cwd && typeof rec.cwd === 'string' && rec.cwd.trim()) {
-      cwd = rec.cwd.trim()
-    }
-    if (rec.type === 'session_info' && typeof rec.name === 'string') {
-      const name = rec.name.trim()
-      if (name) sessionName = name
-    } else if (rec.type === 'message') {
-      const msg = asRecord(rec.message)
-      if (msg?.role === 'user') {
-        const rawText = extractTextContent(msg.content)
-        if (rawText.trim()) {
-          hasUserPrompt = true
-          if (!firstUserPrompt) {
-            const cleaned = cleanPiUserPromptTitle(rawText)
-            if (cleaned.prompt) {
-              firstUserPrompt = cleaned.prompt
-            } else if (!firstSkillFallback && cleaned.skillFallback) {
-              firstSkillFallback = cleaned.skillFallback
-            }
-          }
-        }
-      }
-    }
-  }
-  if (!hasUserPrompt) return null
-  const rawTitle = sessionName || firstUserPrompt || firstSkillFallback
-  const title = oneLineTitle(rawTitle)
-  return title ? { title, ...(cwd ? { cwd } : {}) } : null
-}
-
-function resolvePiTrustPath(ctx: EngineLocalTrustContext): string {
-  const env = resolveTrustEnv(ctx)
-  const piDir = env.PI_CODING_AGENT_DIR?.trim()
-  return piDir
-    ? path.join(path.resolve(piDir), 'trust.json')
-    : path.join(resolveTrustHome(ctx), '.pi', 'agent', 'trust.json')
+  const acc: PiTitleMeta = { hasUserPrompt: false }
+  scanPiTitleChunk(headText, (s) => s.trim() || undefined, acc)
+  if (!acc.hasUserPrompt) return null
+  const title = oneLineTitle(
+    acc.sessionName || acc.firstPrompt || acc.firstSkillFallback || '',
+  )
+  return title ? { title, ...(acc.cwd ? { cwd: acc.cwd } : {}) } : null
 }
 
 function isLocalPiTrusted(
-  trustPath: string,
+  ctx: EngineLocalTrustContext,
   parentRepoPath: string,
   home: string,
 ): boolean {
-  const raw = readRegularUtf8(trustPath)
-  if (!raw) return false
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return false
-  }
-  const parsedObj = asRecord(parsed)
+  const piDir = resolveTrustEnv(ctx).PI_CODING_AGENT_DIR?.trim()
+  const trustPath = piDir
+    ? path.join(path.resolve(piDir), 'trust.json')
+    : path.join(resolveTrustHome(ctx), '.pi', 'agent', 'trust.json')
+  const parsedObj = readJsonObjectFile(trustPath)
   if (!parsedObj) return false
   const normalizedMap = new Map<string, boolean>()
   for (const [k, v] of Object.entries(parsedObj)) {
-    const trimmed = k.trim()
-    if (!trimmed || typeof v !== 'boolean') continue
-    const canonical = resolveLocalPathStrict(expandLeadingTilde(trimmed, home))
+    if (!k.trim() || typeof v !== 'boolean') continue
+    const canonical = resolveLocalPathStrict(expandLeadingTilde(k.trim(), home))
     if (canonical) normalizedMap.set(canonical, v)
   }
-  let cur = canonicalLocalPath(parentRepoPath)
-  for (;;) {
-    const match = normalizedMap.get(cur)
-    if (match !== undefined) return match
-    const parent = path.dirname(cur)
-    if (parent === cur) return false
-    cur = parent
-  }
+  return isAncestorPathTrusted(normalizedMap, parentRepoPath)
 }
 
 function compactPiRecord(rec: Record<string, unknown>): string {
   const out = copySmallFields(rec, PI_TOP_SKIP)
-  if (typeof rec.summary === 'string') {
+  if (typeof rec.summary === 'string')
     out.summary = compactTextValue(rec.summary)
-  }
   const msg = asRecord(rec.message)
-  if (!msg) return JSON.stringify(out)
-  const nextMsg = copySmallFields(msg, PI_MSG_SKIP)
-  if (msg.role === 'toolResult') {
-    nextMsg.content = [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }]
-  } else if (typeof msg.content === 'string') {
-    nextMsg.content = compactTextValue(msg.content)
-  } else if (Array.isArray(msg.content)) {
-    nextMsg.content = compactContentArray(msg.content, 'pi')
-  }
-  out.message = nextMsg
+  if (msg) out.message = compactMessageRecord(msg, 'pi', PI_MSG_SKIP)
   return JSON.stringify(out)
 }
 
@@ -315,38 +229,33 @@ function salvagePiHeadTail(head: string, tail: string): string {
     tail,
     new Set(['type', 'id', 'parentId', 'firstKeptEntryId', 'timestamp']),
   )
-  const type = top.strings.get('type') ?? tailStrings.get('type') ?? 'message'
-  const id = top.strings.get('id') ?? tailStrings.get('id')
-  const parentId = top.strings.get('parentId') ?? tailStrings.get('parentId')
-  const firstKeptEntryId =
-    top.strings.get('firstKeptEntryId') ?? tailStrings.get('firstKeptEntryId')
-  const timestamp = top.strings.get('timestamp') ?? tailStrings.get('timestamp')
+  const pick = (key: string) => top.strings.get(key) ?? tailStrings.get(key)
+  const type = pick('type') ?? 'message'
+  const id = pick('id')
+  const parentId = pick('parentId')
+  const firstKeptEntryId = pick('firstKeptEntryId')
+  const timestamp = pick('timestamp')
   const chainFields = {
     ...(id ? { id } : {}),
     ...(parentId ? { parentId } : {}),
     ...(timestamp ? { timestamp } : {}),
   }
-  if (type === 'compaction') {
+  if (type === 'compaction' || type === 'branch_summary') {
     return JSON.stringify({
-      type: 'compaction',
+      type,
       ...chainFields,
-      ...(firstKeptEntryId ? { firstKeptEntryId } : {}),
-      summary: LARGE_OUTPUT_PLACEHOLDER,
-    })
-  }
-  if (type === 'branch_summary') {
-    return JSON.stringify({
-      type: 'branch_summary',
-      ...chainFields,
+      ...(type === 'compaction' && firstKeptEntryId
+        ? { firstKeptEntryId }
+        : {}),
       summary: LARGE_OUTPUT_PLACEHOLDER,
     })
   }
   const role = msg?.strings.get('role')
   const toolCallId =
     msg?.strings.get('toolCallId') ?? msg?.strings.get('tool_use_id')
-  const isError = msg?.bools.get('isError') ?? matchTailBool(tail, 'isError')
   if (role === 'toolResult' || toolCallId) {
     const toolName = msg?.strings.get('toolName')
+    const isError = msg?.bools.get('isError') ?? matchTailBool(tail, 'isError')
     return JSON.stringify({
       type: 'message',
       ...chainFields,
@@ -370,30 +279,22 @@ function salvagePiHeadTail(head: string, tail: string): string {
     toolCalls.length > 0
   ) {
     const outRole = role === 'user' ? 'user' : 'assistant'
-    const msgMeta =
-      outRole === 'assistant' ? extractAssistantUsageMeta(msg, tail, true) : {}
     return JSON.stringify({
       type: 'message',
       ...chainFields,
       message: {
         role: outRole,
-        ...msgMeta,
+        ...(outRole === 'assistant'
+          ? extractAssistantUsageMeta(msg, tail, true)
+          : {}),
         content: [
           { type: 'text', text: LARGE_OUTPUT_PLACEHOLDER },
-          ...toolCalls.map((call) => ({
-            type: 'toolCall',
-            ...(call.id ? { id: call.id } : {}),
-            name: call.name,
-            arguments: { summary: LARGE_OUTPUT_PLACEHOLDER },
-          })),
+          ...formatSalvagedToolCalls(toolCalls, 'toolCall', 'arguments'),
         ],
       },
     })
   }
-  if (id) {
-    return JSON.stringify({ type, ...chainFields })
-  }
-  return ''
+  return id ? JSON.stringify({ type, ...chainFields }) : ''
 }
 
 type PiFoldData = {
@@ -417,9 +318,9 @@ function foldPiPendingLine(
     if (!id) return
     const status = readStr(data?.status).toLowerCase()
     if (status === 'queued' || status === 'running') {
+      const existing = state.active.get(id)
       const sf = readStr(data?.sessionFile)
       const desc = readStr(data?.description)
-      const existing = state.active.get(id)
       state.active.set(id, {
         kind: 'pi',
         ...(existing?.callId ? { callId: existing.callId } : {}),
@@ -435,9 +336,14 @@ function foldPiPendingLine(
   }
   if (e.type === 'message') {
     const m = asRecord(e.message)
-    if (m?.role !== 'toolResult' || m.isError === true) return
-    const details = asRecord(m.details)
-    if (details?.status !== 'background') return
+    const details = asRecord(m?.details)
+    if (
+      m?.role !== 'toolResult' ||
+      m.isError === true ||
+      details?.status !== 'background'
+    ) {
+      return
+    }
     const callId = readStr(m.toolCallId) || readStr(m.tool_use_id)
     const id = readStr(details.agentId) || callId
     if (!id) return
@@ -455,6 +361,25 @@ function foldPiPendingLine(
 
 export const piCapabilityDriver: EngineCapabilityDriver = {
   id: 'pi',
+  cli: {
+    supportsAddDir: false,
+    addDirFlag: null,
+    modelFlag: '--model',
+    effortFlag: '--thinking',
+    configEnvVar: 'PI_CODING_AGENT_DIR',
+  },
+  permission: {
+    supported: true,
+    defaultTier: 'bypass',
+    sourceOrder: ['label', 'argv'],
+    bareArgvImpliesAsk: false,
+    stopOnFirstArgvMatch: true,
+    bypassFlags: new Set(['--approve', '-a']),
+    askFlags: new Set(['--no-approve', '-na']),
+    supportsLiveLabel: (unwrappedArgv, fgArgv) =>
+      hasPiTelemetryExtensionArg(unwrappedArgv) ||
+      hasPiTelemetryExtensionArg(fgArgv),
+  },
   transcript: {
     storageKind: 'file',
     rootRelative: '.pi/agent/sessions',
@@ -462,6 +387,8 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
     supportsZstdFallback: false,
     hasSiblingFullTranscript: false,
     idFromPath: piIdFromPath,
+    extractCwdFromRecord: (rec) =>
+      rec.type === 'session' ? rec.cwd : undefined,
     buildSessionLabels: (sessionId, filePath) => ({
       'vela.session': `pi:id:${sessionId}`,
       ...(filePath ? { 'pi.session_file': filePath } : {}),
@@ -471,20 +398,7 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
     cleanUserPrompt: cleanPiUserPromptTitle,
     extractFromHead: extractPiTitleFromHead,
     parsePastHead: parsePiPastHead,
-    async resolveTitle({ binding, on, io }) {
-      if (binding.kind !== 'file') return undefined
-      const { head, tail } = await readTranscriptHeadAndTail({
-        engine: 'pi',
-        filePath: binding.path,
-        on,
-        io,
-        headBytes: TITLE_HEAD_BYTES,
-        tailBytes: TITLE_TAIL_BYTES,
-        remoteHeadLines: TITLE_REMOTE_HEAD_LINES,
-        remoteTailLines: TITLE_REMOTE_TAIL_LINES,
-      })
-      return titleFromPiChunks(head, tail)
-    },
+    resolveTitle: resolveHeadTailTitle('pi', titleFromPiChunks),
   },
   rewind: {
     conversationStrategy: 'file-fork',
@@ -499,15 +413,9 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
     extractRewindPoints(input) {
       const lineByEntryId = new Map<string, number>()
       for (const line of input.indexedLines) {
-        const trimmed = line.text.trim()
-        if (!trimmed) continue
-        try {
-          const rec = asRecord(JSON.parse(trimmed))
-          if (typeof rec?.id === 'string' && rec.id) {
-            lineByEntryId.set(rec.id, line.lineNumber)
-          }
-        } catch {
-          // Skip invalid JSON line.
+        const rec = parseJsonObj(line.text)
+        if (typeof rec?.id === 'string' && rec.id) {
+          lineByEntryId.set(rec.id, line.lineNumber)
         }
       }
       const prefix = `pi:${input.sessionId}:`
@@ -529,18 +437,8 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
       })
     },
     forkLocalFile(input) {
-      const safeSrc = assertUnderAllowedRoot(
-        'pi',
-        input.sourcePath,
-        input.homeDir,
-        { verifyLocal: true },
-      )
-      const newId = input.newSessionId ?? randomUUID()
-      if (!isValidSessionId(newId)) {
-        throw new Error(`Invalid new pi session ID: ${newId}`)
-      }
-      const raw = readLocalTranscriptFullBuffer(safeSrc).toString('utf8')
-      const lines = raw.split(/\r?\n/)
+      const { safeSrc, newId, full } = prepareLocalForkSource('pi', 'pi', input)
+      const lines = full.toString('utf8').split(/\r?\n/)
       let headerIdx = -1
       let lastId = ''
       const parsedLines: Array<Record<string, unknown> | null> = new Array(
@@ -552,15 +450,7 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
       >()
 
       for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i]!.trim()
-        if (!trimmed) continue
-        let val: unknown
-        try {
-          val = JSON.parse(trimmed)
-        } catch {
-          continue
-        }
-        const rec = asRecord(val)
+        const rec = parseJsonObj(lines[i]!)
         if (!rec) continue
         parsedLines[i] = rec
         if (rec.type === 'session' && headerIdx < 0) {
@@ -570,34 +460,27 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
           lastId = rec.id
         }
       }
-
       if (headerIdx < 0) {
         throw new Error('pi session file has no session header')
       }
 
       const targetId = input.targetEntryId || lastId
-      const includeTarget = input.targetEntryId
-        ? Boolean(input.includeTarget)
-        : true
-      if (!targetId) {
-        throw new Error('pi session has no entries to branch from')
-      }
+      if (!targetId) throw new Error('pi session has no entries to branch from')
       const target = entries.get(targetId)
       if (!target) {
         throw new Error(`Entry ${targetId} was not found in pi session`)
       }
 
-      const chain: number[] = []
-      if (includeTarget) chain.push(target.lineIndex)
+      const chain: number[] =
+        !input.targetEntryId || input.includeTarget ? [target.lineIndex] : []
       const seen = new Set<string>([targetId])
-      let parentId =
-        typeof target.rec.parentId === 'string' ? target.rec.parentId : ''
+      let parentId = readStr(target.rec.parentId)
       while (parentId && !seen.has(parentId)) {
         seen.add(parentId)
         const hit = entries.get(parentId)
         if (!hit) break
         chain.push(hit.lineIndex)
-        parentId = typeof hit.rec.parentId === 'string' ? hit.rec.parentId : ''
+        parentId = readStr(hit.rec.parentId)
       }
       chain.sort((a, b) => a - b)
 
@@ -605,25 +488,26 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
       const outLines: string[] = []
       for (let i = 0; i < headerIdx; i++) {
         const rec = parsedLines[i]
-        if (!rec) continue
-        if (!Object.hasOwn(rec, 'parentId') && rec.type !== 'session') {
+        if (rec && !Object.hasOwn(rec, 'parentId') && rec.type !== 'session') {
           outLines.push(lines[i]!)
         }
       }
-      const clonedHeader = {
-        ...parsedLines[headerIdx]!,
-        id: newId,
-        timestamp: iso,
-        parentSession: safeSrc,
-      }
-      outLines.push(JSON.stringify(clonedHeader))
-      for (const idx of chain) {
-        outLines.push(lines[idx]!)
-      }
+      outLines.push(
+        JSON.stringify({
+          ...parsedLines[headerIdx]!,
+          id: newId,
+          timestamp: iso,
+          parentSession: safeSrc,
+        }),
+        ...chain.map((idx) => lines[idx]!),
+      )
 
       const stamp = iso.replaceAll(':', '-').replaceAll('.', '-')
-      const dest = join(dirname(safeSrc), `${stamp}_${newId}.jsonl`)
-      const safeDest = assertUnderAllowedRoot('pi', dest, input.homeDir)
+      const safeDest = assertUnderAllowedRoot(
+        'pi',
+        join(dirname(safeSrc), `${stamp}_${newId}.jsonl`),
+        input.homeDir,
+      )
       writeFileAtomicNoFollow(
         safeDest,
         Buffer.from(`${outLines.join('\n')}\n`, 'utf8'),
@@ -631,40 +515,25 @@ export const piCapabilityDriver: EngineCapabilityDriver = {
       return { sessionId: newId, sessionArg: safeDest, file: safeDest }
     },
   },
-  trust: {
-    mode: 'cli_flag',
-    needsRemoteWriteLock: false,
-    revokesOnWorktreeRemove: false,
+  trust: makeCliFlagTrustDriver({
     buildCliTrustFlags: () => ['--approve'],
     applyTrustArgv: (argv, extra) =>
       applyApproveTrustArgv(argv, extra, PI_APPROVE_FLAGS),
-    async prepareLocal(ctx, { policy }) {
-      const home = resolveTrustHome(ctx)
-      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
-      const allowed =
-        directManaged ||
-        (parentRepo !== null &&
-          isLocalPiTrusted(resolvePiTrustPath(ctx), parentRepo, home))
-      if (!allowed) return untrustedResult('parent_not_trusted')
-      return { trusted: true, mode: 'cli_flag', extraArgv: ['--approve'] }
-    },
-  },
+    isParentTrusted: isLocalPiTrusted,
+  }),
   salvage: {
     compactRecord: compactPiRecord,
     salvageHeadTail: salvagePiHeadTail,
   },
   subagentActive: {
-    createFoldState(): EngineSubagentActiveFoldState {
-      const data: PiFoldData = {
+    createFoldState: (): EngineSubagentActiveFoldState => ({
+      kind: 'pi',
+      data: {
         active: createOrderedRecordMap<PendingSubagentRecord>(),
-      }
-      return { kind: 'pi', data }
-    },
-    foldLine(state, raw, fallbackMs) {
-      foldPiPendingLine(state.data as PiFoldData, raw, fallbackMs)
-    },
-    snapshot(state) {
-      return (state.data as PiFoldData).active.values()
-    },
+      } satisfies PiFoldData,
+    }),
+    foldLine: (state, raw, fallbackMs) =>
+      foldPiPendingLine(state.data as PiFoldData, raw, fallbackMs),
+    snapshot: (state) => (state.data as PiFoldData).active.values(),
   },
 }

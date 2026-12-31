@@ -1,20 +1,25 @@
 /**
- * Quarantined Tier 2 TUI screen parser and slash-confirmation fallback for `vela`.
+ * Quarantined Tier 2 TUI screen parser and slash-confirmation model-control
+ * descriptor for `vela`.
  */
 
 import { stripAnsi } from '../../ansi.ts'
 import {
-  type ComposerBounds,
-  checkBoxedEditorDraft,
+  countRegexMatches,
   DIVIDER_RE,
-  detectGenericOpenModal,
+  detectBoxedModelSelector,
+  type EngineModelDescriptor,
   findBoxedEditorComposer,
+  findLastRegexMatch,
   MODAL_OVERLAY_HINT_RE,
+  makeBoxedEditorScreen,
   type ParsedScreenModelState,
-  PI_SELECTOR_HINT_RE,
-  PI_SELECTOR_NAV_RE,
-  splitCleanLines,
 } from '../fallback-screen-shared.ts'
+import {
+  parsePiModels,
+  resolvePiLikeCurrentState,
+  resolvePiModelId,
+} from '../pi/fallback-screen.ts'
 
 const VELA_FOOTER_MODEL_RE =
   /(?:^|\s)(\(no model\)|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._:@-]+)+)\s*·\s*(off|minimal|low|medium|high|xhigh|max)(?:\s*·\s*[^·\r\n]+)?\s*$/i
@@ -38,20 +43,14 @@ function isVelaFooterLine(trimmed: string): boolean {
   )
 }
 
-export function findVelaComposerBounds(
-  cleanLines: readonly string[],
-): ComposerBounds | null {
-  return findBoxedEditorComposer(cleanLines, isVelaFooterLine)
-}
+const findVelaComposerBounds = (cleanLines: readonly string[]) =>
+  findBoxedEditorComposer(cleanLines, isVelaFooterLine)
 
-export function parseVelaScreen(
-  lines: readonly string[],
-): ParsedScreenModelState {
+function parseVelaScreen(lines: readonly string[]): ParsedScreenModelState {
   const bounds = findVelaComposerBounds(lines)
   const footer = bounds ? lines.slice(bounds.footerStart) : lines.slice(-6)
   let model: string | null = null
   let effort: string | null = null
-
   for (let i = footer.length - 1; i >= 0; i--) {
     const line = footer[i]!.trim()
     if (!line || DIVIDER_RE.test(line)) continue
@@ -62,108 +61,92 @@ export function parseVelaScreen(
     effort = match[2]!.trim().toLowerCase()
     break
   }
-
   const fullText = lines.join('\n')
-  let setModelText: string | null = null
-  VELA_SET_MODEL_LINE_RE.lastIndex = 0
-  for (
-    let m = VELA_SET_MODEL_LINE_RE.exec(fullText);
-    m;
-    m = VELA_SET_MODEL_LINE_RE.exec(fullText)
-  ) {
-    const target = m[1]?.trim()
-    if (target) setModelText = target
-  }
-
-  let setEffortText: string | null = null
-  VELA_SET_EFFORT_LINE_RE.lastIndex = 0
-  for (
-    let m = VELA_SET_EFFORT_LINE_RE.exec(fullText);
-    m;
-    m = VELA_SET_EFFORT_LINE_RE.exec(fullText)
-  ) {
-    if (m[1]) setEffortText = m[1].toLowerCase()
-  }
-
   return {
     model,
     modelLabel: model,
     effort,
     mode: null,
-    setModelText,
-    setEffortText,
+    setModelText: findLastRegexMatch(
+      fullText,
+      VELA_SET_MODEL_LINE_RE,
+      (m) => m[1]?.trim() || null,
+    ),
+    setEffortText: findLastRegexMatch(fullText, VELA_SET_EFFORT_LINE_RE, (m) =>
+      m[1] ? m[1].toLowerCase() : null,
+    ),
   }
 }
 
-export function detectVelaModelSelector(rawScreen: string): boolean {
-  const lines = splitCleanLines(rawScreen)
-  if (lines.length === 0) return false
-  const bounds = findVelaComposerBounds(lines)
-  const region = bounds ? lines.slice(bounds.footerStart) : lines.slice(-20)
-  const text = region.join('\n')
-  if (VELA_SEARCH_SELECT_RE.test(text)) return true
-  if (PI_SELECTOR_NAV_RE.test(text)) return true
-  if (PI_SELECTOR_HINT_RE.test(text) && /\(active\)|provider|✓/i.test(text)) {
-    return true
-  }
-  return false
-}
-
-export function detectVelaOpenModal(
-  cleanLines: readonly string[],
-  rawScreen: string,
-): boolean {
-  if (detectVelaModelSelector(rawScreen)) return true
-  return detectGenericOpenModal(cleanLines, findVelaComposerBounds(cleanLines))
-}
-
-export function hasVelaComposerDraft(
-  cleanLines: readonly string[],
-  rawLines: readonly string[],
-  bounds: ComposerBounds,
-): boolean {
-  return checkBoxedEditorDraft(
-    cleanLines,
-    rawLines,
-    bounds,
-    VELA_PLACEHOLDER_RE,
+export const detectVelaModelSelector = (rawScreen: string): boolean =>
+  detectBoxedModelSelector(
+    rawScreen,
+    findVelaComposerBounds,
+    VELA_SEARCH_SELECT_RE,
+    /\(active\)|provider|✓/i,
   )
-}
 
-export function countVelaSetModelLines(rawScreen: string): number {
-  const plain = stripAnsi(rawScreen)
-  let count = 0
-  VELA_SET_MODEL_LINE_RE.lastIndex = 0
-  while (VELA_SET_MODEL_LINE_RE.exec(plain)) count++
-  return count
-}
+export const countVelaSetModelLines = (rawScreen: string): number =>
+  countRegexMatches(rawScreen, VELA_SET_MODEL_LINE_RE)
 
-export function countVelaSetEffortLines(rawScreen: string): number {
-  const plain = stripAnsi(rawScreen)
-  let count = 0
-  VELA_SET_EFFORT_LINE_RE.lastIndex = 0
-  while (VELA_SET_EFFORT_LINE_RE.exec(plain)) count++
-  return count
-}
+export const countVelaSetEffortLines = (rawScreen: string): number =>
+  countRegexMatches(rawScreen, VELA_SET_EFFORT_LINE_RE)
 
 export function readVelaUnsupportedEffortLines(rawScreen: string): {
   count: number
   lastMessage: string | null
   lastTarget: string | null
 } {
-  const plain = stripAnsi(rawScreen)
   let count = 0
   let lastMessage: string | null = null
   let lastTarget: string | null = null
-  VELA_UNSUPPORTED_EFFORT_RE.lastIndex = 0
-  for (
-    let m = VELA_UNSUPPORTED_EFFORT_RE.exec(plain);
-    m;
-    m = VELA_UNSUPPORTED_EFFORT_RE.exec(plain)
-  ) {
+  for (const m of stripAnsi(rawScreen).matchAll(VELA_UNSUPPORTED_EFFORT_RE)) {
     count++
     lastMessage = m[1]?.replace(/\s+/g, ' ').trim() ?? null
     lastTarget = m[2]?.toLowerCase() ?? null
   }
   return { count, lastMessage, lastTarget }
+}
+
+export const velaScreenDescriptor = makeBoxedEditorScreen({
+  findComposerBounds: findVelaComposerBounds,
+  parseScreen: parseVelaScreen,
+  detectSelector: detectVelaModelSelector,
+  placeholderRe: VELA_PLACEHOLDER_RE,
+})
+
+export const velaModelDescriptor: EngineModelDescriptor = {
+  catalog: {
+    kind: 'cli',
+    argv: ['vela', '--list-models'],
+    parseModels: parsePiModels,
+    preferLocalCallback: true,
+  },
+  persistsDefault: false,
+  minEffortsForLive: 2,
+  fallbackToFirstModelEfforts: true,
+  modes: [],
+  usesTranscriptMetaForApply: true,
+  effortCommandPrefix: '/thinking',
+  resolveModelId: resolvePiModelId,
+  resolveCurrentState: ({ parsed, meta, models }) =>
+    resolvePiLikeCurrentState(parsed, meta, models, true),
+  countSetModelLines: countVelaSetModelLines,
+  countSetEffortLines: countVelaSetEffortLines,
+  detectSelectorOnModel: detectVelaModelSelector,
+  detectSelectorOnEffort: detectVelaModelSelector,
+  checkSwitchBlocker({ kind, screen, baselineScreen, target }) {
+    if (kind !== 'effort') return null
+    const unsupported = readVelaUnsupportedEffortLines(screen)
+    const base = readVelaUnsupportedEffortLines(baselineScreen)
+    return unsupported.count > base.count && unsupported.lastTarget === target
+      ? {
+          code: 'unsupported',
+          message:
+            unsupported.lastMessage ??
+            `Effort "${target}" is not supported by the current vela model.`,
+          freshTranscript: true,
+        }
+      : null
+  },
 }

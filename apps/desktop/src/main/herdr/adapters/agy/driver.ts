@@ -28,25 +28,25 @@ import {
 import { readTranscriptHeadAndTail } from '../../transcript-store/io.ts'
 import { applyAgySettingsTrustArgv } from '../../worktree-trust-toml.ts'
 import {
-  buildRewindPointsFromMessages,
   compactTextValue,
   copySmallFields,
   estimateJsonSize,
   expandLeadingTilde,
+  extractStandardRewindPoints,
+  formatSalvagedToolCalls,
   isSafeLocalRegularPath,
   LARGE_OUTPUT_PLACEHOLDER,
   localPathCandidates,
   MAX_COMPACT_FIELD_CHARS,
   MAX_COMPACT_TEXT_CHARS,
+  makeCliFlagTrustDriver,
   parseJsonObjectLines,
-  readRegularUtf8,
+  readJsonObjectFile,
   resolveLocalPathStrict,
   resolveTrustHome,
-  resolveTrustPolicyAccess,
   summarizeHeadTitle,
   TITLE_HEAD_BYTES,
   TITLE_REMOTE_HEAD_LINES,
-  untrustedResult,
 } from '../engine-driver-helpers.ts'
 import type {
   EngineCapabilityDriver,
@@ -58,6 +58,19 @@ const AGY_PATH_RE =
   /\/brain\/([^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/
 const PBTXT_TITLE_RE = /(?:^|\r?\n)\s*title\s*:\s*"((?:[^"\\]|\\.)*)"/
 const AGY_TOP_SKIP = new Set(['content', 'thinking', 'tool_calls'])
+const PBTXT_SINGLE_ESCAPES: Readonly<Record<string, number>> = {
+  n: 0x0a,
+  r: 0x0d,
+  t: 0x09,
+  a: 0x07,
+  b: 0x08,
+  f: 0x0c,
+  v: 0x0b,
+  '"': 0x22,
+  "'": 0x27,
+  '\\': 0x5c,
+  '?': 0x3f,
+}
 
 function agyIdFromPath(filePath: string): string | null {
   const id = AGY_PATH_RE.exec(filePath.replaceAll('\\', '/'))?.[1]
@@ -65,9 +78,8 @@ function agyIdFromPath(filePath: string): string | null {
 }
 
 /**
- * Unescapes a protobuf text-format string literal, properly decoding multi-byte
- * UTF-8 octal sequences (e.g. `\344\270\255` -> `中`), hex escapes, unicode
- * escapes, and standard C escapes (`\n`, `\"`, `\\`).
+ * Unescapes a protobuf text-format string literal, decoding multi-byte UTF-8
+ * octal sequences, hex escapes, unicode escapes, and standard C escapes.
  */
 export function unescapePbtxtString(raw: string): string {
   if (!raw.includes('\\')) return raw
@@ -77,8 +89,7 @@ export function unescapePbtxtString(raw: string): string {
   }
 
   for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!
-    if (ch !== '\\' || i + 1 >= raw.length) {
+    if (raw[i] !== '\\' || i + 1 >= raw.length) {
       const code = raw.codePointAt(i)!
       pushUtf8(String.fromCodePoint(code))
       if (code > 0xffff) i++
@@ -86,88 +97,34 @@ export function unescapePbtxtString(raw: string): string {
     }
     const next = raw[++i]!
     if (next >= '0' && next <= '7') {
-      let oct = next
-      for (let k = 0; k < 2 && i + 1 < raw.length; k++) {
-        const peek = raw[i + 1]!
-        if (peek >= '0' && peek <= '7') {
-          oct += peek
-          i++
-        } else {
-          break
-        }
-      }
-      bytes.push(Number.parseInt(oct, 8) & 0xff)
-      continue
-    }
-    switch (next) {
-      case 'n':
-        bytes.push(0x0a)
-        break
-      case 'r':
-        bytes.push(0x0d)
-        break
-      case 't':
-        bytes.push(0x09)
-        break
-      case 'a':
-        bytes.push(0x07)
-        break
-      case 'b':
-        bytes.push(0x08)
-        break
-      case 'f':
-        bytes.push(0x0c)
-        break
-      case 'v':
-        bytes.push(0x0b)
-        break
-      case '"':
-        bytes.push(0x22)
-        break
-      case "'":
-        bytes.push(0x27)
-        break
-      case '\\':
-        bytes.push(0x5c)
-        break
-      case '?':
-        bytes.push(0x3f)
-        break
-      case 'x':
-      case 'X': {
-        const hexMatch = /^[0-9a-fA-F]{1,2}/.exec(raw.slice(i + 1))
-        if (hexMatch) {
-          bytes.push(Number.parseInt(hexMatch[0], 16) & 0xff)
-          i += hexMatch[0].length
-        } else {
-          pushUtf8(next)
-        }
-        break
-      }
-      case 'u': {
-        const hex = raw.slice(i + 1, i + 5)
-        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-          pushUtf8(String.fromCodePoint(Number.parseInt(hex, 16)))
-          i += 4
-        } else {
-          pushUtf8(next)
-        }
-        break
-      }
-      case 'U': {
-        const hex = raw.slice(i + 1, i + 9)
-        const cp = /^[0-9a-fA-F]{8}$/.test(hex) ? Number.parseInt(hex, 16) : -1
-        if (cp >= 0 && cp <= 0x10ffff) {
-          pushUtf8(String.fromCodePoint(cp))
-          i += 8
-        } else {
-          pushUtf8(next)
-        }
-        break
-      }
-      default:
+      const oct = /^[0-7]{1,2}/.exec(raw.slice(i + 1))?.[0] ?? ''
+      i += oct.length
+      bytes.push(Number.parseInt(next + oct, 8) & 0xff)
+    } else if (PBTXT_SINGLE_ESCAPES[next] !== undefined) {
+      bytes.push(PBTXT_SINGLE_ESCAPES[next]!)
+    } else if (next === 'x' || next === 'X') {
+      const hex = /^[0-9a-fA-F]{1,2}/.exec(raw.slice(i + 1))?.[0]
+      if (hex) {
+        bytes.push(Number.parseInt(hex, 16) & 0xff)
+        i += hex.length
+      } else {
         pushUtf8(next)
-        break
+      }
+    } else if (next === 'u' || next === 'U') {
+      const len = next === 'u' ? 4 : 8
+      const hex = raw.slice(i + 1, i + 1 + len)
+      const cp =
+        hex.length === len && /^[0-9a-fA-F]+$/.test(hex)
+          ? Number.parseInt(hex, 16)
+          : -1
+      if (cp >= 0 && cp <= 0x10ffff) {
+        pushUtf8(String.fromCodePoint(cp))
+        i += len
+      } else {
+        pushUtf8(next)
+      }
+    } else {
+      pushUtf8(next)
     }
   }
   return Buffer.from(bytes).toString('utf8')
@@ -176,59 +133,41 @@ export function unescapePbtxtString(raw: string): string {
 /** Extracts and normalizes `title: "..."` from an `agy` `.pbtxt` annotation file. */
 export function parsePbtxtTitle(text: string): string | undefined {
   const match = PBTXT_TITLE_RE.exec(text)
-  if (!match?.[1]) return undefined
-  return normalizeSessionTitle(unescapePbtxtString(match[1]))
+  return match?.[1]
+    ? normalizeSessionTitle(unescapePbtxtString(match[1]))
+    : undefined
 }
 
-function extractAgyHeadTitle(headText: string): string | undefined {
+function extractAgyUserTitle(
+  headText: string | null,
+  format: (text: string) => string | undefined,
+): string | undefined {
   for (const rec of parseJsonObjectLines(headText)) {
     if (rec.type === 'USER_INPUT' && typeof rec.content === 'string') {
-      const title = summarizeHeadTitle(stripAgyUserEnvelope(rec.content))
+      const title = format(stripAgyUserEnvelope(rec.content))
       if (title) return title
     }
   }
   return undefined
 }
 
-function titleFromAgyTranscript(headText: string | null): string | undefined {
-  for (const rec of parseJsonObjectLines(headText)) {
-    if (rec.type === 'USER_INPUT' && typeof rec.content === 'string') {
-      const norm = normalizeSessionTitle(stripAgyUserEnvelope(rec.content))
-      if (norm) return norm
-    }
-  }
-  return undefined
-}
-
-function resolveAgySettingsPath(ctx: EngineLocalTrustContext): string {
-  return path.join(
+function isLocalAgyTrusted(
+  ctx: EngineLocalTrustContext,
+  parentRepoPath: string,
+  home: string,
+): boolean {
+  const settingsPath = path.join(
     resolveTrustHome(ctx),
     '.gemini',
     'antigravity-cli',
     'settings.json',
   )
-}
-
-function isLocalAgyTrusted(
-  settingsPath: string,
-  parentRepoPath: string,
-  home: string,
-): boolean {
-  const raw = readRegularUtf8(settingsPath)
-  if (!raw) return false
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return false
-  }
-  const parsedObj = asRecord(parsed)
+  const parsedObj = readJsonObjectFile(settingsPath)
   if (!parsedObj || !Array.isArray(parsedObj.trustedWorkspaces)) return false
   const cands = localPathCandidates(parentRepoPath)
   return parsedObj.trustedWorkspaces.some((entry) => {
-    if (typeof entry !== 'string') return false
+    if (typeof entry !== 'string' || !entry.trim()) return false
     const trimmed = entry.trim()
-    if (!trimmed) return false
     const expanded = expandLeadingTilde(trimmed, home)
     const canonical = resolveLocalPathStrict(expanded)
     return (
@@ -243,15 +182,12 @@ function compactAgyContent(type: unknown, content: string): string {
   if (content.length <= MAX_COMPACT_TEXT_CHARS) return content
   if (type === 'GENERIC') return LARGE_OUTPUT_PLACEHOLDER
   const compacted = compactTextValue(content)
-  if (
-    type === 'USER_INPUT' &&
+  return type === 'USER_INPUT' &&
     content.trimStart().startsWith('<USER_REQUEST>') &&
     content.includes('</USER_REQUEST>') &&
     !compacted.includes('</USER_REQUEST>')
-  ) {
-    return `${compacted}\n</USER_REQUEST>`
-  }
-  return compacted
+    ? `${compacted}\n</USER_REQUEST>`
+    : compacted
 }
 
 function compactAgyToolCalls(calls: unknown[]): unknown[] {
@@ -263,8 +199,10 @@ function compactAgyToolCalls(calls: unknown[]): unknown[] {
       out.push(call)
       continue
     }
-    const next: Record<string, unknown> = { name: call.name }
-    if (typeof call.id === 'string' && call.id) next.id = call.id
+    const next: Record<string, unknown> = {
+      name: call.name,
+      ...(typeof call.id === 'string' && call.id ? { id: call.id } : {}),
+    }
     const argKey = Object.hasOwn(call, 'args')
       ? 'args'
       : Object.hasOwn(call, 'arguments')
@@ -300,38 +238,27 @@ function compactAgyRecord(rec: Record<string, unknown>): string {
 
 function salvageAgyHeadTail(head: string, tail: string): string {
   const top = scanDepthOneObject(head)
-  const agyType =
-    top.strings.get('type') ?? matchTailString(tail, 'type') ?? 'GENERIC'
-  const status =
-    top.strings.get('status') ?? matchTailString(tail, 'status') ?? 'DONE'
+  const pickStr = (k: string) => top.strings.get(k) ?? matchTailString(tail, k)
+  const agyType = pickStr('type') ?? 'GENERIC'
   const stepIndex =
     top.ints.get('step_index') ?? matchTailInt(tail, 'step_index')
-  const toolCallId =
-    top.strings.get('tool_call_id') ?? matchTailString(tail, 'tool_call_id')
-  const createdAt =
-    top.strings.get('created_at') ?? matchTailString(tail, 'created_at')
-  const model = top.strings.get('model') ?? matchTailString(tail, 'model')
-  const usageFields = extractAgyUsageFields(top, tail)
+  const toolCallId = pickStr('tool_call_id')
+  const createdAt = pickStr('created_at')
+  const model = pickStr('model')
   const toolCalls =
     agyType === 'PLANNER_RESPONSE'
       ? extractContentToolCalls(top.arraySlices.get('tool_calls') ?? '', null)
       : []
   return JSON.stringify({
     type: agyType,
-    status,
-    ...usageFields,
+    status: pickStr('status') ?? 'DONE',
+    ...extractAgyUsageFields(top, tail),
     ...(model ? { model } : {}),
     ...(stepIndex !== undefined ? { step_index: stepIndex } : {}),
     ...(toolCallId ? { tool_call_id: toolCallId } : {}),
     ...(createdAt ? { created_at: createdAt } : {}),
     ...(toolCalls.length > 0
-      ? {
-          tool_calls: toolCalls.map((call) => ({
-            ...(call.id ? { id: call.id } : {}),
-            name: call.name,
-            args: { summary: LARGE_OUTPUT_PLACEHOLDER },
-          })),
-        }
+      ? { tool_calls: formatSalvagedToolCalls(toolCalls, null, 'args') }
       : {}),
     content: LARGE_OUTPUT_PLACEHOLDER,
   })
@@ -339,6 +266,29 @@ function salvageAgyHeadTail(head: string, tail: string): string {
 
 export const agyCapabilityDriver: EngineCapabilityDriver = {
   id: 'agy',
+  cli: {
+    supportsAddDir: true,
+    addDirFlag: '--add-dir',
+    modelFlag: '--model',
+    effortFlag: '--effort',
+    configEnvVar: 'ANTIGRAVITY_APP_DATA_DIR',
+    interactivePromptFlag: '--prompt-interactive',
+    mountSessionBundleDir: true,
+    needsLocalTurnStateForRemoteBundle: true,
+  },
+  permission: {
+    supported: true,
+    defaultTier: 'ask',
+    sourceOrder: ['argv', 'transcript', 'label'],
+    bareArgvImpliesAsk: true,
+    stopOnFirstArgvMatch: true,
+    bypassFlags: new Set(['--dangerously-skip-permissions']),
+    valueFlags: [{ flags: ['--mode'], bypassValues: new Set(['auto']) }],
+    transcriptModes: {
+      bypass: new Set(['auto', 'bypass']),
+      ask: new Set(['default', 'plan', 'accept-edits']),
+    },
+  },
   transcript: {
     storageKind: 'file',
     rootRelative: '.gemini/antigravity-cli/brain',
@@ -355,7 +305,7 @@ export const agyCapabilityDriver: EngineCapabilityDriver = {
       const stripped = stripAgyUserEnvelope(rawText).trim()
       return stripped ? { prompt: stripped } : {}
     },
-    extractFromHead: extractAgyHeadTitle,
+    extractFromHead: (head) => extractAgyUserTitle(head, summarizeHeadTitle),
     async resolveTitle({ binding, on, io }) {
       if (binding.kind !== 'file' || !isValidSessionId(binding.sessionId)) {
         return undefined
@@ -371,10 +321,8 @@ export const agyCapabilityDriver: EngineCapabilityDriver = {
             fromTail: false,
             emptyAsNull: true,
           })
-          if (pbtxt) {
-            const fromPbtxt = parsePbtxtTitle(pbtxt)
-            if (fromPbtxt) return fromPbtxt
-          }
+          const fromPbtxt = pbtxt ? parsePbtxtTitle(pbtxt) : undefined
+          if (fromPbtxt) return fromPbtxt
         }
       } else {
         const pbtxtRes = await io
@@ -398,7 +346,7 @@ export const agyCapabilityDriver: EngineCapabilityDriver = {
         headBytes: TITLE_HEAD_BYTES,
         remoteHeadLines: TITLE_REMOTE_HEAD_LINES,
       })
-      return titleFromAgyTranscript(head)
+      return extractAgyUserTitle(head, normalizeSessionTitle)
     },
   },
   rewind: {
@@ -415,53 +363,27 @@ export const agyCapabilityDriver: EngineCapabilityDriver = {
       ...(canCode ? (['code'] as const) : []),
     ],
     buildResumeRef: ({ sessionId }) => ({ sessionId }),
-    extractRewindPoints(input) {
-      return buildRewindPointsFromMessages(input.messages, (msg) => {
-        const loc = input.resolveLocation(msg.id)
-        return { ...loc, textTruncated: input.isTruncatedLine(loc.lineNumber) }
-      })
-    },
+    extractRewindPoints: extractStandardRewindPoints,
   },
-  trust: {
-    mode: 'cli_flag',
-    needsRemoteWriteLock: false,
-    revokesOnWorktreeRemove: false,
+  trust: makeCliFlagTrustDriver({
     buildCliTrustFlags: (canonicalTarget) => [
       '--settings',
       JSON.stringify({ trustedWorkspaces: [canonicalTarget] }),
     ],
     applyTrustArgv: applyAgySettingsTrustArgv,
-    async prepareLocal(ctx, { canonicalTarget, policy }) {
-      const home = resolveTrustHome(ctx)
-      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
-      const allowed =
-        directManaged ||
-        (parentRepo !== null &&
-          isLocalAgyTrusted(resolveAgySettingsPath(ctx), parentRepo, home))
-      if (!allowed) return untrustedResult('parent_not_trusted')
-      return {
-        trusted: true,
-        mode: 'cli_flag',
-        extraArgv: [
-          '--settings',
-          JSON.stringify({ trustedWorkspaces: [canonicalTarget] }),
-        ],
-      }
-    },
-  },
+    isParentTrusted: isLocalAgyTrusted,
+  }),
   salvage: {
     compactRecord: compactAgyRecord,
     salvageHeadTail: salvageAgyHeadTail,
   },
   subagentActive: {
-    createFoldState(): EngineSubagentActiveFoldState {
-      return { kind: 'agy', data: createAgyPendingFoldState() }
-    },
-    foldLine(state, raw, fallbackMs) {
-      foldAgyPendingLine(state.data as AgyPendingFoldState, raw, fallbackMs)
-    },
-    snapshot(state) {
-      return snapshotAgyPending(state.data as AgyPendingFoldState)
-    },
+    createFoldState: (): EngineSubagentActiveFoldState => ({
+      kind: 'agy',
+      data: createAgyPendingFoldState(),
+    }),
+    foldLine: (state, raw, fallbackMs) =>
+      foldAgyPendingLine(state.data as AgyPendingFoldState, raw, fallbackMs),
+    snapshot: (state) => snapshotAgyPending(state.data as AgyPendingFoldState),
   },
 }
