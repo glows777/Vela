@@ -471,3 +471,103 @@ test('a ChatGPT sign-in is used by local sessions but refused in channel session
   expect(String(error)).toContain('only for the local terminal, not for lark')
   expect(requests).toHaveLength(1)
 })
+
+test('OpenAI-compatible gateway 400 UnsupportedParamsError on prompt_cache_key strips, memoizes per (baseURL, model), and retries', async () => {
+  const seenBodies: Array<Record<string, unknown>> = []
+  globalThis.fetch = (async (
+    _input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+    seenBodies.push(body)
+    if (body.model === 'unrelated-err') {
+      return new Response(
+        JSON.stringify({ error: { message: 'Invalid API key provided' } }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if ('prompt_cache_key' in body) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message:
+              "litellm.UnsupportedParamsError: Anthropic doesn't support parameters: ['prompt_cache_key']",
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(
+      JSON.stringify({
+        id: 'cmpl_ok',
+        object: 'chat.completion',
+        model: String(body.model ?? 'claude-sonnet'),
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'gateway ok' },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+
+  const providers = loadModels({
+    agentDir: agentDir({
+      providers: {
+        litellm: {
+          api: 'openai-completions',
+          baseUrl: 'https://gateway.example.invalid/v1',
+          apiKey: 'gw-key',
+          models: [
+            { id: 'claude-sonnet' },
+            { id: 'other-model' },
+            { id: 'unrelated-err' },
+          ],
+        },
+      },
+    }),
+  })
+  const registry = registryOf(providers)
+  const invoke = (modelRef: string, cacheKey: string) =>
+    (
+      registry.resolve(modelRef).model as unknown as {
+        doGenerate(
+          options: LanguageModelV4CallOptions,
+        ): Promise<{ content: unknown[] }>
+      }
+    ).doGenerate({
+      prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      providerOptions: { openai: { promptCacheKey: cacheKey } },
+    } as LanguageModelV4CallOptions)
+
+  // First call hits 400 UnsupportedParamsError -> retries cleanly without prompt_cache_key
+  const first = await invoke('litellm/claude-sonnet', 'sess-1')
+  expect(JSON.stringify(first.content)).toContain('gateway ok')
+  expect(seenBodies).toHaveLength(2)
+  expect(seenBodies[0]!.prompt_cache_key).toBe('sess-1')
+  expect('prompt_cache_key' in seenBodies[1]!).toBe(false)
+
+  // Second call for same (baseURL, model) skips prompt_cache_key upfront (1 request only)
+  const second = await invoke('litellm/claude-sonnet', 'sess-2')
+  expect(JSON.stringify(second.content)).toContain('gateway ok')
+  expect(seenBodies).toHaveLength(3)
+  expect('prompt_cache_key' in seenBodies[2]!).toBe(false)
+
+  // Different model on same baseURL still tries prompt_cache_key first before memoizing
+  const other = await invoke('litellm/other-model', 'sess-3')
+  expect(JSON.stringify(other.content)).toContain('gateway ok')
+  expect(seenBodies).toHaveLength(5)
+  expect(seenBodies[3]!.prompt_cache_key).toBe('sess-3')
+  expect('prompt_cache_key' in seenBodies[4]!).toBe(false)
+
+  // Unrelated 400 error is NOT retried
+  const beforeUnrelated = seenBodies.length
+  await expect(invoke('litellm/unrelated-err', 'sess-4')).rejects.toThrow(
+    /Invalid API key/,
+  )
+  expect(seenBodies.length - beforeUnrelated).toBe(1)
+})

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1065,5 +1066,40 @@ describe('workspace inspector target resolution & remote mocked paths', () => {
       deps,
     )) as WorkspaceCommitDetail
     expect(detail.commit.subject).toBe('init')
+  })
+
+  test('guards symlinks into unreadable macOS TCC roots during dir listing and file reads', async () => {
+    if (process.platform !== 'darwin') return
+    const root = makeTempDir('vela-wi-tcc-')
+    const fakeHome = path.join(root, 'home')
+    const docsDir = path.join(fakeHome, 'Documents')
+    const secretDir = path.join(docsDir, 'secret-project')
+    const ws = path.join(root, 'workspace')
+    mkdirSync(secretDir, { recursive: true })
+    mkdirSync(ws, { recursive: true })
+    writeFileSync(path.join(secretDir, 'note.txt'), 'private\n')
+    writeFileSync(path.join(ws, 'ok.txt'), 'public\n')
+    symlinkSync(secretDir, path.join(ws, 'docs-link'))
+    chmodSync(docsDir, 0o111)
+
+    const prevHome = process.env.HOME
+    process.env.HOME = fakeHome
+    try {
+      await withLocalWorkspace(ws, async (resolved) => {
+        const listing = await listWorkspaceDir(resolved)
+        expect(listing.entries.map((e) => e.name)).toContain('ok.txt')
+        // Symlink targeting unreadable TCC root is not stat/realpath'd into kind='dir'.
+        const linkEntry = listing.entries.find((e) => e.name === 'docs-link')
+        expect(linkEntry?.kind).toBe('file')
+
+        await expect(
+          readWorkspaceFile(resolved, 'docs-link/note.txt'),
+        ).rejects.toThrow(/TCC-protected/)
+      })
+    } finally {
+      chmodSync(docsDir, 0o755)
+      if (prevHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevHome
+    }
   })
 })

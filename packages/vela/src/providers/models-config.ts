@@ -25,6 +25,7 @@ import {
   type ProviderContext,
   type ProviderDefinition,
 } from './models/index.ts'
+import { fetchWithPromptCacheKeyFallback } from './prompt-cache-fallback.ts'
 
 export type { ProviderConfig } from '../shared/provider-types.ts'
 
@@ -329,16 +330,27 @@ function createProvider(
           isOAuth && oauthRequests?.wrapFetch
             ? oauthRequests.wrapFetch(base)
             : base
-        return send(input, { ...init, headers: requestHeaders, body })
+        const reqInit = { ...init, headers: requestHeaders, body }
+        if (api === 'openai-completions' || api === 'openai-responses') {
+          return fetchWithPromptCacheKeyFallback({
+            send,
+            input,
+            init: reqInit,
+            baseURL: effectiveBaseUrl,
+            modelId: id,
+          })
+        }
+        return send(input, reqInit)
       }
       const configuredBaseUrl = read(config.baseUrl)
+      const effectiveBaseUrl =
+        configuredBaseUrl ??
+        (api === 'anthropic-messages'
+          ? 'https://api.anthropic.com/v1'
+          : 'https://api.openai.com/v1')
       const settings = {
         apiKey: MANAGED_KEY,
-        baseURL:
-          configuredBaseUrl ??
-          (api === 'anthropic-messages'
-            ? 'https://api.anthropic.com/v1'
-            : 'https://api.openai.com/v1'),
+        baseURL: effectiveBaseUrl,
         headers,
         name,
         fetch: fetchWithAuth as typeof globalThis.fetch,

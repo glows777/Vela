@@ -10,11 +10,13 @@ import { createRuntime } from '../../../src/runtime-sdk.ts'
 import { silentLogger } from '../../../src/shared/logger.ts'
 import {
   createFauxModel,
+  fauxHang,
   fauxText,
   fauxToolCall,
 } from '../../../src/testing/core/index.ts'
 import {
   createControlledLarkTransport as createControlledTransport,
+  createLarkGroupHarness,
   larkMessageEvent,
 } from '../../support/lark-fixtures.ts'
 import {
@@ -445,3 +447,123 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
   await hungRt.unregisterChannel('lark')
   expect(performance.now() - stopStart).toBeLessThan(400)
 }, 15_000)
+
+test('Lark group !stop/!restart control shortcuts require isOwner while preserving allowlisted group member cards', async () => {
+  let slowStarted = false
+  const model = createFauxModel({
+    responses: [
+      () => {
+        slowStarted = true
+        return fauxHang()
+      },
+      () => fauxToolCall('bash', { command: 'echo approve-me' }),
+      () => fauxText('approved and done'),
+    ],
+  })
+  const {
+    runtime: rt,
+    fake,
+    sessionId,
+  } = await createLarkGroupHarness({
+    tracker,
+    chatId: 'oc_chat_a',
+    owners: ['ou_alice'],
+    defaultModel: model,
+    runtimeOptions: {
+      toolApprovalCheck: async (toolName) =>
+        toolName === 'bash'
+          ? { requireApproval: true, summary: 'Run bash' }
+          : { requireApproval: false },
+    },
+  })
+  await rt.projects.update((await rt.sessions.get(sessionId))!.projectId!, {
+    defaultTools: ['bash'],
+  })
+
+  const sendMention = (id: string, text: string, sender: string) =>
+    fake.deliver(
+      larkEvent(
+        {
+          message_id: id,
+          content: JSON.stringify({ text }),
+          mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' } }],
+        },
+        sender,
+      ),
+    )
+
+  // 1) Non-owner bare !stop, @bot !stop, and !restart must all be ignored in groups
+  sendMention('om_slow_1', '@_user_1 start slow', 'ou_alice')
+  await waitFor(() => slowStarted, 'slow run started')
+
+  fake.deliver(
+    larkEvent(
+      {
+        message_id: 'om_bob_stop_bare',
+        content: JSON.stringify({ text: '!stop' }),
+      },
+      'ou_bob',
+    ),
+  )
+  sendMention('om_bob_stop_mention', '@_user_1 !stop', 'ou_bob')
+  fake.deliver(
+    larkEvent(
+      {
+        message_id: 'om_bob_restart',
+        content: JSON.stringify({ text: '!restart' }),
+      },
+      'ou_bob',
+    ),
+  )
+  await Bun.sleep(60)
+  expect((await rt.sessions.get(sessionId))?.state).toBe('running')
+
+  // Owner bare !stop cancels the active run cleanly
+  fake.deliver(
+    larkEvent(
+      {
+        message_id: 'om_alice_stop',
+        content: JSON.stringify({ text: '!stop' }),
+      },
+      'ou_alice',
+    ),
+  )
+  await waitFor(
+    () => fake.replies.some((m) => m.text.includes('Stopped active run')),
+    'owner !stop ack',
+  )
+  await rt.waitForIdle(sessionId)
+  expect((await rt.sessions.get(sessionId))?.state).toBe('idle')
+
+  // 2) Allowlisted group member can still resolve group approval cards (documented contract)
+  sendMention('om_need_approval', '@_user_1 run bash', 'ou_alice')
+  await waitFor(
+    () =>
+      fake.cards.some((c) =>
+        JSON.stringify(c.card).includes('"choice":"approved"'),
+      ),
+    'approval card posted',
+  )
+  const card = fake.cards.find((c) =>
+    JSON.stringify(c.card).includes('"choice":"approved"'),
+  )!
+  const approveVal = card.card.body.elements
+    .flatMap((el) => el.columns ?? [])
+    .flatMap((col) => col.elements ?? [])
+    .flatMap((btn) => btn.behaviors ?? [])
+    .find(
+      (b) =>
+        b.type === 'callback' &&
+        (b.value as { choice?: string } | undefined)?.choice === 'approved',
+    )!.value
+  const memberRes = fake.action({
+    operator: { open_id: 'ou_bob' },
+    context: { open_chat_id: 'oc_chat_a', open_message_id: card.id },
+    action: { value: approveVal },
+  })
+  expect(memberRes?.toast?.content).toBe('Decision recorded.')
+  await waitFor(
+    () => fake.replies.some((m) => m.text.includes('approved and done')),
+    'approved bash turn finished',
+  )
+})

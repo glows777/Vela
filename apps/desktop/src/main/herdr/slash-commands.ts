@@ -7,6 +7,7 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { isMacTccSymlinkSafeSync } from '@glows777/vela/internal/shared/macos-tcc-guard'
 import {
   type HerdrSlashCommand,
   type HerdrTerminal,
@@ -287,6 +288,7 @@ function resolveSkillSubdir(
   dirRealPath: string,
   subPath: string,
   allowedSharedRoot: string | null,
+  homeDir: string,
 ): { path: string; realRoot: string } | null {
   let subStat: ReturnType<typeof lstatSync>
   try {
@@ -301,6 +303,7 @@ function resolveSkillSubdir(
     // -> ~/.agents/skills/<id>) ONLY when the resolved target is a real directory
     // strictly inside the verified non-symlink ~/.agents/skills root.
     if (!allowedSharedRoot) return null
+    if (!isMacTccSymlinkSafeSync(subPath, { homeDir })) return null
     let realSub: string
     try {
       realSub = realpathSync(subPath)
@@ -342,6 +345,7 @@ function scanSkillDirectories(
   seenNames: Set<string>,
   maxTotal: number,
   allowedSharedRoot: string | null,
+  homeDir: string,
 ): void {
   for (const entry of listSafeDirEntries(dir.path)) {
     if (out.length >= maxTotal) return
@@ -349,6 +353,7 @@ function scanSkillDirectories(
       dir.realPath,
       join(dir.path, entry),
       allowedSharedRoot,
+      homeDir,
     )
     if (!target) continue
 
@@ -426,6 +431,7 @@ export function discoverLocalHerdrCommands(options: {
         seenNames,
         limit,
         allowedSharedRoot,
+        options.homeDir,
       )
     }
   }

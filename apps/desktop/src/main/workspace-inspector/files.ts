@@ -5,7 +5,9 @@
 
 import type { Dirent } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
+import { isMacTccSymlinkSafe } from '@glows777/vela/internal/shared/macos-tcc-guard'
 import type {
   WorkspaceDirListing,
   WorkspaceFileEntry,
@@ -131,6 +133,15 @@ async function resolveLocalConfinedPath(
   const candidate = relPath ? path.resolve(realRoot, relPath) : realRoot
   if (!isInsideRoot(candidate, realRoot, path.sep)) {
     throw new Error(`Path escapes workspace root: ${relPath}`)
+  }
+  if (
+    !(await isMacTccSymlinkSafe(candidate, {
+      homeDir: process.env.HOME?.trim() || homedir(),
+    }))
+  ) {
+    throw new Error(
+      `Path targets inaccessible macOS TCC-protected location: ${relPath}`,
+    )
   }
   const realTarget = await realpath(candidate)
   if (!isInsideRoot(realTarget, realRoot, path.sep)) {
@@ -282,12 +293,19 @@ export async function listWorkspaceDir(
       let size: number | undefined
       if (dirent.isSymbolicLink()) {
         symlinkNames.add(dirent.name)
+        const entryAbsPath = path.join(absDir, dirent.name)
         try {
-          const realTarget = await realpath(path.join(absDir, dirent.name))
-          if (isInsideRoot(realTarget, realRoot, path.sep)) {
-            const targetInfo = await stat(realTarget)
-            kind = targetInfo.isDirectory() ? 'dir' : 'file'
-            if (targetInfo.isFile()) size = targetInfo.size
+          if (
+            await isMacTccSymlinkSafe(entryAbsPath, {
+              homeDir: process.env.HOME?.trim() || homedir(),
+            })
+          ) {
+            const realTarget = await realpath(entryAbsPath)
+            if (isInsideRoot(realTarget, realRoot, path.sep)) {
+              const targetInfo = await stat(realTarget)
+              kind = targetInfo.isDirectory() ? 'dir' : 'file'
+              if (targetInfo.isFile()) size = targetInfo.size
+            }
           }
         } catch {
           // Escaping, broken, or unreadable symlink: skip stat to avoid probing outside targets.

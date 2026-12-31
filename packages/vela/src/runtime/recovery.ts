@@ -724,6 +724,19 @@ export async function stopSessionInRuntime(params: {
       const driver = session ? drivers.get(session.driver) : undefined
       await driver?.abort?.(sessionId)
       await active.promise.catch(() => {})
+    } else {
+      const session = sessions.get(sessionId)
+      const driver = session ? drivers.get(session.driver) : undefined
+      const abortControl = (
+        driver as
+          | {
+              control?: {
+                abortActiveControl?: (s: string, r?: string) => Promise<boolean>
+              }
+            }
+          | undefined
+      )?.control?.abortActiveControl
+      if (await abortControl?.(sessionId, reason)) cancelledRun = true
     }
     const parked = sessions.get(sessionId)
     if (

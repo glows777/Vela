@@ -364,6 +364,7 @@ export async function recordStalledThreadFailure(params: {
   stalledThreads: Map<string, { terminalAddress: string; turn: number }>
   store: ProjectStore
   now: () => number
+  onError?: (cause: unknown) => void
 }): Promise<void> {
   if (params.failure.target.role !== 'thread') return
   const { projectSlug, target } = params.failure
@@ -391,5 +392,7 @@ export async function recordStalledThreadFailure(params: {
       status: 'waiting_human',
       updatedAt: Math.max(ts, cur.updatedAt + 1),
     }),
-  ).catch(() => {})
+  ).catch((cause) => {
+    params.onError?.(cause)
+  })
 }

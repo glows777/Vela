@@ -689,15 +689,16 @@ export class LarkChannelAdapter implements ChannelAdapter {
       if (this.seen.has(msgId) || this.inFlightSeen.has(msgId)) return
     }
     const senderId = event.sender.sender_id?.open_id || 'unknown'
-    const isOwnerDm = message.chat_type === 'p2p' && this.owners.has(senderId)
-    const enabled = this.isChatActiveInRuntime(message.chat_id) || isOwnerDm
+    const isOwner = this.owners.has(senderId)
+    const enabled =
+      this.isChatActiveInRuntime(message.chat_id) ||
+      (message.chat_type === 'p2p' && isOwner)
     if (
       !enabled ||
       event.sender.sender_type !== 'user' ||
       senderId === this.botId
-    ) {
+    )
       return
-    }
     const group = message.chat_type === 'group'
     const mentioned =
       !!this.botId &&
@@ -705,18 +706,17 @@ export class LarkChannelAdapter implements ChannelAdapter {
     const text = messageText(message)
     const isShortcut =
       text !== undefined && parseControlShortcut(text) !== undefined
+    if (isShortcut && !isOwner) return
     const passive = group && !mentioned && !message.thread_id && !isShortcut
     if (group && !this.botId) return
-
     if (
       group &&
       !mentioned &&
       !message.thread_id &&
       !this.readUntaggedEnabled(message.chat_id) &&
       !isShortcut
-    ) {
+    )
       return
-    }
     if (group && !message.message_id) return
     const replyToId = group ? message.message_id : undefined
     const requireExistingSession = group && !!message.thread_id && !mentioned
@@ -739,6 +739,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
           event,
           meta: {
             senderId,
+            isOwner,
             group,
             mentioned,
             passive,
