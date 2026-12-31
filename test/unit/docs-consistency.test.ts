@@ -2,7 +2,10 @@ import { expect, test } from 'bun:test'
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { checkDocsConsistency } from '../../scripts/check-docs-consistency.ts'
+import {
+  checkDocsConsistency,
+  parseDesktopReleaseIncludeDmgDefault,
+} from '../../scripts/check-docs-consistency.ts'
 
 const REPO_ROOT = resolve(import.meta.dir, '../..')
 
@@ -361,6 +364,224 @@ test('#359: checkDocsConsistency verifies VelaRuntime public members in docs/sdk
       'docs/sdk.md: public VelaRuntime member "approvals" is missing from "## connectRuntime() and VelaRuntime" (#359)',
     )
     expect(errors).not.toContain('member "dispose"')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#1415: parseDesktopReleaseIncludeDmgDefault resolves tag-push defaults and rejects unknown expressions', () => {
+  const gha = (expr: string) => `\${{ ${expr} }}`
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      `env:\n  VELA_DESKTOP_INCLUDE_DMG: ${gha("github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '0'")}\n`,
+    ),
+  ).toBe('0')
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      `env:\n  VELA_DESKTOP_INCLUDE_DMG: ${gha("github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '1'")}\n`,
+    ),
+  ).toBe('1')
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      `env:\n  VELA_DESKTOP_INCLUDE_DMG: ${gha("(github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0')) || '0'")}\n`,
+    ),
+  ).toBe('0')
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      `env:\n  VELA_DESKTOP_INCLUDE_DMG: ${gha("github.event_name == 'push' && '0' || '1'")}\n`,
+    ),
+  ).toBe('0')
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      `env:\n  VELA_DESKTOP_INCLUDE_DMG: ${gha("github.event_name != 'workflow_dispatch' && '0' || '1'")}\n`,
+    ),
+  ).toBe('0')
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      "env:\n  VELA_DESKTOP_INCLUDE_DMG: '0'\n",
+    ),
+  ).toBe('0')
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      'env:\n  VELA_DESKTOP_INCLUDE_DMG: 1\n',
+    ),
+  ).toBe('1')
+  expect(
+    parseDesktopReleaseIncludeDmgDefault(
+      `env:\n  VELA_DESKTOP_INCLUDE_DMG: ${gha('inputs.include_dmg')}\n`,
+    ),
+  ).toBeNull()
+  expect(parseDesktopReleaseIncludeDmgDefault('env:\n  TAG: v1\n')).toBeNull()
+  expect(parseDesktopReleaseIncludeDmgDefault(':::\n  [bad')).toBeNull()
+})
+
+test('#1415: checkDocsConsistency enforces macOS tar.gz first-install docs when release-desktop.yml defaults VELA_DESKTOP_INCLUDE_DMG to 0', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vela-docs-mac-install-'))
+  try {
+    writeStorageDocs(root)
+    writeFileSync(
+      join(root, 'CHANGELOG.md'),
+      '## [Unreleased]\n\n- `$VELA_DIR/vela.db` and `createRuntime({ agentDir })` at `<agentDir>/vela.db`.\n',
+    )
+    mkdirSync(join(root, '.github/workflows'), { recursive: true })
+    const workflowPath = join(root, '.github/workflows/release-desktop.yml')
+    const gha = (expr: string) => `\${{ ${expr} }}`
+    const writeWorkflow = (value: string) =>
+      writeFileSync(
+        workflowPath,
+        `name: Release Desktop\nenv:\n  VELA_DESKTOP_INCLUDE_DMG: ${value}\n`,
+      )
+
+    const writeStaleMacDocs = () => {
+      writeFileSync(
+        join(root, 'docs/desktop.md'),
+        [
+          '# Vela Desktop',
+          '## Download and updates',
+          '- **macOS (Apple Silicon):** download the `.dmg` bundle and follow [Personal Mac installation](upgrading.md#personal-mac-installation) before opening it. (The macOS `.tar.gz` archive is used by the in-app updater.)',
+          '- **Linux (x64):** extract the `linux-x64.tar.gz` archive and run `Vela` from the extracted directory.',
+        ].join('\n'),
+      )
+      writeFileSync(
+        join(root, 'docs/index.md'),
+        [
+          '# Vela documentation',
+          '## Run Vela Desktop',
+          'Choose a `desktop-v…` release. On Apple Silicon, follow the personal Mac installation instructions before opening a DMG. The macOS tar archive is for the updater. On x64 Linux, extract the `linux-x64.tar.gz` and run `Vela` from the extracted directory.',
+        ].join('\n'),
+      )
+      writeFileSync(
+        join(root, 'docs/upgrading.md'),
+        [
+          '`trusted_paths` in `$VELA_DIR/vela.db` (`env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>`, `env:<encodedName>:<posixCwd>`); `createRuntime({ agentDir })` stores in `<agentDir>/vela.db`',
+          '',
+          '### Personal Mac installation',
+          '',
+          'On Apple Silicon, verify the downloaded release before opening the DMG. Quit Vela and copy `Vela.app` into a writable Applications folder.',
+        ].join('\n'),
+      )
+      writeFileSync(
+        join(root, 'README.md'),
+        '[Vela Desktop](docs/desktop.md) (`desktop-v…` macOS Apple Silicon `.dmg` and Linux x64 `.tar.gz` bundles on GitHub Releases)\n',
+      )
+    }
+
+    // Fail-before-fix: default VELA_DESKTOP_INCLUDE_DMG='0' rejects DMG-only / updater-only wording.
+    writeWorkflow(
+      gha(
+        "github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '0'",
+      ),
+    )
+    writeStaleMacDocs()
+    const beforeFix = (await checkDocsConsistency(root)).join('\n')
+    expect(beforeFix).toContain(
+      'docs/desktop.md:3: claims macOS .tar.gz archive is updater-only',
+    )
+    expect(beforeFix).toContain(
+      'docs/desktop.md: "## Download and updates" contains unconditional DMG download instruction',
+    )
+    expect(beforeFix).toContain(
+      'docs/desktop.md: "## Download and updates" must document first-install from macos-arm64.tar.gz',
+    )
+    expect(beforeFix).toContain(
+      'docs/desktop.md: "## Download and updates" must explain extracting Vela.app and moving/copying it to /Applications',
+    )
+    expect(beforeFix).toContain(
+      'docs/index.md:3: claims macOS .tar.gz archive is updater-only',
+    )
+    expect(beforeFix).toContain(
+      'docs/index.md: "## Run Vela Desktop" contains unconditional "before opening a/the DMG" instruction',
+    )
+    expect(beforeFix).toContain(
+      'docs/index.md: "## Run Vela Desktop" must document first-install from macos-arm64.tar.gz',
+    )
+    expect(beforeFix).toContain(
+      'docs/index.md: "## Run Vela Desktop" must explain extracting Vela.app and moving/copying it to /Applications',
+    )
+    expect(beforeFix).toContain(
+      'docs/upgrading.md: "### Personal Mac installation" contains unconditional "before opening a/the DMG" instruction',
+    )
+    expect(beforeFix).toContain(
+      'docs/upgrading.md: "### Personal Mac installation" must document first-install from macos-arm64.tar.gz',
+    )
+    expect(beforeFix).toContain(
+      'docs/upgrading.md: "### Personal Mac installation" must explain extracting Vela.app and moving/copying it to /Applications',
+    )
+    expect(beforeFix).toContain(
+      'README.md:1: describes macOS Desktop releases as .dmg-only',
+    )
+    expect(beforeFix).toContain(
+      'README.md: must document macos-arm64.tar.gz for macOS Desktop releases',
+    )
+
+    // Linux extraction text must not mask missing macOS extraction guidance, and naming
+    // macos-arm64.tar.gz only to label it updater-only must still fail.
+    writeFileSync(
+      join(root, 'docs/desktop.md'),
+      [
+        '# Vela Desktop',
+        '## Download and updates',
+        '- **macOS (Apple Silicon):** move `Vela.app` to `/Applications`. (`Vela-<version>-macos-arm64.tar.gz` is used only by the in-app updater.)',
+        '- **Linux (x64):** extract the `linux-x64.tar.gz` archive and run `Vela` from the extracted directory.',
+      ].join('\n'),
+    )
+    const linuxMaskCheck = (await checkDocsConsistency(root)).join('\n')
+    expect(linuxMaskCheck).toContain(
+      'docs/desktop.md:3: claims macOS .tar.gz archive is updater-only',
+    )
+    expect(linuxMaskCheck).toContain(
+      'docs/desktop.md: "## Download and updates" must explain extracting Vela.app and moving/copying it to /Applications',
+    )
+
+    // Pass-after-fix: updated docs describe macos-arm64.tar.gz first-install plus optional .dmg.
+    writeFileSync(
+      join(root, 'docs/desktop.md'),
+      [
+        '# Vela Desktop',
+        '## Download and updates',
+        '- **macOS (Apple Silicon):** download `Vela-<version>-macos-arm64.tar.gz` (also used by the in-app updater), verify it, extract `Vela.app`, and move `Vela.app` to `/Applications`. When a release also includes `Vela-<version>-macos-arm64.dmg` (`--with-dmg` or `desktop-v0.17.3`), open the `.dmg` and drag `Vela.app` to `/Applications`.',
+        '- **Linux (x64):** extract the `Vela-<version>-linux-x64.tar.gz` archive and run `Vela` from the extracted directory.',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'docs/index.md'),
+      [
+        '# Vela documentation',
+        '## Run Vela Desktop',
+        'On Apple Silicon, download `Vela-<version>-macos-arm64.tar.gz`, verify it, extract `Vela.app`, and move `Vela.app` to `/Applications` (or use `Vela-<version>-macos-arm64.dmg` when included). On x64 Linux, extract `Vela-<version>-linux-x64.tar.gz` and run `Vela`.',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'docs/upgrading.md'),
+      [
+        '`trusted_paths` in `$VELA_DIR/vela.db` (`env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>`, `env:<encodedName>:<posixCwd>`); `createRuntime({ agentDir })` stores in `<agentDir>/vela.db`',
+        '',
+        '### Personal Mac installation',
+        '',
+        'Download `Vela-<version>-macos-arm64.tar.gz`, verify the release, extract `Vela.app` (`tar -xzf Vela-<version>-macos-arm64.tar.gz`), and move `Vela.app` into `/Applications`. When a release also includes `Vela-<version>-macos-arm64.dmg`, open the `.dmg` and drag `Vela.app` to `/Applications`.',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'README.md'),
+      '[Vela Desktop](docs/desktop.md) (`desktop-v…` macOS Apple Silicon `macos-arm64.tar.gz` — plus optional `.dmg` — and Linux x64 `linux-x64.tar.gz` bundles on GitHub Releases)\n',
+    )
+    expect(await checkDocsConsistency(root)).toEqual([])
+
+    // When release-desktop.yml defaults tag pushes to VELA_DESKTOP_INCLUDE_DMG='1', the no-DMG-default errors do not fire.
+    writeWorkflow(
+      gha(
+        "github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '1'",
+      ),
+    )
+    writeStaleMacDocs()
+    expect(await checkDocsConsistency(root)).toEqual([])
+
+    // Unrecognized VELA_DESKTOP_INCLUDE_DMG expressions fail loudly instead of silently disabling the gate.
+    writeWorkflow(gha('inputs.include_dmg'))
+    const unparseable = (await checkDocsConsistency(root)).join('\n')
+    expect(unparseable).toContain(
+      '.github/workflows/release-desktop.yml: unable to determine VELA_DESKTOP_INCLUDE_DMG tag-push default (#1415)',
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

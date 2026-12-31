@@ -33,7 +33,12 @@ If verification fails, check connectivity and use **Retry**. If the new window d
 
 ### Personal Mac installation
 
-On Apple Silicon, install the first update-capable release manually, including when upgrading from 0.12.3. Use a trusted local release build with the expected Ed25519 public key, or [verify the downloaded release](https://github.com/glows777/Vela/blob/main/apps/desktop/README.md#offline-checks) with a key obtained independently before opening the DMG. Quit Vela and copy `Vela.app` into a writable Applications folder. Keep your existing data directory. The installed app pins the key for future updates.
+On Apple Silicon, install Vela Desktop manually for a first-time install or when upgrading from a pre-updater build (such as 0.12.3). Regular `desktop-v…` releases publish `Vela-<version>-macos-arm64.tar.gz` (containing `Vela.app`, used for both first-time installation and in-app updates) alongside `desktop-update.json`; releases built with `--with-dmg` (including bridge releases such as `desktop-v0.17.3`) also publish `Vela-<version>-macos-arm64.dmg`.
+
+1. Use a trusted local release build with the expected Ed25519 public key, or download `Vela-<version>-macos-arm64.tar.gz` (or `Vela-<version>-macos-arm64.dmg` when a release includes one) from [GitHub Releases](https://github.com/glows777/Vela/releases) and [verify the downloaded release](https://github.com/glows777/Vela/blob/main/apps/desktop/README.md#offline-checks) with a key obtained independently before extracting or opening it.
+2. Quit Vela if it is running.
+3. Extract `Vela.app` from `Vela-<version>-macos-arm64.tar.gz` (for example, run `tar -xzf Vela-<version>-macos-arm64.tar.gz` or double-click the archive in Finder) and move `Vela.app` into `/Applications` (or another writable Applications folder). When a release includes `Vela-<version>-macos-arm64.dmg`, you may instead open the `.dmg` and drag `Vela.app` into `/Applications` rather than running Vela from the mounted volume.
+4. Keep your existing data directory. The installed `Vela.app` pins the Ed25519 public key for future updates.
 
 Personal builds use an ad-hoc signature to seal the app. It does not authenticate the publisher or provide Apple notarization. macOS may ask for approval or block opening the app. Keychain may request access again after an update to unlock saved drafts. Only approve requests for a build you trust. If you cannot verify its origin, stop and obtain a trusted copy. Leave quarantine and system security settings intact.
 

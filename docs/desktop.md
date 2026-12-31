@@ -6,8 +6,8 @@ Vela Desktop is a **single-core** workbench combining **Projects** (`ProjectRunt
 
 Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777/Vela/releases):
 
-- **macOS (Apple Silicon):** download the `.dmg` bundle and follow [Personal Mac installation](upgrading.md#personal-mac-installation) before opening it. (The macOS `.tar.gz` archive is used by the in-app updater.)
-- **Linux (x64):** extract the `linux-x64.tar.gz` archive and run `Vela` from the extracted directory.
+- **macOS (Apple Silicon):** download `Vela-<version>-macos-arm64.tar.gz` (the standard macOS release archive, also used by the in-app updater), follow [Personal Mac installation](upgrading.md#personal-mac-installation) to verify the download, extract `Vela.app`, and move `Vela.app` to `/Applications`. When a release also includes `Vela-<version>-macos-arm64.dmg` (for example, `--with-dmg` builds or bridge releases such as `desktop-v0.17.3`), you can instead verify and open the `.dmg` and drag `Vela.app` into `/Applications`.
+- **Linux (x64):** extract the `Vela-<version>-linux-x64.tar.gz` archive and run `Vela` from the extracted directory.
 
 Desktop releases are versioned independently of the `@glows777/vela` npm package and ship signed Ed25519 update manifests (`desktop-update.json`). Check for updates from **Vela → Check for Updates…** (macOS), **Help → Check for Updates…** (Linux), or **Settings → About & Data**. See [Updating Desktop](upgrading.md#updating-desktop).
 
