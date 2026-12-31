@@ -27,7 +27,10 @@ import {
   type BlockedWakeRecoveryManager,
   createV3BlockedWakeRecovery,
 } from './blocked-wake-recovery.ts'
-import { ProjectChannelStore } from './channel-store.ts'
+import {
+  ProjectChannelStore,
+  type ReadProjectMessagesOptions,
+} from './channel-store.ts'
 import {
   ProjectEventWatcher,
   type ProjectWatcherEvent,
@@ -64,12 +67,13 @@ import {
   recordStalledThreadFailure,
 } from './turn-status.ts'
 import {
+  appendProposalAnchorMessage,
   createSerializedP2PWakeDeliverer,
   observeV3HarnessSnapshot,
   type PrevTerminalStateEntry,
   ProjectRoutineWakeCoordinator,
   prepareProjectHumanAttachments,
-  projectHostProjectMessage,
+  projectHostProjectMessages,
   startPersistedProjectMcpServer,
   wrapProjectMessageEmitter,
 } from './v3-harness-extensions.ts'
@@ -468,6 +472,16 @@ export class ProjectV3Harness {
     })
   }
 
+  async handleProposalCreated(slug: string, proposal: ProjectThreadProposal) {
+    await appendProposalAnchorMessage(
+      this.channelStore,
+      this.deps.emit,
+      slug,
+      proposal,
+      this.deps.reportBackgroundError,
+    )
+  }
+
   async handleProposedThreadStarted(info: {
     projectSlug: string
     proposal: ProjectThreadProposal
@@ -633,13 +647,12 @@ export class ProjectV3Harness {
   async listMessages(
     slug: string,
     target: 'channel' | string = 'channel',
-    opts?: {
-      limit?: number
-      beforeMessageId?: string
-      aroundMessageId?: string
-    },
+    opts?: ReadProjectMessagesOptions,
   ) {
     const res = await this.channelStore.readMessages(slug, target, opts)
+    const messages = await projectHostProjectMessages(res.messages, () =>
+      this.deps.store.listProposals(slug),
+    )
     const wakeTarget: ProjectWakeTarget =
       target === 'channel'
         ? { role: 'coordinator' }
@@ -648,7 +661,7 @@ export class ProjectV3Harness {
     return {
       projectSlug: slug,
       target,
-      messages: res.messages.map(projectHostProjectMessage),
+      messages,
       hasMore: res.hasMore,
       ...(turnStatus ? { turnStatus } : {}),
     }

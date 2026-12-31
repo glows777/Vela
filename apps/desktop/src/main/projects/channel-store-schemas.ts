@@ -246,10 +246,17 @@ function validateStoredMessage(
       : assertSafeChannelId(raw.target, 'target')
   const author = validateChannelMessageAuthor(raw.author, loc)
   const attachedOutputs = validateAttachedOutputs(raw.attachedOutputs, loc)
+  const proposalId =
+    raw.proposalId === undefined
+      ? undefined
+      : assertSafeChannelId(raw.proposalId, 'proposalId')
   const content = validateChannelMessageContent(
     raw.content,
     loc,
-    Boolean(attachedOutputs && attachedOutputs.length > 0),
+    Boolean(
+      (attachedOutputs && attachedOutputs.length > 0) ||
+        proposalId !== undefined,
+    ),
   )
   const timestamp = assertFiniteTimestamp(raw.timestamp, 'timestamp', loc)
   const quotedMessageId =
@@ -271,6 +278,7 @@ function validateStoredMessage(
     ...(quotedMessage !== undefined ? { quotedMessage } : {}),
     ...(attachedOutputs !== undefined ? { attachedOutputs } : {}),
     ...(raw.notify !== undefined ? { notify: raw.notify } : {}),
+    ...(proposalId !== undefined ? { proposalId } : {}),
   }
 }
 

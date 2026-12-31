@@ -39,7 +39,6 @@ import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
-import { cn } from '../ui/cn.ts'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
 import {
   ProjectArtifactModal,
@@ -425,21 +424,20 @@ export function ProjectMainPane({
     (
       excludeProposalIds?: ReadonlySet<string>,
       excludeP2PIds?: ReadonlySet<string>,
-      padded = false,
     ) => {
-      const extraProposals = excludeProposalIds
-        ? proposals.filter((p) => !excludeProposalIds.has(p.id))
-        : proposals
+      const extraProposals = proposals.filter(
+        (p) =>
+          !excludeProposalIds?.has(p.id) &&
+          (p.status === 'pending' ||
+            p.items.some((item) => item.status === 'failed')),
+      )
       const extraP2P = excludeP2PIds
         ? p2pApprovals.filter((r) => !excludeP2PIds.has(r.id))
         : p2pApprovals
       if (extraProposals.length === 0 && extraP2P.length === 0) return null
       return (
         <div
-          className={cn(
-            'w-full flex flex-col gap-2',
-            padded && 'max-w-[720px] mx-auto px-6 pb-2',
-          )}
+          className="w-full flex flex-none flex-col gap-2"
           data-project-main-cards="true"
         >
           {extraProposals.map((proposal) => (
@@ -568,7 +566,7 @@ export function ProjectMainPane({
               />
             )}
             streamFooterSlot={({ inlineProposalIds, inlineP2PIds }) =>
-              renderLiveCards(inlineProposalIds, inlineP2PIds, true)
+              renderLiveCards(inlineProposalIds, inlineP2PIds)
             }
           />
         </div>
@@ -588,7 +586,6 @@ export function ProjectMainPane({
   const liveCards = renderLiveCards(
     inlineCardIds.inlineProposalIds,
     inlineCardIds.inlineP2PIds,
-    false,
   )
 
   return (

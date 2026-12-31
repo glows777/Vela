@@ -101,7 +101,15 @@ async function dispatchProjectsRequest(
       ] = await Promise.all([
         runtime.store.readInstructions(slug),
         runtime.listThreads(slug),
-        runtime.listProposals(slug, { pendingOnly: true }),
+        runtime
+          .listProposals(slug)
+          .then((all) =>
+            all.filter(
+              (p) =>
+                p.status === 'pending' ||
+                p.items.some((item) => item.status === 'failed'),
+            ),
+          ),
         runtime.listPendingP2PApprovals(slug),
         runtime.listP2PGrants(slug),
         req.includeOverview === true

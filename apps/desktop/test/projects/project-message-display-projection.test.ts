@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
@@ -25,28 +23,23 @@ import type {
 } from '../../src/shared/herdr.ts'
 import type { ProjectMessage } from '../../src/shared/projects.ts'
 import { ProjectMessageSchema } from '../../src/shared/protocol/projects-wire-schemas.ts'
+import {
+  createTempDirTracker,
+  initGitRepo as initFixtureGitRepo,
+  makeSnapshot,
+  makeTerminal,
+} from '../support/fixtures.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
 function initGitRepo(name = 'proj-disp-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# display projection\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return physicalPath(
+    initFixtureGitRepo(dirs.makeTempDir(`vela-${name}-`), {
+      readmeContent: '# display projection\n',
+    }),
+  )
 }
 
 async function callMcp(
@@ -82,19 +75,12 @@ function createMinimalHerdrHost(home: string) {
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const worktreeService = new GitWorktreeService({ home })
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
-    socketPath: '/tmp/proj-disp-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  })
+  const buildSnapshot = (): HerdrSnapshot =>
+    makeSnapshot([...terminals.values()], {
+      socketPath: '/tmp/proj-disp-hc.sock',
+      version: '0.1.23',
+      features: [],
+    })
 
   const emitSnapshot = () => {
     const snap = buildSnapshot()
@@ -107,8 +93,7 @@ function createMinimalHerdrHost(home: string) {
       getSnapshot: buildSnapshot,
       async run(input: HerdrRunInput): Promise<HerdrTerminal> {
         const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
+        const term = makeTerminal(address, {
           machine: input.on ?? null,
           engine: input.argv?.[0] ?? 'claude',
           name: input.name ?? null,
@@ -116,27 +101,15 @@ function createMinimalHerdrHost(home: string) {
           labels: { ...(input.labels ?? {}) },
           argv: [...(input.argv ?? [])],
           cwd: input.cwd ?? '',
-          state: 'live',
           created_ms: Date.now(),
-          finished_ms: null,
           pid: 9100 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
           keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
           turn: 0,
           reported: false,
           status: { state: 'idle' },
           status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
           identity: '',
-        }
+        })
         terminals.set(address, term)
         emitSnapshot()
         return term
@@ -204,48 +177,68 @@ afterEach(async () => {
   while (cleanupCallbacks.length > 0) {
     await cleanupCallbacks.pop()!()
   }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
+
+async function setupProjectedProjectRuntime(opts: {
+  prefix: string
+  name: string
+  slug: string
+  onEvent?: (ev: ProjectRuntimeEvent) => void
+}) {
+  const agentDir = dirs.makeTempDir(`vela-${opts.prefix}-agent-`)
+  const home = dirs.makeTempDir(`vela-${opts.prefix}-home-`)
+  const repo = initGitRepo(opts.prefix)
+  const herdr = createMinimalHerdrHost(home)
+  cleanupCallbacks.push(() => herdr.dispose())
+
+  const runtime = new ProjectRuntime({
+    herdr: herdr.host,
+    paths: { agentDir, env: {} },
+    launchOptions: { home, env: {} },
+    sleepPolicyOptions: { sweepIntervalMs: 0 },
+    routinePollIntervalMs: 0,
+  })
+  cleanupCallbacks.push(() => runtime.dispose())
+  if (opts.onEvent) runtime.subscribe(opts.onEvent)
+  await runtime.start()
+
+  const proj = await runtime.createProject({
+    name: opts.name,
+    slug: opts.slug,
+    repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+  })
+  const main = await runtime.launchMain(proj.slug)
+  const mainToken = readProjectSessionToken({
+    env: main.env,
+    argv: main.argv,
+    agentDir,
+    sessionBundle: main.sessionBundle,
+  })!
+  return {
+    agentDir,
+    herdr,
+    runtime,
+    proj,
+    mainToken,
+    mcpUrl: runtime.getMcpServerUrl()!,
+  }
+}
 
 describe('Host ProjectMessage.displaySegments projection (read/emit without JSONL persistence)', () => {
   test('listMessages and live project_message_appended populate displaySegments for agent messages only and never write them to messages.jsonl', async () => {
-    const agentDir = makeTempDir('vela-proj-disp-agent-')
-    const home = makeTempDir('vela-proj-disp-home-')
-    const repo = initGitRepo('proj-disp')
-    const herdr = createMinimalHerdrHost(home)
-    cleanupCallbacks.push(() => herdr.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: herdr.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupCallbacks.push(() => runtime.dispose())
-
     const liveMessages: ProjectMessage[] = []
-    runtime.subscribe((ev: ProjectRuntimeEvent) => {
-      if (ev.type === 'project_message_appended') {
-        liveMessages.push(ev.message)
-      }
-    })
-    await runtime.start()
-
-    const proj = await runtime.createProject({
-      name: 'Apollo',
-      slug: 'apollo',
-      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
-    })
-    const main = await runtime.launchMain(proj.slug)
-    const mainToken = readProjectSessionToken({
-      env: main.env,
-      argv: main.argv,
-      agentDir,
-      sessionBundle: main.sessionBundle,
-    })!
+    const { agentDir, herdr, runtime, proj, mainToken, mcpUrl } =
+      await setupProjectedProjectRuntime({
+        prefix: 'proj-disp',
+        name: 'Apollo',
+        slug: 'apollo',
+        onEvent: (ev) => {
+          if (ev.type === 'project_message_appended') {
+            liveMessages.push(ev.message)
+          }
+        },
+      })
     const worker = await runtime.spawnThread(proj.slug, {
       title: 'UI Worker',
       repoId: 'r1',
@@ -267,8 +260,6 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
       agentDir,
       sessionBundle: worker.sessionBundle,
     })!
-
-    const mcpUrl = runtime.getMcpServerUrl()!
 
     // 1. Human message -> displaySegments MUST be omitted in live event and listMessages
     await runtime.sendChannelMessage(
@@ -467,5 +458,289 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
     expect(matched).toBeDefined()
     expect(matched?.title).toBe('Large Interactive Dashboard')
     expect(matched?.source.kind).toBe('inline')
+  })
+
+  test('propose_threads anchors a chronological channel message, hydrates live proposal state across reload, and stays ahead of later turns', async () => {
+    const liveChannelMessages: ProjectMessage[] = []
+    const eventOrder: string[] = []
+    const { herdr, runtime, proj, mainToken, mcpUrl } =
+      await setupProjectedProjectRuntime({
+        prefix: 'proj-prop',
+        name: 'Timeline Check',
+        slug: 'timeline-check',
+        onEvent: (ev) => {
+          if (ev.type === 'proposal_created') {
+            eventOrder.push(`proposal_created:${ev.proposal.id}`)
+          }
+          if (
+            ev.type === 'project_message_appended' &&
+            ev.target === 'channel'
+          ) {
+            liveChannelMessages.push(ev.message)
+            if (ev.message.proposalId) {
+              eventOrder.push(`message_appended:${ev.message.proposalId}`)
+            }
+          }
+        },
+      })
+
+    const human = await runtime.sendChannelMessage(
+      proj.slug,
+      'Split website copy refresh and weekly health check into parallel threads.',
+    )
+
+    const proposeRes = await callMcp(mcpUrl, mainToken, 'tools/call', {
+      name: 'propose_threads',
+      arguments: {
+        summary: 'Parallel zero-conflict next-wave tracks',
+        quote_message_id: human.message.id,
+        proposals: [
+          {
+            title: 'Website copy refresh',
+            description: 'Refresh trilingual website copy and anatomy pin.',
+            prompt: 'Update en/zh/ja copy and anatomyRevision.',
+            repo_id: 'r1',
+            engine: 'agy',
+            branch_name: 'docs/refresh-copy',
+          },
+          {
+            title: 'Weekly health check',
+            prompt: 'Audit metrics and recent PRs.',
+            repo_id: 'r1',
+            engine: 'codex',
+          },
+        ],
+      },
+    })
+    expect(proposeRes.status).toBe(200)
+    expect(proposeRes.json.result?.isError).toBe(false)
+    const proposePayload = JSON.parse(
+      proposeRes.json.result!.content[0]!.text,
+    ) as { ok: true; proposal: { id: string } }
+    const proposalId = proposePayload.proposal.id
+
+    const followUpRes = await callMcp(mcpUrl, mainToken, 'tools/call', {
+      name: 'post_message',
+      arguments: {
+        target: 'channel',
+        content: 'Later summary after both PRs merged.',
+        last_message: true,
+      },
+    })
+    expect(followUpRes.status).toBe(200)
+    expect(followUpRes.json.result?.isError).toBe(false)
+
+    // 1. Live channel events emit anchored proposal message BEFORE proposal_created (no footer flash) and BEFORE follow-up
+    const appendEventIdx = eventOrder.indexOf(`message_appended:${proposalId}`)
+    const createdEventIdx = eventOrder.indexOf(`proposal_created:${proposalId}`)
+    expect(appendEventIdx).toBeGreaterThanOrEqual(0)
+    expect(createdEventIdx).toBeGreaterThan(appendEventIdx)
+
+    const liveProposalIdx = liveChannelMessages.findIndex((msg) =>
+      msg.displaySegments?.some(
+        (seg) =>
+          seg.kind === 'project_inline' &&
+          seg.inline.kind === 'propose_threads_card' &&
+          seg.inline.proposalId === proposalId,
+      ),
+    )
+    const liveFollowUpIdx = liveChannelMessages.findIndex((msg) =>
+      msg.content.includes('Later summary after both PRs merged.'),
+    )
+    expect(liveProposalIdx).toBeGreaterThanOrEqual(0)
+    expect(liveFollowUpIdx).toBeGreaterThan(liveProposalIdx)
+
+    // 2. channel/messages.jsonl persists compact proposalId anchor and NEVER persists displaySegments
+    const layout = runtime.store.layoutFor(proj.slug)
+    const rawLines = readFileSync(layout.channelMessagesFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    const anchoredDiskRow = rawLines.find(
+      (row) => row.proposalId === proposalId,
+    )
+    expect(anchoredDiskRow).toBeDefined()
+    expect(anchoredDiskRow?.content).toBe('')
+    expect('displaySegments' in (anchoredDiskRow ?? {})).toBe(false)
+
+    // 3. Start all proposed threads -> simulate restart via fresh listMessages
+    const started = await runtime.startAllProposedThreads(proj.slug, proposalId)
+    for (const launched of started.started) {
+      cleanupCallbacks.push(async () => {
+        await herdr.host.worktreeService
+          .removeWorktree({
+            machine: null,
+            worktreePath: launched.worktree.worktreePath,
+            deleteBranch: true,
+            force: true,
+          })
+          .catch(() => {})
+      })
+    }
+
+    const reloaded = await runtime.listMessages(proj.slug, 'channel')
+    const anchorIdx = reloaded.messages.findIndex((msg) =>
+      msg.displaySegments?.some(
+        (seg) =>
+          seg.kind === 'project_inline' &&
+          seg.inline.kind === 'propose_threads_card' &&
+          seg.inline.proposalId === proposalId,
+      ),
+    )
+    const laterIdx = reloaded.messages.findIndex((msg) =>
+      msg.content.includes('Later summary after both PRs merged.'),
+    )
+    expect(anchorIdx).toBeGreaterThanOrEqual(0)
+    expect(laterIdx).toBeGreaterThan(anchorIdx)
+
+    const anchorMsg = reloaded.messages[anchorIdx]!
+    expect(() => ProjectMessageSchema.parse(anchorMsg)).not.toThrow()
+    const cardSeg = anchorMsg.displaySegments!.find(
+      (seg) =>
+        seg.kind === 'project_inline' &&
+        seg.inline.kind === 'propose_threads_card',
+    )
+    expect(cardSeg?.kind).toBe('project_inline')
+    if (
+      cardSeg?.kind === 'project_inline' &&
+      cardSeg.inline.kind === 'propose_threads_card'
+    ) {
+      expect(cardSeg.inline.status).toBe('started')
+      expect(cardSeg.inline.title).toBe(
+        'Parallel zero-conflict next-wave tracks',
+      )
+      expect(cardSeg.inline.items).toHaveLength(2)
+      expect(cardSeg.inline.items.every((it) => it.status === 'started')).toBe(
+        true,
+      )
+      expect(cardSeg.inline.items.every((it) => Boolean(it.threadId))).toBe(
+        true,
+      )
+      expect(cardSeg.inline.items[0]?.branch).toBe('docs/refresh-copy')
+      expect(cardSeg.inline.items[0]?.description).toBe(
+        'Refresh trilingual website copy and anatomy pin.',
+      )
+    }
+
+    // 4. Dismissed proposal reloads with status='dismissed' and dismissed items
+    const dismissedProp = await runtime.proposeThreads(proj.slug, [
+      { title: 'Drop me', prompt: 'Should dismiss cleanly.' },
+    ])
+    await runtime.dismissProposedThread(proj.slug, dismissedProp.id)
+    const afterDismiss = await runtime.listMessages(proj.slug, 'channel')
+    const dismissedMsg = afterDismiss.messages.find((msg) =>
+      msg.displaySegments?.some(
+        (seg) =>
+          seg.kind === 'project_inline' &&
+          seg.inline.kind === 'propose_threads_card' &&
+          seg.inline.proposalId === dismissedProp.id,
+      ),
+    )
+    const dismissedSeg = dismissedMsg?.displaySegments?.find(
+      (seg) =>
+        seg.kind === 'project_inline' &&
+        seg.inline.kind === 'propose_threads_card',
+    )
+    expect(dismissedSeg?.kind).toBe('project_inline')
+    if (
+      dismissedSeg?.kind === 'project_inline' &&
+      dismissedSeg.inline.kind === 'propose_threads_card'
+    ) {
+      expect(dismissedSeg.inline.status).toBe('dismissed')
+      expect(
+        dismissedSeg.inline.items.every((it) => it.status === 'dismissed'),
+      ).toBe(true)
+    }
+
+    // 5. Failed proposal items stay actionable on reload (never vanishing or falsely collapsing
+    //    mixed started+failed batches into green 'started'), and non-channel-safe createdByThreadId
+    //    never fails proposal creation/anchoring
+    const failedProp = await runtime.proposeThreads(proj.slug, [
+      { title: 'Will start', prompt: 'Valid repo.', repoId: 'r1' },
+      { title: 'Will fail', prompt: 'Invalid repo path', repoId: 'missing' },
+    ])
+    const startedOne = await runtime.startProposedThread(
+      proj.slug,
+      failedProp.id,
+      failedProp.items[0]!.id,
+      { runSetupScript: false },
+    )
+    cleanupCallbacks.push(async () => {
+      await herdr.host.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: startedOne.launched.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {})
+    })
+    await expect(
+      runtime.startProposedThread(
+        proj.slug,
+        failedProp.id,
+        failedProp.items[1]!.id,
+      ),
+    ).rejects.toThrow()
+    const afterFailed = await runtime.listMessages(proj.slug, 'channel')
+    const failedMsg = afterFailed.messages.find((msg) =>
+      msg.displaySegments?.some(
+        (seg) =>
+          seg.kind === 'project_inline' &&
+          seg.inline.kind === 'propose_threads_card' &&
+          seg.inline.proposalId === failedProp.id,
+      ),
+    )
+    const failedSeg = failedMsg?.displaySegments?.find(
+      (seg) =>
+        seg.kind === 'project_inline' &&
+        seg.inline.kind === 'propose_threads_card',
+    )
+    expect(failedSeg?.kind).toBe('project_inline')
+    if (
+      failedSeg?.kind === 'project_inline' &&
+      failedSeg.inline.kind === 'propose_threads_card'
+    ) {
+      expect(failedSeg.inline.status).toBe('partial')
+      expect(failedSeg.inline.items[0]?.status).toBe('started')
+      expect(failedSeg.inline.items[1]?.status).toBe('pending')
+    }
+
+    // All-failed batch projects as actionable 'pending' (never 'dismissed' or 'started')
+    // and non-channel-safe createdByThreadId never fails proposal creation/anchoring
+    const allFailedProp = await runtime.proposeThreads(
+      proj.slug,
+      [{ title: 'All fail', prompt: 'Invalid repo path', repoId: 'missing' }],
+      { createdByThreadId: 'main/1' },
+    )
+    await expect(
+      runtime.startProposedThread(
+        proj.slug,
+        allFailedProp.id,
+        allFailedProp.items[0]!.id,
+      ),
+    ).rejects.toThrow()
+    const afterAllFailed = await runtime.listMessages(proj.slug, 'channel')
+    const allFailedMsg = afterAllFailed.messages.find((msg) =>
+      msg.displaySegments?.some(
+        (seg) =>
+          seg.kind === 'project_inline' &&
+          seg.inline.kind === 'propose_threads_card' &&
+          seg.inline.proposalId === allFailedProp.id,
+      ),
+    )
+    const allFailedSeg = allFailedMsg?.displaySegments?.find(
+      (seg) =>
+        seg.kind === 'project_inline' &&
+        seg.inline.kind === 'propose_threads_card',
+    )
+    expect(allFailedSeg?.kind).toBe('project_inline')
+    if (
+      allFailedSeg?.kind === 'project_inline' &&
+      allFailedSeg.inline.kind === 'propose_threads_card'
+    ) {
+      expect(allFailedSeg.inline.status).toBe('pending')
+      expect(allFailedSeg.inline.items[0]?.status).toBe('pending')
+    }
   })
 })
