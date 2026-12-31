@@ -30,7 +30,6 @@ import {
   toDesktopMessage,
 } from './vela-message-helpers.ts'
 import {
-  applyVelaRpcEarlierPage,
   foldPendingRemoteToolRows,
   hasUnmatchedToolResult,
   mergeVelaRpcRefresh,
@@ -712,36 +711,4 @@ export async function fetchVelaRpcEarlierPage(input: {
     before: input.prevCursor,
     limit: DEFAULT_READ_LIMIT,
   })
-}
-
-export async function loadVelaRpcEarlierState(input: {
-  address: string
-  terminal: HerdrTerminal
-  binding: Extract<SessionBinding, { kind: 'vela-rpc' }>
-  prevCursor: string
-  cached: HerdrTranscriptState<Message>
-  pendingRemoteToolRows?: readonly RemoteVelaToolRow[]
-  io: TranscriptIO
-  fetchVelaMessages?: VelaMessagesFetcher
-}): Promise<{
-  state: HerdrTranscriptState<Message>
-  prevCursor?: string
-  pendingRemoteToolRows?: RemoteVelaToolRow[]
-}> {
-  const page = await fetchVelaRpcEarlierPage(input)
-  const applied = applyVelaRpcEarlierPage({
-    address: input.address,
-    binding: input.binding,
-    cached: input.cached,
-    pendingRemoteToolRows: input.pendingRemoteToolRows,
-    page,
-  })
-  const workspaceCwd = input.terminal.cwd?.trim() || undefined
-  return {
-    ...applied,
-    state: withCanonicalTurns(
-      applied.state,
-      workspaceCwd ? { workspaceCwd } : undefined,
-    ),
-  }
 }

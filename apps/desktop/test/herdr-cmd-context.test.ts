@@ -9,7 +9,7 @@ import {
   HerdrContextRing,
 } from '../src/renderer/herdr/herdr-context-ring.tsx'
 import {
-  parseLeadingSlashCommandName,
+  parseLeadingSlashCommand,
   toHerdrSlashMenuItems,
 } from '../src/renderer/herdr/use-herdr-commands.ts'
 import {
@@ -120,9 +120,9 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
   })
 
   test('maps HerdrSlashCommands alongside /btw & /side with crisp categories', () => {
-    expect(parseLeadingSlashCommandName('/login')).toBe('login')
-    expect(parseLeadingSlashCommandName('  /MCP  status')).toBe('mcp')
-    expect(parseLeadingSlashCommandName('hello /login')).toBeNull()
+    expect(parseLeadingSlashCommand('/login')?.name ?? null).toBe('login')
+    expect(parseLeadingSlashCommand('  /MCP  status')?.name ?? null).toBe('mcp')
+    expect(parseLeadingSlashCommand('hello /login')?.name ?? null).toBeNull()
 
     const items = toHerdrSlashMenuItems(
       [

@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { markTerminalAgentStarted } from '../../src/main/herdr/startup-readiness.ts'
+import { deliverManagedTerminalText as deliverProjectTerminalText } from '../../src/main/herdr/terminal-lifecycle/index.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectP2PError } from '../../src/main/projects/p2p-delivery.ts'
 import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
-import { deliverProjectTerminalText } from '../../src/main/projects/send-retry.ts'
 import type {
   HerdrRunInput,
   HerdrSleepState,

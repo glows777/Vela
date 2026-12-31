@@ -27,7 +27,6 @@ import {
 } from '../src/shared/protocol/methods.ts'
 import {
   type ContractMethodSpec,
-  HERDR_CUSTOM_PRELOAD_METHODS,
   HERDR_PRELOAD_METHOD_SPECS,
   WORKSPACE_PRELOAD_METHOD_SPECS,
 } from '../src/shared/protocol/preload-specs.ts'
@@ -257,8 +256,9 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
   })
 
   test('preload specs cover 100% of proxied Herdr and Workspace methods, match Zod params, and emit exact wire payloads', async () => {
+    const customHerdrMethods = ['getSnapshot', 'attach', 'detach'] as const
     const expectedHerdrProxied = HERDR_METHODS.filter(
-      (m) => !(HERDR_CUSTOM_PRELOAD_METHODS as readonly string[]).includes(m),
+      (m) => !(customHerdrMethods as readonly string[]).includes(m),
     )
     expect(Object.keys(HERDR_PRELOAD_METHOD_SPECS).sort()).toEqual(
       [...expectedHerdrProxied].sort(),
@@ -315,8 +315,6 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
           | 'onReplySuggestions'
           | 'onStepSummary'
           | 'onNavigateTerminal'
-          | 'getHostContextHookStatus'
-          | 'manageHostContextHook'
         >
       >,
       HerdrRequest

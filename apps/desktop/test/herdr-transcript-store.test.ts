@@ -21,16 +21,14 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
+import { requireHerdrEngineAdapter } from '../src/main/herdr/adapters/registry.ts'
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import {
   PYTHON_OPEN_SAFE_HELPER,
   PYTHON_ZSTD_DECOMPRESS_HELPER,
   REMOTE_PYTHON_SEARCH_PREFILTER_SCRIPT,
 } from '../src/main/herdr/remote-probe/scripts.ts'
-import {
-  discoverFileRewindPoints,
-  forkCodexJsonl,
-} from '../src/main/herdr/rewind-fork.ts'
+import { discoverFileRewindPoints } from '../src/main/herdr/rewind-fork.ts'
 import { REMOTE_REWIND_PYTHON_SCRIPT } from '../src/main/herdr/rewind-remote-script.ts'
 import { readSubagentJsonlTail } from '../src/main/herdr/subagent-transcript-io.ts'
 import {
@@ -271,7 +269,7 @@ describe('transcript-store unified local .jsonl and .jsonl.zst I/O', () => {
     expect(discovered.points[0]?.text).toBe('First compressed prompt')
     expect(discovered.points[1]?.text).toBe('Second compressed prompt')
 
-    const forked = forkCodexJsonl({
+    const forked = requireHerdrEngineAdapter('codex').rewind.forkLocalFile!({
       sourcePath: zstPath,
       cutByteOffset: discovered.points[1]!.byteOffset,
       homeDir: home,

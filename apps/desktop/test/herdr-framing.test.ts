@@ -15,7 +15,6 @@ import {
   FRAME_CLOSE,
   FRAME_CREDIT,
   FRAME_DATA,
-  FRAME_FACTS,
   FRAME_FOCUS,
   FRAME_HEADER_BYTES,
   FRAME_RESIZE,
@@ -89,7 +88,6 @@ describe('herdr framing codec', () => {
       leads: false,
     })
     expect(decodeSizeControl(new Uint8Array(4))).toBeNull()
-    expect(FRAME_FACTS).toBe(5)
   })
 
   test('rejects oversized encode payloads and out-of-range fields', () => {

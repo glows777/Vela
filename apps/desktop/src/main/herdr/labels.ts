@@ -30,30 +30,6 @@ function parseSeenTurn(
 }
 
 /**
- * Returns `true` when an idle/done terminal has a tracked `herdr.seen` below `turn`.
- * A missing `herdr.seen` is NOT `0`; `blocked`, `error`, and `working` take precedence.
- */
-export function isTerminalUnread(
-  terminal: Pick<HerdrTerminal, 'labels' | 'turn' | 'status'>,
-): boolean {
-  const seen = parseSeenTurn(terminal.labels)
-  if (seen === null) return false
-  const state = terminal.status?.state
-  if (state === 'blocked' || state === 'error' || state === 'working') {
-    return false
-  }
-  return terminal.turn > seen
-}
-
-/** Present and non-empty `herdr.pinned` means pinned. */
-export function isTerminalPinned(
-  terminal: Pick<HerdrTerminal, 'labels'>,
-): boolean {
-  const raw = terminal.labels[HERDR_PINNED_LABEL]
-  return typeof raw === 'string' && raw.length > 0
-}
-
-/**
  * Tracks the highest seen turn already observed or written per terminal so `markSeen`
  * writes once per turn and strictly upward without overriding another client's
  * "mark unread" while the screen stays untouched.

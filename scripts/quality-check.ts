@@ -15,6 +15,7 @@
  * visible in review. `bun run quality` runs this locally, CI runs it after lint.
  */
 
+import { readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { $, Glob } from 'bun'
 import { getJscpdReport, type JscpdDuplicate } from 'jscpd'
@@ -142,26 +143,103 @@ async function checkRuntimeDependencies(): Promise<CheckResult> {
   }
 }
 
-async function checkDesktopProductionFiles(): Promise<CheckResult> {
+/**
+ * Desktop production exports temporarily still reachable only from tests while
+ * sibling PRs own those files (#1448, #1450). Shrinks strictly toward empty.
+ */
+const DESKTOP_DEAD_PRODUCTION_EXPORT_ALLOWLIST = new Set<string>([
+  'apps/desktop/src/main/herdr/worktree-trust-toml.ts:applyManagedTrustArgv',
+  'apps/desktop/src/main/projects/socket-lock.ts:inspectProjectsControllerLock',
+])
+
+/** Desktop exports used by root `scripts/` (outside `--workspace apps/desktop`). */
+const DESKTOP_ROOT_SCRIPT_EXPORTS = new Set<string>([
+  'apps/desktop/src/shared/protocol/methods.ts:isBridgeExposed',
+])
+
+const TEST_ONLY_HOOK_EXPORT_RE = /ForTest$|^reset[A-Z]|^clear[A-Z].*Cache/
+const VALUE_EXPORT_DECL_RE =
+  /^export\s+(?:async\s+)?(?:function|const|let|var|class|enum)\b/
+
+async function checkDesktopProductionSurface(): Promise<CheckResult> {
   const result =
-    await $`bunx --no-install knip --production --workspace apps/desktop --include files`
+    await $`bunx --no-install knip --production --workspace apps/desktop --include files,exports --reporter json`
       .cwd(ROOT)
       .quiet()
       .nothrow()
-  const output = `${result.stdout.toString()}${result.stderr.toString()}`.trim()
+  const raw = result.stdout.toString().trim()
+  if (!raw) {
+    return {
+      ok: false,
+      summary: 'desktop production surface: knip produced no JSON output',
+      details: result.stderr.toString().trim().split('\n'),
+    }
+  }
+  const parsed = JSON.parse(raw) as {
+    files?: string[]
+    issues?: Array<{
+      file: string
+      exports?: Array<{ name: string; line: number }>
+    }>
+  }
+  const unusedFiles = parsed.files ?? []
+  const deadExports: string[] = []
+  const seenAllowlisted = new Set<string>()
+  for (const issue of parsed.issues ?? []) {
+    const file = issue.file.replaceAll('\\', '/')
+    if (!file.startsWith('apps/desktop/src/')) continue
+    const content = readFileSync(resolve(ROOT, file), 'utf8')
+    const lines = content.split('\n')
+    for (const exp of issue.exports ?? []) {
+      const name = exp.name
+      if (TEST_ONLY_HOOK_EXPORT_RE.test(name)) continue
+      const lineText = (lines[exp.line - 1] ?? '').trim()
+      if (!VALUE_EXPORT_DECL_RE.test(lineText)) continue
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const selfMatches = content.match(new RegExp(`\\b${escaped}\\b`, 'g'))
+      if ((selfMatches?.length ?? 0) > 1) continue
+      const key = `${file}:${name}`
+      if (DESKTOP_ROOT_SCRIPT_EXPORTS.has(key)) continue
+      if (DESKTOP_DEAD_PRODUCTION_EXPORT_ALLOWLIST.has(key)) {
+        seenAllowlisted.add(key)
+        continue
+      }
+      deadExports.push(`${file}:${exp.line} ${name}`)
+    }
+  }
+  const staleAllowlist = [...DESKTOP_DEAD_PRODUCTION_EXPORT_ALLOWLIST].filter(
+    (entry) => !seenAllowlisted.has(entry),
+  )
+  const details: string[] = []
+  if (unusedFiles.length > 0) {
+    details.push(
+      'Unused production files:',
+      ...unusedFiles.map((f) => `  ${f}`),
+    )
+  }
+  if (deadExports.length > 0) {
+    details.push(
+      'Test-masked dead production exports (0 production callers, 0 self refs):',
+      ...deadExports.sort().map((d) => `  ${d}`),
+      'Delete dead code or rename genuine test-only hooks with a *ForTest / reset* / clear*Cache name.',
+    )
+  }
+  if (staleAllowlist.length > 0) {
+    details.push(
+      'Remove resolved entries from DESKTOP_DEAD_PRODUCTION_EXPORT_ALLOWLIST in scripts/quality-check.ts:',
+      ...staleAllowlist.sort().map((s) => `  ${s}`),
+    )
+  }
+  const ok =
+    unusedFiles.length === 0 &&
+    deadExports.length === 0 &&
+    staleAllowlist.length === 0
   return {
-    ok: result.exitCode === 0,
-    summary:
-      'desktop production unused files: ' +
-      (result.exitCode === 0 ? 'ok' : 'unused production file(s) found'),
-    details:
-      result.exitCode === 0
-        ? []
-        : [
-            ...output.split('\n'),
-            '',
-            'Delete dead desktop production files instead of keeping them reachable only from test/**/*.test.ts.',
-          ],
+    ok,
+    summary: ok
+      ? `desktop production surface: ok (${seenAllowlisted.size} sibling-held allowlisted)`
+      : `desktop production surface: ${unusedFiles.length} unused file(s), ${deadExports.length} dead export(s), ${staleAllowlist.length} stale allowlist`,
+    details,
   }
 }
 
@@ -536,7 +614,7 @@ const [
 ] = await Promise.all([
   checkDeadCode(),
   checkRuntimeDependencies(),
-  checkDesktopProductionFiles(),
+  checkDesktopProductionSurface(),
   checkCycles(),
   checkFileSizes(),
   checkDuplication(),

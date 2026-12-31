@@ -328,22 +328,6 @@ function persistState(
   return storageError
 }
 
-function touchLruEntry<T>(
-  map: Record<string, T>,
-  order: string[],
-  key: string,
-  value: T,
-): { map: Record<string, T>; order: string[] } {
-  const nextOrder = order.filter((item) => item !== key)
-  nextOrder.push(key)
-  const nextMap: Record<string, T> = { ...map, [key]: value }
-  while (nextOrder.length > LAYOUT_MAX_SCOPES) {
-    const evicted = nextOrder.shift()!
-    delete nextMap[evicted]
-  }
-  return { map: nextMap, order: nextOrder }
-}
-
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -424,36 +408,6 @@ export function setLayoutSidebarWidth(width: number | null): void {
   )
 }
 
-export function setLayoutPanelWidth(
-  kind: 'rail' | 'inspector',
-  width: number | null,
-): unknown {
-  const cur = loadInternalState()
-  const normalized =
-    width === null
-      ? null
-      : Math.max(
-          kind === 'rail' ? RAIL_MIN_WIDTH : INSPECTOR_MIN_WIDTH,
-          Math.round(width),
-        )
-  const field = kind === 'rail' ? 'railWidth' : 'inspectorWidth'
-  const legacyKey =
-    kind === 'rail' ? LEGACY_RAIL_WIDTH_KEY : LEGACY_INSPECTOR_WIDTH_KEY
-  const explicitKeys = new Set(cur.explicitKeys)
-  explicitKeys.add(field)
-  return persistState(
-    {
-      ...cur,
-      explicitKeys,
-      snapshot: { ...cur.snapshot, [field]: normalized },
-    },
-    {
-      key: legacyKey,
-      value: normalized === null ? null : String(normalized),
-    },
-  )
-}
-
 export function setLayoutHerdrSidebarSort(mode: LayoutHerdrSortMode): void {
   const cur = loadInternalState()
   const explicitKeys = new Set(cur.explicitKeys)
@@ -466,47 +420,6 @@ export function setLayoutHerdrSidebarSort(mode: LayoutHerdrSortMode): void {
     },
     { key: LEGACY_HERDR_SORT_KEY, value: mode },
   )
-}
-
-export function setLayoutThreadsDrawerOpen(
-  projectId: string,
-  open: boolean,
-): void {
-  if (!projectId) return
-  const cur = loadInternalState()
-  const touched = touchLruEntry(
-    cur.snapshot.threadsDrawerByProject,
-    cur.threadsDrawerOrder,
-    projectId,
-    open,
-  )
-  persistState({
-    ...cur,
-    threadsDrawerOrder: touched.order,
-    snapshot: {
-      ...cur.snapshot,
-      threadsDrawerByProject: touched.map,
-    },
-  })
-}
-
-export function setLayoutInspectorTab(scopeKey: string, tab: string): void {
-  if (!scopeKey || !tab) return
-  const cur = loadInternalState()
-  const touched = touchLruEntry(
-    cur.snapshot.inspectorTabByScope,
-    cur.inspectorTabOrder,
-    scopeKey,
-    tab,
-  )
-  persistState({
-    ...cur,
-    inspectorTabOrder: touched.order,
-    snapshot: {
-      ...cur.snapshot,
-      inspectorTabByScope: touched.map,
-    },
-  })
 }
 
 export function resetLayoutStoreForTest(): void {

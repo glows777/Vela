@@ -5,7 +5,6 @@ import { join, resolve } from 'node:path'
 import { $ } from 'bun'
 import {
   createIntelligentUiPool,
-  dispatchIntelligentUiRequest,
   INTELLIGENT_UI_WORKER_FILENAME,
   type IntelligentUiPool,
   isIntelligentUiDisabled,
@@ -23,6 +22,10 @@ import {
   resolveQuickJsWasmFile,
   resolveQuickJsWasmPaths,
 } from '../src/main/intelligent-ui/wasm-loader.ts'
+import {
+  createHostServiceRouter,
+  registerUiDomain,
+} from '../src/main/protocol-router/index.ts'
 import {
   isVelaUiHandlerRef,
   type VelaUiEvent,
@@ -766,18 +769,23 @@ describe('timers, LRU eviction, test isolation, IPC validation, and built WASM/w
     expect(disabledRes.error?.code).toBe('disabled')
 
     // 5. IPC boundary validation fails loudly on malformed requests
-    expect(() => dispatchIntelligentUiRequest(disabledPool, null)).toThrow()
-    expect(() =>
-      dispatchIntelligentUiRequest(disabledPool, { method: 'unknown' }),
-    ).toThrow()
-    expect(() =>
-      dispatchIntelligentUiRequest(disabledPool, {
+    const uiRouter = createHostServiceRouter()
+    registerUiDomain(uiRouter, {
+      compiler: { dispatchValidated: () => null },
+      pool: disabledPool,
+    })
+    const dispatchUi = (req: unknown) =>
+      uiRouter.dispatch('ui', req, { caller: 'local-electron-only' })
+    await expect(dispatchUi(null)).rejects.toThrow()
+    await expect(dispatchUi({ method: 'unknown' })).rejects.toThrow()
+    await expect(
+      dispatchUi({
         method: 'render',
         input: { instanceId: '', scope: 's', source: 'x', streaming: false },
       }),
-    ).toThrow()
-    expect(() =>
-      dispatchIntelligentUiRequest(disabledPool, {
+    ).rejects.toThrow()
+    await expect(
+      dispatchUi({
         method: 'dispatch',
         input: {
           instanceId: 'a',
@@ -785,7 +793,7 @@ describe('timers, LRU eviction, test isolation, IPC validation, and built WASM/w
           args: new Array(20).fill(0),
         },
       }),
-    ).toThrow()
+    ).rejects.toThrow()
   })
 
   test('resolves ASAR unpacked paths and runs real Vite-built intelligent-ui-worker.mjs with adjacent quickjs-ng.wasm under Node', async () => {

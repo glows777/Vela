@@ -6,10 +6,7 @@
 
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
-import {
-  getLayoutSnapshot,
-  setLayoutHerdrSidebarSort,
-} from '../frame/layout-store.ts'
+import { setLayoutHerdrSidebarSort } from '../frame/layout-store.ts'
 import { getLocaleState } from '../i18n.tsx'
 import {
   buildHerdrSidebarModel,
@@ -106,10 +103,6 @@ function timeBucketLabel(bucket: HerdrTimeBucket, t: TranslateFn): string {
     case 'earlier':
       return t('herdr.sort.bucket.earlier')
   }
-}
-
-export function loadHerdrSidebarSortMode(): HerdrSidebarSortMode {
-  return getLayoutSnapshot().herdrSidebarSort
 }
 
 export function saveHerdrSidebarSortMode(mode: HerdrSidebarSortMode): void {

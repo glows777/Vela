@@ -7,7 +7,7 @@ import {
   transferComposerDraft,
 } from '../src/renderer/components/composer-drafts.ts'
 import {
-  composeReplyMessage,
+  composeReplyMessages,
   formatReplyQuotePrefix,
   markdownToPlainText,
   replyQuotePreview,
@@ -135,10 +135,12 @@ describe('Reply quote serialization', () => {
     expect(replyQuotePreview('# Title\n\nUse `cmd` now')).toBe(
       'Title Use cmd now',
     )
-    expect(composeReplyMessage('Hello **world**', 'My reply')).toBe(
+    expect(composeReplyMessages(['Hello **world**'], 'My reply')).toBe(
       '> Hello world\n\nMy reply',
     )
-    expect(composeReplyMessage('Line 1\nLine 2', '')).toBe('> Line 1\n> Line 2')
+    expect(composeReplyMessages(['Line 1\nLine 2'], '')).toBe(
+      '> Line 1\n> Line 2',
+    )
 
     const manyLines = Array.from(
       { length: 10 },

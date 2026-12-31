@@ -13,7 +13,10 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { WebSocketServer } from 'ws'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import {
   FRAME_AUTOMATIC_INPUT,
   FRAME_DATA,
@@ -37,8 +40,8 @@ import {
   type RemoteHostRegistry,
 } from '../src/main/remote-hosts/registry.ts'
 import {
+  applyHerdrResponseRewrite,
   overlayRemoteProjectSnapshot,
-  rewriteRemoteHerdrResponse,
 } from '../src/main/remote-hosts/snapshot-overlay.ts'
 import { resolveUsageDbPath, UsageStore } from '../src/main/usage/store.ts'
 import { buildHerdrSidebarModel } from '../src/renderer/herdr/herdr-sidebar-model.ts'
@@ -65,7 +68,7 @@ import {
 
 const activeProxies: RemoteHerdrProxy[] = []
 const activeRegistries: RemoteHostRegistry[] = []
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeHerdrRuntimes: HerdrRuntime[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeWsServers: Array<{ server: Server; wss: WebSocketServer }> = []
@@ -344,7 +347,7 @@ describe('Snapshot overlay, AGENTS non-pollution, and openTerminalInHerdr fail-c
 })
 
 describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace Inspector, and Leak-Free Teardown', () => {
-  test('proxies Herdr RPCs, special shapes, Workspace Inspector target, and multi-sender binary PTY over real BridgeServer with leaks=0', async () => {
+  test('proxies Herdr RPCs, special shapes, Workspace Inspector target, and multi-sender binary PTY over real BridgeServerHandle with leaks=0', async () => {
     const repoDir = makeTempDir('vela-rp-repo-')
     initTempGitRepo(repoDir)
 
@@ -905,15 +908,15 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     }
     expect(
       (
-        rewriteRemoteHerdrResponse('getModelControl', modelState, 'macb') as {
+        applyHerdrResponseRewrite('terminal-field', modelState, 'macb') as {
           terminal: string
         }
       ).terminal,
     ).toBe('bridge:macb:linux2/t4')
     expect(
       (
-        rewriteRemoteHerdrResponse(
-          'applyModelChange',
+        applyHerdrResponseRewrite(
+          'state-terminal-field',
           { ok: true, applied: true, state: modelState },
           'macb',
         ) as { state: { terminal: string } }
@@ -921,8 +924,8 @@ describe('Live bridge:<hostId>: Herdr RPC, Binary PTY Attach Proxy, Workspace In
     ).toBe('bridge:macb:linux2/t4')
     expect(
       (
-        rewriteRemoteHerdrResponse(
-          'applyModelChange',
+        applyHerdrResponseRewrite(
+          'state-terminal-field',
           { ok: false, code: 'busy', message: 'busy', state: modelState },
           'macb',
         ) as { state: { terminal: string } }

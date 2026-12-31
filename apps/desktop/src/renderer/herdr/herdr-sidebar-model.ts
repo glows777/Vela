@@ -21,7 +21,6 @@ import {
   displayTitleOf,
   engineTagOf,
   isPinnedOf,
-  statusMarkOf,
   toneOf,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
@@ -151,10 +150,6 @@ export function herdrDisplayTitle(
   return displayTitleOf(terminal, snapshot)
 }
 
-export function isHerdrShell(terminal: HerdrTerminal): boolean {
-  return classifyTerminalKind(terminal) === 'shell'
-}
-
 export function herdrEngineTag(terminal: HerdrTerminal): string {
   return engineTagOf(terminal)
 }
@@ -165,12 +160,6 @@ export function isHerdrPinned(terminal: HerdrTerminal): boolean {
 
 export function herdrTerminalTone(terminal: HerdrTerminal): HerdrAgentTone {
   return toRendererTone(toneOf(terminal))
-}
-
-export function herdrSidebarStatusMark(
-  terminal: HerdrTerminal,
-): HerdrSidebarStatusMark | null {
-  return statusMarkOf(terminal)
 }
 
 /** Returns true when `terminal` has an explicit `herdr.seen` watermark behind its `turn`. */

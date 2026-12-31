@@ -29,18 +29,6 @@ export type SlashExecutionResult = {
   rewrittenText?: string
 }
 
-export function parseSlashInput(
-  text: string,
-): { name: string; args: string } | null {
-  const trimmed = text.trim()
-  const match = trimmed.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/)
-  if (!match) return null
-  return {
-    name: match[1]!,
-    args: (match[2] ?? '').trim(),
-  }
-}
-
 export function getActiveSlashQuery(text: string): string | null {
   if (!text.startsWith('/')) return null
   if (/[\s\n]/.test(text)) return null

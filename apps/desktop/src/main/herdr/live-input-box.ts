@@ -20,7 +20,6 @@ import {
   stripFrameLeft,
   trimFrame,
 } from './approval-prompt-helpers.ts'
-import { prepareScreen } from './screen-state/prepared.ts'
 
 export const MAX_INPUT_BOX_SPAN = 32
 const MAX_STACKED_BOTTOM_PANELS = 5
@@ -626,13 +625,4 @@ export function inputBoxShowsLines(
     return findCodexComposerRange(lines, 0) !== null
   }
   return false
-}
-
-/** True when the screen ends with the agent's live input box (no modal/dialog replacing it). */
-export function inputBoxShows(
-  screen: string,
-  options?: { allowBorderlessCodex?: boolean },
-): boolean {
-  if (!screen) return false
-  return inputBoxShowsLines(prepareScreen(screen).ownRows, options)
 }

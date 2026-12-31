@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import {
   formatCompactStepTools,
-  formatRollupLabel,
   formatStepBlockLabel,
   groupCompletedParts,
   normalizeToolDisplay,
@@ -105,30 +104,6 @@ describe('tool-summary', () => {
     expect(summary.totalCount).toBe(5)
     expect(summary.totalDurationMs).toBe(3628)
     expect(summary.icon).toBe('terminal')
-  })
-
-  test('formats completed-turn rollup labels with duration or step fallback', () => {
-    expect(
-      formatRollupLabel({
-        durationMs: 12_400,
-        toolCount: 5,
-        hasCommentary: true,
-      }),
-    ).toBe('Worked for 12s')
-    expect(
-      formatRollupLabel({
-        durationMs: 125_000,
-        toolCount: 5,
-        hasCommentary: false,
-      }),
-    ).toBe('Worked for 2m 5s')
-    expect(
-      formatRollupLabel({
-        durationMs: undefined,
-        toolCount: 4,
-        hasCommentary: false,
-      }),
-    ).toBe('Worked · 4 steps')
   })
 
   test('splits completed turns into process rollup + final answer and never hides answerless turns', () => {

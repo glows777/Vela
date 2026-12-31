@@ -13,7 +13,6 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_NARROW_DEFAULT_WIDTH,
-  SIDEBAR_WIDTH_STORAGE_KEY,
   saveSidebarWidth,
 } from '../src/renderer/frame/ui-persistence.ts'
 import {
@@ -716,21 +715,22 @@ describe('Left sidebar drag-to-resize persistence and clamping (7A)', () => {
     expect(clampSidebarWidth(340, 800)).toBe(280)
 
     const store = installMockLocalStorage()
+    const sidebarKey = 'vela:sidebar-width'
     expect(loadSidebarWidth()).toBeNull()
     saveSidebarWidth(312)
-    expect(store.get(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('312')
+    expect(store.get(sidebarKey)).toBe('312')
     expect(loadSidebarWidth()).toBe(312)
     saveSidebarWidth(null)
-    expect(store.has(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(false)
+    expect(store.has(sidebarKey)).toBe(false)
     expect(loadSidebarWidth()).toBeNull()
 
     // Out-of-range and trailing-garbage persisted values clean themselves up and fall back to default.
-    store.set(SIDEBAR_WIDTH_STORAGE_KEY, '999')
+    store.set(sidebarKey, '999')
     expect(loadSidebarWidth()).toBeNull()
-    expect(store.has(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(false)
-    store.set(SIDEBAR_WIDTH_STORAGE_KEY, '300px')
+    expect(store.has(sidebarKey)).toBe(false)
+    store.set(sidebarKey, '300px')
     expect(loadSidebarWidth()).toBeNull()
-    expect(store.has(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(false)
+    expect(store.has(sidebarKey)).toBe(false)
   })
 })
 

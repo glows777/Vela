@@ -61,14 +61,8 @@ import {
   HOST_PROTOCOL_CONTRACTS,
 } from '../src/shared/protocol/index.ts'
 import {
-  ARTIFACTS_METHODS,
-  BRIDGE_METHODS,
   HERDR_METHODS,
-  INTEGRATIONS_METHODS,
-  MODELS_METHODS,
-  OPEN_ARTIFACTS_METHODS,
   PROJECTS_METHODS,
-  UI_METHODS,
   USAGE_METHODS,
   WORKSPACE_INSPECTOR_METHODS,
 } from '../src/shared/protocol/methods.ts'
@@ -507,35 +501,17 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
   })
 
   test('host protocol contracts stay aligned with static method lists, JSON-Schema export, and zod-free preload', () => {
-    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.bridge.methods)).toEqual([
-      ...BRIDGE_METHODS,
-    ])
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.workspace.methods)).toEqual([
       ...WORKSPACE_INSPECTOR_METHODS,
     ])
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.herdr.methods)).toEqual([
       ...HERDR_METHODS,
     ])
-    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.ui.methods)).toEqual([
-      ...UI_METHODS,
-    ])
-    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.integrations.methods)).toEqual([
-      ...INTEGRATIONS_METHODS,
-    ])
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.projects.methods)).toEqual([
       ...PROJECTS_METHODS,
     ])
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.usage.methods)).toEqual([
       ...USAGE_METHODS,
-    ])
-    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.models.methods)).toEqual([
-      ...MODELS_METHODS,
-    ])
-    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.artifacts.methods)).toEqual([
-      ...ARTIFACTS_METHODS,
-    ])
-    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.openArtifacts.methods)).toEqual([
-      ...OPEN_ARTIFACTS_METHODS,
     ])
     for (const contract of Object.values(HOST_PROTOCOL_CONTRACTS)) {
       for (const schema of Object.values(contract.models)) {

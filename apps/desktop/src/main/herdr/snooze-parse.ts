@@ -9,7 +9,7 @@
 import type { HerdrUsageLimitWindow } from '../../shared/herdr.ts'
 import { stripAnsi } from './ansi.ts'
 import { isClaudeLimitMenuOn } from './screen-state/engine-rules.ts'
-import { type PreparedScreen, prepareScreen } from './screen-state/prepared.ts'
+import type { PreparedScreen } from './screen-state/prepared.ts'
 
 export type ParsedRateLimit = {
   message: string
@@ -675,19 +675,6 @@ export function parseScreenRateLimitPrepared(
   }
 
   return null
-}
-
-/**
- * Inspects a live PTY screen tail (above any live composer prompt and below the
- * last echoed user message) for an engine rate/usage-limit banner or Claude's
- * interactive post-limit menu.
- */
-export function parseScreenRateLimit(
-  screen: string,
-  nowMs = Date.now(),
-): ParsedRateLimit | null {
-  if (!screen) return null
-  return parseScreenRateLimitPrepared(prepareScreen(screen), nowMs)
 }
 
 /** Fast synchronous rate-limit parse over a terminal's OSC 7501 `status.msg` / `status.title`. */

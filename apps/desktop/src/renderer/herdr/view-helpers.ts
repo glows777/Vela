@@ -6,8 +6,6 @@ import {
   displayTitleOf,
   isPureShellTerminal,
   pathBasename,
-  processCommandLabel,
-  processRuntimeTag,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
 import {
   createTranslator,
@@ -42,8 +40,6 @@ export {
   displayTitleOf as herdrTerminalTitle,
   isPureShellTerminal,
   pathBasename,
-  processCommandLabel as herdrProcessCommandLabel,
-  processRuntimeTag as herdrProcessRuntimeTag,
 }
 
 /**

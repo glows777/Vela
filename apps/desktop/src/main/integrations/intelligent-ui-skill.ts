@@ -25,7 +25,6 @@ import {
   type EnginePathSpec,
   hasUnsafeParentChain,
   INTELLIGENT_UI_SKILL_META_FILE,
-  INTELLIGENT_UI_SKILL_NAME,
   type IntelligentUiSkillFsOptions,
   inspectRegularSkillDir,
   isLinkToShared,
@@ -315,17 +314,11 @@ function inspectEngineSkill(
   )
 }
 
-function resolveSharedManagedSkillDir(
+export function resolveSharedManagedSkillDir(
   skillId: ManagedSkillId,
   options?: IntelligentUiSkillOptions,
 ): string {
   return join(resolveUserHome(options), '.agents', 'skills', skillId)
-}
-
-export function resolveSharedIntelligentUiSkillDir(
-  options?: IntelligentUiSkillOptions,
-): string {
-  return resolveSharedManagedSkillDir(INTELLIGENT_UI_SKILL_NAME, options)
 }
 
 /**
@@ -381,12 +374,6 @@ export function inspectManagedSkill(
     hasOutdatedManaged,
     ...(bundled.error ? { error: bundled.error } : {}),
   }
-}
-
-export function inspectIntelligentUiSkill(
-  options?: IntelligentUiSkillOptions,
-): IntelligentUiSkillSnapshot {
-  return inspectManagedSkill(INTELLIGENT_UI_SKILL_NAME, options)
 }
 
 type ManageContext = {
@@ -744,12 +731,4 @@ export function manageManagedSkill(
       error instanceof Error ? error.message : String(error),
     )
   }
-}
-
-export function manageIntelligentUiSkill(
-  target: IntelligentUiSkillTarget,
-  action: IntelligentUiSkillAction,
-  options?: IntelligentUiSkillOptions,
-): IntelligentUiSkillManageResult {
-  return manageManagedSkill(INTELLIGENT_UI_SKILL_NAME, target, action, options)
 }

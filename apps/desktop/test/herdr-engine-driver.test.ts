@@ -22,7 +22,11 @@ import {
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import { parsePiPastHead } from '../src/main/herdr/past-sessions-scope.ts'
 import { extractSessionTitleForBinding } from '../src/main/herdr/session-title-extract.ts'
-import { parsePendingSubagents } from '../src/main/herdr/subagent-active-detect.ts'
+import {
+  createPendingSubagentFoldState,
+  foldPendingSubagentLine,
+  snapshotPendingSubagents,
+} from '../src/main/herdr/subagent-active-detect.ts'
 import {
   compactOversizedLine,
   salvageTruncatedOversizedLine,
@@ -308,18 +312,18 @@ describe('driver trust, salvage, and active-subagent dispatch', () => {
       expect(() => JSON.parse(salvaged)).not.toThrow()
     }
 
-    const pendingPi = parsePendingSubagents(
-      'pi',
-      [
-        JSON.stringify({
-          type: 'custom',
-          customType: 'subagents:record',
-          timestamp: '2026-12-31T10:00:00Z',
-          data: { id: 'sub-1', status: 'running', description: 'Explore' },
-        }),
-      ],
+    const foldPi = createPendingSubagentFoldState('pi')
+    foldPendingSubagentLine(
+      foldPi,
+      JSON.stringify({
+        type: 'custom',
+        customType: 'subagents:record',
+        timestamp: '2026-12-31T10:00:00Z',
+        data: { id: 'sub-1', status: 'running', description: 'Explore' },
+      }),
       1000,
     )
+    const pendingPi = snapshotPendingSubagents(foldPi)
     expect(pendingPi).toHaveLength(1)
     expect(pendingPi[0]?.agentId).toBe('sub-1')
   })

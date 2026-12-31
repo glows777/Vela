@@ -3,7 +3,6 @@ import type { Message } from '../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
-  HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REPLY_SUGGESTIONS,
@@ -58,8 +57,6 @@ type HerdrCustomBridgeKey =
   | 'onReplySuggestions'
   | 'onStepSummary'
   | 'onNavigateTerminal'
-  | 'getHostContextHookStatus'
-  | 'manageHostContextHook'
 
 type HerdrProxiedBridge = Required<
   Omit<HerdrBridge<Message>, HerdrCustomBridgeKey>
@@ -199,12 +196,5 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       subscribeChannel<HerdrStepSummaryUpdate>(HERDR_STEP_SUMMARY, listener),
     onNavigateTerminal: (listener) =>
       subscribeChannel<string>(HERDR_NAVIGATE_TERMINAL, listener),
-    getHostContextHookStatus: () =>
-      ipcRenderer.invoke(HERDR_HOST_CONTEXT_HOOK, { method: 'getStatus' }),
-    manageHostContextHook: (action) =>
-      ipcRenderer.invoke(HERDR_HOST_CONTEXT_HOOK, {
-        method: 'manage',
-        action,
-      }),
   }
 }

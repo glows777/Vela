@@ -12,7 +12,23 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { dispatchWorkspaceInspectorRequest } from '../src/main/workspace-inspector/dispatch.ts'
+import {
+  createHostServiceRouter,
+  registerWorkspaceDomain,
+} from '../src/main/protocol-router/index.ts'
+import type { WorkspaceResolverDeps } from '../src/main/workspace-inspector/resolve.ts'
+
+async function dispatchWorkspaceInspectorRequest(
+  request: unknown,
+  deps: WorkspaceResolverDeps,
+): Promise<unknown> {
+  const router = createHostServiceRouter()
+  registerWorkspaceDomain(router, deps)
+  return router.dispatch('workspace', request, {
+    caller: 'local-electron-only',
+  })
+}
+
 import {
   listWorkspaceDir,
   readWorkspaceFile,

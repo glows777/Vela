@@ -16,9 +16,6 @@ import type {
 } from './herdr-interactions.ts'
 import {
   DEFAULT_HERDR_SETTINGS,
-  type HerdrAgyHostContextHookAction,
-  type HerdrAgyHostContextHookResult,
-  type HerdrAgyHostContextHookStatus,
   type HerdrMachineAddInput,
   type HerdrMachineRenameInput,
   type HerdrSettings,
@@ -97,7 +94,6 @@ export type * from './herdr-types.ts'
 export {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
-  HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_MAX_PUT_BYTES,
   HERDR_NAVIGATE_TERMINAL,
@@ -248,10 +244,6 @@ export interface HerdrBridge<TMessage = unknown>
   onNavigateTerminal(listener: (address: string) => void): () => void
   getSettings(): Promise<HerdrSettings>
   saveSettings(patch: Partial<HerdrSettings>): Promise<HerdrSettings>
-  getHostContextHookStatus?(): Promise<HerdrAgyHostContextHookStatus>
-  manageHostContextHook?(
-    action: HerdrAgyHostContextHookAction,
-  ): Promise<HerdrAgyHostContextHookResult>
   askSideChat(input: HerdrSideChatAskInput): Promise<HerdrSideChatAskResult>
   cancelSideChat(input: HerdrSideChatCancelInput): Promise<void>
   closeSideChat(input: HerdrSideChatCloseInput): Promise<void>

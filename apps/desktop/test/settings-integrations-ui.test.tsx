@@ -70,7 +70,6 @@ const SAMPLE_SETTINGS: SettingsState = {
   locale: 'en',
   theme: 'light',
   chatTextSize: 'default',
-  stopDaemonOnQuit: false,
   lark: { enabled: false, configured: false, chats: [] },
   model: 'anthropic/claude-sonnet-4-5',
   providers: [],

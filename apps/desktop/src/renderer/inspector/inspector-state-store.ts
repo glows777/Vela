@@ -51,8 +51,6 @@ export interface CommitPanelState {
 
 interface ScopedInspectorEntry {
   herdr?: HerdrTabState
-  projectOpen?: boolean
-  projectMaximized?: boolean
   files?: FilesPanelState
   change?: ChangePanelState
   commit?: CommitPanelState
@@ -195,32 +193,6 @@ export function resolveInitialHerdrTabState(
     lastSpaceTerminalAddress: null,
     autoFocus: initialViewMode === 'terminal',
   }
-}
-
-export function getProjectInspectorOpen(scopeKey: string): boolean | undefined {
-  return scopes.get(scopeKey)?.projectOpen
-}
-
-export function setProjectInspectorOpen(scopeKey: string, open: boolean): void {
-  upsertScope(scopeKey, (entry) => ({
-    ...entry,
-    projectOpen: open,
-    ...(open ? {} : { projectMaximized: false }),
-  }))
-}
-
-export function getProjectInspectorMaximized(scopeKey: string): boolean {
-  return scopes.get(scopeKey)?.projectMaximized ?? false
-}
-
-export function setProjectInspectorMaximized(
-  scopeKey: string,
-  maximized: boolean,
-): void {
-  upsertScope(scopeKey, (entry) => ({
-    ...entry,
-    projectMaximized: maximized,
-  }))
 }
 
 export function getFilesPanelState(

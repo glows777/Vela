@@ -24,7 +24,7 @@ export type ContractMethodSpec =
  * delta receiver, `attach` stream lifecycle, internal `detach` on handle close)
  * rather than `createContractMethodProxy`.
  */
-export const HERDR_CUSTOM_PRELOAD_METHODS = [
+const HERDR_CUSTOM_PRELOAD_METHODS = [
   'getSnapshot',
   'attach',
   'detach',

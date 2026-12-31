@@ -14,7 +14,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import {
   chmodSync,
   mkdirSync,
@@ -66,10 +66,6 @@ const SHELL_PROMPT_HELPER_RE =
 const AGENT_HELPER_PROC_RE =
   /\bmcp\b|mcp[-_]server|[-_]mcp\b|language[-_]server|\blsp\b|caffeinate|statusline|code-mode-host|cua_node|ipykernel|^(?:\S*\/)?git(?:\.exe)?(?:-|\s+(?:.*\s)?)fsmonitor--daemon\b/i
 const AGENT_SUBAGENT_PROC_RE = /__omp_worker_subagent/
-
-const OSC_7577_FRAME_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: parse OSC 7577 frames terminated by BEL or ST
-  /^\x1b\]7577;([^\x07\x1b]+):mac=([0-9a-f]{64})(?:\x1b\\|\x07)$/
 
 /**
  * POSIX `/bin/sh` resting helper written atomically to Vela state dir.
@@ -160,51 +156,6 @@ export type WakeShellResult =
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
-
-/** Computes the 64-char hex MAC expected by `herdr-core 0.1.23` (`SHA256(body:token)`). */
-export function signOsc7577Body(body: string, token: string): string {
-  if (!token) throw new Error('OSC7577_TOKEN is required to sign OSC 7577')
-  return createHash('sha256').update(`${body}:${token}`, 'utf8').digest('hex')
-}
-
-/** Builds a signed `OSC 7577` frame (`\x1b]7577;<body>:mac=<hex>\x1b\\`). */
-export function buildSignedOsc7577Frame(body: string, token: string): string {
-  const mac = signOsc7577Body(body, token)
-  return `\x1b]7577;${body}:mac=${mac}\x1b\\`
-}
-
-/** Verifies an emitted `OSC 7577` frame using constant-time MAC comparison. */
-export function verifySignedOsc7577Frame(
-  frame: string,
-  token: string,
-): {
-  valid: boolean
-  body?: string
-  pid?: number
-  time?: number
-  clear?: boolean
-} {
-  if (!token) return { valid: false }
-  const match = OSC_7577_FRAME_RE.exec(frame)
-  if (!match) return { valid: false }
-  const body = match[1]!
-  const providedHex = match[2]!
-  const expectedHex = signOsc7577Body(body, token)
-  const a = Buffer.from(providedHex, 'hex')
-  const b = Buffer.from(expectedHex, 'hex')
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
-    return { valid: false }
-  }
-  const pidMatch = /^pid=(\d+):time=(\d+):(.*)$/.exec(body)
-  if (!pidMatch) return { valid: false }
-  return {
-    valid: true,
-    body,
-    pid: Number.parseInt(pidMatch[1]!, 10),
-    time: Number.parseInt(pidMatch[2]!, 10),
-    clear: pidMatch[3] === 'clear=1',
-  }
-}
 
 /**
  * Strictly quotes an argument for POSIX shell execution with zero expansion or injection.

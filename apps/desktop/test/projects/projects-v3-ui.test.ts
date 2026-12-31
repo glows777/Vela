@@ -5,7 +5,7 @@ import { formatStartupBlockedMessage } from '../../src/main/herdr/screen-state/i
 import {
   discardComposerDraft,
   listHerdrDraftAddresses,
-  seedComposerDraft,
+  seedComposerDraftForTest,
   subscribeComposerDraftPresence,
 } from '../../src/renderer/components/composer-drafts.ts'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
@@ -32,7 +32,7 @@ import {
   applyProjectMessageEvent,
   EMPTY_MESSAGE_FEED,
   getProjectMessageDraft,
-  getProjectMessagesSnapshot,
+  getProjectMessagesSnapshotForTest,
   loadProjectMessages,
   loadProjectSubscriptions,
   mergeProjectMessagePage,
@@ -205,9 +205,13 @@ describe('Projects v3 message & subscription store', () => {
 
     const key = projectMessageFeedKey('vela-core', 'channel')
     expect(
-      getProjectMessagesSnapshot().feedsByKey[key]?.messages.map((m) => m.id),
+      getProjectMessagesSnapshotForTest().feedsByKey[key]?.messages.map(
+        (m) => m.id,
+      ),
     ).toEqual(['msg_hist', 'msg_live'])
-    expect(getProjectMessagesSnapshot().feedsByKey[key]?.hasMore).toBe(true)
+    expect(getProjectMessagesSnapshotForTest().feedsByKey[key]?.hasMore).toBe(
+      true,
+    )
 
     // Send a message, then echo the same message via live bridge event -> 0 duplicates
     const sent = await sendProjectMessageV3(
@@ -224,7 +228,9 @@ describe('Projects v3 message & subscription store', () => {
       message: sent,
     })
     expect(
-      getProjectMessagesSnapshot().feedsByKey[key]?.messages.map((m) => m.id),
+      getProjectMessagesSnapshotForTest().feedsByKey[key]?.messages.map(
+        (m) => m.id,
+      ),
     ).toEqual(['msg_hist', 'msg_live', 'msg_sent'])
   })
 
@@ -273,9 +279,9 @@ describe('Projects v3 message & subscription store', () => {
 
     await loadProjectSubscriptions('vela-core')
     expect(
-      getProjectMessagesSnapshot().subscriptionsByKey['vela-core']?.items.map(
-        (s) => s.id,
-      ),
+      getProjectMessagesSnapshotForTest().subscriptionsByKey[
+        'vela-core'
+      ]?.items.map((s) => s.id),
     ).toEqual(['sub_pr_1'])
 
     applyProjectMessageEvent({
@@ -284,14 +290,14 @@ describe('Projects v3 message & subscription store', () => {
       subscriptions: [subPr, subUrl],
     })
     expect(
-      getProjectMessagesSnapshot().subscriptionsByKey['vela-core']?.items.map(
-        (s) => s.id,
-      ),
+      getProjectMessagesSnapshotForTest().subscriptionsByKey[
+        'vela-core'
+      ]?.items.map((s) => s.id),
     ).toEqual(['sub_pr_1', 'sub_url_1'])
 
     applyProjectsBridgeEvent({ type: 'project_deleted', slug: 'vela-core' })
     expect(
-      getProjectMessagesSnapshot().subscriptionsByKey['vela-core'],
+      getProjectMessagesSnapshotForTest().subscriptionsByKey['vela-core'],
     ).toBeUndefined()
   })
 
@@ -477,7 +483,7 @@ describe('Projects v3 message & subscription store', () => {
       ])
 
       // Standalone Herdr draft changes while Main Messages draft is active -> BOTH preserved, ZERO clobber
-      seedComposerDraft('herdr:local/standalone-1', 'Standalone draft')
+      seedComposerDraftForTest('herdr:local/standalone-1', 'Standalone draft')
       expect(draftCalls[draftCalls.length - 1]).toEqual([
         'local/main-vela-core',
         'local/standalone-1',

@@ -151,39 +151,6 @@ export function discoverVelaRewindPoints(
   }
 }
 
-/** Forks a Claude Code JSONL file up to `cutByteOffset` via the Claude capability driver. */
-export function forkClaudeJsonl(input: {
-  sourcePath: string
-  cutByteOffset: number
-  homeDir: string
-  newSessionId?: string
-}): ForkedSessionFile {
-  return requireHerdrEngineAdapter('claude').rewind.forkLocalFile!(input)
-}
-
-/** Forks a Codex rollout (`.jsonl` or `.jsonl.zst`) via the Codex capability driver. */
-export function forkCodexJsonl(input: {
-  sourcePath: string
-  cutByteOffset: number
-  homeDir: string
-  newSessionId?: string
-  now?: Date
-}): ForkedSessionFile {
-  return requireHerdrEngineAdapter('codex').rewind.forkLocalFile!(input)
-}
-
-/** Forks a `pi` tree JSONL session file via the Pi capability driver. */
-export function forkPiJsonl(input: {
-  sourcePath: string
-  targetEntryId?: string
-  includeTarget: boolean
-  homeDir: string
-  newSessionId?: string
-  now?: Date
-}): ForkedSessionFile {
-  return requireHerdrEngineAdapter('pi').rewind.forkLocalFile!(input)
-}
-
 /**
  * Resolves the branch target inside a discovered transcript for `mode: 'before' | 'after'`.
  * Returns `cutBefore` (the next user point to cut before, or `null` to keep to EOF) and

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { generateSwiftFiles } from '../../../../scripts/generate-host-protocol.ts'
 import {
-  type BridgeServer,
+  type BridgeServerHandle,
   createBridgeServer,
 } from '../../src/bridge/server.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
@@ -11,13 +11,12 @@ import { createHostServiceRouter } from '../../src/main/protocol-router/index.ts
 import { HOST_PROTOCOL_CONTRACTS } from '../../src/shared/protocol/index.ts'
 import {
   isBridgeExposed,
-  isLocalElectronOnly,
   PROJECTS_METHODS,
 } from '../../src/shared/protocol/methods.ts'
 import { FakeHerdrCore } from '../herdr-fake-core.ts'
 import { createTempDirTracker } from '../support/fixtures.ts'
 
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeRuntimes: ProjectRuntime[] = []
 const tempDirs = createTempDirTracker()
@@ -113,7 +112,7 @@ describe('Projects domain HostServiceRouter coverage', () => {
         expect(swiftContent).toContain(`case ${method}`)
       } else {
         localOnlyCount++
-        expect(isLocalElectronOnly(spec.exposure)).toBe(true)
+        expect(isBridgeExposed(spec.exposure)).toBe(false)
         expect(sharedRouter.canInvoke('projects', method, 'bridge')).toBe(false)
         await expect(
           sharedRouter.dispatch('projects', { method }, { caller: 'bridge' }),

@@ -294,14 +294,6 @@ describe('Herdr workflow Electron E2E (diff-quote/PR, search/permissions)', () =
             hasEarlier: false,
             totalLines: 1,
           }),
-          getHostContextHookStatus: async () => ({
-            installed: true,
-            outdated: false,
-          }),
-          manageHostContextHook: async () => ({
-            installed: true,
-            outdated: false,
-          }),
           inspectWorktree: async (input: {
             machine?: string | null
             worktreePath: string

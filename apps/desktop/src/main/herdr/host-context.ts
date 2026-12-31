@@ -127,28 +127,6 @@ function hasCodexConfigKeyBeforeDoubleDash(
   return false
 }
 
-/**
- * Inserts `-c developer_instructions="<context>"` right after `argv[0]` (before `--`)
- * unless the caller already supplied `developer_instructions` via `-c`/`--config`.
- */
-export function appendCodexDeveloperInstructionsArgv(
-  argv: string[],
-  context: string = VELA_DESKTOP_HOST_CONTEXT,
-  onBlocked?: (info: BlockedLocalPromptOverlay) => void,
-): void {
-  if (argv.length === 0 || !context.trim()) return
-  if (hasCodexConfigKeyBeforeDoubleDash(argv, 'developer_instructions')) {
-    return
-  }
-  const encoded = encodeCodexDeveloperInstructionsArg(
-    context,
-    'argv',
-    onBlocked,
-  )
-  if (!encoded) return
-  argv.splice(1, 0, '-c', encoded)
-}
-
 const APPEND_SYSTEM_PROMPT_ENGINES = new Set(['claude', 'pi', 'vela'])
 
 /**

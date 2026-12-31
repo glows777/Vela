@@ -46,12 +46,6 @@
   }
 }
 
-@keyframes vela-busy-appear {
-  to {
-    opacity: 1;
-  }
-}
-
 @keyframes vela-busy-spin {
   to {
     transform: rotate(360deg);

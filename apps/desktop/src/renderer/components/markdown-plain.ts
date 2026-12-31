@@ -237,15 +237,6 @@ export function formatReplyQuotePrefix(text: string): string {
   return kept.map((line) => (line ? `> ${line}` : '>')).join('\n')
 }
 
-/** Prepends a formatted Markdown blockquote prefix ahead of the user's reply body. */
-export function composeReplyMessage(quoteText: string, body: string): string {
-  const prefix = formatReplyQuotePrefix(quoteText)
-  const trimmedBody = body.trim()
-  if (!prefix) return trimmedBody
-  if (!trimmedBody) return prefix
-  return `${prefix}\n\n${trimmedBody}`
-}
-
 /** Prepends one or more stacked Markdown blockquote prefixes ahead of the user's reply body. */
 export function composeReplyMessages(
   quoteTexts: readonly string[],

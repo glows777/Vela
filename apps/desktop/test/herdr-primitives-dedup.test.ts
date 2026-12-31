@@ -10,11 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  applySgrCellStyle,
-  consumeStyledEscape,
   findVisibleCharOffset,
-  matchSgrCodesAt,
-  type SgrCellStyle,
   skipStyledAnsi,
   stripAnsi,
 } from '../src/main/herdr/ansi.ts'
@@ -59,40 +55,7 @@ describe('Herdr ANSI primitives (ansi.ts)', () => {
     expect(stripAnsi(multilineOsc, 'styled')).toBe(multilineOsc)
   })
 
-  test('tracks SGR cell attributes without misinterpreting 256-color/truecolor subparameters', () => {
-    const style: SgrCellStyle = {
-      faint: false,
-      italic: false,
-      fg: false,
-      bg: false,
-    }
-    // 48;5;3 sets bg only (must NOT treat parameter 3 as italic!)
-    // 58;2;2;3;4 sets underline color only (must NOT treat 2 or 3 as faint/italic!)
-    const sgr1 = '\x1b[48;5;3;58;2;2;3;4m'
-    const sgr2 = '\x1b[2;3;38;2;10;20;30m'
-    const sgr3 = '\x1b[m'
-    const line = `${sgr1}A${sgr2}B${sgr3}C`
-    expect(consumeStyledEscape(line, 0, style)).toBe(sgr1.length)
-    expect(style).toEqual({ faint: false, italic: false, fg: false, bg: true })
-
-    const sgr2At = sgr1.length + 1
-    expect(consumeStyledEscape(line, sgr2At, style)).toBe(sgr2.length)
-    expect(style).toEqual({ faint: true, italic: true, fg: true, bg: true })
-
-    const sgr3At = sgr2At + sgr2.length + 1
-    expect(matchSgrCodesAt(line, sgr3At)).toEqual({
-      length: sgr3.length,
-      codes: [0],
-    })
-    applySgrCellStyle(style, [0])
-    expect(style).toEqual({
-      faint: false,
-      italic: false,
-      fg: false,
-      bg: false,
-    })
-
-    // Non-SGR escape sequences advance via skipStyledAnsi without mutating style
+  test('skips styled escape sequences and finds visible character offsets', () => {
     const oscAndCursor = '\x1b]0;title\x07\x1b[2K  ❯ draft'
     expect(skipStyledAnsi(oscAndCursor, 0)).toBe(10)
     const firstVisible = findVisibleCharOffset(

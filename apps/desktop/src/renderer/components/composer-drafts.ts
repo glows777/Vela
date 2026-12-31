@@ -654,7 +654,7 @@ export function clearRestoredAttachmentNotice(key: string) {
   composers.get(key)?.publish()
 }
 
-export function seedComposerDraft(key: string, text: string) {
+export function seedComposerDraftForTest(key: string, text: string) {
   drafts.set(key, text)
   syncDraftPresence(key)
 }
@@ -712,36 +712,4 @@ export function transferComposerDraft(fromKey: string, toKey: string) {
   persistedReplyQuotes.delete(fromKey)
   schedulePersist(fromKey, true)
   schedulePersist(toKey, true)
-}
-
-/** Drops stale persisted drafts for sessions or projects that no longer exist. */
-export function prunePersistedDrafts(
-  sessionIds: ReadonlySet<string>,
-  projectIds: ReadonlySet<string>,
-) {
-  let removed = false
-  for (const key of new Set([
-    ...drafts.keys(),
-    ...missingAttachmentNames.keys(),
-    ...persistedReplyQuotes.keys(),
-  ])) {
-    if (composers.get(key)?.transient) continue
-    let stale = false
-    if (key.startsWith('session:')) {
-      stale = !sessionIds.has(key.slice('session:'.length))
-    } else if (key.startsWith('project:')) {
-      stale = !projectIds.has(key.slice('project:'.length))
-    } else if (key.startsWith('home:') && !key.startsWith('home:ws:')) {
-      stale = !projectIds.has(key.slice('home:'.length))
-    }
-    if (!stale) continue
-    drafts.delete(key)
-    attachmentDrafts.delete(key)
-    missingAttachmentNames.delete(key)
-    persistedReplyQuotes.delete(key)
-    clearAttachmentUndo(key)
-    syncDraftPresence(key)
-    removed = true
-  }
-  if (removed) flushPersistedDrafts()
 }

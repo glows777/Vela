@@ -27,16 +27,33 @@ import type { TerminalAction, TerminalStatus } from '../src/shared/terminal.ts'
 // Wire Bun's test resolver to the real packages/vela implementation (matching tsconfig.main.json / vite.main.config.mjs).
 mock.module('@glows777/vela/internal/cli/setup-hooks', () => realSetupHooks)
 
-const { IntegrationsService, dispatchIntegrationsRequest } = await import(
+const { IntegrationsService } = await import(
   '../src/main/integrations/service.ts'
+)
+const { createHostServiceRouter } = await import(
+  '../src/main/protocol-router/index.ts'
+)
+const { registerIntegrationsDomain } = await import(
+  '../src/main/protocol-router/integrations-domain.ts'
 )
 const { isSemverOlder } = await import('../src/main/integrations/badge.ts')
 
 const { manageAgyHostContextHook, resolveAgyHostContextPluginDir } =
   await import('../src/main/herdr/adapters/agy/host-context-hook.ts')
 
-const { manageIntelligentUiSkill, resolveSharedIntelligentUiSkillDir } =
-  await import('../src/main/integrations/intelligent-ui-skill.ts')
+const { manageManagedSkill, resolveSharedManagedSkillDir } = await import(
+  '../src/main/integrations/intelligent-ui-skill.ts'
+)
+async function dispatchIntegrationsRequest(
+  bridge: InstanceType<typeof IntegrationsService>,
+  request: unknown,
+): Promise<unknown> {
+  const router = createHostServiceRouter()
+  registerIntegrationsDomain(router, bridge)
+  return router.dispatch('integrations', request, {
+    caller: 'local-electron-only',
+  })
+}
 const { VELA_DESKTOP_HOST_CONTEXT } = await import(
   '../src/main/herdr/host-context.ts'
 )
@@ -152,7 +169,7 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
 
     // 2. Install intelligent-ui (shared + claude + agy) and agy plugin, then drift both + Open Artifacts installs.json.
     expect(
-      manageIntelligentUiSkill('claude', 'install', {
+      manageManagedSkill('intelligent-ui', 'claude', 'install', {
         home,
         env,
         bundledSkillPath: bundledFile,
@@ -160,7 +177,7 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       }).ok,
     ).toBe(true)
     expect(
-      manageIntelligentUiSkill('agy', 'install', {
+      manageManagedSkill('intelligent-ui', 'agy', 'install', {
         home,
         env,
         bundledSkillPath: bundledFile,
@@ -272,7 +289,10 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
     writeFileSync(piScriptPath, '// telemetry\n')
 
     // Seed external (unmanaged by Vela) intelligent-ui skill -> MUST NOT be touched by updateAll!
-    const sharedDir = resolveSharedIntelligentUiSkillDir({ home, env })
+    const sharedDir = resolveSharedManagedSkillDir('intelligent-ui', {
+      home,
+      env,
+    })
     mkdirSync(sharedDir, { recursive: true })
     writeFileSync(join(sharedDir, 'SKILL.md'), '# user custom manual skill\n')
 
@@ -489,9 +509,9 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       { method: 'manageCliLauncher', action: 'update' },
     ]
     for (const payload of invalidPayloads) {
-      expect(() => dispatchIntegrationsRequest(service, payload)).toThrow(
-        TypeError,
-      )
+      await expect(
+        dispatchIntegrationsRequest(service, payload),
+      ).rejects.toThrow(TypeError)
     }
 
     // Valid batch remediation methods dispatch cleanly over local-electron-only IPC.
@@ -643,17 +663,24 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       bundledSkillPath: bundledFile,
       appVersion: '0.14.25',
     }
-    expect(manageIntelligentUiSkill('claude', 'install', skillOpts).ok).toBe(
-      true,
-    )
-    expect(manageIntelligentUiSkill('agy', 'install', skillOpts).ok).toBe(true)
-    expect(manageIntelligentUiSkill('pi', 'install', skillOpts).ok).toBe(true)
+    expect(
+      manageManagedSkill('intelligent-ui', 'claude', 'install', skillOpts).ok,
+    ).toBe(true)
+    expect(
+      manageManagedSkill('intelligent-ui', 'agy', 'install', skillOpts).ok,
+    ).toBe(true)
+    expect(
+      manageManagedSkill('intelligent-ui', 'pi', 'install', skillOpts).ok,
+    ).toBe(true)
     writeFileSync(
       bundledFile,
       '---\nname: intelligent-ui\ndescription: v2\n---\n# v2\n',
     )
     const sharedParent = dirname(
-      resolveSharedIntelligentUiSkillDir({ home: failHome, env: failEnv }),
+      resolveSharedManagedSkillDir('intelligent-ui', {
+        home: failHome,
+        env: failEnv,
+      }),
     )
     const failService = new IntegrationsService({
       home: failHome,

@@ -236,9 +236,6 @@ const SHIKI_LANG_LOADERS = {
 
 export type ShikiLanguageId = keyof typeof SHIKI_LANG_LOADERS
 
-export const SUPPORTED_SHIKI_LANGUAGES: readonly ShikiLanguageId[] =
-  Object.keys(SHIKI_LANG_LOADERS) as ShikiLanguageId[]
-
 const SHIKI_LANGUAGE_ALIASES: ReadonlyMap<string, ShikiLanguageId> = new Map(
   Object.entries({
     ts: 'typescript',
@@ -532,24 +529,6 @@ export function highlightLinesBest(
     if (shikiLines) return shikiLines
   }
   return splitTokensIntoLines(tokenizeCode(code, fallbackLanguageTag(rawLang)))
-}
-
-export async function highlightLinesAsync(
-  code: string,
-  languageOrPath?: string,
-  options?: { isPath?: boolean; cache?: boolean },
-): Promise<HighlightedLine[]> {
-  if (!code) return []
-  const rawLang = options?.isPath
-    ? languageOrPath
-      ? languageFromPath(languageOrPath)
-      : 'text'
-    : (languageOrPath ?? 'text')
-  const shikiLang = resolveShikiLanguage(rawLang)
-  if (shikiLang && code.length <= MAX_SHIKI_HIGHLIGHT_CHARS) {
-    await ensureShikiLanguage(shikiLang)
-  }
-  return highlightLinesBest(code, rawLang, shikiLang, options)
 }
 
 /** Triggers lazy loading of a Shiki language and returns a tick when it becomes ready. */

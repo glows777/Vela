@@ -15,9 +15,10 @@ import {
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
 import { HerdrNotificationController } from '../src/main/herdr/notifications.ts'
+import { prepareScreen } from '../src/main/herdr/screen-state/prepared.ts'
 import {
   parseRateLimitText,
-  parseScreenRateLimit,
+  parseScreenRateLimitPrepared,
 } from '../src/main/herdr/snooze-parse.ts'
 import {
   type HerdrSnoozeClient,
@@ -224,9 +225,9 @@ describe('snooze-parse multi-engine rate-limit & timezone parser', () => {
       '❯ 1. Stop and wait for limit to reset',
       '  2. Switch to extra usage',
     ].join('\n')
-    const parsed = parseScreenRateLimit(screen, nowMs)
-    expect(parsed).not.toBeNull()
-    expect(parsed!.resetAtMs).toBe(Date.UTC(2026, 11, 28, 9, 0, 0))
+    expect(
+      parseScreenRateLimitPrepared(prepareScreen(screen), nowMs)?.resetAtMs,
+    ).toBe(Date.UTC(2026, 11, 28, 9, 0, 0))
   })
 
   test('parses Agy Gemini Individual/Ultra quota notices and compact Go durations without spaces', () => {
@@ -274,10 +275,12 @@ describe('snooze-parse multi-engine rate-limit & timezone parser', () => {
       'https://antigravity.google/g1-credits',
       'Error ID: 177ff265-0f6f-411f-b961-7be67b28c1ce-224',
     ].join('\n')
-    const screenParsed = parseScreenRateLimit(agyScreen, nowMs)
-    expect(screenParsed).not.toBeNull()
-    expect(screenParsed!.resetAtMs).not.toBeNull()
-    expect(screenParsed!.billingQuotaWithoutReset).toBe(false)
+    const screenParsed = parseScreenRateLimitPrepared(
+      prepareScreen(agyScreen),
+      nowMs,
+    )
+    expect(screenParsed?.resetAtMs ?? null).not.toBeNull()
+    expect(screenParsed?.billingQuotaWithoutReset).toBe(false)
 
     // Ensure "ms" is not misparsed as minutes, and unrelated "retry limit" prose does not match.
     const msOnly = parseRateLimitText(

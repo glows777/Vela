@@ -11,7 +11,6 @@ import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
-  HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REPLY_SUGGESTIONS,
@@ -40,7 +39,6 @@ import {
   registerHerdrDomain,
 } from '../protocol-router/index.ts'
 import type { RemoteHerdrProxy } from '../remote-hosts/herdr-proxy.ts'
-import { dispatchHerdrHostContextHookRequest } from './adapters/agy/host-context-hook.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
 import {
@@ -306,17 +304,6 @@ export function setupHerdrIpc(
     },
   })
 
-  const hostContextHookHandler = registerContractIpcHandler({
-    channel: HERDR_HOST_CONTEXT_HOOK,
-    unauthorizedMessage:
-      'Rejected Herdr host-context hook request from unauthorized frame',
-    onRequest: async (_sender, request) =>
-      dispatchHerdrHostContextHookRequest(request, {
-        home: options?.home,
-        env: options?.env,
-      }),
-  })
-
   const onControl = (event: IpcMainEvent, payload: unknown) => {
     if (!isAuthorizedMainFrameSender(event.sender, event.senderFrame)) return
     try {
@@ -366,7 +353,6 @@ export function setupHerdrIpc(
       unsubscribeRemoteStepSummary?.()
       requestHandler.dispose()
       herdrDomain.dispose()
-      hostContextHookHandler.dispose()
       ipcMain.removeListener(HERDR_ATTACH_CONTROL, onControl)
       runtime.dispose()
     },

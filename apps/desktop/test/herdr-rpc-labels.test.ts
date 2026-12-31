@@ -6,11 +6,7 @@ import {
   HerdrAttachRegistry,
   type HerdrIpcSender,
 } from '../src/main/herdr/ipc-dispatch.ts'
-import {
-  isTerminalPinned,
-  isTerminalUnread,
-  SeenTracker,
-} from '../src/main/herdr/labels.ts'
+import { SeenTracker } from '../src/main/herdr/labels.ts'
 import { prepareRunParams } from '../src/main/herdr/model.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
@@ -175,37 +171,7 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
     expect(core.terminals.has('t1')).toBe(false)
   })
 
-  test('SeenTracker and unread/pinned semantics match herdr-app labels.md', async () => {
-    expect(
-      isTerminalUnread({ labels: {}, turn: 5, status: { state: 'idle' } }),
-    ).toBe(false)
-    expect(
-      isTerminalUnread({
-        labels: { 'herdr.seen': '2' },
-        turn: 5,
-        status: { state: 'idle' },
-      }),
-    ).toBe(true)
-    expect(
-      isTerminalUnread({
-        labels: { 'herdr.seen': '5' },
-        turn: 5,
-        status: { state: 'done' },
-      }),
-    ).toBe(false)
-    for (const state of ['blocked', 'error', 'working']) {
-      expect(
-        isTerminalUnread({
-          labels: { 'herdr.seen': '0' },
-          turn: 5,
-          status: { state },
-        }),
-      ).toBe(false)
-    }
-    expect(isTerminalPinned({ labels: {} })).toBe(false)
-    expect(isTerminalPinned({ labels: { 'herdr.pinned': '' } })).toBe(false)
-    expect(isTerminalPinned({ labels: { 'herdr.pinned': '1' } })).toBe(true)
-
+  test('SeenTracker matches herdr-app labels.md', async () => {
     const writes: Array<[string, Record<string, string>]> = []
     const tracker = new SeenTracker(async (terminal, labels) => {
       writes.push([terminal, labels])

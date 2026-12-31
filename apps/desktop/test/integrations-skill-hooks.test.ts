@@ -17,12 +17,24 @@ import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
 mock.module('@glows777/vela/internal/cli/setup-hooks', () => realSetupHooks)
 
 const {
-  inspectIntelligentUiSkill,
-  manageIntelligentUiSkill,
+  inspectManagedSkill,
+  manageManagedSkill,
   resolveBundledIntelligentUiSkillPath,
-  resolveSharedIntelligentUiSkillDir,
+  resolveSharedManagedSkillDir,
   INTELLIGENT_UI_SKILL_META_FILE,
 } = await import('../src/main/integrations/intelligent-ui-skill.ts')
+
+const inspectIntelligentUiSkill = (
+  opts?: Parameters<typeof inspectManagedSkill>[1],
+) => inspectManagedSkill('intelligent-ui', opts)
+const manageIntelligentUiSkill = (
+  target: Parameters<typeof manageManagedSkill>[1],
+  action: Parameters<typeof manageManagedSkill>[2],
+  opts?: Parameters<typeof manageManagedSkill>[3],
+) => manageManagedSkill('intelligent-ui', target, action, opts)
+const resolveSharedIntelligentUiSkillDir = (
+  opts?: Parameters<typeof resolveSharedManagedSkillDir>[1],
+) => resolveSharedManagedSkillDir('intelligent-ui', opts)
 
 const { inspectDesktopEngineHooks, manageDesktopEngineHook } = await import(
   '../src/main/integrations/external-hooks.ts'

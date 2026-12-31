@@ -12,7 +12,6 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  appendCodexDeveloperInstructionsArgv,
   applyHostContextToLaunchArgv,
   VELA_DESKTOP_HOST_CONTEXT,
   VELA_PROJECT_MAIN_CONTEXT,
@@ -500,17 +499,6 @@ describe('Safe local host-context merging for pi, vela, and codex', () => {
     expect(expansionBlocked[0]!.reason).toContain(
       `${MAX_CODEX_ENCODED_ARG_BYTES}-byte argv limit`,
     )
-
-    // Direct appendCodexDeveloperInstructionsArgv also enforces MAX_CODEX_ENCODED_ARG_BYTES.
-    const directBlocked: BlockedLocalPromptOverlay[] = []
-    const directArgv = ['codex', '--', 'hi']
-    appendCodexDeveloperInstructionsArgv(
-      directArgv,
-      '\x7f'.repeat(22_000),
-      (info) => directBlocked.push(info),
-    )
-    expect(directArgv).toEqual(['codex', '--', 'hi'])
-    expect(directBlocked).toHaveLength(1)
 
     // 4. NUL bytes & directory at APPEND_SYSTEM.md -> fail closed
     mkdirSync(join(home, '.vela'), { recursive: true })
