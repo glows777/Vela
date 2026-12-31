@@ -5,7 +5,11 @@
  * source of truth for request validation, `z.infer` TS types, and Swift codegen.
  */
 
-import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
+import {
+  defineRoutedRpcContract,
+  type InferContractParamsUnion,
+  type MethodsWithRoutingKind,
+} from './contract.ts'
 import {
   HERDR_CORE_METHODS,
   HERDR_CORE_MODELS,
@@ -39,11 +43,12 @@ import {
   HERDR_WORKTREE_METHODS,
   HERDR_WORKTREE_MODELS,
 } from './herdr-worktree-schemas.ts'
-import { HERDR_REQUEST } from './methods.ts'
+import { type HERDR_METHODS, HERDR_REQUEST } from './methods.ts'
+import type { HerdrRoutingPolicy } from './routing.ts'
 
 export { validateAttachControlPayload }
 
-export const herdrRpcContract = defineRpcContract({
+export const herdrRpcContract = defineRoutedRpcContract<HerdrRoutingPolicy>()({
   scope: 'herdr',
   channel: HERDR_REQUEST,
   label: 'Herdr IPC',
@@ -72,3 +77,24 @@ export const herdrRpcContract = defineRpcContract({
 export type HerdrContractRequest = InferContractParamsUnion<
   typeof herdrRpcContract.methods
 >
+
+export type HerdrCustomRoutingMethod = MethodsWithRoutingKind<
+  typeof herdrRpcContract.methods,
+  'custom'
+>
+
+// Compile-time check: contract method keys stay 1:1 with static HERDR_METHODS.
+type _AssertHerdrMethodKeysAligned =
+  Exclude<
+    keyof typeof herdrRpcContract.methods,
+    (typeof HERDR_METHODS)[number]
+  > extends never
+    ? Exclude<
+        (typeof HERDR_METHODS)[number],
+        keyof typeof herdrRpcContract.methods
+      > extends never
+      ? true
+      : never
+    : never
+const _assertHerdrMethodKeysAligned: _AssertHerdrMethodKeysAligned = true
+void _assertHerdrMethodKeysAligned

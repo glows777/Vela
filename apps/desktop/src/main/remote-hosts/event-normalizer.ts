@@ -15,6 +15,7 @@ import type {
 } from '../../shared/projects.ts'
 import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
 import type { ProjectBridgeEvent } from '../../shared/protocol/projects-wire-results.ts'
+import type { ProjectResponseRewriteKind } from '../../shared/protocol/routing.ts'
 import type { RemoteHostId } from '../../shared/remote-hosts.ts'
 import { isRecord } from '../herdr/model.ts'
 import {
@@ -162,18 +163,18 @@ function rewriteLaunchLike(
 }
 
 /**
- * Rewrites terminal addresses and tags `hostId`/`hostName` metadata on any
- * remote `scope: 'projects'` RPC response payload.
+ * Applies a declarative `ProjectResponseRewriteKind` from `projectsRpcContract`
+ * to a remote `scope: 'projects'` RPC response payload.
  */
-export function rewriteRemoteProjectResponse(
-  method: string,
+export function applyProjectResponseRewrite(
+  kind: ProjectResponseRewriteKind,
   data: unknown,
   hostId: RemoteHostId,
   hostName?: string,
 ): unknown {
-  if (data === null || data === undefined) return data
-  switch (method) {
-    case 'listProjects':
+  if (kind === 'none' || data === null || data === undefined) return data
+  switch (kind) {
+    case 'project-list':
       return Array.isArray(data)
         ? data.map((entry) =>
             isRecord(entry)
@@ -185,10 +186,7 @@ export function rewriteRemoteProjectResponse(
               : entry,
           )
         : data
-    case 'createProject':
-    case 'updateProject':
-    case 'archiveProject':
-    case 'unarchiveProject':
+    case 'project':
       return isRecord(data)
         ? rewriteRemoteProjectRecord(
             data as unknown as ProjectRecord,
@@ -196,7 +194,7 @@ export function rewriteRemoteProjectResponse(
             hostName,
           )
         : data
-    case 'info':
+    case 'project-info':
       if (!isRecord(data)) return data
       return {
         ...data,
@@ -213,9 +211,7 @@ export function rewriteRemoteProjectResponse(
           ? { threads: rewriteThreadArray(data.threads, hostId) }
           : {}),
       }
-    case 'launchMain':
-    case 'spawn':
-    case 'adoptTerminal':
+    case 'launch-like':
       return rewriteLaunchLike(data, hostId, hostName)
     case 'handoff':
       if (!isRecord(data)) return data
@@ -249,7 +245,7 @@ export function rewriteRemoteProjectResponse(
         return { ...data, threads: rewriteThreadArray(data.threads, hostId) }
       }
       return data
-    case 'startProposedThread':
+    case 'start-proposed':
       if (!isRecord(data)) return data
       return {
         ...data,
@@ -257,7 +253,7 @@ export function rewriteRemoteProjectResponse(
           ? { launched: rewriteLaunchLike(data.launched, hostId, hostName) }
           : {}),
       }
-    case 'startAllProposedThreads':
+    case 'start-all-proposed':
       if (!isRecord(data)) return data
       return {
         ...data,
@@ -269,7 +265,7 @@ export function rewriteRemoteProjectResponse(
             }
           : {}),
       }
-    case 'read':
+    case 'thread-read':
       if (!isRecord(data)) return data
       return {
         ...data,
@@ -293,8 +289,7 @@ export function rewriteRemoteProjectResponse(
             }
           : {}),
       }
-    case 'steer':
-    case 'sleepThread':
+    case 'terminal-address-field':
       if (!isRecord(data) || typeof data.terminalAddress !== 'string') {
         return data
       }
@@ -305,15 +300,14 @@ export function rewriteRemoteProjectResponse(
           data.terminalAddress,
         ),
       }
-    case 'resolve':
-    case 'reopen':
+    case 'thread':
       return isRecord(data)
         ? rewriteRemoteProjectThread(
             data as unknown as ProjectThreadRef,
             hostId,
           )
         : data
-    case 'cleanupWorktree':
+    case 'cleanup-worktree':
       if (!isRecord(data) || !isRecord(data.thread)) return data
       return {
         ...data,
@@ -322,7 +316,7 @@ export function rewriteRemoteProjectResponse(
           hostId,
         ),
       }
-    case 'getApproval':
+    case 'project-approval':
       if (!isRecord(data)) return data
       return {
         ...data,
@@ -346,10 +340,10 @@ export function rewriteRemoteProjectResponse(
             }
           : {}),
       }
-    case 'wakeThread':
+    case 'wake-thread':
       if (!isRecord(data) || data.woken !== true) return data
       return rewriteLaunchLike(data, hostId, hostName)
-    case 'routines':
+    case 'routine-runs':
       if (Array.isArray(data)) {
         return data.map((item) =>
           isRecord(item) && typeof item.terminalAddress === 'string'
@@ -367,7 +361,7 @@ export function rewriteRemoteProjectResponse(
         )
       }
       return data
-    case 'message':
+    case 'p2p-receipt':
       if (
         isRecord(data) &&
         typeof data.targetMainTerminalAddress === 'string'
@@ -375,8 +369,10 @@ export function rewriteRemoteProjectResponse(
         return rewriteP2PReceipt(data as unknown as P2PDeliveryReceipt, hostId)
       }
       return data
-    default:
-      return data
+    default: {
+      const _exhaustive: never = kind
+      return _exhaustive
+    }
   }
 }
 

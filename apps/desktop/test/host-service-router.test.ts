@@ -375,6 +375,14 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/bridge/projects-bootstrap.ts',
       'src/bridge/intelligent-ui.ts',
       'src/main/projects/router-domain.ts',
+      'src/main/remote-hosts/contract-router.ts',
+      'src/main/remote-hosts/herdr-proxy.ts',
+      'src/main/remote-hosts/herdr-sender-state.ts',
+      'src/main/remote-hosts/projects-router.ts',
+      'src/main/remote-hosts/snapshot-overlay.ts',
+      'src/main/remote-hosts/event-normalizer.ts',
+      'src/shared/protocol/routing.ts',
+      'src/shared/protocol/preload-specs.ts',
     ].map((rel) => resolve(DESKTOP_ROOT, rel))
     expect(collectTransitiveElectronImports(electronFreeEntries)).toEqual([])
 
@@ -388,6 +396,8 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/preload/open-artifacts.ts',
       'src/preload/intelligent-ui.ts',
       'src/preload/usage.ts',
+      'src/shared/protocol/routing.ts',
+      'src/shared/protocol/preload-specs.ts',
     ].map((rel) => resolve(DESKTOP_ROOT, rel))
     expect(collectRuntimeZodImports(preloadEntries)).toEqual([])
   })

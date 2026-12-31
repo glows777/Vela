@@ -4,11 +4,13 @@
  */
 
 import { z } from 'zod'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   boundedString,
   MAX_TEXT_LENGTH,
   terminalSchema,
 } from './herdr-input-schemas.ts'
+import { type HerdrRoutingPolicy, routeByTerminal } from './routing.ts'
 
 const HerdrSnoozeReasonSchema = z
   .enum(['usage_limit', 'manual'])
@@ -103,6 +105,7 @@ export const HerdrOngoingStateSchema = z
 export const HERDR_SNOOZE_METHODS = {
   snoozeTerminal: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal', 'terminal-field'),
     params: z.object({
       method: z.literal('snoozeTerminal'),
       input: HerdrSnoozeTerminalInputSchema,
@@ -111,6 +114,7 @@ export const HERDR_SNOOZE_METHODS = {
   },
   resumeSnoozedNow: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('resumeSnoozedNow'),
       terminal: terminalSchema,
@@ -119,13 +123,14 @@ export const HERDR_SNOOZE_METHODS = {
   },
   cancelSnooze: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('cancelSnooze'),
       terminal: terminalSchema,
     }),
     result: z.boolean(),
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_SNOOZE_MODELS = {
   HerdrSnoozeReason: HerdrSnoozeReasonSchema,

@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   boundedString,
   HerdrResolveApprovalInputSchema,
@@ -27,10 +28,19 @@ import {
   HerdrTranscriptCandidateSchema,
   HerdrTranscriptStateSchema,
 } from './herdr-wire-schemas.ts'
+import {
+  type HerdrRoutingPolicy,
+  routeByTerminal,
+  routeCustom,
+} from './routing.ts'
 
 export const HERDR_TRANSCRIPT_METHODS = {
   getTranscript: {
     exposure: 'bridge' as const,
+    routing: routeCustom(
+      'tracks per-sender transcript watch subscription',
+      'terminal-field',
+    ),
     params: z.object({
       method: z.literal('getTranscript'),
       terminal: terminalSchema,
@@ -40,6 +50,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   unwatchTranscript: {
     exposure: 'bridge' as const,
+    routing: routeCustom('tracks per-sender transcript watch refcount'),
     params: z.object({
       method: z.literal('unwatchTranscript'),
       terminal: terminalSchema,
@@ -48,6 +59,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   loadEarlierTranscript: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal-field'),
     params: z.object({
       method: z.literal('loadEarlierTranscript'),
       terminal: terminalSchema,
@@ -56,6 +68,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   listTranscriptCandidates: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('listTranscriptCandidates'),
       terminal: terminalSchema,
@@ -64,6 +77,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   bindTranscript: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal-field'),
     params: z.object({
       method: z.literal('bindTranscript'),
       terminal: terminalSchema,
@@ -74,6 +88,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   getApproval: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'address-field'),
     params: z.object({
       method: z.literal('getApproval'),
       terminal: terminalSchema,
@@ -85,6 +100,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   resolveApproval: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal'),
     params: z.object({
       method: z.literal('resolveApproval'),
       input: HerdrResolveApprovalInputSchema,
@@ -93,6 +109,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   askSideChat: {
     exposure: 'bridge' as const,
+    routing: routeCustom('tracks side-chat requestId and thread host affinity'),
     params: z.object({
       method: z.literal('askSideChat'),
       input: HerdrSideChatAskInputSchema,
@@ -101,6 +118,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   cancelSideChat: {
     exposure: 'bridge' as const,
+    routing: routeCustom('routes by tracked side-chat requestId host affinity'),
     params: z.object({
       method: z.literal('cancelSideChat'),
       input: HerdrSideChatCancelInputSchema,
@@ -109,6 +127,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   closeSideChat: {
     exposure: 'bridge' as const,
+    routing: routeCustom('routes by tracked side-chat thread host affinity'),
     params: z.object({
       method: z.literal('closeSideChat'),
       input: HerdrSideChatCloseInputSchema,
@@ -117,6 +136,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   listCommands: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('listCommands'),
       terminal: terminalSchema,
@@ -125,6 +145,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   getReplySuggestions: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal-field'),
     params: z.object({
       method: z.literal('getReplySuggestions'),
       terminal: terminalSchema,
@@ -133,6 +154,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   },
   getStepSummaries: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('getStepSummaries'),
       terminal: terminalSchema,
@@ -144,7 +166,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
     }),
     result: HerdrStepSummariesResultSchema,
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_TRANSCRIPT_MODELS = {
   HerdrLivePreview: HerdrLivePreviewSchema,

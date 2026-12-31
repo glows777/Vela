@@ -5,6 +5,7 @@
 
 import { z } from 'zod'
 import { isPlainRecord } from './common.ts'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   boundedString,
   HerdrAttachOptionsSchema,
@@ -46,6 +47,12 @@ import {
   HerdrTerminalSchema,
   HerdrTransportRetryStateSchema,
 } from './herdr-wire-schemas.ts'
+import {
+  type HerdrRoutingPolicy,
+  routeByTerminal,
+  routeCustom,
+  routeLocalOnly,
+} from './routing.ts'
 
 const UTF8_ENCODER = new TextEncoder()
 
@@ -159,16 +166,21 @@ const HerdrRestartTerminalResultSchema = z
 export const HERDR_CORE_METHODS = {
   getSnapshot: {
     exposure: 'bridge' as const,
+    routing: routeCustom(
+      'overlays vela.project remote terminals onto snapshot',
+    ),
     params: z.object({ method: z.literal('getSnapshot') }),
     result: HerdrSnapshotSchema,
   },
   reconnect: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({ method: z.literal('reconnect') }),
     result: z.void(),
   },
   run: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('run'),
       input: HerdrRunInputSchema,
@@ -177,6 +189,7 @@ export const HERDR_CORE_METHODS = {
   },
   launchAgent: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('launchAgent'),
       intent: HerdrLaunchAgentIntentSchema,
@@ -185,6 +198,7 @@ export const HERDR_CORE_METHODS = {
   },
   get: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal'),
     params: z.object({
       method: z.literal('get'),
       terminal: terminalSchema,
@@ -193,6 +207,7 @@ export const HERDR_CORE_METHODS = {
   },
   kill: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal'),
     params: z.object({
       method: z.literal('kill'),
       terminal: terminalSchema,
@@ -201,6 +216,7 @@ export const HERDR_CORE_METHODS = {
   },
   rm: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('rm'),
       terminal: terminalSchema,
@@ -209,6 +225,7 @@ export const HERDR_CORE_METHODS = {
   },
   restartTerminal: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'nested-terminal'),
     params: z.object({
       method: z.literal('restartTerminal'),
       terminal: terminalSchema,
@@ -217,6 +234,7 @@ export const HERDR_CORE_METHODS = {
   },
   label: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal'),
     params: z.object({
       method: z.literal('label'),
       terminal: terminalSchema,
@@ -231,6 +249,7 @@ export const HERDR_CORE_METHODS = {
   },
   rename: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal'),
     params: z.object({
       method: z.literal('rename'),
       terminal: terminalSchema,
@@ -240,6 +259,7 @@ export const HERDR_CORE_METHODS = {
   },
   markSeen: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('markSeen'),
       terminal: terminalSchema,
@@ -249,6 +269,7 @@ export const HERDR_CORE_METHODS = {
   },
   markUnread: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('markUnread'),
       terminal: terminalSchema,
@@ -257,6 +278,7 @@ export const HERDR_CORE_METHODS = {
   },
   setPinned: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal'),
     params: z.object({
       method: z.literal('setPinned'),
       terminal: terminalSchema,
@@ -266,6 +288,7 @@ export const HERDR_CORE_METHODS = {
   },
   send: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('send'),
       terminal: terminalSchema,
@@ -276,6 +299,7 @@ export const HERDR_CORE_METHODS = {
   },
   keys: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('keys'),
       terminal: terminalSchema,
@@ -292,6 +316,7 @@ export const HERDR_CORE_METHODS = {
   },
   interrupt: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('interrupt'),
       terminal: terminalSchema,
@@ -301,6 +326,7 @@ export const HERDR_CORE_METHODS = {
   },
   put: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('put'),
       terminal: terminalSchema,
@@ -311,6 +337,7 @@ export const HERDR_CORE_METHODS = {
   },
   readAttachmentImage: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('readAttachmentImage'),
       terminal: validatedAddressSchema,
@@ -321,6 +348,7 @@ export const HERDR_CORE_METHODS = {
   },
   readAssistantImage: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('readAssistantImage'),
       terminal: validatedAddressSchema,
@@ -331,6 +359,7 @@ export const HERDR_CORE_METHODS = {
   },
   readScreen: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal'),
     params: z.object({
       method: z.literal('readScreen'),
       terminal: terminalSchema,
@@ -340,6 +369,11 @@ export const HERDR_CORE_METHODS = {
   },
   openInHerdr: {
     exposure: 'local-electron-only' as const,
+    routing: routeLocalOnly({
+      rejectBridgeField: 'terminal',
+      rejectMessage:
+        'Cannot open a remote host bridge terminal in local Herdr.app',
+    }),
     params: z.object({
       method: z.literal('openInHerdr'),
       terminal: terminalSchema,
@@ -348,6 +382,7 @@ export const HERDR_CORE_METHODS = {
   },
   renameSpace: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('renameSpace'),
       input: HerdrSpaceRenameInputSchema,
@@ -356,6 +391,7 @@ export const HERDR_CORE_METHODS = {
   },
   machineConnect: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('machineConnect'),
       machine: identifierString('machine', 256),
@@ -364,6 +400,7 @@ export const HERDR_CORE_METHODS = {
   },
   machineAdd: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('machineAdd'),
       input: HerdrMachineAddInputSchema,
@@ -372,6 +409,7 @@ export const HERDR_CORE_METHODS = {
   },
   machineRename: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('machineRename'),
       input: HerdrMachineRenameInputSchema,
@@ -380,6 +418,7 @@ export const HERDR_CORE_METHODS = {
   },
   machineRm: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('machineRm'),
       machine: machineNameSchema('machine'),
@@ -388,6 +427,7 @@ export const HERDR_CORE_METHODS = {
   },
   attach: {
     exposure: 'bridge' as const,
+    routing: routeCustom('allocates remote attach stream and binary PTY relay'),
     params: z.object({
       method: z.literal('attach'),
       streamId: identifierString('streamId', MAX_STREAM_ID_LENGTH),
@@ -397,6 +437,7 @@ export const HERDR_CORE_METHODS = {
   },
   detach: {
     exposure: 'bridge' as const,
+    routing: routeCustom('closes remote attach stream if owned remotely'),
     params: z.object({
       method: z.literal('detach'),
       streamId: identifierString('streamId', MAX_STREAM_ID_LENGTH),
@@ -405,6 +446,7 @@ export const HERDR_CORE_METHODS = {
   },
   setActiveTerminal: {
     exposure: 'bridge' as const,
+    routing: routeCustom('tracks per-sender remote active terminal presence'),
     params: z.object({
       method: z.literal('setActiveTerminal'),
       terminal: terminalSchema.nullable(),
@@ -413,6 +455,7 @@ export const HERDR_CORE_METHODS = {
   },
   setDraftTerminals: {
     exposure: 'bridge' as const,
+    routing: routeCustom('partitions local and remote draft terminals'),
     params: z.object({
       method: z.literal('setDraftTerminals'),
       terminals: z
@@ -425,18 +468,20 @@ export const HERDR_CORE_METHODS = {
   },
   getSettings: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({ method: z.literal('getSettings') }),
     result: HerdrSettingsSchema,
   },
   saveSettings: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('saveSettings'),
       patch: HerdrSettingsPatchSchema,
     }),
     result: HerdrSettingsSchema,
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_CORE_MODELS = {
   HerdrRunInput: HerdrRunInputSchema,

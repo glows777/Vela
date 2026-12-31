@@ -6,11 +6,13 @@
 
 import { z } from 'zod'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   boundedString,
   machineNameSchema,
   safeGitRefSchema,
 } from './herdr-input-schemas.ts'
+import { type HerdrRoutingPolicy, routeLocalOnly } from './routing.ts'
 
 const MAX_PATH_LENGTH = 4096
 
@@ -309,6 +311,7 @@ const HerdrCheckoutPrWorktreeResultSchema = z
 export const HERDR_WORKTREE_METHODS = {
   listWorktreeBranches: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('listWorktreeBranches'),
       input: HerdrListWorktreeBranchesInputSchema,
@@ -317,6 +320,7 @@ export const HERDR_WORKTREE_METHODS = {
   },
   inspectWorktree: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('inspectWorktree'),
       input: HerdrInspectWorktreeInputSchema,
@@ -325,6 +329,7 @@ export const HERDR_WORKTREE_METHODS = {
   },
   removeWorktree: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('removeWorktree'),
       input: HerdrRemoveWorktreeInputSchema,
@@ -333,6 +338,7 @@ export const HERDR_WORKTREE_METHODS = {
   },
   getWorktreePrStatus: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('getWorktreePrStatus'),
       input: HerdrGetWorktreePrStatusInputSchema,
@@ -341,6 +347,7 @@ export const HERDR_WORKTREE_METHODS = {
   },
   lookupWorktreePr: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('lookupWorktreePr'),
       input: HerdrLookupWorktreePrInputSchema,
@@ -349,13 +356,14 @@ export const HERDR_WORKTREE_METHODS = {
   },
   checkoutPrWorktree: {
     exposure: 'bridge' as const,
+    routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('checkoutPrWorktree'),
       input: HerdrCheckoutPrWorktreeInputSchema,
     }),
     result: HerdrCheckoutPrWorktreeResultSchema,
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_WORKTREE_MODELS = {
   HerdrListWorktreeBranchesInput: HerdrListWorktreeBranchesInputSchema,

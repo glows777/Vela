@@ -2,36 +2,35 @@
  * Electron-free multi-host `projects` IPC request router and live event
  * aggregator.
  *
- * - Strips optional `hostId` BEFORE local `HostServiceRouter` schema validation
- *   (so `ProjectSlugSchema` always sees pure `<slug>`).
- * - Routes `'local'` / omitted `hostId` to local `ProjectRuntime` and remote
- *   `hostId` to the target `RemoteHostBridgeClient` (`scope: 'projects'`).
- * - Aggregates `listProjects` across local + all connected remote hosts when no
- *   explicit `hostId` filter is specified, isolating per-host failures.
- * - Normalizes remote Bridge WS `event: 'project'` frames into canonical
- *   `ProjectsBridgeEvent` updates tagged with `hostId` and `bridge:<hostId>:`.
- * - Enforces fail-closed same-host `adoptTerminal` and local-only `deleteProject`.
+ * Delegates `by-project-key` and `local-only` routing directly to
+ * `projectsRpcContract` metadata via `contract-router.ts` (supporting both
+ * `hostId` and composite `@<hostId>/<slug>` keys), and binds stateful/aggregate
+ * operations (`listProjects`, `adoptTerminal`, `setPresenceView`) to a
+ * compile-time exhaustive `Record<ProjectsCustomRoutingMethod, ProjectCustomHandler>`.
  */
 
 import type { ProjectRecord } from '../../shared/projects.ts'
 import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import {
+  type ProjectsCustomRoutingMethod,
+  projectsRpcContract,
+} from '../../shared/protocol/projects-contract.ts'
+import {
   formatProjectKey,
   isBridgeTerminalAddress,
-  isLocalProjectHostId,
-  isValidRemoteHostId,
   parseBridgeTerminalAddress,
   type RemoteHostId,
 } from '../../shared/remote-hosts.ts'
-import { isRecord } from '../herdr/model.ts'
+import type { RemoteHostBridgeClient } from './bridge-client.ts'
 import {
-  RemoteBridgeClientError,
-  type RemoteHostBridgeClient,
-} from './bridge-client.ts'
+  dispatchProjectsContractRequest,
+  type ProjectCustomHandler,
+  requireConnectedRemoteHost,
+} from './contract-router.ts'
 import {
+  applyProjectResponseRewrite,
   normalizeRemoteProjectBridgeEvent,
-  rewriteRemoteProjectResponse,
 } from './event-normalizer.ts'
 import type { RemoteHostRegistry } from './registry.ts'
 import { createRegistryClientBinder } from './snapshot-overlay.ts'
@@ -100,36 +99,6 @@ export function createHostAwareProjectsRouter(
     emitEvent(event)
   })
 
-  const requireConnectedRemoteHost = (
-    hostId: string,
-  ): {
-    hostId: RemoteHostId
-    hostName: string
-    client: RemoteHostBridgeClient
-  } => {
-    if (!isValidRemoteHostId(hostId)) {
-      throw new BridgeRpcError(
-        'invalid_request',
-        `Invalid remote host ID "${hostId}".`,
-      )
-    }
-    const summary = registry.getSummary(hostId)
-    if (!summary) {
-      throw new BridgeRpcError(
-        'invalid_request',
-        `Unknown remote host "${hostId}".`,
-      )
-    }
-    const client = registry.getClient(hostId)
-    if (!client?.isConnected()) {
-      throw new RemoteBridgeClientError(
-        'disconnected',
-        `Remote host "${summary.name}" (${hostId}) is not connected (status: ${summary.status.state}).`,
-      )
-    }
-    return { hostId, hostName: summary.name, client }
-  }
-
   const dispatchAggregatedListProjects = async (
     payload: Record<string, unknown>,
   ): Promise<ProjectRecord[]> => {
@@ -137,35 +106,32 @@ export function createHostAwareProjectsRouter(
     const localPromise = dispatchLocalRequest(payload) as Promise<
       ProjectRecord[]
     >
-    const connectedRemotes = registry
-      .listSummaries()
-      .map((summary) => ({
-        summary,
-        client: registry.getClient(summary.id),
-      }))
-      .filter(
-        (
-          entry,
-        ): entry is {
-          summary: ReturnType<RemoteHostRegistry['listSummaries']>[number]
-          client: RemoteHostBridgeClient
-        } => Boolean(entry.client?.isConnected()),
-      )
+    const connected: Array<{
+      id: RemoteHostId
+      name: string
+      client: RemoteHostBridgeClient
+    }> = []
+    for (const summary of registry.listSummaries()) {
+      const client = registry.getClient(summary.id)
+      if (client?.isConnected()) {
+        connected.push({ id: summary.id, name: summary.name, client })
+      }
+    }
 
     const [localProjects, ...remoteResults] = await Promise.all([
       localPromise,
-      ...connectedRemotes.map(async ({ summary, client }) => {
+      ...connected.map(async ({ id, name, client }) => {
         try {
           const raw = await client.request<ProjectRecord[]>('projects', payload)
-          return rewriteRemoteProjectResponse(
-            'listProjects',
+          return applyProjectResponseRewrite(
+            'project-list',
             raw,
-            summary.id,
-            summary.name,
+            id,
+            name,
           ) as ProjectRecord[]
         } catch (error) {
           options.onError?.(
-            `projects-router:listProjects:${summary.id}`,
+            `projects-router:listProjects:${id}`,
             error instanceof Error ? error : new Error(String(error)),
           )
           return [] as ProjectRecord[]
@@ -182,91 +148,104 @@ export function createHostAwareProjectsRouter(
     return aggregated
   }
 
-  const dispatchRequest = async (rawRequest: unknown): Promise<unknown> => {
-    if (disposed) {
-      throw new Error('Host-aware Projects router is disposed.')
-    }
-    if (!isRecord(rawRequest) || typeof rawRequest.method !== 'string') {
-      return await dispatchLocalRequest(rawRequest)
-    }
-    const rawHostId = rawRequest.hostId
-    if (
-      rawHostId !== undefined &&
-      (typeof rawHostId !== 'string' || !rawHostId.trim())
-    ) {
-      throw new TypeError('Projects request hostId must be a non-empty string.')
-    }
-
-    const { hostId: _strippedHostId, ...payload } = rawRequest
-    const method = rawRequest.method
-
-    // Unfiltered `listProjects` aggregates local + all connected remote hosts.
-    if (method === 'listProjects' && rawHostId === undefined) {
-      return await dispatchAggregatedListProjects(payload)
-    }
-
-    // Local routing (explicit `'local'` or omitted `hostId`).
-    if (isLocalProjectHostId(rawHostId)) {
-      if (
-        method === 'adoptTerminal' &&
-        typeof payload.terminalAddress === 'string' &&
-        isBridgeTerminalAddress(payload.terminalAddress)
-      ) {
-        throw new BridgeRpcError(
-          'invalid_request',
-          'Cross-host terminal adoption is not allowed: cannot adopt a remote host terminal into a local project.',
-        )
+  const customHandlers: Readonly<
+    Record<ProjectsCustomRoutingMethod, ProjectCustomHandler>
+  > = {
+    listProjects: async ({ rawHostId, effectiveHostId, payload }, local) => {
+      if (rawHostId === undefined) {
+        return await dispatchAggregatedListProjects(payload)
       }
-      if (method === 'setPresenceView') {
-        activeRemoteChannelKey = null
-      }
-      return await dispatchLocalRequest(payload)
-    }
-
-    // Remote routing.
-    const targetHostId = rawHostId!
-    if (method === 'deleteProject') {
-      throw new BridgeRpcError(
-        'unauthorized',
-        "Method 'deleteProject' is restricted to local projects.",
+      if (effectiveHostId === null) return await local(payload)
+      const { hostId, hostName, client } = requireConnectedRemoteHost(
+        registry,
+        effectiveHostId,
+        clientBinder.sync,
       )
-    }
+      const raw = await client.request('projects', payload)
+      return applyProjectResponseRewrite('project-list', raw, hostId, hostName)
+    },
 
-    const { hostId, hostName, client } =
-      requireConnectedRemoteHost(targetHostId)
-
-    let forwardedPayload: Record<string, unknown> = payload
-    if (method === 'adoptTerminal') {
+    adoptTerminal: async ({ effectiveHostId, payload }, local) => {
+      if (effectiveHostId === null) {
+        if (
+          typeof payload.terminalAddress === 'string' &&
+          isBridgeTerminalAddress(payload.terminalAddress)
+        ) {
+          throw new BridgeRpcError(
+            'invalid_request',
+            'Cross-host terminal adoption is not allowed: cannot adopt a remote host terminal into a local project.',
+          )
+        }
+        return await local(payload)
+      }
+      const { hostId, hostName, client } = requireConnectedRemoteHost(
+        registry,
+        effectiveHostId,
+        clientBinder.sync,
+      )
       const addr =
         typeof payload.terminalAddress === 'string'
           ? payload.terminalAddress
           : ''
       const parsed = parseBridgeTerminalAddress(addr)
-      if (!parsed || parsed.hostId !== hostId) {
+      if (
+        !parsed ||
+        parsed.hostId !== hostId ||
+        isBridgeTerminalAddress(parsed.remoteAddress)
+      ) {
         throw new BridgeRpcError(
           'invalid_request',
           'Cross-host terminal adoption is not allowed: terminal and project must belong to the same host.',
         )
       }
-      forwardedPayload = { ...payload, terminalAddress: parsed.remoteAddress }
-    }
+      const remoteResult = await client.request('projects', {
+        ...payload,
+        terminalAddress: parsed.remoteAddress,
+      })
+      return applyProjectResponseRewrite(
+        'launch-like',
+        remoteResult,
+        hostId,
+        hostName,
+      )
+    },
 
-    if (
-      method === 'setPresenceView' &&
-      typeof payload.projectSlug === 'string'
-    ) {
-      activeRemoteChannelKey =
-        payload.view === 'channel'
-          ? formatProjectKey(hostId, payload.projectSlug)
-          : null
-    }
-
-    const remoteResult = await client.request('projects', forwardedPayload)
-    return rewriteRemoteProjectResponse(method, remoteResult, hostId, hostName)
+    setPresenceView: async ({ effectiveHostId, payload }, local) => {
+      if (effectiveHostId === null) {
+        activeRemoteChannelKey = null
+        return await local(payload)
+      }
+      const { hostId, hostName, client } = requireConnectedRemoteHost(
+        registry,
+        effectiveHostId,
+        clientBinder.sync,
+      )
+      if (typeof payload.projectSlug === 'string') {
+        activeRemoteChannelKey =
+          payload.view === 'channel'
+            ? formatProjectKey(hostId, payload.projectSlug)
+            : null
+      }
+      const remoteResult = await client.request('projects', payload)
+      return applyProjectResponseRewrite('none', remoteResult, hostId, hostName)
+    },
   }
 
   return {
-    dispatchRequest,
+    dispatchRequest: async (rawRequest: unknown): Promise<unknown> => {
+      if (disposed) {
+        throw new Error('Host-aware Projects router is disposed.')
+      }
+      return await dispatchProjectsContractRequest({
+        contract: projectsRpcContract,
+        registry,
+        syncBinder: clientBinder.sync,
+        rawRequest,
+        dispatchLocal: dispatchLocalRequest,
+        rewriteResponse: applyProjectResponseRewrite,
+        customHandlers,
+      })
+    },
     subscribeEvents(listener) {
       if (disposed) return () => {}
       eventListeners.add(listener)
