@@ -4,6 +4,7 @@ import {
   getSessionChannel,
   loadAllSessionChannels,
 } from '../driver/session/db-store.ts'
+import { resolveSessionGroupScope } from '../runtime/group-scope.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 
 const ELIGIBLE_BATCH_SIZE = 400
@@ -32,11 +33,17 @@ export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
       `SELECT driver = 'vela' AND kind IN ('chat', 'work')
          AND (location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')
          AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id = sessions.id)
-         AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id AND p.kind = 'hub')
          AS allowed FROM sessions WHERE id = ?`,
       id,
     )
-    return row && Boolean(row.allowed && !getSessionChannel(db, id))
+    return (
+      row &&
+      Boolean(
+        row.allowed &&
+          !getSessionChannel(db, id) &&
+          !resolveSessionGroupScope(db, id).inGroup,
+      )
+    )
   }
 
   function check(id: string, allowMissing = false) {
@@ -65,12 +72,16 @@ export function registerCliSessions(runtime: VelaRuntime, db: VelaDatabase) {
            AND driver = 'vela'
            AND kind IN ('chat', 'work')
            AND (location_json IS NULL OR json_extract(location_json, '$.environment') = 'local')
-           AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id = sessions.id)
-           AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id AND p.kind = 'hub')`,
+           AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE session_id = sessions.id)`,
         ...chunk,
       )
       for (const row of rows) {
-        if (!channels.has(row.id)) allowed.add(row.id)
+        if (
+          !channels.has(row.id) &&
+          !resolveSessionGroupScope(db, row.id).inGroup
+        ) {
+          allowed.add(row.id)
+        }
       }
     }
     return allowed

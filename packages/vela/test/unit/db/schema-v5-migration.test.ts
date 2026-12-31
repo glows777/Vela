@@ -10,7 +10,11 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openDatabase, SCHEMA_VERSION } from '../../../src/db/index.ts'
 import { MIGRATIONS } from '../../../src/db/migrations.ts'
-import { parseGroupBindingDefaults } from '../../../src/runtime/group-scope.ts'
+import {
+  listGroupSessionIds,
+  parseGroupBindingDefaults,
+  resolveSessionGroupScope,
+} from '../../../src/runtime/group-scope.ts'
 import { MemoryStore } from '../../../src/runtime/memory/index.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
 import { createFauxModel, fauxText } from '../../../src/testing/core/index.ts'
@@ -782,5 +786,220 @@ test('PRAGMA foreign_key_check aborts and rolls back Schema v4 -> v5 migration a
     })
   } finally {
     verify.close()
+  }
+})
+
+test('preserves transitive group membership for topic forks, migrates non-channel hub memory, and allocates routine sessions for sessionless v4 projects', async () => {
+  const fixture = buildRealisticSchemaV4Fixture()
+  const localHubCwd = makeTempDir('vela-local-hub-cwd-')
+  const sessionlessCwd = makeTempDir('vela-sessionless-cwd-')
+
+  // Seed legacy memory for a non-channel local hub project
+  const localHubLegacyMem = join(
+    fixture.agentDir,
+    'projects',
+    'proj_local_hub',
+    'memory',
+  )
+  new MemoryStore(localHubLegacyMem).save({
+    name: 'local-hub-rule',
+    description: 'Local hub invariant preserved across v4->v5 upgrade',
+    type: 'project',
+    content: 'Always keep local hub notes intact after v5 upgrade.',
+  })
+
+  // Extend the raw Schema v4 fixture with:
+  // (a) multi-hop forks of Lark topic `sess_topic_1` (no thread binding of their own)
+  // (b) a non-channel local project with a hub session (`proj_local_hub` / `sess_local_hub`)
+  // (c) a hubless, sessionless project (`proj_sessionless`) with 2 pending project-scoped routines
+  const raw = new DatabaseSync(fixture.dbPath)
+  try {
+    const now = '2026-12-30T11:00:00.000Z'
+    raw
+      .prepare(
+        `INSERT INTO sessions (
+          id, project_id, kind, driver, name, archived, location_json,
+          discovered_tools_json, parent_session_id, state, followup_streak, created_at, updated_at
+        ) VALUES (?, 'proj_lark_1', 'topic', 'vela', ?, 0, NULL, '[]', ?, 'idle', 0, ?, ?)`,
+      )
+      .run('sess_topic_fork_1', 'Topic Fork 1', 'sess_topic_1', now, now)
+    raw
+      .prepare(
+        `INSERT INTO sessions (
+          id, project_id, kind, driver, name, archived, location_json,
+          discovered_tools_json, parent_session_id, state, followup_streak, created_at, updated_at
+        ) VALUES (?, 'proj_lark_1', 'topic', 'vela', ?, 0, NULL, '[]', ?, 'idle', 0, ?, ?)`,
+      )
+      .run('sess_topic_fork_2', 'Topic Fork 2', 'sess_topic_fork_1', now, now)
+
+    raw
+      .prepare(
+        `INSERT INTO projects (
+          id, name, cwd, hub_session_id, default_driver, archived, created_at, updated_at
+        ) VALUES ('proj_local_hub', 'Local Hub Project', ?, NULL, 'vela', 0, ?, ?)`,
+      )
+      .run(localHubCwd, now, now)
+    raw
+      .prepare(
+        `INSERT INTO sessions (
+          id, project_id, kind, driver, name, archived, location_json,
+          discovered_tools_json, state, followup_streak, created_at, updated_at
+        ) VALUES ('sess_local_hub', 'proj_local_hub', 'hub', 'vela', 'Local Hub', 0, ?, '[]', 'idle', 0, ?, ?)`,
+      )
+      .run(JSON.stringify({ environment: 'local', cwd: localHubCwd }), now, now)
+    raw
+      .prepare(
+        "UPDATE projects SET hub_session_id = 'sess_local_hub' WHERE id = 'proj_local_hub'",
+      )
+      .run()
+
+    raw
+      .prepare(
+        `INSERT INTO projects (
+          id, name, cwd, hub_session_id, default_driver, default_model, default_thinking_level,
+          archived, created_at, updated_at
+        ) VALUES ('proj_sessionless', 'Nightly Audits', ?, NULL, 'vela', 'anthropic/claude-sonnet-4-6', 'medium', 0, ?, ?)`,
+      )
+      .run(sessionlessCwd, now, now)
+    for (const [id, msg] of [
+      ['tmr_sessionless_1', 'Run nightly audit'],
+      ['tmr_sessionless_2', 'Run weekly audit'],
+    ] as const) {
+      raw
+        .prepare(
+          `INSERT INTO timers (
+            id, kind, project_id, session_id, message, schedule_json, timezone,
+            enabled, next_fire_at, created_at, updated_at
+          ) VALUES (?, 'routine', 'proj_sessionless', NULL, ?, '{"kind":"cron","cron":"0 3 * * *"}', 'UTC', 1, '2026-12-31T03:00:00.000Z', ?, ?)`,
+        )
+        .run(id, msg, now, now)
+    }
+    raw.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+  } finally {
+    raw.close()
+  }
+
+  // Upgrade to Schema v5 and verify DB invariants
+  const db = openDatabase({ path: fixture.dbPath })
+  let allocatedRoutineSessionId = ''
+  try {
+    expect(db.all('PRAGMA foreign_key_check')).toEqual([])
+
+    // 1. Transitive fork ancestry resolves back to the Lark hub + root binding defaults
+    for (const forkId of ['sess_topic_fork_1', 'sess_topic_fork_2']) {
+      const scope = resolveSessionGroupScope(db, forkId)
+      expect(scope.inGroup).toBe(true)
+      expect(scope.hubSessionId).toBe('sess_hub_1')
+      expect(scope.rootBinding?.id).toBe('cb_root')
+      expect(scope.defaults.defaultTools).toEqual([
+        'read',
+        'bash',
+        'memory',
+        'timers',
+      ])
+    }
+    const groupIds = listGroupSessionIds(db, 'sess_hub_1', true)
+    expect(groupIds).toEqual(
+      expect.arrayContaining([
+        'sess_hub_1',
+        'sess_topic_1',
+        'sess_topic_2',
+        'sess_topic_fork_1',
+        'sess_topic_fork_2',
+      ]),
+    )
+
+    // 2. Non-channel hub recorded legacy_hub_project mapping in kv_meta
+    expect(
+      db.get<{ value_json: string }>(
+        "SELECT value_json FROM kv_meta WHERE key = 'legacy_hub_project:sess_local_hub'",
+      )?.value_json,
+    ).toBe('"proj_local_hub"')
+
+    // 3. Sessionless project routines share one newly allocated Routines session with project defaults
+    const t1 = db.get<{ session_id: string | null }>(
+      "SELECT session_id FROM timers WHERE id = 'tmr_sessionless_1'",
+    )
+    const t2 = db.get<{ session_id: string | null }>(
+      "SELECT session_id FROM timers WHERE id = 'tmr_sessionless_2'",
+    )
+    expect(t1?.session_id).toBeTruthy()
+    expect(t2?.session_id).toBe(t1?.session_id)
+    allocatedRoutineSessionId = t1!.session_id!
+    const routineSess = db.get<{
+      kind: string
+      name: string | null
+      model: string | null
+      thinking_level: string | null
+      location_json: string | null
+    }>(
+      'SELECT kind, name, model, thinking_level, location_json FROM sessions WHERE id = ?',
+      allocatedRoutineSessionId,
+    )
+    expect(routineSess).toMatchObject({
+      kind: 'work',
+      name: 'Nightly Audits Routines',
+      model: 'anthropic/claude-sonnet-4-6',
+      thinking_level: 'medium',
+    })
+    expect(JSON.parse(routineSess!.location_json!)).toEqual({
+      environment: 'local',
+      cwd: sessionlessCwd,
+    })
+  } finally {
+    db.close()
+  }
+
+  // Boot live runtime and verify:
+  // - nested topic fork sees migrated Lark group memory
+  // - non-channel hub transparently migrates & injects `<agentDir>/projects/proj_local_hub/memory`
+  // - sessionless project timers remain enabled and addressable on the allocated routine session
+  const model = createFauxModel({
+    responses: [
+      fauxText('Fork sees ops memory'),
+      fauxText('Local hub sees memory'),
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: fixture.agentDir,
+    defaultModel: model,
+    mcp: false,
+    hostEnv: {},
+  })
+  try {
+    await runtime.ready()
+
+    await runtime.prompt('sess_topic_fork_2', { text: 'Recall group rule' })
+    await runtime.waitForIdle('sess_topic_fork_2')
+    expect(JSON.stringify(model.calls[0]!.prompt)).toContain(
+      'Mandatory pre-deploy smoke check for Ops group',
+    )
+
+    await runtime.prompt('sess_local_hub', { text: 'Recall local hub rule' })
+    await runtime.waitForIdle('sess_local_hub')
+    const migratedLocalHubMem = join(
+      fixture.agentDir,
+      'sessions',
+      'sess_local_hub',
+      'memory',
+    )
+    expect(existsSync(join(migratedLocalHubMem, 'MEMORY.md'))).toBe(true)
+    expect(
+      readFileSync(join(migratedLocalHubMem, 'MEMORY.md'), 'utf8'),
+    ).toContain('local-hub-rule')
+    expect(JSON.stringify(model.calls[1]!.prompt)).toContain(
+      'Local hub invariant preserved across v4->v5 upgrade',
+    )
+
+    const routineTimers = await runtime.timers.list({
+      sessionId: allocatedRoutineSessionId,
+      enabledOnly: true,
+    })
+    expect(routineTimers.map((t) => t.id).sort()).toEqual([
+      'tmr_sessionless_1',
+      'tmr_sessionless_2',
+    ])
+  } finally {
+    await runtime.dispose()
   }
 })

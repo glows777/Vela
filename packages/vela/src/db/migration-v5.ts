@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { migrateMessageSearch } from './message-search-index.ts'
 import type { MigrationDatabase } from './migration-database.ts'
 
@@ -227,6 +228,8 @@ export function migrateRetireLegacyCore(db: MigrationDatabase): void {
     `)
 
     // 5. Backfill timers.session_id for project-scoped timers that lacked a direct session_id.
+    const migrationNow = new Date().toISOString()
+    const allocatedRoutineSessions = new Map<string, string>()
     const projectTimers = db.all<{ id: string; project_id: string }>(
       'SELECT id, project_id FROM timers WHERE session_id IS NULL AND project_id IS NOT NULL',
     )
@@ -265,6 +268,53 @@ export function migrateRetireLegacyCore(db: MigrationDatabase): void {
         )
         targetSessionId = latest?.id ?? null
       }
+      if (!targetSessionId) {
+        let allocated = allocatedRoutineSessions.get(timer.project_id)
+        if (!allocated) {
+          const proj = db.get<{
+            name: string | null
+            cwd: string | null
+            default_driver: string | null
+            default_location_json: string | null
+            default_model: string | null
+            default_thinking_level: string | null
+          }>(
+            `SELECT name, cwd, default_driver, default_location_json, default_model, default_thinking_level
+             FROM projects WHERE id = ?`,
+            timer.project_id,
+          )
+          const locationJson = (() => {
+            if (proj?.default_location_json) {
+              const parsed = parseJsonObject(proj.default_location_json)
+              if (parsed.environment === 'local') {
+                return proj.default_location_json
+              }
+            }
+            if (proj?.cwd) {
+              return JSON.stringify({ environment: 'local', cwd: proj.cwd })
+            }
+            return proj?.default_location_json ?? null
+          })()
+          allocated = `routine-${randomUUID().slice(0, 12)}`
+          db.run(
+            `INSERT INTO sessions (
+               id, project_id, kind, driver, name, archived, model, thinking_level,
+               location_json, discovered_tools_json, state, followup_streak, created_at, updated_at
+             ) VALUES (?, ?, 'work', ?, ?, 0, ?, ?, ?, '[]', 'idle', 0, ?, ?)`,
+            allocated,
+            timer.project_id,
+            proj?.default_driver?.trim() || 'vela',
+            proj?.name?.trim() ? `${proj.name.trim()} Routines` : 'Routines',
+            proj?.default_model ?? null,
+            proj?.default_thinking_level ?? null,
+            locationJson,
+            migrationNow,
+            migrationNow,
+          )
+          allocatedRoutineSessions.set(timer.project_id, allocated)
+        }
+        targetSessionId = allocated
+      }
       if (targetSessionId) {
         db.run(
           'UPDATE timers SET session_id = ? WHERE id = ?',
@@ -274,7 +324,24 @@ export function migrateRetireLegacyCore(db: MigrationDatabase): void {
       }
     }
 
-    // 6. Migrate project dream kv_meta keys to channel or hub scope.
+    // 6. Preserve legacy project IDs for non-channel hubs so their `<agentDir>/projects/<id>/memory` migrates transparently.
+    const nonChannelHubs = db.all<{ id: string; hub_session_id: string }>(
+      'SELECT id, hub_session_id FROM projects WHERE hub_session_id IS NOT NULL',
+    )
+    for (const proj of nonChannelHubs) {
+      if (rootByProject.has(proj.id)) continue
+      if (db.get('SELECT 1 FROM sessions WHERE id = ?', proj.hub_session_id)) {
+        db.run(
+          `INSERT OR IGNORE INTO kv_meta (key, value_json, updated_at)
+           VALUES (?, ?, ?)`,
+          `legacy_hub_project:${proj.hub_session_id}`,
+          JSON.stringify(proj.id),
+          migrationNow,
+        )
+      }
+    }
+
+    // 7. Migrate project dream kv_meta keys to channel or hub scope.
     const dreamRows = db.all<{
       key: string
       value_json: string

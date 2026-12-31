@@ -211,7 +211,7 @@ function findRootBindingForHub(
 
 /**
  * Resolves group membership (`hubSessionId`), root `channel_bindings` record, and parsed
- * group defaults for any session (hub, topic/work child, or standalone/DM).
+ * group defaults for any session (hub, topic/work child, forked/cloned descendant, or standalone/DM).
  */
 export function resolveSessionGroupScope(
   db: VelaDatabase,
@@ -228,35 +228,58 @@ export function resolveSessionGroupScope(
   }
 
   let hubSessionId: string | null = null
-  let isHub = false
+  const isHub = session.kind === 'hub'
+  let boundAncestorId: string | undefined
+  let inheritedThreadBinding:
+    | { channel: string; external_id: string }
+    | undefined
 
-  if (session.kind === 'hub') {
+  if (isHub) {
     hubSessionId = session.id
-    isHub = true
-  } else if (session.parent_session_id) {
-    const parent = db.get<{ id: string; kind: string }>(
-      'SELECT id, kind FROM sessions WHERE id = ?',
-      session.parent_session_id,
-    )
-    if (parent?.kind === 'hub') {
-      hubSessionId = parent.id
+  } else {
+    // Walk transitive parent_session_id ancestry (cycle-guarded) so forks/clones of group topics keep group membership.
+    const visited = new Set<string>()
+    let cur:
+      | { id: string; kind: string; parent_session_id: string | null }
+      | undefined = session
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id)
+      if (cur.kind === 'hub') {
+        hubSessionId = cur.id
+        break
+      }
+      if (!inheritedThreadBinding) {
+        const tb = db.get<{ channel: string; external_id: string }>(
+          `SELECT channel, external_id FROM channel_bindings
+           WHERE session_id = ? AND kind = 'group' AND thread_id IS NOT NULL
+           ORDER BY enabled DESC, created_at ASC, rowid ASC LIMIT 1`,
+          cur.id,
+        )
+        if (tb) {
+          inheritedThreadBinding = tb
+          boundAncestorId = cur.id
+        }
+      }
+      if (!cur.parent_session_id) break
+      cur = db.get<{
+        id: string
+        kind: string
+        parent_session_id: string | null
+      }>(
+        'SELECT id, kind, parent_session_id FROM sessions WHERE id = ?',
+        cur.parent_session_id,
+      )
     }
   }
 
   if (!hubSessionId) {
-    const threadBinding = db.get<{ channel: string; external_id: string }>(
-      `SELECT channel, external_id FROM channel_bindings
-       WHERE session_id = ? AND kind = 'group' AND thread_id IS NOT NULL
-       ORDER BY enabled DESC, created_at ASC, rowid ASC LIMIT 1`,
-      sessionId,
-    )
-    if (threadBinding) {
+    if (inheritedThreadBinding) {
       const root = db.get<BindingRow>(
         `SELECT * FROM channel_bindings
          WHERE channel = ? AND external_id = ? AND thread_id IS NULL
          ORDER BY enabled DESC, created_at ASC, rowid ASC LIMIT 1`,
-        threadBinding.channel,
-        threadBinding.external_id,
+        inheritedThreadBinding.channel,
+        inheritedThreadBinding.external_id,
       )
       if (root?.session_id) {
         const rootBinding = rowToBinding(root)
@@ -285,7 +308,7 @@ export function resolveSessionGroupScope(
   const rootBinding = findRootBindingForHub(
     db,
     hubSessionId,
-    isHub ? undefined : sessionId,
+    isHub ? undefined : (boundAncestorId ?? sessionId),
     callerRunId,
   )
   return {
@@ -303,20 +326,22 @@ export function listGroupSessionIds(
   includeArchived = false,
 ): string[] {
   const rows = db.all<{ id: string }>(
-    `SELECT DISTINCT s.id FROM sessions s
-     WHERE (
-       s.id = ?1
-       OR s.parent_session_id = ?1
-       OR s.id IN (
-         SELECT cb.session_id FROM channel_bindings cb
-         JOIN channel_bindings root
-           ON root.channel = cb.channel
-          AND root.external_id = cb.external_id
-          AND root.thread_id IS NULL
-         WHERE root.session_id = ?1 AND cb.session_id IS NOT NULL
-       )
+    `WITH RECURSIVE group_sessions(id) AS (
+       SELECT ?1
+       UNION
+       SELECT cb.session_id FROM channel_bindings cb
+       JOIN channel_bindings root
+         ON root.channel = cb.channel
+        AND root.external_id = cb.external_id
+        AND root.thread_id IS NULL
+       WHERE root.session_id = ?1 AND cb.session_id IS NOT NULL
+       UNION
+       SELECT s.id FROM sessions s
+       JOIN group_sessions gs ON s.parent_session_id = gs.id
      )
-     AND (?2 = 1 OR s.archived = 0)
+     SELECT s.id FROM sessions s
+     JOIN group_sessions gs ON gs.id = s.id
+     WHERE (?2 = 1 OR s.archived = 0)
      ORDER BY s.updated_at DESC`,
     hubSessionId,
     includeArchived ? 1 : 0,
@@ -476,27 +501,21 @@ export function reconcileGroupSessionsInDb(
       )
     }
     if (topicSets.length > 0) {
-      topicSets.push('updated_at = ?')
-      db.run(
-        `UPDATE sessions
-         SET ${topicSets.join(', ')}
-         WHERE archived = 0 AND kind = 'topic'
-           AND (
-             parent_session_id = ?
-             OR id IN (
-               SELECT cb.session_id FROM channel_bindings cb
-               JOIN channel_bindings root
-                 ON root.channel = cb.channel
-                AND root.external_id = cb.external_id
-                AND root.thread_id IS NULL
-               WHERE root.session_id = ? AND cb.thread_id IS NOT NULL AND cb.session_id IS NOT NULL
-             )
-           )`,
-        ...topicParams,
-        now,
-        hubSessionId,
-        hubSessionId,
+      const groupIds = listGroupSessionIds(db, hubSessionId, false).filter(
+        (id) => id !== hubSessionId,
       )
+      if (groupIds.length > 0) {
+        topicSets.push('updated_at = ?')
+        const placeholders = groupIds.map(() => '?').join(', ')
+        db.run(
+          `UPDATE sessions
+           SET ${topicSets.join(', ')}
+           WHERE archived = 0 AND kind = 'topic' AND id IN (${placeholders})`,
+          ...topicParams,
+          now,
+          ...groupIds,
+        )
+      }
     }
   })
 }

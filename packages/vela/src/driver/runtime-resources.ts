@@ -268,7 +268,24 @@ export function resolveRuntimeMemoryStores(options: {
         externalId: groupScope.rootBinding.externalId,
       }
     } else if (groupScope.hubSessionId) {
-      memoryScope = { kind: 'hub', hubSessionId: groupScope.hubSessionId }
+      let legacyProjectId: string | undefined
+      const legacyRow = db.get<{ value_json: string }>(
+        'SELECT value_json FROM kv_meta WHERE key = ?',
+        `legacy_hub_project:${groupScope.hubSessionId}`,
+      )
+      if (legacyRow) {
+        try {
+          const parsed = JSON.parse(legacyRow.value_json) as unknown
+          if (typeof parsed === 'string' && parsed.trim()) {
+            legacyProjectId = parsed.trim()
+          }
+        } catch {}
+      }
+      memoryScope = {
+        kind: 'hub',
+        hubSessionId: groupScope.hubSessionId,
+        ...(legacyProjectId ? { legacyProjectId } : {}),
+      }
       dreamScope = { kind: 'hub', hubSessionId: groupScope.hubSessionId }
     }
   }

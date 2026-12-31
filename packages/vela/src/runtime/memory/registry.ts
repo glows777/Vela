@@ -13,7 +13,7 @@ export type MemoryScope =
       externalId: string
       legacyProjectId?: string
     }
-  | { kind: 'hub'; hubSessionId: string }
+  | { kind: 'hub'; hubSessionId: string; legacyProjectId?: string }
   | { kind: 'global' }
 
 export interface MemoryDirs {
@@ -22,16 +22,12 @@ export interface MemoryDirs {
   isGroup: boolean
 }
 
-function resolveChannelMemoryDir(
+function resolveMigratedMemoryDir(
   agentDir: string,
-  channel: string,
-  externalId: string,
+  canonicalDir: string,
   legacyProjectId?: string,
   readonly = false,
 ): string {
-  assertSafePathSegment(channel, 'channel')
-  const safeChatId = safeChatDirSegment(externalId)
-  const canonicalDir = join(agentDir, 'channels', channel, safeChatId, 'memory')
   if (legacyProjectId && !existsSync(canonicalDir)) {
     assertSafePathSegment(legacyProjectId, 'legacyProjectId')
     const legacyDir = join(agentDir, 'projects', legacyProjectId, 'memory')
@@ -59,7 +55,9 @@ function resolveChannelMemoryDir(
  * - Channel group sessions store notes at `<agentDir>/channels/<channel>/<safeChatId>/memory`
  *   (seamlessly migrating or falling back from `<agentDir>/projects/<legacyProjectId>/memory` if present)
  *   plus read-only global `<agentDir>/memory`.
- * - Non-channel hub groups store notes at `<agentDir>/sessions/<hubSessionId>/memory` plus global.
+ * - Non-channel hub groups store notes at `<agentDir>/sessions/<hubSessionId>/memory`
+ *   (similarly migrating or falling back from `<agentDir>/projects/<legacyProjectId>/memory` if present)
+ *   plus read-only global `<agentDir>/memory`.
  * - Standalone/DM sessions store notes directly in `<agentDir>/memory`.
  */
 export function resolveMemoryDirs(
@@ -76,11 +74,19 @@ export function resolveMemoryDirs(
     }
   }
   if (scope.kind === 'channel') {
+    assertSafePathSegment(scope.channel, 'channel')
+    const safeChatId = safeChatDirSegment(scope.externalId)
+    const canonicalDir = join(
+      agentDir,
+      'channels',
+      scope.channel,
+      safeChatId,
+      'memory',
+    )
     return {
-      localDir: resolveChannelMemoryDir(
+      localDir: resolveMigratedMemoryDir(
         agentDir,
-        scope.channel,
-        scope.externalId,
+        canonicalDir,
         scope.legacyProjectId,
         options?.readonly === true,
       ),
@@ -89,8 +95,14 @@ export function resolveMemoryDirs(
     }
   }
   assertSafePathSegment(scope.hubSessionId, 'hubSessionId')
+  const canonicalDir = join(agentDir, 'sessions', scope.hubSessionId, 'memory')
   return {
-    localDir: join(agentDir, 'sessions', scope.hubSessionId, 'memory'),
+    localDir: resolveMigratedMemoryDir(
+      agentDir,
+      canonicalDir,
+      scope.legacyProjectId,
+      options?.readonly === true,
+    ),
     globalDir,
     isGroup: true,
   }
