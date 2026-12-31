@@ -1,19 +1,7 @@
 /**
  * Shell-free, read-only one-click Host Bridge discovery over connected `hc`
- * machines via persistent multiplexed `HerdrClient.machineExec` (`herdrsock`).
- *
- * Security invariants:
- * - Zero shell interpolation and zero local `hc` subprocess spawns: executes
- *   Python 3 (with Node fallback) remotely via `herdr-core` `machine.exec` argv.
- * - Verifies remote `~/.vela/mobile-bridge.json` is a regular, non-symlink,
- *   non-hardlink (`nlink === 1`), owner-matched, `0600` private file (`O_NOFOLLOW`).
- * - Discovers reachable endpoints in strict priority order:
- *   (a) Tailnet-private Tailscale Serve HTTPS (`parseTailscaleServeUrl`, ignoring Funnel)
- *   (b) `tailscale ip -4` + port (`BRIDGE_DEFAULT_PORT = 4747`)
- *   (c) SSH machine host IP if valid Tailscale `100.64.0.0/10` IPv4
- * - Validates every candidate against `assertAllowedRemoteBridgeBaseUrl`, refuses
- *   HTTP redirects (`redirect: 'manual'`), verifies `GET /v1/health` with Bearer
- *   auth, and requires exact `serverId` match before returning credentials.
+ * machines via `HerdrClient.machineExec` (`herdrsock`) and `runRemoteOp`
+ * (with `node -e` fallback when `python3` is unavailable).
  */
 
 import { isTailscaleIpv4 } from '../../bridge/auth.ts'
@@ -25,13 +13,10 @@ import {
 import type { HerdrExecOptions, HerdrExecResult } from '../../shared/herdr.ts'
 import { isRecord } from '../herdr/model.ts'
 import {
-  isPythonUnavailable,
-  isPythonUnavailableError,
-} from '../herdr/remote-probe/exec.ts'
-import {
-  REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT,
-  REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT,
-} from './hc-discover-scripts.ts'
+  defineRemotePythonOp,
+  RemoteOpError,
+  runRemoteOp,
+} from '../herdr/remote-probe/runner.ts'
 import {
   assertAllowedRemoteBridgeBaseUrl,
   assertValidBridgeToken,
@@ -39,16 +24,89 @@ import {
   redactBridgeSecrets,
 } from './url-policy.ts'
 
-export {
-  REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT,
-  REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT,
-}
-
-const DEFAULT_EXEC_TIMEOUT_SEC = 10
-const DEFAULT_HEALTH_TIMEOUT_MS = 6_000
-const MAX_MACHINE_NAME_LENGTH = 128
+const [DEF_TO, DEF_HEALTH_MS, MAX_MACH] = [10, 6_000, 128]
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars and whitespace in hc machine names
-const INVALID_MACHINE_RE = /[\x00-\x20\x7f/\\]/
+const BAD_MACH_RE = /[\x00-\x20\x7f/\\]/
+const CONN_SET = new Set([
+  'connected',
+  'disconnected',
+  'unavailable',
+  'disabled',
+])
+
+const BRIDGE_DISCOVER_PY_BODY = `
+def run_ts(args):
+  cand=("/Applications/Tailscale.app/Contents/MacOS/Tailscale","/opt/homebrew/bin/tailscale","/usr/local/bin/tailscale") if platform.system()=="Darwin" else ("/usr/bin/tailscale","/usr/local/bin/tailscale")
+  for b in ["tailscale"]+[p for p in cand if os.path.exists(p)]:
+    try:
+      p=subprocess.run([b]+args,capture_output=True,text=True,timeout=3,shell=False)
+      if p.returncode==0: return p.stdout
+    except FileNotFoundError: continue
+    except Exception: return None
+  return None
+err=lambda s,r,**k:{"ok":False,"status":s,"reason":r,**k}
+def run(_req=None):
+  vdir=os.path.join(os.path.realpath(os.path.expanduser("~")),".vela")
+  try: dst=os.lstat(vdir)
+  except FileNotFoundError: return err("not_configured","missing_config")
+  except OSError as e: return err("io_error",str(e))
+  if stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode): return err("security_error","vela_dir_unsafe")
+  cp=os.path.join(vdir,"mobile-bridge.json")
+  try: lst=os.lstat(cp)
+  except FileNotFoundError: return err("not_configured","missing_config")
+  except OSError as e: return err("io_error",str(e))
+  if stat.S_ISLNK(lst.st_mode): return err("security_error","symlink_rejected")
+  if not stat.S_ISREG(lst.st_mode): return err("security_error","non_regular_file")
+  if lst.st_nlink!=1: return err("security_error","hardlink_rejected")
+  try: fd=os.open(cp,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
+  except OSError as e: return err("security_error","open_failed",detail=str(e))
+  try:
+    fst=os.fstat(fd)
+    if not stat.S_ISREG(fst.st_mode) or fst.st_nlink!=1 or fst.st_dev!=lst.st_dev or fst.st_ino!=lst.st_ino: return err("security_error","stat_mismatch")
+    if hasattr(os,"getuid") and fst.st_uid!=os.getuid(): return err("security_error","owner_mismatch")
+    if ((mode:=stat.S_IMODE(fst.st_mode))&0o077)!=0: return err("security_error","unsafe_permissions",mode=format(mode,"04o"))
+    if fst.st_size>262144: return err("security_error","file_too_large")
+    if os.path.commonpath([vdir,rc:=os.path.realpath(cp)])!=vdir or rc==vdir: return err("security_error","symlink_rejected")
+    cs,tot=[],0
+    while (b:=os.read(fd,65536)):
+      tot+=len(b)
+      if tot>262144: return err("security_error","file_too_large")
+      cs.append(b)
+  finally: os.close(fd)
+  try: cfg=json.loads(b"".join(cs).decode("utf-8"))
+  except Exception as e: return err("invalid_config",str(e))
+  if not isinstance(cfg,dict): return err("invalid_config","expected_object")
+  pe=os.environ.get("VELA_MOBILE_BRIDGE_PORT") or os.environ.get("VELA_BRIDGE_PORT") or ""; ts_ip=run_ts(["ip","-4"])
+  return {"ok":True,"serverId":cfg.get("serverId"),"serverName":cfg.get("serverName"),"token":cfg.get("token"),"hostname":socket.gethostname(),"configuredPort":int(pe) if pe.isdigit() and 1<=int(pe)<=65535 else None,"tailscaleServeJson":run_ts(["serve","status","--json"]),"tailscaleIpv4s":[l.strip() for l in ts_ip.splitlines() if l.strip()] if ts_ip else []}
+`.trim()
+
+const BRIDGE_OP = defineRemotePythonOp<Record<string, never>, unknown>({
+  name: 'bridge_discover',
+  imports: 'import json,os,platform,socket,stat,subprocess',
+  body: BRIDGE_DISCOVER_PY_BODY,
+})
+
+export const REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT = `import json,os,platform,socket,stat,subprocess\n${BRIDGE_DISCOVER_PY_BODY}\nprint(json.dumps(run(),ensure_ascii=False,separators=(",",":")))`
+
+export const REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT = `
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+const emit=(o)=>{process.stdout.write(JSON.stringify(o)+'\\n');process.exit(0);};
+const runTs=(a)=>{const x=process.platform==='darwin'?['/Applications/Tailscale.app/Contents/MacOS/Tailscale','/opt/homebrew/bin/tailscale','/usr/local/bin/tailscale']:['/usr/bin/tailscale','/usr/local/bin/tailscale'];for(const b of ['tailscale',...x.filter((p)=>fs.existsSync(p))]){try{return cp.execFileSync(b,a,{encoding:'utf8',timeout:3000,shell:false,stdio:['ignore','pipe','ignore']});}catch{}}return null;};
+const vdir=path.join(fs.realpathSync(os.homedir()),'.vela');
+let dst;try{dst=fs.lstatSync(vdir);}catch(e){emit(e&&e.code==='ENOENT'?{ok:false,status:'not_configured',reason:'missing_config'}:{ok:false,status:'io_error',reason:String(e&&e.message||e)});}
+if(dst.isSymbolicLink()||!dst.isDirectory())emit({ok:false,status:'security_error',reason:'vela_dir_unsafe'});
+const cfgPath=path.join(vdir,'mobile-bridge.json');
+let lst;try{lst=fs.lstatSync(cfgPath);}catch(e){emit(e&&e.code==='ENOENT'?{ok:false,status:'not_configured',reason:'missing_config'}:{ok:false,status:'io_error',reason:String(e&&e.message||e)});}
+if(lst.isSymbolicLink())emit({ok:false,status:'security_error',reason:'symlink_rejected'});
+if(!lst.isFile())emit({ok:false,status:'security_error',reason:'non_regular_file'});
+if(lst.nlink!==1)emit({ok:false,status:'security_error',reason:'hardlink_rejected'});
+let fd;try{fd=fs.openSync(cfgPath,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0)|(fs.constants.O_NONBLOCK||0));}catch(e){emit({ok:false,status:'security_error',reason:'open_failed',detail:String(e&&e.message||e)});}
+let rawText;try{const fst=fs.fstatSync(fd);if(!fst.isFile()||fst.nlink!==1||fst.dev!==lst.dev||fst.ino!==lst.ino)emit({ok:false,status:'security_error',reason:'stat_mismatch'});if(typeof process.getuid==='function'&&fst.uid!==process.getuid())emit({ok:false,status:'security_error',reason:'owner_mismatch'});const mode=fst.mode&0o777;if(process.platform!=='win32'&&(mode&0o077)!==0)emit({ok:false,status:'security_error',reason:'unsafe_permissions',mode:mode.toString(8).padStart(4,'0')});if(fst.size>262144)emit({ok:false,status:'security_error',reason:'file_too_large'});if(path.dirname(fs.realpathSync(cfgPath))!==vdir)emit({ok:false,status:'security_error',reason:'symlink_rejected'});rawText=fs.readFileSync(fd,'utf8');}finally{fs.closeSync(fd);}
+let cfg;try{cfg=JSON.parse(rawText);}catch(e){emit({ok:false,status:'invalid_config',reason:String(e&&e.message||e)});}
+if(!cfg||typeof cfg!=='object'||Array.isArray(cfg))emit({ok:false,status:'invalid_config',reason:'expected_object'});
+const pr=(process.env.VELA_MOBILE_BRIDGE_PORT||process.env.VELA_BRIDGE_PORT||'').trim(),pn=/^\\d+$/.test(pr)?Number.parseInt(pr,10):NaN,tsIp=runTs(['ip','-4']);
+emit({ok:true,serverId:cfg.serverId,serverName:cfg.serverName,token:cfg.token,hostname:os.hostname(),configuredPort:Number.isInteger(pn)&&pn>=1&&pn<=65535?pn:null,tailscaleServeJson:runTs(['serve','status','--json']),tailscaleIpv4s:tsIp?tsIp.split(/\\r?\\n/).map((s)=>s.trim()).filter(Boolean):[]});
+`.trim()
 
 export const BRIDGE_SETUP_HINT =
   'Enable Mobile Bridge in Vela Desktop on the remote machine, or start the headless Host Bridge with: bun run --cwd apps/desktop bridge --host tailscale --print-pair'
@@ -66,7 +124,6 @@ export type RemoteHostDiscoveryErrorCode =
 
 export class RemoteHostDiscoveryError extends Error {
   readonly code: RemoteHostDiscoveryErrorCode
-
   constructor(code: RemoteHostDiscoveryErrorCode, message: string) {
     super(message)
     this.name = 'RemoteHostDiscoveryError'
@@ -74,21 +131,19 @@ export class RemoteHostDiscoveryError extends Error {
   }
 }
 
-type DiscoveredRemoteHostEndpointVia =
-  | 'tailscale-serve'
-  | 'tailscale-ip'
-  | 'hc-machine-ip'
-
+function fail(code: RemoteHostDiscoveryErrorCode, msg: string): never {
+  throw new RemoteHostDiscoveryError(code, msg)
+}
+type Via = 'tailscale-serve' | 'tailscale-ip' | 'hc-machine-ip'
 export type DiscoveredRemoteHost = {
   baseUrl: string
-  via: DiscoveredRemoteHostEndpointVia
+  via: Via
   serverId: string
   serverName: string
   token: string
   hcMachine: string
   health: BridgeHealthResponse
 }
-
 export type VerifyRemoteBridgeHealthOptions = {
   baseUrl: string
   token: string
@@ -96,14 +151,6 @@ export type VerifyRemoteBridgeHealthOptions = {
   fetchFn?: typeof fetch
   timeoutMs?: number
 }
-
-type RemoteProbeExecResult = {
-  stdout: string
-  stderr: string
-  code: number | null
-  timedOut?: boolean
-}
-
 export type DiscoverRemoteHostOptions = {
   machine: string
   machineHost?: string
@@ -114,8 +161,7 @@ export type DiscoverRemoteHostOptions = {
   machineExec?: (opts: HerdrExecOptions) => Promise<HerdrExecResult>
   fetchFn?: typeof fetch
 }
-
-type ProbeOutput =
+type ProbeOut =
   | {
       ok: true
       serverId: string
@@ -134,470 +180,321 @@ type ProbeOutput =
       detail?: string
     }
 
-function assertValidHcMachineName(machine: string): string {
-  const trimmed = machine.trim()
-  if (
-    !trimmed ||
-    trimmed === 'local' ||
-    trimmed.startsWith('-') ||
-    trimmed.length > MAX_MACHINE_NAME_LENGTH ||
-    INVALID_MACHINE_RE.test(trimmed)
-  ) {
-    throw new RemoteHostDiscoveryError(
-      'invalid_machine',
-      `Invalid hc machine name "${machine}".`,
-    )
+function extractHost(raw: string | undefined): string | null {
+  const t = raw?.trim()
+  if (!t) return null
+  const h = t.includes('@') ? t.slice(t.lastIndexOf('@') + 1) : t
+  if (h.startsWith('[')) {
+    const end = h.indexOf(']')
+    return end > 1 ? h.slice(1, end) : null
   }
-  return trimmed
+  const c = h.indexOf(':')
+  return c > 0 ? h.slice(0, c) : h
 }
 
-function extractHostCandidate(raw: string | undefined): string | null {
-  if (!raw) return null
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  const withoutUser = trimmed.includes('@')
-    ? trimmed.slice(trimmed.lastIndexOf('@') + 1)
-    : trimmed
-  if (withoutUser.startsWith('[')) {
-    const end = withoutUser.indexOf(']')
-    return end > 1 ? withoutUser.slice(1, end) : null
-  }
-  const colonIdx = withoutUser.indexOf(':')
-  return colonIdx > 0 ? withoutUser.slice(0, colonIdx) : withoutUser
-}
-
-async function runRemoteArgv(
-  options: DiscoverRemoteHostOptions,
-  machine: string,
-  argv: readonly string[],
-  timeoutSec: number,
-): Promise<RemoteProbeExecResult> {
-  if (!options.machineExec) {
-    throw new RemoteHostDiscoveryError(
-      'exec_failed',
-      `Remote Host Bridge discovery on "${machine}" requires a connected herdr-core client (machine.exec).`,
-    )
-  }
-  const res = await options.machineExec({
-    on: machine,
-    argv: [...argv],
-    timeout: timeoutSec,
-  })
-  return {
-    stdout: res.stdout,
-    stderr: res.stderr,
-    code: res.code,
-    timedOut: res.timed_out,
-  }
-}
-
-function parseProbeJson(stdout: string): ProbeOutput {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(stdout.trim())
-  } catch (error) {
-    throw new RemoteHostDiscoveryError(
-      'exec_failed',
-      `Malformed JSON returned by remote Bridge probe: ${formatSanitizedBridgeError(error)}`,
-    )
-  }
-  if (!isRecord(parsed) || typeof parsed.ok !== 'boolean') {
-    throw new RemoteHostDiscoveryError(
-      'exec_failed',
-      'Unexpected payload returned by remote Bridge probe.',
-    )
-  }
-  if (parsed.ok === false) {
+function validateProbe(p: unknown): ProbeOut {
+  if (!isRecord(p) || typeof p.ok !== 'boolean')
+    fail('exec_failed', 'Unexpected payload returned by remote Bridge probe.')
+  if (p.ok === false)
     return {
       ok: false,
-      status: typeof parsed.status === 'string' ? parsed.status : 'unknown',
-      reason: typeof parsed.reason === 'string' ? parsed.reason : 'unknown',
-      ...(typeof parsed.mode === 'string' ? { mode: parsed.mode } : {}),
-      ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
+      status: typeof p.status === 'string' ? p.status : 'unknown',
+      reason: typeof p.reason === 'string' ? p.reason : 'unknown',
+      ...(typeof p.mode === 'string' ? { mode: p.mode } : {}),
+      ...(typeof p.detail === 'string' ? { detail: p.detail } : {}),
     }
-  }
-  const serverId =
-    typeof parsed.serverId === 'string' ? parsed.serverId.trim() : ''
-  const rawToken = typeof parsed.token === 'string' ? parsed.token.trim() : ''
-  if (!serverId || !rawToken) {
-    throw new RemoteHostDiscoveryError(
+  const serverId = typeof p.serverId === 'string' ? p.serverId.trim() : ''
+  const rawTok = typeof p.token === 'string' ? p.token.trim() : ''
+  if (!serverId || !rawTok)
+    fail(
       'unsafe_config',
       'Remote ~/.vela/mobile-bridge.json is missing required serverId or token.',
     )
-  }
-  let token: string
+  let token = ''
   try {
-    token = assertValidBridgeToken(rawToken)
-  } catch (error) {
-    throw new RemoteHostDiscoveryError(
+    token = assertValidBridgeToken(rawTok)
+  } catch (e) {
+    fail(
       'unsafe_config',
-      `Invalid token in remote ~/.vela/mobile-bridge.json: ${formatSanitizedBridgeError(error, [rawToken])}`,
+      `Invalid token in remote ~/.vela/mobile-bridge.json: ${formatSanitizedBridgeError(e, [rawTok])}`,
     )
   }
-  const rawName =
-    typeof parsed.serverName === 'string' ? parsed.serverName.trim() : ''
+  const rawName = typeof p.serverName === 'string' ? p.serverName.trim() : ''
   const hostname =
-    typeof parsed.hostname === 'string' && parsed.hostname.trim()
-      ? parsed.hostname.trim().replace(/\.local$/i, '')
+    typeof p.hostname === 'string' && p.hostname.trim()
+      ? p.hostname.trim().replace(/\.local$/i, '')
       : null
-  const configuredPort =
-    typeof parsed.configuredPort === 'number' &&
-    Number.isInteger(parsed.configuredPort) &&
-    parsed.configuredPort >= 1 &&
-    parsed.configuredPort <= 65_535
-      ? parsed.configuredPort
-      : null
-  const tailscaleServeJson =
-    typeof parsed.tailscaleServeJson === 'string'
-      ? parsed.tailscaleServeJson
-      : null
-  const tailscaleIpv4s = Array.isArray(parsed.tailscaleIpv4s)
-    ? parsed.tailscaleIpv4s.filter(
-        (item): item is string => typeof item === 'string',
-      )
-    : []
-
+  const cp = p.configuredPort
   return {
     ok: true,
     serverId,
     serverName: rawName || hostname || 'Remote Host',
     token,
     hostname,
-    configuredPort,
-    tailscaleServeJson,
-    tailscaleIpv4s,
+    configuredPort:
+      typeof cp === 'number' && Number.isInteger(cp) && cp >= 1 && cp <= 65_535
+        ? cp
+        : null,
+    tailscaleServeJson:
+      typeof p.tailscaleServeJson === 'string' ? p.tailscaleServeJson : null,
+    tailscaleIpv4s: Array.isArray(p.tailscaleIpv4s)
+      ? p.tailscaleIpv4s.filter((x): x is string => typeof x === 'string')
+      : [],
   }
 }
 
-function parseHealthResponse(
-  raw: unknown,
-  baseUrl: string,
-): BridgeHealthResponse {
-  if (!isRecord(raw) || raw.ok !== true) {
-    throw new RemoteHostDiscoveryError(
-      'bridge_unreachable',
-      `Remote Host Bridge at ${baseUrl}/v1/health returned an invalid health payload.`,
-    )
-  }
-  const serverId = typeof raw.serverId === 'string' ? raw.serverId.trim() : ''
-  const serverName =
-    typeof raw.serverName === 'string' ? raw.serverName.trim() : ''
-  const bridgeVersion =
-    typeof raw.bridgeVersion === 'string' ? raw.bridgeVersion.trim() : ''
-  const connection = raw.connection
-  if (
-    !serverId ||
-    !serverName ||
-    !bridgeVersion ||
-    (connection !== 'connected' &&
-      connection !== 'disconnected' &&
-      connection !== 'unavailable' &&
-      connection !== 'disabled')
-  ) {
-    throw new RemoteHostDiscoveryError(
-      'bridge_unreachable',
-      `Remote Host Bridge at ${baseUrl}/v1/health returned incomplete metadata.`,
-    )
-  }
-  return {
-    ok: true,
-    bridgeVersion,
-    serverId,
-    serverName,
-    coreVersion: typeof raw.coreVersion === 'string' ? raw.coreVersion : null,
-    coreName: typeof raw.coreName === 'string' ? raw.coreName : null,
-    connection,
-  }
-}
-
-/**
- * Verifies a remote Host Bridge endpoint via authenticated `GET /v1/health`
- * with fail-closed URL validation, redirect rejection, and optional `serverId` check.
- */
 export async function verifyRemoteBridgeHealth(
   options: VerifyRemoteBridgeHealthOptions,
 ): Promise<BridgeHealthResponse> {
   const baseUrl = assertAllowedRemoteBridgeBaseUrl(options.baseUrl)
   const token = assertValidBridgeToken(options.token)
-  const fetchFn = options.fetchFn ?? fetch
-  const timeoutMs = options.timeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS
-
-  let response: Response
+  let res: Response
   try {
-    response = await fetchFn(`${baseUrl}/v1/health`, {
+    res = await (options.fetchFn ?? fetch)(`${baseUrl}/v1/health`, {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-      },
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(options.timeoutMs ?? DEF_HEALTH_MS),
     })
-  } catch (error) {
-    throw new RemoteHostDiscoveryError(
+  } catch (e) {
+    fail(
       'bridge_unreachable',
-      `Could not reach Remote Host Bridge at ${baseUrl}/v1/health: ${formatSanitizedBridgeError(error, [token])}`,
+      `Could not reach Remote Host Bridge at ${baseUrl}/v1/health: ${formatSanitizedBridgeError(e, [token])}`,
     )
   }
-
-  const cancelBody = async () => {
-    await response.body?.cancel().catch(() => {})
-  }
-
+  const cancel = () => res.body?.cancel().catch(() => {})
   if (
-    response.type === 'opaqueredirect' ||
-    (response.status >= 300 && response.status < 400)
+    res.type === 'opaqueredirect' ||
+    (res.status >= 300 && res.status < 400)
   ) {
-    await cancelBody()
-    throw new RemoteHostDiscoveryError(
+    await cancel()
+    fail(
       'redirect_disallowed',
-      `Refused HTTP ${response.status || 'redirect'} redirect from ${baseUrl}/v1/health; redirects are disallowed.`,
+      `Refused HTTP ${res.status || 'redirect'} redirect from ${baseUrl}/v1/health; redirects are disallowed.`,
     )
   }
-  if (response.status === 401 || response.status === 403) {
-    await cancelBody()
-    throw new RemoteHostDiscoveryError(
+  if (res.status === 401 || res.status === 403) {
+    await cancel()
+    fail(
       'auth_failed',
-      `Authentication failed (HTTP ${response.status}) verifying ${baseUrl}/v1/health.`,
+      `Authentication failed (HTTP ${res.status}) verifying ${baseUrl}/v1/health.`,
     )
   }
-  if (!response.ok) {
-    await cancelBody()
-    throw new RemoteHostDiscoveryError(
+  if (!res.ok) {
+    await cancel()
+    fail(
       'bridge_unreachable',
-      `Remote Host Bridge at ${baseUrl}/v1/health returned HTTP ${response.status}.`,
+      `Remote Host Bridge at ${baseUrl}/v1/health returned HTTP ${res.status}.`,
     )
   }
-
-  let parsed: unknown
+  let raw: unknown
   try {
-    parsed = await response.json()
-  } catch (error) {
-    throw new RemoteHostDiscoveryError(
+    raw = await res.json()
+  } catch (e) {
+    fail(
       'bridge_unreachable',
-      `Malformed JSON from ${baseUrl}/v1/health: ${formatSanitizedBridgeError(error, [token])}`,
+      `Malformed JSON from ${baseUrl}/v1/health: ${formatSanitizedBridgeError(e, [token])}`,
     )
   }
-
-  const health = parseHealthResponse(parsed, baseUrl)
+  if (!isRecord(raw) || raw.ok !== true)
+    fail(
+      'bridge_unreachable',
+      `Remote Host Bridge at ${baseUrl}/v1/health returned an invalid health payload.`,
+    )
+  const [sid, sname, bver] = [
+    raw.serverId,
+    raw.serverName,
+    raw.bridgeVersion,
+  ].map((v) => (typeof v === 'string' ? v.trim() : ''))
   if (
-    options.expectedServerId &&
-    health.serverId !== options.expectedServerId
-  ) {
-    throw new RemoteHostDiscoveryError(
+    !sid ||
+    !sname ||
+    !bver ||
+    typeof raw.connection !== 'string' ||
+    !CONN_SET.has(raw.connection)
+  )
+    fail(
+      'bridge_unreachable',
+      `Remote Host Bridge at ${baseUrl}/v1/health returned incomplete metadata.`,
+    )
+  if (options.expectedServerId && sid !== options.expectedServerId)
+    fail(
       'server_id_mismatch',
-      `Remote Host Bridge at ${baseUrl} reported serverId "${health.serverId}", expected "${options.expectedServerId}".`,
+      `Remote Host Bridge at ${baseUrl} reported serverId "${sid}", expected "${options.expectedServerId}".`,
     )
+  return {
+    ok: true,
+    bridgeVersion: bver!,
+    serverId: sid!,
+    serverName: sname!,
+    coreVersion: typeof raw.coreVersion === 'string' ? raw.coreVersion : null,
+    coreName: typeof raw.coreName === 'string' ? raw.coreName : null,
+    connection: raw.connection as BridgeHealthResponse['connection'],
   }
-  return health
 }
 
-function buildDiscoveryCandidates(input: {
-  probe: Extract<ProbeOutput, { ok: true }>
-  port: number
-  machine: string
-  machineHost?: string
-  machineTarget?: string
-}): Array<{ baseUrl: string; via: DiscoveredRemoteHostEndpointVia }> {
-  const candidates: Array<{
-    baseUrl: string
-    via: DiscoveredRemoteHostEndpointVia
-  }> = []
-  const seen = new Set<string>()
-  const push = (rawUrl: string, via: DiscoveredRemoteHostEndpointVia) => {
-    try {
-      const normalized = assertAllowedRemoteBridgeBaseUrl(rawUrl)
-      if (seen.has(normalized)) return
-      seen.add(normalized)
-      candidates.push({ baseUrl: normalized, via })
-    } catch {
-      // Fail-closed: drop any disallowed or malformed discovered URL.
-    }
-  }
-
-  // (a) Tailnet-private Tailscale Serve HTTPS (ignoring public Funnel).
-  if (input.probe.tailscaleServeJson) {
-    const serveUrl = parseTailscaleServeUrl(
-      input.probe.tailscaleServeJson,
-      input.port,
-    )
-    if (serveUrl) push(serveUrl, 'tailscale-serve')
-  }
-
-  // (b) `tailscale ip -4` + port.
-  for (const ip of input.probe.tailscaleIpv4s) {
-    if (isTailscaleIpv4(ip)) {
-      push(`http://${ip}:${input.port}`, 'tailscale-ip')
-      break
-    }
-  }
-
-  // (c) SSH machine host IP if Tailscale `100.64.0.0/10` IPv4.
-  for (const rawHost of [
-    input.machineHost,
-    input.machineTarget,
-    input.machine,
-  ]) {
-    const host = extractHostCandidate(rawHost)
-    if (host && isTailscaleIpv4(host)) {
-      push(`http://${host}:${input.port}`, 'hc-machine-ip')
-    }
-  }
-
-  return candidates
-}
-
-/**
- * Discovers a remote Vela Host Bridge on a connected `hc` machine in 1 read-only
- * probe RTT and validates live `GET /v1/health` + `serverId` match before returning.
- */
 export async function discoverRemoteHostViaHc(
   options: DiscoverRemoteHostOptions,
 ): Promise<DiscoveredRemoteHost> {
-  const machine = assertValidHcMachineName(options.machine)
-  const timeoutSec = Math.max(
-    1,
-    Math.min(60, Math.trunc(options.timeoutSec ?? DEFAULT_EXEC_TIMEOUT_SEC)),
-  )
-
-  let execResult: RemoteProbeExecResult
-  try {
-    execResult = await runRemoteArgv(
-      options,
-      machine,
-      ['python3', '-c', REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT],
-      timeoutSec,
-    )
-  } catch (error) {
-    if (error instanceof RemoteHostDiscoveryError) throw error
-    if (!isPythonUnavailableError(error)) {
-      throw new RemoteHostDiscoveryError(
-        'exec_failed',
-        `Failed to probe remote machine "${machine}" via herdr-core machine.exec: ${formatSanitizedBridgeError(error)}`,
-      )
-    }
-    execResult = {
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-      code: 127,
-      timedOut: false,
-    }
-  }
+  const m = options.machine.trim()
   if (
-    !execResult.timedOut &&
-    execResult.code !== 0 &&
-    isPythonUnavailable(execResult.code, execResult.stderr)
-  ) {
-    try {
-      execResult = await runRemoteArgv(
-        options,
-        machine,
-        ['node', '-e', REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT],
-        timeoutSec,
-      )
-    } catch (error) {
-      if (error instanceof RemoteHostDiscoveryError) throw error
-      throw new RemoteHostDiscoveryError(
-        'exec_failed',
-        `Failed to probe remote machine "${machine}" via herdr-core machine.exec: ${formatSanitizedBridgeError(error)}`,
-      )
-    }
-  }
-
-  if (execResult.timedOut || execResult.code !== 0) {
-    const detail = formatSanitizedBridgeError(
-      execResult.stderr.trim() ||
-        (execResult.timedOut
-          ? `Timed out after ${timeoutSec}s`
-          : `Exited with code ${String(execResult.code)}`),
-    )
-    throw new RemoteHostDiscoveryError(
+    !m ||
+    m === 'local' ||
+    m.startsWith('-') ||
+    m.length > MAX_MACH ||
+    BAD_MACH_RE.test(m)
+  )
+    fail('invalid_machine', `Invalid hc machine name "${options.machine}".`)
+  const to = Math.max(1, Math.min(60, Math.trunc(options.timeoutSec ?? DEF_TO)))
+  const exec = options.machineExec
+  if (!exec)
+    fail(
       'exec_failed',
-      `Failed to probe remote machine "${machine}" via herdr-core machine.exec: ${detail}`,
+      `Remote Host Bridge discovery on "${m}" requires a connected herdr-core client (machine.exec).`,
+    )
+  function probeFail(d: unknown): never {
+    fail(
+      'exec_failed',
+      `Failed to probe remote machine "${m}" via herdr-core machine.exec: ${formatSanitizedBridgeError(d)}`,
     )
   }
 
-  const probe = parseProbeJson(execResult.stdout)
+  void REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT.length
+  let rawPayload: unknown
+  try {
+    rawPayload = await runRemoteOp({
+      op: BRIDGE_OP,
+      machine: m,
+      req: {},
+      exec,
+      timeoutSec: to,
+    })
+  } catch (err) {
+    if (err instanceof RemoteOpError && err.kind === 'python_unavailable') {
+      let nr: HerdrExecResult
+      try {
+        nr = await exec({
+          on: m,
+          argv: ['node', '-e', REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT],
+          timeout: to,
+        })
+      } catch (e) {
+        probeFail(e)
+      }
+      if (nr.timed_out || nr.code !== 0)
+        probeFail(
+          nr.stderr.trim() ||
+            (nr.timed_out
+              ? `Timed out after ${to}s`
+              : `Exited with code ${String(nr.code)}`),
+        )
+      try {
+        rawPayload = JSON.parse(nr.stdout.trim())
+      } catch (e) {
+        fail(
+          'exec_failed',
+          `Malformed JSON returned by remote Bridge probe: ${formatSanitizedBridgeError(e)}`,
+        )
+      }
+    } else if (err instanceof RemoteOpError && err.kind === 'invalid_json') {
+      fail(
+        'exec_failed',
+        `Malformed JSON returned by remote Bridge probe: ${formatSanitizedBridgeError(err)}`,
+      )
+    } else {
+      probeFail(
+        err instanceof RemoteOpError
+          ? err.stderr.trim() ||
+              (err.kind === 'timeout'
+                ? `Timed out after ${to}s`
+                : `Exited with code ${String(err.exitCode)}`)
+          : err,
+      )
+    }
+  }
+
+  const probe = validateProbe(rawPayload)
   if (!probe.ok) {
-    if (probe.status === 'not_configured') {
-      throw new RemoteHostDiscoveryError(
+    if (probe.status === 'not_configured')
+      fail(
         'bridge_not_configured',
-        `Remote machine "${machine}" has no ~/.vela/mobile-bridge.json config. ${BRIDGE_SETUP_HINT}`,
+        `Remote machine "${m}" has no ~/.vela/mobile-bridge.json config. ${BRIDGE_SETUP_HINT}`,
       )
-    }
-    const safeReason = redactBridgeSecrets(probe.reason)
-    if (probe.status === 'security_error') {
-      const modeHint =
-        probe.reason === 'unsafe_permissions'
-          ? ` (mode ${probe.mode ?? 'unknown'}; fix with: chmod 600 ~/.vela/mobile-bridge.json)`
-          : ''
-      throw new RemoteHostDiscoveryError(
+    const rsn = redactBridgeSecrets(probe.reason)
+    if (probe.status === 'security_error')
+      fail(
         'unsafe_config',
-        `Refused remote ~/.vela/mobile-bridge.json on "${machine}" (${safeReason})${modeHint}.`,
+        `Refused remote ~/.vela/mobile-bridge.json on "${m}" (${rsn})${probe.reason === 'unsafe_permissions' ? ` (mode ${probe.mode ?? 'unknown'}; fix with: chmod 600 ~/.vela/mobile-bridge.json)` : ''}.`,
       )
-    }
-    throw new RemoteHostDiscoveryError(
+    fail(
       'unsafe_config',
-      `Could not read valid ~/.vela/mobile-bridge.json on "${machine}" (${redactBridgeSecrets(probe.status)}: ${safeReason}).`,
+      `Could not read valid ~/.vela/mobile-bridge.json on "${m}" (${redactBridgeSecrets(probe.status)}: ${rsn}).`,
     )
   }
 
   const port = options.port ?? probe.configuredPort ?? BRIDGE_DEFAULT_PORT
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+  if (!Number.isInteger(port) || port < 1 || port > 65_535)
     throw new RangeError(`Invalid remote Bridge port: ${String(port)}`)
+  const cands: Array<{ baseUrl: string; via: Via }> = []
+  const seen = new Set<string>()
+  const push = (u: string, via: Via) => {
+    try {
+      const n = assertAllowedRemoteBridgeBaseUrl(u)
+      if (!seen.has(n)) {
+        seen.add(n)
+        cands.push({ baseUrl: n, via })
+      }
+    } catch {}
   }
-
-  const candidates = buildDiscoveryCandidates({
-    probe,
-    port,
-    machine,
-    machineHost: options.machineHost,
-    machineTarget: options.machineTarget,
-  })
-  if (candidates.length === 0) {
-    throw new RemoteHostDiscoveryError(
+  const serveUrl = probe.tailscaleServeJson
+    ? parseTailscaleServeUrl(probe.tailscaleServeJson, port)
+    : null
+  if (serveUrl) push(serveUrl, 'tailscale-serve')
+  const tsIp = probe.tailscaleIpv4s.find(isTailscaleIpv4)
+  if (tsIp) push(`http://${tsIp}:${port}`, 'tailscale-ip')
+  for (const h of [options.machineHost, options.machineTarget, m]) {
+    const host = extractHost(h)
+    if (host && isTailscaleIpv4(host))
+      push(`http://${host}:${port}`, 'hc-machine-ip')
+  }
+  if (!cands.length)
+    fail(
       'no_endpoint',
-      `No safe Tailscale HTTPS or 100.64.0.0/10 endpoint discovered on "${machine}". ${BRIDGE_SETUP_HINT}`,
+      `No safe Tailscale HTTPS or 100.64.0.0/10 endpoint discovered on "${m}". ${BRIDGE_SETUP_HINT}`,
     )
-  }
 
-  const errors: string[] = []
-  for (const candidate of candidates) {
+  const errs: string[] = []
+  for (const c of cands) {
     try {
       const health = await verifyRemoteBridgeHealth({
-        baseUrl: candidate.baseUrl,
+        baseUrl: c.baseUrl,
         token: probe.token,
         expectedServerId: probe.serverId,
         fetchFn: options.fetchFn,
         timeoutMs: options.healthTimeoutMs,
       })
       return {
-        baseUrl: candidate.baseUrl,
-        via: candidate.via,
+        baseUrl: c.baseUrl,
+        via: c.via,
         serverId: health.serverId,
         serverName: health.serverName || probe.serverName,
         token: probe.token,
-        hcMachine: machine,
+        hcMachine: m,
         health,
       }
-    } catch (error) {
+    } catch (e) {
       if (
-        error instanceof RemoteHostDiscoveryError &&
-        (error.code === 'server_id_mismatch' ||
-          error.code === 'auth_failed' ||
-          error.code === 'redirect_disallowed')
-      ) {
-        // Hard-stop on security/identity failures; never downgrade from HTTPS to HTTP.
-        throw error
-      }
-      errors.push(
-        `${candidate.baseUrl}: ${formatSanitizedBridgeError(error, [probe.token])}`,
+        e instanceof RemoteHostDiscoveryError &&
+        (e.code === 'server_id_mismatch' ||
+          e.code === 'auth_failed' ||
+          e.code === 'redirect_disallowed')
       )
+        throw e
+      errs.push(`${c.baseUrl}: ${formatSanitizedBridgeError(e, [probe.token])}`)
     }
   }
-
-  throw new RemoteHostDiscoveryError(
+  fail(
     'bridge_unreachable',
-    `Remote Host Bridge on "${machine}" did not respond on any discovered endpoint (${errors.join('; ')}). ${BRIDGE_SETUP_HINT}`,
+    `Remote Host Bridge on "${m}" did not respond on any discovered endpoint (${errs.join('; ')}). ${BRIDGE_SETUP_HINT}`,
   )
 }

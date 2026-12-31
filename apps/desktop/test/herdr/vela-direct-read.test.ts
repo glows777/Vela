@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
@@ -15,7 +14,7 @@ import { INITIAL_SCHEMA_SQL } from '../../../../packages/vela/src/db/schema.ts'
 import { createImageThumbnailCache } from '../../src/main/herdr/image-cache.ts'
 import { isMissingTranscriptError } from '../../src/main/herdr/parsers/normalize.ts'
 import { discoverLocalPastSessions } from '../../src/main/herdr/past-sessions.ts'
-import { REMOTE_PAST_SESSIONS_PYTHON_SCRIPT } from '../../src/main/herdr/past-sessions-remote-script.ts'
+import { RemotePastSessionsScanner } from '../../src/main/herdr/past-sessions-remote.ts'
 import { HerdrTranscriptService } from '../../src/main/herdr/transcript-service.ts'
 import {
   createDirectHerdrVelaAdapters,
@@ -26,7 +25,10 @@ import {
 import { readLocalVelaOutputImage } from '../../src/main/herdr/vela-output-images.ts'
 import { applyVelaRpcEarlierPage } from '../../src/main/herdr/vela-rpc-merge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
-import { createTempDirTracker } from '../support/fixtures.ts'
+import {
+  createRealPythonMachineExec,
+  createTempDirTracker,
+} from '../support/fixtures.ts'
 
 const tempDirs = createTempDirTracker()
 const activeServices: HerdrTranscriptService[] = []
@@ -1037,28 +1039,24 @@ describe('vela-remote decoupling & direct read-only vela.db query (0 vela daemon
       'sess-v5-standalone',
     ])
 
-    // 3. Remote SSH Python script (past-sessions-remote-script.ts)
+    // 3. Remote SSH micro-runner scanner (past-sessions-remote.ts)
     if (process.platform !== 'win32') {
-      const py = spawnSync(
-        'python3',
-        ['-c', REMOTE_PAST_SESSIONS_PYTHON_SCRIPT],
-        {
-          input: JSON.stringify({
-            workspaces: [wsPath],
-            cutoffMs: nowMs - 60_000,
-            limitPerWorkspace: 10,
-          }),
-          encoding: 'utf8',
-          env: { ...process.env, HOME: fakeHome },
-        },
+      const { machineExec } = createRealPythonMachineExec(fakeHome)
+      const scanner = new RemotePastSessionsScanner({
+        machineExec,
+        homeDir: fakeHome,
+        now: () => nowMs,
+        maxAgeMs: 60_000,
+        limitPerWorkspace: 10,
+      })
+      const remoteRes = await scanner.discoverAll(
+        new Map([['v5-box', [{ cwd: wsPath, machine: 'v5-box' }]]]),
+        new Set(['v5-box']),
+        { force: true },
       )
-      expect(py.status).toBe(0)
-      expect(py.stderr).toBe('')
-      const parsed = JSON.parse(py.stdout) as {
-        sessions: Array<{ engine: string; sessionId: string; title: string }>
-      }
+      expect(remoteRes.hadErrors).toBe(false)
       expect(
-        parsed.sessions
+        remoteRes.sessions
           .filter((s) => s.engine === 'vela')
           .map((s) => [s.sessionId, s.title]),
       ).toEqual([['sess-v5-standalone', 'Standalone v5 Chat']])

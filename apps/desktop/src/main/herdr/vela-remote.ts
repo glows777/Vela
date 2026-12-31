@@ -1,6 +1,5 @@
 /**
  * Remote Vela CLI transcript & session candidate adapter over `herdr-core` `machine.exec`.
- * Uses the `vela sessions read|list --json` wire contract without importing Electron.
  */
 
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
@@ -40,115 +39,97 @@ import {
 
 export { foldPendingRemoteToolRows }
 
-const REMOTE_VELA_TIMEOUT_SEC = 10
-const DEFAULT_READ_LIMIT = 80
-const MAX_READ_LIMIT = 500
-const MAX_CANDIDATE_LIMIT = 50
-const MAX_CANDIDATE_TITLE_CHARS = 120
-const MAX_VELA_NOTICES = 50
-
-const NUMERIC_CURSOR_RE = /^\d+$/
-const COMMAND_NOT_FOUND_RE = /(?:command not found|executable file not found)/i
-const SPAWN_BINARY_MISSING_RE =
+const [TIMEOUT_SEC, DEF_LIM, MAX_LIM, MAX_CAND, MAX_TTL, MAX_NOT] = [
+  10, 80, 500, 50, 120, 50,
+]
+const NUM_CUR_RE = /^\d+$/
+const CMD_NF_RE = /(?:command not found|executable file not found)/i
+const SPAWN_NF_RE =
   /(?:executable file not found|command not found|spawn\s+\S*vela\S*\s+enoent|no such file or directory)/i
-const MISSING_SESSION_RE =
-  /\bSession\s+\S+\s+(?:not found|has no saved history)\b/i
-const VELA_SESSIONS_VALIDATION_RE =
+const MISS_RE = /\bSession\s+\S+\s+(?:not found|has no saved history)\b/i
+const VAL_RE =
   /(?:invalid session id|unknown sessions\b|usage:\s*vela\s+sessions\b|--(?:cwd|limit|before|recent)\b[^\n]*(?:requires|must be|cannot be|invalid)|invalid\s+--(?:cwd|limit|before|recent)\b)/i
-const LEGACY_VELA_CLI_RE =
+const LEGACY_RE =
   /(?:\bunknown option\b|\bunrecognized option\b|\bno prompt\b|usage:\s*vela(?:\s+\[(?:options|prompt)|\s*$))/im
 
-/** Derives optional Herdr context usage metrics from Vela `inspect.usage` or remote `session.usage`. */
+const nonEmpty = (v: unknown) =>
+  typeof v === 'string' && v.trim() ? v.trim() : undefined
+
 export function parseVelaContextUsage(
   raw: unknown,
 ): HerdrContextUsage | undefined {
-  const rec = asRecord(raw)
-  if (!rec) return undefined
-  const tokens = rec.tokens
-  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) {
+  const r = asRecord(raw)
+  const tok = r?.tokens
+  if (typeof tok !== 'number' || !Number.isFinite(tok) || tok <= 0)
     return undefined
-  }
+  const cw = r?.contextWindow
   const maxTokens =
-    typeof rec.contextWindow === 'number' &&
-    Number.isFinite(rec.contextWindow) &&
-    rec.contextWindow > 0
-      ? Math.round(rec.contextWindow)
+    typeof cw === 'number' && Number.isFinite(cw) && cw > 0
+      ? Math.round(cw)
       : null
+  const pct = r?.percent
   const percent =
-    maxTokens !== null &&
-    typeof rec.percent === 'number' &&
-    Number.isFinite(rec.percent)
-      ? Math.max(0, Math.min(100, Math.round(rec.percent)))
+    maxTokens !== null && typeof pct === 'number' && Number.isFinite(pct)
+      ? Math.max(0, Math.min(100, Math.round(pct)))
       : null
-  return {
-    usedTokens: Math.round(tokens),
-    maxTokens,
-    percent,
-  }
+  return { usedTokens: Math.round(tok), maxTokens, percent }
 }
 
-/** Merges ordered Vela `role: 'system'` notices chronologically into an ordered message list. */
-function mergeVelaNotices(
-  messages: readonly Message[],
+function mergeNotices(
+  msgs: readonly Message[],
   notices: readonly Message[],
-  options?: { minCreatedAt?: string },
+  minAt?: string,
 ): Message[] {
-  if (notices.length === 0) return [...messages]
-  const minCreatedAt = options?.minCreatedAt
-  const existingIds = new Set(messages.map((msg) => msg.id))
-  const uniqueNotices = notices.filter(
-    (notice) =>
-      !existingIds.has(notice.id) &&
-      (!minCreatedAt || notice.createdAt.localeCompare(minCreatedAt) >= 0),
+  if (!notices.length) return [...msgs]
+  const seen = new Set(msgs.map((m) => m.id))
+  const uniq = notices.filter(
+    (n) => !seen.has(n.id) && (!minAt || n.createdAt.localeCompare(minAt) >= 0),
   )
-  if (uniqueNotices.length === 0) return [...messages]
-  const merged: Message[] = []
-  let mi = 0
-  let ni = 0
-  while (mi < messages.length || ni < uniqueNotices.length) {
-    const msg = messages[mi]
-    const notice = uniqueNotices[ni]
-    if (msg && (!notice || compareMessagesChronological(msg, notice) <= 0)) {
-      merged.push(msg)
-      mi += 1
-    } else if (notice) {
-      merged.push(notice)
-      ni += 1
+  if (!uniq.length) return [...msgs]
+  const out: Message[] = []
+  for (let i = 0, j = 0; i < msgs.length || j < uniq.length; ) {
+    const [m, n] = [msgs[i], uniq[j]]
+    if (m && (!n || compareMessagesChronological(m, n) <= 0)) {
+      out.push(m)
+      i++
+    } else if (n) {
+      out.push(n)
+      j++
     }
   }
-  return merged
+  return out
 }
 
-function parseRemoteNotices(raw: unknown, sessionId: string): Message[] {
-  if (!Array.isArray(raw) || raw.length === 0) return []
+function parseNotices(raw: unknown, sessionId: string): Message[] {
+  if (!Array.isArray(raw) || !raw.length) return []
   const bySeq = new Map<number, Message>()
   for (const item of raw) {
-    const rec = asRecord(item)
-    if (!rec) continue
-    const seq = rec.seq
-    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) {
+    const r = asRecord(item)
+    if (!r) continue
+    const seq = r.seq
+    const text = r.message
+    if (
+      typeof seq !== 'number' ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      typeof text !== 'string' ||
+      !text.trim()
+    )
       continue
-    }
-    const message = rec.message
-    if (typeof message !== 'string' || !message.trim()) continue
-    const createdAt = typeof rec.createdAt === 'string' ? rec.createdAt : ''
     bySeq.set(seq, {
       id: `notify:${seq}`,
       sessionId,
       role: 'system',
-      text: message,
-      createdAt,
+      text,
+      createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
     })
   }
-  const ordered = [...bySeq.entries()]
+  return [...bySeq.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([, msg]) => msg)
-  return ordered.length > MAX_VELA_NOTICES
-    ? ordered.slice(ordered.length - MAX_VELA_NOTICES)
-    : ordered
+    .map(([, m]) => m)
+    .slice(-MAX_NOT)
 }
 
-/** Explicit error thrown only when remote `vela sessions read` reports the session row does not exist yet. */
 export class RemoteVelaSessionMissingError extends Error {
   readonly code = 'VELA_SESSION_MISSING' as const
   constructor(sessionId: string, on: string) {
@@ -157,34 +138,26 @@ export class RemoteVelaSessionMissingError extends Error {
   }
 }
 
-export function isRemoteVelaSessionMissingError(
-  error: unknown,
-): error is RemoteVelaSessionMissingError {
-  return (
-    error instanceof RemoteVelaSessionMissingError ||
-    (typeof error === 'object' &&
-      error !== null &&
-      (error as { code?: unknown }).code === 'VELA_SESSION_MISSING')
-  )
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed ? trimmed : undefined
-}
+export const isRemoteVelaSessionMissingError = (
+  err: unknown,
+): err is RemoteVelaSessionMissingError =>
+  err instanceof RemoteVelaSessionMissingError ||
+  (typeof err === 'object' &&
+    err !== null &&
+    (err as { code?: unknown }).code === 'VELA_SESSION_MISSING')
 
 export function summarizeVelaCandidateTitle(
   raw: string | undefined,
 ): string | undefined {
   if (!raw) return undefined
-  const single = normalizeUserTurnDisplay(raw)
+  const s = normalizeUserTurnDisplay(raw)
     .displayText.replace(/\s+/g, ' ')
     .trim()
-  if (!single) return undefined
-  return single.length <= MAX_CANDIDATE_TITLE_CHARS
-    ? single
-    : `${single.slice(0, MAX_CANDIDATE_TITLE_CHARS - 1)}…`
+  return !s
+    ? undefined
+    : s.length <= MAX_TTL
+      ? s
+      : `${s.slice(0, MAX_TTL - 1)}…`
 }
 
 export function validateVelaReadParams(input: {
@@ -192,17 +165,13 @@ export function validateVelaReadParams(input: {
   before?: string
   limit?: number
 }): { limit: number } {
-  if (!isValidVelaSessionId(input.sessionId)) {
+  if (!isValidVelaSessionId(input.sessionId))
     throw new TypeError(`Invalid Vela sessionId: ${input.sessionId}`)
-  }
-  if (input.before !== undefined && !NUMERIC_CURSOR_RE.test(input.before)) {
+  if (input.before !== undefined && !NUM_CUR_RE.test(input.before))
     throw new TypeError(`Invalid Vela session cursor: ${input.before}`)
+  return {
+    limit: Math.max(1, Math.min(MAX_LIM, Math.trunc(input.limit ?? DEF_LIM))),
   }
-  const limit = Math.max(
-    1,
-    Math.min(MAX_READ_LIMIT, Math.trunc(input.limit ?? DEFAULT_READ_LIMIT)),
-  )
-  return { limit }
 }
 
 export function foldBridgedVelaRows(rows: readonly BridgedMessage[]): {
@@ -210,29 +179,24 @@ export function foldBridgedVelaRows(rows: readonly BridgedMessage[]): {
   unmatchedToolRows: RemoteVelaToolRow[]
 } {
   const messages: Message[] = []
-  const toolCallsById = new Map<string, MessageToolCall>()
+  const tools = new Map<string, MessageToolCall>()
   const unmatchedToolRows: RemoteVelaToolRow[] = []
   for (const row of rows) {
     if (row.role === 'tool') {
-      if (hasUnmatchedToolResult(row.content, toolCallsById)) {
+      if (hasUnmatchedToolResult(row.content, tools))
         unmatchedToolRows.push(row)
-      }
-      foldToolResults(row.content, toolCallsById, row)
+      foldToolResults(row.content, tools, row)
       continue
     }
     const mapped = toDesktopMessage(row)
     if (!mapped) continue
-    if (mapped.tools?.length) {
-      for (const tool of mapped.tools) {
-        toolCallsById.set(tool.id, tool)
-      }
-    }
+    for (const t of mapped.tools ?? []) tools.set(t.id, t)
     messages.push(mapped)
   }
   return { messages, unmatchedToolRows }
 }
 
-export function assembleVelaSessionResult(input: {
+export const assembleVelaSessionResult = (input: {
   messages: Message[]
   notices: readonly Message[]
   prevCursor?: string
@@ -241,176 +205,114 @@ export function assembleVelaSessionResult(input: {
   contextUsage?: HerdrContextUsage
   title?: string
   unmatchedToolRows: RemoteVelaToolRow[]
-}): RemoteVelaSessionResult {
-  const mergedMessages = mergeVelaNotices(input.messages, input.notices, {
-    minCreatedAt: input.prevCursor
-      ? input.messages[0]?.createdAt || undefined
-      : undefined,
-  })
-  return {
-    messages: mergedMessages,
-    ...(input.prevCursor ? { prevCursor: input.prevCursor } : {}),
-    ...(input.model ? { model: input.model } : {}),
-    ...(input.effort ? { effort: input.effort } : {}),
-    ...(input.contextUsage ? { contextUsage: input.contextUsage } : {}),
-    ...(input.title ? { title: input.title } : {}),
-    ...(input.unmatchedToolRows.length > 0
-      ? { unmatchedToolRows: input.unmatchedToolRows }
-      : {}),
-  }
-}
+}): RemoteVelaSessionResult => ({
+  messages: mergeNotices(
+    input.messages,
+    input.notices,
+    input.prevCursor ? input.messages[0]?.createdAt || undefined : undefined,
+  ),
+  ...(input.prevCursor ? { prevCursor: input.prevCursor } : {}),
+  ...(input.model ? { model: input.model } : {}),
+  ...(input.effort ? { effort: input.effort } : {}),
+  ...(input.contextUsage ? { contextUsage: input.contextUsage } : {}),
+  ...(input.title ? { title: input.title } : {}),
+  ...(input.unmatchedToolRows.length
+    ? { unmatchedToolRows: input.unmatchedToolRows }
+    : {}),
+})
 
-function unavailableRemoteVelaError(on: string): Error {
-  return new Error(
+const unavailErr = (on: string) =>
+  new Error(
     `Remote Vela CLI is unavailable on ${on}. Install @glows777/vela v0.13.3+ and ensure "vela" is in PATH.`,
   )
-}
-
-function legacyRemoteVelaError(on: string, subcmd: 'read' | 'list'): Error {
-  return new Error(
-    `Remote Vela CLI on ${on} does not support "vela sessions ${subcmd}". Upgrade @glows777/vela to v0.13.3+ on that machine.`,
+const legacyErr = (on: string, sub: 'read' | 'list') =>
+  new Error(
+    `Remote Vela CLI on ${on} does not support "vela sessions ${sub}". Upgrade @glows777/vela to v0.13.3+ on that machine.`,
   )
-}
+const isLegacy = (t: string) => !VAL_RE.test(t) && LEGACY_RE.test(t)
 
-async function execRemoteVela(
+async function execVelaJson(
   io: Pick<TranscriptIO, 'exec'>,
   on: string,
   argv: string[],
-  subcmd: 'read' | 'list',
-): Promise<TranscriptExecResult> {
+  sub: 'read' | 'list',
+  sid?: string,
+): Promise<Record<string, unknown>> {
+  let res: TranscriptExecResult
   try {
-    return await io.exec({ on, argv, timeout: REMOTE_VELA_TIMEOUT_SEC })
-  } catch (error) {
-    const rec =
-      typeof error === 'object' && error !== null
-        ? (error as { code?: unknown; kind?: unknown })
-        : null
-    const detail = error instanceof Error ? error.message : String(error)
-    if (
-      SPAWN_BINARY_MISSING_RE.test(detail) ||
-      (rec?.code === 'ENOENT' && !rec?.kind)
-    ) {
-      throw unavailableRemoteVelaError(on)
-    }
+    res = await io.exec({ on, argv, timeout: TIMEOUT_SEC })
+  } catch (err) {
+    const rec = asRecord(err)
+    const d = err instanceof Error ? err.message : String(err)
+    if (SPAWN_NF_RE.test(d) || (rec?.code === 'ENOENT' && !rec?.kind))
+      throw unavailErr(on)
     throw new Error(
-      `Failed to run remote "vela sessions ${subcmd}" on ${on}: ${detail}`,
+      `Failed to run remote "vela sessions ${sub}" on ${on}: ${d}`,
     )
   }
-}
-
-function isMissingBinaryExit(
-  res: TranscriptExecResult,
-  combined: string,
-): boolean {
-  if (res.code === 127) return true
-  return COMMAND_NOT_FOUND_RE.test(combined)
-}
-
-function isLegacyCliOutput(combined: string): boolean {
-  if (VELA_SESSIONS_VALIDATION_RE.test(combined)) return false
-  return LEGACY_VELA_CLI_RE.test(combined)
-}
-
-function parseRemoteJson(
-  res: TranscriptExecResult,
-  on: string,
-  subcmd: 'read' | 'list',
-  sessionId?: string,
-): Record<string, unknown> {
-  if (res.timedOut) {
-    throw new Error(
-      `Timed out running remote "vela sessions ${subcmd}" on ${on}`,
-    )
-  }
-  const combined = `${res.stderr}\n${res.stdout}`.trim()
+  if (res.timedOut)
+    throw new Error(`Timed out running remote "vela sessions ${sub}" on ${on}`)
+  const comb = `${res.stderr}\n${res.stdout}`.trim()
   if (res.code !== 0) {
-    if (isMissingBinaryExit(res, combined)) {
-      throw unavailableRemoteVelaError(on)
-    }
-    if (subcmd === 'read' && sessionId && MISSING_SESSION_RE.test(res.stderr)) {
-      throw new RemoteVelaSessionMissingError(sessionId, on)
-    }
-    if (isLegacyCliOutput(combined)) {
-      throw legacyRemoteVelaError(on, subcmd)
-    }
-    const detail = res.stderr.trim() || res.stdout.trim()
+    if (res.code === 127 || CMD_NF_RE.test(comb)) throw unavailErr(on)
+    if (sub === 'read' && sid && MISS_RE.test(res.stderr))
+      throw new RemoteVelaSessionMissingError(sid, on)
+    if (isLegacy(comb)) throw legacyErr(on, sub)
     throw new Error(
-      `Remote "vela sessions ${subcmd}" failed on ${on} (exit ${res.code ?? 'null'}): ${detail || 'unknown error'}`,
+      `Remote "vela sessions ${sub}" failed on ${on} (exit ${res.code ?? 'null'}): ${res.stderr.trim() || res.stdout.trim() || 'unknown error'}`,
     )
   }
-
   let parsed: unknown
   try {
     parsed = JSON.parse(res.stdout.trim())
   } catch {
-    if (res.truncated) {
+    if (res.truncated)
       throw new Error(
-        `Remote "vela sessions ${subcmd}" output on ${on} was truncated.`,
+        `Remote "vela sessions ${sub}" output on ${on} was truncated.`,
       )
-    }
-    if (isLegacyCliOutput(res.stdout)) {
-      throw legacyRemoteVelaError(on, subcmd)
-    }
-    throw new Error(
-      `Invalid JSON from remote "vela sessions ${subcmd}" on ${on}.`,
-    )
+    if (isLegacy(res.stdout)) throw legacyErr(on, sub)
+    throw new Error(`Invalid JSON from remote "vela sessions ${sub}" on ${on}.`)
   }
-
   const root = asRecord(parsed)
-  if (!root) {
+  if (!root)
     throw new Error(
-      `Unexpected response from remote "vela sessions ${subcmd}" on ${on}.`,
+      `Unexpected response from remote "vela sessions ${sub}" on ${on}.`,
     )
-  }
   return root
 }
 
-function parseRole(value: unknown): BridgedMessage['role'] {
-  if (
-    value === 'user' ||
-    value === 'assistant' ||
-    value === 'tool' ||
-    value === 'system'
-  ) {
-    return value
-  }
-  return null
-}
-
-function toBridgedMessage(
-  raw: unknown,
-  fallbackSessionId: string,
-): BridgedMessage | null {
-  const rec = asRecord(raw)
-  if (!rec || typeof rec.id !== 'string' || !rec.id) return null
-  const deliveryRec = asRecord(rec.delivery)
-  const clientMessageIds = Array.isArray(rec.clientMessageIds)
-    ? rec.clientMessageIds.filter((id): id is string => typeof id === 'string')
+function toBridged(raw: unknown, fbSid: string): BridgedMessage | null {
+  const r = asRecord(raw)
+  if (!r || typeof r.id !== 'string' || !r.id) return null
+  const role =
+    r.role === 'user' ||
+    r.role === 'assistant' ||
+    r.role === 'tool' ||
+    r.role === 'system'
+      ? r.role
+      : null
+  const cids = Array.isArray(r.clientMessageIds)
+    ? r.clientMessageIds.filter((x): x is string => typeof x === 'string')
     : undefined
   return {
-    id: rec.id,
+    id: r.id,
     sessionId:
-      typeof rec.sessionId === 'string' && rec.sessionId
-        ? rec.sessionId
-        : fallbackSessionId,
-    runId: typeof rec.runId === 'string' ? rec.runId : null,
-    kind: typeof rec.kind === 'string' ? rec.kind : 'message',
-    role: parseRole(rec.role),
-    text: typeof rec.text === 'string' ? rec.text : '',
-    content: rec.content,
-    ...(typeof rec.senderName === 'string'
-      ? { senderName: rec.senderName }
-      : {}),
-    ...(typeof rec.senderId === 'string' ? { senderId: rec.senderId } : {}),
-    ...(typeof rec.display === 'boolean' ? { display: rec.display } : {}),
-    ...(clientMessageIds?.length ? { clientMessageIds } : {}),
-    ...buildVelaMessageDelivery(deliveryRec),
-    ...(rec.details !== undefined ? { details: rec.details } : {}),
-    createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : '',
+      typeof r.sessionId === 'string' && r.sessionId ? r.sessionId : fbSid,
+    runId: typeof r.runId === 'string' ? r.runId : null,
+    kind: typeof r.kind === 'string' ? r.kind : 'message',
+    role,
+    text: typeof r.text === 'string' ? r.text : '',
+    content: r.content,
+    ...(typeof r.senderName === 'string' ? { senderName: r.senderName } : {}),
+    ...(typeof r.senderId === 'string' ? { senderId: r.senderId } : {}),
+    ...(typeof r.display === 'boolean' ? { display: r.display } : {}),
+    ...(cids?.length ? { clientMessageIds: cids } : {}),
+    ...buildVelaMessageDelivery(asRecord(r.delivery)),
+    ...(r.details !== undefined ? { details: r.details } : {}),
+    createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
   }
 }
 
-/** Reads a remote Vela CLI session page via `vela sessions read --json` and folds tool results. */
 export async function fetchRemoteVelaSession(
   io: Pick<TranscriptIO, 'exec'>,
   on: string,
@@ -422,61 +324,51 @@ export async function fetchRemoteVelaSession(
   },
 ): Promise<RemoteVelaSessionResult> {
   const { limit } = validateVelaReadParams(input)
-  const argv = [
-    'vela',
-    'sessions',
+  const root = await execVelaJson(
+    io,
+    on,
+    [
+      'vela',
+      'sessions',
+      'read',
+      input.sessionId,
+      ...(input.before !== undefined
+        ? ['--before', input.before]
+        : ['--recent']),
+      '--limit',
+      String(limit),
+      '--json',
+    ],
     'read',
     input.sessionId,
-    ...(input.before !== undefined ? ['--before', input.before] : ['--recent']),
-    '--limit',
-    String(limit),
-    '--json',
-  ]
-  const res = await execRemoteVela(io, on, argv, 'read')
-  const root = parseRemoteJson(res, on, 'read', input.sessionId)
-  if (!Array.isArray(root.messages)) {
+  )
+  if (!Array.isArray(root.messages))
     throw new Error(
       `Unexpected response from remote "vela sessions read" on ${on}.`,
     )
-  }
-
-  const rows: BridgedMessage[] = []
-  for (const raw of root.messages) {
-    const row = toBridgedMessage(raw, input.sessionId)
-    if (row) rows.push(row)
-  }
-  const { messages, unmatchedToolRows } = foldBridgedVelaRows(rows)
-
-  const sessionRec = asRecord(root.session)
-  const model = nonEmptyString(sessionRec?.model)
-  const effort = nonEmptyString(sessionRec?.thinkingLevel)
-  const contextUsage = parseVelaContextUsage(sessionRec?.usage)
-  const rawTitle =
-    nonEmptyString(sessionRec?.title) ?? nonEmptyString(sessionRec?.name)
-  const title = rawTitle ? normalizeSessionTitle(rawTitle) : undefined
-  const rawPrevCursor = nonEmptyString(root.prevCursor)
-  const prevCursor =
-    rawPrevCursor && NUMERIC_CURSOR_RE.test(rawPrevCursor)
-      ? rawPrevCursor
-      : undefined
-  const notices =
-    input.before === undefined
-      ? parseRemoteNotices(root.notices, input.sessionId)
-      : []
-
+  const { messages, unmatchedToolRows } = foldBridgedVelaRows(
+    root.messages
+      .map((x) => toBridged(x, input.sessionId))
+      .filter((x): x is BridgedMessage => x !== null),
+  )
+  const s = asRecord(root.session)
+  const rawTitle = nonEmpty(s?.title) ?? nonEmpty(s?.name)
+  const rawPrev = nonEmpty(root.prevCursor)
   return assembleVelaSessionResult({
     messages,
-    notices,
-    prevCursor,
-    model,
-    effort,
-    contextUsage,
-    title,
+    notices:
+      input.before === undefined
+        ? parseNotices(root.notices, input.sessionId)
+        : [],
+    prevCursor: rawPrev && NUM_CUR_RE.test(rawPrev) ? rawPrev : undefined,
+    model: nonEmpty(s?.model),
+    effort: nonEmpty(s?.thinkingLevel),
+    contextUsage: parseVelaContextUsage(s?.usage),
+    title: rawTitle ? normalizeSessionTitle(rawTitle) : undefined,
     unmatchedToolRows,
   })
 }
 
-/** Lists recent remote standalone Vela CLI sessions via `vela sessions list --json`. */
 export async function listRemoteVelaCandidates(
   io: Pick<TranscriptIO, 'exec'>,
   on: string,
@@ -484,65 +376,54 @@ export async function listRemoteVelaCandidates(
   limit: number,
 ): Promise<SessionCandidate[]> {
   if (limit <= 0) return []
-  const clamped = Math.max(1, Math.min(MAX_CANDIDATE_LIMIT, Math.trunc(limit)))
-  const trimmedCwd = cwd.trim()
-  const argv = [
-    'vela',
-    'sessions',
+  const c = cwd.trim()
+  const root = await execVelaJson(
+    io,
+    on,
+    [
+      'vela',
+      'sessions',
+      'list',
+      ...(c ? ['--cwd', c] : []),
+      '--limit',
+      String(Math.max(1, Math.min(MAX_CAND, Math.trunc(limit)))),
+      '--json',
+    ],
     'list',
-    ...(trimmedCwd ? ['--cwd', trimmedCwd] : []),
-    '--limit',
-    String(clamped),
-    '--json',
-  ]
-  const res = await execRemoteVela(io, on, argv, 'list')
-  const root = parseRemoteJson(res, on, 'list')
-  if (!Array.isArray(root.sessions)) {
+  )
+  if (!Array.isArray(root.sessions))
     throw new Error(
       `Unexpected response from remote "vela sessions list" on ${on}.`,
     )
-  }
-
-  const out: SessionCandidate[] = []
-  for (const raw of root.sessions) {
-    const item = asRecord(raw)
-    if (
-      !item ||
-      typeof item.id !== 'string' ||
-      !isValidVelaSessionId(item.id)
-    ) {
-      continue
-    }
+  return root.sessions.flatMap((raw) => {
+    const it = asRecord(raw)
+    if (!it || typeof it.id !== 'string' || !isValidVelaSessionId(it.id))
+      return []
     const title = summarizeVelaCandidateTitle(
-      nonEmptyString(item.name) ?? nonEmptyString(item.firstMessage),
+      nonEmpty(it.name) ?? nonEmpty(it.firstMessage),
     )
-    const parsedMs =
-      typeof item.updatedAt === 'string'
-        ? Date.parse(item.updatedAt)
-        : Number.NaN
-    out.push({
-      engine: 'vela',
-      sessionId: item.id,
-      path: item.id,
-      ...(title ? { title } : {}),
-      ...(Number.isFinite(parsedMs) ? { updatedAtMs: parsedMs } : {}),
-    })
-  }
-  return out
+    const ms =
+      typeof it.updatedAt === 'string' ? Date.parse(it.updatedAt) : Number.NaN
+    return [
+      {
+        engine: 'vela' as const,
+        sessionId: it.id,
+        path: it.id,
+        ...(title ? { title } : {}),
+        ...(Number.isFinite(ms) ? { updatedAtMs: ms } : {}),
+      },
+    ]
+  })
 }
 
-/** Fetches and normalizes a remote Vela session's display title via `vela sessions read --limit 1`. */
 export async function fetchRemoteVelaTitle(
   io: Pick<TranscriptIO, 'exec'>,
   on: string,
   sessionId: string,
 ): Promise<string | undefined> {
-  const res = await fetchRemoteVelaSession(io, on, {
-    sessionId,
-    recent: true,
-    limit: 1,
-  })
-  return res.title
+  return (
+    await fetchRemoteVelaSession(io, on, { sessionId, recent: true, limit: 1 })
+  ).title
 }
 
 export type VelaMessagesFetcher = (input: {
@@ -552,35 +433,31 @@ export type VelaMessagesFetcher = (input: {
   limit?: number
 }) => Promise<RemoteVelaSessionResult>
 
-async function fetchVelaRpcPage(input: {
+function fetchPage(input: {
   terminal: HerdrTerminal
   sessionId: string
   io: TranscriptIO
   fetchLocal?: VelaMessagesFetcher
   before?: string
-  recent?: boolean
   limit: number
 }): Promise<RemoteVelaSessionResult> {
-  const { terminal, sessionId, io, fetchLocal, before, recent, limit } = input
-  if (io.isLocal(terminal.machine)) {
-    if (!fetchLocal) throw new Error('Vela daemon is unavailable')
-    return fetchLocal({
-      sessionId,
-      ...(before !== undefined ? { before } : { recent: recent ?? true }),
-      limit,
-    })
+  const req = {
+    sessionId: input.sessionId,
+    ...(input.before !== undefined
+      ? { before: input.before }
+      : { recent: true }),
+    limit: input.limit,
   }
-  if (terminal.machine === null) {
-    throw new Error('Vela daemon is unavailable')
-  }
-  return fetchRemoteVelaSession(io, terminal.machine, {
-    sessionId,
-    ...(before !== undefined ? { before } : { recent: recent ?? true }),
-    limit,
-  })
+  if (input.io.isLocal(input.terminal.machine))
+    return input.fetchLocal
+      ? input.fetchLocal(req)
+      : Promise.reject(new Error('Vela daemon is unavailable'))
+  return input.terminal.machine === null
+    ? Promise.reject(new Error('Vela daemon is unavailable'))
+    : fetchRemoteVelaSession(input.io, input.terminal.machine, req)
 }
 
-type CachedVelaRpcSnapshot = {
+type CachedSnap = {
   state: HerdrTranscriptState<Message>
   prevCursor?: string
   pendingRemoteToolRows?: readonly RemoteVelaToolRow[]
@@ -593,7 +470,7 @@ export async function loadVelaRpcState(input: {
   io: TranscriptIO
   fetchVelaMessages?: VelaMessagesFetcher
   cachedState?: HerdrTranscriptState<Message>
-  getCached?: () => CachedVelaRpcSnapshot | undefined
+  getCached?: () => CachedSnap | undefined
 }): Promise<{
   state: HerdrTranscriptState<Message>
   prevCursor?: string
@@ -601,32 +478,29 @@ export async function loadVelaRpcState(input: {
 }> {
   const { address, terminal, binding, io, fetchVelaMessages } = input
   try {
-    const page = await fetchVelaRpcPage({
+    const page = await fetchPage({
       terminal,
       sessionId: binding.sessionId,
       io,
       fetchLocal: fetchVelaMessages,
-      recent: true,
-      limit: DEFAULT_READ_LIMIT,
+      limit: DEF_LIM,
     })
     const latest = input.getCached?.()
-    const sameSession =
-      latest !== undefined &&
-      latest.state.binding.kind === 'vela-rpc' &&
+    const merged =
+      latest?.state.binding.kind === 'vela-rpc' &&
       latest.state.binding.sessionId === binding.sessionId
-    const merged = sameSession
-      ? mergeVelaRpcRefresh({
-          cachedMessages: latest.state.messages,
-          cachedPrevCursor: latest.prevCursor,
-          cachedPendingRemoteToolRows: latest.pendingRemoteToolRows,
-          page,
-        })
-      : {
-          messages: page.messages,
-          prevCursor: page.prevCursor,
-          pendingRemoteToolRows: page.unmatchedToolRows,
-        }
-    const workspaceCwd = terminal.cwd?.trim() || undefined
+        ? mergeVelaRpcRefresh({
+            cachedMessages: latest.state.messages,
+            cachedPrevCursor: latest.prevCursor,
+            cachedPendingRemoteToolRows: latest.pendingRemoteToolRows,
+            page,
+          })
+        : {
+            messages: page.messages,
+            prevCursor: page.prevCursor,
+            pendingRemoteToolRows: page.unmatchedToolRows,
+          }
+    const cwd = terminal.cwd?.trim() || undefined
     return {
       state: withCanonicalTurns(
         {
@@ -640,18 +514,18 @@ export async function loadVelaRpcState(input: {
           hasEarlier: Boolean(merged.prevCursor),
           totalLines: merged.messages.length,
         },
-        workspaceCwd ? { workspaceCwd } : undefined,
+        cwd ? { workspaceCwd: cwd } : undefined,
       ),
       prevCursor: merged.prevCursor,
       pendingRemoteToolRows: merged.pendingRemoteToolRows,
     }
-  } catch (error) {
+  } catch (err) {
     const latest = input.getCached?.()
-    const cachedState = latest?.state ?? input.cachedState
-    const isMissing = io.isLocal(terminal.machine)
-      ? isMissingTranscriptError(error)
-      : isRemoteVelaSessionMissingError(error)
-    if (isMissing && !cachedState?.messages.length) {
+    const c = latest?.state ?? input.cachedState
+    const missing = io.isLocal(terminal.machine)
+      ? isMissingTranscriptError(err)
+      : isRemoteVelaSessionMissingError(err)
+    if (missing && !c?.messages.length)
       return {
         state: withCanonicalTurns({
           terminal: address,
@@ -661,26 +535,19 @@ export async function loadVelaRpcState(input: {
           totalLines: 0,
         }),
       }
-    }
     return {
       state: withCanonicalTurns({
         terminal: address,
         binding,
-        messages: cachedState?.messages ?? [],
-        ...(cachedState?.model ? { model: cachedState.model } : {}),
-        ...(cachedState?.effort ? { effort: cachedState.effort } : {}),
-        ...(cachedState?.permissionMode
-          ? { permissionMode: cachedState.permissionMode }
-          : {}),
-        ...(cachedState?.contextUsage
-          ? { contextUsage: cachedState.contextUsage }
-          : {}),
-        ...(cachedState?.sessionTitle
-          ? { sessionTitle: cachedState.sessionTitle }
-          : {}),
-        hasEarlier: cachedState?.hasEarlier ?? false,
-        totalLines: cachedState?.totalLines ?? 0,
-        error: error instanceof Error ? error.message : String(error),
+        messages: c?.messages ?? [],
+        ...(c?.model ? { model: c.model } : {}),
+        ...(c?.effort ? { effort: c.effort } : {}),
+        ...(c?.permissionMode ? { permissionMode: c.permissionMode } : {}),
+        ...(c?.contextUsage ? { contextUsage: c.contextUsage } : {}),
+        ...(c?.sessionTitle ? { sessionTitle: c.sessionTitle } : {}),
+        hasEarlier: c?.hasEarlier ?? false,
+        totalLines: c?.totalLines ?? 0,
+        error: err instanceof Error ? err.message : String(err),
       }),
       prevCursor: latest?.prevCursor,
       pendingRemoteToolRows: latest?.pendingRemoteToolRows
@@ -690,19 +557,18 @@ export async function loadVelaRpcState(input: {
   }
 }
 
-export async function fetchVelaRpcEarlierPage(input: {
+export const fetchVelaRpcEarlierPage = (input: {
   terminal: HerdrTerminal
   binding: Extract<SessionBinding, { kind: 'vela-rpc' }>
   prevCursor: string
   io: TranscriptIO
   fetchVelaMessages?: VelaMessagesFetcher
-}): Promise<RemoteVelaSessionResult> {
-  return fetchVelaRpcPage({
+}) =>
+  fetchPage({
     terminal: input.terminal,
     sessionId: input.binding.sessionId,
     io: input.io,
     fetchLocal: input.fetchVelaMessages,
     before: input.prevCursor,
-    limit: DEFAULT_READ_LIMIT,
+    limit: DEF_LIM,
   })
-}
