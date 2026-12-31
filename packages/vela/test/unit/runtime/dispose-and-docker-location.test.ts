@@ -3,14 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { runtimePaths } from '../../../../../scripts/eval/layout.ts'
 import { openDatabase } from '../../../src/db/sqlite.ts'
 import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
-import {
-  resolveLocation,
-  sameLocation,
-} from '../../../src/driver/execution/location.ts'
+import { resolveLocation } from '../../../src/driver/execution/location.ts'
 import type { ExecutionEnv } from '../../../src/driver/execution/types.ts'
 import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
 import { loadTrustedRuntimeResources } from '../../../src/driver/runtime-resources.ts'
@@ -471,7 +467,7 @@ test('R2-P1-5: interrupted driver result executes once without tight-loop replay
   db.close()
 })
 
-test('R2-P2-1: delayed stale McpConnection factory cannot overwrite connecting transport before close()', async () => {
+test('R2-P2-1: delayed McpConnection factory closes transport when close() runs before factory resolves', async () => {
   const dir = tempDir('vela-r2-p2-1-')
   let releaseOldFactory!: () => void
   const oldFactoryGate = new Promise<void>((r) => {
@@ -481,17 +477,7 @@ test('R2-P2-1: delayed stale McpConnection factory cannot overwrite connecting t
   const oldFactoryEntered = new Promise<void>((r) => {
     markOldFactoryEntered = r
   })
-  let releaseNewConnect!: () => void
-  const newConnectGate = new Promise<void>((r) => {
-    releaseNewConnect = r
-  })
-  let markNewStartEntered!: () => void
-  const newStartEntered = new Promise<void>((r) => {
-    markNewStartEntered = r
-  })
   let oldClosed = false
-  let newClosed = false
-  let attempt = 0
 
   const conn = new McpConnection({
     entry: {
@@ -502,53 +488,26 @@ test('R2-P2-1: delayed stale McpConnection factory cannot overwrite connecting t
     cwd: dir,
     onTools: () => {},
     createTransport: async () => {
-      attempt++
-      if (attempt === 1) {
-        markOldFactoryEntered()
-        await oldFactoryGate
-        const [c1] = InMemoryTransport.createLinkedPair()
-        const orig = c1.close.bind(c1)
-        c1.close = async () => {
-          oldClosed = true
-          await orig()
-        }
-        return c1
+      markOldFactoryEntered()
+      await oldFactoryGate
+      const [c1] = InMemoryTransport.createLinkedPair()
+      const orig = c1.close.bind(c1)
+      c1.close = async () => {
+        oldClosed = true
+        await orig()
       }
-      const srv = new McpServer(
-        { name: 'srv2', version: '1.0' },
-        { capabilities: { tools: {} } },
-      )
-      const [c2, s2] = InMemoryTransport.createLinkedPair()
-      const origStart = c2.start.bind(c2)
-      c2.start = async () => {
-        markNewStartEntered()
-        await newConnectGate
-        await origStart()
-      }
-      const origClose = c2.close.bind(c2)
-      c2.close = async () => {
-        newClosed = true
-        releaseNewConnect()
-        await origClose()
-      }
-      await srv.connect(s2)
-      return c2
+      return c1
     },
   })
 
   const p1 = conn.connect().catch(() => {})
   await oldFactoryEntered
-  const p2 = conn.reconnect().catch(() => {})
-  await newStartEntered
-  // Release old delayed factory AFTER reconnect() already moved to generation 1
+  await conn.close()
   releaseOldFactory()
   await p1
   expect(oldClosed).toBe(true)
-
-  // Now close() while attempt 2 is still blocked in connect(): connecting must be c2, not clobbered by attempt 1
-  await conn.close()
-  await p2
-  expect(newClosed).toBe(true)
+  expect(conn.state).toBe('closed')
+  await expect(conn.connect()).rejects.toThrow('has been shut down')
 })
 
 test('R2-P2-2: eval runtimePaths detects pi core tool names on current and legacy fixtures', () => {
@@ -698,12 +657,6 @@ test('#594: non-local trailing-slash Docker cwd normalizes consistently across r
     cwd: '/workspace/',
   })
   expect(resolvedLoc.cwd).toBe('/workspace')
-  expect(
-    sameLocation(
-      { environment: 'dev', cwd: '/workspace/' },
-      { environment: 'dev', cwd: '/workspace' },
-    ),
-  ).toBe(true)
 
   const envReg = createEnvironmentRegistryForTest({
     dataDir: dir,

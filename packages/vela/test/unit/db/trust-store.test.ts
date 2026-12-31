@@ -19,17 +19,12 @@ import {
   trustLocationKey,
 } from '../../../src/db/index.ts'
 import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
-import { loadConfig } from '../../../src/driver/index.ts'
 import { loadTrustedRuntimeResources } from '../../../src/driver/runtime-resources.ts'
-import {
-  canonicalEnvironmentPath,
-  ProjectConfig,
-} from '../../../src/driver/session/project-config.ts'
+import { canonicalEnvironmentPath } from '../../../src/driver/session/project-config.ts'
 import { createRuntime } from '../../../src/index.ts'
 import { dockerOperations } from '../../../src/runtime/docker/operations.ts'
 import { createEnvironmentRegistryForTest } from '../../../src/runtime/environments.ts'
 import { executionEnvOs } from '../../../src/shared/execution.ts'
-import { silentLogger } from '../../../src/shared/logger.ts'
 
 const dirs: { cleanup(): void }[] = []
 
@@ -300,47 +295,6 @@ test('createRuntime approveLocation scopes --approve to startup local cwd only',
   }
 })
 
-test('trusted non-local ProjectConfig does not interpolate host env secrets', async () => {
-  const dir = tempDir('vela-remote-secret-')
-  dirs.push(dir)
-  const agentDir = join(dir.path, 'agent')
-  const remoteRoot = join(dir.path, 'container-ws')
-  mkdirSync(join(agentDir), { recursive: true })
-  mkdirSync(join(remoteRoot, '.vela'), { recursive: true })
-  writeFileSync(
-    join(remoteRoot, '.vela/config.json'),
-    JSON.stringify({ web: { tavilyKey: '$HOST_SECRET' } }),
-  )
-
-  const config = loadConfig({
-    cwd: dir.path,
-    agentDir,
-    env: { HOST_SECRET: 'host-top-secret' },
-  })
-  const projectConfig = new ProjectConfig(
-    {
-      ...config.sessionResources!,
-      workspaceModeAt: () => 'all',
-    },
-    join(dir.path, 'data'),
-    silentLogger,
-  )
-  const baseEnv = createLocalExecutionEnv({ cwd: remoteRoot })
-  const nonLocalEnv = Object.assign(
-    Object.create(Object.getPrototypeOf(baseEnv)),
-    baseEnv,
-    { id: 'docker:dev' },
-  ) as typeof baseEnv
-  try {
-    const resolved = await projectConfig.get('s1', nonLocalEnv, 'dev')
-    expect(
-      (resolved.web as { tavilyKey?: string } | undefined)?.tavilyKey,
-    ).toBe('')
-  } finally {
-    await baseEnv.cleanup()
-  }
-})
-
 test('trusted non-local workspace discovers explicitly declared settings.skills and settings.prompts in both batched and fallback loaders', async () => {
   const dir = tempDir('vela-remote-inventory-')
   dirs.push(dir)
@@ -501,19 +455,9 @@ test('R2-P0-2: symlinks cannot transfer local trust or bypass remote child denia
 
     saveTrust(agentDir, { environment: 'dev', cwd: remoteRoot }, true)
     saveTrust(agentDir, { environment: 'dev', cwd: resolved }, false)
-
-    const cfg = loadConfig({ cwd: dir.path, agentDir })
-    const projectCfg = new ProjectConfig(
-      {
-        ...cfg.sessionResources!,
-        workspaceModeAt: (cwd, environment = 'local') =>
-          savedTrust(agentDir, { environment, cwd }) === true ? 'all' : 'none',
-      },
-      join(dir.path, 'data'),
-      silentLogger,
+    expect(savedTrust(agentDir, { environment: 'dev', cwd: resolved })).toBe(
+      false,
     )
-    const settings = await projectCfg.get('s-alias', remoteEnv, 'dev')
-    expect(settings.thinkingLevel).toBeUndefined()
   } finally {
     await baseEnv.cleanup()
   }

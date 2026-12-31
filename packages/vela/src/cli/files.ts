@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ImageContent } from '../driver/index.ts'
-import { imageMimeType, isBinaryFile } from '../shared/images/index.ts'
+import { imageMimeType, isBinaryFile } from '../shared/images/metadata.ts'
 
 /** Command-line attachments are added to the first prompt, like pi. Core normalizes images once. */
 export async function readAttachments(paths: string[]): Promise<{

@@ -20,7 +20,6 @@ import { ToolRegistry } from '../../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../../src/driver/usage/tracker.ts'
 import { VelaDriver } from '../../../src/driver/vela-driver.ts'
 import { loadMcpServers } from '../../../src/mcp/config.ts'
-import { McpConnection } from '../../../src/mcp/connection.ts'
 import { McpPool } from '../../../src/mcp/pool.ts'
 import { createRuntimeMcpAdapter } from '../../../src/mcp/runtime-adapter.ts'
 import { ingestChannelMessageInRuntime } from '../../../src/runtime/channel-ingress.ts'
@@ -650,54 +649,6 @@ test('P1-9, P1-10, P2-1: MCP adapter releases lease on abort, skips symlinked ow
   ).rejects.toThrow()
   await pool.dispose()
   expect(closedCount).toBeGreaterThanOrEqual(1)
-
-  // P2-1: obsolete connect attempt never overwrites instructions/tools after reconnect()
-  let transportCall = 0
-  let releaseFirstTransport!: () => void
-  const firstTransportGate = new Promise<void>((r) => {
-    releaseFirstTransport = r
-  })
-  const conn = new McpConnection({
-    entry: {
-      name: 'ver-srv',
-      config: { type: 'http', url: 'https://example.com/mcp' },
-      source: 'test',
-    },
-    cwd: dir,
-    onTools: () => {},
-    createTransport: async () => {
-      transportCall++
-      const callIdx = transportCall
-      if (callIdx === 1) {
-        await firstTransportGate
-      }
-      const srv = new McpServer(
-        { name: `srv-${callIdx}`, version: '1.0' },
-        {
-          capabilities: { tools: {} },
-          instructions:
-            callIdx === 1 ? 'stale instructions' : 'fresh instructions',
-        },
-      )
-      srv.registerTool(
-        callIdx === 1 ? 'stale_tool' : 'fresh_tool',
-        { description: 't', inputSchema: {} },
-        async () => ({ content: [{ type: 'text', text: 'ok' }] }),
-      )
-      const [cSide, sSide] = InMemoryTransport.createLinkedPair()
-      await srv.connect(sSide)
-      return cSide
-    },
-  })
-
-  const firstAttempt = conn.connect().catch((e) => e as Error)
-  await Promise.resolve()
-  await conn.reconnect()
-  releaseFirstTransport()
-  await firstAttempt
-  expect(conn.instructions).toBe('fresh instructions')
-  expect(conn.tools.map((t) => t.name)).toEqual(['fresh_tool'])
-  await conn.close()
 })
 
 test('P2-2, P2-3, P2-4: warm docker rejects relative/NUL cwd, routine re-enable enforces 20-cap, C5 new arm tools exist in runtime registry', async () => {

@@ -71,29 +71,6 @@ function hasDirectTools(entry: McpServerEntry): boolean {
   )
 }
 
-function statusReport(
-  entries: readonly McpServerEntry[],
-  connections: ReadonlyMap<string, McpConnection>,
-  registered: ReadonlyMap<string, string[]>,
-  errors: readonly string[],
-): string {
-  if (entries.length === 0 && errors.length === 0)
-    return 'No MCP servers configured. Add mcpServers to ~/.vela/config.json or .vela/config.json (see docs/mcp.md).'
-  const lines: string[] = ['MCP servers:']
-  for (const entry of entries) {
-    const connection = connections.get(entry.name)
-    const state = connection ? connection.state : 'disabled'
-    const tools = registered.get(entry.name)?.length ?? 0
-    lines.push(
-      `- ${entry.name}: ${state}, ${tools} tool${tools === 1 ? '' : 's'}, exposure ${entry.config.exposure ?? 'deferred'} (${entry.source})`,
-    )
-    if (connection?.error)
-      lines.push(`  ${connection.error.replaceAll('\n', '\n  ')}`)
-  }
-  for (const error of errors) lines.push(`- error: ${error}`)
-  return lines.join('\n')
-}
-
 interface LeaseCallbacks {
   onTools: (connection: McpConnection) => void
   onError: (problems: string[]) => void
@@ -170,14 +147,6 @@ export interface McpPoolLease {
     signal?: AbortSignal,
   ): Promise<void>
   waitForAll(signal?: AbortSignal): Promise<void>
-  reconnect(
-    server: string | undefined,
-  ): Promise<
-    | { ok: true; connection: McpConnection }
-    | { ok: false; kind: 'unknown'; available: string[] }
-    | { ok: false; kind: 'error'; message: string }
-  >
-  status(registered: ReadonlyMap<string, string[]>): string
   release(): Promise<void>
 }
 
@@ -460,35 +429,6 @@ export class McpPool {
           await raceWithAbort(activeBucket.started, signal)
         }
       },
-      reconnect: async (server) => {
-        const connection = server
-          ? activeBucket.connections.get(server)
-          : undefined
-        if (!connection) {
-          return {
-            ok: false,
-            kind: 'unknown',
-            available: [...activeBucket.connections.keys()],
-          }
-        }
-        try {
-          await connection.reconnect()
-          return { ok: true, connection }
-        } catch (error) {
-          return {
-            ok: false,
-            kind: 'error',
-            message: error instanceof Error ? error.message : String(error),
-          }
-        }
-      },
-      status: (registered) =>
-        statusReport(
-          leaseEntries,
-          activeBucket.connections,
-          registered,
-          leaseErrors,
-        ),
       release: async () => {
         if (released) return
         released = true

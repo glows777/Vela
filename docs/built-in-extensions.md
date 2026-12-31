@@ -12,7 +12,7 @@ Standalone Desktop, CLI and SDK chats start with `read`, `bash`, `edit` and `wri
 | `todo` | Task checklist: the `todo` tool, shown on the Lark progress card |
 | `web` | `web_fetch`, and `web_search` with a supported hosted search or a search API key |
 | `lark` | The Lark bot channel (run via `vela daemon` / `createLarkChannelAdapter`, see [Channels](channels.md)) |
-| `mcp` | Tools of MCP servers, as `mcp__<server>__<tool>`, and `/mcp` (see [MCP servers](mcp.md)) |
+| `mcp` | Tools of MCP servers, as `mcp__<server>__<tool>` (see [MCP servers](mcp.md)) |
 
 ## Loading
 

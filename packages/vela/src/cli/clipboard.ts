@@ -4,7 +4,7 @@ import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getNativeClipboard } from '@earendil-works/pi-tui'
-import { imageMimeType } from '../shared/images/index.ts'
+import { imageMimeType } from '../shared/images/metadata.ts'
 
 /** pi-tui supplies native image reads on macOS, Windows and X11; Wayland uses wl-paste. */
 export async function readClipboardImage(): Promise<Uint8Array | undefined> {

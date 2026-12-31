@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { basename } from 'node:path'
-import { imageMetadata, imageMimeType } from '../shared/images/index.ts'
+import { imageMetadata, imageMimeType } from '../shared/images/metadata.ts'
 import {
   LarkResponseError,
   type LarkTransport,

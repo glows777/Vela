@@ -12,7 +12,6 @@ import {
   PERMISSION_CHOICE_HINT,
   questionInput,
 } from './external-question.ts'
-import { appendExternalMessageInTx } from './external-transcript.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
@@ -345,23 +344,6 @@ export function resolveRuntimeApproval(
 
     if (answer?.next) {
       // Intermediate answers open another card without scheduling a driver turn.
-      if (reason)
-        appendExternalMessageInTx(
-          db,
-          {
-            sessionId: row.session_id,
-            runId: row.run_id,
-            onEvent: (payload) =>
-              eventBus.append({
-                sessionId: row.session_id,
-                projectId: sessionRow?.project_id ?? null,
-                runId: row.run_id,
-                payload,
-              }),
-          },
-          `external-answer-${row.id}`,
-          { role: 'user', content: reason },
-        )
       const next = questionInput(answer.next)
       const card = createApprovalRequest(db, eventBus, {
         sessionId: row.session_id,

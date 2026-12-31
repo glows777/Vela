@@ -7,7 +7,7 @@ import { PhotonImage } from '@silvia-odwyer/photon-node'
 import z from 'zod'
 import type { ImageContent } from '../../packages/vela/src/driver/index.ts'
 import { ToolExecutionResult } from '../../packages/vela/src/driver/index.ts'
-import { mcp } from '../../packages/vela/src/mcp/index.ts'
+import { createRuntimeMcpAdapter } from '../../packages/vela/src/mcp/index.ts'
 import {
   createFauxModel,
   type FauxPromptMessage,
@@ -166,12 +166,14 @@ test('MCP image blocks reach the model through the real MCP transport', async ()
   const [client, side] = InMemoryTransport.createLinkedPair()
   await server.connect(side)
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: { pictures: { command: 'unused', exposure: 'direct' } },
-        createTransport: async () => client,
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: { pictures: { command: 'unused', exposure: 'direct' } },
       }),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({
+      createTransport: async () => client,
+    }),
     responses: [fauxToolCall('mcp__pictures__picture', {}), fauxText('seen')],
   })
   await t.run('Get a picture from MCP')

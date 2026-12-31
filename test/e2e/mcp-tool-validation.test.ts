@@ -10,7 +10,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import { loadModels } from '../../packages/vela/src/driver/index.ts'
 import type { McpServerEntry } from '../../packages/vela/src/mcp/config.ts'
-import { mcp } from '../../packages/vela/src/mcp/index.ts'
+import { createRuntimeMcpAdapter } from '../../packages/vela/src/mcp/index.ts'
 import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
 /**
@@ -228,12 +228,14 @@ test.each(['openai-responses', 'openai-completions'] as const)(
       cwd: dir.path,
       providers: loadModels({ agentDir: dir.path }),
       model: 'probe/probe-model',
-      extensions: [
-        mcp({
-          servers: { demo: { command: 'unused', exposure: 'direct' } },
-          createTransport: server.createTransport,
+      files: {
+        '.vela/config.json': JSON.stringify({
+          mcpServers: { demo: { command: 'unused', exposure: 'direct' } },
         }),
-      ],
+      },
+      mcpAdapter: createRuntimeMcpAdapter({
+        createTransport: server.createTransport,
+      }),
     })
 
     await t.run('create an empty-key note')

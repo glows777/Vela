@@ -17,7 +17,7 @@ import { persistAssistantStepTx } from '../../../src/driver/driver-step.ts'
 import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
 import type { ModelMessage } from '../../../src/driver/messages.ts'
 import { queryBranchRows } from '../../../src/driver/session/db-store.ts'
-import { exportSavedSession } from '../../../src/driver/session/export.ts'
+import { assertSafeExportTarget } from '../../../src/driver/session/export.ts'
 import { SessionStore } from '../../../src/driver/session/index.ts'
 import { ToolRegistry } from '../../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../../src/driver/usage/tracker.ts'
@@ -826,7 +826,7 @@ test('Round 1 Codex P1/P2 fixes: crash waiting_human preservation, flush rollbac
     db.close()
   }
 
-  // 5) exportSavedSession refuses overwriting vela.db, -wal, -shm, or a symlink alias
+  // 5) assertSafeExportTarget refuses overwriting vela.db, -wal, -shm, or a symlink/hardlink alias
   const exportDir = join(workDir, 'export-guard')
   mkdirSync(exportDir, { recursive: true })
   const guardDbPath = join(exportDir, 'vela.db')
@@ -848,13 +848,8 @@ test('Round 1 Codex P1/P2 fixes: crash waiting_human preservation, flush rollbac
     dbAlias,
     dbHardlink,
   ]) {
-    await expect(
-      exportSavedSession({
-        dataDir: exportDir,
-        sessionId: 'exp-guard',
-        outputPath: dangerous,
-        baseCwd: exportDir,
-      }),
-    ).rejects.toThrow('Refusing to overwrite database file')
+    expect(() =>
+      assertSafeExportTarget(guardDbPath, exportDir, dangerous),
+    ).toThrow('Refusing to overwrite database file')
   }
 })

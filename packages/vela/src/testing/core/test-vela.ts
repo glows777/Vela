@@ -108,6 +108,8 @@ export interface TestVelaOptions {
   docs?: DocsPaths | false
   /** Enable MCP server pooling (default `false` in offline test harness) */
   mcp?: boolean
+  /** @internal Custom runtime MCP adapter (e.g. shared pool or in-memory test transport). */
+  mcpAdapter?: import('../../driver/runtime-adapter.ts').RuntimeMcpAdapter
   hostEnv?: Record<string, string | undefined>
   offline?: boolean
   dreamEnabled?: boolean
@@ -229,6 +231,7 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
     extensionConfig: options.extensionConfig,
     docs: options.docs ?? defaultDocsPaths(),
     mcp: options.mcp ?? false,
+    mcpAdapter: options.mcpAdapter,
     offline: options.offline,
     dreamEnabled: options.dreamEnabled ?? dreamFromExtCfg,
     autoCompaction: options.autoCompaction,

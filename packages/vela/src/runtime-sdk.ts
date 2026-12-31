@@ -146,9 +146,10 @@ export function createRuntime(
             hostEnv,
           })
     const mcpAdapter =
-      options.mcp === false
+      options.mcpAdapter ??
+      (options.mcp === false
         ? undefined
-        : createLazyRuntimeMcpAdapter(hostEnv, logger, isEphemeral)
+        : createLazyRuntimeMcpAdapter(hostEnv, logger, isEphemeral))
 
     let closeDriverSession: ((sid: string) => Promise<void>) | undefined
     let trySteerDriverInboxEvent: Parameters<

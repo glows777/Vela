@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { parseFrontmatter } from '../../shared/frontmatter.ts'
 import { isMacTccSymlinkSafeSync } from '../../shared/macos-tcc-guard.ts'
-import { parseFrontmatter } from '../prompt/frontmatter.ts'
 import {
   parseSkill,
   type ResourceDiagnostic,
