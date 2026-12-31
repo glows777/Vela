@@ -29,7 +29,7 @@ export const projectStyles = {
     'size-[6.5px] rounded-full bg-accent shadow-[0_0_0_2px_var(--vela-accent-soft)]',
   menuWrap: 'relative flex-none',
   dropdownMenu:
-    'absolute right-0 top-[calc(100%+6px)] z-40 min-w-[224px] p-[5px] rounded-[12px] bg-popover backdrop-blur-[18px] shadow-popover flex flex-col gap-0.5',
+    'absolute right-0 top-[calc(100%+6px)] z-40 min-w-[224px] max-h-[min(320px,50vh)] overflow-y-auto p-[5px] rounded-[12px] bg-popover backdrop-blur-[18px] shadow-popover flex flex-col gap-0.5',
   dropdownItem:
     'w-full flex items-center justify-between gap-3 px-2.5 py-[7px] border-0 rounded-[7px] bg-transparent text-ink text-[12.5px] text-left cursor-default hover:bg-menu-hover focus-visible:bg-menu-hover focus-visible:outline-none disabled:opacity-45',
   dropdownHint: 'text-subtle text-[11px] font-mono tabular-nums flex-none',
@@ -120,7 +120,7 @@ export const projectStyles = {
   p2pRoute:
     'font-mono text-[11.5px] px-[7px] py-[2px] rounded-[6px] bg-fill-quiet text-muted',
   p2pPreview:
-    'px-3 py-2.5 rounded-[10px] bg-surface-subtle border border-hairline text-[13px] leading-[1.5] text-ink whitespace-pre-wrap selectable',
+    'max-h-[33vh] overflow-y-auto px-3 py-2.5 rounded-[10px] bg-surface-subtle border border-hairline text-[13px] leading-[1.5] text-ink whitespace-pre-wrap selectable',
   p2pActions: 'flex items-center gap-2 flex-wrap',
   p2pHint: 'ml-auto text-[11.5px] text-subtle',
 
@@ -170,7 +170,7 @@ export const projectStyles = {
   prPill:
     'h-[22px] px-[7px] border border-hairline rounded-full bg-paper text-ink font-mono text-[11px] tabular-nums inline-flex items-center gap-1',
   tasksPopover:
-    'absolute top-[calc(100%+2px)] right-2 left-6 z-40 px-3.5 py-3 rounded-[13px] bg-popover backdrop-blur-[18px] shadow-popover flex flex-col gap-1.5',
+    'absolute top-[calc(100%+2px)] right-2 left-6 z-40 max-h-[33vh] overflow-y-auto px-3.5 py-3 rounded-[13px] bg-popover backdrop-blur-[18px] shadow-popover flex flex-col gap-1.5',
   tasksPopHead:
     'text-[11.5px] font-semibold text-subtle flex items-center justify-between',
   taskItem: 'flex items-start gap-2 text-[12.5px] leading-[1.4] text-muted',
@@ -188,14 +188,14 @@ export const projectStyles = {
   forwardedBox:
     'mt-1.5 px-2.5 py-2 rounded-[9px] bg-surface-subtle text-[12.5px] text-muted border-l-2 border-l-border-strong whitespace-pre-wrap break-words overflow-x-auto max-w-full selectable',
   inlineTasksCard:
-    'px-3 py-2.5 rounded-[12px] bg-paper border border-hairline flex flex-col gap-1.5',
+    'max-h-[33vh] overflow-y-auto px-3 py-2.5 rounded-[12px] bg-paper border border-hairline flex flex-col gap-1.5',
   askCard:
     'px-3.5 py-3 rounded-[12px] bg-need-soft border border-need-ring flex flex-col gap-2',
   askHead:
     'flex items-center justify-between gap-2 text-[12px] font-semibold text-accent-ink',
   askLock: 'font-mono text-[10.5px] font-medium opacity-80',
   askCmd:
-    'm-0 px-2.5 py-2 rounded-[8px] bg-paper border border-hairline font-mono text-[11.5px] text-ink overflow-x-auto whitespace-pre-wrap selectable',
+    'm-0 max-h-[33vh] overflow-y-auto px-2.5 py-2 rounded-[8px] bg-paper border border-hairline font-mono text-[11.5px] text-ink overflow-x-auto whitespace-pre-wrap selectable',
   threadComposerWrap:
     'flex-none px-3 pt-2.5 pb-3 border-t border-t-hairline bg-paper flex flex-col gap-1.5',
   threadComposerBox:

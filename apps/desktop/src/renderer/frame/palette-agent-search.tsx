@@ -4,7 +4,10 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { HerdrTranscriptSearchHit } from '../../shared/herdr.ts'
+import type {
+  HerdrTranscriptSearchAnchor,
+  HerdrTranscriptSearchHit,
+} from '../../shared/herdr.ts'
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import { useI18n } from '../i18n.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
@@ -17,6 +20,7 @@ const CJK_CHAR_RE = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/
 type PaletteAgentChatTarget = {
   terminal: string
   query: string
+  anchor?: HerdrTranscriptSearchAnchor
 }
 
 export type PaletteAgentSearchProps = {
@@ -242,7 +246,12 @@ export function usePaletteAgentChats(
         snippet: hit.snippet,
         highlightQuery: term,
         tone: hit.live ? 'running' : 'idle',
-        onSelect: () => onAgentChatHit({ terminal: hit.terminal, query: term }),
+        onSelect: () =>
+          onAgentChatHit({
+            terminal: hit.terminal,
+            query: term,
+            ...(hit.anchor ? { anchor: hit.anchor } : {}),
+          }),
       }
     })
   }, [activeHits, onAgentChatHit, t, term])

@@ -48,6 +48,9 @@ import {
 export type RemoteHerdrProxyOptions = {
   registry: RemoteHostRegistry
   onError?: (context: string, error: Error) => void
+  reconnectRetryBaseMs?: number
+  reconnectRetryMaxMs?: number
+  reconnectRetryMaxAttempts?: number
 }
 
 export type RemoteHerdrProxy = Pick<
@@ -74,11 +77,25 @@ export type RemoteHerdrProxy = Pick<
   dispose(): void
 }
 
+type PendingHostReplay = {
+  watched: Set<string>
+  drafts: boolean
+  active: boolean
+  inFlight: boolean
+  attempts: number
+  timer: ReturnType<typeof setTimeout> | null
+}
+
 type BoundRemoteState = {
   wasConnected: boolean
   hadProjectTerminals: boolean
   unsubs: Array<() => void>
+  replay: PendingHostReplay
 }
+
+const DEFAULT_REPLAY_RETRY_BASE_MS = 500
+const DEFAULT_REPLAY_RETRY_MAX_MS = 8_000
+const DEFAULT_REPLAY_RETRY_MAX_ATTEMPTS = 5
 
 function hasProjectTerminals(snapshot: HerdrSnapshot | null): boolean {
   return Boolean(
@@ -93,8 +110,23 @@ export function createRemoteHerdrProxy(
   options: RemoteHerdrProxyOptions,
 ): RemoteHerdrProxy {
   const { registry } = options
+  const retryBaseMs = Math.max(
+    10,
+    options.reconnectRetryBaseMs ?? DEFAULT_REPLAY_RETRY_BASE_MS,
+  )
+  const retryMaxMs = Math.max(
+    retryBaseMs,
+    options.reconnectRetryMaxMs ?? DEFAULT_REPLAY_RETRY_MAX_MS,
+  )
+  const retryMaxAttempts = Math.max(
+    1,
+    Math.trunc(
+      options.reconnectRetryMaxAttempts ?? DEFAULT_REPLAY_RETRY_MAX_ATTEMPTS,
+    ),
+  )
   const attachRegistry = new RemoteAttachRegistry()
   const senderState = new RemoteHerdrSenderState()
+  const hostEntries = new Map<RemoteHostId, BoundRemoteState>()
 
   const listeners = {
     overlay: new Set<() => void>(),
@@ -176,30 +208,152 @@ export function createRemoteHerdrProxy(
     })
   }
 
+  const clearHostReplayTimer = (replay: PendingHostReplay): void => {
+    if (replay.timer !== null) {
+      clearTimeout(replay.timer)
+      replay.timer = null
+    }
+  }
+
+  const resetHostReplay = (replay: PendingHostReplay): void => {
+    clearHostReplayTimer(replay)
+    replay.watched.clear()
+    replay.drafts = false
+    replay.active = false
+    replay.attempts = 0
+  }
+
+  const hasPendingReplay = (replay: PendingHostReplay): boolean =>
+    replay.watched.size > 0 || replay.drafts || replay.active
+
+  const emitPrefixedTranscript = (
+    hostId: RemoteHostId,
+    state: HerdrTranscriptState<Message>,
+  ): void => {
+    bindPrefixed(hostId, 'transcript', listeners.transcript)(state)
+  }
+
+  const flushHostReplay = async (hostId: RemoteHostId): Promise<void> => {
+    const entry = hostEntries.get(hostId)
+    if (!entry || disposed) return
+    const { replay } = entry
+    if (replay.inFlight || !hasPendingReplay(replay)) return
+    const client = registry.getClient(hostId)
+    if (!client?.isConnected()) return
+
+    replay.inFlight = true
+    replay.attempts += 1
+    clearHostReplayTimer(replay)
+
+    try {
+      const currentWatched = new Set(senderState.getWatchedForHost(hostId))
+      for (const addr of [...replay.watched]) {
+        if (!currentWatched.has(addr)) replay.watched.delete(addr)
+      }
+
+      const tasks: Promise<void>[] = []
+
+      for (const remoteAddr of [...replay.watched]) {
+        tasks.push(
+          client
+            .request<HerdrTranscriptState<Message>>('herdr', {
+              method: 'getTranscript',
+              terminal: remoteAddr,
+              watch: true,
+            })
+            .then((state) => {
+              if (disposed || hostEntries.get(hostId) !== entry) return
+              if (state && typeof state === 'object' && !state.error) {
+                replay.watched.delete(remoteAddr)
+                emitPrefixedTranscript(hostId, state)
+              }
+            })
+            .catch((error) => {
+              emitError(`herdr-proxy:rewatch:${hostId}`, error)
+            }),
+        )
+      }
+
+      if (replay.drafts) {
+        const drafts = senderState.getDraftsForHost(hostId)
+        if (drafts.length === 0) {
+          replay.drafts = false
+        } else {
+          tasks.push(
+            client
+              .request('herdr', {
+                method: 'setDraftTerminals',
+                terminals: drafts,
+              })
+              .then(() => {
+                if (hostEntries.get(hostId) === entry) replay.drafts = false
+              })
+              .catch((error) => {
+                emitError(`herdr-proxy:redraft:${hostId}`, error)
+              }),
+          )
+        }
+      }
+
+      if (replay.active) {
+        const activeAddr = senderState.getLatestActiveForHost(hostId)
+        if (activeAddr === null) {
+          replay.active = false
+        } else {
+          tasks.push(
+            client
+              .request('herdr', {
+                method: 'setActiveTerminal',
+                terminal: activeAddr,
+              })
+              .then(() => {
+                if (hostEntries.get(hostId) === entry) replay.active = false
+              })
+              .catch((error) => {
+                emitError(`herdr-proxy:reactive:${hostId}`, error)
+              }),
+          )
+        }
+      }
+
+      await Promise.all(tasks)
+    } finally {
+      replay.inFlight = false
+    }
+
+    if (disposed || hostEntries.get(hostId) !== entry) return
+    if (!hasPendingReplay(replay)) {
+      replay.attempts = 0
+      return
+    }
+    const stillClient = registry.getClient(hostId)
+    if (!stillClient?.isConnected() || replay.attempts >= retryMaxAttempts) {
+      return
+    }
+    const delayMs = Math.min(
+      retryMaxMs,
+      retryBaseMs * 2 ** (replay.attempts - 1),
+    )
+    clearHostReplayTimer(replay)
+    replay.timer = setTimeout(() => {
+      replay.timer = null
+      void flushHostReplay(hostId)
+    }, delayMs)
+    replay.timer.unref?.()
+  }
+
   const replayHostState = (hostId: RemoteHostId): void => {
+    const entry = hostEntries.get(hostId)
+    if (!entry) return
+    const { replay } = entry
+    clearHostReplayTimer(replay)
+    replay.attempts = 0
     for (const remoteAddr of senderState.getWatchedForHost(hostId)) {
-      void sendBestEffort(
-        hostId,
-        { method: 'getTranscript', terminal: remoteAddr, watch: true },
-        `herdr-proxy:rewatch:${hostId}`,
-      )
+      replay.watched.add(remoteAddr)
     }
-    const drafts = senderState.getDraftsForHost(hostId)
-    if (drafts.length > 0) {
-      void sendBestEffort(
-        hostId,
-        { method: 'setDraftTerminals', terminals: drafts },
-        `herdr-proxy:redraft:${hostId}`,
-      )
-    }
-    const activeAddr = senderState.getLatestActiveForHost(hostId)
-    if (activeAddr !== null) {
-      void sendBestEffort(
-        hostId,
-        { method: 'setActiveTerminal', terminal: activeAddr },
-        `herdr-proxy:reactive:${hostId}`,
-      )
-    }
+    replay.drafts = senderState.getDraftsForHost(hostId).length > 0
+    replay.active = senderState.getLatestActiveForHost(hostId) !== null
+    void flushHostReplay(hostId)
   }
 
   const clientBinder = createRegistryClientBinder<BoundRemoteState>(registry, {
@@ -209,7 +363,16 @@ export function createRemoteHerdrProxy(
         hadProjectTerminals:
           client.isConnected() && hasProjectTerminals(client.getSnapshot()),
         unsubs: [],
+        replay: {
+          watched: new Set(),
+          drafts: false,
+          active: false,
+          inFlight: false,
+          attempts: 0,
+          timer: null,
+        },
       }
+      hostEntries.set(hostId, entry)
 
       entry.unsubs.push(
         client.on('snapshot', (snapshot) => {
@@ -225,6 +388,7 @@ export function createRemoteHerdrProxy(
           const nowConnected = status.state === 'connected'
           if (entry.wasConnected && !nowConnected) {
             entry.wasConnected = false
+            clearHostReplayTimer(entry.replay)
             attachRegistry.closeHost(
               hostId,
               status.error ?? 'Remote host disconnected',
@@ -268,6 +432,8 @@ export function createRemoteHerdrProxy(
       return entry
     },
     unbind: (hostId, entry, reason) => {
+      resetHostReplay(entry.replay)
+      hostEntries.delete(hostId)
       for (const unsub of entry.unsubs) unsub()
       attachRegistry.closeHost(hostId, reason)
       senderState.unbindHost(hostId)
@@ -408,6 +574,7 @@ export function createRemoteHerdrProxy(
       if (!target) return await local(req)
       const { hostId, remoteAddress } = target
       if (!senderState.untrackWatch(sender.id, hostId, remoteAddress)) {
+        hostEntries.get(hostId)?.replay.watched.delete(remoteAddress)
         await sendBestEffort(hostId, { ...req, terminal: remoteAddress })
       }
       return undefined
@@ -515,6 +682,8 @@ export function createRemoteHerdrProxy(
     dispose() {
       if (disposed) return
       disposed = true
+      for (const entry of hostEntries.values()) resetHostReplay(entry.replay)
+      hostEntries.clear()
       clientBinder.dispose()
       attachRegistry.dispose()
       senderState.clear()

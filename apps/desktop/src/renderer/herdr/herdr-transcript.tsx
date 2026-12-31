@@ -25,6 +25,10 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import {
+  isUnsavedSessionArgv,
+  unwrapHerdrShellArgv,
+} from '../../shared/herdr-helpers.ts'
+import {
   CHAT_MISS_GRACE_MS,
   evaluateChatMissGrace,
 } from '../../shared/herdr-ops.ts'
@@ -48,6 +52,7 @@ import {
   reconcileTranscriptState,
   writeCachedHerdrTranscript,
 } from './herdr-transcript-cache.ts'
+import { TranscriptRefetchGuard } from './transcript-refetch-guard.ts'
 import {
   herdrAssistantLabel,
   useHerdrConversationSource,
@@ -71,12 +76,27 @@ export function buildPendingTranscriptState(
   ) {
     return null
   }
+  const unwrappedFg = terminal.foreground?.argv.length
+    ? unwrapHerdrShellArgv(terminal.foreground.argv)
+    : []
+  const unwrappedTerm = unwrapHerdrShellArgv(terminal.argv)
   const engine =
     normalizeHerdrEngine(terminal.status?.app) ??
     normalizeHerdrEngine(terminal.engine) ??
+    normalizeHerdrEngine(unwrappedFg[0]) ??
     normalizeHerdrEngine(terminal.foreground?.name) ??
-    normalizeHerdrEngine(terminal.argv[0]) ??
+    normalizeHerdrEngine(unwrappedTerm[0]) ??
     'agent'
+  if (
+    (engine === 'pi' && terminal.labels['vela.session_saved'] === '0') ||
+    (terminal.foreground?.argv.length &&
+      (isUnsavedSessionArgv(engine, terminal.foreground.argv) ||
+        isUnsavedSessionArgv(null, terminal.foreground.argv))) ||
+    isUnsavedSessionArgv(engine, terminal.argv) ||
+    isUnsavedSessionArgv(null, terminal.argv)
+  ) {
+    return null
+  }
   return {
     terminal: terminal.address,
     binding: {
@@ -288,8 +308,6 @@ export function useHerdrTranscript(
       (activeTranscriptWatchCounts.get(watchAddress) ?? 0) + 1,
     )
     let cancelled = false
-    let wasHidden =
-      typeof document !== 'undefined' && document.visibilityState === 'hidden'
     const cached = readCachedHerdrTranscript(terminal.address, cacheIdentity)
     stateRef.current = cached
     lastSessionKeyRef.current =
@@ -299,10 +317,42 @@ export function useHerdrTranscript(
         : null
     setLoading(cached === null)
     setRevalidating(cached !== null)
+    const fetchWatched = (silent = false): Promise<boolean> =>
+      vela.herdr
+        .getTranscript(terminal.address, true)
+        .then((next) => {
+          if (!cancelled) {
+            if (silent) setSilentSyncSeq((n) => n + 1)
+            commitTranscript(terminal.address, next)
+          }
+          return !next.error
+        })
+        .catch(() => {
+          if (!cancelled && cached === null) {
+            stateRef.current = null
+            setState(null)
+          }
+          return false
+        })
+
+    const refetchGuard = new TranscriptRefetchGuard({
+      runFetch: () => fetchWatched(true),
+      onStateChange: (active) => {
+        if (!cancelled) setRevalidating(active)
+      },
+    })
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      refetchGuard.markHidden()
+    }
+
     const unsubscribe = vela.herdr.onTranscriptUpdate((next) => {
       if (!cancelled && next.terminal === terminal.address) {
         updateSeqRef.current += 1
         if (next.backgroundRefresh) setSilentSyncSeq((n) => n + 1)
+        if (!next.error) refetchGuard.markFresh()
         commitTranscript(terminal.address, next)
       }
     })
@@ -311,21 +361,6 @@ export function useHerdrTranscript(
         setLivePreview(next.text || next.thinking ? next : null)
       }
     })
-    const fetchWatched = (silent = false) =>
-      vela.herdr
-        .getTranscript(terminal.address, true)
-        .then((next) => {
-          if (!cancelled) {
-            if (silent) setSilentSyncSeq((n) => n + 1)
-            commitTranscript(terminal.address, next)
-          }
-        })
-        .catch(() => {
-          if (!cancelled && cached === null) {
-            stateRef.current = null
-            setState(null)
-          }
-        })
 
     void fetchWatched(true).finally(() => {
       if (!cancelled) {
@@ -337,13 +372,9 @@ export function useHerdrTranscript(
     const onVisibilityChange = () => {
       if (typeof document === 'undefined') return
       if (document.visibilityState === 'hidden') {
-        wasHidden = true
-      } else if (document.visibilityState === 'visible' && wasHidden) {
-        wasHidden = false
-        setRevalidating(true)
-        void fetchWatched(true).finally(() => {
-          if (!cancelled) setRevalidating(false)
-        })
+        refetchGuard.markHidden()
+      } else if (document.visibilityState === 'visible') {
+        refetchGuard.markVisible()
       }
     }
     if (typeof document !== 'undefined') {
@@ -352,6 +383,7 @@ export function useHerdrTranscript(
 
     return () => {
       cancelled = true
+      refetchGuard.dispose()
       clearMissGrace()
       unsubscribe()
       unsubscribePreview()

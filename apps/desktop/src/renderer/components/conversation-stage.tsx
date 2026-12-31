@@ -13,6 +13,7 @@ import type { DisplayMessage } from '../../shared/bridge.ts'
 import type {
   HerdrLivePreviewPhase,
   HerdrLivePreviewSource,
+  HerdrTranscriptSearchAnchor,
 } from '../../shared/herdr.ts'
 import type {
   CanonicalLiveTurn,
@@ -116,22 +117,31 @@ export function useConversationFind(
   containerRef: RefObject<HTMLElement | null>,
   resetKey: string,
   enabled = true,
-  externalFind?: { query?: string | null; seq?: number },
+  externalFind?: {
+    query?: string | null
+    seq?: number
+    anchor?: HerdrTranscriptSearchAnchor | null
+  },
 ): {
   findOpen: boolean
   findFocusSeq: number
   initialQuery: string | undefined
+  initialAnchor: HerdrTranscriptSearchAnchor | undefined
   initialQuerySeq: number
   preferLatest: boolean
   closeFind: () => void
 } {
   const extQuery = externalFind?.query?.trim() || undefined
+  const extAnchor = externalFind?.anchor ?? undefined
   const extSeq = externalFind?.seq ?? 0
   const [findOpen, setFindOpen] = useState(Boolean(extQuery && extSeq > 0))
   const [findFocusSeq, setFindFocusSeq] = useState(extSeq > 0 ? 1 : 0)
   const [initialQuery, setInitialQuery] = useState<string | undefined>(
     extQuery && extSeq > 0 ? extQuery : undefined,
   )
+  const [initialAnchor, setInitialAnchor] = useState<
+    HerdrTranscriptSearchAnchor | undefined
+  >(extQuery && extSeq > 0 ? extAnchor : undefined)
   const [initialQuerySeq, setInitialQuerySeq] = useState(extSeq > 0 ? 1 : 0)
   const [preferLatest, setPreferLatest] = useState(
     Boolean(extQuery && extSeq > 0),
@@ -146,11 +156,13 @@ export function useConversationFind(
       setFindOpen(true)
       setFindFocusSeq((value) => value + 1)
       setInitialQuery(extQuery)
+      setInitialAnchor(extAnchor)
       setInitialQuerySeq((value) => value + 1)
       setPreferLatest(true)
     } else if (!extQuery || extSeq <= 0) {
       setFindOpen(false)
       setInitialQuery(undefined)
+      setInitialAnchor(undefined)
       setPreferLatest(false)
     }
   } else if (extSeq > 0 && extSeq !== trackedExtSeq) {
@@ -159,6 +171,7 @@ export function useConversationFind(
       setFindOpen(true)
       setFindFocusSeq((value) => value + 1)
       setInitialQuery(extQuery)
+      setInitialAnchor(extAnchor)
       setInitialQuerySeq((value) => value + 1)
       setPreferLatest(true)
     }
@@ -169,6 +182,7 @@ export function useConversationFind(
     if (!node || !enabled) return
     const openFind = () => {
       setPreferLatest(false)
+      setInitialAnchor(undefined)
       setFindOpen(true)
       setFindFocusSeq((value) => value + 1)
     }
@@ -180,10 +194,12 @@ export function useConversationFind(
     findOpen,
     findFocusSeq,
     initialQuery,
+    initialAnchor,
     initialQuerySeq,
     preferLatest,
     closeFind: () => {
       setFindOpen(false)
+      setInitialAnchor(undefined)
       setPreferLatest(false)
     },
   }

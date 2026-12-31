@@ -17,6 +17,7 @@ import type {
 import {
   assertUnderAllowedRoot,
   readLocalFileNoFollow,
+  resolvePiSessionDir,
   toHomeRelative,
 } from '../parsers/normalize.ts'
 import type {
@@ -68,11 +69,21 @@ export function createClientIO(
   homeDir: string,
   agyDataDir?: string,
   codexHome?: string,
+  extra?: { piSessionDir?: string; claudeConfigDir?: string },
 ): TranscriptIO {
+  const resolvedCodexHome = codexHome ?? process.env.CODEX_HOME?.trim()
+  const resolvedClaudeConfigDir =
+    extra?.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR?.trim()
+  const resolvedPiSessionDir =
+    extra?.piSessionDir ?? resolvePiSessionDir({ homeDir, env: process.env })
   return {
     homeDir,
     ...(agyDataDir ? { agyDataDir } : {}),
-    ...(codexHome ? { codexHome } : {}),
+    ...(resolvedCodexHome ? { codexHome: resolvedCodexHome } : {}),
+    ...(resolvedPiSessionDir ? { piSessionDir: resolvedPiSessionDir } : {}),
+    ...(resolvedClaudeConfigDir
+      ? { claudeConfigDir: resolvedClaudeConfigDir }
+      : {}),
     remoteLookKey: client,
     isLocal: (on) => on === null,
     ...(client.getSnapshot
@@ -132,6 +143,30 @@ export function createClientIO(
 }
 
 /**
+ * Enriches `io` with a terminal-scoped `piSessionDir` when a local `pi` terminal
+ * passes `--session-dir`, `--agent-dir`, or inline `PI_CODING_AGENT_*` env vars.
+ */
+export function withTerminalTranscriptIO(
+  terminal: Pick<BindingTerminal, 'machine' | 'cwd' | 'argv' | 'foreground'>,
+  io: TranscriptIO,
+): TranscriptIO {
+  if (!io.isLocal(terminal.machine)) return io
+  const rawArgv = terminal.foreground?.argv.length
+    ? terminal.foreground.argv
+    : terminal.argv
+  const cwd = terminal.foreground?.cwd || terminal.cwd
+  const piSessionDir = resolvePiSessionDir({
+    rawArgv,
+    cwd,
+    homeDir: io.homeDir,
+    piSessionDir: io.piSessionDir,
+    readLocalSettings: true,
+  })
+  if (!piSessionDir || piSessionDir === io.piSessionDir) return io
+  return { ...io, piSessionDir }
+}
+
+/**
  * Resolves a local transcript path under the engine's allowed root, optionally
  * falling back to `<path>.zst` when `supportsZstdFallback` is enabled and the
  * uncompressed `.jsonl` file is absent.
@@ -143,11 +178,17 @@ export function resolveLocalTranscriptWithZstdFallback(input: {
   supportsZstdFallback: boolean
   agyDataDir?: string
   codexHome?: string
+  piSessionDir?: string
+  claudeConfigDir?: string
 }): string | undefined {
   const rootOpts = {
     verifyLocal: true,
     ...(input.agyDataDir ? { agyDataDir: input.agyDataDir } : {}),
     ...(input.codexHome ? { codexHome: input.codexHome } : {}),
+    ...(input.piSessionDir ? { piSessionDir: input.piSessionDir } : {}),
+    ...(input.claudeConfigDir
+      ? { claudeConfigDir: input.claudeConfigDir }
+      : {}),
   }
   try {
     const safe = assertUnderAllowedRoot(
@@ -243,6 +284,8 @@ export async function readTranscriptHeadAndTail(input: {
     safePath = assertUnderAllowedRoot(engine, filePath, io.homeDir, {
       agyDataDir: isLocal ? io.agyDataDir : undefined,
       codexHome: isLocal ? io.codexHome : undefined,
+      piSessionDir: isLocal ? io.piSessionDir : undefined,
+      claudeConfigDir: isLocal ? io.claudeConfigDir : undefined,
       verifyLocal: isLocal,
     })
   } catch {
@@ -334,6 +377,8 @@ export async function readTranscriptTailLines(input: {
     const safePath = assertUnderAllowedRoot(engine, filePath, io.homeDir, {
       agyDataDir: isLocal ? io.agyDataDir : undefined,
       codexHome: isLocal ? io.codexHome : undefined,
+      piSessionDir: isLocal ? io.piSessionDir : undefined,
+      claudeConfigDir: isLocal ? io.claudeConfigDir : undefined,
       verifyLocal: isLocal,
     })
     const allLines = isLocal
@@ -359,6 +404,8 @@ export async function readTranscriptTailLines(input: {
     const safePath = assertUnderAllowedRoot(engine, filePath, io.homeDir, {
       agyDataDir: io.agyDataDir,
       codexHome: io.codexHome,
+      piSessionDir: io.piSessionDir,
+      claudeConfigDir: io.claudeConfigDir,
       verifyLocal: true,
     })
     const raw = readLocalBoundedNoFollow(safePath, maxLocalBytes, {

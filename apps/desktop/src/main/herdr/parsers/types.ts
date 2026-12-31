@@ -63,6 +63,10 @@ export interface TranscriptIO {
   readonly agyDataDir?: string
   /** Optional local override mirroring CODEX_HOME. */
   readonly codexHome?: string
+  /** Optional local override for `pi` session directory (`--session-dir` / `PI_CODING_AGENT_SESSION_DIR` / `--agent-dir` / `PI_CODING_AGENT_DIR`). */
+  readonly piSessionDir?: string
+  /** Optional local override mirroring `CLAUDE_CONFIG_DIR`. */
+  readonly claudeConfigDir?: string
 }
 
 export type BindingTerminal = {

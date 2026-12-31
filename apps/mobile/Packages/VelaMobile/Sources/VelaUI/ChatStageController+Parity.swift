@@ -333,6 +333,7 @@ extension ChatStageController {
     public func interruptAgent(terminal: HerdrTerminal, session: BridgeSessionModel) async {
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
+        await session.cancelPendingSendWaits()
         do {
             _ = try await session.interruptTerminal(address)
         } catch is CancellationError {

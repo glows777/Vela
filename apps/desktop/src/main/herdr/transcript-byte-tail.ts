@@ -76,12 +76,16 @@ export function createByteWindowTailController(input: {
   let fingerprint = ''
   let identity: ByteWindowIdentity | null = null
 
-  const assertPath = (): string =>
-    assertUnderAllowedRoot(binding.engine, binding.path, io.homeDir, {
-      agyDataDir: io.isLocal(on) ? io.agyDataDir : undefined,
-      codexHome: io.isLocal(on) ? io.codexHome : undefined,
-      verifyLocal: io.isLocal(on),
+  const assertPath = (): string => {
+    const isLocal = io.isLocal(on)
+    return assertUnderAllowedRoot(binding.engine, binding.path, io.homeDir, {
+      agyDataDir: isLocal ? io.agyDataDir : undefined,
+      codexHome: isLocal ? io.codexHome : undefined,
+      piSessionDir: isLocal ? io.piSessionDir : undefined,
+      claudeConfigDir: isLocal ? io.claudeConfigDir : undefined,
+      verifyLocal: isLocal,
     })
+  }
 
   const getBounds = (): ByteWindowBounds => ({
     firstLine: windowStartByte + 1,

@@ -21,6 +21,7 @@ import type {
   HerdrSnoozeState,
   HerdrTerminal,
   HerdrTerminalQueueState,
+  HerdrTranscriptSearchAnchor,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
@@ -103,7 +104,11 @@ export type HerdrChatViewProps = {
   initialDrawer?: HerdrDrawerTab | null
   initialNotice?: string | null
   initialPendingMessage?: string | null
-  initialFind?: { query: string; seq: number } | null
+  initialFind?: {
+    query: string
+    seq: number
+    anchor?: HerdrTranscriptSearchAnchor
+  } | null
   autoFocusComposer?: boolean
   startupLaunch?: ActiveHerdrStartup | null
   onStartupComplete?: () => void

@@ -43,21 +43,21 @@ export type SimpleMessageKey =
   | "herdr.fastLauncher.worktreeHint" | "herdr.fileCards.kind.archive"
   | "herdr.fileCards.kind.document" | "herdr.fileCards.kind.media" | "herdr.fileCards.kind.pdf"
   | "herdr.fileCards.kind.presentation" | "herdr.fileCards.kind.report"
-  | "herdr.fileCards.kind.spreadsheet" | "herdr.fileCards.revealInFinder"
-  | "herdr.fileCards.sectionAria" | "herdr.finished.exitZero" | "herdr.finished.loadingScreen"
-  | "herdr.finished.newAgentHere" | "herdr.finished.noOutput" | "herdr.finished.resumeFailed"
-  | "herdr.finished.resumeSession" | "herdr.launch.bridgeUnavailable"
-  | "herdr.launch.firstMessageUndelivered" | "herdr.launch.missingPayload"
-  | "herdr.message.cancelEditingAria" | "herdr.message.editHint" | "herdr.message.editingBanner"
-  | "herdr.message.editLabel" | "herdr.message.retryHint" | "herdr.message.rewindLabel"
-  | "herdr.message.rewindUnsupported" | "herdr.message.you" | "herdr.model.choicesAria"
-  | "herdr.model.clearFilter" | "herdr.model.continuing" | "herdr.model.dismissErrorAria"
-  | "herdr.model.effort.high" | "herdr.model.effort.low" | "herdr.model.effort.max"
-  | "herdr.model.effort.medium" | "herdr.model.effort.minimal" | "herdr.model.effort.off"
-  | "herdr.model.effort.xhigh" | "herdr.model.effortButton" | "herdr.model.effortDefaultTitle"
-  | "herdr.model.error.applyFailed" | "herdr.model.error.timeout" | "herdr.model.error.unavailable"
-  | "herdr.model.filterAria" | "herdr.model.filterPlaceholder" | "herdr.model.heading"
-  | "herdr.model.loading" | "herdr.model.mode" | "herdr.model.noneAvailable"
+  | "herdr.fileCards.kind.spreadsheet" | "herdr.fileCards.revealFailed"
+  | "herdr.fileCards.revealInFinder" | "herdr.fileCards.sectionAria" | "herdr.finished.exitZero"
+  | "herdr.finished.loadingScreen" | "herdr.finished.newAgentHere" | "herdr.finished.noOutput"
+  | "herdr.finished.resumeFailed" | "herdr.finished.resumeSession"
+  | "herdr.launch.bridgeUnavailable" | "herdr.launch.firstMessageUndelivered"
+  | "herdr.launch.missingPayload" | "herdr.message.cancelEditingAria" | "herdr.message.editHint"
+  | "herdr.message.editingBanner" | "herdr.message.editLabel" | "herdr.message.retryHint"
+  | "herdr.message.rewindLabel" | "herdr.message.rewindUnsupported" | "herdr.message.you"
+  | "herdr.model.choicesAria" | "herdr.model.clearFilter" | "herdr.model.continuing"
+  | "herdr.model.dismissErrorAria" | "herdr.model.effort.high" | "herdr.model.effort.low"
+  | "herdr.model.effort.max" | "herdr.model.effort.medium" | "herdr.model.effort.minimal"
+  | "herdr.model.effort.off" | "herdr.model.effort.xhigh" | "herdr.model.effortButton"
+  | "herdr.model.effortDefaultTitle" | "herdr.model.error.applyFailed" | "herdr.model.error.timeout"
+  | "herdr.model.error.unavailable" | "herdr.model.filterAria" | "herdr.model.filterPlaceholder"
+  | "herdr.model.heading" | "herdr.model.loading" | "herdr.model.mode" | "herdr.model.noneAvailable"
   | "herdr.model.persistsDefault" | "herdr.model.reasoningEffort" | "herdr.model.switchAndContinue"
   | "herdr.model.switchAndContinueArmHint" | "herdr.model.switchInTerminal"
   | "herdr.newAgent.agentTemplateLabel" | "herdr.newAgent.badgeEmpty" | "herdr.newAgent.badgeFolder"
@@ -224,6 +224,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.attachment.copyPathAria": { readonly name: string | number }
   readonly "herdr.bind.bannerMessage": { readonly engine: string | number }
   readonly "herdr.bind.noSessions": { readonly engine: string | number }
+  readonly "herdr.bind.sessionNotSaved": { readonly engine: string | number }
   readonly "herdr.bind.time.daysAgo": { readonly count: string | number }
   readonly "herdr.bind.time.hoursAgo": { readonly count: string | number }
   readonly "herdr.bind.time.minutesAgo": { readonly count: string | number }

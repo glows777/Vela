@@ -13,6 +13,13 @@ import { PanZoomCanvas, useNaturalImageSize } from './pan-zoom-canvas.tsx'
 
 export type ViewerImage = { name: string; load: LoadImage }
 
+function isSvgViewerImage(name: string, src?: string | null): boolean {
+  return (
+    /\.svg(?:$|[?#])/i.test(name.trim()) ||
+    Boolean(src && /^data:image\/svg\+xml\b/i.test(src.trim()))
+  )
+}
+
 function FullImage({
   name,
   load,
@@ -70,7 +77,11 @@ function FullImage({
         allowCheckerboard
         onCopyImage={handleCopyImage}
         onSaveAs={handleSaveAs}
-        onAnnotate={onAnnotate ? () => onAnnotate(src) : undefined}
+        onAnnotate={
+          onAnnotate && !isSvgViewerImage(name, src)
+            ? () => onAnnotate(src)
+            : undefined
+        }
         annotateLabel={t('chat.image.annotate')}
         ariaLabel={name}
         className="flex-1 min-h-0 rounded-inner border border-hairline"

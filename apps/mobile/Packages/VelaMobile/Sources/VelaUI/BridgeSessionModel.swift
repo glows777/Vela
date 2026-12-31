@@ -443,6 +443,10 @@ public final class BridgeSessionModel {
 
     // MARK: - Structured Chat, Approvals, Model Control, Slash & Side Chat RPCs (Slice 5)
 
+    public func cancelPendingSendWaits() async {
+        await client.cancelPendingSendWaits()
+    }
+
     public func sendMessage(
         terminal: String,
         text: String,
@@ -451,7 +455,8 @@ public final class BridgeSessionModel {
         try await client.sendRequest(
             scope: .herdr,
             payload: HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts),
-            as: HerdrSendResult.self
+            as: HerdrSendResult.self,
+            waitForReconnect: true
         )
     }
 
@@ -474,7 +479,8 @@ public final class BridgeSessionModel {
                 name: name,
                 dataBase64: data.base64EncodedString()
             ),
-            as: HerdrPutResult.self
+            as: HerdrPutResult.self,
+            waitForReconnect: true
         )
     }
 

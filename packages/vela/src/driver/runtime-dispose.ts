@@ -274,3 +274,27 @@ export async function disposeDriverSharedState(
   await state.options.mcp?.dispose?.()
   await state.extHost.shutdown().catch(() => {})
 }
+
+export async function clearActiveSessionTurnState(
+  state: DriverSharedState,
+  sessionId: string,
+  prepared?: {
+    mcpLease?: RuntimeMcpLease
+    registry?: ToolRegistry
+    releaseSession: () => Promise<void>
+  },
+): Promise<void> {
+  state.thresholdCompactions.delete(sessionId)
+  state.activeAbort.delete(sessionId)
+  state.activeSteering.delete(sessionId)
+  state.activeSteeringRun.delete(sessionId)
+  state.activeRunMeta.delete(sessionId)
+  if (prepared?.mcpLease) {
+    state.activeMcpLeases.delete(prepared.mcpLease)
+    await prepared.mcpLease.release().catch(() => {})
+  }
+  if (prepared?.registry) {
+    await prepared.registry.waitForIdle().catch(() => {})
+  }
+  await prepared?.releaseSession().catch(() => {})
+}

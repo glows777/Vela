@@ -66,6 +66,7 @@ export function sendJsonResponse(
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
     'Content-Length': Buffer.byteLength(body, 'utf8'),
   })
   res.end(body)
@@ -84,6 +85,7 @@ export function rejectUpgradeResponse(
       `HTTP/1.1 ${status} ${reason}\r\n` +
         'Content-Type: application/json; charset=utf-8\r\n' +
         'Cache-Control: no-store\r\n' +
+        'X-Content-Type-Options: nosniff\r\n' +
         'Connection: close\r\n' +
         `Content-Length: ${bytes}\r\n\r\n` +
         body,

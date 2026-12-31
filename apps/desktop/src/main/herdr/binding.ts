@@ -2,6 +2,7 @@ import {
   HERDR_GUI_LAUNCH_LABEL,
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
+import { isUnsavedSessionArgv } from '../../shared/herdr-helpers.ts'
 import { parseHerdrSessionLabel } from '../../shared/herdr-resume.ts'
 import { buildAgyFileBinding } from './adapters/agy/index.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
@@ -39,6 +40,7 @@ import {
   type ResolvedSessionIdentity,
   resolveSessionIdentity,
 } from './session-identity.ts'
+import { withTerminalTranscriptIO } from './transcript-store/io.ts'
 
 export type { LocalVelaCandidatesLister }
 
@@ -130,7 +132,8 @@ export async function resolveSessionIdentityWithBinding(input: {
   identity: ResolvedSessionIdentity | null
   binding: SessionBinding
 }> {
-  const { terminal, io, manual } = input
+  const { terminal, manual } = input
+  const io = withTerminalTranscriptIO(terminal, input.io)
   const on = terminal.machine
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const detectedEngine = detectTerminalEngine(terminal)
@@ -219,9 +222,24 @@ export async function resolveSessionIdentityWithBinding(input: {
   }
 
   const adapter = getHerdrEngineAdapter(engine)
-  const argv = unwrapHerdrShellArgv(
-    terminal.foreground?.argv.length ? terminal.foreground.argv : terminal.argv,
-  )
+  const rawArgv = terminal.foreground?.argv.length
+    ? terminal.foreground.argv
+    : terminal.argv
+  const argv = unwrapHerdrShellArgv(rawArgv)
+  if (
+    (engine === 'pi' && terminal.labels['vela.session_saved'] === '0') ||
+    isUnsavedSessionArgv(engine, rawArgv) ||
+    isUnsavedSessionArgv(engine, terminal.argv)
+  ) {
+    return {
+      identity: null,
+      binding: {
+        kind: 'unbound',
+        engine,
+        reason: 'session_not_saved',
+      },
+    }
+  }
   const probePid =
     terminal.foreground?.pid ?? (isLive ? terminal.pid : null) ?? null
 
@@ -478,7 +496,7 @@ export async function listCandidates(
   return adapter.listCandidates({
     terminal,
     on: terminal.machine,
-    io,
+    io: withTerminalTranscriptIO(terminal, io),
     limit,
     listLocalVelaCandidates: options?.listLocalVelaCandidates,
   })

@@ -13,7 +13,9 @@ import {
   unwrapHerdrShellArgv,
 } from '../../../shared/herdr.ts'
 import { stripHerdrAttachmentsForTitle } from '../../../shared/herdr-attachments.ts'
+import { extractInlineShellEnv } from '../../../shared/herdr-helpers.ts'
 import { stripPlainMark } from '../../../shared/herdr-plain-prompt.ts'
+import { extractArgvFlagValue } from '../../../shared/herdr-resume.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../safe-fs.ts'
 import type {
   BindingTerminal,
@@ -200,17 +202,115 @@ export function allowedRootRelative(engine: TranscriptEngine): string {
   }
 }
 
+export type AllowedRootExtras = {
+  piSessionDir?: string
+  claudeConfigDir?: string
+}
+
+function expandDirPath(raw: string, homeDir: string, cwd?: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '~') return resolve(homeDir)
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return resolve(homeDir, trimmed.slice(2))
+  }
+  if (isAbsolute(trimmed)) return resolve(trimmed)
+  return resolve(cwd || homeDir, trimmed)
+}
+
+/**
+ * Resolves `pi`'s session storage root following `pi`'s own precedence:
+ * `--session-dir` > `PI_CODING_AGENT_SESSION_DIR` > `<agentDir>/settings.json#sessionDir`
+ * > `<agentDir>/sessions` (where `<agentDir>` is `--agent-dir` > `PI_CODING_AGENT_DIR` > `~/.pi/agent`).
+ * Returns `undefined` when the default `~/.pi/agent/sessions` root applies.
+ */
+export function resolvePiSessionDir(input: {
+  argv?: readonly string[]
+  rawArgv?: readonly string[]
+  cwd?: string
+  homeDir: string
+  env?: Record<string, string | undefined>
+  piSessionDir?: string
+  readLocalSettings?: boolean
+}): string | undefined {
+  const { homeDir, cwd, env } = input
+  if (!homeDir || homeDir.includes('\0')) return undefined
+  const inlineEnv = input.rawArgv ? extractInlineShellEnv(input.rawArgv) : {}
+  const effectiveArgv = input.argv
+    ? unwrapHerdrShellArgv(input.argv)
+    : input.rawArgv
+      ? unwrapHerdrShellArgv(input.rawArgv)
+      : []
+
+  const flagSessionDir = extractArgvFlagValue(effectiveArgv, ['--session-dir'])
+  if (flagSessionDir && !flagSessionDir.includes('\0')) {
+    return expandDirPath(flagSessionDir, homeDir, cwd)
+  }
+
+  const envSessionDir =
+    inlineEnv.PI_CODING_AGENT_SESSION_DIR?.trim() ||
+    env?.PI_CODING_AGENT_SESSION_DIR?.trim()
+  if (envSessionDir && !envSessionDir.includes('\0')) {
+    return expandDirPath(envSessionDir, homeDir, cwd)
+  }
+
+  const flagAgentDir = extractArgvFlagValue(effectiveArgv, ['--agent-dir'])
+  const envAgentDir =
+    inlineEnv.PI_CODING_AGENT_DIR?.trim() || env?.PI_CODING_AGENT_DIR?.trim()
+  const customAgentDir =
+    flagAgentDir && !flagAgentDir.includes('\0')
+      ? expandDirPath(flagAgentDir, homeDir, cwd)
+      : envAgentDir && !envAgentDir.includes('\0')
+        ? expandDirPath(envAgentDir, homeDir, cwd)
+        : undefined
+  const agentDir = customAgentDir ?? resolve(homeDir, '.pi', 'agent')
+
+  if (input.readLocalSettings !== false) {
+    try {
+      const settingsText = readLocalBoundedNoFollow(
+        join(agentDir, 'settings.json'),
+        64 * 1024,
+        { rejectOversize: true },
+      )
+      if (settingsText) {
+        const parsed = asRecord(JSON.parse(settingsText))
+        const rawSetting =
+          typeof parsed?.sessionDir === 'string' ? parsed.sessionDir.trim() : ''
+        if (rawSetting && !rawSetting.includes('\0')) {
+          return expandDirPath(rawSetting, homeDir, cwd)
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable settings.json and fall back to <agentDir>/sessions.
+    }
+  }
+
+  if (customAgentDir) {
+    return resolve(customAgentDir, 'sessions')
+  }
+  if (input.piSessionDir?.trim() && !input.piSessionDir.includes('\0')) {
+    return expandDirPath(input.piSessionDir, homeDir, cwd)
+  }
+  return undefined
+}
+
 export function allowedRootPath(
   engine: TranscriptEngine,
   homeDir: string,
   agyDataDir?: string,
   codexHome?: string,
+  extra?: AllowedRootExtras,
 ): string {
   if (engine === 'agy' && agyDataDir) {
     return resolve(agyDataDir, 'brain')
   }
   if (engine === 'codex' && codexHome) {
     return resolve(codexHome, 'sessions')
+  }
+  if (engine === 'pi' && extra?.piSessionDir) {
+    return resolve(extra.piSessionDir)
+  }
+  if (engine === 'claude' && extra?.claudeConfigDir) {
+    return resolve(extra.claudeConfigDir, 'projects')
   }
   return resolve(homeDir, allowedRootRelative(engine))
 }
@@ -262,7 +362,13 @@ export function assertUnderAllowedRoot(
   engine: TranscriptEngine,
   relOrAbsPath: string,
   homeDir: string,
-  options?: { agyDataDir?: string; codexHome?: string; verifyLocal?: boolean },
+  options?: {
+    agyDataDir?: string
+    codexHome?: string
+    piSessionDir?: string
+    claudeConfigDir?: string
+    verifyLocal?: boolean
+  },
 ): string {
   if (
     !relOrAbsPath ||
@@ -282,6 +388,10 @@ export function assertUnderAllowedRoot(
     homeDir,
     options?.agyDataDir,
     options?.codexHome,
+    {
+      piSessionDir: options?.piSessionDir,
+      claudeConfigDir: options?.claudeConfigDir,
+    },
   )
   const candidate = isAbsolute(relOrAbsPath)
     ? resolve(relOrAbsPath)

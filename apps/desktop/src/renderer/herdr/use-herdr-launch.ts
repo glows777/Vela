@@ -6,7 +6,11 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrRunInput,
+  HerdrTerminal,
+  HerdrTranscriptSearchAnchor,
+} from '../../shared/herdr.ts'
 import type { HerdrLaunchAgentIntent } from '../../shared/herdr-canonical.ts'
 import { errorMessage } from '../errors.ts'
 import { sameView, type View } from '../frame/view-history.ts'
@@ -54,6 +58,7 @@ export type AgentLaunchHint = {
   initialNotice?: string | null
   initialPendingMessage?: string | null
   initialFindQuery?: string | null
+  initialFindAnchor?: HerdrTranscriptSearchAnchor | null
   initialFindSeq?: number
   autoFocusComposer?: boolean
 }
@@ -315,19 +320,23 @@ export function useHerdrLaunch({
     setLaunchHint({ address, initialNotice: notice })
   }, [])
 
-  const setLaunchFindQuery = useCallback((address: string, query: string) => {
-    const trimmed = query.trim()
-    if (!trimmed) {
-      setLaunchHint((prev) => (prev?.address === address ? prev : undefined))
-      return
-    }
-    setLaunchHint({
-      address,
-      initialViewMode: 'chat',
-      initialFindQuery: trimmed,
-      initialFindSeq: ++findSeqRef.current,
-    })
-  }, [])
+  const setLaunchFindQuery = useCallback(
+    (address: string, query: string, anchor?: HerdrTranscriptSearchAnchor) => {
+      const trimmed = query.trim()
+      if (!trimmed) {
+        setLaunchHint((prev) => (prev?.address === address ? prev : undefined))
+        return
+      }
+      setLaunchHint({
+        address,
+        initialViewMode: 'chat',
+        initialFindQuery: trimmed,
+        initialFindAnchor: anchor ?? null,
+        initialFindSeq: ++findSeqRef.current,
+      })
+    },
+    [],
+  )
 
   const openResumedAgent = useCallback(
     (

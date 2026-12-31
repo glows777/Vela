@@ -124,26 +124,58 @@ function isAgyRule(line: string): boolean {
   return t.startsWith('──────') && /^─+$/u.test(t)
 }
 
+const AGY_MAX_INPUT_BOX_SPAN = 16
+const AGY_MAX_FOOTER_PANELS = 6
+
 function isAgyPanelRow(line: string): boolean {
   return AGY_WORK_ROW_RE.test(trimAgyFrame(line))
 }
 
+function isAgyPromptRow(line: string): boolean {
+  const t = trimAgyFrame(line)
+  return (
+    t === '>' ||
+    /^>\s/u.test(t) ||
+    (t.startsWith('>') && !/^>\s*\d+[.)]/.test(t))
+  )
+}
+
+function hasAgyPromptFirstRow(
+  lines: readonly string[],
+  top: number,
+  bottom: number,
+): boolean {
+  if (top < 0 || bottom - top > AGY_MAX_INPUT_BOX_SPAN) return false
+  for (let j = top + 1; j < bottom; j++) {
+    const t = trimAgyFrame(lines[j]!)
+    if (!t) continue
+    return isAgyPromptRow(lines[j]!)
+  }
+  return false
+}
+
 /**
  * Locates the top and bottom `──────` border rows of `agy`'s live input box,
- * stepping above any bottom background-task / subagent / swarm panel.
+ * stepping above any bottom background-task / subagent / swarm / status panels
+ * whose first non-empty inner line is not `agy`'s `>` prompt row.
  */
 function findAgyBoxEdges(
   lines: readonly string[],
 ): [top: number, bottom: number] {
   let bottom = lines.length - 1
   while (bottom >= 0 && !isAgyRule(lines[bottom]!)) bottom--
+  let skippedPanels = 0
   for (let top = bottom - 1; top >= 0; top--) {
     if (!isAgyRule(lines[top]!)) continue
     const inner = lines.slice(top + 1, bottom)
-    const firstTrimmed = lines[top + 1]?.trim() ?? ''
-    if (!inner.some(isAgyPanelRow) || firstTrimmed.startsWith('>')) {
+    if (
+      hasAgyPromptFirstRow(lines, top, bottom) &&
+      (!inner.some(isAgyPanelRow) || isAgyPromptRow(lines[top + 1] ?? ''))
+    ) {
       return [top, bottom]
     }
+    skippedPanels += 1
+    if (skippedPanels > AGY_MAX_FOOTER_PANELS) break
     bottom = top
   }
   return [-1, bottom]
@@ -174,17 +206,7 @@ function agyInputBoxShows(lines: readonly string[], end: number): boolean {
   }
   if (ruleBottom < 0 || !isAgyRule(lines[ruleBottom]!)) return false
   const [top, bottom] = findAgyBoxEdges(lines.slice(0, ruleBottom + 1))
-  if (top < 0 || bottom - top > 16) return false
-  for (let j = top + 1; j < bottom; j++) {
-    const t = trimAgyFrame(lines[j]!)
-    if (!t) continue
-    return (
-      t === '>' ||
-      /^>\s/u.test(t) ||
-      (t.startsWith('>') && !/^>\s*\d+[.)]/.test(t))
-    )
-  }
-  return false
+  return hasAgyPromptFirstRow(lines, top, bottom)
 }
 
 function fnv1a32(input: string): number {

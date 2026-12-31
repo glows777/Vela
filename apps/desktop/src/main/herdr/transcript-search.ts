@@ -20,6 +20,7 @@ import {
   findHerdrDocEntry,
   type HerdrSnapshot,
   type HerdrTerminal,
+  type HerdrTranscriptSearchAnchor,
   type HerdrTranscriptSearchHit,
   type HerdrTranscriptSearchInput,
   type HerdrTranscriptSearchResult,
@@ -31,8 +32,6 @@ import {
   pathBasename,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
 import type { HerdrClient } from './client.ts'
-import { stripAgyUserEnvelope } from './parsers/agy.ts'
-import { parseTranscript } from './parsers/index.ts'
 import {
   asRecord,
   assertUnderAllowedRoot,
@@ -41,7 +40,6 @@ import {
 } from './parsers/normalize.ts'
 import type {
   FileSessionBinding,
-  IndexedLine,
   SessionBinding,
   TranscriptEngine,
   TranscriptIO,
@@ -53,239 +51,50 @@ import {
   type LineScanSlotPool,
 } from './transcript-linescan.ts'
 import {
+  extractChatMessagesFromRecord,
+  extractSnippetForTerms,
+  findNewestMatchInIndexed,
+  findNewestMatchInPlain,
+  foldSearchText,
+  matchParsedChatLines,
+  type SearchableChatMessage,
+  type SearchHitMatch,
+  tokenizeSearchQuery,
+} from './transcript-search-match.ts'
+import {
   type RemoteSearchTarget,
   searchRemoteMachineTranscripts,
 } from './transcript-search-remote.ts'
 import { isZstdTranscriptPath } from './transcript-store/addressing.ts'
-import { createClientIO } from './transcript-store/io.ts'
+import {
+  createClientIO,
+  withTerminalTranscriptIO,
+} from './transcript-store/io.ts'
 import {
   type ResolvedActiveBinding,
   toBindingTerminal,
 } from './transcript-store/state.ts'
 import { readLocalZstdTranscriptLines } from './transcript-store/zstd.ts'
 
+export {
+  extractChatMessagesFromRecord,
+  extractSnippetForTerms,
+  findNewestMatchInIndexed,
+  foldSearchText,
+  tokenizeSearchQuery,
+}
+
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 60
 const DEFAULT_SEARCH_TIMEOUT_MS = 5_000
 const LOCAL_COLD_SCAN_WAIT_MS = 600
 const LOCAL_FALLBACK_TAIL_LINES = 300
-const MAX_MESSAGE_CHARS = 4_000
 const MAX_INDEXED_MESSAGES_PER_FILE = 4_000
 const MAX_TERMINALS_SCANNED = 64
-const DEFAULT_SNIPPET_WIDTH = 110
-
-const COMBINING_MARKS_RE = /[\u0300-\u036f]+/g
-const CJK_CHAR_RE = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/
-const CODEX_CONTEXT_PREFIX_RE =
-  /^(?:# AGENTS\.md instructions|<environment_context>|<permissions instructions>|<turn_aborted>|<subagent_notification>)/
-
-type SearchableChatMessage = {
-  role: 'user' | 'assistant'
-  text: string
-  folded: string
-}
 
 type IndexedTranscript = {
   engine: TranscriptEngine
   messages: SearchableChatMessage[]
-}
-
-/** Case-folds and strips Unicode diacritics so `"cafe"` matches `"Café"`. */
-export function foldSearchText(text: string): string {
-  let ascii = true
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) >= 0x80) {
-      ascii = false
-      break
-    }
-  }
-  if (ascii) return text.toLowerCase()
-  return text.normalize('NFD').replace(COMBINING_MARKS_RE, '').toLowerCase()
-}
-
-/** Tokenizes a query into folded AND terms. Requires >=2 chars (or >=1 CJK char). */
-export function tokenizeSearchQuery(rawQuery: string): string[] {
-  const trimmed = rawQuery.trim()
-  if (!trimmed) return []
-  if (trimmed.length < 2 && !CJK_CHAR_RE.test(trimmed)) return []
-  return foldSearchText(trimmed).split(/\s+/).filter(Boolean)
-}
-
-function collapseWhitespace(raw: string): string {
-  const collapsed = raw.replace(/\s+/g, ' ').trim()
-  return collapsed.length > MAX_MESSAGE_CHARS
-    ? collapsed.slice(0, MAX_MESSAGE_CHARS)
-    : collapsed
-}
-
-function extractBlocksText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const item of content) {
-    const rec = asRecord(item)
-    if (
-      rec &&
-      (rec.type === 'text' ||
-        rec.type === 'input_text' ||
-        rec.type === 'output_text') &&
-      typeof rec.text === 'string' &&
-      rec.text
-    ) {
-      parts.push(rec.text)
-    }
-  }
-  return parts.join('\n')
-}
-
-/** Extracts user/assistant prose lines from a single JSONL transcript record. */
-export function extractChatMessagesFromRecord(
-  engine: TranscriptEngine,
-  rec: Record<string, unknown>,
-): Array<{ role: 'user' | 'assistant'; text: string }> {
-  if (engine === 'claude') {
-    if (rec.isSidechain === true || rec.isMeta === true) return []
-    if (rec.type !== 'user' && rec.type !== 'assistant') return []
-    const msg = asRecord(rec.message)
-    if (!msg) return []
-    const text = collapseWhitespace(extractBlocksText(msg.content))
-    return text ? [{ role: rec.type, text }] : []
-  }
-
-  if (engine === 'pi') {
-    if (rec.type !== 'message') return []
-    const msg = asRecord(rec.message)
-    if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) return []
-    const text = collapseWhitespace(extractBlocksText(msg.content))
-    return text ? [{ role: msg.role, text }] : []
-  }
-
-  if (engine === 'codex') {
-    const payload = asRecord(rec.payload)
-    if (!payload) return []
-    if (
-      rec.type === 'event_msg' &&
-      (payload.type === 'user_message' || payload.type === 'agent_message')
-    ) {
-      const raw = extractBlocksText(payload.message)
-      if (!raw || CODEX_CONTEXT_PREFIX_RE.test(raw.trim())) return []
-      const text = collapseWhitespace(raw)
-      return text
-        ? [
-            {
-              role: payload.type === 'user_message' ? 'user' : 'assistant',
-              text,
-            },
-          ]
-        : []
-    }
-    if (
-      rec.type === 'response_item' &&
-      payload.type === 'message' &&
-      (payload.role === 'user' || payload.role === 'assistant')
-    ) {
-      const raw = extractBlocksText(payload.content)
-      if (!raw || CODEX_CONTEXT_PREFIX_RE.test(raw.trim())) return []
-      const text = collapseWhitespace(raw)
-      return text ? [{ role: payload.role, text }] : []
-    }
-    return []
-  }
-
-  // engine === 'agy'
-  if (typeof rec.status === 'string' && rec.status !== 'DONE') return []
-  if (typeof rec.content !== 'string' || !rec.content) return []
-  if (rec.type === 'USER_INPUT') {
-    const text = collapseWhitespace(stripAgyUserEnvelope(rec.content))
-    return text ? [{ role: 'user', text }] : []
-  }
-  if (rec.type === 'PLANNER_RESPONSE') {
-    const text = collapseWhitespace(rec.content)
-    return text ? [{ role: 'assistant', text }] : []
-  }
-  return []
-}
-
-/** Extracts a single-line bounded snippet centered around the first matching term. */
-export function extractSnippetForTerms(
-  text: string,
-  folded: string,
-  terms: readonly string[],
-  width = DEFAULT_SNIPPET_WIDTH,
-): string {
-  const first = terms[0] ?? ''
-  const at =
-    first && folded.length === text.length
-      ? Math.max(0, folded.indexOf(first))
-      : 0
-  const start = Math.max(0, at - Math.floor(width / 3))
-  const end = Math.min(text.length, start + width)
-  let out = text.slice(start, end).trim()
-  if (start > 0) out = `…${out}`
-  if (end < text.length) out = `${out}…`
-  return out
-}
-
-function hasAllTerms(folded: string, terms: readonly string[]): boolean {
-  for (const term of terms) {
-    if (!folded.includes(term)) return false
-  }
-  return true
-}
-
-/** Finds the newest message containing every query term and returns its snippet. */
-export function findNewestMatchInIndexed(
-  messages: readonly SearchableChatMessage[],
-  terms: readonly string[],
-  width = DEFAULT_SNIPPET_WIDTH,
-): { snippet: string; role: 'user' | 'assistant' } | null {
-  if (terms.length === 0) return null
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]!
-    if (hasAllTerms(msg.folded, terms)) {
-      return {
-        role: msg.role,
-        snippet: extractSnippetForTerms(msg.text, msg.folded, terms, width),
-      }
-    }
-  }
-  return null
-}
-
-function findNewestMatchInPlain(
-  messages: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>,
-  terms: readonly string[],
-): { snippet: string; role: 'user' | 'assistant' } | null {
-  if (terms.length === 0) return null
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]!
-    const collapsed = collapseWhitespace(msg.text)
-    if (!collapsed) continue
-    const folded = foldSearchText(collapsed)
-    if (hasAllTerms(folded, terms)) {
-      return {
-        role: msg.role,
-        snippet: extractSnippetForTerms(collapsed, folded, terms),
-      }
-    }
-  }
-  return null
-}
-
-function matchParsedChatLines(
-  engine: TranscriptEngine,
-  lines: readonly IndexedLine[],
-  sessionId: string,
-  terms: readonly string[],
-): { snippet: string; role: 'user' | 'assistant' } | null {
-  const parsed = parseTranscript(engine, lines, sessionId)
-  const plain = parsed.messages
-    .filter(
-      (m): m is Message & { role: 'user' | 'assistant' } =>
-        (m.role === 'user' || m.role === 'assistant') && Boolean(m.text.trim()),
-    )
-    .map((m) => ({ role: m.role, text: m.text }))
-  return findNewestMatchInPlain(plain, terms)
 }
 
 function terminalUpdatedAt(terminal: HerdrTerminal): number {
@@ -495,12 +304,14 @@ export class HerdrTranscriptSearchService
         engine: string
         role: 'user' | 'assistant'
         snippet: string
+        anchor?: HerdrTranscriptSearchAnchor
       }> = []
 
       const localPromise = Promise.all(
         localFileTasks.map(async ({ terminal, binding }) => {
           if (controller.signal.aborted) return
           const match = await this.searchLocalFile(
+            terminal,
             binding,
             terms,
             controller.signal,
@@ -511,6 +322,7 @@ export class HerdrTranscriptSearchService
               engine: binding.engine,
               role: match.role,
               snippet: match.snippet,
+              anchor: match.anchor,
             })
           }
         }),
@@ -536,6 +348,7 @@ export class HerdrTranscriptSearchService
               engine: target?.engine ?? terminal.engine ?? 'agent',
               role: hit.role,
               snippet: hit.snippet,
+              ...(hit.anchor ? { anchor: hit.anchor } : {}),
             })
           }
         }),
@@ -554,7 +367,7 @@ export class HerdrTranscriptSearchService
                       (m.role === 'user' || m.role === 'assistant') &&
                       Boolean(m.text.trim()),
                   )
-                  .map((m) => ({ role: m.role, text: m.text }))
+                  .map((m) => ({ role: m.role, text: m.text, messageId: m.id }))
                 const found = findNewestMatchInPlain(plain, terms)
                 if (found) {
                   rawHits.push({
@@ -562,6 +375,7 @@ export class HerdrTranscriptSearchService
                     engine: 'vela',
                     role: found.role,
                     snippet: found.snippet,
+                    anchor: found.anchor,
                   })
                 }
               } catch {
@@ -585,7 +399,7 @@ export class HerdrTranscriptSearchService
       const truncated = rawHits.length > limit
       const hits: HerdrTranscriptSearchHit[] = rawHits
         .slice(0, limit)
-        .map(({ terminal, engine, role, snippet }) => {
+        .map(({ terminal, engine, role, snippet, anchor }) => {
           const workspace = terminalWorkspaceName(terminal, snapshot)
           return {
             terminal: terminal.address,
@@ -597,6 +411,7 @@ export class HerdrTranscriptSearchService
             role,
             live: terminal.state === 'live',
             updatedAt: terminalUpdatedAt(terminal),
+            ...(anchor ? { anchor } : {}),
           }
         })
 
@@ -632,7 +447,7 @@ export class HerdrTranscriptSearchService
       scanner = new LineScanner<IndexedTranscript>({
         pool: this.pool,
         createState: () => ({ engine, messages: [] }),
-        onLine: (state, lineBuf) => {
+        onLine: (state, lineBuf, byteOffset) => {
           let parsed: unknown
           try {
             parsed = JSON.parse(lineBuf.toString('utf8'))
@@ -646,6 +461,8 @@ export class HerdrTranscriptSearchService
               role: msg.role,
               text: msg.text,
               folded: foldSearchText(msg.text),
+              ...(msg.messageId ? { messageId: msg.messageId } : {}),
+              byteOffset,
             })
             if (state.messages.length >= MAX_INDEXED_MESSAGES_PER_FILE * 2) {
               state.messages.splice(
@@ -662,17 +479,28 @@ export class HerdrTranscriptSearchService
   }
 
   private async searchLocalFile(
+    terminal: HerdrTerminal,
     binding: FileSessionBinding,
     terms: readonly string[],
     signal: AbortSignal,
-  ): Promise<{ snippet: string; role: 'user' | 'assistant' } | null> {
+  ): Promise<SearchHitMatch | null> {
+    const effectiveIo = withTerminalTranscriptIO(
+      toBindingTerminal(terminal),
+      this.io,
+    )
     let safePath: string
     try {
       safePath = assertUnderAllowedRoot(
         binding.engine,
         binding.path,
-        this.io.homeDir,
-        { agyDataDir: this.io.agyDataDir, verifyLocal: true },
+        effectiveIo.homeDir,
+        {
+          agyDataDir: effectiveIo.agyDataDir,
+          codexHome: effectiveIo.codexHome,
+          piSessionDir: effectiveIo.piSessionDir,
+          claudeConfigDir: effectiveIo.claudeConfigDir,
+          verifyLocal: true,
+        },
       )
     } catch {
       return null

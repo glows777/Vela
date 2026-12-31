@@ -61,9 +61,13 @@ export function validateTranscriptPath(
   io: TranscriptIO,
 ): string | null {
   try {
+    const isLocal = io.isLocal(on)
     return assertUnderAllowedRoot(engine, target, io.homeDir, {
-      agyDataDir: io.isLocal(on) ? io.agyDataDir : undefined,
-      verifyLocal: io.isLocal(on),
+      agyDataDir: isLocal ? io.agyDataDir : undefined,
+      codexHome: isLocal ? io.codexHome : undefined,
+      piSessionDir: isLocal ? io.piSessionDir : undefined,
+      claudeConfigDir: isLocal ? io.claudeConfigDir : undefined,
+      verifyLocal: isLocal,
     })
   } catch {
     return null
@@ -261,7 +265,16 @@ export async function findUniqueEngineFile(
     return name.endsWith(suffix)
   }
   if (io.isLocal(on)) {
-    const root = allowedRootPath(engine, io.homeDir)
+    const root = allowedRootPath(
+      engine,
+      io.homeDir,
+      io.agyDataDir,
+      io.codexHome,
+      {
+        piSessionDir: io.piSessionDir,
+        claudeConfigDir: io.claudeConfigDir,
+      },
+    )
     const hits = await walkLocalFiles(
       subDir ? join(root, subDir) : root,
       depth,
@@ -406,7 +419,16 @@ export async function listEngineFileCandidates(input: {
   }
 
   if (io.isLocal(on)) {
-    const root = allowedRootPath(engine, io.homeDir, io.agyDataDir)
+    const root = allowedRootPath(
+      engine,
+      io.homeDir,
+      io.agyDataDir,
+      io.codexHome,
+      {
+        piSessionDir: io.piSessionDir,
+        claudeConfigDir: io.claudeConfigDir,
+      },
+    )
     for (const file of await walkLocalFiles(root, depth, localFilter)) {
       const abs = validateTranscriptPath(engine, file.path, on, io)
       const sessionId = abs ? idFromPath(abs) : null

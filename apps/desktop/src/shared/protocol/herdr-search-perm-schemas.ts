@@ -42,6 +42,14 @@ const HerdrTranscriptSearchRoleSchema = z
   .enum(['user', 'assistant'])
   .meta({ id: 'HerdrTranscriptSearchRole' })
 
+const HerdrTranscriptSearchAnchorSchema = z
+  .object({
+    messageId: z.string().optional(),
+    byteOffset: z.number().int().min(0).optional(),
+    excerpt: z.string().optional(),
+  })
+  .meta({ id: 'HerdrTranscriptSearchAnchor' })
+
 const HerdrTranscriptSearchHitSchema = z
   .object({
     terminal: z.string(),
@@ -53,6 +61,7 @@ const HerdrTranscriptSearchHitSchema = z
     role: HerdrTranscriptSearchRoleSchema,
     live: z.boolean(),
     updatedAt: z.number().int(),
+    anchor: HerdrTranscriptSearchAnchorSchema.optional(),
   })
   .meta({ id: 'HerdrTranscriptSearchHit' })
 
@@ -157,6 +166,7 @@ export const HERDR_SEARCH_PERM_METHODS = {
 
 export const HERDR_SEARCH_PERM_MODELS = {
   HerdrTranscriptSearchInput: HerdrTranscriptSearchInputSchema,
+  HerdrTranscriptSearchAnchor: HerdrTranscriptSearchAnchorSchema,
   HerdrTranscriptSearchHit: HerdrTranscriptSearchHitSchema,
   HerdrTranscriptSearchResult: HerdrTranscriptSearchResultSchema,
   HerdrPermissionTier: HerdrPermissionTierSchema,

@@ -686,7 +686,8 @@ extension BridgeSessionModel {
                 attachments: attachments
             ),
             as: ProjectSendMessageResult.self,
-            timeoutSeconds: Self.projectLaunchTimeoutSeconds
+            timeoutSeconds: Self.projectLaunchTimeoutSeconds,
+            waitForReconnect: true
         )
     }
 

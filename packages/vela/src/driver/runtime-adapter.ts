@@ -23,6 +23,7 @@ import {
   type RuntimeControlHandle,
 } from './runtime-control.ts'
 import {
+  clearActiveSessionTurnState,
   createDriverSharedState,
   disposeDriverSharedState,
 } from './runtime-dispose.ts'
@@ -770,30 +771,24 @@ export function createVelaAgentDriver(
         )
       }
       if (prepared?.specialModel?.flush) {
-        await prepared.specialModel.flush().catch((err) => {
-          logger.warn(
-            `[record] failed flushing recording: ${errorMessage(err)}`,
+        await prepared.specialModel
+          .flush()
+          .catch((err) =>
+            logger.warn(
+              `[record] failed flushing recording: ${errorMessage(err)}`,
+            ),
           )
-        })
       }
-      if (store && prepared?.registry) {
+      if (
+        store &&
+        prepared?.registry &&
+        (!controller.signal.aborted || committedInTx)
+      ) {
         store.setDiscoveredTools(prepared.registry.discoveredTools)
       }
       if (claim && !releasedClaim) claim.release()
       request.abortSignal.removeEventListener('abort', forwardAbort)
-      state.thresholdCompactions.delete(request.sessionId)
-      state.activeAbort.delete(request.sessionId)
-      state.activeSteering.delete(request.sessionId)
-      state.activeSteeringRun.delete(request.sessionId)
-      state.activeRunMeta.delete(request.sessionId)
-      if (prepared?.mcpLease) {
-        state.activeMcpLeases.delete(prepared.mcpLease)
-        await prepared.mcpLease.release().catch(() => {})
-      }
-      if (prepared?.registry) {
-        await prepared.registry.waitForIdle().catch(() => {})
-      }
-      await prepared?.releaseSession().catch(() => {})
+      await clearActiveSessionTurnState(state, request.sessionId, prepared)
     }
   }
 }
