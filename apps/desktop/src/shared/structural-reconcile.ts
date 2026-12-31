@@ -185,7 +185,12 @@ export function reconcileValue<T>(prev: T, next: T): T {
     ) as T
   }
   if (Array.isArray(prev)) return next
-  return reconcilePlainRecord(prev, next, true, false) as T
+  return reconcilePlainRecord(
+    prev as Record<string, unknown>,
+    next as Record<string, unknown>,
+    true,
+    false,
+  ) as T
 }
 
 /** Reconciles two arrays keyed by `keyOf`, preserving `prev` refs for unchanged entries. */
