@@ -252,29 +252,41 @@ export function ProjectAttachedOutputs({
   const [outputError, setOutputError] = useState<string | null>(null)
   const [tooltip, setTooltip] = useState<TooltipPayload | null>(null)
 
-  const renderedArtifactPaths = useMemo(() => {
+  const renderedTargets = useMemo(() => {
     if (!artifactsCtx || !messageId) return null
     const cards = artifactsCtx.workspaceArtifactsForMessage(messageId)
     if (cards.length === 0) return null
-    const paths = new Set<string>()
+    const libraryPaths = new Set<string>()
+    const rawOutputTargets = new Set<string>()
     for (const item of cards) {
       if (item.source.kind === 'project-library') {
-        paths.add(item.source.path)
+        libraryPaths.add(item.source.path)
+      }
+      for (const target of item.attachedOutputTargets ?? []) {
+        rawOutputTargets.add(target)
       }
     }
-    return paths.size > 0 ? paths : null
+    return libraryPaths.size > 0 || rawOutputTargets.size > 0
+      ? { libraryPaths, rawOutputTargets }
+      : null
   }, [artifactsCtx, messageId])
 
   const visibleOutputs = useMemo(
     () =>
-      renderedArtifactPaths
+      renderedTargets
         ? outputs.filter((output) => {
-            if (output.kind !== 'artifact') return true
-            const rel = normalizeSafeLibraryRelativePath(output.pathOrUrl)
-            return !rel || !renderedArtifactPaths.has(rel)
+            if (output.kind === 'url') return true
+            if (renderedTargets.rawOutputTargets.has(output.pathOrUrl.trim())) {
+              return false
+            }
+            if (output.kind === 'artifact') {
+              const rel = normalizeSafeLibraryRelativePath(output.pathOrUrl)
+              return !rel || !renderedTargets.libraryPaths.has(rel)
+            }
+            return true
           })
         : outputs,
-    [outputs, renderedArtifactPaths],
+    [outputs, renderedTargets],
   )
 
   const handleActivate = useCallback(
@@ -284,6 +296,8 @@ export function ProjectAttachedOutputs({
       const err = await openAttachedOutput(output, {
         sourceThreadId,
         isRemote: inlineCtx?.isRemote,
+        linkedFolders: inlineCtx?.linkedFolders,
+        libraryRootPath: inlineCtx?.libraryRootPath,
         invalidUrlMessage: t('projects.v3.outputs.invalidUrl'),
         invalidPathMessage: t('projects.v3.outputs.invalidPath'),
         remoteFileUnavailableMessage: t(

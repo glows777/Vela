@@ -17,6 +17,8 @@ public struct ProjectMessageRowView: View {
     public let session: BridgeSessionModel
     public let terminalAddress: String?
     public let workspaceRoot: String?
+    public let linkedFolders: [ProjectLinkedFolderScope]
+    public let libraryRootPath: String?
     public let suppressQuotedMessageId: String?
     public let isConsecutiveAgent: Bool
     public let projectInlineHandlers: ProjectInlineActionHandlers?
@@ -38,6 +40,8 @@ public struct ProjectMessageRowView: View {
         session: BridgeSessionModel,
         terminalAddress: String? = nil,
         workspaceRoot: String? = nil,
+        linkedFolders: [ProjectLinkedFolderScope] = [],
+        libraryRootPath: String? = nil,
         suppressQuotedMessageId: String? = nil,
         isConsecutiveAgent: Bool = false,
         projectInlineHandlers: ProjectInlineActionHandlers? = nil,
@@ -53,6 +57,8 @@ public struct ProjectMessageRowView: View {
         self.session = session
         self.terminalAddress = terminalAddress
         self.workspaceRoot = workspaceRoot
+        self.linkedFolders = linkedFolders
+        self.libraryRootPath = libraryRootPath
         self.suppressQuotedMessageId = suppressQuotedMessageId
         self.isConsecutiveAgent = isConsecutiveAgent
         self.projectInlineHandlers = projectInlineHandlers
@@ -126,6 +132,9 @@ public struct ProjectMessageRowView: View {
                     terminalAddress: terminalAddress,
                     session: session,
                     alignment: .trailing,
+                    linkedFolders: linkedFolders,
+                    libraryRootPath: libraryRootPath,
+                    isAgentMessage: false,
                     onOpenLibraryNode: onOpenLibraryNode
                 )
             }
@@ -231,6 +240,9 @@ public struct ProjectMessageRowView: View {
                                 terminalAddress: resolvedRelayTerminalAddress,
                                 session: session,
                                 alignment: .leading,
+                                linkedFolders: linkedFolders,
+                                libraryRootPath: libraryRootPath,
+                                isAgentMessage: true,
                                 onOpenLibraryNode: onOpenLibraryNode
                             )
                         }
@@ -291,6 +303,9 @@ public struct ProjectMessageRowView: View {
                     terminalAddress: terminalAddress,
                     session: session,
                     alignment: .leading,
+                    linkedFolders: linkedFolders,
+                    libraryRootPath: libraryRootPath,
+                    isAgentMessage: true,
                     onOpenLibraryNode: onOpenLibraryNode
                 )
             }

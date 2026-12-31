@@ -18,6 +18,11 @@ import {
   type ProjectMessage,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
+import {
+  detectProjectLibraryPreviewKind,
+  type ProjectLinkedFolderScope,
+  resolveProjectLibraryPathFromHostPath,
+} from '../artifacts/project-message-artifacts.ts'
 import { canRenderDisplaySegments } from '../components/display-segments-view.tsx'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
@@ -226,6 +231,8 @@ export async function openAttachedOutput(
   options: {
     sourceThreadId?: string
     isRemote?: boolean
+    linkedFolders?: readonly ProjectLinkedFolderScope[]
+    libraryRootPath?: string
     invalidUrlMessage: string
     invalidPathMessage?: string
     remoteFileUnavailableMessage?: string
@@ -282,6 +289,22 @@ export async function openAttachedOutput(
     }
     options.onOpenArtifact(output, options.sourceThreadId)
     return null
+  }
+  if (
+    options.onOpenArtifact &&
+    (options.linkedFolders?.length || options.libraryRootPath)
+  ) {
+    const resolved = resolveProjectLibraryPathFromHostPath(target, {
+      linkedFolders: options.linkedFolders,
+      libraryRootPath: options.libraryRootPath,
+    })
+    if (resolved && detectProjectLibraryPreviewKind(resolved.libraryPath)) {
+      options.onOpenArtifact(
+        { ...output, pathOrUrl: resolved.libraryPath },
+        options.sourceThreadId,
+      )
+      return null
+    }
   }
   if (options.isRemote) {
     return options.remoteFileUnavailableMessage ?? badPath

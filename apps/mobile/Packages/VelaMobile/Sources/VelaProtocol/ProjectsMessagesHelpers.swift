@@ -507,38 +507,6 @@ public enum ProjectsMessagesHelpers {
         return blocks
     }
 
-    /// Builds a `ProjectLibraryNode` target for previewable `.artifact` / library `.file` outputs,
-    /// rejecting path traversal (`..`), `.`, backslashes, NUL bytes, empty segments, and absolute host paths.
-    public static func libraryPreviewNode(for output: ProjectAttachedOutput) -> ProjectLibraryNode? {
-        guard output.kind == .artifact || output.kind == .file else { return nil }
-        var normalized = output.pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalized.hasPrefix("./") {
-            normalized = String(normalized.dropFirst(2))
-        }
-        if normalized.hasPrefix("library/") {
-            normalized = String(normalized.dropFirst("library/".count))
-        }
-        guard !normalized.isEmpty,
-            !normalized.hasPrefix("/"),
-            !normalized.hasPrefix("~"),
-            !normalized.contains("://"),
-            !normalized.contains("\\"),
-            !normalized.contains("\0")
-        else { return nil }
-        let components = normalized.split(separator: "/", omittingEmptySubsequences: false)
-        guard !components.isEmpty,
-            !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
-        else { return nil }
-        let fileName = components.last.map(String.init) ?? output.label
-        return ProjectLibraryNode(
-            path: normalized,
-            name: output.label.isEmpty ? fileName : output.label,
-            kind: .file,
-            sizeBytes: 0,
-            updatedAt: 0
-        )
-    }
-
     /// Validates an `.url` attached output for safe external opening (`http`/`https`/`mailto`).
     public static func safeExternalURL(for output: ProjectAttachedOutput) -> URL? {
         guard output.kind == .url else { return nil }

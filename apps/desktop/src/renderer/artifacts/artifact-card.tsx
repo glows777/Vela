@@ -175,9 +175,14 @@ export function MessageArtifactCards({
 
   const cleanCwd = ctx.workspaceCwd?.replace(/\/+$/, '') ?? ''
   const resolveLocalPath = (item: SessionArtifactItem): string | undefined => {
-    if (!ctx.isLocalWorkspace || item.source.kind !== 'workspace') {
+    if (!ctx.isLocalWorkspace) return undefined
+    if (item.source.kind === 'project-library') {
+      return item.source.revealPath
+    }
+    if (item.source.kind !== 'workspace') {
       return undefined
     }
+    if (item.source.revealPath) return item.source.revealPath
     const raw = item.source.path
     if (raw.startsWith('/')) return raw
     return cleanCwd ? `${cleanCwd}/${raw}` : undefined

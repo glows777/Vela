@@ -504,18 +504,30 @@ const INLINE_BINARY_ARTIFACT_MIMES: ReadonlySet<string> = new Set([
   'image/x-icon',
   'image/bmp',
   'application/pdf',
+  'application/zip',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ])
+
+export type InlineBinaryArtifactKind =
+  | 'image'
+  | 'pdf'
+  | 'spreadsheet'
+  | 'document'
+  | 'presentation'
+  | 'archive'
 
 /** True when a MIME string is an exact, parameter-free binary previewable MIME allowed for `inline-binary` registration. */
 export function isAllowedInlineBinaryArtifactMime(mime: string): boolean {
   return INLINE_BINARY_ARTIFACT_MIMES.has(mime.trim().toLowerCase())
 }
 
-/** Validates an `inline-binary` entry path against its exact MIME type and allowed extension, returning `'image' | 'pdf'`. */
+/** Validates an `inline-binary` entry path against its exact MIME type and allowed extension. */
 export function resolveInlineBinaryArtifactKind(
   entryPath: string,
   mime: string,
-): 'image' | 'pdf' {
+): InlineBinaryArtifactKind {
   if (entryPath.includes('?') || entryPath.includes('#')) {
     throw new TypeError(
       `inline-binary entryPath "${entryPath}" must not contain query or fragment characters`,
@@ -532,7 +544,139 @@ export function resolveInlineBinaryArtifactKind(
       `inline-binary entryPath "${entryPath}" does not match MIME type ${normalized}`,
     )
   }
-  return normalized === 'application/pdf' ? 'pdf' : 'image'
+  if (normalized === 'application/pdf') return 'pdf'
+  if (normalized === 'application/zip') return 'archive'
+  if (
+    normalized ===
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  ) {
+    return 'spreadsheet'
+  }
+  if (
+    normalized ===
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    return 'document'
+  }
+  if (
+    normalized ===
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  ) {
+    return 'presentation'
+  }
+  return 'image'
+}
+
+/** ISO 32000-1 §7.5.2 allows `%PDF-` anywhere within the first 1,024 bytes. */
+export const PDF_HEADER_SEARCH_BYTES = 1024
+
+/** True when `bytes` begins with a valid ZIP magic signature (`PK\x03\x04`, `PK\x05\x06`, or `PK\x07\x08`). */
+export function hasZipMagicSignatureBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    return false
+  }
+  const b2 = bytes[2]
+  const b3 = bytes[3]
+  return (
+    (b2 === 0x03 && b3 === 0x04) ||
+    (b2 === 0x05 && b3 === 0x06) ||
+    (b2 === 0x07 && b3 === 0x08)
+  )
+}
+
+function matchesSignatureAt(
+  bytes: Uint8Array,
+  offset: number,
+  signature: readonly number[],
+): boolean {
+  if (bytes.byteLength < offset + signature.length) return false
+  for (let i = 0; i < signature.length; i++) {
+    if (bytes[offset + i] !== signature[i]) return false
+  }
+  return true
+}
+
+/** True when `%PDF-` appears within the first 1,024 bytes. */
+function hasPdfHeaderSignatureBytes(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.byteLength, PDF_HEADER_SEARCH_BYTES)
+  for (let i = 0; i <= limit - 5; i++) {
+    if (matchesSignatureAt(bytes, i, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Validates raster image magic headers for exact parameter-free `image/*` MIMEs. */
+function hasRasterImageSignatureBytes(
+  mime: string,
+  bytes: Uint8Array,
+): boolean {
+  switch (mime.trim().toLowerCase()) {
+    case 'image/png':
+      return matchesSignatureAt(
+        bytes,
+        0,
+        [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      )
+    case 'image/jpeg':
+      return matchesSignatureAt(bytes, 0, [0xff, 0xd8, 0xff])
+    case 'image/gif':
+      return (
+        matchesSignatureAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+        matchesSignatureAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+      )
+    case 'image/webp':
+      return (
+        matchesSignatureAt(bytes, 0, [0x52, 0x49, 0x46, 0x46]) &&
+        matchesSignatureAt(bytes, 8, [0x57, 0x45, 0x42, 0x50])
+      )
+    case 'image/bmp':
+      return matchesSignatureAt(bytes, 0, [0x42, 0x4d])
+    case 'image/x-icon':
+      return (
+        matchesSignatureAt(bytes, 0, [0x00, 0x00, 0x01, 0x00]) ||
+        matchesSignatureAt(bytes, 0, [0x00, 0x00, 0x02, 0x00])
+      )
+    case 'image/avif':
+      return (
+        bytes.byteLength >= 12 &&
+        matchesSignatureAt(bytes, 4, [0x66, 0x74, 0x79, 0x70])
+      )
+    default:
+      return false
+  }
+}
+
+/** Enforces strict binary magic-byte headers for `inline-binary` artifacts. */
+export function assertInlineBinaryPayloadHeader(
+  kind: InlineBinaryArtifactKind,
+  mime: string,
+  bytes: Uint8Array,
+  label?: string,
+): void {
+  const target = label ? `"${label}"` : mime
+  if (kind === 'pdf') {
+    if (!hasPdfHeaderSignatureBytes(bytes)) {
+      throw new TypeError(
+        `Could not preview PDF ${target}: the file does not contain a valid PDF header.`,
+      )
+    }
+    return
+  }
+  if (isOfficeOrZipArtifactKind(kind)) {
+    if (!hasZipMagicSignatureBytes(bytes)) {
+      throw new TypeError(
+        `Could not preview ${kind} ${target}: the file does not start with a valid ZIP header.`,
+      )
+    }
+    return
+  }
+  if (!hasRasterImageSignatureBytes(mime, bytes)) {
+    throw new TypeError(
+      `Could not preview image ${target}: the file header does not match ${mime}.`,
+    )
+  }
 }
 
 const TEXT_READABLE_ARTIFACT_MIMES: ReadonlySet<string> = new Set([

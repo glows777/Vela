@@ -10,6 +10,7 @@ import {
   terminalProjectionContext,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
 import type {
+  LibraryLinkedFolder,
   P2PApprovalRequest,
   P2PGrant,
   ProjectNotificationEvent,
@@ -37,6 +38,8 @@ export type ProjectDetailState = {
   pendingP2PApprovals: P2PApprovalRequest[]
   p2pGrants: P2PGrant[]
   todosByThreadId: Record<string, ProjectThreadTodoSummary | null>
+  libraryRootPath?: string
+  linkedFolders?: LibraryLinkedFolder[]
   loadedAt: number
   loading: boolean
   error: string | null

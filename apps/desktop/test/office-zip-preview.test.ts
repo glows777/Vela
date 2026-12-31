@@ -2,7 +2,6 @@ import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { deflateRawSync } from 'node:zlib'
 import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
 import { buildArtifactCsp } from '../src/main/artifacts/csp.ts'
 import { sanitizeSaveFilename } from '../src/main/artifacts/dispatch.ts'
@@ -24,6 +23,7 @@ import {
   detectPreviewableKind,
   getArtifactMimeType,
 } from '../src/shared/artifacts.ts'
+import { buildZipBuffer } from './fixtures/office-zip-fixtures.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -32,72 +32,6 @@ mock.module('@glows777/vela/internal/driver/execution/local', () => ({
 const { createArtifactWorkspaceProxy } = await import(
   '../src/main/artifacts/workspace-proxy.ts'
 )
-
-type ZipEntrySpec = {
-  name: string
-  data?: Uint8Array | string
-  method?: 0 | 8
-  spoofUncompressedSize?: number
-}
-
-/** Pure in-memory ZIP writer using built-in `node:zlib` (`deflateRawSync`) for deterministic tests. */
-function buildZipBuffer(entries: readonly ZipEntrySpec[]): Uint8Array {
-  const localParts: Buffer[] = []
-  const centralParts: Buffer[] = []
-  let offset = 0
-
-  for (const spec of entries) {
-    const nameBuf = Buffer.from(spec.name, 'utf8')
-    const rawBuf =
-      spec.data === undefined
-        ? Buffer.alloc(0)
-        : typeof spec.data === 'string'
-          ? Buffer.from(spec.data, 'utf8')
-          : Buffer.from(spec.data)
-    const method = spec.method ?? (rawBuf.byteLength > 0 ? 8 : 0)
-    const compressed = method === 8 ? deflateRawSync(rawBuf) : rawBuf
-    const declaredUncompressed = spec.spoofUncompressedSize ?? rawBuf.byteLength
-
-    const local = Buffer.alloc(30)
-    local.writeUInt32LE(0x04034b50, 0)
-    local.writeUInt16LE(20, 4)
-    local.writeUInt16LE(0x0800, 6)
-    local.writeUInt16LE(method, 8)
-    local.writeUInt32LE(compressed.byteLength, 18)
-    local.writeUInt32LE(declaredUncompressed, 22)
-    local.writeUInt16LE(nameBuf.byteLength, 26)
-    localParts.push(local, nameBuf, compressed)
-
-    const central = Buffer.alloc(46)
-    central.writeUInt32LE(0x02014b50, 0)
-    central.writeUInt16LE(20, 4)
-    central.writeUInt16LE(20, 6)
-    central.writeUInt16LE(0x0800, 8)
-    central.writeUInt16LE(method, 10)
-    central.writeUInt32LE(compressed.byteLength, 20)
-    central.writeUInt32LE(declaredUncompressed, 24)
-    central.writeUInt16LE(nameBuf.byteLength, 28)
-    central.writeUInt32LE(offset, 42)
-    centralParts.push(central, nameBuf)
-
-    offset += local.byteLength + nameBuf.byteLength + compressed.byteLength
-  }
-
-  const cdBuf = Buffer.concat(centralParts)
-  const eocd = Buffer.alloc(22)
-  eocd.writeUInt32LE(0x06054b50, 0)
-  eocd.writeUInt16LE(entries.length, 8)
-  eocd.writeUInt16LE(entries.length, 10)
-  eocd.writeUInt32LE(cdBuf.byteLength, 12)
-  eocd.writeUInt32LE(offset, 16)
-
-  const combined = Buffer.concat([...localParts, cdBuf, eocd])
-  return new Uint8Array(
-    combined.buffer,
-    combined.byteOffset,
-    combined.byteLength,
-  )
-}
 
 function makeSampleXlsx(): Uint8Array {
   return buildZipBuffer([

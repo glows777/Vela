@@ -452,7 +452,9 @@ describe('discoverProjectMessageArtifacts and buildProjectLibraryArtifactItem', 
       'mermaid',
     )
     expect(detectProjectLibraryPreviewKind('Artifacts/data.json')).toBeNull()
-    expect(detectProjectLibraryPreviewKind('Artifacts/archive.zip')).toBeNull()
+    expect(detectProjectLibraryPreviewKind('Artifacts/archive.zip')).toBe(
+      'archive',
+    )
 
     const htmlItem = buildProjectLibraryArtifactItem('@mbp/apollo', {
       path: 'Artifacts/demo.html',

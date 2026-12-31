@@ -3844,8 +3844,8 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listProjects(includeArchived: includeArchived), as: [ProjectRecord].self)
     }
 
-    func projectInfo(slug: String) async throws -> ProjectInfoResult {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.info(projectSlug: slug), as: ProjectInfoResult.self)
+    func projectInfo(slug: String, includeOverview: Bool? = nil) async throws -> ProjectInfoResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.info(projectSlug: slug, includeOverview: includeOverview), as: ProjectInfoResult.self)
     }
 
     func createProject(

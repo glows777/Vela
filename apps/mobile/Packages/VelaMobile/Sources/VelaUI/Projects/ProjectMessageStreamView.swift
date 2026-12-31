@@ -367,6 +367,9 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                     } else {
                         let headerQuotedId = quotedRoot?.id
                         let consecutiveIds = consecutiveAgentMessageIds
+                        let libraryTree = projectsModel.libraryTree(for: projectSlug)
+                        let projectLinkedFolders = ProjectsMessagesHelpers.linkedFolders(from: libraryTree)
+                        let projectLibraryRoot = libraryTree?.rootPath
                         ForEach(messages) { message in
                             ProjectMessageRowView(
                                 message: message,
@@ -377,6 +380,8 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                                 session: session,
                                 terminalAddress: resolvedTerminalAddress,
                                 workspaceRoot: resolvedWorkspaceRoot,
+                                linkedFolders: projectLinkedFolders,
+                                libraryRootPath: projectLibraryRoot,
                                 suppressQuotedMessageId: headerQuotedId,
                                 isConsecutiveAgent: consecutiveIds.contains(message.id),
                                 projectInlineHandlers: projectInlineHandlers,
