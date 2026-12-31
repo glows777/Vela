@@ -234,6 +234,7 @@ export function discoverProjectMessageArtifacts(
 export function buildProjectLibraryArtifactItem(
   projectKey: string,
   node: LibraryNode,
+  revealPath?: string | null,
 ): SessionArtifactItem | null {
   if (node.kind !== 'file' || node.broken) return null
   const relPath = normalizeSafeLibraryRelativePath(node.path)
@@ -253,6 +254,7 @@ export function buildProjectLibraryArtifactItem(
     node.linkedFolderId && !relPath.startsWith(`${LIBRARY_LINKED_PATH_PREFIX}/`)
       ? node.linkedFolderId
       : undefined
+  const cleanRevealPath = revealPath?.trim() || undefined
 
   return {
     id: `project-library:${projectKey}:${relPath}`,
@@ -276,6 +278,7 @@ export function buildProjectLibraryArtifactItem(
       ...(explicitLinkedFolderId
         ? { linkedFolderId: explicitLinkedFolderId }
         : {}),
+      ...(cleanRevealPath ? { revealPath: cleanRevealPath } : {}),
       ...(node.sourceThreadId ? { sourceThreadId: node.sourceThreadId } : {}),
     },
   }

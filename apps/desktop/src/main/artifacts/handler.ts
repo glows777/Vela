@@ -40,6 +40,10 @@ import {
 
 const STRICT_ERROR_POLICY = { allowNetwork: false } as const
 const SCHEME_PREFIX = `${ARTIFACT_SCHEME}://`
+/** Hardcoded Chromium built-in PDF Viewer extension ID (`extension_misc::kPdfExtensionId`). */
+const CHROMIUM_PDF_VIEWER_EXTENSION_ID = 'mhjfbmdgcfjbbpaeojofohoefgiehjai'
+const CHROMIUM_PDF_VIEWER_STREAM_PATH_RE =
+  /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type ArtifactRequestLike = {
   method: string
@@ -74,6 +78,8 @@ export type FrameNavigationInput = {
   initiatorUrl?: string | null
   /** Non-main-frame parent URL when the navigating frame is a nested grandchild iframe. */
   parentFrameUrl?: string | null
+  /** Non-main-frame grandparent URL (for example the `vela-artifact://` frame hosting Chromium's PDF viewer). */
+  grandparentFrameUrl?: string | null
 }
 
 export type FrameNavigationPolicyOptions = {
@@ -110,12 +116,65 @@ function isEmptyOrBlankFrameUrl(url: string | null | undefined): boolean {
   return !url || url === 'about:blank'
 }
 
+function parseChromiumPdfExtensionUrl(rawUrl: string): URL | null {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return null
+  }
+  if (
+    parsed.protocol !== 'chrome-extension:' ||
+    parsed.hostname.toLowerCase() !== CHROMIUM_PDF_VIEWER_EXTENSION_ID ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.port !== ''
+  ) {
+    return null
+  }
+  return parsed
+}
+
+function isChromiumPdfViewerIndexUrl(url: string | null | undefined): boolean {
+  if (!url) return false
+  const parsed = parseChromiumPdfExtensionUrl(url)
+  return parsed !== null && parsed.pathname === '/index.html'
+}
+
+/**
+ * Authorizes Chromium's built-in OOPIF PDF Viewer internal `<embed>` stream
+ * frame navigation (`chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/<uuid>`)
+ * ONLY when initiated directly by Chromium's PDF Viewer extension page inside a
+ * valid `vela-artifact://<token>/...` host frame.
+ */
+export function isChromiumPdfViewerSubframeNavigation(
+  input: FrameNavigationInput,
+): boolean {
+  if (input.isMainFrame) return false
+  const target = parseChromiumPdfExtensionUrl(input.url)
+  if (!target) return false
+  if (
+    target.search !== '' ||
+    target.hash !== '' ||
+    !CHROMIUM_PDF_VIEWER_STREAM_PATH_RE.test(target.pathname)
+  ) {
+    return false
+  }
+  if (!isEmptyOrBlankFrameUrl(input.frameUrl)) return false
+  if (!isChromiumPdfViewerIndexUrl(input.initiatorUrl)) return false
+  if (!isChromiumPdfViewerIndexUrl(input.parentFrameUrl)) return false
+  if (!input.grandparentFrameUrl) return false
+  const host = parseAllowedFrameUrl(input.grandparentFrameUrl)
+  return host !== null && host.kind === 'vela-artifact'
+}
+
 /**
  * Confinement policy for Electron `will-frame-navigate` events on subframes.
  * Prevents untrusted `vela-artifact://` frames from navigating to loopback
  * services (`http://127.0.0.1:*`), other artifact tokens, or external origins,
- * while optionally delegating nested Open Artifacts Shell frames (`*.type.localhost`)
- * to the live daemon's `embedOrigins()` allowlist.
+ * while permitting Chromium's built-in PDF Viewer internal stream frame inside
+ * `vela-artifact://` PDFs and optionally delegating nested Open Artifacts Shell
+ * frames (`*.type.localhost`) to the live daemon's `embedOrigins()` allowlist.
  */
 export function shouldAllowFrameNavigation(
   input: FrameNavigationInput,
@@ -124,6 +183,7 @@ export function shouldAllowFrameNavigation(
   if (input.isMainFrame) return false
   const target = parseAllowedFrameUrl(input.url)
   if (!target) {
+    if (isChromiumPdfViewerSubframeNavigation(input)) return true
     return options?.allowOpenArtifactsFrame?.(input) === true
   }
 
@@ -395,14 +455,10 @@ export function createArtifactRequestHandler(
         if (method === 'HEAD') {
           return new Response(null, { status: 200, headers })
         }
-        return new Response(
-          Buffer.from(
-            vendorBytes.buffer,
-            vendorBytes.byteOffset,
-            vendorBytes.byteLength,
-          ),
-          { status: 200, headers },
-        )
+        return new Response(new Uint8Array(vendorBytes), {
+          status: 200,
+          headers,
+        })
       } catch (error) {
         if (error instanceof ArtifactVendorUnavailableError) {
           return makeTextResponse(503, error.message, method)
@@ -557,11 +613,6 @@ export function createArtifactRequestHandler(
     if (method === 'HEAD') {
       return new Response(null, { status: 200, headers })
     }
-    const payload = Buffer.from(
-      bodyBytes.buffer,
-      bodyBytes.byteOffset,
-      bodyBytes.byteLength,
-    )
-    return new Response(payload, { status: 200, headers })
+    return new Response(new Uint8Array(bodyBytes), { status: 200, headers })
   }
 }

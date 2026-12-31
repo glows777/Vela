@@ -455,8 +455,12 @@ export function ProjectWorkspacePage({
   )
 
   const handleOpenLibraryNode = useCallback(
-    (node: LibraryNode): boolean => {
-      const artifactItem = buildProjectLibraryArtifactItem(projectKey, node)
+    (node: LibraryNode, revealPath?: string | null): boolean => {
+      const artifactItem = buildProjectLibraryArtifactItem(
+        projectKey,
+        node,
+        revealPath,
+      )
       if (!artifactItem) return false
       if (
         node.sourceThreadId &&

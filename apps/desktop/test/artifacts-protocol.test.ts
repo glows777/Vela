@@ -18,6 +18,7 @@ import {
 import { dispatchArtifactsRequest } from '../src/main/artifacts/dispatch.ts'
 import {
   createArtifactRequestHandler,
+  isChromiumPdfViewerSubframeNavigation,
   shouldAllowFrameNavigation,
 } from '../src/main/artifacts/handler.ts'
 import {
@@ -30,6 +31,7 @@ import {
   DEFAULT_MAX_ARTIFACT_TOKENS,
   isValidArtifactToken,
 } from '../src/main/artifacts/registry.ts'
+import { createSubframeNavigationGuard } from '../src/main/window-bounds.ts'
 import {
   ARTIFACT_BRIDGE_SOURCE,
   ARTIFACT_MAX_BYTES,
@@ -440,6 +442,136 @@ describe('vela-artifact:// isolation, method guards, uniform CSP, and LRU lifecy
         }),
       ).toBe(expected)
     }
+
+    // Chromium built-in OOPIF PDF Viewer stream frame is allowed ONLY inside a
+    // valid vela-artifact:// host frame and denied for HTML artifacts or spoofed paths.
+    const pdfExtIndex =
+      'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'
+    const pdfStreamUrl =
+      'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/4c51a28c-b414-44cc-8ace-343bc2883c82'
+    const pdfHostUrl = `${ARTIFACT_SCHEME}://${tokA}/report.pdf`
+
+    expect(
+      shouldAllowFrameNavigation({
+        url: pdfStreamUrl,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: pdfHostUrl,
+      }),
+    ).toBe(true)
+
+    for (const deniedPdfCase of [
+      // HTML artifact attempting to embed the PDF extension directly
+      {
+        url: pdfExtIndex,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: '',
+        initiatorUrl: urlA,
+        parentFrameUrl: urlA,
+        grandparentFrameUrl: null,
+      },
+      // HTML artifact attempting to load a PDF stream UUID directly
+      {
+        url: pdfStreamUrl,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: '',
+        initiatorUrl: urlA,
+        parentFrameUrl: urlA,
+        grandparentFrameUrl: pdfHostUrl,
+      },
+      // Non-UUID path, query/hash smuggling, or unknown extension ID
+      {
+        url: `${pdfStreamUrl}?x=1`,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: pdfHostUrl,
+      },
+      {
+        url: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/4c51a28c-b414-44cc-8ace-343bc2883c82',
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: pdfHostUrl,
+      },
+      // Non-vela-artifact grandparent (loopback / file / missing)
+      {
+        url: pdfStreamUrl,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: loopback1,
+      },
+      // Re-navigation of an already-loaded frame
+      {
+        url: pdfStreamUrl,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: pdfStreamUrl,
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: pdfHostUrl,
+      },
+      // Main-frame navigation must never match PDF viewer subframe rule
+      {
+        url: pdfStreamUrl,
+        isMainFrame: true,
+        isInitiatedByMainFrame: false,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: pdfHostUrl,
+      },
+    ]) {
+      expect(isChromiumPdfViewerSubframeNavigation(deniedPdfCase)).toBe(false)
+      expect(shouldAllowFrameNavigation(deniedPdfCase)).toBe(false)
+    }
+
+    // createSubframeNavigationGuard forwards grandparentFrameUrl from the frame chain
+    const mainNode = { url: 'file:///app/index.html', parent: null }
+    const artifactNode = { url: pdfHostUrl, parent: mainNode }
+    const pdfExtNode = { url: pdfExtIndex, parent: artifactNode }
+    const pdfEmbedNode = { url: '', parent: pdfExtNode }
+    const guard = createSubframeNavigationGuard({
+      getMainFrame: () => mainNode,
+      shouldAllow: (details) => shouldAllowFrameNavigation(details),
+    })
+    let prevented = false
+    guard({
+      url: pdfStreamUrl,
+      isMainFrame: false,
+      initiator: pdfExtNode,
+      frame: pdfEmbedNode,
+      preventDefault: () => {
+        prevented = true
+      },
+    })
+    expect(prevented).toBe(false)
+
+    // Guard blocks HTML artifact subframe trying to frame the PDF extension
+    let attackPrevented = false
+    const attackChild = { url: '', parent: artifactNode }
+    guard({
+      url: pdfStreamUrl,
+      isMainFrame: false,
+      initiator: artifactNode,
+      frame: attackChild,
+      preventDefault: () => {
+        attackPrevented = true
+      },
+    })
+    expect(attackPrevented).toBe(true)
   })
 })
 

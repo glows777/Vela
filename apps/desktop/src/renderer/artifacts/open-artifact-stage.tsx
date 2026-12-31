@@ -22,7 +22,7 @@ import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
 import {
   type ArtifactLoadError,
   ArtifactStageFallback,
-} from './artifact-stage-controls.tsx'
+} from './artifact-stage-fallback.tsx'
 import {
   setActiveOpenArtifactForScope,
   subscribeOpenArtifactsShellEvents,

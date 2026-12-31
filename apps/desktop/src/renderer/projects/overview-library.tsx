@@ -101,7 +101,7 @@ export function OverviewLibraryTab({
   threads: readonly ProjectThreadRef[]
   onOpenThread: (threadId: string) => void
   /** Optional external preview router (returns true when handled by Main/Thread Artifacts modal). */
-  onOpenLibraryNode?: (node: LibraryNode) => boolean
+  onOpenLibraryNode?: (node: LibraryNode, revealPath?: string | null) => boolean
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
@@ -203,12 +203,18 @@ export function OverviewLibraryTab({
     setRowMenuPath(null)
   }
 
+  const nodes = tree?.nodes ?? []
+  const linkedHostById = useMemo(() => buildLinkedHostPathMap(nodes), [nodes])
+
   const handlePreviewFile = useCallback(
     (node: LibraryNode) => {
-      if (onOpenLibraryNode?.(node)) return
+      const revealPath = isRemote
+        ? null
+        : resolveLibraryRevealPath(tree?.rootPath, node, linkedHostById)
+      if (onOpenLibraryNode?.(node, revealPath)) return
       setPreviewNode(node)
     },
-    [onOpenLibraryNode],
+    [isRemote, linkedHostById, onOpenLibraryNode, tree?.rootPath],
   )
 
   const uploadBrowserFilesInline = async (files: readonly File[]) => {
@@ -306,8 +312,6 @@ export function OverviewLibraryTab({
     }
   }
 
-  const nodes = tree?.nodes ?? []
-  const linkedHostById = useMemo(() => buildLinkedHostPathMap(nodes), [nodes])
   const handleRevealNode = async (node: LibraryNode) => {
     setRowMenuPath(null)
     if (isRemote) return

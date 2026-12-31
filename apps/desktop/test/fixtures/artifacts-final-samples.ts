@@ -213,6 +213,7 @@ export async function buildFinalElectronHarness(
 import path from 'node:path'
 import { app, BrowserWindow, ipcMain, session } from 'electron'
 import { registerArtifactScheme, installArtifactProtocol, shouldAllowFrameNavigation } from ${JSON.stringify(join(desktop, 'src/main/artifacts/protocol.ts'))}
+import { createSubframeNavigationGuard } from ${JSON.stringify(join(desktop, 'src/main/window-bounds.ts'))}
 import { createArtifactRegistry } from ${JSON.stringify(join(desktop, 'src/main/artifacts/registry.ts'))}
 import { createArtifactWorkspaceProxy } from ${JSON.stringify(join(desktop, 'src/main/artifacts/workspace-proxy.ts'))}
 import { createArtifactPopoutController } from ${JSON.stringify(join(desktop, 'src/main/artifacts/popout.ts'))}
@@ -333,19 +334,12 @@ app.whenReady().then(() => {
   win.webContents.on('will-navigate', (e) => {
     if (win.webContents.getURL() && win.webContents.getURL() !== 'about:blank') e.preventDefault()
   })
-  win.webContents.on('will-frame-navigate', (d) => {
-    if (d.isMainFrame) return
-    if (!shouldAllowFrameNavigation({
-      url: d.url,
-      isMainFrame: d.isMainFrame,
-      isInitiatedByMainFrame: d.initiator != null && d.initiator === win.webContents.mainFrame,
-      frameUrl: d.frame?.url,
-      initiatorUrl: d.initiator?.url,
-      allowedEmbedOrigins: [new URL(${JSON.stringify(openArtifactsEmbedUrl)}).origin],
-    })) {
-      d.preventDefault()
-    }
+  const guardSubframe = createSubframeNavigationGuard({
+    getMainFrame: () => win.webContents.mainFrame,
+    shouldAllow: (details) => shouldAllowFrameNavigation(details),
   })
+  win.webContents.on('will-frame-navigate', guardSubframe)
+  win.webContents.on('will-redirect', guardSubframe)
   app.on('before-quit', () => { popout?.dispose(); registry.dispose() })
   return win.loadURL('about:blank')
 })

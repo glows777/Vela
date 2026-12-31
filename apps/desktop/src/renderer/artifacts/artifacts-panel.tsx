@@ -36,6 +36,7 @@ import {
   ArtifactViewportFrame,
   ArtifactViewportToggle,
 } from './artifact-stage-controls.tsx'
+import { ArtifactStageFallback } from './artifact-stage-fallback.tsx'
 import {
   type ArtifactPickedElement,
   type ArtifactRuntimeError,
@@ -46,17 +47,13 @@ import {
   formatArtifactFixMessage,
   isArtifactExportableKind,
   offsetPickedElementRect,
+  openArtifactItemPopout,
   type SessionArtifactItem,
   saveArtifactItem,
 } from './artifact-types.ts'
 import { MarkdownArtifactStage } from './markdown-artifact-stage.tsx'
-import {
-  captureRenderedMarkdownHtml,
-  openMarkdownPopout,
-} from './markdown-popout.ts'
 import { McpAppStage } from './mcp-app-stage.tsx'
 import { MediaArtifactStage } from './media-artifact-stage.tsx'
-import { escapeHtml, openMermaidPopout } from './media-export.ts'
 import { MermaidFigure } from './mermaid-figure.tsx'
 import { OpenArtifactStage } from './open-artifact-stage.tsx'
 import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
@@ -306,89 +303,18 @@ export function ArtifactsPanel({
   const handlePopout = useCallback(() => {
     const bridge = vela?.artifacts
     if (!active || !bridge) return
-
-    if (active.kind === 'mermaid') {
-      if (typeof bridge.register !== 'function' || !bridge.openPopout) return
-      const targetTitle = active.title
-      const targetId = active.id
-      void resolveSourceText()
-        .then((source) =>
-          openMermaidPopout({
-            bridge,
-            scope,
-            artifactId: targetId,
-            title: targetTitle,
-            source,
-            theme,
-            labels: {
-              fit: t('artifacts.canvas.fit'),
-              actualSize: t('artifacts.canvas.actualSize'),
-              zoomIn: t('artifacts.canvas.zoomIn'),
-              zoomOut: t('artifacts.canvas.zoomOut'),
-            },
-          }),
-        )
-        .catch((cause) => showTransientNotice(errorMessage(cause)))
-      return
-    }
-
-    if (active.kind === 'markdown') {
-      if (typeof bridge.register !== 'function' || !bridge.openPopout) return
-      const targetTitle = active.title
-      const targetId = active.id
-      const domNode = markdownContentRef.current
-      const fragmentPromise = domNode
-        ? Promise.resolve(captureRenderedMarkdownHtml(domNode))
-        : resolveSourceText().then(
-            (source) => `<pre><code>${escapeHtml(source)}</code></pre>`,
-          )
-      void fragmentPromise
-        .then((htmlFragment) =>
-          openMarkdownPopout({
-            bridge,
-            scope,
-            artifactId: targetId,
-            title: targetTitle,
-            htmlFragment,
-            theme,
-          }),
-        )
-        .catch((cause) => showTransientNotice(errorMessage(cause)))
-      return
-    }
-
-    if (active.source.kind === 'open-artifacts') {
-      if (!oaEmbedUrl || typeof bridge.openPopoutUrl !== 'function') return
-      void bridge
-        .openPopoutUrl({
-          scope,
-          artifactId: active.source.artifactId,
-          url: oaEmbedUrl,
-          title: active.title,
-        })
-        .catch((cause) => showTransientNotice(errorMessage(cause)))
-      return
-    }
-
-    if (active.source.kind === 'mcp-app') {
-      if (!mcpAppHandle || typeof bridge.openMcpAppPopout !== 'function') return
-      void bridge
-        .openMcpAppPopout({
-          token: mcpAppHandle.artifact.token,
-          title: active.title,
-          theme: theme.appearance,
-          toolArguments: active.source.toolArguments,
-          toolResult: active.source.toolResult,
-        })
-        .catch((cause) => showTransientNotice(errorMessage(cause)))
-      return
-    }
-
-    const current = handleRef.current
-    if (!current || !bridge.openPopout) return
-    void bridge.openPopout(current.token, active.title).catch((cause) => {
-      showTransientNotice(errorMessage(cause))
-    })
+    void openArtifactItemPopout({
+      bridge,
+      scope,
+      item: active,
+      activeHandle: handleRef.current,
+      oaEmbedUrl,
+      mcpAppHandle,
+      markdownElement: markdownContentRef.current,
+      resolveSourceText,
+      theme,
+      t,
+    }).catch((cause) => showTransientNotice(errorMessage(cause)))
   }, [
     active,
     handleRef,
@@ -510,6 +436,17 @@ export function ArtifactsPanel({
       ? `${handle.url}?r=${reloadNonce}`
       : handle.url
     : undefined
+  const revealPath =
+    active.source.kind === 'project-library' &&
+    active.source.revealPath &&
+    typeof vela?.revealPath === 'function'
+      ? active.source.revealPath
+      : undefined
+  const inlineStageActive =
+    (mode === 'code' && hasSource) ||
+    active.kind === 'mermaid' ||
+    active.kind === 'markdown' ||
+    Boolean(iframeSrc)
 
   return (
     <section
@@ -671,7 +608,7 @@ export function ArtifactsPanel({
         className="relative flex flex-1 flex-col min-h-0 overflow-hidden bg-paper"
         data-artifacts-canvas="true"
       >
-        {loadError ? (
+        {loadError && inlineStageActive ? (
           <div className={codeStyles.alert} role="alert">
             <span>
               {'key' in loadError ? t(loadError.key) : loadError.text}
@@ -764,9 +701,21 @@ export function ArtifactsPanel({
             />
           </ArtifactViewportFrame>
         ) : (
-          <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-            {t('artifacts.loadingPreview')}
-          </div>
+          <ArtifactStageFallback
+            loadError={loadError}
+            onReload={handleReload}
+            onRevealFile={
+              revealPath
+                ? () =>
+                    void vela
+                      .revealPath(revealPath)
+                      .catch((cause) =>
+                        showTransientNotice(errorMessage(cause)),
+                      )
+                : undefined
+            }
+            onOpenInBrowser={canOpenBrowser ? handleOpenInBrowser : undefined}
+          />
         )}
 
         {rawPicked && projectedPick && commentMode ? (

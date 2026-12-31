@@ -128,6 +128,25 @@ function createHardenedPopoutWindow(
   }
 }
 
+type PopoutNavigationDetails = {
+  url: string
+  isMainFrame: boolean
+  initiator?: Electron.WebFrameMain | null
+  frame?: Electron.WebFrameMain | null
+  preventDefault: () => void
+}
+
+function attachPopoutNavigationGuard(
+  popout: BrowserWindow,
+  isAllowed: (details: PopoutNavigationDetails) => boolean,
+): void {
+  const guard = (details: PopoutNavigationDetails) => {
+    if (!isAllowed(details)) details.preventDefault()
+  }
+  popout.webContents.on('will-frame-navigate', guard)
+  popout.webContents.on('will-redirect', guard)
+}
+
 /** Creates the Electron main-process controller for Artifact pop-out windows and OS browser launch. */
 export function createArtifactPopoutController(
   options: ArtifactPopoutControllerOptions,
@@ -147,21 +166,25 @@ export function createArtifactPopoutController(
         title,
         options.getThemeAppearance,
       )
-      const guard = (details: {
-        url: string
-        isMainFrame: boolean
-        preventDefault: () => void
-      }) => {
-        const allowed = shouldAllowPopoutNavigation({
+      attachPopoutNavigationGuard(popout, (details) => {
+        const parentFrame = details.frame?.parent
+        const grandparentFrame = parentFrame?.parent
+        return shouldAllowPopoutNavigation({
           url: details.url,
           allowedUrl: handle.url,
           isMainFrame: details.isMainFrame,
           initialLoadPending: isInitialLoadPending(),
+          allowPdfViewerSubframe: handle.kind === 'pdf',
+          frameUrl: details.frame?.url,
+          initiatorUrl: details.initiator?.url,
+          parentFrameUrl: parentFrame?.url ?? null,
+          grandparentFrameUrl:
+            grandparentFrame &&
+            grandparentFrame === popout.webContents.mainFrame
+              ? grandparentFrame.url
+              : null,
         })
-        if (!allowed) details.preventDefault()
-      }
-      popout.webContents.on('will-frame-navigate', guard)
-      popout.webContents.on('will-redirect', guard)
+      })
       void popout.loadURL(handle.url)
       return popout
     },
@@ -189,15 +212,9 @@ export function createArtifactPopoutController(
           title,
           options.getThemeAppearance,
         )
-        const guard = (details: {
-          url: string
-          isMainFrame: boolean
-          initiator?: Electron.WebFrameMain | null
-          frame?: Electron.WebFrameMain | null
-          preventDefault: () => void
-        }) => {
+        attachPopoutNavigationGuard(popout, (details) => {
           const parentFrame = details.frame?.parent
-          const allowed = shouldAllowUrlPopoutNavigation(
+          return shouldAllowUrlPopoutNavigation(
             {
               url: details.url,
               allowedUrl: url,
@@ -217,10 +234,7 @@ export function createArtifactPopoutController(
               ? { allowSubframe: options.allowOpenArtifactsSubframe }
               : undefined,
           )
-          if (!allowed) details.preventDefault()
-        }
-        popout.webContents.on('will-frame-navigate', guard)
-        popout.webContents.on('will-redirect', guard)
+        })
         void popout.loadURL(url)
         return popout
       },
@@ -261,13 +275,8 @@ export function createArtifactPopoutController(
           title,
           options.getThemeAppearance,
         )
-        const guard = (details: {
-          url: string
-          isMainFrame: boolean
-          frame?: Electron.WebFrameMain | null
-          preventDefault: () => void
-        }) => {
-          const allowed = shouldAllowPopoutNavigation({
+        attachPopoutNavigationGuard(popout, (details) =>
+          shouldAllowPopoutNavigation({
             url: details.url,
             allowedUrl: hostHandle.url,
             isMainFrame: details.isMainFrame,
@@ -276,11 +285,8 @@ export function createArtifactPopoutController(
             isDirectChildOfMainFrame:
               !details.isMainFrame &&
               details.frame?.parent === popout.webContents.mainFrame,
-          })
-          if (!allowed) details.preventDefault()
-        }
-        popout.webContents.on('will-frame-navigate', guard)
-        popout.webContents.on('will-redirect', guard)
+          }),
+        )
         void popout.loadURL(hostHandle.url)
         return popout
       },

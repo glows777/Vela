@@ -12,6 +12,7 @@ import {
   type ArtifactSessionHandle,
   isValidArtifactToken,
 } from '../../shared/artifacts.ts'
+import { isChromiumPdfViewerSubframeNavigation } from './handler.ts'
 import {
   isAllowedOpenArtifactsSubframeUrl,
   isLoopbackDaemonOrigin,
@@ -46,6 +47,12 @@ export type PopoutFrameNavigationInput = {
   allowedChildUrl?: string
   /** True when the navigating subframe's immediate parent is the pop-out's main frame. */
   isDirectChildOfMainFrame?: boolean
+  /** True ONLY for PDF pop-out windows so Chromium's built-in PDF Viewer stream frame can mount. */
+  allowPdfViewerSubframe?: boolean
+  frameUrl?: string | null
+  initiatorUrl?: string | null
+  parentFrameUrl?: string | null
+  grandparentFrameUrl?: string | null
 }
 
 function isValidArtifactSchemeUrl(rawUrl: string): boolean {
@@ -69,19 +76,39 @@ function isValidArtifactSchemeUrl(rawUrl: string): boolean {
 /**
  * Strict navigation guard for Artifact pop-out windows:
  * - Main frame: ONLY the exact initial `vela-artifact://<token>/...` load is allowed.
- * - Subframe: denied by default; for read-only MCP App pop-out hosts, ONLY the single
- *   owned `allowedChildUrl` directly inside the main frame is allowed.
+ * - Subframe: denied by default; allows ONLY either the single owned `allowedChildUrl`
+ *   directly inside an MCP App pop-out host, or Chromium's built-in PDF Viewer internal
+ *   stream frame directly hosted by a PDF pop-out's `allowedUrl`.
  */
 export function shouldAllowPopoutNavigation(
   input: PopoutFrameNavigationInput,
 ): boolean {
   if (!input.isMainFrame) {
-    return Boolean(
+    if (
       input.allowedChildUrl &&
-        input.isDirectChildOfMainFrame === true &&
-        input.url === input.allowedChildUrl &&
-        isValidArtifactSchemeUrl(input.url),
-    )
+      input.isDirectChildOfMainFrame === true &&
+      input.url === input.allowedChildUrl &&
+      isValidArtifactSchemeUrl(input.url)
+    ) {
+      return true
+    }
+    if (
+      input.allowPdfViewerSubframe === true &&
+      input.grandparentFrameUrl === input.allowedUrl &&
+      isValidArtifactSchemeUrl(input.allowedUrl) &&
+      isChromiumPdfViewerSubframeNavigation({
+        url: input.url,
+        isMainFrame: false,
+        isInitiatedByMainFrame: false,
+        frameUrl: input.frameUrl,
+        initiatorUrl: input.initiatorUrl,
+        parentFrameUrl: input.parentFrameUrl,
+        grandparentFrameUrl: input.grandparentFrameUrl,
+      })
+    ) {
+      return true
+    }
+    return false
   }
   if (!input.initialLoadPending) return false
   if (input.url !== input.allowedUrl) return false

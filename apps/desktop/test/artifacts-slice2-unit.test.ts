@@ -470,6 +470,56 @@ describe('Pop-out BrowserWindow security policy, lifecycle, and leak-free cleanu
         }),
       ).toBe(false)
     }
+
+    // PDF pop-out allows ONLY Chromium's built-in PDF viewer internal stream frame
+    // directly hosted by the pop-out's allowedUrl; non-PDF pop-outs deny it.
+    const pdfAllowedUrl = `vela-artifact://${token}/report.pdf`
+    const pdfExtIndex =
+      'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'
+    const pdfStreamUrl =
+      'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/4c51a28c-b414-44cc-8ace-343bc2883c82'
+
+    expect(
+      shouldAllowPopoutNavigation({
+        url: pdfStreamUrl,
+        allowedUrl: pdfAllowedUrl,
+        isMainFrame: false,
+        initialLoadPending: false,
+        allowPdfViewerSubframe: true,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: pdfAllowedUrl,
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldAllowPopoutNavigation({
+        url: pdfStreamUrl,
+        allowedUrl: pdfAllowedUrl,
+        isMainFrame: false,
+        initialLoadPending: false,
+        allowPdfViewerSubframe: false,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: pdfAllowedUrl,
+      }),
+    ).toBe(false)
+
+    expect(
+      shouldAllowPopoutNavigation({
+        url: pdfStreamUrl,
+        allowedUrl: pdfAllowedUrl,
+        isMainFrame: false,
+        initialLoadPending: false,
+        allowPdfViewerSubframe: true,
+        frameUrl: '',
+        initiatorUrl: pdfExtIndex,
+        parentFrameUrl: pdfExtIndex,
+        grandparentFrameUrl: `vela-artifact://${otherToken}/report.pdf`,
+      }),
+    ).toBe(false)
   })
 
   test('filterMainWindows excludes Artifact pop-out windows alongside HUD overlays and destroyed windows', () => {

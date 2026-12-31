@@ -227,6 +227,7 @@ export function createSubframeNavigationGuard(options: {
     frameUrl?: string | null
     initiatorUrl?: string | null
     parentFrameUrl?: string | null
+    grandparentFrameUrl?: string | null
   }) => boolean
 }) {
   return (details: {
@@ -241,6 +242,11 @@ export function createSubframeNavigationGuard(options: {
     const parentFrame = details.frame?.parent
     const parentFrameUrl =
       parentFrame && parentFrame !== mainFrame ? parentFrame.url : null
+    const grandparentFrame = parentFrame?.parent
+    const grandparentFrameUrl =
+      grandparentFrame && grandparentFrame !== mainFrame
+        ? grandparentFrame.url
+        : null
     const allowed = options.shouldAllow({
       url: details.url,
       isMainFrame: details.isMainFrame,
@@ -249,6 +255,7 @@ export function createSubframeNavigationGuard(options: {
       frameUrl: details.frame?.url,
       initiatorUrl: details.initiator?.url,
       parentFrameUrl,
+      grandparentFrameUrl,
     })
     if (!allowed) details.preventDefault()
   }
