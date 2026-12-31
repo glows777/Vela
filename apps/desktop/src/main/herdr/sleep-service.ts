@@ -415,11 +415,10 @@ export class HerdrSleepService {
       return address
     }
     const result = await this.wakeTerminal(address)
-    if (!result.woken) {
+    if (!result.woken)
       throw new Error(
         `Could not wake sleeping terminal ${address}: ${result.reason}`,
       )
-    }
     this.touchActivity(result.terminal.address)
     return result.terminal.address
   }
@@ -563,6 +562,7 @@ export class HerdrSleepService {
         this.opts.wakeReadyTimeoutMs ?? DEFAULT_WAKE_READY_TIMEOUT_MS,
       injectHostContext: this.opts.getInjectHostContext?.(),
       env: options?.env,
+      labels: options?.labels,
       transformResumeArgv: options?.transformResumeArgv,
       sleep: this.sleepFn,
       client: this.opts.client,

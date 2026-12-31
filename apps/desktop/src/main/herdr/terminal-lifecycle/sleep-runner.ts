@@ -518,6 +518,7 @@ export async function executeSleepingRecordWake(params: {
   wakeReadyTimeoutMs: number
   injectHostContext?: boolean
   env?: Record<string, string>
+  labels?: Record<string, string>
   transformResumeArgv?: (
     argv: readonly string[],
     agent: StoredSleepRecord['agent'],
@@ -572,7 +573,10 @@ export async function executeSleepingRecordWake(params: {
     })
     return outcome.woken ? { woken: true, terminal: outcome.terminal } : outcome
   }
-  const labels = buildRelaunchLabels(rec, safePiPath)
+  const labels = {
+    ...buildRelaunchLabels(rec, safePiPath),
+    ...params.labels,
+  }
   const spawned = await params.launchTerminal({
     argv: resumeArgv,
     keep: true,

@@ -23,6 +23,7 @@ import {
   launchViaLifecycleOrFallback,
   type ManagedTerminalLifecycle,
   normalizeSleepBackend,
+  PendingWakeOverlayTracker,
   PeriodicSweepController,
   resolveTerminalSnapshotOrGet,
   runBoundedSleepSweep,
@@ -153,6 +154,7 @@ export class ProjectSleepPolicy {
   private readonly mainWakes = new CoalescedOpTracker<string | null>()
   private readonly threadWakes =
     new CoalescedOpTracker<ProjectWakeThreadResult>()
+  private readonly pendingWakeOverlays = new PendingWakeOverlayTracker()
 
   constructor(options: ProjectSleepPolicyOptions) {
     this.opts = options
@@ -186,6 +188,7 @@ export class ProjectSleepPolicy {
     this.activity.clear()
     this.mainWakes.clear()
     this.threadWakes.clear()
+    this.pendingWakeOverlays.clear()
   }
 
   isTerminalSleeping(address: string): boolean {
@@ -207,10 +210,15 @@ export class ProjectSleepPolicy {
 
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (this.sweeper.isDisposed() || snapshot.connection !== 'connected') return
+    this.pendingWakeOverlays.observeSnapshot(snapshot)
     this.activity.observeSnapshot(snapshot, this.now(), {
       filter: (term) => Boolean(term.labels[PROJECT_LABEL_KEY]?.trim()),
       includeOngoingAsActive: true,
     })
+  }
+
+  augmentReconcileSnapshot(snapshot: HerdrSnapshot): HerdrSnapshot {
+    return this.pendingWakeOverlays.augmentSnapshot(snapshot)
   }
 
   private alreadyLive(
@@ -237,6 +245,43 @@ export class ProjectSleepPolicy {
       now: this.now,
     })
     return { env, bundle }
+  }
+
+  private async wakeSleepingWithOverlay(params: {
+    wakeKey: string
+    addr: string
+    sourceTerminal: HerdrTerminal | null
+    labels: Record<string, string>
+    target: WakeEnvTarget
+    rollback: () => void
+    ensureLabels: (term: HerdrTerminal) => Promise<HerdrTerminal>
+  }) {
+    this.pendingWakeOverlays.begin(
+      params.wakeKey,
+      params.addr,
+      params.sourceTerminal,
+      params.labels,
+    )
+    try {
+      const wakeRes = await wakeSleepingTerminalWithEnv({
+        address: params.addr,
+        backend: this.backend!,
+        rollback: params.rollback,
+        labels: params.labels,
+        prepareEnv: () => this.prepareWakeEnv(params.target),
+        attachBundleToArgv: attachProjectSessionBundleToArgv,
+        afterWake: async (term) => {
+          const relabeled = await params.ensureLabels(term)
+          this.pendingWakeOverlays.markWoken(params.wakeKey, relabeled)
+          return relabeled
+        },
+      })
+      if (!wakeRes.woken) this.pendingWakeOverlays.abort(params.wakeKey)
+      return wakeRes
+    } catch (error) {
+      this.pendingWakeOverlays.abort(params.wakeKey)
+      throw error
+    }
   }
 
   private async patchThreadRecord(
@@ -488,31 +533,36 @@ export class ProjectSleepPolicy {
         await reclaimProjectTerminalZeroPty(this.herdrClient, addr, true)
       }
     } else if (isSleeping) {
-      const wakeRes = await wakeSleepingTerminalWithEnv({
-        address: addr,
-        backend: this.backend!,
+      const projectLabels = buildProjectThreadLabels(project, active)
+      const wakeRes = await this.wakeSleepingWithOverlay({
+        wakeKey: `${project.slug}\0${active.id}`,
+        addr,
+        sourceTerminal: currentTerm,
+        labels: projectLabels,
+        target: {
+          project,
+          threadId: active.id,
+          role: 'thread',
+          engine: active.engine,
+          machine: active.machine,
+        },
         rollback: revokeThread,
-        prepareEnv: () =>
-          this.prepareWakeEnv({
-            project,
-            threadId: active.id,
-            role: 'thread',
-            engine: active.engine,
-            machine: active.machine,
-          }),
-        attachBundleToArgv: attachProjectSessionBundleToArgv,
-        afterWake: (term) =>
-          this.herdrClient
-            .label(
-              term.address,
-              buildProjectThreadLabels(
-                project,
-                active,
-                term.labels[VELA_SESSION_LABEL_KEY]?.trim() ||
-                  active.sessionLabel,
-              ),
-            )
-            .catch(() => term),
+        ensureLabels: (term) => {
+          const sessionLabel =
+            term.labels[VELA_SESSION_LABEL_KEY]?.trim() || active.sessionLabel
+          const hasLabels =
+            term.labels[PROJECT_LABEL_KEY]?.trim() === project.slug &&
+            term.labels[PROJECT_THREAD_LABEL_KEY]?.trim() === active.id &&
+            term.labels[PROJECT_ID_LABEL_KEY]?.trim() === project.id
+          return hasLabels
+            ? Promise.resolve(term)
+            : this.herdrClient
+                .label(
+                  term.address,
+                  buildProjectThreadLabels(project, active, sessionLabel),
+                )
+                .catch(() => term)
+        },
       })
       if (!wakeRes.woken) return { woken: false, reason: wakeRes.reason }
       const label =
@@ -626,30 +676,32 @@ export class ProjectSleepPolicy {
       existing,
       project.engineDefaults.coordinator.engine,
     )
-    const wakeRes = await wakeSleepingTerminalWithEnv({
-      address: addr,
-      backend: this.backend,
+    const mainLabels = {
+      [PROJECT_LABEL_KEY]: project.slug,
+      [PROJECT_ROLE_LABEL_KEY]: 'main',
+      [PROJECT_THREAD_LABEL_KEY]: mainThreadId,
+      [PROJECT_ID_LABEL_KEY]: project.id,
+    }
+    const wakeRes = await this.wakeSleepingWithOverlay({
+      wakeKey: `${project.slug}\0main`,
+      addr,
+      sourceTerminal: existing,
+      labels: mainLabels,
+      target: { project, threadId: mainThreadId, role: 'main', engine },
       rollback: () => this.opts.onRevokeMainTokens?.(project.slug),
-      prepareEnv: () =>
-        this.prepareWakeEnv({
-          project,
-          threadId: mainThreadId,
-          role: 'main',
-          engine,
-        }),
-      attachBundleToArgv: attachProjectSessionBundleToArgv,
+      ensureLabels: (term) => {
+        const needsLabel =
+          term.address !== addr &&
+          (term.labels[PROJECT_LABEL_KEY]?.trim() !== project.slug ||
+            term.labels[PROJECT_THREAD_LABEL_KEY]?.trim() !== mainThreadId)
+        return needsLabel
+          ? this.herdrClient.label(term.address, mainLabels).catch(() => term)
+          : Promise.resolve(term)
+      },
     })
     if (!wakeRes.woken) return null
     const nextAddr = wakeRes.terminal.address
     if (nextAddr !== addr) {
-      await this.herdrClient
-        .label(nextAddr, {
-          [PROJECT_LABEL_KEY]: project.slug,
-          [PROJECT_ROLE_LABEL_KEY]: 'main',
-          [PROJECT_THREAD_LABEL_KEY]: mainThreadId,
-          [PROJECT_ID_LABEL_KEY]: project.id,
-        })
-        .catch(() => {})
       await this.store.updateProject(project.slug, {
         mainTerminalAddress: nextAddr,
       })

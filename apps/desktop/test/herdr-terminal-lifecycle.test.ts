@@ -16,6 +16,7 @@ import {
 } from '../src/main/herdr/terminal-lifecycle/index.ts'
 import type { ManagedSleepBackend } from '../src/main/herdr/terminal-lifecycle/types.ts'
 import { GitWorktreeService } from '../src/main/herdr/worktree-service.ts'
+import { ProjectRuntime } from '../src/main/projects/runtime.ts'
 import { ProjectSleepPolicy } from '../src/main/projects/sleep-policy.ts'
 import { ProjectStore } from '../src/main/projects/store.ts'
 import type {
@@ -937,5 +938,233 @@ describe('shared terminal-lifecycle sleep primitives', () => {
     expect(woken.woken).toBe(true)
     expect(events).toEqual(['persist', 'rm:t-old'])
     policy.dispose()
+  })
+
+  test('sleepThread -> wakeThread and ensureMainAwake pass atomic Project labels at spawn time and preserve fresh MCP tokens across snapshot reconciliation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-wake-token-race-'))
+    tempDirs.push(dir)
+
+    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    const terminals = new Map<string, HerdrTerminal>()
+    let sleeping: Readonly<Record<string, HerdrSleepState>> = {}
+    const spawnedInputs: HerdrRunInput[] = []
+    let nextId = 0
+    let delaySpawnSnapshot = false
+
+    const buildSnap = (): HerdrSnapshot =>
+      makeSnapshot([...terminals.values()], {
+        sleeping: { ...sleeping },
+      })
+    const notify = () => {
+      const snap = buildSnap()
+      for (const fn of [...listeners]) fn(snap)
+    }
+
+    const client = {
+      getSnapshot: buildSnap,
+      get: async (addr: string) => {
+        const found = terminals.get(addr)
+        if (!found) throw new Error(`terminal ${addr} not found`)
+        return found
+      },
+      run: async (input: HerdrRunInput) => {
+        spawnedInputs.push(input)
+        const addr = `t-${++nextId}`
+        const term = makeTerminal({
+          address: addr,
+          state: 'live',
+          pid: 500 + nextId,
+          foreground: null,
+          argv: input.argv ?? ['pi'],
+          labels: { ...(input.labels ?? {}) },
+        })
+        if (!delaySpawnSnapshot) terminals.set(addr, term)
+        return term
+      },
+      kill: async (addr: string) => {
+        const cur = terminals.get(addr)
+        if (!cur) throw new Error(`terminal ${addr} not found`)
+        const finished: HerdrTerminal = {
+          ...cur,
+          state: 'finished',
+          foreground: null,
+        }
+        terminals.set(addr, finished)
+        return finished
+      },
+      rm: async (addr: string) => {
+        terminals.delete(addr)
+      },
+      label: async (addr: string, labels: Record<string, string>) => {
+        const cur = terminals.get(addr)
+        if (!cur) throw new Error(`terminal ${addr} not found`)
+        const updated: HerdrTerminal = {
+          ...cur,
+          labels: { ...cur.labels, ...labels },
+        }
+        terminals.set(addr, updated)
+        return updated
+      },
+      keys: async () => ({ delivered: true }),
+      readScreen: async () => ({ text: '❯ ', cols: 80, rows: 24 }),
+      attach: async () => ({
+        write: () => {},
+        close: async () => {},
+        automaticInput: true,
+      }),
+      setSleeping: (next: Readonly<Record<string, HerdrSleepState>>) => {
+        sleeping = { ...next }
+        notify()
+      },
+      setPtyHeadroom: () => {},
+    }
+
+    const sleepService = new HerdrSleepService({
+      client,
+      launchTerminal: (input) => client.run(input),
+      platform: 'win32',
+      pollMs: 10,
+      quitGraceMs: 60,
+      sleep: async () => {},
+      sweepIntervalMs: 0,
+    })
+    const lifecycle = createManagedTerminalLifecycle({
+      client,
+      sleepBackend: sleepService,
+      launchTerminal: (input) => client.run(input),
+    })
+
+    const runtime = new ProjectRuntime({
+      paths: { agentDir: dir },
+      herdr: {
+        client,
+        worktreeService: new GitWorktreeService(),
+        terminalLifecycle: lifecycle,
+        sleepService,
+        subscribeSnapshot: (fn) => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      launchOptions: { home: dir },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      worktreeGcOptions: { sweepIntervalMs: 0 },
+      v3Options: { mcpServer: { enabled: true, port: 0 } },
+    })
+
+    await runtime.start()
+    const mintedByThread = new Map<string, string>()
+    const origMint = runtime.rpcAuth.mintToken.bind(runtime.rpcAuth)
+    runtime.rpcAuth.mintToken = ((input) => {
+      const minted = origMint(input)
+      mintedByThread.set(
+        input.role === 'main' ? 'main' : input.threadId,
+        minted.token,
+      )
+      return minted
+    }) as typeof runtime.rpcAuth.mintToken
+    const project = await runtime.createProject({ name: 'TokenSurvive' })
+
+    // Seed live main + worker terminals with valid session labels.
+    const mainTerm = makeTerminal({
+      address: 't-main-1',
+      pid: 300,
+      foreground: null,
+      labels: {
+        'vela.project': project.slug,
+        'vela.project.id': project.id,
+        'vela.role': 'main',
+        'vela.thread': 'main_1',
+        'vela.session': 'claude:id:11111111-2222-3333-4444-555555555501',
+      },
+    })
+    const workerTerm = makeTerminal({
+      address: 't-worker-1',
+      pid: 301,
+      foreground: null,
+      labels: {
+        'vela.project': project.slug,
+        'vela.project.id': project.id,
+        'vela.role': 'thread',
+        'vela.thread': 'thr_w1',
+        'vela.session': 'claude:id:11111111-2222-3333-4444-555555555502',
+      },
+    })
+    terminals.set(mainTerm.address, mainTerm)
+    terminals.set(workerTerm.address, workerTerm)
+    await runtime.store.updateProject(project.slug, {
+      mainTerminalAddress: mainTerm.address,
+    })
+    await runtime.store.upsertThread(project.slug, {
+      id: 'thr_w1',
+      title: 'Worker One',
+      terminalAddress: workerTerm.address,
+      machine: null,
+      engine: 'claude',
+      status: 'done',
+      pinned: false,
+      sessionLabel: 'claude:id:11111111-2222-3333-4444-555555555502',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    })
+
+    // Case A: worker sleepThread -> direct sleepPolicy.wakeThread (relaunch-tab).
+    const sleptWorker = await runtime.sleepPolicy.sleepThread(
+      project.slug,
+      'thr_w1',
+      { manual: true },
+    )
+    expect(sleptWorker.slept).toBe(true)
+
+    const wokenWorker = await runtime.sleepPolicy.wakeThread(
+      project.slug,
+      'thr_w1',
+    )
+    expect(wokenWorker.woken).toBe(true)
+    if (wokenWorker.woken) {
+      expect(wokenWorker.mode).toBe('sleep_service')
+      // Verify launchTerminal received atomic Project labels at spawn time.
+      const workerSpawn = spawnedInputs[0]!
+      expect(workerSpawn.labels?.['vela.project']).toBe(project.slug)
+      expect(workerSpawn.labels?.['vela.project.id']).toBe(project.id)
+      expect(workerSpawn.labels?.['vela.role']).toBe('thread')
+      expect(workerSpawn.labels?.['vela.thread']).toBe('thr_w1')
+      expect(workerSpawn.labels?.['vela.session']).toBe(
+        'claude:id:11111111-2222-3333-4444-555555555502',
+      )
+    }
+
+    // Wait for queued snapshot reconciliation, then verify worker token survived!
+    await runtime.reconcileNow()
+    const workerToken = mintedByThread.get('thr_w1')
+    expect(typeof workerToken).toBe('string')
+    const verifiedWorker = runtime.rpcAuth.verifyToken(workerToken!)
+    expect(verifiedWorker?.projectSlug).toBe(project.slug)
+    expect(verifiedWorker?.threadId).toBe('thr_w1')
+
+    // Case B: main sleep -> ensureMainAwake with delayed terminal.created snapshot delivery.
+    const sleptMain = await lifecycle.sleep('t-main-1', { manual: true })
+    expect(sleptMain.slept).toBe(true)
+    delaySpawnSnapshot = true
+    const wokenMainAddr = await runtime.sleepPolicy.ensureMainAwake(
+      project.slug,
+    )
+    expect(wokenMainAddr).toBe('t-2')
+    const mainSpawn = spawnedInputs[1]!
+    expect(mainSpawn.labels?.['vela.project']).toBe(project.slug)
+    expect(mainSpawn.labels?.['vela.role']).toBe('main')
+    expect(mainSpawn.labels?.['vela.thread']).toBe('main_1')
+
+    // Reconcile BEFORE t-2 lands in snapshot.terminals: overlay must preserve main token!
+    await runtime.reconcileNow()
+    const mainToken = mintedByThread.get('main')
+    expect(typeof mainToken).toBe('string')
+    const verifiedMain = runtime.rpcAuth.verifyToken(mainToken!)
+    expect(verifiedMain?.projectSlug).toBe(project.slug)
+    expect(verifiedMain?.role).toBe('main')
+
+    await runtime.dispose()
+    lifecycle.dispose()
+    sleepService.dispose()
   })
 })

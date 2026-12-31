@@ -14,6 +14,7 @@ export {
   executeLocalAgentQuitAndCommit,
   launchViaLifecycleOrFallback,
   normalizeSleepBackend,
+  PendingWakeOverlayTracker,
   reclaimSleepingTabsWithHeadroom,
   reconcileSleepingRecordsWithSnapshot,
   resolveNonSleepingWakeTarget,

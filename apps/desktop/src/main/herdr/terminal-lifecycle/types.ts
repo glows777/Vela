@@ -66,6 +66,8 @@ export type ManagedTerminalReplaceInput = Omit<
 
 export type ManagedTerminalWakeOptions = {
   env?: Record<string, string>
+  /** Additional labels merged atomically onto relaunched terminals at spawn time. */
+  labels?: Record<string, string>
   transformResumeArgv?: (
     argv: readonly string[],
     agent: ResumableEngineId,

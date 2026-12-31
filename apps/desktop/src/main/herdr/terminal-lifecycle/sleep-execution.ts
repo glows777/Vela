@@ -374,6 +374,7 @@ export async function wakeSleepingTerminalWithEnv<TBundle>(params: {
   address: string
   backend: UniformSleepBackend
   rollback: () => void
+  labels?: Record<string, string>
   prepareEnv: () => Promise<{
     env: Record<string, string>
     bundle: TBundle | null
@@ -392,6 +393,7 @@ export async function wakeSleepingTerminalWithEnv<TBundle>(params: {
       const { env, bundle } = await params.prepareEnv()
       const wakeOpts: ManagedTerminalWakeOptions = {
         env,
+        ...(params.labels ? { labels: params.labels } : {}),
         ...(bundle && params.attachBundleToArgv
           ? {
               transformResumeArgv: (
@@ -475,4 +477,110 @@ export function launchViaLifecycleOrFallback(params: {
     return params.lifecycle.launch(params.runInput, params.managedTrustPolicy)
   }
   return params.fallback()
+}
+
+type PendingWakeOverlayEntry = {
+  readonly sourceAddress: string
+  readonly sourceTerminal: HerdrTerminal | null
+  readonly fallbackLabels: Record<string, string>
+  wokenTerminal: HerdrTerminal | null
+}
+
+/**
+ * Bridges the brief async gap between `launchTerminal` / `setSleeping` and `hc`
+ * event-stream delivery of `terminal.created` so snapshot reconciliation never
+ * falsely treats a waking or just-woken terminal as disappeared and revokes its
+ * freshly minted credentials.
+ */
+export class PendingWakeOverlayTracker {
+  private readonly entries = new Map<string, PendingWakeOverlayEntry>()
+
+  begin(
+    key: string,
+    sourceAddress: string,
+    sourceTerminal: HerdrTerminal | null,
+    fallbackLabels: Record<string, string>,
+  ): void {
+    this.entries.set(key, {
+      sourceAddress,
+      sourceTerminal,
+      fallbackLabels,
+      wokenTerminal: null,
+    })
+  }
+
+  markWoken(key: string, terminal: HerdrTerminal): void {
+    const entry = this.entries.get(key)
+    if (entry) entry.wokenTerminal = terminal
+  }
+
+  abort(key: string): void {
+    this.entries.delete(key)
+  }
+
+  observeSnapshot(snapshot: HerdrSnapshot): void {
+    if (this.entries.size === 0) return
+    const byAddr = new Map(snapshot.terminals.map((t) => [t.address, t]))
+    for (const [key, entry] of [...this.entries]) {
+      if (!entry.wokenTerminal) continue
+      const live = byAddr.get(entry.wokenTerminal.address)
+      if (live && live.state === 'live') {
+        this.entries.delete(key)
+      }
+    }
+  }
+
+  augmentSnapshot(snapshot: HerdrSnapshot): HerdrSnapshot {
+    if (this.entries.size === 0) return snapshot
+    let terminals: HerdrTerminal[] | null = null
+    let sleeping: Record<
+      string,
+      NonNullable<HerdrSnapshot['sleeping']>[string]
+    > | null = null
+    const existingAddrs = new Set(snapshot.terminals.map((t) => t.address))
+
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.wokenTerminal) {
+        if (existingAddrs.has(entry.wokenTerminal.address)) {
+          this.entries.delete(key)
+          continue
+        }
+        terminals ??= [...snapshot.terminals]
+        terminals.push({
+          ...entry.wokenTerminal,
+          labels: { ...entry.fallbackLabels, ...entry.wokenTerminal.labels },
+        })
+        existingAddrs.add(entry.wokenTerminal.address)
+        continue
+      }
+      if (!snapshot.sleeping?.[entry.sourceAddress]) {
+        sleeping ??= { ...(snapshot.sleeping ?? {}) }
+        sleeping[entry.sourceAddress] = {
+          agent: 'claude',
+          sessionId: 'waking',
+          sleptAtMs: 0,
+          resting: false,
+        }
+      }
+      if (entry.sourceTerminal && !existingAddrs.has(entry.sourceAddress)) {
+        terminals ??= [...snapshot.terminals]
+        terminals.push({
+          ...entry.sourceTerminal,
+          labels: { ...entry.fallbackLabels, ...entry.sourceTerminal.labels },
+        })
+        existingAddrs.add(entry.sourceAddress)
+      }
+    }
+
+    if (!terminals && !sleeping) return snapshot
+    return {
+      ...snapshot,
+      ...(terminals ? { terminals } : {}),
+      ...(sleeping ? { sleeping } : {}),
+    }
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
 }

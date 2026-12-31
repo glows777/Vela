@@ -344,7 +344,10 @@ export function createProjectRuntimeSubsystems(
     routines,
     p2pGateway,
     attachHerdrLifecycle,
-    prepareReconcileSnapshot: ownerLeaseCtrl.prepareReconcileSnapshot,
+    prepareReconcileSnapshot: async (snapshot) =>
+      sleepPolicy.augmentReconcileSnapshot(
+        await ownerLeaseCtrl.prepareReconcileSnapshot(snapshot),
+      ),
     clearPendingDetach: ownerLeaseCtrl.clearPendingDetach,
     tokenTracker,
     setRemoteApiBaseUrl: (url) => {
