@@ -97,7 +97,11 @@ export async function listProjectLibraryTree(
     ...(hostId ? { hostId } : {}),
     ...options,
   })) as LibraryTreeResult
-  syncProjectLibraryScope(projectKey, tree)
+  // Filtered trees prune linked folders with no matching children; only sync
+  // authoritative linked-folder scope from unfiltered trees.
+  if (!options?.type || options.type === 'all') {
+    syncProjectLibraryScope(projectKey, tree)
+  }
   return tree
 }
 

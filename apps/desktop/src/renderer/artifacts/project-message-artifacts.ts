@@ -199,7 +199,18 @@ export function resolveProjectLibraryPathFromHostPath(
 
   // Match the longest active linked folder hostPath first so nested links resolve specifically.
   const validLinked = (options.linkedFolders ?? [])
-    .filter((folder) => !folder.broken && folder.id.trim().length > 0)
+    .filter((folder) => {
+      if (folder.broken) return false
+      const id = folder.id.trim()
+      return (
+        id.length > 0 &&
+        id !== '.' &&
+        id !== '..' &&
+        !id.includes('/') &&
+        !id.includes('\\') &&
+        !HOST_PATH_CONTROL_CHARS_RE.test(id)
+      )
+    })
     .map((folder) => ({
       id: folder.id.trim(),
       root: normalizeSafeAbsoluteRootPath(folder.hostPath),
@@ -212,11 +223,9 @@ export function resolveProjectLibraryPathFromHostPath(
   for (const folder of validLinked) {
     const rel = relativePosixPathInsideRoot(cleanAbs, folder.root)
     if (!rel) continue
-    const safeLinkedPath = normalizeSafeLibraryRelativePath(
-      `${LIBRARY_LINKED_PATH_PREFIX}/${folder.id}/${rel}`,
-    )
-    if (safeLinkedPath) {
-      return { libraryPath: safeLinkedPath, hostPath: cleanAbs }
+    return {
+      libraryPath: `${LIBRARY_LINKED_PATH_PREFIX}/${folder.id}/${rel}`,
+      hostPath: cleanAbs,
     }
   }
 
@@ -225,12 +234,12 @@ export function resolveProjectLibraryPathFromHostPath(
     if (
       rel &&
       rel !== LIBRARY_MANIFEST_FILE &&
+      rel !== LIBRARY_LINKED_PATH_PREFIX &&
       !rel.startsWith(`${LIBRARY_LINKED_PATH_PREFIX}/`)
     ) {
-      const safeRel = normalizeSafeLibraryRelativePath(rel)
-      if (safeRel) {
-        return { libraryPath: safeRel, hostPath: cleanAbs }
-      }
+      // `rel` is already strictly validated relative to `libraryRootPath`; preserve
+      // literal directory names such as `library/report.pdf` without stripping.
+      return { libraryPath: rel, hostPath: cleanAbs }
     }
   }
 
@@ -526,6 +535,9 @@ export function discoverProjectMessageArtifacts(
       }
 
       // 2c. Absolute path inside an authorized connected repo or Thread worktree -> `'workspace'`
+      // Repo `.jsx`/`.tsx` files are application source code (with relative imports),
+      // not standalone runnable JSX artifacts — align with `detectFilesPreviewKind`.
+      if (previewKind === 'jsx') continue
       const cleanAbs = normalizeSafeAbsolutePosixFilePath(rawTarget)
       if (!cleanAbs) continue
       for (const scope of workspaceScopes) {

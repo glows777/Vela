@@ -126,10 +126,18 @@ public extension ProjectsMessagesHelpers {
                 return nil
             }
             let sortedLinked = linkedFolders
-                .filter { !$0.broken && !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 .compactMap { folder -> (id: String, root: String)? in
-                    guard let root = normalizeSafeAbsoluteRootPath(folder.hostPath) else { return nil }
-                    return (folder.id.trimmingCharacters(in: .whitespacesAndNewlines), root)
+                    let id = folder.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !folder.broken,
+                        !id.isEmpty,
+                        id != ".",
+                        id != "..",
+                        !id.contains("/"),
+                        !id.contains("\\"),
+                        !hasControlBytes(id),
+                        let root = normalizeSafeAbsoluteRootPath(folder.hostPath)
+                    else { return nil }
+                    return (id, root)
                 }
                 .sorted { $0.root.count > $1.root.count }
 
@@ -182,6 +190,9 @@ public extension ProjectsMessagesHelpers {
         guard !components.isEmpty,
             !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
         else { return nil }
+        if output.kind == .file {
+            guard isAgentMessage, isPreviewableFileExtension(normalized) else { return nil }
+        }
         let fileName = components.last.map(String.init) ?? output.label
         return ProjectLibraryNode(
             path: normalized,

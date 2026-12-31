@@ -24,9 +24,17 @@ import {
   buildProjectLibraryArtifactItem,
   detectProjectLibraryPreviewKind,
   discoverProjectMessageArtifacts,
+  resolveProjectLibraryPathFromHostPath,
 } from '../../src/renderer/artifacts/project-message-artifacts.ts'
 import { ProjectAttachedOutputs } from '../../src/renderer/projects/project-attached-outputs.tsx'
 import { openAttachedOutput } from '../../src/renderer/projects/project-message-helpers.ts'
+import { listProjectLibraryTree } from '../../src/renderer/projects/projects-resources-actions.ts'
+import {
+  getProjectsStoreSnapshot,
+  resetProjectsStoreForTest,
+  syncProjectLibraryScope,
+  updateProjectsStoreState,
+} from '../../src/renderer/projects/projects-store.ts'
 import {
   ARTIFACT_MAX_BYTES,
   type ArtifactSessionHandle,
@@ -130,8 +138,20 @@ describe('Project-scoped previewable file attachedOutputs discovery & deduplicat
         },
         {
           kind: 'file',
+          label: 'Library Nested Dir',
+          pathOrUrl:
+            '/Users/dev/.vela/projects/vela-leader/library/library/report.pdf',
+        },
+        {
+          kind: 'file',
           label: 'Non-previewable TS',
           pathOrUrl: '/Users/dev/vela-leader/Vela/src/index.ts',
+        },
+        {
+          kind: 'file',
+          label: 'Repo TSX Source',
+          pathOrUrl:
+            '/Users/dev/vela-leader/Vela/apps/desktop/src/project-message-stream.tsx',
         },
         {
           kind: 'file',
@@ -217,6 +237,12 @@ describe('Project-scoped previewable file attachedOutputs discovery & deduplicat
         sourceKind: 'workspace',
         path: 'reports/metrics.xlsx',
       },
+      {
+        title: 'Library Nested Dir',
+        kind: 'pdf',
+        sourceKind: 'project-library',
+        path: 'library/report.pdf',
+      },
     ])
 
     // Local promoted artifacts carry revealPath so <ArtifactsPanel /> keeps Reveal in Finder accessible
@@ -252,10 +278,104 @@ describe('Project-scoped previewable file attachedOutputs discovery & deduplicat
     expect(markup).not.toContain('Relative Library Brief')
     expect(markup).not.toContain('Repo Architecture')
     expect(markup).not.toContain('Worktree Report')
-    // Non-promoted outputs remain intact
+    // Non-promoted outputs remain intact (including repo .tsx source code)
     expect(markup).toContain('Non-previewable TS')
+    expect(markup).toContain('Repo TSX Source')
     expect(markup).toContain('PR #1451')
     expect(markup).toContain('data-project-attached-images="true"')
+
+    // Literal managed subdirectory named `library/` is never stripped from absolute host paths
+    expect(
+      resolveProjectLibraryPathFromHostPath(
+        '/project/library/library/report.pdf',
+        { libraryRootPath: '/project/library' },
+      ),
+    ).toEqual({
+      libraryPath: 'library/report.pdf',
+      hostPath: '/project/library/library/report.pdf',
+    })
+  })
+
+  test('filtered listProjectLibraryTree preserves authoritative linked-folder scope in projects store', async () => {
+    resetProjectsStoreForTest()
+    const g = globalThis as unknown as {
+      window?: { vela?: { projects?: Record<string, unknown> } }
+    }
+    const prevWindow = g.window
+    const unfilteredTree = {
+      rootPath: '/Users/dev/.vela/projects/vela-leader/library',
+      totalFiles: 1,
+      totalFolders: 1,
+      linkedFolderCount: 1,
+      brokenLinkedFolders: 0,
+      nodes: [
+        {
+          kind: 'linked_folder' as const,
+          path: '@linked/lf_docs',
+          name: 'docs',
+          sizeBytes: 120,
+          updatedAt: 1,
+          linkedFolderId: 'lf_docs',
+          linkedHostPath: '/Users/dev/docs',
+          readOnly: true,
+          broken: false,
+        },
+      ],
+    }
+    const filteredImagesTree = {
+      ...unfilteredTree,
+      totalFiles: 0,
+      nodes: [],
+    }
+    g.window = {
+      vela: {
+        projects: {
+          library: async (input: { type?: string }) =>
+            input.type === 'images' ? filteredImagesTree : unfilteredTree,
+        },
+      },
+    }
+    try {
+      updateProjectsStoreState((prev) => ({
+        ...prev,
+        detailsByKey: {
+          ...prev.detailsByKey,
+          'vela-leader': {
+            project: {} as never,
+            instructions: '',
+            threads: [],
+            pendingProposals: [],
+            pendingP2PApprovals: [],
+            p2pGrants: [],
+            todosByThreadId: {},
+            loadedAt: 1,
+            loading: false,
+            error: null,
+          },
+        },
+      }))
+      syncProjectLibraryScope('vela-leader', unfilteredTree)
+      const expectedLinked = [
+        {
+          id: 'lf_docs',
+          name: 'docs',
+          hostPath: '/Users/dev/docs',
+          addedAt: 1,
+        },
+      ]
+      expect(
+        getProjectsStoreSnapshot().detailsByKey['vela-leader']?.linkedFolders,
+      ).toEqual(expectedLinked)
+
+      await listProjectLibraryTree('vela-leader', { type: 'images' })
+      // Filtered tree MUST NOT wipe linkedFolders cached from the unfiltered tree
+      expect(
+        getProjectsStoreSnapshot().detailsByKey['vela-leader']?.linkedFolders,
+      ).toEqual(expectedLinked)
+    } finally {
+      g.window = prevWindow
+      resetProjectsStoreForTest()
+    }
   })
 
   test('strictly rejects out-of-project paths, prefix confusion (/foo/bar-evil), traversal (..), broken linked folders, human messages, and machine mismatches', () => {

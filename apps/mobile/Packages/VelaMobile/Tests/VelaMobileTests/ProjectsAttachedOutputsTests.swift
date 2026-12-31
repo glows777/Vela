@@ -60,6 +60,21 @@ struct ProjectsAttachedOutputsTests {
             )?.path == "Artifacts/spec.md"
         )
 
+        // Absolute path inside a literal managed `library/` subdirectory preserves `library/`
+        let nestedLiteralLib = ProjectAttachedOutput(
+            kind: .file,
+            label: "Nested Library Report",
+            pathOrUrl: "/Users/dev/.vela/projects/apollo/library/library/report.pdf"
+        )
+        #expect(
+            ProjectsMessagesHelpers.libraryPreviewNode(
+                for: nestedLiteralLib,
+                linkedFolders: linkedFolders,
+                libraryRootPath: libraryRoot,
+                isAgentMessage: true
+            )?.path == "library/report.pdf"
+        )
+
         // Safe relative library paths also resolve for agent messages
         let relLib = ProjectAttachedOutput(
             kind: .file,
@@ -83,8 +98,10 @@ struct ProjectsAttachedOutputsTests {
             (ProjectAttachedOutput(kind: .file, label: "Outside", pathOrUrl: "/etc/passwd.md"), true),
             (ProjectAttachedOutput(kind: .file, label: "Broken", pathOrUrl: "/Users/dev/broken/spec.md"), true),
             (ProjectAttachedOutput(kind: .file, label: "Code file", pathOrUrl: "/Users/dev/docs/app.ts"), true),
+            (ProjectAttachedOutput(kind: .file, label: "Relative code file", pathOrUrl: "src/app.ts"), true),
             (ProjectAttachedOutput(kind: .file, label: "JSON file", pathOrUrl: "/Users/dev/docs/data.json"), true),
             (ProjectAttachedOutput(kind: .file, label: "Human msg", pathOrUrl: "/Users/dev/docs/spec.md"), false),
+            (ProjectAttachedOutput(kind: .file, label: "Human relative msg", pathOrUrl: "Artifacts/spec.md"), false),
             (ProjectAttachedOutput(kind: .file, label: "Herdr photo", pathOrUrl: "/Users/dev/.local/state/herdr-core/default/files/t1/photo.png"), true),
         ]
         for (output, isAgent) in rejectedCases {
