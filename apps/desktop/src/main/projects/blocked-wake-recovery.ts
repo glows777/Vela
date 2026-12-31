@@ -106,7 +106,7 @@ export async function maybeRecordStartupBlockedWake(params: {
   uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
   now: () => number
 }): Promise<boolean> {
-  if (!params.recovery) return false
+  if (!params.recovery?.isWakeStillActive(params.packet)) return false
   const err =
     params.cause instanceof Error
       ? params.cause
@@ -218,6 +218,11 @@ export type BlockedWakeRecoveryDeps = {
   store: ProjectStore
   sleepPolicy: ProjectSleepPolicy
   isTargetBusy: (projectSlug: string, target: ProjectWakeTarget) => boolean
+  isWakeStillInFlight: (
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    wakeId: string,
+  ) => boolean
   requeueRecoveredWake: (
     projectSlug: string,
     target: ProjectWakeTarget,
@@ -262,13 +267,26 @@ export class BlockedWakeRecoveryManager {
     return count
   }
 
+  isWakeStillActive(packet: ProjectWakePacket): boolean {
+    return (
+      !this.disposed &&
+      !this.deps.isDisposed() &&
+      this.deps.isWakeStillInFlight(
+        packet.projectSlug,
+        packet.target,
+        packet.wakeId,
+      )
+    )
+  }
+
   recordBlockedWake(info: StartupBlockedWakeInfo): boolean {
     if (this.disposed || this.deps.isDisposed()) return false
     const { packet, terminalAddress, uploadedPathsByItem } = info
     if (
       packet.reason === 'turn_unclosed_nudge' ||
       packet.items.length === 0 ||
-      !terminalAddress.trim()
+      !terminalAddress.trim() ||
+      !this.isWakeStillActive(packet)
     ) {
       return false
     }
@@ -291,7 +309,11 @@ export class BlockedWakeRecoveryManager {
     const isLiveNow = snapTerm?.state === 'live'
     const isCurrentlyBlocked = isLiveNow && snapTerm.status?.state === 'blocked'
 
-    if (existing && existing.terminalAddress === terminalAddress) {
+    if (
+      existing &&
+      existing.terminalAddress === terminalAddress &&
+      nowMs - existing.blockedAt < this.timeoutMs
+    ) {
       const seenMsgIds = new Set(
         existing.items
           .map((it) => it.messageId)
@@ -432,6 +454,13 @@ export class BlockedWakeRecoveryManager {
     return entry
   }
 
+  private cancelEntry(
+    entry: PendingBlockedWakeEntry,
+  ): PendingBlockedWakeEntry | null {
+    if (this.entries.get(entry.key) !== entry) return null
+    return this.cancelKey(entry.key)
+  }
+
   private armTimer(entry: PendingBlockedWakeEntry): void {
     if (this.disposed || this.deps.isDisposed()) return
     if (this.entries.get(entry.key) !== entry) return
@@ -463,7 +492,29 @@ export class BlockedWakeRecoveryManager {
       .listThreads(entry.projectSlug)
       .catch(() => [])
     const thread = threads.find((t) => t.id === target.threadId)
-    return Boolean(thread && thread.terminalAddress === entry.terminalAddress)
+    return Boolean(
+      thread &&
+        thread.status !== 'done' &&
+        thread.terminalAddress === entry.terminalAddress,
+    )
+  }
+
+  private isEntryCurrent(key: string, entry: PendingBlockedWakeEntry): boolean {
+    return (
+      !this.disposed &&
+      !this.deps.isDisposed() &&
+      this.entries.get(key) === entry
+    )
+  }
+
+  private isTerminalSleeping(
+    snap: HerdrSnapshot,
+    terminalAddress: string,
+  ): boolean {
+    return Boolean(
+      this.deps.sleepPolicy.isTerminalSleeping(terminalAddress) ||
+        snap.sleeping?.[terminalAddress],
+    )
   }
 
   private isTerminalActiveForEntry(
@@ -473,8 +524,7 @@ export class BlockedWakeRecoveryManager {
   ): term is HerdrTerminal {
     return Boolean(
       term?.state === 'live' &&
-        !this.deps.sleepPolicy.isTerminalSleeping(entry.terminalAddress) &&
-        !snap.sleeping?.[entry.terminalAddress] &&
+        !this.isTerminalSleeping(snap, entry.terminalAddress) &&
         terminalMatchesTarget(term, entry.projectSlug, entry.target),
     )
   }
@@ -483,16 +533,9 @@ export class BlockedWakeRecoveryManager {
     key: string,
     entry: PendingBlockedWakeEntry,
   ): Promise<void> {
-    if (
-      this.disposed ||
-      this.deps.isDisposed() ||
-      this.entries.get(key) !== entry ||
-      entry.checking
-    ) {
-      return
-    }
+    if (!this.isEntryCurrent(key, entry) || entry.checking) return
     if (this.deps.now() - entry.blockedAt >= this.timeoutMs) {
-      this.cancelKey(key)
+      this.cancelEntry(entry)
       return
     }
 
@@ -501,9 +544,17 @@ export class BlockedWakeRecoveryManager {
       this.armTimer(entry)
       return
     }
+    if (this.isTerminalSleeping(snap, entry.terminalAddress)) {
+      this.cancelEntry(entry)
+      return
+    }
     const term = snap.terminals.find((t) => t.address === entry.terminalAddress)
+    if (!term && !entry.sawLiveInSnapshot) {
+      this.armTimer(entry)
+      return
+    }
     if (!this.isTerminalActiveForEntry(term, snap, entry)) {
-      this.cancelKey(key)
+      this.cancelEntry(entry)
       return
     }
     entry.sawLiveInSnapshot = true
@@ -515,7 +566,7 @@ export class BlockedWakeRecoveryManager {
       return
     }
     if (!this.deps.herdr.client.readScreen) {
-      this.cancelKey(key)
+      this.cancelEntry(entry)
       return
     }
 
@@ -523,15 +574,9 @@ export class BlockedWakeRecoveryManager {
     entry.checking = true
     try {
       const bound = await this.isStoreTargetStillBound(entry)
+      if (!this.isEntryCurrent(key, entry)) return
       if (!bound) {
-        this.cancelKey(key)
-        return
-      }
-      if (
-        this.disposed ||
-        this.deps.isDisposed() ||
-        this.entries.get(key) !== entry
-      ) {
+        this.cancelEntry(entry)
         return
       }
       let screenText: string
@@ -541,26 +586,21 @@ export class BlockedWakeRecoveryManager {
         )
         screenText = res.text
       } catch (err) {
+        if (!this.isEntryCurrent(key, entry)) return
         if (isTerminalNotFoundError(err)) {
-          this.cancelKey(key)
+          this.cancelEntry(entry)
           return
         }
         this.armTimer(entry)
         return
       }
-      if (
-        this.disposed ||
-        this.deps.isDisposed() ||
-        this.entries.get(key) !== entry
-      ) {
-        return
-      }
+      if (!this.isEntryCurrent(key, entry)) return
       const latestSnap = this.deps.herdr.client.getSnapshot()
       const latestTerm = latestSnap.terminals.find(
         (t) => t.address === entry.terminalAddress,
       )
       if (!this.isTerminalActiveForEntry(latestTerm, latestSnap, entry)) {
-        this.cancelKey(key)
+        this.cancelEntry(entry)
         return
       }
       if (
@@ -587,8 +627,8 @@ export class BlockedWakeRecoveryManager {
       }
 
       // Atomically remove & disarm before re-enqueuing so recovery fires at most once.
-      const popped = this.cancelKey(key)
-      if (!popped || popped !== entry) return
+      const popped = this.cancelEntry(entry)
+      if (!popped) return
       try {
         await this.deps.requeueRecoveredWake(
           entry.projectSlug,
@@ -628,6 +668,8 @@ export function createV3BlockedWakeRecovery(
     store: deps.store,
     sleepPolicy: deps.sleepPolicy,
     isTargetBusy: (slug, target) => wakeScheduler.isTargetBusy(slug, target),
+    isWakeStillInFlight: (slug, target, wakeId) =>
+      wakeScheduler.getInFlightWake(slug, target)?.wakeId === wakeId,
     requeueRecoveredWake: (slug, target, items) =>
       wakeScheduler.enqueueWake(slug, target, items),
     reportError: deps.reportBackgroundError,

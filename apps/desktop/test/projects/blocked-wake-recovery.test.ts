@@ -165,6 +165,18 @@ afterEach(async () => {
   }
 })
 
+type ReadScreenResult = {
+  terminal: string
+  text: string
+  lines: number
+  cols: number
+}
+
+type ReadScreenInterceptor = (
+  addr: string,
+  next: () => Promise<ReadScreenResult>,
+) => Promise<ReadScreenResult>
+
 type HarnessFixture = {
   clock: FakeClockAndTimers
   store: ProjectStore
@@ -180,6 +192,7 @@ type HarnessFixture = {
   terminals: Map<string, HerdrTerminal>
   sleepingMap: Record<string, HerdrSleepState>
   setSendErrorOnce: (err: unknown) => void
+  setReadScreenInterceptor: (fn: ReadScreenInterceptor | null) => void
   emitSnapshot: () => void
   makeTerm: (input: {
     address: string
@@ -219,21 +232,25 @@ async function createFixture(opts?: {
   const backgroundErrors: unknown[] = []
   const listeners = new Set<(snap: HerdrSnapshot) => void>()
   let sendErrorOnce: unknown = null
+  let readScreenInterceptor: ReadScreenInterceptor | null = null
   let idSeq = 1
   let disposed = false
 
-  const buildSnapshot = (): HerdrSnapshot => ({
+  const baseSnapshot: Omit<HerdrSnapshot, 'terminals' | 'sleeping'> = {
     connection: 'connected',
-    socketPath: '/tmp/test-hc.sock',
+    socketPath: '/tmp/blocked-recovery-hc.sock',
     version: '0.1.24',
     coreName: 'local',
     features: [],
-    terminals: [...terminals.values()],
     machines: [],
     docs: {},
     templates: [],
     herdrAppAvailable: false,
     sessionTitles: {},
+  }
+  const buildSnapshot = (): HerdrSnapshot => ({
+    ...baseSnapshot,
+    terminals: [...terminals.values()],
     ...(Object.keys(sleepingMap).length > 0 ? { sleeping: sleepingMap } : {}),
   })
 
@@ -299,12 +316,15 @@ async function createFixture(opts?: {
       }
     }
     async readScreen(addr: string) {
-      return {
+      const next = async () => ({
         terminal: addr,
         text: this.screenMap.get(addr) ?? '',
         lines: 24,
         cols: 100,
-      }
+      })
+      return readScreenInterceptor
+        ? await readScreenInterceptor(addr, next)
+        : await next()
     }
     async keys(addr: string, keys: string[]) {
       keysCalls.push({ terminal: addr, keys })
@@ -432,6 +452,9 @@ async function createFixture(opts?: {
     sleepingMap,
     setSendErrorOnce: (err) => {
       sendErrorOnce = err
+    },
+    setReadScreenInterceptor: (fn) => {
+      readScreenInterceptor = fn
     },
     emitSnapshot,
     makeTerm,
@@ -700,6 +723,37 @@ describe('BlockedWakeRecoveryManager & ProjectV3Harness auto-recovery', () => {
 
     expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
 
+    // Advancing past original 5s timeout (3s more after 2s elapsed) expires cleanly — coalescing did NOT extend blockedAt.
+    await fx.clock.advanceBy(3_000)
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+
+    // Coalesce again and verify both items recover in order within the ceiling.
+    await fx.harness.wakeScheduler.enqueueRelayWake({
+      projectSlug: slug,
+      threadId,
+      messageId: 'msg_a',
+      content: 'First blocked brief',
+      timestamp: fx.clock.nowMs,
+    })
+    await fx.clock.advanceBy(2_000)
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'thread', threadId },
+      messageId: 'msg_b',
+      content: 'Second blocked note',
+      timestamp: fx.clock.nowMs,
+    })
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'thread', threadId },
+      messageId: 'msg_b',
+      content: 'Second blocked note duplicate',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+
     // Still within 5s from original block -> recovers with both items in order.
     fx.screens.set('t1p3', AGY_READY_SCREEN)
     await fx.clock.advanceBy(1_000)
@@ -709,6 +763,125 @@ describe('BlockedWakeRecoveryManager & ProjectV3Harness auto-recovery', () => {
     expect(fx.sent[0]!.text).toContain('First blocked brief')
     expect(fx.sent[0]!.text).toContain('Second blocked note')
     expect(fx.sent[0]!.text).not.toContain('Second blocked note duplicate')
+  })
+
+  test('guards against interleaved terminal replacement during suspended checkEntry and in-flight resolve/clearThreadState races', async () => {
+    const fx = await createFixture({ pollIntervalMs: 1_000, timeoutMs: 30_000 })
+    const { slug, threadId } = await seedProjectWithMainAndThread(fx)
+
+    // Case A: E1 (t1p1) suspends inside readScreen -> Main replaced by t1p2 with new blocked E2 -> E1 rejects terminal_not_found -> E2 must survive and recover.
+    fx.screens.set('t1p1', CODEX_SIGN_IN_SCREEN)
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'coordinator' },
+      messageId: 'msg_e1',
+      content: 'Blocked on t1p1',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    let releaseStaleRead!: () => void
+    let staleReadStarted = false
+    fx.setReadScreenInterceptor(async (addr, next) => {
+      if (addr === 't1p1') {
+        staleReadStarted = true
+        await new Promise<void>((resolve) => {
+          releaseStaleRead = resolve
+        })
+        throw Object.assign(new Error('terminal_not_found'), {
+          kind: 'not_found',
+        })
+      }
+      return await next()
+    })
+
+    // Fire E1's poll timer; E1 suspends inside readScreen('t1p1').
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(() => staleReadStarted, 'stale E1 readScreen suspended')
+
+    // Replace Main with t1p2, stash new blocked E2 on t1p2 under the exact same key.
+    fx.terminals.delete('t1p1')
+    fx.makeTerm({
+      address: 't1p2',
+      engine: 'codex',
+      slug,
+      role: 'main',
+      statusState: 'idle',
+    })
+    await fx.store.updateProject(slug, { mainTerminalAddress: 't1p2' })
+    await fx.harness.onMainSessionChanged(slug)
+    fx.screens.set('t1p2', CODEX_SIGN_IN_SCREEN)
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'coordinator' },
+      messageId: 'msg_e2',
+      content: 'Blocked on replacement t1p2',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    // Now E1's stale readScreen('t1p1') rejects with terminal_not_found -> MUST NOT delete E2!
+    releaseStaleRead()
+    await flushAsync()
+    fx.setReadScreenInterceptor(null)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(1)
+
+    // Confirm sign-in on t1p2 -> E2 recovers cleanly.
+    fx.screens.set('t1p2', CODEX_READY_SCREEN)
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(() => fx.sent.length === 1, 'replacement E2 recovered')
+    expect(fx.sent[0]!.terminal).toBe('t1p2')
+    expect(fx.sent[0]!.text).toContain('Blocked on replacement t1p2')
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+
+    // Case B: Thread wake is in flight inside readScreen -> user resolves thread (status: 'done' + clearThreadState) -> wake fails blocked -> MUST NOT arm recovery or deliver to done thread.
+    fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+    let releaseBlockedDelivery!: () => void
+    let deliveryReadStarted = false
+    fx.setReadScreenInterceptor(async (addr, next) => {
+      if (addr === 't1p3' && !deliveryReadStarted) {
+        deliveryReadStarted = true
+        await new Promise<void>((resolve) => {
+          releaseBlockedDelivery = resolve
+        })
+      }
+      return await next()
+    })
+
+    const wakePromise = fx.harness.wakeScheduler.enqueueRelayWake({
+      projectSlug: slug,
+      threadId,
+      messageId: 'msg_race_resolve',
+      content: 'Must never resurrect after resolve',
+      timestamp: fx.clock.nowMs,
+    })
+    await waitUntil(
+      () => deliveryReadStarted,
+      'in-flight thread delivery started',
+    )
+
+    // Simulate resolveThread while delivery is still suspended.
+    const existingThread = (await fx.store.listThreads(slug)).find(
+      (t) => t.id === threadId,
+    )!
+    await fx.store.upsertThread(slug, { ...existingThread, status: 'done' })
+    await fx.harness.clearThreadState(slug, threadId)
+
+    releaseBlockedDelivery()
+    await wakePromise
+    await flushAsync()
+    fx.setReadScreenInterceptor(null)
+
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+
+    // Even if Trust is later approved in Terminal, resolved thread receives 0 wakes.
+    fx.screens.set('t1p3', AGY_READY_SCREEN)
+    await fx.clock.advanceBy(2_000)
+    expect(fx.sent).toHaveLength(1)
   })
 
   test('enforces strict at-most-once recovery if the recovered wake hits a second startup block', async () => {
