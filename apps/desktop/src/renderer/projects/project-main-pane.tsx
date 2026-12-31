@@ -66,7 +66,10 @@ import {
   useProjectMessagesSelector,
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
-import { useOptionalHerdrTranscript } from './project-turn-status-bar.tsx'
+import {
+  isProjectStreamWorking,
+  useOptionalHerdrTranscript,
+} from './project-turn-status-bar.tsx'
 import { projectRecordKey } from './projects-store.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
 import { RemoteHostStrip } from './remote-host-strip.tsx'
@@ -576,13 +579,20 @@ export function ProjectMainPane({
   }
 
   const coordEngine = project.engineDefaults.coordinator.engine
-  const hasLegacyMain = Boolean(
+  const hasMainSession = Boolean(
     mainTerminal ||
       project.mainTerminalAddress ||
       (project.previousMainSessions?.length ?? 0) > 0,
   )
+  const isMainWorking = isProjectStreamWorking({
+    turnStatus,
+    terminal: mainTerminal,
+  })
   const isFreshEmptyProject =
-    feed.loaded && feed.messages.length === 0 && !hasLegacyMain
+    feed.loaded &&
+    feed.messages.length === 0 &&
+    !hasMainSession &&
+    !isMainWorking
   const liveCards = renderLiveCards(
     inlineCardIds.inlineProposalIds,
     inlineCardIds.inlineP2PIds,
@@ -670,14 +680,7 @@ export function ProjectMainPane({
               composerDraftKey={
                 isRemoteOffline ? undefined : `${projectKey}:channel`
               }
-              legacySessionHint={
-                hasLegacyMain && mainTerminal
-                  ? t('projects.v3.messages.legacyMainHint')
-                  : null
-              }
-              onOpenSession={
-                mainTerminal ? () => handleChangePaneMode('session') : undefined
-              }
+              isWorking={isMainWorking}
               onLoadEarlier={handleLoadEarlier}
               onSendFollowUp={
                 isRemoteOffline ? undefined : handleSendChannelMessage

@@ -29,6 +29,36 @@ const { openRenderer } = setupRendererHarness((p) => {
   page = p
 })
 
+async function emitTurnPhase(
+  projectSlug: string,
+  target: string,
+  phase: 'waking' | 'working' | 'nudging' | 'silent' | 'completed' | 'error',
+  extra: Record<string, unknown> = {},
+) {
+  await page.evaluate(
+    (payload) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: payload.projectSlug,
+        target: payload.target,
+        status: payload,
+      })
+    },
+    { projectSlug, target, phase, ...extra },
+  )
+}
+
+async function clickModeSwitch(
+  switchId: string,
+  label: 'Messages' | 'Session',
+) {
+  await page
+    .locator(`[data-project-mode-switch="${switchId}"] label`, {
+      hasText: label,
+    })
+    .click()
+}
+
 test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Messages | Session], Quoted Root, Subscriptions, Overview Pending Decisions, presence & draft sync', async () => {
   const now = Date.UTC(2026, 11, 29, 14, 20, 0)
 
@@ -172,7 +202,8 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
   try {
     await openRenderer()
 
-    // 1. Seed a legacy pre-v3 project (active Main session, 0 Channel Messages) & verify quiet legacy Session hint
+    // 1. Fresh project shows starter header; after launchMain (0 messages), no legacy hint renders,
+    //    idle shows quiet empty state, working stays blank, and [ Messages | Session ] still toggles cleanly.
     await page.locator('[data-sidebar-new-project="true"]').click()
     await page.locator('#proj-name').fill('Legacy Alpha')
     await page
@@ -180,18 +211,62 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       .fill('/Users/dev/codes/legacy-alpha')
     await page.locator('[data-new-project-submit="true"]').click()
     await page.locator('[data-project-workspace="legacy-alpha"]').waitFor()
-    await page.evaluate(async () => {
-      await window.vela.projects.launchMain({ projectSlug: 'legacy-alpha' })
-    })
-    await page
-      .locator('[data-project-legacy-history-hint="legacy-alpha"]')
+    const legacyMainPane = page.locator(
+      '[data-project-main-pane="legacy-alpha"][data-project-main-mode="messages"]',
+    )
+    await legacyMainPane.waitFor()
+    expect(await legacyMainPane.innerText()).toContain(
+      'Send your first goal to start the Coordinator',
+    )
+    expect(
+      await legacyMainPane
+        .locator('[data-project-legacy-history-hint]')
+        .count(),
+    ).toBe(0)
+
+    await page.evaluate(() =>
+      window.vela.projects.launchMain({ projectSlug: 'legacy-alpha' }),
+    )
+    await legacyMainPane
+      .locator('[data-project-message-empty="true"]')
       .waitFor()
-    await page.locator('[data-project-legacy-open-session="true"]').click()
+    expect(
+      await legacyMainPane
+        .locator(
+          '[data-project-legacy-history-hint], [data-project-legacy-open-session]',
+        )
+        .count(),
+    ).toBe(0)
+
+    await emitTurnPhase('legacy-alpha', 'channel', 'working', {
+      startedAt: now,
+      updatedAt: now + 100,
+    })
+    await legacyMainPane
+      .locator('[data-project-turn-status="working"]')
+      .waitFor()
+    await waitUntil(
+      async () =>
+        (await legacyMainPane
+          .locator('[data-project-message-empty="true"]')
+          .count()) === 0,
+      'working empty Main channel keeps canvas cleanly blank',
+    )
+    await emitTurnPhase('legacy-alpha', 'channel', 'silent', {
+      durationMs: 1_200,
+      updatedAt: now + 500,
+    })
+    await legacyMainPane
+      .locator('[data-project-message-empty="true"]')
+      .waitFor()
+    await clickModeSwitch('main:legacy-alpha', 'Session')
     await page
       .locator(
         '[data-project-main-pane="legacy-alpha"][data-project-main-mode="session"]',
       )
       .waitFor()
+    await clickModeSwitch('main:legacy-alpha', 'Messages')
+    await legacyMainPane.waitFor()
 
     // 2. Open `vela-core`, seed pure v3 messages, threads, subscriptions, proposals, P2P approvals, and artifact file
     await page.locator('[data-sidebar-project="vela-core"]').click()
@@ -235,6 +310,19 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
         projectSlug: 'vela-core',
         title: 'Desktop Pure Messages UI',
         engineOverride: { engine: 'codex' },
+      })
+      e2e.pushThread('vela-core', {
+        id: 'th-idle',
+        title: 'Idle Empty Thread',
+        terminalAddress: 'local/proj-vela-core-th-idle',
+        machine: null,
+        engine: 'claude',
+        status: 'ready_for_review',
+        pinned: false,
+        branch: 'feat/idle-empty',
+        worktreePath: '/fixture/wt/vela-core/th-idle',
+        createdAt: ts - 90_000,
+        updatedAt: ts - 50_000,
       })
 
       e2e.pushMessage('vela-core', 'channel', {
@@ -594,36 +682,16 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     )
 
     // 6. Live turn status lifecycle (`waking` -> `working` + Stop -> `error` + Retry -> `silent` + Open Session -> `completed`) & default-collapsed Thread -> Channel message
-    await page.evaluate((ts) => {
-      window.__projectsE2E!.emitProjectEvent({
-        type: 'project_turn_state_changed',
-        projectSlug: 'vela-core',
-        target: 'channel',
-        status: {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          phase: 'waking',
-          startedAt: ts,
-          updatedAt: ts + 100,
-        },
-      })
-    }, now)
+    await emitTurnPhase('vela-core', 'channel', 'waking', {
+      startedAt: now,
+      updatedAt: now + 100,
+    })
     await mainPane.locator('[data-project-turn-status="waking"]').waitFor()
 
-    await page.evaluate((ts) => {
-      window.__projectsE2E!.emitProjectEvent({
-        type: 'project_turn_state_changed',
-        projectSlug: 'vela-core',
-        target: 'channel',
-        status: {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          phase: 'working',
-          startedAt: ts,
-          updatedAt: ts + 2_000,
-        },
-      })
-    }, now)
+    await emitTurnPhase('vela-core', 'channel', 'working', {
+      startedAt: now,
+      updatedAt: now + 2_000,
+    })
     await mainPane.locator('[data-project-turn-status="working"]').waitFor()
     await mainPane.getByRole('button', { name: 'Stop', exact: true }).click()
     await waitUntil(
@@ -646,24 +714,11 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       'zh-Hans',
       { autoRecover: true },
     )
-    await page.evaluate(
-      ({ ts, copy, reason }) => {
-        window.__projectsE2E!.emitProjectEvent({
-          type: 'project_turn_state_changed',
-          projectSlug: 'vela-core',
-          target: 'channel',
-          status: {
-            projectSlug: 'vela-core',
-            target: 'channel',
-            phase: 'error',
-            reason,
-            error: copy,
-            updatedAt: ts + 3_000,
-          },
-        })
-      },
-      { ts: now, copy: autoCopyEn, reason: STARTUP_BLOCKED_RECOVERING_REASON },
-    )
+    await emitTurnPhase('vela-core', 'channel', 'error', {
+      reason: STARTUP_BLOCKED_RECOVERING_REASON,
+      error: autoCopyEn,
+      updatedAt: now + 3_000,
+    })
     const turnErr = mainPane.locator('[data-project-turn-error="true"]')
     await turnErr.waitFor()
     const enErrText = await turnErr.innerText()
@@ -677,25 +732,12 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       await mainPane.locator('[data-project-turn-open-session="true"]').count(),
     ).toBe(1)
 
-    await page.evaluate(
-      ({ ts, copy, reason }) => {
-        window.__projectsE2E!.setLocale('zh-Hans')
-        window.__projectsE2E!.emitProjectEvent({
-          type: 'project_turn_state_changed',
-          projectSlug: 'vela-core',
-          target: 'channel',
-          status: {
-            projectSlug: 'vela-core',
-            target: 'channel',
-            phase: 'error',
-            reason,
-            error: copy,
-            updatedAt: ts + 3_200,
-          },
-        })
-      },
-      { ts: now, copy: autoCopyZh, reason: STARTUP_BLOCKED_RECOVERING_REASON },
-    )
+    await page.evaluate(() => window.__projectsE2E!.setLocale('zh-Hans'))
+    await emitTurnPhase('vela-core', 'channel', 'error', {
+      reason: STARTUP_BLOCKED_RECOVERING_REASON,
+      error: autoCopyZh,
+      updatedAt: now + 3_200,
+    })
     await waitUntil(
       async () => (await turnErr.innerText()).includes(autoCopyZh),
       'zh-Hans auto-recovering startup-blocked banner rendered',
@@ -710,33 +752,15 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       await mainPane.locator('[data-project-turn-open-session="true"]').count(),
     ).toBe(1)
 
-    await page.evaluate((ts) => {
-      window.__projectsE2E!.emitProjectEvent({
-        type: 'project_turn_state_changed',
-        projectSlug: 'vela-core',
-        target: 'channel',
-        status: {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          phase: 'waking',
-          startedAt: ts + 3_400,
-          updatedAt: ts + 3_400,
-        },
-      })
-      window.__projectsE2E!.emitProjectEvent({
-        type: 'project_turn_state_changed',
-        projectSlug: 'vela-core',
-        target: 'channel',
-        status: {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          phase: 'working',
-          startedAt: ts + 3_400,
-          updatedAt: ts + 3_500,
-        },
-      })
-      window.__projectsE2E!.setLocale('en')
-    }, now)
+    await emitTurnPhase('vela-core', 'channel', 'waking', {
+      startedAt: now + 3_400,
+      updatedAt: now + 3_400,
+    })
+    await emitTurnPhase('vela-core', 'channel', 'working', {
+      startedAt: now + 3_400,
+      updatedAt: now + 3_500,
+    })
+    await page.evaluate(() => window.__projectsE2E!.setLocale('en'))
     await waitUntil(
       async () => (await turnErr.count()) === 0,
       'startup-blocked error banner cleared on recovery waking -> working',
@@ -746,20 +770,10 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     const sentBeforeRetry = await page.evaluate(
       () => window.__projectsE2E!.sentMessages.length,
     )
-    await page.evaluate((ts) => {
-      window.__projectsE2E!.emitProjectEvent({
-        type: 'project_turn_state_changed',
-        projectSlug: 'vela-core',
-        target: 'channel',
-        status: {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          phase: 'error',
-          error: 'Coordinator exited with status 1',
-          updatedAt: ts + 4_000,
-        },
-      })
-    }, now)
+    await emitTurnPhase('vela-core', 'channel', 'error', {
+      error: 'Coordinator exited with status 1',
+      updatedAt: now + 4_000,
+    })
     await turnErr.waitFor()
     expect(await turnErr.innerText()).toContain(
       'Coordinator exited with status 1',
@@ -778,20 +792,10 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       'Retry button resent last human prompt',
     )
 
-    await page.evaluate((ts) => {
-      window.__projectsE2E!.emitProjectEvent({
-        type: 'project_turn_state_changed',
-        projectSlug: 'vela-core',
-        target: 'channel',
-        status: {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          phase: 'silent',
-          durationMs: 3_400,
-          updatedAt: ts + 6_000,
-        },
-      })
-    }, now)
+    await emitTurnPhase('vela-core', 'channel', 'silent', {
+      durationMs: 3_400,
+      updatedAt: now + 6_000,
+    })
     await mainPane.locator('[data-project-turn-status="silent"]').waitFor()
     await mainPane.locator('[data-project-turn-open-session="true"]').click()
     await page
@@ -799,11 +803,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
         '[data-project-main-pane="vela-core"][data-project-main-mode="session"]',
       )
       .waitFor()
-    await page
-      .locator('[data-project-mode-switch="main:vela-core"] label', {
-        hasText: 'Messages',
-      })
-      .click()
+    await clickModeSwitch('main:vela-core', 'Messages')
     await mainPane.waitFor()
 
     // Completed divider appears when trailing message is from Coordinator & duration >= 1s
@@ -816,19 +816,11 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
         content: 'Strict token rotation enabled across all workers.',
         timestamp: ts + 14_000,
       })
-      window.__projectsE2E!.emitProjectEvent({
-        type: 'project_turn_state_changed',
-        projectSlug: 'vela-core',
-        target: 'channel',
-        status: {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          phase: 'completed',
-          durationMs: 12_000,
-          updatedAt: ts + 14_000,
-        },
-      })
     }, now)
+    await emitTurnPhase('vela-core', 'channel', 'completed', {
+      durationMs: 12_000,
+      updatedAt: now + 14_000,
+    })
     const completedDivider = mainPane.locator(
       '[data-project-turn-status="completed"]',
     )
@@ -884,21 +876,13 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     )
 
     // 7. Toggle Main [Messages | Session] -> Session renders HerdrChatView -> toggle back to Messages
-    await mainPane
-      .locator('[data-project-mode-switch="main:vela-core"] label', {
-        hasText: 'Session',
-      })
-      .click()
+    await clickModeSwitch('main:vela-core', 'Session')
     await page
       .locator(
         '[data-project-main-pane="vela-core"][data-project-main-mode="session"]',
       )
       .waitFor()
-    await page
-      .locator('[data-project-mode-switch="main:vela-core"] label', {
-        hasText: 'Messages',
-      })
-      .click()
+    await clickModeSwitch('main:vela-core', 'Messages')
     await mainPane.waitFor()
 
     // 7b. Blocked Main Coordinator renders actionable approval card directly in Messages mode
@@ -1024,7 +1008,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       'setPresenceView updated to thread th-1 on drill-down',
     )
 
-    // Thread draft isolation: draft typed in th-1 MUST NOT leak when switching to th-2
+    // Thread draft isolation + empty working (`th-2`) vs idle (`th-idle`) thread states (0 legacy hints)
     await drill
       .locator('[data-project-msg-input="thread:th-1"]')
       .fill('Draft scoped to th-1')
@@ -1034,12 +1018,70 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       '[data-project-thread-drilldown="th-2"][data-thread-drilldown-mode="messages"]',
     )
     await drill2.waitFor()
+    await drill2.locator('[data-project-turn-status="working"]').waitFor()
+    expect(
+      await drill2
+        .locator(
+          '[data-project-legacy-history-hint], [data-project-message-empty="true"]',
+        )
+        .count(),
+    ).toBe(0)
     expect(
       await drill2
         .locator('[data-project-msg-input="thread:th-2"]')
         .inputValue(),
     ).toBe('')
+    await drill2.locator('[data-thread-fullscreen-btn="th-2"]').click()
+    const fullscreen2 = page.locator(
+      '[data-thread-fullscreen-dialog="th-2"][data-fullscreen-mode="messages"]',
+    )
+    await fullscreen2.waitFor()
+    await fullscreen2.locator('[data-project-turn-status="working"]').waitFor()
+    expect(
+      await fullscreen2
+        .locator(
+          '[data-project-legacy-history-hint], [data-project-message-empty="true"]',
+        )
+        .count(),
+    ).toBe(0)
+    await clickModeSwitch('fullscreen:th-2', 'Session')
+    await page
+      .locator(
+        '[data-thread-fullscreen-dialog="th-2"][data-fullscreen-mode="session"]',
+      )
+      .waitFor()
+    await page.keyboard.press('Escape')
+    await waitUntil(
+      async () =>
+        (await page
+          .locator('[data-thread-fullscreen-dialog="th-2"]')
+          .count()) === 0,
+      'fullscreen th-2 closed cleanly',
+    )
+
     await drill2.locator('[data-thread-drilldown-back="true"]').click()
+    await page.locator('[data-thread-row="th-idle"]').click()
+    const drillIdle = page.locator(
+      '[data-project-thread-drilldown="th-idle"][data-thread-drilldown-mode="messages"]',
+    )
+    await drillIdle.waitFor()
+    const idleEmpty = drillIdle.locator('[data-project-message-empty="true"]')
+    await idleEmpty.waitFor()
+    expect(await idleEmpty.innerText()).toContain(
+      'No messages in this thread yet.',
+    )
+    expect(
+      await drillIdle.locator('[data-project-legacy-history-hint]').count(),
+    ).toBe(0)
+    await clickModeSwitch('thread:th-idle', 'Session')
+    await page
+      .locator(
+        '[data-project-thread-drilldown="th-idle"][data-thread-drilldown-mode="session"]',
+      )
+      .waitFor()
+    await clickModeSwitch('thread:th-idle', 'Messages')
+    await drillIdle.waitFor()
+    await drillIdle.locator('[data-thread-drilldown-back="true"]').click()
     await page.locator('[data-thread-row="th-1"]').click()
     await drill.waitFor()
     expect(
@@ -1091,11 +1133,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
         ),
       'fullscreen send appended to thread message log',
     )
-    await fullscreen
-      .locator('[data-project-mode-switch="fullscreen:th-1"] label', {
-        hasText: 'Session',
-      })
-      .click()
+    await clickModeSwitch('fullscreen:th-1', 'Session')
     await page
       .locator(
         '[data-thread-fullscreen-dialog="th-1"][data-fullscreen-mode="session"]',

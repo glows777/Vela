@@ -2,6 +2,18 @@ import Foundation
 
 // MARK: - Projects v3 Pure Message Log, Subscriptions & Pending Decisions Helpers
 
+/// Empty-stream presentation for `ProjectMessageStreamView` (`Messages` mode).
+/// Keeps the empty canvas cleanly blank while a Main or Thread turn is actively working
+/// (`ProjectTurnStatusBannerView` already shows live progress above the composer),
+/// and never renders the obsolete pre-v3 legacy session hint banner.
+public enum ProjectMessageStreamEmptyPresentation: Sendable, Equatable {
+    case loading
+    case workingBlank
+    case freshChannelStarter
+    case quietEmptyChannel
+    case quietEmptyThread
+}
+
 /// Inline block splitting canonical `ProjectMessage.content` around `[[thread:<id>]]` pills
 /// while delegating all Markdown rendering to `VelaMarkdownView` + `SafeMarkdownGuard`.
 public enum ProjectMessageContentBlock: Sendable, Equatable {
@@ -551,6 +563,62 @@ public enum ProjectsMessagesHelpers {
             return true
         }
         return false
+    }
+
+    /// Returns `true` when an empty Projects v3 message stream is actively starting/working
+    /// and should stay cleanly blank while `ProjectTurnStatusBannerView` shows live progress.
+    public static func isStreamActivelyWorking(
+        turnStatus: ProjectTurnStatus?,
+        terminal: HerdrTerminal?,
+        thread: ProjectThreadRef? = nil
+    ) -> Bool {
+        if let phase = turnStatus?.phase,
+            phase == .waking || phase == .working || phase == .nudging
+        {
+            return true
+        }
+        if terminal?.isLive == true && terminal?.status?.state == "working" {
+            return true
+        }
+        if turnStatus != nil {
+            return false
+        }
+        guard let thread else { return false }
+        if let terminal, terminal.isLive {
+            let state = terminal.status?.state
+            if state == "blocked" || state == "error" {
+                return false
+            }
+            if (state == "idle" || state == "done") && terminal.turn > 0 {
+                return false
+            }
+        }
+        return thread.status == .working
+    }
+
+    /// Computes what `ProjectMessageStreamView` displays when `messages.isEmpty`.
+    public static func emptyStreamPresentation(
+        isLoading: Bool,
+        isChannel: Bool,
+        hasMainSession: Bool,
+        turnStatus: ProjectTurnStatus?,
+        terminal: HerdrTerminal?,
+        thread: ProjectThreadRef? = nil
+    ) -> ProjectMessageStreamEmptyPresentation {
+        if isLoading {
+            return .loading
+        }
+        if isStreamActivelyWorking(
+            turnStatus: turnStatus,
+            terminal: terminal,
+            thread: isChannel ? nil : thread
+        ) {
+            return .workingBlank
+        }
+        if isChannel {
+            return hasMainSession ? .quietEmptyChannel : .freshChannelStarter
+        }
+        return .quietEmptyThread
     }
 }
 

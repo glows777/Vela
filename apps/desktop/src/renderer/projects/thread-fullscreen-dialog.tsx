@@ -52,7 +52,10 @@ export { buildFallbackThreadTerminal }
 
 import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
-import { useOptionalHerdrTranscript } from './project-turn-status-bar.tsx'
+import {
+  isProjectStreamWorking,
+  useOptionalHerdrTranscript,
+} from './project-turn-status-bar.tsx'
 import {
   reopenProjectThread,
   resolveProjectThread,
@@ -407,6 +410,12 @@ export function ThreadFullscreenDialog({
 
   const isDone = activeThread.status === 'done'
   const isWorktreeCleaned = isDone && Boolean(activeThread.worktreeCleanedAt)
+  const isThreadWorking = isProjectStreamWorking({
+    turnStatus: threadMessages.turnStatus,
+    terminal: activeTerminal,
+    thread: activeThread,
+    waking: waking || reopening,
+  })
 
   const handleResolve = async () => {
     if (isRemoteOffline) return
@@ -629,16 +638,10 @@ export function ThreadFullscreenDialog({
                         ? undefined
                         : `${projectSlug}:${activeThread.id}`
                     }
-                    onOpenSession={() => setViewMode('session')}
+                    isWorking={isThreadWorking}
                     onLoadEarlier={threadMessages.loadEarlier}
                     onSendFollowUp={
                       isRemoteOffline ? undefined : threadMessages.sendMessage
-                    }
-                    legacySessionHint={
-                      threadMessages.feed.loaded &&
-                      threadMessages.feed.messages.length === 0
-                        ? t('projects.v3.messages.legacyThreadHint')
-                        : null
                     }
                   />
                 </SessionArtifactsContext.Provider>
