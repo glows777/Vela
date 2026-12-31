@@ -372,7 +372,7 @@ public final class ProjectsSessionModel {
         isLoadingActiveProject = true
         defer { isLoadingActiveProject = false }
         do {
-            let info = try await session.projectInfo(slug: slug)
+            let info = try await session.projectInfo(slug: slug, includeOverview: true)
             liveState.setInfo(info)
             summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             activeProjectError = nil

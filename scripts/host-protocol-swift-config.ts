@@ -729,6 +729,7 @@ export const CLIENT_METHOD_BINDINGS: Readonly<
           swiftType: 'String',
           defaultExpr: null,
         },
+        { name: 'includeOverview' },
       ],
     },
     {

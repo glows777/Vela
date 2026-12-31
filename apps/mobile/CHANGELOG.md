@@ -4,7 +4,7 @@
 
 ### Added
 
-- Auto-resolved agent `attachedOutputs` with `kind == .file` and previewable extensions (`md`, `html`, `svg`, `pdf`, raster images, `xlsx`, `docx`, `pptx`, `zip`, excluding inline Herdr raster photo Lightbox thumbnails) strictly inside Project `linkedFolders` (`@linked/<id>/<relPath>`) or safe Library paths (`ProjectsAttachedOutputHelpers.swift`, `ProjectsRPC.swift` `includeOverview: true`, and `ProjectAttachedOutputsView.swift`), routing taps cleanly into `onOpenLibraryNode` / `ProjectLibraryPreviewSheet` (`0 WKWebView`) with clickable preview affordance while rejecting out-of-project, prefix-confused, and traversal paths. [#1451](https://github.com/glows777/Vela/issues/1451)
+- Auto-resolved agent `attachedOutputs` with `kind == .file` and previewable extensions (`md`, `html`, `svg`, `pdf`, raster images, `xlsx`, `docx`, `pptx`, `zip`, excluding inline Herdr raster photo Lightbox thumbnails) strictly inside Project `linkedFolders` (`@linked/<id>/<relPath>`) or safe Library paths (`ProjectsAttachedOutputHelpers.swift`, generated `projectInfo(slug:includeOverview:)` in `ProjectsProtocol.generated.swift`, `ProjectsSessionModel.swift`, and `ProjectAttachedOutputsView.swift`), routing taps cleanly into `onOpenLibraryNode` / `ProjectLibraryPreviewSheet` (`0 WKWebView`) with clickable preview affordance while rejecting out-of-project, prefix-confused, and traversal paths. [#1451](https://github.com/glows777/Vela/issues/1451)
 
 ### Changed
 
