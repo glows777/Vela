@@ -503,6 +503,59 @@ describe('host canonical turn-merge projector', () => {
       totalLines: 5,
     })
     expect(settled.chatBusyUntilMs).toBeUndefined()
+
+    // Large common prefix (>400 unchanged lines) still surfaces the changed tail lines in previewLines.
+    const commonPrefix = Array.from(
+      { length: 450 },
+      (_, idx) => `const unchanged_${idx} = ${idx}`,
+    )
+    const commonSuffix = Array.from(
+      { length: 450 },
+      (_, idx) => `const tail_${idx} = ${idx}`,
+    )
+    const [deepEditTurn] = projectCanonicalTurns(
+      [
+        {
+          id: 'a-deep-edit',
+          sessionId: 's-proj',
+          role: 'assistant',
+          text: 'Updated line 451.',
+          createdAt: '2026-12-31T10:03:00.000Z',
+          tools: [
+            {
+              id: 't-deep-edit',
+              name: 'edit_file',
+              status: 'done',
+              input: {
+                file_path: '/repo/app/src/large.ts',
+                old_string: [
+                  ...commonPrefix,
+                  'const target = "old"',
+                  ...commonSuffix,
+                ].join('\n'),
+                new_string: [
+                  ...commonPrefix,
+                  'const target = "new"',
+                  ...commonSuffix,
+                ].join('\n'),
+              },
+            },
+          ],
+          blocks: [{ type: 'tool', id: 't-deep-edit' }],
+        },
+      ],
+      { workspaceCwd: '/repo/app' },
+    )
+    expect(deepEditTurn?.turnChanges?.files[0]?.hunks[0]?.previewLines).toEqual(
+      [
+        { kind: 'context', text: 'const unchanged_448 = 448' },
+        { kind: 'context', text: 'const unchanged_449 = 449' },
+        { kind: 'remove', text: 'const target = "old"' },
+        { kind: 'add', text: 'const target = "new"' },
+        { kind: 'context', text: 'const tail_0 = 0' },
+        { kind: 'context', text: 'const tail_1 = 1' },
+      ],
+    )
   })
 })
 

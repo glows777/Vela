@@ -366,4 +366,51 @@ struct ArtifactSafetyAndExtractionTests {
         #expect(ArtifactWorkspacePathResolver.resolveRelativePath("/workspace/demo/board.html", workspaceRoot: nil) == nil)
         #expect(ArtifactWorkspacePathResolver.resolveRelativePath("../escape.html", workspaceRoot: "/workspace") == nil)
     }
+
+    @Test("SafeMarkdownGuard preserves reference-link definitions when splitting long or fenced unprojected Markdown")
+    func preservesReferenceDefinitionsAcrossUnprojectedSplits() {
+        let filler = (0..<35).map { "Paragraph \($0): " + String(repeating: "details ", count: 16) }.joined(separator: "\n\n")
+        let longDoc = """
+        Read the [documentation][docs], ignore `[fenced-only]` and [fake].
+
+        \(filler)
+
+        ```txt
+        [fake]: https://evil.example/fake
+        ```
+
+        [docs]: https://example.com/docs
+        [unused]: https://example.com/unused
+        """
+
+        let segs = SafeMarkdownGuard.prepare(longDoc, baseId: "ref-long")
+        let richChunks = segs.compactMap { seg -> String? in
+            if case .rich(let md, _) = seg { return md }
+            return nil
+        }
+        #expect(richChunks.count >= 2)
+        #expect(richChunks[0].contains("[documentation][docs]"))
+        #expect(richChunks[0].contains("[docs]: https://example.com/docs"))
+        #expect(!richChunks[0].contains("[unused]: https://example.com/unused"))
+        #expect(!richChunks[0].contains("evil.example"))
+
+        // Also propagates definitions across offloaded artifact fence boundaries.
+        let htmlArtifact = (0..<12).map { "<p>Row \($0)</p>" }.joined(separator: "\n")
+        let fencedDoc = """
+        See [Specification][spec-ref] before the interactive preview.
+
+        ```html
+        \(htmlArtifact)
+        ```
+
+        [spec-ref]: https://example.com/spec
+        """
+        let fencedSegs = SafeMarkdownGuard.prepare(fencedDoc, baseId: "ref-fence")
+        let firstRich = fencedSegs.compactMap { seg -> String? in
+            if case .rich(let md, _) = seg { return md }
+            return nil
+        }.first
+        #expect(firstRich?.contains("[Specification][spec-ref]") == true)
+        #expect(firstRich?.contains("[spec-ref]: https://example.com/spec") == true)
+    }
 }

@@ -55,10 +55,11 @@ public enum SafeMarkdownGuard {
         var out: [SafeMarkdownSegment] = []
         var cardIdx = 0
         var plainChars = 0
+        let refDefs = raw.contains("]:") ? collectRefDefs(raw) : []
         let hasFence = raw.contains("```") || raw.contains("~~~")
         guard hasFence else {
             let safe = hasPotentialUnsafeImage(raw) ? sanitizeUnsafeImageSchemes(raw) : raw
-            appendBoundedChunks(safe, baseId: baseId, hasMathOverride: nil, cardIdx: &cardIdx, plainChars: &plainChars, into: &out)
+            appendBoundedChunks(safe, baseId: baseId, hasMathOverride: nil, refDefs: refDefs, cardIdx: &cardIdx, plainChars: &plainChars, into: &out)
             return out
         }
 
@@ -72,7 +73,7 @@ public enum SafeMarkdownGuard {
             let chunk = proseLines.joined(separator: "\n")
             proseLines.removeAll(keepingCapacity: true)
             let safe = hasPotentialUnsafeImage(chunk) ? sanitizeUnsafeImageSchemes(chunk) : chunk
-            appendBoundedChunks(safe, baseId: baseId, hasMathOverride: nil, cardIdx: &cardIdx, plainChars: &plainChars, into: &out)
+            appendBoundedChunks(safe, baseId: baseId, hasMathOverride: nil, refDefs: refDefs, cardIdx: &cardIdx, plainChars: &plainChars, into: &out)
         }
 
         func emitFence(_ active: (marker: Character, count: Int, lang: String, openLine: Substring), closed: Bool) {
@@ -172,22 +173,15 @@ public enum SafeMarkdownGuard {
         return dollars >= 2
     }
 
-    /// Strictly O(N) defense-in-depth image URL scheme sanitizer neutralizing non-HTTP(S)
-    /// `![alt](dest)` images outside inline backtick spans and top-level / container-nested fences.
-    public static func sanitizeUnsafeImageSchemes(_ markdown: String) -> String {
-        guard hasPotentialUnsafeImage(markdown) else { return markdown }
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
-        var out: [String] = []
-        out.reserveCapacity(lines.count)
+    private static func forEachNonFencedLine(_ md: String, _ body: (Substring, Bool) -> Void) {
         var fence: (marker: Character, count: Int, bqDepth: Int, indent: Int)? = nil
-
-        for line in lines {
+        for line in md.split(separator: "\n", omittingEmptySubsequences: false) {
             if let f = fence {
                 let s = stripContainerPrefix(line, maxCloseIndent: f.indent + 3)
                 if s.bqDepth < f.bqDepth {
                     fence = nil
                 } else {
-                    out.append(String(line))
+                    body(line, true)
                     if isClosingFence(s.rest, marker: f.marker, minCount: f.count, maxSpaces: 0) { fence = nil }
                     continue
                 }
@@ -195,10 +189,20 @@ public enum SafeMarkdownGuard {
             let s = stripContainerPrefix(line, maxCloseIndent: nil)
             if let opened = openingFence(s.rest) {
                 fence = (opened.marker, opened.count, s.bqDepth, s.indent)
-                out.append(String(line))
+                body(line, true)
             } else {
-                out.append(line.contains("![") ? sanitizeImagesOnLine(String(line)) : String(line))
+                body(line, false)
             }
+        }
+    }
+
+    /// Strictly O(N) defense-in-depth image URL scheme sanitizer neutralizing non-HTTP(S)
+    /// `![alt](dest)` images outside inline backtick spans and top-level / container-nested fences.
+    public static func sanitizeUnsafeImageSchemes(_ markdown: String) -> String {
+        guard hasPotentialUnsafeImage(markdown) else { return markdown }
+        var out: [String] = []
+        forEachNonFencedLine(markdown) { line, isFenced in
+            out.append(!isFenced && line.contains("![") ? sanitizeImagesOnLine(String(line)) : String(line))
         }
         return out.joined(separator: "\n")
     }
@@ -275,18 +279,134 @@ public enum SafeMarkdownGuard {
         }
     }
 
+    private struct RefDef {
+        let key: String
+        let rawLine: String
+    }
+
+    private static func normalizeRefLabel(_ raw: Substring) -> String {
+        raw.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+            .joined(separator: " ")
+            .lowercased()
+    }
+
+    private static func parseRefDef(_ line: Substring) -> RefDef? {
+        let trimmed = line.drop { $0 == " " }
+        guard line.count - trimmed.count <= 3, trimmed.first == "[" else { return nil }
+        var i = trimmed.index(after: trimmed.startIndex)
+        let end = trimmed.endIndex
+        var escaped = false
+        while i < end {
+            let ch = trimmed[i]
+            if escaped { escaped = false }
+            else if ch == "\\" { escaped = true }
+            else if ch == "[" { return nil }
+            else if ch == "]" { break }
+            trimmed.formIndex(after: &i)
+        }
+        guard i < end, trimmed[i] == "]" else { return nil }
+        let afterClose = trimmed.index(after: i)
+        guard afterClose < end, trimmed[afterClose] == ":" else { return nil }
+        let label = normalizeRefLabel(trimmed[trimmed.index(after: trimmed.startIndex)..<i])
+        guard !label.isEmpty else { return nil }
+        let dest = trimmed[trimmed.index(after: afterClose)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dest.isEmpty else { return nil }
+        return RefDef(key: label, rawLine: String(line))
+    }
+
+    private static func collectRefDefs(_ md: String) -> [RefDef] {
+        var defs: [RefDef] = []
+        var seen = Set<String>()
+        var totalBytes = 0
+        forEachNonFencedLine(md) { line, isFenced in
+            guard !isFenced, defs.count < 128, line.contains("]:"),
+                  let def = parseRefDef(line), seen.insert(def.key).inserted
+            else { return }
+            let bytes = def.rawLine.utf8.count + 1
+            guard totalBytes + bytes <= 16_384 else { return }
+            totalBytes += bytes
+            defs.append(def)
+        }
+        return defs
+    }
+
+    private static func attachNeededRefDefs(_ chunk: String, defs: [RefDef]) -> String {
+        guard !defs.isEmpty, chunk.contains("[") else { return chunk }
+        let localDefined = Set(collectRefDefs(chunk).map(\.key))
+        var referenced = Set<String>()
+        forEachNonFencedLine(chunk) { line, isFenced in
+            guard !isFenced, referenced.count < 200, line.contains("[") else { return }
+            var unclosedTicks = Set<Int>()
+            var i = line.startIndex
+            let end = line.endIndex
+            while i < end && referenced.count < 200 {
+                let ch = line[i]
+                if ch == "\\" {
+                    line.formIndex(after: &i)
+                    if i < end { line.formIndex(after: &i) }
+                    continue
+                }
+                if ch == "`" {
+                    var tickEnd = i
+                    var ticks = 0
+                    while tickEnd < end && line[tickEnd] == "`" { ticks += 1; line.formIndex(after: &tickEnd) }
+                    if !unclosedTicks.contains(ticks) {
+                        var j = tickEnd
+                        var closed = false
+                        while j < end {
+                            if line[j] == "`" {
+                                var runEnd = j
+                                var run = 0
+                                while runEnd < end && line[runEnd] == "`" { run += 1; line.formIndex(after: &runEnd) }
+                                if run == ticks { i = runEnd; closed = true; break }
+                                j = runEnd; continue
+                            }
+                            line.formIndex(after: &j)
+                        }
+                        if closed { continue }
+                        unclosedTicks.insert(ticks)
+                    }
+                    i = tickEnd
+                    continue
+                }
+                if ch == "[" {
+                    var j = line.index(after: i)
+                    var esc = false
+                    while j < end {
+                        let c = line[j]
+                        if esc { esc = false }
+                        else if c == "\\" { esc = true }
+                        else if c == "[" { break }
+                        else if c == "]" {
+                            let label = normalizeRefLabel(line[line.index(after: i)..<j])
+                            if !label.isEmpty { referenced.insert(label) }
+                            break
+                        }
+                        line.formIndex(after: &j)
+                    }
+                }
+                line.formIndex(after: &i)
+            }
+        }
+        let needed = defs.filter { referenced.contains($0.key) && !localDefined.contains($0.key) }
+        guard !needed.isEmpty else { return chunk }
+        return chunk + "\n\n" + needed.map(\.rawLine).joined(separator: "\n")
+    }
+
     private static func appendBoundedChunks(
         _ md: String,
         baseId: String,
         hasMathOverride: Bool?,
+        refDefs: [RefDef] = [],
         cardIdx: inout Int,
         plainChars: inout Int,
         into out: inout [SafeMarkdownSegment]
     ) {
-        guard !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !isBlank(md) else { return }
         if md.utf8.count <= maxRichChunkBytes && estimateInlineRunCount(md) <= maxEstimatedInlineRuns {
-            let math = hasMathOverride.map { $0 && shouldEnableMath(for: md) } ?? shouldEnableMath(for: md)
-            out.append(.rich(md, enableMath: math))
+            let finalMd = refDefs.isEmpty ? md : attachNeededRefDefs(md, defs: refDefs)
+            let math = hasMathOverride.map { $0 && shouldEnableMath(for: finalMd) } ?? shouldEnableMath(for: finalMd)
+            out.append(.rich(finalMd, enableMath: math))
             return
         }
 
@@ -313,11 +433,12 @@ public enum SafeMarkdownGuard {
         var pBytes = 0
         var pRuns = 0
         func flush() {
-            guard !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard !isBlank(pending) else {
                 pending = ""; pBytes = 0; pRuns = 0; return
             }
-            let math = hasMathOverride.map { $0 && shouldEnableMath(for: pending) } ?? shouldEnableMath(for: pending)
-            out.append(.rich(pending, enableMath: math))
+            let finalMd = refDefs.isEmpty ? pending : attachNeededRefDefs(pending, defs: refDefs)
+            let math = hasMathOverride.map { $0 && shouldEnableMath(for: finalMd) } ?? shouldEnableMath(for: finalMd)
+            out.append(.rich(finalMd, enableMath: math))
             pending = ""; pBytes = 0; pRuns = 0
         }
         func emitOversizedLine(_ text: String) {

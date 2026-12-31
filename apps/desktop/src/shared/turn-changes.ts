@@ -11,6 +11,8 @@ import type {
 import {
   collapseLineDiff,
   computeLineDiff,
+  computeSequenceDiff,
+  type LineDiffRow,
   splitDiffLines,
 } from './line-diff.ts'
 
@@ -369,13 +371,78 @@ export function relativeDisplayPath(
 
 const MAX_CANONICAL_HUNK_PREVIEW_LINES = 80
 const MAX_CANONICAL_HUNK_LINE_CHARS = 4_096
+const CANONICAL_HUNK_CONTEXT_LINES = 2
 
 function buildHunkPreviewLines(
   oldStr: string | undefined,
   newStr: string | undefined,
 ): CanonicalTurnDiffLine[] {
-  const diff = computeLineDiff(oldStr, newStr, { maxRows: 400 })
-  const collapsed = collapseLineDiff(diff.rows, 2)
+  const oldLines = splitDiffLines(oldStr)
+  const newLines = splitDiffLines(newStr)
+  const { prefix, suffix, midSteps } = computeSequenceDiff(oldLines, newLines)
+  const leadStart = Math.max(0, prefix - CANONICAL_HUNK_CONTEXT_LINES)
+  const tailCount = Math.min(suffix, CANONICAL_HUNK_CONTEXT_LINES)
+  const oldMid = oldLines.slice(prefix, oldLines.length - suffix)
+  const newMid = newLines.slice(prefix, newLines.length - suffix)
+
+  const rows: LineDiffRow[] = []
+  for (let i = leadStart; i < prefix; i++) {
+    rows.push({
+      op: 'context',
+      oldLine: null,
+      newLine: null,
+      text: oldLines[i]!,
+    })
+  }
+  if (midSteps) {
+    let oi = 0
+    let ni = 0
+    for (const step of midSteps) {
+      if (step === 'context') {
+        rows.push({
+          op: 'context',
+          oldLine: null,
+          newLine: null,
+          text: oldMid[oi++]!,
+        })
+        ni++
+      } else if (step === 'remove') {
+        rows.push({
+          op: 'remove',
+          oldLine: null,
+          newLine: null,
+          text: oldMid[oi++]!,
+        })
+      } else {
+        rows.push({
+          op: 'add',
+          oldLine: null,
+          newLine: null,
+          text: newMid[ni++]!,
+        })
+      }
+    }
+  } else {
+    for (const line of oldMid) {
+      if (rows.length >= MAX_CANONICAL_HUNK_PREVIEW_LINES) break
+      rows.push({ op: 'remove', oldLine: null, newLine: null, text: line })
+    }
+    for (const line of newMid) {
+      if (rows.length >= MAX_CANONICAL_HUNK_PREVIEW_LINES) break
+      rows.push({ op: 'add', oldLine: null, newLine: null, text: line })
+    }
+  }
+  const suffixStart = oldLines.length - suffix
+  for (let i = suffixStart; i < suffixStart + tailCount; i++) {
+    rows.push({
+      op: 'context',
+      oldLine: null,
+      newLine: null,
+      text: oldLines[i]!,
+    })
+  }
+
+  const collapsed = collapseLineDiff(rows, CANONICAL_HUNK_CONTEXT_LINES)
   const out: CanonicalTurnDiffLine[] = []
   for (const entry of collapsed) {
     if (entry.kind !== 'line') continue
