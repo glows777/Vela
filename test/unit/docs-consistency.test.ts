@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   checkDocsConsistency,
+  collectEmittedExtensionNotificationEvents,
+  extractDeclaredVelaEventTypes,
   parseDesktopReleaseIncludeDmgDefault,
 } from '../../scripts/check-docs-consistency.ts'
 
@@ -581,6 +583,233 @@ test('#1415: checkDocsConsistency enforces macOS tar.gz first-install docs when 
     const unparseable = (await checkDocsConsistency(root)).join('\n')
     expect(unparseable).toContain(
       '.github/workflows/release-desktop.yml: unable to determine VELA_DESKTOP_INCLUDE_DMG tag-push default (#1415)',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#1429: AST producer scanner matches declared VelaEvent types against real runtime emitters', async () => {
+  const sampleDeclared = extractDeclaredVelaEventTypes(
+    [
+      'export type VelaEvent =',
+      "  | { type: 'agent_start'; input: string }",
+      "  | { type: 'turn_start'; turn: number }",
+      "  | ({ type: 'usage'; modelId: string })",
+    ].join('\n'),
+  )
+  expect([...sampleDeclared].sort()).toEqual([
+    'agent_start',
+    'turn_start',
+    'usage',
+  ])
+
+  const emitted = await collectEmittedExtensionNotificationEvents(REPO_ROOT)
+  expect(emitted.has('provider_stream_event')).toBe(true)
+
+  for (const unemitted of [
+    'agent_settled',
+    'agent_start',
+    'bash_execution_update',
+    'notify',
+    'queue_update',
+  ]) {
+    expect(emitted.has(unemitted)).toBe(false)
+  }
+
+  for (const delivered of [
+    'agent_end',
+    'approval_requested',
+    'audit',
+    'auto_retry_end',
+    'auto_retry_start',
+    'compaction_end',
+    'compaction_start',
+    'message_end',
+    'message_start',
+    'message_update',
+    'tool_execution_end',
+    'tool_execution_start',
+    'tool_execution_update',
+    'turn_end',
+    'turn_start',
+    'usage',
+  ]) {
+    expect(emitted.has(delivered)).toBe(true)
+  }
+})
+
+test('#1429: checkDocsConsistency catches unemitted extension notification events and false built-in message_committed usage claims', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vela-docs-events-gate-'))
+  try {
+    writeStorageDocs(root)
+    writeFileSync(
+      join(root, 'CHANGELOG.md'),
+      '## [Unreleased]\n\n- `$VELA_DIR/vela.db` and `createRuntime({ agentDir })` at `<agentDir>/vela.db`.\n',
+    )
+    mkdirSync(join(root, 'packages/vela/src/driver/agent'), { recursive: true })
+    mkdirSync(join(root, 'packages/vela/src/testing/core'), { recursive: true })
+    mkdirSync(join(root, 'packages/vela/src/lark'), { recursive: true })
+
+    // Synthetic events declaration + realistic runtime emitters + distractors (comments, testing/, consumer check, RuntimeEvent bus notify).
+    writeFileSync(
+      join(root, 'packages/vela/src/driver/agent/events.ts'),
+      [
+        'export type VelaEvent =',
+        "  | { type: 'agent_start'; input: string }",
+        "  | { type: 'turn_start'; turn: number }",
+        "  | { type: 'usage'; modelId: string }",
+        "  | { type: 'agent_end'; reason: 'done' }",
+        "  | { type: 'queue_update'; steering: string[] }",
+        "  | { type: 'agent_settled' }",
+        "  | { type: 'bash_execution_update'; delta: string }",
+        "  | { type: 'notify'; message: string; level: 'info' }",
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'packages/vela/src/driver/vela-driver.ts'),
+      [
+        'export class FakeDriver {',
+        '  emit(_ev: unknown) {}',
+        '  run(request: { onEvent: (p: unknown) => void }, eventBus: { append: (x: unknown) => void }) {',
+        '    // agent_start and queue_update appear only in comments',
+        "    this.emit({ type: 'turn_start', turn: 1 })",
+        "    this.emit({ type: 'usage', modelId: 'mock' })",
+        "    this.emit({ type: 'agent_end', reason: 'done' })",
+        "    request.onEvent({ type: 'message_committed', runId: 'r1', messageId: 'm1', message: { role: 'assistant', content: 'ok' } })",
+        "    request.onEvent({ type: 'notify', level: 'info', message: 'forwarded runtime event' })",
+        "    eventBus.append({ payload: { type: 'notify', level: 'info', message: 'durable runtime event' } })",
+        '  }',
+        '}',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'packages/vela/src/lark/progress.ts'),
+      "export function onEv(event: { type: string }) { if (event.type === 'agent_settled') return true; return false }\n",
+    )
+    writeFileSync(
+      join(root, 'packages/vela/src/testing/core/record.ts'),
+      "export function fakeEmit(emit: (e: unknown) => void) { emit({ type: 'agent_start', input: 'test' }); emit({ type: 'bash_execution_update', delta: 'x' }) }\n",
+    )
+
+    // Fail-before-fix: reproduces both #1429 defects from #1422.
+    writeFileSync(
+      join(root, 'docs/sessions.md'),
+      [
+        '$VELA_DIR/vela.db `createRuntime({ agentDir })` `<agentDir>/vela.db`',
+        '',
+        '## Usage',
+        '',
+        '- `runtime.sessions.inspect(sessionId)` returns totals.',
+        '- Each request records tokens in `usage_records`.',
+        '',
+        'Extension `usage` notification events carry the same numbers per request; durable `message_committed` runtime events also include per-message `usage` (see [SDK](sdk.md#events)).',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'docs/extensions.md'),
+      [
+        '#### Notification events',
+        '',
+        'Every [`VelaEvent`](../packages/vela/src/driver/agent/events.ts) is delivered to `vela.on(...)` handlers as a read-only notification.',
+        '',
+        '| Event | Fields |',
+        '|---|---|',
+        '| `agent_start` | `input` |',
+        '| `turn_start` | `turn` |',
+        '| `usage` | `modelId` |',
+        '| `agent_end` | `reason` |',
+        '| `queue_update` | `steering` |',
+        '| `agent_settled` | *(none)* |',
+        '| `bash_execution_update` | `delta` |',
+        '| `notify` | `message`, `level` |',
+      ].join('\n'),
+    )
+
+    const beforeFix = (await checkDocsConsistency(root)).join('\n')
+    expect(beforeFix).toContain(
+      'docs/sessions.md:8: claims built-in message_committed events include per-message usage',
+    )
+    expect(beforeFix).toContain(
+      'docs/sessions.md: "## Usage" mentions message_committed without explicitly stating that built-in runs do not include usage on message_committed',
+    )
+    expect(beforeFix).toContain(
+      'docs/extensions.md: "#### Notification events" claims every VelaEvent is delivered, but built-in runs do not emit agent_settled, agent_start, bash_execution_update, notify, queue_update',
+    )
+    for (const unemitted of [
+      'agent_start',
+      'queue_update',
+      'agent_settled',
+      'bash_execution_update',
+      'notify',
+    ]) {
+      expect(beforeFix).toContain(
+        `docs/extensions.md: notification event "${unemitted}" is documented as delivered in "#### Notification events" but has no runtime extension-notification emitter in packages/vela/src/`,
+      )
+    }
+    expect(beforeFix).not.toContain('notification event "turn_start"')
+    expect(beforeFix).not.toContain('notification event "usage"')
+    expect(beforeFix).not.toContain('notification event "agent_end"')
+
+    // Pass-after-fix: accurate docs pass cleanly.
+    writeFileSync(
+      join(root, 'docs/sessions.md'),
+      [
+        '$VELA_DIR/vela.db `createRuntime({ agentDir })` `<agentDir>/vela.db`',
+        '',
+        '## Usage',
+        '',
+        '- `runtime.sessions.inspect(sessionId)` returns totals.',
+        '- Each request records tokens in `usage_records`.',
+        '',
+        'Extension `usage` notification events carry the same numbers per request. Durable `message_committed` runtime events emitted by built-in runs do **not** include `usage` — optional `usage` on `message_committed` is only attached for external transcript imports.',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'docs/extensions.md'),
+      [
+        '#### Notification events',
+        '',
+        'Built-in runs deliver the [`VelaEvent`](../packages/vela/src/driver/agent/events.ts) notifications below to `vela.on(...)` handlers.',
+        '',
+        '| Event | Fields |',
+        '|---|---|',
+        '| `turn_start` | `turn` |',
+        '| `usage` | `modelId` |',
+        '| `agent_end` | `reason` |',
+        '',
+        '##### Declared in `VelaEvent`, not delivered in built-in runs',
+        '',
+        '| Event | Fields |',
+        '|---|---|',
+        '| `agent_start` | `input` |',
+        '| `queue_update` | `steering` |',
+        '| `agent_settled` | *(none)* |',
+        '| `bash_execution_update` | `delta` |',
+        '| `notify` | `message`, `level` |',
+      ].join('\n'),
+    )
+    expect(await checkDocsConsistency(root)).toEqual([])
+
+    // Bidirectional check: if a runtime driver starts emitting agent_start, leaving it in the "not delivered" table fails.
+    writeFileSync(
+      join(root, 'packages/vela/src/driver/vela-driver.ts'),
+      [
+        'export class FakeDriver {',
+        '  emit(_ev: unknown) {}',
+        '  run(request: { onEvent: (p: unknown) => void }) {',
+        "    this.emit({ type: 'agent_start', input: 'hi' })",
+        "    this.emit({ type: 'turn_start', turn: 1 })",
+        "    this.emit({ type: 'usage', modelId: 'mock' })",
+        "    this.emit({ type: 'agent_end', reason: 'done' })",
+        "    request.onEvent({ type: 'message_committed', runId: 'r1', messageId: 'm1', message: { role: 'assistant', content: 'ok' }, usage: { inputTokens: 1 } })",
+        '  }',
+        '}',
+      ].join('\n'),
+    )
+    const afterEmitterAdded = (await checkDocsConsistency(root)).join('\n')
+    expect(afterEmitterAdded).toContain(
+      'docs/extensions.md: notification event "agent_start" is listed as not delivered in "#### Notification events" but packages/vela/src/ emits it',
     )
   } finally {
     rmSync(root, { recursive: true, force: true })

@@ -303,11 +303,10 @@ Details:
 
 `provider_stream_event` is a notification with the raw provider stream chunks (`provider`, `model`, `data`) before the AI SDK normalizes them (like pi). Vela asks the provider for raw chunks only while a handler is subscribed.
 
-Every [`VelaEvent`](../packages/vela/src/driver/agent/events.ts) (exported from `@glows777/vela/extension-api` and included in [`ExtensionEvents`](../packages/vela/src/driver/extensions/events.ts)) is delivered to `vela.on(...)` handlers as a read-only notification: return values are ignored, async handlers are not awaited, and errors are logged. The `tool_call` and `tool_result` names refer to the intercepting events above. These are in-process driver events for extensions; external SDK subscribers and `vela --mode json` receive the separate v0.9 `RuntimeEvent` and `StreamDeltaEvent` streams documented in [SDK](sdk.md#events).
+Built-in runs deliver the in-process driver [`VelaEvent`](../packages/vela/src/driver/agent/events.ts) notifications in the table below (exported from `@glows777/vela/extension-api` and included in [`ExtensionEvents`](../packages/vela/src/driver/extensions/events.ts)) to `vela.on(...)` handlers as read-only notifications: return values are ignored, async handlers are not awaited, and errors are logged. The `tool_call` and `tool_result` names refer to the intercepting events above. These are in-process driver events for extensions; external SDK subscribers and `vela --mode json` receive the separate v0.9 `RuntimeEvent` and `StreamDeltaEvent` streams documented in [SDK](sdk.md#events).
 
 | Event | Fields |
 |---|---|
-| `agent_start` | `input` |
 | `turn_start` | `turn` |
 | `message_start` | `message`, `custom?` |
 | `message_update` | `message`, `assistantMessageEvent` |
@@ -320,14 +319,22 @@ Every [`VelaEvent`](../packages/vela/src/driver/agent/events.ts) (exported from 
 | `usage` | `modelId`, `usage`, `record?` |
 | `turn_end` | `turn`, `message`, `toolResults` |
 | `agent_end` | `messages`, `reason` (`done`, `aborted`, `error`, or `waiting_human`), `error?`, `errorKind?` |
-| `queue_update` | `steering` |
 | `approval_requested` | `approvalId`, `toolCallId`, `toolName`, `summary`, `input?` |
-| `agent_settled` | *(none beyond `type`)* |
-| `bash_execution_update` | `id?`, `delta` |
-| `compaction_start` | `reason` (`manual`, `threshold`, or `overflow`) |
-| `compaction_end` | `reason`, `result?`, `aborted`, `willRetry`, `errorMessage?` |
+| `compaction_start` | `reason` (`threshold` or `overflow` during a run; manual `/compact` emits `RuntimeEvent` `compaction_started` instead) |
+| `compaction_end` | `reason`, `result?`, `aborted`, `willRetry`, `errorMessage?` (in-turn `threshold` or `overflow` compaction; manual `/compact` emits `RuntimeEvent` `compaction_finished` / `compaction_failed` instead) |
 | `audit` | `toolName`, `path` |
-| `notify` | `message`, `level` (`info`, `warning`, or `error`) |
+
+##### Declared in `VelaEvent`, not delivered in built-in runs
+
+The following event types remain in the `VelaEvent` / `ExtensionEvents` TypeScript union for compatibility, but built-in runs do not currently emit them to `vela.on(...)` handlers:
+
+| Event | Fields | Built-in alternative |
+|---|---|---|
+| `agent_start` | `input` | Use the intercepting `before_agent_start` hook or `turn_start` |
+| `queue_update` | `steering` | Inspect queued steering via `runtime.sessions.inspect(sessionId)` |
+| `agent_settled` | *(none beyond `type`)* | Use `agent_end` (or `run_finished` on `RuntimeEvent`) |
+| `bash_execution_update` | `id?`, `delta` | Model-invoked `bash` calls emit `tool_execution_update`; foreground `!` shell streaming emits `StreamDeltaEvent` `bash_output_delta` |
+| `notify` | `message`, `level` (`info`, `warning`, or `error`) | `ctx.notify(...)` and native session notices emit durable `RuntimeEvent` `notify` records on `runtime.events.subscribe(...)` and `vela --mode json`, not `vela.on('notify', ...)` callbacks |
 
 ## Messages
 
@@ -351,7 +358,7 @@ Handlers and command handlers receive an `ExtensionContext` as their second argu
 | Field | Description |
 |---|---|
 | `ctx.session` | The `ExtensionSession` view for the session that fired the event: `id`, `cwd`, `name`, `channel`, `messages`, `signal`, `getActiveTools()`, `setActiveTools(names)`, `customMessageOf(message)`, and `notify(message, level?)` |
-| `ctx.notify(message, level?)` | Emits a `notify` event (`info`, `warning`, or `error`) on the session event stream |
+| `ctx.notify(message, level?)` | Emits a durable `RuntimeEvent` `notify` (`info`, `warning`, or `error`) on the session event stream |
 | `ctx.cwd` | The current session's working directory, for both host and project handlers |
 | `ctx.signal` | Abort signal of the running turn; `undefined` when the session is idle. In a command handler it is the command's own signal |
 
