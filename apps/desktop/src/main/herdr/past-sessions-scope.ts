@@ -4,7 +4,7 @@
  * Strictly Electron-free.
  */
 
-import { lstatSync, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -20,34 +20,24 @@ import {
   collectHerdrDocSpacesForMachine,
   stripHerdrMachinePrefix,
 } from '../../shared/herdr-space.ts'
-import { cleanPiUserPromptTitle } from './adapters/pi/index.ts'
+import { requireEngineCapabilityDriver } from './adapters/engine-driver.ts'
 import {
   normalizePastSessionId,
-  oneLinePastTitle,
   type PastWorkspaceSeed,
   pastSessionKey,
 } from './archive-store.ts'
-import {
-  asRecord,
-  assertUnderAllowedRoot,
-  extractTextContent,
-  isValidSessionId,
-} from './parsers/normalize.ts'
+import { isValidSessionId } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import {
   collectStaticIdentityClaims,
   resolveTerminalSessionIdentity,
 } from './session-identity.ts'
-import { safeJsonParse } from './vela-direct-read.ts'
+import { resolveLocalTranscriptWithZstdFallback } from './transcript-store/io.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in workspace paths
 const PATH_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 const REMOTE_VELA_INTERNAL_RE =
   /(?:^|\/)\.vela\/(?:herdr-worktrees|projects)(?:\/|$)/
-const CLAUDE_IMAGE_TAG_RE = /\[Image #\d+\]/g
-const CLAUDE_ENTRYPOINT_RE = /"entrypoint"\s*:\s*"([^"]*)"/
-const CLAUDE_CUT_TEXT_RE = /"text"\s*:\s*("(?:[^"\\]|\\[^\n\r\u2028\u2029])*")/
-const CLAUDE_CUT_CWD_RE = /"cwd"\s*:\s*("(?:[^"\\]|\\[^\n\r\u2028\u2029])*")/
 
 export function tryRealpathWithParent(
   absPath: string,
@@ -482,164 +472,33 @@ export function isSessionExcluded(
   )
 }
 
-function claudeUserText(rec: Record<string, unknown>): string | null {
-  if (rec.type !== 'user' || rec.isMeta || rec.isSidechain) return null
-  const msg = asRecord(rec.message)
-  const content = msg?.content
-  let text = ''
-  if (typeof content === 'string') {
-    text = content
-  } else if (Array.isArray(content)) {
-    for (const part of content) {
-      const p = asRecord(part)
-      if (!p) continue
-      if (p.type === 'tool_result') return null
-      if (p.type === 'text' && typeof p.text === 'string') {
-        text += `${p.text} `
-      }
-    }
-  }
-  const cleaned = text.replace(CLAUDE_IMAGE_TAG_RE, '').trim()
-  if (!cleaned || cleaned.startsWith('<')) return null
-  return cleaned
-}
-
 /**
- * Parses the 64 KiB head of a Claude Code `.jsonl` session file.
- * Skips `entrypoint: "sdk-*"` programmatic runs and empty/no-prompt shells.
- * Title priority: `custom-title` → `summary` → first user prompt (<= 120 chars).
+ * Parses the 64 KiB head of a Claude Code `.jsonl` session file via the
+ * Claude capability driver.
  */
 export function parseClaudePastHead(
   headText: string,
 ): { title: string; ask: string; cwd?: string } | null {
-  const ep = CLAUDE_ENTRYPOINT_RE.exec(headText)
-  if (ep?.[1]?.startsWith('sdk-')) return null
-
-  let customTitle = ''
-  let summary = ''
-  let ask = ''
-  let cwd = ''
-
-  for (const line of headText.split('\n')) {
-    if (!line.startsWith('{')) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(line)
-    } catch {
-      if (!cwd) {
-        const cutCwd = CLAUDE_CUT_CWD_RE.exec(line)
-        if (cutCwd?.[1]) {
-          try {
-            const decCwd = JSON.parse(cutCwd[1])
-            if (typeof decCwd === 'string' && decCwd.trim()) {
-              cwd = decCwd.trim()
-            }
-          } catch {
-            // Ignore undecodable truncated cwd fragment.
-          }
-        }
-      }
-      if (
-        !ask &&
-        line.includes('"type":"user"') &&
-        !line.includes('"isMeta":true') &&
-        !line.includes('"tool_result"')
-      ) {
-        const cut = CLAUDE_CUT_TEXT_RE.exec(line)
-        if (cut?.[1]) {
-          try {
-            const decoded = JSON.parse(cut[1])
-            if (typeof decoded === 'string') {
-              const cleaned = decoded.replace(CLAUDE_IMAGE_TAG_RE, '').trim()
-              if (cleaned && !cleaned.startsWith('<')) ask = cleaned
-            }
-          } catch {
-            // Ignore undecodable truncated fragment.
-          }
-        }
-      }
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (!rec) continue
-    if (!cwd && typeof rec.cwd === 'string' && rec.cwd.trim()) {
-      cwd = rec.cwd.trim()
-    }
-    if (rec.type === 'custom-title' && typeof rec.customTitle === 'string') {
-      const t = rec.customTitle.trim()
-      if (t) customTitle = t
-    } else if (
-      rec.type === 'summary' &&
-      typeof rec.summary === 'string' &&
-      !summary
-    ) {
-      const s = rec.summary.trim()
-      if (s) summary = s
-    } else if (!ask) {
-      const userPrompt = claudeUserText(rec)
-      if (userPrompt) ask = userPrompt
-    }
+  const res =
+    requireEngineCapabilityDriver('claude').title.parsePastHead?.(headText)
+  if (!res?.ask) return null
+  return {
+    title: res.title,
+    ask: res.ask,
+    ...(res.cwd ? { cwd: res.cwd } : {}),
   }
-
-  if (!ask) return null
-  const finalTitle = oneLinePastTitle(customTitle || summary || ask)
-  const finalAsk = oneLinePastTitle(ask)
-  if (!finalTitle) return null
-  return { title: finalTitle, ask: finalAsk, ...(cwd ? { cwd } : {}) }
 }
 
 /**
- * Parses the 64 KiB head of a `pi` `.jsonl` session file.
- * Requires at least one real user prompt; title priority: `session_info.name`
- * → first non-skill user prompt → `/skill:<name>` fallback.
+ * Parses the 64 KiB head of a `pi` `.jsonl` session file via the Pi capability
+ * driver (stripping leading `<skill>` XML wrappers).
  */
 export function parsePiPastHead(
   headText: string,
 ): { title: string; cwd?: string } | null {
-  let hasUserPrompt = false
-  let sessionName = ''
-  let firstUserPrompt = ''
-  let firstSkillFallback = ''
-  let cwd = ''
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('{')) continue
-    const rec = asRecord(safeJsonParse(trimmed))
-    if (!rec) continue
-    if (
-      rec.type === 'session' &&
-      typeof rec.cwd === 'string' &&
-      rec.cwd.trim()
-    ) {
-      cwd = rec.cwd.trim()
-    } else if (!cwd && typeof rec.cwd === 'string' && rec.cwd.trim()) {
-      cwd = rec.cwd.trim()
-    }
-    if (rec.type === 'session_info' && typeof rec.name === 'string') {
-      const name = rec.name.trim()
-      if (name) sessionName = name
-    } else if (rec.type === 'message') {
-      const msg = asRecord(rec.message)
-      if (msg?.role === 'user') {
-        const rawText = extractTextContent(msg.content)
-        if (rawText.trim()) {
-          hasUserPrompt = true
-          if (!firstUserPrompt) {
-            const cleaned = cleanPiUserPromptTitle(rawText)
-            if (cleaned.prompt) {
-              firstUserPrompt = cleaned.prompt
-            } else if (!firstSkillFallback && cleaned.skillFallback) {
-              firstSkillFallback = cleaned.skillFallback
-            }
-          }
-        }
-      }
-    }
-  }
-  if (!hasUserPrompt) return null
-  const rawTitle = sessionName || firstUserPrompt || firstSkillFallback
-  const title = oneLinePastTitle(rawTitle)
-  return title ? { title, ...(cwd ? { cwd } : {}) } : null
+  const res =
+    requireEngineCapabilityDriver('pi').title.parsePastHead?.(headText)
+  return res ? { title: res.title, ...(res.cwd ? { cwd: res.cwd } : {}) } : null
 }
 
 export function listSqliteTableColumns(
@@ -671,40 +530,13 @@ export function resolveValidatedTranscriptFile(
   homeDir: string,
   options?: { agyDataDir?: string; codexHome?: string },
 ): string | undefined {
-  const rootOpts = {
-    verifyLocal: true,
+  const driver = requireEngineCapabilityDriver(engine)
+  return resolveLocalTranscriptWithZstdFallback({
+    engine,
+    candidatePath,
+    homeDir,
+    supportsZstdFallback: driver.transcript.supportsZstdFallback,
     ...(options?.agyDataDir ? { agyDataDir: options.agyDataDir } : {}),
     ...(options?.codexHome ? { codexHome: options.codexHome } : {}),
-  }
-  try {
-    const safe = assertUnderAllowedRoot(
-      engine,
-      candidatePath,
-      homeDir,
-      rootOpts,
-    )
-    const st = lstatSync(safe, { throwIfNoEntry: false })
-    if (st) {
-      return !st.isSymbolicLink() && st.isFile() ? safe : undefined
-    }
-  } catch {
-    return undefined
-  }
-  if (engine === 'codex' && candidatePath.endsWith('.jsonl')) {
-    try {
-      const safeZst = assertUnderAllowedRoot(
-        engine,
-        `${candidatePath}.zst`,
-        homeDir,
-        rootOpts,
-      )
-      const stZst = lstatSync(safeZst, { throwIfNoEntry: false })
-      return stZst && !stZst.isSymbolicLink() && stZst.isFile()
-        ? safeZst
-        : undefined
-    } catch {
-      return undefined
-    }
-  }
-  return undefined
+  })
 }

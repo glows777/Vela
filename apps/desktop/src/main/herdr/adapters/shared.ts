@@ -5,7 +5,7 @@
 
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
-import { basename, join, posix } from 'node:path'
+import { join, posix } from 'node:path'
 
 export { extractArgvFlagValue } from '../../../shared/herdr-resume.ts'
 
@@ -15,7 +15,6 @@ import {
   allowedRootRelative,
   asRecord,
   assertUnderAllowedRoot,
-  isValidSessionId,
   toHomeRelative,
 } from '../parsers/normalize.ts'
 import type {
@@ -39,7 +38,6 @@ import {
 import { extractSessionTitleForBinding } from '../session-title-extract.ts'
 
 const FIND_TIMEOUT_SEC = 5
-const MAX_TITLE_CHARS = 120
 const MAX_CWD_CHARS = 512
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0/DEL control chars in cwd metadata
 const CWD_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
@@ -283,37 +281,6 @@ export async function findUniqueEngineFile(
     : null
 }
 
-function summarizeCandidateTitle(text: string): string | undefined {
-  const single = text.replace(/\s+/g, ' ').trim()
-  if (!single) return undefined
-  return single.length <= MAX_TITLE_CHARS
-    ? single
-    : `${single.slice(0, MAX_TITLE_CHARS - 1)}…`
-}
-
-export function extractTitleFromJsonlHead(
-  headText: string,
-  extractCandidate: (record: Record<string, unknown>) => string | undefined,
-): string | undefined {
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      continue
-    }
-    const candidate = extractCandidate(parsed as Record<string, unknown>)
-    const title = candidate ? summarizeCandidateTitle(candidate) : undefined
-    if (title) return title
-  }
-  return undefined
-}
-
 function sanitizeCandidateCwd(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
@@ -458,11 +425,6 @@ export async function listEngineFileCandidates(input: {
   )
 }
 
-export function jsonlStem(filePath: string): string | null {
-  const name = basename(filePath)
-  return name.endsWith('.jsonl') ? name.slice(0, -6) : null
-}
-
 export function builtinCommand(
   name: string,
   description: string,
@@ -474,10 +436,6 @@ export function builtinCommand(
     source: 'builtin',
     ...(opensTerminal ? { opensTerminal: true } : {}),
   }
-}
-
-export function isValidUuidStem(stem: string | null): string | null {
-  return stem && isValidSessionId(stem) ? stem : null
 }
 
 /** Shared claim collection for adapters with a P2 live proof and P4 argv hint. */

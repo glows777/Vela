@@ -2,19 +2,15 @@
  * Main-process resume orchestration for finished Herdr agent sessions.
  *
  * Deduplicates against any live terminal on the same machine already bound to
- * `(engine, sessionId)` before launching via `launchHerdrTerminal` so resumed
- * tabs reuse existing `Herdr.app` spaces, permission/telemetry flags, and
- * `vela.session` / `vela.gui` labels.
+ * `(engine, sessionId)` before routing replacement launches through
+ * `ManagedTerminalLifecycle.replace(...)` (or `launchHerdrTerminal` standalone).
  */
 
-import { lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute } from 'node:path'
 import {
-  findHerdrDocEntry,
-  HERDR_SPACE_LABEL,
   HERDR_TITLE_LABEL,
   type HerdrResumeTerminalResult,
+  type HerdrRunInput,
   type HerdrSnapshot,
   type HerdrTerminal,
   normalizeHerdrEngine,
@@ -22,10 +18,7 @@ import {
 import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
-import {
-  assertUnderAllowedRoot,
-  detectTerminalEngine,
-} from './parsers/normalize.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
@@ -37,11 +30,15 @@ import {
   type ResolvedSessionIdentity,
   resolveTerminalSessionIdentity,
 } from './session-identity.ts'
+import {
+  type ManagedTerminalLifecycle,
+  resolveExplicitSpaceIdForTerminal,
+  validateSafeLocalPiPath,
+} from './terminal-lifecycle/index.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in space IDs
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+export { resolveExplicitSpaceIdForTerminal }
 
 const inFlightByClient = new WeakMap<
   ResumeTerminalClient,
@@ -78,6 +75,7 @@ export type ResumeTerminalOptions = {
     injectHostContext?: boolean
   }
   launchOptions?: HerdrLaunchOptions
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replace'>
   replaceProjectTerminal?: HerdrProjectTerminalReplacer
   onRelaunched?: (oldAddress: string, newAddress: string) => void
 }
@@ -91,70 +89,6 @@ function identityToResumeRef(
     sessionId: identity.sessionId,
     ...(identity.path ? { path: identity.path } : {}),
   }
-}
-
-export function validateSafeLocalPiPath(
-  filePath: string | undefined,
-  homeDir: string,
-): string | undefined {
-  if (!filePath || filePath.startsWith('-') || !isAbsolute(filePath)) {
-    return undefined
-  }
-  try {
-    const safe = assertUnderAllowedRoot('pi', filePath, homeDir, {
-      verifyLocal: true,
-    })
-    const stat = lstatSync(safe, { throwIfNoEntry: false })
-    if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) {
-      return undefined
-    }
-    return safe
-  } catch {
-    return undefined
-  }
-}
-
-function cleanSpaceId(raw: string | undefined): string | undefined {
-  const trimmed = raw?.trim()
-  if (
-    !trimmed ||
-    trimmed.startsWith('folder:') ||
-    CONTROL_CHARS_RE.test(trimmed)
-  ) {
-    return undefined
-  }
-  return trimmed
-}
-
-export function resolveExplicitSpaceIdForTerminal(
-  terminal: HerdrTerminal,
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'terminals'>,
-): string | undefined {
-  const fromOne = (target: HerdrTerminal): string | undefined => {
-    const docId = cleanSpaceId(
-      findHerdrDocEntry(target.address, target.machine, snapshot.docs)?.space
-        .id,
-    )
-    if (docId) return docId
-    return cleanSpaceId(target.labels[HERDR_SPACE_LABEL])
-  }
-
-  const direct = fromOne(terminal)
-  if (direct) return direct
-
-  const machineKey = terminal.machine ?? ''
-  const byAddr = new Map(snapshot.terminals.map((t) => [t.address, t]))
-  const visited = new Set<string>([terminal.address])
-  let cursor = terminal.parent
-  while (cursor && !visited.has(cursor)) {
-    visited.add(cursor)
-    const parent = byAddr.get(cursor)
-    if (!parent || (parent.machine ?? '') !== machineKey) break
-    const parentSpace = fromOne(parent)
-    if (parentSpace) return parentSpace
-    cursor = parent.parent
-  }
-  return undefined
 }
 
 const LIVE_RUNTIME_PROBE_ENGINES = new Set<ResumableEngineId>([
@@ -358,28 +292,46 @@ export async function resumeHerdrTerminal(
       injectHostContext,
     }
 
-    const projectReplaced = options.replaceProjectTerminal
-      ? await options.replaceProjectTerminal({
-          sourceTerminal: terminal,
-          engine: ref.engine,
-          sessionId: ref.sessionId,
-          ...(safePath ? { piPath: safePath } : {}),
-          baseRunInput,
-          spawn: (runInput, extra) =>
-            launchHerdrTerminal(client, runInput, {
-              ...options.launchOptions,
-              ...(extra?.managedTrustPolicy
-                ? { managedTrustPolicy: extra.managedTrustPolicy }
-                : {}),
-            }),
+    const lifecycle =
+      options.lifecycle ?? options.replaceProjectTerminal?.terminalLifecycle
+    let spawned: HerdrTerminal
+    if (lifecycle) {
+      spawned = await lifecycle.replace({
+        sourceTerminal: terminal,
+        engine: ref.engine,
+        sessionId: ref.sessionId,
+        ...(safePath ? { piPath: safePath } : {}),
+        baseRunInput,
+        reason: 'resume',
+      })
+    } else {
+      const spawn = (
+        runInput: HerdrRunInput,
+        extra?: {
+          managedTrustPolicy?: HerdrLaunchOptions['managedTrustPolicy']
+        },
+      ) =>
+        launchHerdrTerminal(client, runInput, {
+          ...options.launchOptions,
+          ...(extra?.managedTrustPolicy
+            ? { managedTrustPolicy: extra.managedTrustPolicy }
+            : {}),
         })
-      : null
-
-    const spawned =
-      projectReplaced ??
-      (await launchHerdrTerminal(client, baseRunInput, options.launchOptions))
-    if (spawned.address !== terminal.address) {
-      options.onRelaunched?.(terminal.address, spawned.address)
+      const projectReplaced = options.replaceProjectTerminal
+        ? await options.replaceProjectTerminal({
+            sourceTerminal: terminal,
+            engine: ref.engine,
+            sessionId: ref.sessionId,
+            ...(safePath ? { piPath: safePath } : {}),
+            baseRunInput,
+            reason: 'resume',
+            spawn,
+          })
+        : null
+      spawned = projectReplaced ?? (await spawn(baseRunInput))
+      if (spawned.address !== terminal.address) {
+        options.onRelaunched?.(terminal.address, spawned.address)
+      }
     }
     return { resumed: true, terminal: spawned, reused: false }
   })()

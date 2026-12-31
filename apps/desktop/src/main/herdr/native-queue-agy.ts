@@ -15,13 +15,12 @@
  *   and `\x0b` (`Ctrl+K`) — NEVER `Esc` (which interrupts `agy`'s running turn!).
  */
 
-import { stripAnsi } from './ansi.ts'
 import {
   blankHcNotes,
   hasAgySubagentApprovalRow,
 } from './approval-prompt-helpers.ts'
 import { AGY_WORK_ROW_RE } from './live-input-box.ts'
-import { isScreenBlockedOrModal } from './submit-screen.ts'
+import { inspectTerminalScreen, prepareScreen } from './screen-state/index.ts'
 
 export const PLAIN_MARK = '\u200b'
 
@@ -256,9 +255,9 @@ export function parseAgyQueuedOn(
   screen: string,
   asked: readonly string[] = [],
 ): { items: NativeQueuedMessage[]; ok: boolean } {
-  const plain = stripAnsi(screen, 'screen')
-  const raw = plain.split(/\r?\n/)
-  const lines = blankHcNotes(raw)
+  const prepared = prepareScreen(screen)
+  const raw = prepared.cleanRows
+  const lines = prepared.ownRows
   let end = lines.length - 1
   while (end >= 0 && lines[end]!.trim() === '') end--
   if (end < 0) return { items: [], ok: false }
@@ -348,8 +347,7 @@ export function extractAgyBox(screen: string): {
   above: string[]
   ok: boolean
 } {
-  const plain = stripAnsi(screen, 'screen')
-  const lines = plain.split(/\r?\n/)
+  const lines = prepareScreen(screen).cleanRows
   const [top, bottom] = findAgyBoxEdges(lines)
   const firstRow = top >= 0 ? (lines[top + 1]?.trim() ?? '') : ''
   if (top < 0 || top + 1 >= bottom || !firstRow.startsWith('>')) {
@@ -430,7 +428,16 @@ export async function takeAgyNativeQueue(
 
   let sc = await io.readScreen()
   const initial = parseAgyQueuedOn(sc, asked)
-  if (!initial.ok || isScreenBlockedOrModal(sc)) {
+  const { facts: initialFacts } = inspectTerminalScreen({
+    screen: sc,
+    engine: 'agy',
+  })
+  if (
+    !initial.ok ||
+    initialFacts.waitsOnPerson ||
+    initialFacts.pickerOpen ||
+    initialFacts.codexGoalPromptOpen
+  ) {
     throw msg('agent_blocked')
   }
   if (initial.items.length === 0) {

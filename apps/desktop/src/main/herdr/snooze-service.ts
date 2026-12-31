@@ -10,21 +10,23 @@
  * nudge while suppressing noisy error/blocked HUD & mobile push alerts.
  */
 
-import {
-  type HerdrSnapshot,
-  type HerdrSnoozeState,
-  type HerdrSnoozeTerminalInput,
-  type HerdrTerminal,
-  normalizeHerdrEngine,
+import type {
+  HerdrSnapshot,
+  HerdrSnoozeState,
+  HerdrSnoozeTerminalInput,
+  HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import { deliverTerminalPrompt } from './commands.ts'
-import { closeClaudeLimitMenu, isClaudeLimitMenuOpen } from './limit-menu.ts'
+import { dismissClaudeLimitMenuForKeysClient } from './limit-menu.ts'
+import {
+  inspectTerminalScreen,
+  resolveTerminalScreenEngine,
+} from './screen-state/index.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
 import {
   type ParsedRateLimit,
   parseRateLimitText,
-  parseScreenRateLimit,
   parseTerminalStatusRateLimit,
 } from './snooze-parse.ts'
 import {
@@ -567,7 +569,11 @@ export class HerdrSnoozeService {
       const screenRes = await this.client.readScreen(addr)
       if (this.disposed) return
       if (screenRes?.text) {
-        detected = parseScreenRateLimit(screenRes.text, nowMs)
+        detected = inspectTerminalScreen({
+          screen: screenRes.text,
+          terminal,
+          nowMs,
+        }).facts.rateLimit
       }
     } catch {
       // Fall through to transcript check.
@@ -708,29 +714,23 @@ export class HerdrSnoozeService {
     const targetTerm = this.client
       .getSnapshot()
       .terminals.find((t) => t.address === targetAddr)
-    const engine = normalizeHerdrEngine(
-      targetTerm?.engine ??
-        targetTerm?.status?.app ??
-        targetTerm?.foreground?.name,
-    )
-
+    const engine = resolveTerminalScreenEngine(targetTerm)
     if (engine === 'claude') {
-      const screenRes = await this.client
-        .readScreen(targetAddr)
-        .catch(() => null)
-      if (screenRes?.text && isClaudeLimitMenuOpen(screenRes.text)) {
-        await closeClaudeLimitMenu(
-          {
-            readScreen: async () =>
-              (await this.client.readScreen(targetAddr).catch(() => null))
-                ?.text ?? null,
-            sendEsc: async () => {
-              await this.client.keys(targetAddr, ['Escape'])
-            },
-            sleep: this.opts.sleep,
+      const readText = async () =>
+        (await this.client.readScreen(targetAddr).catch(() => null))?.text ??
+        null
+      const initialScreen = await readText()
+      if (initialScreen) {
+        await dismissClaudeLimitMenuForKeysClient({
+          engine,
+          address: targetAddr,
+          initialScreen,
+          readScreen: readText,
+          sendEsc: async () => {
+            await this.client.keys(targetAddr, ['Escape'])
           },
-          screenRes.text,
-        )
+          sleep: this.opts.sleep,
+        })
       }
     }
 

@@ -3,8 +3,8 @@
  * inspection, and bounded JSONL tail reading for Claude Code and `pi-subagents`.
  */
 
-import { type Dirent, lstatSync, readdirSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
+import { type Dirent, lstatSync, readdirSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   asRecord,
   assertUnderAllowedRoot,
@@ -17,6 +17,7 @@ import {
   REMOTE_CLAUDE_SUBAGENTS_PY,
   REMOTE_PI_SUBAGENT_PY,
 } from './subagent-transcript-remote.ts'
+import { readTranscriptTailLines } from './transcript-store/io.ts'
 
 export const SUBAGENT_STALE_MS = 30 * 60_000
 export const SUBAGENT_LAUNCH_GRACE_MS = 30_000
@@ -330,8 +331,8 @@ function findLocalPiChildSession(
       if (!parentSession || resolve(parentSession) !== absParent) continue
       if (!head.includes(want)) continue
       try {
-        const st = statSync(candidate)
-        if (st.isFile() && st.mtimeMs > bestMtime) {
+        const st = lstatSync(candidate)
+        if (!st.isSymbolicLink() && st.isFile() && st.mtimeMs > bestMtime) {
           bestMtime = st.mtimeMs
           bestPath = candidate
         }
@@ -480,7 +481,9 @@ export async function findPiSubagent(
 
     let mtimeMs: number | null = null
     try {
-      mtimeMs = statSync(file).mtimeMs
+      const st = lstatSync(file)
+      if (st.isSymbolicLink() || !st.isFile()) return null
+      mtimeMs = st.mtimeMs
     } catch {
       return null
     }
@@ -641,57 +644,8 @@ export async function readSubagentJsonlTail(input: {
   io: TranscriptIO
   limit: number
 }): Promise<{ lines: IndexedLine[]; totalLines: number; hasEarlier: boolean }> {
-  const { engine, filePath, on, io } = input
-  const limit = Math.max(1, Math.min(1000, Math.floor(input.limit)))
-
-  if (io.isLocal(on)) {
-    const safePath = assertUnderAllowedRoot(engine, filePath, io.homeDir, {
-      verifyLocal: true,
-    })
-    const raw = readLocalBoundedNoFollow(safePath, MAX_SUBAGENT_TAIL_BYTES, {
-      fromTail: true,
-    })
-    if (!raw) return { lines: [], totalLines: 0, hasEarlier: false }
-    const allLines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0)
-    const total = allLines.length
-    const startIdx = Math.max(0, total - limit)
-    const slice = allLines.slice(startIdx)
-    const lines: IndexedLine[] = slice.map((text, idx) => ({
-      lineNumber: startIdx + idx + 1,
-      text,
-    }))
-    let truncatedByBytes = false
-    try {
-      const st = statSync(safePath)
-      truncatedByBytes = st.size > MAX_SUBAGENT_TAIL_BYTES
-    } catch {
-      truncatedByBytes = false
-    }
-    return {
-      lines,
-      totalLines: total,
-      hasEarlier: startIdx > 0 || truncatedByBytes,
-    }
-  }
-
-  assertUnderAllowedRoot(engine, filePath, io.homeDir, { verifyLocal: false })
-  const rel = posix.normalize(toRemoteHomeRelative(filePath, io.homeDir))
-  const probe = await io.readLines({ on, path: rel, offset: 1, limit: 1 })
-  const totalLines = probe.lines
-  if (totalLines <= 0) return { lines: [], totalLines: 0, hasEarlier: false }
-  const offset = Math.max(1, totalLines - limit + 1)
-  const page = await io.readLines({ on, path: rel, offset, limit })
-  const rawLines = page.text.split(/\r?\n/)
-  const lines: IndexedLine[] = []
-  for (let i = 0; i < rawLines.length; i++) {
-    const text = rawLines[i]!
-    if (text.trim()) {
-      lines.push({ lineNumber: page.first + i, text })
-    }
-  }
-  return {
-    lines,
-    totalLines: page.lines,
-    hasEarlier: page.first > 1,
-  }
+  return readTranscriptTailLines({
+    ...input,
+    maxLocalBytes: MAX_SUBAGENT_TAIL_BYTES,
+  })
 }

@@ -640,6 +640,43 @@ function mergeAgySettingsArgv(
   return next
 }
 
+export function applyApproveTrustArgv(
+  argv: readonly string[],
+  extraArgv: readonly string[],
+  conflictFlags: ReadonlySet<string>,
+): string[] {
+  if (argv.length === 0 || extraArgv.length === 0) return [...argv]
+  const limit = findDoubleDashIndex(argv)
+  if (hasAnyFlagBefore(argv, limit, conflictFlags)) return [...argv]
+  const next = [...argv]
+  next.splice(1, 0, ...extraArgv)
+  return next
+}
+
+export function applyAgySettingsTrustArgv(
+  argv: readonly string[],
+  extraArgv: readonly string[],
+): string[] {
+  if (argv.length === 0 || extraArgv.length === 0) return [...argv]
+  const limit = findDoubleDashIndex(argv)
+  if (extraArgv.length === 2 && extraArgv[0] === '--settings') {
+    try {
+      const parsed = JSON.parse(extraArgv[1]!) as {
+        trustedWorkspaces?: unknown
+      }
+      const target = Array.isArray(parsed.trustedWorkspaces)
+        ? parsed.trustedWorkspaces[0]
+        : null
+      if (typeof target === 'string' && target.length > 0) {
+        return mergeAgySettingsArgv(argv, limit, target)
+      }
+    } catch {
+      return [...argv]
+    }
+  }
+  return [...argv]
+}
+
 /**
  * Merges trust `extraArgv` cleanly into a prepared engine `argv` before `--`,
  * respecting explicit caller overrides (`--no-approve`, custom `--settings`).
@@ -649,41 +686,15 @@ export function applyManagedTrustArgv(
   argv: readonly string[],
   extraArgv: readonly string[],
 ): string[] {
-  if (argv.length === 0 || extraArgv.length === 0) return [...argv]
-  const limit = findDoubleDashIndex(argv)
-
   if (engine === 'pi') {
-    if (hasAnyFlagBefore(argv, limit, PI_APPROVE_FLAGS)) return [...argv]
-    const next = [...argv]
-    next.splice(1, 0, ...extraArgv)
-    return next
+    return applyApproveTrustArgv(argv, extraArgv, PI_APPROVE_FLAGS)
   }
-
   if (engine === 'vela') {
-    if (hasAnyFlagBefore(argv, limit, VELA_APPROVE_FLAGS)) return [...argv]
-    const next = [...argv]
-    next.splice(1, 0, ...extraArgv)
-    return next
+    return applyApproveTrustArgv(argv, extraArgv, VELA_APPROVE_FLAGS)
   }
-
   if (engine === 'agy') {
-    if (extraArgv.length === 2 && extraArgv[0] === '--settings') {
-      try {
-        const parsed = JSON.parse(extraArgv[1]!) as {
-          trustedWorkspaces?: unknown
-        }
-        const target = Array.isArray(parsed.trustedWorkspaces)
-          ? parsed.trustedWorkspaces[0]
-          : null
-        if (typeof target === 'string' && target.length > 0) {
-          return mergeAgySettingsArgv(argv, limit, target)
-        }
-      } catch {
-        return [...argv]
-      }
-    }
+    return applyAgySettingsTrustArgv(argv, extraArgv)
   }
-
   return [...argv]
 }
 

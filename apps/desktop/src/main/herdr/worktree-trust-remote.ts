@@ -10,6 +10,7 @@
  * - Fail-open on remote errors so a missing Python/config never blocks launching an agent.
  */
 
+import { requireEngineCapabilityDriver } from './adapters/engine-driver.ts'
 import {
   execWorktreeCommand,
   type WorktreeExecContext,
@@ -512,10 +513,10 @@ export async function prepareRemoteManagedDirectoryTrust(
       ]),
       timeoutMs: REMOTE_TRUST_TIMEOUT_MS,
     })
-  const res =
-    input.engine === 'claude' || input.engine === 'codex'
-      ? await withRemoteTrustLock(input.machine, runExec)
-      : await runExec()
+  const driver = requireEngineCapabilityDriver(input.engine)
+  const res = driver.trust.needsRemoteWriteLock
+    ? await withRemoteTrustLock(input.machine, runExec)
+    : await runExec()
   if (res.timedOut || res.code !== 0) {
     const detail = res.stderr.trim() || `exit code ${res.code ?? 1}`
     return {
@@ -557,27 +558,10 @@ export async function prepareRemoteManagedDirectoryTrust(
     typeof parsed.target === 'string' && parsed.target.trim()
       ? parsed.target.trim()
       : input.targetPath
-  if (input.engine === 'agy') {
-    return {
-      trusted: true,
-      mode: 'cli_flag',
-      extraArgv: [
-        '--settings',
-        JSON.stringify({ trustedWorkspaces: [canonicalTarget] }),
-      ],
-    }
-  }
-  if (input.engine === 'pi' || input.engine === 'vela') {
-    return {
-      trusted: true,
-      mode: 'cli_flag',
-      extraArgv: ['--approve'],
-    }
-  }
   return {
     trusted: true,
-    mode: 'config_write',
-    extraArgv: [],
+    mode: driver.trust.mode,
+    extraArgv: driver.trust.buildCliTrustFlags(canonicalTarget),
   }
 }
 

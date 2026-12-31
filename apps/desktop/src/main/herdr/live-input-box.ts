@@ -8,10 +8,8 @@
  * `submit-composer-extract.ts`, `limit-menu.ts`, `native-queue-agy.ts`).
  */
 
-import { stripAnsi } from './ansi.ts'
 import {
   allIn,
-  blankHcNotes,
   hasAgySubagentApprovalRow,
   hintRow,
   isRule,
@@ -22,6 +20,7 @@ import {
   stripFrameLeft,
   trimFrame,
 } from './approval-prompt-helpers.ts'
+import { prepareScreen } from './screen-state/prepared.ts'
 
 export const MAX_INPUT_BOX_SPAN = 32
 const MAX_STACKED_BOTTOM_PANELS = 5
@@ -612,14 +611,12 @@ export function isInsideLiveInputBox(
   return isLivePromptInputBoxInner(inner)
 }
 
-/** True when the screen ends with the agent's live input box (no modal/dialog replacing it). */
-export function inputBoxShows(
-  screen: string,
+/** True when already-prepared `<hc>`-blanked screen lines end with the agent's live input box. */
+export function inputBoxShowsLines(
+  lines: readonly string[],
   options?: { allowBorderlessCodex?: boolean },
 ): boolean {
-  if (!screen) return false
-  const plain = stripAnsi(screen, 'screen')
-  const lines = blankHcNotes(plain.split(/\r?\n/))
+  if (lines.length === 0) return false
   if (hasAgySubagentApprovalRow(lines) >= 0) return false
   const h = hintRow(lines)
   if (h >= 0 && underInputBox(lines, h, options)) return true
@@ -629,4 +626,13 @@ export function inputBoxShows(
     return findCodexComposerRange(lines, 0) !== null
   }
   return false
+}
+
+/** True when the screen ends with the agent's live input box (no modal/dialog replacing it). */
+export function inputBoxShows(
+  screen: string,
+  options?: { allowBorderlessCodex?: boolean },
+): boolean {
+  if (!screen) return false
+  return inputBoxShowsLines(prepareScreen(screen).ownRows, options)
 }

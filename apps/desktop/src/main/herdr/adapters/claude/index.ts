@@ -9,9 +9,7 @@ import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { parseClaudeTranscript } from '../../parsers/claude.ts'
 import {
   allowedRootRelative,
-  asRecord,
   encodeClaudeCwd,
-  extractTextContent,
   isValidPid,
   isValidSessionId,
 } from '../../parsers/normalize.ts'
@@ -38,18 +36,17 @@ import {
 } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
+  builtinCommand as builtin,
   collectLiveAndArgvClaims,
   extractArgvFlagValue,
-  extractTitleFromJsonlHead,
   findUniqueEngineFile,
-  isValidUuidStem,
-  jsonlStem,
   listEngineFileCandidates,
   makeFileBinding,
   resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
+import { claudeCapabilityDriver } from './driver.ts'
 import {
   buildClaudeLaunchArgv,
   buildClaudeResumeArgv,
@@ -57,19 +54,6 @@ import {
 } from './launch.ts'
 
 const MAX_META_BYTES = 64 * 1024
-
-function builtin(
-  name: string,
-  description: string,
-  opensTerminal = false,
-): HerdrSlashCommand {
-  return {
-    name,
-    description,
-    source: 'builtin',
-    ...(opensTerminal ? { opensTerminal: true } : {}),
-  }
-}
 
 const CLAUDE_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('compact', 'Compact conversation context to free up space'),
@@ -131,21 +115,11 @@ async function resolveClaudePid(
     : null
 }
 
-function claudeIdFromPath(filePath: string): string | null {
-  return isValidUuidStem(jsonlStem(filePath))
-}
+const claudeIdFromPath = (filePath: string): string | null =>
+  claudeCapabilityDriver.transcript.idFromPath!(filePath)
 
-function extractClaudeTitleFromHead(headText: string): string | undefined {
-  return extractTitleFromJsonlHead(headText, (rec) => {
-    if (rec.type === 'summary' && typeof rec.summary === 'string') {
-      return rec.summary
-    }
-    if (rec.type === 'user') {
-      return extractTextContent(asRecord(rec.message)?.content)
-    }
-    return undefined
-  })
-}
+const extractClaudeTitleFromHead = (headText: string): string | undefined =>
+  claudeCapabilityDriver.title.extractFromHead(headText)
 
 export const claudeAdapter: HerdrEngineAdapter = {
   id: 'claude',

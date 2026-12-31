@@ -8,7 +8,8 @@
 
 import type { HerdrUsageLimitWindow } from '../../shared/herdr.ts'
 import { stripAnsi } from './ansi.ts'
-import { isClaudeLimitMenuOpen } from './limit-menu.ts'
+import { isClaudeLimitMenuOn } from './screen-state/engine-rules.ts'
+import { type PreparedScreen, prepareScreen } from './screen-state/prepared.ts'
 
 export type ParsedRateLimit = {
   message: string
@@ -596,17 +597,17 @@ export function parseRateLimitText(
 }
 
 /**
- * Inspects a live PTY screen tail (above any live composer prompt and below the
- * last echoed user message) for an engine rate/usage-limit banner or Claude's
- * interactive post-limit menu.
+ * Inspects an already-prepared PTY screen tail (above any live composer prompt
+ * and below the last echoed user message) for an engine rate/usage-limit banner
+ * or Claude's interactive post-limit menu without redundant ANSI stripping.
  */
-export function parseScreenRateLimit(
-  screen: string,
+export function parseScreenRateLimitPrepared(
+  prepared: PreparedScreen,
   nowMs = Date.now(),
+  claudeLimitMenuOpen?: boolean,
 ): ParsedRateLimit | null {
-  if (!screen) return null
-  const plain = stripAnsi(screen, 'screen')
-  const lines = plain.split(/\r?\n/).map((line) => line.trim())
+  if (prepared.cleanRows.length === 0) return null
+  const lines = prepared.cleanRows.map((line) => line.trim())
 
   let end = lines.length
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 10); i--) {
@@ -652,7 +653,8 @@ export function parseScreenRateLimit(
   }
 
   // Fallback: Claude's interactive limit menu is open even if the banner wrapped above.
-  if (isClaudeLimitMenuOpen(screen)) {
+  const limitMenuOpen = claudeLimitMenuOpen ?? isClaudeLimitMenuOn(prepared)
+  if (limitMenuOpen) {
     const joinedTail = lines.slice(Math.max(0, end - 14), end).join(' ')
     const parsed = parseRateLimitText(joinedTail, nowMs, true)
     if (parsed) return parsed
@@ -673,6 +675,19 @@ export function parseScreenRateLimit(
   }
 
   return null
+}
+
+/**
+ * Inspects a live PTY screen tail (above any live composer prompt and below the
+ * last echoed user message) for an engine rate/usage-limit banner or Claude's
+ * interactive post-limit menu.
+ */
+export function parseScreenRateLimit(
+  screen: string,
+  nowMs = Date.now(),
+): ParsedRateLimit | null {
+  if (!screen) return null
+  return parseScreenRateLimitPrepared(prepareScreen(screen), nowMs)
 }
 
 /** Fast synchronous rate-limit parse over a terminal's OSC 7501 `status.msg` / `status.title`. */

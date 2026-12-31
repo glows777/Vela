@@ -13,11 +13,7 @@ import type {
 import { createTranslator, SUPPORTED_LOCALES } from '../../shared/i18n/index.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { stripAnsi } from './ansi.ts'
-import {
-  isAgyModelGoBackScreen,
-  isScreenDialog,
-  parseBarePromptAt,
-} from './approval-prompt-bare.ts'
+import { parseBarePromptAt } from './approval-prompt-bare.ts'
 import {
   AGY_RULE_ONLY_RE,
   allIn,
@@ -45,6 +41,7 @@ import {
 } from './live-input-box.ts'
 import { normalizeEngine, sanitizeText } from './parsers/normalize.ts'
 import type { ParsedApproval, ParsedApprovalOption } from './parsers/types.ts'
+import { inspectTerminalScreen } from './screen-state/index.ts'
 
 const DIVIDER_RE = /^[\s─━═\-_*·]+$/
 const CURSOR_MARKERS = new Set(['❯', '›', '>', '▸'])
@@ -689,7 +686,11 @@ export function parseApprovalScreen(input: ApprovalParseInput): ParsedApproval {
 export function parseUnreportedApprovalScreen(
   input: ApprovalParseInput,
 ): ParsedApproval | null {
-  if (!isScreenDialog(input.screen) || isAgyModelGoBackScreen(input.screen)) {
+  const { facts } = inspectTerminalScreen({
+    screen: input.screen,
+    engine: input.engine,
+  })
+  if (!facts.screenDialog || facts.agyModelGoBack) {
     return null
   }
   const parsed = parseApprovalScreen(input)

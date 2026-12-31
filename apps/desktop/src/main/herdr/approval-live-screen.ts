@@ -23,8 +23,8 @@ import {
   isPromptShownOnScreen,
   type PendingApprovalToolCall,
 } from './approval-prompt-align.ts'
-import { inputBoxShows } from './live-input-box.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
+import { inspectTerminalScreen } from './screen-state/index.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes before raw PTY write
 const INLINE_TEXT_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]+/g
@@ -145,12 +145,10 @@ export async function parseLiveScreenPrompt(input: {
   const statusKind = normalizeStatusKind(terminal.status?.kind)
   const engine = engineOfTerminal(terminal)
   const normEngine = normalizeEngine(engine)
+  const inspection = inspectTerminalScreen({ screen, engine, terminal })
 
   if (isBlocked) {
-    if (
-      normEngine === 'agy' &&
-      inputBoxShows(screen, { allowBorderlessCodex: false })
-    ) {
+    if (normEngine === 'agy' && inspection.facts.agyInputBoxVisible) {
       return { parsed: null, statusKind, unreported: false }
     }
     const rawParsed = parseApprovalScreen({
@@ -197,7 +195,10 @@ export async function parseLiveScreenPrompt(input: {
   }
 
   // 2. Catch Claude (or agy) unanswered AskUserQuestion where herdr-core prematurely reported `done`/`idle`.
-  if (hasUnansweredAskUserQuestion(calls) && !inputBoxShows(screen)) {
+  if (
+    hasUnansweredAskUserQuestion(calls) &&
+    !inspection.facts.inputBoxVisible
+  ) {
     const plain = stripAnsi(screen, 'basic')
     const rawParsed = parseApprovalScreen({
       screen,

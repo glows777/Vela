@@ -3,10 +3,28 @@
  * past CLI session discovery (reads JSON spec from `stdin`, zero shell interpolation).
  */
 
+import {
+  PYTHON_OPEN_SAFE_HELPER,
+  PYTHON_PI_SKILL_TITLE_HELPER,
+  PYTHON_RO_SQLITE_HELPER,
+  PYTHON_SAFE_DIR_HELPERS,
+  PYTHON_ZSTD_DECOMPRESS_HELPER,
+} from './remote-probe/scripts.ts'
+
 export const REMOTE_PAST_SESSIONS_PYTHON_SCRIPT = `
 import json, os, re, sqlite3, stat, sys
 from datetime import datetime
 from urllib.parse import quote, unquote, urlparse
+
+${PYTHON_OPEN_SAFE_HELPER}
+
+${PYTHON_SAFE_DIR_HELPERS}
+
+${PYTHON_RO_SQLITE_HELPER}
+
+${PYTHON_ZSTD_DECOMPRESS_HELPER}
+
+${PYTHON_PI_SKILL_TITLE_HELPER}
 
 spec = json.loads(sys.stdin.read() or "{}")
 raw_workspaces = spec.get("workspaces", [])
@@ -31,7 +49,6 @@ CUT_TEXT_RE = re.compile(r'"text"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u20
 CUT_CWD_RE = re.compile(r'"cwd"\\s*:\\s*("(?:[^"\\\\]|\\\\[^\\n\\r\\u2028\\u2029])*")')
 CODEX_DB_RE = re.compile(r"^state_(\\d+)\\.sqlite$")
 FRAC_SEC_RE = re.compile(r"\\.(\\d+)")
-PI_SKILL_NAME_RE = re.compile(r'\\bname=(?:"([^"\\s<>]+)"|\\'([^\\'\\s<>]+)\\')')
 
 def norm_path(p):
   p = os.path.normpath(p)
@@ -97,91 +114,24 @@ def encode_pi_cwd(cwd):
   safe = re.sub(r"[/\\\\:]", "-", re.sub(r"^[/\\\\]", "", cleaned))
   return f"--{safe}--"
 
-def safe_lstat(p):
-  try:
-    return os.lstat(p)
-  except OSError:
-    return None
-
-def safe_listdir(p):
-  try:
-    return os.listdir(p)
-  except OSError:
-    return []
-
-def is_safe_dir(p):
-  st = safe_lstat(p)
-  return bool(st and not stat.S_ISLNK(st.st_mode) and stat.S_ISDIR(st.st_mode))
-
-def is_safe_chain(base, segs):
-  cur = base
-  if not is_safe_dir(cur):
-    return False
-  for seg in segs:
-    cur = os.path.join(cur, seg)
-    if not is_safe_dir(cur):
-      return False
-  return True
-
-def validate_safe_file_under(root_rel, candidate_path):
-  if not candidate_path or "\\x00" in candidate_path or "\\\\" in candidate_path:
-    return None, None
-  root_segs = [s for s in root_rel.split("/") if s]
-  if not is_safe_chain(home, root_segs):
-    return None, None
-  root = os.path.join(home, *root_segs)
-  real_root = os.path.realpath(root)
-  unres_root = os.path.join(home_raw, *root_segs)
-  if os.path.isabs(candidate_path):
-    if candidate_path.startswith(real_root + "/"):
-      rel = candidate_path[len(real_root) + 1:]
-    elif candidate_path.startswith(root + "/"):
-      rel = candidate_path[len(root) + 1:]
-    elif candidate_path.startswith(unres_root + "/"):
-      rel = candidate_path[len(unres_root) + 1:]
-    else:
-      return None, None
-  else:
-    if not candidate_path.startswith(root_rel + "/"):
-      return None, None
-    rel = candidate_path[len(root_rel) + 1:]
-  segs = rel.split("/")
-  if not segs or any(not s or s in (".", "..") for s in segs):
-    return None, None
-  cur = real_root
-  for seg in segs[:-1]:
-    cur = os.path.join(cur, seg)
-    st = safe_lstat(cur)
-    if not st or stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-      return None, None
-  leaf = os.path.join(cur, segs[-1])
-  lst = safe_lstat(leaf)
-  if not lst or stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
-    return None, None
-  try:
-    real_leaf = os.path.realpath(leaf)
-    if os.path.commonpath([real_root, real_leaf]) != real_root or real_leaf == real_root:
-      return None, None
-  except (OSError, ValueError):
-    return None, None
-  return leaf, f"{root_rel}/{'/'.join(segs)}"
-
 def read_head_nofollow(root_rel, candidate_path, max_bytes=65536):
-  leaf, rel_home = validate_safe_file_under(root_rel, candidate_path)
-  if not leaf:
+  _root, rel, reason = resolve_safe_transcript_rel(root_rel, candidate_path)
+  if reason != "OK" or not rel:
     return None, None
-  lst = safe_lstat(leaf)
-  if not lst:
-    return None, None
-  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-  try:
-    fd = os.open(leaf, flags)
-  except OSError:
+  fd, fst, err = open_safe_transcript(root_rel, candidate_path)
+  if err != 0 or fd is None:
     return None, None
   try:
-    fst = os.fstat(fd)
-    if not stat.S_ISREG(fst.st_mode) or fst.st_dev != lst.st_dev or fst.st_ino != lst.st_ino:
-      return None, None
+    if rel.lower().endswith(".jsonl.zst"):
+      if fst is not None and fst.st_size > 16 * 1024 * 1024:
+        return None, None
+      compressed, _ = read_fd_bounded(fd, 16 * 1024 * 1024)
+      if not compressed:
+        return None, None
+      raw = decompress_zstd_bytes(compressed, 32 * 1024 * 1024)
+      if raw is None:
+        return None, None
+      return raw[:max_bytes].decode("utf-8", "replace"), f"{root_rel}/{rel}"
     buf = bytearray()
     pos = 0
     while pos < max_bytes:
@@ -190,32 +140,11 @@ def read_head_nofollow(root_rel, candidate_path, max_bytes=65536):
         break
       buf.extend(chunk)
       pos += len(chunk)
-    return bytes(buf).decode("utf-8", "replace"), rel_home
+    return bytes(buf).decode("utf-8", "replace"), f"{root_rel}/{rel}"
   except OSError:
     return None, None
   finally:
     os.close(fd)
-
-def open_ro_sqlite(db_path):
-  st = safe_lstat(db_path)
-  if not st or stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-    return None
-  try:
-    rp = os.path.realpath(db_path)
-    if os.path.commonpath([home, rp]) != home:
-      return None
-  except (OSError, ValueError):
-    return None
-  has_wal = os.path.exists(db_path + "-wal") or os.path.exists(db_path + "-shm")
-  qpath = quote(db_path, safe="/")
-  uri = f"file:{qpath}?mode=ro" if has_wal else f"file:{qpath}?mode=ro&immutable=1"
-  conn = sqlite3.connect(uri, uri=True, timeout=1.5)
-  if has_wal:
-    try:
-      conn.execute("PRAGMA query_only = ON")
-    except Exception:
-      pass
-  return conn
 
 def parse_iso_ms(v):
   if not isinstance(v, str) or not v.strip():
@@ -304,37 +233,6 @@ def parse_claude_head(text):
   if not ask:
     return None, None
   return (one_line(custom_title or summary or ask) or None), rec_cwd
-
-def clean_pi_user_prompt(text):
-  rest = text
-  first_skill = ""
-  while True:
-    rest = rest.lstrip()
-    if not rest.startswith("<skill") or len(rest) <= 6 or not rest[6].isspace():
-      break
-    gt = rest.find(">", 6)
-    if gt < 0:
-      if not first_skill:
-        nm = PI_SKILL_NAME_RE.search(rest[6:])
-        if nm:
-          first_skill = (nm.group(1) or nm.group(2) or "").strip()
-      rest = ""
-      break
-    if not first_skill:
-      nm = PI_SKILL_NAME_RE.search(rest[6:gt])
-      if nm:
-        first_skill = (nm.group(1) or nm.group(2) or "").strip()
-    close_idx = rest.find("</skill>", gt + 1)
-    if close_idx < 0:
-      rest = ""
-      break
-    rest = rest[close_idx + 8:]
-  prompt = rest.strip()
-  if prompt:
-    return prompt, ""
-  if first_skill:
-    return "", f"/skill:{first_skill}"
-  return "", ""
 
 def parse_pi_head(text):
   has_user = False
@@ -453,7 +351,7 @@ if is_safe_chain(home, [".codex"]):
   if best_db:
     conn = None
     try:
-      conn = open_ro_sqlite(best_db)
+      conn = open_ro_sqlite(best_db, home)
       if conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)").fetchall()}
         if "id" in cols and "cwd" in cols:
@@ -514,7 +412,7 @@ if is_safe_chain(home, [".gemini", "antigravity-cli"]):
   agy_db = os.path.join(agy_dir, "conversation_summaries.db")
   conn = None
   try:
-    conn = open_ro_sqlite(agy_db)
+    conn = open_ro_sqlite(agy_db, home)
     if conn:
       cols = {r[1] for r in conn.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
       if {"conversation_id", "workspace_uris", "last_modified_time"}.issubset(cols):
@@ -613,7 +511,7 @@ if is_safe_chain(home, [".vela"]):
   v_db = os.path.join(home, ".vela", "vela.db")
   conn = None
   try:
-    conn = open_ro_sqlite(v_db)
+    conn = open_ro_sqlite(v_db, home)
     if conn:
       cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
       if "id" in cols and "updated_at" in cols:

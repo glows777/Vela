@@ -4,12 +4,7 @@
 
 import path from 'node:path'
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
-import {
-  asRecord,
-  encodePiCwd,
-  extractTextContent,
-  isValidSessionId,
-} from '../../parsers/normalize.ts'
+import { encodePiCwd, isValidSessionId } from '../../parsers/normalize.ts'
 import { parsePiTranscript } from '../../parsers/pi.ts'
 import type { IdentityClaim } from '../../session-identity.ts'
 import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
@@ -29,14 +24,11 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
-import { safeJsonParse } from '../../vela-direct-read.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   builtinCommand as builtin,
   extractArgvFlagValue,
   findUniqueEngineFile,
-  isValidUuidStem,
-  jsonlStem,
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
@@ -45,10 +37,17 @@ import {
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
 import {
+  cleanPiUserPromptTitle,
+  extractPiTitleFromHead,
+  piCapabilityDriver,
+} from './driver.ts'
+import {
   buildPiLaunchArgv,
   buildPiResumeArgv,
   preparePiLaunch,
 } from './launch.ts'
+
+export { cleanPiUserPromptTitle, extractPiTitleFromHead }
 
 const PI_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('compact', 'Compact conversation context to free up space'),
@@ -67,105 +66,7 @@ const PI_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
 ]
 
 export function piIdFromPath(filePath: string): string | null {
-  const stem = jsonlStem(filePath)
-  if (!stem) return null
-  const idx = stem.lastIndexOf('_')
-  const id = idx >= 0 ? stem.slice(idx + 1) : stem
-  return isValidUuidStem(id)
-}
-
-const MAX_PI_TITLE_CHARS = 120
-const PI_SKILL_OPEN = '<skill'
-const PI_SKILL_CLOSE = '</skill>'
-const PI_WHITESPACE_CHAR_RE = /^\s/
-const PI_SKILL_NAME_ATTR_RE = /\bname=(?:"([^"\s<>]+)"|'([^'\s<>]+)')/
-
-function extractPiSkillName(attrs: string): string | undefined {
-  const match = PI_SKILL_NAME_ATTR_RE.exec(attrs)
-  const name = (match?.[1] ?? match?.[2] ?? '').trim()
-  return name || undefined
-}
-
-function summarizePiHeadTitle(text: string): string | undefined {
-  const single = text.replace(/\s+/g, ' ').trim()
-  if (!single) return undefined
-  return single.length <= MAX_PI_TITLE_CHARS
-    ? single
-    : `${single.slice(0, MAX_PI_TITLE_CHARS - 1)}…`
-}
-
-/**
- * Strips leading Pi `<skill ...>...</skill>` XML wrappers from a user prompt
- * in linear O(N) time. Returns trailing user text as `prompt`, or `/skill:<name>`
- * as `skillFallback` when a turn consists solely of a skill wrapper.
- */
-export function cleanPiUserPromptTitle(text: string): {
-  prompt?: string
-  skillFallback?: string
-} {
-  let rest = text
-  let firstSkillName: string | undefined
-  while (true) {
-    rest = rest.trimStart()
-    if (
-      !rest.startsWith(PI_SKILL_OPEN) ||
-      rest.length <= PI_SKILL_OPEN.length ||
-      !PI_WHITESPACE_CHAR_RE.test(rest.charAt(PI_SKILL_OPEN.length))
-    ) {
-      break
-    }
-    const gt = rest.indexOf('>', PI_SKILL_OPEN.length)
-    if (gt < 0) {
-      if (!firstSkillName) {
-        firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length))
-      }
-      rest = ''
-      break
-    }
-    if (!firstSkillName) {
-      firstSkillName = extractPiSkillName(rest.slice(PI_SKILL_OPEN.length, gt))
-    }
-    const closeIdx = rest.indexOf(PI_SKILL_CLOSE, gt + 1)
-    if (closeIdx < 0) {
-      rest = ''
-      break
-    }
-    rest = rest.slice(closeIdx + PI_SKILL_CLOSE.length)
-  }
-  const prompt = rest.trim()
-  if (prompt) return { prompt }
-  if (firstSkillName) return { skillFallback: `/skill:${firstSkillName}` }
-  return {}
-}
-
-export function extractPiTitleFromHead(headText: string): string | undefined {
-  let sessionName: string | undefined
-  let firstPrompt: string | undefined
-  let firstSkillFallback: string | undefined
-  for (const line of headText.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('{')) continue
-    const rec = asRecord(safeJsonParse(trimmed))
-    if (!rec) continue
-    if (rec.type === 'session_info' && typeof rec.name === 'string') {
-      const candidate = summarizePiHeadTitle(rec.name)
-      if (candidate) sessionName = candidate
-      continue
-    }
-    if (rec.type === 'message' && !firstPrompt) {
-      const msg = asRecord(rec.message)
-      if (msg?.role === 'user') {
-        const cleaned = cleanPiUserPromptTitle(extractTextContent(msg.content))
-        if (cleaned.prompt) {
-          const candidate = summarizePiHeadTitle(cleaned.prompt)
-          if (candidate) firstPrompt = candidate
-        } else if (!firstSkillFallback && cleaned.skillFallback) {
-          firstSkillFallback = summarizePiHeadTitle(cleaned.skillFallback)
-        }
-      }
-    }
-  }
-  return sessionName ?? firstPrompt ?? firstSkillFallback
+  return piCapabilityDriver.transcript.idFromPath!(filePath)
 }
 
 export const piAdapter: HerdrEngineAdapter = {

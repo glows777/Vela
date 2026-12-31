@@ -58,6 +58,7 @@ import {
 } from './snooze-wiring.ts'
 import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import { HerdrSubagentTranscriptService } from './subagent-transcript.ts'
+import type { ManagedTerminalLifecycle } from './terminal-lifecycle/index.ts'
 import { HerdrTranscriptSearchService } from './transcript-search.ts'
 import {
   HerdrTranscriptService,
@@ -127,6 +128,7 @@ export type HerdrRuntimeServices = {
   readonly sideChatService: HerdrSideChatService
   readonly queueService: HerdrQueueService
   readonly checkpointStore: HerdrCheckpointStore
+  readonly terminalLifecycle: ManagedTerminalLifecycle
   readonly sleepService: HerdrSleepService
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
@@ -217,11 +219,6 @@ export function createHerdrRuntimeServices(params: {
   const slashCommandService = new HerdrSlashCommandService({
     homeDir: options?.home,
   })
-  let projectTerminalReplacer: HerdrProjectTerminalReplacer | null = null
-  const replaceProjectTerminal: HerdrProjectTerminalReplacer = (input) =>
-    projectTerminalReplacer
-      ? projectTerminalReplacer(input)
-      : Promise.resolve(null)
   const queueService = new HerdrQueueService({
     client,
     bindings: transcriptService,
@@ -361,6 +358,7 @@ export function createHerdrRuntimeServices(params: {
     notificationController?.setActiveTerminals(presence.activeTerminals())
   }
   const {
+    terminalLifecycle,
     sleepService,
     ongoingService,
     activeSubagentsService,
@@ -390,7 +388,6 @@ export function createHerdrRuntimeServices(params: {
     readLatestAssistantText,
     getSettings,
     launchOptions,
-    replaceProjectTerminal,
     onSnoozed: (address) => notificationController?.dismissTerminal(address),
     onSyncNotificationActiveTerminals: syncNotificationActiveTerminals,
     onNavigateTerminal: extras?.notifications?.onNavigateTerminal,
@@ -450,7 +447,7 @@ export function createHerdrRuntimeServices(params: {
     transportRetryService,
     launchTerminal: launchTerminalWithReclamation,
     withPtyReclamation,
-    replaceProjectTerminal,
+    replaceProjectTerminal: terminalLifecycle.asProjectTerminalReplacer(),
     onTerminalRelaunched: handleRelaunched,
   }
 
@@ -461,6 +458,7 @@ export function createHerdrRuntimeServices(params: {
     sideChatService,
     queueService,
     checkpointStore,
+    terminalLifecycle,
     sleepService,
     ongoingService,
     activeSubagentsService,
@@ -476,7 +474,7 @@ export function createHerdrRuntimeServices(params: {
     notificationController,
     dispatchExtras,
     setProjectTerminalReplacer(replacer) {
-      projectTerminalReplacer = replacer
+      terminalLifecycle.setLegacyProjectReplacer(replacer)
     },
     getSettings,
     saveSettings,
@@ -486,7 +484,7 @@ export function createHerdrRuntimeServices(params: {
     },
     syncNotificationActiveTerminals,
     dispose() {
-      projectTerminalReplacer = null
+      terminalLifecycle.dispose()
       sleepService.dispose()
       snoozeService.dispose()
       ongoingService.dispose()

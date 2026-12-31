@@ -422,6 +422,7 @@ export function createDesktopProjectsWiring(
     herdr: {
       client: options.herdrRuntime.client,
       worktreeService: options.herdrRuntime.worktreeService,
+      terminalLifecycle: options.herdrRuntime.terminalLifecycle,
       clientPresence: options.herdrRuntime.clientPresence,
       isMainWindowFocused: options.isMainWindowFocused,
       transcriptService: options.herdrRuntime.transcriptService,
@@ -437,8 +438,6 @@ export function createDesktopProjectsWiring(
             readPendingCalls,
           }),
       },
-      setProjectTerminalReplacer: (replacer) =>
-        options.herdrRuntime.setProjectTerminalReplacer(replacer),
       subscribeSnapshot: (listener) =>
         options.herdrRuntime.subscribeSnapshot(listener),
     },

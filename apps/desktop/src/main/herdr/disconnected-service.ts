@@ -42,13 +42,16 @@ import {
   parseScreenDisconnected,
 } from './pane-disconnected.ts'
 import type { SessionBinding } from './parsers/types.ts'
-import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
-import { validateSafeLocalPiPath } from './resume-terminal.ts'
 import {
   formatVelaSessionLabel,
   resolveTerminalSessionIdentity,
 } from './session-identity.ts'
 import { isRestingTerminal } from './shell-rest.ts'
+import {
+  type ManagedTerminalLifecycle,
+  resolveTerminalSnapshotOrGet,
+  validateSafeLocalPiPath,
+} from './terminal-lifecycle/index.ts'
 import type { ManagedTrustPolicy } from './worktree-trust.ts'
 
 const DEFAULT_RECONNECT_TIMEOUT_MS = 12_000
@@ -61,11 +64,14 @@ type HerdrDisconnectedClient = DisconnectedReconnectClient & {
 
 export type HerdrDisconnectedServiceOptions = {
   client: HerdrDisconnectedClient
-  launchTerminal: (
+  lifecycle?: Pick<
+    ManagedTerminalLifecycle,
+    'replace' | 'wake' | 'isSleepingOrBusy'
+  >
+  launchTerminal?: (
     input: HerdrRunInput,
     extra?: { managedTrustPolicy?: ManagedTrustPolicy },
   ) => Promise<HerdrTerminal>
-  replaceProjectTerminal?: HerdrProjectTerminalReplacer
   resumeFinishedTerminal?: (
     address: string,
   ) => Promise<HerdrResumeTerminalResult>
@@ -191,7 +197,7 @@ export class HerdrDisconnectedService {
       // Intentionally sleeping / resting terminals are NEVER disconnected.
       if (
         snapshot.sleeping?.[addr] ||
-        this.opts.isSleepingOrBusy?.(addr) ||
+        this.isTerminalSleepingOrBusy(addr) ||
         isRestingTerminal(terminal)
       ) {
         if (this.items.delete(addr)) changed = true
@@ -392,7 +398,7 @@ export class HerdrDisconnectedService {
         if (
           snap.connection !== 'connected' ||
           snap.sleeping?.[address] ||
-          this.opts.isSleepingOrBusy?.(address) ||
+          this.isTerminalSleepingOrBusy(address) ||
           this.items.has(address) ||
           this.inFlightReconnects.has(address) ||
           this.relaunchedSuppressed.has(address)
@@ -482,7 +488,7 @@ export class HerdrDisconnectedService {
     const addr = terminal.address
     if (
       this.disposed ||
-      this.opts.isSleepingOrBusy?.(addr) ||
+      this.isTerminalSleepingOrBusy(addr) ||
       this.inFlightReconnects.has(addr) ||
       this.relaunchedSuppressed.has(addr) ||
       (this.reconnectedGraceUntil.get(addr) ?? 0) > this.now()
@@ -524,7 +530,7 @@ export class HerdrDisconnectedService {
     if (
       snapshot.connection !== 'connected' ||
       snapshot.sleeping?.[addr] ||
-      this.opts.isSleepingOrBusy?.(addr)
+      this.isTerminalSleepingOrBusy(addr)
     ) {
       return
     }
@@ -608,21 +614,35 @@ export class HerdrDisconnectedService {
     this.publish()
   }
 
+  private isTerminalSleepingOrBusy(address: string): boolean {
+    return Boolean(
+      this.opts.lifecycle?.isSleepingOrBusy(address) ||
+        this.opts.isSleepingOrBusy?.(address),
+    )
+  }
+
   private async runReconnect(
     address: string,
   ): Promise<HerdrReconnectDisconnectedResult> {
     const snapshot = this.opts.client.getSnapshot()
-    let current: HerdrTerminal | undefined
-    try {
-      current = await this.opts.client.get(address)
-    } catch {
-      current = snapshot.terminals.find((t) => t.address === address)
-    }
+    const current = await resolveTerminalSnapshotOrGet(
+      this.opts.client,
+      address,
+      { preferLiveGet: true, snapshot },
+    )
     if (!current) return { reconnected: false, reason: 'not_found' }
 
-    if (snapshot.sleeping?.[address] || this.opts.isSleepingOrBusy?.(address)) {
-      if (this.opts.wakeSleepingTerminal) {
-        const woken = await this.opts.wakeSleepingTerminal(address)
+    if (
+      snapshot.sleeping?.[address] ||
+      this.isTerminalSleepingOrBusy(address)
+    ) {
+      const wakeTerminal =
+        this.opts.wakeSleepingTerminal ??
+        (this.opts.lifecycle
+          ? (addr: string) => this.opts.lifecycle!.wake(addr)
+          : undefined)
+      if (wakeTerminal) {
+        const woken = await wakeTerminal(address)
         if (woken.woken) {
           this.clearEntry(address)
           return {
@@ -729,8 +749,8 @@ export class HerdrDisconnectedService {
       resumeArgv,
       safePiPath,
       settings: this.opts.getSettings?.(),
+      lifecycle: this.opts.lifecycle,
       launchTerminal: this.opts.launchTerminal,
-      replaceProjectTerminal: this.opts.replaceProjectTerminal,
     })
     this.clearProbeRetry(address)
     if (spawned.address !== address) {
@@ -738,7 +758,7 @@ export class HerdrDisconnectedService {
       this.relaunchedSuppressed.add(address)
     }
     this.clearEntry(address)
-    if (spawned.address !== address) {
+    if (!this.opts.lifecycle && spawned.address !== address) {
       this.opts.onRelaunched?.(address, spawned.address)
     }
     return { reconnected: true, terminal: spawned, mode: 'relaunch' }

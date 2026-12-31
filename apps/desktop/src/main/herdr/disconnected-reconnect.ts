@@ -1,7 +1,7 @@
 /**
  * Reconnect execution helpers for `HerdrDisconnectedService`: target resolution,
  * POSIX in-place safety checks, non-resizing PTY command delivery, and clean
- * relaunch tab fallback.
+ * relaunch tab fallback routed through `ManagedTerminalLifecycle.replace(...)`.
  */
 
 import {
@@ -29,8 +29,6 @@ import {
 } from './pane-disconnected.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
-import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
-import { resolveExplicitSpaceIdForTerminal } from './resume-terminal.ts'
 import {
   formatVelaSessionLabel,
   resolveTerminalSessionIdentity,
@@ -43,6 +41,10 @@ import {
   resolveRestorableShellArgv,
 } from './shell-rest.ts'
 import { buildNonResizingAttachOptions } from './submit-guard.ts'
+import {
+  type ManagedTerminalLifecycle,
+  resolveExplicitSpaceIdForTerminal,
+} from './terminal-lifecycle/index.ts'
 import type { ManagedTrustPolicy } from './worktree-trust.ts'
 
 export type RememberedDisconnectedAgent = {
@@ -256,11 +258,11 @@ export async function executeDisconnectedRelaunch(opts: {
     HerdrSettings,
     'bypassPermissionsByDefault' | 'injectHostContext'
   >
-  launchTerminal: (
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replace'>
+  launchTerminal?: (
     input: HerdrRunInput,
     extra?: { managedTrustPolicy?: ManagedTrustPolicy },
   ) => Promise<HerdrTerminal>
-  replaceProjectTerminal?: HerdrProjectTerminalReplacer
 }): Promise<HerdrTerminal> {
   const {
     address,
@@ -304,16 +306,21 @@ export async function executeDisconnectedRelaunch(opts: {
       : {}),
     injectHostContext,
   }
-  if (opts.replaceProjectTerminal) {
-    const projectReplaced = await opts.replaceProjectTerminal({
+  if (opts.lifecycle) {
+    return opts.lifecycle.replace({
       sourceTerminal: terminal,
       engine,
       sessionId,
       ...(safePiPath ? { piPath: safePiPath } : {}),
       baseRunInput,
-      spawn: (runInput, extra) => opts.launchTerminal(runInput, extra),
+      reason: 'disconnected',
+      ...(opts.launchTerminal ? { spawn: opts.launchTerminal } : {}),
     })
-    if (projectReplaced) return projectReplaced
+  }
+  if (!opts.launchTerminal) {
+    throw new Error(
+      'Cannot relaunch disconnected terminal without lifecycle or launchTerminal.',
+    )
   }
   return opts.launchTerminal(baseRunInput)
 }
