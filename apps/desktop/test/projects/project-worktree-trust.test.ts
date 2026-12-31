@@ -1,15 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFile, execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -38,6 +29,16 @@ import type {
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
 
+const {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} = fs
 const nativeRealpath = realpathSync.native ?? realpathSync
 const tempDirs: string[] = []
 
@@ -49,36 +50,34 @@ function makeTempDir(prefix: string): string {
 
 function initGitRepo(repoDir: string): void {
   mkdirSync(repoDir, { recursive: true })
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-  execFileSync('git', ['config', 'user.email', 'test@vela.local'], {
-    cwd: repoDir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Vela Test'], { cwd: repoDir })
+  const runGit = (args: string[]) => execFileSync('git', args, { cwd: repoDir })
+  runGit(['init', '-q', '-b', 'main'])
+  runGit(['config', 'user.email', 'test@vela.local'])
+  runGit(['config', 'user.name', 'Vela Test'])
   writeFileSync(path.join(repoDir, 'README.md'), 'hello\n', 'utf8')
-  execFileSync('git', ['add', '.'], { cwd: repoDir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+  runGit(['add', '.'])
+  runGit(['commit', '-q', '-m', 'init'])
 }
 
 function seedVelaTrustDb(dbPath: string, rows: Array<[string, number]>): void {
   mkdirSync(path.dirname(dbPath), { recursive: true })
   const db = new DatabaseSync(dbPath)
   try {
-    db.exec('PRAGMA journal_mode = WAL;')
     db.exec(
-      'CREATE TABLE IF NOT EXISTS trusted_paths (path TEXT PRIMARY KEY, trusted INTEGER NOT NULL, updated_at TEXT NOT NULL)',
+      'PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS trusted_paths (path TEXT PRIMARY KEY, trusted INTEGER NOT NULL, updated_at TEXT NOT NULL);',
     )
-    const stmt = db.prepare(
+    const insert = db.prepare(
       'INSERT OR REPLACE INTO trusted_paths (path, trusted, updated_at) VALUES (?, ?, ?)',
     )
-    for (const [p, trusted] of rows) {
-      stmt.run(p, trusted, '2026-12-31T00:00:00.000Z')
+    for (const [entryPath, flag] of rows) {
+      insert.run(entryPath, flag, '2026-12-31T00:00:00.000Z')
     }
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
   } finally {
     db.close()
   }
-  rmSync(`${dbPath}-wal`, { force: true })
-  rmSync(`${dbPath}-shm`, { force: true })
+  for (const suffix of ['-wal', '-shm'])
+    rmSync(`${dbPath}${suffix}`, { force: true })
 }
 
 function makeStubHerdrClient() {
@@ -86,15 +85,18 @@ function makeStubHerdrClient() {
   const attachedWrites: Array<{ terminal: string; text: string }> = []
   let seq = 0
   const terminals: HerdrTerminal[] = []
-  const snapshot = (): HerdrSnapshot => ({
+  const baseSnap: Omit<HerdrSnapshot, 'terminals'> = {
     connection: 'connected',
-    socketPath: '/tmp/isolated-test.sock',
+    socketPath: '/tmp/project-worktree-trust-test.sock',
     machines: [],
-    terminals: [...terminals],
     templates: [],
     docs: {},
     sessionTitles: {},
     herdrAppAvailable: false,
+  }
+  const snapshot = (): HerdrSnapshot => ({
+    ...baseSnap,
+    terminals: [...terminals],
   })
   const client: HerdrLaunchClient & {
     getSnapshot(): HerdrSnapshot
@@ -548,16 +550,19 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
     }
 
     // Mark worktree with untrusted PR sentinel.
-    const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], {
-      cwd: createdWt.worktreePath,
-      encoding: 'utf8',
-    }).trim()
+    const resolvedGitDir = path.resolve(
+      createdWt.worktreePath,
+      execFileSync('git', ['rev-parse', '--git-dir'], {
+        cwd: createdWt.worktreePath,
+        encoding: 'utf8',
+      }).trim(),
+    )
     await markPrWorktreeUntrusted(
       async () => ({ stdout: '', stderr: '', code: 0, timedOut: false }),
       {
         machine: null,
         worktreePath: createdWt.worktreePath,
-        resolvedGitDir: path.resolve(createdWt.worktreePath, gitDir),
+        resolvedGitDir,
         prNumber: 99,
         timeoutMs: 5000,
       },
