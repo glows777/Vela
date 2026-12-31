@@ -49,18 +49,15 @@ struct ProvisioningExpiryTests {
         #expect(info.daysRemaining(from: fiveDaysEarlier) == 5)
         #expect(!info.isExpiringSoon(at: fiveDaysEarlier))
         #expect(!info.isExpired(at: fiveDaysEarlier))
-        #expect(info.formattedCountdown(from: fiveDaysEarlier) == "5d left")
 
         let twelveHoursEarlier = expectedExpiry.addingTimeInterval(-12 * 3_600)
         #expect(info.daysRemaining(from: twelveHoursEarlier) == 0)
         #expect(info.hoursRemaining(from: twelveHoursEarlier) == 12)
         #expect(info.isExpiringSoon(at: twelveHoursEarlier))
-        #expect(info.formattedCountdown(from: twelveHoursEarlier) == "12h left")
 
         let pastExpiry = expectedExpiry.addingTimeInterval(60)
         #expect(info.isExpired(at: pastExpiry))
         #expect(info.daysRemaining(from: pastExpiry) == 0)
-        #expect(info.formattedCountdown(from: pastExpiry) == "Expired")
     }
 
     @Test("Returns nil cleanly when embedded.mobileprovision is absent (Simulator/test bundle)")

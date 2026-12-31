@@ -1,63 +1,9 @@
-import CryptoKit
-import Network
 import os
+import VelaTestSupport
 import XCTest
 
 @MainActor
 final class ChatStageUITests: XCTestCase {
-    private func launchCleanApp() -> XCUIApplication {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launch()
-        if app.buttons["page1"].waitForExistence(timeout: 3) {
-            XCTAssertTrue(app.buttons["enter"].waitForExistence(timeout: 6))
-            return app
-        }
-        if app.tabBars.buttons["Settings"].waitForExistence(timeout: 2) {
-            app.tabBars.buttons["Settings"].tap()
-            let unpair = app.buttons["unpairBridge"]
-            XCTAssertTrue(unpair.waitForExistence(timeout: 5))
-            unpair.tap()
-        }
-        XCTAssertTrue(app.buttons["replay"].waitForExistence(timeout: 6))
-        app.buttons["replay"].tap()
-        XCTAssertTrue(app.buttons["enter"].waitForExistence(timeout: 6))
-        return app
-    }
-
-    private func pair(app: XCUIApplication, port: UInt16, token: String) {
-        app.buttons["page3"].tap()
-        XCTAssertTrue(app.staticTexts["pageTitle"].wait(for: \.label, toEqual: "See the result.", timeout: 5))
-        app.buttons["enter"].tap()
-
-        let urlField = app.textFields["bridgeURL"]
-        XCTAssertTrue(urlField.waitForExistence(timeout: 6))
-        urlField.tap()
-        urlField.typeText("http://127.0.0.1:\(port)")
-
-        let tokenField = app.textFields["bridgeToken"]
-        XCTAssertTrue(tokenField.waitForExistence(timeout: 4))
-        tokenField.tap()
-        tokenField.typeText(token)
-
-        if app.buttons["doneEditing"].exists {
-            app.buttons["doneEditing"].tap()
-        }
-
-        let connect = app.buttons["connectBridge"]
-        XCTAssertTrue(connect.waitForExistence(timeout: 4))
-        connect.tap()
-        XCTAssertTrue(app.buttons["connectionPill"].waitForExistence(timeout: 8))
-    }
-
-    private func attachScreenshot(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
-    }
-
     func testSlice5StructuredChatApprovalModelSideChatAndSlash() throws {
         let token = "slice5-chat-ui-token"
         let server = try Slice5BridgeStubServer(expectedToken: token)
@@ -182,152 +128,60 @@ final class ChatStageUITests: XCTestCase {
     }
 }
 
-/// Hermetic loopback HTTP + WS stub answering all Slice 5 Chat, Approval, Model, Slash, and `/btw` RPCs.
+/// Hermetic loopback Chat, Approval, Model, Slash, and `/btw` fixture backed by `MockBridgeLoopbackServer`.
+/// Keeps `Slice5BridgeStubServer`, `transcriptPayload(for:)`, and `case "getTranscript":` anchors
+/// so `apps/mobile/scripts/verify-simulator.sh` replay injection remains intact.
 private final class Slice5BridgeStubServer: @unchecked Sendable {
-    private(set) var port: UInt16 = 0
-    private let listener: NWListener
-    private let queue = DispatchQueue(label: "si.velab.Vela.s5-ui-bridge")
-    private let connections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
+    var port: UInt16 { server.port }
+    private var server: MockBridgeLoopbackServer!
     private let flags = OSAllocatedUnfairLock<(approved: Bool, modelApplied: Bool, sideClosed: Bool, loadEarlierCalls: Int)>(
         initialState: (false, false, false, 0)
     )
 
     init(expectedToken: String) throws {
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-        let listener = try NWListener(using: params)
-        self.listener = listener
-
-        let ready = DispatchSemaphore(value: 0)
-        let startup = OSAllocatedUnfairLock<(port: UInt16?, error: Error?)>(initialState: (nil, nil))
-        listener.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                startup.withLock { $0.port = listener.port?.rawValue }
-                ready.signal()
-            case .failed(let err):
-                startup.withLock { $0.error = err }
-                ready.signal()
-            default:
-                break
+        self.server = try MockBridgeLoopbackServer(
+            expectedToken: expectedToken,
+            serverId: "s5-srv",
+            serverName: "Workstation",
+            initialSnapshotJSON: Self.snapshotJSON,
+            onRequest: { [weak self] req, conn in
+                guard let self else { return .null }
+                self.handleRPC(id: req.id, method: req.method, payload: req.payload, on: conn)
+                return .handled
             }
-        }
-        listener.newConnectionHandler = { [weak self, queue] conn in
-            guard let self else { return }
-            self.connections.withLock { $0.append(conn) }
-            conn.start(queue: queue)
-            self.handleConnection(conn, expectedToken: expectedToken)
-        }
-
-        listener.start(queue: queue)
-        _ = ready.wait(timeout: .now() + 3)
-        let res = startup.withLock { $0 }
-        if let err = res.error {
-            listener.cancel()
-            throw err
-        }
-        guard let bound = res.port, bound > 0 else {
-            listener.cancel()
-            throw NSError(domain: "Slice5BridgeStubServer", code: 1)
-        }
-        self.port = bound
+        )
     }
 
     func waitForApprovalResolved(timeout: TimeInterval) -> Bool {
-        waitUntil(timeout: timeout) { self.flags.withLock(\.approved) }
+        MockBridgeLoopbackServer.waitUntil(timeout: timeout) { self.flags.withLock(\.approved) }
     }
 
     func waitForModelApplied(timeout: TimeInterval) -> Bool {
-        waitUntil(timeout: timeout) { self.flags.withLock(\.modelApplied) }
+        MockBridgeLoopbackServer.waitUntil(timeout: timeout) { self.flags.withLock(\.modelApplied) }
     }
 
     func waitForSideChatClosed(timeout: TimeInterval) -> Bool {
-        waitUntil(timeout: timeout) { self.flags.withLock(\.sideClosed) }
+        MockBridgeLoopbackServer.waitUntil(timeout: timeout) { self.flags.withLock(\.sideClosed) }
     }
 
     func loadEarlierCallCount() -> Int {
         flags.withLock(\.loadEarlierCalls)
     }
 
-    private func waitUntil(timeout: TimeInterval, predicate: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if predicate() { return true }
-            Thread.sleep(forTimeInterval: 0.03)
-        }
-        return predicate()
-    }
-
     func stop() {
-        listener.cancel()
-        let active = connections.withLock { list -> [NWConnection] in
-            let copy = list
-            list.removeAll()
-            return copy
-        }
-        for conn in active { conn.cancel() }
+        server.stop()
     }
 
-    private func handleConnection(_ conn: NWConnection, expectedToken: String) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-            guard let self else { return }
-            let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let authorized = req.localizedCaseInsensitiveContains("authorization: bearer \(expectedToken)")
-
-            if authorized && req.contains("GET /v1/ws"),
-                let key = Self.headerValue("sec-websocket-key", in: req)
-            {
-                let accept = Self.wsAccept(for: key)
-                let upgrade =
-                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
-                var packet = Data(upgrade.utf8)
-                packet.append(Self.wsTextFrame(Self.snapshotJSON))
-                conn.send(content: packet, completion: .idempotent)
-                self.readLoop(conn: conn, buffer: Data())
-                return
-            }
-
-            let resp: String
-            if authorized && req.contains("GET /v1/health") {
-                let body = #"{"ok":true,"bridgeVersion":"1.0.0","serverId":"s5-srv","serverName":"Workstation","coreVersion":"0.1.23","coreName":"herdr-core","connection":"connected"}"#
-                resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            } else {
-                let body = #"{"error":"unauthorized"}"#
-                resp = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            }
-            conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in conn.cancel() })
-        }
+    private func sendJSON(_ obj: [String: Any], on conn: MockBridgeLoopbackServer.Connection) {
+        conn.sendJSON(obj)
     }
 
-    private func readLoop(conn: NWConnection, buffer: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
-            guard let self, let data, !data.isEmpty, err == nil else { return }
-            var next = buffer
-            next.append(data)
-            while let (opcode, payload, consumed) = Self.parseFrame(next) {
-                next.removeFirst(consumed)
-                if opcode == 0x1, let text = String(data: payload, encoding: .utf8) {
-                    self.handleJSON(text, on: conn)
-                } else if opcode == 0x9 {
-                    conn.send(content: Self.wsFrame(opcode: 0xA, payload: payload), completion: .idempotent)
-                } else if opcode == 0x8 {
-                    conn.cancel()
-                    return
-                }
-            }
-            if !done { self.readLoop(conn: conn, buffer: next) }
-        }
-    }
-
-    private func handleJSON(_ text: String, on conn: NWConnection) {
-        guard let data = text.data(using: .utf8),
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            (obj["type"] as? String) == "req",
-            let id = obj["id"] as? String,
-            let payload = obj["payload"] as? [String: Any],
-            let method = payload["method"] as? String
-        else { return }
-
+    private func handleRPC(
+        id: String,
+        method: String,
+        payload: [String: Any],
+        on conn: MockBridgeLoopbackServer.Connection
+    ) {
         switch method {
         case "getTranscript":
             let terminal = (payload["terminal"] as? String) ?? "t-claude"
@@ -342,14 +196,10 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
             let terminal = (payload["terminal"] as? String) ?? "t-claude"
             if terminal == "t-claude" && !flags.withLock(\.approved) {
                 let snap: [String: Any] = [
-                    "address": "t-claude",
-                    "foregroundPid": 4105,
-                    "turn": 4,
-                    "statusKind": "permission",
-                    "observedAtMs": Int64(Date().timeIntervalSince1970 * 1000),
+                    "address": "t-claude", "foregroundPid": 4105, "turn": 4,
+                    "statusKind": "permission", "observedAtMs": Int64(Date().timeIntervalSince1970 * 1000),
                     "parsed": [
-                        "kind": "permission",
-                        "mode": "numbered",
+                        "kind": "permission", "mode": "numbered",
                         "title": "Allow bun run desktop:check in apps/desktop?",
                         "screen": "Bash command\n  bun run --cwd apps/desktop desktop:check\n\n❯ 1. Allow once\n  2. Allow for session\n  3. Deny",
                         "options": [
@@ -383,16 +233,7 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
             let change = input?["change"] as? [String: Any]
             let newEffort = (change?["effort"] as? String) ?? "high"
             flags.withLock { $0.modelApplied = true }
-            sendJSON([
-                "type": "res",
-                "id": id,
-                "ok": true,
-                "data": [
-                    "ok": true,
-                    "applied": true,
-                    "state": Self.modelStatePayload(terminal: terminal, effort: newEffort),
-                ],
-            ], on: conn)
+            sendJSON(["type": "res", "id": id, "ok": true, "data": ["ok": true, "applied": true, "state": Self.modelStatePayload(terminal: terminal, effort: newEffort)]], on: conn)
 
         case "listCommands":
             let cmds: [[String: Any]] = [
@@ -404,13 +245,9 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
 
         case "askSideChat":
             sendJSON([
-                "type": "res",
-                "id": id,
-                "ok": true,
+                "type": "res", "id": id, "ok": true,
                 "data": [
-                    "ok": true,
-                    "via": "summary",
-                    "thread": "side-thread-1",
+                    "ok": true, "via": "summary", "thread": "side-thread-1",
                     "answer": "Host Bridge binds **127.0.0.1:4747** by default and publishes over `tailscale serve --https=8443`.",
                 ],
             ], on: conn)
@@ -567,64 +404,6 @@ private final class Slice5BridgeStubServer: @unchecked Sendable {
             ],
             "current": ["model": "claude-sonnet-4-6", "effort": effort, "mode": "default"],
         ]
-    }
-
-    private func sendJSON(_ obj: [String: Any], on conn: NWConnection) {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
-        conn.send(content: Self.wsFrame(opcode: 0x1, payload: data), completion: .idempotent)
-    }
-
-    private static func headerValue(_ name: String, in req: String) -> String? {
-        let needle = name.lowercased() + ":"
-        for line in req.components(separatedBy: "\r\n") where line.lowercased().hasPrefix(needle) {
-            return line.dropFirst(needle.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return nil
-    }
-
-    private static func wsAccept(for key: String) -> String {
-        let digest = Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
-        return Data(digest).base64EncodedString()
-    }
-
-    private static func wsTextFrame(_ text: String) -> Data {
-        wsFrame(opcode: 0x1, payload: Data(text.utf8))
-    }
-
-    private static func wsFrame(opcode: UInt8, payload: Data) -> Data {
-        var frame = Data([0x80 | (opcode & 0x0F)])
-        if payload.count < 126 {
-            frame.append(UInt8(payload.count))
-        } else {
-            let count = UInt16(payload.count)
-            frame.append(126)
-            frame.append(UInt8((count >> 8) & 0xFF))
-            frame.append(UInt8(count & 0xFF))
-        }
-        frame.append(payload)
-        return frame
-    }
-
-    private static func parseFrame(_ data: Data) -> (UInt8, Data, Int)? {
-        let b = [UInt8](data)
-        guard b.count >= 2 else { return nil }
-        let opcode = b[0] & 0x0F
-        let masked = (b[1] & 0x80) != 0
-        var len = Int(b[1] & 0x7F)
-        var off = 2
-        if len == 126 {
-            guard b.count >= 4 else { return nil }
-            len = Int((UInt16(b[2]) << 8) | UInt16(b[3]))
-            off = 4
-        }
-        let maskLen = masked ? 4 : 0
-        guard b.count >= off + maskLen + len else { return nil }
-        var out = Array(b[(off + maskLen)..<(off + maskLen + len)])
-        if masked {
-            let mask = [b[off], b[off + 1], b[off + 2], b[off + 3]]
-            for i in 0..<out.count { out[i] ^= mask[i % 4] }
-        }
-        return (opcode, Data(out), off + maskLen + len)
     }
 
     private static var snapshotJSON: String {

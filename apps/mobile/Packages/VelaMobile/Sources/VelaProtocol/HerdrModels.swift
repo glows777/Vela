@@ -3,12 +3,10 @@ import Foundation
 // MARK: - Core Herdr Snapshot & Layout Models (Generated Wire Types + Extensions)
 
 public enum HerdrLabels {
-    public static let appDoc = "herdr-app"
     public static let space = "herdr.space"
     public static let tab = "herdr.tab"
     public static let seen = "herdr.seen"
     public static let pinned = "herdr.pinned"
-    public static let guiLaunch = "vela.gui"
     public static let session = "vela.session"
     public static let title = "vela.title"
     public static let project = "vela.project"

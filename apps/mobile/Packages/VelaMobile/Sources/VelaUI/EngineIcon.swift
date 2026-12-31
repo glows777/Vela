@@ -13,8 +13,6 @@ public enum EngineIconKind: String, CaseIterable, Sendable, Identifiable {
 
     public var id: String { rawValue }
 
-    public static let agentEngines: [EngineIconKind] = [.claude, .codex, .pi, .agy, .vela]
-
     public var displayName: String {
         switch self {
         case .claude: "Claude Code"

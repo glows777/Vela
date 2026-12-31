@@ -565,11 +565,11 @@ struct WireModelsTests {
         }
         """#
         let generatedTranscript = try decoder.decode(
-            HerdrGeneratedTranscriptState.self,
+            GeneratedProtocol.HerdrTranscriptState.self,
             from: Data(transcriptJSON.utf8)
         )
         let reEncoded = try encoder.encode(generatedTranscript)
-        let decodedAgain = try decoder.decode(HerdrGeneratedTranscriptState.self, from: reEncoded)
+        let decodedAgain = try decoder.decode(GeneratedProtocol.HerdrTranscriptState.self, from: reEncoded)
         #expect(decodedAgain == generatedTranscript)
 
         let approvalInput = HerdrResolveApprovalInput(

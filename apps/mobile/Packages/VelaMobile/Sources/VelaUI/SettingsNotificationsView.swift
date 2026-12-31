@@ -26,7 +26,7 @@ public final class NotificationSettingsController {
     public private(set) var bridgeStatusBanner: (text: String, isError: Bool)?
 
     private var loadedHostKey: String?
-    private var loadGeneration: UInt64 = 0
+    private var loadGuard = GenerationGuard()
 
     public init() {}
 
@@ -36,7 +36,7 @@ public final class NotificationSettingsController {
 
     public func syncHostIdentity(_ hostKey: String?) {
         guard hostKey != loadedHostKey else { return }
-        loadGeneration &+= 1
+        loadGuard.invalidate()
         loadedHostKey = hostKey
         hasLoadedSettings = false
         isLoadingBridge = false
@@ -52,17 +52,17 @@ public final class NotificationSettingsController {
         syncHostIdentity(hostKey)
         guard session.connectionStatus.isConnected else { return }
 
-        let gen = loadGeneration
+        let token = loadGuard.current
         isLoadingBridge = true
         loadBridgeError = nil
         defer {
-            if gen == loadGeneration {
+            if loadGuard.isCurrent(token) {
                 isLoadingBridge = false
             }
         }
         do {
             let notif = try await session.getNotificationSettings()
-            guard gen == loadGeneration else { return }
+            guard loadGuard.isCurrent(token) else { return }
             applyBridgeSettings(notif)
             hasLoadedSettings = true
             loadBridgeError = nil
@@ -71,7 +71,7 @@ public final class NotificationSettingsController {
         } catch is CancellationError {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard loadGuard.isCurrent(token) else { return }
             hasLoadedSettings = false
             loadBridgeError = error.localizedDescription
             bridgeStatusBanner = (error.localizedDescription, true)
@@ -98,17 +98,17 @@ public final class NotificationSettingsController {
         onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
     ) async {
         guard canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected), !isSavingBridge else { return }
-        let gen = loadGeneration
+        let token = loadGuard.current
         isSavingBridge = true
         bridgeStatusBanner = nil
         defer {
-            if gen == loadGeneration {
+            if loadGuard.isCurrent(token) {
                 isSavingBridge = false
             }
         }
         do {
             let saved = try await session.saveNotificationSettings(buildPatch())
-            guard gen == loadGeneration else { return }
+            guard loadGuard.isCurrent(token) else { return }
             applyBridgeSettings(saved)
             onSummaryChanged(saved)
             bridgeStatusBanner = (VelaL10n.tr("Notification settings saved."), false)
@@ -116,7 +116,7 @@ public final class NotificationSettingsController {
         } catch is CancellationError {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard loadGuard.isCurrent(token) else { return }
             bridgeStatusBanner = (error.localizedDescription, true)
         }
     }
@@ -126,21 +126,21 @@ public final class NotificationSettingsController {
         onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
     ) async {
         guard canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected), !isTestingBridge else { return }
-        let gen = loadGeneration
+        let token = loadGuard.current
         isTestingBridge = true
         bridgeStatusBanner = nil
         defer {
-            if gen == loadGeneration {
+            if loadGuard.isCurrent(token) {
                 isTestingBridge = false
             }
         }
         do {
             let saved = try await session.saveNotificationSettings(buildPatch())
-            guard gen == loadGeneration else { return }
+            guard loadGuard.isCurrent(token) else { return }
             applyBridgeSettings(saved)
             onSummaryChanged(saved)
             let result = try await session.testNotification(channel: .all)
-            guard gen == loadGeneration else { return }
+            guard loadGuard.isCurrent(token) else { return }
             if result.ok {
                 let channels = result.delivered.isEmpty
                     ? VelaL10n.tr("configured channels")
@@ -155,7 +155,7 @@ public final class NotificationSettingsController {
         } catch is CancellationError {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard loadGuard.isCurrent(token) else { return }
             bridgeStatusBanner = (error.localizedDescription, true)
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }

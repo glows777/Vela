@@ -56,22 +56,23 @@ private func validatePropValue(_ value: VelaUiPropValue, depth: Int) throws -> V
             message: "SecurityError: Prop nesting exceeded maximum depth."
         )
     }
-    switch value {
-    case .null, .bool, .string:
-        return value
-    case .number(let num):
-        guard num.isFinite else {
-            throw VelaUiValidationError(
-                code: .securityError,
-                message: "SecurityError: Non-finite number in UI props."
-            )
-        }
-        return value
-    case .handler(let id):
+    if let id = value.handlerId {
         guard !id.isEmpty else {
             throw VelaUiValidationError(
                 code: .securityError,
                 message: "SecurityError: Empty handler reference in UI props."
+            )
+        }
+        return .handler(id)
+    }
+    switch value {
+    case .null, .bool, .int, .string:
+        return value
+    case .double(let num):
+        guard num.isFinite else {
+            throw VelaUiValidationError(
+                code: .securityError,
+                message: "SecurityError: Non-finite number in UI props."
             )
         }
         return value
@@ -159,7 +160,7 @@ private func validateNode(
             )
         }
         if isEventPropKey(key) {
-            guard case .handler(let id) = value, !id.isEmpty else {
+            guard let id = value.handlerId, !id.isEmpty else {
                 throw VelaUiValidationError(
                     code: .securityError,
                     message: "SecurityError: Event prop \"\(key)\" on <\(node.type)> must be a handler reference."

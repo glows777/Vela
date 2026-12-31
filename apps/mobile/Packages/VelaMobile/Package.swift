@@ -17,6 +17,10 @@ let package = Package(
             name: "VelaUI",
             targets: ["VelaUI"]
         ),
+        .library(
+            name: "VelaTestSupport",
+            targets: ["VelaTestSupport"]
+        ),
     ],
     dependencies: [
         // Pin < 1.19.0 so SwiftTerm stays plugin-free (1.19+ added SwiftTermBuildInfoPlugin which blocks headless xcodebuild).
@@ -46,9 +50,16 @@ let package = Package(
                 .swiftLanguageMode(.v6)
             ]
         ),
+        .target(
+            name: "VelaTestSupport",
+            path: "TestSupport",
+            swiftSettings: [
+                .swiftLanguageMode(.v6)
+            ]
+        ),
         .testTarget(
             name: "VelaMobileTests",
-            dependencies: ["VelaProtocol", "VelaUI"],
+            dependencies: ["VelaProtocol", "VelaUI", "VelaTestSupport"],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
             ]

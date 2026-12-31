@@ -1,6 +1,7 @@
 #if os(iOS)
 import os
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -12,7 +13,7 @@ import XCTest
 final class ProjectsWorktreePrRuntimeTests: XCTestCase {
     func testWorktreePrStatusErrorSurfacesDiagnosticRecoversAndResetsCleanly() async throws {
         let token = "projects-pr-error-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let projJSON = ProjectsSessionRuntimeTests.makeProjectJSON()

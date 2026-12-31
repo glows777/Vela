@@ -1,25 +1,5 @@
 import Foundation
 
-private extension AnyJSON {
-    var boolValue: Bool? {
-        if case .bool(let value) = self { return value }
-        return nil
-    }
-
-    var doubleValue: Double? {
-        switch self {
-        case .int(let value): return Double(value)
-        case .double(let value): return value
-        default: return nil
-        }
-    }
-
-    var arrayValue: [AnyJSON]? {
-        if case .array(let value) = self { return value }
-        return nil
-    }
-}
-
 // MARK: - Structured AskUserQuestion / ask_question / ask Transcript Card Models & Parser
 
 public struct HerdrAskCardOption: Sendable, Equatable, Identifiable {

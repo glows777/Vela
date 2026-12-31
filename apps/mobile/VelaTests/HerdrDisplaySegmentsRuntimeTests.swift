@@ -2,6 +2,7 @@
 import SwiftUI
 import UIKit
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -52,7 +53,7 @@ final class HerdrDisplaySegmentsRuntimeTests: XCTestCase {
 
     func testHostProjectedAllFiveDisplaySegmentsAndLivePreviewRenderInLightAndDark() async throws {
         let token = "f3-display-segments-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let userMsg: [String: Any] = [
@@ -266,7 +267,7 @@ final class HerdrDisplaySegmentsRuntimeTests: XCTestCase {
 
     func testAlignPromptMultiSelectToggleKeepsCardAndSubmitClears() async throws {
         let token = "f3-align-approval-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let longCmd = (0..<18).map { "git status --step-\($0)" }.joined(separator: "\n")
@@ -349,7 +350,7 @@ final class HerdrDisplaySegmentsRuntimeTests: XCTestCase {
 
     func testWaveParityRPCsRewindScheduleSearchArchiveAndAutoSleepWake() async throws {
         let token = "f3-wave-rpcs-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         server.setHandler("listRewindPoints") { _ in

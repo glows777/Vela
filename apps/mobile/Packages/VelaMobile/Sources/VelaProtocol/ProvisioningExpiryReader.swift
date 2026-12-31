@@ -45,18 +45,6 @@ public struct ProvisioningExpiryInfo: Sendable, Equatable {
     public func isExpiringSoon(at now: Date = Date()) -> Bool {
         timeRemaining(from: now) <= 86_400
     }
-
-    public func formattedCountdown(from now: Date = Date()) -> String {
-        if isExpired(at: now) {
-            return "Expired"
-        }
-        let days = daysRemaining(from: now)
-        if days >= 1 {
-            return "\(days)d left"
-        }
-        let hours = max(1, hoursRemaining(from: now))
-        return "\(hours)h left"
-    }
 }
 
 public enum ProvisioningExpiryError: Error, LocalizedError, Sendable, Equatable {

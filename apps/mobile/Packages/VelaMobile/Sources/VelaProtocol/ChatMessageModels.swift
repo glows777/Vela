@@ -16,5 +16,4 @@ extension MessageToolCall: Identifiable {
 
 extension ChatMessage: Identifiable {
     public typealias Role = GeneratedProtocol.ChatMessageRole
-    public typealias NativePart = GeneratedProtocol.ChatMessageNativePart
 }

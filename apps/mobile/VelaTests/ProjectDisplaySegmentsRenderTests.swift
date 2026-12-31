@@ -3,6 +3,7 @@ import os
 import SwiftUI
 import UIKit
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -60,7 +61,7 @@ final class ProjectDisplaySegmentsRenderTests: XCTestCase {
 
     func testProjectMessageRowRendersHostDisplaySegmentsCompilesIntelligentUiAndFallsBackInLightAndDark() async throws {
         let token = "proj-display-segments-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let compileCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
@@ -285,7 +286,7 @@ final class ProjectDisplaySegmentsRenderTests: XCTestCase {
 
     func testProjectMessageRow1A2A3AParityAndImagePreviewRPCInLightAndDark() async throws {
         let token = "proj-1a2a3a-parity-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         // Genuine 24x16 PNG rendered via UIKit so ImageIO decodes the thumbnail cleanly with zero CRC warnings
@@ -452,7 +453,7 @@ final class ProjectDisplaySegmentsRenderTests: XCTestCase {
 
     func testProjectMessageStreamEmptyStatesRenderWithoutLegacyHintInLightAndDark() async throws {
         let token = "proj-empty-stream-1445-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let session = try await connectSession(port: server.port, token: token)

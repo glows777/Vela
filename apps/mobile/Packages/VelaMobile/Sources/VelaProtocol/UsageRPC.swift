@@ -20,13 +20,11 @@ public typealias UsageQuotaEngine = GeneratedProtocol.UsageQuotaEngine
 public typealias UsageQuotaSource = GeneratedProtocol.UsageQuotaSource
 public typealias UsageQuotaWindow = GeneratedProtocol.UsageQuotaWindow
 public typealias UsageQuotasResponse = GeneratedProtocol.UsageQuotasResponse
-public typealias UsageQuotasResult = UsageQuotasResponse
 public typealias UsageRefreshResult = GeneratedProtocol.UsageRefreshResult
 public typealias UsageRemoteHostMeta = GeneratedProtocol.UsageRemoteHostMeta
 public typealias UsageRemoteSyncStatus = GeneratedProtocol.UsageRemoteSyncStatus
 public typealias UsageRpcMethod = GeneratedProtocol.UsageRpcMethod
 public typealias UsageStatsResponse = GeneratedProtocol.UsageStatsResponse
-public typealias UsageStats = UsageStatsResponse
 public typealias UsageSummary = GeneratedProtocol.UsageSummary
 public typealias UsageSyncMeta = GeneratedProtocol.UsageSyncMeta
 

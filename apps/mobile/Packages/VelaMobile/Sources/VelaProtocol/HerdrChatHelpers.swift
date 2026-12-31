@@ -437,16 +437,6 @@ public enum HerdrChatHelpers {
         return fraction >= 0.8
     }
 
-    public static func formatTokenCount(_ count: Int) -> String {
-        if count >= 1_000_000 {
-            return String(format: "%.1fM", Double(count) / 1_000_000.0)
-        }
-        if count >= 1_000 {
-            return String(format: "%.0fk", Double(count) / 1_000.0)
-        }
-        return "\(count)"
-    }
-
     public static func sanitizePutFilename(_ name: String) -> String {
         let normalized = name.replacingOccurrences(of: "\\", with: "/")
         let lastComponent = normalized.split(separator: "/", omittingEmptySubsequences: true).last.map(String.init) ?? ""

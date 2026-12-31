@@ -21,8 +21,6 @@ public enum SafeMarkdownGuard {
     /// Maximum estimated inline `AttributedString` formatting runs per `StructuredText` chunk.
     /// Guarantees `TextBuilder`'s `reduce(+)` chain stays far below iOS's 1 MB stack limit.
     public static let maxEstimatedInlineRuns = 120
-    /// Maximum UTF-16/characters per fallback plain `Text` chunk.
-    public static let maxPlainTextChunkChars = 2_000
     /// Maximum characters rendered inline as plain `Text` fallback inside chat before
     /// offloading the oversized dense/unformatted payload into a compact native Artifact Card.
     /// Prevents multi-thousand-point eager `VStack` cells from overflowing `LazyVStack` scroll geometry.
