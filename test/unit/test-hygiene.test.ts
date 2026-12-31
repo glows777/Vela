@@ -347,6 +347,145 @@ expect(src.split('\\n').length).toBeLessThanOrEqual(800)
     ).rejects.toThrow()
   })
 
+  test('fails closed on stale allowlist entries, shrunk oversized ceilings, and legacy/inFlight overlaps', async () => {
+    const cleanSpec =
+      "import { expect, test } from 'bun:test'\ntest('clean', () => expect(1).toBe(1))\n"
+    const oversized1250 = 'export const x = 1\n'.repeat(1250)
+    const repo = createFixtureRepo({
+      'apps/desktop/test/domain-clean.test.ts': cleanSpec,
+      'apps/desktop/test/shrunk-below-limit.test.ts': cleanSpec,
+      'apps/desktop/test/shrunk-still-over.test.ts': oversized1250,
+      'apps/desktop/test/herdr-s1-dup.test.ts': cleanSpec,
+      'apps/desktop/test/contract-overlap.test.ts': `
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+const src = readFileSync(resolve(import.meta.dir, '../src/main/index.ts'), 'utf8')
+expect(src.split('\\n').length).toBeLessThanOrEqual(800)
+`,
+    })
+
+    const failures = await checkTestHygiene(
+      repo,
+      emptyRatchet({
+        dedicatedContractTests: [
+          'apps/desktop/test/missing-contract.test.ts',
+          'apps/desktop/test/contract-overlap.test.ts',
+        ],
+        legacySliceNamedTests: [
+          'apps/desktop/test/missing-slice.test.ts',
+          'apps/desktop/test/domain-clean.test.ts',
+          'apps/desktop/test/herdr-s1-dup.test.ts',
+        ],
+        inFlightSliceNamedTests: ['apps/desktop/test/herdr-s1-dup.test.ts'],
+        oversizedTestCeilings: {
+          'apps/desktop/test/missing-big.test.ts': 1400,
+          'apps/desktop/test/shrunk-below-limit.test.ts': 1300,
+          'apps/desktop/test/shrunk-still-over.test.ts': 1300,
+        },
+        inFlightOversizedTestCeilings: {
+          'apps/desktop/test/shrunk-still-over.test.ts': 1300,
+        },
+        legacyInlineStaticGuardTests: [
+          'apps/desktop/test/missing-static.test.ts',
+          'apps/desktop/test/domain-clean.test.ts',
+          'apps/desktop/test/contract-overlap.test.ts',
+        ],
+        legacySourceReadTests: [
+          'apps/desktop/test/missing-src-read.test.ts',
+          'apps/desktop/test/domain-clean.test.ts',
+          'apps/desktop/test/contract-overlap.test.ts',
+        ],
+      }),
+    )
+
+    expect(
+      failures.some((f) =>
+        f.includes('missing-contract.test.ts: stale dedicatedContractTests'),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes('missing-slice.test.ts: stale legacySliceNamedTests'),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes('domain-clean.test.ts: stale legacySliceNamedTests'),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'herdr-s1-dup.test.ts: listed in both legacySliceNamedTests and inFlightSliceNamedTests',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes('missing-big.test.ts: stale oversizedTestCeilings'),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes('shrunk-below-limit.test.ts: 2 lines is now within'),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'shrunk-still-over.test.ts: 1250 lines, 50 under its ceiling of 1300; lower oversizedTestCeilings',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'shrunk-still-over.test.ts: listed in both oversizedTestCeilings and inFlightOversizedTestCeilings',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'missing-static.test.ts: stale legacyInlineStaticGuardTests',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'domain-clean.test.ts: no longer duplicates inline static guardrails',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'contract-overlap.test.ts: listed in both dedicatedContractTests and legacyInlineStaticGuardTests',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes('missing-src-read.test.ts: stale legacySourceReadTests'),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'domain-clean.test.ts: no longer reads production src/ text',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      failures.some((f) =>
+        f.includes(
+          'contract-overlap.test.ts: listed in both dedicatedContractTests and legacySourceReadTests',
+        ),
+      ),
+    ).toBe(true)
+  })
+
   test('live repository passes checkTestHygiene cleanly', async () => {
     const failures = await checkTestHygiene(REPO_ROOT)
     expect(failures).toEqual([])

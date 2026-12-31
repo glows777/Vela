@@ -32,6 +32,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -52,37 +53,19 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
-    engine: 'claude',
-    name: null,
     title: 'Test terminal',
-    labels: {},
     argv: ['claude'],
     cwd: '/repo/app',
-    state: 'live',
     created_ms: Date.now() - 10_000,
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: Date.now(),
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeExecResult(

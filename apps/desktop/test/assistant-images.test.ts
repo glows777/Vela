@@ -47,6 +47,7 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 const nonTempBaseDir = (() => {
@@ -119,37 +120,19 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
     engine: 'agy',
-    name: null,
     title: 'Antigravity',
-    labels: {},
     argv: ['agy'],
     cwd: '/repo',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'agy' },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function execPosixScript(

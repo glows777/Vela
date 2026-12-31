@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
@@ -16,9 +16,8 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrCheckpointStore } from '../src/main/herdr/checkpoints.ts'
-import type { RemoteCheckpointExecFn } from '../src/main/herdr/checkpoints-remote.ts'
 import { WorkspaceContainmentError } from '../src/main/herdr/workspace-path-guard.ts'
-import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
+import { createRealPythonMachineExec } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -51,73 +50,6 @@ function createGitRepo(prefix = 'vela-remote-cp-repo-'): string {
   git(repo, ['add', '.'])
   git(repo, ['commit', '-q', '-m', 'init'])
   return repo
-}
-
-function createRealPythonMachineExec(remoteHome: string): {
-  machineExec: RemoteCheckpointExecFn
-  calls: HerdrExecOptions[]
-} {
-  const calls: HerdrExecOptions[] = []
-  const machineExec: RemoteCheckpointExecFn = (opts) => {
-    calls.push(opts)
-    return new Promise<HerdrExecResult>((resolvePromise, reject) => {
-      const argv = opts.argv ?? []
-      if (argv.length === 0) {
-        reject(new Error('machineExec requires argv (no shell interpolation)'))
-        return
-      }
-      const started = Date.now()
-      const child = spawn(argv[0]!, argv.slice(1), {
-        cwd: opts.cwd,
-        env: {
-          ...process.env,
-          ...(opts.env ?? {}),
-          HOME: remoteHome,
-        },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
-      const stdoutChunks: Buffer[] = []
-      const stderrChunks: Buffer[] = []
-      let timedOut = false
-      const timer =
-        opts.timeout && opts.timeout > 0
-          ? setTimeout(() => {
-              timedOut = true
-              child.kill('SIGKILL')
-            }, opts.timeout * 1000)
-          : null
-
-      child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
-      child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
-      child.on('error', (err) => {
-        if (timer) clearTimeout(timer)
-        reject(err)
-      })
-      child.on('close', (code, signal) => {
-        if (timer) clearTimeout(timer)
-        const stdoutBytes = Buffer.concat(stdoutChunks)
-        const stderrBytes = Buffer.concat(stderrChunks)
-        resolvePromise({
-          stdout: stdoutBytes.toString('utf8'),
-          stderr: stderrBytes.toString('utf8'),
-          stdoutBytes,
-          stderrBytes,
-          stdoutBase64: stdoutBytes.toString('base64'),
-          stderrBase64: stderrBytes.toString('base64'),
-          code,
-          signal: signal ? 9 : null,
-          truncated: false,
-          timed_out: timedOut,
-          ms: Date.now() - started,
-        })
-      })
-      if (opts.input !== undefined) {
-        child.stdin.write(opts.input)
-      }
-      child.stdin.end()
-    })
-  }
-  return { machineExec, calls }
 }
 
 afterEach(() => {

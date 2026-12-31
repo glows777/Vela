@@ -3,17 +3,12 @@ import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import ts from 'typescript'
 import { INITIAL_SCHEMA_SQL } from '../../../../packages/vela/src/db/schema.ts'
 import { createImageThumbnailCache } from '../../src/main/herdr/image-cache.ts'
 import { isMissingTranscriptError } from '../../src/main/herdr/parsers/normalize.ts'
@@ -27,58 +22,13 @@ import {
 import { readLocalVelaOutputImage } from '../../src/main/herdr/vela-output-images.ts'
 import { applyVelaRpcEarlierPage } from '../../src/main/herdr/vela-rpc-merge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
+import { createTempDirTracker } from '../support/fixtures.ts'
 
-const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
-const tempDirs: string[] = []
+const tempDirs = createTempDirTracker()
 const activeServices: HerdrTranscriptService[] = []
 
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
-
-function collectTransitiveImports(entryPaths: string[]): {
-  electron: string[]
-  legacyRuntime: string[]
-} {
-  const visited = new Set<string>()
-  const electron: string[] = []
-  const legacyRuntime: string[] = []
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const { importedFiles } = ts.preProcessFile(
-      readFileSync(abs, 'utf8'),
-      true,
-      true,
-    )
-    for (const imported of importedFiles) {
-      const spec = imported.fileName
-      if (spec === 'electron' || spec.startsWith('electron/')) {
-        electron.push(`${abs} -> ${spec}`)
-        continue
-      }
-      if (!spec.startsWith('.')) continue
-      const base = resolve(dirname(abs), spec)
-      const target = [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        join(base, 'index.ts'),
-      ].find((candidate) => existsSync(candidate))
-      if (target) {
-        if (/[\\/]src[\\/]main[\\/]runtime-[^\\/]+\.ts$/.test(target)) {
-          legacyRuntime.push(`${abs} -> ${target}`)
-        }
-        visit(target)
-      }
-    }
-  }
-  for (const entry of entryPaths) visit(entry)
-  return { electron, legacyRuntime }
-}
+const makeTempDir = (prefix: string) =>
+  tempDirs.makeTempDir(prefix, { realpath: true })
 
 function createRealVelaDb(agentDir: string): {
   dbPath: string
@@ -93,25 +43,10 @@ function createRealVelaDb(agentDir: string): {
 
 afterEach(() => {
   for (const svc of activeServices.splice(0)) svc.dispose()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
 
-describe('Slice E1: vela-remote decoupling & direct read-only vela.db query (0 vela daemon)', () => {
-  test('herdr vela modules have zero imports from legacy main/runtime-*.ts and zero Electron imports', () => {
-    const entries = [
-      'src/main/herdr/vela-remote.ts',
-      'src/main/herdr/vela-rpc-merge.ts',
-      'src/main/herdr/vela-message-helpers.ts',
-      'src/main/herdr/vela-tool-input-clip.ts',
-      'src/main/herdr/vela-direct-read.ts',
-    ].map((rel) => resolve(DESKTOP_ROOT, rel))
-    const found = collectTransitiveImports(entries)
-    expect(found.legacyRuntime).toEqual([])
-    expect(found.electron).toEqual([])
-  })
-
+describe('vela-remote decoupling & direct read-only vela.db query (0 vela daemon)', () => {
   test('reads active-branch messages, folds tool results, handles cross-page pagination, merges post-reset notices, and works on checkpointed WAL', async () => {
     const agentDir = makeTempDir('vela-db-direct-')
     const cwdA = makeTempDir('vela-cwd-a-')
@@ -516,12 +451,6 @@ describe('Slice E1: vela-remote decoupling & direct read-only vela.db query (0 v
   })
 
   test('reads local vela transcript output images (inline & outbound blobs) with strict containment and zero daemon', async () => {
-    const imports = collectTransitiveImports([
-      join(DESKTOP_ROOT, 'src/main/herdr/vela-output-images.ts'),
-    ])
-    expect(imports.electron).toEqual([])
-    expect(imports.legacyRuntime).toEqual([])
-
     const agentDir = makeTempDir('vela-out-img-')
     const outsideDir = makeTempDir('vela-out-outside-')
     const dbPath = join(agentDir, 'vela.db')

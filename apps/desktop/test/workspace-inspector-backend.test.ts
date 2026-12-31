@@ -44,6 +44,10 @@ import type {
   WorkspaceFileSearchResult,
   WorkspaceGitStatus,
 } from '../src/shared/workspace-inspector.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -62,53 +66,33 @@ function initGitRepo(dir: string): void {
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Claude',
-    labels: {},
     argv: ['claude'],
     cwd: '/tmp',
-    state: 'live',
     created_ms: 1000,
-    finished_ms: null,
     pid: 123,
-    parent: null,
     cols: 80,
     rows: 24,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
     reported: false,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'id-1',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/herdr.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 }
 
 function makeExecResult(

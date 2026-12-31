@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -564,16 +562,6 @@ describe('Choice & Tabs string-array shorthand, MDX Markdown code/Mermaid, and n
     expect(pendingProseHtml).toContain('data-vela-ui-preparing="true"')
     expect(pendingProseHtml).not.toContain('useState(1000)')
     expect(pendingProseHtml).not.toContain('vela-js')
-
-    // Verify motion.css guards nested streaming reveal under prefers-reduced-motion: no-preference.
-    const motionCss = readFileSync(
-      resolve(import.meta.dir, '../src/styles/motion.css'),
-      'utf8',
-    )
-    expect(motionCss).toContain('[data-vela-ui-streaming="true"]')
-    expect(motionCss).toContain('200ms var(--vela-ease-out)')
-    expect(motionCss).toContain('translateY(4px)')
-    expect(motionCss).toContain('@starting-style')
   })
 
   test('ReplyText keeps plain Markdown and legacy fenced vela-ui on 0ms path and falls back cleanly for MDX without bridge', () => {

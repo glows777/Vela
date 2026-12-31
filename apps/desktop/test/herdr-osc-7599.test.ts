@@ -29,46 +29,34 @@ import {
 } from '../src/main/herdr/osc-7599.ts'
 import { HerdrStreamingRevealState } from '../src/renderer/herdr/streaming-reveal-pacer.ts'
 import type { HerdrAttachHandle, HerdrTerminal } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
     engine: 'pi',
-    name: null,
     title: 'pi',
-    labels: {},
     argv: ['pi'],
     cwd: '/workspace/demo',
-    state: 'live',
     created_ms: 1,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 100,
     rows: 30,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'working', app: 'pi' },
     status_ms: 1,
-    records: {},
     foreground: {
       pid: 101,
       name: 'pi',
       argv: ['pi'],
       cwd: '/workspace/demo',
     },
-    first_message: null,
-    template: null,
     identity: 'id-t1',
     ...overrides,
-  }
+  })
 }
 
 function makeContext(

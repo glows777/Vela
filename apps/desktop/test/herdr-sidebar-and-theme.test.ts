@@ -69,6 +69,10 @@ import {
   GA1_FOLLOW_INPUT_MS,
 } from '../src/renderer/herdr/terminal-viewport-helpers.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -89,53 +93,29 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: address,
-    labels: {},
     argv: ['claude'],
     cwd: '/repo/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1000,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
     reported: false,
     status: { state: 'idle' },
     status_ms: 1_700_000_000_100,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/herdr.sock',
     version: '0.1.23',
     coreName: 'default',
     features: ['automatic_input'],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 }
 
 describe('B4 sidebar anti-jump Working pinning, unread filter, drafts & settled actions', () => {

@@ -52,6 +52,10 @@ import {
   diffHerdrSnapshot,
 } from '../src/shared/herdr-snapshot-delta.ts'
 import { archiveIdSchema } from '../src/shared/protocol/herdr-extras-schemas.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 const activeServices: HerdrArchiveService[] = []
@@ -79,59 +83,34 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Agent',
-    labels: {},
     argv: ['claude'],
     cwd: '/workspaces/alpha',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 1_000,
-    records: {},
     foreground: {
       pid: 101,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspaces/alpha',
     },
-    first_message: null,
-    template: null,
     identity: address,
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(overrides: Partial<HerdrSnapshot> = {}): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/hc.sock',
-    version: '0.1.24',
     coreName: 'herdr-core',
     features: [],
-    terminals: [],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
     ...overrides,
-  }
+  })
 }
 
 function seedFiveEngineHome(homeDir: string, wsAlpha: string, nowMs: number) {

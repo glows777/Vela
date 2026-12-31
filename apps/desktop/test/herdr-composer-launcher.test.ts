@@ -36,6 +36,10 @@ import type {
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import { createTranslator } from '../src/shared/i18n/index.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const DRAFT_KEY = 'herdr:b5-unit-draft'
 const origLocalStorage = globalThis.localStorage
@@ -93,53 +97,29 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: address,
-    labels: {},
     argv: ['claude'],
     cwd: '/repo/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1000,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
     reported: false,
     status: { state: 'idle' },
     status_ms: 1_700_000_000_100,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/herdr.sock',
-    version: '0.1.24',
-    coreName: 'local',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
     templates: [{ name: 'reviewer', description: 'Code reviewer template' }],
     herdrAppAvailable: true,
-    sessionTitles: {},
-  }
+  })
 }
 
 describe('Composer B5: in-place image replace, Cmd+Z attachment undo, multi-quote stacking', () => {

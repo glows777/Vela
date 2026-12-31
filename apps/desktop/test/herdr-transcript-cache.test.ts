@@ -18,43 +18,32 @@ import {
   messagesStructurallyEqual,
   reconcileMessagesById,
 } from '../src/shared/message-equal.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 afterEach(() => {
   clearHerdrRendererCaches()
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
     engine: 'claude-code',
-    name: null,
     title: 'Test',
-    labels: {},
     argv: ['claude'],
     cwd: '/tmp/repo',
-    state: 'live',
     created_ms: 1000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 100,
     rows: 30,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
     reported: false,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 2000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'ident-a',
     ...overrides,
-  }
+  })
 }
 
 function makeMessage(

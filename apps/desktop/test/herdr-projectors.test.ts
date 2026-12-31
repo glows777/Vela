@@ -15,42 +15,24 @@ import {
   mergeCanonicalDisplayMessages,
   projectCanonicalTurns,
 } from '../src/shared/herdr-projectors/turn-merge.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: `Title ${address}`,
-    labels: {},
     argv: ['claude'],
     cwd: '/repo/app',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'done', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 describe('host canonical turn-merge projector', () => {

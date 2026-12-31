@@ -48,6 +48,10 @@ import {
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import { hasResumableHerdrSession } from '../src/shared/herdr-resume.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const UUID_CODEX = '11111111-2222-4333-8444-555555555551'
 const UUID_CLAUDE = '22222222-3333-4444-8555-666666666662'
@@ -84,56 +88,39 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
     engine: 'codex',
-    name: null,
     title: '',
-    labels: {},
     argv: ['codex'],
     cwd: '/work/vela',
     state: 'finished',
-    created_ms: 1_700_000_000_000,
     finished_ms: 1_700_000_010_000,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
     reason: 'exited',
     exit_code: 0,
-    signal: null,
     turn: 2,
     reported: false,
     status: null,
     status_ms: 1_700_000_009_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(
   terminals: HerdrTerminal[],
   docs: Record<string, HerdrAppDoc> = {},
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/isolated-resume-test.sock',
     version: '0.1',
     coreName: 'test',
     features: [],
     terminals,
-    machines: [],
     docs,
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 }
 
 function makeFakeClient(snapshot: HerdrSnapshot) {

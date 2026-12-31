@@ -62,6 +62,7 @@ import {
   HERDR_TITLE_LABEL,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -78,37 +79,25 @@ function writeExecutable(filePath: string): void {
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
     engine: 'claude-code',
-    name: null,
     title: '',
-    labels: {},
     argv: ['/bin/zsh', '-l'],
     cwd: '/Users/dev/project/vela',
-    state: 'live',
     created_ms: 1000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 100,
     rows: 30,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
     reported: false,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 2000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'id-1',
     ...overrides,
-  }
+  })
 }
 
 afterEach(() => {

@@ -18,6 +18,10 @@ import {
   PROJECT_THREAD_LABEL_KEY,
   type ProjectThreadRef,
 } from '../../src/shared/projects.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 
@@ -30,54 +34,30 @@ function makeStore(): ProjectStore {
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   const address = overrides.address ?? 't1'
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
-    engine: 'claude',
-    name: null,
     title: 'Worker',
-    labels: {},
     argv: ['claude'],
     cwd: '/tmp/wt',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 0,
     reported: false,
     status: null,
     status_ms: null,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: '',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(overrides: Partial<HerdrSnapshot> = {}): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/hc.sock',
     version: '0.1.23',
-    coreName: 'local',
     features: [],
-    terminals: [],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
     ...overrides,
-  }
+  })
 }
 
 afterEach(() => {

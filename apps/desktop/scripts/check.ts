@@ -1,10 +1,151 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { builtinModules } from 'node:module'
-import { relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { Glob } from 'bun'
 import ts from 'typescript'
 import tokens from '../design/tokens.json'
 
 const root = resolve(import.meta.dir, '..')
+
+function resolveLocalModuleTarget(
+  fromAbs: string,
+  spec: string,
+): string | null {
+  const base = resolve(dirname(fromAbs), spec)
+  return (
+    [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts')].find(
+      (candidate) => existsSync(candidate),
+    ) ?? null
+  )
+}
+
+function isTypeOnlyImportOrExport(
+  node: ts.ImportDeclaration | ts.ExportDeclaration,
+): boolean {
+  if (ts.isExportDeclaration(node)) return node.isTypeOnly
+  const clause = node.importClause
+  if (!clause) return false
+  if (clause.isTypeOnly) return true
+  return Boolean(
+    !clause.name &&
+      clause.namedBindings &&
+      ts.isNamedImports(clause.namedBindings) &&
+      clause.namedBindings.elements.length > 0 &&
+      clause.namedBindings.elements.every((el) => el.isTypeOnly),
+  )
+}
+
+function collectTransitiveElectronAndLegacyRuntimeImports(
+  desktopRoot: string,
+  entryRelPaths: readonly string[],
+  checkLegacyRuntime = false,
+): { electron: string[]; legacyRuntime: string[] } {
+  const visited = new Set<string>()
+  const electron: string[] = []
+  const legacyRuntime: string[] = []
+  const visit = (filePath: string) => {
+    const abs = resolve(filePath)
+    if (visited.has(abs)) return
+    visited.add(abs)
+    const { importedFiles } = ts.preProcessFile(
+      readFileSync(abs, 'utf8'),
+      true,
+      true,
+    )
+    for (const imported of importedFiles) {
+      const spec = imported.fileName
+      if (spec === 'electron' || spec.startsWith('electron/')) {
+        electron.push(`${relative(desktopRoot, abs)} -> ${spec}`)
+        continue
+      }
+      if (!spec.startsWith('.')) continue
+      const target = resolveLocalModuleTarget(abs, spec)
+      if (!target) continue
+      if (
+        checkLegacyRuntime &&
+        /[\\/]src[\\/]main[\\/]runtime-[^\\/]+\.ts$/.test(target)
+      ) {
+        legacyRuntime.push(
+          `${relative(desktopRoot, abs)} -> ${relative(desktopRoot, target)}`,
+        )
+      }
+      visit(target)
+    }
+  }
+  for (const rel of entryRelPaths) {
+    const abs = resolve(desktopRoot, rel)
+    if (existsSync(abs)) visit(abs)
+  }
+  return { electron, legacyRuntime }
+}
+
+function collectTransitiveRuntimeForbiddenImports(
+  desktopRoot: string,
+  entryRelPaths: readonly string[],
+  opts: {
+    forbiddenAlways?: ReadonlySet<string>
+    forbidRuntimeZod?: boolean
+    forbidProcessDirs?: boolean
+  },
+): string[] {
+  const visited = new Set<string>()
+  const violations: string[] = []
+  const visit = (filePath: string) => {
+    const abs = resolve(filePath)
+    if (visited.has(abs)) return
+    visited.add(abs)
+    const sf = ts.createSourceFile(
+      abs,
+      readFileSync(abs, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    )
+    const inspect = (node: ts.Node) => {
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteralLike(node.moduleSpecifier)
+      ) {
+        const spec = node.moduleSpecifier.text
+        const typeOnly = isTypeOnlyImportOrExport(node)
+        const alwaysHit =
+          opts.forbiddenAlways?.has(spec) ||
+          (opts.forbidProcessDirs &&
+            (spec.startsWith('electron/') ||
+              spec.startsWith('node:') ||
+              spec.startsWith('bun:')))
+        const zodHit =
+          opts.forbidRuntimeZod &&
+          !typeOnly &&
+          (spec === 'zod' || spec.startsWith('zod/'))
+        if (alwaysHit || zodHit) {
+          violations.push(`${relative(desktopRoot, abs)} -> ${spec}`)
+        } else if (spec.startsWith('.')) {
+          const base = resolve(dirname(abs), spec)
+          if (
+            opts.forbidProcessDirs &&
+            (base.includes('/src/renderer/') ||
+              base.includes('/src/main/') ||
+              base.includes('/src/bridge/') ||
+              base.includes('/src/preload/'))
+          ) {
+            violations.push(`${relative(desktopRoot, abs)} -> ${spec}`)
+          } else if (!typeOnly) {
+            const target = resolveLocalModuleTarget(abs, spec)
+            if (target) visit(target)
+          }
+        }
+      }
+      ts.forEachChild(node, inspect)
+    }
+    inspect(sf)
+  }
+  for (const rel of entryRelPaths) {
+    const abs = resolve(desktopRoot, rel)
+    if (existsSync(abs)) visit(abs)
+  }
+  return violations
+}
 
 async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
   const definedTokens = new Set(Object.keys(tokens.tokens))
@@ -132,6 +273,80 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
           )
       }
     }
+  }
+
+  // Transitive boundary contracts for Electron-free / runtime-Zod-free modules.
+  const displayProjectionEntries: string[] = []
+  for await (const path of new Glob('src/shared/display-projection/*.ts').scan(
+    desktopRoot,
+  )) {
+    displayProjectionEntries.push(path)
+  }
+  const displayProjectionViolations = collectTransitiveRuntimeForbiddenImports(
+    desktopRoot,
+    displayProjectionEntries,
+    {
+      forbiddenAlways: new Set(['electron', 'react', 'react-dom', 'bun']),
+      forbidRuntimeZod: true,
+      forbidProcessDirs: true,
+    },
+  )
+  if (displayProjectionViolations.length > 0) {
+    throw new Error(
+      `shared/display-projection boundary violations:\n${displayProjectionViolations.join('\n')}`,
+    )
+  }
+
+  const preloadZodViolations = collectTransitiveRuntimeForbiddenImports(
+    desktopRoot,
+    ['src/preload/projects.ts', 'src/preload/models-config.ts'],
+    { forbidRuntimeZod: true },
+  )
+  if (preloadZodViolations.length > 0) {
+    throw new Error(
+      `Preload runtime zod imports are forbidden:\n${preloadZodViolations.join('\n')}`,
+    )
+  }
+
+  const electronFreeEntries = [
+    'src/main/herdr/runtime.ts',
+    'src/main/workspace-inspector/dispatch.ts',
+    'src/main/projects/desktop-wiring.ts',
+    'src/main/projects/runtime.ts',
+    'src/main/projects/router-domain.ts',
+    'src/main/projects/p2p-gateway.ts',
+    'src/main/usage/service.ts',
+    'src/main/usage/router-domain.ts',
+  ]
+  const electronFreeCheck = collectTransitiveElectronAndLegacyRuntimeImports(
+    desktopRoot,
+    electronFreeEntries,
+  )
+  if (electronFreeCheck.electron.length > 0) {
+    throw new Error(
+      `Electron-free headless modules import Electron:\n${electronFreeCheck.electron.join('\n')}`,
+    )
+  }
+
+  const velaDirectCheck = collectTransitiveElectronAndLegacyRuntimeImports(
+    desktopRoot,
+    [
+      'src/main/herdr/vela-remote.ts',
+      'src/main/herdr/vela-rpc-merge.ts',
+      'src/main/herdr/vela-message-helpers.ts',
+      'src/main/herdr/vela-tool-input-clip.ts',
+      'src/main/herdr/vela-direct-read.ts',
+      'src/main/herdr/vela-output-images.ts',
+    ],
+    true,
+  )
+  if (
+    velaDirectCheck.electron.length > 0 ||
+    velaDirectCheck.legacyRuntime.length > 0
+  ) {
+    throw new Error(
+      `Herdr Vela direct-read modules violate decoupling:\n${[...velaDirectCheck.electron, ...velaDirectCheck.legacyRuntime].join('\n')}`,
+    )
   }
 }
 
@@ -578,6 +793,39 @@ export async function checkDesktopSecurity(
       errors.push(
         'src/main/preferences.ts: use strict typeof boolean checks instead of !== false / !== true coercion when loading preferences',
       )
+    }
+  }
+
+  for (const rel of [
+    'src/main/artifacts/ipc.ts',
+    'src/main/artifacts/open-artifacts-ipc.ts',
+    'src/main/artifacts/mcp-apps-ipc.ts',
+  ]) {
+    const file = Bun.file(resolve(desktopRoot, rel))
+    if (await file.exists()) {
+      const src = await file.text()
+      if (!src.includes('!isArtifactPopoutWindow(win)')) {
+        errors.push(
+          `${rel}: missing !isArtifactPopoutWindow(win) guard on artifact IPC handlers`,
+        )
+      }
+    }
+  }
+
+  for (const pattern of [
+    'src/main/mobile-bridge/**/*.ts',
+    'src/bridge/**/*.ts',
+  ]) {
+    for await (const path of new Glob(pattern).scan(desktopRoot)) {
+      const src = await Bun.file(resolve(desktopRoot, path)).text()
+      if (
+        src.includes('vela:integrations') ||
+        src.includes('IntegrationsService')
+      ) {
+        errors.push(
+          `${path}: must never expose vela:integrations or IntegrationsService over Mobile Bridge`,
+        )
+      }
     }
   }
 

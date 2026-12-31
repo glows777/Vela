@@ -21,6 +21,7 @@ import type {
   HerdrTerminal,
   HerdrTerminalQueueState,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const AGY_RULE = '────────────────────────────────────────────────────────────'
 
@@ -53,34 +54,20 @@ function makeTerminal(
   engine: 'agy' | 'claude',
   state: 'working' | 'idle' | 'blocked' = 'working',
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
     engine,
-    name: null,
     title: `${engine} session`,
-    labels: {},
     argv: [engine],
     cwd: '/repo',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 5100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: {
       state,
       app: engine === 'claude' ? 'claude-code' : 'agy',
     },
     status_ms: 1_700_000_005_000,
-    records: {},
     foreground: {
       pid: 5100,
       name: engine,
@@ -88,9 +75,8 @@ function makeTerminal(
       cwd: '/repo',
     },
     first_message: { sent: true, started: true, turn: 1 },
-    template: null,
     identity: `id-${address}`,
-  }
+  })
 }
 
 describe('Round 1 review regressions: truncation ambiguity, partial popAll, note retry, and wire-text/target alignment', () => {

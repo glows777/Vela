@@ -19,6 +19,7 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 const UUID_1 = '11111111-2222-4333-8444-555555555555'
@@ -41,37 +42,18 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
-    engine: 'claude',
-    name: null,
     title: '',
-    labels: {},
     argv: ['claude'],
     cwd: '/work/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 2000,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_001_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeLocalIO(homeDir: string, agyDataDir?: string): TranscriptIO {

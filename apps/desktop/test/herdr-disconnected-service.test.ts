@@ -14,6 +14,10 @@ import type {
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import { waitFor } from './herdr-fake-core.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const CODEX_UUID = '019d9444-1111-7222-8333-444455556666'
 const CLAUDE_UUID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -22,62 +26,41 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
     engine: 'shell',
-    name: null,
     title: address,
     labels: { 'herdr.space': 'sp-main', 'vela.gui': '1' },
     argv: ['/bin/zsh', '-l'],
     cwd: '/repo/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 500,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 3,
-    reported: true,
     status: { state: 'done', app: 'codex' },
     status_ms: 1_700_000_020_000,
-    records: {},
     foreground: {
       pid: 500,
       name: 'zsh',
       argv: ['-zsh'],
       cwd: '/repo/vela',
     },
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(
   terminals: HerdrTerminal[],
   extra: Partial<HerdrSnapshot> = {},
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/herdr-a4.sock',
-    version: '0.1.24',
     coreName: 'test',
     features: ['automatic_input'],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
     ...extra,
-  }
+  })
 }
 
 describe('HerdrDisconnectedService lifecycle, retries, relaunch suppression & integration', () => {

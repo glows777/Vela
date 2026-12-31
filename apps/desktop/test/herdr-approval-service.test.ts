@@ -57,6 +57,7 @@ import {
   encodeApprovalPromptKey,
   mergeScrolledApproval,
 } from '../src/shared/herdr-approval-scroll.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
@@ -70,28 +71,17 @@ afterAll(() => {
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Claude',
-    labels: {},
     argv: ['claude'],
     cwd: '/workspace/app',
-    state: 'live',
     created_ms: 1,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
     rows: 36,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 4,
-    reported: true,
     status: {
       state: 'blocked',
       app: 'claude-code',
@@ -99,18 +89,15 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
       msg: 'Allow Bash?',
     },
     status_ms: 1000,
-    records: {},
     foreground: {
       pid: 500,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: '',
     ...overrides,
-  }
+  })
 }
 
 function makeFakeClient(options: {

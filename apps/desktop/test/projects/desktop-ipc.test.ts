@@ -2,16 +2,11 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import ts from 'typescript'
+import { join, resolve } from 'node:path'
 import { createHerdrRuntime } from '../../src/main/herdr/runtime.ts'
 import {
   createDesktopProjectsWiring,
@@ -30,115 +25,16 @@ import {
   makeTerminalRecord,
   waitFor,
 } from '../herdr-fake-core.ts'
+import { createTempDirTracker } from '../support/fixtures.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 
 const activeWirings: DesktopProjectsWiring[] = []
 const activeRuntimes: Array<{ dispose(): void }> = []
 const activeCores: FakeHerdrCore[] = []
-const tempDirs: string[] = []
-
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
-
-function countFileLines(filePath: string): number {
-  const raw = readFileSync(filePath, 'utf8')
-  const newlines = raw.split('\n').length - 1
-  return raw.endsWith('\n') ? newlines : newlines + 1
-}
-
-function collectTransitiveElectronImports(entryPaths: string[]): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const { importedFiles } = ts.preProcessFile(
-      readFileSync(abs, 'utf8'),
-      true,
-      true,
-    )
-    for (const imported of importedFiles) {
-      const spec = imported.fileName
-      if (spec === 'electron' || spec.startsWith('electron/')) {
-        violations.push(`${abs} -> ${spec}`)
-        continue
-      }
-      if (!spec.startsWith('.')) continue
-      const base = resolve(dirname(abs), spec)
-      const target = [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        join(base, 'index.ts'),
-      ].find((candidate) => existsSync(candidate))
-      if (target) visit(target)
-    }
-  }
-  for (const entry of entryPaths) visit(entry)
-  return violations
-}
-
-function collectRuntimeZodImports(entryPaths: string[]): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const sf = ts.createSourceFile(
-      abs,
-      readFileSync(abs, 'utf8'),
-      ts.ScriptTarget.Latest,
-      true,
-    )
-    const inspect = (node: ts.Node) => {
-      if (
-        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-        node.moduleSpecifier &&
-        ts.isStringLiteralLike(node.moduleSpecifier)
-      ) {
-        const spec = node.moduleSpecifier.text
-        let typeOnly = ts.isExportDeclaration(node) && node.isTypeOnly
-        if (ts.isImportDeclaration(node)) {
-          const clause = node.importClause
-          typeOnly =
-            Boolean(clause?.isTypeOnly) ||
-            Boolean(
-              clause &&
-                !clause.name &&
-                clause.namedBindings &&
-                ts.isNamedImports(clause.namedBindings) &&
-                clause.namedBindings.elements.length > 0 &&
-                clause.namedBindings.elements.every((el) => el.isTypeOnly),
-            )
-        }
-        if (!typeOnly) {
-          if (spec === 'zod' || spec.startsWith('zod/')) {
-            violations.push(`${abs} -> ${spec}`)
-          } else if (spec.startsWith('.')) {
-            const base = resolve(dirname(abs), spec)
-            const target = [
-              base,
-              `${base}.ts`,
-              `${base}.tsx`,
-              join(base, 'index.ts'),
-            ].find((candidate) => existsSync(candidate))
-            if (target) visit(target)
-          }
-        }
-      }
-      ts.forEachChild(node, inspect)
-    }
-    inspect(sf)
-  }
-  for (const entry of entryPaths) visit(entry)
-  return violations
-}
+const tempDirs = createTempDirTracker()
+const makeTempDir = (prefix: string) =>
+  tempDirs.makeTempDir(prefix, { realpath: true })
 
 afterEach(async () => {
   for (const wiring of activeWirings.splice(0)) {
@@ -150,41 +46,10 @@ afterEach(async () => {
   for (const core of activeCores.splice(0)) {
     await core.close()
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
 
-describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and loopback MCP server', () => {
-  test('enforces <= 800L main/index.ts, < 550L H3 hubs, Electron-free desktop-wiring, and 0 runtime zod in preload', () => {
-    expect(
-      countFileLines(resolve(DESKTOP_ROOT, 'src/main/index.ts')),
-    ).toBeLessThanOrEqual(800)
-
-    for (const hub of [
-      'src/shared/protocol/herdr-contract.ts',
-      'src/shared/herdr.ts',
-      'src/main/herdr/ipc-dispatch.ts',
-      'src/main/herdr/runtime.ts',
-      'src/bridge/server.ts',
-    ]) {
-      expect(countFileLines(resolve(DESKTOP_ROOT, hub))).toBeLessThan(550)
-    }
-
-    expect(
-      collectTransitiveElectronImports([
-        resolve(DESKTOP_ROOT, 'src/main/projects/desktop-wiring.ts'),
-      ]),
-    ).toEqual([])
-
-    expect(
-      collectRuntimeZodImports([
-        resolve(DESKTOP_ROOT, 'src/preload/projects.ts'),
-        resolve(DESKTOP_ROOT, 'src/preload/models-config.ts'),
-      ]),
-    ).toEqual([])
-  })
-
+describe('Desktop ProjectRuntime wiring, generic preload proxy, and loopback MCP server', () => {
   test('generic preload window.vela.projects proxy forwards all 28 contract methods via createContractMethodProxy and subscribes to PROJECTS_EVENT', async () => {
     const preloadPath = resolve(DESKTOP_ROOT, 'src/preload/projects.ts')
     const script = `

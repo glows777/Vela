@@ -20,6 +20,7 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const activeCores: FakeHerdrCore[] = []
 const activeClients: HerdrClient[] = []
@@ -48,42 +49,27 @@ afterEach(async () => {
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Agent 1',
-    labels: {},
     argv: ['/bin/zsh', '-l'],
     cwd: '/workspace/alpha',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 80,
     rows: 24,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 1_000,
-    records: {},
     foreground: {
       pid: 200,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/alpha',
     },
-    first_message: null,
-    template: null,
     identity: '',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshotWithTree(

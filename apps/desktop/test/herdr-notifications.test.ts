@@ -12,6 +12,10 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 async function waitUntil(
   check: () => boolean,
@@ -28,61 +32,42 @@ async function waitUntil(
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Fix auth bug',
-    labels: {},
     argv: ['claude'],
     cwd: '/workspace/app',
-    state: 'live',
     created_ms: 1,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 80,
     rows: 24,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'working', app: 'claude-code' },
     status_ms: 100,
-    records: {},
     foreground: {
       pid: 200,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: '',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(
   terminals: HerdrTerminal[],
   connection: HerdrSnapshot['connection'] = 'connected',
 ): HerdrSnapshot {
-  return {
+  return makeBaseSnapshot({
     connection,
     socketPath: '/tmp/fake.sock',
     version: '0.1.23',
-    coreName: 'local',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
     herdrAppAvailable: true,
-    sessionTitles: {},
-  }
+  })
 }
 
 describe('Herdr lsappinfo frontmost detection', () => {

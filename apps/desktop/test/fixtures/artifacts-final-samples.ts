@@ -7,8 +7,9 @@
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { buildArtifactVendorBundles } from '../../scripts/artifact-vendor.mjs'
+import { bundleArtifactElectronHarness } from './artifacts-slice2-samples.ts'
 
 export const FINAL_PLUMBING_DENYLIST = [
   'vela-artifact://',
@@ -383,61 +384,10 @@ contextBridge.exposeInMainWorld('__finalPopoutProbe', {
 })
 `
   writeFileSync(preloadEntrySrc, preloadCode, 'utf8')
-
-  const velaInternalDist = resolve(desktop, '../../packages/vela/dist')
-  const mainBuild = await Bun.build({
-    entrypoints: [mainEntrySrc],
-    outdir: scratch,
-    naming: 'electron.cjs',
-    target: 'node',
-    format: 'cjs',
-    external: ['electron'],
-    plugins: [
-      {
-        name: 'vela-internal-alias',
-        setup(build) {
-          build.onResolve(
-            { filter: /^@glows777\/vela\/internal\// },
-            (args) => ({
-              path: join(
-                velaInternalDist,
-                `${args.path.slice('@glows777/vela/internal/'.length)}.js`,
-              ),
-            }),
-          )
-        },
-      },
-    ],
-  })
-  if (!mainBuild.success) {
-    throw new Error(mainBuild.logs.map((l) => l.message).join('\n'))
-  }
-
-  const preloadBuild = await Bun.build({
-    entrypoints: [preloadEntrySrc],
-    outdir: scratch,
-    naming: 'preload.cjs',
-    target: 'node',
-    format: 'cjs',
-    external: ['electron'],
-  })
-  if (!preloadBuild.success) {
-    throw new Error(preloadBuild.logs.map((l) => l.message).join('\n'))
-  }
-
-  await Bun.write(
-    join(scratch, 'index.html'),
-    `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: vela-artifact:; font-src 'self'; connect-src 'self' ws://127.0.0.1:*; frame-src vela-artifact: http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'" />
-    <link rel="stylesheet" href="main.css" />
-  </head>
-  <body>
-    <div id="root"></div>
-    <script defer src="main.js"></script>
-  </body>
-</html>`,
+  await bundleArtifactElectronHarness(
+    desktop,
+    scratch,
+    mainEntrySrc,
+    preloadEntrySrc,
   )
 }

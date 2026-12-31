@@ -34,6 +34,7 @@ import {
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
 } from '../../src/shared/projects.ts'
+import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
@@ -58,37 +59,21 @@ function initGitRepo(name = 'sleep-repo'): string {
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: overrides.address ?? 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Worker',
-    labels: {},
     argv: ['claude'],
     cwd: '/tmp/wt',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 9001,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
     reported: false,
     status: { state: 'done' },
     status_ms: 1_000,
-    records: {},
     foreground: { pid: 9001, name: 'claude', argv: ['claude'], cwd: '/tmp/wt' },
-    first_message: null,
-    template: null,
     identity: '',
     ...overrides,
-  }
+  })
 }
 
 afterEach(async () => {
