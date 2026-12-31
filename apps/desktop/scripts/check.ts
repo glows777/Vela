@@ -1,5 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { builtinModules } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { Glob } from 'bun'
 import ts from 'typescript'
@@ -846,11 +853,130 @@ export async function checkDesktopSecurity(
   return errors
 }
 
+export async function checkVelaInternalResolution(
+  desktopRoot: string,
+): Promise<string[]> {
+  const errors: string[] = []
+  const repoRoot = resolve(desktopRoot, '../..')
+
+  const tsconfigPath = resolve(desktopRoot, 'tsconfig.json')
+  const parsed = ts.readConfigFile(tsconfigPath, ts.sys.readFile)
+  if (parsed.error) {
+    errors.push('tsconfig.json: failed to parse compilerOptions.paths')
+  } else {
+    const paths = (parsed.config?.compilerOptions?.paths ?? {}) as Record<
+      string,
+      unknown
+    >
+    const wildcardTargets = paths['@glows777/vela/internal/*']
+    if (
+      !Array.isArray(wildcardTargets) ||
+      wildcardTargets.length === 0 ||
+      typeof wildcardTargets[0] !== 'string' ||
+      wildcardTargets[0].endsWith('.d.ts') ||
+      !existsSync(resolve(desktopRoot, wildcardTargets[0].replace(/\/\*$/, '')))
+    ) {
+      errors.push(
+        'tsconfig.json: compilerOptions.paths["@glows777/vela/internal/*"] must map to an existing runtime directory (required for Bun 1.4.x without Bun.plugin preload)',
+      )
+    }
+
+    const desktopInstallTargets =
+      paths['@glows777/vela/internal/desktop-installation']
+    if (
+      !Array.isArray(desktopInstallTargets) ||
+      desktopInstallTargets.length === 0 ||
+      typeof desktopInstallTargets[0] !== 'string' ||
+      desktopInstallTargets[0].endsWith('.d.ts') ||
+      !existsSync(resolve(desktopRoot, desktopInstallTargets[0]))
+    ) {
+      errors.push(
+        'tsconfig.json: compilerOptions.paths["@glows777/vela/internal/desktop-installation"] must map to an existing runtime .ts/.js file (not .d.ts)',
+      )
+    }
+  }
+
+  for (const [label, bunfigPath] of [
+    ['apps/desktop/bunfig.toml', resolve(desktopRoot, 'bunfig.toml')],
+    ['bunfig.toml', resolve(repoRoot, 'bunfig.toml')],
+  ] as const) {
+    if (!existsSync(bunfigPath)) continue
+    const text = readFileSync(bunfigPath, 'utf8')
+    if (text.includes('preload-vela-internal')) {
+      errors.push(
+        `${label}: must not register preload-vela-internal at runtime; Bun 1.4.x ignores runtime Bun.plugin onResolve for bare package specifiers`,
+      )
+    }
+  }
+
+  const cliEntry = resolve(desktopRoot, 'src/bridge/cli.ts')
+  if (!existsSync(cliEntry)) {
+    errors.push('src/bridge/cli.ts: missing Host Bridge CLI entrypoint')
+    return errors
+  }
+
+  const probeDir = mkdtempSync(join(tmpdir(), 'vela-bridge-check-'))
+  try {
+    const emptyBunfig = join(probeDir, 'bunfig.toml')
+    writeFileSync(emptyBunfig, '', 'utf8')
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        '--no-install',
+        '--no-env-file',
+        `--config=${emptyBunfig}`,
+        'src/bridge/cli.ts',
+        '--help',
+      ],
+      {
+        cwd: desktopRoot,
+        env: process.env,
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    const timeout = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL')
+      } catch {
+        // Process already exited.
+      }
+    }, 15_000)
+    timeout.unref?.()
+    try {
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ])
+      if (
+        exitCode !== 0 ||
+        !stdout.includes('Usage: bun run --cwd apps/desktop bridge [options]')
+      ) {
+        errors.push(
+          `src/bridge/cli.ts --help failed without bunfig preload (exit ${exitCode}): ${(stderr || stdout).trim()}`,
+        )
+      }
+    } finally {
+      clearTimeout(timeout)
+    }
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true })
+  }
+
+  return errors
+}
+
 if (import.meta.main) {
   await checkDesktopBoundaries(root)
-  const securityErrors = await checkDesktopSecurity(root)
-  if (securityErrors.length > 0) {
-    throw new Error(securityErrors.join('\n'))
+  const [securityErrors, internalResolutionErrors] = await Promise.all([
+    checkDesktopSecurity(root),
+    checkVelaInternalResolution(root),
+  ])
+  const allErrors = [...securityErrors, ...internalResolutionErrors]
+  if (allErrors.length > 0) {
+    throw new Error(allErrors.join('\n'))
   }
   console.log('Desktop token and process ownership boundaries pass.')
   console.log(

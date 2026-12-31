@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -13,6 +14,7 @@ import { dirname, join, resolve } from 'node:path'
 import ts from 'typescript'
 import { z } from 'zod'
 import { buildBridgeLaunchdPlist } from '../scripts/bridge-launchd.ts'
+import { checkVelaInternalResolution } from '../scripts/check.ts'
 import {
   isTailscaleIpv4,
   loadOrCreateBridgeConfig,
@@ -773,4 +775,115 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       }),
     ).toThrow('rows must be an integer')
   })
+
+  test('bridge CLI entrypoints load without bunfig preload plugins and checkVelaInternalResolution enforces standard tsconfig paths', async () => {
+    const desktopRoot = resolve(import.meta.dir, '..')
+    const repoRoot = resolve(desktopRoot, '../..')
+    const emptyBunfigDir = makeTempDir('vela-bridge-nobunfig-')
+    const emptyBunfig = join(emptyBunfigDir, 'bunfig.toml')
+    writeFileSync(emptyBunfig, '', 'utf8')
+
+    const runHelp = async (cwd: string, script: string) => {
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          '--no-install',
+          '--no-env-file',
+          `--config=${emptyBunfig}`,
+          script,
+          '--help',
+        ],
+        {
+          cwd,
+          env: process.env,
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      )
+      const timer = setTimeout(() => {
+        try {
+          proc.kill('SIGKILL')
+        } catch {
+          // Already exited.
+        }
+      }, 15_000)
+      timer.unref?.()
+      try {
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+        return { exitCode, stdout, stderr }
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const [cli, pair, launchd, fromRepoRoot] = await Promise.all([
+      runHelp(desktopRoot, 'src/bridge/cli.ts'),
+      runHelp(desktopRoot, 'src/bridge/pair.ts'),
+      runHelp(desktopRoot, 'scripts/bridge-launchd.ts'),
+      runHelp(repoRoot, 'apps/desktop/src/bridge/cli.ts'),
+    ])
+
+    expect(cli.exitCode, cli.stderr).toBe(0)
+    expect(cli.stdout).toContain(
+      'Usage: bun run --cwd apps/desktop bridge [options]',
+    )
+    expect(pair.exitCode, pair.stderr).toBe(0)
+    expect(pair.stdout).toContain(
+      'Usage: bun run --cwd apps/desktop bridge:pair [options]',
+    )
+    expect(launchd.exitCode, launchd.stderr).toBe(0)
+    expect(launchd.stdout).toContain(
+      'Usage: bun run --cwd apps/desktop bridge:launchd [options]',
+    )
+    expect(fromRepoRoot.exitCode, fromRepoRoot.stderr).toBe(0)
+    expect(fromRepoRoot.stdout).toContain(
+      'Usage: bun run --cwd apps/desktop bridge [options]',
+    )
+
+    expect(await checkVelaInternalResolution(desktopRoot)).toEqual([])
+
+    const badRepo = makeTempDir('vela-bridge-bad-paths-')
+    const badDesktop = join(badRepo, 'apps', 'desktop')
+    mkdirSync(join(badDesktop, 'src', 'bridge'), { recursive: true })
+    writeFileSync(
+      join(badDesktop, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/renderer/*'],
+            '@glows777/vela/internal/desktop-installation': [
+              '../../packages/vela/dist/shared/desktop-installation.d.ts',
+            ],
+          },
+        },
+      }),
+      'utf8',
+    )
+    writeFileSync(
+      join(badDesktop, 'bunfig.toml'),
+      'preload = ["../../scripts/preload-vela-internal.ts"]\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(badRepo, 'bunfig.toml'),
+      'preload = ["./scripts/preload-vela-internal.ts"]\n',
+      'utf8',
+    )
+    writeFileSync(
+      join(badDesktop, 'src', 'bridge', 'cli.ts'),
+      "import '@glows777/vela/internal/shared/oauth-rotation'\n",
+      'utf8',
+    )
+    const badErrors = (await checkVelaInternalResolution(badDesktop)).join('\n')
+    expect(badErrors).toContain('@glows777/vela/internal/*')
+    expect(badErrors).toContain('@glows777/vela/internal/desktop-installation')
+    expect(badErrors).toContain('apps/desktop/bunfig.toml')
+    expect(badErrors).toContain('bunfig.toml')
+    expect(badErrors).toContain('src/bridge/cli.ts --help failed')
+  }, 20_000)
 })

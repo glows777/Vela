@@ -12,7 +12,11 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "paths": {
-      "@/*": ["./src/renderer/*"]
+      "@/*": ["./src/renderer/*"],
+      "@glows777/vela/internal/desktop-installation": [
+        "../../packages/vela/src/shared/desktop-installation.ts"
+      ],
+      "@glows777/vela/internal/*": ["../../packages/vela/src/*"]
     }
   },
   "include": ["src/renderer", "src/shared"]

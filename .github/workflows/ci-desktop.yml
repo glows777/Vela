@@ -15,6 +15,7 @@ on:
       - 'test/unit/desktop-drafts.test.ts'
       - 'test/fixtures/message-search.mjs'
       - 'scripts/build*.ts'
+      - 'scripts/preload-vela-internal.ts'
       - 'scripts/test*.ts'
       - 'scripts/managed-script.ts'
       - 'scripts/i18n-*.ts'
@@ -85,6 +86,35 @@ jobs:
 
           bun run build
           bun run --cwd apps/desktop check:static
+
+  bridge-bun-floor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-
+      - run: bun install --frozen-lockfile
+      - name: Verify Desktop bridge CLI loads on Bun 1.4.4 support floor
+        run: |
+          set -euo pipefail
+          bun --version | grep -qx '1.4.4'
+          help_output="$(bun run --cwd apps/desktop bridge --help)"
+          printf '%s\n' "$help_output"
+          grep -q 'Usage: bun run --cwd apps/desktop bridge \[options\]' <<<"$help_output"
+          pair_output="$(bun run --cwd apps/desktop bridge:pair --help)"
+          grep -q 'Usage: bun run --cwd apps/desktop bridge:pair \[options\]' <<<"$pair_output"
+          launchd_output="$(bun run --cwd apps/desktop bridge:launchd --help)"
+          grep -q 'Usage: bun run --cwd apps/desktop bridge:launchd \[options\]' <<<"$launchd_output"
 
   desktop-check:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

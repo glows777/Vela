@@ -1,4 +1,3 @@
-import '../../scripts/preload-vela-internal.ts'
 import { afterAll, afterEach, beforeEach } from 'bun:test'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
