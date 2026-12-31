@@ -1,7 +1,7 @@
 {
   "name": "@vela/desktop",
   "productName": "Vela",
-  "version": "0.17.4",
+  "version": "0.17.5",
   "description": "Multi-engine workspace for Projects and coding agents",
   "private": true,
   "license": "MIT",
