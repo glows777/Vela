@@ -60,6 +60,19 @@ afterEach(() => {
   }
 })
 
+function createSilentOngoingClient(snap: ReturnType<typeof makeSnapshot>) {
+  return {
+    getSnapshot: () => snap,
+    readScreen: async () => ({
+      text: '',
+      complete: true,
+      how: 'screen' as const,
+      why: null,
+    }),
+    setOngoing: () => {},
+  }
+}
+
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
@@ -726,16 +739,7 @@ describe('HerdrSleepService auto-sleep guard for ongoing work and imminent snooz
     })
     const snap = makeSnapshot([velaTerm, bigTerm])
     const svc = new HerdrOngoingService({
-      client: {
-        getSnapshot: () => snap,
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        setOngoing: () => {},
-      },
+      client: createSilentOngoingClient(snap),
       velaAgentDir: agentDir,
       pollIntervalMs: 0,
       now: () => now,
@@ -771,5 +775,130 @@ describe('HerdrSleepService auto-sleep guard for ongoing work and imminent snooz
     )
     expect(await svc.checkIsOngoingFresh('t-claude-big')).toBe(true)
     svc.dispose()
+  })
+
+  test('claude: skips JSON.parse on non-pending tool_result lines and skips >2 MiB lines cleanly in HerdrOngoingService', async () => {
+    const now = Date.UTC(2026, 11, 28, 12, 0, 0)
+    const st = createClaudeOngoingFoldState()
+
+    // Large Claude tool_result has top-level `"type":"user"` and may mention "Cron" in file contents.
+    const noisyToolResult = claudeResultLine(
+      'tu-unrelated-read',
+      `CronExpression docs:\n${'A'.repeat(64 * 1024)}`,
+      now - 5_000,
+    )
+
+    let parseCalls = 0
+    const origParse = JSON.parse
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls += 1
+      return origParse(...args)
+    }) as typeof JSON.parse
+    try {
+      foldClaudeOngoingLine(st, noisyToolResult, now)
+      expect(parseCalls).toBe(0)
+
+      // Even with a pending CronCreate call, an unrelated tool_result must still skip JSON.parse.
+      foldClaudeOngoingLine(
+        st,
+        claudeToolLine(
+          'tu-cron-pending',
+          'CronCreate',
+          { cron: '*/10 * * * *', prompt: 'Check CI', recurring: true },
+          now - 4_000,
+        ),
+        now,
+      )
+      const callsAfterToolUse = parseCalls
+      foldClaudeOngoingLine(st, noisyToolResult, now)
+      expect(parseCalls).toBe(callsAfterToolUse)
+
+      // Matching pending tool_result IS parsed and activates the cron job.
+      foldClaudeOngoingLine(
+        st,
+        claudeResultLine(
+          'tu-cron-pending',
+          'Scheduled recurring job job-pending-1.',
+          now - 3_000,
+        ),
+        now,
+      )
+      expect(parseCalls).toBe(callsAfterToolUse + 1)
+      expect(evaluateClaudeOngoing(st, now)?.loop?.cron).toBe('*/10 * * * *')
+    } finally {
+      JSON.parse = origParse
+    }
+
+    // HerdrOngoingService must skip >2 MiB lines cleanly without unbounded partial buffering
+    // and still detect subsequent valid goal/cron lines right after the oversized line.
+    const dir = makeTempDir('vela-ongoing-oversized-')
+    const transcript = join(dir, 'claude-huge-line.jsonl')
+    const oversizedLine = `${JSON.stringify({
+      type: 'user',
+      timestamp: now - 20_000,
+      message: {
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu-huge',
+            content: `Cron blob ${'Z'.repeat(2_500_000)}`,
+          },
+        ],
+      },
+    })}\n`
+    const followUpGoal = `${JSON.stringify({
+      type: 'attachment',
+      timestamp: now - 1_000,
+      attachment: {
+        type: 'goal_status',
+        condition: 'After oversized line',
+        met: false,
+        reason: 'still working',
+      },
+    })}\n`
+    writeFileSync(transcript, oversizedLine + followUpGoal, 'utf8')
+
+    const term = makeTerminal('t-claude-huge', {
+      engine: 'claude',
+      labels: {
+        'vela.session': 'claude:id:11111111-2222-4333-8444-555555555588',
+      },
+    })
+    const snap = makeSnapshot([term])
+    const svc = new HerdrOngoingService({
+      client: createSilentOngoingClient(snap),
+      pollIntervalMs: 0,
+      now: () => now,
+      resolveActiveBinding: async () => ({
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          path: transcript,
+          sessionId: '11111111-2222-4333-8444-555555555588',
+        },
+      }),
+    })
+
+    let maxParsedLen = 0
+    JSON.parse = ((
+      text: string,
+      reviver?: Parameters<typeof JSON.parse>[1],
+    ) => {
+      if (typeof text === 'string' && text.length > maxParsedLen) {
+        maxParsedLen = text.length
+      }
+      return origParse(text, reviver)
+    }) as typeof JSON.parse
+    try {
+      await svc.refreshAll()
+      expect(maxParsedLen).toBeLessThan(2 * 1024 * 1024)
+      expect(svc.isOngoing('t-claude-huge')).toBe(true)
+      expect(svc.getSnapshot()['t-claude-huge']?.goal?.objective).toBe(
+        'After oversized line',
+      )
+    } finally {
+      JSON.parse = origParse
+      svc.dispose()
+    }
   })
 })

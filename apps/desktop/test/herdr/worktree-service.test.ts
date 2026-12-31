@@ -492,7 +492,7 @@ describe('GitWorktreeService local end-to-end lifecycle & landed cache', () => {
     expect((await svc.listWorktrees(null, repoDir)).worktrees).toHaveLength(1)
 
     // 2. Timed-out setup script -> throws timeout error and rolls back.
-    writeFileSync(scriptPath, '#!/bin/sh\nsleep 5\n')
+    writeFileSync(scriptPath, '#!/bin/sh\nexec sleep 5\n')
     const fastTimeoutSvc = trackService(
       new GitWorktreeService({ home: homeDir, setupTimeoutMs: 200 }),
     )
@@ -898,5 +898,123 @@ describe('GitWorktreeService local end-to-end lifecycle & landed cache', () => {
       remoteNoExec.listWorktrees('gpu-box', '/srv/repo'),
     ).rejects.toThrow(/requires herdr-core machine\.exec support/)
     expect(existsSync(sentinel)).toBe(false)
+  })
+
+  test('checkWorktreeLanded short-circuits unmerged conflicting worktrees with zero new .git/objects and caches conflict evidence across main advances', async () => {
+    const root = makeTempDir('vela-wt-zero-write-')
+    const repoDir = join(root, 'repo')
+    mkdirSync(repoDir)
+    git(repoDir, 'init', '-b', 'main')
+    writeFileSync(join(repoDir, 'shared.txt'), 'line1\nline2\nline3\n', 'utf8')
+    writeFileSync(join(repoDir, 'other.txt'), 'init\n', 'utf8')
+    git(repoDir, 'add', '.')
+    git(repoDir, 'commit', '-m', 'base')
+
+    // Feature branch edits shared.txt in a way that conflicts with main.
+    git(repoDir, 'checkout', '-b', 'feat/conflict')
+    writeFileSync(
+      join(repoDir, 'shared.txt'),
+      'line1\nfeature-edit\nline3\n',
+      'utf8',
+    )
+    git(repoDir, 'commit', '-am', 'feature edit')
+    const headSha = git(repoDir, 'rev-parse', 'HEAD')
+
+    // Main edits the exact same line (conflict!).
+    git(repoDir, 'checkout', 'main')
+    writeFileSync(
+      join(repoDir, 'shared.txt'),
+      'line1\nmain-edit\nline3\n',
+      'utf8',
+    )
+    git(repoDir, 'commit', '-am', 'main conflicting edit')
+    const baseSha1 = git(repoDir, 'rev-parse', 'HEAD')
+
+    const countLooseObjects = (): number => {
+      const res = spawnSync('git', ['count-objects'], {
+        cwd: repoDir,
+        encoding: 'utf8',
+      })
+      const match = /^(\d+)\s+objects/.exec(res.stdout.trim())
+      return match ? Number.parseInt(match[1]!, 10) : -1
+    }
+
+    const calls: string[][] = []
+    const runGit = async (args: readonly string[], cwd: string) => {
+      calls.push([...args])
+      const res = spawnSync('git', [...args], {
+        cwd,
+        encoding: 'utf8',
+        env: GIT_ENV,
+      })
+      return {
+        stdout: res.stdout ?? '',
+        stderr: res.stderr ?? '',
+        code: res.status,
+        timedOut: false,
+      }
+    }
+
+    const cache = new WorktreeLandedCache({
+      cacheFilePath: join(root, 'landed-zero-write-cache.json'),
+    })
+    const objectsBefore = countLooseObjects()
+    const first = await checkWorktreeLanded({
+      runGit,
+      worktreePath: repoDir,
+      dirty: false,
+      headSha,
+      baseRef: 'main',
+      baseSha: baseSha1,
+      cache,
+    })
+    expect(first.landed).toBe(false)
+    expect(first.reason).toBe('unmerged')
+    expect(countLooseObjects()).toBe(objectsBefore)
+    expect(calls.some((args) => args[0] === 'merge-tree')).toBe(false)
+
+    // Advance main on an unrelated file: conflict evidence path (`shared.txt`) is unchanged,
+    // so checkWorktreeLanded must skip merge-tree AND merge-file and write 0 loose objects!
+    writeFileSync(join(repoDir, 'other.txt'), 'unrelated advance\n', 'utf8')
+    git(repoDir, 'commit', '-am', 'unrelated main commit')
+    const baseSha2 = git(repoDir, 'rev-parse', 'HEAD')
+
+    calls.length = 0
+    const objectsBeforeSecond = countLooseObjects()
+    const second = await checkWorktreeLanded({
+      runGit,
+      worktreePath: repoDir,
+      dirty: false,
+      headSha,
+      baseRef: 'main',
+      baseSha: baseSha2,
+      cache,
+    })
+    expect(second.landed).toBe(false)
+    expect(second.reason).toBe('unmerged')
+    expect(countLooseObjects()).toBe(objectsBeforeSecond)
+    expect(calls.some((args) => args[0] === 'merge-tree')).toBe(false)
+    expect(calls.some((args) => args[0] === 'merge-file')).toBe(false)
+
+    // When main later lands the exact same content as feature (squash equivalent),
+    // changing the evidence path invalidates the cached conflict and reports landed=true!
+    writeFileSync(
+      join(repoDir, 'shared.txt'),
+      'line1\nfeature-edit\nline3\n',
+      'utf8',
+    )
+    git(repoDir, 'commit', '-am', 'squash land feature edit')
+    const baseSha3 = git(repoDir, 'rev-parse', 'HEAD')
+    const third = await checkWorktreeLanded({
+      runGit,
+      worktreePath: repoDir,
+      dirty: false,
+      headSha,
+      baseRef: 'main',
+      baseSha: baseSha3,
+      cache,
+    })
+    expect(third.landed).toBe(true)
+    expect(third.reason).toBe('patch_equivalent')
   })
 })

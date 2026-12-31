@@ -35,6 +35,12 @@ export type WorkspaceGitStatus = {
   files: WorkspaceChangedFile[]
   totalAdditions: number
   totalDeletions: number
+  /** True when the returned `files` list was capped or Git status output hit the stdout cap. */
+  truncated?: boolean
+  /** Total dirty entries discovered before capping `files` (lower bound when Git status stdout truncated). */
+  totalFiles?: number
+  /** Repository-wide staged file count (or lower bound >= 1 when status stdout truncated with staged changes). */
+  stagedCount?: number
   error?: string
 }
 

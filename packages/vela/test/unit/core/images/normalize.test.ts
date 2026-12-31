@@ -2,7 +2,10 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { PhotonImage } from '@silvia-odwyer/photon-node'
 import type { ImageContent } from '../../../../src/driver/index.ts'
-import { normalizeImage } from '../../../../src/shared/images/normalize.ts'
+import {
+  normalizeImage,
+  resizeImageToDataUrl,
+} from '../../../../src/shared/images/normalize.ts'
 
 const MAX_BASE64_LENGTH = 4.5 * 1024 * 1024
 const fixture = (name: string, mimeType: string): ImageContent => ({
@@ -207,4 +210,31 @@ test('a failed decode does not prevent a later valid image from normalizing', as
   })
   const image = fixture('blue.png', 'image/png')
   expect(await normalizeImage(image)).toEqual({ image })
+})
+
+test('resizeImageToDataUrl applies EXIF orientation, scales down to maxEdge, and rejects invalid inputs', async () => {
+  expect(await resizeImageToDataUrl(Buffer.alloc(0), 120)).toBeUndefined()
+  expect(
+    await resizeImageToDataUrl(
+      Buffer.from(fixture('blue.png', 'image/png').data, 'base64'),
+      0,
+    ),
+  ).toBeUndefined()
+
+  const orient6Bytes = Buffer.from(
+    fixture('orientation-6.jpg', 'image/jpeg').data,
+    'base64',
+  )
+  const dataUrl = await resizeImageToDataUrl(orient6Bytes, 30)
+  expect(dataUrl).toBeDefined()
+  expect(dataUrl!.startsWith('data:image/jpeg;base64,')).toBe(true)
+  const resized = PhotonImage.new_from_byteslice(
+    Buffer.from(dataUrl!.slice('data:image/jpeg;base64,'.length), 'base64'),
+  )
+  try {
+    expect(resized.get_width()).toBe(20)
+    expect(resized.get_height()).toBe(30)
+  } finally {
+    resized.free()
+  }
 })

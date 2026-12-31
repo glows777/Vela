@@ -20,32 +20,26 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import type {
-  HerdrWorktreeLandedReason,
-  HerdrWorktreeLandedState,
-} from '../../shared/herdr-worktree.ts'
+import type { HerdrWorktreeLandedState } from '../../shared/herdr-worktree.ts'
+import {
+  type CacheableLandedReason,
+  extractMergeTreeConflictPaths,
+  HEX_SHA_RE,
+  type LandedCheckComputation,
+  MAX_EVIDENCE_PATHS,
+  tryZeroWriteShortCircuit,
+  type WorktreeGitExecResult,
+  type WorktreeGitRunner,
+} from './worktree-landed-probe.ts'
 
-export type WorktreeGitExecResult = {
-  stdout: string
-  stderr: string
-  code: number | null
-  timedOut: boolean
-}
-
-export type WorktreeGitRunner = (
-  args: readonly string[],
-  cwd: string,
-) => Promise<WorktreeGitExecResult>
-
-type CacheableLandedReason = Extract<
-  HerdrWorktreeLandedReason,
-  'same_commit' | 'ancestor' | 'patch_equivalent' | 'unmerged'
->
+export type { WorktreeGitExecResult, WorktreeGitRunner }
 
 type LandedCacheEntry = {
   landed: boolean
   reason: CacheableLandedReason
   updatedAtMs: number
+  mergeBaseSha?: string
+  evidencePaths?: string[]
 }
 
 type LandedCacheFile = {
@@ -63,7 +57,6 @@ export type WorktreeLandedCacheOptions = {
 
 const DEFAULT_MAX_ENTRIES = 512
 const CACHE_FILENAME = 'herdr-worktree-landed-cache.json'
-const HEX_SHA_RE = /^[0-9a-f]{40,64}$/i
 const CACHEABLE_REASONS = new Set<CacheableLandedReason>([
   'same_commit',
   'ancestor',
@@ -90,13 +83,32 @@ function isCacheableEntry(value: unknown): value is LandedCacheEntry {
     return false
   }
   const rec = value as Record<string, unknown>
-  return (
-    typeof rec.landed === 'boolean' &&
-    typeof rec.reason === 'string' &&
-    CACHEABLE_REASONS.has(rec.reason as CacheableLandedReason) &&
-    typeof rec.updatedAtMs === 'number' &&
-    Number.isFinite(rec.updatedAtMs)
-  )
+  if (
+    typeof rec.landed !== 'boolean' ||
+    typeof rec.reason !== 'string' ||
+    !CACHEABLE_REASONS.has(rec.reason as CacheableLandedReason) ||
+    typeof rec.updatedAtMs !== 'number' ||
+    !Number.isFinite(rec.updatedAtMs)
+  ) {
+    return false
+  }
+  if (
+    rec.mergeBaseSha !== undefined &&
+    (typeof rec.mergeBaseSha !== 'string' || !HEX_SHA_RE.test(rec.mergeBaseSha))
+  ) {
+    return false
+  }
+  if (
+    rec.evidencePaths !== undefined &&
+    (!Array.isArray(rec.evidencePaths) ||
+      rec.evidencePaths.length > MAX_EVIDENCE_PATHS ||
+      !rec.evidencePaths.every(
+        (item) => typeof item === 'string' && item.length > 0,
+      ))
+  ) {
+    return false
+  }
+  return true
 }
 
 function readDiskEntries(filePath: string): Map<string, LandedCacheEntry> {
@@ -252,17 +264,75 @@ export class WorktreeLandedCache {
     return { landed: entry.landed, reason: entry.reason }
   }
 
+  /**
+   * Finds the newest cached unmerged conflict-evidence record for `headSha` so
+   * subsequent `main` advances that do not touch those evidence paths skip
+   * `merge-tree` and `merge-file` completely.
+   */
+  findLatestUnmergedEvidence(headSha: string): {
+    baseSha: string
+    mergeBaseSha: string
+    evidencePaths: string[]
+  } | null {
+    if (!HEX_SHA_RE.test(headSha)) return null
+    this.syncFromDisk()
+    const prefix = `${headSha.toLowerCase()}:`
+    let best: {
+      baseSha: string
+      mergeBaseSha: string
+      evidencePaths: string[]
+      updatedAtMs: number
+    } | null = null
+    for (const [key, entry] of this.entries) {
+      if (
+        !key.startsWith(prefix) ||
+        entry.landed ||
+        entry.reason !== 'unmerged' ||
+        !entry.mergeBaseSha ||
+        !entry.evidencePaths ||
+        entry.evidencePaths.length === 0
+      ) {
+        continue
+      }
+      const baseSha = key.slice(prefix.length)
+      if (!HEX_SHA_RE.test(baseSha)) continue
+      if (!best || entry.updatedAtMs > best.updatedAtMs) {
+        best = {
+          baseSha,
+          mergeBaseSha: entry.mergeBaseSha,
+          evidencePaths: [...entry.evidencePaths],
+          updatedAtMs: entry.updatedAtMs,
+        }
+      }
+    }
+    return best
+      ? {
+          baseSha: best.baseSha,
+          mergeBaseSha: best.mergeBaseSha,
+          evidencePaths: best.evidencePaths,
+        }
+      : null
+  }
+
   async set(
     headSha: string,
     baseSha: string,
-    value: { landed: boolean; reason: CacheableLandedReason },
+    value: LandedCheckComputation,
   ): Promise<void> {
     if (!HEX_SHA_RE.test(headSha) || !HEX_SHA_RE.test(baseSha)) return
     const key = cacheKey(headSha, baseSha)
+    const normalizedEvidence =
+      value.evidencePaths && value.evidencePaths.length > 0
+        ? value.evidencePaths.slice(0, MAX_EVIDENCE_PATHS)
+        : undefined
     const entry: LandedCacheEntry = {
       landed: value.landed,
       reason: value.reason,
       updatedAtMs: this.now(),
+      ...(value.mergeBaseSha && HEX_SHA_RE.test(value.mergeBaseSha)
+        ? { mergeBaseSha: value.mergeBaseSha.toLowerCase() }
+        : {}),
+      ...(normalizedEvidence ? { evidencePaths: normalizedEvidence } : {}),
     }
     const run = this.writeChain.then(() => {
       const merged = readDiskEntries(this.filePath)
@@ -304,7 +374,63 @@ async function checkPatchEquivalence(
   worktreePath: string,
   headSha: string,
   baseSha: string,
-): Promise<{ landed: boolean; reason: CacheableLandedReason } | null> {
+  cache?: WorktreeLandedCache,
+): Promise<LandedCheckComputation | null> {
+  // Read-only merge-base lookup enables both cached evidence reuse and zero-write short-circuits.
+  let mergeBaseSha: string | undefined
+  const mbRes = await runGit(['merge-base', baseSha, headSha], worktreePath)
+  if (!mbRes.timedOut && mbRes.code === 0) {
+    const candidate = mbRes.stdout.trim()
+    if (HEX_SHA_RE.test(candidate)) {
+      mergeBaseSha = candidate.toLowerCase()
+    }
+  }
+
+  if (mergeBaseSha && cache) {
+    const prevEvidence = cache.findLatestUnmergedEvidence(headSha)
+    if (
+      prevEvidence &&
+      prevEvidence.mergeBaseSha.toLowerCase() === mergeBaseSha &&
+      prevEvidence.baseSha.toLowerCase() !== baseSha.toLowerCase()
+    ) {
+      const diffEvidence = await runGit(
+        [
+          'diff',
+          '--name-only',
+          '-z',
+          prevEvidence.baseSha,
+          baseSha,
+          '--',
+          ...prevEvidence.evidencePaths,
+        ],
+        worktreePath,
+      )
+      if (
+        !diffEvidence.timedOut &&
+        diffEvidence.code === 0 &&
+        diffEvidence.stdout === ''
+      ) {
+        return {
+          landed: false,
+          reason: 'unmerged',
+          mergeBaseSha,
+          evidencePaths: prevEvidence.evidencePaths,
+        }
+      }
+    }
+  }
+
+  if (mergeBaseSha) {
+    const shortCircuit = await tryZeroWriteShortCircuit(
+      runGit,
+      worktreePath,
+      headSha,
+      baseSha,
+      mergeBaseSha,
+    )
+    if (shortCircuit) return shortCircuit
+  }
+
   const baseTreeRes = await runGit(
     ['rev-parse', '--verify', `${baseSha}^{tree}`],
     worktreePath,
@@ -349,7 +475,14 @@ async function checkPatchEquivalence(
   if (mergeRes.timedOut) return null
   if (mergeRes.code === 1) {
     // Merge conflict means headSha introduces changes not already present in baseSha.
-    return { landed: false, reason: 'unmerged' }
+    const conflictPaths = extractMergeTreeConflictPaths(mergeRes.stdout)
+    return {
+      landed: false,
+      reason: 'unmerged',
+      ...(mergeBaseSha && conflictPaths.length > 0
+        ? { mergeBaseSha, evidencePaths: conflictPaths }
+        : {}),
+    }
   }
   if (mergeRes.code !== 0) return null
 
@@ -459,6 +592,7 @@ export async function checkWorktreeLanded(input: {
     worktreePath,
     headSha,
     baseSha,
+    cache,
   )
   if (!patchResult) {
     return {
@@ -471,5 +605,12 @@ export async function checkWorktreeLanded(input: {
     }
   }
   await cache?.set(headSha, baseSha, patchResult)
-  return { ...patchResult, headSha, baseRef, baseSha, cached: false }
+  return {
+    landed: patchResult.landed,
+    reason: patchResult.reason,
+    headSha,
+    baseRef,
+    baseSha,
+    cached: false,
+  }
 }

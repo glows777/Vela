@@ -19,6 +19,8 @@ import type {
 } from '../../shared/herdr-canonical.ts'
 import { parseCompactedMessage } from '../../shared/herdr-compaction.ts'
 import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
+import { sameStringArray } from '../../shared/herdr-snapshot-equal.ts'
+import { messagesStructurallyEqual } from '../../shared/message-equal.ts'
 import {
   classifyLeadingThreadForwardedMessage,
   parseProjectForwardedMessage,
@@ -62,13 +64,58 @@ export function herdrAssistantLabel(engine: string): string {
   return ASSISTANT_LABELS[normalized] ?? (engine.trim() || 'Agent')
 }
 
-function projectCanonicalToDisplay(
+type ProjectedCanonicalTurnEntry = {
+  readonly canonical: CanonicalTurn
+  readonly display: DisplayMessage
+  readonly rev: number
+}
+
+type CanonicalDisplayProjectionState = {
+  nextRev: number
+  entries: Map<string, ProjectedCanonicalTurnEntry>
+}
+
+export function createCanonicalDisplayProjectionState(): CanonicalDisplayProjectionState {
+  return { nextRev: 0, entries: new Map() }
+}
+
+/**
+ * Projects `CanonicalTurn[]` into reference-stable `DisplayMessage[]` using
+ * immutable object-reference fast paths, monotonic turn revisions, and
+ * structural equality (zero `JSON.stringify` full-history serialization).
+ */
+export function projectCanonicalToDisplay(
   turns: readonly CanonicalTurn[],
-  prev: readonly DisplayMessage[] | undefined,
+  projection: CanonicalDisplayProjectionState,
 ): DisplayMessage[] {
-  const prevById = new Map<string, DisplayMessage>()
-  for (const item of prev ?? []) prevById.set(item.id, item)
-  return turns.map((turn) => {
+  const prevEntries = projection.entries
+  const nextEntries = new Map<string, ProjectedCanonicalTurnEntry>()
+  const result = new Array<DisplayMessage>(turns.length)
+
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i]!
+    const cached = prevEntries.get(turn.id)
+
+    // O(1) immutable reference equality fast path for unchanged historical turns.
+    if (
+      cached &&
+      (cached.canonical === turn ||
+        (cached.canonical.message === turn.message &&
+          cached.canonical.displayText === turn.displayText &&
+          sameStringArray(
+            cached.canonical.mergedMessageIds,
+            turn.mergedMessageIds,
+          )))
+    ) {
+      nextEntries.set(turn.id, {
+        canonical: turn,
+        display: cached.display,
+        rev: cached.rev,
+      })
+      result[i] = cached.display
+      continue
+    }
+
     const projectedText =
       turn.message.role === 'user' && turn.displayText !== undefined
         ? turn.displayText
@@ -80,22 +127,24 @@ function projectCanonicalToDisplay(
         ? { mergedMessageIds: turn.mergedMessageIds }
         : {}),
     }
-    const existing = prevById.get(turn.id)
-    if (
-      existing &&
-      existing.text === nextMsg.text &&
-      existing.thinking === nextMsg.thinking &&
-      existing.durationMs === nextMsg.durationMs &&
-      (existing.tools?.length ?? 0) === (nextMsg.tools?.length ?? 0) &&
-      (existing.blocks?.length ?? 0) === (nextMsg.blocks?.length ?? 0) &&
-      (existing.mergedMessageIds?.length ?? 0) ===
-        (nextMsg.mergedMessageIds?.length ?? 0) &&
-      JSON.stringify(existing) === JSON.stringify(nextMsg)
-    ) {
-      return existing
+
+    if (cached && messagesStructurallyEqual(cached.display, nextMsg)) {
+      nextEntries.set(turn.id, {
+        canonical: turn,
+        display: cached.display,
+        rev: cached.rev,
+      })
+      result[i] = cached.display
+      continue
     }
-    return nextMsg
-  })
+
+    const rev = ++projection.nextRev
+    nextEntries.set(turn.id, { canonical: turn, display: nextMsg, rev })
+    result[i] = nextMsg
+  }
+
+  projection.entries = nextEntries
+  return result
 }
 
 export function useHerdrConversationSource({
@@ -148,6 +197,19 @@ export function useHerdrConversationSource({
   const { t } = useI18n()
   const prevTerminalRef = useRef(terminal.address)
   const prevDisplayRef = useRef<readonly DisplayMessage[]>([])
+  const canonicalProjectionRef = useRef<CanonicalDisplayProjectionState>(
+    createCanonicalDisplayProjectionState(),
+  )
+  const prevTurnWrappersRef = useRef<
+    Map<
+      string,
+      {
+        canonical: CanonicalTurn | undefined
+        message: DisplayMessage
+        wrapped: CanonicalTurn<DisplayMessage>
+      }
+    >
+  >(new Map())
   const prevSilentSyncRef = useRef(silentSyncSeq)
   const [dismissedEchoIds, setDismissedEchoIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -162,6 +224,8 @@ export function useHerdrConversationSource({
   if (prevTerminalRef.current !== terminal.address) {
     prevTerminalRef.current = terminal.address
     prevDisplayRef.current = []
+    canonicalProjectionRef.current = createCanonicalDisplayProjectionState()
+    prevTurnWrappersRef.current = new Map()
     prevSilentSyncRef.current = silentSyncSeq
   }
 
@@ -186,7 +250,7 @@ export function useHerdrConversationSource({
     if (state.canonicalTurns) {
       const canonical = projectCanonicalToDisplay(
         state.canonicalTurns,
-        prevDisplayRef.current,
+        canonicalProjectionRef.current,
       )
       merged =
         pending.length === 0
@@ -207,28 +271,48 @@ export function useHerdrConversationSource({
     return merged
   }, [state.canonicalTurns, state.messages, optimisticMessages])
 
-  const turns = useMemo<CanonicalTurn<DisplayMessage>[]>(
-    () =>
-      displayMessages.map((message, index) => {
-        const canonical = state.canonicalTurns?.[index]
-        return {
-          id: message.id,
-          message,
-          mergedMessageIds: message.mergedMessageIds ?? [message.id],
-          segments: canonical?.segments ?? [],
-          ...(canonical?.displaySegments
-            ? { displaySegments: canonical.displaySegments }
-            : {}),
-          ...(canonical?.displayText
-            ? { displayText: canonical.displayText }
-            : {}),
-          ...(canonical?.plainPreview
-            ? { plainPreview: canonical.plainPreview }
-            : {}),
-        }
-      }),
-    [displayMessages, state.canonicalTurns],
-  )
+  const turns = useMemo<CanonicalTurn<DisplayMessage>[]>(() => {
+    const prevWrappers = prevTurnWrappersRef.current
+    const nextWrappers = new Map<
+      string,
+      {
+        canonical: CanonicalTurn | undefined
+        message: DisplayMessage
+        wrapped: CanonicalTurn<DisplayMessage>
+      }
+    >()
+    const out = displayMessages.map((message, index) => {
+      const canonical = state.canonicalTurns?.[index]
+      const cached = prevWrappers.get(message.id)
+      if (
+        cached &&
+        cached.canonical === canonical &&
+        cached.message === message
+      ) {
+        nextWrappers.set(message.id, cached)
+        return cached.wrapped
+      }
+      const wrapped: CanonicalTurn<DisplayMessage> = {
+        id: message.id,
+        message,
+        mergedMessageIds: message.mergedMessageIds ?? [message.id],
+        segments: canonical?.segments ?? [],
+        ...(canonical?.displaySegments
+          ? { displaySegments: canonical.displaySegments }
+          : {}),
+        ...(canonical?.displayText
+          ? { displayText: canonical.displayText }
+          : {}),
+        ...(canonical?.plainPreview
+          ? { plainPreview: canonical.plainPreview }
+          : {}),
+      }
+      nextWrappers.set(message.id, { canonical, message, wrapped })
+      return wrapped
+    })
+    prevTurnWrappersRef.current = nextWrappers
+    return out
+  }, [displayMessages, state.canonicalTurns])
 
   const trailing = useMemo(
     () => inspectTrailingAssistant(displayMessages),

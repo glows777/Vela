@@ -45,7 +45,7 @@ const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 export type ImageResizer = (
   bytes: Buffer,
   maxEdge: number,
-) => string | undefined
+) => string | undefined | Promise<string | undefined>
 
 /** Shared POSIX `sh` allowlist check for `herdr-core/(<session>/)?files/<tid>` directories. */
 export const REMOTE_HERDR_FILES_ALLOW_SNIPPET = `uid=$(id -u 2>/dev/null || true); run_base=""
@@ -314,18 +314,22 @@ function readBoundedFd(
       : Buffer.concat(chunks, total)
 }
 
-function encodeValidatedImage(
+async function encodeValidatedImage(
   bytes: Buffer,
   thumbnail: boolean,
   resizeImage?: ImageResizer,
-): string | undefined {
+): Promise<string | undefined> {
   if (bytes.length <= 0 || bytes.length > HERDR_MAX_PUT_BYTES) return undefined
   const h = imageHeader(bytes)
   if (!h?.width || !h.height || h.width * h.height > MAX_PREVIEW_PIXELS) {
     return undefined
   }
-  if (thumbnail && resizeImage && Math.max(h.width, h.height) > PREVIEW_EDGE) {
-    const resized = resizeImage(bytes, PREVIEW_EDGE)
+  if (
+    thumbnail &&
+    resizeImage &&
+    (Math.max(h.width, h.height) > PREVIEW_EDGE || h.orientation > 1)
+  ) {
+    const resized = await resizeImage(bytes, PREVIEW_EDGE)
     if (resized?.startsWith('data:image/')) return resized
   }
   return rasterDataUrl(bytes)
@@ -360,8 +364,11 @@ export type ImageThumbnailCache = {
     bytes: Buffer,
     thumbnail: boolean,
     key: string | null,
-  ): string | undefined
-  readLocalFile(targetPath: string, thumbnail: boolean): string | undefined
+  ): Promise<string | undefined>
+  readLocalFile(
+    targetPath: string,
+    thumbnail: boolean,
+  ): Promise<string | undefined>
   dedupeInFlight(
     flightKey: string,
     run: () => Promise<string | undefined>,
@@ -398,12 +405,12 @@ export function createImageThumbnailCache(
     return entry.value
   }
 
-  const encodeAndCache = (
+  const encodeAndCache = async (
     bytes: Buffer,
     thumbnail: boolean,
     key: string | null,
-  ): string | undefined => {
-    const out = encodeValidatedImage(bytes, thumbnail, resizeImage)
+  ): Promise<string | undefined> => {
+    const out = await encodeValidatedImage(bytes, thumbnail, resizeImage)
     if (!out || !key) return out
     const size = Buffer.byteLength(out, 'utf8')
     if (size > MAX_THUMBNAIL_BYTES) return out
@@ -437,28 +444,32 @@ export function createImageThumbnailCache(
     }
   }
 
-  const readLocalFile = (
+  const readLocalFile = async (
     targetPath: string,
     thumbnail: boolean,
-  ): string | undefined => {
+  ): Promise<string | undefined> => {
+    let key: string | null = null
+    let bytes: Buffer | null = null
     let fd: number | undefined
     try {
       fd = openSync(targetPath, openFlags)
       const st = fstatSync(fd)
-      if (!st.isFile() || st.size <= 0 || st.size > HERDR_MAX_PUT_BYTES) return
-      const key = thumbnail ? formatLocalImageCacheKey(targetPath, st) : null
+      if (!st.isFile() || st.size <= 0 || st.size > HERDR_MAX_PUT_BYTES) {
+        return undefined
+      }
+      key = thumbnail ? formatLocalImageCacheKey(targetPath, st) : null
       const hit = get(key)
       if (hit !== undefined) return hit
-      const bytes = readBoundedFd(fd, HERDR_MAX_PUT_BYTES)
-      if (!bytes) return undefined
-      const encoded = encodeAndCache(bytes, thumbnail, key)
-      if (encoded && key) evictStaleLocalVersions(targetPath, key)
-      return encoded
+      bytes = readBoundedFd(fd, HERDR_MAX_PUT_BYTES)
     } catch {
       return undefined
     } finally {
       if (fd !== undefined) closeSync(fd)
     }
+    if (!bytes) return undefined
+    const encoded = await encodeAndCache(bytes, thumbnail, key)
+    if (encoded && key) evictStaleLocalVersions(targetPath, key)
+    return encoded
   }
 
   const dedupeInFlight = (

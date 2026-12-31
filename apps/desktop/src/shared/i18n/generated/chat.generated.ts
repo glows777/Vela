@@ -90,6 +90,7 @@ export interface ParameterizedMessageParams {
   readonly "chat.tool.durSeconds": { readonly seconds: string | number }
   readonly "chat.tool.failedCount": { readonly count: string | number }
   readonly "chat.tool.otherSteps": { readonly count: number }
+  readonly "chat.tool.outputTruncated": { readonly shown: string | number; readonly total: string | number }
   readonly "chat.tool.ranCommands": { readonly count: number }
   readonly "chat.tool.ranCommandsAndOther": { readonly commands: string | number; readonly other: string | number }
   readonly "chat.tool.rollupWorkedFor": { readonly duration: string | number }

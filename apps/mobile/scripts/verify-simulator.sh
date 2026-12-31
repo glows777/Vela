@@ -77,7 +77,7 @@ phase='host Bridge RPC'
 command -v hc >/dev/null && command -v codex >/dev/null || blocked 'hc or Codex unavailable'
 host=FAIL
 mkdir "$scratch/home"
-run_child env -i "PATH=$PATH" "HOME=$scratch/home" "TMPDIR=$scratch" bun --no-env-file ../desktop/scripts/verify-mobile-bridge.ts "$scratch" > "$evidence/host.log" 2>&1 || {
+run_child env -i "PATH=$PATH" "HOME=$scratch/home" "TMPDIR=$scratch" bun --cwd ../desktop --no-env-file scripts/verify-mobile-bridge.ts "$scratch" > "$evidence/host.log" 2>&1 || {
   cat "$evidence/host.log" >&2
   exit 1
 }

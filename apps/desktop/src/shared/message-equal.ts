@@ -6,6 +6,7 @@
  */
 
 import type { Message, MessageToolCall, ReplyBlock } from './bridge.ts'
+import type { CanonicalTurn } from './herdr-canonical.ts'
 
 export type ComparableMessage = Message & {
   mergedMessageIds?: readonly string[]
@@ -142,25 +143,23 @@ export function messagesStructurallyEqual(
   )
 }
 
-/**
- * Reuses prior message object references by `id` whenever structurally unchanged,
- * and returns `prev` itself if every element and position matches identically.
- */
-export function reconcileMessagesById<T extends ComparableMessage>(
+function reconcileById<T>(
   prev: readonly T[],
   next: T[],
+  getId: (item: T) => string,
+  isEqual: (a: T, b: T) => boolean,
 ): T[] {
   if (prev.length === 0 || next.length === 0) return next
   const prevById = new Map<string, T>()
-  for (const msg of prev) prevById.set(msg.id, msg)
+  for (const item of prev) prevById.set(getId(item), item)
 
   let identicalArray = prev.length === next.length
   let reusedAny = false
   const merged = new Array<T>(next.length)
   for (let i = 0; i < next.length; i++) {
     const candidate = next[i]!
-    const existing = prevById.get(candidate.id)
-    if (existing && messagesStructurallyEqual(existing, candidate)) {
+    const existing = prevById.get(getId(candidate))
+    if (existing && isEqual(existing, candidate)) {
       merged[i] = existing
       reusedAny = true
       if (identicalArray && prev[i] !== existing) {
@@ -174,4 +173,43 @@ export function reconcileMessagesById<T extends ComparableMessage>(
 
   if (identicalArray) return prev as T[]
   return reusedAny ? merged : next
+}
+
+/**
+ * Reuses prior message object references by `id` whenever structurally unchanged,
+ * and returns `prev` itself if every element and position matches identically.
+ */
+export function reconcileMessagesById<T extends ComparableMessage>(
+  prev: readonly T[],
+  next: T[],
+): T[] {
+  return reconcileById(prev, next, (m) => m.id, messagesStructurallyEqual)
+}
+
+function canonicalTurnsStructurallyEqual<T extends ComparableMessage>(
+  a: CanonicalTurn<T>,
+  b: CanonicalTurn<T>,
+): boolean {
+  if (a === b) return true
+  return (
+    a.id === b.id &&
+    a.displayText === b.displayText &&
+    a.plainPreview === b.plainPreview &&
+    stringArraysEqual(a.mergedMessageIds, b.mergedMessageIds) &&
+    messagesStructurallyEqual(a.message, b.message) &&
+    isEqualJson(a.segments, b.segments) &&
+    isEqualJson(a.displaySegments, b.displaySegments)
+  )
+}
+
+/**
+ * Reuses prior `CanonicalTurn` object references by `id` whenever structurally
+ * unchanged so streaming transcript updates preserve O(1) immutable identity
+ * across historical turns without `JSON.stringify`.
+ */
+export function reconcileCanonicalTurnsById<T extends ComparableMessage>(
+  prev: readonly CanonicalTurn<T>[],
+  next: CanonicalTurn<T>[],
+): CanonicalTurn<T>[] {
+  return reconcileById(prev, next, (t) => t.id, canonicalTurnsStructurallyEqual)
 }

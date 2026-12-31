@@ -27,8 +27,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
     @State private var lastReportedDraftNonEmpty = false
     @State private var isPinnedToBottom = true
-    @State private var scrollPhase: ScrollPhase = .idle
-    @State private var lastDistanceFromBottom: CGFloat = 0
     @State private var composerError: String?
     @State private var showModelSheet = false
     @State private var modelState: HerdrModelState?
@@ -356,36 +354,35 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollDismissesKeyboard(.interactively)
-            .scrollEdgeEffectStyle(.soft, for: .all)
-            .onScrollPhaseChange { oldPhase, newPhase in
-                scrollPhase = newPhase
-                if newPhase == .idle && oldPhase != .idle && !isLoadingEarlier {
-                    isPinnedToBottom = lastDistanceFromBottom <= 64
-                }
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { geo in
-                max(0, (geo.contentSize.height + geo.contentInsets.bottom) - geo.visibleRect.maxY)
-            } action: { _, distance in
-                lastDistanceFromBottom = distance
-                if scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating {
-                    isPinnedToBottom = distance <= 64
-                }
-            }
+            .preserveBottomAnchor(
+                anchorId: "pmsg-bottom",
+                proxy: proxy,
+                resetKey: "\(projectSlug)::\(target)",
+                isLoadingEarlier: isLoadingEarlier,
+                isPinnedToBottom: $isPinnedToBottom
+            )
             .refreshable {
                 await projectsModel.loadMessages(slug: projectSlug, target: target)
                 if !isChannel {
                     await projectsModel.loadSubscriptions(slug: projectSlug, threadId: target)
                 }
             }
-            .onChange(of: messages.last?.id) { _, _ in
+            .onChange(of: messageStreamFollowKey) { _, _ in
                 guard isPinnedToBottom, !isLoadingEarlier else { return }
                 withAnimation(.easeOut(duration: 0.16)) {
                     proxy.scrollTo("pmsg-bottom", anchor: .bottom)
                 }
             }
         }
+    }
+
+    private var messageStreamFollowKey: String {
+        let last = messages.last
+        let id = last?.id ?? ""
+        let len = last?.content.count ?? 0
+        let segs = last?.displaySegments?.count ?? 0
+        let outputs = last?.attachedOutputs?.count ?? 0
+        return "\(messages.count)::\(id)::\(len)::\(segs)::\(outputs)"
     }
 
     // MARK: - Load Earlier, Empty / Legacy Hint & Error Banner

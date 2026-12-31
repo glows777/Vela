@@ -39,17 +39,7 @@ extension ChatStageController {
 
         var optimisticId: String?
         if shouldAddOptimistic, let target, !target.text.isEmpty {
-            let optId = "opt-\(UUID().uuidString)"
-            optimisticId = optId
-            optimisticMessages.append(
-                ChatMessage(
-                    id: optId,
-                    sessionId: address,
-                    role: .user,
-                    text: target.text,
-                    createdAt: ISO8601DateFormatter().string(from: Date())
-                )
-            )
+            optimisticId = enqueueOptimisticMessage(text: target.text, sessionId: address)
         }
 
         isQueueActionInFlight = true
@@ -63,7 +53,7 @@ extension ChatStageController {
             let result = try await session.sendQueuedNow(terminal: address, id: id)
             guard isCurrent(generation: generation, address: address) else { return }
             if !result.dispatched, let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
+                removeOptimisticMessage(id: optimisticId)
             } else if result.dispatched {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
@@ -72,7 +62,7 @@ extension ChatStageController {
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
             if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
+                removeOptimisticMessage(id: optimisticId)
             }
             composerError = error.localizedDescription
         }

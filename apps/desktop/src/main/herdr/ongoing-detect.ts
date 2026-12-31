@@ -19,6 +19,7 @@ import {
   GOAL_ENDED_SHOWN_MS,
   GOAL_STALE_MS,
   LOOP_ROUND_MAX_MS,
+  MAX_ONGOING_LINE_BYTES,
   parseTimestampMs,
   WAKEUP_MAX_MS,
   WAKEUP_SLACK_MS,
@@ -94,20 +95,51 @@ export function createClaudeOngoingFoldState(): ClaudeOngoingFoldState {
 const CLAUDE_CRON_SCHEDULED_RE =
   /Scheduled (recurring job|one-shot task) ([^\s(]+)/
 
+/**
+ * Byte-or-string fast pre-filter run before UTF-8 decoding / `JSON.parse` on Claude
+ * JSONL transcript lines. Skips >2 MiB lines and non-pending `"tool_result"` lines
+ * (which carry top-level `"type":"user"` and can contain arbitrary multi-MB file contents).
+ */
+export function shouldParseClaudeOngoingLine(
+  raw: string | Buffer,
+  pending: ReadonlyMap<string, unknown>,
+): boolean {
+  if (raw.length === 0 || raw.length > MAX_ONGOING_LINE_BYTES) return false
+
+  const isToolResult =
+    raw.includes('"type":"tool_result"') ||
+    raw.includes('"type": "tool_result"')
+  if (
+    isToolResult &&
+    !raw.includes('"type":"assistant"') &&
+    !raw.includes('"type": "assistant"') &&
+    !raw.includes('"type":"attachment"') &&
+    !raw.includes('"type": "attachment"')
+  ) {
+    if (pending.size === 0) return false
+    for (const id of pending.keys()) {
+      if (raw.includes(id)) return true
+    }
+    return false
+  }
+
+  return (
+    raw.includes('"goal_status"') ||
+    raw.includes('"session_cron_carry"') ||
+    raw.includes('"ScheduleWakeup"') ||
+    raw.includes('"CronCreate"') ||
+    raw.includes('"CronDelete"') ||
+    raw.includes('"type":"user"') ||
+    raw.includes('"type": "user"')
+  )
+}
+
 export function foldClaudeOngoingLine(
   state: ClaudeOngoingFoldState,
   rawLine: string,
   fallbackNowMs: number,
 ): void {
-  if (
-    !rawLine.includes('goal_status') &&
-    !rawLine.includes('session_cron_carry') &&
-    !rawLine.includes('ScheduleWakeup') &&
-    !rawLine.includes('Cron') &&
-    !(state.pending.size > 0 && rawLine.includes('tool_result')) &&
-    !rawLine.includes('"type":"user"') &&
-    !rawLine.includes('"type": "user"')
-  ) {
+  if (!shouldParseClaudeOngoingLine(rawLine, state.pending)) {
     return
   }
 

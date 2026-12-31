@@ -261,7 +261,7 @@ export function createHerdrAssistantImageReader(
     normalizedPath: string,
     allowedRoots: readonly string[],
     thumbnail: boolean,
-  ): string | undefined => {
+  ): Promise<string | undefined> => {
     const asAttachment = parseHerdrAttachmentPath(normalizedPath)
     if (asAttachment) {
       const attachmentTarget = resolveLocalHerdrAttachmentTarget(
@@ -282,7 +282,7 @@ export function createHerdrAssistantImageReader(
     )
     return targetPath
       ? imageCache.readLocalFile(targetPath, thumbnail)
-      : undefined
+      : Promise.resolve(undefined)
   }
 
   const readRemote = (

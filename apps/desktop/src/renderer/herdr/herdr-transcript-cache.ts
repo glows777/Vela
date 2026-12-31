@@ -8,7 +8,10 @@
 import type { Message } from '../../shared/bridge.ts'
 import type { HerdrTerminal, HerdrTranscriptState } from '../../shared/herdr.ts'
 import type { HerdrModelState } from '../../shared/herdr-model.ts'
-import { reconcileMessagesById } from '../../shared/message-equal.ts'
+import {
+  reconcileCanonicalTurnsById,
+  reconcileMessagesById,
+} from '../../shared/message-equal.ts'
 
 const MAX_CACHE_ENTRIES = 32
 
@@ -45,7 +48,18 @@ export function reconcileTranscriptState(
     return next
   }
   const messages = reconcileMessagesById(prev.messages, next.messages)
-  return messages === next.messages ? next : { ...next, messages }
+  const canonicalTurns =
+    prev.canonicalTurns && next.canonicalTurns
+      ? reconcileCanonicalTurnsById(prev.canonicalTurns, next.canonicalTurns)
+      : next.canonicalTurns
+  if (messages === next.messages && canonicalTurns === next.canonicalTurns) {
+    return next
+  }
+  return {
+    ...next,
+    messages,
+    ...(canonicalTurns !== undefined ? { canonicalTurns } : {}),
+  }
 }
 
 function readLru<T>(
