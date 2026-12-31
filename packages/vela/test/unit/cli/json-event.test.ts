@@ -231,11 +231,66 @@ test('createCliShutdownController coordinates signals and EPIPE without duplicat
   expect(epipeFirstEvents).toEqual(['stop:EPIPE', 'exit:143'])
 })
 
-test('createCliShutdownController bounds hung IPC teardown and exits 0 after timeoutMs', async () => {
+test('createCliShutdownController reports stop failures loudly while still running cleanup', async () => {
+  const events: string[] = []
+  const errors: string[] = []
+  const controller = createCliShutdownController({
+    stopActiveRun: async () => {
+      events.push('stop')
+      throw new Error('daemon IPC disconnected')
+    },
+    cleanup: async () => {
+      events.push('cleanup')
+    },
+    onError: (message) => {
+      errors.push(message)
+    },
+    exitProcess: (code) => {
+      events.push(`exit:${code}`)
+    },
+    timeoutMs: 2_000,
+  })
+
+  await controller.onStdoutClosed('EPIPE')
+  expect(events).toEqual(['stop', 'cleanup', 'exit:1'])
+  expect(errors).toEqual([
+    '[shutdown] Failed to stop active run on EPIPE: daemon IPC disconnected',
+  ])
+
+  const signalErrors: string[] = []
+  const signalEvents: string[] = []
+  const signalController = createCliShutdownController({
+    stopActiveRun: async () => {
+      throw new Error('socket closed')
+    },
+    cleanup: async () => {
+      signalEvents.push('cleanup')
+    },
+    onError: (message) => {
+      signalErrors.push(message)
+    },
+    exitProcess: (code) => {
+      signalEvents.push(`exit:${code}`)
+    },
+    timeoutMs: 2_000,
+  })
+
+  await signalController.onSignal('SIGTERM', 143)
+  expect(signalEvents).toEqual(['cleanup', 'exit:143'])
+  expect(signalErrors).toEqual([
+    '[shutdown] Failed to stop active run on SIGTERM: socket closed',
+  ])
+})
+
+test('createCliShutdownController bounds hung IPC teardown, reports timeout, and exits 1', async () => {
   const exitCodes: number[] = []
+  const errors: string[] = []
   const controller = createCliShutdownController({
     stopActiveRun: () => new Promise(() => {}),
     cleanup: () => new Promise(() => {}),
+    onError: (message) => {
+      errors.push(message)
+    },
     exitProcess: (code) => {
       exitCodes.push(code)
     },
@@ -245,7 +300,10 @@ test('createCliShutdownController bounds hung IPC teardown and exits 0 after tim
   const startedAt = Date.now()
   await controller.onStdoutClosed('EPIPE')
   expect(Date.now() - startedAt).toBeLessThan(1_000)
-  expect(exitCodes).toEqual([0])
+  expect(exitCodes).toEqual([1])
+  expect(errors).toEqual([
+    '[shutdown] Timed out after 40ms stopping active run on EPIPE',
+  ])
 })
 
 test('writeStdout handles EPIPE and ERR_STREAM_DESTROYED idempotently and suppresses further writes', async () => {

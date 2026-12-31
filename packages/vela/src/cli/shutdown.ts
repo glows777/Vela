@@ -1,3 +1,5 @@
+import { errorMessage } from './error.ts'
+
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5_000
 
 /**
@@ -9,12 +11,14 @@ export function createCliShutdownController(options: {
   stopActiveRun: (reason: string) => Promise<void>
   cleanup: () => Promise<void>
   exitProcess: (code: number) => void
+  onError?: (message: string) => void
   timeoutMs?: number
 }) {
   const {
     stopActiveRun,
     cleanup,
     exitProcess,
+    onError,
     timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
   } = options
   let kind: 'none' | 'normal' | 'stdout_closed' | 'signal' = 'none'
@@ -37,15 +41,36 @@ export function createCliShutdownController(options: {
     exitProcess(targetCode)
   }
 
+  const reportTeardownFailure = (message: string) => {
+    if (exited) return
+    if (kind === 'stdout_closed') targetCode = 1
+    onError?.(message)
+  }
+
   const startTeardown = (
     stopReason: string | undefined,
     bounded: boolean,
   ): Promise<void> => {
+    let stopSettled = stopReason === undefined
     const run = async () => {
       if (stopReason !== undefined) {
-        await stopActiveRun(stopReason).catch(() => {})
+        try {
+          await stopActiveRun(stopReason)
+        } catch (error) {
+          reportTeardownFailure(
+            `[shutdown] Failed to stop active run on ${stopReason}: ${errorMessage(error)}`,
+          )
+        } finally {
+          stopSettled = true
+        }
       }
-      await cleanup().catch(() => {})
+      try {
+        await cleanup()
+      } catch (error) {
+        if (!exited) {
+          onError?.(`[shutdown] Cleanup failed: ${errorMessage(error)}`)
+        }
+      }
     }
     const work =
       bounded && timeoutMs > 0
@@ -54,6 +79,11 @@ export function createCliShutdownController(options: {
             new Promise<void>((resolve) => {
               timer = setTimeout(() => {
                 timer = undefined
+                reportTeardownFailure(
+                  stopSettled
+                    ? `[shutdown] Timed out after ${timeoutMs}ms waiting for CLI cleanup`
+                    : `[shutdown] Timed out after ${timeoutMs}ms stopping active run on ${stopReason}`,
+                )
                 resolve()
               }, timeoutMs)
             }),
@@ -71,7 +101,7 @@ export function createCliShutdownController(options: {
       targetCode = code
       return startTeardown(undefined, false)
     },
-    /** Downstream closed stdout (`EPIPE` / `ERR_STREAM_DESTROYED`); stops active run once with a bounded timeout and exits 0. */
+    /** Downstream closed stdout (`EPIPE` / `ERR_STREAM_DESTROYED`); stops active run once with a bounded timeout and exits 0 (or 1 on stop failure/timeout). */
     onStdoutClosed(reason = 'EPIPE'): Promise<void> {
       if (inFlight) return inFlight
       kind = 'stdout_closed'

@@ -379,6 +379,12 @@ const shutdown = createCliShutdownController({
     await clearSessionOverrides?.().catch(() => {})
     await runtime?.dispose().catch(() => {})
   },
+  onError: (message) => {
+    const context = activeSessionId
+      ? ` (session ${activeSessionId}; check "vela daemon status" or stop the session manually)`
+      : ''
+    console.error(`${message}${context}`)
+  },
   exitProcess: (code) => {
     process.exit(code)
   },
