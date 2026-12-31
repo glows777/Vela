@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import { PROJECT_LABEL_KEY } from '../../src/shared/projects.ts'
+import { formatStartupBlockedMessage } from '../../src/main/herdr/screen-state/index.ts'
+import {
+  PROJECT_LABEL_KEY,
+  STARTUP_BLOCKED_RECOVERING_REASON,
+} from '../../src/shared/projects.ts'
 import {
   initialSettings,
   setupRendererHarness,
@@ -632,6 +636,113 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       'Stop button interrupted live Main terminal',
     )
 
+    // 6a. Startup-blocked auto-recovery error (EN & zh-Hans) hides Retry, avoids "then send again"/"再重新发送", and clears on waking -> working
+    const autoCopyEn = formatStartupBlockedMessage('codex', 'sign_in', 'en', {
+      autoRecover: true,
+    })
+    const autoCopyZh = formatStartupBlockedMessage(
+      'codex',
+      'sign_in',
+      'zh-Hans',
+      { autoRecover: true },
+    )
+    await page.evaluate(
+      ({ ts, copy, reason }) => {
+        window.__projectsE2E!.emitProjectEvent({
+          type: 'project_turn_state_changed',
+          projectSlug: 'vela-core',
+          target: 'channel',
+          status: {
+            projectSlug: 'vela-core',
+            target: 'channel',
+            phase: 'error',
+            reason,
+            error: copy,
+            updatedAt: ts + 3_000,
+          },
+        })
+      },
+      { ts: now, copy: autoCopyEn, reason: STARTUP_BLOCKED_RECOVERING_REASON },
+    )
+    const turnErr = mainPane.locator('[data-project-turn-error="true"]')
+    await turnErr.waitFor()
+    const enErrText = await turnErr.innerText()
+    expect(enErrText).toContain('Turn failed')
+    expect(enErrText).toContain(autoCopyEn)
+    expect(enErrText).not.toMatch(/then send again/i)
+    expect(
+      await mainPane.locator('[data-project-turn-retry="true"]').count(),
+    ).toBe(0)
+    expect(
+      await mainPane.locator('[data-project-turn-open-session="true"]').count(),
+    ).toBe(1)
+
+    await page.evaluate(
+      ({ ts, copy, reason }) => {
+        window.__projectsE2E!.setLocale('zh-Hans')
+        window.__projectsE2E!.emitProjectEvent({
+          type: 'project_turn_state_changed',
+          projectSlug: 'vela-core',
+          target: 'channel',
+          status: {
+            projectSlug: 'vela-core',
+            target: 'channel',
+            phase: 'error',
+            reason,
+            error: copy,
+            updatedAt: ts + 3_200,
+          },
+        })
+      },
+      { ts: now, copy: autoCopyZh, reason: STARTUP_BLOCKED_RECOVERING_REASON },
+    )
+    await waitUntil(
+      async () => (await turnErr.innerText()).includes(autoCopyZh),
+      'zh-Hans auto-recovering startup-blocked banner rendered',
+    )
+    const zhErrText = await turnErr.innerText()
+    expect(zhErrText).toContain('执行出错')
+    expect(zhErrText).not.toContain('再重新发送')
+    expect(
+      await mainPane.locator('[data-project-turn-retry="true"]').count(),
+    ).toBe(0)
+    expect(
+      await mainPane.locator('[data-project-turn-open-session="true"]').count(),
+    ).toBe(1)
+
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        status: {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          phase: 'waking',
+          startedAt: ts + 3_400,
+          updatedAt: ts + 3_400,
+        },
+      })
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_turn_state_changed',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        status: {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          phase: 'working',
+          startedAt: ts + 3_400,
+          updatedAt: ts + 3_500,
+        },
+      })
+      window.__projectsE2E!.setLocale('en')
+    }, now)
+    await waitUntil(
+      async () => (await turnErr.count()) === 0,
+      'startup-blocked error banner cleared on recovery waking -> working',
+    )
+    await mainPane.locator('[data-project-turn-status="working"]').waitFor()
+
     const sentBeforeRetry = await page.evaluate(
       () => window.__projectsE2E!.sentMessages.length,
     )
@@ -649,7 +760,6 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
         },
       })
     }, now)
-    const turnErr = mainPane.locator('[data-project-turn-error="true"]')
     await turnErr.waitFor()
     expect(await turnErr.innerText()).toContain(
       'Coordinator exited with status 1',

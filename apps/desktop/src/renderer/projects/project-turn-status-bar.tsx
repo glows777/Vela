@@ -16,6 +16,7 @@ import {
   isProjectInterAgentMessage,
   type ProjectMessage,
   type ProjectTurnStatus,
+  STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../shared/projects.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { chatStyles } from '../herdr/herdr-chat-styles.ts'
@@ -60,6 +61,9 @@ export function findRetryableHumanPrompt(
   messages: readonly ProjectMessage[],
   turnStatus: ProjectTurnStatus | null | undefined,
 ): string | null {
+  // Suppress Retry for non-human wakes and `startup_blocked_recovering`, where
+  // BlockedWakeRecoveryManager still holds the stashed wake for automatic
+  // single delivery once Terminal confirmation finishes.
   if (
     turnStatus?.phase !== 'error' ||
     (turnStatus.reason && turnStatus.reason !== 'user_message')
@@ -417,7 +421,8 @@ export function ProjectTurnStatusBar({
             </div>
           </div>
           <div className="flex flex-none items-center gap-1.5">
-            {onRetry ? (
+            {onRetry &&
+            turnStatus.reason !== STARTUP_BLOCKED_RECOVERING_REASON ? (
               <Button
                 size="sm"
                 variant="secondary"

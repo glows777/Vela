@@ -17,6 +17,7 @@ import {
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import {
   type BlockedWakeRecoveryManager,
+  buildAutoRecoveringStartupBlockedError,
   maybeRecordStartupBlockedWake,
 } from './blocked-wake-recovery.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
@@ -222,7 +223,7 @@ export async function deliverProjectWakePacket(params: {
     await turnState.rollback()
     const failedRes = res && !res.ok ? res : undefined
     const err = caught !== undefined ? caught : failedRes!.error
-    await maybeRecordStartupBlockedWake({
+    const recorded = await maybeRecordStartupBlockedWake({
       recovery: params.blockedWakeRecovery,
       herdr,
       packet,
@@ -233,6 +234,7 @@ export async function deliverProjectWakePacket(params: {
       uploadedPathsByItem,
       now: params.now,
     })
+    if (recorded) throw buildAutoRecoveringStartupBlockedError(recorded)
     throw err
   }
   params.blockedWakeRecovery?.cancelTarget(packet.projectSlug, packet.target)

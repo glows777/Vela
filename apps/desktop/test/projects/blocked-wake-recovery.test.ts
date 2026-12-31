@@ -2,9 +2,13 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HerdrAgentStartupBlockedError } from '../../src/main/herdr/screen-state/index.ts'
+import {
+  formatStartupBlockedMessage,
+  HerdrAgentStartupBlockedError,
+} from '../../src/main/herdr/screen-state/index.ts'
 import { deliverManagedTerminalText } from '../../src/main/herdr/terminal-lifecycle/index.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { setMainLocale } from '../../src/main/i18n.ts'
 import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { ProjectOrchestrator } from '../../src/main/projects/orchestrator.ts'
 import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
@@ -19,6 +23,7 @@ import type {
   WakeTimerDriver,
   WakeTimerHandle,
 } from '../../src/main/projects/wake-scheduler.ts'
+import { findRetryableHumanPrompt } from '../../src/renderer/projects/project-turn-status-bar.tsx'
 import type {
   HerdrSleepState,
   HerdrSnapshot,
@@ -28,6 +33,7 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
+  type ProjectMessage,
   type ProjectTurnStatus,
 } from '../../src/shared/projects.ts'
 
@@ -157,6 +163,7 @@ const cleanupPaths: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
 
 afterEach(async () => {
+  setMainLocale('en')
   while (cleanupCallbacks.length > 0) {
     await cleanupCallbacks.pop()!()
   }
@@ -689,38 +696,43 @@ describe('BlockedWakeRecoveryManager & ProjectV3Harness auto-recovery', () => {
 
     expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
     expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+    expect(
+      fx.harness.wakeScheduler.getTurnStatus(slug, {
+        role: 'thread',
+        threadId,
+      })?.reason,
+    ).toBe('user_message')
   })
 
   test('coalesces multiple blocked wakes in order, deduplicates messageId, and preserves original timeout ceiling', async () => {
     const fx = await createFixture({ pollIntervalMs: 1_000, timeoutMs: 5_000 })
     const { slug, threadId } = await seedProjectWithMainAndThread(fx)
     fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+    const enqueueCoalesced = async (firstId: string, secondId: string) => {
+      await fx.harness.wakeScheduler.enqueueRelayWake({
+        projectSlug: slug,
+        threadId,
+        messageId: firstId,
+        content: 'First blocked brief',
+        timestamp: fx.clock.nowMs,
+      })
+      await fx.clock.advanceBy(2_000)
+      for (const content of [
+        'Second blocked note',
+        'Second blocked note duplicate',
+      ]) {
+        await fx.harness.wakeScheduler.enqueueUserMessageWake({
+          projectSlug: slug,
+          target: { role: 'thread', threadId },
+          messageId: secondId,
+          content,
+          timestamp: fx.clock.nowMs,
+        })
+      }
+      await flushAsync()
+    }
 
-    await fx.harness.wakeScheduler.enqueueRelayWake({
-      projectSlug: slug,
-      threadId,
-      messageId: 'msg_1',
-      content: 'First blocked brief',
-      timestamp: fx.clock.nowMs,
-    })
-    await fx.clock.advanceBy(2_000)
-    await fx.harness.wakeScheduler.enqueueUserMessageWake({
-      projectSlug: slug,
-      target: { role: 'thread', threadId },
-      messageId: 'msg_2',
-      content: 'Second blocked note',
-      timestamp: fx.clock.nowMs,
-    })
-    // Duplicate messageId should not be appended twice.
-    await fx.harness.wakeScheduler.enqueueUserMessageWake({
-      projectSlug: slug,
-      target: { role: 'thread', threadId },
-      messageId: 'msg_2',
-      content: 'Second blocked note duplicate',
-      timestamp: fx.clock.nowMs,
-    })
-    await flushAsync()
-
+    await enqueueCoalesced('msg_1', 'msg_2')
     expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
 
     // Advancing past original 5s timeout (3s more after 2s elapsed) expires cleanly — coalescing did NOT extend blockedAt.
@@ -730,29 +742,7 @@ describe('BlockedWakeRecoveryManager & ProjectV3Harness auto-recovery', () => {
     expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
 
     // Coalesce again and verify both items recover in order within the ceiling.
-    await fx.harness.wakeScheduler.enqueueRelayWake({
-      projectSlug: slug,
-      threadId,
-      messageId: 'msg_a',
-      content: 'First blocked brief',
-      timestamp: fx.clock.nowMs,
-    })
-    await fx.clock.advanceBy(2_000)
-    await fx.harness.wakeScheduler.enqueueUserMessageWake({
-      projectSlug: slug,
-      target: { role: 'thread', threadId },
-      messageId: 'msg_b',
-      content: 'Second blocked note',
-      timestamp: fx.clock.nowMs,
-    })
-    await fx.harness.wakeScheduler.enqueueUserMessageWake({
-      projectSlug: slug,
-      target: { role: 'thread', threadId },
-      messageId: 'msg_b',
-      content: 'Second blocked note duplicate',
-      timestamp: fx.clock.nowMs,
-    })
-    await flushAsync()
+    await enqueueCoalesced('msg_a', 'msg_b')
 
     // Still within 5s from original block -> recovers with both items in order.
     fx.screens.set('t1p3', AGY_READY_SCREEN)
@@ -1067,5 +1057,139 @@ describe('BlockedWakeRecoveryManager & ProjectV3Harness auto-recovery', () => {
     expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
     expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
     expect(fx.clock.activeCount()).toBe(0)
+  })
+
+  test('emits honest auto-recovering copy without Retry across en/zh-Hans and restores manual-resend wording on non-recoverable blocks and timeout', async () => {
+    const manualRe = /then send again|再重新发送/i
+    const autoRe = /automatically once ready|就绪后会自动发送消息/i
+    const credErr = () =>
+      new HerdrAgentStartupBlockedError({
+        engine: 'agy',
+        dialogKind: 'credential',
+      })
+    const author = { kind: 'human' as const }
+
+    for (const locale of ['en', 'zh-Hans'] as const) {
+      setMainLocale(locale)
+      const fx = await createFixture({
+        pollIntervalMs: 1_000,
+        timeoutMs: 3_000,
+      })
+      const { slug, threadId } = await seedProjectWithMainAndThread(fx)
+      const thTarget = { role: 'thread' as const, threadId }
+      const coTarget = { role: 'coordinator' as const }
+      const statusOf = (t: typeof thTarget | typeof coTarget) =>
+        fx.harness.wakeScheduler.getTurnStatus(slug, t)
+      const retryOf = (key: string, s: ProjectTurnStatus | null) =>
+        findRetryableHumanPrompt(
+          key,
+          [
+            {
+              id: `h_${key}`,
+              projectSlug: slug,
+              target: key,
+              author,
+              content: 'Run suite',
+              timestamp: 1,
+            } as ProjectMessage,
+          ],
+          s,
+        )
+      const sendPrompt = async (
+        target: typeof thTarget | typeof coTarget,
+        id: string,
+      ) => {
+        await fx.harness.wakeScheduler.enqueueUserMessageWake({
+          projectSlug: slug,
+          target,
+          messageId: `${id}_${locale}`,
+          content: 'Run suite',
+          timestamp: fx.clock.nowMs,
+        })
+        await flushAsync()
+      }
+
+      // 1. Recoverable folder_trust, sign_in, and credential blocks suppress Retry and use auto-recovering copy.
+      for (const k of ['folder_trust', 'sign_in', 'credential'] as const) {
+        const isSign = k === 'sign_in'
+        const t = isSign ? coTarget : thTarget
+        const key = isSign ? 'channel' : threadId
+        const addr = isSign ? 't1p1' : 't1p3'
+        const sentBefore = fx.sent.length
+        fx.terminals.get(addr)!.status = { state: 'idle', msg: '' }
+        const screen = isSign
+          ? CODEX_SIGN_IN_SCREEN
+          : k === 'folder_trust'
+            ? AGY_FOLDER_TRUST_SCREEN
+            : AGY_READY_SCREEN
+        fx.screens.set(addr, screen)
+        if (k === 'credential') fx.setSendErrorOnce(credErr())
+        await sendPrompt(t, `msg_${k}`)
+        const err = statusOf(t)
+        expect([err?.phase, err?.reason, retryOf(key, err)]).toEqual([
+          'error',
+          'startup_blocked_recovering',
+          null,
+        ])
+        expect(err?.error).toMatch(autoRe)
+        expect(err?.error).not.toMatch(manualRe)
+
+        fx.screens.set(addr, isSign ? CODEX_READY_SCREEN : AGY_READY_SCREEN)
+        await fx.clock.advanceBy(1_000)
+        await waitUntil(
+          () => fx.sent.length === sentBefore + 1,
+          `${locale}:${k}`,
+        )
+        expect(statusOf(t)?.phase).toBe('working')
+        await fx.harness.wakeScheduler.recordToolTurnClose(slug, t, {
+          kind: 'no_reply_needed',
+          reason: 'nothing_to_add',
+        })
+        fx.terminals.get(addr)!.status = { state: 'idle', msg: '' }
+      }
+
+      // 2. Non-recoverable blocks (standalone, routine, second-time skipBlockedRecovery) keep manual wording & Retry.
+      expect(formatStartupBlockedMessage('codex', 'sign_in', locale)).toMatch(
+        manualRe,
+      )
+      fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+      const routine = await fx.harness.dispatchRoutineWake({
+        projectSlug: slug,
+        target: 'thread',
+        threadId,
+        routineId: `rtn_${locale}`,
+        prompt: 'Routine check',
+      })
+      await expect(routine.promise).rejects.toThrow(manualRe)
+      expect(statusOf(thTarget)?.reason).toBe('routine')
+
+      await sendPrompt(thTarget, 'msg_second')
+      fx.screens.set('t1p3', AGY_READY_SCREEN)
+      fx.setSendErrorOnce(credErr())
+      await fx.clock.advanceBy(1_000)
+      await waitUntil(
+        () => fx.harness.blockedWakeRecovery.pendingCount() === 0,
+        `${locale} 2nd`,
+      )
+      const secondErr = statusOf(thTarget)
+      expect([secondErr?.reason, retryOf(threadId, secondErr)]).toEqual([
+        'user_message',
+        'Run suite',
+      ])
+      expect(secondErr?.error).toMatch(manualRe)
+
+      // 3. Recovery timeout transitions stale auto-recovering banner to manual-resend wording + restores Retry.
+      fx.screens.set('t1p1', CODEX_SIGN_IN_SCREEN)
+      await sendPrompt(coTarget, 'msg_timeout')
+      expect(statusOf(coTarget)?.reason).toBe('startup_blocked_recovering')
+      await fx.clock.advanceBy(3_500)
+      const timedOut = statusOf(coTarget)
+      expect([
+        timedOut?.phase,
+        timedOut?.reason,
+        retryOf('channel', timedOut),
+      ]).toEqual(['error', 'user_message', 'Run suite'])
+      expect(timedOut?.error).toMatch(manualRe)
+    }
   })
 })

@@ -477,6 +477,34 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
       const agyGeneric = formatStartupBlockedMessage('agy', 'approval', locale)
       expect(agyGeneric).toContain('Antigravity')
       expect(agyGeneric).not.toMatch(/folder trust|目录信任/i)
+
+      for (const dialogKind of [
+        'sign_in',
+        'folder_trust',
+        'credential',
+        'picker',
+        'generic_dialog',
+      ] as const) {
+        const manualMsg = formatStartupBlockedMessage(
+          'codex',
+          dialogKind,
+          locale,
+        )
+        const autoMsg = formatStartupBlockedMessage(
+          'codex',
+          dialogKind,
+          locale,
+          {
+            autoRecover: true,
+          },
+        )
+        expect(manualMsg).toMatch(/then send again|再重新发送/i)
+        expect(autoMsg).toContain('Codex')
+        expect(autoMsg).not.toMatch(/then send again|再重新发送/i)
+        expect(autoMsg).toMatch(
+          /automatically once ready|就绪后会自动发送消息/i,
+        )
+      }
     }
 
     // Bare constructor never defaults to Antigravity or folder trust.
@@ -485,6 +513,17 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
     expect(bare.engine).toBe('unknown')
     expect(bare.dialogKind).toBe('generic_dialog')
     expect(bare.message).not.toMatch(/antigravity|folder trust/i)
+    const autoErr = new HerdrAgentStartupBlockedError({
+      engine: 'codex',
+      dialogKind: 'sign_in',
+      autoRecovering: true,
+      turnErrorReason: 'startup_blocked_recovering',
+      locale: 'en',
+    })
+    expect(autoErr.autoRecovering).toBe(true)
+    expect(autoErr.turnErrorReason).toBe('startup_blocked_recovering')
+    expect(autoErr.message).not.toMatch(/then send again/i)
+    expect(autoErr.message).toMatch(/automatically once ready/i)
   })
 
   test('evaluateDeliveryGate returns deterministic allow/dismiss_overlay/wait/block decisions', () => {

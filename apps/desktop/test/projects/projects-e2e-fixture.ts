@@ -35,6 +35,7 @@ import type { WorkspaceGitStatus } from '../../src/shared/workspace-inspector.ts
 
 export type ProjectsE2EHarness = {
   emitProjectEvent: (event: ProjectsBridgeEvent) => void
+  setLocale: (locale: 'en' | 'zh-Hans') => void
   pushProposal: (
     slug: string,
     proposal: ProjectThreadProposal,
@@ -117,6 +118,7 @@ export function installProjectsE2EBridge({
 }): void {
   const noopUnsub = () => () => {}
   const noopAsync = async () => {}
+  const appEventListeners = new Set<(event: unknown) => void>()
 
   const projects: ProjectRecord[] = [structuredClone(baseProject)]
   const slugMap = <T>() => new Map<string, T[]>([[baseProject.slug, []]])
@@ -938,7 +940,11 @@ export function installProjectsE2EBridge({
       nextContextMenuAction = null
       return next
     },
-    onEvent: noopUnsub,
+    onEvent: (listener) => {
+      appEventListeners.add(listener as (event: unknown) => void)
+      return () =>
+        appEventListeners.delete(listener as (event: unknown) => void)
+    },
     herdr: herdrBridge as unknown as DesktopBridge['herdr'],
     workspaceInspector:
       workspaceInspector as unknown as DesktopBridge['workspaceInspector'],
@@ -951,6 +957,11 @@ export function installProjectsE2EBridge({
   } as DesktopBridge
   window.__projectsE2E = {
     emitProjectEvent,
+    setLocale: (locale) => {
+      for (const fn of appEventListeners) {
+        fn({ type: 'locale_changed', locale, resolvedLocale: locale })
+      }
+    },
     pushProposal: (slug, proposal, opts) => {
       pushTo(proposalsBySlug, slug, proposal)
       if (!opts?.unanchored) {
