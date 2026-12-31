@@ -104,8 +104,8 @@ public struct ChatStageView: View {
     }
 
     private var activeSubagents: [HerdrSubagentItem] {
-        HerdrSubagentExtractor.extract(
-            from: currentTurns,
+        HerdrSubagentProjection.resolveLiveSubagents(
+            transcriptSubagents: controller.transcriptState?.subagents ?? [],
             isWorking: isWorking,
             snapshot: session.snapshot,
             parentAddress: terminal.address,

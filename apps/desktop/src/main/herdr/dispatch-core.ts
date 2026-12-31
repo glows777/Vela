@@ -5,6 +5,7 @@
  */
 
 import type { HerdrRunInput, HerdrTerminal } from '../../shared/herdr.ts'
+import { stripSubagentAnsi } from '../../shared/herdr-subagent-projection.ts'
 import type { InferContractParamsUnion } from '../../shared/protocol/contract.ts'
 import type { HERDR_CORE_METHODS } from '../../shared/protocol/herdr-core-contract.ts'
 import { getMainTranslator } from '../i18n.ts'
@@ -266,10 +267,13 @@ export async function dispatchHerdrCoreRequest(
               ? (address) => transcriptService.resolveActiveBinding(address)
               : undefined,
           })
-    case 'readScreen':
-      return req.styled
-        ? readStyledScreenSnapshot(client, req.terminal)
-        : client.readScreen(req.terminal)
+    case 'readScreen': {
+      if (req.styled) {
+        return readStyledScreenSnapshot(client, req.terminal)
+      }
+      const res = await client.readScreen(req.terminal)
+      return { ...res, plainText: stripSubagentAnsi(res.text) }
+    }
     case 'openInHerdr':
       return openTerminalInHerdr(req.terminal)
     case 'machineAdd':

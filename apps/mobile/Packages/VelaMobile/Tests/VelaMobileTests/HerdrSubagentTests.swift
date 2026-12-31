@@ -273,7 +273,9 @@ struct HerdrSubagentTests {
             }
           ],
           "totalLines": 3,
-          "hasEarlier": false
+          "hasEarlier": false,
+          "toolCallCount": 1,
+          "copyText": "Task:\\nInspect package.json\\n\\n[Read] package.json\\nok\\n\\nEverything looks healthy."
         }
         """
 
@@ -284,45 +286,26 @@ struct HerdrSubagentTests {
         #expect(decoded.status == .ready)
         #expect(decoded.finished == true)
         #expect(decoded.agentType == "Explore")
-        let turns = try #require(decoded.canonicalTurns)
-        #expect(HerdrSubagentExtractor.countToolCalls(in: turns) == 1)
+        #expect(decoded.toolCallCount == 1)
 
-        let copyText = HerdrSubagentExtractor.formatTranscriptForCopy(decoded, fallbackOutput: "")
+        let copyText = try #require(decoded.copyText)
         #expect(copyText.contains("Task:\nInspect package.json"))
         #expect(copyText.contains("[Read] package.json"))
         #expect(copyText.contains("Everything looks healthy."))
     }
 
-    @Test("HerdrSubagentExtractor extracts toolUseId, background flag, active keep-alive, and teammate rows")
+    @Test("HerdrSubagentProjection overlays active keep-alive, teammate rows, and child terminals onto host-projected subagents")
     func extractsBackgroundAndTeammateItems() throws {
-        let turnJSON = """
-        {
-          "id": "a1",
-          "message": {
-            "id": "a1",
-            "sessionId": "s1",
-            "role": "assistant",
-            "text": "",
-            "createdAt": "2026-12-28T09:00:00.000Z",
-            "tools": [
-              {
-                "id": "toolu_bg_1",
-                "name": "Agent",
-                "input": {
-                  "description": "Audit tests",
-                  "subagent_type": "Explore",
-                  "prompt": "Check Swift tests"
-                },
-                "status": "running",
-                "background": true
-              }
-            ]
-          },
-          "mergedMessageIds": ["a1"],
-          "segments": []
-        }
-        """
-        let turn = try JSONDecoder().decode(CanonicalTurn.self, from: Data(turnJSON.utf8))
+        let hostSubagent = HerdrSubagentItem(
+            id: "tool:toolu_bg_1",
+            toolUseId: "toolu_bg_1",
+            title: "Audit tests",
+            agentKind: "Explore",
+            status: .running,
+            background: true,
+            prompt: "Check Swift tests",
+            output: ""
+        )
         let active = HerdrActiveSubagentsState(
             count: 2,
             entries: [
@@ -345,8 +328,8 @@ struct HerdrSubagentTests {
             checkedAtMs: 1_767_000_030_000
         )
 
-        let items = HerdrSubagentExtractor.extract(
-            from: [turn],
+        let items = HerdrSubagentProjection.resolveLiveSubagents(
+            transcriptSubagents: [hostSubagent],
             isWorking: false,
             snapshot: nil,
             parentAddress: "t-1",
@@ -356,6 +339,7 @@ struct HerdrSubagentTests {
         #expect(items[0].toolUseId == "toolu_bg_1")
         #expect(items[0].background == true)
         #expect(items[0].status == .running)
+        #expect(items[0].startedAtMs == 1_767_000_020_000)
         #expect(items[1].title == "verifier")
         #expect(items[1].agentKind == "teammate")
         #expect(items[1].status == .running)

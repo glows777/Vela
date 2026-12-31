@@ -18,19 +18,12 @@ struct ChatSystemNoticeTurnView: View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let msg = turn.message
 
-        if let compacted = HerdrTranscriptNoticeParser.parseCompacted(
-            id: msg.id,
-            role: msg.role,
-            text: msg.text
-        ) {
-            compactedDivider(compacted, colors: colors)
-        } else if let echo = HerdrTranscriptNoticeParser.parseCommandEcho(
-            id: msg.id,
-            role: msg.role,
-            text: msg.text
-        ) {
-            commandEchoCard(echo, colors: colors)
-        } else {
+        switch turn.systemNotice {
+        case .compacted(let summary):
+            compactedDivider(id: turn.id, summary: summary, colors: colors)
+        case .commandEcho(let command, let output, let isEphemeral):
+            commandEchoCard(id: turn.id, command: command, output: output, isEphemeral: isEphemeral, colors: colors)
+        case nil:
             let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 HStack(spacing: 8) {
@@ -47,8 +40,8 @@ struct ChatSystemNoticeTurnView: View {
     }
 
     @ViewBuilder
-    private func compactedDivider(_ notice: HerdrCompactedNotice, colors: VelaMonoColors) -> some View {
-        if notice.summary.isEmpty {
+    private func compactedDivider(id: String, summary: String, colors: VelaMonoColors) -> some View {
+        if summary.isEmpty {
             HStack(spacing: 10) {
                 Rectangle().fill(colors.hairline).frame(height: 0.75)
                 Text(VelaL10n.r("Context compacted", locale: locale))
@@ -57,7 +50,7 @@ struct ChatSystemNoticeTurnView: View {
                 Rectangle().fill(colors.hairline).frame(height: 0.75)
             }
             .padding(.vertical, 4)
-            .accessibilityIdentifier("compactedDivider_\(notice.id)")
+            .accessibilityIdentifier("compactedDivider_\(id)")
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
@@ -80,19 +73,19 @@ struct ChatSystemNoticeTurnView: View {
                         .velaCapsulePill(fill: colors.surface, border: colors.hairline)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("compactedDividerToggle_\(notice.id)")
+                    .accessibilityIdentifier("compactedDividerToggle_\(id)")
                     Rectangle().fill(colors.hairline).frame(height: 0.75)
                 }
 
                 if compactedExpanded {
-                    Text(verbatim: notice.summary)
+                    Text(verbatim: summary)
                         .font(.system(size: max(12, textSize.pointSize - 1.5)))
                         .foregroundStyle(colors.inkSecondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                         .velaMonoCard(colors: colors, cornerRadius: 14)
-                        .accessibilityIdentifier("compactedSummary_\(notice.id)")
+                        .accessibilityIdentifier("compactedSummary_\(id)")
                 }
             }
             .padding(.vertical, 4)
@@ -100,13 +93,13 @@ struct ChatSystemNoticeTurnView: View {
     }
 
     @ViewBuilder
-    private func commandEchoCard(_ echo: HerdrCommandEchoNotice, colors: VelaMonoColors) -> some View {
+    private func commandEchoCard(id: String, command: String, output: String, isEphemeral: Bool, colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "terminal")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(colors.inkTertiary)
-                Text(verbatim: echo.command)
+                Text(verbatim: command)
                     .font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(colors.ink)
                     .lineLimit(1)
@@ -118,15 +111,15 @@ struct ChatSystemNoticeTurnView: View {
                     .foregroundStyle(colors.inkTertiary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if !echo.output.isEmpty {
-                    VelaCopyFeedbackButton(text: echo.output, resetDelayMs: 1_500) { copied in
+                if !output.isEmpty {
+                    VelaCopyFeedbackButton(text: output, resetDelayMs: 1_500) { copied in
                         Text(copied ? VelaL10n.r("Copied", locale: locale) : VelaL10n.r("Copy", locale: locale))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(colors.inkSecondary)
                     }
                     .buttonStyle(.plain)
                 }
-                if echo.isEphemeral, let onSwitchToTerminal {
+                if isEphemeral, let onSwitchToTerminal {
                     Button(action: onSwitchToTerminal) {
                         Text(VelaL10n.r("Open Terminal", locale: locale))
                             .font(.caption2.weight(.semibold))
@@ -141,13 +134,13 @@ struct ChatSystemNoticeTurnView: View {
 
             Rectangle().fill(colors.hairline).frame(height: 0.75)
 
-            if echo.output.isEmpty {
+            if output.isEmpty {
                 Text(VelaL10n.r("Command ran in terminal without visible output.", locale: locale))
                     .font(.caption)
                     .foregroundStyle(colors.inkSecondary)
                     .padding(12)
             } else {
-                Text(verbatim: echo.output)
+                Text(verbatim: output)
                     .font(.system(size: max(11.5, textSize.pointSize - 2), design: .monospaced))
                     .foregroundStyle(colors.ink)
                     .textSelection(.enabled)
@@ -156,7 +149,7 @@ struct ChatSystemNoticeTurnView: View {
             }
         }
         .velaMonoCard(colors: colors, cornerRadius: 14, clipped: true)
-        .accessibilityIdentifier("commandEchoCard_\(echo.id)")
+        .accessibilityIdentifier("commandEchoCard_\(id)")
     }
 }
 

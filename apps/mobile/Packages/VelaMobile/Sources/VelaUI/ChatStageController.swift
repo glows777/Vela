@@ -422,7 +422,7 @@ public final class ChatStageController {
         do {
             let next = try await session.getApproval(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return (nil, false) }
-            approvalSnapshot = HerdrApprovalHelpers.mergeSnapshot(previous: approvalSnapshot, incoming: next)
+            approvalSnapshot = next
             approvalCheckedKey = checkedKey
             if !preserveError {
                 approvalError = nil
@@ -484,14 +484,14 @@ public final class ChatStageController {
                 case .toggle, .cycle, .scroll: true
                 case .keys, .text, .select, .inlineText, .submit, .cancel: false
                 }
-                let answeredPrompt = snap.parsed
+                let answeredSnapshot = snap
                 if !staysOpenForFollowUp {
                     approvalSnapshot = nil
                 }
                 scheduleApprovalFollowUpRefresh(
                     terminal: terminal,
                     generation: generation,
-                    previousPrompt: answeredPrompt,
+                    previousSnapshot: answeredSnapshot,
                     resolving: !staysOpenForFollowUp,
                     session: session
                 )

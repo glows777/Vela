@@ -30,6 +30,27 @@ public typealias CanonicalProjectInline = GeneratedProtocol.CanonicalProjectInli
 public typealias CanonicalDisplaySegment = GeneratedProtocol.CanonicalDisplaySegment
 public typealias CanonicalTurn = GeneratedProtocol.CanonicalTurn
 public typealias CanonicalLiveTurn = GeneratedProtocol.CanonicalLiveTurn
+public typealias CanonicalAskCardState = GeneratedProtocol.CanonicalAskCardState
+public typealias CanonicalAskCardOption = GeneratedProtocol.CanonicalAskCardOption
+public typealias CanonicalAskCardQuestion = GeneratedProtocol.CanonicalAskCardQuestion
+public typealias CanonicalAskCardQuestionRow = GeneratedProtocol.CanonicalAskCardQuestionRow
+public typealias CanonicalAskCard = GeneratedProtocol.CanonicalAskCard
+public typealias CanonicalTurnDiffLineKind = GeneratedProtocol.CanonicalTurnDiffLineKind
+public typealias CanonicalTurnDiffLine = GeneratedProtocol.CanonicalTurnDiffLine
+public typealias CanonicalTurnEditHunk = GeneratedProtocol.CanonicalTurnEditHunk
+public typealias CanonicalTurnChangedFile = GeneratedProtocol.CanonicalTurnChangedFile
+public typealias CanonicalTurnChangesSummary = GeneratedProtocol.CanonicalTurnChangesSummary
+public typealias CanonicalSystemNotice = GeneratedProtocol.CanonicalSystemNotice
+
+public typealias HerdrAskCardState = CanonicalAskCardState
+public typealias HerdrAskCardOption = CanonicalAskCardOption
+public typealias HerdrAskCardQuestion = CanonicalAskCardQuestion
+public typealias HerdrAskCardQuestionRow = CanonicalAskCardQuestionRow
+public typealias HerdrAskCardData = CanonicalAskCard
+public typealias TurnEditHunk = CanonicalTurnEditHunk
+public typealias TurnChangedFile = CanonicalTurnChangedFile
+public typealias TurnChangesSummary = CanonicalTurnChangesSummary
+public typealias TurnDiffPreviewLine = CanonicalTurnDiffLine
 
 extension HerdrTranscriptCandidate: Identifiable {
     public var id: String { "\(engine):\(sessionId):\(path)" }
@@ -72,6 +93,21 @@ extension CanonicalDisplaySegment: Identifiable {
 
 extension CanonicalDisplayArtifactCard: Identifiable {
     public var id: String { artifactId }
+}
+
+extension CanonicalAskCard: Identifiable {}
+extension CanonicalAskCardOption: Identifiable {
+    public var id: String { label }
+}
+extension CanonicalAskCardQuestionRow: Identifiable {
+    public var id: String { question.question }
+}
+extension CanonicalTurnEditHunk: Identifiable {}
+extension CanonicalTurnChangedFile: Identifiable {
+    public var id: String { path }
+}
+public extension CanonicalTurnChangesSummary {
+    var isEmpty: Bool { files.isEmpty }
 }
 
 extension CanonicalTurn: Identifiable {}

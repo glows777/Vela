@@ -61,12 +61,12 @@ public enum CanonicalRenderSegmentsPolicy {
     public static func splitStepGroupAskCards(
         _ group: CanonicalTurnStepGroup
     ) -> (remainingGroup: CanonicalTurnStepGroup?, askCards: [HerdrAskCardData]) {
-        var askCards: [HerdrAskCardData] = []
+        guard let askCards = group.askCards, !askCards.isEmpty else { return (group, []) }
+        let askIds = Set(askCards.map(\.id))
         var keptItems: [CanonicalStepItem] = []
         var removedTools = 0, removedRunning = 0, removedErrors = 0
         for item in group.items {
-            if case .tool(_, let call) = item, let parsed = HerdrAskCardParser.parse(call) {
-                askCards.append(parsed)
+            if case .tool(_, let call) = item, askIds.contains(call.id) {
                 removedTools += 1
                 if call.status == .running || call.status == .pending { removedRunning += 1 }
                 if call.status == .error || call.isError == true { removedErrors += 1 }
@@ -74,7 +74,6 @@ public enum CanonicalRenderSegmentsPolicy {
                 keptItems.append(item)
             }
         }
-        guard !askCards.isEmpty else { return (group, []) }
         guard !keptItems.isEmpty else { return (nil, askCards) }
         return (
             CanonicalTurnStepGroup(

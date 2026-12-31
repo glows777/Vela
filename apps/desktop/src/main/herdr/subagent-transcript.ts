@@ -9,6 +9,10 @@ import type {
   HerdrSubagentTranscriptResult,
 } from '../../shared/herdr.ts'
 import { projectCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
+import {
+  countSubagentToolCalls,
+  formatSubagentTranscriptForCopy,
+} from '../../shared/herdr-subagent-projection.ts'
 import { parseClaudeTranscript } from './parsers/claude.ts'
 import { parsePiTranscript } from './parsers/pi.ts'
 import type {
@@ -336,6 +340,12 @@ export async function readSubagentTranscript(input: {
     )
     const stale = mtimeMs !== null && !isWithinStaleWindow(mtimeMs, nowMs)
     const finished = target.isArchived || metaFinished || stale
+    const toolCallCount = countSubagentToolCalls(canonicalTurns)
+    const copyText = formatSubagentTranscriptForCopy(
+      { status: 'ready', canonicalTurns },
+      '',
+      canonicalTurns,
+    )
 
     return {
       status: 'ready',
@@ -348,6 +358,8 @@ export async function readSubagentTranscript(input: {
       canonicalTurns,
       totalLines: tail.totalLines,
       hasEarlier: tail.hasEarlier,
+      toolCallCount,
+      ...(copyText ? { copyText } : {}),
     }
   } catch (error) {
     return {

@@ -443,7 +443,7 @@ function appendExternalProjectCards(
   }
 }
 
-function collectTurnTools(
+export function collectTurnTools(
   msg: Message,
   turnSegments: readonly CanonicalTurnSegment[],
 ): MessageToolCall[] {

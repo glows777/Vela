@@ -23,6 +23,7 @@ import {
 import { HostServiceRouter } from '../src/main/protocol-router/index.ts'
 import type { HerdrTerminal } from '../src/shared/herdr.ts'
 import { herdrRpcContract } from '../src/shared/protocol/herdr-contract.ts'
+import { HERDR_SUBAGENT_MODELS } from '../src/shared/protocol/herdr-subagent-schemas.ts'
 import {
   makeLocalIO as makeBaseLocalIO,
   makeTerminal as makeBaseTerminal,
@@ -229,14 +230,22 @@ describe('Sidechain subagent JSONL discovery, security guards, remote SSH & RPC'
       io: makeLocalIO(home),
       nowMs,
     })
-    expect(res.status).toBe('ready')
-    expect(res.agentType).toBe('Explore')
-    expect(res.description).toBe('Inspect desktop build')
-    expect(res.finished).toBe(false)
-    expect(res.messages.length).toBeGreaterThanOrEqual(2)
-    expect(res.canonicalTurns?.length).toBeGreaterThanOrEqual(2)
+    const parsedRes =
+      HERDR_SUBAGENT_MODELS.HerdrSubagentTranscriptResult.parse(res)
+    expect(parsedRes.status).toBe('ready')
+    expect(parsedRes.agentType).toBe('Explore')
+    expect(parsedRes.description).toBe('Inspect desktop build')
+    expect(parsedRes.finished).toBe(false)
+    expect(parsedRes.messages.length).toBeGreaterThanOrEqual(2)
+    expect(parsedRes.canonicalTurns?.length).toBeGreaterThanOrEqual(2)
+    expect(parsedRes.toolCallCount).toBe(1)
+    expect(parsedRes.copyText).toContain(
+      'Task:\nInspect package scripts and report back.',
+    )
+    expect(parsedRes.copyText).toContain('[Read] apps/desktop/package.json')
+    expect(parsedRes.copyText).toContain('Found desktop scripts cleanly.')
     expect(
-      res.messages.some((m) =>
+      parsedRes.messages.some((m) =>
         m.text.includes('Found desktop scripts cleanly.'),
       ),
     ).toBe(true)

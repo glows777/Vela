@@ -89,11 +89,10 @@ struct ChatSubagentSheetView: View {
         if selected.childTerminalAddress != nil, let childScreenText {
             return childScreenText
         }
-        if let sidechainResult {
-            return HerdrSubagentExtractor.formatTranscriptForCopy(
-                sidechainResult,
-                fallbackOutput: selected.output
-            )
+        if let sidechainResult, sidechainResult.status == .ready,
+            let copyText = sidechainResult.copyText, !copyText.isEmpty
+        {
+            return copyText
         }
         return selected.output
     }
@@ -254,8 +253,7 @@ struct ChatSubagentSheetView: View {
 
     private func detailMetaBar(_ item: HerdrSubagentItem, colors: VelaMonoColors) -> some View {
         let kind = sidechainResult?.agentType ?? item.agentKind
-        let turns = resolvedTurns(for: sidechainResult)
-        let toolCount = HerdrSubagentExtractor.countToolCalls(in: turns)
+        let toolCount = sidechainResult?.toolCallCount ?? 0
         let running = item.status == .running && !isReadOnly && sidechainResult?.finished != true
 
         return HStack(spacing: 6) {
@@ -519,7 +517,7 @@ struct ChatSubagentSheetView: View {
         if let childAddr = item.childTerminalAddress {
             while !Task.isCancelled {
                 if let res = try? await session.readScreen(terminal: childAddr) {
-                    childScreenText = HerdrSubagentExtractor.stripAnsi(res.text)
+                    childScreenText = res.plainText ?? res.text
                 }
                 do {
                     try await Task.sleep(for: .seconds(2))

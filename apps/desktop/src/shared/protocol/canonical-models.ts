@@ -198,6 +198,102 @@ export const HerdrLocalizedSummarySchema = z
   })
   .meta({ id: 'HerdrLocalizedSummary' })
 
+const CanonicalAskCardStateSchema = z
+  .enum(['waiting', 'answered', 'unanswered', 'dismissed'])
+  .meta({ id: 'CanonicalAskCardState' })
+
+const CanonicalAskCardOptionSchema = z
+  .object({
+    label: z.string(),
+    displayLabel: z.string(),
+    recommended: z.boolean(),
+    description: z.string().optional(),
+  })
+  .meta({ id: 'CanonicalAskCardOption' })
+
+const CanonicalAskCardQuestionSchema = z
+  .object({
+    question: z.string(),
+    header: z.string().optional(),
+    options: z.array(CanonicalAskCardOptionSchema),
+    multiSelect: z.boolean(),
+    isSecret: z.boolean().optional(),
+  })
+  .meta({ id: 'CanonicalAskCardQuestion' })
+
+const CanonicalAskCardQuestionRowSchema = z
+  .object({
+    question: CanonicalAskCardQuestionSchema,
+    selected: z.array(z.string()),
+    custom: z.string(),
+  })
+  .meta({ id: 'CanonicalAskCardQuestionRow' })
+
+const CanonicalAskCardSchema = z
+  .object({
+    id: z.string(),
+    toolName: z.string(),
+    state: CanonicalAskCardStateSchema,
+    rows: z.array(CanonicalAskCardQuestionRowSchema),
+    errorText: z.string().optional(),
+  })
+  .meta({ id: 'CanonicalAskCard' })
+
+const CanonicalTurnDiffLineKindSchema = z
+  .enum(['context', 'add', 'remove'])
+  .meta({ id: 'CanonicalTurnDiffLineKind' })
+
+const CanonicalTurnDiffLineSchema = z
+  .object({
+    kind: CanonicalTurnDiffLineKindSchema,
+    text: z.string(),
+  })
+  .meta({ id: 'CanonicalTurnDiffLine' })
+
+const CanonicalTurnEditHunkSchema = z
+  .object({
+    id: z.string(),
+    filePath: z.string().optional(),
+    startLine: z.number().int().optional(),
+    previewLines: z.array(CanonicalTurnDiffLineSchema),
+  })
+  .meta({ id: 'CanonicalTurnEditHunk' })
+
+const CanonicalTurnChangedFileSchema = z
+  .object({
+    path: z.string(),
+    displayRel: z.string().optional(),
+    displayDir: z.string().optional(),
+    displayBase: z.string().optional(),
+    added: z.number().int(),
+    removed: z.number().int(),
+    hunks: z.array(CanonicalTurnEditHunkSchema),
+  })
+  .meta({ id: 'CanonicalTurnChangedFile' })
+
+const CanonicalTurnChangesSummarySchema = z
+  .object({
+    files: z.array(CanonicalTurnChangedFileSchema),
+    totalAdded: z.number().int(),
+    totalRemoved: z.number().int(),
+  })
+  .meta({ id: 'CanonicalTurnChangesSummary' })
+
+const CanonicalSystemNoticeSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('compacted'),
+      summary: z.string(),
+    }),
+    z.object({
+      kind: z.literal('command_echo'),
+      command: z.string(),
+      output: z.string(),
+      isEphemeral: z.boolean(),
+    }),
+  ])
+  .meta({ id: 'CanonicalSystemNotice' })
+
 const CanonicalTurnStepGroupSchema = z
   .object({
     id: z.string(),
@@ -209,6 +305,7 @@ const CanonicalTurnStepGroupSchema = z
     summaryLabel: z.string(),
     segmentKey: z.string().optional(),
     localizedSummary: HerdrLocalizedSummarySchema.optional(),
+    askCards: z.array(CanonicalAskCardSchema).optional(),
   })
   .meta({ id: 'CanonicalTurnStepGroup' })
 
@@ -381,6 +478,8 @@ export const CanonicalTurnSchema = z
     displayText: z.string().optional(),
     displaySegments: z.array(CanonicalDisplaySegmentSchema).optional(),
     plainPreview: z.string().optional(),
+    turnChanges: CanonicalTurnChangesSummarySchema.optional(),
+    systemNotice: CanonicalSystemNoticeSchema.optional(),
   })
   .meta({ id: 'CanonicalTurn' })
 
@@ -398,6 +497,17 @@ export const CANONICAL_PROTOCOL_MODELS = {
   ComposerAttachment: ComposerAttachmentSchema,
   CanonicalStepItem: CanonicalStepItemSchema,
   HerdrLocalizedSummary: HerdrLocalizedSummarySchema,
+  CanonicalAskCardState: CanonicalAskCardStateSchema,
+  CanonicalAskCardOption: CanonicalAskCardOptionSchema,
+  CanonicalAskCardQuestion: CanonicalAskCardQuestionSchema,
+  CanonicalAskCardQuestionRow: CanonicalAskCardQuestionRowSchema,
+  CanonicalAskCard: CanonicalAskCardSchema,
+  CanonicalTurnDiffLineKind: CanonicalTurnDiffLineKindSchema,
+  CanonicalTurnDiffLine: CanonicalTurnDiffLineSchema,
+  CanonicalTurnEditHunk: CanonicalTurnEditHunkSchema,
+  CanonicalTurnChangedFile: CanonicalTurnChangedFileSchema,
+  CanonicalTurnChangesSummary: CanonicalTurnChangesSummarySchema,
+  CanonicalSystemNotice: CanonicalSystemNoticeSchema,
   CanonicalTurnStepGroup: CanonicalTurnStepGroupSchema,
   CanonicalTurnSegment: CanonicalTurnSegmentSchema,
   CanonicalDisplayArtifactKind: CanonicalDisplayArtifactKindSchema,

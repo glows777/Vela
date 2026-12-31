@@ -9,6 +9,7 @@ import type {
   HerdrApprovalContext,
   HerdrApprovalKind,
   HerdrApprovalOption,
+  HerdrApprovalSnapshot,
   HerdrParsedApproval,
 } from './herdr-interactions.ts'
 import { HERDR_SLASH_ECHO_PREFIX } from './herdr-slash-echo.ts'
@@ -94,6 +95,29 @@ export function isTranscriptChatBusy(
     return false
   }
   return false
+}
+
+/**
+ * Epoch ms deadline (`newestMessageMs + CHAT_BUSY_STALE_MS`) while the transcript
+ * indicates active `ChatBusy` work, or `undefined` when the transcript is not busy.
+ */
+export function transcriptChatBusyUntilMs(
+  messages: readonly Message[] | undefined,
+): number | undefined {
+  if (!messages || messages.length === 0) return undefined
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!
+    if (isSyntheticTerminalEcho(msg)) continue
+    if (!msg.createdAt) return undefined
+    const ts = Date.parse(msg.createdAt)
+    if (!Number.isFinite(ts)) return undefined
+    if (msg.role === 'user') return ts + CHAT_BUSY_STALE_MS
+    if (msg.role === 'assistant') {
+      return isAssistantMessageBusy(msg) ? ts + CHAT_BUSY_STALE_MS : undefined
+    }
+    return undefined
+  }
+  return undefined
 }
 
 /**
@@ -433,4 +457,121 @@ export function encodeApprovalPromptKey(parsed: HerdrParsedApproval): string {
     ...(parsed.moreBelow ? { moreBelow: parsed.moreBelow } : {}),
   }
   return JSON.stringify(payload)
+}
+
+const COMPACT_COMMAND_COLS = 56
+
+function computeApprovalAskIdentityKey(
+  parsed: HerdrParsedApproval,
+  scrollableOverride = false,
+): string {
+  const isScrollableList =
+    !parsed.bare &&
+    !parsed.fromCall &&
+    !parsed.submit &&
+    (scrollableOverride ||
+      (parsed.moreAbove ?? 0) > 0 ||
+      (parsed.moreBelow ?? 0) > 0)
+  const questionKey = isScrollableList
+    ? `scroll:${parsed.title}`
+    : JSON.stringify([
+        parsed.title,
+        parsed.submit?.label ?? '',
+        parsed.submit?.row ?? -1,
+        (parsed.options ?? []).map(normalizedOptionIdentity),
+      ])
+  const queue = parsed.context?.queue ?? ''
+  const compactCmd = (parsed.context?.command ?? '').replace(/\s+/g, '')
+  const subject = compactCmd
+    ? `cmd:${compactCmd}`
+    : `ctx:${parsed.context?.title ?? ''}`
+  return JSON.stringify([questionKey, queue, subject])
+}
+
+/**
+ * Enriches a host `HerdrApprovalSnapshot` with single-source UI projection metadata
+ * (`askIdentityKey`, per-option `isFreeTextPlaceholder`, and formatted command metrics)
+ * so mobile and desktop clients do not duplicate approval text/row heuristics.
+ */
+export function enrichApprovalSnapshot(
+  snapshot: HerdrApprovalSnapshot,
+  options?: { scrollable?: boolean },
+): HerdrApprovalSnapshot {
+  const parsed = snapshot.parsed
+  const nextOptions = parsed.options?.map((opt) =>
+    isFreeTextPlaceholderLabel(opt.label)
+      ? { ...opt, isFreeTextPlaceholder: true }
+      : opt,
+  )
+  let nextContext = parsed.context
+  if (nextContext?.command) {
+    const expanded = nextContext.command.replaceAll('\t', '    ')
+    const formattedCommand =
+      nextContext.clipped && !nextContext.fromCall ? `⋯\n${expanded}` : expanded
+    nextContext = {
+      ...nextContext,
+      formattedCommand,
+      commandDisplayRows: countCommandDisplayRows(
+        formattedCommand,
+        COMPACT_COMMAND_COLS,
+      ),
+    }
+  }
+  const nextParsed: HerdrParsedApproval = {
+    ...parsed,
+    ...(nextOptions ? { options: nextOptions } : {}),
+    ...(nextContext ? { context: nextContext } : {}),
+  }
+  return {
+    ...snapshot,
+    parsed: nextParsed,
+    askIdentityKey: computeApprovalAskIdentityKey(
+      nextParsed,
+      options?.scrollable === true,
+    ),
+  }
+}
+
+const approvalScrollCache = new WeakMap<
+  object,
+  Map<string, HerdrApprovalSnapshot>
+>()
+
+/** Clears any cached scroll-window state for `(client, address)`. */
+export function clearClientApprovalScroll(
+  client: object,
+  address: string,
+): void {
+  approvalScrollCache.get(client)?.delete(address)
+}
+
+/**
+ * Merges a freshly parsed approval snapshot with any same-turn/same-pid scroll
+ * window cached on `client`, recomputes `promptKey` via `encodeKey`, enriches
+ * UI metadata, and updates the per-client cache.
+ */
+export function mergeAndEnrichClientApproval(
+  client: object,
+  candidate: Omit<HerdrApprovalSnapshot, 'promptKey'>,
+  encodeKey: (parsed: HerdrParsedApproval) => string,
+): HerdrApprovalSnapshot {
+  let map = approvalScrollCache.get(client)
+  if (!map) {
+    map = new Map()
+    approvalScrollCache.set(client, map)
+  }
+  const prev = map.get(candidate.address)
+  const mergedResult =
+    prev &&
+    prev.turn === candidate.turn &&
+    prev.foregroundPid === candidate.foregroundPid
+      ? mergeScrolledApproval(prev.parsed, candidate.parsed)
+      : null
+  const parsed = mergedResult ?? candidate.parsed
+  const snapshot = enrichApprovalSnapshot(
+    { ...candidate, parsed, promptKey: encodeKey(parsed) },
+    { scrollable: mergedResult !== null },
+  )
+  map.set(candidate.address, snapshot)
+  return snapshot
 }

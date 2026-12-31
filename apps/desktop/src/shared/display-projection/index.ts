@@ -7,6 +7,7 @@ export { MAX_ARTIFACT_INLINE_SOURCE_BYTES } from './artifact-classify.ts'
 export { protectProseMathAndCurrency } from './math-currency.ts'
 export { normalizeUserTurnDisplay } from './plain-preview.ts'
 export {
+  collectTurnTools,
   type ProjectMessageDisplayOptions,
   projectLivePreviewDisplay,
   projectMarkdownDisplaySegments,

@@ -76,24 +76,11 @@ struct VelaUISharedPrimitivesTests {
         #expect(projectMsg.isLiveStreaming == false)
     }
 
-    @Test("CanonicalRenderSegmentsPolicy extracts AskUserQuestion cards and updates remaining step counts")
+    @Test("CanonicalRenderSegmentsPolicy extracts host-projected AskUserQuestion cards and updates remaining step counts")
     func splitStepGroupAskCards() {
-        let askInput: AnyJSON = .object([
-            "questions": .array([
-                .object([
-                    "question": .string("Proceed with deploy?"),
-                    "options": .array([
-                        .object(["label": .string("Yes")]),
-                        .object(["label": .string("No")]),
-                    ]),
-                ]),
-            ]),
-        ])
         let askTool = MessageToolCall(
             id: "ask_1",
             name: "AskUserQuestion",
-            input: askInput,
-            output: "User has answered your questions: \"Proceed with deploy?\"=\"Yes\"",
             status: .running
         )
         let bashTool = MessageToolCall(
@@ -101,6 +88,25 @@ struct VelaUISharedPrimitivesTests {
             name: "Bash",
             input: .object(["command": .string("swift test")]),
             status: .done
+        )
+        let hostAskCard = CanonicalAskCard(
+            id: "ask_1",
+            toolName: "AskUserQuestion",
+            state: .answered,
+            rows: [
+                CanonicalAskCardQuestionRow(
+                    question: CanonicalAskCardQuestion(
+                        question: "Proceed with deploy?",
+                        options: [
+                            CanonicalAskCardOption(label: "Yes", displayLabel: "Yes", recommended: false),
+                            CanonicalAskCardOption(label: "No", displayLabel: "No", recommended: false),
+                        ],
+                        multiSelect: false
+                    ),
+                    selected: ["Yes"],
+                    custom: ""
+                )
+            ]
         )
         let group = CanonicalTurnStepGroup(
             id: "grp_1",
@@ -113,7 +119,8 @@ struct VelaUISharedPrimitivesTests {
             commandCount: 2,
             runningCount: 1,
             errorCount: 0,
-            summaryLabel: "1 thought · 2 commands"
+            summaryLabel: "1 thought · 2 commands",
+            askCards: [hostAskCard]
         )
 
         let split = CanonicalRenderSegmentsPolicy.splitStepGroupAskCards(group)
@@ -130,7 +137,8 @@ struct VelaUISharedPrimitivesTests {
             commandCount: 1,
             runningCount: 1,
             errorCount: 0,
-            summaryLabel: "1 command"
+            summaryLabel: "1 command",
+            askCards: [hostAskCard]
         )
         let askOnlySplit = CanonicalRenderSegmentsPolicy.splitStepGroupAskCards(askOnlyGroup)
         #expect(askOnlySplit.askCards.count == 1)
@@ -249,7 +257,7 @@ struct VelaUISharedPrimitivesTests {
         #expect(ws == VelaDiffLineEntry(id: "7", tone: .add, text: "let x = 1", oldLine: nil, newLine: 42))
         #expect(ws.tone.prefix == "+")
 
-        let tc = VelaDiffLineEntry.from(TurnDiffPreviewLine(id: 9, kind: .remove, text: "old()"))
+        let tc = VelaDiffLineEntry.from(TurnDiffPreviewLine(kind: .remove, text: "old()"), index: 9)
         #expect(tc == VelaDiffLineEntry(id: "9", tone: .remove, text: "old()"))
         #expect(tc.tone.prefix == "-")
 

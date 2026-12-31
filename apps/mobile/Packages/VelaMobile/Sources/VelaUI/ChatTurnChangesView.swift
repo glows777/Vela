@@ -93,16 +93,19 @@ struct ChatTurnChangesSheetView: View {
 
                     LazyVStack(spacing: 8) {
                         ForEach(summary.files) { file in
-                            let parts = HerdrTurnChangesExtractor.relativeDisplayPath(file.path, workspaceRoot: workspaceRoot)
+                            let base = file.displayBase ?? (file.path as NSString).lastPathComponent
+                            let dir = file.displayDir
                             let isExpanded = expandedPaths.contains(file.path)
                             VelaExpandableFileDiffCard(
-                                title: parts.base,
-                                subtitle: parts.dir.isEmpty ? nil : parts.dir,
+                                title: base,
+                                subtitle: (dir?.isEmpty == false) ? dir : nil,
                                 additions: file.added,
                                 deletions: file.removed,
                                 isExpanded: isExpanded,
                                 hunkGroups: file.hunks.map { hunk in
-                                    HerdrTurnChangesExtractor.previewLines(for: hunk).map(VelaDiffLineEntry.from)
+                                    hunk.previewLines.enumerated().map { idx, line in
+                                        VelaDiffLineEntry.from(line, index: idx)
+                                    }
                                 },
                                 cornerRadius: 16,
                                 fillCanvas: false,

@@ -33,6 +33,26 @@ export const HerdrActiveSubagentsStateSchema = z
   })
   .meta({ id: 'HerdrActiveSubagentsState' })
 
+const HerdrSubagentStatusSchema = z
+  .enum(['running', 'done', 'error'])
+  .meta({ id: 'HerdrSubagentStatus' })
+
+export const HerdrSubagentItemSchema = z
+  .object({
+    id: z.string(),
+    toolUseId: z.string().optional(),
+    title: z.string(),
+    agentKind: z.string(),
+    status: HerdrSubagentStatusSchema,
+    background: z.boolean().optional(),
+    prompt: z.string(),
+    output: z.string(),
+    startedAtMs: z.number().int().optional(),
+    durationMs: z.number().optional(),
+    childTerminalAddress: z.string().optional(),
+  })
+  .meta({ id: 'HerdrSubagentItem' })
+
 const HerdrSubagentTranscriptStatusSchema = z
   .enum(['ready', 'missing', 'unsupported', 'error'])
   .meta({ id: 'HerdrSubagentTranscriptStatus' })
@@ -76,6 +96,8 @@ const HerdrSubagentTranscriptResultSchema = z
     canonicalTurns: z.array(CanonicalTurnSchema).optional(),
     totalLines: z.number().int(),
     hasEarlier: z.boolean(),
+    toolCallCount: z.number().int().optional(),
+    copyText: z.string().optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrSubagentTranscriptResult' })
@@ -96,6 +118,8 @@ export const HERDR_SUBAGENT_MODELS = {
   HerdrActiveSubagentKind: HerdrActiveSubagentKindSchema,
   HerdrActiveSubagentEntry: HerdrActiveSubagentEntrySchema,
   HerdrActiveSubagentsState: HerdrActiveSubagentsStateSchema,
+  HerdrSubagentStatus: HerdrSubagentStatusSchema,
+  HerdrSubagentItem: HerdrSubagentItemSchema,
   HerdrSubagentTranscriptStatus: HerdrSubagentTranscriptStatusSchema,
   HerdrSubagentTranscriptInput: HerdrSubagentTranscriptInputSchema,
   HerdrSubagentTranscriptResult: HerdrSubagentTranscriptResultSchema,

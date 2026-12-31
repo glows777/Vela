@@ -4,7 +4,17 @@
  */
 
 import type { Message, MessageToolCall } from './bridge.ts'
-import { computeLineDiff, splitDiffLines } from './line-diff.ts'
+import type {
+  CanonicalTurnChangesSummary,
+  CanonicalTurnDiffLine,
+} from './herdr-canonical.ts'
+import {
+  collapseLineDiff,
+  computeLineDiff,
+  computeSequenceDiff,
+  type LineDiffRow,
+  splitDiffLines,
+} from './line-diff.ts'
 
 export type EditHunk = {
   key: string
@@ -38,7 +48,12 @@ const EDIT_TOOL_NAMES = new Set([
   'apply_patch',
 ])
 
-const WRITE_TOOL_NAMES = new Set(['write', 'write_file', 'write_to_file'])
+const WRITE_TOOL_NAMES = new Set([
+  'write',
+  'write_file',
+  'write_to_file',
+  'create_file',
+])
 
 const FILE_PATH_KEYS = [
   'file_path',
@@ -351,5 +366,127 @@ export function relativeDisplayPath(
     rel,
     dir: rel.slice(0, slash),
     base: rel.slice(slash + 1),
+  }
+}
+
+const MAX_CANONICAL_HUNK_PREVIEW_LINES = 80
+const MAX_CANONICAL_HUNK_LINE_CHARS = 4_096
+const CANONICAL_HUNK_CONTEXT_LINES = 2
+
+function buildHunkPreviewLines(
+  oldStr: string | undefined,
+  newStr: string | undefined,
+): CanonicalTurnDiffLine[] {
+  const oldLines = splitDiffLines(oldStr)
+  const newLines = splitDiffLines(newStr)
+  const { prefix, suffix, midSteps } = computeSequenceDiff(oldLines, newLines)
+  const leadStart = Math.max(0, prefix - CANONICAL_HUNK_CONTEXT_LINES)
+  const tailCount = Math.min(suffix, CANONICAL_HUNK_CONTEXT_LINES)
+  const oldMid = oldLines.slice(prefix, oldLines.length - suffix)
+  const newMid = newLines.slice(prefix, newLines.length - suffix)
+
+  const rows: LineDiffRow[] = []
+  for (let i = leadStart; i < prefix; i++) {
+    rows.push({
+      op: 'context',
+      oldLine: null,
+      newLine: null,
+      text: oldLines[i]!,
+    })
+  }
+  if (midSteps) {
+    let oi = 0
+    let ni = 0
+    for (const step of midSteps) {
+      if (step === 'context') {
+        rows.push({
+          op: 'context',
+          oldLine: null,
+          newLine: null,
+          text: oldMid[oi++]!,
+        })
+        ni++
+      } else if (step === 'remove') {
+        rows.push({
+          op: 'remove',
+          oldLine: null,
+          newLine: null,
+          text: oldMid[oi++]!,
+        })
+      } else {
+        rows.push({
+          op: 'add',
+          oldLine: null,
+          newLine: null,
+          text: newMid[ni++]!,
+        })
+      }
+    }
+  } else {
+    for (const line of oldMid) {
+      if (rows.length >= MAX_CANONICAL_HUNK_PREVIEW_LINES) break
+      rows.push({ op: 'remove', oldLine: null, newLine: null, text: line })
+    }
+    for (const line of newMid) {
+      if (rows.length >= MAX_CANONICAL_HUNK_PREVIEW_LINES) break
+      rows.push({ op: 'add', oldLine: null, newLine: null, text: line })
+    }
+  }
+  const suffixStart = oldLines.length - suffix
+  for (let i = suffixStart; i < suffixStart + tailCount; i++) {
+    rows.push({
+      op: 'context',
+      oldLine: null,
+      newLine: null,
+      text: oldLines[i]!,
+    })
+  }
+
+  const collapsed = collapseLineDiff(rows, CANONICAL_HUNK_CONTEXT_LINES)
+  const out: CanonicalTurnDiffLine[] = []
+  for (const entry of collapsed) {
+    if (entry.kind !== 'line') continue
+    if (out.length >= MAX_CANONICAL_HUNK_PREVIEW_LINES) break
+    const text =
+      entry.text.length > MAX_CANONICAL_HUNK_LINE_CHARS
+        ? `${entry.text.slice(0, MAX_CANONICAL_HUNK_LINE_CHARS)}…`
+        : entry.text
+    out.push({ kind: entry.op, text })
+  }
+  return out
+}
+
+/**
+ * Projects bounded, cross-client `CanonicalTurnChangesSummary` with relative
+ * display paths and compact inline hunk preview lines for wire transport.
+ */
+export function projectCanonicalTurnChanges(
+  tools: readonly MessageToolCall[] | undefined,
+  workspaceCwd?: string,
+): CanonicalTurnChangesSummary | undefined {
+  const summary = collectTurnChanges(tools)
+  if (summary.files.length === 0) return undefined
+  return {
+    files: summary.files.map((file) => {
+      const display = relativeDisplayPath(file.path, workspaceCwd)
+      return {
+        path: file.path,
+        displayRel: display.rel,
+        ...(display.dir ? { displayDir: display.dir } : {}),
+        displayBase: display.base,
+        added: file.added,
+        removed: file.removed,
+        hunks: file.hunks.map((hunk) => ({
+          id: hunk.key,
+          ...(hunk.filePath ? { filePath: hunk.filePath } : {}),
+          ...(hunk.startLine !== undefined
+            ? { startLine: hunk.startLine }
+            : {}),
+          previewLines: buildHunkPreviewLines(hunk.oldStr, hunk.newStr),
+        })),
+      }
+    }),
+    totalAdded: summary.totalAdded,
+    totalRemoved: summary.totalRemoved,
   }
 }

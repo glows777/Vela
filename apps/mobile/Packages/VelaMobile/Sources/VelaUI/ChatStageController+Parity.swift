@@ -26,7 +26,8 @@ extension ChatStageController {
             approvalCheckedKey: approvalCheckedKey,
             approvalError: approvalError,
             sendRefusedBlocked: sendRefusedBlocked,
-            messages: (transcriptState?.messages ?? []) + optimisticMessages,
+            chatBusyUntilMs: transcriptState?.chatBusyUntilMs,
+            optimisticMessages: optimisticMessages,
             now: now
         )
     }
@@ -40,7 +41,8 @@ extension ChatStageController {
             approvalCheckedKey: approvalCheckedKey,
             approvalError: approvalError,
             sendRefusedBlocked: sendRefusedBlocked,
-            messages: (transcriptState?.messages ?? []) + optimisticMessages,
+            chatBusyUntilMs: transcriptState?.chatBusyUntilMs,
+            optimisticMessages: optimisticMessages,
             now: now
         )
     }
@@ -48,7 +50,7 @@ extension ChatStageController {
     func scheduleApprovalFollowUpRefresh(
         terminal: HerdrTerminal,
         generation: GenerationGuard.Token,
-        previousPrompt: HerdrParsedApproval? = nil,
+        previousSnapshot: HerdrApprovalSnapshot? = nil,
         resolving: Bool = true,
         session: BridgeSessionModel
     ) {
@@ -74,7 +76,7 @@ extension ChatStageController {
                     session: session
                 )
                 guard ok, resolving else { continue }
-                if let next, !HerdrApprovalHelpers.isSameAskPrompt(next.parsed, previousPrompt) {
+                if let next, !HerdrApprovalHelpers.isSameAskPrompt(next, previousSnapshot) {
                     return
                 }
                 if next == nil {

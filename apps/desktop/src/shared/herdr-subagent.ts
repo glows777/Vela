@@ -14,6 +14,7 @@ type M = InferModelMap<typeof HERDR_SUBAGENT_MODELS>
 export type HerdrActiveSubagentKind = M['HerdrActiveSubagentKind']
 export type HerdrActiveSubagentEntry = M['HerdrActiveSubagentEntry']
 export type HerdrActiveSubagentsState = M['HerdrActiveSubagentsState']
+export type HerdrSubagentItem = M['HerdrSubagentItem']
 export type HerdrSubagentTranscriptInput = M['HerdrSubagentTranscriptInput']
 
 export type HerdrSubagentTranscriptResult<TMessage = Message> = Omit<

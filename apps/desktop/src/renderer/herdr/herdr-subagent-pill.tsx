@@ -13,14 +13,18 @@ import {
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Message, MessageToolCall } from '../../shared/bridge.ts'
+import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrActiveSubagentsState,
   HerdrSnapshot,
   HerdrSubagentTranscriptResult,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import { prettyStepToolName } from '../components/tool-summary.ts'
+import {
+  extractHerdrSubagents,
+  type HerdrSubagentItem,
+  stripSubagentAnsi,
+} from '../../shared/herdr-subagent-projection.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
@@ -32,248 +36,12 @@ import {
   formatSubagentTranscriptForCopy,
   HerdrSubagentTranscriptView,
   resolveSubagentTurns,
-  stripSubagentAnsi,
 } from './herdr-subagent-transcript-view.tsx'
 import { formatHerdrElapsed } from './view-helpers.ts'
 
-export { stripSubagentAnsi }
+export { extractHerdrSubagents, type HerdrSubagentItem, stripSubagentAnsi }
 
-const MAX_DISPLAYED_SUBAGENTS = 12
 const LIVE_TAIL_POLL_MS = 2_000
-
-const SUBAGENT_TOOL_NAMES = new Set([
-  'task',
-  'agent',
-  'invoke_subagent',
-  'spawn_agent',
-  'spawn_subagent',
-  'subagent',
-  'delegate',
-  'dispatch_agent',
-  'run_subagent',
-])
-
-export type HerdrSubagentItem = {
-  id: string
-  toolUseId?: string
-  title: string
-  agentKind: string
-  status: 'running' | 'done' | 'error'
-  background?: boolean
-  prompt: string
-  output: string
-  startedAtMs?: number
-  durationMs?: number
-  childTerminalAddress?: string
-}
-
-function canonicalSubagentToolName(rawName: string): string {
-  const lower = rawName.trim().toLowerCase()
-  const afterColon = lower.includes(':')
-    ? lower.slice(lower.lastIndexOf(':') + 1)
-    : lower
-  const afterDunder = afterColon.includes('__')
-    ? afterColon.slice(afterColon.lastIndexOf('__') + 2)
-    : afterColon
-  return afterDunder.includes('.')
-    ? afterDunder.slice(afterDunder.lastIndexOf('.') + 1)
-    : afterDunder
-}
-
-function isSubagentToolCall(tool: Pick<MessageToolCall, 'name'>): boolean {
-  return SUBAGENT_TOOL_NAMES.has(canonicalSubagentToolName(tool.name))
-}
-
-function readInputString(input: unknown, keys: readonly string[]): string {
-  if (typeof input === 'string') return input.trim()
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return ''
-  const rec = input as Record<string, unknown>
-  for (const key of keys) {
-    const val = rec[key]
-    if (typeof val === 'string' && val.trim()) return val.trim()
-  }
-  return ''
-}
-
-function extractToolOutputText(tool: MessageToolCall): string {
-  if (typeof tool.output === 'string' && tool.output.trim()) {
-    return tool.output.trim()
-  }
-  if (tool.resultBlocks?.length) {
-    const parts: string[] = []
-    for (const block of tool.resultBlocks) {
-      if (block.type === 'text' && block.text.trim()) {
-        parts.push(block.text.trim())
-      }
-    }
-    if (parts.length > 0) return parts.join('\n\n')
-  }
-  return ''
-}
-
-function deriveSubagentTitle(tool: MessageToolCall, prompt: string): string {
-  const direct = readInputString(tool.input, [
-    'description',
-    'title',
-    'name',
-    'label',
-    'summary',
-  ])
-  if (direct) return direct.replace(/\s+/g, ' ').slice(0, 72)
-  if (prompt) {
-    const firstLine = prompt.split(/\r?\n/, 1)[0]?.trim() ?? ''
-    if (firstLine) {
-      return firstLine.length > 72
-        ? `${firstLine.slice(0, 71).trimEnd()}…`
-        : firstLine
-    }
-  }
-  return prettyStepToolName(tool.name) || 'Subagent'
-}
-
-/**
- * Extracts active and recent subagents from Herdr transcript tool calls,
- * background active-subagent keep-alive entries, and child `HerdrTerminal`s
- * (`parent === parentAddress`).
- */
-export function extractHerdrSubagents(
-  messages: readonly Message[],
-  isWorking: boolean,
-  snapshot?: HerdrSnapshot,
-  parentAddress?: string,
-  activeSubagents?: HerdrActiveSubagentsState,
-): HerdrSubagentItem[] {
-  const items: HerdrSubagentItem[] = []
-  const seenIds = new Set<string>()
-  const matchedActiveIds = new Set<string>()
-  const activeEntries =
-    activeSubagents?.entries ??
-    (parentAddress
-      ? snapshot?.activeSubagents?.[parentAddress]?.entries
-      : undefined) ??
-    []
-  const activeByCallId = new Map<string, (typeof activeEntries)[number]>()
-  for (const entry of activeEntries) {
-    if (entry.callId) activeByCallId.set(entry.callId, entry)
-  }
-
-  const childTerminals: HerdrTerminal[] = parentAddress
-    ? (snapshot?.terminals ?? []).filter((t) => t.parent === parentAddress)
-    : []
-
-  for (const msg of messages) {
-    if (msg.role !== 'assistant' || !msg.tools?.length) continue
-    const msgTs = Date.parse(msg.createdAt)
-    const startedAtMs = Number.isFinite(msgTs) ? msgTs : undefined
-    for (const tool of msg.tools) {
-      if (!isSubagentToolCall(tool)) continue
-      const id = `tool:${tool.id}`
-      if (seenIds.has(id)) continue
-      seenIds.add(id)
-      const activeMatch = activeByCallId.get(tool.id)
-      if (activeMatch) matchedActiveIds.add(activeMatch.id)
-      const prompt = readInputString(tool.input, [
-        'prompt',
-        'task',
-        'instructions',
-        'message',
-        'query',
-      ])
-      const agentKind = readInputString(tool.input, [
-        'subagent_type',
-        'agent',
-        'agent_type',
-        'role',
-        'model',
-      ])
-      const title = deriveSubagentTitle(tool, prompt)
-      const isBgRunning =
-        Boolean(activeMatch) ||
-        (tool.background === true &&
-          (tool.status === 'running' || tool.status === 'pending'))
-      const status: HerdrSubagentItem['status'] = isBgRunning
-        ? 'running'
-        : tool.status === 'running' || tool.status === 'pending'
-          ? isWorking
-            ? 'running'
-            : 'done'
-          : tool.status === 'error' || tool.isError
-            ? 'error'
-            : 'done'
-      items.push({
-        id,
-        toolUseId: tool.id,
-        title,
-        agentKind,
-        status,
-        ...(tool.background || activeMatch ? { background: true } : {}),
-        prompt,
-        output: extractToolOutputText(tool),
-        startedAtMs: activeMatch?.launchedAtMs ?? startedAtMs,
-        durationMs: tool.durationMs,
-      })
-    }
-  }
-
-  for (const entry of activeEntries) {
-    if (matchedActiveIds.has(entry.id)) continue
-    const id = entry.callId ? `tool:${entry.callId}` : `active:${entry.id}`
-    if (seenIds.has(id)) continue
-    seenIds.add(id)
-    const title =
-      (entry.kind === 'claude_teammate' ? entry.name?.trim() : '') ||
-      entry.description?.trim() ||
-      entry.name?.trim() ||
-      entry.agentId?.trim() ||
-      'Subagent'
-    const agentKind =
-      entry.kind === 'claude_teammate'
-        ? 'teammate'
-        : entry.kind === 'claude_bg'
-          ? 'background'
-          : entry.kind
-    items.push({
-      id,
-      ...(entry.callId ? { toolUseId: entry.callId } : {}),
-      title,
-      agentKind,
-      status: 'running',
-      background: true,
-      prompt: '',
-      output: '',
-      startedAtMs: entry.launchedAtMs > 0 ? entry.launchedAtMs : undefined,
-    })
-  }
-
-  for (const child of childTerminals) {
-    const id = `term:${child.address}`
-    if (seenIds.has(id)) continue
-    seenIds.add(id)
-    const status: HerdrSubagentItem['status'] =
-      child.state === 'live' && child.status?.state === 'working'
-        ? 'running'
-        : child.state === 'finished' && (child.exit_code ?? 0) !== 0
-          ? 'error'
-          : 'done'
-    items.push({
-      id,
-      title: child.title?.trim() || child.name || child.address,
-      agentKind: child.engine || child.status?.app || '',
-      status,
-      prompt: '',
-      output: '',
-      startedAtMs: child.status_ms ?? child.created_ms ?? undefined,
-      childTerminalAddress: child.address,
-    })
-  }
-
-  if (items.length <= MAX_DISPLAYED_SUBAGENTS) return items
-  const running = items.filter((item) => item.status === 'running')
-  const recent = items
-    .filter((item) => item.status !== 'running')
-    .slice(-(MAX_DISPLAYED_SUBAGENTS - running.length))
-  return [...recent, ...running]
-}
 
 export type HerdrSubagentPillProps = {
   terminal: HerdrTerminal

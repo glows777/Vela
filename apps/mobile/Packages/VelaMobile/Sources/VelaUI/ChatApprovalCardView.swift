@@ -143,8 +143,9 @@ struct ChatApprovalCardView: View {
     }
 
     private func contextPreview(_ context: HerdrApprovalContext, colors: VelaMonoColors) -> some View {
-        let shownCommand = HerdrApprovalHelpers.formattedCommandText(for: context)
-        let commandRows = shownCommand.map { HerdrApprovalHelpers.countCommandDisplayRows($0) } ?? 0
+        let cmdInfo = HerdrApprovalHelpers.formattedCommand(for: context)
+        let shownCommand = cmdInfo?.text
+        let commandRows = cmdInfo?.rows ?? 0
         let foldable = commandRows > HerdrApprovalHelpers.commandFoldLineThreshold
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -536,7 +537,7 @@ struct ChatApprovalCardView: View {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if option.freeText == true {
             editingOptionKey = key
-            editingDraft = HerdrApprovalHelpers.isFreeTextPlaceholderLabel(option.label) ? "" : option.label
+            editingDraft = HerdrApprovalHelpers.isFreeTextPlaceholder(option) ? "" : option.label
             return
         }
         if option.checked != nil {

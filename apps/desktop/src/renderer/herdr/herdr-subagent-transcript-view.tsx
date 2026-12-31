@@ -13,6 +13,10 @@ import type {
   CanonicalTurnStepGroup,
 } from '../../shared/herdr-canonical.ts'
 import { projectCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
+import {
+  countSubagentToolCalls,
+  formatSubagentTranscriptForCopy as formatSharedSubagentTranscriptForCopy,
+} from '../../shared/herdr-subagent-projection.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import {
   extractRawToolArg,
@@ -23,15 +27,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 
-const SUBAGENT_ANSI_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI/OSC/charset escapes from raw child terminal screen output
-  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]|[=>M78])|\x18/g
-
-/** Strips terminal ANSI escape sequences (CSI/OSC/charset) from child terminal screen text. */
-export function stripSubagentAnsi(text: string): string {
-  if (!text.includes('\x1b') && !text.includes('\x18')) return text
-  return text.replace(SUBAGENT_ANSI_RE, '')
-}
+export { countSubagentToolCalls }
 
 export function resolveSubagentTurns(
   result: HerdrSubagentTranscriptResult<Message>,
@@ -42,58 +38,16 @@ export function resolveSubagentTurns(
   return projectCanonicalTurns(result.messages)
 }
 
-export function countSubagentToolCalls(
-  turns: readonly CanonicalTurn<Message, MessageToolCall>[],
-): number {
-  let count = 0
-  for (const turn of turns) {
-    for (const seg of turn.segments) {
-      if (seg.kind !== 'steps') continue
-      for (const item of seg.group.items) {
-        if (item.kind === 'tool') count += 1
-      }
-    }
-  }
-  return count
-}
-
 /** Builds a clean plain-text transcript summary suitable for one-click Copy Log. */
 export function formatSubagentTranscriptForCopy(
   result: HerdrSubagentTranscriptResult<Message>,
   fallbackOutput: string,
 ): string {
-  if (result.status !== 'ready') return fallbackOutput
-  const turns = resolveSubagentTurns(result)
-  const parts: string[] = []
-  for (const turn of turns) {
-    if (turn.message.role === 'user') {
-      const text = (turn.displayText ?? turn.message.text).trim()
-      if (text) parts.push(`Task:\n${text}`)
-      continue
-    }
-    for (const seg of turn.segments) {
-      if (seg.kind === 'steps') {
-        for (const item of seg.group.items) {
-          if (item.kind === 'tool') {
-            const arg = extractRawToolArg(item.tool.name, item.tool.input)
-            const header = arg
-              ? `[${item.tool.name}] ${arg}`
-              : `[${item.tool.name}]`
-            parts.push(
-              item.tool.output?.trim()
-                ? `${header}\n${item.tool.output.trim()}`
-                : header,
-            )
-          } else if (item.kind === 'commentary' && item.text.trim()) {
-            parts.push(item.text.trim())
-          }
-        }
-      } else if (seg.kind === 'markdown' && seg.text.trim()) {
-        parts.push(seg.text.trim())
-      }
-    }
-  }
-  return parts.join('\n\n') || fallbackOutput
+  return formatSharedSubagentTranscriptForCopy(
+    result,
+    fallbackOutput,
+    result.status === 'ready' ? resolveSubagentTurns(result) : undefined,
+  )
 }
 
 function SubagentStepGroupBlock({
