@@ -13,19 +13,12 @@
  */
 
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
-import {
-  PROJECT_LABEL_KEY,
-  PROJECT_ROLE_LABEL_KEY,
-  PROJECT_THREAD_LABEL_KEY,
-  STARTUP_BLOCKED_RECOVERING_REASON,
-} from '../../shared/projects.ts'
+import { STARTUP_BLOCKED_RECOVERING_REASON } from '../../shared/projects.ts'
 import {
   type BlockingDialogKind,
   evaluateDeliveryGate,
   formatStartupBlockedMessage,
   HerdrAgentStartupBlockedError,
-  normalizeBlockingDialogKind,
-  normalizeScreenEngine,
   resolveTerminalScreenEngine,
   type ScreenEngine,
 } from '../herdr/screen-state/index.ts'
@@ -33,6 +26,18 @@ import {
   isTerminalNotFoundError,
   type ManagedTerminalDeliverTextResult,
 } from '../herdr/terminal-lifecycle/index.ts'
+import {
+  type BareShellCheckState,
+  cloneRecoverableItem,
+  evaluateBareShellAbandonment,
+  extractStartupBlockedDetails,
+  isStartupBlockedWakeError,
+  isTerminalAtShellCandidate,
+  mcpTarget,
+  type RecordedStartupBlockedWake,
+  resetBareShellCheckState,
+  terminalMatchesTarget,
+} from './blocked-wake-recovery-helpers.ts'
 import type { ProjectHerdrClient } from './launcher.ts'
 import type { ProjectMcpTurnCloseEvent } from './mcp-tools.ts'
 import type { ProjectWakeReason } from './presence.ts'
@@ -90,11 +95,7 @@ export type StartupBlockedWakeInfo = {
   uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
 }
 
-export type RecordedStartupBlockedWake = {
-  engine: ScreenEngine
-  dialogKind: BlockingDialogKind
-  reason: string
-}
+export type { RecordedStartupBlockedWake }
 
 type BlockedWakeRecoveryAbandonedInfo = {
   projectSlug: string
@@ -114,52 +115,6 @@ export function buildAutoRecoveringStartupBlockedError(
     autoRecovering: true,
     turnErrorReason: STARTUP_BLOCKED_RECOVERING_REASON,
   })
-}
-
-function isStartupBlockedWakeError(cause: unknown): boolean {
-  if (cause instanceof HerdrAgentStartupBlockedError) return true
-  const rawCode = (cause as { code?: unknown })?.code
-  return (
-    typeof rawCode === 'string' &&
-    rawCode.trim().toLowerCase() === 'agent_blocked'
-  )
-}
-
-function mcpTarget(input: {
-  role: 'main' | 'thread'
-  threadId: string
-}): ProjectWakeTarget {
-  return input.role === 'main'
-    ? { role: 'coordinator' }
-    : { role: 'thread', threadId: input.threadId }
-}
-
-function extractStartupBlockedDetails(
-  cause: unknown,
-  snapTerm: HerdrTerminal | undefined,
-): RecordedStartupBlockedWake {
-  const fallbackEngine = snapTerm
-    ? resolveTerminalScreenEngine(snapTerm)
-    : 'unknown'
-  if (cause instanceof HerdrAgentStartupBlockedError) {
-    return {
-      engine: cause.engine !== 'unknown' ? cause.engine : fallbackEngine,
-      dialogKind: cause.dialogKind,
-      reason: cause.reason,
-    }
-  }
-  const raw = cause as Record<string, unknown> | null
-  const rawEngine =
-    typeof raw?.engine === 'string'
-      ? normalizeScreenEngine(raw.engine)
-      : 'unknown'
-  const engine = rawEngine !== 'unknown' ? rawEngine : fallbackEngine
-  const dialogKind = normalizeBlockingDialogKind(raw?.dialogKind)
-  const reason =
-    typeof raw?.reason === 'string' && raw.reason.trim()
-      ? raw.reason.trim()
-      : dialogKind
-  return { engine, dialogKind, reason }
 }
 
 /**
@@ -247,51 +202,11 @@ type PendingBlockedWakeEntry = {
   originalReason: ProjectWakeReason
   sawLiveInSnapshot: boolean
   lastSawBlockedStatus: boolean
+  lastSawShellCandidate: boolean
+  shellCheck: BareShellCheckState
   items: QueuedWakeItem[]
   timer: WakeTimerHandle | null
   checking: boolean
-}
-
-function cloneRecoverableItem(
-  item: QueuedWakeItem,
-  uploadedPaths: readonly string[] | undefined,
-): QueuedWakeItem {
-  const {
-    onDispatchStart: _ds,
-    onBeforeSend: _bs,
-    onSendFailed: _sf,
-    onDispatched: _d,
-    onDeliveryError: _de,
-    beforeDeliver: _bd,
-    attachments,
-    content,
-    ...rest
-  } = item
-  let nextContent = content
-  if (uploadedPaths && uploadedPaths.length > 0) {
-    const block = `attached_files:\n${uploadedPaths.join('\n')}`
-    nextContent = nextContent?.trim() ? `${nextContent}\n\n${block}` : block
-  }
-  return {
-    ...rest,
-    ...(nextContent !== undefined ? { content: nextContent } : {}),
-    ...(attachments && !uploadedPaths?.length ? { attachments } : {}),
-    skipBlockedRecovery: true,
-  }
-}
-
-function terminalMatchesTarget(
-  term: HerdrTerminal,
-  projectSlug: string,
-  target: ProjectWakeTarget,
-): boolean {
-  if (term.labels[PROJECT_LABEL_KEY]?.trim() !== projectSlug) return false
-  const role = term.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
-  if (target.role === 'coordinator') return role === 'main'
-  return (
-    role === 'thread' &&
-    term.labels[PROJECT_THREAD_LABEL_KEY]?.trim() === target.threadId
-  )
 }
 
 export type BlockedWakeRecoveryDeps = {
@@ -426,6 +341,8 @@ export class BlockedWakeRecoveryManager {
       existing.sawLiveInSnapshot = existing.sawLiveInSnapshot || isLiveNow
       existing.lastSawBlockedStatus =
         existing.lastSawBlockedStatus || isCurrentlyBlocked
+      existing.lastSawShellCandidate = false
+      resetBareShellCheckState(existing.shellCheck)
       if (!existing.checking) this.armTimer(existing)
       return true
     }
@@ -443,6 +360,8 @@ export class BlockedWakeRecoveryManager {
       originalReason,
       sawLiveInSnapshot: isLiveNow,
       lastSawBlockedStatus: isCurrentlyBlocked,
+      lastSawShellCandidate: false,
+      shellCheck: { consecutiveShellChecks: 0, lastShellCheckAt: null },
       items: recoverable,
       timer: null,
       checking: false,
@@ -471,12 +390,17 @@ export class BlockedWakeRecoveryManager {
       }
       if (!this.checkTerminalActive(term, snapshot, entry)) continue
       entry.sawLiveInSnapshot = true
+      const isShellNow = isTerminalAtShellCandidate(term)
+      const enteredShell = isShellNow && !entry.lastSawShellCandidate
+      entry.lastSawShellCandidate = isShellNow
+      if (!isShellNow) resetBareShellCheckState(entry.shellCheck)
       const isBlockedNow = term.status?.state === 'blocked'
       if (isBlockedNow) {
         entry.lastSawBlockedStatus = true
+        if (enteredShell && !entry.checking) void this.checkEntry(key, entry)
         continue
       }
-      if (entry.lastSawBlockedStatus && !entry.checking) {
+      if ((entry.lastSawBlockedStatus || enteredShell) && !entry.checking) {
         entry.lastSawBlockedStatus = false
         void this.checkEntry(key, entry)
       }
@@ -626,6 +550,7 @@ export class BlockedWakeRecoveryManager {
   ): term is HerdrTerminal {
     if (
       this.isTerminalSleeping(snap, entry.terminalAddress) ||
+      snap.disconnected?.[entry.terminalAddress] ||
       !term ||
       term.state !== 'live'
     ) {
@@ -715,13 +640,27 @@ export class BlockedWakeRecoveryManager {
         this.armTimer(entry)
         return
       }
+      const nowMs = this.deps.now()
       const decision = evaluateDeliveryGate({
         address: entry.terminalAddress,
         screen: screenText,
         terminal: latestTerm,
         phase: 'startup',
-        nowMs: this.deps.now(),
+        nowMs,
       })
+      if (
+        evaluateBareShellAbandonment({
+          term: latestTerm,
+          screenText,
+          decision,
+          state: entry.shellCheck,
+          nowMs,
+          pollIntervalMs: this.pollIntervalMs,
+        })
+      ) {
+        this.abandonEntry(entry)
+        return
+      }
       if (
         decision.action !== 'allow' ||
         decision.state.kind !== 'ready_for_input' ||
