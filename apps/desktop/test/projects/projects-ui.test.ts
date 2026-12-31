@@ -285,10 +285,11 @@ describe('Projects v2 client store lifecycle & empty-project auto-expand', () =>
       id: 'prop-failed',
       projectSlug: 'fail-proj',
       createdAt: now,
+      updatedAt: now,
       status: 'resolved',
       items: [
         {
-          index: 0,
+          id: 'item-failed',
           title: 'Retryable slice',
           prompt: 'Retry me',
           status: 'failed',
@@ -300,10 +301,11 @@ describe('Projects v2 client store lifecycle & empty-project auto-expand', () =>
       id: 'prop-pending',
       projectSlug: 'fail-proj',
       createdAt: now + 1,
+      updatedAt: now + 1,
       status: 'pending',
       items: [
         {
-          index: 0,
+          id: 'item-pending',
           title: 'Pending slice',
           prompt: 'Start me',
           status: 'pending',

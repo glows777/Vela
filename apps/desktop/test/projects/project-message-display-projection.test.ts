@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
@@ -25,28 +23,23 @@ import type {
 } from '../../src/shared/herdr.ts'
 import type { ProjectMessage } from '../../src/shared/projects.ts'
 import { ProjectMessageSchema } from '../../src/shared/protocol/projects-wire-schemas.ts'
+import {
+  createTempDirTracker,
+  initGitRepo as initFixtureGitRepo,
+  makeSnapshot,
+  makeTerminal,
+} from '../support/fixtures.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
 function initGitRepo(name = 'proj-disp-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# display projection\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return physicalPath(
+    initFixtureGitRepo(dirs.makeTempDir(`vela-${name}-`), {
+      readmeContent: '# display projection\n',
+    }),
+  )
 }
 
 async function callMcp(
@@ -82,19 +75,12 @@ function createMinimalHerdrHost(home: string) {
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const worktreeService = new GitWorktreeService({ home })
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
-    socketPath: '/tmp/proj-disp-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  })
+  const buildSnapshot = (): HerdrSnapshot =>
+    makeSnapshot([...terminals.values()], {
+      socketPath: '/tmp/proj-disp-hc.sock',
+      version: '0.1.23',
+      features: [],
+    })
 
   const emitSnapshot = () => {
     const snap = buildSnapshot()
@@ -107,8 +93,7 @@ function createMinimalHerdrHost(home: string) {
       getSnapshot: buildSnapshot,
       async run(input: HerdrRunInput): Promise<HerdrTerminal> {
         const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
+        const term = makeTerminal(address, {
           machine: input.on ?? null,
           engine: input.argv?.[0] ?? 'claude',
           name: input.name ?? null,
@@ -116,27 +101,15 @@ function createMinimalHerdrHost(home: string) {
           labels: { ...(input.labels ?? {}) },
           argv: [...(input.argv ?? [])],
           cwd: input.cwd ?? '',
-          state: 'live',
           created_ms: Date.now(),
-          finished_ms: null,
           pid: 9100 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
           keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
           turn: 0,
           reported: false,
           status: { state: 'idle' },
           status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
           identity: '',
-        }
+        })
         terminals.set(address, term)
         emitSnapshot()
         return term
@@ -204,48 +177,68 @@ afterEach(async () => {
   while (cleanupCallbacks.length > 0) {
     await cleanupCallbacks.pop()!()
   }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
+
+async function setupProjectedProjectRuntime(opts: {
+  prefix: string
+  name: string
+  slug: string
+  onEvent?: (ev: ProjectRuntimeEvent) => void
+}) {
+  const agentDir = dirs.makeTempDir(`vela-${opts.prefix}-agent-`)
+  const home = dirs.makeTempDir(`vela-${opts.prefix}-home-`)
+  const repo = initGitRepo(opts.prefix)
+  const herdr = createMinimalHerdrHost(home)
+  cleanupCallbacks.push(() => herdr.dispose())
+
+  const runtime = new ProjectRuntime({
+    herdr: herdr.host,
+    paths: { agentDir, env: {} },
+    launchOptions: { home, env: {} },
+    sleepPolicyOptions: { sweepIntervalMs: 0 },
+    routinePollIntervalMs: 0,
+  })
+  cleanupCallbacks.push(() => runtime.dispose())
+  if (opts.onEvent) runtime.subscribe(opts.onEvent)
+  await runtime.start()
+
+  const proj = await runtime.createProject({
+    name: opts.name,
+    slug: opts.slug,
+    repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+  })
+  const main = await runtime.launchMain(proj.slug)
+  const mainToken = readProjectSessionToken({
+    env: main.env,
+    argv: main.argv,
+    agentDir,
+    sessionBundle: main.sessionBundle,
+  })!
+  return {
+    agentDir,
+    herdr,
+    runtime,
+    proj,
+    mainToken,
+    mcpUrl: runtime.getMcpServerUrl()!,
+  }
+}
 
 describe('Host ProjectMessage.displaySegments projection (read/emit without JSONL persistence)', () => {
   test('listMessages and live project_message_appended populate displaySegments for agent messages only and never write them to messages.jsonl', async () => {
-    const agentDir = makeTempDir('vela-proj-disp-agent-')
-    const home = makeTempDir('vela-proj-disp-home-')
-    const repo = initGitRepo('proj-disp')
-    const herdr = createMinimalHerdrHost(home)
-    cleanupCallbacks.push(() => herdr.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: herdr.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupCallbacks.push(() => runtime.dispose())
-
     const liveMessages: ProjectMessage[] = []
-    runtime.subscribe((ev: ProjectRuntimeEvent) => {
-      if (ev.type === 'project_message_appended') {
-        liveMessages.push(ev.message)
-      }
-    })
-    await runtime.start()
-
-    const proj = await runtime.createProject({
-      name: 'Apollo',
-      slug: 'apollo',
-      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
-    })
-    const main = await runtime.launchMain(proj.slug)
-    const mainToken = readProjectSessionToken({
-      env: main.env,
-      argv: main.argv,
-      agentDir,
-      sessionBundle: main.sessionBundle,
-    })!
+    const { agentDir, herdr, runtime, proj, mainToken, mcpUrl } =
+      await setupProjectedProjectRuntime({
+        prefix: 'proj-disp',
+        name: 'Apollo',
+        slug: 'apollo',
+        onEvent: (ev) => {
+          if (ev.type === 'project_message_appended') {
+            liveMessages.push(ev.message)
+          }
+        },
+      })
     const worker = await runtime.spawnThread(proj.slug, {
       title: 'UI Worker',
       repoId: 'r1',
@@ -267,8 +260,6 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
       agentDir,
       sessionBundle: worker.sessionBundle,
     })!
-
-    const mcpUrl = runtime.getMcpServerUrl()!
 
     // 1. Human message -> displaySegments MUST be omitted in live event and listMessages
     await runtime.sendChannelMessage(
@@ -470,49 +461,28 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
   })
 
   test('propose_threads anchors a chronological channel message, hydrates live proposal state across reload, and stays ahead of later turns', async () => {
-    const agentDir = makeTempDir('vela-proj-prop-agent-')
-    const home = makeTempDir('vela-proj-prop-home-')
-    const repo = initGitRepo('proj-prop')
-    const herdr = createMinimalHerdrHost(home)
-    cleanupCallbacks.push(() => herdr.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: herdr.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupCallbacks.push(() => runtime.dispose())
-
     const liveChannelMessages: ProjectMessage[] = []
     const eventOrder: string[] = []
-    runtime.subscribe((ev: ProjectRuntimeEvent) => {
-      if (ev.type === 'proposal_created') {
-        eventOrder.push(`proposal_created:${ev.proposal.id}`)
-      }
-      if (ev.type === 'project_message_appended' && ev.target === 'channel') {
-        liveChannelMessages.push(ev.message)
-        if (ev.message.proposalId) {
-          eventOrder.push(`message_appended:${ev.message.proposalId}`)
-        }
-      }
-    })
-    await runtime.start()
-
-    const proj = await runtime.createProject({
-      name: 'Timeline Check',
-      slug: 'timeline-check',
-      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
-    })
-    const main = await runtime.launchMain(proj.slug)
-    const mainToken = readProjectSessionToken({
-      env: main.env,
-      argv: main.argv,
-      agentDir,
-      sessionBundle: main.sessionBundle,
-    })!
-    const mcpUrl = runtime.getMcpServerUrl()!
+    const { herdr, runtime, proj, mainToken, mcpUrl } =
+      await setupProjectedProjectRuntime({
+        prefix: 'proj-prop',
+        name: 'Timeline Check',
+        slug: 'timeline-check',
+        onEvent: (ev) => {
+          if (ev.type === 'proposal_created') {
+            eventOrder.push(`proposal_created:${ev.proposal.id}`)
+          }
+          if (
+            ev.type === 'project_message_appended' &&
+            ev.target === 'channel'
+          ) {
+            liveChannelMessages.push(ev.message)
+            if (ev.message.proposalId) {
+              eventOrder.push(`message_appended:${ev.message.proposalId}`)
+            }
+          }
+        },
+      })
 
     const human = await runtime.sendChannelMessage(
       proj.slug,

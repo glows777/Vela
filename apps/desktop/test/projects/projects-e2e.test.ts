@@ -5,19 +5,45 @@ import {
   initialSettings,
   setupRendererHarness,
 } from '../renderer-test-harness.ts'
+import { makeTerminal, waitUntil } from '../support/fixtures.ts'
 import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
 
-async function waitUntil(
-  check: () => Promise<boolean>,
-  label: string,
-  timeoutMs = 8_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await check()) return
-    await Bun.sleep(40)
-  }
-  throw new Error(`Timed out waiting for: ${label}`)
+function makeBaseE2ETerminal(now: number) {
+  return makeTerminal('base', {
+    engine: 'claude',
+    name: 'base',
+    title: 'base',
+    labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
+    argv: ['claude'],
+    cwd: '/fixture/vela',
+    created_ms: now - 30_000,
+    pid: 100,
+    rows: 36,
+    status: { state: 'idle', app: 'claude' },
+    status_ms: now - 5_000,
+    foreground: {
+      pid: 101,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/vela',
+    },
+    identity: 'id-base',
+  })
+}
+
+async function measureAnchoredCardAndLater(page: Page) {
+  return await page.evaluate(() => {
+    const card = document.querySelector<HTMLElement>(
+      '[data-propose-threads-card="prop-anchored"]',
+    )
+    const later = document.querySelector<HTMLElement>(
+      '[data-project-message="msg-later-1"]',
+    )
+    return {
+      cardY: card?.getBoundingClientRect().top ?? 0,
+      laterY: later?.getBoundingClientRect().top ?? 0,
+    }
+  })
 }
 
 let page: Page
@@ -60,41 +86,7 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
       createdAt: now - 60_000,
       updatedAt: now - 60_000,
     },
-    baseTerminal: {
-      address: 'base',
-      machine: null,
-      engine: 'claude',
-      name: 'base',
-      title: 'base',
-      labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-      argv: ['claude'],
-      cwd: '/fixture/vela',
-      state: 'live',
-      created_ms: now - 30_000,
-      finished_ms: null,
-      pid: 100,
-      parent: null,
-      cols: 120,
-      rows: 36,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 1,
-      reported: true,
-      status: { state: 'idle', app: 'claude' },
-      status_ms: now - 5_000,
-      records: {},
-      foreground: {
-        pid: 101,
-        name: 'claude',
-        argv: ['claude'],
-        cwd: '/fixture/vela',
-      },
-      first_message: null,
-      template: null,
-      identity: 'id-base',
-    },
+    baseTerminal: makeBaseE2ETerminal(now),
     dirtyInspection: {
       machine: null,
       isGitRepo: true,
@@ -711,41 +703,7 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
       createdAt: now - 60_000,
       updatedAt: now - 60_000,
     },
-    baseTerminal: {
-      address: 'base',
-      machine: null,
-      engine: 'claude',
-      name: 'base',
-      title: 'base',
-      labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-      argv: ['claude'],
-      cwd: '/fixture/vela',
-      state: 'live',
-      created_ms: now - 30_000,
-      finished_ms: null,
-      pid: 100,
-      parent: null,
-      cols: 120,
-      rows: 36,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 1,
-      reported: true,
-      status: { state: 'idle', app: 'claude' },
-      status_ms: now - 5_000,
-      records: {},
-      foreground: {
-        pid: 101,
-        name: 'claude',
-        argv: ['claude'],
-        cwd: '/fixture/vela',
-      },
-      first_message: null,
-      template: null,
-      identity: 'id-base',
-    },
+    baseTerminal: makeBaseE2ETerminal(now),
     dirtyInspection: {
       machine: null,
       isGitRepo: true,
@@ -1030,18 +988,7 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
         .count(),
     ).toBe(0)
 
-    const orderBefore = await page.evaluate(() => {
-      const card = document.querySelector<HTMLElement>(
-        '[data-propose-threads-card="prop-anchored"]',
-      )
-      const later = document.querySelector<HTMLElement>(
-        '[data-project-message="msg-later-1"]',
-      )
-      return {
-        cardY: card?.getBoundingClientRect().top ?? 0,
-        laterY: later?.getBoundingClientRect().top ?? 0,
-      }
-    })
+    const orderBefore = await measureAnchoredCardAndLater(page)
     expect(orderBefore.cardY).toBeLessThan(orderBefore.laterY)
 
     await page.locator('[data-proposal-start-all="prop-anchored"]').click()
@@ -1053,18 +1000,7 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
     expect(
       await page.locator('[data-propose-threads-card="prop-anchored"]').count(),
     ).toBe(1)
-    const orderAfter = await page.evaluate(() => {
-      const card = document.querySelector<HTMLElement>(
-        '[data-propose-threads-card="prop-anchored"]',
-      )
-      const later = document.querySelector<HTMLElement>(
-        '[data-project-message="msg-later-1"]',
-      )
-      return {
-        cardY: card?.getBoundingClientRect().top ?? 0,
-        laterY: later?.getBoundingClientRect().top ?? 0,
-      }
-    })
+    const orderAfter = await measureAnchoredCardAndLater(page)
     expect(orderAfter.cardY).toBeLessThan(orderAfter.laterY)
     expect(pageErrors).toEqual([])
   } finally {
