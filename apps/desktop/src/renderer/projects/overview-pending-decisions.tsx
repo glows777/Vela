@@ -21,6 +21,7 @@ import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 
 export type WaitingThreadDecisionItem = {
@@ -335,9 +336,11 @@ export function OverviewPendingDecisions({
                 </span>
               </span>
               <span className="inline-flex items-center gap-1 flex-none text-[11px] font-medium text-accent-ink">
-                <span
-                  className="size-[6px] rounded-full bg-accent"
-                  aria-hidden="true"
+                <StatusMark
+                  state="blocked"
+                  size={12}
+                  tone="accent"
+                  className="flex-none"
                 />
                 <span>{t('projects.v3.decisions.needsYouBadge')}</span>
               </span>

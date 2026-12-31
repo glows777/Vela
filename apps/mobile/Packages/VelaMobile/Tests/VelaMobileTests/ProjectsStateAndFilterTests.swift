@@ -227,7 +227,7 @@ struct ProjectsStateAndFilterTests {
         let blockedSnap = HerdrSnapshot(connection: .connected, terminals: [blockedMain], sidebarTree: nil)
         #expect(state.waitingCount(for: "beta", snapshot: blockedSnap) == 1)
         #expect(state.waitingThreadCount(for: "beta", snapshot: blockedSnap) == 0)
-        #expect(state.indicator(for: "beta", snapshot: blockedSnap) == .waiting(1))
+        #expect(state.indicator(for: "beta", snapshot: blockedSnap) == .blocked(waitingCount: 1))
 
         let workingMain = HerdrTerminal(
             address: "t-beta-main",
@@ -236,22 +236,22 @@ struct ProjectsStateAndFilterTests {
             labels: [HerdrLabels.project: "beta", HerdrLabels.projectRole: "main"],
             cwd: "/Users/dev/.vela/projects/beta",
             state: "live",
-            status: HerdrStatus(state: "working", app: "claude")
+            status: HerdrStatus(state: "working", app: "claude", msg: "Running tests", kind: "command")
         )
         let workingSnap = HerdrSnapshot(connection: .connected, terminals: [workingMain], sidebarTree: nil)
         #expect(state.waitingCount(for: "beta", snapshot: workingSnap) == 0)
         #expect(state.workingCount(for: "beta", snapshot: workingSnap) == 1)
         #expect(state.indicator(for: "beta", snapshot: workingSnap) == .working)
 
-        // Thread launched -> quiet green working dot
+        // Thread launched without live terminal detail -> Pack A thinking (3x3 halftone matrix)
         let t1 = makeThread(id: "thr_1", title: "API Wire", address: "t1", status: .working)
         state.apply(.threadLaunched(projectSlug: "alpha", thread: t1))
-        #expect(state.indicator(for: "alpha", snapshot: nil) == .working)
+        #expect(state.indicator(for: "alpha", snapshot: nil) == .thinking)
 
-        // Second thread waiting -> vermilion numeric badge takes precedence
+        // Second thread waiting -> Pack A blocked takes precedence (carrying waiting count)
         let t2 = makeThread(id: "thr_2", title: "Approve PR", address: "t2", status: .waitingHuman)
         state.apply(.threadLaunched(projectSlug: "alpha", thread: t2))
-        #expect(state.indicator(for: "alpha", snapshot: nil) == .waiting(1))
+        #expect(state.indicator(for: "alpha", snapshot: nil) == .blocked(waitingCount: 1))
 
         // Todo updates strictly track real todo summaries and remove on nil
         #expect(ProjectsHelpers.todoPillLabel(for: state.todoByThreadId["thr_1"]) == nil)
@@ -307,10 +307,10 @@ struct ProjectsStateAndFilterTests {
         // Pending outgoing P2P increments project waiting badge without counting on receiver
         #expect(state.waitingCount(for: "alpha", snapshot: nil) == 2)
         #expect(state.waitingThreadCount(for: "alpha", snapshot: nil) == 1)
-        #expect(state.indicator(for: "alpha", snapshot: nil) == .waiting(2))
+        #expect(state.indicator(for: "alpha", snapshot: nil) == .blocked(waitingCount: 2))
         #expect(state.waitingCount(for: "beta", snapshot: nil) == 0)
 
-        // Pending outgoing P2P on a project with zero waiting threads still shows vermilion badge
+        // Pending outgoing P2P on a project with zero waiting threads still shows blocked indicator
         let betaOutgoing = ProjectP2PApprovalRequest(
             id: "p2p_beta_1",
             fromProjectSlug: "beta",
@@ -322,7 +322,7 @@ struct ProjectsStateAndFilterTests {
             createdAt: 21,
             status: .pending
         )
-        #expect(state.indicator(for: "beta", snapshot: nil, extraPendingP2P: [betaOutgoing]) == .waiting(1))
+        #expect(state.indicator(for: "beta", snapshot: nil, extraPendingP2P: [betaOutgoing]) == .blocked(waitingCount: 1))
         state.apply(.p2pApprovalRequested(request: betaOutgoing))
         #expect(state.waitingCount(for: "beta", snapshot: nil, extraPendingP2P: [betaOutgoing]) == 1)
         state.reconcilePendingP2P([p2pReq])
@@ -404,7 +404,7 @@ struct ProjectsStateAndFilterTests {
         )
         #expect(state.infoBySlug["alpha"]?.project.mainTerminalAddress == "t-main-new")
         #expect(state.infoBySlug["alpha"]?.threads.map(\.id) == ["thr_1"])
-        #expect(state.indicator(for: "alpha", snapshot: nil) == .working)
+        #expect(state.indicator(for: "alpha", snapshot: nil) == .thinking)
 
         state.apply(.projectDeleted(slug: "alpha"))
         #expect(state.subscriptionsBySlug["alpha"] == nil)

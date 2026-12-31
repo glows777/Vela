@@ -3,7 +3,12 @@
  * multi-host Projects renderer store (`projects-store.ts`).
  */
 
-import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrSidebarStatusMarkKind } from '../../shared/herdr-canonical.ts'
+import {
+  statusMarkOf,
+  terminalProjectionContext,
+} from '../../shared/herdr-projectors/terminal-classify.ts'
 import type {
   P2PApprovalRequest,
   P2PGrant,
@@ -538,6 +543,108 @@ export function computeProjectThreadCounts(
     }
   }
   return { waiting, working, ready, done }
+}
+
+export type ProjectSidebarStatusMark = Exclude<
+  HerdrSidebarStatusMarkKind,
+  'done'
+>
+
+export type ProjectHerdrStatusContext = Pick<
+  HerdrSnapshot,
+  'activeSubagents' | 'sleeping' | 'snoozed' | 'disconnected'
+>
+
+const PROJECT_STATUS_MARK_RANK: Readonly<
+  Record<ProjectSidebarStatusMark, number>
+> = {
+  thinking: 1,
+  working: 2,
+  blocked: 3,
+}
+
+export function mergeProjectStatusMark(
+  a: ProjectSidebarStatusMark | null,
+  b: ProjectSidebarStatusMark | null,
+): ProjectSidebarStatusMark | null {
+  if (!a) return b
+  if (!b) return a
+  return PROJECT_STATUS_MARK_RANK[b] > PROJECT_STATUS_MARK_RANK[a] ? b : a
+}
+
+/**
+ * Resolves a single Project thread's Pack A status mark using the shared
+ * `statusMarkOf` classifier from `terminal-classify.ts`. Intentionally omits
+ * `'done'` because Projects `Messages` mode does not bump `herdr.seen` and
+ * silent background wakes increment `terminal.turn`.
+ */
+export function resolveThreadStatusMark(
+  thread: ProjectThreadRef,
+  liveTerminal?: HerdrTerminal,
+  herdrContext?: ProjectHerdrStatusContext,
+): ProjectSidebarStatusMark | null {
+  if (thread.status === 'done') return null
+  if (liveTerminal?.state === 'live') {
+    const raw = statusMarkOf(
+      liveTerminal,
+      terminalProjectionContext(liveTerminal, herdrContext),
+    )
+    if (raw === 'blocked' || raw === 'working' || raw === 'thinking') {
+      return raw
+    }
+    const effective = resolveEffectiveThreadStatus(thread, liveTerminal)
+    if (effective === 'waiting_human') return 'blocked'
+    if (effective === 'working') return 'thinking'
+    return null
+  }
+  if (thread.status === 'waiting_human') return 'blocked'
+  if (thread.status === 'working') return 'thinking'
+  return null
+}
+
+/**
+ * Aggregates a Project's sidebar Pack A status mark across its Main Coordinator,
+ * active Threads, and pending cross-project P2P approvals using strict priority:
+ * `blocked > working > thinking > null` (idle).
+ */
+export function resolveProjectSidebarStatusMark(
+  threads: readonly ProjectThreadRef[],
+  herdrTerminals?: readonly HerdrTerminal[],
+  pendingP2PCount = 0,
+  mainTerminalAddress?: string | null,
+  herdrContext?: ProjectHerdrStatusContext,
+): ProjectSidebarStatusMark | null {
+  if (pendingP2PCount > 0) return 'blocked'
+  const byAddr = herdrTerminals
+    ? new Map(herdrTerminals.map((t) => [t.address, t]))
+    : null
+  let best: ProjectSidebarStatusMark | null = null
+  for (const thread of threads) {
+    const mark = resolveThreadStatusMark(
+      thread,
+      byAddr?.get(thread.terminalAddress),
+      herdrContext,
+    )
+    best = mergeProjectStatusMark(best, mark)
+    if (best === 'blocked') return 'blocked'
+  }
+  if (
+    mainTerminalAddress &&
+    byAddr &&
+    !threads.some((t) => t.terminalAddress === mainTerminalAddress)
+  ) {
+    const mainTerm = byAddr.get(mainTerminalAddress)
+    if (mainTerm?.state === 'live') {
+      const raw = statusMarkOf(
+        mainTerm,
+        terminalProjectionContext(mainTerm, herdrContext),
+      )
+      if (raw === 'blocked' || raw === 'working' || raw === 'thinking') {
+        best = mergeProjectStatusMark(best, raw)
+      }
+    }
+  }
+  return best
 }
 
 export function totalProjectsWaitingCount(

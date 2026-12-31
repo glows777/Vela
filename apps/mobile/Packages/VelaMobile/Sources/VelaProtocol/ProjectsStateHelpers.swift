@@ -20,13 +20,6 @@ extension ProjectEngineId: CaseIterable, Identifiable {
     }
 }
 
-/// Strictly single right-side indicator for each Project row in root navigation.
-public enum ProjectRowIndicator: Sendable, Equatable {
-    case waiting(Int)
-    case working
-    case idle
-}
-
 /// Proposal and P2P approval IDs already rendered inline in host-projected transcript segments.
 public struct ProjectInlineCardIds: Sendable, Equatable {
     public var proposalIds: Set<String>
@@ -66,15 +59,15 @@ public enum ProjectsHelpers {
 
     public static func indicator(waitingCount: Int, workingCount: Int) -> ProjectRowIndicator {
         if waitingCount > 0 {
-            return .waiting(waitingCount)
+            return .blocked(waitingCount: waitingCount)
         }
         if workingCount > 0 {
-            return .working
+            return .thinking
         }
         return .idle
     }
 
-    /// Computes effective thread status by overlaying live blocked state from Herdr snapshot
+    /// Computes effective thread status by overlaying live blocked/error state from Herdr snapshot
     /// without overriding explicitly resolved (`done`) threads.
     public static func effectiveThreadStatus(
         for thread: ProjectThreadRef,
@@ -86,7 +79,7 @@ public enum ProjectsHelpers {
         else {
             return thread.status
         }
-        if live.isBlocked {
+        if live.needsAttention {
             return .waitingHuman
         }
         if live.status?.state == "working" {
@@ -718,9 +711,12 @@ public struct ProjectsLiveState: Sendable, Equatable {
         snapshot: HerdrSnapshot?,
         extraPendingP2P: [ProjectP2PApprovalRequest] = []
     ) -> ProjectRowIndicator {
-        ProjectsHelpers.indicator(
+        ProjectsHelpers.projectRowIndicator(
+            threads: infoBySlug[slug]?.threads ?? [],
+            mainTerminal: liveMainTerminal(for: slug, snapshot: snapshot),
+            snapshot: snapshot,
             waitingCount: waitingCount(for: slug, snapshot: snapshot, extraPendingP2P: extraPendingP2P),
-            workingCount: workingCount(for: slug, snapshot: snapshot)
+            pendingP2PCount: pendingOutgoingP2PCount(for: slug, extraPending: extraPendingP2P)
         )
     }
 

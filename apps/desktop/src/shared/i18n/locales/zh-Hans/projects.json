@@ -382,6 +382,7 @@
   "projects.sidebar.pin": "置顶",
   "projects.sidebar.pinnedAria": "已置顶",
   "projects.sidebar.rename": "重命名…",
+  "projects.sidebar.statusSr.waitingCount": "{count} 项待你处理",
   "projects.sidebar.unpin": "取消置顶",
   "projects.thread.cleanupWorktree": "清理 Worktree",
   "projects.thread.emptyConversation": "该 Thread 暂无消息记录。",

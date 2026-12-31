@@ -115,7 +115,7 @@ public struct ProjectPendingDecisionsSection: View {
             onSelectThread(thread.id)
         } label: {
             HStack(spacing: 10) {
-                VelaStatusDot(state: .blocked, size: 7)
+                VelaStatusMark(state: .blocked, size: 13)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: thread.title)
                         .font(.subheadline.weight(.semibold))

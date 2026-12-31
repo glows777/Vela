@@ -490,6 +490,7 @@ export function OverviewCard({
                           <OverviewThreadsTab
                             threads={threads}
                             terminalsByAddress={terminalsByAddress}
+                            herdrContext={herdrSnapshot}
                             todosByThreadId={todosByThreadId}
                             worktreeMetaById={worktreeMetaById}
                             pendingProposals={pendingProposals}

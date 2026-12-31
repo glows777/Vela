@@ -22,8 +22,11 @@ import {
 import {
   computeProjectThreadCounts,
   getProjectsStoreSnapshot,
+  mergeProjectStatusMark,
   resetProjectsStoreForTest,
   resolveEffectiveThreadStatus,
+  resolveProjectSidebarStatusMark,
+  resolveThreadStatusMark,
   setProjectOverviewOpen,
   startProjectsStore,
   stopProjectsStore,
@@ -628,6 +631,8 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
 
     expect(html).toContain('data-project-thread-pill="th-1"')
     expect(html).toContain('data-thread-status="waiting_human"')
+    expect(html).toContain('data-thread-status-mark="blocked"')
+    expect(html).toContain('data-status-mark="blocked"')
     expect(html).toContain('data-active="true"')
     expect(html).toContain('data-propose-threads-card="prop-1"')
     expect(html).toContain('Start 2 threads')
@@ -670,26 +675,181 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     expect(startedProposalHtml).toContain('All threads started in Working')
   })
 
-  test('SidebarProjects renders strictly 1 row per project with waiting badge, working dot, or blank', async () => {
+  test('resolveProjectSidebarStatusMark unifies priority (blocked > working > thinking > idle) via shared statusMarkOf and suppresses stuck done marks', () => {
+    const tThinking = makeTerminal('local/th-think', {
+      status: { state: 'working', app: 'claude' },
+    })
+    const tWorking = makeTerminal('local/th-work', {
+      status: { state: 'working', app: 'codex', msg: 'Running bun test' },
+    })
+    const tBlocked = makeTerminal('local/th-block', {
+      status: { state: 'blocked', app: 'claude', kind: 'permission' },
+    })
+    const tUnreadDone = makeTerminal('local/th-done', {
+      turn: 4,
+      labels: { 'herdr.seen': '0' },
+      status: { state: 'done', app: 'codex' },
+    })
+    const tSubagentIdle = makeTerminal('local/th-sub', {
+      status: { state: 'idle', app: 'claude' },
+    })
+
+    const thThink = makeThread('th-think', {
+      terminalAddress: 'local/th-think',
+      status: 'working',
+    })
+    const thWork = makeThread('th-work', {
+      terminalAddress: 'local/th-work',
+      status: 'working',
+    })
+    const thBlock = makeThread('th-block', {
+      terminalAddress: 'local/th-block',
+      status: 'working',
+    })
+    const thDoneUnread = makeThread('th-done', {
+      terminalAddress: 'local/th-done',
+      status: 'ready_for_review',
+    })
+    const thCold = makeThread('th-cold', {
+      terminalAddress: 'local/th-cold',
+      status: 'working',
+    })
+    const thSub = makeThread('th-sub', {
+      terminalAddress: 'local/th-sub',
+      status: 'ready_for_review',
+    })
+
+    // Priority: blocked > working > thinking > null
+    expect(
+      resolveProjectSidebarStatusMark(
+        [thThink, thWork, thBlock],
+        [tThinking, tWorking, tBlocked],
+      ),
+    ).toBe('blocked')
+    expect(
+      resolveProjectSidebarStatusMark([thThink, thWork], [tThinking, tWorking]),
+    ).toBe('working')
+    expect(resolveProjectSidebarStatusMark([thThink], [tThinking])).toBe(
+      'thinking',
+    )
+    // Cold-start thread without live terminal detail falls back to thinking (3x3 halftone matrix).
+    expect(resolveProjectSidebarStatusMark([thCold], [])).toBe('thinking')
+    // Pending P2P approval forces blocked even when all threads are idle.
+    expect(resolveProjectSidebarStatusMark([], [], 1)).toBe('blocked')
+    // Main terminal status participates when no child thread has higher priority.
+    expect(
+      resolveProjectSidebarStatusMark([], [tWorking], 0, 'local/th-work'),
+    ).toBe('working')
+    expect(
+      resolveProjectSidebarStatusMark([], [tThinking], 0, 'local/th-think'),
+    ).toBe('thinking')
+    // Active background subagents surface working via shared statusMarkOf context.
+    expect(
+      resolveProjectSidebarStatusMark([thSub], [tSubagentIdle], 0, undefined, {
+        activeSubagents: {
+          'local/th-sub': {
+            count: 1,
+            updatedAt: 1_798_000_000_000,
+            items: [],
+          },
+        },
+      }),
+    ).toBe('working')
+    // Unread herdr.seen on idle/done Project terminals never produces a stuck checkmark.
+    expect(resolveThreadStatusMark(thDoneUnread, tUnreadDone)).toBeNull()
+    expect(
+      resolveProjectSidebarStatusMark(
+        [thDoneUnread],
+        [tUnreadDone],
+        0,
+        'local/th-done',
+      ),
+    ).toBeNull()
+    expect(mergeProjectStatusMark('thinking', 'working')).toBe('working')
+    expect(mergeProjectStatusMark('working', 'blocked')).toBe('blocked')
+  })
+
+  test('OverviewThreadsTab renders compact Pack A StatusMark on active/waiting threads and stays quiet on settled rows', () => {
+    const thWait = makeThread('ow-wait', {
+      terminalAddress: 'local/ow-wait',
+      status: 'waiting_human',
+    })
+    const thWork = makeThread('ow-work', {
+      terminalAddress: 'local/ow-work',
+      status: 'working',
+    })
+    const thThink = makeThread('ow-think', {
+      terminalAddress: 'local/ow-think',
+      status: 'working',
+    })
+    const thReady = makeThread('ow-ready', {
+      terminalAddress: 'local/ow-ready',
+      status: 'ready_for_review',
+    })
+    const termWork = makeTerminal('local/ow-work', {
+      status: { state: 'working', app: 'codex', msg: 'Running tests' },
+    })
+    const termThink = makeTerminal('local/ow-think', {
+      status: { state: 'working', app: 'claude' },
+    })
+
+    const html = renderToStaticMarkup(
+      createElement(OverviewThreadsTab, {
+        threads: [thWait, thWork, thThink, thReady],
+        terminalsByAddress: new Map([
+          [termWork.address, termWork],
+          [termThink.address, termThink],
+        ]),
+        todosByThreadId: {},
+        worktreeMetaById: new Map(),
+        searchOpen: false,
+        searchQuery: '',
+        onSearchQueryChange: () => {},
+        onOpenThread: () => {},
+      }),
+    )
+
+    expect(html).toContain(
+      'data-thread-row="ow-wait" data-thread-status-mark="blocked"',
+    )
+    expect(html).toContain(
+      'data-thread-row="ow-work" data-thread-status-mark="working"',
+    )
+    expect(html).toContain(
+      'data-thread-row="ow-think" data-thread-status-mark="thinking"',
+    )
+    expect(html).toContain(
+      'data-thread-row="ow-ready" data-thread-status-mark="idle"',
+    )
+    expect(html).toContain('data-status-mark="blocked"')
+    expect(html).toContain('data-status-mark="working"')
+    expect(html).toContain('data-status-mark="thinking"')
+  })
+
+  test('SidebarProjects renders strictly 1 row per project with unified Pack A StatusMark (matching SidebarAgentRow) and accessible labels', async () => {
     const pWait = makeProject({ slug: 'p-wait', name: 'Alpha' })
     const pWork = makeProject({ slug: 'p-work', name: 'Beta' })
+    const pThink = makeProject({ slug: 'p-think', name: 'Delta' })
     const pIdle = makeProject({ slug: 'p-idle', name: 'Gamma' })
 
     const bridge = {
-      listProjects: async () => [pWait, pWork, pIdle],
+      listProjects: async () => [pWait, pWork, pThink, pIdle],
       info: async ({ projectSlug }: { projectSlug: string }) => ({
         project:
           projectSlug === 'p-wait'
             ? pWait
             : projectSlug === 'p-work'
               ? pWork
-              : pIdle,
+              : projectSlug === 'p-think'
+                ? pThink
+                : pIdle,
         instructions: '',
         threads:
           projectSlug === 'p-wait'
             ? [
                 makeThread('w1', {
                   projectSlug: 'p-wait',
+                  terminalAddress: 'local/t-w1',
                   status: 'waiting_human',
                 }),
               ]
@@ -697,10 +857,19 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
               ? [
                   makeThread('wk1', {
                     projectSlug: 'p-work',
+                    terminalAddress: 'local/t-wk1',
                     status: 'working',
                   }),
                 ]
-              : [],
+              : projectSlug === 'p-think'
+                ? [
+                    makeThread('tk1', {
+                      projectSlug: 'p-think',
+                      terminalAddress: 'local/t-tk1',
+                      status: 'working',
+                    }),
+                  ]
+                : [],
         pendingProposals: [],
         pendingP2PApprovals: [],
         p2pGrants: [],
@@ -717,22 +886,64 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     await Bun.sleep(20)
     delete (globalThis as { window?: unknown }).window
 
+    const liveWorkTerm = makeTerminal('local/t-wk1', {
+      status: { state: 'working', app: 'codex', msg: 'Running tests' },
+    })
+    const liveThinkTerm = makeTerminal('local/t-tk1', {
+      status: { state: 'working', app: 'claude' },
+    })
+
     const html = renderToStaticMarkup(
       createElement(SidebarProjects, {
         current: 'project:p-wait',
         showJumpBadges: false,
+        herdrTerminals: [liveWorkTerm, liveThinkTerm],
         onSelectProject: () => {},
         onNewProject: () => {},
       }),
     )
 
-    expect(html).toContain('data-sidebar-project="p-wait"')
-    expect(html).toContain('data-sidebar-project="p-work"')
-    expect(html).toContain('data-sidebar-project="p-idle"')
-    expect(html).toContain('data-project-waiting-badge="1"')
-    expect(html).toContain('data-project-working-dot="true"')
+    const rowOf = (slug: string) => {
+      const m = html.match(
+        new RegExp(
+          `<button[^>]*data-sidebar-project="${slug}"[^>]*>.*?</button>`,
+        ),
+      )
+      expect(m).not.toBeNull()
+      return m![0]
+    }
+
+    const waitRow = rowOf('p-wait')
+    expect(waitRow).toContain('data-project-status-mark="blocked"')
+    expect(waitRow).toContain('data-status-mark="blocked"')
+    expect(waitRow).toContain('text-accent')
+    expect(waitRow).toContain(
+      'group-aria-[current=page]/nav-row:text-accent-ink',
+    )
+    expect(waitRow).toContain('1 waiting on you')
+
+    const workRow = rowOf('p-work')
+    expect(workRow).toContain('data-project-status-mark="working"')
+    expect(workRow).toContain('data-status-mark="working"')
+    expect(workRow).toContain('text-live-dot')
+    expect(workRow).toContain('>Working<')
+
+    const thinkRow = rowOf('p-think')
+    expect(thinkRow).toContain('data-project-status-mark="thinking"')
+    expect(thinkRow).toContain('data-status-mark="thinking"')
+    expect(thinkRow).toContain('vela-thinking-mark')
+    expect(thinkRow).toContain('>Thinking<')
+
+    const idleRow = rowOf('p-idle')
+    expect(idleRow).toContain('data-project-status-mark="idle"')
+    expect(idleRow).not.toContain('data-status-mark=')
+
+    // Legacy standalone dot and numeric waiting pill are retired
+    expect(html).not.toContain('data-project-waiting-badge=')
+    expect(html).not.toContain('data-project-working-dot=')
     // Child threads NEVER flattened into left sidebar
     expect(html).not.toContain('Thread w1')
     expect(html).not.toContain('Thread wk1')
+    expect(html).not.toContain('Thread tk1')
   })
 })

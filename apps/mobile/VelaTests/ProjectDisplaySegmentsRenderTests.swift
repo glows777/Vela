@@ -240,5 +240,57 @@ final class ProjectDisplaySegmentsRenderTests: XCTestCase {
             "Expected ProjectMessageRowView to trigger a real Host Bridge ui.compile RPC in both Light and Dark renders"
         )
     }
+
+    func testProjectListRowRendersUnifiedPackAStatusMarksInLightAndDark() async {
+        func makeRecord(_ slug: String, _ name: String) -> ProjectRecord {
+            ProjectRecord(
+                schemaVersion: 1,
+                id: "proj_\(slug)",
+                slug: slug,
+                name: name,
+                goal: "Parity test",
+                repos: [],
+                engineDefaults: ProjectEngineDefaults(
+                    coordinator: ProjectEngineTarget(engine: .claude),
+                    defaultThread: ProjectEngineTarget(engine: .codex)
+                ),
+                useAccountMemory: true,
+                p2pEnabled: false,
+                autoSleepIdleThreads: true,
+                worktreeSetupScript: "",
+                pinned: slug == "p-blocked",
+                archived: false,
+                mainTerminalAddress: nil,
+                createdAt: 1_798_000_000_000,
+                updatedAt: 1_798_000_000_000
+            )
+        }
+
+        let rows: [(ProjectRecord, ProjectRowIndicator)] = [
+            (makeRecord("p-blocked", "Blocked Project"), .blocked(waitingCount: 2)),
+            (makeRecord("p-working", "Working Project"), .working),
+            (makeRecord("p-thinking", "Thinking Project"), .thinking),
+            (makeRecord("p-idle", "Idle Project"), .idle),
+        ]
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            await renderInWindow(
+                VStack(spacing: 0) {
+                    ForEach(rows, id: \.0.slug) { record, indicator in
+                        ProjectListRow(project: record, indicator: indicator)
+                    }
+                }
+                .padding(16),
+                style: style,
+                locale: Locale(identifier: style == .light ? "en" : "zh-Hans"),
+                minPumpSeconds: 0.2
+            )
+        }
+
+        XCTAssertEqual(ProjectRowIndicator.blocked(waitingCount: 2).statusMarkState, .blocked)
+        XCTAssertEqual(ProjectRowIndicator.working.statusMarkState, .working)
+        XCTAssertEqual(ProjectRowIndicator.thinking.statusMarkState, .thinking)
+        XCTAssertNil(ProjectRowIndicator.idle.statusMarkState)
+    }
 }
 #endif

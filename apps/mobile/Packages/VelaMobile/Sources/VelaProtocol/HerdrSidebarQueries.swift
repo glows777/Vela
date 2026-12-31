@@ -169,14 +169,41 @@ public enum HerdrSidebarQueries {
     }
 
     public static func statusMark(for terminal: HerdrTerminal, in snapshot: HerdrSnapshot?) -> HerdrSidebarStatusMarkKind? {
+        if disconnectedInfo(for: terminal.address, in: snapshot) != nil {
+            return nil
+        }
         if let projected = item(for: terminal.address, in: snapshot) {
             return projected.statusMark
         }
         if terminal.needsAttention { return .blocked }
-        if terminal.status?.state == "working" || hasActiveSubagentWork(for: terminal, in: snapshot) {
+        if let status = terminal.status, status.state == "working" {
+            let msg = status.msg?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let kind = status.kind?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let explicitThinking = !msg.isEmpty && matchesLeadingWord(msg, words: thinkingLeadingWords)
+            let hasConcreteWork =
+                status.progress != nil
+                || (!kind.isEmpty && matchesLeadingWord(kind, words: workingLeadingKinds))
+                || (!msg.isEmpty && !explicitThinking)
+                || (!terminal.records.isEmpty && !explicitThinking)
+            return hasConcreteWork ? .working : .thinking
+        }
+        if hasActiveSubagentWork(for: terminal, in: snapshot) {
             return .working
         }
         return nil
+    }
+
+    private static let thinkingLeadingWords: Set<String> = [
+        "thinking", "reasoning", "planning", "waiting", "deliberating", "pondering",
+    ]
+
+    private static let workingLeadingKinds: Set<String> = [
+        "tool", "command", "exec", "run", "bash", "shell", "build", "test", "edit", "write", "read", "search", "task",
+    ]
+
+    private static func matchesLeadingWord(_ text: String, words: Set<String>) -> Bool {
+        let token = text.prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" }).lowercased()
+        return !token.isEmpty && words.contains(token)
     }
 
     public static func isPinned(for terminal: HerdrTerminal, in snapshot: HerdrSnapshot?) -> Bool {

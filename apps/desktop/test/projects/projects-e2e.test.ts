@@ -249,6 +249,38 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     expect(await page.locator('aside').first().innerText()).not.toContain(
       'Auth Policy',
     )
+    // Sidebar PROJECTS row renders Pack A StatusMark (blocked) with zero legacy badge/dot & 0px overflow
+    const projectSidebarParity = await page.evaluate(() => {
+      const btn = document.querySelector<HTMLElement>(
+        '[data-sidebar-project="vela-core"]',
+      )
+      const mark = btn?.querySelector<HTMLElement>('[data-status-mark]')
+      const svg = mark?.querySelector<SVGSVGElement>('svg')
+      if (!btn || !mark || !svg) return null
+      const svgRect = svg.getBoundingClientRect()
+      return {
+        rowMark: btn.getAttribute('data-project-status-mark'),
+        markState: mark.getAttribute('data-status-mark'),
+        svgWidth: Math.round(svgRect.width),
+        svgHeight: Math.round(svgRect.height),
+        overflowPx: Math.max(0, btn.scrollWidth - btn.clientWidth),
+        hasLegacyBadge: Boolean(
+          document.querySelector('[data-project-waiting-badge]'),
+        ),
+        hasLegacyDot: Boolean(
+          document.querySelector('[data-project-working-dot]'),
+        ),
+      }
+    })
+    expect(projectSidebarParity).toEqual({
+      rowMark: 'blocked',
+      markState: 'blocked',
+      svgWidth: 13,
+      svgHeight: 13,
+      overflowPx: 0,
+      hasLegacyBadge: false,
+      hasLegacyDot: false,
+    })
 
     // 5. Click inline `• Thread` pill in Main -> drills into right view (Messages default -> switch to Session)
     await page.locator('[data-project-thread-pill="th-1"]').click()

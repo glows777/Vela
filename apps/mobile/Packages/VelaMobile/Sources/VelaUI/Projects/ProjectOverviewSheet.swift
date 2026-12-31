@@ -70,6 +70,10 @@ public struct ProjectOverviewSheet: View {
                 guard let thread = threads.first(where: { $0.id == threadId }) else { return nil }
                 return ProjectsHelpers.effectiveThreadStatus(for: thread, snapshot: session.snapshot)
             },
+            liveThreadStatusMark: { threadId in
+                guard let thread = threads.first(where: { $0.id == threadId }) else { return nil }
+                return ProjectsHelpers.threadStatusMark(for: thread, snapshot: session.snapshot)
+            },
             liveProposal: { proposalId in projectsModel.liveProposal(for: proposalId) },
             liveP2PApproval: { requestId in projectsModel.liveP2PApproval(for: requestId) },
             isProposalBusy: { proposalId, itemId in
@@ -343,6 +347,7 @@ public struct ProjectOverviewSheet: View {
     private func threadRow(_ thread: ProjectThreadRef, colors: VelaMonoColors) -> some View {
         let liveTerminal = session.terminal(for: thread.terminalAddress)
         let currentStep = currentStepSummary(for: thread, terminal: liveTerminal)
+        let statusMark = ProjectsHelpers.threadStatusMark(for: thread, snapshot: session.snapshot)
         let todo = projectsModel.todoSummary(for: thread.id)
         let todoText = ProjectsHelpers.todoPillLabel(for: todo)
         let prInfo = projectsModel.prInfo(for: thread.id)
@@ -403,6 +408,10 @@ public struct ProjectOverviewSheet: View {
 
                 if let prInfo {
                     prBadge(prInfo, colors: colors)
+                }
+
+                if let statusMark {
+                    VelaStatusMark(state: statusMark.statusMarkState, size: 13)
                 }
 
                 Text(verbatim: relTime)
