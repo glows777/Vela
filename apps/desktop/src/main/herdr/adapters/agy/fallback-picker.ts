@@ -1,17 +1,20 @@
 /**
  * Quarantined Tier 2 TUI screen parser, catalog parser, model matcher, and
- * model-control descriptor for Antigravity (`agy`).
+ * model-control descriptor for Antigravity (`agy`), backed by `PreparedScreen`.
  */
 
 import type { HerdrModelChoice } from '../../../../shared/herdr.ts'
 import { stripAnsi } from '../../ansi.ts'
+import type { PreparedScreen } from '../../screen-state/prepared.ts'
 import {
   AGY_EFFORT_TOKEN_RE,
+  type ComposerBounds,
   DIVIDER_RE,
   type EngineModelDescriptor,
-  findBoxedPromptComposer,
+  findComposerBox,
+  footerLinesOf,
   MODAL_OVERLAY_HINT_RE,
-  makePromptBoxScreen,
+  makeEngineScreenDescriptor,
   NUMBERED_OPTION_RE,
   type ParsedScreenModelState,
   sortEfforts,
@@ -47,101 +50,94 @@ function isAgyFooterLine(trimmed: string): boolean {
   if (MODAL_OVERLAY_HINT_RE.test(trimmed)) return false
   const cleaned = cleanAgyFooter(trimmed)
   const right = cleaned.split(/\s{2,}/).at(-1) ?? ''
-  if (
+  return (
     AGY_EFFORT_TOKEN_RE.test(right.split(/\s*·\s*/).at(-1) ?? '') ||
     /\?\s+for\s+shortcuts|shift\+tab|\/tasks\b/i.test(trimmed) ||
-    AGY_MODE_RULES.some(([re]) => re.test(trimmed))
-  ) {
-    return true
-  }
-  return (
-    cleaned.split(/\s{2,}/).length >= 2 &&
-    !NUMBERED_OPTION_RE.test(cleaned) &&
-    !/^[>❯›]/.test(cleaned)
+    AGY_MODE_RULES.some(([re]) => re.test(trimmed)) ||
+    (cleaned.split(/\s{2,}/).length >= 2 &&
+      !NUMBERED_OPTION_RE.test(cleaned) &&
+      !/^[>❯›]/.test(cleaned))
   )
 }
 
-const findAgyComposerBounds = (cleanLines: readonly string[]) =>
-  findBoxedPromptComposer(cleanLines, AGY_PROMPT_RE, isAgyFooterLine)
-
-function normalizeAgyMode(raw: string): string | null {
+const normalizeAgyMode = (raw: string) => {
   const base = raw
     .trim()
     .toLowerCase()
     .replace(/\s+mode$/, '')
-  if (/^(?:default|normal|ask)$/.test(base)) return 'default'
-  return AGY_MODE_RULES.find(([re]) => re.test(`${base} mode`))?.[1] ?? null
+  return /^(?:default|normal|ask)$/.test(base)
+    ? 'default'
+    : (AGY_MODE_RULES.find(([re]) => re.test(`${base} mode`))?.[1] ?? null)
 }
 
-function parseAgyScreen(lines: readonly string[]): ParsedScreenModelState {
-  const bounds = findAgyComposerBounds(lines)
-  const footer = bounds ? lines.slice(bounds.footerStart) : lines.slice(-6)
-  let modelLabel: string | null = null
-  let effort: string | null = null
-  let mode: string | null = null
-
-  for (let i = footer.length - 1; i >= 0; i--) {
-    const cleaned = cleanAgyFooter(footer[i]!)
+function parseAgyScreen(
+  prepared: PreparedScreen,
+  bounds: ComposerBounds | null,
+): ParsedScreenModelState {
+  const footer = [...footerLinesOf(prepared, bounds)].reverse()
+  let [modelLabel, effort, mode]: [
+    string | null,
+    string | null,
+    string | null,
+  ] = [null, null, null]
+  for (const raw of footer) {
+    const cleaned = cleanAgyFooter(raw)
     if (!cleaned || DIVIDER_RE.test(cleaned)) continue
-    const wideParts = cleaned.split(/\s{2,}/)
-    const dotParts = wideParts
+    const wide = cleaned.split(/\s{2,}/)
+    const dots = wide
       .at(-1)!
       .trim()
       .split(/\s*·\s*/)
       .map((p) => p.trim())
       .filter(Boolean)
-
-    if (dotParts.length >= 2) {
-      const last = dotParts.at(-1)!
-      if (AGY_EFFORT_TOKEN_RE.test(last)) {
-        effort = last.toLowerCase().replace(/\s+/g, '-')
-        modelLabel = dotParts.at(-2)!
+    if (dots.length >= 2) {
+      if (AGY_EFFORT_TOKEN_RE.test(dots.at(-1)!)) {
+        effort = dots.at(-1)!.toLowerCase().replace(/\s+/g, '-')
+        modelLabel = dots.at(-2)!
         mode =
-          dotParts.length >= 3
-            ? (normalizeAgyMode(dotParts.at(-3)!) ?? 'default')
+          dots.length >= 3
+            ? (normalizeAgyMode(dots.at(-3)!) ?? 'default')
             : 'default'
         break
       }
-      if (dotParts.length === 2) {
-        const maybeMode = normalizeAgyMode(dotParts[0]!)
-        if (maybeMode && !/shift\+tab|for shortcuts/i.test(dotParts[1]!)) {
-          mode = maybeMode
-          modelLabel = dotParts[1]!
+      if (dots.length === 2) {
+        const m = normalizeAgyMode(dots[0]!)
+        if (m && !/shift\+tab|for shortcuts/i.test(dots[1]!)) {
+          mode = m
+          modelLabel = dots[1]!
           break
         }
       }
     } else if (
-      dotParts.length === 1 &&
-      wideParts.length >= 2 &&
-      !/shift\+tab|for shortcuts|ctrl\+|esc\b/i.test(dotParts[0]!) &&
-      !/^[>❯›]/.test(dotParts[0]!)
+      dots.length === 1 &&
+      wide.length >= 2 &&
+      !/shift\+tab|for shortcuts|ctrl\+|esc\b/i.test(dots[0]!) &&
+      !/^[>❯›]/.test(dots[0]!)
     ) {
-      modelLabel = dotParts[0]!
+      modelLabel = dots[0]!
       mode = 'default'
       break
     }
   }
-
-  if (mode === null || mode === 'default') {
-    for (let i = footer.length - 1; i >= 0; i--) {
-      const hit = AGY_MODE_RULES.find(([re]) => re.test(footer[i]!))
-      if (hit) {
-        mode = hit[1]
-        break
-      }
-    }
-  }
+  if (!mode || mode === 'default')
+    mode =
+      footer
+        .map((raw) => AGY_MODE_RULES.find(([re]) => re.test(raw))?.[1])
+        .find(Boolean) ?? mode
   return { model: null, modelLabel, effort, mode }
 }
 
-export const agyScreenDescriptor = makePromptBoxScreen({
-  findComposerBounds: findAgyComposerBounds,
+export const agyScreenDescriptor = makeEngineScreenDescriptor({
+  cacheKey: 'agy',
+  findComposerBounds: (lines) =>
+    findComposerBox(lines, {
+      promptRe: AGY_PROMPT_RE,
+      isFooter: isAgyFooterLine,
+    }),
   parseScreen: parseAgyScreen,
   promptRe: AGY_PROMPT_RE,
   placeholderRe: AGY_PLACEHOLDER_RE,
 })
-
-// --- Catalog parser & model matcher ---
 
 export function parseAgyModels(stdout: string): HerdrModelChoice[] {
   const grouped = new Map<
@@ -150,113 +146,86 @@ export function parseAgyModels(stdout: string): HerdrModelChoice[] {
   >()
   const standalone = new Map<string, { label: string; ambiguous: boolean }>()
   const order = new Set<string>()
-
   for (const rawLine of stdout.split('\n')) {
-    const cleanLine = stripAnsi(rawLine, 'basic')
-    const trimmed = (
-      cleanLine.includes('\r')
-        ? cleanLine.slice(cleanLine.lastIndexOf('\r') + 1)
-        : cleanLine
-    ).trim()
+    const clean = stripAnsi(rawLine, 'basic')
+    const trimmed = clean.slice(clean.lastIndexOf('\r') + 1).trim()
     if (!trimmed) continue
-    const tabIdx = trimmed.indexOf('\t')
-    const cols = tabIdx > 0 ? null : trimmed.split(/\s{2,}/)
-    const rawId =
-      tabIdx > 0 ? trimmed.slice(0, tabIdx).trim() : (cols?.[0]?.trim() ?? '')
-    const rawLabel =
-      tabIdx > 0
-        ? trimmed.slice(tabIdx + 1).trim()
-        : cols && cols.length >= 2
-          ? cols.slice(1).join(' ').trim()
-          : ''
+    const tab = trimmed.indexOf('\t')
+    const cols =
+      tab > 0
+        ? [trimmed.slice(0, tab), trimmed.slice(tab + 1)]
+        : trimmed.split(/\s{2,}/)
+    const [rawId, rawLabel] = [
+      cols[0]?.trim() ?? '',
+      cols.slice(1).join(' ').trim(),
+    ]
     if (!rawId || !rawLabel || /\s/.test(rawId)) continue
 
-    const idMatch = AGY_ID_EFFORT_RE.exec(rawId)
-    const labelMatch = AGY_LABEL_EFFORT_RE.exec(rawLabel)
-    const idLevel = idMatch?.[2]?.toLowerCase() ?? null
-    const labelLevel =
-      labelMatch?.[2]?.toLowerCase().replace(/\s+/g, '-') ?? null
-
-    if (idMatch && labelMatch && idLevel !== null && idLevel === labelLevel) {
-      const baseSlug = idMatch[1]!.trim()
-      const baseLabel = labelMatch[1]!.trim()
-      if (!baseSlug || !baseLabel) continue
-      order.add(baseSlug)
-      const entry = grouped.get(baseSlug)
-      if (!entry) {
-        grouped.set(baseSlug, {
-          label: baseLabel,
-          efforts: new Set([idLevel]),
+    const [idM, lblM] = [
+      AGY_ID_EFFORT_RE.exec(rawId),
+      AGY_LABEL_EFFORT_RE.exec(rawLabel),
+    ]
+    const idLvl = idM?.[2]?.toLowerCase()
+    const lblLvl = lblM?.[2]?.toLowerCase().replace(/\s+/g, '-')
+    if (
+      idM &&
+      lblM &&
+      idLvl &&
+      idLvl === lblLvl &&
+      idM[1]!.trim() &&
+      lblM[1]!.trim()
+    ) {
+      const [slug, label] = [idM[1]!.trim(), lblM[1]!.trim()]
+      order.add(slug)
+      const g = grouped.get(slug)
+      if (!g)
+        grouped.set(slug, {
+          label,
+          efforts: new Set([idLvl]),
           ambiguous: false,
         })
-      } else {
-        if (entry.label.toLowerCase() !== baseLabel.toLowerCase()) {
-          entry.ambiguous = true
-        }
-        entry.efforts.add(idLevel)
+      else {
+        if (g.label.toLowerCase() !== label.toLowerCase()) g.ambiguous = true
+        g.efforts.add(idLvl)
       }
     } else {
       order.add(rawId)
-      const existing = standalone.get(rawId)
-      if (!existing) {
-        standalone.set(rawId, { label: rawLabel, ambiguous: false })
-      } else if (existing.label.toLowerCase() !== rawLabel.toLowerCase()) {
-        existing.ambiguous = true
-      }
+      const s = standalone.get(rawId)
+      if (!s) standalone.set(rawId, { label: rawLabel, ambiguous: false })
+      else if (s.label.toLowerCase() !== rawLabel.toLowerCase())
+        s.ambiguous = true
     }
   }
-
-  const candidates: HerdrModelChoice[] = []
+  const cands: HerdrModelChoice[] = []
   for (const slug of order) {
-    const g = grouped.get(slug)
-    const s = standalone.get(slug)
+    const [g, s] = [grouped.get(slug), standalone.get(slug)]
     if (g && s) continue
-    if (g && !g.ambiguous) {
-      candidates.push({
+    if (g && !g.ambiguous)
+      cands.push({
         id: slug,
         label: g.label,
         efforts: sortEfforts([...g.efforts]),
       })
-    } else if (s && !s.ambiguous) {
-      candidates.push({ id: slug, label: s.label, efforts: [] })
-    }
+    else if (s && !s.ambiguous)
+      cands.push({ id: slug, label: s.label, efforts: [] })
   }
-
-  const labelCounts = new Map<string, number>()
-  for (const item of candidates) {
-    const key = item.label.toLowerCase()
-    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1)
-  }
-  return candidates.filter(
-    (item) => labelCounts.get(item.label.toLowerCase()) === 1,
-  )
+  const counts = new Map<string, number>()
+  for (const c of cands)
+    counts.set(
+      c.label.toLowerCase(),
+      (counts.get(c.label.toLowerCase()) ?? 0) + 1,
+    )
+  return cands.filter((c) => counts.get(c.label.toLowerCase()) === 1)
 }
 
-const resolveAgyFromLabel = (
+const resolveLabel = (
   label: string | null | undefined,
   models: readonly HerdrModelChoice[],
-): string | null => {
-  const trimmed = label?.trim().toLowerCase()
-  return trimmed
-    ? (models.find((m) => m.label.toLowerCase() === trimmed)?.id ?? null)
+) => {
+  const low = label?.trim().toLowerCase()
+  return low
+    ? (models.find((m) => m.label.toLowerCase() === low)?.id ?? null)
     : null
-}
-
-function resolveAgyFromTranscriptModel(
-  raw: string | null | undefined,
-  models: readonly HerdrModelChoice[],
-): { model: string | null; effort: string | null } {
-  const trimmed = raw?.trim()
-  if (!trimmed) return { model: null, effort: null }
-  const direct = models.find(
-    (m) => m.id.toLowerCase() === trimmed.toLowerCase(),
-  )
-  if (direct) return { model: direct.id, effort: null }
-  const m = AGY_ID_EFFORT_RE.exec(trimmed)
-  if (!m) return { model: trimmed, effort: null }
-  const base = m[1]!
-  const grouped = models.find((c) => c.id.toLowerCase() === base.toLowerCase())
-  return { model: grouped ? grouped.id : base, effort: m[2]!.toLowerCase() }
 }
 
 export const agyModelDescriptor: EngineModelDescriptor = {
@@ -281,23 +250,30 @@ export const agyModelDescriptor: EngineModelDescriptor = {
   ],
   usesTranscriptMetaForApply: false,
   effortCommandPrefix: '/effort',
-  resolveModelId: resolveAgyFromLabel,
+  resolveModelId: resolveLabel,
   resolveCurrentState({ parsed, meta, models }) {
-    const fromLabel = resolveAgyFromLabel(parsed.modelLabel, models)
-    if (fromLabel) {
+    const fromLabel = resolveLabel(parsed.modelLabel, models)
+    if (fromLabel)
       return { model: fromLabel, effort: parsed.effort, mode: parsed.mode }
-    }
-    const fallback = resolveAgyFromTranscriptModel(meta?.model, models)
+    const raw = meta?.model?.trim()
+    const direct = raw
+      ? models.find((m) => m.id.toLowerCase() === raw.toLowerCase())
+      : undefined
+    const m = raw && !direct ? AGY_ID_EFFORT_RE.exec(raw) : null
+    const grouped = m
+      ? models.find((c) => c.id.toLowerCase() === m[1]!.toLowerCase())
+      : undefined
     return {
-      model: fallback.model ?? parsed.modelLabel,
-      effort: parsed.effort ?? fallback.effort,
+      model:
+        (direct ? direct.id : m ? (grouped ? grouped.id : m[1]!) : raw) ??
+        parsed.modelLabel,
+      effort: parsed.effort ?? m?.[2]?.toLowerCase() ?? null,
       mode: parsed.mode,
     }
   },
-  matchesModelText: (candidate, targetModel, targetChoice, models) =>
-    resolveAgyFromLabel(candidate, models) === targetModel ||
+  matchesModelText: (cand, targetModel, targetChoice, models) =>
+    resolveLabel(cand, models) === targetModel ||
     Boolean(
-      targetChoice &&
-        candidate?.toLowerCase() === targetChoice.label.toLowerCase(),
+      targetChoice && cand?.toLowerCase() === targetChoice.label.toLowerCase(),
     ),
 }

@@ -1,20 +1,18 @@
 /**
- * Unified, per-(address, rawScreen) memoized terminal screen-state classifier.
- *
- * Computes a typed discriminated union `TerminalScreenState` plus underlying
- * frame facts in a single ANSI-stripped pass so startup readiness, submit
- * delivery, approval polling, false-blocked arbitration, snooze detection,
- * native queue withdrawal, and shell resting never duplicate or diverge on
- * screen heuristics.
+ * Unified, per-(address, rawScreen) memoized terminal screen-state classifier
+ * and prompt delivery gate across all 5 Vela engines (`agy`, `claude`, `codex`,
+ * `pi`, `vela`).
  */
 
 import type { HerdrTerminal } from '../../../shared/herdr.ts'
-import { inputBoxShowsLines } from '../live-input-box.ts'
-import { parseScreenRateLimitPrepared } from '../snooze-parse.ts'
+import type { SupportedLocale } from '../../../shared/i18n/index.ts'
+import { getMainTranslator } from '../../i18n.ts'
 import {
+  inputBoxShowsLines,
   isPlaceholderForEngine,
   matchesComposerHeldText,
-} from '../submit-composer-extract.ts'
+} from '../live-input-box.ts'
+import { parseScreenRateLimitPrepared } from '../snooze-parse.ts'
 import {
   detectBlockingDialogOn,
   detectDismissibleOverlayOn,
@@ -27,22 +25,22 @@ import {
   isCodexGoalPromptOn,
   isCodexHeldElsewhereOn,
   isCodexSigningInOn,
+  isPickerOpenOn,
+  isPiDismissiblePickerOn,
   isPiRetryingOn,
+  isScreenDialogOn,
   waitsOnPersonOn,
 } from './engine-rules.ts'
 import { clearPreparedScreenCache, prepareScreen } from './prepared.ts'
 import {
-  isPickerOpenOn,
-  isPiDismissiblePickerOn,
-  isScreenDialogOn,
-} from './rules.ts'
-import {
+  type BlockingDialogKind,
+  type DismissibleOverlayKind,
   normalizeScreenEngine,
   resolveTerminalScreenEngine,
   type ScreenEngine,
+  screenEngineDisplayName,
   type TerminalScreenClassification,
   type TerminalScreenFacts,
-  type TerminalScreenRateLimit,
   type TerminalScreenState,
 } from './types.ts'
 
@@ -57,47 +55,36 @@ export type ClassifyTerminalScreenInput = {
   nowMs?: number
 }
 
-const MAX_CLASSIFICATION_CACHE_ENTRIES = 128
 const classificationCache = new Map<string, TerminalScreenClassification>()
+const EMPTY_FACTS: TerminalScreenFacts = {
+  inputBoxVisible: false,
+  agyInputBoxVisible: false,
+  composer: null,
+  draft: '',
+  waitsOnPerson: false,
+  pickerOpen: false,
+  blockedOrModal: false,
+  piDismissiblePickerOpen: false,
+  screenDialog: false,
+  agyModelGoBack: false,
+  claudeLimitMenuOpen: false,
+  claudeSigningIn: false,
+  codexSigningIn: false,
+  codexHeldElsewhere: false,
+  codexGoalPromptOpen: false,
+  piRetrying: false,
+  rateLimit: null,
+  blockingDialogKind: null,
+  blockingReason: null,
+}
 
-const TEST_RESET_HOOKS_KEY = Symbol.for('vela.test.afterEachResetHooks')
-const testResetHooks = (
-  globalThis as Record<symbol, Set<() => void> | undefined>
-)[TEST_RESET_HOOKS_KEY]
-testResetHooks?.add(() => {
-  classificationCache.clear()
-})
+;(globalThis as Record<symbol, Set<() => void> | undefined>)[
+  Symbol.for('vela.test.afterEachResetHooks')
+]?.add(() => classificationCache.clear())
 
 export function clearScreenClassifierCache(): void {
   classificationCache.clear()
   clearPreparedScreenCache()
-}
-
-function resolveEngineFromInput(
-  input: ClassifyTerminalScreenInput,
-): ScreenEngine {
-  if (input.engine !== undefined && input.engine !== null) {
-    const explicit = normalizeScreenEngine(input.engine)
-    if (explicit !== 'unknown') return explicit
-  }
-  return resolveTerminalScreenEngine(input.terminal)
-}
-
-function computeDraft(
-  engine: ScreenEngine,
-  composer: TerminalScreenFacts['composer'],
-  blockedOrModal: boolean,
-): string {
-  if (blockedOrModal || !composer?.text || composer.dimmed) return ''
-  const targetEngine =
-    engine === 'claude' ||
-    engine === 'codex' ||
-    engine === 'pi' ||
-    engine === 'grok'
-      ? engine
-      : composer.engine
-  if (isPlaceholderForEngine(composer.text, targetEngine)) return ''
-  return composer.text
 }
 
 function classifyUncached(
@@ -105,248 +92,184 @@ function classifyUncached(
   engine: ScreenEngine,
   address: string | undefined,
 ): TerminalScreenClassification {
-  const prepared = prepareScreen(input.screen)
-  const rule = ENGINE_SCREEN_RULES[engine]
-  const statusState = input.terminal?.status?.state ?? ''
-
-  if (prepared.nonEmptyOwn.length === 0) {
-    const emptyState: TerminalScreenState =
-      engine === 'shell'
-        ? { kind: 'shell_idle', engine: 'shell', hasComposer: false }
-        : { kind: 'booting', engine, hasComposer: false }
+  const p = prepareScreen(input.screen)
+  if (p.nonEmptyOwn.length === 0) {
     return {
-      state: emptyState,
+      state:
+        engine === 'shell'
+          ? { kind: 'shell_idle', engine: 'shell', hasComposer: false }
+          : { kind: 'booting', engine, hasComposer: false },
       engine,
       ...(address ? { address } : {}),
-      facts: {
-        inputBoxVisible: false,
-        agyInputBoxVisible: false,
-        composer: null,
-        draft: '',
-        waitsOnPerson: false,
-        pickerOpen: false,
-        blockedOrModal: false,
-        piDismissiblePickerOpen: false,
-        screenDialog: false,
-        agyModelGoBack: false,
-        claudeLimitMenuOpen: false,
-        claudeSigningIn: false,
-        codexSigningIn: false,
-        codexHeldElsewhere: false,
-        codexGoalPromptOpen: false,
-        piRetrying: false,
-        rateLimit: null,
-        blockingDialogKind: null,
-        blockingReason: null,
-      },
+      facts: EMPTY_FACTS,
     }
   }
 
-  const agyInputBoxVisible = isAgyInputBoxOn(prepared)
+  const rule = ENGINE_SCREEN_RULES[engine]
+  const statusState = input.terminal?.status?.state ?? ''
+  const agyInputBoxVisible = isAgyInputBoxOn(p)
   const inputBoxVisible = rule.allowBorderlessCodexBox
-    ? inputBoxShowsLines(prepared.ownRows, { allowBorderlessCodex: true })
+    ? inputBoxShowsLines(p, { allowBorderlessCodex: true })
     : agyInputBoxVisible
-
-  const claudeSigningIn =
-    (engine === 'claude' || engine === 'unknown') &&
-    isClaudeSigningInOn(prepared)
-  const codexSigningIn =
-    (engine === 'codex' || engine === 'unknown') && isCodexSigningInOn(prepared)
-  const codexHeldElsewhere = isCodexHeldElsewhereOn(prepared)
-  const codexGoalPromptOpen = isCodexGoalPromptOn(prepared)
-  const agyModelGoBack = isAgyModelGoBackOn(prepared)
-  const screenDialog = isScreenDialogOn(prepared)
-  const waitsOnPerson = waitsOnPersonOn(prepared, engine)
-  const pickerOpen = isPickerOpenOn(prepared)
-  const piDismissiblePickerOpen = isPiDismissiblePickerOn(
-    prepared,
-    pickerOpen,
-    waitsOnPerson,
-  )
-  const claudeLimitMenuOpen = isClaudeLimitMenuOn(prepared)
-  const piRetrying = isPiRetryingOn(prepared)
-
+  const waitsOnPerson = waitsOnPersonOn(p, engine)
+  const pickerOpen = isPickerOpenOn(p)
+  const codexGoalPromptOpen = isCodexGoalPromptOn(p)
   const blockedOrModal = waitsOnPerson || pickerOpen || codexGoalPromptOpen
-
-  const composer = extractComposerForPrepared(prepared, engine, blockedOrModal)
-  const draft = computeDraft(engine, composer, blockedOrModal)
-
-  const rateLimit: TerminalScreenRateLimit | null =
-    parseScreenRateLimitPrepared(
-      prepared,
-      input.nowMs ?? Date.now(),
-      claudeLimitMenuOpen,
-    )
-
-  const overlay = detectDismissibleOverlayOn(prepared, engine, {
+  const claudeLimitMenuOpen = isClaudeLimitMenuOn(p)
+  const composer = extractComposerForPrepared(p, engine, blockedOrModal)
+  const draftTarget =
+    engine === 'claude' ||
+    engine === 'codex' ||
+    engine === 'pi' ||
+    engine === 'grok'
+      ? engine
+      : composer?.engine
+  const draft =
+    !blockedOrModal &&
+    composer?.text &&
+    !composer.dimmed &&
+    draftTarget &&
+    !isPlaceholderForEngine(composer.text, draftTarget)
+      ? composer.text
+      : ''
+  const rateLimit = parseScreenRateLimitPrepared(
+    p,
+    input.nowMs ?? Date.now(),
     claudeLimitMenuOpen,
-    codexHeldElsewhere,
+  )
+
+  const baseFacts = {
+    inputBoxVisible,
+    agyInputBoxVisible,
+    composer,
+    draft,
+    waitsOnPerson,
+    pickerOpen,
+    blockedOrModal,
+    piDismissiblePickerOpen: isPiDismissiblePickerOn(
+      p,
+      pickerOpen,
+      waitsOnPerson,
+    ),
+    screenDialog: isScreenDialogOn(p),
+    agyModelGoBack: isAgyModelGoBackOn(p),
+    claudeLimitMenuOpen,
+    claudeSigningIn:
+      (engine === 'claude' || engine === 'unknown') && isClaudeSigningInOn(p),
+    codexSigningIn:
+      (engine === 'codex' || engine === 'unknown') && isCodexSigningInOn(p),
+    codexHeldElsewhere: isCodexHeldElsewhereOn(p),
     codexGoalPromptOpen,
-    agyModelGoBack,
-    piDismissiblePickerOpen,
-  })
-
-  const blocking = overlay
-    ? null
-    : detectBlockingDialogOn(prepared, engine, {
-        claudeSigningIn,
-        codexSigningIn,
-        pickerOpen,
-        screenDialog,
-      })
-
+    piRetrying: isPiRetryingOn(p),
+    rateLimit,
+  }
+  const overlay = detectDismissibleOverlayOn(p, engine, baseFacts)
+  const blocking = overlay ? null : detectBlockingDialogOn(p, engine, baseFacts)
   const hasComposer =
     engine === 'agy'
       ? agyInputBoxVisible
       : engine === 'pi' || engine === 'vela'
         ? composer !== null
         : inputBoxVisible || composer !== null
+  const cf = { engine, composer, draft, inputBoxVisible }
+  const workSignal =
+    rule.detectWorkingSignal(p) ??
+    (statusState === 'working' ? 'status_working' : null)
 
-  let state: TerminalScreenState
-  if (overlay) {
-    state = {
-      kind: 'dismissible_overlay',
-      engine: overlay.effectiveEngine,
-      overlayKind: overlay.overlayKind,
-      dismissKey: overlay.dismissKey,
-      reason: overlay.reason,
-      hasComposer,
-      ...(overlay.overlayKind === 'claude_limit_menu' && rateLimit
-        ? { rateLimit }
-        : {}),
-    }
-  } else if (blocking) {
-    state = {
-      kind: 'modal_blocking',
-      engine: blocking.effectiveEngine,
-      dialogKind: blocking.dialogKind,
-      reason: blocking.reason,
-      hasComposer: false,
-    }
-  } else if (rateLimit) {
-    state = {
-      kind: 'rate_limited',
-      engine,
-      rateLimit,
-      hasComposer,
-      inputBoxVisible,
-      composer,
-      draft,
-    }
-  } else if (engine === 'shell') {
-    state = { kind: 'shell_idle', engine: 'shell', hasComposer: false }
-  } else {
-    const workSignal =
-      rule.detectWorkingSignal(prepared) ??
-      (statusState === 'working' ? 'status_working' : null)
-    if (
-      workSignal &&
-      (hasComposer ||
-        statusState === 'working' ||
-        workSignal === 'interrupt_hint' ||
-        workSignal === 'retrying')
-    ) {
-      state = {
-        kind: 'working',
-        engine,
+  const state: TerminalScreenState = overlay
+    ? {
+        kind: 'dismissible_overlay',
+        engine: overlay.effectiveEngine,
+        overlayKind: overlay.overlayKind,
+        dismissKey: overlay.dismissKey,
+        reason: overlay.reason,
         hasComposer,
-        composer,
-        draft,
-        inputBoxVisible,
-        piRetrying,
-        workSignal,
+        ...(overlay.overlayKind === 'claude_limit_menu' && rateLimit
+          ? { rateLimit }
+          : {}),
       }
-    } else if (hasComposer) {
-      state = {
-        kind: 'ready_for_input',
-        engine,
-        hasComposer: true,
-        composer,
-        draft,
-        inputBoxVisible,
-        piRetrying: false,
-      }
-    } else {
-      state = { kind: 'booting', engine, hasComposer: false }
-    }
-  }
+    : blocking
+      ? {
+          kind: 'modal_blocking',
+          engine: blocking.effectiveEngine,
+          dialogKind: blocking.dialogKind,
+          reason: blocking.reason,
+          hasComposer: false,
+        }
+      : rateLimit
+        ? { kind: 'rate_limited', rateLimit, hasComposer, ...cf }
+        : engine === 'shell'
+          ? { kind: 'shell_idle', engine: 'shell', hasComposer: false }
+          : workSignal &&
+              (hasComposer ||
+                statusState === 'working' ||
+                workSignal === 'interrupt_hint' ||
+                workSignal === 'retrying')
+            ? {
+                kind: 'working',
+                hasComposer,
+                piRetrying: baseFacts.piRetrying,
+                workSignal,
+                ...cf,
+              }
+            : hasComposer
+              ? {
+                  kind: 'ready_for_input',
+                  hasComposer: true,
+                  piRetrying: false,
+                  ...cf,
+                }
+              : { kind: 'booting', engine, hasComposer: false }
 
   return {
     state,
     engine,
     ...(address ? { address } : {}),
     facts: {
-      inputBoxVisible,
-      agyInputBoxVisible,
-      composer,
-      draft,
-      waitsOnPerson,
-      pickerOpen,
-      blockedOrModal,
-      piDismissiblePickerOpen,
-      screenDialog,
-      agyModelGoBack,
-      claudeLimitMenuOpen,
-      claudeSigningIn,
-      codexSigningIn,
-      codexHeldElsewhere,
-      codexGoalPromptOpen,
-      piRetrying,
-      rateLimit,
+      ...baseFacts,
       blockingDialogKind: blocking?.dialogKind ?? null,
       blockingReason: blocking?.reason ?? null,
     },
   }
 }
 
-/**
- * Inspects a terminal screen frame and returns both the typed discriminated
- * union `TerminalScreenState` and its underlying single-pass facts, memoized
- * per `(address, engine, statusState, rawScreen)`.
- */
 export function inspectTerminalScreen(
   input: ClassifyTerminalScreenInput,
 ): TerminalScreenClassification {
-  const engine = resolveEngineFromInput(input)
+  const explicit =
+    input.engine != null ? normalizeScreenEngine(input.engine) : 'unknown'
+  const engine =
+    explicit !== 'unknown'
+      ? explicit
+      : resolveTerminalScreenEngine(input.terminal)
   const address = input.address ?? input.terminal?.address
-  const statusState = input.terminal?.status?.state ?? ''
-  // Skip cache only when caller supplies an explicit timestamp for rate-limit math.
   const canMemoize = input.nowMs === undefined
-  const cacheKey = canMemoize
-    ? `${address ?? ''}\u0000${engine}\u0000${statusState}\u0000${input.screen}`
+  const key = canMemoize
+    ? `${address ?? ''}\0${engine}\0${input.terminal?.status?.state ?? ''}\0${input.screen}`
     : ''
-
   if (canMemoize) {
-    const cached = classificationCache.get(cacheKey)
+    const cached = classificationCache.get(key)
     if (cached) {
-      classificationCache.delete(cacheKey)
-      classificationCache.set(cacheKey, cached)
+      classificationCache.delete(key)
+      classificationCache.set(key, cached)
       return cached
     }
   }
-
   const result = classifyUncached(input, engine, address)
   if (canMemoize && result.facts.rateLimit === null) {
-    if (classificationCache.size >= MAX_CLASSIFICATION_CACHE_ENTRIES) {
+    if (classificationCache.size >= 128) {
       const oldest = classificationCache.keys().next().value
       if (oldest !== undefined) classificationCache.delete(oldest)
     }
-    classificationCache.set(cacheKey, result)
+    classificationCache.set(key, result)
   }
   return result
 }
 
-/** Classifies a terminal screen into its canonical `TerminalScreenState`. */
-export function classifyTerminalScreen(
+export const classifyTerminalScreen = (
   input: ClassifyTerminalScreenInput,
-): TerminalScreenState {
-  return inspectTerminalScreen(input).state
-}
+): TerminalScreenState => inspectTerminalScreen(input).state
 
-/**
- * Reports whether the CLI composer box still holds `text` (or a paste/image
- * placeholder), returning `false` when empty, dimmed, or behind a modal/dialog.
- */
 export function screenComposerHolds(
   screen: string,
   text: string,
@@ -354,9 +277,229 @@ export function screenComposerHolds(
 ): boolean {
   if (!screen || !text.trim()) return false
   const { facts } = inspectTerminalScreen({ screen, engine })
-  if (facts.blockedOrModal) return false
-  const box = facts.composer
-  if (!box?.text || box.dimmed) return false
-  if (isPlaceholderForEngine(box.text, box.engine)) return false
-  return matchesComposerHeldText(box, text)
+  return Boolean(
+    !facts.blockedOrModal &&
+      facts.composer?.text &&
+      !facts.composer.dimmed &&
+      !isPlaceholderForEngine(facts.composer.text, facts.composer.engine) &&
+      matchesComposerHeldText(facts.composer, text),
+  )
+}
+
+const BLOCKING_DIALOG_KINDS = new Set<BlockingDialogKind>(
+  'sign_in folder_trust approval question confirmation credential continuation picker generic_dialog'.split(
+    ' ',
+  ) as BlockingDialogKind[],
+)
+
+const BLOCKED_MSG_KEYS = {
+  sign_in: [
+    'main.herdr.submit.startupBlockedSignIn',
+    'main.herdr.submit.startupBlockedSignInAutoRecover',
+  ],
+  folder_trust: [
+    'main.herdr.submit.startupBlockedFolderTrust',
+    'main.herdr.submit.startupBlockedFolderTrustAutoRecover',
+  ],
+  credential: [
+    'main.herdr.submit.startupBlockedCredential',
+    'main.herdr.submit.startupBlockedCredentialAutoRecover',
+  ],
+  picker: [
+    'main.herdr.submit.startupBlockedPicker',
+    'main.herdr.submit.startupBlockedPickerAutoRecover',
+  ],
+  default: [
+    'main.herdr.submit.startupBlockedGeneric',
+    'main.herdr.submit.startupBlockedGenericAutoRecover',
+  ],
+} as const
+
+export const normalizeBlockingDialogKind = (
+  raw: unknown,
+): BlockingDialogKind =>
+  typeof raw === 'string' &&
+  BLOCKING_DIALOG_KINDS.has(raw as BlockingDialogKind)
+    ? (raw as BlockingDialogKind)
+    : 'generic_dialog'
+
+export function formatStartupBlockedMessage(
+  engine: ScreenEngine,
+  dialogKind: BlockingDialogKind,
+  locale?: SupportedLocale,
+  opts?: { autoRecover?: boolean },
+): string {
+  const pair =
+    dialogKind in BLOCKED_MSG_KEYS
+      ? BLOCKED_MSG_KEYS[dialogKind as keyof typeof BLOCKED_MSG_KEYS]
+      : BLOCKED_MSG_KEYS.default
+  return getMainTranslator(locale)(pair[opts?.autoRecover === true ? 1 : 0], {
+    agent: screenEngineDisplayName(engine, locale),
+  })
+}
+
+type StartupBlockedErrorDetails = {
+  engine?: ScreenEngine | string | null
+  dialogKind?: BlockingDialogKind
+  reason?: string
+  message?: string
+  locale?: SupportedLocale
+  autoRecovering?: boolean
+  turnErrorReason?: string
+}
+
+export class HerdrAgentStartupBlockedError extends Error {
+  readonly code = 'agent_blocked' as const
+  readonly engine: ScreenEngine
+  readonly dialogKind: BlockingDialogKind
+  readonly reason: string
+  readonly autoRecovering?: boolean
+  readonly turnErrorReason?: string
+
+  constructor(
+    input?: string | StartupBlockedErrorDetails,
+    locale?: SupportedLocale,
+  ) {
+    const d: StartupBlockedErrorDetails =
+      typeof input === 'string'
+        ? { message: input, locale }
+        : (input ?? { locale })
+    const engine = normalizeScreenEngine(d.engine)
+    const dialogKind = d.dialogKind ?? 'generic_dialog'
+    super(
+      d.message ??
+        formatStartupBlockedMessage(engine, dialogKind, d.locale ?? locale, {
+          autoRecover: d.autoRecovering,
+        }),
+    )
+    this.name = 'HerdrAgentStartupBlockedError'
+    this.engine = engine
+    this.dialogKind = dialogKind
+    this.reason = d.reason ?? dialogKind
+    if (d.autoRecovering !== undefined) this.autoRecovering = d.autoRecovering
+    if (d.turnErrorReason !== undefined)
+      this.turnErrorReason = d.turnErrorReason
+  }
+}
+
+export type DeliveryGateDecision =
+  | {
+      readonly action: 'allow'
+      readonly state: TerminalScreenState
+      readonly classification: TerminalScreenClassification
+      readonly clearDraft: string
+      readonly forceStaleBlocked: boolean
+    }
+  | {
+      readonly action: 'dismiss_overlay'
+      readonly state: Extract<
+        TerminalScreenState,
+        { kind: 'dismissible_overlay' }
+      >
+      readonly classification: TerminalScreenClassification
+      readonly overlayKind: DismissibleOverlayKind
+      readonly dismissKey: 'esc' | 'r'
+    }
+  | {
+      readonly action: 'wait'
+      readonly state: TerminalScreenState
+      readonly classification: TerminalScreenClassification
+      readonly reason: 'booting' | 'pi_retrying'
+    }
+  | {
+      readonly action: 'block'
+      readonly state: TerminalScreenState
+      readonly classification: TerminalScreenClassification
+      readonly engine: ScreenEngine
+      readonly dialogKind: BlockingDialogKind
+      readonly reason: string
+      readonly message: string
+      readonly code: 'agent_blocked' | 'modal_open'
+    }
+
+export function evaluateDeliveryGate(
+  input: ClassifyTerminalScreenInput & {
+    deliveryMode?: 'claude-raw-slash' | 'pi-pasted-slash' | 'standard'
+    force?: boolean
+    phase?: 'startup' | 'pre_send' | 'blocked_recovery'
+    locale?: SupportedLocale
+  },
+): DeliveryGateDecision {
+  const classification = inspectTerminalScreen(input)
+  const { state, facts, engine } = classification
+  const deliveryMode = input.deliveryMode ?? 'standard'
+  const phase = input.phase ?? 'pre_send'
+  if (input.force)
+    return {
+      action: 'allow',
+      state,
+      classification,
+      clearDraft: '',
+      forceStaleBlocked: false,
+    }
+
+  const block = (
+    blkEngine: ScreenEngine,
+    dialogKind: BlockingDialogKind,
+    reason: string,
+    agentBlocked: boolean,
+  ): DeliveryGateDecision => ({
+    action: 'block',
+    state,
+    classification,
+    engine: blkEngine,
+    dialogKind,
+    reason,
+    message: formatStartupBlockedMessage(blkEngine, dialogKind, input.locale),
+    code: agentBlocked ? 'agent_blocked' : 'modal_open',
+  })
+
+  if (state.kind === 'dismissible_overlay') {
+    const dismissible =
+      (state.overlayKind === 'claude_limit_menu' && engine === 'claude') ||
+      ((state.overlayKind === 'codex_open_elsewhere' ||
+        state.overlayKind === 'codex_goal_prompt') &&
+        engine === 'codex') ||
+      (state.overlayKind === 'pi_picker' &&
+        (engine === 'pi' || engine === 'vela') &&
+        deliveryMode === 'standard')
+    return dismissible
+      ? {
+          action: 'dismiss_overlay',
+          state,
+          classification,
+          overlayKind: state.overlayKind,
+          dismissKey: state.dismissKey,
+        }
+      : block(state.engine, 'picker', state.reason, phase === 'startup')
+  }
+  if (state.kind === 'modal_blocking')
+    return block(
+      state.engine,
+      state.dialogKind,
+      state.reason,
+      phase === 'startup' ||
+        state.dialogKind === 'sign_in' ||
+        state.dialogKind === 'folder_trust' ||
+        state.dialogKind === 'credential',
+    )
+  if (phase === 'startup' && !state.hasComposer)
+    return { action: 'wait', state, classification, reason: 'booting' }
+  if (
+    state.kind === 'working' &&
+    state.piRetrying &&
+    (engine === 'pi' || engine === 'vela') &&
+    phase === 'pre_send'
+  )
+    return { action: 'wait', state, classification, reason: 'pi_retrying' }
+  return {
+    action: 'allow',
+    state,
+    classification,
+    clearDraft: facts.draft,
+    forceStaleBlocked:
+      (phase === 'blocked_recovery' ||
+        input.terminal?.status?.state === 'blocked') &&
+      !facts.blockedOrModal,
+  }
 }

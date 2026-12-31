@@ -12,12 +12,22 @@ import {
   formatStartupBlockedMessage,
   HerdrAgentStartupBlockedError,
   inspectTerminalScreen,
+  pollScreenUntil,
+  pollUntil,
+  prepareScreen,
   resolveTerminalScreenEngine,
+  retryScreenAction,
   type ScreenEngine,
   screenComposerHolds,
-  screenEngineDisplayName,
   type TerminalScreenState,
 } from '../src/main/herdr/screen-state/index.ts'
+import {
+  clearPreparedScreenCache,
+  getOrComputePrepared,
+  preparedForOwnRows,
+  scanBareChoiceBlock,
+} from '../src/main/herdr/screen-state/prepared.ts'
+import { screenEngineDisplayName } from '../src/main/herdr/screen-state/types.ts'
 import {
   ensureTerminalStartupReady,
   markTerminalAgentStarted,
@@ -804,14 +814,11 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
     expect(blockedOutcome).toBe('blocked')
 
     await expect(
-      ensureTerminalStartupReady({
-        address: 't-pi-ready',
-        engine: 'pi',
-        guardEngine: 'pi',
-        force: false,
-        hasReadScreen: true,
-        explicitFreshStart: true,
-        io: {
+      ensureTerminalStartupReady(
+        't-pi-ready',
+        'pi',
+        undefined,
+        {
           readScreen: async () => PI_READY_SCREEN,
           sleep: instantSleep,
           now: (() => {
@@ -819,9 +826,8 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
             return () => (t += 450)
           })(),
         },
-        piStillMs: 800,
-        pollMs: 100,
-      }),
+        { freshStart: true, piStillMs: 800, pollMs: 100 },
+      ),
     ).resolves.toBeUndefined()
     arbitrator.dispose()
   })
@@ -1048,5 +1054,132 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
       expect(typed.message).toContain(expectedAgent)
     }
     expect(sent).toEqual([])
+  })
+})
+
+describe('PreparedScreen AST & unified pollScreenUntil / retryScreenAction primitives', () => {
+  test('prepareScreen memoizes frames, auto-upgrades ownRows via WeakMap, blanks <hc> notes, and scans bare choice blocks', () => {
+    const raw = [
+      '\x1b[32mHeader\x1b[0m\x18kept',
+      '<hc id="1">',
+      '  Select login method:',
+      '</hc>',
+      '  ✓ Alpha',
+      '  ❯ Beta',
+      '      continuation',
+      '  Enter to confirm · Esc to cancel',
+      '',
+    ].join('\n')
+    const p1 = prepareScreen(raw)
+    expect(prepareScreen(raw)).toBe(p1)
+    expect(preparedForOwnRows(p1.ownRows)).toBe(p1)
+    expect(p1.cleanRows[2]).toContain('Select login method:')
+    expect(p1.ownRows[1]).toBe('')
+    expect(p1.ownRows[2]).toBe('')
+    expect(p1.ownRows[3]).toBe('')
+    expect(p1.cleanText).toContain('\x18')
+    expect(p1.styledText).not.toContain('\x18')
+    expect(p1.styledText).toContain('Headerkept')
+    expect(p1.hintRowIndex).toBe(7)
+
+    let computed = 0
+    const v1 = getOrComputePrepared(p1, 'test:k', () => ++computed)
+    const v2 = getOrComputePrepared(p1, 'test:k', () => ++computed)
+    expect([v1, v2, computed]).toEqual([1, 1, 1])
+
+    const block = scanBareChoiceBlock(p1.ownRows, p1.framedOwnRows, 7, {
+      markRe: /^✓\s+/,
+      allowIndentedCont: true,
+    })
+    expect(block?.cur).toBe(5)
+    expect(block?.rows).toEqual([
+      { i: 4, label: 'Alpha', marked: true },
+      { i: 5, label: 'Beta continuation', marked: false },
+    ])
+
+    clearPreparedScreenCache()
+    expect(prepareScreen(raw)).not.toBe(p1)
+  })
+
+  test('pollScreenUntil, pollUntil, and retryScreenAction handle stillness, errors, cancellation, null stop, and bounded retries', async () => {
+    let clock = 0
+    const frames = ['boot', 'ready', 'ready', 'ready']
+    let idx = 0
+    const stillOut = await pollScreenUntil<string>({
+      read: async () => frames[Math.min(idx++, frames.length - 1)]!,
+      timeoutMs: 2_000,
+      intervalMs: 100,
+      clockMode: 'clock',
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms
+      },
+      check: ({ screen, prepared, stillMs }) =>
+        prepared.cleanText === 'ready' && stillMs >= 200
+          ? { done: true, value: `${screen}@${stillMs}` }
+          : { done: false },
+      fallback: ({ reason }) => `fallback:${reason}`,
+    })
+    expect(stillOut).toBe('ready@200')
+
+    let errReads = 0
+    const recovered = await pollScreenUntil<string>({
+      read: async () => {
+        if (++errReads === 1) throw new Error('transient')
+        return errReads === 2 ? 'ok' : null
+      },
+      timeoutMs: 500,
+      intervalMs: 50,
+      clockMode: 'steps',
+      ignoreReadErrors: true,
+      sleep: instantSleep,
+      check: ({ screen }) =>
+        screen === 'ok' ? { done: true, value: 'hit' } : { done: false },
+      fallback: ({ reason }) => `fb:${reason}`,
+    })
+    expect(recovered).toBe('hit')
+
+    const nullStop = await pollScreenUntil<string>({
+      read: async () => null,
+      timeoutMs: 500,
+      intervalMs: 50,
+      sleep: instantSleep,
+      check: () => ({ done: false }),
+      fallback: ({ reason }) => reason,
+    })
+    expect(nullStop).toBe('null')
+
+    let cancelled = false
+    const cancelRes = await pollUntil<string>({
+      timeoutMs: 500,
+      intervalMs: 50,
+      delayFirst: true,
+      sleep: async () => {
+        cancelled = true
+      },
+      isCancelled: () => cancelled,
+      step: () => ({ done: false }),
+      fallback: (reason) => reason,
+    })
+    expect(cancelRes).toBe('cancelled')
+
+    const retryScreens = ['dirty', 'dirty', 'clean']
+    let rIdx = 0
+    let acts = 0
+    const retryRes = await retryScreenAction({
+      initialScreen: retryScreens[rIdx++],
+      hasInitialScreen: true,
+      read: async () =>
+        retryScreens[Math.min(rIdx++, retryScreens.length - 1)]!,
+      needsAction: (_s, p) => p.cleanText === 'dirty',
+      act: async () => {
+        acts++
+      },
+      maxAttempts: 4,
+      settleMs: 10,
+      sleep: instantSleep,
+    })
+    expect(retryRes).toEqual({ screen: 'clean', acted: true, attempts: 2 })
+    expect(acts).toBe(2)
   })
 })

@@ -1,23 +1,26 @@
 /**
  * Quarantined Tier 2 TUI screen parser, catalog parser, model matcher, and
- * model-control descriptor for OpenAI Codex CLI (`codex`).
+ * model-control descriptor for OpenAI Codex CLI (`codex`), backed by `PreparedScreen`.
  */
 
 import type { HerdrModelChoice } from '../../../../shared/herdr.ts'
-import { stripAnsi } from '../../ansi.ts'
 import { asRecord } from '../../parsers/normalize.ts'
 import {
+  type PreparedScreen,
+  prepareScreen,
+} from '../../screen-state/prepared.ts'
+import {
   type ComposerBounds,
-  countRegexMatches,
+  countStyledMatches,
   DIVIDER_RE,
   type EngineModelDescriptor,
-  findBoxedPromptComposer,
+  findComposerBox,
   findLastRegexMatch,
+  footerLinesOf,
   MODAL_OVERLAY_HINT_RE,
-  makePromptBoxScreen,
+  makeEngineScreenDescriptor,
   type ParsedScreenModelState,
   sortEfforts,
-  splitCleanLines,
 } from '../fallback-screen-shared.ts'
 
 const CODEX_FOOTER_MODEL_RE =
@@ -33,121 +36,111 @@ const CODEX_MODEL_CHANGED_RE = /\bModel changed to\b/g
 const CODEX_UNEXPECTED_ARG_RE = /\bUnexpected argument\b/gi
 const CODEX_MODEL_CHANGED_DETAIL_RE =
   /\bModel changed to\s+([A-Za-z0-9._:/-]+)(?:\s+\(?(none|minimal|low|medium|high|xhigh|max|ultra|persistent)\)?\b)?/g
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject whitespace and control characters in Codex slugs
-const UNSAFE_CODEX_SLUG_RE = /[\s\x00-\x1f\x7f-\x9f]/
+const UNSAFE_CODEX_SLUG_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject whitespace and control characters in Codex slugs
+  /[\s\x00-\x1f\x7f-\x9f]/
 
-export const countCodexModelChangedLines = (rawScreen: string): number =>
-  countRegexMatches(rawScreen, CODEX_MODEL_CHANGED_RE)
+export const countCodexModelChangedLines = (raw: string) =>
+  countStyledMatches(raw, CODEX_MODEL_CHANGED_RE)
+export const countCodexUnexpectedArgLines = (raw: string) =>
+  countStyledMatches(raw, CODEX_UNEXPECTED_ARG_RE)
 
-export const countCodexUnexpectedArgLines = (rawScreen: string): number =>
-  countRegexMatches(rawScreen, CODEX_UNEXPECTED_ARG_RE)
-
-export const parseCodexModelChangedNotice = (
-  rawScreen: string,
-): { model: string; effort: string | null } | null =>
-  findLastRegexMatch(
-    stripAnsi(rawScreen),
-    CODEX_MODEL_CHANGED_DETAIL_RE,
-    (m) => {
-      const model = m[1]?.trim()
-      return model ? { model, effort: m[2] ? m[2].toLowerCase() : null } : null
-    },
+const parseNoticeOn = (text: string) =>
+  findLastRegexMatch(text, CODEX_MODEL_CHANGED_DETAIL_RE, (m) =>
+    m[1]?.trim()
+      ? { model: m[1].trim(), effort: m[2]?.toLowerCase() ?? null }
+      : null,
   )
 
-const stripCodexBrailleSnow = (line: string) =>
-  line.replace(CODEX_BRAILLE_SNOW_RE, ' ')
+export const parseCodexModelChangedNotice = (raw: string) =>
+  parseNoticeOn(prepareScreen(raw).styledText)
 
-const isCodexModelFooterLine = (trimmed: string) =>
-  CODEX_FOOTER_MODEL_RE.test(trimmed) || CODEX_FOOTER_NO_EFFORT_RE.test(trimmed)
+const stripSnow = (line: string) => line.replace(CODEX_BRAILLE_SNOW_RE, ' ')
+const isModelFooter = (t: string) =>
+  CODEX_FOOTER_MODEL_RE.test(t) || CODEX_FOOTER_NO_EFFORT_RE.test(t)
 
 function isCodexFooterLine(trimmed: string): boolean {
-  const clean = stripCodexBrailleSnow(trimmed).trim()
-  if (!clean || DIVIDER_RE.test(clean)) return true
-  if (MODAL_OVERLAY_HINT_RE.test(clean)) return false
+  const clean = stripSnow(trimmed).trim()
   return (
-    /\?\s+for\s+shortcuts|shift\+tab|\bcontext\s+left\b|\d+%\s+left\b/i.test(
-      clean,
-    ) ||
-    isCodexModelFooterLine(clean) ||
-    CODEX_PLAN_MODE_RE.test(clean)
+    !clean ||
+    DIVIDER_RE.test(clean) ||
+    (!MODAL_OVERLAY_HINT_RE.test(clean) &&
+      (/\?\s+for\s+shortcuts|shift\+tab|\bcontext\s+left\b|\d+%\s+left\b/i.test(
+        clean,
+      ) ||
+        isModelFooter(clean) ||
+        CODEX_PLAN_MODE_RE.test(clean)))
   )
 }
 
 function findCodexComposerBounds(
-  cleanLines: readonly string[],
+  lines: readonly string[],
 ): ComposerBounds | null {
-  const bounds = findBoxedPromptComposer(
-    cleanLines,
-    CODEX_PROMPT_RE,
-    isCodexFooterLine,
-  )
+  const bounds = findComposerBox(lines, {
+    promptRe: CODEX_PROMPT_RE,
+    isFooter: isCodexFooterLine,
+  })
   if (!bounds || bounds.bodyEnd + 1 !== bounds.footerStart) return bounds
-  let seenModelFooter = false
-  for (let i = cleanLines.length - 1; i >= bounds.footerStart; i--) {
-    const clean = stripCodexBrailleSnow(cleanLines[i]!).trim()
-    if (!clean || !isCodexModelFooterLine(clean)) continue
-    if (seenModelFooter) return { ...bounds, bodyEnd: i, footerStart: i + 1 }
-    seenModelFooter = true
+  let seen = false
+  for (let i = lines.length - 1; i >= bounds.footerStart; i--) {
+    const clean = stripSnow(lines[i]!).trim()
+    if (!clean || !isModelFooter(clean)) continue
+    if (seen) return { ...bounds, bodyEnd: i, footerStart: i + 1 }
+    seen = true
   }
   return bounds
 }
 
-function parseCodexScreen(lines: readonly string[]): ParsedScreenModelState {
-  const bounds = findCodexComposerBounds(lines)
-  const footer = bounds ? lines.slice(bounds.footerStart) : lines.slice(-6)
+function parseCodexScreen(
+  prepared: PreparedScreen,
+  bounds: ComposerBounds | null,
+): ParsedScreenModelState {
   let model: string | null = null
   let effort: string | null = null
   let mode: string | null = null
-  let sawCodexFooter = bounds !== null
-
-  for (let i = footer.length - 1; i >= 0; i--) {
-    const trimmed = stripCodexBrailleSnow(footer[i]!).trim()
-    if (!trimmed || DIVIDER_RE.test(trimmed)) continue
-    if (
-      /\?\s+for\s+shortcuts|\bcontext\s+left\b|\d+%\s+left\b/i.test(trimmed)
-    ) {
-      sawCodexFooter = true
-    }
-    if (CODEX_PLAN_MODE_RE.test(trimmed)) {
+  let sawFooter = bounds !== null
+  for (const raw of [...footerLinesOf(prepared, bounds)].reverse()) {
+    const t = stripSnow(raw).trim()
+    if (!t || DIVIDER_RE.test(t)) continue
+    if (/\?\s+for\s+shortcuts|\bcontext\s+left\b|\d+%\s+left\b/i.test(t))
+      sawFooter = true
+    if (CODEX_PLAN_MODE_RE.test(t)) {
       mode = 'plan'
-      sawCodexFooter = true
+      sawFooter = true
     }
     if (!model) {
-      const match = CODEX_FOOTER_MODEL_RE.exec(trimmed)
-      const noEffort = match ? null : CODEX_FOOTER_NO_EFFORT_RE.exec(trimmed)
-      const rawModel = (match?.[1] ?? noEffort?.[1])?.trim()
+      const m = CODEX_FOOTER_MODEL_RE.exec(t)
+      const rawModel = (
+        m?.[1] ?? CODEX_FOOTER_NO_EFFORT_RE.exec(t)?.[1]
+      )?.trim()
       if (rawModel && rawModel.toLowerCase() !== 'plan') {
         model = /^GPT-/i.test(rawModel) ? `gpt-${rawModel.slice(4)}` : rawModel
-        if (match?.[2]) {
-          const rawEffort = match[2].toLowerCase()
-          effort = rawEffort === 'default' ? null : rawEffort
-        }
-        sawCodexFooter = true
+        if (m?.[2])
+          effort = m[2].toLowerCase() === 'default' ? null : m[2].toLowerCase()
+        sawFooter = true
       }
     }
   }
-
-  const notice = parseCodexModelChangedNotice(lines.join('\n'))
+  const notice = parseNoticeOn(prepared.styledText)
   return {
     model,
     modelLabel: model,
     effort,
-    mode: mode ?? (sawCodexFooter ? 'default' : null),
+    mode: mode ?? (sawFooter ? 'default' : null),
     ...(notice
       ? { setModelText: notice.model, setEffortText: notice.effort }
       : {}),
   }
 }
 
-export const codexScreenDescriptor = makePromptBoxScreen({
+export const codexScreenDescriptor = makeEngineScreenDescriptor({
+  cacheKey: 'codex',
   findComposerBounds: findCodexComposerBounds,
   parseScreen: parseCodexScreen,
   promptRe: CODEX_PROMPT_RE,
   placeholderRe: CODEX_PLACEHOLDER_RE,
-  preprocessLine: stripCodexBrailleSnow,
+  preprocessLine: stripSnow,
 })
-
-// --- Catalog parser & model matcher ---
 
 export function parseCodexCatalogModels(jsonText: string): HerdrModelChoice[] {
   let rawModels: unknown
@@ -169,18 +162,17 @@ export function parseCodexCatalogModels(jsonText: string): HerdrModelChoice[] {
       UNSAFE_CODEX_SLUG_RE.test(slug) ||
       (rec.visibility !== undefined && rec.visibility !== 'list') ||
       seen.has(slug)
-    ) {
+    )
       continue
-    }
     seen.add(slug)
     const efforts = Array.isArray(rec.supported_reasoning_levels)
       ? sortEfforts(
           rec.supported_reasoning_levels
-            .map((entry) => asRecord(entry)?.effort)
-            .filter((lvl): lvl is string => typeof lvl === 'string'),
+            .map((e) => asRecord(e)?.effort)
+            .filter((l): l is string => typeof l === 'string'),
         )
       : undefined
-    const rawDefault =
+    const def =
       typeof rec.default_reasoning_level === 'string'
         ? rec.default_reasoning_level.trim().toLowerCase()
         : ''
@@ -191,63 +183,52 @@ export function parseCodexCatalogModels(jsonText: string): HerdrModelChoice[] {
           ? rec.display_name.trim()
           : slug,
       ...(efforts !== undefined ? { efforts } : {}),
-      ...(rawDefault && efforts?.length !== 0
-        ? { defaultEffort: rawDefault }
-        : {}),
+      ...(def && efforts?.length !== 0 ? { defaultEffort: def } : {}),
     })
   }
   return out
 }
 
-const normalizeCodexLookup = (raw: string) =>
+const normSlug = (raw: string) =>
   raw
     .trim()
     .toLowerCase()
     .replace(/[\s_-]+/g, '-')
-
-const codexSlugTail = (raw: string) => {
-  const slash = raw.lastIndexOf('/')
-  return slash >= 0 ? raw.slice(slash + 1) : raw
-}
+const slugTail = (raw: string) =>
+  raw.includes('/') ? raw.slice(raw.lastIndexOf('/') + 1) : raw
 
 export function resolveCodexModelId(
   raw: string | null | undefined,
   models: readonly HerdrModelChoice[],
-  preferredModelId?: string | null,
+  preferred?: string | null,
 ): string | null {
   const trimmed = raw?.trim()
   if (!trimmed) return null
-  const low = trimmed.toLowerCase()
-  const norm = normalizeCodexLookup(trimmed)
+  const [low, norm] = [trimmed.toLowerCase(), normSlug(trimmed)]
   const hit =
     models.find((c) => c.id.toLowerCase() === low) ??
     models.find((c) => c.label.toLowerCase() === low) ??
-    models.find(
-      (c) =>
-        normalizeCodexLookup(c.id) === norm ||
-        normalizeCodexLookup(c.label) === norm,
-    )
+    models.find((c) => normSlug(c.id) === norm || normSlug(c.label) === norm)
   if (hit) return hit.id
 
   const hasPrefix = trimmed.includes('/')
-  const rawTailNorm = normalizeCodexLookup(codexSlugTail(trimmed))
-  if (rawTailNorm) {
-    const tailMatches = models.filter((c) =>
+  const rawTail = normSlug(slugTail(trimmed))
+  if (rawTail) {
+    const tails = models.filter((c) =>
       hasPrefix
-        ? !c.id.includes('/') && normalizeCodexLookup(c.id) === rawTailNorm
-        : c.id.includes('/') &&
-          normalizeCodexLookup(codexSlugTail(c.id)) === rawTailNorm,
+        ? !c.id.includes('/') && normSlug(c.id) === rawTail
+        : c.id.includes('/') && normSlug(slugTail(c.id)) === rawTail,
     )
-    if (tailMatches.length === 1) return tailMatches[0]!.id
-    if (tailMatches.length > 1 && preferredModelId?.trim()) {
-      const prefLow = preferredModelId.trim().toLowerCase()
-      const prefNorm = normalizeCodexLookup(preferredModelId)
-      const preferred = tailMatches.find(
-        (c) =>
-          c.id.toLowerCase() === prefLow ||
-          normalizeCodexLookup(c.id) === prefNorm,
+    if (tails.length === 1) return tails[0]!.id
+    if (tails.length > 1 && preferred?.trim()) {
+      const [pLow, pNorm] = [
+        preferred.trim().toLowerCase(),
+        normSlug(preferred),
+      ]
+      const prefHit = tails.find(
+        (c) => c.id.toLowerCase() === pLow || normSlug(c.id) === pNorm,
       )
-      if (preferred) return preferred.id
+      if (prefHit) return prefHit.id
     }
   }
   return trimmed
@@ -276,7 +257,7 @@ export const codexModelDescriptor: EngineModelDescriptor = {
     )
     return {
       model:
-        screenModel !== null && models.some((m) => m.id === screenModel)
+        screenModel && models.some((m) => m.id === screenModel)
           ? screenModel
           : (resolveCodexModelId(meta?.model, models, activeConfigModel) ??
             resolveCodexModelId(
@@ -289,51 +270,36 @@ export const codexModelDescriptor: EngineModelDescriptor = {
       mode: parsed.mode ?? meta?.permissionMode ?? null,
     }
   },
-  buildEffortCommand(targetEffort, initialState) {
-    const currentModel = resolveCodexModelId(
-      initialState.current.model?.trim(),
-      initialState.models,
+  buildEffortCommand(targetEffort, state) {
+    const cur = resolveCodexModelId(
+      state.current.model?.trim(),
+      state.models,
     )?.trim()
-    return !currentModel ||
-      currentModel.startsWith('-') ||
-      UNSAFE_CODEX_SLUG_RE.test(currentModel)
+    return !cur || cur.startsWith('-') || UNSAFE_CODEX_SLUG_RE.test(cur)
       ? {
           ok: false,
           error:
             'Could not determine the active Codex model; switch reasoning effort in Terminal (/model).',
         }
-      : {
-          ok: true,
-          command: `/model ${currentModel} --reasoning=${targetEffort}`,
-        }
+      : { ok: true, command: `/model ${cur} --reasoning=${targetEffort}` }
   },
   checkSwitchBlocker({ kind, screen, baselineScreen, target, targetLabel }) {
     if (
       countCodexUnexpectedArgLines(screen) >
       countCodexUnexpectedArgLines(baselineScreen)
-    ) {
+    )
       return {
         code: 'unsupported',
-        message:
-          kind === 'model'
-            ? 'This Codex version does not support /model arguments; switch in Terminal instead.'
-            : 'This Codex version does not support /model --reasoning; switch in Terminal instead.',
+        message: `This Codex version does not support ${kind === 'model' ? '/model arguments' : '/model --reasoning'}; switch in Terminal instead.`,
         freshTranscript: true,
       }
-    }
-    if (
-      codexScreenDescriptor.detectOpenModal(splitCleanLines(screen), screen)
-    ) {
-      return {
-        code: 'failed',
-        message:
-          kind === 'model'
-            ? `Codex opened an interactive selector instead of switching directly to "${targetLabel}".`
-            : `Codex opened an interactive selector instead of switching effort to "${target}".`,
-        sendEsc: true,
-      }
-    }
-    return null
+    return codexScreenDescriptor.detectOpenModal(prepareScreen(screen))
+      ? {
+          code: 'failed',
+          message: `Codex opened an interactive selector instead of switching ${kind === 'model' ? `directly to "${targetLabel}"` : `effort to "${target}"`}.`,
+          sendEsc: true,
+        }
+      : null
   },
   checkModelConfirmExtra({
     screen,
@@ -344,19 +310,19 @@ export const codexModelDescriptor: EngineModelDescriptor = {
     models,
   }) {
     const notice = parseCodexModelChangedNotice(screen)
-    const countIncreased =
+    const inc =
       countCodexModelChangedLines(screen) >
       countCodexModelChangedLines(baselineScreen)
-    const noticeChanged =
+    const noticeChg =
       resolveCodexModelId(baselineParsed.setModelText, models) !==
         targetModel &&
       resolveCodexModelId(notice?.model, models) === targetModel
-    const footerChanged =
+    const footerChg =
       resolveCodexModelId(baselineParsed.model, models) !== targetModel &&
       resolveCodexModelId(parsed.model, models) === targetModel
-    if (!countIncreased && !noticeChanged && !footerChanged) return null
+    if (!inc && !noticeChg && !footerChg) return null
     const effort =
-      countIncreased || noticeChanged
+      inc || noticeChg
         ? (notice?.effort ?? parsed.effort ?? undefined)
         : (parsed.effort ?? undefined)
     return effort ? { effort } : {}
@@ -372,7 +338,7 @@ export const codexModelDescriptor: EngineModelDescriptor = {
     if (
       countCodexModelChangedLines(screen) >
       countCodexModelChangedLines(baselineScreen)
-    ) {
+    )
       return notice?.effort && notice.effort !== targetEffort
         ? {
             ok: false,
@@ -380,7 +346,6 @@ export const codexModelDescriptor: EngineModelDescriptor = {
             message: `Codex applied effort "${notice.effort}" instead of "${targetEffort}".`,
           }
         : { ok: true }
-    }
     return (baselineParsed.effort !== targetEffort &&
       parsed.effort === targetEffort) ||
       (baselineParsed.setEffortText !== targetEffort &&

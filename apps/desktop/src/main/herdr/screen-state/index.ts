@@ -1,21 +1,18 @@
 /**
- * Public entry point for the unified Herdr terminal screen-state classifier
- * and delivery gate (shared across Slice 1 and sibling Wave 3 slices).
+ * Unified terminal screen-state & delivery-gate public surface.
  */
 
 export {
   classifyTerminalScreen,
   clearScreenClassifierCache,
-  inspectTerminalScreen,
-  screenComposerHolds,
-} from './classifier.ts'
-export {
   type DeliveryGateDecision,
   evaluateDeliveryGate,
   formatStartupBlockedMessage,
   HerdrAgentStartupBlockedError,
+  inspectTerminalScreen,
   normalizeBlockingDialogKind,
-} from './delivery-gate.ts'
+  screenComposerHolds,
+} from './classifier.ts'
 export {
   ENGINE_SCREEN_RULES,
   hasCodexFootPromptRowOn,
@@ -27,9 +24,12 @@ export { prepareScreen } from './prepared.ts'
 export {
   type BlockingDialogKind,
   type DismissibleOverlayKind,
+  defaultScreenSleep,
   normalizeScreenEngine,
+  pollScreenUntil,
+  pollUntil,
   resolveTerminalScreenEngine,
+  retryScreenAction,
   type ScreenEngine,
-  screenEngineDisplayName,
   type TerminalScreenState,
 } from './types.ts'

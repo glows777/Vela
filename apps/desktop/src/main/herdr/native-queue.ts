@@ -15,17 +15,15 @@ import type {
 import { deliverTerminalPrompt } from './commands.ts'
 import {
   type BaseTakeQueueIO,
-  defaultNativeQueueSleep,
+  enrichClaudeWaitingQueue,
   HerdrNativeQueueError,
+  type HerdrNativeQueueErrorCode,
   type NativeQueuedMessage,
   parseAgyQueuedOn,
-  takeAgyNativeQueue,
-} from './native-queue-agy.ts'
-import {
-  enrichClaudeWaitingQueue,
   readBoundClaudeSessionQueue,
+  takeAgyNativeQueue,
   takeClaudeNativeQueue,
-} from './native-queue-claude.ts'
+} from './native-queue-engines.ts'
 import {
   AskedRingBuffer,
   type HerdrNativeQueueClient,
@@ -41,24 +39,25 @@ import {
 } from './native-queue-state.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { CLAUDE_STEER_CSI, readLiveHerdrTerminal } from './queue-dispatch.ts'
-import { inspectTerminalScreen } from './screen-state/index.ts'
+import {
+  defaultScreenSleep,
+  inspectTerminalScreen,
+} from './screen-state/index.ts'
 
 export { isNativeQueueItemId }
 
-const NATIVE_QUEUE_ACTIVE_POLL_MS = 900
-const NATIVE_QUEUE_SEEN_TTL_MS = 60_000
-const WITHDRAWN_SUPPRESS_TTL_MS = 5_000
+const notDispatched = (): HerdrSendQueuedNowResult => ({
+  dispatched: false,
+  steered: false,
+  uploadedPaths: [],
+})
 
-/** Transcript binding lookups used to locate Claude Code's JSONL session file. */
 export type HerdrNativeQueueBindings = {
   resolveActiveBinding?: (
     address: string,
   ) => Promise<{ binding: SessionBinding } | null>
   getCachedBinding?: (address: string) => SessionBinding | null
 }
-
-/** Withdrawn non-human notes awaiting redelivery after a failed re-send (per terminal). */
-const MAX_PENDING_NOTES = 8
 
 export type HerdrNativeQueueControllerOptions = {
   client: HerdrNativeQueueClient
@@ -72,7 +71,7 @@ export type HerdrNativeQueueControllerOptions = {
   pollIntervalMs?: number
 }
 
-type CachedNativeQueue = {
+type SeenEntry = {
   engine: 'agy' | 'claude'
   at: number
   createdAt: number
@@ -80,24 +79,35 @@ type CachedNativeQueue = {
   summaries: HerdrQueuedItemSummary[]
 }
 
+const isUnavailable = (
+  t: HerdrTerminal | undefined,
+  snap: HerdrSnapshot,
+  addr: string,
+) =>
+  t?.state !== 'live' ||
+  Boolean(snap.sleeping?.[addr] || snap.disconnected?.[addr])
+
+const readScreenText = (c: HerdrNativeQueueClient, addr: string) =>
+  c.readScreen
+    ? c.readScreen(addr).then(
+        (r) => r.text,
+        () => null,
+      )
+    : Promise.resolve(null)
+
 export class HerdrNativeQueueController {
   readonly gate = new PromptGate()
   readonly asked = new AskedRingBuffer()
 
-  private readonly client: HerdrNativeQueueClient
-  private readonly bindings: HerdrNativeQueueBindings
-  private readonly notifySent?: (address: string) => void
-  private readonly onChanged: () => void
   private readonly homeDir: string
   private readonly env: Record<string, string | undefined>
   private readonly now: () => number
   private readonly sleep: (ms: number) => Promise<void>
-  private readonly pollIntervalMs: number
-
-  private readonly seen = new Map<string, CachedNativeQueue>()
-  private readonly lastPolledAt = new Map<string, number>()
+  private readonly pollMs: number
+  private readonly seen = new Map<string, SeenEntry>()
+  private readonly lastPolled = new Map<string, number>()
   private readonly polling = new Set<string>()
-  private readonly suppressedClaudeIds = new Map<string, Map<string, number>>()
+  private readonly suppressed = new Map<string, Map<string, number>>()
   private readonly pendingNotes = new Map<string, string[]>()
   private readonly retryingNotes = new Set<string>()
   private pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -105,19 +115,12 @@ export class HerdrNativeQueueController {
   private paused = false
   private disposed = false
 
-  constructor(options: HerdrNativeQueueControllerOptions) {
-    this.client = options.client
-    this.bindings = options.bindings ?? {}
-    this.notifySent = options.notifySent
-    this.onChanged = options.onChanged
-    this.homeDir = options.homeDir ?? homedir()
-    this.env = options.env ?? process.env
-    this.now = options.now ?? (() => Date.now())
-    this.sleep = options.sleep ?? defaultNativeQueueSleep
-    this.pollIntervalMs = Math.max(
-      100,
-      options.pollIntervalMs ?? NATIVE_QUEUE_ACTIVE_POLL_MS,
-    )
+  constructor(private readonly opts: HerdrNativeQueueControllerOptions) {
+    this.homeDir = opts.homeDir ?? homedir()
+    this.env = opts.env ?? process.env
+    this.now = opts.now ?? (() => Date.now())
+    this.sleep = opts.sleep ?? defaultScreenSleep
+    this.pollMs = Math.max(100, opts.pollIntervalMs ?? 900)
   }
 
   getNativeItems(address: string): HerdrQueuedItemSummary[] {
@@ -129,10 +132,10 @@ export class HerdrNativeQueueController {
   }
 
   hasNativeItem(address: string, id?: string): boolean {
-    const entry = this.seen.get(address)
-    if (!entry || entry.summaries.length === 0) return false
-    if (id === undefined) return true
-    return entry.summaries.some((item) => item.id === id)
+    const s = this.seen.get(address)?.summaries
+    return Boolean(
+      s?.length && (id === undefined || s.some((i) => i.id === id)),
+    )
   }
 
   recordPrompted(address: string, text: string): void {
@@ -157,14 +160,11 @@ export class HerdrNativeQueueController {
     }
   }
 
-  setPaused(nextPaused: boolean): void {
-    if (this.disposed || this.paused === nextPaused) return
-    this.paused = nextPaused
-    if (nextPaused) {
-      this.clearTimers()
-      return
-    }
-    this.observeSnapshot(this.client.getSnapshot())
+  setPaused(next: boolean): void {
+    if (this.disposed || this.paused === next) return
+    this.paused = next
+    if (next) this.clearTimers()
+    else this.observeSnapshot(this.opts.client.getSnapshot())
   }
 
   observeSnapshot(snapshot: HerdrSnapshot): void {
@@ -172,34 +172,20 @@ export class HerdrNativeQueueController {
     if (snapshot.connection !== 'connected') {
       this.clearTimers()
       const had = this.seen.size > 0
-      this.seen.clear()
-      this.lastPolledAt.clear()
-      this.suppressedClaudeIds.clear()
-      if (had) this.onChanged()
+      for (const c of [this.seen, this.lastPolled, this.suppressed]) c.clear()
+      if (had) this.opts.onChanged()
       return
     }
     this.retryPendingNotes(snapshot)
-
-    const byAddress = new Map<string, HerdrTerminal>()
-    for (const terminal of snapshot.terminals) {
-      byAddress.set(terminal.address, terminal)
-    }
-
+    const byAddr = new Map(snapshot.terminals.map((t) => [t.address, t]))
     let changed = false
-    for (const address of [...this.seen.keys()]) {
-      const terminal = byAddress.get(address)
-      if (
-        terminal?.state !== 'live' ||
-        snapshot.sleeping?.[address] ||
-        snapshot.disconnected?.[address]
-      ) {
-        this.seen.delete(address)
-        this.lastPolledAt.delete(address)
-        this.suppressedClaudeIds.delete(address)
+    for (const addr of [...this.seen.keys()]) {
+      if (isUnavailable(byAddr.get(addr), snapshot, addr)) {
+        this.dropState(addr)
         changed = true
       }
     }
-    if (changed) this.onChanged()
+    if (changed) this.opts.onChanged()
     if (!this.paused) this.driveActivePolls(snapshot)
   }
 
@@ -207,54 +193,27 @@ export class HerdrNativeQueueController {
     address: string,
     id?: string,
   ): Promise<HerdrSendQueuedNowResult> {
-    const live = await readLiveHerdrTerminal(this.client, address)
+    const { client } = this.opts
+    const live = await readLiveHerdrTerminal(client, address)
     if (live?.state !== 'live') throw new Error('Terminal is not live')
     const engine = resolveNativeEngine(live)
-    if (!engine) {
-      return { dispatched: false, steered: false, uploadedPaths: [] }
-    }
-    const messages = localizedNativeQueueMessages()
-    if (live.status?.state === 'blocked') {
-      throw new HerdrNativeQueueError('agent_blocked', messages.agent_blocked)
+    if (!engine) return notDispatched()
+    const msgs = localizedNativeQueueMessages()
+    if (live.status?.state === 'blocked')
+      throw new HerdrNativeQueueError('agent_blocked', msgs.agent_blocked)
+    const fail = (code: HerdrNativeQueueErrorCode): never => {
+      throw new HerdrNativeQueueError(code, msgs[code])
     }
 
     const cached = this.seen.get(address)
-    const targetItem =
+    const item =
       id !== undefined
-        ? cached?.summaries.find((item) => item.id === id)
+        ? cached?.summaries.find((i) => i.id === id)
         : cached?.summaries[0]
-
-    if (engine === 'agy') {
-      let keys = cached?.rawItems.at(-1)?.sendKeys
-      if (this.client.readScreen) {
-        const screen = (await this.client.readScreen(address)).text
-        if (
-          screen &&
-          inspectTerminalScreen({ screen, engine: 'agy' }).facts.blockedOrModal
-        ) {
-          throw new HerdrNativeQueueError(
-            'agent_blocked',
-            messages.agent_blocked,
-          )
-        }
-        const fresh = parseAgyQueuedOn(screen, this.asked.list(address))
-        if (fresh.ok && fresh.items.length === 0) {
-          this.clearSeen(address)
-          return { dispatched: false, steered: false, uploadedPaths: [] }
-        }
-        if (fresh.ok) {
-          keys = fresh.items.at(-1)?.sendKeys
-          if (!keys || keys.length === 0) {
-            throw new HerdrNativeQueueError('cli_draft', messages.cli_draft)
-          }
-        }
-      }
-      if (!keys || keys.length === 0) {
-        throw new HerdrNativeQueueError('cli_draft', messages.cli_draft)
-      }
+    const steer = async (act: () => Promise<unknown>) => {
       const done = await this.gate.acquireSend(address)
       try {
-        await this.client.keys(address, keys)
+        await act()
       } finally {
         done()
       }
@@ -262,121 +221,115 @@ export class HerdrNativeQueueController {
       return {
         dispatched: true,
         steered: true,
-        ...(targetItem ? { item: targetItem } : {}),
+        ...(item ? { item } : {}),
         uploadedPaths: [],
       }
     }
 
-    if (live.status?.state !== 'working') {
-      return { dispatched: false, steered: false, uploadedPaths: [] }
-    }
-    if (this.client.readScreen) {
-      const screen = (await this.client.readScreen(address)).text
-      const { facts } = inspectTerminalScreen({ screen, engine: 'claude' })
-      if (facts.blockedOrModal) {
-        throw new HerdrNativeQueueError('agent_blocked', messages.agent_blocked)
+    if (engine === 'agy') {
+      let keys = cached?.rawItems.at(-1)?.sendKeys
+      if (client.readScreen) {
+        const screen = (await client.readScreen(address)).text
+        if (
+          screen &&
+          inspectTerminalScreen({ screen, engine: 'agy' }).facts.blockedOrModal
+        )
+          fail('agent_blocked')
+        const fresh = parseAgyQueuedOn(screen, this.asked.list(address))
+        if (fresh.ok && fresh.items.length === 0) {
+          this.clearSeen(address)
+          return notDispatched()
+        }
+        if (fresh.ok) keys = fresh.items.at(-1)?.sendKeys
       }
-      if (facts.draft !== '') {
-        throw new HerdrNativeQueueError('cli_draft', messages.cli_draft)
-      }
+      if (!keys?.length) fail('cli_draft')
+      const sendKeys = keys!
+      return steer(() => client.keys(address, sendKeys))
     }
-    const done = await this.gate.acquireSend(address)
-    try {
-      await writeRawPtyText(this.client, address, CLAUDE_STEER_CSI)
-    } finally {
-      done()
+
+    if (live.status?.state !== 'working') return notDispatched()
+    if (client.readScreen) {
+      const { facts } = inspectTerminalScreen({
+        screen: (await client.readScreen(address)).text,
+        engine: 'claude',
+      })
+      if (facts.blockedOrModal) fail('agent_blocked')
+      if (facts.draft !== '') fail('cli_draft')
     }
-    this.scheduleFastRecheck(address)
-    return {
-      dispatched: true,
-      steered: true,
-      ...(targetItem ? { item: targetItem } : {}),
-      uploadedPaths: [],
-    }
+    return steer(() => writeRawPtyText(client, address, CLAUDE_STEER_CSI))
   }
 
   async takeNativeQueuedMessage(
     address: string,
     id: string,
   ): Promise<HerdrTakenQueuedItem | null> {
-    const live = await readLiveHerdrTerminal(this.client, address)
+    const { client } = this.opts
+    const live = await readLiveHerdrTerminal(client, address)
     const engine = resolveNativeEngine(live)
-    const messages = localizedNativeQueueMessages()
-    if (live?.state !== 'live' || !engine || !this.client.readScreen) {
-      throw new HerdrNativeQueueError('not_supported', messages.not_supported)
-    }
-
+    const msgs = localizedNativeQueueMessages()
+    if (live?.state !== 'live' || !engine || !client.readScreen)
+      throw new HerdrNativeQueueError('not_supported', msgs.not_supported)
     const done = await this.gate.acquireTake(address, {
       sleep: this.sleep,
-      busyMessage: messages.agent_busy,
+      busyMessage: msgs.agent_busy,
     })
     const asked = this.asked.list(address, this.now())
-    const baseIo: BaseTakeQueueIO = {
-      readScreen: async () => (await this.client.readScreen!(address)).text,
-      sendText: (text) => writeRawPtyText(this.client, address, text),
-      sendKeys: async (keys) => {
-        await this.client.keys(address, keys)
-      },
+    const io: BaseTakeQueueIO = {
+      readScreen: async () => (await client.readScreen!(address)).text,
+      sendText: (t) => writeRawPtyText(client, address, t),
+      sendKeys: async (k) => void (await client.keys(address, k)),
       sleep: this.sleep,
-      messages,
+      messages: msgs,
     }
     let words: string[] = []
     let notes: string[] = []
     try {
       if (engine === 'agy') {
-        words = await takeAgyNativeQueue(baseIo, asked)
+        words = await takeAgyNativeQueue(io, asked)
       } else {
         const binding = await this.resolveClaudeBinding(address)
-        if (!binding) {
-          throw new HerdrNativeQueueError(
-            'not_supported',
-            messages.not_supported,
-          )
-        }
-        const preSeenIds =
-          this.seen.get(address)?.rawItems.map((item) => item.id) ?? []
+        if (!binding)
+          throw new HerdrNativeQueueError('not_supported', msgs.not_supported)
+        const preIds = this.seen.get(address)?.rawItems.map((i) => i.id) ?? []
         const taken = await takeClaudeNativeQueue(
           {
-            ...baseIo,
-            readQueue: async () => {
-              const res = await readBoundClaudeSessionQueue({
+            ...io,
+            readQueue: async () =>
+              (await readBoundClaudeSessionQueue({
                 binding,
                 machine: live.machine,
                 homeDir: this.homeDir,
-                fileRead: this.client.fileRead,
-              })
-              return res ?? { waiting: [], withdrawn: [], activeTotal: 0 }
-            },
+                fileRead: client.fileRead,
+              })) ?? { waiting: [], withdrawn: [], activeTotal: 0 },
           },
           asked,
         )
         words = taken.words
         notes = taken.notes
-        this.suppressWithdrawnClaudeIds(address, preSeenIds)
+        if (preIds.length > 0) {
+          const until = this.now() + 5_000
+          const m = this.suppressed.get(address) ?? new Map<string, number>()
+          this.suppressed.set(address, m)
+          for (const pid of preIds) m.set(pid, until)
+        }
       }
       this.clearSeen(address)
     } finally {
       done()
     }
 
-    // Notes withdrawn alongside human prompts must reach the agent again; keep
-    // failures for retry on later snapshots and tell the user instead of dropping them.
     const failedNotes = await this.redeliverNotes(address, notes)
-    if (failedNotes.length > 0) this.holdPendingNotes(address, failedNotes)
-
-    if (words.length === 0) {
-      throw new HerdrNativeQueueError('queue_kept', messages.queue_kept)
-    }
-
+    if (failedNotes.length > 0) this.holdNotes(address, failedNotes)
+    if (words.length === 0)
+      throw new HerdrNativeQueueError('queue_kept', msgs.queue_kept)
     const restored = await restoreUploadedAttachmentsFromMessages({
       messages: words,
-      client: this.client,
+      client,
       terminal: live,
-      socketPath: this.client.getSnapshot().socketPath,
+      socketPath: client.getSnapshot().socketPath,
       homeDir: this.homeDir,
       env: this.env,
     })
-
     return {
       id,
       text: restored.text,
@@ -390,10 +343,50 @@ export class HerdrNativeQueueController {
 
   forgetTerminal(address: string): void {
     this.asked.forget(address)
-    this.lastPolledAt.delete(address)
-    this.suppressedClaudeIds.delete(address)
     this.pendingNotes.delete(address)
-    if (this.seen.delete(address)) this.onChanged()
+    const had = this.seen.has(address)
+    this.dropState(address)
+    if (had) this.opts.onChanged()
+  }
+
+  private dropState(address: string): void {
+    this.seen.delete(address)
+    this.lastPolled.delete(address)
+    this.suppressed.delete(address)
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.clearTimers()
+    for (const c of [
+      this.seen,
+      this.lastPolled,
+      this.polling,
+      this.suppressed,
+      this.pendingNotes,
+      this.asked,
+      this.gate,
+    ])
+      c.clear()
+  }
+
+  private findLive(address: string) {
+    const t = this.opts.client
+      .getSnapshot()
+      .terminals.find((i) => i.address === address)
+    return t?.state === 'live' ? t : undefined
+  }
+
+  private clearSeen(address: string): void {
+    if (this.seen.delete(address)) this.opts.onChanged()
+  }
+
+  private holdNotes(address: string, notes: readonly string[]): void {
+    this.pendingNotes.set(
+      address,
+      [...(this.pendingNotes.get(address) ?? []), ...notes].slice(-8),
+    )
   }
 
   private async redeliverNotes(
@@ -403,16 +396,15 @@ export class HerdrNativeQueueController {
     const failed: string[] = []
     for (const note of notes) {
       try {
-        const live = await readLiveHerdrTerminal(this.client, address)
-        if (live?.state !== 'live' || live.status?.state === 'blocked') {
+        const live = await readLiveHerdrTerminal(this.opts.client, address)
+        if (live?.state !== 'live' || live.status?.state === 'blocked')
           throw new Error('Terminal cannot accept notes right now')
-        }
         await this.withPromptSend(address, note, async () => {
-          await deliverTerminalPrompt(this.client, address, note, {
+          await deliverTerminalPrompt(this.opts.client, address, note, {
             terminal: live,
             skipEnsureSubmitted: live.status?.state === 'working',
           })
-          this.notifySent?.(address)
+          this.opts.notifySent?.(address)
         })
       } catch {
         failed.push(note)
@@ -421,84 +413,28 @@ export class HerdrNativeQueueController {
     return failed
   }
 
-  private holdPendingNotes(address: string, notes: readonly string[]): void {
-    const list = [...(this.pendingNotes.get(address) ?? []), ...notes]
-    this.pendingNotes.set(address, list.slice(-MAX_PENDING_NOTES))
-  }
-
-  private retryPendingNotes(snapshot: HerdrSnapshot): void {
-    for (const [address, notes] of [...this.pendingNotes]) {
-      if (this.retryingNotes.has(address)) continue
-      const terminal = snapshot.terminals.find((t) => t.address === address)
-      if (terminal?.state !== 'live') {
-        this.pendingNotes.delete(address)
+  private retryPendingNotes(snap: HerdrSnapshot): void {
+    for (const [addr, notes] of [...this.pendingNotes]) {
+      if (this.retryingNotes.has(addr)) continue
+      const t = snap.terminals.find((i) => i.address === addr)
+      if (t?.state !== 'live') {
+        this.pendingNotes.delete(addr)
         continue
       }
       if (
-        terminal.status?.state === 'blocked' ||
-        snapshot.sleeping?.[address] ||
-        snapshot.disconnected?.[address]
-      ) {
+        t.status?.state === 'blocked' ||
+        snap.sleeping?.[addr] ||
+        snap.disconnected?.[addr]
+      )
         continue
-      }
-      this.pendingNotes.delete(address)
-      this.retryingNotes.add(address)
-      void this.redeliverNotes(address, notes)
+      this.pendingNotes.delete(addr)
+      this.retryingNotes.add(addr)
+      void this.redeliverNotes(addr, notes)
         .then((failed) => {
-          if (failed.length > 0 && !this.disposed) {
-            this.holdPendingNotes(address, failed)
-          }
+          if (failed.length > 0 && !this.disposed) this.holdNotes(addr, failed)
         })
-        .finally(() => this.retryingNotes.delete(address))
+        .finally(() => this.retryingNotes.delete(addr))
     }
-  }
-
-  dispose(): void {
-    if (this.disposed) return
-    this.disposed = true
-    this.clearTimers()
-    this.seen.clear()
-    this.lastPolledAt.clear()
-    this.polling.clear()
-    this.suppressedClaudeIds.clear()
-    this.pendingNotes.clear()
-    this.asked.clear()
-    this.gate.clear()
-  }
-
-  private clearSeen(address: string): void {
-    if (this.seen.delete(address)) this.onChanged()
-  }
-
-  private suppressWithdrawnClaudeIds(
-    address: string,
-    ids: readonly string[],
-  ): void {
-    if (ids.length === 0) return
-    const until = this.now() + WITHDRAWN_SUPPRESS_TTL_MS
-    let map = this.suppressedClaudeIds.get(address)
-    if (!map) {
-      map = new Map()
-      this.suppressedClaudeIds.set(address, map)
-    }
-    for (const id of ids) map.set(id, until)
-  }
-
-  private filterSuppressedClaudeItems(
-    address: string,
-    items: readonly NativeQueuedMessage[],
-    nowMs: number,
-  ): NativeQueuedMessage[] {
-    const map = this.suppressedClaudeIds.get(address)
-    if (!map || map.size === 0) return [...items]
-    for (const [id, until] of map) {
-      if (until <= nowMs) map.delete(id)
-    }
-    if (map.size === 0) {
-      this.suppressedClaudeIds.delete(address)
-      return [...items]
-    }
-    return items.filter((item) => !map.has(item.id))
   }
 
   private clearTimers(): void {
@@ -506,85 +442,69 @@ export class HerdrNativeQueueController {
       clearTimeout(this.pollTimer)
       this.pollTimer = undefined
     }
-    for (const timer of this.nudgeTimers) clearTimeout(timer)
+    for (const t of this.nudgeTimers) clearTimeout(t)
     this.nudgeTimers.clear()
   }
 
   private scheduleFastRecheck(address: string): void {
     if (this.disposed || this.paused) return
-    for (const delayMs of [220, 850]) {
+    for (const delay of [220, 850]) {
       const timer = setTimeout(() => {
         this.nudgeTimers.delete(timer)
         if (this.disposed || this.paused) return
-        const terminal = this.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === address)
-        if (terminal?.state === 'live') {
-          void this.pollTerminal(terminal, true)
-        }
-      }, delayMs)
+        const live = this.findLive(address)
+        if (live) void this.pollTerminal(live, true)
+      }, delay)
       timer.unref?.()
       this.nudgeTimers.add(timer)
     }
   }
 
-  private canPollEngine(engine: 'agy' | 'claude'): boolean {
-    if (engine === 'agy') return Boolean(this.client.readScreen)
-    return Boolean(
-      this.bindings.resolveActiveBinding || this.bindings.getCachedBinding,
-    )
+  private canPoll(engine: 'agy' | 'claude'): boolean {
+    return engine === 'agy'
+      ? Boolean(this.opts.client.readScreen)
+      : Boolean(
+          this.opts.bindings?.resolveActiveBinding ||
+            this.opts.bindings?.getCachedBinding,
+        )
   }
 
-  private shouldPollTerminal(
-    terminal: HerdrTerminal,
-    snapshot: HerdrSnapshot,
-  ): boolean {
-    if (terminal.state !== 'live') return false
-    if (
-      snapshot.sleeping?.[terminal.address] ||
-      snapshot.disconnected?.[terminal.address]
-    ) {
-      return false
-    }
-    const engine = resolveNativeEngine(terminal)
-    if (!engine || !this.canPollEngine(engine)) return false
-    const st = terminal.status?.state
-    return (
-      st === 'working' ||
-      st === 'blocked' ||
-      (this.seen.get(terminal.address)?.summaries.length ?? 0) > 0
-    )
-  }
-
-  private driveActivePolls(snapshot: HerdrSnapshot): void {
+  private driveActivePolls(snap: HerdrSnapshot): void {
     if (this.disposed || this.paused) return
     const nowMs = this.now()
-    let hasActiveCandidates = false
-
-    for (const terminal of snapshot.terminals) {
-      if (!this.shouldPollTerminal(terminal, snapshot)) continue
-      hasActiveCandidates = true
-      const lastAt = this.lastPolledAt.get(terminal.address) ?? 0
-      if (nowMs - lastAt >= this.pollIntervalMs) {
-        void this.pollTerminal(terminal, false)
-      }
+    let hasActive = false
+    for (const t of snap.terminals) {
+      const engine = isUnavailable(t, snap, t.address)
+        ? null
+        : resolveNativeEngine(t)
+      const st = t.status?.state
+      if (
+        !engine ||
+        !this.canPoll(engine) ||
+        !(
+          st === 'working' ||
+          st === 'blocked' ||
+          (this.seen.get(t.address)?.summaries.length ?? 0) > 0
+        )
+      )
+        continue
+      hasActive = true
+      if (nowMs - (this.lastPolled.get(t.address) ?? 0) >= this.pollMs)
+        void this.pollTerminal(t, false)
     }
-
-    if (!hasActiveCandidates) {
+    if (!hasActive) {
       if (this.pollTimer !== undefined) {
         clearTimeout(this.pollTimer)
         this.pollTimer = undefined
       }
       return
     }
-
     if (this.pollTimer === undefined) {
       this.pollTimer = setTimeout(() => {
         this.pollTimer = undefined
-        if (!this.disposed && !this.paused) {
-          this.driveActivePolls(this.client.getSnapshot())
-        }
-      }, this.pollIntervalMs)
+        if (!this.disposed && !this.paused)
+          this.driveActivePolls(this.opts.client.getSnapshot())
+      }, this.pollMs)
       this.pollTimer.unref?.()
     }
   }
@@ -592,119 +512,94 @@ export class HerdrNativeQueueController {
   private async resolveClaudeBinding(
     address: string,
   ): Promise<SessionBinding | null> {
-    const cached = this.bindings.getCachedBinding?.(address)
-    if (cached?.kind === 'file' && cached.engine === 'claude') return cached
-    const resolved = await this.bindings.resolveActiveBinding?.(address)
-    const binding = resolved?.binding
-    return binding?.kind === 'file' && binding.engine === 'claude'
-      ? binding
-      : null
+    const b =
+      this.opts.bindings?.getCachedBinding?.(address) ??
+      (await this.opts.bindings?.resolveActiveBinding?.(address))?.binding
+    return b?.kind === 'file' && b.engine === 'claude' ? b : null
   }
 
-  private async pollTerminal(
-    terminal: HerdrTerminal,
-    force: boolean,
-  ): Promise<void> {
-    const address = terminal.address
-    if (this.disposed || this.paused || this.polling.has(address)) return
-    const engine = resolveNativeEngine(terminal)
-    if (!engine || !this.canPollEngine(engine)) return
+  private async pollTerminal(t: HerdrTerminal, force: boolean): Promise<void> {
+    const addr = t.address
+    if (this.disposed || this.paused || this.polling.has(addr)) return
+    const engine = resolveNativeEngine(t)
+    if (!engine || !this.canPoll(engine)) return
     const nowMs = this.now()
     if (
       !force &&
-      nowMs - (this.lastPolledAt.get(address) ?? 0) <
-        Math.floor(this.pollIntervalMs / 2)
-    ) {
+      nowMs - (this.lastPolled.get(addr) ?? 0) < Math.floor(this.pollMs / 2)
+    )
       return
-    }
-    this.lastPolledAt.set(address, nowMs)
-    this.polling.add(address)
+    this.lastPolled.set(addr, nowMs)
+    this.polling.add(addr)
     try {
-      if (engine === 'agy') await this.pollAgy(terminal)
-      else await this.pollClaude(terminal)
+      if (engine === 'agy') await this.pollAgy(t)
+      else await this.pollClaude(t)
     } finally {
-      this.polling.delete(address)
+      this.polling.delete(addr)
     }
   }
 
   private async pollAgy(terminal: HerdrTerminal): Promise<void> {
-    if (!this.client.readScreen) return
-    const address = terminal.address
-    let screen: string
-    try {
-      screen = (await this.client.readScreen(address)).text
-    } catch {
-      return
-    }
-    if (this.disposed) return
+    const screen = await readScreenText(this.opts.client, terminal.address)
+    if (screen === null || this.disposed) return
+    const latest = this.findLive(terminal.address)
+    if (!latest) return
     const nowMs = this.now()
-    const latest = this.client
-      .getSnapshot()
-      .terminals.find((t) => t.address === address)
-    if (latest?.state !== 'live') return
-
-    const parsed = parseAgyQueuedOn(screen, this.asked.list(address, nowMs))
+    const parsed = parseAgyQueuedOn(
+      screen,
+      this.asked.list(terminal.address, nowMs),
+    )
     if (!parsed.ok) {
-      const st = latest.status?.state
-      if (st === 'idle' || st === 'done') this.clearSeen(address)
+      if (latest.status?.state === 'idle' || latest.status?.state === 'done')
+        this.clearSeen(terminal.address)
       return
     }
-    if (parsed.items.length === 0) {
-      this.clearSeen(address)
-      return
-    }
-    const lastKeys = parsed.items.at(-1)?.sendKeys
+    if (parsed.items.length === 0) return this.clearSeen(terminal.address)
     this.applySeen(
-      address,
+      terminal.address,
       'agy',
       parsed.items,
-      Boolean(lastKeys?.length),
+      Boolean(parsed.items.at(-1)?.sendKeys?.length),
       nowMs,
     )
   }
 
   private async pollClaude(terminal: HerdrTerminal): Promise<void> {
-    const address = terminal.address
-    const binding = await this.resolveClaudeBinding(address)
+    const addr = terminal.address
+    const binding = await this.resolveClaudeBinding(addr)
     if (!binding || this.disposed) return
     const queue = await readBoundClaudeSessionQueue({
       binding,
       machine: terminal.machine,
       homeDir: this.homeDir,
-      fileRead: this.client.fileRead,
+      fileRead: this.opts.client.fileRead,
     })
     if (!queue || this.disposed) return
+    const latest = this.findLive(addr)
+    if (!latest) return
     const nowMs = this.now()
-    const latest = this.client
-      .getSnapshot()
-      .terminals.find((t) => t.address === address)
-    if (latest?.state !== 'live') return
-
-    const filtered = this.filterSuppressedClaudeItems(
-      address,
-      queue.waiting,
-      nowMs,
-    )
-    if (filtered.length === 0) {
-      this.clearSeen(address)
-      return
+    const sup = this.suppressed.get(addr)
+    let filtered = queue.waiting
+    if (sup?.size) {
+      for (const [id, until] of sup) if (until <= nowMs) sup.delete(id)
+      if (sup.size === 0) this.suppressed.delete(addr)
+      else filtered = filtered.filter((i) => !sup.has(i.id))
     }
-
+    if (filtered.length === 0) return this.clearSeen(addr)
     const enriched = enrichClaudeWaitingQueue(
       filtered,
-      this.asked.list(address, nowMs),
+      this.asked.list(addr, nowMs),
     )
     let canSendNow = latest.status?.state === 'working'
-    if (canSendNow && this.client.readScreen) {
-      try {
-        const screen = (await this.client.readScreen(address)).text
-        const { facts } = inspectTerminalScreen({ screen, engine: 'claude' })
-        canSendNow = !facts.blockedOrModal && facts.draft === ''
-      } catch {
-        canSendNow = false
-      }
+    if (canSendNow && this.opts.client.readScreen) {
+      const screen = await readScreenText(this.opts.client, addr)
+      const f =
+        screen !== null
+          ? inspectTerminalScreen({ screen, engine: 'claude' }).facts
+          : null
+      canSendNow = Boolean(f && !f.blockedOrModal && f.draft === '')
     }
-    this.applySeen(address, 'claude', enriched, canSendNow, nowMs)
+    this.applySeen(addr, 'claude', enriched, canSendNow, nowMs)
   }
 
   private applySeen(
@@ -714,11 +609,8 @@ export class HerdrNativeQueueController {
     batchCanSendNow: boolean,
     nowMs: number,
   ): void {
-    for (const [id, entry] of this.seen) {
-      if (id !== address && entry.at < nowMs - NATIVE_QUEUE_SEEN_TTL_MS) {
-        this.seen.delete(id)
-      }
-    }
+    for (const [id, e] of this.seen)
+      if (id !== address && e.at < nowMs - 60_000) this.seen.delete(id)
     const prev = this.seen.get(address)
     const createdAt = prev?.createdAt ?? nowMs
     const summaries = toNativeSummaryItems(
@@ -734,8 +626,7 @@ export class HerdrNativeQueueController {
       rawItems,
       summaries,
     })
-    if (!prev || !sameNativeSummaries(prev.summaries, summaries)) {
-      this.onChanged()
-    }
+    if (!prev || !sameNativeSummaries(prev.summaries, summaries))
+      this.opts.onChanged()
   }
 }

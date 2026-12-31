@@ -1,9 +1,7 @@
 /**
  * Shared primitives for `HerdrNativeQueueController` (`claude` and `agy`):
- * - `PromptGate`: per-terminal mutual exclusion between prompt sends and `↑` queue take-back.
- * - `AskedRingBuffer`: bounded per-terminal ring buffer (`max 16`, `2h TTL`, `<= 64 KiB`).
- * - `restoreUploadedAttachmentsFromMessages`: containment-validated attachment byte reader
- *   for `herdr-core/(<session>/)?files/<tid>/<name>` paths across local and remote hosts.
+ * `PromptGate` (using unified `pollUntil`), `AskedRingBuffer`, and
+ * containment-validated attachment restoration.
  */
 
 import {
@@ -41,17 +39,13 @@ import {
   NATIVE_QUEUE_TAKE_WAIT_MS,
   type NativeQueuedMessage,
   stripLeadingPlainMark,
-} from './native-queue-agy.ts'
+} from './native-queue-engines.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
+import { pollUntil } from './screen-state/index.ts'
 import { buildNonResizingAttachOptions } from './submit-guard.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
-const ASKED_MAX_ITEMS = 16
 const ASKED_TTL_MS = 2 * 60 * 60_000
-const ASKED_MAX_TEXT_LENGTH = 64 * 1024
-
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms))
 
 export type HerdrNativeQueueClient = Pick<
   HerdrClient,
@@ -62,11 +56,8 @@ export type HerdrNativeQueueClient = Pick<
   machineExec?: (opts: HerdrExecOptions) => Promise<HerdrExecResult>
 }
 
-export function isNativeQueueItemId(id: string | undefined): boolean {
-  return Boolean(
-    id && (id.startsWith('agy-queued-') || id.startsWith('claude-queued-')),
-  )
-}
+export const isNativeQueueItemId = (id: string | undefined): boolean =>
+  Boolean(id?.startsWith('agy-queued-') || id?.startsWith('claude-queued-'))
 
 export function localizedNativeQueueMessages(): Record<
   HerdrNativeQueueErrorCode,
@@ -101,183 +92,164 @@ export function resolveNativeEngine(
   terminal: HerdrTerminal | undefined,
 ): 'agy' | 'claude' | null {
   if (!terminal) return null
-  const detected = detectTerminalEngine(toBindingTerminal(terminal))
-  if (detected === 'agy' || detected === 'claude') return detected
-  const fallback =
+  const det = detectTerminalEngine(toBindingTerminal(terminal))
+  if (det === 'agy' || det === 'claude') return det
+  const fb =
     normalizeHerdrEngine(terminal.status?.app) ??
     normalizeHerdrEngine(terminal.engine)
-  return fallback === 'agy' || fallback === 'claude' ? fallback : null
+  return fb === 'agy' || fb === 'claude' ? fb : null
 }
 
 export function toNativeSummaryItems(
   rawItems: readonly NativeQueuedMessage[],
-  batchCanSendNow: boolean,
+  canSendNow: boolean,
   createdAt: number,
-  prevSummaries?: readonly HerdrQueuedItemSummary[],
+  prev?: readonly HerdrQueuedItemSummary[],
 ): HerdrQueuedItemSummary[] {
-  const prevCreatedById = new Map<string, number>()
-  for (const prev of prevSummaries ?? []) {
-    prevCreatedById.set(prev.id, prev.createdAt)
-  }
+  const prevTs = new Map((prev ?? []).map((p) => [p.id, p.createdAt]))
   return rawItems.map((item) => {
     const split = parseHerdrMessageAttachments(stripLeadingPlainMark(item.text))
     return {
       id: item.id,
       text: split.text,
-      createdAt: prevCreatedById.get(item.id) ?? createdAt,
-      attachments: split.attachments.map((att) => ({
-        name: att.name,
-        isImage: att.isImage,
+      createdAt: prevTs.get(item.id) ?? createdAt,
+      attachments: split.attachments.map((a) => ({
+        name: a.name,
+        isImage: a.isImage,
         size: 0,
       })),
       native: true,
       editable: item.editable,
-      canSendNow: batchCanSendNow,
+      canSendNow,
     }
   })
 }
 
-export function sameNativeSummaries(
+export const sameNativeSummaries = (
   a: readonly HerdrQueuedItemSummary[],
   b: readonly HerdrQueuedItemSummary[],
-): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const left = a[i]!
-    const right = b[i]!
-    if (
-      left.id !== right.id ||
-      left.text !== right.text ||
-      left.native !== right.native ||
-      left.editable !== right.editable ||
-      left.canSendNow !== right.canSendNow ||
-      left.attachments.length !== right.attachments.length
-    ) {
-      return false
-    }
-    for (let j = 0; j < left.attachments.length; j++) {
-      const la = left.attachments[j]!
-      const ra = right.attachments[j]!
-      if (la.name !== ra.name || la.isImage !== ra.isImage) return false
-    }
-  }
-  return true
-}
+): boolean =>
+  a.length === b.length &&
+  a.every((l, i) => {
+    const r = b[i]!
+    return (
+      l.id === r.id &&
+      l.text === r.text &&
+      l.native === r.native &&
+      l.editable === r.editable &&
+      l.canSendNow === r.canSendNow &&
+      l.attachments.length === r.attachments.length &&
+      l.attachments.every(
+        (la, j) =>
+          la.name === r.attachments[j]!.name &&
+          la.isImage === r.attachments[j]!.isImage,
+      )
+    )
+  })
 
 export async function writeRawPtyText(
   client: HerdrNativeQueueClient,
   address: string,
   text: string,
 ): Promise<void> {
-  const terminal = client
-    .getSnapshot()
-    .terminals.find((t) => t.address === address)
-  const handle = await client.attach(
-    buildNonResizingAttachOptions(address, terminal),
-    { onData: () => {} },
-  )
+  const t = client.getSnapshot().terminals.find((i) => i.address === address)
+  const h = await client.attach(buildNonResizingAttachOptions(address, t), {
+    onData: () => {},
+  })
   try {
-    handle.write(text, handle.automaticInput)
+    h.write(text, h.automaticInput)
   } finally {
-    await handle.close()
+    await h.close()
   }
 }
 
-type PromptGatePane = {
-  sending: number
-  taking: Promise<void> | null
-}
+type Pane = { sending: number; taking: Promise<void> | null }
 
-/**
- * Per-terminal mutual-exclusion gate keeping prompt delivery and `↑` queue
- * take-back apart so neither collides in the CLI input box.
- */
 export class PromptGate {
-  private readonly panes = new Map<string, PromptGatePane>()
-
+  private readonly panes = new Map<string, Pane>()
   get activePaneCount(): number {
     return this.panes.size
   }
 
-  private getOrCreate(address: string): PromptGatePane {
-    let pane = this.panes.get(address)
-    if (!pane) {
-      pane = { sending: 0, taking: null }
-      this.panes.set(address, pane)
+  private pane(addr: string): Pane {
+    let p = this.panes.get(addr)
+    if (!p) {
+      p = { sending: 0, taking: null }
+      this.panes.set(addr, p)
     }
-    return pane
+    return p
   }
 
-  private maybeDrop(address: string, pane: PromptGatePane): void {
-    if (
-      pane.sending === 0 &&
-      pane.taking === null &&
-      this.panes.get(address) === pane
-    ) {
-      this.panes.delete(address)
+  private drop(addr: string, p: Pane): void {
+    if (p.sending === 0 && p.taking === null && this.panes.get(addr) === p)
+      this.panes.delete(addr)
+  }
+
+  private once(addr: string, p: Pane, fn: () => void): () => void {
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      fn()
+      this.drop(addr, p)
     }
   }
 
   async acquireSend(address: string): Promise<() => void> {
     while (true) {
-      const pane = this.getOrCreate(address)
-      if (pane.taking === null) {
-        pane.sending += 1
-        let released = false
-        return () => {
-          if (released) return
-          released = true
-          pane.sending = Math.max(0, pane.sending - 1)
-          this.maybeDrop(address, pane)
-        }
+      const p = this.pane(address)
+      if (p.taking === null) {
+        p.sending++
+        return this.once(address, p, () => {
+          p.sending = Math.max(0, p.sending - 1)
+        })
       }
-      await pane.taking
+      await p.taking
     }
   }
 
   tryTake(address: string): (() => void) | null {
-    const pane = this.getOrCreate(address)
-    if (pane.sending > 0 || pane.taking !== null) {
-      this.maybeDrop(address, pane)
+    const p = this.pane(address)
+    if (p.sending > 0 || p.taking !== null) {
+      this.drop(address, p)
       return null
     }
-    let releasePromise!: () => void
-    pane.taking = new Promise<void>((resolve) => {
-      releasePromise = resolve
+    let release!: () => void
+    p.taking = new Promise<void>((r) => {
+      release = r
     })
-    let released = false
-    return () => {
-      if (released) return
-      released = true
-      pane.taking = null
-      this.maybeDrop(address, pane)
-      releasePromise()
-    }
+    return this.once(address, p, () => {
+      p.taking = null
+      release()
+    })
   }
 
   async acquireTake(
     address: string,
-    options?: {
+    opts?: {
       waitMs?: number
       stepMs?: number
       sleep?: (ms: number) => Promise<void>
       busyMessage?: string
     },
   ): Promise<() => void> {
-    const waitMs = options?.waitMs ?? NATIVE_QUEUE_TAKE_WAIT_MS
-    const stepMs = options?.stepMs ?? NATIVE_QUEUE_TAKE_STEP_MS
-    const sleep = options?.sleep ?? defaultSleep
-    for (let waited = 0; ; waited += stepMs) {
-      const done = this.tryTake(address)
-      if (done) return done
-      if (waited >= waitMs) {
-        throw new HerdrNativeQueueError(
-          'agent_busy',
-          options?.busyMessage ?? DEFAULT_NATIVE_QUEUE_MESSAGES.agent_busy,
-        )
-      }
-      await sleep(stepMs)
-    }
+    const done = await pollUntil<(() => void) | null>({
+      timeoutMs: opts?.waitMs ?? NATIVE_QUEUE_TAKE_WAIT_MS,
+      intervalMs: opts?.stepMs ?? NATIVE_QUEUE_TAKE_STEP_MS,
+      clockMode: 'steps',
+      sleep: opts?.sleep,
+      step: () => {
+        const rel = this.tryTake(address)
+        return rel ? { done: true, value: rel } : { done: false }
+      },
+      fallback: () => null,
+    })
+    if (!done)
+      throw new HerdrNativeQueueError(
+        'agent_busy',
+        opts?.busyMessage ?? DEFAULT_NATIVE_QUEUE_MESSAGES.agent_busy,
+      )
+    return done
   }
 
   clear(): void {
@@ -292,45 +264,32 @@ export class AskedRingBuffer {
   >()
 
   record(address: string, text: string, nowMs: number): void {
-    if (!address || !text.trim() || text.length > ASKED_MAX_TEXT_LENGTH) return
-    for (const [key, list] of this.asked) {
-      const last = list[list.length - 1]
-      if (!last || last.at < nowMs - ASKED_TTL_MS) {
-        this.asked.delete(key)
-      }
-    }
+    if (!address || !text.trim() || text.length > 64 * 1024) return
+    for (const [k, list] of this.asked)
+      if (!list.length || list.at(-1)!.at < nowMs - ASKED_TTL_MS)
+        this.asked.delete(k)
     const list = this.asked.get(address) ?? []
     list.push({ at: nowMs, text })
-    if (list.length > ASKED_MAX_ITEMS) {
-      list.splice(0, list.length - ASKED_MAX_ITEMS)
-    }
+    if (list.length > 16) list.splice(0, list.length - 16)
     this.asked.set(address, list)
   }
 
   list(address: string, nowMs?: number): string[] {
     const entries = this.asked.get(address)
-    if (!entries || entries.length === 0) return []
-    const cutoff = nowMs !== undefined ? nowMs - ASKED_TTL_MS : null
-    const out: string[] = []
-    for (const item of entries) {
-      if (cutoff === null || item.at >= cutoff) out.push(item.text)
-    }
-    return out
+    if (!entries?.length) return []
+    const cut = nowMs !== undefined ? nowMs - ASKED_TTL_MS : null
+    return entries.filter((i) => cut === null || i.at >= cut).map((i) => i.text)
   }
 
   forget(address: string): void {
     this.asked.delete(address)
   }
-
   clear(): void {
     this.asked.clear()
   }
 }
 
-function readLocalBinaryNoFollow(
-  targetPath: string,
-  maxBytes: number,
-): Buffer | null {
+function readLocalBinaryNoFollow(targetPath: string): Buffer | null {
   const flags =
     fsConstants.O_RDONLY |
     (fsConstants.O_NOFOLLOW ?? 0) |
@@ -339,60 +298,21 @@ function readLocalBinaryNoFollow(
   try {
     fd = openSync(targetPath, flags)
     const st = fstatSync(fd)
-    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return null
+    if (!st.isFile() || st.size <= 0 || st.size > HERDR_MAX_PUT_BYTES)
+      return null
     const buf = Buffer.allocUnsafe(st.size)
-    let offset = 0
-    while (offset < st.size) {
-      const n = readSync(fd, buf, offset, st.size - offset, offset)
+    let off = 0
+    while (off < st.size) {
+      const n = readSync(fd, buf, off, st.size - off, off)
       if (n <= 0) break
-      offset += n
+      off += n
     }
-    return offset > 0 ? buf.subarray(0, offset) : null
+    return off > 0 ? buf.subarray(0, off) : null
   } catch {
     return null
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
-}
-
-async function readUploadedAttachmentBytes(params: {
-  client: HerdrNativeQueueClient
-  terminal: HerdrTerminal | undefined
-  socketPath: string | null
-  rawPath: string
-  homeDir: string
-  env: Record<string, string | undefined>
-}): Promise<Buffer | null> {
-  const parsed = parseHerdrAttachmentPath(params.rawPath)
-  if (!parsed) return null
-  if (!params.terminal || params.terminal.machine === null) {
-    const target = resolveLocalHerdrAttachmentTarget(
-      params.socketPath,
-      parsed,
-      params.homeDir,
-      params.env,
-    )
-    return target ? readLocalBinaryNoFollow(target, HERDR_MAX_PUT_BYTES) : null
-  }
-  if (!params.client.machineExec) return null
-  const res = await params.client
-    .machineExec({
-      on: params.terminal.machine,
-      argv: ['sh', '-c', REMOTE_READ_IMAGE_SCRIPT, '_', parsed.path],
-      timeout: 10,
-    })
-    .catch(() => null)
-  if (res?.code !== 0 || res.timed_out || res.truncated) return null
-  const buf = Buffer.isBuffer(res.stdoutBytes)
-    ? res.stdoutBytes
-    : Buffer.from(
-        res.stdoutBytes.buffer,
-        res.stdoutBytes.byteOffset,
-        res.stdoutBytes.byteLength,
-      )
-  return buf.byteLength > 0 && buf.byteLength <= HERDR_MAX_PUT_BYTES
-    ? buf
-    : null
 }
 
 export async function restoreUploadedAttachmentsFromMessages(params: {
@@ -403,6 +323,39 @@ export async function restoreUploadedAttachmentsFromMessages(params: {
   homeDir: string
   env: Record<string, string | undefined>
 }): Promise<{ text: string; attachments: HerdrQueueAttachmentInput[] }> {
+  const readBytes = async (rawPath: string): Promise<Buffer | null> => {
+    const parsed = parseHerdrAttachmentPath(rawPath)
+    if (!parsed) return null
+    if (!params.terminal || params.terminal.machine === null) {
+      const target = resolveLocalHerdrAttachmentTarget(
+        params.socketPath,
+        parsed,
+        params.homeDir,
+        params.env,
+      )
+      return target ? readLocalBinaryNoFollow(target) : null
+    }
+    if (!params.client.machineExec) return null
+    const res = await params.client
+      .machineExec({
+        on: params.terminal.machine,
+        argv: ['sh', '-c', REMOTE_READ_IMAGE_SCRIPT, '_', parsed.path],
+        timeout: 10,
+      })
+      .catch(() => null)
+    if (res?.code !== 0 || res.timed_out || res.truncated) return null
+    const buf = Buffer.isBuffer(res.stdoutBytes)
+      ? res.stdoutBytes
+      : Buffer.from(
+          res.stdoutBytes.buffer,
+          res.stdoutBytes.byteOffset,
+          res.stdoutBytes.byteLength,
+        )
+    return buf.byteLength > 0 && buf.byteLength <= HERDR_MAX_PUT_BYTES
+      ? buf
+      : null
+  }
+
   const textParts: string[] = []
   const attachments: HerdrQueueAttachmentInput[] = []
   for (const rawMsg of params.messages) {
@@ -415,14 +368,7 @@ export async function restoreUploadedAttachmentsFromMessages(params: {
     const fallbackLines: string[] = []
     for (const att of split.attachments) {
       if (!att.path) continue
-      const bytes = await readUploadedAttachmentBytes({
-        client: params.client,
-        terminal: params.terminal,
-        socketPath: params.socketPath,
-        rawPath: att.path,
-        homeDir: params.homeDir,
-        env: params.env,
-      })
+      const bytes = await readBytes(att.path)
       if (bytes) {
         const mimeType = attachmentMimeType(att.name)
         attachments.push({
@@ -432,17 +378,10 @@ export async function restoreUploadedAttachmentsFromMessages(params: {
           size: bytes.byteLength,
           dataBase64: bytes.toString('base64'),
         })
-      } else {
-        fallbackLines.push(att.path)
-      }
+      } else fallbackLines.push(att.path)
     }
-    const combinedText = [split.text, ...fallbackLines]
-      .filter(Boolean)
-      .join('\n')
-    if (combinedText) textParts.push(combinedText)
+    const combined = [split.text, ...fallbackLines].filter(Boolean).join('\n')
+    if (combined) textParts.push(combined)
   }
-  return {
-    text: textParts.join('\n'),
-    attachments,
-  }
+  return { text: textParts.join('\n'), attachments }
 }
