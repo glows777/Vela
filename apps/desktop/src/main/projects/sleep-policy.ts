@@ -3,6 +3,7 @@
  * backed by the shared `terminal-lifecycle` sleep/wake runner.
  */
 
+import { join } from 'node:path'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import {
   PROJECT_ID_LABEL_KEY,
@@ -46,20 +47,19 @@ import type { MaterializedProjectSessionBundle } from './session-bundle.ts'
 import type { ProjectStore } from './store.ts'
 import {
   applyThreadWakePatch,
+  asProjectEngine,
   buildProjectThreadLabels,
   buildZeroPtyWakeLaunchSpec,
+  detectProjectEngineFromTerminal,
   ensureWakeWorktreeReady,
-  isTerminalActiveForProjectSleep,
   type ProjectSessionBindingLookup,
   type ProjectSessionIdentityResolver,
   parseSessionLabelIdentity,
-  reclaimProjectTerminalForSleep,
   reclaimProjectTerminalZeroPty,
   requireProjectThread,
   resolveAndWriteThroughIdentity,
   resolveProjectTerminalIdentity,
   resolveProjectThreadWakeTrustPolicy,
-  resolveSleepingProjectEngine,
   type ThreadWakePatch,
 } from './thread-status.ts'
 
@@ -139,14 +139,46 @@ type WakeEnvTarget = {
   machine?: string | null
 }
 
-/**
- * Policy coordinator supplying Project eligibility predicates and wake lease
- * hooks on top of the shared `terminal-lifecycle` sleep/wake runner.
- */
+async function reclaimForSleep(
+  client: ProjectHerdrClient,
+  address: string,
+  terminal: HerdrTerminal | null,
+  isRemote: boolean,
+): Promise<string | null> {
+  if (!terminal) return null
+  if (terminal.state !== 'live') {
+    return await reclaimProjectTerminalZeroPty(client, address, false)
+  }
+  let latest: HerdrTerminal | null = terminal
+  if (isRemote && client.keys) {
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+    for (const [k, d] of [
+      ['esc', 150],
+      ['ctrl+c', 150],
+      ['ctrl+c', 0],
+    ] as const) {
+      await client.keys(address, [k]).catch(() => {})
+      if (d) await wait(d)
+    }
+    latest = null
+    for (let waited = 0; waited < 1_500; waited += 100) {
+      await wait(100)
+      const cur = await client.get(address).catch(() => null)
+      if (cur !== null) {
+        latest = cur
+        if (cur.state !== 'live') break
+      }
+    }
+    latest ??= await client.get(address).catch(() => null)
+  }
+  return await reclaimProjectTerminalZeroPty(
+    client,
+    address,
+    latest === null || latest.state === 'live',
+  )
+}
+
 export class ProjectSleepPolicy {
-  private readonly opts: ProjectSleepPolicyOptions
-  private readonly store: ProjectStore
-  private readonly herdrClient: ProjectHerdrClient
   private readonly lifecycle: ManagedTerminalLifecycle | null
   private readonly backend: UniformSleepBackend | null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
@@ -158,34 +190,25 @@ export class ProjectSleepPolicy {
     new CoalescedOpTracker<ProjectWakeThreadResult>()
   private readonly pendingWakeOverlays: PendingWakeOverlayTracker
 
-  constructor(options: ProjectSleepPolicyOptions) {
-    this.opts = options
-    this.store = options.store
-    this.herdrClient = options.herdrClient
-    this.lifecycle = options.terminalLifecycle ?? null
+  constructor(private readonly opts: ProjectSleepPolicyOptions) {
+    this.lifecycle = opts.terminalLifecycle ?? null
     this.backend = normalizeSleepBackend(
-      options.terminalLifecycle,
-      options.sleepService,
+      opts.terminalLifecycle,
+      opts.sleepService,
     )
-    this.resolveSessionIdentity = options.resolveSessionIdentity ?? null
-    this.now = options.now ?? Date.now
+    this.resolveSessionIdentity = opts.resolveSessionIdentity ?? null
+    this.now = opts.now ?? Date.now
     this.pendingWakeOverlays = new PendingWakeOverlayTracker(this.now)
   }
 
-  setSessionIdentityResolver(
-    resolver: ProjectSessionIdentityResolver | null,
-  ): void {
-    this.resolveSessionIdentity = resolver
+  setSessionIdentityResolver(r: ProjectSessionIdentityResolver | null) {
+    this.resolveSessionIdentity = r
   }
-
-  start(): void {
-    const ms = Math.max(
-      0,
-      this.opts.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS,
+  start = () =>
+    this.sweeper.start(
+      Math.max(0, this.opts.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS),
+      () => this.sweepIdleThreads(),
     )
-    this.sweeper.start(ms, () => this.sweepIdleThreads())
-  }
-
   dispose(): void {
     this.sweeper.dispose()
     this.activity.clear()
@@ -193,44 +216,38 @@ export class ProjectSleepPolicy {
     this.threadWakes.clear()
     this.pendingWakeOverlays.clear()
   }
-
-  isTerminalSleeping(address: string): boolean {
+  isTerminalSleeping = (addr: string) =>
+    Boolean(
+      this.backend?.isSleeping(addr) ||
+        this.opts.herdrClient.getSnapshot().sleeping?.[addr],
+    )
+  forgetSleepingTerminal = (addr: string) =>
+    this.backend?.forgetTerminal?.(addr)
+  async sleepTerminalIfPossible(addr: string): Promise<boolean> {
+    if (!this.backend || this.isTerminalSleeping(addr)) return false
     return Boolean(
-      this.backend?.isSleeping(address) ||
-        this.herdrClient.getSnapshot().sleeping?.[address],
+      (
+        await this.backend
+          .sleepTerminal(addr, { manual: true })
+          .catch(() => null)
+      )?.slept,
     )
   }
-
-  forgetSleepingTerminal(address: string): void {
-    this.backend?.forgetTerminal?.(address)
-  }
-
-  async sleepTerminalIfPossible(address: string): Promise<boolean> {
-    if (!this.backend || this.isTerminalSleeping(address)) return false
-    const res = await this.backend
-      .sleepTerminal(address, { manual: true })
-      .catch(() => null)
-    return Boolean(res?.slept)
-  }
-
-  touchActivity(address: string, atMs = this.now()): void {
+  touchActivity(addr: string, atMs = this.now()): void {
     if (this.sweeper.isDisposed()) return
-    this.activity.touch(address, atMs)
-    this.backend?.touchActivity?.(address)
+    this.activity.touch(addr, atMs)
+    this.backend?.touchActivity?.(addr)
   }
-
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (this.sweeper.isDisposed() || snapshot.connection !== 'connected') return
     this.pendingWakeOverlays.observeSnapshot(snapshot)
     this.activity.observeSnapshot(snapshot, this.now(), {
-      filter: (term) => Boolean(term.labels[PROJECT_LABEL_KEY]?.trim()),
+      filter: (t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()),
       includeOngoingAsActive: true,
     })
   }
-
-  augmentReconcileSnapshot(snapshot: HerdrSnapshot): HerdrSnapshot {
-    return this.pendingWakeOverlays.augmentSnapshot(snapshot)
-  }
+  augmentReconcileSnapshot = (s: HerdrSnapshot) =>
+    this.pendingWakeOverlays.augmentSnapshot(s)
 
   private alreadyLive(
     thread: ProjectThreadRef,
@@ -244,9 +261,11 @@ export class ProjectSleepPolicy {
     let bundle: MaterializedProjectSessionBundle | null = null
     const env = await buildProjectWakeEnv({
       ...target,
-      agentDir: this.store.root.agentDir,
+      agentDir: this.opts.store.root.agentDir,
       mcpSessionProvider: this.opts.mcpSessionProvider ?? null,
-      machineExec: this.herdrClient.machineExec?.bind(this.herdrClient),
+      machineExec: this.opts.herdrClient.machineExec?.bind(
+        this.opts.herdrClient,
+      ),
       injectHostContext: this.opts.getDefaultInjectHostContext?.(),
       home: this.opts.launchOptions?.home,
       env: this.opts.launchOptions?.env,
@@ -275,7 +294,7 @@ export class ProjectSleepPolicy {
       params.labels,
     )
     try {
-      const wakeRes = await wakeSleepingTerminalWithEnv({
+      const res = await wakeSleepingTerminalWithEnv({
         address: params.addr,
         backend: this.backend!,
         rollback: params.rollback,
@@ -289,8 +308,8 @@ export class ProjectSleepPolicy {
           return relabeled
         },
       })
-      if (!wakeRes.woken) this.pendingWakeOverlays.abort(params.wakeKey)
-      return wakeRes
+      if (!res.woken) this.pendingWakeOverlays.abort(params.wakeKey)
+      return res
     } catch (error) {
       this.pendingWakeOverlays.abort(params.wakeKey)
       throw error
@@ -303,8 +322,8 @@ export class ProjectSleepPolicy {
     patch: ThreadWakePatch,
     required = false,
   ): Promise<ProjectThreadRef | null> {
-    const updated = await this.store.mutateThreads(slug, (existing) => {
-      const idx = existing.findIndex((item) => item.id === threadId)
+    const updated = await this.opts.store.mutateThreads(slug, (existing) => {
+      const idx = existing.findIndex((i) => i.id === threadId)
       if (idx < 0) return { result: null }
       const nextThread = applyThreadWakePatch(existing[idx]!, patch, this.now())
       if (!nextThread) return { result: existing[idx]! }
@@ -350,8 +369,9 @@ export class ProjectSleepPolicy {
     threadId: string,
     options?: { manual?: boolean; reclaimZeroPty?: boolean },
   ): Promise<ProjectSleepThreadResult> {
+    const { store, herdrClient: hc } = this.opts
     const { project, thread } = await requireProjectThread(
-      this.store,
+      store,
       slug,
       threadId,
     )
@@ -369,19 +389,12 @@ export class ProjectSleepPolicy {
     ) {
       return skip('thread_active')
     }
-
-    const snapshot = this.herdrClient.getSnapshot()
-    const terminal = await resolveTerminalSnapshotOrGet(
-      this.herdrClient,
-      addr,
-      { snapshot },
-    )
+    const snapshot = hc.getSnapshot()
+    const terminal = await resolveTerminalSnapshotOrGet(hc, addr, { snapshot })
     const isRemote = Boolean(terminal && terminal.machine !== null)
-    if (isRemote && !(options?.reclaimZeroPty && thread.status === 'done')) {
+    if (isRemote && !(options?.reclaimZeroPty && thread.status === 'done'))
       return skip('remote')
-    }
-
-    const preconditionError = await evaluateSleepPreconditions({
+    const preErr = await evaluateSleepPreconditions({
       address: addr,
       terminal,
       snapshot,
@@ -391,19 +404,17 @@ export class ProjectSleepPolicy {
       checkActiveSubagentsBeforeSleep:
         this.opts.checkActiveSubagentsBeforeSleep,
     })
-    if (preconditionError) return skip(preconditionError)
+    if (preErr) return skip(preErr)
 
-    const resolvedIdentity = terminal
+    const id = terminal
       ? await resolveAndWriteThroughIdentity(terminal, {
           resolveActiveBinding: this.opts.resolveActiveBinding ?? undefined,
           resolveSessionIdentity: this.resolveSessionIdentity ?? undefined,
-          labelTerminal: (target, labels) =>
-            this.herdrClient.label(target, labels),
+          labelTerminal: (t, l) => hc.label(t, l),
           persistedSessionLabels: this.opts.persistedSessionLabels,
         })
       : parseSessionLabelIdentity(thread.sessionLabel)
-    const sessionLabel =
-      resolvedIdentity?.sessionLabel ?? thread.sessionLabel?.trim()
+    const sessionLabel = id?.sessionLabel ?? thread.sessionLabel?.trim()
     if (!sessionLabel) return skip('no_session')
     await this.patchThreadRecord(project.slug, thread.id, { sessionLabel })
 
@@ -414,13 +425,7 @@ export class ProjectSleepPolicy {
       backend: this.backend,
       manualBackendSleep: options?.manual === true || thread.status === 'done',
       reclaimZeroPty: options?.reclaimZeroPty === true,
-      reclaimTerminal: () =>
-        reclaimProjectTerminalForSleep(
-          this.herdrClient,
-          addr,
-          terminal!,
-          isRemote,
-        ),
+      reclaimTerminal: () => reclaimForSleep(hc, addr, terminal!, isRemote),
     })
     if (!outcome.ok) return skip(outcome.reason)
 
@@ -440,24 +445,30 @@ export class ProjectSleepPolicy {
   sweepIdleThreads(): Promise<ProjectSleepSweepResult> {
     const empty: ProjectSleepSweepResult = { slept: [], skipped: [] }
     return this.sweeper.runExclusive(empty, async () => {
-      const snapshot = this.herdrClient.getSnapshot()
+      const snapshot = this.opts.herdrClient.getSnapshot()
       if (snapshot.connection !== 'connected') return empty
       const nowMs = this.now()
       const byAddr = new Map(snapshot.terminals.map((t) => [t.address, t]))
       const idleMs = Math.max(0, this.opts.doneIdleMs ?? DEFAULT_DONE_IDLE_MS)
       const items: Array<{ projectSlug: string; thread: ProjectThreadRef }> = []
-      for (const p of await this.store.listProjects({
+      for (const p of await this.opts.store.listProjects({
         includeArchived: false,
       })) {
         if (!p.autoSleepIdleThreads) continue
-        for (const thread of await this.store.listThreads(p.slug)) {
+        for (const thread of await this.opts.store.listThreads(p.slug)) {
           if (thread.status !== 'done') continue
           const addr = thread.terminalAddress
           const term = byAddr.get(addr)
+          const active =
+            term?.status?.state === 'working' ||
+            term?.status?.state === 'blocked' ||
+            term?.status?.state === 'error' ||
+            snapshot.ongoing?.[addr]?.blocksAutoSleep === true ||
+            (snapshot.activeSubagents?.[addr]?.count ?? 0) > 0
           if (
             this.isTerminalSleeping(addr) ||
             term?.state !== 'live' ||
-            isTerminalActiveForProjectSleep(snapshot, term)
+            active
           ) {
             continue
           }
@@ -467,9 +478,8 @@ export class ProjectSleepPolicy {
             term.created_ms ?? 0,
             thread.updatedAt,
           )
-          if (nowMs - last >= idleMs) {
+          if (nowMs - last >= idleMs)
             items.push({ projectSlug: p.slug, thread })
-          }
         }
       }
       const { slept, skipped } = await runBoundedSleepSweep({
@@ -505,24 +515,23 @@ export class ProjectSleepPolicy {
     slug: string,
     threadId: string,
   ): Promise<ProjectWakeThreadResult> {
+    const { store, herdrClient: hc, worktreeService } = this.opts
     const { project, thread } = await requireProjectThread(
-      this.store,
+      store,
       slug,
       threadId,
     )
     const addr = thread.terminalAddress
-    const currentTerm = await resolveTerminalSnapshotOrGet(
-      this.herdrClient,
-      addr,
-      { snapshot: this.herdrClient.getSnapshot() },
-    )
+    const cur = await resolveTerminalSnapshotOrGet(hc, addr, {
+      snapshot: hc.getSnapshot(),
+    })
     const isSleeping = Boolean(this.backend && this.isTerminalSleeping(addr))
     if (
       !isSleeping &&
-      currentTerm?.state === 'live' &&
+      cur?.state === 'live' &&
       thread.worktreeCleanedAt === undefined
     ) {
-      return this.alreadyLive(thread, currentTerm)
+      return this.alreadyLive(thread, cur)
     }
 
     const matchedRepoPath = thread.repoId
@@ -532,42 +541,41 @@ export class ProjectSleepPolicy {
       project,
       thread,
       matchedRepoPath,
-      worktreeService: this.opts.worktreeService,
-      patchThread: (patch) =>
-        this.patchThreadRecord(project.slug, thread.id, patch, true),
+      worktreeService,
+      patchThread: (p) =>
+        this.patchThreadRecord(project.slug, thread.id, p, true),
     })
     const active = ensured.thread
     const revokeThread = () =>
       this.opts.onRevokeThreadTokens?.(project.slug, active.id)
+    const layout = store.layoutFor(project.slug)
+    const wakeCwd =
+      active.worktreePath?.trim() ||
+      active.cwd?.trim() ||
+      cur?.foreground?.cwd?.trim() ||
+      cur?.cwd?.trim() ||
+      matchedRepoPath?.trim() ||
+      layout.workspaceDir ||
+      join(layout.projectDir, 'workspace')
+    const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
+      worktreePath: active.worktreePath,
+      matchedRepoPath,
+      wakeCwd,
+      projectDir: layout.projectDir,
+      workspaceDir: layout.workspaceDir,
+      projectsRoot: store.root.projectsRoot,
+    })
 
     if (ensured.recreated && isSleeping) {
       this.forgetSleepingTerminal(addr)
-      if (currentTerm?.state === 'live') {
-        await reclaimProjectTerminalZeroPty(this.herdrClient, addr, true)
-      }
+      if (cur?.state === 'live')
+        await reclaimProjectTerminalZeroPty(hc, addr, true)
     } else if (isSleeping) {
-      const layout = this.store.layoutFor(project.slug)
-      const wakeCwd =
-        active.worktreePath?.trim() ||
-        active.cwd?.trim() ||
-        currentTerm?.foreground?.cwd?.trim() ||
-        currentTerm?.cwd?.trim() ||
-        matchedRepoPath?.trim() ||
-        layout.workspaceDir
-      const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
-        worktreePath: active.worktreePath,
-        matchedRepoPath,
-        wakeCwd,
-        projectDir: layout.projectDir,
-        workspaceDir: layout.workspaceDir,
-        projectsRoot: this.store.root.projectsRoot,
-      })
-      const projectLabels = buildProjectThreadLabels(project, active)
       const wakeRes = await this.wakeSleepingWithOverlay({
         wakeKey: `${project.slug}\0${active.id}`,
         addr,
-        sourceTerminal: currentTerm,
-        labels: projectLabels,
+        sourceTerminal: cur,
+        labels: buildProjectThreadLabels(project, active),
         managedTrustPolicy,
         target: {
           project,
@@ -578,42 +586,36 @@ export class ProjectSleepPolicy {
         },
         rollback: revokeThread,
         ensureLabels: (term) => {
-          const sessionLabel =
+          const sl =
             term.labels[VELA_SESSION_LABEL_KEY]?.trim() || active.sessionLabel
-          const hasLabels =
-            term.labels[PROJECT_LABEL_KEY]?.trim() === project.slug &&
+          return term.labels[PROJECT_LABEL_KEY]?.trim() === project.slug &&
             term.labels[PROJECT_THREAD_LABEL_KEY]?.trim() === active.id &&
             term.labels[PROJECT_ID_LABEL_KEY]?.trim() === project.id
-          return hasLabels
             ? Promise.resolve(term)
-            : this.herdrClient
+            : hc
                 .label(
                   term.address,
-                  buildProjectThreadLabels(project, active, sessionLabel),
+                  buildProjectThreadLabels(project, active, sl),
                 )
                 .catch(() => term)
         },
       })
       if (!wakeRes.woken) return { woken: false, reason: wakeRes.reason }
-      const label =
-        wakeRes.terminal.labels[VELA_SESSION_LABEL_KEY]?.trim() ||
-        active.sessionLabel
       return this.completeThreadWake(
         project,
         active.id,
         wakeRes.terminal,
         'sleep_service',
-        label,
+        wakeRes.terminal.labels[VELA_SESSION_LABEL_KEY]?.trim() ||
+          active.sessionLabel,
       )
     }
 
-    if (!ensured.recreated && currentTerm?.state === 'live') {
-      return this.alreadyLive(active, currentTerm)
-    }
-
-    const fromTerminal = currentTerm
+    if (!ensured.recreated && cur?.state === 'live')
+      return this.alreadyLive(active, cur)
+    const fromTerminal = cur
       ? (
-          await resolveProjectTerminalIdentity(currentTerm, {
+          await resolveProjectTerminalIdentity(cur, {
             resolveActiveBinding: this.opts.resolveActiveBinding ?? undefined,
             resolveSessionIdentity: this.resolveSessionIdentity ?? undefined,
           })
@@ -623,7 +625,6 @@ export class ProjectSleepPolicy {
       fromTerminal ?? parseSessionLabelIdentity(active.sessionLabel)
     if (!identity) return { woken: false, reason: 'no_session' }
 
-    const layout = this.store.layoutFor(project.slug)
     const { sessionLabel, spawned } = await runWithRollback({
       rollback: revokeThread,
       action: async () => {
@@ -638,11 +639,11 @@ export class ProjectSleepPolicy {
           project,
           thread: active,
           identity,
-          currentTerm,
+          currentTerm: cur,
           matchedRepoPath,
           projectDir: layout.projectDir,
           workspaceDir: layout.workspaceDir,
-          projectsRoot: this.store.root.projectsRoot,
+          projectsRoot: store.root.projectsRoot,
           env,
           sessionBundle: bundle,
           defaultBypassPermissions: this.opts.getDefaultBypassPermissions?.(),
@@ -656,9 +657,9 @@ export class ProjectSleepPolicy {
           runInput: spec.runInput,
           managedTrustPolicy: trust,
           fallback: () =>
-            launchHerdrTerminal(this.herdrClient, spec.runInput, {
+            launchHerdrTerminal(hc, spec.runInput, {
               ...this.opts.launchOptions,
-              worktreeService: this.opts.worktreeService,
+              worktreeService,
               ...trust,
             }),
         })
@@ -671,9 +672,9 @@ export class ProjectSleepPolicy {
       spawned,
       'zero_pty_resume',
       sessionLabel,
-      currentTerm && currentTerm.address !== spawned.address
+      cur && cur.address !== spawned.address
         ? async () => {
-            await this.herdrClient.rm?.(currentTerm.address).catch(() => {})
+            await hc.rm?.(cur.address).catch(() => {})
           }
         : undefined,
     )
@@ -687,25 +688,19 @@ export class ProjectSleepPolicy {
   }
 
   private async performEnsureMainAwake(slug: string): Promise<string | null> {
-    const project = await this.store.getProject(slug)
-    if (!project?.mainTerminalAddress) return null
-    const addr = project.mainTerminalAddress
-    if (!this.backend?.isSleeping(addr)) return addr
-
-    const snapshot = this.herdrClient.getSnapshot()
-    const existing = await resolveTerminalSnapshotOrGet(
-      this.herdrClient,
-      addr,
-      { snapshot },
-    )
+    const { store, herdrClient: hc } = this.opts
+    const project = await store.getProject(slug)
+    const addr = project?.mainTerminalAddress
+    if (!project || !addr || !this.backend?.isSleeping(addr))
+      return addr ?? null
+    const snapshot = hc.getSnapshot()
+    const existing = await resolveTerminalSnapshotOrGet(hc, addr, { snapshot })
     const mainThreadId =
       existing?.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || 'main'
-    const engine = resolveSleepingProjectEngine(
-      snapshot,
-      addr,
-      existing,
-      project.engineDefaults.coordinator.engine,
-    )
+    const engine =
+      asProjectEngine(snapshot.sleeping?.[addr]?.agent) ??
+      (existing ? detectProjectEngineFromTerminal(existing) : null) ??
+      project.engineDefaults.coordinator.engine
     const mainLabels = {
       [PROJECT_LABEL_KEY]: project.slug,
       [PROJECT_ROLE_LABEL_KEY]: 'main',
@@ -719,27 +714,21 @@ export class ProjectSleepPolicy {
       labels: mainLabels,
       managedTrustPolicy: {
         kind: 'vela_owned_project_dir',
-        projectsRoot: this.store.root.projectsRoot,
+        projectsRoot: store.root.projectsRoot,
       },
       target: { project, threadId: mainThreadId, role: 'main', engine },
       rollback: () => this.opts.onRevokeMainTokens?.(project.slug),
-      ensureLabels: (term) => {
-        const needsLabel =
-          term.address !== addr &&
-          (term.labels[PROJECT_LABEL_KEY]?.trim() !== project.slug ||
-            term.labels[PROJECT_THREAD_LABEL_KEY]?.trim() !== mainThreadId)
-        return needsLabel
-          ? this.herdrClient.label(term.address, mainLabels).catch(() => term)
-          : Promise.resolve(term)
-      },
+      ensureLabels: (t) =>
+        t.address !== addr &&
+        (t.labels[PROJECT_LABEL_KEY]?.trim() !== project.slug ||
+          t.labels[PROJECT_THREAD_LABEL_KEY]?.trim() !== mainThreadId)
+          ? hc.label(t.address, mainLabels).catch(() => t)
+          : Promise.resolve(t),
     })
     if (!wakeRes.woken) return null
     const nextAddr = wakeRes.terminal.address
-    if (nextAddr !== addr) {
-      await this.store.updateProject(project.slug, {
-        mainTerminalAddress: nextAddr,
-      })
-    }
+    if (nextAddr !== addr)
+      await store.updateProject(project.slug, { mainTerminalAddress: nextAddr })
     this.touchActivity(nextAddr)
     return nextAddr
   }

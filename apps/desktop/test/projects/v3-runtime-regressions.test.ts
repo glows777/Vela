@@ -19,8 +19,8 @@ import {
   readProjectTurnState,
   writeProjectTurnState,
 } from '../../src/main/projects/mcp-handlers.ts'
+import type { ProjectRuntimeHerdrHost } from '../../src/main/projects/runtime.ts'
 import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
-import type { ProjectRuntimeHerdrHost } from '../../src/main/projects/runtime-helpers.ts'
 import {
   materializeProjectSessionBundle,
   projectSessionIdFor,

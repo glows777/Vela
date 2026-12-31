@@ -1,8 +1,7 @@
 /**
- * Pure terminal-engine detection, H2 single-arbiter session-identity wiring
- * (`main/herdr/session-identity.ts` + unconditional `vela.session` write-through),
- * and `HerdrTerminal -> ProjectThreadStatus` mapping shared across `launcher.ts`,
- * `reconciler.ts`, `handoff.ts`, and `sleep-policy.ts`.
+ * Pure terminal-engine detection, H2 session-identity wiring, declarative
+ * `HerdrTerminal -> ProjectThreadStatus` transitions, and shared Project/Thread
+ * lookup & terminal cleanup primitives.
  */
 
 import { existsSync } from 'node:fs'
@@ -28,6 +27,8 @@ import {
   PROJECT_GIT_BRANCH_LABEL_KEY,
   PROJECT_ID_LABEL_KEY,
   PROJECT_LABEL_KEY,
+  PROJECT_MAIN_ARCHIVE_ROLE,
+  PROJECT_READONLY_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectEngineId,
@@ -35,6 +36,7 @@ import {
   type ProjectThreadRef,
   type ProjectThreadStatus,
 } from '../../shared/projects.ts'
+import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
 import {
   ensurePersistedSessionIdentity,
@@ -51,7 +53,7 @@ import { attachProjectSessionBundleToArgv } from './launcher-argv.ts'
 import type { MaterializedProjectSessionBundle } from './session-bundle.ts'
 import type { ProjectStore } from './store.ts'
 
-const VALID_PROJECT_ENGINES = new Set<ProjectEngineId>([
+const VALID_ENGINES = new Set<ProjectEngineId>([
   'claude',
   'codex',
   'agy',
@@ -59,6 +61,16 @@ const VALID_PROJECT_ENGINES = new Set<ProjectEngineId>([
   'vela',
 ])
 const VELA_SESSION_LABEL_KEY = 'vela.session'
+const ABNORMAL_FINISH_REASONS = new Set([
+  'killed',
+  'lost',
+  'error',
+  'failed',
+  'crashed',
+  'timeout',
+  'timed_out',
+  'aborted',
+])
 
 export type ReconcileWakeEventKind =
   | 'waiting_human'
@@ -69,18 +81,12 @@ export type ReconcileWakeEventKind =
 export type ProjectTerminalSessionIdentity = {
   engine: ProjectEngineId
   sessionId: string
-  /** Canonical `vela.session` label value (e.g. `claude:id:<uuid>`). */
   sessionLabel?: string
   tier?: SessionIdentityTier
   source?: ResolvedSessionIdentity['source']
   path?: string
 }
 
-/**
- * Optional custom session-identity lookup hook. Results are fed into H2's
- * canonical `resolveTerminalSessionIdentity` arbiter so `P0 > P1 > P2 > P3 > P4`
- * precedence is always preserved.
- */
 export type ProjectSessionIdentityResolver = (
   terminal: HerdrTerminal,
 ) =>
@@ -88,10 +94,6 @@ export type ProjectSessionIdentityResolver = (
   | ProjectTerminalSessionIdentity
   | null
 
-/**
- * Adapter onto `HerdrTranscriptService.resolveActiveBinding` for live FD/lock/PID
- * session evidence (`P2`) and manual overrides (`P0`).
- */
 export type ProjectSessionBindingLookup = (
   address: string,
 ) =>
@@ -103,17 +105,39 @@ export type ResolveProjectIdentityOptions = {
   resolveActiveBinding?: ProjectSessionBindingLookup
   resolveSessionIdentity?: ProjectSessionIdentityResolver
   labelTerminal?: (
-    terminal: string,
+    t: string,
     labels: Record<string, string>,
   ) => Promise<unknown>
   persistedSessionLabels?: Set<string>
 }
 
-function asProjectEngine(
+export type ParsedProjectTerminalLabels = {
+  projectSlug: string
+  role: string
+  threadId: string
+  sessionLabel: string
+  isReadonlyArchive: boolean
+}
+
+export function parseProjectTerminalLabels(
+  term: Pick<HerdrTerminal, 'labels'>,
+): ParsedProjectTerminalLabels {
+  const projectSlug = term.labels[PROJECT_LABEL_KEY]?.trim() ?? ''
+  const role = term.labels[PROJECT_ROLE_LABEL_KEY]?.trim() ?? ''
+  const threadId = term.labels[PROJECT_THREAD_LABEL_KEY]?.trim() ?? ''
+  const sessionLabel = term.labels[VELA_SESSION_LABEL_KEY]?.trim() ?? ''
+  const isReadonlyArchive =
+    role === PROJECT_MAIN_ARCHIVE_ROLE ||
+    (Boolean(projectSlug) &&
+      term.labels[PROJECT_READONLY_LABEL_KEY]?.trim() === '1')
+  return { projectSlug, role, threadId, sessionLabel, isReadonlyArchive }
+}
+
+export function asProjectEngine(
   raw: string | null | undefined,
 ): ProjectEngineId | null {
   const norm = normalizeHerdrEngine(raw)
-  return norm && VALID_PROJECT_ENGINES.has(norm as ProjectEngineId)
+  return norm && VALID_ENGINES.has(norm as ProjectEngineId)
     ? (norm as ProjectEngineId)
     : null
 }
@@ -123,37 +147,17 @@ export function parseSessionLabelIdentity(
 ): ProjectTerminalSessionIdentity | null {
   const trimmed = rawLabel?.trim()
   if (!trimmed) return null
-  const target = toStaticResumeTarget(
-    parseHerdrSessionLabel(trimmed, null, false),
-  )
-  if (!target) return null
-  return {
-    engine: target.engine,
-    sessionId: target.sessionId,
-    sessionLabel: trimmed,
-    ...(target.path ? { path: target.path } : {}),
-  }
+  const t = toStaticResumeTarget(parseHerdrSessionLabel(trimmed, null, false))
+  return t
+    ? {
+        engine: t.engine,
+        sessionId: t.sessionId,
+        sessionLabel: trimmed,
+        ...(t.path ? { path: t.path } : {}),
+      }
+    : null
 }
 
-function toProjectIdentity(
-  resolved: ResolvedSessionIdentity,
-): ProjectTerminalSessionIdentity {
-  return {
-    engine: resolved.engine,
-    sessionId: resolved.sessionId,
-    sessionLabel: formatVelaSessionLabel(resolved.engine, resolved.sessionId),
-    tier: resolved.tier,
-    source: resolved.source,
-    ...(resolved.path ? { path: resolved.path } : {}),
-  }
-}
-
-/**
- * Resolves a terminal's canonical session identity through landed H2
- * `resolveTerminalSessionIdentity` (`P0 > P1 > P2 > P3 > P4`), combining live
- * `HerdrTranscriptService.resolveActiveBinding` evidence, static terminal claims
- * (OSC 7577, `vela.session`, `pi.session_file`, launch argv), and any custom hook.
- */
 export async function resolveProjectTerminalIdentity(
   terminal: HerdrTerminal,
   options: Pick<
@@ -173,7 +177,6 @@ export async function resolveProjectTerminalIdentity(
       activeBinding = null
     }
   }
-
   const extraClaims: IdentityClaim[] = []
   if (options.resolveSessionIdentity) {
     const custom = await options.resolveSessionIdentity(terminal)
@@ -187,24 +190,25 @@ export async function resolveProjectTerminalIdentity(
       })
     }
   }
-
   const resolved = resolveTerminalSessionIdentity({
     terminal,
     activeBinding,
     ...(extraClaims.length > 0 ? { extraClaims } : {}),
   })
-  if (!resolved) {
-    return { resolved: null, identity: null }
+  if (!resolved) return { resolved: null, identity: null }
+  return {
+    resolved,
+    identity: {
+      engine: resolved.engine,
+      sessionId: resolved.sessionId,
+      sessionLabel: formatVelaSessionLabel(resolved.engine, resolved.sessionId),
+      tier: resolved.tier,
+      source: resolved.source,
+      ...(resolved.path ? { path: resolved.path } : {}),
+    },
   }
-  return { resolved, identity: toProjectIdentity(resolved) }
 }
 
-/**
- * Resolves a terminal's session identity via H2's single arbiter and unconditionally
- * writes through `vela.session=<engine>:id:<sessionId>` onto `hc` regardless of launch
- * origin (GUI, `--bg --keep`, `Herdr.app`, or external `hc run`) so exit, Auto-Sleep
- * 0-PTY reclamation, and host restart recover `O(1)`.
- */
 export async function resolveAndWriteThroughIdentity(
   terminal: HerdrTerminal,
   options: ResolveProjectIdentityOptions,
@@ -214,7 +218,6 @@ export async function resolveAndWriteThroughIdentity(
     options,
   )
   if (!resolved || !identity) return null
-
   if (options.labelTerminal) {
     await ensurePersistedSessionIdentity({
       terminal,
@@ -243,199 +246,104 @@ export function buildProjectThreadLabels(
   }
 }
 
-async function gracefulQuitRemoteTerminal(
-  client: {
-    get(address: string): Promise<HerdrTerminal>
-    keys?(address: string, keys: string[]): Promise<unknown>
-  },
-  address: string,
-  graceMs = 1_500,
-  pollMs = 100,
-): Promise<HerdrTerminal | null> {
-  if (!client.keys) return await client.get(address).catch(() => null)
-  const sendKey = (key: string) => client.keys!(address, [key]).catch(() => {})
-  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  await sendKey('esc')
-  await delay(150)
-  await sendKey('ctrl+c')
-  await delay(150)
-  await sendKey('ctrl+c')
-  let last: HerdrTerminal | null = null
-  for (let waited = 0; waited < graceMs; waited += pollMs) {
-    await delay(pollMs)
-    const cur = await client.get(address).catch(() => null)
-    if (cur !== null) {
-      last = cur
-      if (cur.state !== 'live') return cur
-    }
-  }
-  return last ?? (await client.get(address).catch(() => null))
-}
-
-/** Detects one of the 5 supported Vela Project engines from a `HerdrTerminal`, or `null`. */
 export function detectProjectEngineFromTerminal(
-  terminal: Pick<
+  t: Pick<
     HerdrTerminal,
     'engine' | 'status' | 'foreground' | 'argv' | 'labels'
   >,
 ): ProjectEngineId | null {
-  const sessionLabel = terminal.labels[VELA_SESSION_LABEL_KEY]?.trim()
-  if (sessionLabel) {
-    const colon = sessionLabel.indexOf(':')
-    if (colon > 0) {
-      const fromSession = asProjectEngine(sessionLabel.slice(0, colon))
-      if (fromSession) return fromSession
-    }
+  const sl = t.labels[VELA_SESSION_LABEL_KEY]?.trim()
+  const colon = sl ? sl.indexOf(':') : -1
+  if (sl && colon > 0) {
+    const eng = asProjectEngine(sl.slice(0, colon))
+    if (eng) return eng
   }
-  const fgArgv = terminal.foreground?.argv.length
-    ? unwrapHerdrShellArgv(terminal.foreground.argv)
+  const fg = t.foreground?.argv.length
+    ? unwrapHerdrShellArgv(t.foreground.argv)
     : []
-  const rawArgv = terminal.argv.length
-    ? unwrapHerdrShellArgv(terminal.argv)
-    : []
-  const candidates = [
-    terminal.status?.app,
-    terminal.engine,
-    terminal.foreground?.name,
-    fgArgv[0],
-    rawArgv[0],
-  ]
-  for (const candidate of candidates) {
-    const engine = asProjectEngine(candidate)
-    if (engine) return engine
+  const raw = t.argv.length ? unwrapHerdrShellArgv(t.argv) : []
+  for (const c of [
+    t.status?.app,
+    t.engine,
+    t.foreground?.name,
+    fg[0],
+    raw[0],
+  ]) {
+    const eng = asProjectEngine(c)
+    if (eng) return eng
   }
   return null
 }
 
-const ABNORMAL_FINISH_REASONS = new Set([
-  'killed',
-  'lost',
-  'error',
-  'failed',
-  'crashed',
-  'timeout',
-  'timed_out',
-  'aborted',
-])
-
-export function isErroredFinishedTerminal(terminal: HerdrTerminal): boolean {
-  if (terminal.status?.state === 'error') return true
-  if (terminal.signal !== null) return true
-  if (terminal.exit_code !== null && terminal.exit_code !== 0) return true
-  const reason = terminal.reason?.trim().toLowerCase()
-  if (reason && ABNORMAL_FINISH_REASONS.has(reason)) return true
-  return false
+export function isErroredFinishedTerminal(t: HerdrTerminal): boolean {
+  if (
+    t.status?.state === 'error' ||
+    t.signal !== null ||
+    (t.exit_code !== null && t.exit_code !== 0)
+  ) {
+    return true
+  }
+  const reason = t.reason?.trim().toLowerCase()
+  return Boolean(reason && ABNORMAL_FINISH_REASONS.has(reason))
 }
 
-/**
- * Maps a `HerdrTerminal`'s runtime state onto `ProjectThreadStatus` plus an optional
- * catch-up wake reason when an offline/live transition needs Main's attention.
- */
+/** Declarative terminal signal -> thread status & wake transition evaluator. */
 export function deriveProjectThreadStatus(
   terminal: HerdrTerminal,
-  previousStatus?: ProjectThreadStatus,
+  prev?: ProjectThreadStatus,
   options?: { isSleeping?: boolean; catchUpAttention?: boolean },
 ): {
   status: ProjectThreadStatus
   wakeKind: ReconcileWakeEventKind | null
   statusMessage?: string
 } {
-  const statusMsg = terminal.status?.msg?.trim() || undefined
-
   if (options?.isSleeping) {
-    const status: ProjectThreadStatus =
-      previousStatus === 'done' ? 'done' : 'ready_for_review'
-    return { status, wakeKind: null }
+    return {
+      status: prev === 'done' ? 'done' : 'ready_for_review',
+      wakeKind: null,
+    }
   }
+  const msg = terminal.status?.msg?.trim() || undefined
+  const out = (
+    status: ProjectThreadStatus,
+    wakeKind: ReconcileWakeEventKind | null,
+  ) => ({ status, wakeKind, ...(msg ? { statusMessage: msg } : {}) })
+  const completedWake =
+    prev === undefined || prev === 'working' || prev === 'waiting_human'
+      ? ('completed' as const)
+      : null
+  const attnWake = (kind: 'error' | 'waiting_human') =>
+    prev !== 'waiting_human' || options?.catchUpAttention ? kind : null
 
   if (terminal.state === 'finished') {
-    if (previousStatus === 'done') {
-      return { status: 'done', wakeKind: null }
-    }
-    if (isErroredFinishedTerminal(terminal)) {
-      const transitioned = previousStatus !== 'waiting_human'
-      const wakeKind =
-        transitioned || options?.catchUpAttention ? 'error' : null
-      return {
-        status: 'waiting_human',
-        wakeKind,
-        ...(statusMsg ? { statusMessage: statusMsg } : {}),
+    if (prev === 'done') return { status: 'done', wakeKind: null }
+    return isErroredFinishedTerminal(terminal)
+      ? out('waiting_human', attnWake('error'))
+      : out('ready_for_review', completedWake)
+  }
+  switch (terminal.status?.state) {
+    case 'blocked':
+      return out('waiting_human', attnWake('waiting_human'))
+    case 'error':
+      return prev === 'done'
+        ? { status: 'done', wakeKind: null }
+        : out('waiting_human', attnWake('error'))
+    case 'working':
+      return out('working', null)
+    case 'done':
+      return prev === 'done'
+        ? { status: 'done', wakeKind: null }
+        : out('ready_for_review', completedWake)
+    default:
+      if (prev === 'done' || prev === 'ready_for_review') {
+        return { status: prev, wakeKind: null }
       }
-    }
-    const transitioned =
-      previousStatus === undefined ||
-      previousStatus === 'working' ||
-      previousStatus === 'waiting_human'
-    return {
-      status: 'ready_for_review',
-      wakeKind: transitioned ? 'completed' : null,
-      ...(statusMsg ? { statusMessage: statusMsg } : {}),
-    }
+      return terminal.turn > 0
+        ? { status: 'ready_for_review', wakeKind: 'completed' }
+        : { status: 'working', wakeKind: null }
   }
-
-  // Live terminal
-  const statusState = terminal.status?.state
-  if (statusState === 'blocked') {
-    const transitioned = previousStatus !== 'waiting_human'
-    return {
-      status: 'waiting_human',
-      wakeKind:
-        transitioned || options?.catchUpAttention ? 'waiting_human' : null,
-      ...(statusMsg ? { statusMessage: statusMsg } : {}),
-    }
-  }
-  if (statusState === 'error') {
-    if (previousStatus === 'done') {
-      return { status: 'done', wakeKind: null }
-    }
-    const transitioned = previousStatus !== 'waiting_human'
-    return {
-      status: 'waiting_human',
-      wakeKind: transitioned || options?.catchUpAttention ? 'error' : null,
-      ...(statusMsg ? { statusMessage: statusMsg } : {}),
-    }
-  }
-  if (statusState === 'working') {
-    return {
-      status: 'working',
-      wakeKind: null,
-      ...(statusMsg ? { statusMessage: statusMsg } : {}),
-    }
-  }
-  if (statusState === 'done') {
-    if (previousStatus === 'done') {
-      return { status: 'done', wakeKind: null }
-    }
-    const transitioned =
-      previousStatus === undefined ||
-      previousStatus === 'working' ||
-      previousStatus === 'waiting_human'
-    return {
-      status: 'ready_for_review',
-      wakeKind: transitioned ? 'completed' : null,
-      ...(statusMsg ? { statusMessage: statusMsg } : {}),
-    }
-  }
-
-  // Idle / unreported live terminal
-  if (previousStatus === 'done') {
-    return { status: 'done', wakeKind: null }
-  }
-  if (previousStatus === 'ready_for_review') {
-    return { status: 'ready_for_review', wakeKind: null }
-  }
-  if (previousStatus === 'working' || previousStatus === 'waiting_human') {
-    if (terminal.turn > 0) {
-      return { status: 'ready_for_review', wakeKind: 'completed' }
-    }
-    return { status: 'working', wakeKind: null }
-  }
-  return terminal.turn > 0
-    ? { status: 'ready_for_review', wakeKind: 'completed' }
-    : { status: 'working', wakeKind: null }
 }
 
-/** Reclaims a terminal PTY by optionally killing a live process and calling `rm`. */
 export async function reclaimProjectTerminalZeroPty(
   client: {
     kill?(address: string): Promise<unknown>
@@ -444,9 +352,7 @@ export async function reclaimProjectTerminalZeroPty(
   address: string,
   isLive: boolean,
 ): Promise<string | null> {
-  if ((isLive && !client.kill) || !client.rm) {
-    return 'reclaim_unavailable'
-  }
+  if ((isLive && !client.kill) || !client.rm) return 'reclaim_unavailable'
   if (isLive) {
     try {
       await client.kill!(address)
@@ -462,59 +368,119 @@ export async function reclaimProjectTerminalZeroPty(
   return null
 }
 
-/** Gracefully quits (when remote live) and reclaims a terminal's PTY. */
-export async function reclaimProjectTerminalForSleep(
+/** Shared terminal stop/reclaim loop for project archive, delete, and worktree GC. */
+export async function stopOwnedProjectTerminals(input: {
+  slug?: string
+  mode: 'archive' | 'delete'
   client: {
-    get(address: string): Promise<HerdrTerminal>
-    keys?(address: string, keys: string[]): Promise<unknown>
+    getSnapshot(): HerdrSnapshot
     kill?(address: string): Promise<unknown>
-    rm?(address: string): Promise<void>
-  },
-  address: string,
-  terminal: HerdrTerminal | null,
-  isRemote: boolean,
-): Promise<string | null> {
-  if (!terminal) return null
-  if (terminal.state !== 'live') {
-    return await reclaimProjectTerminalZeroPty(client, address, false)
+    rm?(address: string): Promise<unknown>
   }
-  const latest = isRemote
-    ? await gracefulQuitRemoteTerminal(client, address)
-    : terminal
-  return await reclaimProjectTerminalZeroPty(
-    client,
-    address,
-    latest === null || latest.state === 'live',
-  )
+  sleepPolicy?: {
+    isTerminalSleeping(address: string): boolean
+    sleepTerminalIfPossible(address: string): Promise<boolean>
+    forgetSleepingTerminal(address: string): void
+  } | null
+  capturedProject?: ProjectRecord | null
+  capturedThreads?: readonly ProjectThreadRef[]
+  preStoppedAddresses?: ReadonlySet<string>
+  includeLabeledFromSnapshot?: boolean
+  onError?: (cause: unknown) => void
+}): Promise<Set<string>> {
+  const { client, sleepPolicy, mode } = input
+  const addrs = new Set<string>()
+  if (input.capturedProject?.mainTerminalAddress) {
+    addrs.add(input.capturedProject.mainTerminalAddress)
+  }
+  for (const t of input.capturedThreads ?? []) {
+    if (t.terminalAddress) addrs.add(t.terminalAddress)
+  }
+  if (input.includeLabeledFromSnapshot && input.slug) {
+    for (const term of client.getSnapshot().terminals) {
+      if (term.labels[PROJECT_LABEL_KEY]?.trim() === input.slug) {
+        addrs.add(term.address)
+      }
+    }
+  }
+  const stopped = new Set<string>(input.preStoppedAddresses ?? [])
+  for (const addr of addrs) {
+    if (stopped.has(addr)) continue
+    const snap = client.getSnapshot()
+    if (
+      mode === 'archive' &&
+      (sleepPolicy?.isTerminalSleeping(addr) || snap.sleeping?.[addr])
+    ) {
+      stopped.add(addr)
+      continue
+    }
+    const term = snap.terminals.find((t) => t.address === addr)
+    let ok = term?.state !== 'live'
+    if (term?.state === 'live') {
+      if (client.kill) {
+        try {
+          await client.kill(addr)
+          ok = true
+        } catch (cause) {
+          if (isTerminalNotFoundError(cause)) ok = true
+          else input.onError?.(cause)
+        }
+      } else if (mode === 'archive' && term.machine === null && sleepPolicy) {
+        ok = await sleepPolicy.sleepTerminalIfPossible(addr)
+      }
+    }
+    if (ok) {
+      stopped.add(addr)
+      if (mode === 'delete') {
+        if (term && client.rm) await client.rm(addr).catch(() => {})
+        sleepPolicy?.forgetSleepingTerminal(addr)
+      }
+    }
+  }
+  return stopped
 }
 
-/**
- * Resolves effective `bypassPermissions` when waking a thread: preserves any
- * explicit permission mode observed on the prior terminal (`ask` or `bypass` /
- * bypass argv flags) before falling back to `defaultBypass`.
- */
+/** Clears Project labels, kills, and removes a failed/rolled-back terminal launch. */
+export async function cleanupRolledBackProjectTerminal(
+  client: {
+    label(address: string, labels: Record<string, string>): Promise<unknown>
+    kill?(address: string): Promise<unknown>
+    rm?(address: string): Promise<unknown>
+  },
+  address: string,
+): Promise<void> {
+  await client
+    .label(address, {
+      [PROJECT_LABEL_KEY]: '',
+      [PROJECT_ROLE_LABEL_KEY]: '',
+      [PROJECT_THREAD_LABEL_KEY]: '',
+      [PROJECT_ID_LABEL_KEY]: '',
+    })
+    .catch(() => {})
+  await client.kill?.(address).catch(() => {})
+  await client.rm?.(address).catch(() => {})
+}
+
 export function resolveWakeBypassPermissions(
   currentTerm: { labels?: Record<string, string> } | null | undefined,
   allowedFlags: readonly string[],
   defaultBypass: boolean | null | undefined,
 ): boolean | undefined {
-  const priorMode = currentTerm?.labels?.['vela.permission_mode']
+  const prior = currentTerm?.labels?.['vela.permission_mode']
     ?.trim()
     .toLowerCase()
-  if (priorMode === 'ask') return false
-  if (priorMode === 'bypass') return true
-  const hasObservedBypassFlag =
+  if (prior === 'ask') return false
+  if (prior === 'bypass') return true
+  const hasBypass =
     allowedFlags.includes('--dangerously-skip-permissions') ||
     allowedFlags.includes('--dangerously-bypass-approvals-and-sandbox') ||
     allowedFlags.includes('--yolo') ||
     (allowedFlags.includes('--permission-mode') &&
       allowedFlags[allowedFlags.indexOf('--permission-mode') + 1] ===
         'bypassPermissions')
-  if (hasObservedBypassFlag) return true
-  return defaultBypass ?? undefined
+  return hasBypass ? true : (defaultBypass ?? undefined)
 }
 
-/** Resolves managed trust policy for a waking Project thread (`worktree` or isolated `workspaceDir`). */
 export function resolveProjectThreadWakeTrustPolicy(input: {
   worktreePath?: string
   matchedRepoPath?: string | null
@@ -526,26 +492,19 @@ export function resolveProjectThreadWakeTrustPolicy(input: {
   if (input.worktreePath?.trim() && input.matchedRepoPath?.trim()) {
     return { kind: 'vela_project_worktree' }
   }
-  const effectiveWorkspaceDir =
-    input.workspaceDir?.trim() || join(input.projectDir, 'workspace')
-  if (resolve(input.wakeCwd) === resolve(effectiveWorkspaceDir)) {
-    return {
-      kind: 'vela_owned_project_dir',
-      projectsRoot: input.projectsRoot,
-    }
-  }
-  return undefined
+  const ws = input.workspaceDir?.trim() || join(input.projectDir, 'workspace')
+  return resolve(input.wakeCwd) === resolve(ws)
+    ? { kind: 'vela_owned_project_dir', projectsRoot: input.projectsRoot }
+    : undefined
 }
 
 export type ThreadWakePatch = {
   terminalAddress?: string
   sessionLabel?: string
   branch?: string
-  /** Set to `null` to clear `worktreeCleanedAt` after recreating a cleaned worktree. */
   worktreeCleanedAt?: number | null
 }
 
-/** Applies a wake/recreate patch onto `cur` or returns `null` when unchanged. */
 export function applyThreadWakePatch(
   cur: ProjectThreadRef,
   patch: ThreadWakePatch,
@@ -566,26 +525,18 @@ export function applyThreadWakePatch(
   ) {
     return null
   }
-  const nextThread: ProjectThreadRef = {
+  const next: ProjectThreadRef = {
     ...cur,
     terminalAddress: nextAddr,
     ...(nextLabel ? { sessionLabel: nextLabel } : {}),
     ...(nextBranch ? { branch: nextBranch } : {}),
     updatedAt: Math.max(nowMs, cur.updatedAt + 1),
   }
-  if (nextCleanedAt === undefined) {
-    delete nextThread.worktreeCleanedAt
-  } else {
-    nextThread.worktreeCleanedAt = nextCleanedAt
-  }
-  return nextThread
+  if (nextCleanedAt === undefined) delete next.worktreeCleanedAt
+  else next.worktreeCleanedAt = nextCleanedAt
+  return next
 }
 
-/**
- * Transparently re-materializes a thread's cleaned or missing managed worktree
- * at its EXACT original `worktreePath` before resuming/waking the agent, and
- * persists updated `branch` / cleared `worktreeCleanedAt` when needed.
- */
 export async function ensureWakeWorktreeReady(input: {
   project: ProjectRecord
   thread: ProjectThreadRef
@@ -601,7 +552,6 @@ export async function ensureWakeWorktreeReady(input: {
     input.thread.worktreeCleanedAt !== undefined ||
     (input.thread.machine === null && !existsSync(wtPath))
   if (!needsRecreate) return { thread: input.thread, recreated: false }
-
   const singleRepo =
     input.project.repos.length === 1 &&
     input.project.repos[0]?.machine === input.thread.machine
@@ -613,7 +563,6 @@ export async function ensureWakeWorktreeReady(input: {
       `Cannot recreate cleaned worktree "${wtPath}" for thread "${input.thread.id}": matching repository is no longer configured on project "${input.project.slug}".`,
     )
   }
-
   const res = await input.worktreeService.recreateWorktreeAtPath({
     machine: input.thread.machine,
     repoPath,
@@ -637,21 +586,45 @@ export async function ensureWakeWorktreeReady(input: {
   return { thread: input.thread, recreated: false }
 }
 
+/** Fetches a project with consistent missing/archived guards across controllers. */
+export async function requireProject(
+  store: ProjectStore,
+  slug: string,
+  opts?: { allowArchived?: boolean; rpcError?: boolean; action?: string },
+): Promise<ProjectRecord> {
+  const mkErr = (msg: string) =>
+    opts?.rpcError ? new BridgeRpcError('invalid_request', msg) : new Error(msg)
+  const project = await store.getProject(slug)
+  if (!project) throw mkErr(`Project "${slug}" does not exist.`)
+  if (!opts?.allowArchived && project.archived) {
+    const tail = opts?.action
+      ? `Unarchive it before ${opts.action}.`
+      : 'Unarchive it first.'
+    throw mkErr(`Project "${project.slug}" is archived. ${tail}`)
+  }
+  return project
+}
+
 /** Fetches a project and one of its threads, throwing an actionable error if missing. */
 export async function requireProjectThread(
   store: ProjectStore,
   slug: string,
   threadId: string,
+  opts?: { allowArchived?: boolean; rpcError?: boolean; action?: string },
 ): Promise<{ project: ProjectRecord; thread: ProjectThreadRef }> {
-  const project = await store.getProject(slug)
-  if (!project) throw new Error(`Project "${slug}" does not exist.`)
+  const project = await requireProject(store, slug, {
+    allowArchived: opts?.allowArchived ?? true,
+    rpcError: opts?.rpcError,
+    action: opts?.action,
+  })
   const thread = (await store.listThreads(project.slug)).find(
     (t) => t.id === threadId,
   )
   if (!thread) {
-    throw new Error(
-      `Thread "${threadId}" does not exist in project "${project.slug}".`,
-    )
+    const msg = `Thread "${threadId}" does not exist in project "${project.slug}".`
+    throw opts?.rpcError
+      ? new BridgeRpcError('invalid_request', msg)
+      : new Error(msg)
   }
   return { project, thread }
 }
@@ -675,33 +648,6 @@ export async function mutateProjectThreadById(
     next[idx] = nextThread
     return { next, result: nextThread }
   })
-}
-
-/** Returns true when a project terminal is busy or protected from auto-sleep. */
-export function isTerminalActiveForProjectSleep(
-  snapshot: Pick<HerdrSnapshot, 'ongoing' | 'activeSubagents'>,
-  term: HerdrTerminal,
-): boolean {
-  return (
-    term.status?.state === 'working' ||
-    term.status?.state === 'blocked' ||
-    term.status?.state === 'error' ||
-    snapshot.ongoing?.[term.address]?.blocksAutoSleep === true ||
-    (snapshot.activeSubagents?.[term.address]?.count ?? 0) > 0
-  )
-}
-
-/** Resolves the actual engine for a sleeping project terminal before waking it. */
-export function resolveSleepingProjectEngine(
-  snapshot: Pick<HerdrSnapshot, 'sleeping'>,
-  addr: string,
-  terminal: HerdrTerminal | null,
-  fallback: ProjectEngineId,
-): ProjectEngineId {
-  const fromSleep = asProjectEngine(snapshot.sleeping?.[addr]?.agent)
-  if (fromSleep) return fromSleep
-  const fromTerm = terminal ? detectProjectEngineFromTerminal(terminal) : null
-  return fromTerm ?? fallback
 }
 
 /** Builds the `HerdrRunInput` and managed trust policy for 0-PTY thread resume. */
@@ -732,16 +678,6 @@ export function buildZeroPtyWakeLaunchSpec(input: {
     input.identity.engine,
     sourceArgv,
   )
-  const resumeArgv = attachProjectSessionBundleToArgv(
-    buildResumedEngineArgv(
-      input.identity.engine,
-      input.identity.sessionId,
-      allowedFlags,
-      input.identity.path,
-    ),
-    input.identity.engine,
-    input.sessionBundle,
-  )
   const wakeCwd =
     input.thread.worktreePath?.trim() ||
     input.thread.cwd?.trim() ||
@@ -750,22 +686,29 @@ export function buildZeroPtyWakeLaunchSpec(input: {
     input.matchedRepoPath?.trim() ||
     input.workspaceDir?.trim() ||
     join(input.projectDir, 'workspace')
-  const effectiveBypass = resolveWakeBypassPermissions(
+  const bypass = resolveWakeBypassPermissions(
     input.currentTerm,
     allowedFlags,
     input.defaultBypassPermissions,
   )
   const runInput: HerdrRunInput = {
-    argv: resumeArgv,
+    argv: attachProjectSessionBundleToArgv(
+      buildResumedEngineArgv(
+        input.identity.engine,
+        input.identity.sessionId,
+        allowedFlags,
+        input.identity.path,
+      ),
+      input.identity.engine,
+      input.sessionBundle,
+    ),
     cwd: wakeCwd,
     ...(input.thread.machine ? { on: input.thread.machine } : {}),
     env: input.env,
     labels: buildProjectThreadLabels(input.project, input.thread, sessionLabel),
     background: true,
     keep: true,
-    ...(effectiveBypass !== undefined
-      ? { bypassPermissions: effectiveBypass }
-      : {}),
+    ...(bypass !== undefined ? { bypassPermissions: bypass } : {}),
   }
   const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
     worktreePath: input.thread.worktreePath,

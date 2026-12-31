@@ -1,50 +1,36 @@
 /**
  * Auto-recovery manager for Project Main & Thread wakes blocked by a startup
- * confirmation dialog (`HerdrAgentStartupBlockedError` / `code: 'agent_blocked'`).
- *
- * When initial or regular Project wake delivery fails closed because a CLI is
- * waiting on a blocking prompt (e.g., folder trust, Codex sign-in, untrusted PR
- * checkout), this manager stashes the undelivered wake items and watches the
- * terminal read-only via `evaluateDeliveryGate` (`phase: 'startup'`). Never
- * sends keys to dismiss or accept confirmation dialogs: only once the user
- * completes confirmation in Terminal and the composer box is ready and empty
- * does it atomically pop the entry, clear the stale `Turn failed` status, and
- * idempotently re-deliver the stashed wake at most once.
+ * confirmation dialog (`HerdrAgentStartupBlockedError` / `code: 'agent_blocked'`),
+ * including bare-shell abandonment detection when the agent exits inside a live pane.
  */
 
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { STARTUP_BLOCKED_RECOVERING_REASON } from '../../shared/projects.ts'
 import {
+  isBareShellScreen,
+  isShellForegroundTerminal,
+} from '../herdr/pane-disconnected.ts'
+import {
   type BlockingDialogKind,
+  type DeliveryGateDecision,
   evaluateDeliveryGate,
   formatStartupBlockedMessage,
   HerdrAgentStartupBlockedError,
+  normalizeBlockingDialogKind,
+  normalizeScreenEngine,
   resolveTerminalScreenEngine,
   type ScreenEngine,
 } from '../herdr/screen-state/index.ts'
+import { isRestingTerminal } from '../herdr/shell-rest.ts'
 import {
   isTerminalNotFoundError,
   type ManagedTerminalDeliverTextResult,
 } from '../herdr/terminal-lifecycle/index.ts'
-import {
-  type BareShellCheckState,
-  cloneRecoverableItem,
-  evaluateBareShellAbandonment,
-  extractStartupBlockedDetails,
-  isStartupBlockedWakeError,
-  isTerminalAtShellCandidate,
-  mcpTarget,
-  type RecordedStartupBlockedWake,
-  resetBareShellCheckState,
-  terminalMatchesTarget,
-} from './blocked-wake-recovery-helpers.ts'
-import type { ProjectHerdrClient } from './launcher.ts'
 import type { ProjectMcpTurnCloseEvent } from './mcp-tools.ts'
 import type { ProjectWakeReason } from './presence.ts'
+import type { ProjectContext } from './project-context.ts'
 import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
-import type { ProjectSleepPolicy } from './sleep-policy.ts'
-import type { ProjectStore } from './store.ts'
-import type { ProjectWakeScheduler } from './wake-scheduler.ts'
+import { parseProjectTerminalLabels } from './thread-status.ts'
 import {
   type ProjectWakePacket,
   type ProjectWakeTarget,
@@ -53,142 +39,57 @@ import {
   sessionSlotKey,
   type WakeTimerDriver,
   type WakeTimerHandle,
-} from './wake-scheduler-helpers.ts'
+} from './wake-fsm.ts'
 
-const DEFAULT_BLOCKED_WAKE_RECOVERY_POLL_MS = 1_000
-const DEFAULT_BLOCKED_WAKE_RECOVERY_TIMEOUT_MS = 10 * 60_000
-
-type BlockedWakeHerdrHost = {
-  readonly client: Pick<ProjectHerdrClient, 'getSnapshot' | 'readScreen'>
-}
-
-const DEFAULT_RECOVERY_TIMERS: WakeTimerDriver = {
-  setTimeout(fn, delayMs) {
-    const handle = setTimeout(fn, delayMs)
-    handle.unref?.()
-    return handle
-  },
-  clearTimeout(handle) {
-    clearTimeout(handle)
-  },
-}
-
+const DEFAULT_POLL_MS = 1_000
+const DEFAULT_TIMEOUT_MS = 10 * 60_000
 const STARTUP_BLOCKING_DIALOG_KINDS = new Set([
   'folder_trust',
   'sign_in',
   'credential',
 ])
+const ACTIVE_AGENT_SCREEN_KINDS = new Set([
+  'modal_blocking',
+  'dismissible_overlay',
+  'ready_for_input',
+  'working',
+  'rate_limited',
+])
+const NON_INTERACTIVE_SHORT_RE = /^-[^-]*[ce]/
+const NON_INTERACTIVE_LONG = new Set([
+  '--command',
+  '-c',
+  '-command',
+  '-encodedcommand',
+  '-file',
+  '/c',
+  '/k',
+])
+const INTERACTIVE_VALUE_FLAGS = new Set([
+  '--rcfile',
+  '--init-file',
+  '--config',
+  '--env-config',
+])
 
-export type BlockedWakeRecoveryOptions = {
-  pollIntervalMs?: number
-  timeoutMs?: number
-  timers?: WakeTimerDriver
+const DEFAULT_RECOVERY_TIMERS: WakeTimerDriver = {
+  setTimeout(fn, delayMs) {
+    const h = setTimeout(fn, delayMs)
+    h.unref?.()
+    return h
+  },
+  clearTimeout: (h) => clearTimeout(h),
 }
 
-export type StartupBlockedWakeInfo = {
-  packet: ProjectWakePacket
-  terminalAddress: string
-  error: Error
-  engine?: ScreenEngine
-  dialogKind?: BlockingDialogKind
-  originalReason?: ProjectWakeReason
-  uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
+export type RecordedStartupBlockedWake = {
+  engine: ScreenEngine
+  dialogKind: BlockingDialogKind
+  reason: string
 }
 
-export type { RecordedStartupBlockedWake }
-
-type BlockedWakeRecoveryAbandonedInfo = {
-  projectSlug: string
-  target: ProjectWakeTarget
-  terminalAddress: string
-  fallbackMessage: string
-  originalReason: ProjectWakeReason
-}
-
-export function buildAutoRecoveringStartupBlockedError(
-  recorded: RecordedStartupBlockedWake,
-): HerdrAgentStartupBlockedError {
-  return new HerdrAgentStartupBlockedError({
-    engine: recorded.engine,
-    dialogKind: recorded.dialogKind,
-    reason: recorded.reason,
-    autoRecovering: true,
-    turnErrorReason: STARTUP_BLOCKED_RECOVERING_REASON,
-  })
-}
-
-/**
- * Stashes a failed Project wake packet when delivery failed due to a startup
- * confirmation dialog:
- * - Immediate fast-path for `HerdrAgentStartupBlockedError` / `code: 'agent_blocked'`.
- * - Read-only screen verification fallback when a regular (non-fresh-start) wake
- *   received `kind: 'blocked'` while a startup dialog (`folder_trust`, `sign_in`,
- *   `credential`) is still open on screen.
- */
-export async function maybeRecordStartupBlockedWake(params: {
-  recovery?: BlockedWakeRecoveryManager
-  herdr: BlockedWakeHerdrHost
-  packet: ProjectWakePacket
-  terminalAddress: string
-  targetTerminal?: HerdrTerminal
-  cause: unknown
-  deliveryResult?: Exclude<ManagedTerminalDeliverTextResult, { ok: true }>
-  uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
-  now: () => number
-}): Promise<RecordedStartupBlockedWake | null> {
-  if (!params.recovery?.isWakeStillActive(params.packet)) return null
-  const err =
-    params.cause instanceof Error
-      ? params.cause
-      : new Error(String(params.cause))
-  const snapTerm =
-    params.herdr.client
-      .getSnapshot()
-      .terminals.find((t) => t.address === params.terminalAddress) ??
-    params.targetTerminal
-  let recorded: RecordedStartupBlockedWake | null = null
-  if (isStartupBlockedWakeError(params.cause)) {
-    recorded = extractStartupBlockedDetails(params.cause, snapTerm)
-  } else if (
-    params.deliveryResult?.kind === 'blocked' &&
-    params.herdr.client.readScreen
-  ) {
-    try {
-      const screen = (
-        await params.herdr.client.readScreen(params.terminalAddress)
-      ).text
-      const decision = evaluateDeliveryGate({
-        address: params.terminalAddress,
-        screen,
-        terminal: snapTerm,
-        phase: 'startup',
-        nowMs: params.now(),
-      })
-      if (
-        decision.action === 'block' &&
-        STARTUP_BLOCKING_DIALOG_KINDS.has(decision.dialogKind)
-      ) {
-        recorded = {
-          engine: decision.engine,
-          dialogKind: decision.dialogKind,
-          reason: decision.reason,
-        }
-      }
-    } catch {
-      return null
-    }
-  }
-  if (!recorded) return null
-  const stashed = params.recovery.recordBlockedWake({
-    packet: params.packet,
-    terminalAddress: params.terminalAddress,
-    error: err,
-    engine: recorded.engine,
-    dialogKind: recorded.dialogKind,
-    originalReason: params.packet.reason,
-    uploadedPathsByItem: params.uploadedPathsByItem,
-  })
-  return stashed ? recorded : null
+type BareShellCheckState = {
+  consecutiveShellChecks: number
+  lastShellCheckAt: number | null
 }
 
 type PendingBlockedWakeEntry = {
@@ -209,79 +110,305 @@ type PendingBlockedWakeEntry = {
   checking: boolean
 }
 
-export type BlockedWakeRecoveryDeps = {
-  herdr: BlockedWakeHerdrHost
-  store: ProjectStore
-  sleepPolicy: ProjectSleepPolicy
-  isTargetBusy: (projectSlug: string, target: ProjectWakeTarget) => boolean
-  isWakeStillInFlight: (
-    projectSlug: string,
-    target: ProjectWakeTarget,
-    wakeId: string,
-  ) => boolean
-  requeueRecoveredWake: (
-    projectSlug: string,
-    target: ProjectWakeTarget,
-    items: readonly QueuedWakeItem[],
-  ) => Promise<void>
-  onRecoveryAbandoned?: (info: BlockedWakeRecoveryAbandonedInfo) => void
-  reportError: (cause: unknown) => void
-  isDisposed: () => boolean
+type BlockedWakeRecoveryCtx = Pick<
+  ProjectContext,
+  | 'herdr'
+  | 'store'
+  | 'wakeScheduler'
+  | 'isTerminalSleeping'
+  | 'reportBackgroundError'
+  | 'isDisposed'
+  | 'now'
+  | 'v3Options'
+>
+
+const mcpTarget = (i: {
+  role: 'main' | 'thread'
+  threadId: string
+}): ProjectWakeTarget =>
+  i.role === 'main'
+    ? { role: 'coordinator' }
+    : { role: 'thread', threadId: i.threadId }
+
+function isStartupBlockedWakeError(cause: unknown): boolean {
+  if (cause instanceof HerdrAgentStartupBlockedError) return true
+  const code = (cause as { code?: unknown })?.code
+  return (
+    typeof code === 'string' && code.trim().toLowerCase() === 'agent_blocked'
+  )
+}
+
+function extractStartupBlockedDetails(
+  cause: unknown,
+  snapTerm: HerdrTerminal | undefined,
+): RecordedStartupBlockedWake {
+  const fallback = snapTerm ? resolveTerminalScreenEngine(snapTerm) : 'unknown'
+  if (cause instanceof HerdrAgentStartupBlockedError) {
+    return {
+      engine: cause.engine !== 'unknown' ? cause.engine : fallback,
+      dialogKind: cause.dialogKind,
+      reason: cause.reason,
+    }
+  }
+  const raw = cause as Record<string, unknown> | null
+  const eng =
+    typeof raw?.engine === 'string'
+      ? normalizeScreenEngine(raw.engine)
+      : 'unknown'
+  const dialogKind = normalizeBlockingDialogKind(raw?.dialogKind)
+  const reason =
+    typeof raw?.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim()
+      : dialogKind
+  return { engine: eng !== 'unknown' ? eng : fallback, dialogKind, reason }
+}
+
+function cloneRecoverableItem(
+  item: QueuedWakeItem,
+  uploadedPaths: readonly string[] | undefined,
+): QueuedWakeItem {
+  const {
+    onDispatchStart: _ds,
+    onBeforeSend: _bs,
+    onSendFailed: _sf,
+    onDispatched: _d,
+    onDeliveryError: _de,
+    beforeDeliver: _bd,
+    attachments,
+    content,
+    ...rest
+  } = item
+  let nextContent = content
+  if (uploadedPaths?.length) {
+    const block = `attached_files:\n${uploadedPaths.join('\n')}`
+    nextContent = nextContent?.trim() ? `${nextContent}\n\n${block}` : block
+  }
+  return {
+    ...rest,
+    ...(nextContent !== undefined ? { content: nextContent } : {}),
+    ...(attachments && !uploadedPaths?.length ? { attachments } : {}),
+    skipBlockedRecovery: true,
+  }
+}
+
+function terminalMatchesTarget(
+  term: HerdrTerminal,
+  slug: string,
+  target: ProjectWakeTarget,
+): boolean {
+  const l = parseProjectTerminalLabels(term)
+  if (l.projectSlug !== slug) return false
+  return target.role === 'coordinator'
+    ? l.role === 'main'
+    : l.role === 'thread' && l.threadId === target.threadId
+}
+
+function hasNonInteractiveShellFlag(argv: readonly string[]): boolean {
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]
+    if (!arg) continue
+    if (arg === '--') return i + 1 < argv.length
+    const lower = arg.toLowerCase()
+    if (INTERACTIVE_VALUE_FLAGS.has(lower)) {
+      i += 1
+      continue
+    }
+    if (
+      !arg.startsWith('-') ||
+      NON_INTERACTIVE_LONG.has(lower) ||
+      NON_INTERACTIVE_SHORT_RE.test(arg)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function isInteractiveHostShellForeground(term: HerdrTerminal): boolean {
+  const fg = term.foreground
+  if (
+    term.state !== 'live' ||
+    !fg ||
+    typeof fg !== 'object' ||
+    typeof fg.name !== 'string' ||
+    !Array.isArray(fg.argv) ||
+    isRestingTerminal(term)
+  ) {
+    return false
+  }
+  return (
+    isShellForegroundTerminal({
+      state: term.state,
+      pid: typeof term.pid === 'number' ? term.pid : null,
+      foreground: fg,
+      argv: Array.isArray(term.argv) ? term.argv : [],
+    }) && !hasNonInteractiveShellFlag(fg.argv)
+  )
+}
+
+const isPureShellWithoutFg = (t: HerdrTerminal) =>
+  t.state === 'live' &&
+  t.foreground === null &&
+  !isRestingTerminal(t) &&
+  Array.isArray(t.argv) &&
+  t.argv.length > 0 &&
+  !hasNonInteractiveShellFlag(t.argv) &&
+  resolveTerminalScreenEngine(t) === 'shell'
+
+function resetShellCheck(s: BareShellCheckState): void {
+  s.consecutiveShellChecks = 0
+  s.lastShellCheckAt = null
+}
+
+function evaluateBareShellAbandonment(
+  term: HerdrTerminal,
+  screenText: string,
+  decision: DeliveryGateDecision,
+  state: BareShellCheckState,
+  nowMs: number,
+  pollIntervalMs: number,
+): boolean {
+  const agentActive = ACTIVE_AGENT_SCREEN_KINDS.has(decision.state.kind)
+  const atHostFg = !agentActive && isInteractiveHostShellForeground(term)
+  const atPureShell = !agentActive && !atHostFg && isPureShellWithoutFg(term)
+  if (!atHostFg && !atPureShell) {
+    resetShellCheck(state)
+    return false
+  }
+  if (isBareShellScreen(screenText)) return true
+  if (!atHostFg) {
+    resetShellCheck(state)
+    return false
+  }
+  if (state.lastShellCheckAt === null) {
+    state.lastShellCheckAt = nowMs
+    state.consecutiveShellChecks = 1
+    return false
+  }
+  if (
+    nowMs - state.lastShellCheckAt >=
+    Math.max(1, Math.floor(pollIntervalMs * 0.8))
+  ) {
+    state.lastShellCheckAt = nowMs
+    state.consecutiveShellChecks += 1
+  }
+  return state.consecutiveShellChecks >= (screenText.trim().length > 0 ? 2 : 3)
+}
+
+export function buildAutoRecoveringStartupBlockedError(
+  recorded: RecordedStartupBlockedWake,
+): HerdrAgentStartupBlockedError {
+  return new HerdrAgentStartupBlockedError({
+    engine: recorded.engine,
+    dialogKind: recorded.dialogKind,
+    reason: recorded.reason,
+    autoRecovering: true,
+    turnErrorReason: STARTUP_BLOCKED_RECOVERING_REASON,
+  })
+}
+
+export async function maybeRecordStartupBlockedWake(params: {
+  recovery?: BlockedWakeRecoveryManager
+  herdr: Pick<ProjectContext['herdr'], 'client'>
+  packet: ProjectWakePacket
+  terminalAddress: string
+  targetTerminal?: HerdrTerminal
+  cause: unknown
+  deliveryResult?: Exclude<ManagedTerminalDeliverTextResult, { ok: true }>
+  uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
   now: () => number
-  options?: BlockedWakeRecoveryOptions
+}): Promise<RecordedStartupBlockedWake | null> {
+  if (!params.recovery?.isWakeStillActive(params.packet)) return null
+  const snapTerm =
+    params.herdr.client
+      .getSnapshot()
+      .terminals.find((t) => t.address === params.terminalAddress) ??
+    params.targetTerminal
+  let recorded: RecordedStartupBlockedWake | null = null
+  if (isStartupBlockedWakeError(params.cause)) {
+    recorded = extractStartupBlockedDetails(params.cause, snapTerm)
+  } else if (
+    params.deliveryResult?.kind === 'blocked' &&
+    params.herdr.client.readScreen
+  ) {
+    try {
+      const screen = (
+        await params.herdr.client.readScreen(params.terminalAddress)
+      ).text
+      const d = evaluateDeliveryGate({
+        address: params.terminalAddress,
+        screen,
+        terminal: snapTerm,
+        phase: 'startup',
+        nowMs: params.now(),
+      })
+      if (
+        d.action === 'block' &&
+        STARTUP_BLOCKING_DIALOG_KINDS.has(d.dialogKind)
+      ) {
+        recorded = {
+          engine: d.engine,
+          dialogKind: d.dialogKind,
+          reason: d.reason,
+        }
+      }
+    } catch {
+      return null
+    }
+  }
+  if (!recorded) return null
+  const stashed = params.recovery.recordBlockedWake({
+    packet: params.packet,
+    terminalAddress: params.terminalAddress,
+    engine: recorded.engine,
+    dialogKind: recorded.dialogKind,
+    originalReason: params.packet.reason,
+    uploadedPathsByItem: params.uploadedPathsByItem,
+  })
+  return stashed ? recorded : null
 }
 
 export class BlockedWakeRecoveryManager {
-  private readonly deps: BlockedWakeRecoveryDeps
   private readonly pollIntervalMs: number
   private readonly timeoutMs: number
   private readonly timers: WakeTimerDriver
   private readonly entries = new Map<string, PendingBlockedWakeEntry>()
   private disposed = false
 
-  constructor(deps: BlockedWakeRecoveryDeps) {
-    this.deps = deps
-    this.pollIntervalMs = Math.max(
-      1,
-      deps.options?.pollIntervalMs ?? DEFAULT_BLOCKED_WAKE_RECOVERY_POLL_MS,
-    )
-    this.timeoutMs = Math.max(
-      1,
-      deps.options?.timeoutMs ?? DEFAULT_BLOCKED_WAKE_RECOVERY_TIMEOUT_MS,
-    )
-    this.timers = deps.options?.timers ?? DEFAULT_RECOVERY_TIMERS
+  constructor(private readonly ctx: BlockedWakeRecoveryCtx) {
+    const opts = ctx.v3Options?.blockedWakeRecovery
+    this.pollIntervalMs = Math.max(1, opts?.pollIntervalMs ?? DEFAULT_POLL_MS)
+    this.timeoutMs = Math.max(1, opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+    this.timers = opts?.timers ?? DEFAULT_RECOVERY_TIMERS
   }
 
-  pendingCount(): number {
-    return this.entries.size
+  private get inactive(): boolean {
+    return this.disposed || this.ctx.isDisposed()
   }
-
+  pendingCount = () => this.entries.size
   pendingTimerCount(): number {
-    let count = 0
-    for (const entry of this.entries.values()) {
-      if (entry.timer !== null) count++
-    }
-    return count
+    let n = 0
+    for (const e of this.entries.values()) if (e.timer !== null) n++
+    return n
   }
+  isWakeStillActive = (p: ProjectWakePacket) =>
+    !this.inactive &&
+    this.ctx.wakeScheduler.getInFlightWake(p.projectSlug, p.target)?.wakeId ===
+      p.wakeId
 
-  isWakeStillActive(packet: ProjectWakePacket): boolean {
-    return (
-      !this.disposed &&
-      !this.deps.isDisposed() &&
-      this.deps.isWakeStillInFlight(
-        packet.projectSlug,
-        packet.target,
-        packet.wakeId,
-      )
-    )
-  }
-
-  recordBlockedWake(info: StartupBlockedWakeInfo): boolean {
-    if (this.disposed || this.deps.isDisposed()) return false
+  recordBlockedWake(info: {
+    packet: ProjectWakePacket
+    terminalAddress: string
+    engine?: ScreenEngine
+    dialogKind?: BlockingDialogKind
+    originalReason?: ProjectWakeReason
+    uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
+  }): boolean {
     const { packet, terminalAddress, uploadedPathsByItem } = info
     if (
+      this.inactive ||
       packet.reason === 'turn_unclosed_nudge' ||
-      packet.items.length === 0 ||
+      !packet.items.length ||
       !terminalAddress.trim() ||
       !this.isWakeStillActive(packet)
     ) {
@@ -295,17 +422,16 @@ export class BlockedWakeRecoveryManager {
           it.reason !== 'p2p_message',
       )
       .map((it) => cloneRecoverableItem(it, uploadedPathsByItem?.get(it)))
-    if (recoverable.length === 0) return false
+    if (!recoverable.length) return false
 
     const key = sessionSlotKey(packet.projectSlug, packet.target)
-    const nowMs = this.deps.now()
+    const nowMs = this.ctx.now()
     const existing = this.entries.get(key)
-    const snapTerm = this.deps.herdr.client
+    const snapTerm = this.ctx.herdr.client
       .getSnapshot()
       .terminals.find((t) => t.address === terminalAddress)
     const isLiveNow = snapTerm?.state === 'live'
-    const isCurrentlyBlocked = isLiveNow && snapTerm.status?.state === 'blocked'
-
+    const isBlockedNow = isLiveNow && snapTerm.status?.state === 'blocked'
     const engine =
       info.engine && info.engine !== 'unknown'
         ? info.engine
@@ -313,42 +439,36 @@ export class BlockedWakeRecoveryManager {
           ? resolveTerminalScreenEngine(snapTerm)
           : 'unknown'
     const dialogKind = info.dialogKind ?? 'generic_dialog'
-    const originalReason =
-      info.originalReason ?? pickPrimaryWakeReason(recoverable)
+    const orig = info.originalReason ?? pickPrimaryWakeReason(recoverable)
 
     if (
       existing &&
       existing.terminalAddress === terminalAddress &&
       nowMs - existing.blockedAt < this.timeoutMs
     ) {
-      const seenMsgIds = new Set(
-        existing.items
-          .map((it) => it.messageId)
-          .filter((id): id is string => Boolean(id)),
+      const seen = new Set(
+        existing.items.map((it) => it.messageId).filter(Boolean),
       )
       for (const item of recoverable) {
-        if (item.messageId && seenMsgIds.has(item.messageId)) continue
-        if (item.messageId) seenMsgIds.add(item.messageId)
+        if (item.messageId && seen.has(item.messageId)) continue
+        if (item.messageId) seen.add(item.messageId)
         existing.items.push(item)
       }
       existing.engine = engine
       existing.dialogKind = dialogKind
       existing.originalReason =
-        existing.originalReason === 'user_message' ||
-        originalReason === 'user_message'
+        existing.originalReason === 'user_message' || orig === 'user_message'
           ? 'user_message'
           : pickPrimaryWakeReason(existing.items)
-      existing.sawLiveInSnapshot = existing.sawLiveInSnapshot || isLiveNow
-      existing.lastSawBlockedStatus =
-        existing.lastSawBlockedStatus || isCurrentlyBlocked
+      existing.sawLiveInSnapshot ||= isLiveNow
+      existing.lastSawBlockedStatus ||= isBlockedNow
       existing.lastSawShellCandidate = false
-      resetBareShellCheckState(existing.shellCheck)
+      resetShellCheck(existing.shellCheck)
       if (!existing.checking) this.armTimer(existing)
       return true
     }
 
     if (existing) this.cancelKey(key)
-
     const entry: PendingBlockedWakeEntry = {
       key,
       projectSlug: packet.projectSlug,
@@ -357,9 +477,9 @@ export class BlockedWakeRecoveryManager {
       blockedAt: nowMs,
       engine,
       dialogKind,
-      originalReason,
+      originalReason: orig,
       sawLiveInSnapshot: isLiveNow,
-      lastSawBlockedStatus: isCurrentlyBlocked,
+      lastSawBlockedStatus: isBlockedNow,
       lastSawShellCandidate: false,
       shellCheck: { consecutiveShellChecks: 0, lastShellCheckAt: null },
       items: recoverable,
@@ -372,12 +492,14 @@ export class BlockedWakeRecoveryManager {
   }
 
   observeSnapshot(snapshot: HerdrSnapshot): void {
-    if (this.disposed || this.deps.isDisposed() || this.entries.size === 0) {
+    if (
+      this.inactive ||
+      this.entries.size === 0 ||
+      snapshot.connection !== 'connected'
+    )
       return
-    }
-    if (snapshot.connection !== 'connected') return
     for (const [key, entry] of [...this.entries.entries()]) {
-      if (this.isTerminalSleeping(snapshot, entry.terminalAddress)) {
+      if (this.ctx.isTerminalSleeping(entry.terminalAddress, snapshot)) {
         this.abandonEntry(entry)
         continue
       }
@@ -390,12 +512,12 @@ export class BlockedWakeRecoveryManager {
       }
       if (!this.checkTerminalActive(term, snapshot, entry)) continue
       entry.sawLiveInSnapshot = true
-      const isShellNow = isTerminalAtShellCandidate(term)
+      const isShellNow =
+        isInteractiveHostShellForeground(term) || isPureShellWithoutFg(term)
       const enteredShell = isShellNow && !entry.lastSawShellCandidate
       entry.lastSawShellCandidate = isShellNow
-      if (!isShellNow) resetBareShellCheckState(entry.shellCheck)
-      const isBlockedNow = term.status?.state === 'blocked'
-      if (isBlockedNow) {
+      if (!isShellNow) resetShellCheck(entry.shellCheck)
+      if (term.status?.state === 'blocked') {
         entry.lastSawBlockedStatus = true
         if (enteredShell && !entry.checking) void this.checkEntry(key, entry)
         continue
@@ -407,325 +529,205 @@ export class BlockedWakeRecoveryManager {
     }
   }
 
-  cancelTarget(projectSlug: string, target: ProjectWakeTarget): void {
-    this.cancelKey(sessionSlotKey(projectSlug, target))
+  cancelTarget = (s: string, t: ProjectWakeTarget) =>
+    this.cancelKey(sessionSlotKey(s, t))
+  cancelTerminal = (s: string, t: ProjectWakeTarget, addr: string) => {
+    const key = sessionSlotKey(s, t)
+    if (this.entries.get(key)?.terminalAddress === addr) this.cancelKey(key)
   }
-
-  cancelTerminal(
-    projectSlug: string,
-    target: ProjectWakeTarget,
-    terminalAddress: string,
-  ): void {
-    const key = sessionSlotKey(projectSlug, target)
-    const entry = this.entries.get(key)
-    if (entry && entry.terminalAddress === terminalAddress) {
-      this.cancelKey(key)
-    }
-  }
-
-  cancelForMcpTurnClose(event: ProjectMcpTurnCloseEvent): void {
-    this.cancelTarget(event.projectSlug, mcpTarget(event))
-  }
-
-  cancelForMcpMessage(claims: ProjectScopedTokenClaims): void {
-    this.cancelTarget(claims.projectSlug, mcpTarget(claims))
-  }
-
-  cancelProject(projectSlug: string): void {
-    const prefix = `${projectSlug}::`
-    for (const key of [...this.entries.keys()]) {
+  cancelForMcpTurnClose = (e: ProjectMcpTurnCloseEvent) =>
+    this.cancelTarget(e.projectSlug, mcpTarget(e))
+  cancelForMcpMessage = (c: ProjectScopedTokenClaims) =>
+    this.cancelTarget(c.projectSlug, mcpTarget(c))
+  cancelProject(slug: string): void {
+    const prefix = `${slug}::`
+    for (const key of [...this.entries.keys()])
       if (key.startsWith(prefix)) this.cancelKey(key)
-    }
   }
-
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const key of [...this.entries.keys()]) {
-      this.cancelKey(key)
-    }
+    for (const key of [...this.entries.keys()]) this.cancelKey(key)
   }
 
-  private clearTimer(entry: PendingBlockedWakeEntry): void {
-    if (entry.timer !== null) {
-      this.timers.clearTimeout(entry.timer)
-      entry.timer = null
+  private clearTimer(e: PendingBlockedWakeEntry): void {
+    if (e.timer !== null) {
+      this.timers.clearTimeout(e.timer)
+      e.timer = null
     }
   }
 
   private cancelKey(key: string): PendingBlockedWakeEntry | null {
-    const entry = this.entries.get(key)
-    if (!entry) return null
-    this.clearTimer(entry)
+    const e = this.entries.get(key)
+    if (!e) return null
+    this.clearTimer(e)
     this.entries.delete(key)
-    return entry
+    return e
   }
 
-  private cancelEntry(
-    entry: PendingBlockedWakeEntry,
-  ): PendingBlockedWakeEntry | null {
-    if (this.entries.get(entry.key) !== entry) return null
-    return this.cancelKey(entry.key)
-  }
+  private cancelEntry = (e: PendingBlockedWakeEntry) =>
+    this.entries.get(e.key) === e ? this.cancelKey(e.key) : null
 
-  private abandonEntry(entry: PendingBlockedWakeEntry): void {
-    const popped = this.cancelEntry(entry)
-    if (!popped || this.disposed || this.deps.isDisposed()) return
+  private abandonEntry(e: PendingBlockedWakeEntry): void {
+    const popped = this.cancelEntry(e)
+    if (!popped || this.inactive) return
     try {
-      this.deps.onRecoveryAbandoned?.({
-        projectSlug: popped.projectSlug,
-        target: popped.target,
-        terminalAddress: popped.terminalAddress,
-        fallbackMessage: formatStartupBlockedMessage(
-          popped.engine,
-          popped.dialogKind,
-        ),
-        originalReason: popped.originalReason,
-      })
+      this.ctx.wakeScheduler.recordRecoveryFallbackError(
+        popped.projectSlug,
+        popped.target,
+        formatStartupBlockedMessage(popped.engine, popped.dialogKind),
+        popped.originalReason,
+      )
     } catch (cause) {
-      this.deps.reportError(cause)
+      this.ctx.reportBackgroundError(cause)
     }
   }
 
-  private armTimer(entry: PendingBlockedWakeEntry): void {
-    if (this.disposed || this.deps.isDisposed()) return
-    if (this.entries.get(entry.key) !== entry) return
-    this.clearTimer(entry)
-    const remaining = entry.blockedAt + this.timeoutMs - this.deps.now()
+  private armTimer(e: PendingBlockedWakeEntry): void {
+    if (this.inactive || this.entries.get(e.key) !== e) return
+    this.clearTimer(e)
+    const remaining = e.blockedAt + this.timeoutMs - this.ctx.now()
     if (remaining <= 0) {
-      this.abandonEntry(entry)
+      this.abandonEntry(e)
       return
     }
-    const delay = Math.min(this.pollIntervalMs, remaining)
-    entry.timer = this.timers.setTimeout(() => {
-      entry.timer = null
-      void this.checkEntry(entry.key, entry)
-    }, delay)
+    e.timer = this.timers.setTimeout(
+      () => {
+        e.timer = null
+        void this.checkEntry(e.key, e)
+      },
+      Math.min(this.pollIntervalMs, remaining),
+    )
   }
 
   private async isStoreTargetStillBound(
-    entry: PendingBlockedWakeEntry,
+    e: PendingBlockedWakeEntry,
   ): Promise<boolean> {
-    const project = await this.deps.store
-      .getProject(entry.projectSlug)
+    const project = await this.ctx.store
+      .getProject(e.projectSlug)
       .catch(() => null)
     if (!project || project.archived) return false
-    const target = entry.target
-    if (target.role === 'coordinator') {
-      return project.mainTerminalAddress === entry.terminalAddress
-    }
-    const threads = await this.deps.store
-      .listThreads(entry.projectSlug)
-      .catch(() => [])
-    const thread = threads.find((t) => t.id === target.threadId)
+    if (e.target.role === 'coordinator')
+      return project.mainTerminalAddress === e.terminalAddress
+    const tid = e.target.threadId
+    const thread = (
+      await this.ctx.store.listThreads(e.projectSlug).catch(() => [])
+    ).find((t) => t.id === tid)
     return Boolean(
       thread &&
         thread.status !== 'done' &&
-        thread.terminalAddress === entry.terminalAddress,
-    )
-  }
-
-  private isEntryCurrent(key: string, entry: PendingBlockedWakeEntry): boolean {
-    return (
-      !this.disposed &&
-      !this.deps.isDisposed() &&
-      this.entries.get(key) === entry
-    )
-  }
-
-  private isTerminalSleeping(
-    snap: HerdrSnapshot,
-    terminalAddress: string,
-  ): boolean {
-    return Boolean(
-      this.deps.sleepPolicy.isTerminalSleeping(terminalAddress) ||
-        snap.sleeping?.[terminalAddress],
+        thread.terminalAddress === e.terminalAddress,
     )
   }
 
   private checkTerminalActive(
     term: HerdrTerminal | undefined,
     snap: HerdrSnapshot,
-    entry: PendingBlockedWakeEntry,
+    e: PendingBlockedWakeEntry,
   ): term is HerdrTerminal {
     if (
-      this.isTerminalSleeping(snap, entry.terminalAddress) ||
-      snap.disconnected?.[entry.terminalAddress] ||
-      !term ||
-      term.state !== 'live'
+      this.ctx.isTerminalSleeping(e.terminalAddress, snap) ||
+      snap.disconnected?.[e.terminalAddress] ||
+      term?.state !== 'live'
     ) {
-      this.abandonEntry(entry)
+      this.abandonEntry(e)
       return false
     }
-    if (!terminalMatchesTarget(term, entry.projectSlug, entry.target)) {
-      this.cancelEntry(entry)
+    if (!terminalMatchesTarget(term, e.projectSlug, e.target)) {
+      this.cancelEntry(e)
       return false
     }
     return true
   }
 
-  private isBusy(entry: PendingBlockedWakeEntry, term: HerdrTerminal): boolean {
-    return (
-      this.deps.isTargetBusy(entry.projectSlug, entry.target) ||
-      term.status?.state === 'working'
-    )
-  }
+  private isBusy = (e: PendingBlockedWakeEntry, term: HerdrTerminal) =>
+    this.ctx.wakeScheduler.isTargetBusy(e.projectSlug, e.target) ||
+    term.status?.state === 'working'
 
   private async checkEntry(
     key: string,
-    entry: PendingBlockedWakeEntry,
+    e: PendingBlockedWakeEntry,
   ): Promise<void> {
-    if (!this.isEntryCurrent(key, entry) || entry.checking) return
-    if (this.deps.now() - entry.blockedAt >= this.timeoutMs) {
-      this.abandonEntry(entry)
-      return
-    }
+    const isCurrent = () => !this.inactive && this.entries.get(key) === e
+    if (!isCurrent() || e.checking) return
+    if (this.ctx.now() - e.blockedAt >= this.timeoutMs)
+      return this.abandonEntry(e)
+    const snap = this.ctx.herdr.client.getSnapshot()
+    if (snap.connection !== 'connected') return this.armTimer(e)
+    if (this.ctx.isTerminalSleeping(e.terminalAddress, snap))
+      return this.abandonEntry(e)
+    const term = snap.terminals.find((t) => t.address === e.terminalAddress)
+    if (!term && !e.sawLiveInSnapshot) return this.armTimer(e)
+    if (!this.checkTerminalActive(term, snap, e)) return
+    e.sawLiveInSnapshot = true
+    if (this.isBusy(e, term)) return this.armTimer(e)
+    if (!this.ctx.herdr.client.readScreen) return this.abandonEntry(e)
 
-    const snap = this.deps.herdr.client.getSnapshot()
-    if (snap.connection !== 'connected') {
-      this.armTimer(entry)
-      return
-    }
-    if (this.isTerminalSleeping(snap, entry.terminalAddress)) {
-      this.abandonEntry(entry)
-      return
-    }
-    const term = snap.terminals.find((t) => t.address === entry.terminalAddress)
-    if (!term && !entry.sawLiveInSnapshot) {
-      this.armTimer(entry)
-      return
-    }
-    if (!this.checkTerminalActive(term, snap, entry)) return
-    entry.sawLiveInSnapshot = true
-    if (this.isBusy(entry, term)) {
-      this.armTimer(entry)
-      return
-    }
-    if (!this.deps.herdr.client.readScreen) {
-      this.abandonEntry(entry)
-      return
-    }
-
-    this.clearTimer(entry)
-    entry.checking = true
+    this.clearTimer(e)
+    e.checking = true
     try {
-      const bound = await this.isStoreTargetStillBound(entry)
-      if (!this.isEntryCurrent(key, entry)) return
-      if (!bound) {
-        this.cancelEntry(entry)
+      if (!(await this.isStoreTargetStillBound(e))) {
+        if (isCurrent()) this.cancelEntry(e)
         return
       }
+      if (!isCurrent()) return
       let screenText: string
       try {
-        const res = await this.deps.herdr.client.readScreen(
-          entry.terminalAddress,
-        )
-        screenText = res.text
+        screenText = (await this.ctx.herdr.client.readScreen(e.terminalAddress))
+          .text
       } catch (err) {
-        if (!this.isEntryCurrent(key, entry)) return
-        if (isTerminalNotFoundError(err)) {
-          this.abandonEntry(entry)
-          return
-        }
-        this.armTimer(entry)
-        return
+        if (!isCurrent()) return
+        return isTerminalNotFoundError(err)
+          ? this.abandonEntry(e)
+          : this.armTimer(e)
       }
-      if (!this.isEntryCurrent(key, entry)) return
-      const latestSnap = this.deps.herdr.client.getSnapshot()
+      if (!isCurrent()) return
+      const latestSnap = this.ctx.herdr.client.getSnapshot()
       const latestTerm = latestSnap.terminals.find(
-        (t) => t.address === entry.terminalAddress,
+        (t) => t.address === e.terminalAddress,
       )
-      if (!this.checkTerminalActive(latestTerm, latestSnap, entry)) return
-      if (this.isBusy(entry, latestTerm)) {
-        this.armTimer(entry)
-        return
-      }
-      const nowMs = this.deps.now()
+      if (!this.checkTerminalActive(latestTerm, latestSnap, e)) return
+      if (this.isBusy(e, latestTerm)) return this.armTimer(e)
+      const nowMs = this.ctx.now()
       const decision = evaluateDeliveryGate({
-        address: entry.terminalAddress,
+        address: e.terminalAddress,
         screen: screenText,
         terminal: latestTerm,
         phase: 'startup',
         nowMs,
       })
       if (
-        evaluateBareShellAbandonment({
-          term: latestTerm,
+        evaluateBareShellAbandonment(
+          latestTerm,
           screenText,
           decision,
-          state: entry.shellCheck,
+          e.shellCheck,
           nowMs,
-          pollIntervalMs: this.pollIntervalMs,
-        })
+          this.pollIntervalMs,
+        )
       ) {
-        this.abandonEntry(entry)
-        return
+        return this.abandonEntry(e)
       }
       if (
         decision.action !== 'allow' ||
         decision.state.kind !== 'ready_for_input' ||
         decision.clearDraft.trim().length > 0
       ) {
-        this.armTimer(entry)
-        return
+        return this.armTimer(e)
       }
-
-      // Atomically remove & disarm before re-enqueuing so recovery fires at most once.
-      const popped = this.cancelEntry(entry)
-      if (!popped) return
-      try {
-        await this.deps.requeueRecoveredWake(
-          entry.projectSlug,
-          entry.target,
-          entry.items,
-        )
-      } catch (cause) {
-        if (!this.disposed && !this.deps.isDisposed()) {
-          this.deps.reportError(cause)
-        }
-      }
+      if (!this.cancelEntry(e)) return
+      await this.ctx.wakeScheduler
+        .enqueueWake(e.projectSlug, e.target, e.items)
+        .catch((cause) => {
+          if (!this.inactive) this.ctx.reportBackgroundError(cause)
+        })
     } catch (cause) {
-      if (!this.disposed && !this.deps.isDisposed()) {
-        this.deps.reportError(cause)
-        if (this.entries.get(key) === entry) this.armTimer(entry)
+      if (!this.inactive) {
+        this.ctx.reportBackgroundError(cause)
+        if (this.entries.get(key) === e) this.armTimer(e)
       }
     } finally {
-      entry.checking = false
+      e.checking = false
     }
   }
-}
-
-export function createV3BlockedWakeRecovery(
-  deps: {
-    herdr: BlockedWakeHerdrHost
-    store: ProjectStore
-    sleepPolicy: ProjectSleepPolicy
-    reportBackgroundError: (cause: unknown) => void
-    isDisposed: () => boolean
-    now: () => number
-    v3Options?: { blockedWakeRecovery?: BlockedWakeRecoveryOptions }
-  },
-  wakeScheduler: ProjectWakeScheduler,
-): BlockedWakeRecoveryManager {
-  return new BlockedWakeRecoveryManager({
-    herdr: deps.herdr,
-    store: deps.store,
-    sleepPolicy: deps.sleepPolicy,
-    isTargetBusy: (slug, target) => wakeScheduler.isTargetBusy(slug, target),
-    isWakeStillInFlight: (slug, target, wakeId) =>
-      wakeScheduler.getInFlightWake(slug, target)?.wakeId === wakeId,
-    requeueRecoveredWake: (slug, target, items) =>
-      wakeScheduler.enqueueWake(slug, target, items),
-    onRecoveryAbandoned: (info) =>
-      wakeScheduler.recordRecoveryFallbackError(
-        info.projectSlug,
-        info.target,
-        info.fallbackMessage,
-        info.originalReason,
-      ),
-    reportError: deps.reportBackgroundError,
-    isDisposed: deps.isDisposed,
-    now: deps.now,
-    options: deps.v3Options?.blockedWakeRecovery,
-  })
 }

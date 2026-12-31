@@ -13,12 +13,17 @@
  */
 
 import type { Message, MessageToolCall } from '../../shared/bridge-messages.ts'
-import type { HerdrTranscriptState } from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
 import type {
   ProjectThreadTodoItem,
   ProjectThreadTodoStatus,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import type { ProjectStore } from './store.ts'
+import {
+  parseProjectTerminalLabels,
+  requireProjectThread,
+} from './thread-status.ts'
 
 const NAMESPACE_PREFIX_RE = /^(?:[a-z0-9_-]+[:.])+/i
 const TASK_HASH_ID_RE = /\bTask\s*#([A-Za-z0-9_-]+)\b/i
@@ -315,4 +320,122 @@ export function projectTranscriptTodoSummary(
 ): ProjectThreadTodoSummary | null {
   if (!transcript || transcript.messages.length === 0) return null
   return projectThreadTodoSummary(transcript.messages)
+}
+
+export type ProjectTodoSource =
+  | Pick<{ messages: Message[] }, 'messages'>
+  | readonly Pick<Message, 'tools'>[]
+  | null
+  | undefined
+
+function todoSummariesEqual(
+  a: ProjectThreadTodoSummary | null | undefined,
+  b: ProjectThreadTodoSummary | null | undefined,
+): boolean {
+  if (a === b) return true
+  if (
+    !a ||
+    !b ||
+    a.completed !== b.completed ||
+    a.total !== b.total ||
+    a.items.length !== b.items.length
+  ) {
+    return false
+  }
+  return a.items.every((l, i) => {
+    const r = b.items[i]!
+    return (
+      l.id === r.id &&
+      l.text === r.text &&
+      l.status === r.status &&
+      l.activeForm === r.activeForm
+    )
+  })
+}
+
+export class ProjectTodoTracker {
+  private readonly todoByAddress = new Map<
+    string,
+    ProjectThreadTodoSummary | null
+  >()
+
+  constructor(
+    private readonly deps: {
+      store: ProjectStore
+      getSnapshot: () => HerdrSnapshot
+      getTranscript?: (
+        terminal: string,
+        full?: boolean,
+        fresh?: boolean,
+      ) => Promise<HerdrTranscriptState<Message>>
+      emit: (event: {
+        type: 'thread_todo_updated'
+        projectSlug: string
+        threadId: string
+        terminalAddress: string
+        todo: ProjectThreadTodoSummary | null
+      }) => void
+    },
+  ) {}
+
+  project(source: ProjectTodoSource): ProjectThreadTodoSummary | null {
+    if (!source) return null
+    return Array.isArray(source)
+      ? projectThreadTodoSummary(source)
+      : projectTranscriptTodoSummary(
+          source as Pick<HerdrTranscriptState<Message>, 'messages'>,
+        )
+  }
+
+  async getForThread(
+    slug: string,
+    threadId: string,
+    options?: { fresh?: boolean },
+  ): Promise<ProjectThreadTodoSummary | null> {
+    const { thread } = await requireProjectThread(
+      this.deps.store,
+      slug,
+      threadId,
+    )
+    if (!options?.fresh && this.todoByAddress.has(thread.terminalAddress)) {
+      return this.todoByAddress.get(thread.terminalAddress) ?? null
+    }
+    if (!this.deps.getTranscript) return null
+    const transcript = await this.deps.getTranscript(
+      thread.terminalAddress,
+      false,
+      options?.fresh ?? false,
+    )
+    const summary = projectTranscriptTodoSummary(transcript)
+    this.todoByAddress.set(thread.terminalAddress, summary)
+    return summary
+  }
+
+  handleTranscriptUpdate(state: HerdrTranscriptState<Message>): void {
+    const term = this.deps
+      .getSnapshot()
+      .terminals.find((t) => t.address === state.terminal)
+    if (!term) return
+    const { projectSlug, role, threadId } = parseProjectTerminalLabels(term)
+    if (!projectSlug || role === 'main' || !threadId) return
+    const nextTodo = projectTranscriptTodoSummary(state)
+    if (
+      this.todoByAddress.has(state.terminal) &&
+      todoSummariesEqual(this.todoByAddress.get(state.terminal), nextTodo)
+    ) {
+      return
+    }
+    this.todoByAddress.set(state.terminal, nextTodo)
+    this.deps.emit({
+      type: 'thread_todo_updated',
+      projectSlug,
+      threadId,
+      terminalAddress: state.terminal,
+      todo: nextTodo,
+    })
+  }
+
+  clear(): void {
+    this.todoByAddress.clear()
+  }
 }

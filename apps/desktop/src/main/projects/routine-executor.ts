@@ -25,7 +25,7 @@ import { isErroredFinishedTerminal } from './thread-status.ts'
 import type {
   RoutineWakeOutcome,
   RoutineWakeSettledOutcome,
-} from './v3-harness-extensions.ts'
+} from './v3-mcp-bridge.ts'
 
 const DEFAULT_ROUTINE_TIMEOUT_MS = 15 * 60_000
 

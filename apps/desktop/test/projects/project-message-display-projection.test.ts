@@ -2,16 +2,16 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import {
+  projectHostProjectMessage,
+  wrapProjectMessageEmitter,
+} from '../../src/main/projects/message-projection.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
 } from '../../src/main/projects/runtime.ts'
-import {
-  projectHostProjectMessage,
-  wrapProjectMessageEmitter,
-} from '../../src/main/projects/v3-harness-extensions.ts'
 import { matchInlineCodeArtifact } from '../../src/renderer/artifacts/artifact-discovery.ts'
 import { discoverProjectMessageArtifacts } from '../../src/renderer/artifacts/project-message-artifacts.ts'
 import { projectMessageDisplaySegments } from '../../src/renderer/projects/project-message-helpers.ts'

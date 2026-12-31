@@ -29,7 +29,7 @@ import {
   openWakeTurnStateLocked,
   recordStalledThreadFailure,
 } from '../../src/main/projects/turn-status.ts'
-import { startPersistedProjectMcpServer } from '../../src/main/projects/v3-harness-extensions.ts'
+import { startPersistedProjectMcpServer } from '../../src/main/projects/v3-mcp-bridge.ts'
 import type {
   HerdrExecOptions,
   HerdrExecResult,
