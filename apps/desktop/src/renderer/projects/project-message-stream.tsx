@@ -26,6 +26,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import {
   isProjectInterAgentMessage,
   normalizeSafeLibraryRelativePath,
@@ -48,7 +49,10 @@ import { boundIntelligentUiId } from '../intelligent-ui/intelligent-ui-lifecycle
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { useRevealableDisclosure } from './project-forwarded-turn.tsx'
-import { useProjectInlineContext } from './project-inline-context.tsx'
+import {
+  type ProjectInlineContextValue,
+  useProjectInlineContext,
+} from './project-inline-context.tsx'
 import { ProjectQuotedRootBanner } from './project-message-controls.tsx'
 import {
   openAttachedOutput,
@@ -352,6 +356,28 @@ function ProjectCollapsedRelayRow({
   )
 }
 
+function isHiddenProposalOnlyMessage(
+  message: ProjectMessage,
+  segments: readonly CanonicalDisplaySegment[],
+  inlineCtx: ProjectInlineContextValue | null,
+): boolean {
+  if (message.content.trim() || (message.attachedOutputs?.length ?? 0) > 0) {
+    return false
+  }
+  if (segments.length === 0) return true
+  return segments.every((seg) => {
+    if (
+      seg.kind !== 'project_inline' ||
+      seg.inline.kind !== 'propose_threads_card'
+    ) {
+      return false
+    }
+    const live = inlineCtx?.proposalsById.get(seg.inline.proposalId)
+    const items = live ? live.items : seg.inline.items
+    return items.every((item) => item.status === 'dismissed')
+  })
+}
+
 function ProjectMessageRow({
   projectSlug,
   target,
@@ -465,6 +491,10 @@ function ProjectMessageRow({
         segments={segments}
       />
     )
+  }
+
+  if (isHiddenProposalOnlyMessage(message, segments, inlineCtx)) {
+    return null
   }
 
   return (

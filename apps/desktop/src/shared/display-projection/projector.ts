@@ -152,7 +152,8 @@ export function projectMarkdownDisplaySegments(
   options: DisplayProjectionOptions,
   sharedSeenKeys?: Set<string>,
 ): DisplayProjectionResult {
-  if (!rawText?.trim()) {
+  const hasExternalCards = Boolean(options.projectCards?.length)
+  if (!rawText?.trim() && !hasExternalCards) {
     return { displaySegments: [], plainPreview: '' }
   }
 
@@ -162,13 +163,32 @@ export function projectMarkdownDisplaySegments(
     options.maxInlineSourceBytes ?? MAX_ARTIFACT_INLINE_SOURCE_BYTES
   const maxPreviewChars =
     options.maxPreviewChars ?? DEFAULT_PLAIN_PREVIEW_MAX_CHARS
-  const normalized = rawText.replace(/\r\n?/g, '\n')
+  const normalized = (rawText ?? '').replace(/\r\n?/g, '\n')
   const working = streaming
     ? holdbackIncompleteFenceTail(normalized)
     : normalized
 
   if (!working.trim()) {
-    return { displaySegments: [], plainPreview: '' }
+    if (!hasExternalCards) {
+      return { displaySegments: [], plainPreview: '' }
+    }
+    const seenKeys = sharedSeenKeys ?? new Set<string>()
+    const displaySegments: CanonicalDisplaySegment[] = []
+    let projIdx = 0
+    appendExternalProjectCards(
+      displaySegments,
+      options.projectCards,
+      seenKeys,
+      baseId,
+      () => projIdx++,
+    )
+    return {
+      displaySegments,
+      plainPreview: buildPlainPreviewFromSegments(
+        displaySegments,
+        maxPreviewChars,
+      ),
+    }
   }
 
   const seenKeys = sharedSeenKeys ?? new Set<string>()

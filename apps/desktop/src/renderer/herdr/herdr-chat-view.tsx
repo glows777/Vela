@@ -631,6 +631,7 @@ export function HerdrChatView({
                     loadingEarlier={autoTranscript.loadingEarlier}
                     loadEarlierError={autoTranscript.loadEarlierError}
                     foldLeadingForwardedPrompt={foldLeadingForwardedPrompt}
+                    footerSlots={renderedStreamFooter}
                     awaitingTranscript={awaitingTranscript}
                     showColdLoading={showColdLoading}
                     onLoadEarlier={autoTranscript.loadEarlier}
@@ -640,8 +641,6 @@ export function HerdrChatView({
                     messageActionCallbacks={messageActions.callbacks}
                     conversationRef={conversationRef}
                   />
-
-                  {renderedStreamFooter}
                   {approval.node ? (
                     <div className={styles.approvalSlot}>{approval.node}</div>
                   ) : null}
