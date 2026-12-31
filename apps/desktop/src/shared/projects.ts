@@ -223,6 +223,8 @@ export type ProjectMessage = {
   }
   attachedOutputs?: ProjectAttachedOutput[]
   notify?: boolean
+  /** Chronological thread proposal anchor (`prop_...`) hydrated into inline `displaySegments` at read/emit time. */
+  proposalId?: string
   /** Host-projected canonical display segments (populated on read/emit for non-human, non-system messages; never persisted to JSONL). */
   displaySegments?: CanonicalDisplaySegment[]
 }

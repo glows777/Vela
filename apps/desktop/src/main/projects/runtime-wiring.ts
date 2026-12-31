@@ -255,6 +255,8 @@ export function createProjectRuntimeSubsystems(
     sleepPolicy,
     idGenerator,
     now,
+    onProposalCreated: ({ projectSlug, proposal }) =>
+      v3.handleProposalCreated(projectSlug, proposal),
     onProposedThreadStarted: (info) => v3.handleProposedThreadStarted(info),
     onThreadResolved: ({ projectSlug, thread }) =>
       v3.clearThreadState(projectSlug, thread.id),

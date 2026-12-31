@@ -82,6 +82,7 @@ export function HerdrChatStageBody({
   loadingEarlier,
   loadEarlierError,
   foldLeadingForwardedPrompt = 'auto',
+  footerSlots,
   awaitingTranscript,
   showColdLoading,
   onLoadEarlier,
@@ -112,6 +113,7 @@ export function HerdrChatStageBody({
   loadingEarlier: boolean
   loadEarlierError: string | null
   foldLeadingForwardedPrompt?: boolean | 'auto'
+  footerSlots?: ReactNode
   awaitingTranscript: boolean
   showColdLoading: boolean
   onLoadEarlier: () => Promise<void>
@@ -123,16 +125,28 @@ export function HerdrChatStageBody({
 }): ReactNode {
   if (isEmptyLaunch && effectiveTranscript) {
     return (
-      <HerdrEmptyStageHero
-        terminal={terminal}
-        engine={detectedEngine ?? 'agent'}
-        assistantLabel={herdrAssistantLabel(effectiveTranscript.binding.engine)}
-        starting={isStartingLaunch}
-        cwd={cwd}
-        branch={branch}
-      />
+      <>
+        <HerdrEmptyStageHero
+          terminal={terminal}
+          engine={detectedEngine ?? 'agent'}
+          assistantLabel={herdrAssistantLabel(
+            effectiveTranscript.binding.engine,
+          )}
+          starting={isStartingLaunch}
+          cwd={cwd}
+          branch={branch}
+        />
+        {footerSlots ? (
+          <div className="flex-none w-full max-w-[720px] mx-auto px-6 pb-2">
+            {footerSlots}
+          </div>
+        ) : null}
+      </>
     )
   }
+  const hasInlineTranscript = Boolean(
+    !tier1Content && !(startupState && activeStartup) && effectiveTranscript,
+  )
   return (
     <div className={styles.body}>
       {tier1Content ? (
@@ -150,6 +164,7 @@ export function HerdrChatStageBody({
           title={title}
           state={effectiveTranscript}
           foldLeadingForwardedPrompt={foldLeadingForwardedPrompt}
+          footerSlots={footerSlots}
           livePreview={livePreview}
           loading={loading}
           revalidating={revalidating}
@@ -173,6 +188,11 @@ export function HerdrChatStageBody({
           isLive={isLive}
         />
       )}
+      {!hasInlineTranscript && footerSlots ? (
+        <div className="flex-none w-full max-w-[720px] mx-auto px-6 pb-2 max-h-[45%] overflow-y-auto">
+          {footerSlots}
+        </div>
+      ) : null}
     </div>
   )
 }

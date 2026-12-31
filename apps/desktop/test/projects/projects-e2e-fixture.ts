@@ -317,10 +317,12 @@ export function installProjectsE2EBridge({
     const launched: ProjectThreadRef[] = []
     for (const item of prop.items) {
       if (item.status !== 'pending' || (itemId && item.id !== itemId)) continue
+      const rawEngine =
+        typeof item.engine === 'string' ? item.engine : item.engine?.engine
       const th = spawnThreadInternal(
         slug,
         item.title,
-        (item.engine as 'claude' | 'codex' | 'pi') ?? 'codex',
+        (rawEngine as 'claude' | 'codex' | 'pi') ?? 'codex',
         item.id === 'pi-1' ? 'waiting_human' : 'working',
       )
       item.status = 'started'

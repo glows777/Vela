@@ -112,6 +112,10 @@ export type ProjectOrchestratorOptions = {
   sleepPolicy?: ProjectSleepPolicy | null
   idGenerator?: () => string
   now?: () => number
+  onProposalCreated?: (info: {
+    projectSlug: string
+    proposal: ProjectThreadProposal
+  }) => Promise<void> | void
   onProposedThreadStarted?: (info: {
     projectSlug: string
     proposal: ProjectThreadProposal
@@ -146,6 +150,7 @@ export class ProjectOrchestrator {
   private readonly approvalLock: ProjectApprovalLockManager
   private readonly idGenerator: () => string
   private readonly now: () => number
+  private readonly onProposalCreated?: ProjectOrchestratorOptions['onProposalCreated']
   private readonly onProposedThreadStarted?: ProjectOrchestratorOptions['onProposedThreadStarted']
   private readonly onThreadResolved?: ProjectOrchestratorOptions['onThreadResolved']
   private readonly onEvent?: (event: ProjectOrchestratorEvent) => void
@@ -159,6 +164,7 @@ export class ProjectOrchestrator {
       options.idGenerator ??
       (() => randomUUID().replaceAll('-', '').slice(0, 12))
     this.now = options.now ?? Date.now
+    this.onProposalCreated = options.onProposalCreated
     this.onProposedThreadStarted = options.onProposedThreadStarted
     this.onThreadResolved = options.onThreadResolved
     this.onEvent = options.onEvent
@@ -263,6 +269,7 @@ export class ProjectOrchestrator {
       result: undefined,
     }))
     this.onEvent?.({ type: 'proposal_created', proposal })
+    await this.onProposalCreated?.({ projectSlug: project.slug, proposal })
     return proposal
   }
 

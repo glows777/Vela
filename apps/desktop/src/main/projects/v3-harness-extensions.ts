@@ -3,7 +3,6 @@
  * extracted from `ProjectV3Harness` to keep every module cleanly under 800L.
  */
 
-import { projectMarkdownDisplaySegments } from '../../shared/display-projection/projector.ts'
 import type {
   HerdrQueueAttachmentInput,
   HerdrSnapshot,
@@ -40,10 +39,7 @@ import type { P2PWakeDeliveryFn } from './p2p-gateway.ts'
 import { physicalPath, resolveContainedPath } from './paths.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
-import type {
-  ProjectRuntimeEvent,
-  ProjectRuntimeHerdrHost,
-} from './runtime-helpers.ts'
+import type { ProjectRuntimeHerdrHost } from './runtime-helpers.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { openWakeTurnStateLocked } from './turn-status.ts'
@@ -758,32 +754,9 @@ export async function prepareProjectHumanAttachments(params: {
   }
 }
 
-/**
- * Projects host-canonical `displaySegments` onto non-human, non-system
- * `ProjectMessage`s at read/emit time (never persisted into `messages.jsonl`).
- */
-export function projectHostProjectMessage(
-  message: ProjectMessage,
-): ProjectMessage {
-  if (message.author.kind === 'human' || message.author.kind === 'system') {
-    return message
-  }
-  const { displaySegments } = projectMarkdownDisplaySegments(message.content, {
-    baseId: `proj-msg:${message.id}`,
-    streaming: false,
-  })
-  return { ...message, displaySegments }
-}
-
-/** Wraps a `ProjectRuntimeEvent` emitter so live `project_message_appended` events carry host-projected `displaySegments`. */
-export function wrapProjectMessageEmitter(
-  emit: (event: ProjectRuntimeEvent) => void,
-): (event: ProjectRuntimeEvent) => void {
-  return (event) => {
-    emit(
-      event.type === 'project_message_appended'
-        ? { ...event, message: projectHostProjectMessage(event.message) }
-        : event,
-    )
-  }
-}
+export {
+  appendProposalAnchorMessage,
+  projectHostProjectMessage,
+  projectHostProjectMessages,
+  wrapProjectMessageEmitter,
+} from './message-projection.ts'

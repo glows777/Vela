@@ -427,9 +427,9 @@ export function ProjectMainPane({
       excludeP2PIds?: ReadonlySet<string>,
       padded = false,
     ) => {
-      const extraProposals = excludeProposalIds
-        ? proposals.filter((p) => !excludeProposalIds.has(p.id))
-        : proposals
+      const extraProposals = proposals.filter(
+        (p) => p.status === 'pending' && !excludeProposalIds?.has(p.id),
+      )
       const extraP2P = excludeP2PIds
         ? p2pApprovals.filter((r) => !excludeP2PIds.has(r.id))
         : p2pApprovals
@@ -437,7 +437,7 @@ export function ProjectMainPane({
       return (
         <div
           className={cn(
-            'w-full flex flex-col gap-2',
+            'w-full flex flex-none flex-col gap-2',
             padded && 'max-w-[720px] mx-auto px-6 pb-2',
           )}
           data-project-main-cards="true"
@@ -568,7 +568,7 @@ export function ProjectMainPane({
               />
             )}
             streamFooterSlot={({ inlineProposalIds, inlineP2PIds }) =>
-              renderLiveCards(inlineProposalIds, inlineP2PIds, true)
+              renderLiveCards(inlineProposalIds, inlineP2PIds, false)
             }
           />
         </div>

@@ -65,6 +65,7 @@ export type AppendProjectMessageInput = {
   quotedMessageId?: string
   attachedOutputs?: ProjectAttachedOutput[]
   notify?: boolean
+  proposalId?: string
 }
 
 export type ReadProjectMessagesOptions = {
@@ -315,10 +316,17 @@ export class ProjectChannelStore {
     const resolvedTarget = this.resolveTargetLogFile(preLayout, input.target)
     const author = validateChannelMessageAuthor(input.author)
     const attachedOutputs = validateAttachedOutputs(input.attachedOutputs)
+    const proposalId =
+      input.proposalId === undefined
+        ? undefined
+        : assertSafeChannelId(input.proposalId, 'proposalId')
     const content = validateChannelMessageContent(
       input.content,
       undefined,
-      Boolean(attachedOutputs && attachedOutputs.length > 0),
+      Boolean(
+        (attachedOutputs && attachedOutputs.length > 0) ||
+          proposalId !== undefined,
+      ),
     )
     const quotedMessageId =
       input.quotedMessageId === undefined
@@ -343,7 +351,7 @@ export class ProjectChannelStore {
           const quotedContent =
             quoted.content ||
             quoted.attachedOutputs?.map((o) => o.label).join(', ') ||
-            ''
+            (quoted.proposalId ? 'Start new threads' : '')
           quotedMessage = {
             id: quoted.id,
             authorKind: quoted.author.kind,
@@ -374,6 +382,7 @@ export class ProjectChannelStore {
           ...(quotedMessage !== undefined ? { quotedMessage } : {}),
           ...(attachedOutputs !== undefined ? { attachedOutputs } : {}),
           ...(input.notify !== undefined ? { notify: input.notify } : {}),
+          ...(proposalId !== undefined ? { proposalId } : {}),
         }
 
         await appendJsonlLineLocked(
