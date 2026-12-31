@@ -102,7 +102,7 @@ function matchProtectedRoot(
 }
 
 function resolveEffectiveHome(homeDir?: string): string {
-  return homeDir?.trim() || process.env.HOME?.trim() || homedir()
+  return homeDir?.trim() || homedir()
 }
 
 function readCached(

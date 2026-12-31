@@ -5,6 +5,7 @@
 
 import type { Dirent } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { isMacTccSymlinkSafe } from '@glows777/vela/internal/shared/macos-tcc-guard'
 import type {
@@ -133,7 +134,11 @@ async function resolveLocalConfinedPath(
   if (!isInsideRoot(candidate, realRoot, path.sep)) {
     throw new Error(`Path escapes workspace root: ${relPath}`)
   }
-  if (!(await isMacTccSymlinkSafe(candidate))) {
+  if (
+    !(await isMacTccSymlinkSafe(candidate, {
+      homeDir: process.env.HOME?.trim() || homedir(),
+    }))
+  ) {
     throw new Error(
       `Path targets inaccessible macOS TCC-protected location: ${relPath}`,
     )
@@ -290,7 +295,11 @@ export async function listWorkspaceDir(
         symlinkNames.add(dirent.name)
         const entryAbsPath = path.join(absDir, dirent.name)
         try {
-          if (await isMacTccSymlinkSafe(entryAbsPath)) {
+          if (
+            await isMacTccSymlinkSafe(entryAbsPath, {
+              homeDir: process.env.HOME?.trim() || homedir(),
+            })
+          ) {
             const realTarget = await realpath(entryAbsPath)
             if (isInsideRoot(realTarget, realRoot, path.sep)) {
               const targetInfo = await stat(realTarget)

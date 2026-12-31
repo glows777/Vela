@@ -60,7 +60,7 @@ test('SkillLoader and loadEnvironmentSkills skip symlinks into unreadable macOS 
   const prevHome = process.env.HOME
   process.env.HOME = fakeHome
   try {
-    const loader = new SkillLoader([skillsDir])
+    const loader = new SkillLoader([skillsDir], fakeHome)
     const loaded = loader.load()
     expect(loaded.map((s) => s.name)).not.toContain('secret-doc-skill')
 

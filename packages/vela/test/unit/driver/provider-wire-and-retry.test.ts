@@ -697,6 +697,7 @@ test('streamSingleStepWithRetries retries empty zero-tool finishReason=other up 
     expect(res1.status).toBe('completed')
     expect(res1.replyText).toBe('Recovered reply')
     expect(rec.getCalls()).toBe(3)
+    expect((await rt1.sessions.status(s1.id)).usage.inputTokens).toBe(30)
   } finally {
     await rt1.dispose()
   }
@@ -715,6 +716,7 @@ test('streamSingleStepWithRetries retries empty zero-tool finishReason=other up 
     const res2 = await runPromptAndCollect(rt2, s2.id, 'hello')
     expect(res2.status).toBe('failed')
     expect(failing.getCalls()).toBe(4)
+    expect((await rt2.sessions.status(s2.id)).usage.inputTokens).toBe(40)
   } finally {
     await rt2.dispose()
   }

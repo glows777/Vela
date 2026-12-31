@@ -252,10 +252,30 @@ export async function streamSingleStepWithRetries(options: {
     requestMessages = await options.refreshMessages(attemptProducer)
   }
 
+  const recordAttemptUsage = (
+    stepFinal: ProviderStepFinal,
+    attemptStartedAt: number,
+  ) => {
+    const norm = normalizeUsage(stepFinal.usage)
+    const modelId = typeof model === 'string' ? model : model.modelId
+    const rec = tracker.record(modelId || 'mock-model', norm, {
+      kind: 'main',
+      usage: stepFinal.usage,
+      durationMs: performance.now() - attemptStartedAt,
+    })
+    emit({
+      type: 'usage',
+      modelId: modelId || 'mock-model',
+      usage: norm,
+      record: rec,
+    })
+  }
+
   const startedAt = performance.now()
   for (;;) {
     if (isDraining?.()) throw shutdownError()
     abortSignal?.throwIfAborted()
+    const attemptStartedAt = performance.now()
     sources.clear()
     sourcesShown = false
     let stepHostedStarted = false
@@ -481,19 +501,7 @@ export async function streamSingleStepWithRetries(options: {
     }
 
     if (contextWindowExceeded) {
-      const norm = normalizeUsage(finalStep.usage)
-      const modelId = typeof model === 'string' ? model : model.modelId
-      const rec = tracker.record(modelId || 'mock-model', norm, {
-        kind: 'main',
-        usage: finalStep.usage,
-        durationMs: performance.now() - startedAt,
-      })
-      emit({
-        type: 'usage',
-        modelId: modelId || 'mock-model',
-        usage: norm,
-        record: rec,
-      })
+      recordAttemptUsage(finalStep, attemptStartedAt)
       step.endInterrupted('error', 'model_context_window_exceeded')
       if (!stepHostedStarted && !compactedForOverflow && compactOnOverflow) {
         try {
@@ -527,6 +535,7 @@ export async function streamSingleStepWithRetries(options: {
     }
 
     if (emptyOtherFinish) {
+      recordAttemptUsage(finalStep, attemptStartedAt)
       const maxEmptyOtherRetries = Math.min(
         MAX_EMPTY_OTHER_RETRIES,
         Math.max(0, limits.maxRetries),

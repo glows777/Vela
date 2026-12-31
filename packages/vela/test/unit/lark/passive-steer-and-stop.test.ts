@@ -448,7 +448,7 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
   expect(performance.now() - stopStart).toBeLessThan(400)
 }, 15_000)
 
-test('Lark group !stop/!restart shortcuts and approval/run-control cards require isOwner', async () => {
+test('Lark group !stop/!restart control shortcuts require isOwner while preserving allowlisted group member cards', async () => {
   let slowStarted = false
   const model = createFauxModel({
     responses: [
@@ -480,32 +480,6 @@ test('Lark group !stop/!restart shortcuts and approval/run-control cards require
     defaultTools: ['bash'],
   })
 
-  const findCallback = (
-    needle: string,
-    match: (v: Record<string, unknown>) => boolean,
-  ) => {
-    const card = fake.cards.find((c) =>
-      JSON.stringify(c.card).includes(needle),
-    )!
-    for (const el of card.card.body.elements) {
-      for (const col of el.columns ?? []) {
-        for (const btn of col.elements ?? []) {
-          for (const b of btn.behaviors ?? []) {
-            if (
-              b.type === 'callback' &&
-              b.value &&
-              typeof b.value === 'object' &&
-              match(b.value as Record<string, unknown>)
-            ) {
-              return { cardId: card.id, value: b.value }
-            }
-          }
-        }
-      }
-    }
-    throw new Error(`Callback not found for ${needle}`)
-  }
-
   const sendMention = (id: string, text: string, sender: string) =>
     fake.deliver(
       larkEvent(
@@ -518,17 +492,9 @@ test('Lark group !stop/!restart shortcuts and approval/run-control cards require
       ),
     )
 
-  // 1) Start slow run, post run-control card, verify non-owner shortcuts & clicks are ignored
+  // 1) Non-owner bare !stop, @bot !stop, and !restart must all be ignored in groups
   sendMention('om_slow_1', '@_user_1 start slow', 'ou_alice')
   await waitFor(() => slowStarted, 'slow run started')
-  sendMention('om_busy_2', '@_user_1 second msg', 'ou_alice')
-  await waitFor(
-    () =>
-      fake.cards.some((c) =>
-        JSON.stringify(c.card).includes('"action":"stop"'),
-      ),
-    'run-control card posted',
-  )
 
   fake.deliver(
     larkEvent(
@@ -552,25 +518,24 @@ test('Lark group !stop/!restart shortcuts and approval/run-control cards require
   await Bun.sleep(60)
   expect((await rt.sessions.get(sessionId))?.state).toBe('running')
 
-  const stopTarget = findCallback('"action":"stop"', (v) => v.action === 'stop')
-  const clickAs = (
-    openId: string,
-    target: { cardId: string; value: unknown },
-  ) =>
-    fake.action({
-      operator: { open_id: openId },
-      context: { open_chat_id: 'oc_chat_a', open_message_id: target.cardId },
-      action: { value: target.value },
-    })
-
-  expect(clickAs('ou_bob', stopTarget)?.toast?.content).toContain('unavailable')
-  expect((await rt.sessions.get(sessionId))?.state).toBe('running')
-  expect(clickAs('ou_alice', stopTarget)?.toast?.content).toBe(
-    'Stopping the current run.',
+  // Owner bare !stop cancels the active run cleanly
+  fake.deliver(
+    larkEvent(
+      {
+        message_id: 'om_alice_stop',
+        content: JSON.stringify({ text: '!stop' }),
+      },
+      'ou_alice',
+    ),
+  )
+  await waitFor(
+    () => fake.replies.some((m) => m.text.includes('Stopped active run')),
+    'owner !stop ack',
   )
   await rt.waitForIdle(sessionId)
+  expect((await rt.sessions.get(sessionId))?.state).toBe('idle')
 
-  // 2) Group approval card rejects non-owner clicks and accepts owner clicks
+  // 2) Allowlisted group member can still resolve group approval cards (documented contract)
   sendMention('om_need_approval', '@_user_1 run bash', 'ou_alice')
   await waitFor(
     () =>
@@ -579,17 +544,24 @@ test('Lark group !stop/!restart shortcuts and approval/run-control cards require
       ),
     'approval card posted',
   )
-  const approveTarget = findCallback(
-    '"choice":"approved"',
-    (v) => v.choice === 'approved',
-  )
-  expect(clickAs('ou_bob', approveTarget)?.toast?.content).toContain(
-    'unavailable',
-  )
-  expect(await rt.approvals.list(sessionId)).toHaveLength(1)
-  expect(clickAs('ou_alice', approveTarget)?.toast?.content).toBe(
-    'Decision recorded.',
-  )
+  const card = fake.cards.find((c) =>
+    JSON.stringify(c.card).includes('"choice":"approved"'),
+  )!
+  const approveVal = card.card.body.elements
+    .flatMap((el) => el.columns ?? [])
+    .flatMap((col) => col.elements ?? [])
+    .flatMap((btn) => btn.behaviors ?? [])
+    .find(
+      (b) =>
+        b.type === 'callback' &&
+        (b.value as { choice?: string } | undefined)?.choice === 'approved',
+    )!.value
+  const memberRes = fake.action({
+    operator: { open_id: 'ou_bob' },
+    context: { open_chat_id: 'oc_chat_a', open_message_id: card.id },
+    action: { value: approveVal },
+  })
+  expect(memberRes?.toast?.content).toBe('Decision recorded.')
   await waitFor(
     () => fake.replies.some((m) => m.text.includes('approved and done')),
     'approved bash turn finished',
