@@ -5,20 +5,16 @@
  * `herdr-core`'s 64 MiB `file.read` cap is hit).
  */
 
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  openSync,
-  readSync,
-  type Stats,
-} from 'node:fs'
 import { assertUnderAllowedRoot } from './parsers/normalize.ts'
 import type { IndexedLine, TranscriptEngine } from './parsers/types.ts'
 import {
   compactOversizedLine,
   salvageTruncatedOversizedLine,
 } from './transcript-byte-salvage.ts'
+import {
+  readExactSync as readExact,
+  withLocalRegularFd,
+} from './transcript-store/local-fd.ts'
 
 /** Unified adaptive byte-window threshold: read every local regular transcript from byte 0. */
 export const UNIFIED_BYTE_WINDOW_THRESHOLD_BYTES = 0
@@ -99,48 +95,6 @@ export function sanitizeTranscriptError(error: unknown): string {
     return LARGE_TRANSCRIPT_UNREADABLE_MESSAGE
   }
   return message
-}
-
-function readExact(fd: number, buf: Buffer, position: number, len: number) {
-  let offset = 0
-  while (offset < len) {
-    const n = readSync(fd, buf, offset, len - offset, position + offset)
-    if (n <= 0) break
-    offset += n
-  }
-  return offset
-}
-
-export function withLocalRegularFd<T>(
-  safePath: string,
-  fn: (fd: number, stat: Stats) => T,
-): T | null {
-  if (!safePath || safePath.includes('\0')) return null
-  const flags =
-    constants.O_RDONLY |
-    (constants.O_NOFOLLOW ?? 0) |
-    (constants.O_NONBLOCK ?? 0)
-  let fd: number
-  try {
-    fd = openSync(safePath, flags)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-    throw err
-  }
-  try {
-    const stat = fstatSync(fd)
-    if (!stat.isFile()) {
-      throw new Error(`Transcript path is not a regular file: ${safePath}`)
-    }
-    if (stat.nlink !== 1) {
-      throw new Error(
-        `Transcript path must not have multiple hard links: ${safePath}`,
-      )
-    }
-    return fn(fd, stat)
-  } finally {
-    closeSync(fd)
-  }
 }
 
 /** Returns local regular-file byte size, or `null` when the file does not exist locally. */

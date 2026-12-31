@@ -12,6 +12,10 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
+import {
+  getEngineCapabilityDriver,
+  requireEngineCapabilityDriver,
+} from './adapters/engine-driver.ts'
 import type { HerdrEngineAdapter } from './adapters/types.ts'
 import {
   applyFileCheckpointPlan,
@@ -128,19 +132,19 @@ export async function loadRewindContext(input: {
     binding && (binding.kind === 'file' || binding.kind === 'vela-rpc')
       ? binding.engine
       : fallbackAgent
+  const driver = getEngineCapabilityDriver(engine)
 
   if (
     terminal.machine !== null &&
     (binding?.kind === 'vela-rpc' ||
-      binding?.engine === 'vela' ||
-      engine === 'vela')
+      (driver && !driver.rewind.supportsRemoteRewind))
   ) {
     return {
       ok: false,
       code: 'remote_unsupported',
       reason: 'remote',
       message: t('main.herdr.rewind.remoteUnsupported'),
-      agent: 'vela',
+      agent: driver?.id ?? engine,
       canRestoreConversation: false,
     }
   }
@@ -177,10 +181,8 @@ export async function loadRewindContext(input: {
       })
       discovered = discoverVelaRewindPoints(page.messages)
     } else if (
-      binding.engine === 'claude' ||
-      binding.engine === 'codex' ||
-      binding.engine === 'pi' ||
-      binding.engine === 'agy'
+      getEngineCapabilityDriver(binding.engine)?.transcript.storageKind ===
+      'file'
     ) {
       discovered = await discoverTranscriptPointsForSession({
         machine: terminal.machine,
@@ -249,8 +251,14 @@ export function detectCodeCheckpointSource(
   if (selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)) {
     return 'git-shadow'
   }
-  if (ctx.terminal.machine !== null || ctx.engine === 'agy') return null
-  if (ctx.binding.kind === 'file' && ctx.binding.engine === 'claude') {
+  const driver = getEngineCapabilityDriver(ctx.engine)
+  if (
+    ctx.terminal.machine !== null ||
+    !driver?.rewind.supportsLocalFileCheckpoints
+  ) {
+    return null
+  }
+  if (ctx.binding.kind === 'file' && driver.rewind.supportsClaudeFileHistory) {
     try {
       const plan = buildClaudeFileHistoryPlan({
         transcriptLines: ctx.discovered.rawLines,
@@ -298,8 +306,14 @@ export function resolveCodeCheckpointForPoint(
   const { afterMs, beforeMs } = checkpointWindowForPoint(point)
   const gitCp = selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)
   if (gitCp) return { kind: 'git-shadow', tree: gitCp.tree }
-  if (ctx.terminal.machine !== null || ctx.engine === 'agy') return null
-  if (ctx.binding.kind === 'file' && ctx.binding.engine === 'claude') {
+  const driver = getEngineCapabilityDriver(ctx.engine)
+  if (
+    ctx.terminal.machine !== null ||
+    !driver?.rewind.supportsLocalFileCheckpoints
+  ) {
+    return null
+  }
+  if (ctx.binding.kind === 'file' && driver.rewind.supportsClaudeFileHistory) {
     const fhPlan = buildClaudeFileHistoryPlan({
       transcriptLines: ctx.discovered.rawLines,
       targetLineNumber: point.lineNumber,
@@ -411,7 +425,8 @@ export async function prepareForkedRewindTarget(input: {
         nextArgv: adapter.buildLaunchArgv(''),
       }
     }
-    if (ctx.binding.engine === 'pi') {
+    const driver = requireEngineCapabilityDriver(ctx.binding.engine)
+    if (driver.rewind.fileForkKind === 'tree-entry') {
       forkedFile = await forkTranscriptForSession({
         machine: ctx.terminal.machine,
         machineExec: input.machineExec,
@@ -426,10 +441,9 @@ export async function prepareForkedRewindTarget(input: {
         ok: true,
         forkedFile,
         nextSessionId: forkedFile.sessionId,
-        nextArgv: adapter.buildResumeArgv!({
-          sessionId: forkedFile.sessionId,
-          path: forkedFile.file,
-        }),
+        nextArgv: adapter.buildResumeArgv!(
+          driver.rewind.buildResumeRef(forkedFile),
+        ),
       }
     }
     if (point.byteOffset < 0) {
@@ -455,7 +469,9 @@ export async function prepareForkedRewindTarget(input: {
       ok: true,
       forkedFile,
       nextSessionId: forkedFile.sessionId,
-      nextArgv: adapter.buildResumeArgv!({ sessionId: forkedFile.sessionId }),
+      nextArgv: adapter.buildResumeArgv!(
+        driver.rewind.buildResumeRef(forkedFile),
+      ),
     }
   } catch (error) {
     await cleanupForkedSessionFile({

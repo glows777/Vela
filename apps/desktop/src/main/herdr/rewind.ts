@@ -24,6 +24,11 @@ import {
 } from '../../shared/herdr.ts'
 import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { getMainTranslator } from '../i18n.ts'
+import {
+  getEngineCapabilityDriver,
+  isHerdrEngineId,
+  listConversationRewindEngines,
+} from './adapters/engine-driver.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import type { LocalVelaSessionForker } from './branch.ts'
 import {
@@ -63,20 +68,12 @@ import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
 import { WorkspaceContainmentError } from './workspace-path-guard.ts'
 
-const FILE_CONVERSATION_REWIND_ENGINES = new Set([
-  'claude',
-  'codex',
-  'pi',
-  'agy',
-])
-const CONVERSATION_REWIND_ENGINES = new Set([
-  'claude',
-  'codex',
-  'pi',
-  'agy',
-  'vela',
-])
-const DIRECT_AGENT_COMMANDS = new Set(['claude', 'codex', 'pi', 'vela', 'agy'])
+const FILE_CONVERSATION_REWIND_ENGINES = listConversationRewindEngines({
+  includeVelaRpc: false,
+})
+const CONVERSATION_REWIND_ENGINES = listConversationRewindEngines({
+  includeVelaRpc: true,
+})
 
 const STOP_WAIT_TIMEOUT_MS = 6_000
 const RESEND_READY_TIMEOUT_MS = 15_000
@@ -145,8 +142,7 @@ function rewindFail(
 function isDirectAgentTerminal(terminal: HerdrTerminal): boolean {
   if (terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1') return true
   const effective = unwrapHerdrShellArgv(terminal.argv)
-  const first = normalizeHerdrEngine(effective[0])
-  return Boolean(first && DIRECT_AGENT_COMMANDS.has(first))
+  return isHerdrEngineId(normalizeHerdrEngine(effective[0]))
 }
 
 export class HerdrRewindService implements HerdrRewindServiceLike {
@@ -241,9 +237,9 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       }
     }
     const ctx = loaded.ctx
-    const isAgy = ctx.engine === 'agy'
+    const driver = getEngineCapabilityDriver(ctx.engine)
     const canConv =
-      CONVERSATION_REWIND_ENGINES.has(ctx.engine) &&
+      Boolean(driver && CONVERSATION_REWIND_ENGINES.has(driver.id)) &&
       (ctx.binding.kind !== 'vela-rpc' || Boolean(this.forkLocalVelaSession))
     let anyCode = false
     const points: HerdrRewindPoint[] = ctx.discovered.points.map((pt) => {
@@ -255,17 +251,9 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       )
       const canCode = codeSource !== null
       if (canCode) anyCode = true
-      const modes: HerdrRewindMode[] = []
-      if (isAgy) {
-        // agy natively supports `/rewind` (conversation + edits) and double-Esc
-        // chat-only rewind (conversation without touching files), regardless of Git.
-        modes.push('both', 'conversation')
-        if (canCode) modes.push('code')
-      } else {
-        if (canConv && canCode) modes.push('both')
-        if (canConv) modes.push('conversation')
-        if (canCode) modes.push('code')
-      }
+      const modes: HerdrRewindMode[] = driver
+        ? driver.rewind.listPointModes({ canConv, canCode })
+        : []
       return {
         id: pt.id,
         text: pt.text,
@@ -440,7 +428,8 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       )
     }
 
-    const isAgy = ctx.engine === 'agy'
+    const driver = getEngineCapabilityDriver(ctx.engine)
+    const isTuiNative = driver?.rewind.conversationStrategy === 'tui-native'
     let codeCheckpoint: ResolvedCodeCheckpoint | null = null
     if (wantCode) {
       if (ctx.cwd) {
@@ -455,7 +444,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
           return this.mapRestoreError(error)
         }
       }
-      if (!codeCheckpoint && !(isAgy && wantConversation)) {
+      if (!codeCheckpoint && !(isTuiNative && wantConversation)) {
         return rewindFail(
           'no_checkpoint',
           !ctx.cwd
@@ -498,7 +487,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       }
     }
 
-    if (isAgy) {
+    if (isTuiNative) {
       return executeAgyRewindMode({
         client: this.client,
         checkpoints: this.checkpoints,
@@ -574,12 +563,12 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
     const labels: Record<string, string> = {
       ...(customTitle ? { [HERDR_TITLE_LABEL]: customTitle } : {}),
       ...(pinned ? { [HERDR_PINNED_LABEL]: pinned } : {}),
-    }
-    if (prepared.nextSessionId) {
-      labels['vela.session'] = `${ctx.engine}:id:${prepared.nextSessionId}`
-      if (ctx.engine === 'pi' && prepared.forkedFile?.file) {
-        labels['pi.session_file'] = prepared.forkedFile.file
-      }
+      ...(prepared.nextSessionId
+        ? (driver?.transcript.buildSessionLabels(
+            prepared.nextSessionId,
+            prepared.forkedFile?.file,
+          ) ?? { 'vela.session': `${ctx.engine}:id:${prepared.nextSessionId}` })
+        : {}),
     }
 
     // Spawn the replacement terminal BEFORE killing/removing the old terminal,

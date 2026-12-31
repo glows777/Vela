@@ -27,6 +27,8 @@ import {
 } from './remote-probe/exec.ts'
 import { REMOTE_PYTHON_SEARCH_PREFILTER_SCRIPT } from './remote-probe/scripts.ts'
 import { readRemoteByteWindow } from './transcript-byte-remote.ts'
+import { isZstdTranscriptPath } from './transcript-store/addressing.ts'
+import { readRemoteZstdTranscriptLines } from './transcript-store/zstd.ts'
 
 const REMOTE_SEARCH_TIMEOUT_SEC = 5
 const REMOTE_SEARCH_MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -148,6 +150,19 @@ export async function searchRemoteMachineTranscripts(input: {
     for (const target of safeTargets.slice(0, 8)) {
       if (signal?.aborted) break
       try {
+        if (isZstdTranscriptPath(target.path)) {
+          if (pythonUnavailable) continue
+          const zstdLines = await readRemoteZstdTranscriptLines({
+            on,
+            path: target.path,
+            io,
+            engine: target.engine,
+          })
+          if (!zstdLines) continue
+          const hit = matchParsedTranscript(target, zstdLines, terms, findMatch)
+          if (hit) hits.push(hit)
+          continue
+        }
         const res = await readRemoteByteWindow({
           io,
           on,

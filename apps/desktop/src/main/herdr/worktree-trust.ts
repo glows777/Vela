@@ -1,27 +1,32 @@
 /**
  * Five-engine managed directory trust inheritance & cleanup (`claude`, `codex`,
- * `agy`, `pi`, `vela`) across local and remote SSH hosts (Liam `1A`).
- *
- * Empirically verified on installed local CLIs:
- * - `claude`: exact-path `projects[realpath].hasTrustDialogAccepted = true` in `~/.claude.json`
- *   (parent dirs do not inherit); revoked on `removeWorktree`.
- * - `codex`: exact-path `[projects."<realpath>"] trust_level = "trusted"` in `~/.codex/config.toml`
- *   (`-c` and parent dirs do not inherit); revoked on `removeWorktree`.
- * - `agy`: zero-disk-mutation session flag `--settings '{"trustedWorkspaces":["<realpath>"]}'`.
- * - `pi` / `vela`: zero-disk-mutation session flag `--approve`.
+ * `agy`, `pi`, `vela`) across local and remote SSH hosts (Liam `1A`), backed
+ * by the 5-engine capability driver registry (`adapters/engine-driver.ts`).
  *
  * Security invariants:
  * - Managed worktrees ONLY inherit trust when their parent `repoRoot` is already trusted.
- * - Vela-owned Project Main directories (`~/.vela/projects/<slug>/`) are pre-trusted directly
- *   after verifying strict containment inside `projectsRoot` without symlink escape.
- * - Local config writes serialize per file path (preventing parallel launch clobbering),
- *   reject symlinks (`O_NOFOLLOW`), and atomically rename `0600` temp files.
+ * - Vela-owned Project Main directories (`~/.vela/projects/<slug>/workspace`) are pre-trusted
+ *   directly after verifying strict containment inside `projectsRoot` without symlink escape.
+ * - Local config writes serialize per file path, reject symlinks (`O_NOFOLLOW`),
+ *   and atomically rename `0600` temp files.
  */
 
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { withReadonlyVelaDb } from './vela-direct-read.ts'
+import {
+  listEngineCapabilityDrivers,
+  requireEngineCapabilityDriver,
+} from './adapters/engine-driver.ts'
+import {
+  canonicalLocalPath,
+  localPathCandidates,
+  readRegularUtf8,
+  resolveLocalPathStrict,
+  resolveTrustEnv,
+  resolveTrustHome,
+  untrustedResult,
+} from './adapters/engine-driver-helpers.ts'
 import {
   assertValidMachineName,
   execWorktreeCommand,
@@ -30,19 +35,14 @@ import {
   resolveEffectiveWorktreePath,
   type WorktreeExecContext,
 } from './worktree-exec.ts'
-import {
-  atomicWritePrivateUtf8,
-  type WorktreeGitExecResult,
-} from './worktree-landed.ts'
+import type { WorktreeGitExecResult } from './worktree-landed.ts'
 import { hasUntrustedPrWorktreeSentinel } from './worktree-pr.ts'
 import {
   prepareRemoteManagedDirectoryTrust,
   revokeRemoteManagedWorktreeTrust,
 } from './worktree-trust-remote.ts'
 import {
-  applyManagedTrustArgv,
   hasInvalidControlChars,
-  isCodexProjectTrustedInToml,
   isManagedTrustEngine,
   isProjectWorkspaceDirUnderRoot,
   isStrictlyInsideDir,
@@ -51,9 +51,6 @@ import {
   type ManagedTrustPolicy,
   type PrepareManagedTrustInput,
   type PrepareManagedTrustResult,
-  removeCodexProjectTrustInToml,
-  upsertCodexProjectTrustInToml,
-  withAsyncKeyLock,
 } from './worktree-trust-toml.ts'
 
 export type {
@@ -61,42 +58,7 @@ export type {
   PrepareManagedTrustInput,
   PrepareManagedTrustResult,
 }
-
-const configWriteQueues = new Map<string, Promise<void>>()
-
-function withConfigFileLock<T>(
-  filePath: string,
-  fn: () => T | Promise<T>,
-): Promise<T> {
-  return withAsyncKeyLock(configWriteQueues, path.resolve(filePath), fn)
-}
-
-/**
- * Resolves a local path to its canonical realpath while failing closed (`null`)
- * on any dangling symlink component so symlinks cannot escape managed roots.
- */
-export function resolveLocalPathStrict(rawPath: string): string | null {
-  const resolved = path.resolve(rawPath)
-  const missing: string[] = []
-  let cur = resolved
-  for (;;) {
-    try {
-      const real = realpathSync(cur)
-      return missing.length > 0 ? path.join(real, ...missing.reverse()) : real
-    } catch {
-      const st = lstatSync(cur, { throwIfNoEntry: false })
-      if (st?.isSymbolicLink()) return null
-      const parent = path.dirname(cur)
-      if (parent === cur) return null
-      missing.push(cur.slice(parent.length).replace(/^[\\/]+/, ''))
-      cur = parent
-    }
-  }
-}
-
-function canonicalLocalPath(rawPath: string): string {
-  return resolveLocalPathStrict(rawPath) ?? path.resolve(rawPath)
-}
+export { resolveLocalPathStrict }
 
 /**
  * Derives a canonical per-repository lock key so concurrent `git worktree`
@@ -124,206 +86,14 @@ export function resolveWorktreeLockKey(
   return `local:${canonicalLocalPath(dir)}`
 }
 
-function expandLeadingTilde(rawPath: string, home: string): string {
-  if (rawPath === '~') return home
-  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
-    return path.join(home, rawPath.slice(2))
-  }
-  return rawPath
-}
-
-function localPathCandidates(rawPath: string): Set<string> {
-  const resolved = path.resolve(rawPath)
-  const canonical = canonicalLocalPath(rawPath)
-  return new Set([
-    resolved,
-    resolved.replace(/\/+$/, '') || '/',
-    canonical,
-    canonical.replace(/\/+$/, '') || '/',
-  ])
-}
-
-function readRegularUtf8(filePath: string): string | null {
-  const st = lstatSync(filePath, { throwIfNoEntry: false })
-  if (!st || st.isSymbolicLink() || !st.isFile()) return null
-  try {
-    return readFileSync(filePath, 'utf8')
-  } catch {
-    return null
-  }
-}
-
-function resolveEnv(
-  ctx: Pick<WorktreeExecContext, 'env'>,
-): Record<string, string | undefined> {
-  return ctx.env ?? process.env
-}
-
-function resolveHome(ctx: Pick<WorktreeExecContext, 'home' | 'env'>): string {
-  return ctx.home?.trim() || resolveEnv(ctx).HOME?.trim() || homedir()
-}
-
-function resolveClaudeConfigPath(
-  ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
-): string {
-  const env = resolveEnv(ctx)
-  const cfgDir = env.CLAUDE_CONFIG_DIR?.trim()
-  return cfgDir
-    ? path.join(path.resolve(cfgDir), '.claude.json')
-    : path.join(resolveHome(ctx), '.claude.json')
-}
-
-function resolveCodexConfigPath(
-  ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
-): string {
-  const env = resolveEnv(ctx)
-  const codexHome = env.CODEX_HOME?.trim()
-  return codexHome
-    ? path.join(path.resolve(codexHome), 'config.toml')
-    : path.join(resolveHome(ctx), '.codex', 'config.toml')
-}
-
-function resolveAgySettingsPath(
-  ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
-): string {
-  return path.join(
-    resolveHome(ctx),
-    '.gemini',
-    'antigravity-cli',
-    'settings.json',
-  )
-}
-
-function resolvePiTrustPath(
-  ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
-): string {
-  const env = resolveEnv(ctx)
-  const piDir = env.PI_CODING_AGENT_DIR?.trim()
-  return piDir
-    ? path.join(path.resolve(piDir), 'trust.json')
-    : path.join(resolveHome(ctx), '.pi', 'agent', 'trust.json')
-}
-
 function resolveVelaAgentDir(
   ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
 ): string {
-  const env = resolveEnv(ctx)
+  const env = resolveTrustEnv(ctx)
   const velaDir = env.VELA_AGENT_DIR?.trim() || env.VELA_DIR?.trim()
-  return velaDir ? path.resolve(velaDir) : path.join(resolveHome(ctx), '.vela')
-}
-
-function resolveVelaDbPath(
-  ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
-): string {
-  return path.join(resolveVelaAgentDir(ctx), 'vela.db')
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isLocalClaudeTrusted(
-  projects: Record<string, unknown>,
-  parentRepoPath: string,
-): boolean {
-  for (const key of localPathCandidates(parentRepoPath)) {
-    const entry = projects[key]
-    if (isRecord(entry) && entry.hasTrustDialogAccepted === true) {
-      return true
-    }
-  }
-  return false
-}
-
-function isLocalAgyTrusted(
-  settingsPath: string,
-  parentRepoPath: string,
-  home: string,
-): boolean {
-  const raw = readRegularUtf8(settingsPath)
-  if (!raw) return false
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return false
-  }
-  if (!isRecord(parsed) || !Array.isArray(parsed.trustedWorkspaces)) {
-    return false
-  }
-  const cands = localPathCandidates(parentRepoPath)
-  return parsed.trustedWorkspaces.some((entry) => {
-    if (typeof entry !== 'string') return false
-    const trimmed = entry.trim()
-    if (!trimmed) return false
-    const expanded = expandLeadingTilde(trimmed, home)
-    const canonical = resolveLocalPathStrict(expanded)
-    return (
-      cands.has(trimmed) ||
-      cands.has(expanded) ||
-      (canonical !== null && cands.has(canonical))
-    )
-  })
-}
-
-function isLocalPiTrusted(
-  trustPath: string,
-  parentRepoPath: string,
-  home: string,
-): boolean {
-  const raw = readRegularUtf8(trustPath)
-  if (!raw) return false
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return false
-  }
-  if (!isRecord(parsed)) return false
-  const normalizedMap = new Map<string, boolean>()
-  for (const [k, v] of Object.entries(parsed)) {
-    const trimmed = k.trim()
-    if (!trimmed || typeof v !== 'boolean') continue
-    const canonical = resolveLocalPathStrict(expandLeadingTilde(trimmed, home))
-    if (canonical) normalizedMap.set(canonical, v)
-  }
-  let cur = canonicalLocalPath(parentRepoPath)
-  for (;;) {
-    const match = normalizedMap.get(cur)
-    if (match !== undefined) return match
-    const parent = path.dirname(cur)
-    if (parent === cur) return false
-    cur = parent
-  }
-}
-
-function isLocalVelaTrusted(dbPath: string, parentRepoPath: string): boolean {
-  const st = lstatSync(dbPath, { throwIfNoEntry: false })
-  if (!st || st.isSymbolicLink() || !st.isFile()) return false
-  try {
-    const rows = withReadonlyVelaDb(path.dirname(dbPath), (db) => {
-      return db
-        .prepare('SELECT path, trusted FROM trusted_paths')
-        .all() as Array<{ path?: unknown; trusted?: unknown }>
-    })
-    if (!rows) return false
-    const map = new Map<string, boolean>()
-    for (const row of rows) {
-      if (typeof row.path === 'string' && typeof row.trusted === 'number') {
-        map.set(row.path, row.trusted === 1)
-      }
-    }
-    let cur = canonicalLocalPath(parentRepoPath)
-    for (;;) {
-      const match = map.get(cur)
-      if (match !== undefined) return match
-      const parent = path.dirname(cur)
-      if (parent === cur) return false
-      cur = parent
-    }
-  } catch {
-    return false
-  }
+  return velaDir
+    ? path.resolve(velaDir)
+    : path.join(resolveTrustHome(ctx), '.vela')
 }
 
 function assertLocalTargetAllowed(
@@ -331,7 +101,7 @@ function assertLocalTargetAllowed(
   canonicalTarget: string,
   policy: ManagedTrustPolicy,
 ): boolean {
-  const home = resolveHome(ctx)
+  const home = resolveTrustHome(ctx)
   if (policy.kind === 'vela_owned_project_dir') {
     const candidateRoots = policy.projectsRoot?.trim()
       ? [policy.projectsRoot.trim()]
@@ -352,19 +122,6 @@ function assertLocalTargetAllowed(
   return wtRoot !== null && isStrictlyInsideDir(canonicalTarget, wtRoot, null)
 }
 
-function untrustedResult(
-  reason: string,
-  error?: string,
-): PrepareManagedTrustResult {
-  return {
-    trusted: false,
-    mode: 'none',
-    extraArgv: [],
-    reason,
-    ...(error ? { error } : {}),
-  }
-}
-
 async function prepareLocalManagedDirectoryTrust(
   ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
   input: PrepareManagedTrustInput,
@@ -376,102 +133,9 @@ async function prepareLocalManagedDirectoryTrust(
   ) {
     return untrustedResult('outside_managed_root')
   }
-
-  const home = resolveHome(ctx)
-  const directVelaDir = input.policy.kind === 'vela_owned_project_dir'
-  const parentRepo =
-    input.policy.kind === 'inherit' ? input.policy.parentRepoPath : null
-
-  if (input.engine === 'agy') {
-    const allowed =
-      directVelaDir ||
-      (parentRepo !== null &&
-        isLocalAgyTrusted(resolveAgySettingsPath(ctx), parentRepo, home))
-    if (!allowed) return untrustedResult('parent_not_trusted')
-    return {
-      trusted: true,
-      mode: 'cli_flag',
-      extraArgv: [
-        '--settings',
-        JSON.stringify({ trustedWorkspaces: [canonicalTarget] }),
-      ],
-    }
-  }
-
-  if (input.engine === 'pi' || input.engine === 'vela') {
-    const allowed =
-      directVelaDir ||
-      (parentRepo !== null &&
-        (input.engine === 'pi'
-          ? isLocalPiTrusted(resolvePiTrustPath(ctx), parentRepo, home)
-          : isLocalVelaTrusted(resolveVelaDbPath(ctx), parentRepo)))
-    if (!allowed) return untrustedResult('parent_not_trusted')
-    return { trusted: true, mode: 'cli_flag', extraArgv: ['--approve'] }
-  }
-
-  if (input.engine === 'claude') {
-    const claudeFile = resolveClaudeConfigPath(ctx)
-    return withConfigFileLock(claudeFile, () => {
-      const raw = readRegularUtf8(claudeFile)
-      if (!raw) return untrustedResult('config_missing')
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(raw)
-      } catch {
-        return untrustedResult('config_invalid')
-      }
-      if (!isRecord(parsed)) return untrustedResult('config_invalid')
-      const projects = isRecord(parsed.projects) ? { ...parsed.projects } : {}
-      const allowed =
-        directVelaDir ||
-        (parentRepo !== null && isLocalClaudeTrusted(projects, parentRepo))
-      if (!allowed) return untrustedResult('parent_not_trusted')
-      const existing = isRecord(projects[canonicalTarget])
-        ? projects[canonicalTarget]
-        : null
-      if (existing?.hasTrustDialogAccepted !== true) {
-        projects[canonicalTarget] = {
-          ...(existing ?? {}),
-          hasTrustDialogAccepted: true,
-        }
-        atomicWritePrivateUtf8(
-          claudeFile,
-          `${JSON.stringify({ ...parsed, projects }, null, 2)}\n`,
-        )
-      }
-      return { trusted: true, mode: 'config_write', extraArgv: [] }
-    })
-  }
-
-  // `codex`
-  const codexFile = resolveCodexConfigPath(ctx)
-  return withConfigFileLock(codexFile, () => {
-    const raw = readRegularUtf8(codexFile)
-    if (raw === null) {
-      if (!directVelaDir) return untrustedResult('config_missing')
-      const { next } = upsertCodexProjectTrustInToml('', canonicalTarget)
-      atomicWritePrivateUtf8(codexFile, next)
-      return { trusted: true, mode: 'config_write', extraArgv: [] }
-    }
-    const allowed =
-      directVelaDir ||
-      (parentRepo !== null &&
-        isCodexProjectTrustedInToml(raw, localPathCandidates(parentRepo)))
-    if (!allowed) return untrustedResult('parent_not_trusted')
-    const { next, changed, blocked } = upsertCodexProjectTrustInToml(
-      raw,
-      canonicalTarget,
-    )
-    if (blocked) {
-      return untrustedResult(
-        'config_unparseable_header',
-        `Unparseable [projects.*] header in ${codexFile}`,
-      )
-    }
-    if (changed) {
-      atomicWritePrivateUtf8(codexFile, next)
-    }
-    return { trusted: true, mode: 'config_write', extraArgv: [] }
+  return requireEngineCapabilityDriver(input.engine).trust.prepareLocal(ctx, {
+    canonicalTarget,
+    policy: input.policy,
   })
 }
 
@@ -481,7 +145,7 @@ async function revokeLocalManagedWorktreeTrust(
 ): Promise<void> {
   const canonicalTarget = resolveLocalPathStrict(worktreePath)
   const wtRoot = resolveLocalPathStrict(
-    path.join(resolveHome(ctx), '.vela', 'herdr-worktrees'),
+    path.join(resolveTrustHome(ctx), '.vela', 'herdr-worktrees'),
   )
   if (
     canonicalTarget === null ||
@@ -491,43 +155,11 @@ async function revokeLocalManagedWorktreeTrust(
     return
   }
   const cands = localPathCandidates(worktreePath)
-
-  const claudeFile = resolveClaudeConfigPath(ctx)
-  await withConfigFileLock(claudeFile, () => {
-    const raw = readRegularUtf8(claudeFile)
-    if (!raw) return
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      return
+  for (const driver of listEngineCapabilityDrivers()) {
+    if (driver.trust.revokesOnWorktreeRemove && driver.trust.revokeLocal) {
+      await driver.trust.revokeLocal(ctx, cands)
     }
-    if (!isRecord(parsed) || !isRecord(parsed.projects)) return
-    const projects = { ...parsed.projects }
-    let removed = false
-    for (const key of Object.keys(projects)) {
-      if (cands.has(key)) {
-        delete projects[key]
-        removed = true
-      }
-    }
-    if (removed) {
-      atomicWritePrivateUtf8(
-        claudeFile,
-        `${JSON.stringify({ ...parsed, projects }, null, 2)}\n`,
-      )
-    }
-  })
-
-  const codexFile = resolveCodexConfigPath(ctx)
-  await withConfigFileLock(codexFile, () => {
-    const raw = readRegularUtf8(codexFile)
-    if (!raw) return
-    const { next, changed } = removeCodexProjectTrustInToml(raw, cands)
-    if (changed) {
-      atomicWritePrivateUtf8(codexFile, next)
-    }
-  })
+  }
 }
 
 /**
@@ -540,23 +172,13 @@ export async function prepareManagedDirectoryTrust(
   input: PrepareManagedTrustInput,
 ): Promise<PrepareManagedTrustResult> {
   if (hasInvalidControlChars(input.targetPath)) {
-    return {
-      trusted: false,
-      mode: 'none',
-      extraArgv: [],
-      reason: 'invalid_target_path',
-    }
+    return untrustedResult('invalid_target_path')
   }
   if (
     input.policy.kind === 'inherit' &&
     hasInvalidControlChars(input.policy.parentRepoPath)
   ) {
-    return {
-      trusted: false,
-      mode: 'none',
-      extraArgv: [],
-      reason: 'invalid_parent_path',
-    }
+    return untrustedResult('invalid_parent_path')
   }
   try {
     const machine = assertValidMachineName(input.machine)
@@ -588,13 +210,7 @@ export async function prepareManagedDirectoryTrust(
     console.warn(
       `[worktree-trust] ${input.engine} (${input.machine ?? 'local'}) failed "${input.targetPath}": ${error}`,
     )
-    return {
-      trusted: false,
-      mode: 'none',
-      extraArgv: [],
-      reason: 'trust_prep_error',
-      error,
-    }
+    return untrustedResult('trust_prep_error', error)
   }
 }
 
@@ -684,7 +300,10 @@ export async function applyManagedDirectoryTrustToArgv(input: {
     })
     .catch(() => null)
   if (res?.trusted && res.extraArgv.length > 0) {
-    return applyManagedTrustArgv(input.engine, input.argv, res.extraArgv)
+    return requireEngineCapabilityDriver(input.engine).trust.applyTrustArgv(
+      input.argv,
+      res.extraArgv,
+    )
   }
   return [...input.argv]
 }
@@ -766,9 +385,9 @@ export async function resolveLinkedWorktreeRepoRoot(
 }
 
 /**
- * Removes managed worktree trust entries from `~/.claude.json` and
- * `~/.codex/config.toml` (local or remote SSH) when a managed worktree is
- * removed. Strictly scoped to `<home>/.vela/herdr-worktrees/*` and fail-open.
+ * Removes managed worktree trust entries from config-writing engines (local or
+ * remote SSH) when a managed worktree is removed. Strictly scoped to
+ * `<home>/.vela/herdr-worktrees/*` and fail-open.
  */
 export async function revokeManagedWorktreeTrust(
   ctx: WorktreeExecContext,

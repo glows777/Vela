@@ -8,16 +8,22 @@
  * rejection, `O_NOFOLLOW`, `S_ISREG`, `st_nlink == 1`, and `fstat` dev/ino checks.
  */
 
-import { PYTHON_OPEN_SAFE_HELPER } from './remote-probe/scripts.ts'
+import {
+  PYTHON_LINK_STUB_HELPER,
+  PYTHON_OPEN_SAFE_HELPER,
+  PYTHON_ZSTD_DECOMPRESS_HELPER,
+} from './remote-probe/scripts.ts'
 
 export const REMOTE_REWIND_PYTHON_SCRIPT = `
 import datetime, json, os, re, secrets, stat, sys
 
 ${PYTHON_OPEN_SAFE_HELPER}
 
+${PYTHON_LINK_STUB_HELPER}
+
+${PYTHON_ZSTD_DECOMPRESS_HELPER}
+
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-LINK_RE = re.compile(r'"(uuid|parentUuid|id|parentId)"\\s*:\\s*(null|"([^"\\\\]{1,128})")')
-SIDECHAIN_RE = re.compile(r'"isSidechain"\\s*:\\s*true')
 CODEX_ACTIVE_TYPE_RE = re.compile(r'"type"\\s*:\\s*"(?:function_call|custom_tool_call|local_shell_call|reasoning|web_search_call)"')
 CODEX_ASSISTANT_RE = re.compile(r'"role"\\s*:\\s*"assistant"')
 CODEX_EVENT_MSG_RE = re.compile(r'"type"\\s*:\\s*"event_msg"')
@@ -52,45 +58,11 @@ def validate_session_id(val):
   )
 
 
-def resolve_root_and_rel(root_rel, raw_path):
-  if not root_rel or not raw_path or "\\x00" in root_rel or "\\x00" in raw_path:
-    return None, None
-  if "\\\\" in root_rel or "\\\\" in raw_path:
-    return None, None
-  if ".." in root_rel.split("/") or ".." in raw_path.split("/"):
-    return None, None
-  p = raw_path[2:] if raw_path.startswith("~/") else raw_path
-  home_raw = os.path.expanduser("~")
-  home = os.path.realpath(home_raw)
-  raw_root = os.path.join(home, root_rel)
-  unres_root = os.path.join(home_raw, root_rel)
-  root = os.path.realpath(raw_root)
-  if os.path.isabs(p):
-    if p.startswith(root + os.sep):
-      rel = p[len(root) + 1:]
-    elif p.startswith(raw_root + os.sep):
-      rel = p[len(raw_root) + 1:]
-    elif p.startswith(unres_root + os.sep):
-      rel = p[len(unres_root) + 1:]
-    else:
-      return None, None
-  else:
-    if not p.startswith(root_rel + "/"):
-      return None, None
-    rel = p[len(root_rel) + 1:]
-  if not rel or rel.startswith("/") or os.path.isabs(rel):
-    return None, None
-  segs = rel.split("/")
-  if any(not s or s in (".", "..") for s in segs):
-    return None, None
-  return root, rel
-
-
 def open_verified_source(root_rel, raw_path):
   if root_rel not in ALLOWED_ROOT_RELS:
     raise PolicyError("unsafe_path", f"Disallowed transcript root: {root_rel}")
-  root, rel = resolve_root_and_rel(root_rel, raw_path)
-  if root is None or rel is None:
+  root, rel, reason = resolve_safe_transcript_rel(root_rel, raw_path)
+  if reason != "OK" or root is None or rel is None:
     raise PolicyError("unsafe_path", f"Remote transcript path rejected by containment policy: {raw_path}")
   fd, fst, err = open_safe_transcript(root_rel, raw_path)
   if err == 10:
@@ -121,20 +93,16 @@ def open_verified_source(root_rel, raw_path):
     raise PolicyError("io_error", str(exc))
 
 
-def read_all_fd(fd, fst=None):
-  if fst is not None and fst.st_size > MAX_READ_BYTES:
-    raise PolicyError("file_too_large", f"Remote transcript exceeds {MAX_READ_BYTES} byte limit")
-  chunks = []
-  total = 0
-  while True:
-    chunk = os.read(fd, 262144)
-    if not chunk:
-      break
-    total += len(chunk)
-    if total > MAX_READ_BYTES:
-      raise PolicyError("file_too_large", f"Remote transcript exceeds {MAX_READ_BYTES} byte limit")
-    chunks.append(chunk)
-  return b"".join(chunks)
+def read_verified_transcript_bytes(fd, fst, raw_path):
+  data = read_all_fd(fd, fst)
+  if raw_path.lower().endswith(".jsonl.zst"):
+    if len(data) > 16 * 1024 * 1024:
+      raise PolicyError("file_too_large", "Remote compressed transcript exceeds 16 MiB limit")
+    decompressed = decompress_zstd_bytes(data, 32 * 1024 * 1024)
+    if decompressed is None:
+      raise PolicyError("io_error", f"Failed to decompress remote zstd transcript: {raw_path}")
+    return decompressed
+  return data
 
 
 def write_safe_under_root(root, dest_rel, payload_bytes):
@@ -244,29 +212,25 @@ def compact_user_turn_record(rec, limit, truncated_flag=None):
   return compact_strings(rec, limit, preserve_prefix=USER_PREFIX_LIMIT, truncated_flag=truncated_flag)
 
 
-def stub_oversized_link(raw_line_bytes):
-  sample = raw_line_bytes[:65536].decode("utf-8", "ignore")
-  if len(raw_line_bytes) > 65536:
-    sample += "\\n" + raw_line_bytes[-16384:].decode("utf-8", "ignore")
-  if SIDECHAIN_RE.search(sample):
-    return ""
-  found = {}
-  for match in LINK_RE.finditer(sample):
-    key = match.group(1)
-    if key not in found:
-      found[key] = None if match.group(2) == "null" else match.group(3)
-  if found.get("uuid"):
-    return json.dumps({"type": "progress", "uuid": found["uuid"], "parentUuid": found.get("parentUuid")}, separators=(",", ":"))
-  if found.get("id"):
-    return json.dumps({"type": "custom", "id": found["id"], "parentId": found.get("parentId")}, separators=(",", ":"))
-  return ""
+def read_all_fd(fd, fst=None):
+  if fst is not None and fst.st_size > MAX_READ_BYTES:
+    raise PolicyError("file_too_large", f"Remote transcript exceeds {MAX_READ_BYTES} byte limit")
+  data, _ = read_fd_bounded(fd, MAX_READ_BYTES)
+  if data is None:
+    raise PolicyError("file_too_large", f"Remote transcript exceeds {MAX_READ_BYTES} byte limit")
+  return data
+
+
+def stub_oversized_link_text(raw_line_bytes):
+  stub = stub_oversized_link(raw_line_bytes, skip_sidechain=True)
+  return stub.decode("utf-8", "replace") if stub else ""
 
 
 def compact_single_oversized_line(line_bytes, max_line_bytes):
   try:
     obj = json.loads(line_bytes.decode("utf-8", "replace"))
   except Exception:
-    return stub_oversized_link(line_bytes), True
+    return stub_oversized_link_text(line_bytes), True
   if isinstance(obj, dict) and obj.get("isSidechain") is True:
     return "", False
   truncated_flag = [False]
@@ -289,7 +253,7 @@ def compact_single_oversized_line(line_bytes, max_line_bytes):
       return json.dumps({"type": "progress", "uuid": obj["uuid"], "parentUuid": obj.get("parentUuid")}, separators=(",", ":")), True
     if isinstance(obj.get("id"), str) and obj["id"]:
       return json.dumps({"type": "custom", "id": obj["id"], "parentId": obj.get("parentId")}, separators=(",", ":")), True
-  return stub_oversized_link(line_bytes), True
+  return stub_oversized_link_text(line_bytes), True
 
 
 def is_user_turn_record(rec):
@@ -396,7 +360,7 @@ def handle_discover(spec):
 
   fd, fst, _root, _rel, _real_cand = open_verified_source(root_rel, raw_path)
   try:
-    data = read_all_fd(fd, fst)
+    data = read_verified_transcript_bytes(fd, fst, raw_path)
   finally:
     os.close(fd)
 
@@ -493,26 +457,35 @@ def handle_read_line(spec):
     raise PolicyError("invalid_offset", "Invalid byteOffset for read_line")
   fd, fst, _root, _rel, _real_cand = open_verified_source(root_rel, raw_path)
   try:
-    if byte_offset >= fst.st_size:
-      raise PolicyError("invalid_offset", "byteOffset exceeds transcript size")
-    buf = bytearray()
-    pos = byte_offset
-    truncated = False
-    while len(buf) < MAX_READ_LINE_BYTES:
-      want = min(65536, MAX_READ_LINE_BYTES - len(buf))
-      chunk = os.pread(fd, want, pos)
-      if not chunk:
-        break
-      nl = chunk.find(b"\\n")
-      if nl >= 0:
-        buf.extend(chunk[:nl])
-        break
-      buf.extend(chunk)
-      pos += len(chunk)
+    if raw_path.lower().endswith(".jsonl.zst"):
+      data = read_verified_transcript_bytes(fd, fst, raw_path)
+      if byte_offset >= len(data):
+        raise PolicyError("invalid_offset", "byteOffset exceeds transcript size")
+      nl = data.find(b"\\n", byte_offset)
+      end = len(data) if nl < 0 else nl
+      truncated = (end - byte_offset) > MAX_READ_LINE_BYTES
+      buf = bytearray(data[byte_offset : min(end, byte_offset + MAX_READ_LINE_BYTES)])
     else:
-      peek = os.pread(fd, 1, pos)
-      if peek and peek != b"\\n":
-        truncated = True
+      if byte_offset >= fst.st_size:
+        raise PolicyError("invalid_offset", "byteOffset exceeds transcript size")
+      buf = bytearray()
+      pos = byte_offset
+      truncated = False
+      while len(buf) < MAX_READ_LINE_BYTES:
+        want = min(65536, MAX_READ_LINE_BYTES - len(buf))
+        chunk = os.pread(fd, want, pos)
+        if not chunk:
+          break
+        nl = chunk.find(b"\\n")
+        if nl >= 0:
+          buf.extend(chunk[:nl])
+          break
+        buf.extend(chunk)
+        pos += len(chunk)
+      else:
+        peek = os.pread(fd, 1, pos)
+        if peek and peek != b"\\n":
+          truncated = True
   finally:
     os.close(fd)
   if buf and buf[-1] == 0x0D:
@@ -552,7 +525,7 @@ def handle_fork(spec):
 
   fd, fst, root, rel, real_src = open_verified_source(root_rel, source_path)
   try:
-    data = read_all_fd(fd, fst)
+    data = read_verified_transcript_bytes(fd, fst, source_path)
   finally:
     os.close(fd)
 

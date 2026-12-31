@@ -41,6 +41,7 @@ import {
 } from './parsers/normalize.ts'
 import type {
   FileSessionBinding,
+  IndexedLine,
   SessionBinding,
   TranscriptEngine,
   TranscriptIO,
@@ -55,11 +56,13 @@ import {
   type RemoteSearchTarget,
   searchRemoteMachineTranscripts,
 } from './transcript-search-remote.ts'
+import { isZstdTranscriptPath } from './transcript-store/addressing.ts'
+import { createClientIO } from './transcript-store/io.ts'
 import {
-  createClientIO,
   type ResolvedActiveBinding,
   toBindingTerminal,
-} from './transcript-watch.ts'
+} from './transcript-store/state.ts'
+import { readLocalZstdTranscriptLines } from './transcript-store/zstd.ts'
 
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 60
@@ -267,6 +270,22 @@ function findNewestMatchInPlain(
     }
   }
   return null
+}
+
+function matchParsedChatLines(
+  engine: TranscriptEngine,
+  lines: readonly IndexedLine[],
+  sessionId: string,
+  terms: readonly string[],
+): { snippet: string; role: 'user' | 'assistant' } | null {
+  const parsed = parseTranscript(engine, lines, sessionId)
+  const plain = parsed.messages
+    .filter(
+      (m): m is Message & { role: 'user' | 'assistant' } =>
+        (m.role === 'user' || m.role === 'assistant') && Boolean(m.text.trim()),
+    )
+    .map((m) => ({ role: m.role, text: m.text }))
+  return findNewestMatchInPlain(plain, terms)
 }
 
 function terminalUpdatedAt(terminal: HerdrTerminal): number {
@@ -659,6 +678,22 @@ export class HerdrTranscriptSearchService
       return null
     }
 
+    if (isZstdTranscriptPath(safePath)) {
+      try {
+        const loaded = readLocalZstdTranscriptLines(safePath)
+        return loaded
+          ? matchParsedChatLines(
+              binding.engine,
+              loaded.lines,
+              binding.sessionId,
+              terms,
+            )
+          : null
+      } catch {
+        return null
+      }
+    }
+
     const scanner = this.getScanner(binding.engine)
     const scanRes = scanner.scan(safePath)
     if (scanRes.ready && !scanRes.scanning && scanRes.state) {
@@ -702,19 +737,12 @@ export class HerdrTranscriptSearchService
         LOCAL_FALLBACK_TAIL_LINES,
       )
       if (!page || page === 'shrunk') return null
-      const parsed = parseTranscript(
+      return matchParsedChatLines(
         binding.engine,
         page.lines,
         binding.sessionId,
+        terms,
       )
-      const plain = parsed.messages
-        .filter(
-          (m): m is Message & { role: 'user' | 'assistant' } =>
-            (m.role === 'user' || m.role === 'assistant') &&
-            Boolean(m.text.trim()),
-        )
-        .map((m) => ({ role: m.role, text: m.text }))
-      return findNewestMatchInPlain(plain, terms)
     } catch {
       return null
     }

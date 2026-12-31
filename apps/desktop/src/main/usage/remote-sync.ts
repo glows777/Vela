@@ -12,6 +12,7 @@ import type {
   UsageRemoteHostMeta,
   UsageTrackedEngine,
 } from '../../shared/usage.ts'
+import { isPythonUnavailable } from '../herdr/remote-probe/exec.ts'
 import { REMOTE_USAGE_PYTHON_SCRIPT } from './remote-sync-script.ts'
 import type { UsageStore } from './store.ts'
 import type {
@@ -26,8 +27,6 @@ const REMOTE_TIME_BUDGET_SEC = 3
 const REMOTE_SYNC_COOLDOWN_MS = 60_000
 const REMOTE_MAX_FILE_DELTA_BYTES = 4 * 1024 * 1024
 const REMOTE_MAX_EVENTS_PER_HOST = 2_000
-const PYTHON_MISSING_RE =
-  /\bpython3\b.*(?:not found|no such file or directory)|\benoent\b/i
 const OFFLINE_ERROR_RE =
   /offline|disconnected|unreachable|connection\s+refused|\bssh\b|not\s+connected/i
 const TIMEOUT_ERROR_RE = /timed?\s*out/i
@@ -37,7 +36,7 @@ function classifyRemoteFailure(
   stderr: string,
   timedOut?: boolean,
 ): 'no_python' | 'timeout' | 'offline' | 'error' {
-  if (code === 127 || PYTHON_MISSING_RE.test(stderr)) return 'no_python'
+  if (isPythonUnavailable(code, stderr)) return 'no_python'
   if (timedOut && code === null) return 'timeout'
   if (OFFLINE_ERROR_RE.test(stderr)) return 'offline'
   if (timedOut || TIMEOUT_ERROR_RE.test(stderr)) return 'timeout'

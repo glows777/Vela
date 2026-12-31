@@ -31,8 +31,9 @@ import type {
 } from '../side-chat-io.ts'
 import type { VelaSideServiceOptions } from '../side-chat-vela.ts'
 import type { HerdrAdapterCapabilities } from './capabilities.ts'
+import type { HerdrEngineId } from './engine-driver-types.ts'
 
-export type HerdrEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
+export type { HerdrEngineId }
 
 type AdapterCommandScanSpec = {
   readonly baseDir: string

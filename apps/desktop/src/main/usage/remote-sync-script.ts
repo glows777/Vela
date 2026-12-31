@@ -3,10 +3,25 @@
  * in 1 RTT via `hc exec --on <host>` (reading JSON spec from stdin).
  */
 
+import {
+  PYTHON_OPEN_SAFE_HELPER,
+  PYTHON_RO_SQLITE_HELPER,
+  PYTHON_SAFE_DIR_HELPERS,
+  PYTHON_ZSTD_DECOMPRESS_HELPER,
+} from '../herdr/remote-probe/scripts.ts'
+
 export const REMOTE_USAGE_PYTHON_SCRIPT = `
 import json, os, re, sqlite3, stat, sys, time
 from datetime import datetime
 from urllib.parse import quote
+
+${PYTHON_OPEN_SAFE_HELPER}
+
+${PYTHON_SAFE_DIR_HELPERS}
+
+${PYTHON_RO_SQLITE_HELPER}
+
+${PYTHON_ZSTD_DECOMPRESS_HELPER}
 
 spec = json.loads(sys.stdin.read() or "{}")
 prev_wms = spec.get("watermarks", {})
@@ -43,31 +58,8 @@ def parse_ts(v, fb):
       pass
   return int(fb)
 
-def safe_lstat(p):
-  try:
-    return os.lstat(p)
-  except OSError:
-    return None
-
-def safe_listdir(p):
-  try:
-    return os.listdir(p)
-  except OSError:
-    return []
-
-def is_safe_dir(p):
-  st = safe_lstat(p)
-  return bool(st and not stat.S_ISLNK(st.st_mode) and stat.S_ISDIR(st.st_mode))
-
-def is_safe_chain(base, segs):
-  cur = base
-  if not is_safe_dir(cur):
-    return False
-  for seg in segs:
-    cur = os.path.join(cur, seg)
-    if not is_safe_dir(cur):
-      return False
-  return True
+def is_transcript_name(name):
+  return name.endswith(".jsonl") or name.endswith(".jsonl.zst")
 
 def is_under_home(p):
   try:
@@ -88,7 +80,7 @@ def discover():
         continue
       if stat.S_ISDIR(est.st_mode):
         walk_rec(full, eng, depth + 1)
-      elif stat.S_ISREG(est.st_mode) and name.endswith(".jsonl"):
+      elif stat.S_ISREG(est.st_mode) and is_transcript_name(name):
         found.append((eng, full, est))
 
   if is_safe_chain(home, [".claude", "projects"]):
@@ -102,14 +94,14 @@ def discover():
         est = safe_lstat(efull)
         if not est or stat.S_ISLNK(est.st_mode):
           continue
-        if stat.S_ISREG(est.st_mode) and ent.endswith(".jsonl"):
+        if stat.S_ISREG(est.st_mode) and is_transcript_name(ent):
           found.append(("claude", efull, est))
         elif stat.S_ISDIR(est.st_mode):
           sdir = os.path.join(efull, "subagents")
           if not is_safe_dir(sdir):
             continue
           for sent in sorted(safe_listdir(sdir)):
-            if not sent.endswith(".jsonl"):
+            if not is_transcript_name(sent):
               continue
             sfull = os.path.join(sdir, sent)
             sfst = safe_lstat(sfull)
@@ -138,7 +130,7 @@ def discover():
       if not is_safe_dir(bfull):
         continue
       for ent in sorted(safe_listdir(bfull)):
-        if not ent.endswith(".jsonl"):
+        if not is_transcript_name(ent):
           continue
         efull = os.path.join(bfull, ent)
         est = safe_lstat(efull)
@@ -157,6 +149,10 @@ def read_delta_lines(path, expected_st, offset, size):
     fst = os.fstat(fd)
     if not stat.S_ISREG(fst.st_mode) or fst.st_dev != expected_st.st_dev or fst.st_ino != expected_st.st_ino:
       return [], offset, False
+    if path.lower().endswith(".jsonl.zst"):
+      if fst.st_nlink != 1:
+        return [], offset, False
+      return read_zstd_delta_lines(fd, offset, max_delta)
     cur_off = offset
     while cur_off < size:
       end = min(size, cur_off + max_delta)
@@ -218,7 +214,14 @@ for eng, fpath, st in discover():
   if files_touched > 0 and time.monotonic() >= deadline:
     has_more_work = True
     break
-  reset = bool(prev and (st.st_size < prev.get("offset", 0) or st.st_ino != prev.get("ino")))
+  is_zst = fpath.lower().endswith(".jsonl.zst")
+  reset = bool(
+    prev and (
+      st.st_ino != prev.get("ino")
+      or (is_zst and prev.get("mtime_ms") != mtime_ms)
+      or (not is_zst and st.st_size < prev.get("offset", 0))
+    )
+  )
   start_off = 0 if reset else int(prev.get("offset", 0) if prev else 0)
   carry = {"lastModel": None if reset else (prev.get("last_model") if prev else None), "cwd": None, "sessionId": None, "codexTotals": None}
   if not reset and prev and prev.get("last_total_json"):
@@ -252,7 +255,9 @@ for eng, fpath, st in discover():
       recs.append((idx, None, end_off))
 
   stem = os.path.basename(fpath)
-  if stem.endswith(".jsonl"):
+  if stem.endswith(".jsonl.zst"):
+    stem = stem[:-10]
+  elif stem.endswith(".jsonl"):
     stem = stem[:-6]
 
   consumed_off = start_off
@@ -469,9 +474,9 @@ for eng, fpath, st in discover():
       c_payload["sessionId"] = carry["sessionId"]
     if carry["codexTotals"]:
       c_payload["codexTotals"] = carry["codexTotals"]
-    # When budget or maxFileDeltaBytes stopped mid-file, record size = consumed_off
-    # (NOT st.st_size) so the next sync sees size mismatch and resumes right at consumed_off!
-    wm_size = consumed_off if (budget_hit or has_more) else st.st_size
+    # When budget or maxFileDeltaBytes stopped mid-file, record a watermark size
+    # guaranteed != st.st_size so the next sync resumes right at consumed_off.
+    wm_size = (-1 if is_zst else consumed_off) if (budget_hit or has_more) else st.st_size
     out_wms.append({"engine": eng, "filePath": rel, "ino": st.st_ino, "mtime_ms": mtime_ms, "size": wm_size, "offset": consumed_off, "last_model": carry["lastModel"], "last_total_json": json.dumps(c_payload) if c_payload else None})
   if budget_hit:
     has_more_work = True
@@ -485,7 +490,9 @@ vst = safe_lstat(vela_path) if is_safe_dir(vela_dir) else None
 if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_under_home(vela_path) and (not has_more_work or (len(events) < max_events and time.monotonic() < deadline)):
   conn = None
   try:
-    conn = sqlite3.connect(f"file:{quote(vela_path, safe='/')}?mode=ro", uri=True, timeout=1.5)
+    conn = open_ro_sqlite(vela_path, home)
+    if conn is None:
+      raise OSError("vela.db unavailable")
     cur = conn.cursor()
     cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='usage_records'")
     if cur.fetchone():

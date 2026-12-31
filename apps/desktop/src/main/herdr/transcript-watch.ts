@@ -1,27 +1,45 @@
 /**
- * Watch, signature, and `TranscriptIO` helpers for `HerdrTranscriptService`.
+ * Local `fs.watch`, remote working-poll timers, debounce/nudge scheduling,
+ * watch-set lifecycle (`TranscriptWatchRegistry`), and cache/snapshot
+ * reconciliation helpers for `HerdrTranscriptService`.
  */
 
 import { type FSWatcher, watch as fsWatch } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Message } from '../../shared/bridge.ts'
-import {
-  HERDR_GUI_LAUNCH_LABEL,
-  type HerdrContextUsage,
-  type HerdrSnapshot,
-  type HerdrTerminal,
-  type HerdrTranscriptBinding,
-  type HerdrTranscriptState,
-} from '../../shared/herdr.ts'
-import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
-import type { HerdrClient } from './client.ts'
-import { readLocalFileNoFollow } from './parsers/normalize.ts'
 import type {
-  BindingTerminal,
-  ManualBinding,
-  SessionBinding,
-  TranscriptIO,
-} from './parsers/types.ts'
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../../shared/herdr.ts'
+import type { SessionBinding } from './parsers/types.ts'
+import { createClientIO } from './transcript-store/io.ts'
+import {
+  bindingKeyOf,
+  failedBindingState,
+  manualBindingKeyOf,
+  type ResolvedActiveBinding,
+  stateSignature,
+  type TranscriptIdMode,
+  terminalBindingSignature,
+  toBindingTerminal,
+  unboundTranscriptState,
+} from './transcript-store/state.ts'
+
+export {
+  bindingKeyOf,
+  createClientIO,
+  failedBindingState,
+  manualBindingKeyOf,
+  type ResolvedActiveBinding,
+  stateSignature,
+  type TranscriptIdMode,
+  terminalBindingSignature,
+  toBindingTerminal,
+  unboundTranscriptState,
+}
+
+const LOCAL_WATCH_DEBOUNCE_MS = 50
 
 export type WatchEntry = {
   address: string
@@ -39,52 +57,6 @@ export type WatchEntry = {
   lastBindingSig: string
 }
 
-export function unboundTranscriptState(
-  address: string,
-  reason: string,
-): HerdrTranscriptState<Message> {
-  return withCanonicalTurns({
-    terminal: address,
-    binding: { kind: 'unbound', engine: 'unknown', reason },
-    messages: [],
-    hasEarlier: false,
-    totalLines: 0,
-  })
-}
-
-export function emptyBindingState(
-  address: string,
-  binding: SessionBinding,
-  error?: string,
-): HerdrTranscriptState<Message> {
-  return withCanonicalTurns({
-    terminal: address,
-    binding: toPublicBinding(binding),
-    messages: [],
-    hasEarlier: false,
-    totalLines: 0,
-    ...(error ? { error } : {}),
-  })
-}
-
-export function failedBindingState(
-  address: string,
-  binding: SessionBinding,
-  cached: HerdrTranscriptState<Message> | undefined,
-  error: unknown,
-): HerdrTranscriptState<Message> {
-  return withCanonicalTurns({
-    terminal: address,
-    binding: toPublicBinding(binding),
-    messages: cached?.messages ?? [],
-    ...pickTranscriptMeta(cached),
-    ...(cached?.sessionTitle ? { sessionTitle: cached.sessionTitle } : {}),
-    hasEarlier: cached?.hasEarlier ?? false,
-    totalLines: cached?.totalLines ?? 0,
-    error: error instanceof Error ? error.message : String(error),
-  })
-}
-
 function countTranscriptUserMessages(
   messages: readonly Message[] | undefined,
 ): number {
@@ -94,229 +66,6 @@ function countTranscriptUserMessages(
     if (msg.role === 'user') count += 1
   }
   return count
-}
-
-export type TranscriptIdMode = 'byte' | 'line'
-
-export type ResolvedActiveBinding = {
-  terminal: HerdrTerminal
-  binding: SessionBinding
-  homeDir: string
-  agyDataDir?: string
-  idMode?: TranscriptIdMode
-}
-
-export function buildResolvedActiveBinding(
-  terminal: HerdrTerminal,
-  binding: SessionBinding,
-  cached:
-    | { bindingKey: string; reader?: { getIdMode(): TranscriptIdMode } }
-    | undefined,
-  io: Pick<TranscriptIO, 'homeDir' | 'agyDataDir' | 'isLocal'>,
-): ResolvedActiveBinding {
-  let idMode: TranscriptIdMode | undefined
-  if (binding.kind === 'file') {
-    idMode = io.isLocal(terminal.machine) ? 'byte' : 'line'
-    if (cached?.reader && cached.bindingKey === bindingKeyOf(binding)) {
-      idMode = cached.reader.getIdMode()
-    }
-  }
-  return {
-    terminal,
-    binding,
-    homeDir: io.homeDir,
-    ...(io.agyDataDir ? { agyDataDir: io.agyDataDir } : {}),
-    ...(idMode ? { idMode } : {}),
-  }
-}
-
-export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
-  return {
-    address: terminal.address,
-    machine: terminal.machine,
-    cwd: terminal.cwd,
-    argv: terminal.argv,
-    state: terminal.state,
-    title: terminal.title,
-    created_ms: terminal.created_ms,
-    pid: terminal.pid,
-    foreground: terminal.foreground,
-    labels: terminal.labels,
-    status: terminal.status,
-    records: terminal.records,
-    turn: terminal.turn,
-  }
-}
-
-function toPublicBinding(binding: SessionBinding): HerdrTranscriptBinding {
-  if (binding.kind === 'file') {
-    return {
-      kind: 'file',
-      engine: binding.engine,
-      sessionId: binding.sessionId,
-      source: binding.source,
-    }
-  }
-  return binding
-}
-
-export function bindingKeyOf(binding: SessionBinding): string {
-  if (binding.kind === 'file') {
-    return `file:${binding.engine}:${binding.sessionId}:${binding.path}:${binding.source}`
-  }
-  if (binding.kind === 'vela-rpc') {
-    return `vela:${binding.sessionId}:${binding.source}`
-  }
-  if (binding.kind === 'pending') {
-    return `pending:${binding.engine}:${binding.sessionId ?? ''}:${binding.reason}`
-  }
-  return `unbound:${binding.engine}:${binding.reason}`
-}
-
-const LEADING_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
-
-function normalizeBindingTitle(raw: string | undefined): string | null {
-  if (!raw) return null
-  const stripped = raw.replace(LEADING_TITLE_SPINNER_RE, '').trim()
-  return stripped || null
-}
-
-export function terminalBindingSignature(terminal: HerdrTerminal): string {
-  const fg = terminal.foreground
-  return JSON.stringify([
-    terminal.machine,
-    terminal.cwd,
-    terminal.state,
-    terminal.engine ?? null,
-    terminal.pid ?? null,
-    fg?.pid ?? null,
-    fg?.name ?? null,
-    fg?.cwd ?? null,
-    terminal.status?.app ?? null,
-    normalizeBindingTitle(terminal.title),
-    normalizeBindingTitle(terminal.status?.title),
-    terminal.labels['vela.session'] ?? null,
-    terminal.labels[HERDR_GUI_LAUNCH_LABEL] ?? null,
-    terminal.labels['alma.session'] ?? null,
-    terminal.labels['pi.session_file'] ?? null,
-    terminal.labels['herdr.resume'] ?? null,
-    terminal.labels['hc.resume'] ?? null,
-    terminal.labels['vela.keep_resume'] ?? null,
-    terminal.records?.['7577']?.msg ?? null,
-  ])
-}
-
-function pickTranscriptMeta(source?: {
-  model?: string
-  effort?: string
-  permissionMode?: string
-  contextUsage?: HerdrContextUsage
-}): {
-  model?: string
-  effort?: string
-  permissionMode?: string
-  contextUsage?: HerdrContextUsage
-} {
-  if (!source) return {}
-  return {
-    ...(source.model ? { model: source.model } : {}),
-    ...(source.effort ? { effort: source.effort } : {}),
-    ...(source.permissionMode ? { permissionMode: source.permissionMode } : {}),
-    ...(source.contextUsage ? { contextUsage: source.contextUsage } : {}),
-  }
-}
-
-export function stateSignature(state: HerdrTranscriptState<Message>): string {
-  const last = state.messages.at(-1)
-  return JSON.stringify([
-    state.binding,
-    state.model ?? null,
-    state.sessionTitle ?? null,
-    state.effort ?? null,
-    state.permissionMode ?? null,
-    state.contextUsage?.usedTokens ?? null,
-    state.contextUsage?.maxTokens ?? null,
-    state.contextUsage?.percent ?? null,
-    state.hasEarlier,
-    state.totalLines,
-    state.messages.length,
-    last?.id ?? null,
-    last?.text.length ?? 0,
-    last?.tools?.length ?? 0,
-    last?.tools?.at(-1)?.status ?? null,
-    state.error ?? null,
-  ])
-}
-
-export function createClientIO(
-  client: Pick<HerdrClient, 'fileRead' | 'machineExec'> & {
-    getSnapshot?: HerdrClient['getSnapshot']
-    readScreen?: HerdrClient['readScreen']
-  },
-  homeDir: string,
-  agyDataDir?: string,
-  codexHome?: string,
-): TranscriptIO {
-  return {
-    homeDir,
-    ...(agyDataDir ? { agyDataDir } : {}),
-    ...(codexHome ? { codexHome } : {}),
-    remoteLookKey: client,
-    isLocal: (on) => on === null,
-    ...(client.getSnapshot
-      ? {
-          isSleepingTerminal(address: string) {
-            return Boolean(client.getSnapshot!().sleeping?.[address])
-          },
-          getDisconnectedInfo(address: string) {
-            return client.getSnapshot!().disconnected?.[address]
-          },
-          listRemoteTerminals(on: string) {
-            return client.getSnapshot!()
-              .terminals.filter((t) => t.machine === on && t.state === 'live')
-              .map(toBindingTerminal)
-          },
-        }
-      : {}),
-    ...(client.readScreen
-      ? {
-          async readScreen(terminal: string) {
-            try {
-              const res = await client.readScreen!(terminal)
-              return res.text
-            } catch {
-              return null
-            }
-          },
-        }
-      : {}),
-    async readLines({ on, path, offset, limit }) {
-      return client.fileRead({
-        ...(on !== null ? { on } : {}),
-        path,
-        offset,
-        limit,
-      })
-    },
-    async readLocalFile(filePath, maxBytes) {
-      return readLocalFileNoFollow(filePath, maxBytes)
-    },
-    async exec({ on, argv, cwd, timeout }) {
-      const res = await client.machineExec({
-        ...(on !== null ? { on } : {}),
-        argv,
-        ...(cwd ? { cwd } : {}),
-        ...(timeout !== undefined ? { timeout } : {}),
-      })
-      return {
-        code: res.code,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        timedOut: res.timed_out,
-        truncated: res.truncated,
-      }
-    },
-  }
 }
 
 function clearWatchTimers(entry: WatchEntry): void {
@@ -343,36 +92,9 @@ function clearWatchTimers(entry: WatchEntry): void {
   }
 }
 
-export function closeWatchEntry(entry: WatchEntry): void {
+function closeWatchEntry(entry: WatchEntry): void {
   clearWatchTimers(entry)
   entry.watcher?.close()
-}
-
-export function parsedToTranscriptState(
-  address: string,
-  binding: SessionBinding,
-  parsed: {
-    messages: Message[]
-    model?: string
-    effort?: string
-    permissionMode?: string
-    contextUsage?: HerdrContextUsage
-    hasEarlier: boolean
-    totalLines: number
-  },
-  workspaceCwd?: string,
-): HerdrTranscriptState<Message> {
-  return withCanonicalTurns(
-    {
-      terminal: address,
-      binding: toPublicBinding(binding),
-      messages: parsed.messages,
-      ...pickTranscriptMeta(parsed),
-      hasEarlier: parsed.hasEarlier,
-      totalLines: parsed.totalLines,
-    },
-    workspaceCwd ? { workspaceCwd } : undefined,
-  )
 }
 
 export function invalidateCachedPrefetches(
@@ -387,32 +109,6 @@ export function clearCollections(
   collections: readonly { clear(): void }[],
 ): void {
   for (const item of collections) item.clear()
-}
-
-export function syncWatchedEntry(input: {
-  watched: Map<string, WatchEntry>
-  terminal: HerdrTerminal
-  binding: SessionBinding
-  state: HerdrTranscriptState<Message>
-  isLocal: boolean
-  pendingPollMs: number
-  onLocalChange: () => void
-  onPoll: () => void
-}): void {
-  const entry = upsertWatchEntry(input.watched, input.terminal)
-  const desiredPath =
-    input.binding.kind === 'file' && input.isLocal
-      ? input.binding.path
-      : undefined
-  syncLocalWatcher(entry, desiredPath, input.onLocalChange)
-  const shouldPoll = needsStartupPoll({
-    terminal: input.terminal,
-    binding: input.binding,
-    state: input.state,
-    entry,
-    isLocal: input.isLocal,
-  })
-  syncPendingPollTimer(entry, shouldPoll, input.pendingPollMs, input.onPoll)
 }
 
 function upsertWatchEntry(
@@ -459,30 +155,7 @@ function syncPendingPollTimer(
   }
 }
 
-export function isReusableTranscriptCache(
-  terminal: HerdrTerminal | undefined,
-  cached:
-    | {
-        binding: SessionBinding
-        bindingSig: string
-        manualKey: string | null
-        state: HerdrTranscriptState<Message>
-      }
-    | undefined,
-  manual: ManualBinding | undefined,
-): boolean {
-  return Boolean(
-    terminal &&
-      cached &&
-      cached.binding.kind !== 'unbound' &&
-      cached.binding.kind !== 'pending' &&
-      !cached.state.error &&
-      cached.bindingSig === terminalBindingSignature(terminal) &&
-      cached.manualKey === manualBindingKeyOf(manual),
-  )
-}
-
-export function scheduleDebouncedRefresh(
+function scheduleDebouncedRefresh(
   entry: WatchEntry,
   delayMs: number,
   onRefresh: () => void,
@@ -529,36 +202,6 @@ function scheduleThrottledRemoteRefresh(
     )
     entry.remoteTimer.unref?.()
   }
-}
-
-/** Keeps a remote / non-`fs.watch` working terminal refreshing continuously without piling up RPCs. */
-export function syncRemoteWorkingTimer(input: {
-  entry: WatchEntry | undefined
-  terminal: HerdrTerminal | undefined
-  bindingKind: SessionBinding['kind'] | undefined
-  isLocal: boolean
-  inFlight: boolean
-  throttleMs: number
-  allowImmediate: boolean
-  markCompleted?: boolean
-  onRefresh: () => void
-}): void {
-  const { entry, terminal } = input
-  if (!entry) return
-  if (input.markCompleted) entry.lastRemoteFetchMs = Date.now()
-  const needsPoll = Boolean(
-    terminal &&
-      terminal.state === 'live' &&
-      terminal.status?.state === 'working' &&
-      (input.bindingKind === 'vela-rpc' ||
-        (input.bindingKind === 'file' &&
-          (!input.isLocal || !entry.watchingFile))),
-  )
-  scheduleThrottledRemoteRefresh(entry, input.throttleMs, input.onRefresh, {
-    needsPoll,
-    inFlight: input.inFlight,
-    allowImmediate: input.allowImmediate,
-  })
 }
 
 function scheduleEarlierPrefetchTimer(
@@ -676,7 +319,7 @@ function syncLocalWatcher(
     entry.watchingFile = false
     dirWatcher.on('error', resetOnError)
   } catch {
-    // Neither file nor parent dir exists yet (e.g. brand new project dir); watched poll will pick it up.
+    // Neither file nor parent dir exists yet; watched poll will pick it up.
   }
 }
 
@@ -699,14 +342,6 @@ function needsStartupPoll(input: {
   return false
 }
 
-export function manualBindingKeyOf(
-  manual: ManualBinding | undefined,
-): string | null {
-  return manual
-    ? `${manual.engine}:${manual.sessionId}:${manual.path ?? ''}`
-    : null
-}
-
 /** LRU touch + eviction helper shared by `HerdrTranscriptService`. */
 export function touchTranscriptCache<
   T extends { reader?: { invalidatePrefetch(): void } },
@@ -726,50 +361,6 @@ export function touchTranscriptCache<
     cache.delete(oldest)
     lastEmittedSig.delete(oldest)
   }
-}
-
-/** Suspends all active `WatchEntry` handles into `pausedAddresses` while windows are hidden. */
-export function suspendWatchedEntries(
-  watched: Map<string, WatchEntry>,
-  desiredWatched: ReadonlySet<string>,
-  pausedAddresses: Set<string>,
-): void {
-  for (const address of desiredWatched) pausedAddresses.add(address)
-  for (const [address, entry] of [...watched.entries()]) {
-    watched.delete(address)
-    closeWatchEntry(entry)
-  }
-}
-
-/** Schedules background prefetching for an active file-backed transcript reader when eligible. */
-export function maybeScheduleEarlierPrefetch(input: {
-  entry: WatchEntry | undefined
-  cached:
-    | {
-        binding: SessionBinding
-        reader?: {
-          shouldPrefetchEarlier(): boolean
-          prefetchEarlier(): Promise<void>
-        }
-        state: { hasEarlier: boolean }
-      }
-    | undefined
-  delayMs: number
-  isStillValid: (reader: object) => boolean
-}): void {
-  const { entry, cached, delayMs, isStillValid } = input
-  const reader = cached?.binding.kind === 'file' ? cached.reader : undefined
-  if (
-    !entry ||
-    !reader ||
-    !cached?.state.hasEarlier ||
-    !reader.shouldPrefetchEarlier()
-  ) {
-    return
-  }
-  scheduleEarlierPrefetchTimer(entry, reader, delayMs, () => {
-    if (isStillValid(reader)) void reader.prefetchEarlier()
-  })
 }
 
 /** Reconciles watched terminal entries against a fresh `HerdrSnapshot`. */
@@ -796,5 +387,184 @@ export function reconcileWatchedSnapshot(input: {
     entry.lastTurn = terminal.turn
     if (changed) input.onBindingOrTurnChanged(address)
     else input.onSteady(address)
+  }
+}
+
+/**
+ * Owns watched terminal handles, generation counters, pause/resume suspension,
+ * debounced local refresh timers, remote working polls, and earlier-page prefetch timers.
+ */
+export class TranscriptWatchRegistry {
+  readonly watched = new Map<string, WatchEntry>()
+  readonly desired = new Set<string>()
+  readonly pausedAddresses = new Set<string>()
+  readonly inFlightRefreshes = new Set<string>()
+  readonly queuedRefreshes = new Map<string, boolean>()
+  private readonly watchGen = new Map<string, number>()
+
+  markDesired(address: string): number {
+    this.desired.add(address)
+    return this.bumpGen(address)
+  }
+
+  bumpGen(address: string): number {
+    const next = (this.watchGen.get(address) ?? 0) + 1
+    this.watchGen.set(address, next)
+    return next
+  }
+
+  isStillDesired(address: string, disposed: boolean, gen?: number): boolean {
+    return (
+      !disposed &&
+      this.desired.has(address) &&
+      (gen === undefined || this.watchGen.get(address) === gen)
+    )
+  }
+
+  isActive(address: string, disposed: boolean, paused: boolean): boolean {
+    return !disposed && !paused && this.watched.has(address)
+  }
+
+  syncEntry(input: {
+    terminal: HerdrTerminal
+    binding: SessionBinding
+    state: HerdrTranscriptState<Message>
+    isLocal: boolean
+    pendingPollMs: number
+    onLocalChange: () => void
+    onPoll: () => void
+  }): void {
+    const entry = upsertWatchEntry(this.watched, input.terminal)
+    const desiredPath =
+      input.binding.kind === 'file' && input.isLocal
+        ? input.binding.path
+        : undefined
+    syncLocalWatcher(entry, desiredPath, input.onLocalChange)
+    const shouldPoll = needsStartupPoll({
+      terminal: input.terminal,
+      binding: input.binding,
+      state: input.state,
+      entry,
+      isLocal: input.isLocal,
+    })
+    syncPendingPollTimer(entry, shouldPoll, input.pendingPollMs, input.onPoll)
+  }
+
+  scheduleLocalRefresh(
+    address: string,
+    stopped: boolean,
+    onRefresh: () => void,
+  ): void {
+    const entry = this.watched.get(address)
+    if (!entry || stopped) return
+    scheduleDebouncedRefresh(entry, LOCAL_WATCH_DEBOUNCE_MS, onRefresh)
+  }
+
+  scheduleEarlierPrefetch(input: {
+    address: string
+    stopped: boolean
+    cached:
+      | {
+          binding: SessionBinding
+          reader?: {
+            shouldPrefetchEarlier(): boolean
+            prefetchEarlier(): Promise<void>
+          }
+          state: { hasEarlier: boolean }
+        }
+      | undefined
+    delayMs: number
+    isStillValid: (reader: object) => boolean
+  }): void {
+    if (input.stopped) return
+    const entry = this.watched.get(input.address)
+    const reader =
+      input.cached?.binding.kind === 'file' ? input.cached.reader : undefined
+    if (
+      !entry ||
+      !reader ||
+      !input.cached?.state.hasEarlier ||
+      !reader.shouldPrefetchEarlier()
+    ) {
+      return
+    }
+    scheduleEarlierPrefetchTimer(entry, reader, input.delayMs, () => {
+      if (input.isStillValid(reader)) void reader.prefetchEarlier()
+    })
+  }
+
+  syncRemoteWorkingPoll(input: {
+    address: string
+    stopped: boolean
+    terminal: HerdrTerminal | undefined
+    bindingKind: SessionBinding['kind'] | undefined
+    isLocal: boolean
+    throttleMs: number
+    allowImmediate: boolean
+    markCompleted?: boolean
+    onRefresh: () => void
+  }): void {
+    if (input.stopped) return
+    const entry = this.watched.get(input.address)
+    if (!entry) return
+    if (input.markCompleted) entry.lastRemoteFetchMs = Date.now()
+    const needsPoll = Boolean(
+      input.terminal &&
+        input.terminal.state === 'live' &&
+        input.terminal.status?.state === 'working' &&
+        (input.bindingKind === 'vela-rpc' ||
+          (input.bindingKind === 'file' &&
+            (!input.isLocal || !entry.watchingFile))),
+    )
+    scheduleThrottledRemoteRefresh(entry, input.throttleMs, input.onRefresh, {
+      needsPoll,
+      inFlight: this.inFlightRefreshes.has(input.address),
+      allowImmediate: input.allowImmediate,
+    })
+  }
+
+  unwatch(address: string, onClear: (address: string) => void): void {
+    this.desired.delete(address)
+    this.bumpGen(address)
+    this.pausedAddresses.delete(address)
+    this.queuedRefreshes.delete(address)
+    onClear(address)
+    const entry = this.watched.get(address)
+    if (!entry) return
+    this.watched.delete(address)
+    closeWatchEntry(entry)
+  }
+
+  unwatchAll(onClear: (address: string) => void): void {
+    for (const address of new Set([
+      ...this.desired,
+      ...this.pausedAddresses,
+      ...this.watched.keys(),
+    ])) {
+      this.unwatch(address, onClear)
+    }
+    this.desired.clear()
+    this.pausedAddresses.clear()
+    this.queuedRefreshes.clear()
+  }
+
+  suspendAll(): void {
+    this.queuedRefreshes.clear()
+    for (const address of this.desired) this.pausedAddresses.add(address)
+    for (const [address, entry] of [...this.watched.entries()]) {
+      this.watched.delete(address)
+      closeWatchEntry(entry)
+    }
+  }
+
+  clearAll(): void {
+    clearCollections([
+      this.watchGen,
+      this.inFlightRefreshes,
+      this.queuedRefreshes,
+      this.desired,
+      this.pausedAddresses,
+      this.watched,
+    ])
   }
 }
