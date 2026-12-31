@@ -138,6 +138,16 @@ test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid red
   expect(desktop.jobs['desktop-verify'].if).toContain('draft == false')
   expect(desktop.jobs['linux-package'].if).toContain('draft == false')
   expect(desktop.jobs['lint-quality'].if).toBeUndefined()
+  expect(desktop.jobs['bridge-bun-floor'].if).toBeUndefined()
+  const bunFloorSetup = desktop.jobs['bridge-bun-floor'].steps.find(
+    (step: { uses?: string }) => step.uses?.startsWith('oven-sh/setup-bun@'),
+  )
+  expect(String(bunFloorSetup?.with?.['bun-version'])).toBe('1.4.4')
+  const bunFloorRuns = desktop.jobs['bridge-bun-floor'].steps
+    .map((step: { run?: string }) => step.run)
+    .filter(Boolean)
+    .join('\n')
+  expect(bunFloorRuns).toContain('bun run --cwd apps/desktop bridge --help')
   expect(
     desktop.jobs['lint-quality'].steps.some((step: { run?: string }) =>
       step.run?.includes('scripts/check-changelog-pr.ts'),
