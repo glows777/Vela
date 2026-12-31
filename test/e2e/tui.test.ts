@@ -19,7 +19,7 @@ import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import type { ProviderDefinition } from '../../packages/vela/src/driver/index.ts'
 import { entriesToMessages } from '../../packages/vela/src/driver/session/entries.ts'
 import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
-import { mcp } from '../../packages/vela/src/mcp/index.ts'
+import { createRuntimeMcpAdapter } from '../../packages/vela/src/mcp/index.ts'
 import {
   createFauxModel,
   fauxHang,
@@ -302,14 +302,13 @@ imageTest(
     )
     const [client, side] = InMemoryTransport.createLinkedPair()
     await server.connect(side)
+    const mcpCfg = { pictures: { command: 'unused', exposure: 'direct' } }
     const t = createTestVela({
       sessionId: 'tui',
-      extensions: [
-        mcp({
-          servers: { pictures: { command: 'unused', exposure: 'direct' } },
-          createTransport: async () => client,
-        }),
-      ],
+      files: { '.vela/config.json': JSON.stringify({ mcpServers: mcpCfg }) },
+      mcpAdapter: createRuntimeMcpAdapter({
+        createTransport: async () => client,
+      }),
       responses: [
         fauxToolCall('read', { path: 'blue.png' }),
         fauxToolCall('mcp__pictures__pair', {}),

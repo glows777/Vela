@@ -62,9 +62,9 @@ const SWIFT_DUPLICATION_IGNORE = [
  * Stops dodging the 800-line file limit via copy-pasted twin files; ceilings only come down.
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'packages/vela/src': 51,
+  'packages/vela/src': 47,
   'apps/desktop/src': 38,
-  'packages/vela/test': 108,
+  'packages/vela/test': 103,
   'apps/desktop/test': 926,
 }
 

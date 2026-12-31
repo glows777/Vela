@@ -1,15 +1,8 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
-import { openDatabase } from '../../db/index.ts'
 import type { ModelInput } from '../../shared/provider-types.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
-import {
-  loadSessionMeta,
-  parseRowLocation,
-  queryBranchRows,
-  rowToEntry,
-} from './db-store.ts'
 import {
   publicSessionEntry,
   SESSION_FORMAT_VERSION,
@@ -140,60 +133,5 @@ export function assertSafeExportTarget(
         throw new Error(`Refusing to overwrite database file: ${target}`)
       }
     }
-  }
-}
-
-/** Exports a saved session directly from `vela.db` in read-only mode without starting extensions or models. */
-export async function exportSavedSession(options: {
-  dataDir: string
-  agentDir?: string
-  sessionId: string
-  outputPath?: string
-  baseCwd: string
-}): Promise<string> {
-  const dbRoot = options.agentDir ?? options.dataDir
-  const dbPath = join(dbRoot, 'vela.db')
-  if (!existsSync(dbPath)) {
-    throw new Error(
-      `Session ${options.sessionId} has no saved history in vela.db`,
-    )
-  }
-  assertSafeExportTarget(dbPath, options.baseCwd, options.outputPath)
-  const db = openDatabase({ path: dbPath, readonly: true })
-  try {
-    const meta = loadSessionMeta(db, options.sessionId)
-    if (!meta.row) {
-      throw new Error(
-        `Session ${options.sessionId} has no saved history in vela.db`,
-      )
-    }
-    const rows = queryBranchRows(
-      db,
-      options.sessionId,
-      meta.row.leaf_message_id,
-    )
-    const location: ExecutionLocation = parseRowLocation(
-      meta.row.location_json,
-    ) ?? {
-      environment: 'local',
-      cwd: options.baseCwd,
-    }
-    const format = options.outputPath?.toLowerCase().endsWith('.jsonl')
-      ? 'jsonl'
-      : 'html'
-    return await exportBranch({
-      id: options.sessionId,
-      baseCwd: options.baseCwd,
-      location,
-      path: options.outputPath,
-      entries: rows.map(rowToEntry),
-      name: meta.row.name ?? undefined,
-      model: meta.model,
-      channel: meta.channel,
-      parentSession: meta.row.parent_session_id ?? undefined,
-      format,
-    })
-  } finally {
-    if (db.open) db.close()
   }
 }

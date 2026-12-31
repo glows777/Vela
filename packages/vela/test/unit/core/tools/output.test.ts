@@ -9,7 +9,7 @@ import { createRequestSnapshot } from '../../../../src/driver/context/request.ts
 import type { ModelMessage } from '../../../../src/driver/messages.ts'
 import { SessionStore } from '../../../../src/driver/session/index.ts'
 import { prepareCallResult } from '../../../../src/driver/tools/call-result.ts'
-import { readFileTool } from '../../../../src/driver/tools/file.ts'
+import { createReadFileTool } from '../../../../src/driver/tools/file.ts'
 import { ToolRegistry } from '../../../../src/driver/tools/registry.ts'
 import { createBashTool } from '../../../../src/driver/tools/shell.ts'
 import {
@@ -27,6 +27,7 @@ import {
 import { createTestBashTool, testBashTool } from '../../../support/bash.ts'
 
 const EMPTY_TOOLS = { sdkTools: {}, toolDefinitions: [], hasHostedTools: false }
+const readFileTool = createReadFileTool()
 const dir = mkdtempSync(join(tmpdir(), 'vela-output-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const posixTest = process.platform === 'win32' ? test.skip : test

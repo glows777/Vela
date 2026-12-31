@@ -66,7 +66,7 @@ export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig
 export interface McpServerEntry {
   name: string
   config: McpServerConfig
-  /** Where it was configured (a file path, or `options` for `mcp({ servers })`) */
+  /** Where it was configured (a file path or config source) */
   source: string
 }
 

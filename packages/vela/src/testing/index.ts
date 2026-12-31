@@ -27,7 +27,7 @@ export {
   readFauxScenario,
   recordModel,
 } from './core/index.ts'
-export { type ReplayResult, replayScenario } from './replay.ts'
+export { type ReplayResult, replayScenario } from './core/replay.ts'
 export {
   cleanupTestVelas,
   createTestVela,

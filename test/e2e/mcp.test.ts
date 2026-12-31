@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { LanguageModelV4Prompt } from '@ai-sdk/provider'
@@ -11,11 +11,17 @@ import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import z from 'zod'
 import { ToolRegistry } from '../../packages/vela/src/driver/tools/registry.ts'
 import { createToolSearchTool } from '../../packages/vela/src/driver/tools/tool-search.ts'
-import { createRuntime } from '../../packages/vela/src/index.ts'
-import type { McpServerEntry } from '../../packages/vela/src/mcp/config.ts'
+import {
+  createRuntime,
+  type VelaLogger,
+} from '../../packages/vela/src/index.ts'
+import {
+  type McpServerEntry,
+  parseServers,
+} from '../../packages/vela/src/mcp/config.ts'
 import {
   createRuntimeMcpAdapter,
-  mcp,
+  McpPool,
 } from '../../packages/vela/src/mcp/index.ts'
 import {
   createFauxModel,
@@ -79,27 +85,54 @@ const docs = (server: McpServer) => {
   )
 }
 
-async function waitForDocs(t: ReturnType<typeof createTestVela>) {
-  const deadline = Date.now() + 2000
-  while (
-    !(await t.runtime.sessions.inspect(t.sessionId)).allTools.includes(
-      'mcp__docs__search_pages',
-    )
-  ) {
-    if (Date.now() > deadline) throw Error('Deferred docs did not register')
-    await Bun.sleep(5)
+function observePool(
+  pool: McpPool,
+  cwd: string,
+  mcpServers: Record<string, unknown>,
+  createTransport: (entry: McpServerEntry, cwd: string) => Promise<Transport>,
+) {
+  const toolsByServer = new Map<string, string[]>()
+  const { entries } = parseServers(mcpServers)
+  const lease = pool.acquire({
+    cwd,
+    entries,
+    errors: [],
+    createTransport,
+    onTools: (conn) => {
+      toolsByServer.set(
+        conn.name,
+        conn.tools.map((t) => t.name),
+      )
+    },
+    onError: () => {},
+  })
+  return {
+    lease,
+    tools: (server: string) => toolsByServer.get(server) ?? [],
+    async waitFor(server: string, tool: string, present = true) {
+      const deadline = Date.now() + 2000
+      while ((toolsByServer.get(server)?.includes(tool) ?? false) !== present) {
+        if (Date.now() > deadline) {
+          throw Error(
+            `MCP tool ${server}/${tool} present=${present} timed out: ${JSON.stringify(toolsByServer.get(server) ?? [])}`,
+          )
+        }
+        await Bun.sleep(5)
+      }
+    },
   }
 }
 
 test('MCP tools are deferred under mcp__<server>__<tool>; tool_search loads them and calls reach the server', async () => {
   const fake = servers({ docs })
+  const pool = new McpPool()
+  const mcpServers = { docs: { command: 'unused' } }
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: { docs: { command: 'unused' } },
-        createTransport: fake.createTransport,
-      }),
-    ],
+    files: { '.vela/config.json': JSON.stringify({ mcpServers }) },
+    mcpAdapter: createRuntimeMcpAdapter({
+      pool,
+      createTransport: fake.createTransport,
+    }),
     responses: [
       (req) => {
         expect(req.tools).not.toContain('mcp__docs__search_pages')
@@ -119,27 +152,31 @@ test('MCP tools are deferred under mcp__<server>__<tool>; tool_search loads them
       (req) => fauxText(`Result: ${req.toolResults[0]!.output}`),
     ],
   })
-  await t.run('/mcp')
-  await waitForDocs(t)
-  await t.run('How do I install it?')
-  expect(t.lastAssistantText()).toBe('Result: 3 pages match install')
-  const inspected = await t.runtime.sessions.inspect(t.sessionId)
-  expect(inspected.allTools).toContain('mcp__docs__search_pages')
-  expect(inspected.extensions.find((e) => e.name === 'mcp')?.tools).toEqual([
-    'mcp__docs__search_pages',
-    'mcp__docs__delete_page',
-  ])
+  const observer = observePool(pool, t.cwd, mcpServers, fake.createTransport)
+  try {
+    observer.lease.start()
+    await observer.waitFor('docs', 'search-pages')
+    await t.run('How do I install it?')
+    expect(t.lastAssistantText()).toBe('Result: 3 pages match install')
+    expect(observer.tools('docs')).toEqual(['search-pages', 'delete-page'])
+  } finally {
+    await observer.lease.release()
+    await t.cleanup()
+    await pool.dispose()
+  }
 })
 
 test('an MCP isError result is an error result for the model', async () => {
   const fake = servers({ docs })
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: { docs: { command: 'unused', exposure: 'direct' } },
-        createTransport: fake.createTransport,
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: { docs: { command: 'unused', exposure: 'direct' } },
       }),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({
+      createTransport: fake.createTransport,
+    }),
     responses: [
       (req) => {
         // direct: declared on the first prompt (the prompt waits for the server)
@@ -160,18 +197,20 @@ test('an MCP isError result is an error result for the model', async () => {
 test('toolExposure picks exposure per tool; hidden tools are unreachable', async () => {
   const fake = servers({ docs })
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: {
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: {
           docs: {
             command: 'unused',
             exposure: 'hidden',
             toolExposure: { 'search-*': 'direct' },
           },
         },
-        createTransport: fake.createTransport,
       }),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({
+      createTransport: fake.createTransport,
+    }),
     responses: [
       (req) => {
         expect(req.tools).toContain('mcp__docs__search_pages')
@@ -207,12 +246,14 @@ test('progress notifications become tool_execution_update events', async () => {
       ),
   })
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: { slow: { command: 'unused', exposure: 'direct' } },
-        createTransport: fake.createTransport,
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: { slow: { command: 'unused', exposure: 'direct' } },
       }),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({
+      createTransport: fake.createTransport,
+    }),
     responses: [fauxToolCall('mcp__slow__build', {}), fauxText('done')],
   })
   await t.run('build')
@@ -235,82 +276,88 @@ test('tools/list_changed registers new tools; a dropped connection reconnects on
       if (withNewTool) newTool(server)
     },
   })
+  const pool = new McpPool()
+  const mcpServers = { docs: { command: 'unused', exposure: 'direct' } }
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: { docs: { command: 'unused', exposure: 'direct' } },
-        createTransport: fake.createTransport,
-      }),
-    ],
+    files: { '.vela/config.json': JSON.stringify({ mcpServers }) },
+    mcpAdapter: createRuntimeMcpAdapter({
+      pool,
+      createTransport: fake.createTransport,
+    }),
     responses: [fauxText('ready')],
   })
-  await t.run('hi')
-  withNewTool = true
-  newTool(fake.live.docs!)
-  for (
-    let i = 0;
-    i < 100 &&
-    !(await t.runtime.sessions.inspect(t.sessionId)).allTools.includes(
-      'mcp__docs__new_tool',
-    );
-    i++
-  )
-    await Bun.sleep(5)
-  expect((await t.runtime.sessions.inspect(t.sessionId)).allTools).toContain(
-    'mcp__docs__new_tool',
-  )
+  const observer = observePool(pool, t.cwd, mcpServers, fake.createTransport)
+  try {
+    await t.run('hi')
+    withNewTool = true
+    newTool(fake.live.docs!)
+    await observer.waitFor('docs', 'new-tool')
+    expect(observer.tools('docs')).toContain('new-tool')
 
-  // The server goes away: the next call connects again
-  await fake.live.docs!.close()
-  t.model.push(fauxToolCall('mcp__docs__new_tool', {}), (req) =>
-    fauxText(`Got ${req.toolResults[0]!.output}`),
-  )
-  await t.run('use the new tool')
-  expect(t.lastAssistantText()).toBe('Got new')
-  expect(fake.started.docs).toBe(2)
+    // The server goes away: the next call connects again
+    await fake.live.docs!.close()
+    t.model.push(fauxToolCall('mcp__docs__new_tool', {}), (req) =>
+      fauxText(`Got ${req.toolResults[0]!.output}`),
+    )
+    await t.run('use the new tool')
+    expect(t.lastAssistantText()).toBe('Got new')
+    expect(fake.started.docs).toBe(2)
+  } finally {
+    await observer.lease.release()
+    await t.cleanup()
+    await pool.dispose()
+  }
 })
 
-test('configuration errors and failed servers are reported once; /mcp shows status; dispose closes connections', async () => {
+test('configuration errors and failed servers are logged once; dispose closes connections', async () => {
   const fake = servers({ docs })
+  const errors: string[] = []
+  const logger: VelaLogger = {
+    debug: () => {},
+    info: () => {},
+    warn: () => {},
+    error: (msg) => errors.push(msg),
+  }
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: {
-          docs: { command: 'unused' },
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: {
+          docs: { command: 'unused', exposure: 'direct' },
           broken: { command: 'unused' },
           // Invalid on purpose: checked at runtime, not only by types
-          invalid: { url: 'https://example.com/mcp', type: 'ftp' } as never,
-          lazy: { command: 'unused', exposure: 'codemode' } as never,
+          invalid: { url: 'https://example.com/mcp', type: 'ftp' },
+          lazy: { command: 'unused', exposure: 'codemode' },
           off: { command: 'unused', enabled: false },
         },
-        createTransport: fake.createTransport,
       }),
-    ],
-    responses: [
-      fauxToolCall('tool_search', { query: 'pages' }),
-      fauxText('ok'),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({
+      createTransport: fake.createTransport,
+      logger,
+    }),
+    responses: [fauxText('ok')],
   })
-  await t.run('/mcp')
-  await waitForDocs(t)
   await t.run('hi')
-  const notes = t.eventsOf('notify').map((e) => e.message)
-  const reports = notes.filter((note) => note.startsWith('[mcp]'))
-  // Configuration errors right away, failed connections once they settle
-  expect(reports).toHaveLength(2)
-  expect(reports[0]).toContain('MCP server "invalid": type must be')
-  expect(reports[0]).toContain('Vela has no codemode yet')
-  expect(reports[1]).toBe(
-    '[mcp] MCP server "broken" failed to connect: no fake server broken\nRun /mcp for details.',
+  const deadline = Date.now() + 2000
+  while (!errors.some((line) => line.includes('no fake server broken'))) {
+    if (Date.now() > deadline)
+      throw Error(`Timed out waiting for broken server log: ${errors}`)
+    await Bun.sleep(5)
+  }
+  expect(
+    errors.some((line) => line.includes('MCP server "invalid": type must be')),
+  ).toBe(true)
+  expect(errors.some((line) => line.includes('Vela has no codemode yet'))).toBe(
+    true,
   )
-
-  await t.run('/mcp')
-  const statusNote = t.eventsOf('notify').at(-1)?.message ?? ''
-  expect(statusNote).toContain(
-    '- docs: connected, 2 tools, exposure deferred (options)',
-  )
-  expect(statusNote).toContain('- broken: failed, 0 tools')
-  expect(statusNote).toContain('- off: disabled')
+  expect(
+    errors.some((line) =>
+      line.includes(
+        'MCP server "broken" failed to connect: no fake server broken',
+      ),
+    ),
+  ).toBe(true)
+  expect(fake.started.off).toBeUndefined()
 
   const docsServer = fake.live.docs!
   let closed = false
@@ -343,9 +390,9 @@ test('direct wait avoids transient <mcp_servers> injection and dispose stops con
     return fake.createTransport(entry)
   }
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: {
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: {
           slow: { command: 'unused', description: 'Slow docs' },
           // Hidden, but one tool is deferred: still worth searching for
           partly: {
@@ -356,9 +403,9 @@ test('direct wait avoids transient <mcp_servers> injection and dispose stops con
           gone: { command: 'unused', exposure: 'hidden' },
           docs: { command: 'unused', exposure: 'direct' },
         },
-        createTransport,
       }),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({ createTransport }),
     responses: [
       (req) => {
         expect(req.system).not.toContain('<mcp_servers>')
@@ -384,18 +431,17 @@ test('deferred MCP server connecting after turn 1 keeps the complete system prom
     releaseConnect = resolve
   })
   const fake = servers({ docs })
+  const pool = new McpPool()
+  const mcpServers = {
+    docs: { command: 'unused', description: 'Project docs' },
+  }
+  const createTransport = async (entry: McpServerEntry) => {
+    await gate
+    return fake.createTransport(entry)
+  }
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: {
-          docs: { command: 'unused', description: 'Project docs' },
-        },
-        createTransport: async (entry) => {
-          await gate
-          return fake.createTransport(entry)
-        },
-      }),
-    ],
+    files: { '.vela/config.json': JSON.stringify({ mcpServers }) },
+    mcpAdapter: createRuntimeMcpAdapter({ pool, createTransport }),
     responses: [
       (req) => {
         expect(JSON.stringify(req.prompt)).not.toContain('mcp__docs')
@@ -411,18 +457,32 @@ test('deferred MCP server connecting after turn 1 keeps the complete system prom
       },
     ],
   })
-  await t.run('first')
-  releaseConnect()
-  await waitForDocs(t)
-  await t.run('second')
-  const [first, second] = t.model.calls
-  expect(second!.system).toBe(first!.system)
+  const observer = observePool(pool, t.cwd, mcpServers, createTransport)
+  try {
+    await t.run('first')
+    releaseConnect()
+    await observer.waitFor('docs', 'search-pages')
+    await t.run('second')
+    const [first, second] = t.model.calls
+    expect(second!.system).toBe(first!.system)
+  } finally {
+    releaseConnect()
+    await observer.lease.release()
+    await t.cleanup()
+    await pool.dispose()
+  }
 })
 
 test.each(['deferred', 'direct'] as const)(
   'live %s MCP lists keep the standalone request prefix stable',
   async (exposure) => {
     const dir = tempDir()
+    const ownerDir = join(dir.path, 'owner')
+    mkdirSync(ownerDir, { recursive: true })
+    const mcpServers = {
+      docs: { command: 'unused', description: 'Project docs', exposure },
+    }
+    writeFileSync(join(ownerDir, 'config.json'), JSON.stringify({ mcpServers }))
     const server = new Server(
       { name: 'docs', version: '1' },
       { capabilities: { tools: { listChanged: true } } },
@@ -443,23 +503,18 @@ test.each(['deferred', 'direct'] as const)(
       responses: Array.from({ length: 6 }, () => fauxText('ok')),
     })
     const requests = spyOn(model, 'doStream')
+    const pool = new McpPool()
+    const createTransport = async () => {
+      const [client, side] = InMemoryTransport.createLinkedPair()
+      await server.connect(side)
+      return client
+    }
+    const observer = observePool(pool, dir.path, mcpServers, createTransport)
     const runtime = createRuntime({
-      agentDir: join(dir.path, 'owner'),
+      agentDir: ownerDir,
       hostEnv: {},
-      mcp: false,
       defaultModel: model,
-      extensions: [
-        mcp({
-          servers: {
-            docs: { command: 'unused', description: 'Project docs', exposure },
-          },
-          createTransport: async () => {
-            const [client, side] = InMemoryTransport.createLinkedPair()
-            await server.connect(side)
-            return client
-          },
-        }),
-      ],
+      mcpAdapter: createRuntimeMcpAdapter({ pool, createTransport }),
     })
     try {
       await runtime.ready()
@@ -506,21 +561,6 @@ test.each(['deferred', 'direct'] as const)(
         })
         return JSON.stringify(tools)
       }
-      const waitForList = async (present: boolean) => {
-        const deadline = Date.now() + 2000
-        for (;;) {
-          const { allTools } = await runtime.sessions.inspect(id)
-          if (allTools.includes(name) === present) {
-            expect(allTools.includes('tool_search')).toBe(
-              present && exposure === 'deferred',
-            )
-            return
-          }
-          if (Date.now() > deadline)
-            throw Error(`MCP list did not update: ${allTools}`)
-          await Bun.sleep(5)
-        }
-      }
       const prompt = (index: number): LanguageModelV4Prompt =>
         requests.mock.calls.at(index)![0].prompt
       const messages = (request: LanguageModelV4Prompt) =>
@@ -535,15 +575,16 @@ test.each(['deferred', 'direct'] as const)(
       if (exposure === 'deferred') {
         first = await turn([])
         await listing.promise
-        await waitForList(false)
+        await observer.waitFor('docs', 'lookup', false)
         expect(await turn([])).toBe(first)
       }
       release.resolve()
       const extra = [exposure === 'direct' ? name : 'tool_search']
-      if (exposure === 'deferred') await waitForList(true)
+      if (exposure === 'deferred')
+        await observer.waitFor('docs', 'lookup', true)
       const connected = await turn(extra)
       if (exposure === 'deferred') expectPrefix()
-      await waitForList(true)
+      await observer.waitFor('docs', 'lookup', true)
       expect(await turn(extra)).toBe(connected)
       // The last message's cache marker moves, but its role and content must stay in the prefix.
       const before = prompt(-2)
@@ -559,7 +600,7 @@ test.each(['deferred', 'direct'] as const)(
       ).toBeUndefined()
       empty = true
       await server.sendToolListChanged()
-      await waitForList(false)
+      await observer.waitFor('docs', 'lookup', false)
       const removed = await turn([])
       if (exposure === 'deferred') {
         expectPrefix()
@@ -572,7 +613,7 @@ test.each(['deferred', 'direct'] as const)(
       if (exposure === 'deferred') {
         empty = false
         await server.sendToolListChanged()
-        await waitForList(true)
+        await observer.waitFor('docs', 'lookup', true)
         expect(await turn(extra)).toBe(connected)
         expectPrefix()
         expect(JSON.stringify(prompt(-1).at(-1))).toContain(
@@ -583,7 +624,9 @@ test.each(['deferred', 'direct'] as const)(
     } finally {
       release.resolve()
       requests.mockRestore()
+      await observer.lease.release()
       await runtime.dispose()
+      await pool.dispose()
       await server.close()
       dir.cleanup()
     }
@@ -592,6 +635,12 @@ test.each(['deferred', 'direct'] as const)(
 
 test('a deferred MCP update is replayed once after reopening the same session', async () => {
   const dir = tempDir()
+  const ownerDir = join(dir.path, 'owner')
+  mkdirSync(ownerDir, { recursive: true })
+  const mcpServers = {
+    docs: { command: 'unused', description: 'Project docs' },
+  }
+  writeFileSync(join(ownerDir, 'config.json'), JSON.stringify({ mcpServers }))
   const fake = servers({ docs })
   const model = createFauxModel({
     responses: [
@@ -600,47 +649,49 @@ test('a deferred MCP update is replayed once after reopening the same session', 
       fauxText('third answer'),
     ],
   })
-  const create = () =>
-    createRuntime({
-      agentDir: join(dir.path, 'owner'),
+  const create = () => {
+    const pool = new McpPool()
+    const observer = observePool(
+      pool,
+      dir.path,
+      mcpServers,
+      fake.createTransport,
+    )
+    const runtime = createRuntime({
+      agentDir: ownerDir,
       hostEnv: {},
-      mcp: false,
       defaultModel: model,
-      extensions: [
-        mcp({
-          servers: { docs: { command: 'unused', description: 'Project docs' } },
-          createTransport: fake.createTransport,
-        }),
-      ],
+      mcpAdapter: createRuntimeMcpAdapter({
+        pool,
+        createTransport: fake.createTransport,
+      }),
     })
-  let runtime = create()
+    return { pool, observer, runtime }
+  }
+  let instance = create()
   try {
-    await runtime.ready()
-    const { id } = await runtime.sessions.create({
+    await instance.runtime.ready()
+    const { id } = await instance.runtime.sessions.create({
       location: { environment: 'local', cwd: dir.path },
     })
     const turn = async (text: string) => {
-      await runtime.prompt(id, { text })
-      await runtime.waitForIdle(id)
+      await instance.runtime.prompt(id, { text })
+      await instance.runtime.waitForIdle(id)
     }
     await turn('first question')
-    const deadline = Date.now() + 2000
-    while (
-      !(await runtime.sessions.inspect(id)).allTools.includes(
-        'mcp__docs__search_pages',
-      )
-    ) {
-      if (Date.now() >= deadline) throw Error('Deferred docs did not register')
-      await Bun.sleep(5)
-    }
+    await instance.observer.waitFor('docs', 'search-pages')
     await turn('second question')
     const before = model.calls
       .at(-1)!
       .prompt.map(({ role, content }) => ({ role, content }))
     expect(JSON.stringify(before)).toContain('- mcp__docs — Project docs')
-    await runtime.dispose()
-    runtime = create()
-    await runtime.ready()
+    await instance.observer.lease.release()
+    await instance.runtime.dispose()
+    await instance.pool.dispose()
+    instance = create()
+    await instance.runtime.ready()
+    instance.observer.lease.start()
+    await instance.observer.waitFor('docs', 'search-pages')
     await turn('third question')
     const after = model.calls
       .at(-1)!
@@ -648,7 +699,9 @@ test('a deferred MCP update is replayed once after reopening the same session', 
     expect(JSON.stringify(after.slice(0, before.length))).toBe(
       JSON.stringify(before),
     )
-    const { messages } = await runtime.sessions.messages({ sessionId: id })
+    const { messages } = await instance.runtime.sessions.messages({
+      sessionId: id,
+    })
     expect(
       messages
         .filter((m) => m.customType === 'mcp_deferred_tools')
@@ -658,7 +711,9 @@ test('a deferred MCP update is replayed once after reopening the same session', 
       messages.filter((m) => m.text.includes('- mcp__docs — Project docs')),
     ).toHaveLength(1)
   } finally {
-    await runtime.dispose()
+    await instance.observer.lease.release()
+    await instance.runtime.dispose()
+    await instance.pool.dispose()
     dir.cleanup()
   }
 })

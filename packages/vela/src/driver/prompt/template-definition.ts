@@ -1,4 +1,4 @@
-import { parseFrontmatter } from './frontmatter.ts'
+import { parseFrontmatter } from '../../shared/frontmatter.ts'
 
 /** A prompt template: `/<name> args` expands to its body (same as pi's `PromptTemplate`). */
 export interface PromptTemplate {

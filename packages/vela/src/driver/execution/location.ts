@@ -67,12 +67,3 @@ export async function abortable<T>(
     signal.removeEventListener('abort', onAbort)
   }
 }
-
-export function sameLocation(
-  left: ExecutionLocation,
-  right: ExecutionLocation,
-) {
-  if (left.environment !== right.environment) return false
-  if (left.environment === 'local') return left.cwd === right.cwd
-  return posix.resolve('/', left.cwd) === posix.resolve('/', right.cwd)
-}

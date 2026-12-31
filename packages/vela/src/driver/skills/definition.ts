@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { parseFrontmatter } from '../prompt/frontmatter.ts'
+import { parseFrontmatter } from '../../shared/frontmatter.ts'
 
 /** A skill in the Agent Skills format (same fields as pi's `Skill`). The body is read from `filePath` when used. */
 export interface SkillDefinition {

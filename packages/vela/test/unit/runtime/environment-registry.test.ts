@@ -11,7 +11,7 @@ import {
   createLocalExecutionEnv,
   createSessionLocalExecutionEnv,
 } from '../../../src/driver/execution/local.ts'
-import { mcp } from '../../../src/mcp/index.ts'
+import { createRuntimeMcpAdapter } from '../../../src/mcp/index.ts'
 import {
   dockerClientPath,
   dockerContainerId,
@@ -360,12 +360,14 @@ test('R2-P2-2 & R2-P2-3: narrowed sessions omit unreachable MCP namespaces and r
 
   const t = createTestVela({
     session: { tools: ['read', 'tool_search'] },
-    extensions: [
-      mcp({
-        servers: { docs: { command: 'unused', description: 'Docs server' } },
-        createTransport: fakeTransport,
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: { docs: { command: 'unused', description: 'Docs server' } },
       }),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({
+      createTransport: fakeTransport,
+    }),
     responses: [
       (req) => {
         expect(req.system).not.toContain('mcp__docs')

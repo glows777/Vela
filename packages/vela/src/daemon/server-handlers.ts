@@ -3,7 +3,6 @@ import type { LocalVelaRuntime } from '../runtime-sdk-types.ts'
 import { createAuthLoginHandler, type PendingLoginClient } from './auth-rpc.ts'
 import { readCliRecovery } from './cli-recovery.ts'
 import { cliSessions } from './cli-sessions.ts'
-import { desktopMainSession } from './desktop-main-session.ts'
 import { resolveDaemonPaths } from './paths.ts'
 import {
   type DaemonHello,
@@ -75,33 +74,6 @@ export function createDaemonHandlers(deps: {
     'cli.listSessions': (p) => cliSessions(runtime).list(p?.cwd),
     'cli.prompt': (p) => cliSessions(runtime).prompt(p.id, p.input),
     'cli.recovery': (p) => readCliRecovery(runtime, p.sessionId, p.keys),
-    'desktop.mainPreflight': (p) =>
-      desktopMainSession(runtime).preflight(p?.sessionId),
-    'desktop.restartMainSession': (p) => {
-      const sessionId = p?.sessionId
-      if (typeof sessionId !== 'string' || !sessionId.trim()) {
-        throw new Error('sessionId is required')
-      }
-      if (
-        typeof p?.expectedFingerprint !== 'string' ||
-        !p.expectedFingerprint
-      ) {
-        throw new Error('expectedFingerprint is required')
-      }
-      return serializeSessionConfigure(sessionId, () =>
-        desktopMainSession(runtime).restart(sessionId, p.expectedFingerprint),
-      )
-    },
-    'desktop.listPreviousMain': (p) =>
-      desktopMainSession(runtime).listPrevious(p?.sessionId),
-    'desktop.readPreviousMain': (p) =>
-      desktopMainSession(runtime).readPrevious({
-        sessionId: p?.sessionId,
-        rootId: p?.rootId,
-        ...(p?.tipId !== undefined ? { tipId: p.tipId } : {}),
-        ...(p?.cursor !== undefined ? { cursor: p.cursor } : {}),
-        ...(p?.limit !== undefined ? { limit: p.limit } : {}),
-      }),
     'daemon.status': async (): Promise<DaemonStatus> => {
       await getConfigWatcher()?.checkNow()
       return {
