@@ -7,7 +7,7 @@
  * routes wake callbacks to local Herdr terminals.
  */
 
-import { app, BrowserWindow } from 'electron'
+import { app } from 'electron'
 import {
   OPEN_ARTIFACTS_EVENT,
   OPEN_ARTIFACTS_REQUEST,
@@ -24,8 +24,10 @@ import {
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
 import { openExternalHttpUrl } from '../app-identity.ts'
-import { registerContractIpcHandler } from '../contract-ipc.ts'
-import { filterMainWindows } from '../notification-hud-model.ts'
+import {
+  broadcastToMainWindows,
+  registerContractIpcHandler,
+} from '../contract-ipc.ts'
 import {
   createHostServiceRouter,
   type HostServiceRouter,
@@ -123,22 +125,15 @@ export function setupOpenArtifactsIpc(
   const router = options.router ?? createHostServiceRouter()
   const openArtifactsDomain = registerOpenArtifactsDomain(
     router,
-    { client, agents: agentManager },
+    { client },
     { replace: true },
   )
 
   let disposed = false
 
-  const broadcast = (event: OpenArtifactsEvent) => {
-    if (disposed) return
-    for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(OPEN_ARTIFACTS_EVENT, event)
-      }
-    }
-  }
-
-  const unsubscribe = client.subscribe(broadcast)
+  const unsubscribe = client.subscribe((event: OpenArtifactsEvent) => {
+    if (!disposed) broadcastToMainWindows(OPEN_ARTIFACTS_EVENT, event)
+  })
 
   const handler = registerContractIpcHandler({
     channel: OPEN_ARTIFACTS_REQUEST,

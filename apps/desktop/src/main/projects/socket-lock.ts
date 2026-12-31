@@ -76,12 +76,6 @@ export type ProjectsControllerLockOptions = {
   contentionWaitMs?: number
 }
 
-export type ProjectsControllerLockInspection = {
-  lockPath: string
-  state: 'free' | 'live' | 'stale_dead_pid' | 'corrupt'
-  info: ProjectsControllerLockInfo | null
-}
-
 export type ProjectsControllerLock = {
   readonly lockPath: string
   readonly info: ProjectsControllerLockInfo
@@ -212,27 +206,6 @@ async function readExistingLockState(
     mtimeMs: statInfo.mtimeMs,
     info,
     alive,
-  }
-}
-
-/** Inspects `<agentDir>/.projects-controller.lock` without mutating disk. */
-export async function inspectProjectsControllerLock(
-  root: VelaProjectsRootLayout,
-  options?: Pick<ProjectsControllerLockOptions, 'isPidAlive'>,
-): Promise<ProjectsControllerLockInspection> {
-  const lockPath = resolveProjectsControllerLockPath(root)
-  const isPidAlive = options?.isPidAlive ?? defaultIsPidAlive
-  const state = await readExistingLockState(lockPath, root.agentDir, isPidAlive)
-  if (!state.exists) {
-    return { lockPath, state: 'free', info: null }
-  }
-  if (state.info === null) {
-    return { lockPath, state: 'corrupt', info: null }
-  }
-  return {
-    lockPath,
-    state: state.alive ? 'live' : 'stale_dead_pid',
-    info: state.info,
   }
 }
 

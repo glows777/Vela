@@ -7,22 +7,18 @@ import {
 import {
   type ContractMethodSpec,
   createContractMethodProxy,
+  forwardParamsObject,
 } from './contract-proxy.ts'
 
 const ask = <TResult = unknown>(request: UsageRequest): Promise<TResult> =>
   ipcRenderer.invoke(USAGE_REQUEST, request) as Promise<TResult>
 
-const forwardParams: ContractMethodSpec = (params) =>
-  params && typeof params === 'object' && !Array.isArray(params)
-    ? (params as Record<string, unknown>)
-    : {}
-
 const USAGE_PROXY_METHODS: Readonly<
   Record<keyof UsageBridge & UsageRequest['method'], ContractMethodSpec>
 > = {
-  getStats: forwardParams,
-  getQuotas: forwardParams,
-  refresh: forwardParams,
+  getStats: forwardParamsObject,
+  getQuotas: forwardParamsObject,
+  refresh: forwardParamsObject,
   getPreferences: [],
   setIncludedEngines: ['includedEngines'],
 }

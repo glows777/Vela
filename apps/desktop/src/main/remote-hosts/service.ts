@@ -378,53 +378,42 @@ export function dispatchRemoteHostsRequest(
   if (!isRecord(request) || typeof request.method !== 'string') {
     throw new TypeError('Invalid Remote Hosts IPC request.')
   }
+  const reqStr = (field: string): string => {
+    const val = request[field]
+    if (typeof val !== 'string') {
+      throw new TypeError(`${request.method} requires a ${field} string.`)
+    }
+    return val
+  }
   switch (request.method) {
     case 'list':
       return service.list()
     case 'addPairingUri':
-      if (typeof request.uri !== 'string') {
-        throw new TypeError('addPairingUri requires a uri string.')
-      }
       return service.addPairingUri(
-        request.uri,
+        reqStr('uri'),
         assertOptionalString(request.name, 'name'),
       )
     case 'discoverFromHc':
-      if (typeof request.machine !== 'string') {
-        throw new TypeError('discoverFromHc requires a machine string.')
-      }
       return service.discoverFromHc(
-        request.machine,
+        reqStr('machine'),
         assertOptionalPort(request.port),
       )
     case 'importFromHc':
-      if (typeof request.machine !== 'string') {
-        throw new TypeError('importFromHc requires a machine string.')
-      }
-      return service.importFromHc(request.machine, {
+      return service.importFromHc(reqStr('machine'), {
         name: assertOptionalString(request.name, 'name'),
         port: assertOptionalPort(request.port),
       })
     case 'reconnect':
-      if (typeof request.hostId !== 'string') {
-        throw new TypeError('reconnect requires a hostId string.')
-      }
-      return service.reconnect(request.hostId)
+      return service.reconnect(reqStr('hostId'))
     case 'updateToken':
-      if (typeof request.hostId !== 'string') {
-        throw new TypeError('updateToken requires a hostId string.')
-      }
-      return service.updateToken(request.hostId, {
+      return service.updateToken(reqStr('hostId'), {
         token: assertOptionalString(request.token, 'token'),
         uri: assertOptionalString(request.uri, 'uri'),
         baseUrl: assertOptionalString(request.baseUrl, 'baseUrl'),
         name: assertOptionalString(request.name, 'name'),
       })
     case 'remove':
-      if (typeof request.hostId !== 'string') {
-        throw new TypeError('remove requires a hostId string.')
-      }
-      return service.remove(request.hostId)
+      return service.remove(reqStr('hostId'))
     default:
       throw new Error(`Unsupported Remote Hosts IPC method: ${request.method}`)
   }

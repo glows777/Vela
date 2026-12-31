@@ -569,47 +569,35 @@ async function prepareWakeBatchItems(params: {
 > {
   const { cfg, slot, rawItems, epoch, isSlotAlive, reportError } = params
   const ready: QueuedWakeItem[] = []
-  for (let i = 0; i < rawItems.length; i++) {
-    const candidate = rawItems[i]!
-    if (!isSlotAlive(slot)) return { status: 'aborted' }
+  const abortedAt = (index: number, checkPaused = true): boolean => {
+    if (!isSlotAlive(slot)) return true
     if (slot.stopEpoch !== epoch) {
-      restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
+      restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(index), {
         reason: 'interrupted',
       })
-      return { status: 'aborted' }
+      return true
     }
-    if (slot.paused) {
-      restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i))
-      return { status: 'aborted' }
+    if (checkPaused && slot.paused) {
+      restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(index))
+      return true
     }
+    return false
+  }
+  for (let i = 0; i < rawItems.length; i++) {
+    const candidate = rawItems[i]!
+    if (abortedAt(i)) return { status: 'aborted' }
     if (!candidate.beforeDeliver) {
       ready.push(candidate)
       continue
     }
     try {
       const keep = await candidate.beforeDeliver()
-      if (!isSlotAlive(slot)) return { status: 'aborted' }
-      if (slot.stopEpoch !== epoch) {
-        restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
-          reason: 'interrupted',
-        })
-        return { status: 'aborted' }
-      }
-      if (slot.paused) {
-        restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i))
-        return { status: 'aborted' }
-      }
+      if (abortedAt(i)) return { status: 'aborted' }
       if (keep) ready.push(candidate)
     } catch (cause) {
       const err = cause instanceof Error ? cause : new Error(String(cause))
       candidate.onDeliveryError?.(err)
-      if (!isSlotAlive(slot)) return { status: 'aborted' }
-      if (slot.stopEpoch !== epoch) {
-        restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
-          reason: 'interrupted',
-        })
-        return { status: 'aborted' }
-      }
+      if (abortedAt(i, false)) return { status: 'aborted' }
       if (candidate.queuedHumanId) {
         restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
           reason: 'error',

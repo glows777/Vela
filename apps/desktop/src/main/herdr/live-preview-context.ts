@@ -165,6 +165,33 @@ export function buildLivePreviewContext(input: {
   }
 }
 
+function forEachWatchedLocalVela<
+  TCached extends { binding: { kind: string; sessionId?: string } },
+  TTerminal extends { machine: string | null },
+>(
+  input: {
+    sessionId: string
+    watchedAddresses: Iterable<string>
+    getCached: (address: string) => TCached | undefined
+    findTerminal: (address: string) => TTerminal | undefined
+    isLocal: (machine: string | null) => boolean
+  },
+  visitor: (address: string, cached: TCached, terminal: TTerminal) => void,
+): void {
+  for (const address of input.watchedAddresses) {
+    const cached = input.getCached(address)
+    if (
+      cached?.binding.kind !== 'vela-rpc' ||
+      cached.binding.sessionId !== input.sessionId
+    ) {
+      continue
+    }
+    const terminal = input.findTerminal(address)
+    if (!terminal || !input.isLocal(terminal.machine)) continue
+    visitor(address, cached, terminal)
+  }
+}
+
 /** Collects watched local `vela-rpc` terminals currently bound to `sessionId`. */
 function collectLocalVelaStreamTargets(input: {
   sessionId: string
@@ -184,18 +211,8 @@ function collectLocalVelaStreamTargets(input: {
   isLocal: (machine: string | null) => boolean
 }): LocalVelaStreamTarget[] {
   const targets: LocalVelaStreamTarget[] = []
-  for (const address of input.watchedAddresses) {
-    const cached = input.getCached(address)
-    if (
-      cached?.binding.kind !== 'vela-rpc' ||
-      cached.binding.sessionId !== input.sessionId
-    ) {
-      continue
-    }
-    const terminal = input.findTerminal(address)
-    if (terminal?.state !== 'live' || !input.isLocal(terminal.machine)) {
-      continue
-    }
+  forEachWatchedLocalVela(input, (address, cached, terminal) => {
+    if (terminal.state !== 'live') return
     targets.push({
       address,
       sessionId: input.sessionId,
@@ -203,7 +220,7 @@ function collectLocalVelaStreamTargets(input: {
       lastMessageId: cached.state.messages.at(-1)?.id ?? null,
       turn: terminal.turn,
     })
-  }
+  })
   return targets
 }
 
@@ -245,19 +262,10 @@ export function dispatchLocalVelaSessionChanged(input: {
   hub: LocalVelaStreamSink
   onRefresh: (address: string) => void
 }): void {
-  for (const address of input.watchedAddresses) {
-    const cached = input.getCached(address)
-    if (
-      cached?.binding.kind !== 'vela-rpc' ||
-      cached.binding.sessionId !== input.sessionId
-    ) {
-      continue
-    }
-    const terminal = input.findTerminal(address)
-    if (!terminal || !input.isLocal(terminal.machine)) continue
+  forEachWatchedLocalVela(input, (address, _cached, terminal) => {
     if (terminal.status?.state !== 'working') {
       input.hub.notifyVelaSessionChanged(input.sessionId, address)
     }
     input.onRefresh(address)
-  }
+  })
 }

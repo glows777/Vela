@@ -154,6 +154,35 @@ function resolveGhosttyThemePalette(
   return lookupBuiltinNamedPalette(safeName)
 }
 
+function buildTextTerminalProfile(
+  fields: Omit<InheritedTerminalProfile, 'palette'> & {
+    palette?: TerminalPalette
+  },
+): InheritedTerminalProfile {
+  const out: Record<string, unknown> = {
+    sourceAppId: fields.sourceAppId,
+    sourceAppName: fields.sourceAppName,
+    configPaths: fields.configPaths,
+    fontFamilies: fields.fontFamilies,
+  }
+  for (const [key, val] of Object.entries(fields)) {
+    if (
+      key === 'sourceAppId' ||
+      key === 'sourceAppName' ||
+      key === 'configPaths' ||
+      key === 'fontFamilies' ||
+      val === undefined
+    ) {
+      continue
+    }
+    if (key === 'palette' && !hasAnyPaletteColors(val as TerminalPalette)) {
+      continue
+    }
+    out[key] = val
+  }
+  return out as InheritedTerminalProfile
+}
+
 /** Parses Ghostty `config` files statically (supporting `light:...,dark:...` themes). */
 export function parseGhosttyConfig(options: {
   files: readonly { path: string; content: string }[]
@@ -251,21 +280,21 @@ export function parseGhosttyConfig(options: {
     palette = inlineColors
   }
 
-  return {
+  return buildTextTerminalProfile({
     sourceAppId: 'ghostty',
     sourceAppName: 'Ghostty',
     configPaths: options.files.map((file) => file.path),
     fontFamilies,
-    ...(fontSize !== undefined ? { fontSize } : {}),
-    ...(lineHeight !== undefined ? { lineHeight } : {}),
-    ...(cursorStyle ? { cursorStyle } : {}),
-    ...(cursorBlink !== undefined ? { cursorBlink } : {}),
-    ...(optionAsMeta ? { optionAsMeta } : {}),
-    ...(colorSchemeName ? { colorSchemeName } : {}),
-    ...(palette ? { palette } : {}),
-    ...(lightPalette ? { lightPalette } : {}),
-    ...(darkPalette ? { darkPalette } : {}),
-  }
+    fontSize,
+    lineHeight,
+    cursorStyle,
+    cursorBlink,
+    optionAsMeta,
+    colorSchemeName,
+    palette,
+    lightPalette,
+    darkPalette,
+  })
 }
 
 /** Parses Kitty `kitty.conf` statically (with safe 1-level relative `include` inside config dir). */
@@ -383,19 +412,19 @@ export function parseKittyConfig(options: {
 
   processLines(options.content, true)
 
-  return {
+  return buildTextTerminalProfile({
     sourceAppId: 'kitty',
     sourceAppName: 'Kitty',
     configPaths,
     fontFamilies,
-    ...(fontSize !== undefined ? { fontSize } : {}),
-    ...(lineHeight !== undefined ? { lineHeight } : {}),
-    ...(cursorStyle ? { cursorStyle } : {}),
-    ...(cursorBlink !== undefined ? { cursorBlink } : {}),
-    ...(scrollback !== undefined ? { scrollback } : {}),
-    ...(optionAsMeta ? { optionAsMeta } : {}),
-    ...(hasAnyPaletteColors(palette) ? { palette } : {}),
-  }
+    fontSize,
+    lineHeight,
+    cursorStyle,
+    cursorBlink,
+    scrollback,
+    optionAsMeta,
+    palette,
+  })
 }
 
 /** Parses Alacritty `alacritty.toml` statically using a strict TOML section/key-value reader. */
@@ -503,16 +532,16 @@ export function parseAlacrittyConfig(options: {
     }
   }
 
-  return {
+  return buildTextTerminalProfile({
     sourceAppId: 'alacritty',
     sourceAppName: 'Alacritty',
     configPaths: [options.path],
     fontFamilies,
-    ...(fontSize !== undefined ? { fontSize } : {}),
-    ...(cursorStyle ? { cursorStyle } : {}),
-    ...(cursorBlink !== undefined ? { cursorBlink } : {}),
-    ...(scrollback !== undefined ? { scrollback } : {}),
-    ...(optionAsMeta ? { optionAsMeta } : {}),
-    ...(hasAnyPaletteColors(palette) ? { palette } : {}),
-  }
+    fontSize,
+    cursorStyle,
+    cursorBlink,
+    scrollback,
+    optionAsMeta,
+    palette,
+  })
 }

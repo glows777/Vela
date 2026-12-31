@@ -47,6 +47,19 @@ type ToolResultSource = { id: string; details?: unknown }
 const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
 const TOOL_OUTPUT_PREVIEW_MAX = 12_000
 
+/** Normalizes an optional channel delivery record onto a `BridgedMessage`. */
+export function buildVelaMessageDelivery(
+  deliveryRec: Record<string, unknown> | null | undefined,
+): { delivery: { messageId?: string } } | Record<string, never> {
+  if (!deliveryRec) return {}
+  return {
+    delivery:
+      typeof deliveryRec.messageId === 'string'
+        ? { messageId: deliveryRec.messageId }
+        : {},
+  }
+}
+
 /** Deterministic chronological comparator for messages & notices (`createdAt`, then `id`). */
 export function compareMessagesChronological(
   a: { createdAt: string; id: string },

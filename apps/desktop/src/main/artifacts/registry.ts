@@ -347,6 +347,15 @@ export function createArtifactRegistry(
     }
   }
 
+  const requireEntry = (token: string) => {
+    if (!isValidArtifactToken(token)) {
+      throw new TypeError('Invalid artifact token')
+    }
+    const existing = entries.get(token)
+    if (!existing) throw new Error(`Unknown artifact token: ${token}`)
+    return existing
+  }
+
   const mintToken = (): string => {
     for (let attempt = 0; attempt < 8; attempt++) {
       const candidate = genToken()
@@ -473,13 +482,7 @@ export function createArtifactRegistry(
     },
 
     clone(token) {
-      if (!isValidArtifactToken(token)) {
-        throw new TypeError('Invalid artifact token')
-      }
-      const existing = entries.get(token)
-      if (!existing) {
-        throw new Error(`Unknown artifact token: ${token}`)
-      }
+      const existing = requireEntry(token)
       if (existing.mode === 'mcp-app') {
         throw new Error(
           'MCP App artifacts cannot be cloned into standalone pop-out windows',
@@ -528,13 +531,7 @@ export function createArtifactRegistry(
     },
 
     cloneMcpAppForPopout(token) {
-      if (!isValidArtifactToken(token)) {
-        throw new TypeError('Invalid artifact token')
-      }
-      const existing = entries.get(token)
-      if (!existing) {
-        throw new Error(`Unknown artifact token: ${token}`)
-      }
+      const existing = requireEntry(token)
       if (existing.mode !== 'mcp-app') {
         throw new TypeError('Artifact token does not reference an MCP App')
       }
@@ -656,13 +653,7 @@ export function createArtifactRegistry(
     },
 
     update(input) {
-      if (!isValidArtifactToken(input.token)) {
-        throw new TypeError('Invalid artifact token')
-      }
-      const existing = entries.get(input.token)
-      if (!existing) {
-        throw new Error(`Unknown artifact token: ${input.token}`)
-      }
+      const existing = requireEntry(input.token)
       if (existing.mode !== 'inline' || existing.source.kind !== 'inline') {
         throw new Error(
           'Only inline text artifacts can be updated in place; workspace and binary artifacts are immutable',
@@ -712,13 +703,7 @@ export function createArtifactRegistry(
     },
 
     setNetwork(token, allowNetwork) {
-      if (!isValidArtifactToken(token)) {
-        throw new TypeError('Invalid artifact token')
-      }
-      const existing = entries.get(token)
-      if (!existing) {
-        throw new Error(`Unknown artifact token: ${token}`)
-      }
+      const existing = requireEntry(token)
       if (existing.mode === 'mcp-app') {
         throw new Error(
           'Cannot override network policy on MCP App artifacts; CSP is fixed by validated resource metadata',

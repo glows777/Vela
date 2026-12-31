@@ -20,7 +20,6 @@ import {
 import { resolveProjectsRootLayout } from '../../src/main/projects/paths.ts'
 import {
   acquireProjectsControllerLock,
-  inspectProjectsControllerLock,
   PROJECTS_CONTROLLER_LOCK_FILENAME,
   ProjectsControllerLockError,
   resolveProjectsControllerLockPath,
@@ -53,11 +52,11 @@ afterEach(() => {
 describe('Projects single-controller PID lock (socket-lock)', () => {
   test('acquires 0600 controller lock, blocks live contender with actionable PID info, tolerates legacy socketPath lockfiles, and releases idempotently', async () => {
     const root = makeRoot()
-    expect(resolveProjectsControllerLockPath(root)).toBe(
+    const lockPath = resolveProjectsControllerLockPath(root)
+    expect(lockPath).toBe(
       join(root.agentDir, PROJECTS_CONTROLLER_LOCK_FILENAME),
     )
-
-    expect((await inspectProjectsControllerLock(root)).state).toBe('free')
+    expect(existsSync(lockPath)).toBe(false)
 
     const lock = await acquireProjectsControllerLock(root, {
       owner: 'desktop',
@@ -68,11 +67,7 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
     expect('socketPath' in lock.info).toBe(false)
     expect(statSync(root.agentDir).mode & 0o777).toBe(PRIVATE_DIR_MODE)
     expect(statSync(lock.lockPath).mode & 0o777).toBe(PRIVATE_FILE_MODE)
-
-    const inspected = await inspectProjectsControllerLock(root)
-    expect(inspected.state).toBe('live')
-    expect(inspected.info?.pid).toBe(process.pid)
-    expect(inspected.info?.owner).toBe('desktop')
+    expect(existsSync(lock.lockPath)).toBe(true)
 
     // Even if mtime is backdated hours into the past, a live PID lock is NEVER stolen!
     const longAgo = new Date(Date.now() - 3_600_000)
@@ -128,21 +123,17 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
     )
 
     // While child is alive, acquisition MUST fail loudly with child's PID.
-    expect((await inspectProjectsControllerLock(root)).state).toBe('live')
     await expect(
       acquireProjectsControllerLock(root, { owner: 'desktop' }),
     ).rejects.toThrow(new RegExp(`pid=${childPid}`))
 
-    // Kill child and wait for exit -> lock becomes stale_dead_pid and is reclaimed cleanly.
+    // Kill child and wait for exit -> lock becomes stale and is reclaimed cleanly.
     const exited = new Promise<void>((resolveExit) => {
       child.once('exit', () => resolveExit())
     })
     child.kill('SIGKILL')
     await exited
 
-    expect((await inspectProjectsControllerLock(root)).state).toBe(
-      'stale_dead_pid',
-    )
     const reclaimed = await acquireProjectsControllerLock(root, {
       owner: 'desktop',
     })
@@ -158,7 +149,6 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
 
     // Fresh corrupt lock fails loudly with LOCK_CORRUPT instead of silently stealing.
     writeFileSync(lockPath, '{partial', { mode: 0o600 })
-    expect((await inspectProjectsControllerLock(root)).state).toBe('corrupt')
     await expect(
       acquireProjectsControllerLock(root, {
         owner: 'desktop',

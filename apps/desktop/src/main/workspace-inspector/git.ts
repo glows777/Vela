@@ -290,38 +290,39 @@ export async function readWorkspaceGitDiff(
   }
 }
 
+async function runGitStageOp(
+  resolved: ResolvedWorkspace,
+  repoRoot: string,
+  paths: string[] | 'all',
+  label: string,
+  buildArgs: (validated: string[] | 'all') => string[],
+): Promise<WorkspaceGitStatus> {
+  const validated =
+    paths === 'all'
+      ? 'all'
+      : paths.map((item, i) => validateRelativePath(item, `paths[${i}]`))
+  if (validated === 'all' || validated.length > 0) {
+    const res = await execGit(resolved, buildArgs(validated), { cwd: repoRoot })
+    if (res.code !== 0) {
+      throw new Error(
+        `Git ${label} failed: ${res.stderr.trim() || `exit ${res.code}`}`,
+      )
+    }
+  }
+  return readWorkspaceGitStatus(resolved)
+}
+
 /** Stages all changes or explicit repo-relative paths and returns refreshed status. */
 export async function stageWorkspacePaths(
   resolved: ResolvedWorkspace,
   paths: string[] | 'all',
 ): Promise<WorkspaceGitStatus> {
   const repoRoot = await resolveGitRoot(resolved)
-  if (paths === 'all') {
-    const res = await execGit(resolved, ['add', '-A'], { cwd: repoRoot })
-    if (res.code !== 0) {
-      throw new Error(
-        `Git stage failed: ${res.stderr.trim() || `exit ${res.code}`}`,
-      )
-    }
-    return readWorkspaceGitStatus(resolved)
-  }
-
-  const validated = paths.map((item, i) =>
-    validateRelativePath(item, `paths[${i}]`),
+  return runGitStageOp(resolved, repoRoot, paths, 'stage', (validated) =>
+    validated === 'all'
+      ? ['add', '-A']
+      : ['--literal-pathspecs', 'add', '--', ...validated],
   )
-  if (validated.length > 0) {
-    const res = await execGit(
-      resolved,
-      ['--literal-pathspecs', 'add', '--', ...validated],
-      { cwd: repoRoot },
-    )
-    if (res.code !== 0) {
-      throw new Error(
-        `Git stage failed: ${res.stderr.trim() || `exit ${res.code}`}`,
-      )
-    }
-  }
-  return readWorkspaceGitStatus(resolved)
 }
 
 /** Unstages all changes or explicit paths (handling unborn HEAD cleanly) and returns refreshed status. */
@@ -331,43 +332,23 @@ export async function unstageWorkspacePaths(
 ): Promise<WorkspaceGitStatus> {
   const repoRoot = await resolveGitRoot(resolved)
   const hasHead = await hasGitHead(resolved, repoRoot)
-
-  if (paths === 'all') {
-    const args = hasHead
-      ? ['reset', 'HEAD']
-      : ['rm', '-r', '-f', '--cached', '--ignore-unmatch', '--', '.']
-    const res = await execGit(resolved, args, { cwd: repoRoot })
-    if (res.code !== 0) {
-      throw new Error(
-        `Git unstage failed: ${res.stderr.trim() || `exit ${res.code}`}`,
-      )
-    }
-    return readWorkspaceGitStatus(resolved)
-  }
-
-  const validated = paths.map((item, i) =>
-    validateRelativePath(item, `paths[${i}]`),
+  return runGitStageOp(resolved, repoRoot, paths, 'unstage', (validated) =>
+    validated === 'all'
+      ? hasHead
+        ? ['reset', 'HEAD']
+        : ['rm', '-r', '-f', '--cached', '--ignore-unmatch', '--', '.']
+      : hasHead
+        ? ['--literal-pathspecs', 'reset', 'HEAD', '--', ...validated]
+        : [
+            '--literal-pathspecs',
+            'rm',
+            '-f',
+            '--cached',
+            '--ignore-unmatch',
+            '--',
+            ...validated,
+          ],
   )
-  if (validated.length > 0) {
-    const args = hasHead
-      ? ['--literal-pathspecs', 'reset', 'HEAD', '--', ...validated]
-      : [
-          '--literal-pathspecs',
-          'rm',
-          '-f',
-          '--cached',
-          '--ignore-unmatch',
-          '--',
-          ...validated,
-        ]
-    const res = await execGit(resolved, args, { cwd: repoRoot })
-    if (res.code !== 0) {
-      throw new Error(
-        `Git unstage failed: ${res.stderr.trim() || `exit ${res.code}`}`,
-      )
-    }
-  }
-  return readWorkspaceGitStatus(resolved)
 }
 
 /** Discards unstaged edits for a tracked file or removes an untracked file. */

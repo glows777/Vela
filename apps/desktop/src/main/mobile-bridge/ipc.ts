@@ -36,6 +36,14 @@ function isAutoStartDisabledByEnv(
   return raw === 'off' || raw === '0' || raw === 'disabled'
 }
 
+const NO_ARG_METHODS = new Set([
+  'getState',
+  'refresh',
+  'enableTailscale',
+  'disableTailscale',
+  'rotateToken',
+] as const)
+
 function dispatchMobileBridgeRequest(
   controller: MobileBridgeController,
   request: unknown,
@@ -43,37 +51,35 @@ function dispatchMobileBridgeRequest(
   if (!isRecord(request) || typeof request.method !== 'string') {
     throw new TypeError('Invalid Mobile Bridge IPC request')
   }
-  switch (request.method) {
-    case 'getState':
-      return controller.getState()
-    case 'refresh':
-      return controller.refresh()
-    case 'setEnabled':
-      if (typeof request.enabled !== 'boolean') {
-        throw new TypeError('setEnabled requires a boolean enabled flag')
-      }
-      return controller.setEnabled(request.enabled)
-    case 'enableTailscale':
-      return controller.enableTailscale()
-    case 'disableTailscale':
-      return controller.disableTailscale()
-    case 'rotateToken':
-      return controller.rotateToken()
-    case 'saveNotifications':
-      if (!isRecord(request.patch)) {
-        throw new TypeError('saveNotifications requires a patch object')
-      }
-      return controller.saveNotifications(request.patch)
-    case 'testNotification':
-      if (request.target !== 'bark' && request.target !== 'lark') {
-        throw new TypeError(
-          `Unsupported notification channel: ${String(request.target)}`,
-        )
-      }
-      return controller.testNotification(request.target)
-    default:
-      throw new Error(`Unsupported Mobile Bridge IPC method: ${request.method}`)
+  const method = request.method
+  if (NO_ARG_METHODS.has(method as never)) {
+    return (
+      controller[
+        method as keyof MobileBridgeController
+      ] as () => Promise<unknown>
+    )()
   }
+  if (method === 'setEnabled') {
+    if (typeof request.enabled !== 'boolean') {
+      throw new TypeError('setEnabled requires a boolean enabled flag')
+    }
+    return controller.setEnabled(request.enabled)
+  }
+  if (method === 'saveNotifications') {
+    if (!isRecord(request.patch)) {
+      throw new TypeError('saveNotifications requires a patch object')
+    }
+    return controller.saveNotifications(request.patch)
+  }
+  if (method === 'testNotification') {
+    if (request.target !== 'bark' && request.target !== 'lark') {
+      throw new TypeError(
+        `Unsupported notification channel: ${String(request.target)}`,
+      )
+    }
+    return controller.testNotification(request.target)
+  }
+  throw new Error(`Unsupported Mobile Bridge IPC method: ${method}`)
 }
 
 export function setupMobileBridgeIpc(options: {

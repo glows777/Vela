@@ -17,7 +17,11 @@ import {
   isInternalPopoutHostEntry,
 } from '../artifacts/registry.ts'
 import type { ArtifactWorkspaceProxy } from '../artifacts/workspace-proxy.ts'
-import type { HostDomainHandle, HostServiceRouter } from './router.ts'
+import {
+  type HostDomainHandle,
+  type HostServiceRouter,
+  mapInvalidRequestToTypeError,
+} from './router.ts'
 
 /**
  * Electron-free `readText` implementation backed directly by `ArtifactRegistry`
@@ -67,10 +71,9 @@ export function registerArtifactsDomain(
   return router.registerDomain(
     {
       contract: artifactsRpcContract,
-      mapValidationError: (error) =>
-        error.code === 'invalid_request' ? new TypeError(error.message) : error,
+      mapValidationError: mapInvalidRequestToTypeError,
       handler: (req, ctx) =>
-        dispatchArtifactsRequest(req, deps, { senderWindow: ctx.sender }),
+        dispatchArtifactsRequest(req, deps, { senderWindow: ctx.sender }, true),
     },
     options,
   )

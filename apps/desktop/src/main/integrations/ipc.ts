@@ -6,11 +6,10 @@
  * over the remote Mobile Bridge.
  */
 
-import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { app } from 'electron'
 import { INTEGRATIONS_REQUEST } from '../../shared/integrations.ts'
 import { getAppInfo } from '../app-identity.ts'
-import { isArtifactPopoutWindow } from '../artifacts/popout-model.ts'
-import { isAuthorizedMainFrameSender } from '../contract-ipc.ts'
+import { registerContractIpcHandler } from '../contract-ipc.ts'
 import { loadHerdrSettings } from '../herdr/preferences.ts'
 import {
   createHostServiceRouter,
@@ -43,15 +42,6 @@ export type SetupIntegrationsIpcOptions = Pick<
   router?: HostServiceRouter
 }
 
-function isAuthorizedIntegrationsSender(
-  sender: WebContents,
-  senderFrame: WebContents['mainFrame'] | null,
-): boolean {
-  if (!isAuthorizedMainFrameSender(sender, senderFrame)) return false
-  const win = BrowserWindow.fromWebContents(sender)
-  return Boolean(win && !isArtifactPopoutWindow(win))
-}
-
 export function setupIntegrationsIpc(
   options: SetupIntegrationsIpcOptions = {},
 ): IntegrationsIpcController {
@@ -82,18 +72,18 @@ export function setupIntegrationsIpc(
   const domain = registerIntegrationsDomain(router, service)
   let disposed = false
 
-  ipcMain.handle(INTEGRATIONS_REQUEST, (event, request: unknown) => {
-    if (!isAuthorizedIntegrationsSender(event.sender, event.senderFrame)) {
-      throw new Error(
-        'Rejected Local Integrations IPC request from unauthorized frame',
-      )
-    }
-    if (disposed) {
-      throw new Error('Local Integrations IPC controller is shutting down')
-    }
-    return router.dispatch('integrations', request, {
-      caller: 'local-electron-only',
-    })
+  const handler = registerContractIpcHandler({
+    channel: INTEGRATIONS_REQUEST,
+    unauthorizedMessage:
+      'Rejected Local Integrations IPC request from unauthorized frame',
+    onRequest: (_sender, request) => {
+      if (disposed) {
+        throw new Error('Local Integrations IPC controller is shutting down')
+      }
+      return router.dispatch('integrations', request, {
+        caller: 'local-electron-only',
+      })
+    },
   })
 
   return {
@@ -101,7 +91,7 @@ export function setupIntegrationsIpc(
     dispose() {
       if (disposed) return
       disposed = true
-      ipcMain.removeHandler(INTEGRATIONS_REQUEST)
+      handler.dispose()
       domain.dispose()
     },
   }

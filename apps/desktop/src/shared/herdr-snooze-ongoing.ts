@@ -1,9 +1,9 @@
 /**
- * Pure leaf types, structural equality helpers, and countdown formatting for
- * Herdr Rate-Limit `Snoozed` auto-resume and `/goal`/`/loop` ongoing awareness.
+ * Pure leaf types and countdown formatting for Herdr Rate-Limit `Snoozed`
+ * auto-resume and `/goal`/`/loop` ongoing awareness.
  *
- * Kept strictly import-free so `shared/herdr.ts`, `shared/herdr-snapshot-equal.ts`,
- * `shared/herdr-snapshot-delta.ts`, main services, and renderer share an acyclic graph.
+ * Kept strictly import-free so `shared/herdr.ts`, `shared/herdr-snapshot-delta.ts`,
+ * main services, and renderer share an acyclic graph.
  */
 
 type HerdrSnoozeReason = 'usage_limit' | 'manual'
@@ -140,81 +140,4 @@ export function snoozeCountdownTickMs(
   const diffMs = resumeAtMs - nowMs
   if (diffMs <= 2 * 60_000) return 1_000
   return 15_000
-}
-
-export function sameHerdrSnoozeState(
-  a: HerdrSnoozeState,
-  b: HerdrSnoozeState,
-): boolean {
-  if (a === b) return true
-  return (
-    a.terminal === b.terminal &&
-    a.resumeAtMs === b.resumeAtMs &&
-    a.snoozedAtMs === b.snoozedAtMs &&
-    a.reason === b.reason &&
-    a.auto === b.auto &&
-    a.prompt === b.prompt &&
-    a.detail === b.detail &&
-    a.windowKind === b.windowKind &&
-    a.attempt === b.attempt &&
-    a.maxAttempts === b.maxAttempts &&
-    a.lastError === b.lastError
-  )
-}
-
-function sameGoalCheck(
-  a: HerdrOngoingGoalCheck | undefined,
-  b: HerdrOngoingGoalCheck | undefined,
-): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  return a.atMs === b.atMs && a.met === b.met && a.reason === b.reason
-}
-
-function sameOngoingGoal(
-  a: HerdrOngoingGoal | undefined,
-  b: HerdrOngoingGoal | undefined,
-): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  return (
-    a.objective === b.objective &&
-    a.status === b.status &&
-    a.sinceMs === b.sinceMs &&
-    a.updatedAtMs === b.updatedAtMs &&
-    a.checks === b.checks &&
-    sameGoalCheck(a.lastCheck, b.lastCheck) &&
-    a.tokenBudget === b.tokenBudget &&
-    a.tokensUsed === b.tokensUsed &&
-    a.timeUsedSeconds === b.timeUsedSeconds
-  )
-}
-
-function sameOngoingLoop(
-  a: HerdrOngoingLoop | undefined,
-  b: HerdrOngoingLoop | undefined,
-): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  return (
-    a.prompt === b.prompt &&
-    a.everySeconds === b.everySeconds &&
-    a.cron === b.cron &&
-    a.nextAtMs === b.nextAtMs &&
-    a.runs === b.runs &&
-    a.sinceMs === b.sinceMs &&
-    a.lastAtMs === b.lastAtMs
-  )
-}
-
-export function sameHerdrOngoingState(
-  a: HerdrOngoingState,
-  b: HerdrOngoingState,
-): boolean {
-  if (a === b) return true
-  return (
-    a.blocksAutoSleep === b.blocksAutoSleep &&
-    sameOngoingGoal(a.goal, b.goal) &&
-    sameOngoingLoop(a.loop, b.loop)
-  )
 }

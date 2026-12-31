@@ -16,9 +16,11 @@ import type {
 } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import {
+  asRecord,
   buildContextUsage,
   inferKnownContextWindow,
   isOneMillionModel,
+  sanitizeText,
   sanitizeToolOutput,
 } from './normalize.ts'
 
@@ -103,6 +105,39 @@ export function appendAssistantToolCall(
   draft.tools.push(call)
   draft.blocks.push({ type: 'tool', id: call.id })
   return true
+}
+
+/**
+ * Appends string or block-array assistant content (`thinking` / `text` blocks)
+ * onto `draft`, forwarding any remaining structured block to `onOtherBlock`.
+ */
+export function appendAssistantContentBlocks(
+  draft: AssistantDraft,
+  content: unknown,
+  onOtherBlock: (block: Record<string, unknown>, idx: number) => void,
+): void {
+  if (typeof content === 'string') {
+    appendAssistantText(draft, sanitizeText(content))
+    return
+  }
+  if (!Array.isArray(content)) return
+  for (let idx = 0; idx < content.length; idx++) {
+    const block = asRecord(content[idx])
+    if (!block) continue
+    if (block.type === 'thinking') {
+      const rawThinking =
+        typeof block.thinking === 'string'
+          ? block.thinking
+          : typeof block.text === 'string'
+            ? block.text
+            : ''
+      appendAssistantThinking(draft, sanitizeText(rawThinking))
+    } else if (block.type === 'text' && typeof block.text === 'string') {
+      appendAssistantText(draft, sanitizeText(block.text))
+    } else {
+      onOtherBlock(block, idx)
+    }
+  }
 }
 
 /** Synchronize accumulated text, thinking, tools, and blocks onto `draft.message`. */

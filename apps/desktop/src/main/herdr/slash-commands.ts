@@ -27,10 +27,7 @@ const MAX_COMMAND_FILE_BYTES = 64 * 1024
 const MAX_FRONTMATTER_BYTES = 4096
 const MAX_DESCRIPTION_CHARS = 160
 const MAX_CACHE_ENTRIES = 64
-const MAX_TERMINAL_LENGTH = 256
 const VALID_COMMAND_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/C1 controls in terminal identifiers
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/
 
 /** Resolve the canonical engine for slash command & mention handling. */
 function resolveHerdrSlashEngine(terminal: HerdrTerminal): string | null {
@@ -502,25 +499,15 @@ export class HerdrSlashCommandService implements HerdrSlashCommandServiceLike {
   }
 }
 
-/** Validate and dispatch `listCommands` IPC requests on behalf of `ipc-dispatch.ts`. */
-export function dispatchHerdrListCommands(
+/** Resolves slash commands for a contract-validated terminal address. */
+export function listHerdrTerminalCommands(
   client: Pick<HerdrClient, 'getSnapshot'>,
-  request: Record<string, unknown>,
+  terminalAddress: string,
   service?: HerdrSlashCommandServiceLike,
 ): HerdrSlashCommand[] {
-  const raw = request.terminal
-  if (typeof raw !== 'string') {
-    throw new TypeError('terminal must be a string')
-  }
-  if (raw.length > MAX_TERMINAL_LENGTH) {
-    throw new RangeError(`terminal exceeds ${MAX_TERMINAL_LENGTH} characters`)
-  }
-  if (raw.length === 0 || CONTROL_CHARS_RE.test(raw)) {
-    throw new TypeError('terminal must be a non-empty valid identifier')
-  }
   const terminal = client
     .getSnapshot()
-    .terminals.find((item) => item.address === raw)
+    .terminals.find((item) => item.address === terminalAddress)
   if (!terminal) return []
   if (service) return service.listForTerminal(terminal)
   return getBuiltinHerdrCommands(resolveHerdrSlashEngine(terminal))

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
@@ -387,6 +388,19 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
   return readPreferences(resolvePreferencesPath(userDataDir)).prefs
 }
 
+/** Atomically writes pretty-printed JSON via a sibling temp file + rename. */
+export function writeJsonFileAtomic(filePath: string, value: unknown): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+    renameSync(tmpPath, filePath)
+  } catch (error) {
+    rmSync(tmpPath, { force: true })
+    throw error
+  }
+}
+
 export function savePreferences(
   patch: Partial<DesktopPreferences>,
   userDataDir?: string,
@@ -529,14 +543,6 @@ export function savePreferences(
     windowBounds: patchedBounds,
     pinnedWorkspaces,
   })
-  mkdirSync(dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
-    renameSync(tmpPath, filePath)
-  } catch (error) {
-    rmSync(tmpPath, { force: true })
-    throw error
-  }
+  writeJsonFileAtomic(filePath, next)
   return next
 }

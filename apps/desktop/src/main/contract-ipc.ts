@@ -4,7 +4,10 @@
 
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
-import { isNotificationHudWindow } from './notification-hud-model.ts'
+import {
+  filterMainWindows,
+  isNotificationHudWindow,
+} from './notification-hud-model.ts'
 
 export function isAuthorizedMainFrameSender(
   sender: WebContents,
@@ -19,6 +22,39 @@ export function isAuthorizedMainFrameSender(
         !isArtifactPopoutWindow(win),
     ) && senderFrame === sender.mainFrame
   )
+}
+
+/** Sends an IPC event payload to every live main Desktop window (excluding HUDs and popouts). */
+export function broadcastToMainWindows(
+  channel: string,
+  ...args: unknown[]
+): void {
+  for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
+    if (!win.isDestroyed()) win.webContents.send(channel, ...args)
+  }
+}
+
+/**
+ * Delivers a navigation/action IPC payload to a targeted window once loaded,
+ * falling back to broadcasting across all live main windows when unavailable.
+ */
+export function sendToWindowOrMainWindows(
+  win: BrowserWindow | undefined,
+  channel: string,
+  payload: unknown,
+): void {
+  if (win && !win.isDestroyed()) {
+    const deliver = () => {
+      if (!win.isDestroyed()) win.webContents.send(channel, payload)
+    }
+    if (win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', deliver)
+    } else {
+      deliver()
+    }
+    return
+  }
+  broadcastToMainWindows(channel, payload)
 }
 
 export function registerContractIpcHandler(options: {

@@ -94,6 +94,53 @@ async function readResponseBody(response: Response): Promise<string> {
   }
 }
 
+async function postWebhookJson(
+  label: string,
+  url: string,
+  payload: Record<string, unknown>,
+  options: { fetchFn?: typeof fetch; timeoutMs?: number },
+): Promise<string> {
+  const fetchFn = options.fetchFn ?? fetch
+  const response = await fetchFn(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
+  })
+  const bodyText = await readResponseBody(response)
+  if (!response.ok) {
+    const snippet = truncateDiagnostic(bodyText)
+    throw new Error(
+      `${label} webhook returned HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
+    )
+  }
+  return bodyText
+}
+
+/** Normalizes a test-notification execution into `{ ok, error? }` for bridge & Desktop IPC callers. */
+export async function runBridgeTestNotificationCall(
+  send: () => Promise<BridgeTestNotificationResult>,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const result = await send()
+    if (result.ok) return { ok: true }
+    return {
+      ok: false,
+      error:
+        result.errors.map((entry) => entry.message).join('; ') ||
+        'Test notification failed.',
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
 async function sendBarkNotification(
   barkUrl: string,
   message: WebhookDispatchMessage,
@@ -103,7 +150,6 @@ async function sendBarkNotification(
     timeoutMs?: number
   } = {},
 ): Promise<void> {
-  const fetchFn = options.fetchFn ?? fetch
   const deepLink = message.address
     ? buildTerminalDeepLink(message.address)
     : undefined
@@ -118,22 +164,7 @@ async function sendBarkNotification(
   if (deepLink) payload.url = deepLink
   if (options.group) payload.group = options.group
 
-  const response = await fetchFn(targetUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
-  })
-  const bodyText = await readResponseBody(response)
-  if (!response.ok) {
-    const snippet = truncateDiagnostic(bodyText)
-    throw new Error(
-      `Bark webhook returned HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
-    )
-  }
+  const bodyText = await postWebhookJson('Bark', targetUrl, payload, options)
   if (bodyText.startsWith('{')) {
     try {
       const parsed = JSON.parse(bodyText) as {
@@ -175,7 +206,6 @@ async function sendLarkWebhookNotification(
     nowMs?: () => number
   } = {},
 ): Promise<void> {
-  const fetchFn = options.fetchFn ?? fetch
   const lines = [`[Vela] ${message.title}`, message.body]
   if (message.address) {
     lines.push(buildTerminalDeepLink(message.address))
@@ -192,22 +222,7 @@ async function sendLarkWebhookNotification(
     payload.timestamp = timestamp
     payload.sign = buildLarkWebhookSignature(secret, timestamp)
   }
-  const response = await fetchFn(webhookUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
-  })
-  const bodyText = await readResponseBody(response)
-  if (!response.ok) {
-    const snippet = truncateDiagnostic(bodyText)
-    throw new Error(
-      `Lark webhook returned HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`,
-    )
-  }
+  const bodyText = await postWebhookJson('Lark', webhookUrl, payload, options)
   if (bodyText.startsWith('{')) {
     try {
       const parsed = JSON.parse(bodyText) as {

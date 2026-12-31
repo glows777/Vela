@@ -1,8 +1,11 @@
 /**
  * Pure top-level Herdr request dispatcher delegating vertically to cohesive
- * subdomain handlers (`core`, `transcript`, `model`, `ops-rewind`, `search-perm`,
- * `worktree`). Kept strictly free of `electron` imports so Desktop IPC,
- * `HostServiceRouter`, Mobile Bridge, and Bun unit tests share one code path.
+ * subdomain handlers (`core`, `transcript`, `ops-rewind`) and thin service
+ * forwards (`model`, `search`, `permission`, `snooze`, `worktree`).
+ *
+ * All request shapes are validated once at the contract boundary via
+ * `herdrRpcContract` (shared by `HostServiceRouter`, Desktop IPC, Mobile Bridge,
+ * and Bun tests) with zero duplicate per-subdomain Zod re-parsing.
  */
 
 import type { HerdrTerminal } from '../../shared/herdr.ts'
@@ -11,7 +14,11 @@ import {
   type HerdrContractRequest,
   herdrRpcContract,
 } from '../../shared/protocol/herdr-contract.ts'
+import { HERDR_CORE_METHODS } from '../../shared/protocol/herdr-core-contract.ts'
+import { HERDR_OPS_REWIND_METHODS } from '../../shared/protocol/herdr-ops-rewind-contract.ts'
+import { HERDR_TRANSCRIPT_METHODS } from '../../shared/protocol/herdr-transcript-contract.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import { getMainTranslator } from '../i18n.ts'
 import { HerdrAttachRegistry, type HerdrIpcSender } from './attach-registry.ts'
 import type { HerdrClient } from './client.ts'
 import {
@@ -26,17 +33,13 @@ import {
   dispatchHerdrTranscriptRequest,
   type HerdrTranscriptRequest,
 } from './dispatch-transcript.ts'
-import type { HerdrDispatchExtras } from './dispatch-types.ts'
 import {
-  dispatchHerdrPermissionRequest,
-  dispatchHerdrSearchTranscriptsRequest,
-  dispatchHerdrSnoozeRequest,
-} from './extras-ipc.ts'
+  type HerdrDispatchExtras,
+  requireHerdrService,
+} from './dispatch-types.ts'
 import type { SeenTracker } from './labels.ts'
-import { dispatchHerdrModelRequest } from './model-ipc.ts'
 import { closeMention } from './slash-commands.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
-import { dispatchHerdrWorktreeRequest } from './worktree-ipc.ts'
 
 export {
   closeMention,
@@ -49,6 +52,7 @@ export function mapHerdrValidationError(error: BridgeRpcError): Error {
   if (error.code === 'invalid_request') {
     if (
       error.message.includes('exceeds ') ||
+      error.message.includes('must be >=') ||
       error.message.includes('must be an integer in [') ||
       error.message.includes('must be a non-negative finite number')
     ) {
@@ -70,6 +74,11 @@ function parseValidatedHerdrRequest(request: unknown): HerdrContractRequest {
   }
 }
 
+type HerdrRemainingRequest = Exclude<
+  HerdrContractRequest,
+  HerdrCoreRequest | HerdrTranscriptRequest | HerdrOpsRewindRequest
+>
+
 export async function dispatchValidatedHerdrRequest(
   client: HerdrClient,
   seenTracker: SeenTracker<HerdrTerminal>,
@@ -79,145 +88,91 @@ export async function dispatchValidatedHerdrRequest(
   transcriptService?: HerdrTranscriptService,
   extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
-  switch (req.method) {
-    case 'getSnapshot':
-    case 'reconnect':
-    case 'run':
-    case 'launchAgent':
-    case 'get':
-    case 'kill':
-    case 'rm':
-    case 'restartTerminal':
-    case 'label':
-    case 'rename':
-    case 'markSeen':
-    case 'markUnread':
-    case 'setPinned':
-    case 'send':
-    case 'keys':
-    case 'interrupt':
-    case 'put':
-    case 'readAttachmentImage':
-    case 'readAssistantImage':
-    case 'readScreen':
-    case 'openInHerdr':
-    case 'renameSpace':
-    case 'machineConnect':
-    case 'machineAdd':
-    case 'machineRename':
-    case 'machineRm':
-    case 'attach':
-    case 'detach':
-    case 'setActiveTerminal':
-    case 'setDraftTerminals':
-    case 'getSettings':
-    case 'saveSettings':
-      return dispatchHerdrCoreRequest(
-        client,
-        seenTracker,
-        registry,
-        sender,
-        req as HerdrCoreRequest,
-        transcriptService,
-        extras,
-      )
-    case 'getTranscript':
-    case 'unwatchTranscript':
-    case 'loadEarlierTranscript':
-    case 'listTranscriptCandidates':
-    case 'bindTranscript':
-    case 'getApproval':
-    case 'resolveApproval':
-    case 'askSideChat':
-    case 'cancelSideChat':
-    case 'closeSideChat':
-    case 'listCommands':
-    case 'getReplySuggestions':
-    case 'getStepSummaries':
-      return dispatchHerdrTranscriptRequest(
-        client,
-        sender,
-        req as HerdrTranscriptRequest,
-        transcriptService,
-        extras,
-      )
-    case 'getSubagentTranscript': {
-      if (!extras?.subagentTranscriptService) {
-        throw new Error('Herdr subagent transcript service is unavailable')
-      }
-      return extras.subagentTranscriptService.getSubagentTranscript(req.input)
-    }
+  if (Object.hasOwn(HERDR_CORE_METHODS, req.method)) {
+    return dispatchHerdrCoreRequest(
+      client,
+      seenTracker,
+      registry,
+      sender,
+      req as HerdrCoreRequest,
+      transcriptService,
+      extras,
+    )
+  }
+  if (Object.hasOwn(HERDR_TRANSCRIPT_METHODS, req.method)) {
+    return dispatchHerdrTranscriptRequest(
+      client,
+      sender,
+      req as HerdrTranscriptRequest,
+      transcriptService,
+      extras,
+    )
+  }
+  if (Object.hasOwn(HERDR_OPS_REWIND_METHODS, req.method)) {
+    return dispatchHerdrOpsRewindRequest(
+      client,
+      req as HerdrOpsRewindRequest,
+      transcriptService,
+      extras,
+    )
+  }
+
+  const rest = req as HerdrRemainingRequest
+  const snooze = () => requireHerdrService(extras?.snoozeService, 'snooze')
+  const worktree = () =>
+    requireHerdrService(extras?.worktreeService, 'worktree')
+  const permission = () =>
+    requireHerdrService(extras?.permissionService, 'permission')
+  switch (rest.method) {
+    case 'getSubagentTranscript':
+      return requireHerdrService(
+        extras?.subagentTranscriptService,
+        'subagent transcript',
+      ).getSubagentTranscript(rest.input)
     case 'getModelControl':
+      return extras?.modelControlService
+        ? extras.modelControlService.read(rest.terminal, rest.refresh ?? false)
+        : null
     case 'applyModelChange':
-      return dispatchHerdrModelRequest(
-        extras?.modelControlService,
-        req.method,
-        req as unknown as Record<string, unknown>,
-      )
-    case 'resumeTerminal':
-    case 'sleepTerminal':
-    case 'wakeTerminal':
-    case 'reconnectDisconnected':
-    case 'enqueueMessage':
-    case 'steerMessage':
-    case 'sendQueuedNow':
-    case 'takeQueuedMessage':
-    case 'removeQueuedMessage':
-    case 'clearQueue':
-    case 'listRewindPoints':
-    case 'previewRewind':
-    case 'executeRewind':
-    case 'rewindForResend':
-    case 'branchSession':
-    case 'setScheduledSend':
-    case 'cancelScheduledSend':
-    case 'sendScheduledNow':
-    case 'archiveTerminal':
-    case 'listArchivedChats':
-    case 'getArchivedTranscript':
-    case 'loadEarlierArchivedTranscript':
-    case 'reopenArchivedChat':
-    case 'forgetArchivedChat':
-      return dispatchHerdrOpsRewindRequest(
-        client,
-        req as HerdrOpsRewindRequest,
-        transcriptService,
-        extras,
-      )
+      return extras?.modelControlService
+        ? extras.modelControlService.apply(rest.input)
+        : {
+            ok: false,
+            code: 'failed',
+            message: getMainTranslator()('main.herdr.model.serviceUnavailable'),
+          }
     case 'searchTranscripts':
-      return dispatchHerdrSearchTranscriptsRequest(
+      return requireHerdrService(
         extras?.transcriptSearchService,
-        req as unknown as Record<string, unknown>,
-        sender.id,
-      )
+        'transcript search',
+      ).search(rest.input, sender.id)
     case 'getPermissionState':
+      return permission().getPermissionState(rest.terminal)
     case 'setPermissionMode':
-      return dispatchHerdrPermissionRequest(
-        extras?.permissionService,
-        req.method,
-        req as unknown as Record<string, unknown>,
-      )
+      return permission().setPermissionMode(rest.input)
     case 'snoozeTerminal':
+      return snooze().snoozeTerminal(rest.input)
     case 'resumeSnoozedNow':
+      return snooze().resumeSnoozedNow(rest.terminal)
     case 'cancelSnooze':
-      return dispatchHerdrSnoozeRequest(
-        extras?.snoozeService,
-        req.method,
-        req as unknown as Record<string, unknown>,
-      )
+      return snooze().cancelSnooze(rest.terminal)
     case 'listWorktreeBranches':
-    case 'inspectWorktree':
-    case 'removeWorktree':
-    case 'getWorktreePrStatus':
-    case 'lookupWorktreePr':
-    case 'checkoutPrWorktree':
-      return dispatchHerdrWorktreeRequest(
-        extras?.worktreeService,
-        req.method,
-        req as unknown as Record<string, unknown>,
+      return worktree().listBranches(
+        rest.input.machine ?? null,
+        rest.input.repoPath,
       )
+    case 'inspectWorktree':
+      return worktree().inspectWorktree(rest.input)
+    case 'removeWorktree':
+      return worktree().removeWorktree(rest.input)
+    case 'getWorktreePrStatus':
+      return worktree().getPrStatus(rest.input)
+    case 'lookupWorktreePr':
+      return worktree().lookupPr(rest.input)
+    case 'checkoutPrWorktree':
+      return worktree().checkoutPrWorktree(rest.input)
     default: {
-      const _exhaustive: never = req
+      const _exhaustive: never = rest
       return _exhaustive
     }
   }

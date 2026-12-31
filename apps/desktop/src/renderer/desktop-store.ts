@@ -152,28 +152,32 @@ export function shallowEqual<T>(a: T, b: T): boolean {
 }
 
 /**
- * Subscribes to a selected slice of the store snapshot, retaining the previous
- * reference while `isEqual` holds so `useSyncExternalStore` skips unrelated renders.
+ * Generic `useSyncExternalStore` selector hook retaining the prior slice
+ * reference while `isEqual` holds so unrelated store updates skip re-renders.
  */
-export function useStoreSelector<T>(
-  selector: (state: DesktopSnapshot) => T,
+export function useExternalStoreSelector<TSnapshot, T>(
+  subscribeStore: (listener: () => void) => () => void,
+  getCurrent: () => TSnapshot,
+  initial: TSnapshot,
+  selector: (state: TSnapshot) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
+  getServerSnapshot?: () => T,
 ): T {
   const cacheRef = useRef<{
     hasValue: boolean
-    snapshot: DesktopSnapshot
-    selector: (state: DesktopSnapshot) => T
+    snapshot: TSnapshot
+    selector: (state: TSnapshot) => T
     isEqual: (a: T, b: T) => boolean
     value: T
   }>({
     hasValue: false,
-    snapshot: initialSnapshot,
+    snapshot: initial,
     selector,
     isEqual,
     value: undefined as T,
   })
   const getSnapshot = () => {
-    const nextSnapshot = current()
+    const nextSnapshot = getCurrent()
     const cache = cacheRef.current
     if (
       cache.hasValue &&
@@ -194,7 +198,28 @@ export function useStoreSelector<T>(
     cache.hasValue = true
     return nextValue
   }
-  return useSyncExternalStore(subscribe, getSnapshot)
+  return useSyncExternalStore(
+    subscribeStore,
+    getSnapshot,
+    getServerSnapshot ?? getSnapshot,
+  )
+}
+
+/**
+ * Subscribes to a selected slice of the store snapshot, retaining the previous
+ * reference while `isEqual` holds so `useSyncExternalStore` skips unrelated renders.
+ */
+export function useStoreSelector<T>(
+  selector: (state: DesktopSnapshot) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  return useExternalStoreSelector(
+    subscribe,
+    current,
+    initialSnapshot,
+    selector,
+    isEqual,
+  )
 }
 
 const identitySnapshot = (state: DesktopSnapshot) => state

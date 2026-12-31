@@ -21,38 +21,18 @@ const MODELS_CONFIG_PROXY_METHODS: Readonly<
   >
 > = {
   getState: [],
-  saveModel: (input, options) => {
-    const verify = (options as { verify?: boolean } | undefined)?.verify
-    return {
-      input,
-      ...(verify !== undefined ? { verify } : {}),
-    }
-  },
+  saveModel: { args: ['input'], pickFromLast: ['verify'] },
   upsertProvider: ['input'],
-  removeProvider: (provider, options) => {
-    const removeCredential = (
-      options as { removeCredential?: boolean } | undefined
-    )?.removeCredential
-    return {
-      provider,
-      ...(removeCredential !== undefined ? { removeCredential } : {}),
-    }
-  },
+  removeProvider: { args: ['provider'], pickFromLast: ['removeCredential'] },
   listDrivers: [],
   setDefaultDriver: ['driver'],
   setUtilityModel: ['utilityModel'],
   listVelaModels: [],
 }
 
-function buildModelsConfigBridge(
-  invoke: <TResult = unknown>(request: ModelsConfigRequest) => Promise<TResult>,
-): ModelsConfigBridge {
+export function createModelsConfigBridge(): ModelsConfigBridge {
   return createContractMethodProxy<ModelsConfigBridge, ModelsConfigRequest>(
-    invoke,
+    ask,
     MODELS_CONFIG_PROXY_METHODS,
   )
-}
-
-export function createModelsConfigBridge(): ModelsConfigBridge {
-  return buildModelsConfigBridge(ask)
 }

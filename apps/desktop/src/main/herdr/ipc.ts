@@ -7,7 +7,6 @@ import {
   Notification,
   type WebContents,
 } from 'electron'
-import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
@@ -18,17 +17,14 @@ import {
   HERDR_SNAPSHOT_DELTA,
   HERDR_STEP_SUMMARY,
   HERDR_TRANSCRIPT_UPDATE,
-  type HerdrLivePreview,
-  type HerdrReplySuggestionsState,
   type HerdrSnapshot,
-  type HerdrStepSummaryUpdate,
-  type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { createSnapshotDeltaSender } from '../../shared/herdr-snapshot-delta.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import {
   isAuthorizedMainFrameSender,
   registerContractIpcHandler,
+  sendToWindowOrMainWindows,
 } from '../contract-ipc.ts'
 import { resizeRasterImageThumbnail } from '../image-data.ts'
 import type { DesktopAlertPresenter } from '../notification-hud.ts'
@@ -94,23 +90,11 @@ export function setupHerdrIpc(
   const remoteProxy = extras?.remoteProxy
   const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
   const sendNavigateTerminal = (address: string) => {
-    const win = extras?.onShowWindow?.()
-    if (win && !win.isDestroyed()) {
-      const deliver = () => {
-        if (!win.isDestroyed()) {
-          win.webContents.send(HERDR_NAVIGATE_TERMINAL, address)
-        }
-      }
-      if (win.webContents.isLoading()) {
-        win.webContents.once('did-finish-load', deliver)
-      } else {
-        deliver()
-      }
-      return
-    }
-    for (const window of getMainWindows()) {
-      window.webContents.send(HERDR_NAVIGATE_TERMINAL, address)
-    }
+    sendToWindowOrMainWindows(
+      extras?.onShowWindow?.(),
+      HERDR_NAVIGATE_TERMINAL,
+      address,
+    )
   }
 
   const runtime: HerdrRuntime = createHerdrRuntime(options, {
@@ -219,63 +203,38 @@ export function setupHerdrIpc(
     }
   }
 
-  const broadcastTranscript = (state: HerdrTranscriptState<Message>) => {
+  const broadcastVisible = (channel: string) => (payload: unknown) => {
     if (disposed) return
     for (const window of getMainWindows()) {
-      if (window.isVisible()) {
-        window.webContents.send(HERDR_TRANSCRIPT_UPDATE, state)
-      }
+      if (window.isVisible()) window.webContents.send(channel, payload)
     }
   }
-
-  const broadcastLivePreview = (preview: HerdrLivePreview) => {
-    if (disposed) return
-    for (const window of getMainWindows()) {
-      if (window.isVisible()) {
-        window.webContents.send(HERDR_LIVE_PREVIEW, preview)
-      }
-    }
-  }
-
-  const broadcastReplySuggestions = (state: HerdrReplySuggestionsState) => {
-    if (disposed) return
-    for (const window of getMainWindows()) {
-      if (window.isVisible()) {
-        window.webContents.send(HERDR_REPLY_SUGGESTIONS, state)
-      }
-    }
-  }
-
-  const broadcastStepSummary = (update: HerdrStepSummaryUpdate) => {
-    if (disposed) return
-    for (const window of getMainWindows()) {
-      if (window.isVisible()) {
-        window.webContents.send(HERDR_STEP_SUMMARY, update)
-      }
-    }
-  }
-
-  const unsubscribeSnapshot = runtime.subscribeSnapshot(broadcast)
-  const unsubscribeTranscript = runtime.subscribeTranscript(broadcastTranscript)
-  const unsubscribeLivePreview =
-    runtime.subscribeLivePreview(broadcastLivePreview)
-  const unsubscribeReplySuggestions = runtime.subscribeReplySuggestions(
-    broadcastReplySuggestions,
-  )
-  const unsubscribeStepSummary =
-    runtime.subscribeStepSummary(broadcastStepSummary)
-
-  const unsubscribeRemoteOverlay = remoteProxy?.subscribeOverlayChanged(() => {
-    broadcast(runtime.client.getSnapshot())
-  })
-  const unsubscribeRemoteTranscript =
-    remoteProxy?.subscribeTranscript(broadcastTranscript)
-  const unsubscribeRemoteLivePreview =
-    remoteProxy?.subscribeLivePreview(broadcastLivePreview)
-  const unsubscribeRemoteReplySuggestions =
-    remoteProxy?.subscribeReplySuggestions(broadcastReplySuggestions)
-  const unsubscribeRemoteStepSummary =
-    remoteProxy?.subscribeStepSummary(broadcastStepSummary)
+  const bindSource = (
+    src: Pick<
+      HerdrRuntime,
+      | 'subscribeTranscript'
+      | 'subscribeLivePreview'
+      | 'subscribeReplySuggestions'
+      | 'subscribeStepSummary'
+    >,
+  ) => [
+    src.subscribeTranscript(broadcastVisible(HERDR_TRANSCRIPT_UPDATE)),
+    src.subscribeLivePreview(broadcastVisible(HERDR_LIVE_PREVIEW)),
+    src.subscribeReplySuggestions(broadcastVisible(HERDR_REPLY_SUGGESTIONS)),
+    src.subscribeStepSummary(broadcastVisible(HERDR_STEP_SUMMARY)),
+  ]
+  const unsubscribers: Array<() => void> = [
+    runtime.subscribeSnapshot(broadcast),
+    ...bindSource(runtime),
+    ...(remoteProxy
+      ? [
+          remoteProxy.subscribeOverlayChanged(() =>
+            broadcast(runtime.client.getSnapshot()),
+          ),
+          ...bindSource(remoteProxy),
+        ]
+      : []),
+  ]
 
   const router = extras?.router ?? createHostServiceRouter()
   const herdrDomain = registerHerdrDomain(router, runtime)
@@ -341,16 +300,7 @@ export function setupHerdrIpc(
       disposed = true
       hookedSenders.clear()
       snapshotSenders.clear()
-      unsubscribeSnapshot()
-      unsubscribeTranscript()
-      unsubscribeLivePreview()
-      unsubscribeReplySuggestions()
-      unsubscribeStepSummary()
-      unsubscribeRemoteOverlay?.()
-      unsubscribeRemoteTranscript?.()
-      unsubscribeRemoteLivePreview?.()
-      unsubscribeRemoteReplySuggestions?.()
-      unsubscribeRemoteStepSummary?.()
+      for (const unsub of unsubscribers) unsub()
       requestHandler.dispose()
       herdrDomain.dispose()
       ipcMain.removeListener(HERDR_ATTACH_CONTROL, onControl)

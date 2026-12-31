@@ -11,7 +11,7 @@ import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import type { HerdrIpcSender } from './attach-registry.ts'
 import type { HerdrClient } from './client.ts'
 import type { HerdrDispatchExtras } from './dispatch-types.ts'
-import { dispatchHerdrListCommands } from './slash-commands.ts'
+import { listHerdrTerminalCommands } from './slash-commands.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 
 export type HerdrTranscriptRequest = InferContractParamsUnion<
@@ -25,21 +25,30 @@ export async function dispatchHerdrTranscriptRequest(
   transcriptService?: HerdrTranscriptService,
   extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
+  const requireTranscript = () => {
+    if (!transcriptService) {
+      throw new Error('Herdr transcript service is unavailable')
+    }
+    return transcriptService
+  }
+  const enrich = (
+    state: Awaited<ReturnType<HerdrTranscriptService['getTranscript']>>,
+  ) =>
+    extras?.intelligenceService
+      ? extras.intelligenceService.enrichTranscript(state)
+      : state
+
   switch (req.method) {
     case 'getTranscript': {
-      if (!transcriptService) {
-        throw new Error('Herdr transcript service is unavailable')
-      }
+      const ts = requireTranscript()
       const watch = req.watch ?? false
-      const state =
+      return enrich(
         watch && extras?.watchTranscript
           ? await extras.watchTranscript(sender.id, req.terminal)
-          : await transcriptService.getTranscript(req.terminal, watch)
-      return extras?.intelligenceService
-        ? extras.intelligenceService.enrichTranscript(state)
-        : state
+          : await ts.getTranscript(req.terminal, watch),
+      )
     }
-    case 'unwatchTranscript': {
+    case 'unwatchTranscript':
       if (!transcriptService) return
       if (extras?.unwatchTranscript) {
         extras.unwatchTranscript(sender.id, req.terminal)
@@ -47,35 +56,18 @@ export async function dispatchHerdrTranscriptRequest(
         transcriptService.unwatch(req.terminal)
       }
       return
-    }
-    case 'loadEarlierTranscript': {
-      if (!transcriptService) {
-        throw new Error('Herdr transcript service is unavailable')
-      }
-      const state = await transcriptService.loadEarlier(req.terminal)
-      return extras?.intelligenceService
-        ? extras.intelligenceService.enrichTranscript(state)
-        : state
-    }
-    case 'listTranscriptCandidates': {
-      if (!transcriptService) {
-        throw new Error('Herdr transcript service is unavailable')
-      }
-      return transcriptService.listCandidates(req.terminal)
-    }
-    case 'bindTranscript': {
-      if (!transcriptService) {
-        throw new Error('Herdr transcript service is unavailable')
-      }
-      const state = await transcriptService.bindTranscript(
-        req.terminal,
-        req.sessionId,
-        req.path,
+    case 'loadEarlierTranscript':
+      return enrich(await requireTranscript().loadEarlier(req.terminal))
+    case 'listTranscriptCandidates':
+      return requireTranscript().listCandidates(req.terminal)
+    case 'bindTranscript':
+      return enrich(
+        await requireTranscript().bindTranscript(
+          req.terminal,
+          req.sessionId,
+          req.path,
+        ),
       )
-      return extras?.intelligenceService
-        ? extras.intelligenceService.enrichTranscript(state)
-        : state
-    }
     case 'getApproval':
       return getHerdrApproval(client, req.terminal, {
         ...(req.probeUnreported ? { probeUnreported: true } : {}),
@@ -114,9 +106,9 @@ export async function dispatchHerdrTranscriptRequest(
       await extras?.sideChatService?.close(req.input.thread)
       return
     case 'listCommands':
-      return dispatchHerdrListCommands(
+      return listHerdrTerminalCommands(
         client,
-        req as unknown as Record<string, unknown>,
+        req.terminal,
         extras?.slashCommandService,
       )
     case 'getReplySuggestions':

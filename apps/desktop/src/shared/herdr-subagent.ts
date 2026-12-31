@@ -1,9 +1,9 @@
 /**
- * Pure leaf types and structural equality helpers for Herdr Sidechain Subagent
- * JSONL drill-down and Active Background Subagent/Teammate `Working` keep-alive.
+ * Pure leaf types for Herdr Sidechain Subagent JSONL drill-down and Active
+ * Background Subagent/Teammate `Working` keep-alive.
  *
- * Kept free of runtime imports so `shared/herdr.ts`, `shared/herdr-snapshot-equal.ts`,
- * `shared/herdr-snapshot-delta.ts`, main services, and renderer share an acyclic graph.
+ * Kept free of runtime imports so `shared/herdr.ts`, `shared/herdr-snapshot-delta.ts`,
+ * main services, and renderer share an acyclic graph.
  */
 
 import type { Message, MessageToolCall } from './bridge-messages.ts'
@@ -60,38 +60,4 @@ export type HerdrSubagentTranscriptResult<TMessage = Message> = {
   totalLines: number
   hasEarlier: boolean
   error?: string
-}
-
-function sameActiveSubagentEntry(
-  a: HerdrActiveSubagentEntry,
-  b: HerdrActiveSubagentEntry,
-): boolean {
-  if (a === b) return true
-  return (
-    a.id === b.id &&
-    a.kind === b.kind &&
-    a.callId === b.callId &&
-    a.agentId === b.agentId &&
-    a.name === b.name &&
-    a.description === b.description &&
-    a.launchedAtMs === b.launchedAtMs
-  )
-}
-
-export function sameHerdrActiveSubagentsState(
-  a: HerdrActiveSubagentsState,
-  b: HerdrActiveSubagentsState,
-): boolean {
-  if (a === b) return true
-  if (
-    a.count !== b.count ||
-    a.checkedAtMs !== b.checkedAtMs ||
-    a.entries.length !== b.entries.length
-  ) {
-    return false
-  }
-  for (let i = 0; i < a.entries.length; i++) {
-    if (!sameActiveSubagentEntry(a.entries[i]!, b.entries[i]!)) return false
-  }
-  return true
 }

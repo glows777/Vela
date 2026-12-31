@@ -4,7 +4,7 @@
  * (for example, stub-main renderer tests).
  */
 
-import { useMemo, useRef, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrActiveSubagentsState,
@@ -16,7 +16,7 @@ import type {
 } from '../../shared/herdr.ts'
 import { reconcileHerdrSnapshot } from '../../shared/herdr-snapshot-delta.ts'
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
-import { shallowEqual } from '../desktop-store.ts'
+import { shallowEqual, useExternalStoreSelector } from '../desktop-store.ts'
 
 export { shallowEqual }
 
@@ -106,43 +106,13 @@ export function useHerdrSelector<T>(
   selector: (snapshot: HerdrSnapshot) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
 ): T {
-  const cacheRef = useRef<{
-    hasValue: boolean
-    snapshot: HerdrSnapshot
-    selector: (snapshot: HerdrSnapshot) => T
-    isEqual: (a: T, b: T) => boolean
-    value: T
-  }>({
-    hasValue: false,
-    snapshot: DISABLED_HERDR_SNAPSHOT,
+  return useExternalStoreSelector(
+    subscribe,
+    getHerdrSnapshot,
+    DISABLED_HERDR_SNAPSHOT,
     selector,
     isEqual,
-    value: undefined as T,
-  })
-  const getSnapshot = () => {
-    const nextSnapshot = currentState.snapshot
-    const cache = cacheRef.current
-    if (
-      cache.hasValue &&
-      cache.snapshot === nextSnapshot &&
-      cache.selector === selector &&
-      cache.isEqual === isEqual
-    ) {
-      return cache.value
-    }
-    const nextValue = selector(nextSnapshot)
-    cache.snapshot = nextSnapshot
-    cache.selector = selector
-    cache.isEqual = isEqual
-    if (cache.hasValue && isEqual(cache.value, nextValue)) {
-      return cache.value
-    }
-    cache.value = nextValue
-    cache.hasValue = true
-    return nextValue
-  }
-  return useSyncExternalStore(subscribe, getSnapshot, () =>
-    selector(DISABLED_HERDR_SNAPSHOT),
+    () => selector(DISABLED_HERDR_SNAPSHOT),
   )
 }
 

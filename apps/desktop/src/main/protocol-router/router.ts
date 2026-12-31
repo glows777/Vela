@@ -27,6 +27,10 @@ import {
   type RpcMethodExposure,
 } from '../../shared/protocol/methods.ts'
 
+export function mapInvalidRequestToTypeError(error: BridgeRpcError): Error {
+  return error.code === 'invalid_request' ? new TypeError(error.message) : error
+}
+
 type HostServiceCallerContext<TSender = unknown> = {
   readonly caller: RpcCallerContext
   readonly sender?: TSender

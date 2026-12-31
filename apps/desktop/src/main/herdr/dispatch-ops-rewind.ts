@@ -7,18 +7,25 @@ import type { InferContractParamsUnion } from '../../shared/protocol/contract.ts
 import type { HERDR_OPS_REWIND_METHODS } from '../../shared/protocol/herdr-ops-rewind-contract.ts'
 import { getMainTranslator } from '../i18n.ts'
 import type { HerdrClient } from './client.ts'
-import type { HerdrDispatchExtras } from './dispatch-types.ts'
+import { validatePutPayload } from './commands.ts'
 import {
-  dispatchHerdrArchiveRequest,
-  dispatchHerdrScheduledSendRequest,
-} from './extras-ipc.ts'
-import { dispatchHerdrQueueRequest } from './queue-ipc.ts'
+  type HerdrDispatchExtras,
+  requireHerdrService,
+} from './dispatch-types.ts'
 import { resumeHerdrTerminal } from './resume-terminal.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 
 export type HerdrOpsRewindRequest = InferContractParamsUnion<
   typeof HERDR_OPS_REWIND_METHODS
 >
+
+function validateQueueAttachmentsBase64(
+  attachments: ReadonlyArray<{ dataBase64: string }> | undefined,
+): void {
+  if (!attachments) return
+  for (const attachment of attachments)
+    validatePutPayload(attachment.dataBase64)
+}
 
 export async function dispatchHerdrOpsRewindRequest(
   client: HerdrClient,
@@ -27,6 +34,24 @@ export async function dispatchHerdrOpsRewindRequest(
   extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
   const lifecycle = extras?.replaceProjectTerminal?.terminalLifecycle
+  const wakeForQueue = async (terminal: string): Promise<string> => {
+    extras?.transportRetryService?.cancel(terminal)
+    extras?.snoozeService?.cancelOnManualInput(terminal)
+    if (lifecycle) return lifecycle.ensureAwakeForSend(terminal)
+    return extras?.sleepService
+      ? extras.sleepService.ensureAwakeForSend(terminal)
+      : terminal
+  }
+
+  const queue = () => requireHerdrService(extras?.queueService, 'queue')
+  const scheduled = () =>
+    requireHerdrService(extras?.scheduledSendService, 'scheduled send')
+  const archive = () => requireHerdrService(extras?.archiveService, 'archive')
+  const wakeInput = async <T extends { terminal: string }>(input: T) => {
+    const terminal = await wakeForQueue(input.terminal)
+    return terminal === input.terminal ? input : { ...input, terminal }
+  }
+
   switch (req.method) {
     case 'resumeTerminal': {
       if (lifecycle) {
@@ -50,9 +75,7 @@ export async function dispatchHerdrOpsRewindRequest(
         : doResume()
     }
     case 'sleepTerminal':
-      if (lifecycle) {
-        return lifecycle.sleep(req.terminal, { manual: true })
-      }
+      if (lifecycle) return lifecycle.sleep(req.terminal, { manual: true })
       return (
         extras?.sleepService?.sleepTerminal(req.terminal, { manual: true }) ?? {
           slept: false,
@@ -60,9 +83,7 @@ export async function dispatchHerdrOpsRewindRequest(
         }
       )
     case 'wakeTerminal':
-      if (lifecycle) {
-        return lifecycle.wake(req.terminal)
-      }
+      if (lifecycle) return lifecycle.wake(req.terminal)
       return (
         extras?.sleepService?.wakeTerminal(req.terminal) ?? {
           woken: false,
@@ -79,59 +100,42 @@ export async function dispatchHerdrOpsRewindRequest(
         ? extras.withPtyReclamation(doReconnect)
         : doReconnect()
     }
-    case 'enqueueMessage':
-    case 'steerMessage':
-    case 'sendQueuedNow':
-    case 'takeQueuedMessage':
-    case 'removeQueuedMessage':
-    case 'clearQueue': {
-      const rawReq = req as unknown as Record<string, unknown>
-      const inputObj =
-        typeof rawReq.input === 'object' && rawReq.input !== null
-          ? (rawReq.input as Record<string, unknown>)
-          : null
-      const qTerminal =
-        typeof inputObj?.terminal === 'string'
-          ? inputObj.terminal
-          : typeof rawReq.terminal === 'string'
-            ? rawReq.terminal
-            : null
-      if (
-        qTerminal &&
-        (req.method === 'enqueueMessage' ||
-          req.method === 'steerMessage' ||
-          req.method === 'sendQueuedNow')
-      ) {
-        extras?.transportRetryService?.cancel(qTerminal)
-        extras?.snoozeService?.cancelOnManualInput(qTerminal)
-        const awakeAddr = lifecycle
-          ? await lifecycle.ensureAwakeForSend(qTerminal)
-          : extras?.sleepService
-            ? await extras.sleepService.ensureAwakeForSend(qTerminal)
-            : qTerminal
-        if (inputObj && awakeAddr !== qTerminal) {
-          return dispatchHerdrQueueRequest(extras?.queueService, req.method, {
-            ...rawReq,
-            input: { ...inputObj, terminal: awakeAddr },
-          })
-        }
-      }
-      return dispatchHerdrQueueRequest(extras?.queueService, req.method, rawReq)
+    case 'enqueueMessage': {
+      const svc = queue()
+      validateQueueAttachmentsBase64(req.input.attachments)
+      return svc.enqueueMessage(await wakeInput(req.input))
     }
+    case 'steerMessage': {
+      const svc = queue()
+      validateQueueAttachmentsBase64(req.input.attachments)
+      return svc.steerMessage(await wakeInput(req.input))
+    }
+    case 'sendQueuedNow':
+      return queue().sendQueuedNow(await wakeInput(req.input))
+    case 'takeQueuedMessage': {
+      const svc = queue()
+      return svc.takeQueuedMessageAsync
+        ? svc.takeQueuedMessageAsync(req.input)
+        : svc.takeQueuedMessage(req.input)
+    }
+    case 'removeQueuedMessage':
+      return queue().removeQueuedMessage(req.input)
+    case 'clearQueue':
+      queue().clearQueue(req.terminal)
+      return
     case 'listRewindPoints':
-      if (!extras?.rewindService) {
-        return {
+      return (
+        extras?.rewindService?.listRewindPoints(req.terminal) ?? {
           supported: false,
           reason: 'service_unavailable',
           canRestoreConversation: false,
           canRestoreCode: false,
           points: [],
         }
-      }
-      return extras.rewindService.listRewindPoints(req.terminal)
+      )
     case 'previewRewind':
-      if (!extras?.rewindService) {
-        return {
+      return (
+        extras?.rewindService?.previewRewind(req.terminal, req.messageId) ?? {
           available: false,
           filesChanged: 0,
           insertions: 0,
@@ -139,50 +143,40 @@ export async function dispatchHerdrOpsRewindRequest(
           files: [],
           error: getMainTranslator()('main.herdr.rewind.serviceUnavailable'),
         }
-      }
-      return extras.rewindService.previewRewind(req.terminal, req.messageId)
+      )
     case 'executeRewind':
-      if (!extras?.rewindService) {
-        return {
+      return (
+        extras?.rewindService?.executeRewind(req.input) ?? {
           ok: false,
           code: 'rewind_failed',
           message: getMainTranslator()('main.herdr.rewind.serviceUnavailable'),
         }
-      }
-      return extras.rewindService.executeRewind(req.input)
+      )
     case 'rewindForResend':
-      if (!extras?.rewindService) {
-        return {
+      return (
+        extras?.rewindService?.rewindForResend(req.input) ?? {
           ok: false,
           code: 'rewind_failed',
           rewound: false,
           message: getMainTranslator()('main.herdr.rewind.serviceUnavailable'),
         }
-      }
-      return extras.rewindService.rewindForResend(req.input)
+      )
     case 'branchSession':
-      if (!extras?.branchService) {
-        return {
+      return (
+        extras?.branchService?.branchSession(req.input) ?? {
           ok: false,
           code: 'branch_failed',
           message: getMainTranslator()('main.herdr.branch.serviceUnavailable'),
         }
-      }
-      return extras.branchService.branchSession(req.input)
+      )
     case 'setScheduledSend':
+      return scheduled().setScheduledSend(req.input)
     case 'cancelScheduledSend':
+      return scheduled().cancelScheduledSend(req.terminal)
     case 'sendScheduledNow':
-      return dispatchHerdrScheduledSendRequest(
-        extras?.scheduledSendService,
-        req.method,
-        req as unknown as Record<string, unknown>,
-      )
+      return scheduled().sendScheduledNow(req.terminal)
     case 'archiveTerminal': {
-      const archived = await dispatchHerdrArchiveRequest(
-        extras?.archiveService,
-        req.method,
-        req as unknown as Record<string, unknown>,
-      )
+      const archived = await archive().archiveTerminal(req.terminal)
       transcriptService?.markTerminalClosed(req.terminal)
       if (lifecycle) lifecycle.forgetTerminal(req.terminal)
       else extras?.sleepService?.forgetTerminal(req.terminal)
@@ -192,14 +186,14 @@ export async function dispatchHerdrOpsRewindRequest(
       return archived
     }
     case 'listArchivedChats':
+      return archive().listArchivedChats()
     case 'getArchivedTranscript':
+      return archive().getArchivedTranscript(req.archiveId)
     case 'loadEarlierArchivedTranscript':
+      return archive().loadEarlierArchivedTranscript(req.archiveId)
     case 'reopenArchivedChat':
+      return archive().reopenArchivedChat(req.archiveId)
     case 'forgetArchivedChat':
-      return dispatchHerdrArchiveRequest(
-        extras?.archiveService,
-        req.method,
-        req as unknown as Record<string, unknown>,
-      )
+      return archive().forgetArchivedChat(req.archiveId)
   }
 }

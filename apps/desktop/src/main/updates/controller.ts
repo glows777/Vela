@@ -22,11 +22,12 @@ import {
   type WorkerProgress,
 } from '../../shared/update.ts'
 import { getAppInfo } from '../app-identity.ts'
-import { getMainTranslator } from '../i18n.ts'
 import {
-  filterMainWindows,
-  isNotificationHudWindow,
-} from '../notification-hud-model.ts'
+  broadcastToMainWindows,
+  registerContractIpcHandler,
+} from '../contract-ipc.ts'
+import { getMainTranslator } from '../i18n.ts'
+import { filterMainWindows } from '../notification-hud-model.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
 import { activationResult } from './activation.ts'
 import {
@@ -90,9 +91,7 @@ export function setupUpdates(options: {
 
   function publish(patch: Partial<DesktopUpdate>, open = false) {
     state = { ...state, ...patch }
-    for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
-      win.webContents.send(UPDATE, state, open)
-    }
+    broadcastToMainWindows(UPDATE, state, open)
   }
   function fail(error: unknown) {
     publish({
@@ -363,99 +362,93 @@ export function setupUpdates(options: {
     void check()
   }
 
-  const isMainWindowSender = (sender: Electron.WebContents) => {
-    const win = BrowserWindow.fromWebContents(sender)
-    return Boolean(win && !isNotificationHudWindow(win))
-  }
-
-  ipcMain.handle(SNAPSHOT, async (event) => {
-    if (
-      !isMainWindowSender(event.sender) ||
-      event.senderFrame !== event.sender.mainFrame
-    )
-      throw Error('Draft recovery requires a Desktop window.')
-    if (!restoring || !options.hostReady) return
-    try {
-      return await readDrafts(restoring, safeStorage)
-    } catch {
-      throw Error(
-        'Could not unlock saved drafts. Unlock secure storage and reopen Vela.',
-      )
-    }
-  })
-  ipcMain.handle(UPDATE, async (event, action: UpdateAction) => {
-    if (
-      !isMainWindowSender(event.sender) ||
-      event.senderFrame !== event.sender.mainFrame
-    )
-      throw Error('Updates require a Desktop window.')
-    try {
-      if (action === 'check' || (action === 'show' && !target)) request()
-      else if (action === 'show') publish({}, true)
-      else if (action === 'notes' && target)
-        await shell.openExternal(target.notesUrl)
-      else if (
-        action === 'cancel' &&
-        downloadAbort &&
-        state.phase === 'preparing'
-      )
-        downloadAbort.abort()
-      else if (
-        action === 'cancel' &&
-        worker?.connected &&
-        ['preparing', 'waiting'].includes(state.phase)
-      )
-        worker.send('cancel')
-      else if (action === 'ready') {
-        if (restoring && options.hostReady) {
-          const { target } = restoring
-          const status = current && readUpdate(current.resources)
-          const launched = process.argv.includes(
-            `--vela-relaunch=${target.sha256}`,
-          )
-          rmSync(pending)
-          restoring = undefined
-          publish(
-            {
-              phase: 'completed',
-              message: activationResult(
-                target,
-                current,
-                status,
-                launched,
-                info.version === current?.version &&
-                  info.sdkVersion === current.coreVersion,
-              ),
-            },
-            true,
-          )
-        }
-      } else if (
-        typeof action === 'object' &&
-        release &&
-        'automatic' in action &&
-        typeof action.automatic === 'boolean'
-      ) {
-        savePreferences({ automaticUpdates: action.automatic }, dir)
-        publish({ automatic: action.automatic })
-      } else if (
-        typeof action === 'object' &&
-        'install' in action &&
-        !worker &&
-        !downloadAbort &&
-        target &&
-        state.phase === 'available' &&
-        action.install === target.sha256
-      )
-        start(target)
-      if (action === 'status' && requested) {
-        requested = false
-        publish({}, true)
+  registerContractIpcHandler({
+    channel: SNAPSHOT,
+    unauthorizedMessage: 'Draft recovery requires a Desktop window.',
+    onRequest: async () => {
+      if (!restoring || !options.hostReady) return
+      try {
+        return await readDrafts(restoring, safeStorage)
+      } catch {
+        throw Error(
+          'Could not unlock saved drafts. Unlock secure storage and reopen Vela.',
+        )
       }
-    } catch (error) {
-      fail(error)
-    }
-    return state
+    },
+  })
+  registerContractIpcHandler({
+    channel: UPDATE,
+    unauthorizedMessage: 'Updates require a Desktop window.',
+    onRequest: async (_sender, rawAction) => {
+      const action = rawAction as UpdateAction
+      try {
+        if (action === 'check' || (action === 'show' && !target)) request()
+        else if (action === 'show') publish({}, true)
+        else if (action === 'notes' && target)
+          await shell.openExternal(target.notesUrl)
+        else if (
+          action === 'cancel' &&
+          downloadAbort &&
+          state.phase === 'preparing'
+        )
+          downloadAbort.abort()
+        else if (
+          action === 'cancel' &&
+          worker?.connected &&
+          ['preparing', 'waiting'].includes(state.phase)
+        )
+          worker.send('cancel')
+        else if (action === 'ready') {
+          if (restoring && options.hostReady) {
+            const { target } = restoring
+            const status = current && readUpdate(current.resources)
+            const launched = process.argv.includes(
+              `--vela-relaunch=${target.sha256}`,
+            )
+            rmSync(pending)
+            restoring = undefined
+            publish(
+              {
+                phase: 'completed',
+                message: activationResult(
+                  target,
+                  current,
+                  status,
+                  launched,
+                  info.version === current?.version &&
+                    info.sdkVersion === current.coreVersion,
+                ),
+              },
+              true,
+            )
+          }
+        } else if (
+          typeof action === 'object' &&
+          release &&
+          'automatic' in action &&
+          typeof action.automatic === 'boolean'
+        ) {
+          savePreferences({ automaticUpdates: action.automatic }, dir)
+          publish({ automatic: action.automatic })
+        } else if (
+          typeof action === 'object' &&
+          'install' in action &&
+          !worker &&
+          !downloadAbort &&
+          target &&
+          state.phase === 'available' &&
+          action.install === target.sha256
+        )
+          start(target)
+        if (action === 'status' && requested) {
+          requested = false
+          publish({}, true)
+        }
+      } catch (error) {
+        fail(error)
+      }
+      return state
+    },
   })
   try {
     current =

@@ -161,6 +161,17 @@ export function safeGitRefSchema(field: string) {
   })
 }
 
+const HERDR_LAUNCH_OPTION_FIELDS = {
+  bypassPermissions: z
+    .boolean({ error: 'bypassPermissions must be a boolean' })
+    .optional(),
+  injectHostContext: z
+    .boolean({ error: 'injectHostContext must be a boolean' })
+    .optional(),
+  worktree: z.boolean({ error: 'worktree must be a boolean' }).optional(),
+  worktreeBaseRef: safeGitRefSchema('worktreeBaseRef').optional(),
+} as const
+
 export const HerdrRunInputSchema = z
   .object({
     argv: z
@@ -198,71 +209,31 @@ export const HerdrRunInputSchema = z
       .meta({ id: 'HerdrTerminalSize' })
       .optional(),
     spaceId: boundedString('spaceId', 256).optional(),
-    bypassPermissions: z
-      .boolean({ error: 'bypassPermissions must be a boolean' })
-      .optional(),
-    injectHostContext: z
-      .boolean({ error: 'injectHostContext must be a boolean' })
-      .optional(),
-    worktree: z.boolean({ error: 'worktree must be a boolean' }).optional(),
-    worktreeBaseRef: safeGitRefSchema('worktreeBaseRef').optional(),
+    ...HERDR_LAUNCH_OPTION_FIELDS,
     background: z.boolean({ error: 'background must be a boolean' }).optional(),
   })
   .meta({ id: 'HerdrRunInput' })
 
+function printableBoundedString(name: string, maxLen: number) {
+  return boundedString(name, maxLen).superRefine((val, ctx) => {
+    if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `${name} contains invalid control characters`,
+      })
+    }
+  })
+}
+
 export const HerdrLaunchAgentIntentSchema = z
   .object({
     agent: identifierString('agent', 256),
-    machine: boundedString('machine', 256)
-      .superRefine((val, ctx) => {
-        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'machine contains invalid control characters',
-          })
-        }
-      })
-      .nullable()
-      .optional(),
-    folder: boundedString('folder', 4096)
-      .superRefine((val, ctx) => {
-        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'folder contains invalid control characters',
-          })
-        }
-      })
-      .optional(),
-    name: boundedString('name', 256)
-      .superRefine((val, ctx) => {
-        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'name contains invalid control characters',
-          })
-        }
-      })
-      .optional(),
+    machine: printableBoundedString('machine', 256).nullable().optional(),
+    folder: printableBoundedString('folder', 4096).optional(),
+    name: printableBoundedString('name', 256).optional(),
     firstMessage: boundedString('firstMessage', MAX_TEXT_LENGTH).optional(),
-    spaceId: boundedString('spaceId', 256)
-      .superRefine((val, ctx) => {
-        if (PROTOCOL_CONTROL_CHARS_RE.test(val)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: 'spaceId contains invalid control characters',
-          })
-        }
-      })
-      .optional(),
-    bypassPermissions: z
-      .boolean({ error: 'bypassPermissions must be a boolean' })
-      .optional(),
-    injectHostContext: z
-      .boolean({ error: 'injectHostContext must be a boolean' })
-      .optional(),
-    worktree: z.boolean({ error: 'worktree must be a boolean' }).optional(),
-    worktreeBaseRef: safeGitRefSchema('worktreeBaseRef').optional(),
+    spaceId: printableBoundedString('spaceId', 256).optional(),
+    ...HERDR_LAUNCH_OPTION_FIELDS,
   })
   .meta({ id: 'HerdrLaunchAgentIntent' })
 

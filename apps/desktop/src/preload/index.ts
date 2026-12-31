@@ -11,6 +11,10 @@ import {
 } from '../shared/bridge.ts'
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
 import { createArtifactsBridge } from './artifacts.ts'
+import {
+  createContractMethodProxy,
+  createIpcEventSubscriber,
+} from './contract-proxy.ts'
 import { createHerdrBridge } from './herdr.ts'
 import { createIntegrationsBridge } from './integrations.ts'
 import { createIntelligentUiBridge } from './intelligent-ui.ts'
@@ -23,10 +27,32 @@ import { createRemoteHostsBridge } from './remote-hosts.ts'
 import { createUsageBridge } from './usage.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
-const ask = <T>(request: Request) =>
-  ipcRenderer.invoke(REQUEST, request) as Promise<T>
+const ask = <TResult = unknown>(request: Request): Promise<TResult> =>
+  ipcRenderer.invoke(REQUEST, request) as Promise<TResult>
+
+type DesktopProxiedBridge = Pick<DesktopBridge, Request['method']>
 
 const api: DesktopBridge = {
+  ...createContractMethodProxy<DesktopProxiedBridge, Request>(ask, {
+    settings: [],
+    terminal: ['action'],
+    saveModel: ['input'],
+    savePreferences: ['input'],
+    chooseFolder: [],
+    chooseFiles: [],
+    readClipboardFiles: [],
+    loadExternalImage: ['url'],
+    readOutputImage: ['input'],
+    openMessageLink: ['url'],
+    copyMessageCode: ['text'],
+    saveMessageTableCsv: ['input'],
+    showContextMenu: ['items'],
+    revealPath: ['path'],
+    databaseSize: [],
+    openFolderInApp: ['path', 'target'],
+    getTerminalProfile: [],
+    getTerminalBundledFonts: ['appId'],
+  }),
   update: (action) => ipcRenderer.invoke(UPDATE, action),
   restoreUpdate: () => ipcRenderer.invoke(SNAPSHOT),
   onUpdate(listener) {
@@ -52,14 +78,7 @@ const api: DesktopBridge = {
       ipcRenderer.off(SNAPSHOT, snapshot)
     }
   },
-  settings: () => ask({ method: 'settings' }),
-  terminal: (action) => ask({ method: 'terminal', action }),
-  saveModel: (input) => ask({ method: 'saveModel', input }),
-  savePreferences: (input) => ask({ method: 'savePreferences', input }),
-  chooseFolder: () => ask({ method: 'chooseFolder' }),
-  chooseFiles: () => ask({ method: 'chooseFiles' }),
   hasClipboardFiles: () => ipcRenderer.sendSync(CLIPBOARD_HAS_FILES) === true,
-  readClipboardFiles: () => ask({ method: 'readClipboardFiles' }),
   respondCloseLayer: (requestId, handled) => {
     ipcRenderer.send(CLOSE_LAYER_RESPONSE, { requestId, handled })
   },
@@ -71,22 +90,9 @@ const api: DesktopBridge = {
       return undefined
     }
   },
-  loadExternalImage: (url) => ask({ method: 'loadExternalImage', url }),
-  readOutputImage: (input) => ask({ method: 'readOutputImage', input }),
-  openMessageLink: (url) => ask({ method: 'openMessageLink', url }),
-  copyMessageCode: (text) => ask({ method: 'copyMessageCode', text }),
-  saveMessageTableCsv: (input) => ask({ method: 'saveMessageTableCsv', input }),
-  showContextMenu: (items) => ask({ method: 'showContextMenu', items }),
-  revealPath: (path) => ask({ method: 'revealPath', path }),
   startFileDrag: (filePath) => {
     ipcRenderer.send(START_FILE_DRAG, filePath)
   },
-  databaseSize: () => ask({ method: 'databaseSize' }),
-  openFolderInApp: (path, target) =>
-    ask({ method: 'openFolderInApp', path, target }),
-  getTerminalProfile: () => ask({ method: 'getTerminalProfile' }),
-  getTerminalBundledFonts: (appId) =>
-    ask({ method: 'getTerminalBundledFonts', appId }),
   herdr: createHerdrBridge(),
   projects: createProjectsBridge(),
   modelsConfig: createModelsConfigBridge(),
@@ -99,15 +105,7 @@ const api: DesktopBridge = {
   mcpApps: createMcpAppsBridge(),
   integrations: createIntegrationsBridge(),
   usage: createUsageBridge(),
-  onEvent: (listener) => {
-    const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
-      listener(value)
-    }
-    ipcRenderer.on(EVENT, wrapped)
-    return () => {
-      ipcRenderer.off(EVENT, wrapped)
-    }
-  },
+  onEvent: createIpcEventSubscriber<Event>(ipcRenderer, EVENT),
 }
 
 contextBridge.exposeInMainWorld('vela', api)

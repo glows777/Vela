@@ -9,15 +9,16 @@
  *   startup, with clean teardown on `dispose()`.
  */
 
-import { BrowserWindow } from 'electron'
 import {
   REMOTE_HOSTS_EVENT,
   REMOTE_HOSTS_REQUEST,
   type RemoteHostSummary,
   type RemoteHostsEvent,
 } from '../../shared/remote-hosts.ts'
-import { registerContractIpcHandler } from '../contract-ipc.ts'
-import { filterMainWindows } from '../notification-hud-model.ts'
+import {
+  broadcastToMainWindows,
+  registerContractIpcHandler,
+} from '../contract-ipc.ts'
 import type { RemoteHostRegistry } from './registry.ts'
 import {
   createGuardedRemoteHostsHandler,
@@ -46,17 +47,13 @@ export function setupRemoteHostsIpc(options: {
 
   let disposed = false
 
-  const broadcast = (hosts: RemoteHostSummary[]) => {
-    if (disposed) return
-    const payload: RemoteHostsEvent = { type: 'hosts_updated', hosts }
-    for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(REMOTE_HOSTS_EVENT, payload)
-      }
-    }
-  }
-
-  const unsubscribeRegistry = registry.subscribe(broadcast)
+  const unsubscribeRegistry = registry.subscribe(
+    (hosts: RemoteHostSummary[]) => {
+      if (disposed) return
+      const payload: RemoteHostsEvent = { type: 'hosts_updated', hosts }
+      broadcastToMainWindows(REMOTE_HOSTS_EVENT, payload)
+    },
+  )
 
   const guarded = createGuardedRemoteHostsHandler({
     registry,

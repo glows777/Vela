@@ -57,17 +57,21 @@ function isExecutableFile(candidate: string): boolean {
   }
 }
 
+function isSafeHerdrToken(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= MAX_ADDRESS_LENGTH &&
+    !CONTROL_CHARS.test(value) &&
+    !value.startsWith('-')
+  )
+}
+
 /** Validates a Herdr terminal address before passing it to `herdr-app`. */
 export function validateHerdrAddress(address: string): string {
   if (typeof address !== 'string') {
     throw new TypeError('Herdr terminal address must be a string')
   }
-  if (
-    address.length === 0 ||
-    address.length > MAX_ADDRESS_LENGTH ||
-    CONTROL_CHARS.test(address) ||
-    address.startsWith('-')
-  ) {
+  if (!isSafeHerdrToken(address)) {
     throw new TypeError('Invalid Herdr terminal address')
   }
   return address
@@ -108,6 +112,34 @@ export function isHerdrAppAvailable(options?: FindHerdrAppOptions): boolean {
   return findHerdrAppBinary(options) !== null
 }
 
+async function execHerdrAppDo(
+  args: readonly string[],
+  errorAction: string,
+  options: OpenInHerdrOptions = {},
+): Promise<void> {
+  const binary = options.binaryPath ?? findHerdrAppBinary(options)
+  if (!binary) {
+    throw new Error('Herdr.app is not installed on this computer')
+  }
+  const timeout = options.timeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS
+  const runExec: ExecFileFn =
+    options.execFileFn ??
+    ((file, argv, opts, cb) => {
+      execFile(file, [...argv], { timeout: opts.timeout }, cb)
+    })
+
+  await new Promise<void>((resolve, reject) => {
+    runExec(binary, args, { timeout }, (error, _stdout, stderr) => {
+      if (!error) {
+        resolve()
+        return
+      }
+      const detail = stderr.trim() || error.message
+      reject(new Error(`Could not ${errorAction} in Herdr: ${detail}`))
+    })
+  })
+}
+
 /** Focuses a local or remote terminal inside `Herdr.app` via strict `argv`. */
 export async function openTerminalInHerdr(
   address: string,
@@ -119,32 +151,11 @@ export async function openTerminalInHerdr(
       'Cannot open a remote host bridge terminal in local Herdr.app',
     )
   }
-  const binary = options.binaryPath ?? findHerdrAppBinary(options)
-  if (!binary) {
-    throw new Error('Herdr.app is not installed on this computer')
-  }
-  const timeout = options.timeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS
-  const runExec: ExecFileFn =
-    options.execFileFn ??
-    ((file, args, opts, cb) => {
-      execFile(file, [...args], { timeout: opts.timeout }, cb)
-    })
-
-  await new Promise<void>((resolve, reject) => {
-    runExec(
-      binary,
-      ['do', 'agent.focus', '--terminal', validAddress],
-      { timeout },
-      (error, _stdout, stderr) => {
-        if (!error) {
-          resolve()
-          return
-        }
-        const detail = stderr.trim() || error.message
-        reject(new Error(`Could not open terminal in Herdr: ${detail}`))
-      },
-    )
-  })
+  await execHerdrAppDo(
+    ['do', 'agent.focus', '--terminal', validAddress],
+    'open terminal',
+    options,
+  )
 }
 
 /** Sanitizes a custom terminal title: collapses newlines/tabs, strips control chars, caps at 120 chars. */
@@ -159,15 +170,6 @@ export function sanitizeHerdrTitle(raw: string): string {
     .slice(0, MAX_TITLE_LENGTH)
 }
 
-function isSafePaneId(paneId: string): boolean {
-  return (
-    paneId.length > 0 &&
-    paneId.length <= MAX_ADDRESS_LENGTH &&
-    !CONTROL_CHARS.test(paneId) &&
-    !paneId.startsWith('-')
-  )
-}
-
 /**
  * Best-effort sync of a pane title to a running `Herdr.app` instance via strict `argv`.
  * Never uses a shell, never mutates `doc.set`, and swallows errors when `Herdr.app` is absent or closed.
@@ -177,28 +179,12 @@ async function syncPaneRenameToHerdrApp(
   title: string,
   options: OpenInHerdrOptions = {},
 ): Promise<void> {
-  if (!isSafePaneId(paneId)) return
-  const binary = options.binaryPath ?? findHerdrAppBinary(options)
-  if (!binary) return
-  const timeout = options.timeoutMs ?? DEFAULT_RENAME_TIMEOUT_MS
-  const runExec: ExecFileFn =
-    options.execFileFn ??
-    ((file, args, opts, cb) => {
-      execFile(file, [...args], { timeout: opts.timeout }, cb)
-    })
-
-  await new Promise<void>((resolve) => {
-    try {
-      runExec(
-        binary,
-        ['do', 'pane.rename', JSON.stringify({ pane: paneId, name: title })],
-        { timeout },
-        () => resolve(),
-      )
-    } catch {
-      resolve()
-    }
-  })
+  if (!isSafeHerdrToken(paneId)) return
+  await execHerdrAppDo(
+    ['do', 'pane.rename', JSON.stringify({ pane: paneId, name: title })],
+    'rename pane',
+    { ...options, timeoutMs: options.timeoutMs ?? DEFAULT_RENAME_TIMEOUT_MS },
+  ).catch(() => {})
 }
 
 export type HerdrRenameClient = {
@@ -243,13 +229,7 @@ export function validateHerdrSpaceId(spaceId: string): string {
     throw new TypeError('Herdr space ID must be a string')
   }
   const trimmed = spaceId.trim()
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > MAX_ADDRESS_LENGTH ||
-    CONTROL_CHARS.test(trimmed) ||
-    trimmed.startsWith('-') ||
-    trimmed.startsWith('folder:')
-  ) {
+  if (!isSafeHerdrToken(trimmed) || trimmed.startsWith('folder:')) {
     throw new TypeError('Invalid Herdr space ID')
   }
   return trimmed
@@ -267,30 +247,9 @@ export async function renameHerdrSpace(
 ): Promise<void> {
   const validId = validateHerdrSpaceId(spaceId)
   const name = sanitizeHerdrTitle(rawName)
-  const binary = options.binaryPath ?? findHerdrAppBinary(options)
-  if (!binary) {
-    throw new Error('Herdr.app is not installed on this computer')
-  }
-  const timeout = options.timeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS
-  const runExec: ExecFileFn =
-    options.execFileFn ??
-    ((file, args, opts, cb) => {
-      execFile(file, [...args], { timeout: opts.timeout }, cb)
-    })
-
-  await new Promise<void>((resolve, reject) => {
-    runExec(
-      binary,
-      ['do', 'space.rename', JSON.stringify({ id: validId, name })],
-      { timeout },
-      (error, _stdout, stderr) => {
-        if (!error) {
-          resolve()
-          return
-        }
-        const detail = stderr.trim() || error.message
-        reject(new Error(`Could not rename space in Herdr: ${detail}`))
-      },
-    )
-  })
+  await execHerdrAppDo(
+    ['do', 'space.rename', JSON.stringify({ id: validId, name })],
+    'rename space',
+    options,
+  )
 }

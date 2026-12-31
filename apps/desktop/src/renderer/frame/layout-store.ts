@@ -1,4 +1,4 @@
-import { useRef, useSyncExternalStore } from 'react'
+import { useExternalStoreSelector } from '../desktop-store.ts'
 
 export const LAYOUT_STORAGE_KEY = 'vela:layout:v1'
 export const LAYOUT_MAX_SCOPES = 64
@@ -343,42 +343,13 @@ export function useLayoutSelector<T>(
   selector: (state: LayoutSnapshot) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
 ): T {
-  const cacheRef = useRef<{
-    hasValue: boolean
-    snapshot: LayoutSnapshot
-    selector: (state: LayoutSnapshot) => T
-    isEqual: (a: T, b: T) => boolean
-    value: T
-  }>({
-    hasValue: false,
-    snapshot: DEFAULT_SNAPSHOT,
+  return useExternalStoreSelector(
+    subscribe,
+    getLayoutSnapshot,
+    DEFAULT_SNAPSHOT,
     selector,
     isEqual,
-    value: undefined as T,
-  })
-  const getSnapshot = () => {
-    const nextSnapshot = getLayoutSnapshot()
-    const cache = cacheRef.current
-    if (
-      cache.hasValue &&
-      cache.snapshot === nextSnapshot &&
-      cache.selector === selector &&
-      cache.isEqual === isEqual
-    ) {
-      return cache.value
-    }
-    const nextValue = selector(nextSnapshot)
-    cache.snapshot = nextSnapshot
-    cache.selector = selector
-    cache.isEqual = isEqual
-    if (cache.hasValue && isEqual(cache.value, nextValue)) {
-      return cache.value
-    }
-    cache.value = nextValue
-    cache.hasValue = true
-    return nextValue
-  }
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  )
 }
 
 export function setLayoutSidebarWidth(width: number | null): void {

@@ -16,7 +16,11 @@ import {
   setDirectUtilityModel,
   upsertDirectProvider,
 } from '../settings/models-direct.ts'
-import type { HostDomainHandle, HostServiceRouter } from './router.ts'
+import {
+  type HostDomainHandle,
+  type HostServiceRouter,
+  mapInvalidRequestToTypeError,
+} from './router.ts'
 
 type ModelsDomainDeps = {
   getOptions: () => DirectModelsConfigOptions
@@ -32,8 +36,7 @@ export function registerModelsDomain(
   return router.registerDomain(
     {
       contract: modelsRpcContract,
-      mapValidationError: (error) =>
-        error.code === 'invalid_request' ? new TypeError(error.message) : error,
+      mapValidationError: mapInvalidRequestToTypeError,
       handler: async (req) => {
         const opts = deps.getOptions()
         switch (req.method) {

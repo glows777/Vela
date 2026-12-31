@@ -27,25 +27,16 @@ import {
   type HerdrSnapshotDeltaFrame,
 } from '../shared/herdr-snapshot-delta.ts'
 import { HERDR_PRELOAD_METHOD_SPECS } from '../shared/protocol/preload-specs.ts'
-import { createContractMethodProxy } from './contract-proxy.ts'
+import {
+  createContractMethodProxy,
+  createIpcEventSubscriber,
+} from './contract-proxy.ts'
 
 const ask = <TResult = unknown>(request: HerdrRequest): Promise<TResult> =>
   ipcRenderer.invoke(HERDR_REQUEST, request) as Promise<TResult>
 
 const sendControl = (control: HerdrAttachControl) => {
   ipcRenderer.send(HERDR_ATTACH_CONTROL, control)
-}
-
-function subscribeChannel<T>(
-  channel: string,
-  listener: (payload: T) => void,
-): () => void {
-  const wrapped = (_event: Electron.IpcRendererEvent, payload: T) =>
-    listener(payload)
-  ipcRenderer.on(channel, wrapped)
-  return () => {
-    ipcRenderer.off(channel, wrapped)
-  }
 }
 
 type HerdrCustomBridgeKey =
@@ -180,21 +171,25 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         )
       })
     },
-    onTranscriptUpdate: (listener) =>
-      subscribeChannel<HerdrTranscriptState<Message>>(
-        HERDR_TRANSCRIPT_UPDATE,
-        listener,
-      ),
-    onLivePreview: (listener) =>
-      subscribeChannel<HerdrLivePreview>(HERDR_LIVE_PREVIEW, listener),
-    onReplySuggestions: (listener) =>
-      subscribeChannel<HerdrReplySuggestionsState>(
-        HERDR_REPLY_SUGGESTIONS,
-        listener,
-      ),
-    onStepSummary: (listener) =>
-      subscribeChannel<HerdrStepSummaryUpdate>(HERDR_STEP_SUMMARY, listener),
-    onNavigateTerminal: (listener) =>
-      subscribeChannel<string>(HERDR_NAVIGATE_TERMINAL, listener),
+    onTranscriptUpdate: createIpcEventSubscriber<HerdrTranscriptState<Message>>(
+      ipcRenderer,
+      HERDR_TRANSCRIPT_UPDATE,
+    ),
+    onLivePreview: createIpcEventSubscriber<HerdrLivePreview>(
+      ipcRenderer,
+      HERDR_LIVE_PREVIEW,
+    ),
+    onReplySuggestions: createIpcEventSubscriber<HerdrReplySuggestionsState>(
+      ipcRenderer,
+      HERDR_REPLY_SUGGESTIONS,
+    ),
+    onStepSummary: createIpcEventSubscriber<HerdrStepSummaryUpdate>(
+      ipcRenderer,
+      HERDR_STEP_SUMMARY,
+    ),
+    onNavigateTerminal: createIpcEventSubscriber<string>(
+      ipcRenderer,
+      HERDR_NAVIGATE_TERMINAL,
+    ),
   }
 }

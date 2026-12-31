@@ -603,9 +603,6 @@ function hasAnyFlagBefore(
   return false
 }
 
-const PI_APPROVE_FLAGS = new Set(['--approve', '-a', '--no-approve', '-na'])
-const VELA_APPROVE_FLAGS = new Set(['--approve', '--no-approve'])
-
 function mergeAgySettingsArgv(
   argv: readonly string[],
   limit: number,
@@ -688,27 +685,6 @@ export function applyAgySettingsTrustArgv(
     } catch {
       return [...argv]
     }
-  }
-  return [...argv]
-}
-
-/**
- * Merges trust `extraArgv` cleanly into a prepared engine `argv` before `--`,
- * respecting explicit caller overrides (`--no-approve`, custom `--settings`).
- */
-export function applyManagedTrustArgv(
-  engine: ManagedTrustEngine,
-  argv: readonly string[],
-  extraArgv: readonly string[],
-): string[] {
-  if (engine === 'pi') {
-    return applyApproveTrustArgv(argv, extraArgv, PI_APPROVE_FLAGS)
-  }
-  if (engine === 'vela') {
-    return applyApproveTrustArgv(argv, extraArgv, VELA_APPROVE_FLAGS)
-  }
-  if (engine === 'agy') {
-    return applyAgySettingsTrustArgv(argv, extraArgv)
   }
   return [...argv]
 }

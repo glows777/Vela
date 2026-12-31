@@ -25,6 +25,7 @@ import type {
 } from './parsers/types.ts'
 import {
   type BridgedMessage,
+  buildVelaMessageDelivery,
   compareMessagesChronological,
   foldToolResults,
   toDesktopMessage,
@@ -403,14 +404,7 @@ function toBridgedMessage(
     ...(typeof rec.senderId === 'string' ? { senderId: rec.senderId } : {}),
     ...(typeof rec.display === 'boolean' ? { display: rec.display } : {}),
     ...(clientMessageIds?.length ? { clientMessageIds } : {}),
-    ...(deliveryRec
-      ? {
-          delivery:
-            typeof deliveryRec.messageId === 'string'
-              ? { messageId: deliveryRec.messageId }
-              : {},
-        }
-      : {}),
+    ...buildVelaMessageDelivery(deliveryRec),
     ...(rec.details !== undefined ? { details: rec.details } : {}),
     createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : '',
   }
