@@ -9,6 +9,7 @@ import {
   createManagedTerminalLifecycle,
   evaluateSleepPreconditions,
   normalizeSleepBackend,
+  PendingWakeOverlayTracker,
   PeriodicSweepController,
   reconcileSleepingRecordsWithSnapshot,
   SleepActivityLedger,
@@ -1162,6 +1163,25 @@ describe('shared terminal-lifecycle sleep primitives', () => {
     const verifiedMain = runtime.rpcAuth.verifyToken(mainToken!)
     expect(verifiedMain?.projectSlug).toBe(project.slug)
     expect(verifiedMain?.role).toBe('main')
+
+    // PendingWakeOverlayTracker expires phantom woken entries after TTL and clears on finished snapshot.
+    let fakeNow = 10_000
+    const tracker = new PendingWakeOverlayTracker(() => fakeNow, 5_000)
+    const wokenTerm = makeTerminal({ address: 't-ephemeral', state: 'live' })
+    tracker.begin('k1', 't-src', null, { 'vela.project': project.slug })
+    tracker.markWoken('k1', wokenTerm)
+    expect(
+      tracker.augmentSnapshot(makeSnapshot([])).terminals.map((t) => t.address),
+    ).toEqual(['t-ephemeral'])
+    fakeNow += 5_000
+    expect(tracker.augmentSnapshot(makeSnapshot([])).terminals).toHaveLength(0)
+
+    tracker.begin('k2', 't-src2', null, { 'vela.project': project.slug })
+    tracker.markWoken('k2', makeTerminal({ address: 't-fin', state: 'live' }))
+    tracker.observeSnapshot(
+      makeSnapshot([makeTerminal({ address: 't-fin', state: 'finished' })]),
+    )
+    expect(tracker.augmentSnapshot(makeSnapshot([])).terminals).toHaveLength(0)
 
     await runtime.dispose()
     lifecycle.dispose()

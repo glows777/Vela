@@ -154,7 +154,7 @@ export class ProjectSleepPolicy {
   private readonly mainWakes = new CoalescedOpTracker<string | null>()
   private readonly threadWakes =
     new CoalescedOpTracker<ProjectWakeThreadResult>()
-  private readonly pendingWakeOverlays = new PendingWakeOverlayTracker()
+  private readonly pendingWakeOverlays: PendingWakeOverlayTracker
 
   constructor(options: ProjectSleepPolicyOptions) {
     this.opts = options
@@ -167,6 +167,7 @@ export class ProjectSleepPolicy {
     )
     this.resolveSessionIdentity = options.resolveSessionIdentity ?? null
     this.now = options.now ?? Date.now
+    this.pendingWakeOverlays = new PendingWakeOverlayTracker(this.now)
   }
 
   setSessionIdentityResolver(

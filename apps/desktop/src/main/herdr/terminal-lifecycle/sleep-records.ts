@@ -412,3 +412,132 @@ export function resolveRelaunchAliasTarget(
   }
   return current
 }
+
+type PendingWakeOverlayEntry = {
+  readonly sourceAddress: string
+  readonly sourceTerminal: HerdrTerminal | null
+  readonly fallbackLabels: Record<string, string>
+  wokenTerminal: HerdrTerminal | null
+  wokenAtMs: number | null
+}
+
+const DEFAULT_WOKEN_OVERLAY_TTL_MS = 15_000
+
+/**
+ * Bridges the brief async gap between `launchTerminal` / `setSleeping` and `hc`
+ * event-stream delivery of `terminal.created` with a bounded post-wake TTL so
+ * snapshot reconciliation never falsely revokes fresh credentials yet never
+ * retains phantom live terminals indefinitely if a woken terminal vanishes.
+ */
+export class PendingWakeOverlayTracker {
+  private readonly entries = new Map<string, PendingWakeOverlayEntry>()
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly wokenTtlMs = DEFAULT_WOKEN_OVERLAY_TTL_MS,
+  ) {}
+
+  begin(
+    key: string,
+    sourceAddress: string,
+    sourceTerminal: HerdrTerminal | null,
+    fallbackLabels: Record<string, string>,
+  ): void {
+    this.entries.set(key, {
+      sourceAddress,
+      sourceTerminal,
+      fallbackLabels,
+      wokenTerminal: null,
+      wokenAtMs: null,
+    })
+  }
+
+  markWoken(key: string, terminal: HerdrTerminal): void {
+    const entry = this.entries.get(key)
+    if (!entry) return
+    entry.wokenTerminal = terminal
+    entry.wokenAtMs = this.now()
+  }
+
+  abort(key: string): void {
+    this.entries.delete(key)
+  }
+
+  private isExpired(entry: PendingWakeOverlayEntry, nowMs: number): boolean {
+    return (
+      entry.wokenAtMs !== null && nowMs - entry.wokenAtMs >= this.wokenTtlMs
+    )
+  }
+
+  observeSnapshot(snapshot: HerdrSnapshot): void {
+    if (this.entries.size === 0) return
+    const nowMs = this.now()
+    const seen = new Set(snapshot.terminals.map((t) => t.address))
+    for (const [key, entry] of [...this.entries]) {
+      if (!entry.wokenTerminal) continue
+      if (
+        seen.has(entry.wokenTerminal.address) ||
+        this.isExpired(entry, nowMs)
+      ) {
+        this.entries.delete(key)
+      }
+    }
+  }
+
+  augmentSnapshot(snapshot: HerdrSnapshot): HerdrSnapshot {
+    if (this.entries.size === 0) return snapshot
+    const nowMs = this.now()
+    let terminals: HerdrTerminal[] | null = null
+    let sleeping: Record<
+      string,
+      NonNullable<HerdrSnapshot['sleeping']>[string]
+    > | null = null
+    const existingAddrs = new Set(snapshot.terminals.map((t) => t.address))
+
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.wokenTerminal) {
+        if (
+          existingAddrs.has(entry.wokenTerminal.address) ||
+          this.isExpired(entry, nowMs)
+        ) {
+          this.entries.delete(key)
+          continue
+        }
+        terminals ??= [...snapshot.terminals]
+        terminals.push({
+          ...entry.wokenTerminal,
+          labels: { ...entry.fallbackLabels, ...entry.wokenTerminal.labels },
+        })
+        existingAddrs.add(entry.wokenTerminal.address)
+        continue
+      }
+      if (!snapshot.sleeping?.[entry.sourceAddress]) {
+        sleeping ??= { ...(snapshot.sleeping ?? {}) }
+        sleeping[entry.sourceAddress] = {
+          agent: 'claude',
+          sessionId: 'waking',
+          sleptAtMs: 0,
+          resting: false,
+        }
+      }
+      if (entry.sourceTerminal && !existingAddrs.has(entry.sourceAddress)) {
+        terminals ??= [...snapshot.terminals]
+        terminals.push({
+          ...entry.sourceTerminal,
+          labels: { ...entry.fallbackLabels, ...entry.sourceTerminal.labels },
+        })
+        existingAddrs.add(entry.sourceAddress)
+      }
+    }
+
+    if (!terminals && !sleeping) return snapshot
+    return {
+      ...snapshot,
+      ...(terminals ? { terminals } : {}),
+      ...(sleeping ? { sleeping } : {}),
+    }
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
+}
