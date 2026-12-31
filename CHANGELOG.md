@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-31
+
 ### Added
 
 - Unify Projects v3 `Messages` mode across Desktop and iOS 26 with a live turn status bar (`waking`/`working`/`nudging` progress + elapsed, quiet `holding`/`silent`/`Worked Xs` completion notes, and zero-swallow inline error/rate-limit/disconnected banners with `Retry` and `View Session`), shared `<Composer />` / `ChatComposerView` (attachments, `@` mentions, Stop/Interrupt, live Model/Effort/Permission/Context controls inside the composer toolbar), and default-collapsed Main ↔ Thread inter-agent communication rows (plus iOS v3 `[Wake Context]` Session-mode folding). [#1374](https://github.com/glows777/Vela/issues/1374)
