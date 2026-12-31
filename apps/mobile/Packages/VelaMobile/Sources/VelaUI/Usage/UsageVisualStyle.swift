@@ -82,11 +82,7 @@ extension View {
     func usageMonoCard(colors: VelaMonoColors, padding: CGFloat = 14) -> some View {
         self
             .padding(padding)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 20)
     }
 }
 #endif

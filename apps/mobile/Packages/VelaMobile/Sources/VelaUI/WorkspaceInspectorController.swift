@@ -106,6 +106,27 @@ public final class WorkspaceInspectorController {
         targetGuard.isCurrent(token) && address == targetAddress
     }
 
+    private func runGuarded(
+        busy: ReferenceWritableKeyPath<WorkspaceInspectorController, Bool>? = nil,
+        error errorKeyPath: ReferenceWritableKeyPath<WorkspaceInspectorController, String?>,
+        clearErrorFirst: Bool = false,
+        operation: (WorkspaceInspectorTarget, GenerationGuard.Token, String) async throws -> Void
+    ) async {
+        let gen = targetGuard.current
+        let addr = targetAddress
+        if let busy { self[keyPath: busy] = true }
+        if clearErrorFirst { self[keyPath: errorKeyPath] = nil }
+        defer { if let busy, isCurrent(gen, addr) { self[keyPath: busy] = false } }
+        do {
+            try await operation(.herdr(address: addr), gen, addr)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(gen, addr) else { return }
+            self[keyPath: errorKeyPath] = error.localizedDescription
+        }
+    }
+
     private func applyStatus(_ status: WorkspaceGitStatus) {
         gitStatus = status
         statusError = status.error
@@ -115,101 +136,61 @@ public final class WorkspaceInspectorController {
     // MARK: - Changes Actions
 
     public func loadGitStatus(session: BridgeSessionModel) async {
-        let gen = targetGuard.current
-        let addr = targetAddress
-        isLoadingStatus = true
-        defer { if isCurrent(gen, addr) { isLoadingStatus = false } }
-        do {
-            let status = try await session.workspaceGitStatus(target: .herdr(address: addr))
+        await runGuarded(busy: \.isLoadingStatus, error: \.statusError) { target, gen, addr in
+            let status = try await session.workspaceGitStatus(target: target)
             guard isCurrent(gen, addr) else { return }
             applyStatus(status)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            statusError = error.localizedDescription
         }
     }
 
     public func stage(paths: WorkspaceStagePaths, label: String, session: BridgeSessionModel) async {
-        await mutateStaging(label: label, session: session) { target in
+        await mutateStatus(label: label, haptic: { UIImpactFeedbackGenerator(style: .light).impactOccurred() }) { target in
             try await session.workspaceStage(target: target, paths: paths)
         }
     }
 
     public func unstage(paths: WorkspaceStagePaths, label: String, session: BridgeSessionModel) async {
-        await mutateStaging(label: label, session: session) { target in
+        await mutateStatus(label: label, haptic: { UIImpactFeedbackGenerator(style: .light).impactOccurred() }) { target in
             try await session.workspaceUnstage(target: target, paths: paths)
         }
     }
 
-    private func mutateStaging(
+    public func discard(file: WorkspaceChangedFile, session: BridgeSessionModel) async {
+        await mutateStatus(label: file.path, clearCommitFeedback: false, haptic: {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }) { target in
+            try await session.workspaceDiscard(target: target, path: file.path, untracked: file.status == .untracked)
+        }
+    }
+
+    private func mutateStatus(
         label: String,
-        session: BridgeSessionModel,
+        clearCommitFeedback: Bool = true,
+        haptic: @escaping () -> Void,
         operation: (WorkspaceInspectorTarget) async throws -> WorkspaceGitStatus
     ) async {
         let gen = targetGuard.current
         let addr = targetAddress
         mutatingAction = label
-        statusError = nil
-        commitFeedback = nil
+        if clearCommitFeedback { commitFeedback = nil }
         defer { if isCurrent(gen, addr) { mutatingAction = nil } }
-        do {
-            let updated = try await operation(.herdr(address: addr))
+        await runGuarded(error: \.statusError, clearErrorFirst: true) { target, gen, addr in
+            let updated = try await operation(target)
             guard isCurrent(gen, addr) else { return }
             applyStatus(updated)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            statusError = error.localizedDescription
-        }
-    }
-
-    public func discard(file: WorkspaceChangedFile, session: BridgeSessionModel) async {
-        let gen = targetGuard.current
-        let addr = targetAddress
-        mutatingAction = file.path
-        statusError = nil
-        defer { if isCurrent(gen, addr) { mutatingAction = nil } }
-        do {
-            let updated = try await session.workspaceDiscard(
-                target: .herdr(address: addr),
-                path: file.path,
-                untracked: file.status == .untracked
-            )
-            guard isCurrent(gen, addr) else { return }
-            applyStatus(updated)
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            statusError = error.localizedDescription
+            haptic()
         }
     }
 
     public func commit(stageAll: Bool, session: BridgeSessionModel) async {
-        let gen = targetGuard.current
-        let addr = targetAddress
         let submittedRaw = commitMessage
         let trimmed = submittedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isCommitting else { return }
-        isCommitting = true
-        commitError = nil
         commitFeedback = nil
-        defer { if isCurrent(gen, addr) { isCommitting = false } }
-        do {
-            let result = try await session.workspaceCommit(
-                target: .herdr(address: addr),
-                message: trimmed,
-                stageAll: stageAll ? true : nil
-            )
+        await runGuarded(busy: \.isCommitting, error: \.commitError, clearErrorFirst: true) { target, gen, addr in
+            let result = try await session.workspaceCommit(target: target, message: trimmed, stageAll: stageAll ? true : nil)
             guard isCurrent(gen, addr) else { return }
-            if commitMessage == submittedRaw
-                || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
-            {
+            if commitMessage == submittedRaw || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
                 commitMessage = ""
             }
             let shortSha = String(result.sha.prefix(7))
@@ -217,103 +198,53 @@ public final class WorkspaceInspectorController {
             applyStatus(result.status)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             await loadGitLog(session: session)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            commitError = error.localizedDescription
         }
     }
 
     // MARK: - Commits Actions
 
     public func loadGitLog(session: BridgeSessionModel) async {
-        let gen = targetGuard.current
-        let addr = targetAddress
-        isLoadingLog = true
-        logError = nil
-        defer { if isCurrent(gen, addr) { isLoadingLog = false } }
-        do {
-            let log = try await session.workspaceGitLog(target: .herdr(address: addr), limit: 50)
+        await runGuarded(busy: \.isLoadingLog, error: \.logError, clearErrorFirst: true) { target, gen, addr in
+            let log = try await session.workspaceGitLog(target: target, limit: 50)
             guard isCurrent(gen, addr) else { return }
             commitLog = log
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            logError = error.localizedDescription
         }
     }
 
     public func push(session: BridgeSessionModel) async {
-        let gen = targetGuard.current
-        let addr = targetAddress
         guard !isPushing else { return }
-        isPushing = true
-        pushError = nil
         pushFeedback = nil
-        defer { if isCurrent(gen, addr) { isPushing = false } }
-        do {
-            let result = try await session.workspacePush(target: .herdr(address: addr))
+        await runGuarded(busy: \.isPushing, error: \.pushError, clearErrorFirst: true) { target, gen, addr in
+            let result = try await session.workspacePush(target: target)
             guard isCurrent(gen, addr) else { return }
             pushFeedback = result.summary.isEmpty ? VelaL10n.tr("Pushed to remote.") : result.summary
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             await loadGitStatus(session: session)
             await loadGitLog(session: session)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            pushError = error.localizedDescription
         }
     }
 
     // MARK: - Files Actions
 
     public func loadDirectory(_ dir: String, session: BridgeSessionModel) async {
-        let gen = targetGuard.current
-        let addr = targetAddress
         currentDir = dir
-        isLoadingFiles = true
-        filesError = nil
-        defer { if isCurrent(gen, addr) { isLoadingFiles = false } }
-        do {
-            let listing = try await session.workspaceListDir(
-                target: .herdr(address: addr),
-                dir: dir.isEmpty ? nil : dir
-            )
+        await runGuarded(busy: \.isLoadingFiles, error: \.filesError, clearErrorFirst: true) { target, gen, addr in
+            let listing = try await session.workspaceListDir(target: target, dir: dir.isEmpty ? nil : dir)
             guard isCurrent(gen, addr), currentDir == dir else { return }
             dirListing = listing
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            filesError = error.localizedDescription
         }
     }
 
     public func runFileSearch(session: BridgeSessionModel) async {
-        let gen = targetGuard.current
-        let addr = targetAddress
         let query = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
             searchResult = nil
             return
         }
-        isLoadingFiles = true
-        filesError = nil
-        defer { if isCurrent(gen, addr) { isLoadingFiles = false } }
-        do {
-            let res = try await session.workspaceSearchFiles(target: .herdr(address: addr), query: query)
-            guard isCurrent(gen, addr), fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else {
-                return
-            }
+        await runGuarded(busy: \.isLoadingFiles, error: \.filesError, clearErrorFirst: true) { target, gen, addr in
+            let res = try await session.workspaceSearchFiles(target: target, query: query)
+            guard isCurrent(gen, addr), fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
             searchResult = res
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            filesError = error.localizedDescription
         }
     }
 }

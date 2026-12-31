@@ -23,6 +23,16 @@ public final class TerminalActionState {
     public func requestKill(_ terminal: HerdrTerminal) {
         confirmingKill = terminal
     }
+
+    public func run(_ work: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await work()
+            } catch {
+                self.actionError = error.localizedDescription
+            }
+        }
+    }
 }
 
 public extension View {
@@ -52,13 +62,7 @@ public extension View {
                     let nextTitle = state.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     state.renamingTerminal = nil
                     guard !nextTitle.isEmpty else { return }
-                    Task {
-                        do {
-                            _ = try await session.renameTerminal(target.address, title: nextTitle)
-                        } catch {
-                            state.actionError = error.localizedDescription
-                        }
-                    }
+                    state.run { _ = try await session.renameTerminal(target.address, title: nextTitle) }
                 }
             } message: {
                 if let target = state.renamingTerminal {
@@ -76,13 +80,9 @@ public extension View {
                 if let target = state.confirmingKill {
                     Button(VelaL10n.r("Kill Terminal"), role: .destructive) {
                         state.confirmingKill = nil
-                        Task {
-                            do {
-                                _ = try await session.killTerminal(target.address)
-                                onKilled?(target.address)
-                            } catch {
-                                state.actionError = error.localizedDescription
-                            }
+                        state.run {
+                            _ = try await session.killTerminal(target.address)
+                            onKilled?(target.address)
                         }
                     }
                 }
@@ -157,28 +157,15 @@ public struct TerminalContextMenuItems: View {
             let unread = HerdrSidebarQueries.tone(for: terminal, in: session.snapshot) == .unread
 
             Button {
-                Task {
-                    do {
-                        _ = try await session.setPinned(terminal.address, pinned: !pinned)
-                    } catch {
-                        actions.actionError = error.localizedDescription
-                    }
-                }
+                actions.run { _ = try await session.setPinned(terminal.address, pinned: !pinned) }
             } label: {
                 Label(pinned ? VelaL10n.r("Unpin") : VelaL10n.r("Pin"), systemImage: pinned ? "pin.slash" : "pin")
             }
 
             Button {
-                Task {
-                    do {
-                        if unread {
-                            try await session.markSeen(terminal.address)
-                        } else {
-                            try await session.markUnread(terminal.address)
-                        }
-                    } catch {
-                        actions.actionError = error.localizedDescription
-                    }
+                actions.run {
+                    if unread { try await session.markSeen(terminal.address) }
+                    else { try await session.markUnread(terminal.address) }
                 }
             } label: {
                 Label(
@@ -194,30 +181,17 @@ public struct TerminalContextMenuItems: View {
             }
 
             Button {
-                Task {
-                    do {
-                        _ = try await session.interruptTerminal(terminal.address)
-                    } catch {
-                        actions.actionError = error.localizedDescription
-                    }
-                }
+                actions.run { _ = try await session.interruptTerminal(terminal.address) }
             } label: {
                 Label(VelaL10n.r("Interrupt (^C)"), systemImage: "stop.circle")
             }
 
             if HerdrSidebarQueries.kind(for: terminal, in: session.snapshot) == .agent {
                 Button {
-                    Task {
-                        do {
-                            let res = try await session.restartTerminal(terminal.address)
-                            switch res {
-                            case .true(let restarted, _):
-                                onRestarted?(restarted)
-                            case .false(_, let message):
-                                actions.actionError = message
-                            }
-                        } catch {
-                            actions.actionError = error.localizedDescription
+                    actions.run {
+                        switch try await session.restartTerminal(terminal.address) {
+                        case .true(let restarted, _): onRestarted?(restarted)
+                        case .false(_, let message): actions.actionError = message
                         }
                     }
                 } label: {
@@ -230,26 +204,15 @@ public struct TerminalContextMenuItems: View {
 
             if session.isTerminalSleeping(terminal.address) {
                 Button {
-                    Task {
-                        do {
-                            _ = try await session.wakeTerminal(terminal.address)
-                        } catch {
-                            actions.actionError = error.localizedDescription
-                        }
-                    }
+                    actions.run { _ = try await session.wakeTerminal(terminal.address) }
                 } label: {
                     Label(VelaL10n.r("Wake Session"), systemImage: "sun.max")
                 }
             } else {
                 Button {
-                    Task {
-                        do {
-                            let res = try await session.sleepTerminal(terminal.address)
-                            if case .false(let reason) = res {
-                                actions.actionError = reason
-                            }
-                        } catch {
-                            actions.actionError = error.localizedDescription
+                    actions.run {
+                        if case .false(let reason) = try await session.sleepTerminal(terminal.address) {
+                            actions.actionError = reason
                         }
                     }
                 } label: {
@@ -258,13 +221,7 @@ public struct TerminalContextMenuItems: View {
             }
 
             Button {
-                Task {
-                    do {
-                        _ = try await session.archiveTerminal(terminal.address)
-                    } catch {
-                        actions.actionError = error.localizedDescription
-                    }
-                }
+                actions.run { _ = try await session.archiveTerminal(terminal.address) }
             } label: {
                 Label(VelaL10n.r("Archive Chat"), systemImage: "archivebox")
             }
@@ -280,13 +237,7 @@ public struct TerminalContextMenuItems: View {
             moveAndSpawnButtons
 
             Button(role: .destructive) {
-                Task {
-                    do {
-                        try await session.removeTerminal(terminal.address)
-                    } catch {
-                        actions.actionError = error.localizedDescription
-                    }
-                }
+                actions.run { try await session.removeTerminal(terminal.address) }
             } label: {
                 Label(VelaL10n.r("Remove"), systemImage: "trash")
             }

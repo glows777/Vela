@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import VelaProtocol
 
 public enum MonoAppearance: String, CaseIterable, Codable, Sendable, Identifiable {
     case system
@@ -184,11 +185,331 @@ public struct VelaStatusDot: View {
     }
 }
 
-// MARK: - Native iOS 26 Liquid Glass Modifiers
+// MARK: - Native iOS 26 Liquid Glass & Shared Mono Chrome Primitives
+
+public extension BridgeConnectionStatus {
+    var signalState: VelaSignalState {
+        switch self {
+        case .connected: .live
+        case .connecting, .reconnecting: .running
+        case .failed: .blocked
+        case .disconnected: .idle
+        }
+    }
+
+    var shortBadgeLabel: String {
+        switch self {
+        case .connected: VelaL10n.tr("Live")
+        case .connecting: VelaL10n.tr("Connecting")
+        case .reconnecting(let attempt, _, _): VelaL10n.tr("Retry #\(attempt)")
+        case .failed: VelaL10n.tr("Error")
+        case .disconnected: VelaL10n.tr("Offline")
+        }
+    }
+}
+
+public extension UIApplication {
+    static func dismissKeyboard() {
+        shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
 
 public extension View {
     func velaGlassCapsule(interactive: Bool = true) -> some View {
         self.glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+    }
+
+    /// Standard Vela Mono rounded card surface with hairline border.
+    func velaMonoCard(
+        colors: VelaMonoColors,
+        cornerRadius: CGFloat = 16,
+        fill: Color? = nil,
+        border: Color? = nil,
+        lineWidth: CGFloat = 0.75,
+        clipped: Bool = false
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return self
+            .background(fill ?? colors.surface, in: shape)
+            .overlay(shape.stroke(border ?? colors.hairline, lineWidth: lineWidth))
+            .modifier(OptionalRoundedClipModifier(cornerRadius: cornerRadius, enabled: clipped))
+    }
+
+    /// Standard Vela Mono bordered capsule pill.
+    func velaCapsulePill(
+        fill: Color,
+        border: Color,
+        lineWidth: CGFloat = 0.75
+    ) -> some View {
+        self
+            .background(fill, in: Capsule())
+            .overlay(Capsule().stroke(border, lineWidth: lineWidth))
+    }
+
+    @ViewBuilder
+    func optionalAccessibilityIdentifier(_ identifier: String?) -> some View {
+        if let identifier, !identifier.isEmpty {
+            self.accessibilityIdentifier(identifier)
+        } else {
+            self
+        }
+    }
+}
+
+private struct OptionalRoundedClipModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled { content.clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)) } else { content }
+    }
+}
+
+/// Shared uppercase Mono section caption with optional trailing count/status label.
+struct VelaSectionHeader: View {
+    let title: String
+    var trailing: String? = nil
+    var trailingColor: Color? = nil
+    var trailingMonospaced: Bool = false
+    var tracking: CGFloat = 0.7
+    var horizontalPadding: CGFloat = 6
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        HStack {
+            Text(title.uppercased()).font(.caption.weight(.bold)).tracking(tracking).foregroundStyle(colors.inkTertiary)
+            if let trailing {
+                Spacer()
+                Text(verbatim: trailing)
+                    .font(trailingMonospaced ? .caption.monospaced().weight(.semibold) : .caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(trailingColor ?? colors.inkTertiary)
+            }
+        }
+        .padding(.horizontal, horizontalPadding)
+    }
+}
+
+/// Reusable copy-to-pasteboard button with light haptic and timed `copied` checkmark reset.
+struct VelaCopyFeedbackButton<Label: View>: View {
+    let copyText: () -> String?
+    var onCopyOverride: (() -> Void)? = nil
+    var resetDelayMs: Int = 1_400
+    @ViewBuilder let label: (_ copied: Bool) -> Label
+
+    @State private var copied = false
+
+    init(text: String, resetDelayMs: Int = 1_400, @ViewBuilder label: @escaping (_ copied: Bool) -> Label) {
+        self.copyText = { text }
+        self.resetDelayMs = resetDelayMs
+        self.label = label
+    }
+
+    init(copyText: @escaping () -> String?, resetDelayMs: Int = 1_400, @ViewBuilder label: @escaping (_ copied: Bool) -> Label) {
+        self.copyText = copyText
+        self.resetDelayMs = resetDelayMs
+        self.label = label
+    }
+
+    init(onCopy: @escaping () -> Void, resetDelayMs: Int = 1_400, @ViewBuilder label: @escaping (_ copied: Bool) -> Label) {
+        self.copyText = { nil }
+        self.onCopyOverride = onCopy
+        self.resetDelayMs = resetDelayMs
+        self.label = label
+    }
+
+    var body: some View {
+        Button {
+            if let onCopyOverride {
+                onCopyOverride()
+            } else if let value = copyText(), !value.isEmpty {
+                UIPasteboard.general.string = value
+            } else {
+                return
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            copied = true
+            Task {
+                try? await Task.sleep(for: .milliseconds(resetDelayMs))
+                await MainActor.run { copied = false }
+            }
+        } label: {
+            label(copied)
+        }
+    }
+}
+
+/// Compact 24×24 circular Mono icon action button (`ChatQueueBarView`, `ChatScheduledSendView`, etc.).
+struct VelaCircleIconButton: View {
+    let systemImage: String
+    var fontWeight: Font.Weight = .bold
+    var size: CGFloat = 24
+    var fill: Color? = nil
+    var disabled: Bool = false
+    var dimmedOpacity: Double = 1
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        Button {
+            guard !disabled else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.caption2.weight(fontWeight))
+                .foregroundStyle(colors.inkSecondary)
+                .frame(width: size, height: size)
+                .background(fill ?? colors.surfaceSubtle, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? dimmedOpacity : 1)
+    }
+}
+
+/// Compact capsule "Send now" pill with inline busy spinner (`ChatQueueBarView`, `ChatScheduledSendView`).
+struct VelaSendNowPillButton: View {
+    let isBusy: Bool
+    var disabled: Bool = false
+    var prominent: Bool = false
+    var verticalPadding: CGFloat = 4
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        let isDisabled = isBusy || disabled
+        Button {
+            guard !isDisabled else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                if isBusy { ProgressView().controlSize(.mini) }
+                Text(VelaL10n.r("Send now", locale: locale)).font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(prominent ? colors.onProminent : colors.ink)
+            .padding(.horizontal, 9)
+            .padding(.vertical, verticalPadding)
+            .background(prominent ? colors.prominentFill : colors.surfaceSubtle, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(prominent && isDisabled ? 0.45 : 1)
+    }
+}
+
+/// Shared single-row inline prompt input + circular send button (`ProjectMainView`, `ProjectThreadSteerComposerView`).
+struct VelaInlinePromptComposer: View {
+    @Binding var draft: String
+    let placeholder: LocalizedStringResource
+    let isSubmitting: Bool
+    let isDisabled: Bool
+    var allowEmptySubmit: Bool = false
+    let inputAccessibilityId: String
+    let sendAccessibilityLabel: LocalizedStringResource
+    let sendAccessibilityId: String
+    let onSend: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let sendDisabled = isSubmitting || isDisabled || (!allowEmptySubmit && isEmpty)
+
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(placeholder, text: $draft, axis: .vertical)
+                .font(.callout)
+                .lineLimit(1...4)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .velaMonoCard(colors: colors, cornerRadius: 18, border: colors.hairlineStrong)
+                .accessibilityIdentifier(inputAccessibilityId)
+
+            Button(action: onSend) {
+                Group {
+                    if isSubmitting {
+                        ProgressView().controlSize(.mini).tint(colors.onProminent)
+                    } else {
+                        Image(systemName: "arrow.up")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(colors.onProminent)
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .background((!allowEmptySubmit && isEmpty) ? colors.inkTertiary : colors.prominentFill, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(sendDisabled)
+            .accessibilityLabel(sendAccessibilityLabel)
+            .accessibilityIdentifier(sendAccessibilityId)
+        }
+    }
+}
+
+/// Shared 2D-scrolling line-numbered monospace source viewer (`ArtifactDetailSheetView`, `ProjectLibraryPreviewSheet`).
+struct VelaLineNumberedSourceView<Footer: View>: View {
+    let lines: [String]
+    var gutterWidth: CGFloat = 40
+    var horizontalPadding: CGFloat = 12
+    @ViewBuilder var footer: () -> Footer
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(lines: [String], gutterWidth: CGFloat = 40, horizontalPadding: CGFloat = 12, @ViewBuilder footer: @escaping () -> Footer = { EmptyView() }) {
+        self.lines = lines
+        self.gutterWidth = gutterWidth
+        self.horizontalPadding = horizontalPadding
+        self.footer = footer
+    }
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        ScrollView([.vertical, .horizontal]) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(verbatim: "\(idx + 1)").font(.system(size: 11, design: .monospaced)).monospacedDigit()
+                            .foregroundStyle(colors.inkTertiary).frame(width: gutterWidth, alignment: .trailing)
+                        Text(verbatim: line.isEmpty ? " " : line).font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(colors.ink).fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, horizontalPadding).padding(.vertical, 1.5)
+                }
+                footer()
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading).padding(.vertical, 10)
+        }
+        .defaultScrollAnchor(.topLeading).textSelection(.enabled).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Shared `[Messages | Session]` segmented switcher bar for `ProjectMainView` & `ProjectThreadDetailView`.
+struct VelaConversationModeBar: View {
+    @Binding var selection: ProjectConversationMode
+    let accessibilityId: String
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker(VelaL10n.r("Conversation view", locale: locale), selection: $selection) {
+                Text(VelaL10n.r("Messages", locale: locale)).tag(ProjectConversationMode.messages)
+                Text(VelaL10n.r("Session", locale: locale)).tag(ProjectConversationMode.session)
+            }
+            .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 7)
+            .accessibilityIdentifier(accessibilityId)
+            Divider()
+        }
+        .background(VelaMonoColors.palette(for: colorScheme).canvas)
     }
 }
 #endif

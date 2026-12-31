@@ -121,7 +121,6 @@ private struct ChatSideCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var followText = ""
     @State private var expandedLongAnswer = false
-    @State private var copied = false
 
     private static let maxExchanges = 20
 
@@ -158,19 +157,11 @@ private struct ChatSideCardView: View {
                         .buttonStyle(.plain)
                 } else {
                     if card.hasAnswered {
-                        Button {
-                            let target = latestAnswer.isEmpty
+                        VelaCopyFeedbackButton(copyText: {
+                            latestAnswer.isEmpty
                                 ? (card.exchanges.last(where: { $0.status == .answered })?.answer ?? "")
                                 : latestAnswer
-                            guard !target.isEmpty else { return }
-                            UIPasteboard.general.string = target
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            copied = true
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(1400))
-                                await MainActor.run { copied = false }
-                            }
-                        } label: {
+                        }) { copied in
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(copied ? colors.live : colors.inkSecondary)

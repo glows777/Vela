@@ -30,7 +30,6 @@ struct IntelligentUIBlockView: View {
 
     @State private var controller: IntelligentUIBlockController
     @State private var viewMode: ViewMode = .ui
-    @State private var copiedCode = false
 
     init(
         blockId: String,
@@ -188,11 +187,7 @@ struct IntelligentUIBlockView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(palette.colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(palette.colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: palette.colors, cornerRadius: 12, fill: palette.colors.surfaceSubtle)
     }
 
     private func errorFallbackCard(_ error: VelaUiError, palette: VelaUiPalette) -> some View {
@@ -230,8 +225,7 @@ struct IntelligentUIBlockView: View {
                         .foregroundStyle(palette.colors.ink)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(palette.colors.surface, in: Capsule())
-                        .overlay(Capsule().stroke(palette.colors.hairlineStrong, lineWidth: 0.75))
+                        .velaCapsulePill(fill: palette.colors.surface, border: palette.colors.hairlineStrong)
                 }
                 .buttonStyle(.plain)
 
@@ -253,51 +247,19 @@ struct IntelligentUIBlockView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(13)
-        .background(
-            isWarning ? palette.warningSoft : palette.colors.blockedSoft,
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(isWarning ? palette.warningRing : palette.colors.blockedRing, lineWidth: 0.75)
+        .velaMonoCard(
+            colors: palette.colors,
+            cornerRadius: 14,
+            fill: isWarning ? palette.warningSoft : palette.colors.blockedSoft,
+            border: isWarning ? palette.warningRing : palette.colors.blockedRing
         )
     }
 
     private func codeView(palette: VelaUiPalette) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(verbatim: mode == .mdx ? "vela-mdx" : "vela-ui")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .foregroundStyle(palette.colors.inkSecondary)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = source
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    copiedCode = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(1400))
-                        await MainActor.run { copiedCode = false }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copiedCode ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(copiedCode ? VelaL10n.r("Copied") : VelaL10n.r("Copy"))
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(copiedCode ? palette.colors.live : palette.colors.inkSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.colors.surface, in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(palette.colors.surfaceSubtle)
-
-            Rectangle().fill(palette.colors.hairline).frame(height: 0.5)
-
+        VelaMonoCodeCardView(
+            languageHint: mode == .mdx ? "vela-mdx" : "vela-ui",
+            onCopy: { UIPasteboard.general.string = source }
+        ) {
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(source)
                     .font(.system(size: max(11, textSize.pointSize - 2), design: .monospaced))
@@ -305,14 +267,7 @@ struct IntelligentUIBlockView: View {
                     .textSelection(.enabled)
                     .padding(12)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.colors.surface)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(palette.colors.hairline, lineWidth: 0.75)
-        )
     }
 }
 #endif

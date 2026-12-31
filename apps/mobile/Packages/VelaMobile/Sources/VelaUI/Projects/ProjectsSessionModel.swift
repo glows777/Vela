@@ -110,10 +110,6 @@ public final class ProjectsSessionModel {
 
     // MARK: - Derived Projections
 
-    public var allProjects: [ProjectRecord] {
-        liveState.projects
-    }
-
     public var hasArchivedProjects: Bool {
         liveState.projects.contains(where: \.archived)
     }
@@ -488,99 +484,81 @@ public final class ProjectsSessionModel {
         return busyProposalKeys.contains("\(proposalId)::*")
     }
 
-    public func startProposedItem(
-        slug: String,
-        proposalId: String,
-        itemId: String
+    private func runKeyedMutation(
+        key: String,
+        busySet: ReferenceWritableKeyPath<ProjectsSessionModel, Set<String>>,
+        error errorKeyPath: ReferenceWritableKeyPath<ProjectsSessionModel, String?>,
+        operation: (BridgeSessionModel) async throws -> String?
     ) async {
         guard let session else {
-            lastActionError = BridgeClientError.notConnected.localizedDescription
+            self[keyPath: errorKeyPath] = BridgeClientError.notConnected.localizedDescription
             return
         }
-        let key = "\(proposalId)::\(itemId)"
-        guard !busyProposalKeys.contains(key) else { return }
-        busyProposalKeys.insert(key)
-        defer { busyProposalKeys.remove(key) }
+        guard !self[keyPath: busySet].contains(key) else { return }
+        self[keyPath: busySet].insert(key)
+        defer { self[keyPath: busySet].remove(key) }
         do {
-            let res = try await session.startProposedThread(
-                slug: slug,
-                proposalId: proposalId,
-                itemId: itemId
-            )
+            self[keyPath: errorKeyPath] = try await operation(session)
+        } catch {
+            self[keyPath: errorKeyPath] = error.localizedDescription
+        }
+    }
+
+    private func runConnectedRefresh(
+        busy: ReferenceWritableKeyPath<ProjectsSessionModel, Bool>,
+        error errorKeyPath: ReferenceWritableKeyPath<ProjectsSessionModel, String?>,
+        operation: (BridgeSessionModel) async throws -> Void
+    ) async {
+        guard let session, session.connectionStatus.isConnected else { return }
+        self[keyPath: busy] = true
+        defer { self[keyPath: busy] = false }
+        do {
+            try await operation(session)
+            self[keyPath: errorKeyPath] = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            self[keyPath: errorKeyPath] = error.localizedDescription
+        }
+    }
+
+    public func startProposedItem(slug: String, proposalId: String, itemId: String) async {
+        await runKeyedMutation(key: "\(proposalId)::\(itemId)", busySet: \.busyProposalKeys, error: \.lastActionError) { session in
+            let res = try await session.startProposedThread(slug: slug, proposalId: proposalId, itemId: itemId)
             liveState.apply(.proposalUpdated(proposal: res.proposal))
             liveState.apply(.threadLaunched(projectSlug: slug, thread: res.launched.thread))
-            lastActionError = nil
-        } catch {
-            lastActionError = error.localizedDescription
+            return nil
         }
     }
 
     public func dismissProposedItem(slug: String, proposalId: String, itemId: String?) async {
-        guard let session else {
-            lastActionError = BridgeClientError.notConnected.localizedDescription
-            return
-        }
-        let key = "\(proposalId)::\(itemId ?? "*")"
-        guard !busyProposalKeys.contains(key) else { return }
-        busyProposalKeys.insert(key)
-        defer { busyProposalKeys.remove(key) }
-        do {
+        await runKeyedMutation(key: "\(proposalId)::\(itemId ?? "*")", busySet: \.busyProposalKeys, error: \.lastActionError) { session in
             let updated = try await session.dismissProposedThread(slug: slug, proposalId: proposalId, itemId: itemId)
             liveState.apply(.proposalUpdated(proposal: updated))
-            lastActionError = nil
-        } catch {
-            lastActionError = error.localizedDescription
+            return nil
         }
     }
 
-    public func startAllProposed(
-        slug: String,
-        proposalId: String
-    ) async {
-        guard let session else {
-            lastActionError = BridgeClientError.notConnected.localizedDescription
-            return
-        }
-        let key = "\(proposalId)::*"
-        guard !busyProposalKeys.contains(key) else { return }
-        busyProposalKeys.insert(key)
-        defer { busyProposalKeys.remove(key) }
-        do {
-            let res = try await session.startAllProposedThreads(
-                slug: slug,
-                proposalId: proposalId
-            )
+    public func startAllProposed(slug: String, proposalId: String) async {
+        await runKeyedMutation(key: "\(proposalId)::*", busySet: \.busyProposalKeys, error: \.lastActionError) { session in
+            let res = try await session.startAllProposedThreads(slug: slug, proposalId: proposalId)
             liveState.apply(.proposalUpdated(proposal: res.proposal))
             for launched in res.started {
                 liveState.apply(.threadLaunched(projectSlug: slug, thread: launched.thread))
             }
-            if !res.failed.isEmpty {
-                lastActionError = res.failed.map { "\($0.title): \($0.error)" }.joined(separator: "\n")
-            } else {
-                lastActionError = nil
-            }
-        } catch {
-            lastActionError = error.localizedDescription
+            return res.failed.isEmpty ? nil : res.failed.map { "\($0.title): \($0.error)" }.joined(separator: "\n")
         }
     }
 
     @discardableResult
     public func spawnThread(
-        slug: String,
-        title: String,
-        repoId: String? = nil,
-        branchName: String? = nil,
-        engineOverride: ProjectEngineTargetPatch? = nil,
-        initialPrompt: String? = nil
+        slug: String, title: String, repoId: String? = nil, branchName: String? = nil,
+        engineOverride: ProjectEngineTargetPatch? = nil, initialPrompt: String? = nil
     ) async throws -> ProjectLaunchWorkerThreadResult {
         guard let session else { throw BridgeClientError.notConnected }
         let res = try await session.spawnProjectThread(
-            slug: slug,
-            title: title,
-            repoId: repoId,
-            branchName: branchName,
-            engineOverride: engineOverride,
-            initialPrompt: initialPrompt
+            slug: slug, title: title, repoId: repoId, branchName: branchName,
+            engineOverride: engineOverride, initialPrompt: initialPrompt
         )
         liveState.apply(.threadLaunched(projectSlug: slug, thread: res.thread))
         return res
@@ -604,37 +582,20 @@ public final class ProjectsSessionModel {
 
     @discardableResult
     public func adoptTerminal(
-        slug: String,
-        terminalAddress: String,
-        title: String? = nil,
-        repoId: String? = nil
+        slug: String, terminalAddress: String, title: String? = nil, repoId: String? = nil
     ) async throws -> ProjectAdoptTerminalResult {
         guard let session else { throw BridgeClientError.notConnected }
-        let res = try await session.adoptTerminalToProject(
-            slug: slug,
-            terminalAddress: terminalAddress,
-            title: title,
-            repoId: repoId
-        )
+        let res = try await session.adoptTerminalToProject(slug: slug, terminalAddress: terminalAddress, title: title, repoId: repoId)
         liveState.apply(.projectUpdated(project: res.project))
         liveState.apply(.threadAdopted(projectSlug: slug, thread: res.thread))
         return res
     }
 
     public func resolveP2PApproval(approvalId: String, decision: ProjectP2PApprovalDecision) async {
-        guard let session else {
-            lastActionError = BridgeClientError.notConnected.localizedDescription
-            return
-        }
-        guard !busyP2PApprovalIds.contains(approvalId) else { return }
-        busyP2PApprovalIds.insert(approvalId)
-        defer { busyP2PApprovalIds.remove(approvalId) }
-        do {
+        await runKeyedMutation(key: approvalId, busySet: \.busyP2PApprovalIds, error: \.lastActionError) { session in
             let res = try await session.resolveP2PApproval(approvalId: approvalId, decision: decision)
             apply(.p2pApprovalResolved(request: res.approval, grant: res.grant))
-            lastActionError = nil
-        } catch {
-            lastActionError = error.localizedDescription
+            return nil
         }
     }
 
@@ -643,9 +604,7 @@ public final class ProjectsSessionModel {
         _ = try await session.revokeP2PGrant(slugA: slugA, slugB: slugB)
         for slug in [slugA, slugB] {
             if var info = liveState.infoBySlug[slug] {
-                info.p2pGrants.removeAll { grant in
-                    grant.projects.contains(slugA) && grant.projects.contains(slugB)
-                }
+                info.p2pGrants.removeAll { $0.projects.contains(slugA) && $0.projects.contains(slugB) }
                 liveState.setInfo(info)
             }
         }
@@ -660,40 +619,18 @@ public final class ProjectsSessionModel {
         sortBy: ProjectLibrarySortField = .name,
         sortDir: ProjectLibrarySortDirection = .asc
     ) async {
-        guard let session, session.connectionStatus.isConnected else { return }
-        isLoadingLibrary = true
-        defer { isLoadingLibrary = false }
-        do {
+        await runConnectedRefresh(busy: \.isLoadingLibrary, error: \.libraryError) { session in
             let tree = try await session.listProjectLibraryTree(
-                slug: slug,
-                type: type == .all ? nil : type,
-                sortBy: sortBy,
-                sortDir: sortDir
+                slug: slug, type: type == .all ? nil : type, sortBy: sortBy, sortDir: sortDir
             )
             libraryBySlug[slug] = tree
-            if type == .all {
-                unfilteredLibraryScopeBySlug[slug] = tree
-            }
-            libraryError = nil
-        } catch is CancellationError {
-            return
-        } catch {
-            libraryError = error.localizedDescription
+            if type == .all { unfilteredLibraryScopeBySlug[slug] = tree }
         }
     }
 
     public func refreshMemory(slug: String, includeAccount: Bool? = nil) async {
-        guard let session, session.connectionStatus.isConnected else { return }
-        isLoadingMemory = true
-        defer { isLoadingMemory = false }
-        do {
-            let files = try await session.listProjectMemory(slug: slug, includeAccount: includeAccount)
-            memoryBySlug[slug] = files
-            memoryError = nil
-        } catch is CancellationError {
-            return
-        } catch {
-            memoryError = error.localizedDescription
+        await runConnectedRefresh(busy: \.isLoadingMemory, error: \.memoryError) { session in
+            memoryBySlug[slug] = try await session.listProjectMemory(slug: slug, includeAccount: includeAccount)
         }
     }
 
@@ -707,17 +644,8 @@ public final class ProjectsSessionModel {
     }
 
     public func refreshRoutines(slug: String) async {
-        guard let session, session.connectionStatus.isConnected else { return }
-        isLoadingRoutines = true
-        defer { isLoadingRoutines = false }
-        do {
-            let res = try await session.listProjectRoutines(slug: slug)
-            liveState.setRoutines(res, for: slug)
-            routinesError = nil
-        } catch is CancellationError {
-            return
-        } catch {
-            routinesError = error.localizedDescription
+        await runConnectedRefresh(busy: \.isLoadingRoutines, error: \.routinesError) { session in
+            liveState.setRoutines(try await session.listProjectRoutines(slug: slug), for: slug)
         }
     }
 
@@ -730,13 +658,8 @@ public final class ProjectsSessionModel {
             _ = try await session.upsertProjectRoutine(
                 slug: slug,
                 routine: ProjectRoutineUpsertInput(
-                    id: routine.id,
-                    name: routine.name,
-                    prompt: routine.prompt,
-                    enabled: enabled,
-                    trigger: routine.trigger,
-                    engine: routine.engine,
-                    target: routine.target
+                    id: routine.id, name: routine.name, prompt: routine.prompt, enabled: enabled,
+                    trigger: routine.trigger, engine: routine.engine, target: routine.target
                 )
             )
             await refreshRoutines(slug: slug)
@@ -746,19 +669,10 @@ public final class ProjectsSessionModel {
     }
 
     public func runRoutineNow(slug: String, routineId: String) async {
-        guard let session else {
-            routinesError = BridgeClientError.notConnected.localizedDescription
-            return
-        }
-        guard !runningRoutineIds.contains(routineId) else { return }
-        runningRoutineIds.insert(routineId)
-        defer { runningRoutineIds.remove(routineId) }
-        do {
+        await runKeyedMutation(key: routineId, busySet: \.runningRoutineIds, error: \.routinesError) { session in
             let record = try await session.runProjectRoutineNow(slug: slug, routineId: routineId)
             apply(.routineRun(record: record))
-            routinesError = nil
-        } catch {
-            routinesError = error.localizedDescription
+            return nil
         }
     }
 }

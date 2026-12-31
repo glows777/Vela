@@ -129,25 +129,27 @@ extension ChatStageController {
         return try await session.wakeTerminalIfNeeded(address)
     }
 
-    /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
-    /// any in-progress composer draft or pending attachments. Automatically wakes sleeping 0-PTY
-    /// terminals and defers terminal navigation until the send settles.
-    public func sendIntelligentUiMessage(
-        _ text: String,
+    /// Shared wake -> optional upload -> optimistic bubble -> `sendMessage` -> error/carryover
+    /// dispatch pipeline unifying `submitComposer` and `sendIntelligentUiMessage`.
+    func dispatchTerminalMessage(
+        bodyText: String,
+        outgoingAttachments: [PendingChatAttachment],
         terminal: HerdrTerminal,
+        generation: GenerationGuard.Token,
         session: BridgeSessionModel,
+        removeOptimisticOnCancel: Bool,
         onSwitchToTerminal: @escaping () -> Void,
-        onTerminalRelaunched: ((String) -> Void)? = nil
+        onTerminalRelaunched: ((String) -> Void)?,
+        restoreStateForError: () -> (draft: String, attachments: [PendingChatAttachment])?
     ) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
-        composerError = nil
-
+        var uploadedPaths: [String] = []
         var optimisticId: String?
         var relaunchedAddress: String?
         do {
+            // Wake first without triggering UI navigation yet: calling `onTerminalRelaunched`
+            // mid-submission would invoke `syncActiveTerminal` and invalidate `generation`
+            // before `putAttachment` / `sendMessage` finish.
             let targetAddress = try await wakeTerminalIfSleeping(
                 address: address,
                 generation: generation,
@@ -158,23 +160,36 @@ extension ChatStageController {
                 relaunchedAddress = targetAddress
             }
 
+            for att in outgoingAttachments {
+                let putRes = try await session.putAttachment(
+                    terminal: targetAddress,
+                    name: HerdrChatHelpers.sanitizePutFilename(att.name),
+                    data: att.data
+                )
+                guard isCurrent(generation: generation, address: address) else { return }
+                uploadedPaths.append(putRes.path)
+            }
+
+            let finalText = uploadedPaths.isEmpty
+                ? bodyText
+                : HerdrChatHelpers.joinMessageLines(body: bodyText, extras: uploadedPaths)
             let engine = resolvedEngine(for: terminal)
             let isTui = HerdrSlashCommandHelper.isTuiCommand(
-                text: trimmed,
+                text: finalText,
                 engine: engine,
                 loaded: commandsLoaded,
                 tuiCommandNames: tuiCommandNames
             )
             let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
-                text: trimmed,
+                text: finalText,
                 engine: engine
             )
 
             if !isTui && !skipOptimistic {
-                optimisticId = enqueueOptimisticMessage(text: trimmed, sessionId: targetAddress)
+                optimisticId = enqueueOptimisticMessage(text: finalText, sessionId: targetAddress)
             }
 
-            _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
+            _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
             guard isCurrent(generation: generation, address: address) else { return }
             completeSentMessageTransition(
                 isTui: isTui,
@@ -183,27 +198,61 @@ extension ChatStageController {
                 onSwitchToTerminal: onSwitchToTerminal
             )
         } catch is CancellationError {
-            if let optimisticId {
+            if removeOptimisticOnCancel, let optimisticId {
                 removeOptimisticMessage(id: optimisticId)
             }
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
-            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
+            let errorText = error.localizedDescription
+            noteBlockedSendRefusalIfNeeded(errorText)
             if let optimisticId {
                 removeOptimisticMessage(id: optimisticId)
             }
+            let restored = restoreStateForError()
             if let nextAddress = relaunchedAddress {
                 stageCarryoverForTerminalSwitch(
                     targetAddress: nextAddress,
-                    draft: draft,
-                    attachments: attachments,
-                    composerError: error.localizedDescription
+                    draft: restored?.draft ?? draft,
+                    attachments: restored?.attachments ?? attachments,
+                    composerError: errorText
                 )
                 onTerminalRelaunched?(nextAddress)
             } else {
-                composerError = error.localizedDescription
+                composerError = errorText
+                if let restored {
+                    draft = restored.draft
+                    attachments = restored.attachments
+                }
             }
         }
+    }
+
+    /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
+    /// any in-progress composer draft or pending attachments. Automatically wakes sleeping 0-PTY
+    /// terminals and defers terminal navigation until the send settles.
+    public func sendIntelligentUiMessage(
+        _ text: String,
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        onSwitchToTerminal: @escaping () -> Void,
+        onTerminalRelaunched: ((String) -> Void)? = nil
+    ) async {
+        let generation = beginOperation(for: terminal.address, session: session)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
+        composerError = nil
+
+        await dispatchTerminalMessage(
+            bodyText: trimmed,
+            outgoingAttachments: [],
+            terminal: terminal,
+            generation: generation,
+            session: session,
+            removeOptimisticOnCancel: true,
+            onSwitchToTerminal: onSwitchToTerminal,
+            onTerminalRelaunched: onTerminalRelaunched,
+            restoreStateForError: { nil }
+        )
     }
 
     public func wakeTerminal(
@@ -213,34 +262,17 @@ extension ChatStageController {
     ) async {
         guard !isWakingTerminal else { return }
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
         composerError = nil
-        isWakingTerminal = true
-        defer {
-            if isCurrent(generation: generation, address: address) {
-                isWakingTerminal = false
-            }
-        }
-        do {
+        await runGuarded(for: address, session: session, busyKeyPath: \.isWakingTerminal, onError: {
+            self.noteBlockedSendRefusalIfNeeded($0.localizedDescription)
+            self.composerError = $0.localizedDescription
+        }) { generation in
             let wokenAddress = try await session.wakeTerminalIfNeeded(address)
-            guard isCurrent(generation: generation, address: address) else { return }
-            if wokenAddress != address {
-                if !draft.isEmpty || !attachments.isEmpty {
-                    stageCarryoverForTerminalSwitch(
-                        targetAddress: wokenAddress,
-                        draft: draft,
-                        attachments: attachments,
-                        composerError: nil
-                    )
-                }
-                onTerminalRelaunched?(wokenAddress)
+            guard isCurrent(generation: generation, address: address), wokenAddress != address else { return }
+            if !draft.isEmpty || !attachments.isEmpty {
+                stageCarryoverForTerminalSwitch(targetAddress: wokenAddress, draft: draft, attachments: attachments, composerError: nil)
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
-            composerError = error.localizedDescription
+            onTerminalRelaunched?(wokenAddress)
         }
     }
 
@@ -291,25 +323,13 @@ extension ChatStageController {
     ) async {
         guard !isScheduledActionInFlight else { return }
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        isScheduledActionInFlight = true
-        defer {
-            if isCurrent(generation: generation, address: address) {
-                isScheduledActionInFlight = false
-            }
-        }
-        do {
+        await runGuarded(for: address, session: session, busyKeyPath: \.isScheduledActionInFlight, onError: {
+            self.noteBlockedSendRefusalIfNeeded($0.localizedDescription)
+            self.composerError = $0.localizedDescription
+        }) { generation in
             try await operation(address)
-            guard isCurrent(generation: generation, address: address) else { return }
-            if hapticOnSuccess {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
-            composerError = error.localizedDescription
+            guard isCurrent(generation: generation, address: address), hapticOnSuccess else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }
 
@@ -320,11 +340,10 @@ extension ChatStageController {
         onBranched: @escaping (HerdrTerminal) -> Void
     ) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        do {
-            let result = try await session.branchSession(
-                HerdrBranchInput(terminal: address, messageId: messageId, mode: .after)
-            )
+        await runGuarded(for: address, session: session, onError: {
+            self.composerError = $0.localizedDescription
+        }) { generation in
+            let result = try await session.branchSession(HerdrBranchInput(terminal: address, messageId: messageId, mode: .after))
             guard isCurrent(generation: generation, address: address) else { return }
             switch result {
             case .ok(let branched, _, _):
@@ -333,25 +352,16 @@ extension ChatStageController {
             case .error(_, let message):
                 composerError = message
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
         }
     }
 
     public func interruptAgent(terminal: HerdrTerminal, session: BridgeSessionModel) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        await session.cancelPendingSendWaits()
-        do {
+        await runGuarded(for: address, session: session, onError: {
+            self.composerError = $0.localizedDescription
+        }) { _ in
+            await session.cancelPendingSendWaits()
             _ = try await session.interruptTerminal(address)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
         }
     }
 

@@ -60,11 +60,7 @@ struct ProjectSettingsMemorySection: View {
                     .scrollContentBackground(.hidden)
                     .frame(minHeight: 120)
                     .padding(10)
-                    .background(colors.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
-                    )
+                    .velaMonoCard(colors: colors, cornerRadius: 10, fill: colors.canvas)
                     .accessibilityIdentifier("projectSettingsInstructionsEditor")
 
                 HStack {
@@ -152,8 +148,7 @@ struct ProjectSettingsMemorySection: View {
                         .font(.subheadline)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                        .background(colors.canvas, in: Capsule())
-                        .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                        .velaCapsulePill(fill: colors.canvas, border: colors.hairlineStrong)
                         .accessibilityIdentifier("projectSettingsQuickMemoryInput")
 
                     Button {

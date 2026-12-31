@@ -203,11 +203,7 @@ public struct ProjectProposalCardView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 14, border: colors.hairlineStrong)
         .accessibilityIdentifier("projectProposalCard_\(proposalId)")
     }
 
@@ -347,11 +343,7 @@ public struct ProjectProposalCardView: View {
         }
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 16, border: colors.hairlineStrong)
         .accessibilityIdentifier("projectProposalCard_\(proposalId)")
     }
 
@@ -408,11 +400,7 @@ public struct ProjectProposalCardView: View {
                                 .foregroundStyle(colors.inkSecondary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(colors.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .stroke(colors.hairline, lineWidth: 0.75)
-                                )
+                                .velaMonoCard(colors: colors, cornerRadius: 5)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("proposalPromptButton_\(item.id)")
@@ -467,27 +455,15 @@ public struct ProjectProposalCardView: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(colors.surface, in: Capsule())
-                        .overlay(
-                            Capsule().stroke(isFailed ? colors.blockedRing : colors.hairlineStrong, lineWidth: 0.75)
-                        )
+                        .velaCapsulePill(fill: colors.surface, border: isFailed ? colors.blockedRing : colors.hairlineStrong)
                     }
                     .buttonStyle(.plain)
                     .disabled(busy)
                     .accessibilityIdentifier("proposalStartItem_\(item.id)")
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    VelaCircleIconButton(systemImage: "xmark", fill: colors.surface, disabled: busy) {
                         handlers.onDismissProposedItem(proposalId, item.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(colors.inkTertiary)
-                            .frame(width: 24, height: 24)
-                            .background(colors.surface, in: Circle())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
                     .accessibilityLabel(VelaL10n.r("Dismiss proposal", locale: locale))
                     .accessibilityIdentifier("proposalDismissItem_\(item.id)")
                 }
@@ -568,7 +544,6 @@ private struct ProposalPromptSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
-    @State private var copied = false
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
@@ -598,11 +573,7 @@ private struct ProposalPromptSheetView: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
-                        )
+                        .velaMonoCard(colors: colors, cornerRadius: 12, fill: colors.surfaceSubtle)
                 }
                 .padding(16)
             }
@@ -611,22 +582,13 @@ private struct ProposalPromptSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        UIPasteboard.general.string = rawPrompt
-                        copied = true
-                    } label: {
-                        Text(
-                            copied
-                                ? VelaL10n.tr("Copied", locale: locale)
-                                : VelaL10n.tr("Copy", locale: locale)
-                        )
+                    VelaCopyFeedbackButton(text: rawPrompt) { copied in
+                        Text(copied ? VelaL10n.tr("Copied", locale: locale) : VelaL10n.tr("Copy", locale: locale))
                     }
                     .disabled(rawPrompt.isEmpty)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(VelaL10n.tr("Done", locale: locale)) {
-                        dismiss()
-                    }
+                    Button(VelaL10n.tr("Done", locale: locale)) { dismiss() }
                 }
             }
         }

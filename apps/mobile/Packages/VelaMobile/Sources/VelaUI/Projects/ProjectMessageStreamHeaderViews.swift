@@ -75,64 +75,47 @@ struct ProjectThreadContextHeaderView: View {
     ) -> some View {
         let label = ProjectsMessagesHelpers.subscriptionBadgeLabel(for: sub)
         let externalURL = ProjectsMessagesHelpers.subscriptionExternalURL(for: sub)
-        switch sub {
-        case .pr(_, _, _, _, _, _, _, _, _, let state, let merged, _, let ciStatus, _):
-            let dotColor: Color = if merged {
-                colors.live
-            } else if ciStatus == "failure" || ciStatus == "error" {
-                colors.blocked
-            } else if ciStatus == "success" {
-                colors.live
-            } else if state == "open" {
-                colors.running
-            } else {
-                colors.inkTertiary
+        let style: (dot: Color, icon: String?, isUrl: Bool) = {
+            switch sub {
+            case .pr(_, _, _, _, _, _, _, _, _, let state, let merged, _, let ciStatus, _):
+                let color: Color = if merged || ciStatus == "success" { colors.live }
+                    else if ciStatus == "failure" || ciStatus == "error" { colors.blocked }
+                    else if state == "open" { colors.running }
+                    else { colors.inkTertiary }
+                return (color, nil, false)
+            case .url(_, _, _, _, _, _, _, _, let lastStatus, _):
+                return ((200..<400).contains(lastStatus) ? colors.live : colors.blocked, "globe", true)
             }
-            Button {
-                if let externalURL { openURL(externalURL) }
-            } label: {
-                HStack(spacing: 5) {
-                    Circle().fill(dotColor).frame(width: 6, height: 6)
-                    Text(verbatim: label)
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(colors.ink)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(colors.surface, in: Capsule())
-                .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
-            }
-            .buttonStyle(.plain)
-            .disabled(externalURL == nil)
-            .accessibilityIdentifier("threadSubscriptionBadge_\(sub.id)")
+        }()
 
-        case .url(_, _, _, _, _, _, _, _, let lastStatus, _):
-            let isOk = (200..<400).contains(lastStatus)
-            Button {
-                if let externalURL { openURL(externalURL) }
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(isOk ? colors.live : colors.blocked)
-                        .frame(width: 6, height: 6)
-                    Image(systemName: "globe")
+        let button = Button {
+            if let externalURL { openURL(externalURL) }
+        } label: {
+            HStack(spacing: 5) {
+                Circle().fill(style.dot).frame(width: 6, height: 6)
+                if let iconName = style.icon {
+                    Image(systemName: iconName)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(colors.inkSecondary)
-                    Text(verbatim: label)
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .foregroundStyle(colors.ink)
-                        .lineLimit(1)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(colors.surface, in: Capsule())
-                .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                Text(verbatim: label)
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(colors.ink)
+                    .lineLimit(1)
             }
-            .buttonStyle(.plain)
-            .disabled(externalURL == nil)
-            .accessibilityLabel(VelaL10n.r("Watched URL", locale: locale))
-            .accessibilityIdentifier("threadSubscriptionBadge_\(sub.id)")
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .velaCapsulePill(fill: colors.surface, border: colors.hairlineStrong)
+        }
+        .buttonStyle(.plain)
+        .disabled(externalURL == nil)
+        .accessibilityIdentifier("threadSubscriptionBadge_\(sub.id)")
+
+        if style.isUrl {
+            button.accessibilityLabel(VelaL10n.r("Watched URL", locale: locale))
+        } else {
+            button
         }
     }
 }

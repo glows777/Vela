@@ -162,10 +162,6 @@ struct ChatAssistantTurnView: View {
         let speaker = HerdrChatHelpers.assistantLabel(for: engine)
         let isHostProjected = display.displaySegments != nil
         let renderSegs = display.renderSegments(isStreaming: isLiveTurn)
-        let firstIuiId = renderSegs.first {
-            if case .intelligentUi = $0 { return true }
-            return false
-        }?.id
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
@@ -181,82 +177,25 @@ struct ChatAssistantTurnView: View {
                 Spacer()
             }
 
-            ForEach(renderSegs) { segment in
-                switch segment {
-                case .steps(_, let group):
-                    let split = Self.splitStepGroupAskCards(group)
-                    if let filteredGroup = split.remainingGroup {
-                        let liveSummary = filteredGroup.segmentKey.flatMap { stepSummariesByKey[$0] }
-                        ChatStepGroupCard(
-                            group: filteredGroup,
-                            textSize: textSize,
-                            localizedSummary: liveSummary ?? filteredGroup.localizedSummary
-                        )
-                    }
-                    ForEach(split.askCards) { askCard in
-                        ChatAskQuestionCardView(card: askCard, textSize: textSize)
-                    }
-                case .prose(let segId, let text, let hasMath):
-                    VelaMarkdownView(
-                        markdown: text,
-                        textSize: textSize,
-                        baseId: segId,
-                        isHostProjectedProse: isHostProjected,
-                        hostHasMath: hasMath,
-                        terminalAddress: terminalAddress,
-                        session: session
-                    )
-                case .code(_, let lang, let code, let isClosed):
-                    VelaCodeSegmentView(lang: lang, code: code, isClosed: isClosed, textSize: textSize)
-                case .artifactCard(_, let card):
-                    ArtifactCardView(
-                        card: card,
-                        terminalAddress: terminalAddress,
-                        workspaceRoot: workspaceRoot,
-                        session: session
-                    )
-                case .projectInline(_, let inline):
-                    ProjectInlineSegmentView(
-                        inline: inline,
-                        onSelectThread: onSelectProjectThread,
-                        handlers: projectInlineHandlers
-                    )
-                case .intelligentUi(let id, let source, let isClosed, let mode):
-                    let effectiveClosed = mode == .mdx ? (!isLiveTurn && isClosed) : isClosed
-                    let handoffRole: IntelligentUISandboxHandoffRole =
-                        (isLatestAssistantTurn && id == firstIuiId)
-                        ? .committedTurn(terminal: terminalAddress, mode: mode)
-                        : .none
-                    IntelligentUIBlockView(
-                        blockId: id,
-                        source: source,
-                        isClosed: effectiveClosed,
-                        isLiveStreaming: isLiveTurn || !effectiveClosed,
-                        mode: mode,
-                        ptySoftWrap: false,
-                        handoffRole: handoffRole,
-                        session: session,
-                        textSize: textSize,
-                        onSendToAgent: onSendToAgent
-                    )
-                case .image(_, let image):
-                    HStack(spacing: 6) {
-                        Image(systemName: "photo")
-                            .font(.caption)
-                            .foregroundStyle(colors.inkSecondary)
-                        Text(verbatim: image.name)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(colors.ink)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
-                    )
-                }
-            }
+            CanonicalRenderSegmentsView(
+                segments: renderSegs,
+                textSize: textSize,
+                isHostProjectedProse: isHostProjected,
+                terminalAddress: terminalAddress,
+                workspaceRoot: workspaceRoot,
+                session: session,
+                intelligentUiContext: .assistantTurn(
+                    terminal: terminalAddress,
+                    isLiveTurn: isLiveTurn,
+                    isLatestAssistantTurn: isLatestAssistantTurn
+                ),
+                splitStepAskCards: true,
+                stepSummariesByKey: stepSummariesByKey,
+                renderImages: true,
+                onSendToAgent: onSendToAgent,
+                onSelectProjectThread: onSelectProjectThread,
+                projectInlineHandlers: projectInlineHandlers
+            )
 
             if !isLiveTurn {
                 let turnChanges = HerdrTurnChangesExtractor.collectCached(from: display)
@@ -275,49 +214,6 @@ struct ChatAssistantTurnView: View {
             highlighted ? colors.liveSoft : Color.clear,
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
-    }
-    private static func splitStepGroupAskCards(
-        _ group: CanonicalTurnStepGroup
-    ) -> (remainingGroup: CanonicalTurnStepGroup?, askCards: [HerdrAskCardData]) {
-        var askCards: [HerdrAskCardData] = []
-        var keptItems: [CanonicalStepItem] = []
-        var removedTools = 0
-        var removedRunning = 0
-        var removedErrors = 0
-
-        for item in group.items {
-            if case .tool(_, let call) = item, let parsed = HerdrAskCardParser.parse(call) {
-                askCards.append(parsed)
-                removedTools += 1
-                if call.status == .running || call.status == .pending {
-                    removedRunning += 1
-                }
-                if call.status == .error || call.isError == true {
-                    removedErrors += 1
-                }
-            } else {
-                keptItems.append(item)
-            }
-        }
-
-        if askCards.isEmpty {
-            return (group, [])
-        }
-        if keptItems.isEmpty {
-            return (nil, askCards)
-        }
-        let nextGroup = CanonicalTurnStepGroup(
-            id: group.id,
-            items: keptItems,
-            thoughtCount: group.thoughtCount,
-            commandCount: max(0, group.commandCount - removedTools),
-            runningCount: max(0, group.runningCount - removedRunning),
-            errorCount: max(0, group.errorCount - removedErrors),
-            summaryLabel: group.summaryLabel,
-            segmentKey: group.segmentKey,
-            localizedSummary: group.localizedSummary
-        )
-        return (nextGroup, askCards)
     }
 }
 
@@ -546,10 +442,7 @@ struct ChatLivePreviewView: View {
     }
 
     private var trailingProseTarget: (id: String, markdown: String)? {
-        guard let last = preview.renderSegments.last,
-            case .prose(let id, let md, _) = last
-        else { return nil }
-        return (id, md)
+        CanonicalRenderSegmentsPolicy.trailingProseSegment(in: preview.renderSegments)
     }
 
     private var revealSyncKey: RevealSyncKey {
@@ -571,10 +464,6 @@ struct ChatLivePreviewView: View {
         let segments = preview.renderSegments
         let isHostProjected = preview.displaySegments != nil
         let hasProseOrSegments = !segments.isEmpty
-        let firstIuiId = segments.first {
-            if case .intelligentUi = $0 { return true }
-            return false
-        }?.id
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
@@ -600,88 +489,30 @@ struct ChatLivePreviewView: View {
                     .lineLimit(4)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
-                    )
+                    .velaMonoCard(colors: colors, cornerRadius: 12)
             }
 
-            ForEach(segments) { segment in
-                switch segment {
-                case .steps(_, let group):
-                    ChatStepGroupCard(
-                        group: group,
-                        textSize: textSize
-                    )
-                case .prose(let segId, let md, let hasMath):
-                    let isLast = segId == segments.last?.id
-                    let renderedMd: String = {
-                        guard isLast && !reduced && preview.phase == .streaming else {
-                            return md
-                        }
-                        if revealDriver.syncedSegmentId == segId {
-                            return revealDriver.visibleText
-                        }
-                        return ""
-                    }()
-                    if !renderedMd.isEmpty {
-                        VelaMarkdownView(
-                            markdown: renderedMd,
-                            textSize: textSize,
-                            baseId: segId,
-                            isHostProjectedProse: isHostProjected,
-                            hostHasMath: hasMath,
-                            terminalAddress: preview.terminal,
-                            session: session
-                        )
-                        .overlay(alignment: .bottom) {
-                            if isLast && !reduced && preview.phase == .streaming {
-                                LinearGradient(
-                                    colors: [colors.canvas.opacity(0), colors.canvas.opacity(0.65)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: textSize.pointSize * 3.5)
-                                .allowsHitTesting(false)
-                            }
-                        }
-                    }
-                case .code(_, let lang, let code, let isClosed):
-                    VelaCodeSegmentView(lang: lang, code: code, isClosed: isClosed, textSize: textSize)
-                case .artifactCard(_, let card):
-                    ArtifactCardView(
-                        card: card,
-                        terminalAddress: preview.terminal,
-                        session: session
-                    )
-                case .projectInline(_, let inline):
-                    ProjectInlineSegmentView(
-                        inline: inline,
-                        onSelectThread: onSelectProjectThread,
-                        handlers: projectInlineHandlers
-                    )
-                case .intelligentUi(let id, let source, let isClosed, let mode):
-                    let handoffRole: IntelligentUISandboxHandoffRole =
-                        (id == firstIuiId)
-                        ? .livePreview(terminal: preview.terminal, mode: mode)
-                        : .none
-                    IntelligentUIBlockView(
-                        blockId: id,
-                        source: source,
-                        isClosed: mode == .mdx ? false : isClosed,
-                        isLiveStreaming: true,
-                        mode: mode,
-                        ptySoftWrap: preview.source == .pty,
-                        handoffRole: handoffRole,
-                        session: session,
-                        textSize: textSize,
-                        onSendToAgent: onSendToAgent
-                    )
-                case .image:
-                    EmptyView()
-                }
-            }
+            CanonicalRenderSegmentsView(
+                segments: segments,
+                textSize: textSize,
+                isHostProjectedProse: isHostProjected,
+                terminalAddress: preview.terminal,
+                session: session,
+                intelligentUiContext: .livePreview(
+                    terminal: preview.terminal,
+                    ptySoftWrap: preview.source == .pty
+                ),
+                streamingReveal: CanonicalStreamingProseReveal(
+                    trailingSegmentId: segments.last?.id,
+                    syncedSegmentId: revealDriver.syncedSegmentId,
+                    visibleText: revealDriver.visibleText,
+                    isStreamingPhase: preview.phase == .streaming,
+                    reduceMotion: reduced
+                ),
+                onSendToAgent: onSendToAgent,
+                onSelectProjectThread: onSelectProjectThread,
+                projectInlineHandlers: projectInlineHandlers
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: revealSyncKey, initial: true) { _, _ in

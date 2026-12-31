@@ -74,38 +74,23 @@ extension ChatStageController {
         session: BridgeSessionModel
     ) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
+        syncActiveTerminal(to: address, session: session)
         guard !isQueueActionInFlight else { return }
         composerError = nil
-        isQueueActionInFlight = true
-        defer {
-            if isCurrent(generation: generation, address: address) {
-                isQueueActionInFlight = false
-            }
-        }
-
-        do {
-            guard let taken = try await session.takeQueuedMessage(terminal: address, id: id) else {
-                return
-            }
-            guard isCurrent(generation: generation, address: address) else { return }
+        await runGuarded(for: address, session: session, busyKeyPath: \.isQueueActionInFlight, onError: {
+            self.composerError = $0.localizedDescription
+        }) { generation in
+            guard let taken = try await session.takeQueuedMessage(terminal: address, id: id),
+                isCurrent(generation: generation, address: address)
+            else { return }
             if !taken.text.isEmpty {
                 draft = HerdrQueueHelpers.restoreDraft(taken: taken.text, current: draft)
             }
             let restoredFiles = HerdrQueueHelpers.decodeRestoredAttachments(taken.attachments)
                 .map { PendingChatAttachment(name: $0.name, data: $0.data) }
-            if !restoredFiles.isEmpty {
-                attachments = restoredFiles + attachments
-            }
-            if let warning = taken.warning, !warning.isEmpty {
-                composerError = warning
-            }
+            if !restoredFiles.isEmpty { attachments = restoredFiles + attachments }
+            if let warning = taken.warning, !warning.isEmpty { composerError = warning }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
         }
     }
 
@@ -114,16 +99,11 @@ extension ChatStageController {
         terminal: HerdrTerminal,
         session: BridgeSessionModel
     ) async {
-        let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
         composerError = nil
-        do {
-            _ = try await session.removeQueuedMessage(terminal: address, id: id)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
+        await runGuarded(for: terminal.address, session: session, onError: {
+            self.composerError = $0.localizedDescription
+        }) { _ in
+            _ = try await session.removeQueuedMessage(terminal: terminal.address, id: id)
         }
     }
 
@@ -131,16 +111,11 @@ extension ChatStageController {
         terminal: HerdrTerminal,
         session: BridgeSessionModel
     ) async {
-        let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
         composerError = nil
-        do {
-            try await session.clearQueue(terminal: address)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
+        await runGuarded(for: terminal.address, session: session, onError: {
+            self.composerError = $0.localizedDescription
+        }) { _ in
+            try await session.clearQueue(terminal: terminal.address)
         }
     }
 }

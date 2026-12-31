@@ -6,7 +6,6 @@ import VelaProtocol
 public enum HerdrRewindGating {
     private static let nativeRewindEngines: Set<String> = ["claude", "codex", "pi", "agy", "vela"]
     private static let remoteRewindEngines: Set<String> = ["claude", "codex", "pi", "agy"]
-    private static let conversationResendEngines: Set<String> = ["claude", "codex", "pi", "agy"]
     private static let branchableEngines: Set<String> = ["claude", "codex", "pi"]
 
     public enum CheckpointBadgeKind: Equatable, Sendable {
@@ -31,11 +30,6 @@ public enum HerdrRewindGating {
         return isLocal ? nativeRewindEngines.contains(norm) : remoteRewindEngines.contains(norm)
     }
 
-    public static func isConversationResendEngine(_ engine: String?) -> Bool {
-        guard let norm = normalizedEngine(engine) else { return false }
-        return conversationResendEngines.contains(norm)
-    }
-
     public static func isBranchableEngine(_ engine: String?) -> Bool {
         guard let norm = normalizedEngine(engine) else { return false }
         return branchableEngines.contains(norm)
@@ -57,17 +51,6 @@ public enum HerdrRewindGating {
         isBlocked: Bool
     ) -> Bool {
         isLive && !isWorking && !isBlocked && isNativeRewindEngine(engine, isLocal: isLocal)
-    }
-
-    public static func canConversationResend(
-        engine: String?,
-        isLocal: Bool,
-        isLive: Bool,
-        isWorking: Bool,
-        isBlocked: Bool
-    ) -> Bool {
-        _ = isLocal
-        return isLive && !isWorking && !isBlocked && isConversationResendEngine(engine)
     }
 
     public static func canBranch(
@@ -220,16 +203,9 @@ public struct ChatRewindSheetView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if isLoadingPoints {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(VelaL10n.r("Loading checkpoints…"))
-                                .font(.subheadline)
-                                .foregroundStyle(colors.inkSecondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 36)
+                        VelaLoadingStateRow(message: VelaL10n.r("Loading checkpoints…"))
                     } else if let loadError {
-                        errorNoticeCard(loadError, colors: colors)
+                        VelaErrorBanner(message: loadError, layout: .compactCard, showDot: false)
                     } else if let point = selectedPoint {
                         selectedPointDetail(point, colors: colors)
                     } else {
@@ -237,7 +213,7 @@ public struct ChatRewindSheetView: View {
                     }
 
                     if let submitError {
-                        errorNoticeCard(submitError, colors: colors)
+                        VelaErrorBanner(message: submitError, layout: .compactCard, showDot: false)
                     }
                 }
                 .padding(16)
@@ -364,11 +340,7 @@ public struct ChatRewindSheetView: View {
                     }
                 }
             }
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 20)
         }
     }
 
@@ -388,11 +360,7 @@ public struct ChatRewindSheetView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 16)
 
             if let infoNotice, !infoNotice.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
@@ -407,11 +375,7 @@ public struct ChatRewindSheetView: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(colors.hairline, lineWidth: 0.75)
-                )
+                .velaMonoCard(colors: colors, cornerRadius: 14, fill: colors.surfaceSubtle)
                 .accessibilityIdentifier("projectRewindThreadsUntouchedNotice")
             }
 
@@ -442,10 +406,11 @@ public struct ChatRewindSheetView: View {
                             Spacer()
                         }
                         .padding(12)
-                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(selected ? colors.ink : colors.hairline, lineWidth: selected ? 1.2 : 0.75)
+                        .velaMonoCard(
+                            colors: colors,
+                            cornerRadius: 16,
+                            border: selected ? colors.ink : colors.hairline,
+                            lineWidth: selected ? 1.2 : 0.75
                         )
                         .opacity(available ? 1 : 0.55)
                     }
@@ -472,11 +437,7 @@ public struct ChatRewindSheetView: View {
                 }
                 .tint(colors.blocked)
                 .padding(12)
-                .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(colors.blockedRing, lineWidth: 0.75)
-                )
+                .velaMonoCard(colors: colors, cornerRadius: 16, fill: colors.blockedSoft, border: colors.blockedRing)
                 .accessibilityIdentifier("rewindConfirmCodeToggle")
             }
 
@@ -496,11 +457,7 @@ public struct ChatRewindSheetView: View {
                     }
                     .foregroundStyle(colors.ink)
                     .frame(maxWidth: .infinity, minHeight: 42)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(colors.hairlineStrong, lineWidth: 0.75)
-                    )
+                    .velaMonoCard(colors: colors, cornerRadius: 14, border: colors.hairlineStrong)
                 }
                 .buttonStyle(.plain)
                 .disabled(isSubmitting || isBranching)
@@ -533,77 +490,36 @@ public struct ChatRewindSheetView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(colors.ink)
                         Spacer()
-                        if preview.insertions > 0 {
-                            Text(verbatim: "+\(preview.insertions)")
-                                .font(.caption.monospaced().weight(.semibold))
-                                .foregroundStyle(colors.live)
-                        }
-                        if preview.deletions > 0 {
-                            Text(verbatim: "−\(preview.deletions)")
-                                .font(.caption.monospaced().weight(.semibold))
-                                .foregroundStyle(colors.blocked)
-                        }
+                        VelaDiffStatBadge(
+                            additions: preview.insertions,
+                            deletions: preview.deletions,
+                            useUnicodeMinus: true,
+                            font: .caption.monospaced().weight(.semibold),
+                            spacing: 8
+                        )
                     }
 
                     ForEach(preview.files) { file in
                         let isExpanded = expandedFiles.contains(file.path)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    if isExpanded { expandedFiles.remove(file.path) }
-                                    else { expandedFiles.insert(file.path) }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(colors.inkTertiary)
-                                    Text(verbatim: file.path)
-                                        .font(.caption.monospaced().weight(.medium))
-                                        .foregroundStyle(colors.ink)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer(minLength: 4)
-                                    if file.added > 0 {
-                                        Text(verbatim: "+\(file.added)")
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(colors.live)
-                                    }
-                                    if file.removed > 0 {
-                                        Text(verbatim: "−\(file.removed)")
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(colors.blocked)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if isExpanded && !file.rows.isEmpty {
-                                Divider()
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        ForEach(Array(file.rows.prefix(60).enumerated()), id: \.offset) { _, row in
-                                            let prefix = row.op == .add ? "+" : (row.op == .remove ? "-" : " ")
-                                            let tint = row.op == .add ? colors.live : (row.op == .remove ? colors.blocked : colors.inkSecondary)
-                                            Text(verbatim: "\(prefix)\(row.text)")
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .foregroundStyle(tint)
-                                                .fixedSize(horizontal: true, vertical: false)
-                                        }
-                                    }
-                                    .padding(8)
-                                }
-                                .background(colors.surfaceSubtle)
+                        let lines = Array(file.rows.prefix(60).enumerated()).map { idx, row in
+                            VelaDiffLineEntry.from(row, index: idx)
+                        }
+                        VelaExpandableFileDiffCard(
+                            title: file.path,
+                            subtitle: nil,
+                            additions: file.added,
+                            deletions: file.removed,
+                            isExpanded: isExpanded,
+                            hunkGroups: lines.isEmpty ? [] : [lines],
+                            cornerRadius: 10,
+                            fillCanvas: true,
+                            compactHeader: true
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                if isExpanded { expandedFiles.remove(file.path) }
+                                else { expandedFiles.insert(file.path) }
                             }
                         }
-                        .background(colors.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
-                        )
                     }
                 }
             } else {
@@ -614,20 +530,7 @@ public struct ChatRewindSheetView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
-    }
-
-    private func errorNoticeCard(_ message: String, colors: VelaMonoColors) -> some View {
-        Text(verbatim: message)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(colors.blocked)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .velaMonoCard(colors: colors, cornerRadius: 16)
     }
 
     // MARK: - Actions

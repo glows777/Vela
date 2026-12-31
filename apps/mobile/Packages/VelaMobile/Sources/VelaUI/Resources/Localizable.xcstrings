@@ -621,40 +621,6 @@
         }
       }
     },
-    "%lld thread updates ready": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld thread update ready"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld thread updates ready"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans": {
-          "variations": {
-            "plural": {
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld 条线程更新待同步"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld tool calls": {
       "localizations": {
         "en": {
@@ -1097,22 +1063,6 @@
         }
       }
     },
-    "1 thread update forwarded": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 thread update forwarded"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1 条线程进展转发"
-          }
-        }
-      }
-    },
     "256-bit bridge token": {
       "localizations": {
         "en": {
@@ -1529,22 +1479,6 @@
         }
       }
     },
-    "Adding…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Adding…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在添加…"
-          }
-        }
-      }
-    },
     "Agent": {
       "localizations": {
         "en": {
@@ -1957,54 +1891,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已归档"
-          }
-        }
-      }
-    },
-    "Archived Chats": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archived Chats"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已归档对话"
-          }
-        }
-      }
-    },
-    "Archived chats": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archived chats"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已归档对话"
-          }
-        }
-      }
-    },
-    "Archived sessions appear here for read-only review and one-tap reopening.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Archived sessions appear here for read-only review and one-tap reopening."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已归档的会话会显示在此处，支持只读回顾或一键重新打开。"
           }
         }
       }
@@ -3929,22 +3815,6 @@
         }
       }
     },
-    "Could not sync updates to Main (%@).": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not sync updates to Main (%@)."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法将更新同步到主对话（%@）。"
-          }
-        }
-      }
-    },
     "Could not update session list. Please try again.": {
       "localizations": {
         "en": {
@@ -4665,22 +4535,6 @@
         }
       }
     },
-    "Dismiss pending updates": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dismiss pending updates"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "忽略待同步更新"
-          }
-        }
-      }
-    },
     "Dismiss proposal": {
       "localizations": {
         "en": {
@@ -4757,22 +4611,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "更早"
-          }
-        }
-      }
-    },
-    "Edit": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edit"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "编辑"
           }
         }
       }
@@ -6651,22 +6489,6 @@
         }
       }
     },
-    "Loading archived chats…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading archived chats…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在加载已归档对话…"
-          }
-        }
-      }
-    },
     "Loading artifact source…": {
       "localizations": {
         "en": {
@@ -8187,22 +8009,6 @@
         }
       }
     },
-    "No Archived Chats": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Archived Chats"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无已归档对话"
-          }
-        }
-      }
-    },
     "No Checkpoints Yet": {
       "localizations": {
         "en": {
@@ -8999,38 +8805,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "通知"
-          }
-        }
-      }
-    },
-    "Notify Main": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notify Main"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "汇报给 Main"
-          }
-        }
-      }
-    },
-    "Notify Main on output": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notify Main on output"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "有输出时通知 Main"
           }
         }
       }
@@ -11003,22 +10777,6 @@
         }
       }
     },
-    "Reopen Chat": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reopen Chat"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重新打开对话"
-          }
-        }
-      }
-    },
     "Replay Paper Press intro": {
       "localizations": {
         "en": {
@@ -11031,22 +10789,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "重播引导动画"
-          }
-        }
-      }
-    },
-    "Report to Main when done": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Report to Main when done"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "完成后向主对话汇报"
           }
         }
       }
@@ -11838,22 +11580,6 @@
         }
       }
     },
-    "Saving…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saving…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在保存…"
-          }
-        }
-      }
-    },
     "Scan Bridge QR": {
       "localizations": {
         "en": {
@@ -12298,23 +12024,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先发送至少一条消息后再执行回退或分支。"
-          }
-        }
-      }
-    },
-    "Send at least one message before rewinding this conversation.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send at least one message before rewinding this conversation."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请先发送至少一条消息后再回退此对话。"
           }
         }
       }
@@ -13445,22 +13154,6 @@
         }
       }
     },
-    "Summarize in Main": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Summarize in Main"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "汇总到主对话"
-          }
-        }
-      }
-    },
     "Switch in Terminal (>_)": {
       "localizations": {
         "en": {
@@ -13569,22 +13262,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在同步用量…"
-          }
-        }
-      }
-    },
-    "Syncing…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Syncing…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在同步…"
           }
         }
       }
@@ -14198,22 +13875,6 @@
         }
       }
     },
-    "Thread update · %@ (%@)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Thread update · %@ (%@)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "线程进展转发 · %@（%@）"
-          }
-        }
-      }
-    },
     "Threads": {
       "localizations": {
         "en": {
@@ -14626,22 +14287,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "视图"
-          }
-        }
-      }
-    },
-    "Unable to Load Archive": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unable to Load Archive"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法加载已归档对话"
           }
         }
       }
@@ -15254,22 +14899,6 @@
         }
       }
     },
-    "Wake Main automatically when this routine produces non-empty output.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wake Main automatically when this routine produces non-empty output."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当此 Routine 产出非空结果时自动唤醒 Main。"
-          }
-        }
-      }
-    },
     "Wake Session": {
       "localizations": {
         "en": {
@@ -15752,22 +15381,6 @@
         }
       }
     },
-    "completed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "completed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成"
-          }
-        }
-      }
-    },
     "configured channels": {
       "localizations": {
         "en": {
@@ -15812,22 +15425,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "每 %lld 秒"
-          }
-        }
-      }
-    },
-    "failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "failed"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "失败"
           }
         }
       }
@@ -16084,22 +15681,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "基于摘要"
-          }
-        }
-      }
-    },
-    "waiting for input": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "waiting for input"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等待确认"
           }
         }
       }

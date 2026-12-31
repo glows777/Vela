@@ -42,7 +42,11 @@ public struct UsageView: View {
                     loadingCard(colors: colors)
                 } else {
                     if let error = controller.errorMessage {
-                        inlineErrorBanner(message: error, colors: colors)
+                        VelaErrorBanner(
+                            message: error,
+                            actionTitle: VelaL10n.r("Retry", locale: locale),
+                            onAction: { Task { await controller.refreshAll() } }
+                        )
                     }
 
                     if let quotaCards = controller.quotas?.cards, !quotaCards.isEmpty {
@@ -50,7 +54,15 @@ public struct UsageView: View {
                     }
 
                     if let quotasError = controller.quotasError {
-                        quotasErrorBanner(message: quotasError, colors: colors)
+                        VelaErrorBanner(
+                            title: VelaL10n.r("Unable to load quotas", locale: locale),
+                            message: quotasError,
+                            actionTitle: VelaL10n.r("Retry", locale: locale),
+                            actionDisabled: controller.isLoadingQuotas,
+                            actionAccessibilityId: "usageQuotasRetryButton",
+                            onAction: { Task { await controller.retryQuotas() } }
+                        )
+                        .accessibilityIdentifier("usageQuotasErrorBanner")
                     }
 
                     if let stats = controller.activeStats {
@@ -339,18 +351,14 @@ public struct UsageView: View {
     }
 
     private func emptyStateCard(colors: VelaMonoColors) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(VelaL10n.r("No Usage Recorded", locale: locale))
-                .font(.headline)
-                .foregroundStyle(colors.ink)
-            Text(
-                VelaL10n.r(
-                    "Run agents on your connected hosts or adjust filters to see cross-engine usage.",
-                    locale: locale
-                )
-            )
-            .font(.subheadline)
-            .foregroundStyle(colors.inkSecondary)
+        VelaEmptyStateCard(
+            title: VelaL10n.r("No Usage Recorded", locale: locale),
+            message: VelaL10n.r(
+                "Run agents on your connected hosts or adjust filters to see cross-engine usage.",
+                locale: locale
+            ),
+            cornerRadius: 20
+        ) {
             HStack(spacing: 10) {
                 Button {
                     Task { await controller.refreshAll() }
@@ -371,23 +379,17 @@ public struct UsageView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .usageMonoCard(colors: colors, padding: 16)
     }
 
     private func offlineCard(colors: VelaMonoColors) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(VelaL10n.r("Host Bridge Offline", locale: locale))
-                .font(.headline)
-                .foregroundStyle(colors.ink)
-            Text(
-                VelaL10n.r(
-                    "Reconnect to your Host Bridge to view live usage stats and subscription quotas.",
-                    locale: locale
-                )
-            )
-            .font(.subheadline)
-            .foregroundStyle(colors.inkSecondary)
+        VelaEmptyStateCard(
+            title: VelaL10n.r("Host Bridge Offline", locale: locale),
+            message: VelaL10n.r(
+                "Reconnect to your Host Bridge to view live usage stats and subscription quotas.",
+                locale: locale
+            ),
+            cornerRadius: 20
+        ) {
             Button {
                 session.reconnect()
             } label: {
@@ -397,18 +399,15 @@ public struct UsageView: View {
             .buttonStyle(.glassProminent)
             .tint(colors.prominentFill)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .usageMonoCard(colors: colors, padding: 16)
     }
 
     private func errorCard(message: String, colors: VelaMonoColors) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(VelaL10n.r("Unable to Load Usage", locale: locale))
-                .font(.headline)
-                .foregroundStyle(colors.blocked)
-            Text(verbatim: message)
-                .font(.footnote)
-                .foregroundStyle(colors.inkSecondary)
+        VelaEmptyStateCard(
+            title: VelaL10n.r("Unable to Load Usage", locale: locale),
+            verbatimMessage: message,
+            tone: .error,
+            cornerRadius: 20
+        ) {
             Button {
                 Task { await controller.loadInitial() }
             } label: {
@@ -418,62 +417,6 @@ public struct UsageView: View {
             .buttonStyle(.glassProminent)
             .tint(colors.prominentFill)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .usageMonoCard(colors: colors, padding: 16)
-    }
-
-    private func quotasErrorBanner(message: String, colors: VelaMonoColors) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            VelaStatusDot(state: .blocked, size: 7)
-                .padding(.top, 5)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(VelaL10n.r("Unable to load quotas", locale: locale))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(colors.blocked)
-                Text(verbatim: message)
-                    .font(.caption2)
-                    .foregroundStyle(colors.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 6)
-            Button(VelaL10n.r("Retry", locale: locale)) {
-                Task { await controller.retryQuotas() }
-            }
-            .font(.caption.weight(.bold))
-            .foregroundStyle(colors.ink)
-            .disabled(controller.isLoadingQuotas)
-            .accessibilityIdentifier("usageQuotasRetryButton")
-        }
-        .padding(12)
-        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.blockedRing, lineWidth: 0.75)
-        )
-        .accessibilityIdentifier("usageQuotasErrorBanner")
-    }
-
-    private func inlineErrorBanner(message: String, colors: VelaMonoColors) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            VelaStatusDot(state: .blocked, size: 7)
-                .padding(.top, 5)
-            Text(verbatim: message)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(colors.blocked)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 6)
-            Button(VelaL10n.r("Retry", locale: locale)) {
-                Task { await controller.refreshAll() }
-            }
-            .font(.caption.weight(.bold))
-            .foregroundStyle(colors.ink)
-        }
-        .padding(12)
-        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.blockedRing, lineWidth: 0.75)
-        )
     }
 }
 #endif

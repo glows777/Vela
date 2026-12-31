@@ -76,13 +76,7 @@ public struct ChatStageView: View {
     }
 
     private var activeLivePreview: HerdrLivePreview? {
-        guard let preview = controller.livePreview,
-            preview.terminal == terminal.address,
-            preview.displaySegments?.isEmpty == false
-                || preview.text?.isEmpty == false
-                || preview.thinking?.isEmpty == false
-        else { return nil }
-        return preview
+        controller.activeLivePreview(for: terminal.address)
     }
 
     private var inlineProjectCardIds: ProjectInlineCardIds {
@@ -374,14 +368,10 @@ public struct ChatStageView: View {
                 stageStatusHeader(isSleeping: isSleeping, hasEarlier: hasEarlier, colors: colors, proxy: proxy)
 
                 if controller.isLoadingTranscript {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text(VelaL10n.r("Loading transcript…"))
-                            .font(.subheadline)
-                            .foregroundStyle(colors.inkSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 40)
+                    VelaLoadingStateRow(
+                        message: VelaL10n.r("Loading transcript…"),
+                        verticalPadding: 40
+                    )
                 } else {
                     let isUnbound: Bool = {
                         if case .unbound = controller.transcriptState?.binding { return true }
@@ -440,9 +430,13 @@ public struct ChatStageView: View {
         }
 
         if let transcriptError = controller.transcriptError {
-            ChatInlineErrorBanner(message: transcriptError) {
-                Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
-            }
+            VelaErrorBanner(
+                message: transcriptError,
+                layout: .compactCard,
+                showDot: false,
+                actionTitle: VelaL10n.r("Retry"),
+                onAction: { Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) } }
+            )
         }
     }
 

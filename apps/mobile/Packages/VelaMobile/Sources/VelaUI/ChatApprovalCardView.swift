@@ -20,7 +20,6 @@ struct ChatApprovalCardView: View {
 
     @State private var replyText = ""
     @State private var expandedCommand = false
-    @State private var copiedCommand = false
     @State private var pendingChecks: [String: Bool] = [:]
     @State private var editingOptionKey: String?
     @State private var editingDraft = ""
@@ -59,18 +58,13 @@ struct ChatApprovalCardView: View {
             }
 
             if let errorMessage, !errorMessage.isEmpty {
-                HStack(spacing: 6) {
-                    Text(verbatim: errorMessage)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(colors.blocked)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button(VelaL10n.r("Refresh"), action: onRefresh)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(colors.ink)
-                }
-                .padding(8)
-                .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VelaErrorBanner(
+                    message: errorMessage,
+                    layout: .compactCard,
+                    showDot: false,
+                    actionTitle: VelaL10n.r("Refresh"),
+                    onAction: onRefresh
+                )
             }
 
             actionControls(parsed: parsed, colors: colors)
@@ -83,11 +77,7 @@ struct ChatApprovalCardView: View {
             }
         }
         .padding(14)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.blockedRing, lineWidth: 1.2)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 22, border: colors.blockedRing, lineWidth: 1.2)
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.08), radius: 14, y: 4)
         .onChange(of: promptSignature) { _, _ in
             expandedCommand = false
@@ -141,32 +131,13 @@ struct ChatApprovalCardView: View {
                     .foregroundStyle(colors.inkTertiary)
             }
 
-            Button(action: onRefresh) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(colors.inkSecondary)
-                    .frame(width: 26, height: 26)
-                    .background(colors.surfaceSubtle, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isResolving)
-            .accessibilityLabel(VelaL10n.r("Refresh approval"))
+            VelaCircleIconButton(systemImage: "arrow.clockwise", fontWeight: .semibold, size: 26, disabled: isResolving, action: onRefresh)
+                .accessibilityLabel(VelaL10n.r("Refresh approval"))
 
             if parsed.cancel == true {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onAction(.cancel)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(colors.inkSecondary)
-                        .frame(width: 26, height: 26)
-                        .background(colors.surfaceSubtle, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isResolving)
-                .accessibilityLabel(VelaL10n.r("Cancel prompt"))
-                .accessibilityIdentifier("approvalCancelButton")
+                VelaCircleIconButton(systemImage: "xmark", size: 26, disabled: isResolving) { onAction(.cancel) }
+                    .accessibilityLabel(VelaL10n.r("Cancel prompt"))
+                    .accessibilityIdentifier("approvalCancelButton")
             }
         }
     }
@@ -204,30 +175,18 @@ struct ChatApprovalCardView: View {
                         }
                         .frame(maxHeight: expandedCommand ? 240 : 156)
                         .padding(10)
-                        .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
-                        )
+                        .velaMonoCard(colors: colors, cornerRadius: 12, fill: colors.surfaceSubtle)
 
-                        Button {
-                            UIPasteboard.general.string = rawCommand
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            copiedCommand = true
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(1400))
-                                await MainActor.run { copiedCommand = false }
-                            }
-                        } label: {
-                            Image(systemName: copiedCommand ? "checkmark" : "doc.on.doc")
+                        VelaCopyFeedbackButton(text: rawCommand) { copied in
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(copiedCommand ? colors.live : colors.inkSecondary)
+                                .foregroundStyle(copied ? colors.live : colors.inkSecondary)
                                 .frame(width: 26, height: 26)
                                 .background(colors.surface, in: Circle())
+                                .accessibilityLabel(copied ? VelaL10n.r("Copied command") : VelaL10n.r("Copy command"))
                         }
                         .buttonStyle(.plain)
                         .padding(6)
-                        .accessibilityLabel(copiedCommand ? VelaL10n.r("Copied command") : VelaL10n.r("Copy command"))
                         .accessibilityIdentifier("approvalCopyCommand")
                     }
 
@@ -398,18 +357,12 @@ struct ChatApprovalCardView: View {
 
                 HStack(spacing: 4) {
                     if option.cycles == true {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onAction(.cycle(optionIndex: index, direction: "left"))
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(colors.inkSecondary)
-                                .frame(width: 24, height: 24)
-                                .background(colors.surface, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isResolving)
+                        cycleArrowButton(
+                            systemImage: "chevron.left",
+                            direction: "left",
+                            optionIndex: index,
+                            colors: colors
+                        )
                     }
 
                     Text(verbatim: value)
@@ -418,28 +371,18 @@ struct ChatApprovalCardView: View {
                         .padding(.horizontal, 6)
 
                     if option.cycles == true {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onAction(.cycle(optionIndex: index, direction: "right"))
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(colors.inkSecondary)
-                                .frame(width: 24, height: 24)
-                                .background(colors.surface, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isResolving)
+                        cycleArrowButton(
+                            systemImage: "chevron.right",
+                            direction: "right",
+                            optionIndex: index,
+                            colors: colors
+                        )
                     }
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(option.selected == true ? colors.blockedRing : colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 12, fill: colors.surfaceSubtle, border: option.selected == true ? colors.blockedRing : colors.hairline)
             .accessibilityIdentifier("approvalOption_\(index)")
         } else if editingOptionKey == key {
             // Inline freeform editable option row
@@ -475,11 +418,7 @@ struct ChatApprovalCardView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(colors.blockedRing, lineWidth: 1)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 12, fill: colors.surfaceSubtle, border: colors.blockedRing, lineWidth: 1)
         } else {
             let isCheckbox = option.checked != nil
             let isChecked = isCheckbox ? effectiveChecked(option, index: index) : false
@@ -542,16 +481,12 @@ struct ChatApprovalCardView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    isPrimary ? colors.prominentFill : colors.surfaceSubtle,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(
-                            isChecked ? colors.live : (option.selected == true ? colors.blockedRing : colors.hairline),
-                            lineWidth: isChecked ? 1 : 0.75
-                        )
+                .velaMonoCard(
+                    colors: colors,
+                    cornerRadius: 12,
+                    fill: isPrimary ? colors.prominentFill : colors.surfaceSubtle,
+                    border: isChecked ? colors.live : (option.selected == true ? colors.blockedRing : colors.hairline),
+                    lineWidth: isChecked ? 1 : 0.75
                 )
             }
             .buttonStyle(.plain)
@@ -621,6 +556,17 @@ struct ChatApprovalCardView: View {
         editingDraft = ""
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         onAction(.inlineText(optionIndex: index, text: trimmed))
+    }
+
+    private func cycleArrowButton(
+        systemImage: String,
+        direction: String,
+        optionIndex: Int,
+        colors: VelaMonoColors
+    ) -> some View {
+        VelaCircleIconButton(systemImage: systemImage, fill: colors.surface, disabled: isResolving) {
+            onAction(.cycle(optionIndex: optionIndex, direction: direction))
+        }
     }
 
     private func terminalEscapeButton(colors: VelaMonoColors) -> some View {

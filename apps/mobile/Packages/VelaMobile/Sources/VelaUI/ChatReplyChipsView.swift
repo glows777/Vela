@@ -45,11 +45,7 @@ struct ChatReplyChipsView: View {
                         .padding(.leading, 10)
                         .padding(.trailing, 6)
                         .padding(.vertical, 6)
-                        .background(colors.surface, in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-                        )
+                        .velaCapsulePill(fill: colors.surface, border: colors.hairlineStrong)
                     }
                     .buttonStyle(.plain)
                     .disabled(disabled)

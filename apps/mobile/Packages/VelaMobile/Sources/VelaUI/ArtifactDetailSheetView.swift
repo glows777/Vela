@@ -106,7 +106,6 @@ public struct ArtifactDetailSheetView: View {
     @State private var loadedWorkspaceText: String?
     @State private var isLoadingWorkspaceFile = false
     @State private var workspaceLoadError: String?
-    @State private var copied = false
 
     public init(
         card: CanonicalArtifactCard,
@@ -209,15 +208,7 @@ public struct ArtifactDetailSheetView: View {
                 }
                 if let copyableText {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            UIPasteboard.general.string = copyableText
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            copied = true
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(1400))
-                                await MainActor.run { copied = false }
-                            }
-                        } label: {
+                        VelaCopyFeedbackButton(text: copyableText) { copied in
                             Label(
                                 copied ? VelaL10n.r("Copied") : VelaL10n.r("Copy"),
                                 systemImage: copied ? "checkmark" : "doc.on.doc"
@@ -336,30 +327,7 @@ public struct ArtifactDetailSheetView: View {
                 }
             }
 
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(previewSlice.lines.enumerated()), id: \.offset) { idx, line in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(verbatim: "\(idx + 1)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(colors.inkTertiary)
-                                .frame(width: 42, alignment: .trailing)
-                            Text(verbatim: line.isEmpty ? " " : line)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(colors.ink)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 1.5)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(.vertical, 10)
-            }
-            .defaultScrollAnchor(.topLeading)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VelaLineNumberedSourceView(lines: previewSlice.lines, gutterWidth: 42)
         }
     }
 
@@ -385,11 +353,7 @@ public struct ArtifactDetailSheetView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(colors.hairline, lineWidth: 0.75)
-                )
+                .velaMonoCard(colors: colors, cornerRadius: 16)
 
                 if let workspaceLoadError {
                     Text(verbatim: workspaceLoadError)

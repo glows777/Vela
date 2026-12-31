@@ -234,11 +234,7 @@ public struct ProjectAttachedOutputsView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(colors.hairlineStrong, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 9, border: colors.hairlineStrong)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -345,16 +341,9 @@ private struct ProjectAttachmentImageThumbnail: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: title))
             } else {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(colors.surfaceSubtle)
+                ProgressView().controlSize(.small)
                     .frame(width: 156, height: 104)
-                    .overlay {
-                        ProgressView().controlSize(.small)
-                    }
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
-                    )
+                    .velaMonoCard(colors: colors, cornerRadius: 10, fill: colors.surfaceSubtle)
             }
         }
         .task(id: cacheKey) {
@@ -412,6 +401,13 @@ private struct ProjectImageLightboxView: View {
         )
     }
 
+    private func resetZoom() {
+        scale = 1
+        baseScale = 1
+        offset = .zero
+        baseOffset = .zero
+    }
+
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
@@ -431,12 +427,7 @@ private struct ProjectImageLightboxView: View {
                             .onEnded { _ in
                                 baseScale = scale
                                 if scale <= 1.02 {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        scale = 1
-                                        baseScale = 1
-                                        offset = .zero
-                                        baseOffset = .zero
-                                    }
+                                    withAnimation(.easeOut(duration: 0.16)) { resetZoom() }
                                 } else {
                                     let clamped = clampedOffset(offset, for: scale, in: geo.size)
                                     offset = clamped
@@ -463,15 +454,7 @@ private struct ProjectImageLightboxView: View {
                     )
                     .onTapGesture(count: 2) {
                         withAnimation(.easeOut(duration: 0.18)) {
-                            if scale > 1.05 {
-                                scale = 1
-                                baseScale = 1
-                                offset = .zero
-                                baseOffset = .zero
-                            } else {
-                                scale = 2.2
-                                baseScale = 2.2
-                            }
+                            if scale > 1.05 { resetZoom() } else { scale = 2.2; baseScale = 2.2 }
                         }
                     }
             }

@@ -68,15 +68,10 @@ public struct InboxTabView: View {
                     }
 
                     if let projectSummaryError = session.projects.projectsError ?? session.projects.summaryRefreshError {
-                        HStack(alignment: .top, spacing: 8) {
-                            VelaStatusDot(state: .blocked, size: 7)
-                                .padding(.top, 5)
-                            Text(verbatim: projectSummaryError)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(colors.blocked)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 6)
-                            Button(VelaL10n.r("Retry", locale: locale)) {
+                        VelaErrorBanner(
+                            message: projectSummaryError,
+                            actionTitle: VelaL10n.r("Retry", locale: locale),
+                            onAction: {
                                 Task {
                                     if session.projects.projectsError != nil {
                                         await session.projects.refreshProjects()
@@ -85,25 +80,16 @@ public struct InboxTabView: View {
                                     }
                                 }
                             }
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(colors.ink)
-                        }
-                        .padding(12)
-                        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(colors.blockedRing, lineWidth: 0.75)
                         )
                         .accessibilityIdentifier("inboxProjectsErrorBanner")
                     }
 
                     if !pendingP2PApprovals.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionHeader(
-                                VelaL10n.tr("Cross-Project Approvals", locale: locale),
+                            VelaSectionHeader(
+                                title: VelaL10n.tr("Cross-Project Approvals", locale: locale),
                                 trailing: VelaL10n.tr("\(pendingP2PApprovals.count) pending", locale: locale),
-                                trailingColor: colors.blocked,
-                                colors: colors
+                                trailingColor: colors.blocked
                             )
                             ForEach(pendingP2PApprovals) { req in
                                 ProjectP2PApprovalCardView(
@@ -124,11 +110,10 @@ public struct InboxTabView: View {
 
                     if !waitingProjects.isEmpty, let onOpenProject {
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionHeader(
-                                VelaL10n.tr("Projects Waiting", locale: locale),
+                            VelaSectionHeader(
+                                title: VelaL10n.tr("Projects Waiting", locale: locale),
                                 trailing: VelaL10n.tr("\(waitingProjects.count) projects", locale: locale),
-                                trailingColor: colors.blocked,
-                                colors: colors
+                                trailingColor: colors.blocked
                             )
                             VStack(spacing: 0) {
                                 ForEach(Array(waitingProjects.enumerated()), id: \.element.id) { idx, project in
@@ -146,21 +131,16 @@ public struct InboxTabView: View {
                                     }
                                 }
                             }
-                            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                    .stroke(colors.blockedRing, lineWidth: 0.75)
-                            )
+                            .velaMonoCard(colors: colors, cornerRadius: 22, border: colors.blockedRing)
                         }
                     }
 
                     if !needsYou.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            sectionHeader(
-                                VelaL10n.tr("Needs You"),
+                            VelaSectionHeader(
+                                title: VelaL10n.tr("Needs You"),
                                 trailing: VelaL10n.tr("\(needsYou.count) urgent"),
-                                trailingColor: colors.blocked,
-                                colors: colors
+                                trailingColor: colors.blocked
                             )
                             VStack(spacing: 10) {
                                 ForEach(visibleUrgent) { item in
@@ -202,11 +182,10 @@ public struct InboxTabView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 12) {
-                        sectionHeader(
-                            VelaL10n.tr("Active & Recent"),
+                        VelaSectionHeader(
+                            title: VelaL10n.tr("Active & Recent"),
                             trailing: VelaL10n.tr("\(activeAgents.count) live"),
-                            trailingColor: colors.inkSecondary,
-                            colors: colors
+                            trailingColor: colors.inkSecondary
                         )
 
                         if activeAgents.isEmpty && needsYou.isEmpty {
@@ -238,11 +217,7 @@ public struct InboxTabView: View {
                                     }
                                 }
                             }
-                            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                    .stroke(colors.hairline, lineWidth: 0.75)
-                            )
+                            .velaMonoCard(colors: colors, cornerRadius: 22)
                         }
                     }
                     .inboxSectionEntrance(
@@ -305,7 +280,7 @@ public struct InboxTabView: View {
     private func connectionStatusPill(colors: VelaMonoColors) -> some View {
         Button(action: onTapConnectionPill) {
             HStack(spacing: 6) {
-                VelaStatusDot(state: signalState(for: session.connectionStatus), size: 7)
+                VelaStatusDot(state: session.connectionStatus.signalState, size: 7)
                 Text(toolbarStatusLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(colors.ink)
@@ -360,11 +335,7 @@ public struct InboxTabView: View {
                 .lineLimit(1)
         }
         .padding(14)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.blockedRing, lineWidth: 1)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 22, border: colors.blockedRing, lineWidth: 1)
     }
 
     private func agentRow(_ item: HerdrSidebarTreeItem, colors: VelaMonoColors) -> some View {
@@ -375,43 +346,20 @@ public struct InboxTabView: View {
         return HStack(spacing: 12) {
             EngineIcon(engine: item.engineTag, size: 20)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    if item.pinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(colors.inkTertiary)
-                    }
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(colors.ink)
-                        .lineLimit(1)
-                }
+                VelaPinnedRowTitle(title: item.title, pinned: item.pinned)
                 Text([terminal.machine ?? VelaL10n.tr("This computer"), ctx.spaceName].joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(colors.inkSecondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            HStack(spacing: 8) {
-                if session.isTerminalSleeping(item.terminal.address) {
-                    Image(systemName: "moon.zzz")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(colors.inkTertiary)
-                        .accessibilityLabel(VelaL10n.r("Sleeping"))
-                }
-                if session.scheduledSend(for: item.terminal.address) != nil {
-                    Image(systemName: "clock")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(colors.live)
-                        .accessibilityLabel(VelaL10n.r("Scheduled send"))
-                }
-                if let statusMark = item.statusMark {
-                    VelaStatusMark(state: statusMark.statusMarkState, size: 14)
-                }
-                Text(relTime)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(colors.inkTertiary)
-            }
+            VelaAgentTrailingStatus(
+                isSleeping: session.isTerminalSleeping(item.terminal.address),
+                hasScheduledSend: session.scheduledSend(for: item.terminal.address) != nil,
+                statusMark: item.statusMark?.statusMarkState,
+                relativeTime: relTime,
+                spacing: 8
+            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -419,20 +367,14 @@ public struct InboxTabView: View {
     }
 
     private func emptyInboxCard(colors: VelaMonoColors) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(
-                session.connectionStatus.isConnected
-                    ? VelaL10n.r("No Active Agents Yet")
-                    : VelaL10n.r("Waiting for Host Bridge")
-            )
-                .font(.headline)
-            Text(
-                session.connectionStatus.isConnected
-                    ? VelaL10n.r("Your Host Bridge is connected over Tailscale. Tap + to launch a local or remote agent.")
-                    : VelaL10n.r("Start the bridge on your host (`bun run --cwd apps/desktop bridge`) and confirm Tailscale is connected.")
-            )
-            .font(.subheadline)
-            .foregroundStyle(colors.inkSecondary)
+        VelaEmptyStateCard(
+            title: session.connectionStatus.isConnected
+                ? VelaL10n.r("No Active Agents Yet")
+                : VelaL10n.r("Waiting for Host Bridge"),
+            message: session.connectionStatus.isConnected
+                ? VelaL10n.r("Your Host Bridge is connected over Tailscale. Tap + to launch a local or remote agent.")
+                : VelaL10n.r("Start the bridge on your host (`bun run --cwd apps/desktop bridge`) and confirm Tailscale is connected.")
+        ) {
             if session.connectionStatus.isConnected {
                 Button {
                     onTapNewAgent(nil)
@@ -453,54 +395,15 @@ public struct InboxTabView: View {
                 .tint(colors.prominentFill)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
     }
 
     private func signingBanner(expiry: ProvisioningExpiryInfo, colors: VelaMonoColors) -> some View {
         let countdown = VelaL10n.formatExpiryCountdown(expiry)
-        return HStack(spacing: 10) {
-            VelaStatusDot(state: .blocked)
-            Text(VelaL10n.r("Personal signing profile: \(countdown). Re-run `install-device.sh` soon."))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(colors.blocked)
-            Spacer()
-        }
-        .padding(12)
-        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func sectionHeader(
-        _ title: String,
-        trailing: String,
-        trailingColor: Color,
-        colors: VelaMonoColors
-    ) -> some View {
-        HStack {
-            Text(title.uppercased())
-                .font(.caption.weight(.bold))
-                .tracking(0.7)
-                .foregroundStyle(colors.inkTertiary)
-            Spacer()
-            Text(trailing)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(trailingColor)
-        }
-        .padding(.horizontal, 6)
-    }
-
-    private func signalState(for status: BridgeConnectionStatus) -> VelaSignalState {
-        switch status {
-        case .connected: .live
-        case .connecting, .reconnecting: .running
-        case .failed: .blocked
-        case .disconnected: .idle
-        }
+        return VelaErrorBanner(
+            message: VelaL10n.tr("Personal signing profile: \(countdown). Re-run `install-device.sh` soon."),
+            layout: .card,
+            showRing: false
+        )
     }
 
     private var toolbarStatusLabel: String {
@@ -508,13 +411,7 @@ public struct InboxTabView: View {
             let summary = HerdrSidebarQueries.footerSummary(from: snapshot)
             return VelaL10n.formatHostSummary(hostCount: summary.hostCount, liveCount: summary.liveCount)
         }
-        switch session.connectionStatus {
-        case .connected: return VelaL10n.tr("Live")
-        case .connecting: return VelaL10n.tr("Connecting")
-        case .reconnecting(let attempt, _, _): return VelaL10n.tr("Retry #\(attempt)")
-        case .failed: return VelaL10n.tr("Error")
-        case .disconnected: return VelaL10n.tr("Offline")
-        }
+        return session.connectionStatus.shortBadgeLabel
     }
 }
 

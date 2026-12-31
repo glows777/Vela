@@ -47,8 +47,7 @@ struct ChatSubagentPillView: View {
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .background(colors.surface, in: Capsule())
-                    .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                    .velaCapsulePill(fill: colors.surface, border: colors.hairlineStrong)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("chatSubagentPill")
@@ -79,7 +78,6 @@ struct ChatSubagentSheetView: View {
     @State private var sidechainResult: HerdrSubagentTranscriptResult?
     @State private var isLoadingSidechain = false
     @State private var promptExpanded = false
-    @State private var copiedLog = false
 
     private var selected: HerdrSubagentItem? {
         guard let selectedId else { return nil }
@@ -134,19 +132,11 @@ struct ChatSubagentSheetView: View {
                 if let item = selected {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if !copyableOutput.isEmpty {
-                            Button {
-                                UIPasteboard.general.string = copyableOutput
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                copiedLog = true
-                                Task {
-                                    try? await Task.sleep(for: .milliseconds(1400))
-                                    await MainActor.run { copiedLog = false }
-                                }
-                            } label: {
+                            VelaCopyFeedbackButton(text: copyableOutput) { copiedLog in
                                 Image(systemName: copiedLog ? "checkmark" : "doc.on.doc")
                                     .font(.caption.weight(.semibold))
+                                    .accessibilityLabel(copiedLog ? VelaL10n.r("Copied log") : VelaL10n.r("Copy log"))
                             }
-                            .accessibilityLabel(copiedLog ? VelaL10n.r("Copied log") : VelaL10n.r("Copy log"))
                         }
 
                         if let childAddr = item.childTerminalAddress {
@@ -218,12 +208,9 @@ struct ChatSubagentSheetView: View {
                                     .foregroundStyle(colors.inkTertiary)
                             }
 
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(colors.inkTertiary)
+                            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(colors.inkTertiary)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
+                        .padding(EdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -234,11 +221,7 @@ struct ChatSubagentSheetView: View {
                     }
                 }
             }
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 20)
             .padding(16)
         }
     }
@@ -409,34 +392,17 @@ struct ChatSubagentSheetView: View {
                             }
                         } else {
                             VStack(alignment: .leading, spacing: 8) {
-                                ForEach(turn.renderSegments) { seg in
-                                    switch seg {
-                                    case .steps(_, let group):
-                                        ChatStepGroupCard(
-                                            group: group,
-                                            textSize: session.chatTextSize
-                                        )
-                                    case .prose(let segId, let md, let hasMath):
-                                        VelaMarkdownView(
-                                            markdown: md,
-                                            textSize: session.chatTextSize,
-                                            baseId: "sub:\(segId)",
-                                            isHostProjectedProse: turn.displaySegments != nil,
-                                            hostHasMath: hasMath,
-                                            terminalAddress: terminalAddress,
-                                            session: session
-                                        )
-                                    case .code(_, let lang, let code, let isClosed):
-                                        VelaCodeSegmentView(
-                                            lang: lang,
-                                            code: code,
-                                            isClosed: isClosed,
-                                            textSize: session.chatTextSize
-                                        )
-                                    case .artifactCard, .projectInline, .intelligentUi, .image:
-                                        EmptyView()
-                                    }
-                                }
+                                CanonicalRenderSegmentsView(
+                                    segments: turn.renderSegments,
+                                    textSize: session.chatTextSize,
+                                    isHostProjectedProse: turn.displaySegments != nil,
+                                    terminalAddress: terminalAddress,
+                                    session: session,
+                                    intelligentUiContext: .projectMessage(messageId: "sub:\(turn.id)"),
+                                    renderRichInteractiveSegments: false,
+                                    proseIdPrefix: "sub:",
+                                    onSendToAgent: nil
+                                )
                             }
                             .accessibilityIdentifier("subagentTurn_\(turn.id)")
                         }
@@ -483,11 +449,7 @@ struct ChatSubagentSheetView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 14)
     }
 
     private func rawOutputScroll(

@@ -65,35 +65,7 @@ public struct ProjectOverviewSheet: View {
     }
 
     private var decisionHandlers: ProjectInlineActionHandlers {
-        ProjectInlineActionHandlers(
-            liveThreadStatus: { threadId in
-                guard let thread = threads.first(where: { $0.id == threadId }) else { return nil }
-                return ProjectsHelpers.effectiveThreadStatus(for: thread, snapshot: session.snapshot)
-            },
-            liveThreadStatusMark: { threadId in
-                guard let thread = threads.first(where: { $0.id == threadId }) else { return nil }
-                return ProjectsHelpers.threadStatusMark(for: thread, snapshot: session.snapshot)
-            },
-            liveProposal: { proposalId in projectsModel.liveProposal(for: proposalId) },
-            liveP2PApproval: { requestId in projectsModel.liveP2PApproval(for: requestId) },
-            isProposalBusy: { proposalId, itemId in
-                projectsModel.isProposalBusy(proposalId: proposalId, itemId: itemId)
-            },
-            isP2PBusy: { requestId in projectsModel.busyP2PApprovalIds.contains(requestId) },
-            onSelectThread: onSelectThread,
-            onStartProposedItem: { proposalId, itemId in
-                Task { await projectsModel.startProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId) }
-            },
-            onDismissProposedItem: { proposalId, itemId in
-                Task { await projectsModel.dismissProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId) }
-            },
-            onStartAllProposed: { proposalId in
-                Task { await projectsModel.startAllProposed(slug: projectSlug, proposalId: proposalId) }
-            },
-            onResolveP2P: { requestId, decision in
-                Task { await projectsModel.resolveP2PApproval(approvalId: requestId, decision: decision) }
-            }
-        )
+        .live(session: session, projectSlug: projectSlug, onSelectThread: onSelectThread)
     }
 
     public var body: some View {
@@ -225,23 +197,11 @@ public struct ProjectOverviewSheet: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
-                    )
+                    .velaMonoCard(colors: colors, cornerRadius: 12)
                 }
 
                 if let error = projectsModel.activeProjectError {
-                    HStack(spacing: 8) {
-                        VelaStatusDot(state: .blocked, size: 7)
-                        Text(verbatim: error)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                        Spacer()
-                    }
-                    .padding(10)
-                    .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    VelaErrorBanner(message: error, layout: .compactCard)
                 }
 
                 if !pendingDecisions.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -253,20 +213,12 @@ public struct ProjectOverviewSheet: View {
                 }
 
                 if threads.isEmpty && !projectsModel.isLoadingActiveProject {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(VelaL10n.r("No Threads Yet", locale: locale))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(colors.ink)
-                        Text(VelaL10n.r("Ask the Main Coordinator to propose threads, or tap + to start an isolated worktree thread.", locale: locale))
-                            .font(.footnote)
-                            .foregroundStyle(colors.inkSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
+                    VelaEmptyStateCard(
+                        title: VelaL10n.r("No Threads Yet", locale: locale),
+                        message: VelaL10n.r("Ask the Main Coordinator to propose threads, or tap + to start an isolated worktree thread.", locale: locale),
+                        cornerRadius: 16,
+                        padding: 14,
+                        compactTypography: true
                     )
                 } else {
                     ForEach(groups) { group in
@@ -336,12 +288,12 @@ public struct ProjectOverviewSheet: View {
                 }
             }
         }
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(isWaiting ? colors.blockedRing : colors.hairline, lineWidth: 0.75)
+        .velaMonoCard(
+            colors: colors,
+            cornerRadius: 16,
+            border: isWaiting ? colors.blockedRing : colors.hairline,
+            clipped: true
         )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func threadRow(_ thread: ProjectThreadRef, colors: VelaMonoColors) -> some View {
@@ -398,8 +350,7 @@ public struct ProjectOverviewSheet: View {
                         .foregroundStyle(colors.inkSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(colors.surfaceSubtle, in: Capsule())
-                        .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.5))
+                        .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairlineStrong, lineWidth: 0.5)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(VelaL10n.r("Tasks \(todoText)", locale: locale))

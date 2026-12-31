@@ -77,89 +77,66 @@ extension BridgeSessionModel {
 
     // MARK: Stateful Lifecycle RPCs (Update `recentlyCreatedTerminals` / `optimisticScheduledSends`)
 
-    public func restartTerminal(_ terminal: String) async throws -> HerdrRestartTerminalResult {
-        let result: HerdrRestartTerminalResult = try await client.sendRequest(
+    private func sendHerdrTerminalRequest<R: Decodable & Sendable>(
+        _ payload: HerdrScopeRequest,
+        timeoutSeconds: Double,
+        createdTerminal: (R) -> HerdrTerminal?
+    ) async throws -> R {
+        let result: R = try await client.sendRequest(
             scope: .herdr,
-            payload: HerdrScopeRequest.restartTerminal(terminal: terminal),
-            as: HerdrRestartTerminalResult.self,
-            timeoutSeconds: Self.wakeTimeoutSeconds
+            payload: payload,
+            as: R.self,
+            timeoutSeconds: timeoutSeconds
         )
-        if case .true(let restarted, _) = result {
-            recentlyCreatedTerminals[restarted.address] = restarted
+        if let terminal = createdTerminal(result) {
+            recentlyCreatedTerminals[terminal.address] = terminal
         }
         return result
+    }
+
+    public func restartTerminal(_ terminal: String) async throws -> HerdrRestartTerminalResult {
+        try await sendHerdrTerminalRequest(.restartTerminal(terminal: terminal), timeoutSeconds: Self.wakeTimeoutSeconds) {
+            if case .true(let t, _) = $0 { return t }; return nil
+        }
     }
 
     public func wakeTerminal(_ terminal: String) async throws -> HerdrWakeTerminalResult {
-        let result: HerdrWakeTerminalResult = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.wakeTerminal(terminal: terminal),
-            as: HerdrWakeTerminalResult.self,
-            timeoutSeconds: Self.wakeTimeoutSeconds
-        )
-        if case .true(let woken) = result {
-            recentlyCreatedTerminals[woken.address] = woken
+        try await sendHerdrTerminalRequest(.wakeTerminal(terminal: terminal), timeoutSeconds: Self.wakeTimeoutSeconds) {
+            if case .true(let t) = $0 { return t }; return nil
         }
-        return result
     }
 
     public func reconnectDisconnected(_ terminal: String) async throws -> HerdrReconnectDisconnectedResult {
-        let result: HerdrReconnectDisconnectedResult = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.reconnectDisconnected(terminal: terminal),
-            as: HerdrReconnectDisconnectedResult.self,
-            timeoutSeconds: Self.wakeTimeoutSeconds
-        )
-        if case .true(let resumed, _) = result {
-            recentlyCreatedTerminals[resumed.address] = resumed
+        try await sendHerdrTerminalRequest(.reconnectDisconnected(terminal: terminal), timeoutSeconds: Self.wakeTimeoutSeconds) {
+            if case .true(let t, _) = $0 { return t }; return nil
         }
-        return result
     }
 
     /// Ensures a slept 0-PTY terminal is awake before viewing or sending, returning the
     /// live terminal address (which may be a newly relaunched address after wake).
     public func wakeTerminalIfNeeded(_ address: String) async throws -> String {
         guard isTerminalSleeping(address) else { return address }
-        let result = try await wakeTerminal(address)
-        switch result {
-        case .true(let woken):
-            return woken.address
-        case .false(let reason):
-            throw BridgeClientError.rpcError(code: "wake_failed", message: reason)
+        switch try await wakeTerminal(address) {
+        case .true(let woken): return woken.address
+        case .false(let reason): throw BridgeClientError.rpcError(code: "wake_failed", message: reason)
         }
     }
 
     public func executeRewind(_ input: HerdrRewindInput) async throws -> HerdrRewindResult {
-        let result: HerdrRewindResult = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.executeRewind(input: input),
-            as: HerdrRewindResult.self,
-            timeoutSeconds: Self.rewindTimeoutSeconds
-        )
-        if case .ok(_, let replacement, _, _, _, _) = result {
-            recentlyCreatedTerminals[replacement.address] = replacement
+        try await sendHerdrTerminalRequest(.executeRewind(input: input), timeoutSeconds: Self.rewindTimeoutSeconds) {
+            if case .ok(_, let t, _, _, _, _) = $0 { return t }; return nil
         }
-        return result
     }
 
     public func branchSession(_ input: HerdrBranchInput) async throws -> HerdrBranchResult {
-        let result: HerdrBranchResult = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.branchSession(input: input),
-            as: HerdrBranchResult.self,
-            timeoutSeconds: Self.rewindTimeoutSeconds
-        )
-        if case .ok(let branched, _, _) = result {
-            recentlyCreatedTerminals[branched.address] = branched
+        try await sendHerdrTerminalRequest(.branchSession(input: input), timeoutSeconds: Self.rewindTimeoutSeconds) {
+            if case .ok(let t, _, _) = $0 { return t }; return nil
         }
-        return result
     }
 
     public func setScheduledSend(_ input: HerdrSetScheduledSendInput) async throws -> HerdrScheduledSend {
         let saved: HerdrScheduledSend = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.setScheduledSend(input: input),
-            as: HerdrScheduledSend.self
+            scope: .herdr, payload: HerdrScopeRequest.setScheduledSend(input: input), as: HerdrScheduledSend.self
         )
         if HerdrSidebarQueries.scheduledSend(for: saved.terminal, in: snapshot) == saved {
             optimisticScheduledSends.removeValue(forKey: saved.terminal)
@@ -172,9 +149,7 @@ extension BridgeSessionModel {
     @discardableResult
     public func cancelScheduledSend(terminal: String) async throws -> Bool {
         let cancelled: Bool = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.cancelScheduledSend(terminal: terminal),
-            as: Bool.self
+            scope: .herdr, payload: HerdrScopeRequest.cancelScheduledSend(terminal: terminal), as: Bool.self
         )
         optimisticScheduledSends.removeValue(forKey: terminal)
         return cancelled
@@ -183,25 +158,16 @@ extension BridgeSessionModel {
     @discardableResult
     public func sendScheduledNow(terminal: String) async throws -> Bool {
         let sent: Bool = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.sendScheduledNow(terminal: terminal),
-            as: Bool.self
+            scope: .herdr, payload: HerdrScopeRequest.sendScheduledNow(terminal: terminal), as: Bool.self
         )
         optimisticScheduledSends.removeValue(forKey: terminal)
         return sent
     }
 
     public func reopenArchivedChat(archiveId: String) async throws -> HerdrResumeTerminalResult {
-        let result: HerdrResumeTerminalResult = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.reopenArchivedChat(archiveId: archiveId),
-            as: HerdrResumeTerminalResult.self,
-            timeoutSeconds: Self.wakeTimeoutSeconds
-        )
-        if case .true(let reopened, _) = result {
-            recentlyCreatedTerminals[reopened.address] = reopened
+        try await sendHerdrTerminalRequest(.reopenArchivedChat(archiveId: archiveId), timeoutSeconds: Self.wakeTimeoutSeconds) {
+            if case .true(let t, _) = $0 { return t }; return nil
         }
-        return result
     }
 }
 #endif

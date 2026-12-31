@@ -22,7 +22,6 @@ struct AddMachineSheet: View {
     @Bindable var session: BridgeSessionModel
     let onAdded: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     @State private var transport: MachineTransportKind = .ssh
@@ -35,78 +34,59 @@ struct AddMachineSheet: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("Transport")) {
-                    Picker(VelaL10n.r("Type"), selection: $transport) {
-                        ForEach(MachineTransportKind.allCases) { kind in
-                            Text(kind.title).tag(kind)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("addMachineTransportPicker")
-
-                    if transport == .ssh {
-                        TextField(VelaL10n.r("SSH target (e.g. dev@buildbox.ts.net)"), text: $target)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.callout.monospaced())
-                            .accessibilityIdentifier("addMachineTargetInput")
-                    } else {
-                        TextField(VelaL10n.r("Command (e.g. docker exec -i devbox hc)"), text: $viaCommand)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.callout.monospaced())
-                            .accessibilityIdentifier("addMachineViaInput")
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("Add Machine"),
+            submitTitle: VelaL10n.r("Add"),
+            isSubmitting: isSubmitting,
+            submitDisabled: isSubmitting,
+            disableCancelWhileSubmitting: true,
+            submitAccessibilityId: "addMachineSubmitButton",
+            errorMessage: errorMessage,
+            onCancel: { dismiss() },
+            onSubmit: { Task { await submit() } }
+        ) {
+            Section(VelaL10n.r("Transport")) {
+                Picker(VelaL10n.r("Type"), selection: $transport) {
+                    ForEach(MachineTransportKind.allCases) { kind in
+                        Text(kind.title).tag(kind)
                     }
                 }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("addMachineTransportPicker")
 
-                Section(VelaL10n.r("Identity")) {
-                    TextField(
-                        transport == .via ? VelaL10n.r("Machine name (required)") : VelaL10n.r("Machine name (optional)"),
-                        text: $name
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.callout.monospaced())
-                    .accessibilityIdentifier("addMachineNameInput")
-
-                    TextField(VelaL10n.r("Remote session name (optional)"), text: $sessionName)
+                if transport == .ssh {
+                    TextField(VelaL10n.r("SSH target (e.g. dev@buildbox.ts.net)"), text: $target)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.callout.monospaced())
-
-                    Toggle(VelaL10n.r("Temporary (do not persist)"), isOn: $temporary)
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                    }
+                        .accessibilityIdentifier("addMachineTargetInput")
+                } else {
+                    TextField(VelaL10n.r("Command (e.g. docker exec -i devbox hc)"), text: $viaCommand)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.callout.monospaced())
+                        .accessibilityIdentifier("addMachineViaInput")
                 }
             }
-            .navigationTitle(VelaL10n.r("Add Machine"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel")) { dismiss() }
-                        .disabled(isSubmitting)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isSubmitting ? VelaL10n.r("Adding…") : VelaL10n.r("Add")) {
-                        Task { await submit() }
-                    }
-                    .disabled(isSubmitting)
-                    .accessibilityIdentifier("addMachineSubmitButton")
-                }
+
+            Section(VelaL10n.r("Identity")) {
+                TextField(
+                    transport == .via ? VelaL10n.r("Machine name (required)") : VelaL10n.r("Machine name (optional)"),
+                    text: $name
+                )
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.callout.monospaced())
+                .accessibilityIdentifier("addMachineNameInput")
+
+                TextField(VelaL10n.r("Remote session name (optional)"), text: $sessionName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.callout.monospaced())
+
+                Toggle(VelaL10n.r("Temporary (do not persist)"), isOn: $temporary)
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationCornerRadius(36)
     }
 
     private func submit() async {
@@ -167,7 +147,6 @@ struct RenameMachineSheet: View {
     let machine: HerdrMachine
     let onRenamed: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     @State private var newName: String
@@ -182,48 +161,30 @@ struct RenameMachineSheet: View {
     }
 
     var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        NavigationStack {
-            Form {
-                Section {
-                    TextField(VelaL10n.r("Machine name"), text: $newName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.callout.monospaced())
-                        .accessibilityIdentifier("renameMachineInput")
-                } header: {
-                    Text(VelaL10n.r("New Name"))
-                } footer: {
-                    Text(VelaL10n.r("Terminal addresses update to <new-name>/<id>. Letters, digits, '.', '-', or '_'."))
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                    }
-                }
-            }
-            .navigationTitle(VelaL10n.r("Rename \(machine.name)"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel")) { dismiss() }
-                        .disabled(isSubmitting)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isSubmitting ? VelaL10n.r("Saving…") : VelaL10n.r("Save")) {
-                        Task { await submit() }
-                    }
-                    .disabled(isSubmitting)
-                    .accessibilityIdentifier("renameMachineSubmitButton")
-                }
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("Rename \(machine.name)"),
+            submitTitle: VelaL10n.r("Save"),
+            isSubmitting: isSubmitting,
+            submitDisabled: isSubmitting,
+            disableCancelWhileSubmitting: true,
+            submitAccessibilityId: "renameMachineSubmitButton",
+            errorMessage: errorMessage,
+            detents: [.medium],
+            onCancel: { dismiss() },
+            onSubmit: { Task { await submit() } }
+        ) {
+            Section {
+                TextField(VelaL10n.r("Machine name"), text: $newName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.callout.monospaced())
+                    .accessibilityIdentifier("renameMachineInput")
+            } header: {
+                Text(VelaL10n.r("New Name"))
+            } footer: {
+                Text(VelaL10n.r("Terminal addresses update to <new-name>/<id>. Letters, digits, '.', '-', or '_'."))
             }
         }
-        .presentationDetents([.medium])
-        .presentationCornerRadius(36)
     }
 
     private func submit() async {

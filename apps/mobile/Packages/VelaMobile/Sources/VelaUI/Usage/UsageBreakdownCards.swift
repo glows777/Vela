@@ -67,16 +67,13 @@ struct UsageBreakdownsSection: View {
                                 .foregroundStyle(colors.ink)
                         }
 
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(colors.hairline)
-                                Capsule()
-                                    .fill(engineColor)
-                                    .frame(width: max(4, geo.size.width * barFraction))
-                                    .animation(motion, value: item.totalTokens)
-                            }
-                        }
-                        .frame(height: 5)
+                        breakdownProgressBar(
+                            fraction: barFraction,
+                            fill: engineColor,
+                            colors: colors,
+                            motion: motion,
+                            value: item.totalTokens
+                        )
                     }
                 }
             }
@@ -194,19 +191,35 @@ struct UsageBreakdownsSection: View {
                             .foregroundStyle(colors.ink)
                     }
 
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(colors.hairline)
-                            Capsule()
-                                .fill(colors.ink)
-                                .frame(width: max(4, geo.size.width * fraction))
-                                .animation(motion, value: item.tokens)
-                        }
-                    }
-                    .frame(height: 5)
+                    breakdownProgressBar(
+                        fraction: fraction,
+                        fill: colors.ink,
+                        colors: colors,
+                        motion: motion,
+                        value: item.tokens
+                    )
                 }
             }
         }
+    }
+
+    private func breakdownProgressBar(
+        fraction: Double,
+        fill: Color,
+        colors: VelaMonoColors,
+        motion: Animation?,
+        value: Int
+    ) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(colors.hairline)
+                Capsule()
+                    .fill(fill)
+                    .frame(width: max(4, geo.size.width * fraction))
+                    .animation(motion, value: value)
+            }
+        }
+        .frame(height: 5)
     }
 }
 

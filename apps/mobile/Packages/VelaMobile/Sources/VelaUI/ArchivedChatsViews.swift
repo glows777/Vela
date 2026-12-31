@@ -42,12 +42,7 @@ struct ArchivedChatsShelfCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .velaMonoCard(colors: colors, cornerRadius: 22, clipped: true)
             .accessibilityIdentifier("archivedChatsShelfCard")
         }
     }
@@ -230,11 +225,17 @@ public struct ArchivedChatsSheetView: View {
                 }
 
                 if let banner = actionErrorMessage ?? loadErrorMessage {
-                    inlineErrorBanner(
+                    let canRetryLoad = actionErrorMessage == nil && loadErrorMessage != nil
+                    VelaErrorBanner(
                         message: banner,
-                        canRetryLoad: actionErrorMessage == nil && loadErrorMessage != nil,
-                        colors: colors
+                        layout: .bar,
+                        showDot: false,
+                        lineLimit: 2,
+                        actionTitle: canRetryLoad ? VelaL10n.r("Retry", locale: locale) : nil,
+                        onAction: canRetryLoad ? { Task { await loadArchivedList(isRefresh: true) } } : nil,
+                        onDismiss: canRetryLoad ? nil : { actionErrorMessage = nil }
                     )
+                    .overlay(alignment: .bottom) { Rectangle().fill(colors.hairline).frame(height: 0.5) }
                 }
 
                 List {
@@ -341,53 +342,10 @@ public struct ArchivedChatsSheetView: View {
             .foregroundStyle(isSelected ? colors.onProminent : colors.inkSecondary)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(isSelected ? colors.prominentFill : colors.surface, in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(isSelected ? Color.clear : colors.hairline, lineWidth: 0.75)
-            )
+            .velaCapsulePill(fill: isSelected ? colors.prominentFill : colors.surface, border: isSelected ? Color.clear : colors.hairline)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func inlineErrorBanner(
-        message: String,
-        canRetryLoad: Bool,
-        colors: VelaMonoColors
-    ) -> some View {
-        HStack(spacing: 10) {
-            Text(verbatim: message)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(colors.blocked)
-                .lineLimit(2)
-            Spacer(minLength: 6)
-            if canRetryLoad {
-                Button(VelaL10n.r("Retry", locale: locale)) {
-                    Task { await loadArchivedList(isRefresh: true) }
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(colors.blocked)
-                .buttonStyle(.plain)
-            } else {
-                Button {
-                    actionErrorMessage = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(colors.blocked)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(VelaL10n.r("Clear", locale: locale))
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.blockedSoft)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(colors.hairline).frame(height: 0.5)
-        }
     }
 
     private func workspaceSectionHeader(
@@ -446,8 +404,7 @@ public struct ArchivedChatsSheetView: View {
                                 .foregroundStyle(colors.inkSecondary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
-                                .background(colors.surfaceSubtle, in: Capsule())
-                                .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.5))
+                                .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairline, lineWidth: 0.5)
                                 .accessibilityIdentifier("archivedPastBadge_\(chat.id)")
                         }
                     }
@@ -562,13 +519,7 @@ public struct ArchivedChatsSheetView: View {
     }
 
     private func removeChatOptimistically(_ chat: HerdrArchivedChat) async {
-        let mutation = HerdrArchivedChatsQuery.optimisticallyRemove(id: chat.id, from: chats)
-        guard let removed = mutation.removed else { return }
-        let previousSelectedEngine = selectedEngine
-        actionErrorMessage = nil
-        pendingRemovalIds.insert(chat.id)
-        chats = mutation.updated
-        reconcileSelectedEngine()
+        guard let removed = beginOptimisticRemoval(chat) else { return }
         defer { pendingRemovalIds.remove(chat.id) }
 
         do {
@@ -577,46 +528,20 @@ public struct ArchivedChatsSheetView: View {
                 recordConfirmedRemoval(chat.id)
                 reconcileSelectedEngine()
             } else {
-                chats = HerdrArchivedChatsQuery.rollbackRemoval(
-                    removed.chat,
-                    originalIndex: removed.index,
-                    into: chats
+                rollbackOptimisticRemoval(
+                    removed,
+                    errorMessage: VelaL10n.tr("Could not update session list. Please try again.", locale: locale)
                 )
-                if selectedEngine == nil {
-                    selectedEngine = previousSelectedEngine
-                }
-                actionErrorMessage = VelaL10n.tr("Could not update session list. Please try again.", locale: locale)
             }
         } catch is CancellationError {
-            chats = HerdrArchivedChatsQuery.rollbackRemoval(
-                removed.chat,
-                originalIndex: removed.index,
-                into: chats
-            )
-            if selectedEngine == nil {
-                selectedEngine = previousSelectedEngine
-            }
+            rollbackOptimisticRemoval(removed, errorMessage: nil)
         } catch {
-            chats = HerdrArchivedChatsQuery.rollbackRemoval(
-                removed.chat,
-                originalIndex: removed.index,
-                into: chats
-            )
-            if selectedEngine == nil {
-                selectedEngine = previousSelectedEngine
-            }
-            actionErrorMessage = error.localizedDescription
+            rollbackOptimisticRemoval(removed, errorMessage: error.localizedDescription)
         }
     }
 
     private func reopenChatOptimistically(_ chat: HerdrArchivedChat) async {
-        let mutation = HerdrArchivedChatsQuery.optimisticallyRemove(id: chat.id, from: chats)
-        guard let removed = mutation.removed else { return }
-        let previousSelectedEngine = selectedEngine
-        actionErrorMessage = nil
-        pendingRemovalIds.insert(chat.id)
-        chats = mutation.updated
-        reconcileSelectedEngine()
+        guard let removed = beginOptimisticRemoval(chat) else { return }
         reopeningIds.insert(chat.id)
         defer {
             reopeningIds.remove(chat.id)
@@ -632,35 +557,50 @@ public struct ArchivedChatsSheetView: View {
                 dismiss()
                 onReopened(terminal)
             case .false(let reason):
-                chats = HerdrArchivedChatsQuery.rollbackRemoval(
-                    removed.chat,
-                    originalIndex: removed.index,
-                    into: chats
-                )
-                if selectedEngine == nil {
-                    selectedEngine = previousSelectedEngine
-                }
-                actionErrorMessage = reason
+                rollbackOptimisticRemoval(removed, errorMessage: reason)
             }
         } catch is CancellationError {
-            chats = HerdrArchivedChatsQuery.rollbackRemoval(
-                removed.chat,
-                originalIndex: removed.index,
-                into: chats
-            )
-            if selectedEngine == nil {
-                selectedEngine = previousSelectedEngine
-            }
+            rollbackOptimisticRemoval(removed, errorMessage: nil)
         } catch {
-            chats = HerdrArchivedChatsQuery.rollbackRemoval(
-                removed.chat,
-                originalIndex: removed.index,
-                into: chats
-            )
-            if selectedEngine == nil {
-                selectedEngine = previousSelectedEngine
-            }
-            actionErrorMessage = error.localizedDescription
+            rollbackOptimisticRemoval(removed, errorMessage: error.localizedDescription)
+        }
+    }
+
+    private struct OptimisticRemovalToken {
+        let chat: HerdrArchivedChat
+        let index: Int
+        let previousSelectedEngine: String?
+    }
+
+    private func beginOptimisticRemoval(_ chat: HerdrArchivedChat) -> OptimisticRemovalToken? {
+        let mutation = HerdrArchivedChatsQuery.optimisticallyRemove(id: chat.id, from: chats)
+        guard let removed = mutation.removed else { return nil }
+        let token = OptimisticRemovalToken(
+            chat: removed.chat,
+            index: removed.index,
+            previousSelectedEngine: selectedEngine
+        )
+        actionErrorMessage = nil
+        pendingRemovalIds.insert(chat.id)
+        chats = mutation.updated
+        reconcileSelectedEngine()
+        return token
+    }
+
+    private func rollbackOptimisticRemoval(
+        _ token: OptimisticRemovalToken,
+        errorMessage: String?
+    ) {
+        chats = HerdrArchivedChatsQuery.rollbackRemoval(
+            token.chat,
+            originalIndex: token.index,
+            into: chats
+        )
+        if selectedEngine == nil {
+            selectedEngine = token.previousSelectedEngine
+        }
+        if let errorMessage {
+            actionErrorMessage = errorMessage
         }
     }
 

@@ -103,11 +103,7 @@ struct ChatSleepStatusBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 16)
         .accessibilityIdentifier("chatSleepStatusBanner")
     }
 }
@@ -183,11 +179,7 @@ struct ChatSnoozeStatusBanner: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 16)
             .accessibilityIdentifier("chatSnoozeStatusBanner")
         }
     }
@@ -329,11 +321,7 @@ struct ChatDisconnectedBanner: View {
         }
         .padding(.horizontal, compact ? 12 : 14)
         .padding(.vertical, compact ? 9 : 12)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 18)
         .onChange(of: terminal.address) { _, _ in
             isReconnecting = false
             errorMessage = nil
@@ -421,11 +409,7 @@ struct ChatFinishedSessionBanner: View {
             }
         }
         .padding(14)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 20)
     }
 }
 
@@ -479,11 +463,7 @@ struct ChatEmptyOrUnboundCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 22)
     }
 }
 
@@ -521,8 +501,7 @@ struct ChatLoadEarlierHeader: View {
                 .foregroundStyle(colors.inkSecondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(colors.surface, in: Capsule())
-                .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.75))
+                .velaCapsulePill(fill: colors.surface, border: colors.hairline)
             }
             .buttonStyle(.plain)
             .disabled(isLoadingEarlier)
@@ -533,30 +512,6 @@ struct ChatLoadEarlierHeader: View {
             }
             Spacer()
         }
-    }
-}
-
-/// Compact inline error banner with retry button (`ChatStageView`).
-struct ChatInlineErrorBanner: View {
-    let message: String
-    let onRetry: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        HStack(spacing: 8) {
-            Text(verbatim: message)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(colors.blocked)
-            Spacer()
-            Button(VelaL10n.r("Retry"), action: onRetry)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(colors.ink)
-        }
-        .padding(10)
-        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 #endif

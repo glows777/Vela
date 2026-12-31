@@ -55,8 +55,7 @@ public struct ProjectOverviewRoutinesTab: View {
                             .foregroundStyle(colors.ink)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(colors.surface, in: Capsule())
-                            .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                            .velaCapsulePill(fill: colors.surface, border: colors.hairlineStrong)
                     }
                     .buttonStyle(.plain)
                     .disabled(!session.connectionStatus.isConnected)
@@ -65,41 +64,18 @@ public struct ProjectOverviewRoutinesTab: View {
                 .padding(.horizontal, 4)
 
                 if let error = projectsModel.routinesError {
-                    HStack(spacing: 8) {
-                        VelaStatusDot(state: .blocked, size: 7)
-                        Text(verbatim: error)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                        Spacer()
-                    }
-                    .padding(10)
-                    .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    VelaErrorBanner(message: error, layout: .compactCard)
                 }
 
                 if projectsModel.isLoadingRoutines && listResult == nil {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text(VelaL10n.r("Loading routines…", locale: locale))
-                            .font(.subheadline)
-                            .foregroundStyle(colors.inkSecondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
+                    VelaLoadingStateRow(message: VelaL10n.r("Loading routines…", locale: locale))
                 } else if routines.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(VelaL10n.r("No Routines Configured", locale: locale))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(colors.ink)
-                        Text(VelaL10n.r("Schedule Cron checks or GitHub Webhook triggers for this project. Runs with nothing to report conclude silently.", locale: locale))
-                            .font(.footnote)
-                            .foregroundStyle(colors.inkSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
+                    VelaEmptyStateCard(
+                        title: VelaL10n.r("No Routines Configured", locale: locale),
+                        message: VelaL10n.r("Schedule Cron checks or GitHub Webhook triggers for this project. Runs with nothing to report conclude silently.", locale: locale),
+                        cornerRadius: 16,
+                        padding: 14,
+                        compactTypography: true
                     )
                 } else {
                     VStack(spacing: 10) {
@@ -198,19 +174,10 @@ public struct ProjectOverviewRoutinesTab: View {
             HStack(spacing: 8) {
                 lastRunSummaryView(routine, colors: colors)
                 Spacer(minLength: 6)
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                VelaCircleIconButton(systemImage: "pencil", fontWeight: .semibold, size: 28, disabled: !session.connectionStatus.isConnected) {
                     editingRoutine = routine
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colors.inkSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(colors.surfaceSubtle, in: Circle())
-                        .overlay(Circle().stroke(colors.hairline, lineWidth: 0.75))
                 }
-                .buttonStyle(.plain)
-                .disabled(!session.connectionStatus.isConnected)
+                .overlay(Circle().stroke(colors.hairline, lineWidth: 0.75))
                 .accessibilityLabel(VelaL10n.r("Edit \(routine.name)", locale: locale))
                 .accessibilityIdentifier("routineEdit_\(routine.id)")
 
@@ -219,20 +186,14 @@ public struct ProjectOverviewRoutinesTab: View {
                     Task { await projectsModel.runRoutineNow(slug: projectSlug, routineId: routine.id) }
                 } label: {
                     HStack(spacing: 5) {
-                        if isRunning {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 9))
-                        }
-                        Text(VelaL10n.r("Run now", locale: locale))
-                            .font(.caption.weight(.semibold))
+                        if isRunning { ProgressView().controlSize(.mini) }
+                        else { Image(systemName: "play.fill").font(.system(size: 9)) }
+                        Text(VelaL10n.r("Run now", locale: locale)).font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(colors.ink)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(colors.surfaceSubtle, in: Capsule())
-                    .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                    .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairlineStrong)
                 }
                 .buttonStyle(.plain)
                 .disabled(isRunning || !session.connectionStatus.isConnected)
@@ -240,11 +201,7 @@ public struct ProjectOverviewRoutinesTab: View {
             }
         }
         .padding(13)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 16)
         .accessibilityIdentifier("routineCard_\(routine.id)")
     }
 
@@ -354,84 +311,59 @@ private struct ProjectCreateRoutineSheet: View {
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("Routine", locale: locale)) {
-                    TextField(VelaL10n.r("Routine name", locale: locale), text: $name)
-                    TextField(VelaL10n.r("Prompt", locale: locale), text: $prompt, axis: .vertical)
-                        .lineLimit(2...5)
+        VelaFormSheetScaffold(
+            title: editing == nil
+                ? VelaL10n.r("New Routine", locale: locale)
+                : VelaL10n.r("Edit Routine", locale: locale),
+            cancelTitle: VelaL10n.r("Cancel", locale: locale),
+            submitTitle: VelaL10n.r("Save", locale: locale),
+            isSubmitting: isSaving,
+            submitDisabled: !VelaFormSheetPolicy.canSubmit(
+                isSubmitting: isSaving,
+                requiredFields: [name, prompt]
+            ),
+            errorMessage: errorMessage,
+            onCancel: { dismiss() },
+            onSubmit: { Task { await save() } }
+        ) {
+            Section(VelaL10n.r("Routine", locale: locale)) {
+                TextField(VelaL10n.r("Routine name", locale: locale), text: $name)
+                TextField(VelaL10n.r("Prompt", locale: locale), text: $prompt, axis: .vertical)
+                    .lineLimit(2...5)
+            }
+
+            Section(VelaL10n.r("Trigger", locale: locale)) {
+                Picker(VelaL10n.r("Trigger type", locale: locale), selection: $triggerMode) {
+                    Text(VelaL10n.r("Cron", locale: locale)).tag(TriggerMode.cron)
+                    Text(VelaL10n.r("Webhook", locale: locale)).tag(TriggerMode.webhook)
                 }
+                .pickerStyle(.segmented)
 
-                Section(VelaL10n.r("Trigger", locale: locale)) {
-                    Picker(VelaL10n.r("Trigger type", locale: locale), selection: $triggerMode) {
-                        Text(VelaL10n.r("Cron", locale: locale)).tag(TriggerMode.cron)
-                        Text(VelaL10n.r("Webhook", locale: locale)).tag(TriggerMode.webhook)
-                    }
-                    .pickerStyle(.segmented)
-
-                    if triggerMode == .cron {
-                        TextField(VelaL10n.r("Cron expression (e.g. 0 9 * * *)", locale: locale), text: $cronExpression)
-                            .font(.callout.monospaced())
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    } else {
-                        TextField(VelaL10n.r("Webhook event (e.g. pull_request.opened)", locale: locale), text: $webhookEvent)
-                            .font(.callout.monospaced())
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                }
-
-                Section {
-                    targetSegmentedControl(colors: colors)
-                    if !hasRepos {
-                        Text(VelaL10n.r("Thread requires at least one connected repository.", locale: locale))
-                            .font(.caption)
-                            .foregroundStyle(colors.inkTertiary)
-                            .accessibilityIdentifier("routineThreadRequiresRepoHint")
-                    }
-                } header: {
-                    Text(VelaL10n.r("Run in", locale: locale))
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(verbatim: errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                    }
+                if triggerMode == .cron {
+                    TextField(VelaL10n.r("Cron expression (e.g. 0 9 * * *)", locale: locale), text: $cronExpression)
+                        .font(.callout.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    TextField(VelaL10n.r("Webhook event (e.g. pull_request.opened)", locale: locale), text: $webhookEvent)
+                        .font(.callout.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
             }
-            .navigationTitle(
-                editing == nil
-                    ? VelaL10n.r("New Routine", locale: locale)
-                    : VelaL10n.r("Edit Routine", locale: locale)
-            )
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel", locale: locale)) { dismiss() }
+
+            Section {
+                targetSegmentedControl(colors: colors)
+                if !hasRepos {
+                    Text(VelaL10n.r("Thread requires at least one connected repository.", locale: locale))
+                        .font(.caption)
+                        .foregroundStyle(colors.inkTertiary)
+                        .accessibilityIdentifier("routineThreadRequiresRepoHint")
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await save() }
-                    } label: {
-                        if isSaving {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(VelaL10n.r("Save", locale: locale))
-                        }
-                    }
-                    .disabled(
-                        isSaving
-                            || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
-                }
+            } header: {
+                Text(VelaL10n.r("Run in", locale: locale))
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationCornerRadius(36)
     }
 
     private func targetSegmentedControl(colors: VelaMonoColors) -> some View {
@@ -471,14 +403,7 @@ private struct ProjectCreateRoutineSheet: View {
                 .font(.footnote.weight(selected ? .semibold : .medium))
                 .foregroundStyle(selected ? colors.ink : colors.inkSecondary)
                 .frame(maxWidth: .infinity, minHeight: 30)
-                .background(
-                    selected ? colors.surface : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .stroke(selected ? colors.hairlineStrong : Color.clear, lineWidth: 0.75)
-                )
+                .velaMonoCard(colors: colors, cornerRadius: 7.5, fill: selected ? colors.surface : Color.clear, border: selected ? colors.hairlineStrong : Color.clear)
                 .opacity(disabled ? 0.45 : 1)
         }
         .buttonStyle(.plain)

@@ -95,17 +95,7 @@ public struct NewAgentSheet: View {
                     }
 
                     if let errorMessage {
-                        HStack(alignment: .top, spacing: 8) {
-                            VelaStatusDot(state: .blocked, size: 7)
-                                .padding(.top, 5)
-                            Text(errorMessage)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(colors.blocked)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VelaErrorBanner(message: errorMessage, showRing: false)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -137,7 +127,7 @@ public struct NewAgentSheet: View {
 
     private func enginePickerSection(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionCaption(VelaL10n.tr("Engine"), colors: colors)
+            VelaSectionHeader(title: VelaL10n.tr("Engine"), horizontalPadding: 4)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), spacing: 8)], spacing: 8) {
                 ForEach(Self.selectableEngines) { engine in
                     let isSelected = selectedEngine == engine
@@ -173,7 +163,7 @@ public struct NewAgentSheet: View {
 
     private func spacePickerSection(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCaption(VelaL10n.tr("Machine & Space"), colors: colors)
+            VelaSectionHeader(title: VelaL10n.tr("Machine & Space"), horizontalPadding: 4)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -248,11 +238,7 @@ public struct NewAgentSheet: View {
                 }
             }
             .padding(14)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 20)
         }
     }
 
@@ -273,16 +259,12 @@ public struct NewAgentSheet: View {
             }
         }
         .padding(14)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 20)
     }
 
     private func optionalPromptCard(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionCaption(VelaL10n.tr("Session Details (Optional)"), colors: colors)
+            VelaSectionHeader(title: VelaL10n.tr("Session Details (Optional)"), horizontalPadding: 4)
             VStack(alignment: .leading, spacing: 10) {
                 TextField(VelaL10n.r("Session name (optional)"), text: $sessionName)
                     .autocorrectionDisabled()
@@ -301,11 +283,7 @@ public struct NewAgentSheet: View {
                     .accessibilityIdentifier("newAgentPrompt")
             }
             .padding(14)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 20)
         }
     }
 
@@ -330,14 +308,6 @@ public struct NewAgentSheet: View {
         .tint(colors.prominentFill)
         .disabled(!canLaunch)
         .accessibilityIdentifier("launchNewAgent")
-    }
-
-    private func sectionCaption(_ title: String, colors: VelaMonoColors) -> some View {
-        Text(title.uppercased())
-            .font(.caption.weight(.bold))
-            .tracking(0.7)
-            .foregroundStyle(colors.inkTertiary)
-            .padding(.horizontal, 4)
     }
 
     private func seedInitialSelection() {

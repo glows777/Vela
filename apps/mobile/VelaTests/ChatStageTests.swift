@@ -440,4 +440,38 @@ final class ChatStageTests: XCTestCase {
         XCTAssertEqual(controller.attachments, [pendingFile])
         XCTAssertEqual(controller.optimisticMessages.last?.text, "1A 2A — approved")
     }
+
+    @MainActor
+    func testInterruptAgentCapturesGenerationBeforeCancellingPendingSendWaits() async throws {
+        let token = "s5-interrupt-gen-token"
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
+        defer { server.stop() }
+        server.setDelay(method: "interrupt", seconds: 0.15)
+        server.setError(method: "interrupt", code: "err", message: "Interrupt failed on A")
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let controller = ChatStageController()
+        let termA = makeTerminal(address: "t-A")
+        let termB = makeTerminal(address: "t-B")
+        let attachmentB = PendingChatAttachment(name: "b.txt", data: Data("keep".utf8))
+        controller.syncActiveTerminal(to: termA.address, session: session)
+
+        // Start interrupt on A; it suspends on `cancelPendingSendWaits()` across the BridgeClient actor.
+        let interruptTask = Task { @MainActor in
+            await controller.interruptAgent(terminal: termA, session: session)
+        }
+        await Task.yield()
+
+        // Switch to B while `cancelPendingSendWaits()` is awaiting; B's state must not be clobbered.
+        controller.syncActiveTerminal(to: termB.address, session: session)
+        controller.draft = "keep B draft"
+        controller.attachments = [attachmentB]
+
+        await interruptTask.value
+        XCTAssertEqual(controller.draft, "keep B draft")
+        XCTAssertEqual(controller.attachments, [attachmentB])
+        XCTAssertNil(controller.composerError, "Stale interrupt error from Terminal A must not surface on Terminal B")
+    }
 }

@@ -9,7 +9,6 @@ public struct CreateProjectSheet: View {
     @Bindable private var session: BridgeSessionModel
     private let onCreated: (ProjectRecord) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
@@ -40,76 +39,55 @@ public struct CreateProjectSheet: View {
     }
 
     private var canCreate: Bool {
-        !isCreating
-            && session.connectionStatus.isConnected
-            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !repoPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VelaFormSheetPolicy.canSubmit(
+            isSubmitting: isCreating,
+            requiredFields: [name, repoPath],
+            extraCondition: session.connectionStatus.isConnected
+        )
     }
 
     public var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("Project", locale: locale)) {
-                    TextField(VelaL10n.r("Project name", locale: locale), text: $name)
-                        .accessibilityIdentifier("createProjectNameField")
-                    TextField(VelaL10n.r("Goal (optional)", locale: locale), text: $goal, axis: .vertical)
-                        .lineLimit(2...4)
-                        .accessibilityIdentifier("createProjectGoalField")
-                }
-
-                Section(VelaL10n.r("Repository", locale: locale)) {
-                    if machineOptions.count > 1 {
-                        Picker(VelaL10n.r("Machine", locale: locale), selection: $selectedMachine) {
-                            ForEach(machineOptions, id: \.value) { opt in
-                                Text(verbatim: opt.label).tag(opt.value)
-                            }
-                        }
-                    }
-
-                    TextField(VelaL10n.r("Repository path (e.g. /Users/you/repo)", locale: locale), text: $repoPath)
-                        .font(.callout.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("createProjectRepoPathField")
-
-                    TextField(VelaL10n.r("Default branch", locale: locale), text: $defaultBranch)
-                        .font(.callout.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(verbatim: errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                    }
-                }
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("New Project", locale: locale),
+            cancelTitle: VelaL10n.r("Cancel", locale: locale),
+            submitTitle: VelaL10n.r("Create", locale: locale),
+            isSubmitting: isCreating,
+            submitDisabled: !canCreate,
+            submitAccessibilityId: "createProjectSubmitButton",
+            errorMessage: errorMessage,
+            detents: nil,
+            onCancel: { dismiss() },
+            onSubmit: { Task { await create() } }
+        ) {
+            Section(VelaL10n.r("Project", locale: locale)) {
+                TextField(VelaL10n.r("Project name", locale: locale), text: $name)
+                    .accessibilityIdentifier("createProjectNameField")
+                TextField(VelaL10n.r("Goal (optional)", locale: locale), text: $goal, axis: .vertical)
+                    .lineLimit(2...4)
+                    .accessibilityIdentifier("createProjectGoalField")
             }
-            .navigationTitle(VelaL10n.r("New Project", locale: locale))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel", locale: locale)) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await create() }
-                    } label: {
-                        if isCreating {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(VelaL10n.r("Create", locale: locale))
+
+            Section(VelaL10n.r("Repository", locale: locale)) {
+                if machineOptions.count > 1 {
+                    Picker(VelaL10n.r("Machine", locale: locale), selection: $selectedMachine) {
+                        ForEach(machineOptions, id: \.value) { opt in
+                            Text(verbatim: opt.label).tag(opt.value)
                         }
                     }
-                    .disabled(!canCreate)
-                    .accessibilityIdentifier("createProjectSubmitButton")
                 }
+
+                TextField(VelaL10n.r("Repository path (e.g. /Users/you/repo)", locale: locale), text: $repoPath)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("createProjectRepoPathField")
+
+                TextField(VelaL10n.r("Default branch", locale: locale), text: $defaultBranch)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             }
         }
-        .presentationCornerRadius(36)
     }
 
     private func create() async {
@@ -182,90 +160,68 @@ public struct MoveToProjectSheet: View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let terminalTitle = HerdrSidebarQueries.displayTitle(for: terminal, in: session.snapshot)
 
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("Session", locale: locale)) {
-                    HStack(spacing: 10) {
-                        EngineIcon(engine: terminal.normalizedEngine, size: 18)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: terminalTitle)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(colors.ink)
-                            Text(verbatim: HerdrPathHelpers.shortenedCwd(terminal.foreground?.cwd ?? terminal.cwd))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(colors.inkTertiary)
-                        }
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("Move to Project", locale: locale),
+            cancelTitle: VelaL10n.r("Cancel", locale: locale),
+            submitTitle: VelaL10n.r("Move", locale: locale),
+            isSubmitting: isAdopting,
+            submitDisabled: isAdopting || selectedSlug.isEmpty,
+            submitAccessibilityId: "moveToProjectConfirmButton",
+            errorMessage: errorMessage,
+            onCancel: { dismiss() },
+            onSubmit: { Task { await adopt() } }
+        ) {
+            Section(VelaL10n.r("Session", locale: locale)) {
+                HStack(spacing: 10) {
+                    EngineIcon(engine: terminal.normalizedEngine, size: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: terminalTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(colors.ink)
+                        Text(verbatim: HerdrPathHelpers.shortenedCwd(terminal.foreground?.cwd ?? terminal.cwd))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(colors.inkTertiary)
                     }
-                    TextField(VelaL10n.r("Thread title (optional)", locale: locale), text: $customTitle)
                 }
+                TextField(VelaL10n.r("Thread title (optional)", locale: locale), text: $customTitle)
+            }
 
-                Section(VelaL10n.r("Destination Project", locale: locale)) {
-                    if projects.isEmpty {
-                        Text(VelaL10n.r("No active projects available. Create a Project first.", locale: locale))
-                            .font(.footnote)
-                            .foregroundStyle(colors.inkSecondary)
-                    } else {
-                        ForEach(projects) { project in
-                            Button {
-                                selectedSlug = project.slug
-                            } label: {
-                                HStack {
-                                    Image(systemName: "folder")
-                                        .foregroundStyle(colors.inkSecondary)
-                                    Text(verbatim: project.name)
-                                        .foregroundStyle(colors.ink)
-                                    Spacer()
-                                    if selectedSlug == project.slug {
-                                        Image(systemName: "checkmark")
-                                            .font(.caption.weight(.bold))
-                                            .foregroundStyle(colors.live)
-                                    }
+            Section(VelaL10n.r("Destination Project", locale: locale)) {
+                if projects.isEmpty {
+                    Text(VelaL10n.r("No active projects available. Create a Project first.", locale: locale))
+                        .font(.footnote)
+                        .foregroundStyle(colors.inkSecondary)
+                } else {
+                    ForEach(projects) { project in
+                        Button {
+                            selectedSlug = project.slug
+                        } label: {
+                            HStack {
+                                Image(systemName: "folder")
+                                    .foregroundStyle(colors.inkSecondary)
+                                Text(verbatim: project.name)
+                                    .foregroundStyle(colors.ink)
+                                Spacer()
+                                if selectedSlug == project.slug {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(colors.live)
                                 }
                             }
-                            .accessibilityIdentifier("moveToProjectOption_\(project.slug)")
                         }
+                        .accessibilityIdentifier("moveToProjectOption_\(project.slug)")
                     }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(verbatim: errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                    }
-                }
-            }
-            .navigationTitle(VelaL10n.r("Move to Project", locale: locale))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel", locale: locale)) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await adopt() }
-                    } label: {
-                        if isAdopting {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(VelaL10n.r("Move", locale: locale))
-                        }
-                    }
-                    .disabled(isAdopting || selectedSlug.isEmpty)
-                    .accessibilityIdentifier("moveToProjectConfirmButton")
-                }
-            }
-            .task {
-                if projects.isEmpty {
-                    await session.projects.refreshProjects()
-                }
-                if selectedSlug.isEmpty, let first = session.projects.activeProjects.first {
-                    selectedSlug = first.slug
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationCornerRadius(36)
+        .task {
+            if projects.isEmpty {
+                await session.projects.refreshProjects()
+            }
+            if selectedSlug.isEmpty, let first = session.projects.activeProjects.first {
+                selectedSlug = first.slug
+            }
+        }
     }
 
     private func adopt() async {
@@ -313,54 +269,33 @@ public struct ProjectHandoffSheet: View {
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("New Main Coordinator", locale: locale)) {
-                    Picker(VelaL10n.r("Engine", locale: locale), selection: $selectedEngine) {
-                        ForEach(ProjectEngineId.allCases) { engine in
-                            Text(verbatim: engine.displayName).tag(engine)
-                        }
-                    }
-                    TextField(VelaL10n.r("Handoff reason (optional)", locale: locale), text: $reason)
-                }
-
-                Section {
-                    Text(VelaL10n.r("Starts a clean Main Coordinator backed by project memory and channel history while preserving the previous Main session as read-only history.", locale: locale))
-                        .font(.footnote)
-                        .foregroundStyle(colors.inkSecondary)
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(verbatim: errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("Handoff Main", locale: locale),
+            cancelTitle: VelaL10n.r("Cancel", locale: locale),
+            submitTitle: VelaL10n.r("Handoff", locale: locale),
+            isSubmitting: isHandingOff,
+            submitDisabled: isHandingOff,
+            submitAccessibilityId: "projectHandoffConfirmButton",
+            errorMessage: errorMessage,
+            detents: [.medium],
+            onCancel: { dismiss() },
+            onSubmit: { Task { await performHandoff() } }
+        ) {
+            Section(VelaL10n.r("New Main Coordinator", locale: locale)) {
+                Picker(VelaL10n.r("Engine", locale: locale), selection: $selectedEngine) {
+                    ForEach(ProjectEngineId.allCases) { engine in
+                        Text(verbatim: engine.displayName).tag(engine)
                     }
                 }
+                TextField(VelaL10n.r("Handoff reason (optional)", locale: locale), text: $reason)
             }
-            .navigationTitle(VelaL10n.r("Handoff Main", locale: locale))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel", locale: locale)) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await performHandoff() }
-                    } label: {
-                        if isHandingOff {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(VelaL10n.r("Handoff", locale: locale))
-                        }
-                    }
-                    .disabled(isHandingOff)
-                    .accessibilityIdentifier("projectHandoffConfirmButton")
-                }
+
+            Section {
+                Text(VelaL10n.r("Starts a clean Main Coordinator backed by project memory and channel history while preserving the previous Main session as read-only history.", locale: locale))
+                    .font(.footnote)
+                    .foregroundStyle(colors.inkSecondary)
             }
         }
-        .presentationDetents([.medium])
-        .presentationCornerRadius(36)
     }
 
     private func performHandoff() async {
@@ -411,78 +346,59 @@ public struct ProjectP2PComposeSheet: View {
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("Target Project", locale: locale)) {
-                    if targetProjects.isEmpty {
-                        Text(VelaL10n.r("No other active projects available.", locale: locale))
-                            .font(.footnote)
-                            .foregroundStyle(colors.inkSecondary)
-                    } else {
-                        Picker(VelaL10n.r("Project", locale: locale), selection: $targetSlug) {
-                            ForEach(targetProjects) { project in
-                                Text(verbatim: project.name).tag(project.slug)
-                            }
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("Message Project", locale: locale),
+            cancelTitle: VelaL10n.r("Close", locale: locale),
+            submitTitle: VelaL10n.r("Send", locale: locale),
+            isSubmitting: isSending,
+            submitDisabled: !VelaFormSheetPolicy.canSubmit(
+                isSubmitting: isSending,
+                requiredFields: [targetSlug, bodyText]
+            ),
+            submitAccessibilityId: "p2pComposeSendButton",
+            errorMessage: errorMessage,
+            onCancel: { dismiss() },
+            onSubmit: { Task { await send() } }
+        ) {
+            Section(VelaL10n.r("Target Project", locale: locale)) {
+                if targetProjects.isEmpty {
+                    Text(VelaL10n.r("No other active projects available.", locale: locale))
+                        .font(.footnote)
+                        .foregroundStyle(colors.inkSecondary)
+                } else {
+                    Picker(VelaL10n.r("Project", locale: locale), selection: $targetSlug) {
+                        ForEach(targetProjects) { project in
+                            Text(verbatim: project.name).tag(project.slug)
                         }
                     }
-
-                    Picker(VelaL10n.r("Mode", locale: locale), selection: $mode) {
-                        Text(VelaL10n.r("Notify", locale: locale)).tag(ProjectP2PMessageMode.notify)
-                        Text(VelaL10n.r("Ask", locale: locale)).tag(ProjectP2PMessageMode.ask)
-                    }
-                    .pickerStyle(.segmented)
                 }
 
-                Section(VelaL10n.r("Message", locale: locale)) {
-                    TextField(VelaL10n.r("Write a message to the target project…", locale: locale), text: $bodyText, axis: .vertical)
-                        .lineLimit(3...8)
-                        .accessibilityIdentifier("p2pComposeMessageField")
+                Picker(VelaL10n.r("Mode", locale: locale), selection: $mode) {
+                    Text(VelaL10n.r("Notify", locale: locale)).tag(ProjectP2PMessageMode.notify)
+                    Text(VelaL10n.r("Ask", locale: locale)).tag(ProjectP2PMessageMode.ask)
                 }
-
-                if let resultBanner {
-                    Section {
-                        Text(verbatim: resultBanner)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.live)
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(verbatim: errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                    }
-                }
+                .pickerStyle(.segmented)
             }
-            .navigationTitle(VelaL10n.r("Message Project", locale: locale))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Close", locale: locale)) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await send() }
-                    } label: {
-                        if isSending {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(VelaL10n.r("Send", locale: locale))
-                        }
-                    }
-                    .disabled(isSending || targetSlug.isEmpty || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("p2pComposeSendButton")
-                }
+
+            Section(VelaL10n.r("Message", locale: locale)) {
+                TextField(VelaL10n.r("Write a message to the target project…", locale: locale), text: $bodyText, axis: .vertical)
+                    .lineLimit(3...8)
+                    .accessibilityIdentifier("p2pComposeMessageField")
             }
-            .onAppear {
-                if targetSlug.isEmpty, let first = targetProjects.first {
-                    targetSlug = first.slug
+
+            if let resultBanner {
+                Section {
+                    Text(verbatim: resultBanner)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(colors.live)
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationCornerRadius(36)
+        .onAppear {
+            if targetSlug.isEmpty, let first = targetProjects.first {
+                targetSlug = first.slug
+            }
+        }
     }
 
     private func send() async {
@@ -523,7 +439,6 @@ public struct ProjectSpawnThreadSheet: View {
     private let project: ProjectRecord
     private let onSpawned: (ProjectThreadRef) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
@@ -548,69 +463,48 @@ public struct ProjectSpawnThreadSheet: View {
     }
 
     public var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("Thread", locale: locale)) {
-                    TextField(VelaL10n.r("Thread title", locale: locale), text: $title)
-                        .accessibilityIdentifier("spawnThreadTitleField")
-                    TextField(VelaL10n.r("Initial prompt (optional)", locale: locale), text: $prompt, axis: .vertical)
-                        .lineLimit(2...5)
-                }
-
-                Section(VelaL10n.r("Runtime", locale: locale)) {
-                    Picker(VelaL10n.r("Engine", locale: locale), selection: $selectedEngine) {
-                        ForEach(ProjectEngineId.allCases) { engine in
-                            Text(verbatim: engine.displayName).tag(engine)
-                        }
-                    }
-
-                    if !project.repos.isEmpty {
-                        Picker(VelaL10n.r("Repository", locale: locale), selection: $selectedRepoId) {
-                            ForEach(project.repos) { repo in
-                                Text(verbatim: ProjectsHelpers.formatRepoShortLabel(repo)).tag(repo.id)
-                            }
-                        }
-                    }
-
-                    TextField(VelaL10n.r("Branch name (optional)", locale: locale), text: $branchName)
-                        .font(.callout.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(verbatim: errorMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                    }
-                }
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("New Thread", locale: locale),
+            cancelTitle: VelaL10n.r("Cancel", locale: locale),
+            submitTitle: VelaL10n.r("Start", locale: locale),
+            isSubmitting: isSpawning,
+            submitDisabled: !VelaFormSheetPolicy.canSubmit(
+                isSubmitting: isSpawning,
+                requiredFields: [title]
+            ),
+            submitAccessibilityId: "spawnThreadStartButton",
+            errorMessage: errorMessage,
+            onCancel: { dismiss() },
+            onSubmit: { Task { await spawn() } }
+        ) {
+            Section(VelaL10n.r("Thread", locale: locale)) {
+                TextField(VelaL10n.r("Thread title", locale: locale), text: $title)
+                    .accessibilityIdentifier("spawnThreadTitleField")
+                TextField(VelaL10n.r("Initial prompt (optional)", locale: locale), text: $prompt, axis: .vertical)
+                    .lineLimit(2...5)
             }
-            .navigationTitle(VelaL10n.r("New Thread", locale: locale))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel", locale: locale)) { dismiss() }
+
+            Section(VelaL10n.r("Runtime", locale: locale)) {
+                Picker(VelaL10n.r("Engine", locale: locale), selection: $selectedEngine) {
+                    ForEach(ProjectEngineId.allCases) { engine in
+                        Text(verbatim: engine.displayName).tag(engine)
+                    }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await spawn() }
-                    } label: {
-                        if isSpawning {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(VelaL10n.r("Start", locale: locale))
+
+                if !project.repos.isEmpty {
+                    Picker(VelaL10n.r("Repository", locale: locale), selection: $selectedRepoId) {
+                        ForEach(project.repos) { repo in
+                            Text(verbatim: ProjectsHelpers.formatRepoShortLabel(repo)).tag(repo.id)
                         }
                     }
-                    .disabled(isSpawning || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("spawnThreadStartButton")
                 }
+
+                TextField(VelaL10n.r("Branch name (optional)", locale: locale), text: $branchName)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationCornerRadius(36)
     }
 
     private func spawn() async {

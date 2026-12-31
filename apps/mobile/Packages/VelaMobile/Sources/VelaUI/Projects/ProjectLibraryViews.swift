@@ -59,41 +59,18 @@ public struct ProjectOverviewLibraryTab: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let error = projectsModel.libraryError ?? actionError {
-                        HStack(spacing: 8) {
-                            VelaStatusDot(state: .blocked, size: 7)
-                            Text(verbatim: error)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(colors.blocked)
-                            Spacer()
-                        }
-                        .padding(10)
-                        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VelaErrorBanner(message: error, layout: .compactCard)
                     }
 
                     if projectsModel.isLoadingLibrary && tree == nil {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(VelaL10n.r("Loading library…", locale: locale))
-                                .font(.subheadline)
-                                .foregroundStyle(colors.inkSecondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
+                        VelaLoadingStateRow(message: VelaL10n.r("Loading library…", locale: locale))
                     } else if orderedRootNodes.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(VelaL10n.r("Library Is Empty", locale: locale))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(colors.ink)
-                            Text(VelaL10n.r("Files, linked folders, and thread Artifacts appear here as a unified directory tree.", locale: locale))
-                                .font(.footnote)
-                                .foregroundStyle(colors.inkSecondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
+                        VelaEmptyStateCard(
+                            title: VelaL10n.r("Library Is Empty", locale: locale),
+                            message: VelaL10n.r("Files, linked folders, and thread Artifacts appear here as a unified directory tree.", locale: locale),
+                            cornerRadius: 16,
+                            padding: 14,
+                            compactTypography: true
                         )
                     } else {
                         VStack(spacing: 0) {
@@ -101,12 +78,7 @@ public struct ProjectOverviewLibraryTab: View {
                                 libraryNodeRows(node, depth: 0, colors: colors)
                             }
                         }
-                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .velaMonoCard(colors: colors, cornerRadius: 16, clipped: true)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -438,7 +410,6 @@ public struct ProjectLibraryPreviewSheet: View {
     @State private var latestChunk: ProjectLibraryReadFileResult?
     @State private var isLoading = false
     @State private var loadError: String?
-    @State private var copied = false
 
     public init(
         session: BridgeSessionModel,
@@ -525,19 +496,11 @@ public struct ProjectLibraryPreviewSheet: View {
                 }
                 if !accumulatedText.isEmpty && latestChunk?.isBinary != true {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            UIPasteboard.general.string = accumulatedText
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            copied = true
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(1400))
-                                await MainActor.run { copied = false }
-                            }
-                        } label: {
+                        VelaCopyFeedbackButton(text: accumulatedText) { copied in
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                 .font(.caption.weight(.semibold))
+                                .accessibilityLabel(copied ? VelaL10n.r("Copied", locale: locale) : VelaL10n.r("Copy", locale: locale))
                         }
-                        .accessibilityLabel(copied ? VelaL10n.r("Copied", locale: locale) : VelaL10n.r("Copy", locale: locale))
                     }
                 }
             }
@@ -593,29 +556,10 @@ public struct ProjectLibraryPreviewSheet: View {
             }
         } else {
             let sliced = ArtifactSourcePreviewSlice.slice(accumulatedText)
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(sliced.lines.enumerated()), id: \.offset) { idx, line in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(verbatim: "\(idx + 1)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(colors.inkTertiary)
-                                .frame(width: 40, alignment: .trailing)
-                            Text(verbatim: line.isEmpty ? " " : line)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(colors.ink)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 1.5)
-                    }
-                    loadMoreButton(colors: colors)
-                        .padding(12)
-                }
-                .padding(.vertical, 10)
+            VelaLineNumberedSourceView(lines: sliced.lines) {
+                loadMoreButton(colors: colors)
+                    .padding(12)
             }
-            .textSelection(.enabled)
         }
     }
 

@@ -40,64 +40,45 @@ public enum VelaStageSpace {
     }
 }
 
-/// Even-odd `Shape` whose filled region is the full viewport minus an expanding rounded-rect hole.
-/// Applied with `.clipShape(ConcentricPortalCutout(...), style: FillStyle(eoFill: true))` on `Welcome`
-/// so `VelaRootView`'s native iOS 26 `TabView` Liquid Glass underneath stays 100% unclipped.
-public struct ConcentricPortalCutout: Shape, Sendable {
+/// Shared animatable portal shape (`cutout` = even-odd full rect minus hole; `rim` = hole contour).
+public struct ConcentricPortalShape: Shape, Sendable {
     public var progress: CGFloat
     public var originRect: CGRect
+    public var isCutout: Bool
 
     public var animatableData: CGFloat {
         get { progress }
         set { progress = newValue }
     }
 
-    public init(progress: CGFloat, originRect: CGRect) {
+    public init(progress: CGFloat, originRect: CGRect, isCutout: Bool) {
         self.progress = progress
         self.originRect = originRect
+        self.isCutout = isCutout
     }
 
     public func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addRect(rect)
-        guard progress > 0.0001 else { return path }
-        let (hole, cornerRadius) = VelaStageSpace.portalGeometry(
-            in: rect,
-            originRect: originRect,
-            progress: progress
-        )
-        path.addRoundedRect(
-            in: hole,
-            cornerSize: CGSize(width: cornerRadius, height: cornerRadius),
-            style: .continuous
-        )
-        return path
+        if isCutout {
+            var path = Path()
+            path.addRect(rect)
+            guard progress > 0.0001 else { return path }
+            let (hole, cornerRadius) = VelaStageSpace.portalGeometry(in: rect, originRect: originRect, progress: progress)
+            path.addRoundedRect(in: hole, cornerSize: CGSize(width: cornerRadius, height: cornerRadius), style: .continuous)
+            return path
+        }
+        let (hole, cornerRadius) = VelaStageSpace.portalGeometry(in: rect, originRect: originRect, progress: progress)
+        return Path(roundedRect: hole, cornerRadius: cornerRadius, style: .continuous)
     }
 }
 
+/// Even-odd `Shape` whose filled region is the full viewport minus an expanding rounded-rect hole.
+public func ConcentricPortalCutout(progress: CGFloat, originRect: CGRect) -> ConcentricPortalShape {
+    ConcentricPortalShape(progress: progress, originRect: originRect, isCutout: true)
+}
+
 /// Crisp `1pt` specular rim tracing the expanding concentric portal aperture.
-public struct ConcentricPortalRim: Shape, Sendable {
-    public var progress: CGFloat
-    public var originRect: CGRect
-
-    public var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    public init(progress: CGFloat, originRect: CGRect) {
-        self.progress = progress
-        self.originRect = originRect
-    }
-
-    public func path(in rect: CGRect) -> Path {
-        let (hole, cornerRadius) = VelaStageSpace.portalGeometry(
-            in: rect,
-            originRect: originRect,
-            progress: progress
-        )
-        return Path(roundedRect: hole, cornerRadius: cornerRadius, style: .continuous)
-    }
+public func ConcentricPortalRim(progress: CGFloat, originRect: CGRect) -> ConcentricPortalShape {
+    ConcentricPortalShape(progress: progress, originRect: originRect, isCutout: false)
 }
 
 /// Subtle 2-cycle damped horizontal shake for pairing authentication errors (disabled under Reduce Motion).
