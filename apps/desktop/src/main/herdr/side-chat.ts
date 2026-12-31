@@ -1,8 +1,8 @@
 /**
  * Main-process Herdr `/btw` & `/side` side chat service.
- * Resolves active bound transcripts strictly in `main`, runs read-only forked/native/summary
- * queries locally or via `machine.exec`, enforces concurrency/LRU/idle caps, and owns
- * crash-recovery ledger sweeps and disposal cleanup.
+ * Resolves active bound transcripts strictly in `main`, delegates engine
+ * execution to `HerdrEngineAdapter`, enforces concurrency/LRU/idle caps, and
+ * owns crash-recovery ledger sweeps and disposal cleanup.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -11,16 +11,9 @@ import type {
   HerdrSideChatAskInput,
   HerdrSideChatAskResult,
   HerdrSideChatVia,
-  HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
-import type {
-  AdapterSideChatHost,
-  AdapterSideChatThread as SideChatThread,
-} from './adapters/types.ts'
 import { isTranscriptEngine } from './parsers/normalize.ts'
-import type { FileSessionBinding, SessionBinding } from './parsers/types.ts'
-import type { AgyRunnerHost } from './side-chat-agy.ts'
 import {
   type CleanupExecFn,
   executeSideChatCleanup,
@@ -33,33 +26,33 @@ import {
   SIDE_CHAT_MAX_QUESTION_CHARS,
 } from './side-chat-engines.ts'
 import {
+  type AdapterSideChatFirstTurnContext,
+  type AdapterSideChatHost,
   type CommandRunResult,
   createKeyedLock,
-  createSideChatCleanupExec,
   createSideChatCommandRunner,
   createSideChatFileReader,
+  sideChatFail as fail,
   type HerdrSideChatClient,
   type LocalSpawnInput,
   type SideChatCommandRunner,
   type SideChatFileReader,
-  sideChatFail,
+  type AdapterSideChatThread as SideChatThread,
   spawnLocalSideCommand,
 } from './side-chat-io.ts'
-import type { VelaSideServiceOptions } from './side-chat-vela.ts'
 import type { ResolvedActiveBinding } from './transcript-watch.ts'
 
-const DEFAULT_MAX_ASKING = 4
-const DEFAULT_MAX_KEPT = 8
-const DEFAULT_ANSWER_MS = 150_000
-const DEFAULT_IDLE_MS = 30 * 60_000
-const DEFAULT_AGY_OPEN_MS = 20_000
-const DEFAULT_AGY_POLL_MS = 250
-
-export type HerdrSideChatServiceOptions = VelaSideServiceOptions & {
+export type HerdrSideChatServiceOptions = {
   client: HerdrSideChatClient
   resolveActiveBinding: (
     address: string,
   ) => Promise<ResolvedActiveBinding | null>
+  velaAgentDir?: string
+  deleteLocalVelaSideSession?: (
+    id: string,
+    parentSessionId: string,
+  ) => Promise<boolean>
+  readTranscriptSummary?: (address: string) => Promise<string>
   userDataDir?: string
   homeDir?: string
   tmpDir?: string
@@ -73,59 +66,25 @@ export type HerdrSideChatServiceOptions = VelaSideServiceOptions & {
   agyPollMs?: number
 }
 
-type VelaRpcBinding = Extract<SessionBinding, { kind: 'vela-rpc' }>
-
-type InFlightEntry = {
-  controller: AbortController
-  threadId?: string
-}
-
-type FirstTurnCtx<
-  TBinding extends FileSessionBinding | VelaRpcBinding = FileSessionBinding,
-> = {
-  terminal: HerdrTerminal
-  binding: TBinding
-  homeDir: string
-  agyDataDir?: string
-  question: string
-  deadlineMs: number
-  signal: AbortSignal
-}
-
-const fail = sideChatFail
-
 export class HerdrSideChatService {
-  private readonly client: HerdrSideChatClient
-  private readonly resolveActiveBinding: (
-    address: string,
-  ) => Promise<ResolvedActiveBinding | null>
-  private readonly velaOpts: VelaSideServiceOptions
+  private readonly opts: HerdrSideChatServiceOptions
   private readonly homeDir: string
   private readonly tmpDir: string
   private readonly runCommand: SideChatCommandRunner
   private readonly runCleanupExec: CleanupExecFn
   private readonly readTextFile: SideChatFileReader
   private readonly ledger: SideChatLedger
-  private readonly maxAsking: number
-  private readonly maxKept: number
-  private readonly answerMs: number
-  private readonly idleMs: number
-  private readonly agyOpenMs: number
-  private readonly agyPollMs: number
-  private readonly inFlight = new Map<string, InFlightEntry>()
+  private readonly inFlight = new Map<
+    string,
+    { controller: AbortController; threadId?: string }
+  >()
   private readonly threads = new Map<string, SideChatThread>()
   private readonly activeCleanupKeys = new Set<string>()
   private readonly withAgyLock = createKeyedLock()
   private disposed = false
 
   constructor(options: HerdrSideChatServiceOptions) {
-    this.client = options.client
-    this.resolveActiveBinding = options.resolveActiveBinding
-    this.velaOpts = {
-      velaAgentDir: options.velaAgentDir,
-      deleteLocalVelaSideSession: options.deleteLocalVelaSideSession,
-      readTranscriptSummary: options.readTranscriptSummary,
-    }
+    this.opts = options
     this.homeDir = options.homeDir ?? homedir()
     this.tmpDir = options.tmpDir ?? tmpdir()
     const resolveBin =
@@ -134,16 +93,24 @@ export class HerdrSideChatService {
     const runLocalFn =
       options.runLocal ??
       ((input) => spawnLocalSideCommand(input, resolveBin, this.homeDir))
-    this.runCommand = createSideChatCommandRunner(this.client, runLocalFn)
-    this.runCleanupExec = createSideChatCleanupExec(this.client, runLocalFn)
-    this.readTextFile = createSideChatFileReader(this.client)
+    this.runCommand = createSideChatCommandRunner(options.client, runLocalFn)
+    this.runCleanupExec = async ({
+      machine,
+      argv,
+      env,
+      timeoutMs = 15_000,
+    }) => {
+      const res = await this.runCommand({
+        machine,
+        argv,
+        env,
+        timeoutMs,
+        signal: new AbortController().signal,
+      })
+      return { code: res.code, stderr: res.stderr }
+    }
+    this.readTextFile = createSideChatFileReader(options.client)
     this.ledger = new SideChatLedger(options.userDataDir)
-    this.maxAsking = options.maxAsking ?? DEFAULT_MAX_ASKING
-    this.maxKept = options.maxKept ?? DEFAULT_MAX_KEPT
-    this.answerMs = options.answerMs ?? DEFAULT_ANSWER_MS
-    this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS
-    this.agyOpenMs = options.agyOpenMs ?? DEFAULT_AGY_OPEN_MS
-    this.agyPollMs = options.agyPollMs ?? DEFAULT_AGY_POLL_MS
   }
 
   async ask(input: HerdrSideChatAskInput): Promise<HerdrSideChatAskResult> {
@@ -166,13 +133,13 @@ export class HerdrSideChatService {
         'A side question with this request ID is already running.',
       )
     }
-    if (this.inFlight.size >= this.maxAsking) {
+    const maxAsking = this.opts.maxAsking ?? 4
+    if (this.inFlight.size >= maxAsking) {
       return fail(
         'side_question_busy',
-        `At most ${this.maxAsking} side questions can run at once.`,
+        `At most ${maxAsking} side questions can run at once.`,
       )
     }
-
     if (input.thread) {
       return this.askFollowUp(
         input.terminal,
@@ -184,9 +151,9 @@ export class HerdrSideChatService {
 
     const controller = new AbortController()
     this.inFlight.set(input.requestId, { controller })
-    const deadlineMs = Date.now() + this.answerMs
+    const deadlineMs = Date.now() + (this.opts.answerMs ?? 150_000)
     try {
-      const resolved = await this.resolveActiveBinding(input.terminal)
+      const resolved = await this.opts.resolveActiveBinding(input.terminal)
       if (!resolved) {
         return fail(
           'side_question_no_conversation',
@@ -198,20 +165,26 @@ export class HerdrSideChatService {
       }
       const { terminal, binding, homeDir, agyDataDir } = resolved
       if (binding.kind === 'pending' || binding.kind === 'unbound') {
-        if (isTranscriptEngine(binding.engine) || binding.engine === 'vela') {
-          return fail(
-            'side_question_no_conversation',
-            binding.kind === 'pending'
-              ? 'Waiting for this conversation transcript to start.'
-              : 'No conversation is bound to this terminal yet.',
-          )
-        }
+        return isTranscriptEngine(binding.engine) || binding.engine === 'vela'
+          ? fail(
+              'side_question_no_conversation',
+              binding.kind === 'pending'
+                ? 'Waiting for this conversation transcript to start.'
+                : 'No conversation is bound to this terminal yet.',
+            )
+          : fail(
+              'side_question_unsupported',
+              `Side questions are not supported for ${binding.engine}.`,
+            )
+      }
+      const adapter = getHerdrEngineAdapter(binding.engine)
+      if (!adapter?.runSideChatFirstTurn) {
         return fail(
           'side_question_unsupported',
-          `Side questions are not supported for ${binding.engine}.`,
+          `Side questions are not supported for ${binding.engine} sessions.`,
         )
       }
-      return await this.runFirstTurn({
+      return await adapter.runSideChatFirstTurn(this.adapterHost(), {
         terminal,
         binding,
         homeDir,
@@ -232,27 +205,24 @@ export class HerdrSideChatService {
   async close(threadId: string): Promise<void> {
     const thread = this.threads.get(threadId)
     if (!thread) return
-    this.threads.delete(threadId)
-    if (thread.idleTimer) {
-      clearTimeout(thread.idleTimer)
-      thread.idleTimer = undefined
-    }
     for (const entry of this.inFlight.values()) {
       if (entry.threadId === threadId) entry.controller.abort()
     }
-    await this.cleanupRecord(thread.cleanup)
+    await this.evictThread(thread)
   }
 
   async sweepStale(scope: 'all' | 'local' | 'remote' = 'all'): Promise<void> {
     const protectedKeys = new Set<string>(this.activeCleanupKeys)
     for (const thread of this.threads.values()) {
-      if (thread.cleanup) {
-        protectedKeys.add(sideChatCleanupKey(thread.cleanup))
-      }
+      if (thread.cleanup) protectedKeys.add(sideChatCleanupKey(thread.cleanup))
     }
     for (const entry of this.ledger.load()) {
-      if (scope === 'local' && entry.machine !== null) continue
-      if (scope === 'remote' && entry.machine === null) continue
+      if (
+        (scope === 'local' && entry.machine !== null) ||
+        (scope === 'remote' && entry.machine === null)
+      ) {
+        continue
+      }
       const key = sideChatCleanupKey(entry)
       if (protectedKeys.has(key) || this.activeCleanupKeys.has(key)) continue
       await this.cleanupRecord(entry).catch(() => {})
@@ -262,40 +232,18 @@ export class HerdrSideChatService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const entry of this.inFlight.values()) {
-      entry.controller.abort()
-    }
+    for (const entry of this.inFlight.values()) entry.controller.abort()
     this.inFlight.clear()
-    const all = [...this.threads.values()]
-    this.threads.clear()
-    for (const thread of all) {
-      if (thread.idleTimer) clearTimeout(thread.idleTimer)
-      void this.cleanupRecord(thread.cleanup).catch(() => {})
+    for (const thread of [...this.threads.values()]) {
+      void this.evictThread(thread).catch(() => {})
     }
   }
 
-  private agyHost(): AgyRunnerHost {
-    return {
-      client: this.client,
-      resolveActiveBinding: this.resolveActiveBinding,
-      runCommand: this.runCommand,
-      readTextFile: this.readTextFile,
-      recordCleanup: (rec) => {
-        this.activeCleanupKeys.add(sideChatCleanupKey(rec))
-        this.ledger.record(rec)
-      },
-      cleanupRecord: async (rec) => {
-        try {
-          await this.cleanupRecord(rec)
-        } finally {
-          if (rec) this.activeCleanupKeys.delete(sideChatCleanupKey(rec))
-        }
-      },
-      withTerminalLock: this.withAgyLock,
-      isThreadAlive: (id) => !this.disposed && this.threads.has(id),
-      agyOpenMs: this.agyOpenMs,
-      agyPollMs: this.agyPollMs,
-    }
+  private evictThread(thread: SideChatThread): Promise<void> {
+    this.threads.delete(thread.id)
+    if (thread.idleTimer) clearTimeout(thread.idleTimer)
+    thread.idleTimer = undefined
+    return this.cleanupRecord(thread.cleanup)
   }
 
   private async askFollowUp(
@@ -319,19 +267,24 @@ export class HerdrSideChatService {
     }
     const controller = new AbortController()
     thread.inFlight = true
-    if (thread.idleTimer) {
-      clearTimeout(thread.idleTimer)
-      thread.idleTimer = undefined
-    }
+    if (thread.idleTimer) clearTimeout(thread.idleTimer)
+    thread.idleTimer = undefined
     this.inFlight.set(requestId, { controller, threadId })
-    const deadlineMs = Date.now() + this.answerMs
+    const deadlineMs = Date.now() + (this.opts.answerMs ?? 150_000)
     try {
-      return await this.runFollowUpTurn(
-        thread,
-        question,
-        deadlineMs,
-        controller.signal,
-      )
+      const adapter = getHerdrEngineAdapter(thread.engine)
+      return adapter?.runSideChatFollowUp
+        ? await adapter.runSideChatFollowUp(
+            this.adapterHost(),
+            thread,
+            question,
+            deadlineMs,
+            controller.signal,
+          )
+        : fail(
+            'side_question_unsupported',
+            `Side question follow-ups are not supported for ${thread.engine} sessions.`,
+          )
     } finally {
       this.inFlight.delete(requestId)
       thread.inFlight = false
@@ -347,18 +300,16 @@ export class HerdrSideChatService {
       void this.cleanupRecord(thread.cleanup).catch(() => {})
       return null
     }
-    while (this.threads.size >= this.maxKept) {
+    const maxKept = this.opts.maxKept ?? 8
+    while (this.threads.size >= maxKept) {
       let oldest: SideChatThread | null = null
-      for (const candidate of this.threads.values()) {
-        if (candidate.inFlight) continue
-        if (!oldest || candidate.lastUsedMs < oldest.lastUsedMs) {
-          oldest = candidate
+      for (const c of this.threads.values()) {
+        if (!c.inFlight && (!oldest || c.lastUsedMs < oldest.lastUsedMs)) {
+          oldest = c
         }
       }
       if (!oldest) break
-      this.threads.delete(oldest.id)
-      if (oldest.idleTimer) clearTimeout(oldest.idleTimer)
-      void this.cleanupRecord(oldest.cleanup).catch(() => {})
+      void this.evictThread(oldest).catch(() => {})
     }
     this.threads.set(thread.id, thread)
     this.armIdleTimer(thread)
@@ -367,25 +318,25 @@ export class HerdrSideChatService {
 
   private armIdleTimer(thread: SideChatThread): void {
     if (thread.idleTimer) clearTimeout(thread.idleTimer)
-    thread.idleTimer = setTimeout(() => {
-      thread.idleTimer = undefined
-      if (this.disposed || this.threads.get(thread.id) !== thread) return
-      if (thread.inFlight) {
-        this.armIdleTimer(thread)
-        return
-      }
-      this.threads.delete(thread.id)
-      void this.cleanupRecord(thread.cleanup).catch(() => {})
-    }, this.idleMs)
+    thread.idleTimer = setTimeout(
+      () => {
+        thread.idleTimer = undefined
+        if (this.disposed || this.threads.get(thread.id) !== thread) return
+        if (thread.inFlight) {
+          this.armIdleTimer(thread)
+          return
+        }
+        void this.evictThread(thread).catch(() => {})
+      },
+      this.opts.idleMs ?? 30 * 60_000,
+    )
   }
 
   private trackCleanup(record: SideChatCleanupRecord): () => void {
     const key = sideChatCleanupKey(record)
     this.activeCleanupKeys.add(key)
     this.ledger.record(record)
-    return () => {
-      this.activeCleanupKeys.delete(key)
-    }
+    return () => this.activeCleanupKeys.delete(key)
   }
 
   private async cleanupRecord(
@@ -395,13 +346,13 @@ export class HerdrSideChatService {
     const ok = await executeSideChatCleanup(record, this.runCleanupExec, {
       homeDir: this.homeDir,
       tmpDir: this.tmpDir,
-      deleteLocalVelaSideSession: this.velaOpts.deleteLocalVelaSideSession,
+      deleteLocalVelaSideSession: this.opts.deleteLocalVelaSideSession,
     }).catch(() => false)
     if (ok) this.ledger.remove(record)
   }
 
   private saveThread(
-    ctx: FirstTurnCtx<FileSessionBinding | VelaRpcBinding>,
+    ctx: AdapterSideChatFirstTurnContext,
     extra: {
       cwd: string
       via: HerdrSideChatVia
@@ -438,53 +389,20 @@ export class HerdrSideChatService {
 
   private adapterHost(): AdapterSideChatHost {
     return {
-      client: this.client,
+      client: this.opts.client,
       tmpDir: this.tmpDir,
       runCommand: this.runCommand,
       readTextFile: this.readTextFile,
-      velaOpts: this.velaOpts,
-      trackCleanup: (record) => this.trackCleanup(record),
-      cleanupRecord: (record) => this.cleanupRecord(record),
-      saveThread: (ctx, extra) => this.saveThread(ctx, extra),
-      agyHost: () => this.agyHost(),
-      cleanupAgyKey: (record) => {
-        if (record) this.activeCleanupKeys.delete(sideChatCleanupKey(record))
-      },
+      resolveActiveBinding: this.opts.resolveActiveBinding,
+      withTerminalLock: this.withAgyLock,
+      isThreadAlive: (id) => !this.disposed && this.threads.has(id),
+      agyOpenMs: this.opts.agyOpenMs ?? 20_000,
+      agyPollMs: this.opts.agyPollMs ?? 250,
+      velaAgentDir: this.opts.velaAgentDir,
+      readTranscriptSummary: this.opts.readTranscriptSummary,
+      trackCleanup: (r) => this.trackCleanup(r),
+      cleanupRecord: (r) => this.cleanupRecord(r),
+      saveThread: (c, e) => this.saveThread(c, e),
     }
-  }
-
-  private async runFirstTurn(
-    ctx: FirstTurnCtx<FileSessionBinding | VelaRpcBinding>,
-  ): Promise<HerdrSideChatAskResult> {
-    const adapter = getHerdrEngineAdapter(ctx.binding.engine)
-    if (!adapter?.runSideChatFirstTurn) {
-      return fail(
-        'side_question_unsupported',
-        `Side questions are not supported for ${ctx.binding.engine} sessions.`,
-      )
-    }
-    return adapter.runSideChatFirstTurn(this.adapterHost(), ctx)
-  }
-
-  private async runFollowUpTurn(
-    thread: SideChatThread,
-    question: string,
-    deadlineMs: number,
-    signal: AbortSignal,
-  ): Promise<HerdrSideChatAskResult> {
-    const adapter = getHerdrEngineAdapter(thread.engine)
-    if (!adapter?.runSideChatFollowUp) {
-      return fail(
-        'side_question_unsupported',
-        `Side question follow-ups are not supported for ${thread.engine} sessions.`,
-      )
-    }
-    return adapter.runSideChatFollowUp(
-      this.adapterHost(),
-      thread,
-      question,
-      deadlineMs,
-      signal,
-    )
   }
 }

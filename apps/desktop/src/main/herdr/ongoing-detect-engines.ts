@@ -4,10 +4,7 @@
  * `pi` (`mode_change`), and `vela` (read-only events + live terminal records).
  */
 
-import { existsSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { pathToFileURL } from 'node:url'
 import type {
   HerdrOngoingGoal,
   HerdrOngoingGoalStatus,
@@ -17,21 +14,23 @@ import type {
 } from '../../shared/herdr.ts'
 import { stripAnsi } from './ansi.ts'
 import {
-  asObj,
   CODEX_COMPLETE_SHOWN_MS,
   CRON_RECURRING_MAX_MS,
   computeNextCronMs,
   GOAL_STALE_MS,
   normalizeGoalStatus,
+  parseJsonRecord,
   parseTimestampMs,
   toFiniteInt,
 } from './ongoing-cron.ts'
+import { asRecord } from './parsers/normalize.ts'
+import { withReadonlySqliteFile, withReadonlyVelaDb } from './sqlite-ro.ts'
 
 // ---------------------------------------------------------------------------
 // Codex (`goals_1.sqlite` read-only via `node:sqlite` + rollout JSONL)
 // ---------------------------------------------------------------------------
 
-export type CodexOngoingFoldState = {
+type CodexOngoingFoldState = {
   status?: HerdrOngoingGoalStatus
   objective?: string
   atMs: number
@@ -47,16 +46,10 @@ export function foldCodexOngoingLine(
   fallbackNowMs: number,
 ): void {
   if (!rawLine.includes('thread_goal')) return
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(rawLine)
-  } catch {
-    return
-  }
-  const line = asObj(parsed)
-  const payload = asObj(line?.payload)
+  const line = parseJsonRecord(rawLine)
+  const payload = asRecord(line?.payload)
   if (payload?.type !== 'thread_goal_updated') return
-  const goal = asObj(payload.goal)
+  const goal = asRecord(payload.goal)
   state.status = goal?.status ? normalizeGoalStatus(goal.status) : undefined
   state.objective =
     typeof goal?.objective === 'string' ? goal.objective.trim() : undefined
@@ -69,8 +62,7 @@ export function resolveCodexHomeFromRollout(
   homeDir?: string,
 ): string | null {
   if (rolloutPath) {
-    const abs = resolve(rolloutPath)
-    const parts = abs.split(sep)
+    const parts = resolve(rolloutPath).split(sep)
     const idx = parts.lastIndexOf('sessions')
     if (idx > 0 && parts.length - idx === 5) {
       return parts.slice(0, idx).join(sep) || sep
@@ -78,85 +70,81 @@ export function resolveCodexHomeFromRollout(
   }
   const envHome = envCodexHome?.trim()
   if (envHome) return resolve(envHome)
-  if (homeDir) return join(homeDir, '.codex')
-  return null
+  return homeDir ? join(homeDir, '.codex') : null
+}
+
+function buildGoalFromFields(
+  obj: Record<string, unknown>,
+  sinceMs: number,
+  updatedAtMs: number,
+  budgetKeys: readonly [string, string, string],
+): HerdrOngoingGoal {
+  const tokenBudget = toFiniteInt(obj[budgetKeys[0]])
+  const tokensUsed = toFiniteInt(obj[budgetKeys[1]])
+  const timeUsedSeconds = toFiniteInt(obj[budgetKeys[2]])
+  return {
+    objective: typeof obj.objective === 'string' ? obj.objective.trim() : '',
+    status: normalizeGoalStatus(obj.status),
+    sinceMs,
+    updatedAtMs,
+    ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+    ...(tokensUsed !== undefined ? { tokensUsed } : {}),
+    ...(timeUsedSeconds !== undefined ? { timeUsedSeconds } : {}),
+  }
 }
 
 /**
  * Reads a Codex thread's `/goal` row strictly read-only from `<codexHome>/goals_1.sqlite`
- * using `node:sqlite` (`DatabaseSync` with `{ readOnly: true }`). Gracefully tolerates
- * missing files, locked DBs, or missing tables (`available: false`).
+ * using `node:sqlite`. Gracefully tolerates missing files, locked DBs, or missing tables.
  */
 export function readCodexGoalFromSqlite(
   codexHome: string,
   threadId: string,
 ): { available: true; goal: HerdrOngoingGoal | null } | { available: false } {
-  const dbPath = join(codexHome, 'goals_1.sqlite')
-  if (!existsSync(dbPath)) return { available: false }
-
-  const hasWalSidecars =
-    existsSync(`${dbPath}-wal`) || existsSync(`${dbPath}-shm`)
-  let db: DatabaseSync | undefined
   try {
-    if (!hasWalSidecars) {
-      const uri = pathToFileURL(resolve(dbPath))
-      uri.searchParams.set('mode', 'ro')
-      uri.searchParams.set('immutable', '1')
-      db = new DatabaseSync(uri, { readOnly: true })
-    } else {
-      db = new DatabaseSync(dbPath, { readOnly: true })
-      try {
-        db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 1500;')
-      } catch {
-        // Ignore pragma restrictions on read-only handles.
-      }
-    }
-    const stmt = db.prepare(
-      'SELECT objective, status, token_budget, tokens_used, time_used_seconds, created_at_ms, updated_at_ms FROM thread_goals WHERE thread_id = ? LIMIT 1',
-    )
-    const row = stmt.get(threadId) as Record<string, unknown> | undefined
-    if (!row || typeof row.status !== 'string') {
-      return { available: true, goal: null }
-    }
-    const status = normalizeGoalStatus(row.status)
-    const objective =
-      typeof row.objective === 'string' ? row.objective.trim() : ''
-    const sinceMs = toFiniteInt(row.created_at_ms) ?? 0
-    const updatedAtMs = toFiniteInt(row.updated_at_ms) ?? sinceMs
-    const tokenBudget = toFiniteInt(row.token_budget)
-    const tokensUsed = toFiniteInt(row.tokens_used)
-    const timeUsedSeconds = toFiniteInt(row.time_used_seconds)
-    return {
-      available: true,
-      goal: {
-        objective,
-        status,
-        sinceMs,
-        updatedAtMs,
-        ...(tokenBudget !== undefined ? { tokenBudget } : {}),
-        ...(tokensUsed !== undefined ? { tokensUsed } : {}),
-        ...(timeUsedSeconds !== undefined ? { timeUsedSeconds } : {}),
+    const result = withReadonlySqliteFile(
+      join(codexHome, 'goals_1.sqlite'),
+      (db) => {
+        const row = db
+          .prepare(
+            'SELECT objective, status, token_budget, tokens_used, time_used_seconds, created_at_ms, updated_at_ms FROM thread_goals WHERE thread_id = ? LIMIT 1',
+          )
+          .get(threadId) as Record<string, unknown> | undefined
+        if (!row || typeof row.status !== 'string') return null
+        const sinceMs = toFiniteInt(row.created_at_ms) ?? 0
+        return buildGoalFromFields(
+          row,
+          sinceMs,
+          toFiniteInt(row.updated_at_ms) ?? sinceMs,
+          ['token_budget', 'tokens_used', 'time_used_seconds'],
+        )
       },
-    }
+      { immutableWhenNoWal: true },
+    )
+    return result === undefined
+      ? { available: false }
+      : { available: true, goal: result }
   } catch {
     return { available: false }
-  } finally {
-    try {
-      db?.close()
-    } catch {
-      // Ignore close error.
-    }
   }
 }
+
+const goalWindowMs = (status: HerdrOngoingGoalStatus) =>
+  status === 'complete' || status === 'met'
+    ? CODEX_COMPLETE_SHOWN_MS
+    : GOAL_STALE_MS
 
 export function evaluateCodexOngoing(
   goal: HerdrOngoingGoal | null,
   nowMs: number,
 ): HerdrOngoingState | null {
   if (!goal) return null
-  const windowMs =
-    goal.status === 'complete' ? CODEX_COMPLETE_SHOWN_MS : GOAL_STALE_MS
-  if (goal.updatedAtMs > 0 && nowMs - goal.updatedAtMs >= windowMs) return null
+  if (
+    goal.updatedAtMs > 0 &&
+    nowMs - goal.updatedAtMs >= goalWindowMs(goal.status)
+  ) {
+    return null
+  }
   return {
     goal,
     blocksAutoSleep:
@@ -178,7 +166,7 @@ type AgyCronJob = {
   lastAtMs?: number
 }
 
-export type AgyOngoingFoldState = {
+type AgyOngoingFoldState = {
   crons: Map<string, AgyCronJob>
 }
 
@@ -214,33 +202,22 @@ export function foldAgyOngoingLine(
     return
   }
 
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(rawLine)
-  } catch {
-    return
-  }
-  const line = asObj(parsed)
+  const line = parseJsonRecord(rawLine)
   if (!line) return
   const atMs =
     parseTimestampMs(line.created_at ?? line.timestamp) ?? fallbackNowMs
   const content = typeof line.content === 'string' ? line.content : ''
 
+  const setCron = (taskId: string, cron: string, prompt: string) =>
+    state.crons.set(taskId, { taskId, cron, prompt, atMs, runs: 0 })
+
   if (line.type === 'GENERIC' && content) {
     const started = AGY_STARTED_RE.exec(content)
     if (started?.[1] && started[2]) {
-      state.crons.set(started[1], {
-        taskId: started[1],
-        cron: started[2].trim(),
-        prompt: (started[3] ?? '').trim(),
-        atMs,
-        runs: 0,
-      })
-      return
-    }
-    const cancelled = AGY_CANCELLED_RE.exec(content)
-    if (cancelled?.[1]) {
-      state.crons.delete(cancelled[1])
+      setCron(started[1], started[2].trim(), (started[3] ?? '').trim())
+    } else {
+      const cancelled = AGY_CANCELLED_RE.exec(content)
+      if (cancelled?.[1]) state.crons.delete(cancelled[1])
     }
     return
   }
@@ -268,7 +245,7 @@ export function foldAgyOngoingLine(
     return
   }
 
-  const toolArgs = asObj(line.args ?? line.input)
+  const toolArgs = asRecord(line.args ?? line.input)
   if (
     typeof toolArgs?.CronExpression === 'string' &&
     toolArgs.CronExpression.trim()
@@ -279,13 +256,11 @@ export function foldAgyOngoingLine(
         : typeof line.id === 'string'
           ? line.id
           : `schedule-${atMs}`
-    state.crons.set(taskId, {
+    setCron(
       taskId,
-      cron: toolArgs.CronExpression.trim(),
-      prompt: typeof toolArgs.Prompt === 'string' ? toolArgs.Prompt.trim() : '',
-      atMs,
-      runs: 0,
-    })
+      toolArgs.CronExpression.trim(),
+      typeof toolArgs.Prompt === 'string' ? toolArgs.Prompt.trim() : '',
+    )
   }
 }
 
@@ -294,13 +269,12 @@ export function parseAgyScreenCrons(screen: string): {
   count: number
   known: boolean
 } {
-  const plain = stripAnsi(screen, 'screen')
   let rows = 0
   let crons = 0
   let declaredTasks = -1
   let hasFooter = false
 
-  for (const raw of plain.split(/\r?\n/)) {
+  for (const raw of stripAnsi(screen, 'screen').split(/\r?\n/)) {
     const line = raw.replace(/[│┃║]/g, '').trim()
     if (!line) continue
     if (AGY_TASK_ROW_RE.test(line)) {
@@ -319,8 +293,7 @@ export function parseAgyScreenCrons(screen: string): {
     return { count: 0, known: false }
   }
   if (rows > 0) return { count: crons, known: true }
-  if (hasFooter && declaredTasks < 0) return { count: 0, known: true }
-  return { count: 0, known: false }
+  return { count: 0, known: hasFooter && declaredTasks < 0 }
 }
 
 export function evaluateAgyOngoing(
@@ -368,7 +341,7 @@ export function evaluateAgyOngoing(
 // `pi` & `vela` (`mode_change` + scheduled loop markers / terminal records)
 // ---------------------------------------------------------------------------
 
-export type PiOngoingFoldState = {
+type PiOngoingFoldState = {
   mode?: string
   goal?: HerdrOngoingGoal
   loop?: HerdrOngoingLoop
@@ -376,6 +349,64 @@ export type PiOngoingFoldState = {
 
 export function createPiOngoingFoldState(): PiOngoingFoldState {
   return {}
+}
+
+function buildPiLoop(
+  obj: Record<string, unknown>,
+  sinceMs: number,
+  cronRefMs: number,
+): HerdrOngoingLoop {
+  const cron =
+    typeof obj.cron === 'string' && obj.cron.trim()
+      ? obj.cron.trim()
+      : undefined
+  const everySeconds = toFiniteInt(obj.everySeconds)
+  const nextAtMs =
+    parseTimestampMs(obj.nextAtMs) ??
+    (cron ? (computeNextCronMs(cron, cronRefMs) ?? undefined) : undefined)
+  return {
+    prompt: typeof obj.prompt === 'string' ? obj.prompt.trim() : '',
+    ...(everySeconds !== undefined ? { everySeconds } : {}),
+    ...(cron ? { cron } : {}),
+    ...(nextAtMs !== undefined ? { nextAtMs } : {}),
+    sinceMs,
+  }
+}
+
+function applyPiModeChange(
+  state: PiOngoingFoldState,
+  mode: unknown,
+  data: Record<string, unknown> | null,
+  atMs: number,
+): void {
+  state.mode = typeof mode === 'string' ? mode : undefined
+  const goalObj = asRecord(data?.goal)
+  const loopObj = asRecord(data?.loop)
+
+  if (goalObj) {
+    const rawUpdated = parseTimestampMs(goalObj.updatedAt)
+    state.goal = buildGoalFromFields(
+      goalObj,
+      parseTimestampMs(goalObj.createdAt) ?? atMs,
+      rawUpdated !== null && rawUpdated > atMs ? rawUpdated : atMs,
+      ['tokenBudget', 'tokensUsed', 'timeUsedSeconds'],
+    )
+  } else if (state.goal && state.mode !== 'goal') {
+    state.goal = {
+      ...state.goal,
+      status: state.goal.status === 'active' ? 'paused' : state.goal.status,
+      updatedAtMs: atMs,
+    }
+  }
+
+  if (loopObj) {
+    state.loop =
+      loopObj.active !== false && state.mode === 'loop'
+        ? buildPiLoop(loopObj, parseTimestampMs(loopObj.sinceMs) ?? atMs, atMs)
+        : undefined
+  } else if (state.loop && state.mode !== 'loop') {
+    state.loop = undefined
+  }
 }
 
 export function foldPiOngoingLine(
@@ -386,73 +417,14 @@ export function foldPiOngoingLine(
   if (!rawLine.includes('mode_change') && !rawLine.includes('loop_schedule')) {
     return
   }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(rawLine)
-  } catch {
-    return
-  }
-  const line = asObj(parsed)
-  if (!line) return
-  const atMs = parseTimestampMs(line.timestamp) ?? fallbackNowMs
-
-  if (line.type === 'mode_change') {
-    state.mode = typeof line.mode === 'string' ? line.mode : undefined
-    const data = asObj(line.data)
-    const goalObj = asObj(data?.goal)
-    const loopObj = asObj(data?.loop)
-
-    if (goalObj) {
-      const sinceMs = parseTimestampMs(goalObj.createdAt) ?? atMs
-      const rawUpdated = parseTimestampMs(goalObj.updatedAt)
-      const updatedAtMs =
-        rawUpdated !== null && rawUpdated > atMs ? rawUpdated : atMs
-      const tokenBudget = toFiniteInt(goalObj.tokenBudget)
-      const tokensUsed = toFiniteInt(goalObj.tokensUsed)
-      const timeUsedSeconds = toFiniteInt(goalObj.timeUsedSeconds)
-      state.goal = {
-        objective:
-          typeof goalObj.objective === 'string' ? goalObj.objective.trim() : '',
-        status: normalizeGoalStatus(goalObj.status),
-        sinceMs,
-        updatedAtMs,
-        ...(tokenBudget !== undefined ? { tokenBudget } : {}),
-        ...(tokensUsed !== undefined ? { tokensUsed } : {}),
-        ...(timeUsedSeconds !== undefined ? { timeUsedSeconds } : {}),
-      }
-    } else if (state.goal && state.mode !== 'goal') {
-      state.goal = {
-        ...state.goal,
-        status: state.goal.status === 'active' ? 'paused' : state.goal.status,
-        updatedAtMs: atMs,
-      }
-    }
-
-    if (loopObj) {
-      const active = loopObj.active !== false && state.mode === 'loop'
-      if (!active) {
-        state.loop = undefined
-      } else {
-        const cron =
-          typeof loopObj.cron === 'string' && loopObj.cron.trim()
-            ? loopObj.cron.trim()
-            : undefined
-        const everySeconds = toFiniteInt(loopObj.everySeconds)
-        const nextAtMs =
-          parseTimestampMs(loopObj.nextAtMs) ??
-          (cron ? (computeNextCronMs(cron, atMs) ?? undefined) : undefined)
-        state.loop = {
-          prompt:
-            typeof loopObj.prompt === 'string' ? loopObj.prompt.trim() : '',
-          ...(everySeconds !== undefined ? { everySeconds } : {}),
-          ...(cron ? { cron } : {}),
-          ...(nextAtMs !== undefined ? { nextAtMs } : {}),
-          sinceMs: parseTimestampMs(loopObj.sinceMs) ?? atMs,
-        }
-      }
-    } else if (state.loop && state.mode !== 'loop') {
-      state.loop = undefined
-    }
+  const line = parseJsonRecord(rawLine)
+  if (line?.type === 'mode_change') {
+    applyPiModeChange(
+      state,
+      line.mode,
+      asRecord(line.data),
+      parseTimestampMs(line.timestamp) ?? fallbackNowMs,
+    )
   }
 }
 
@@ -462,30 +434,58 @@ export function evaluatePiOngoing(
 ): HerdrOngoingState | null {
   let goal: HerdrOngoingGoal | undefined
   let goalBlocks = false
-  if (state.goal) {
-    const windowMs =
-      state.goal.status === 'complete' || state.goal.status === 'met'
-        ? CODEX_COMPLETE_SHOWN_MS
-        : GOAL_STALE_MS
-    if (nowMs - state.goal.updatedAtMs < windowMs) {
-      goal = state.goal
-      goalBlocks =
-        state.mode === 'goal' &&
-        state.goal.status === 'active' &&
-        nowMs - state.goal.updatedAtMs < GOAL_STALE_MS
-    }
+  if (
+    state.goal &&
+    nowMs - state.goal.updatedAtMs < goalWindowMs(state.goal.status)
+  ) {
+    goal = state.goal
+    goalBlocks =
+      state.mode === 'goal' &&
+      state.goal.status === 'active' &&
+      nowMs - state.goal.updatedAtMs < GOAL_STALE_MS
   }
-  let loop: HerdrOngoingLoop | undefined
-  let loopBlocks = false
-  if (state.loop && nowMs - state.loop.sinceMs < CRON_RECURRING_MAX_MS) {
-    loop = state.loop
-    loopBlocks = true
-  }
+  const loop =
+    state.loop && nowMs - state.loop.sinceMs < CRON_RECURRING_MAX_MS
+      ? state.loop
+      : undefined
   if (!goal && !loop) return null
   return {
     ...(goal ? { goal } : {}),
     ...(loop ? { loop } : {}),
-    blocksAutoSleep: goalBlocks || loopBlocks,
+    blocksAutoSleep: goalBlocks || Boolean(loop),
+  }
+}
+
+export function readVelaSessionEvents(
+  agentDir: string,
+  sessionId: string,
+): Array<{ type: string; payloadJson: string; createdAt: string }> {
+  try {
+    return (
+      withReadonlyVelaDb(agentDir, (db) => {
+        const rows = db
+          .prepare(
+            "SELECT type, payload_json, created_at FROM events WHERE session_id = ? AND type IN ('mode_change', 'loop_scheduled', 'cron_scheduled', 'loop_cancelled', 'cron_cancelled') ORDER BY seq ASC",
+          )
+          .all(sessionId) as Array<Record<string, unknown>>
+        return rows
+          .filter((r) => typeof r.type === 'string')
+          .map((r) => ({
+            type: r.type as string,
+            payloadJson:
+              typeof r.payload_json === 'string' ? r.payload_json : '{}',
+            createdAt: typeof r.created_at === 'string' ? r.created_at : '',
+          }))
+      }) ?? []
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      console.error(
+        `[HerdrOngoingService] Failed reading Vela events for session ${sessionId}:`,
+        error,
+      )
+    }
+    return []
   }
 }
 
@@ -513,48 +513,16 @@ export function evaluateVelaOngoing(input: {
   const piState = createPiOngoingFoldState()
   for (const ev of input.events ?? []) {
     const atMs = parseTimestampMs(ev.createdAt) ?? input.nowMs
-    if (ev.type === 'mode_change') {
-      let payload: unknown
-      try {
-        payload = JSON.parse(ev.payloadJson)
-      } catch {
-        continue
-      }
-      const rec = asObj(payload)
-      if (!rec) continue
-      const synthesized = JSON.stringify({
-        type: 'mode_change',
-        timestamp: atMs,
-        mode: rec.mode,
-        data: rec.data ?? rec,
-      })
-      foldPiOngoingLine(piState, synthesized, atMs)
-    } else if (ev.type === 'loop_scheduled' || ev.type === 'cron_scheduled') {
-      let payload: unknown
-      try {
-        payload = JSON.parse(ev.payloadJson)
-      } catch {
-        continue
-      }
-      const rec = asObj(payload)
-      if (!rec) continue
-      const cron =
-        typeof rec.cron === 'string' && rec.cron.trim()
-          ? rec.cron.trim()
-          : undefined
-      const everySeconds = toFiniteInt(rec.everySeconds)
-      const nextAtMs =
-        parseTimestampMs(rec.nextAtMs) ??
-        (cron ? (computeNextCronMs(cron, input.nowMs) ?? undefined) : undefined)
-      piState.loop = {
-        prompt: typeof rec.prompt === 'string' ? rec.prompt.trim() : '',
-        ...(everySeconds !== undefined ? { everySeconds } : {}),
-        ...(cron ? { cron } : {}),
-        ...(nextAtMs !== undefined ? { nextAtMs } : {}),
-        sinceMs: atMs,
-      }
-    } else if (ev.type === 'loop_cancelled' || ev.type === 'cron_cancelled') {
+    if (ev.type === 'loop_cancelled' || ev.type === 'cron_cancelled') {
       piState.loop = undefined
+      continue
+    }
+    const rec = parseJsonRecord(ev.payloadJson)
+    if (!rec) continue
+    if (ev.type === 'mode_change') {
+      applyPiModeChange(piState, rec.mode, asRecord(rec.data) ?? rec, atMs)
+    } else if (ev.type === 'loop_scheduled' || ev.type === 'cron_scheduled') {
+      piState.loop = buildPiLoop(rec, atMs, input.nowMs)
     }
   }
 
@@ -562,8 +530,9 @@ export function evaluateVelaOngoing(input: {
   if (fromEvents) return fromEvents
 
   for (const [id, record] of Object.entries(input.terminal?.records ?? {})) {
-    const state = record.state?.toLowerCase() ?? ''
-    if (!VELA_ACTIVE_RECORD_STATES.has(state)) continue
+    if (!VELA_ACTIVE_RECORD_STATES.has(record.state?.toLowerCase() ?? '')) {
+      continue
+    }
     const label =
       `${id} ${record.title ?? ''} ${record.msg ?? ''}`.toLowerCase()
     if (/\b(?:loop|cron|schedule|goal)\b/.test(label)) {

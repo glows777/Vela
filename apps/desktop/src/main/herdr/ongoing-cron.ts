@@ -4,6 +4,7 @@
  */
 
 import type { HerdrOngoingGoalStatus } from '../../shared/herdr.ts'
+import { asRecord } from './parsers/normalize.ts'
 
 export const GOAL_STALE_MS = 7 * 24 * 60 * 60_000
 export const GOAL_ENDED_SHOWN_MS = 24 * 60 * 60_000
@@ -56,13 +57,13 @@ function parseCronField(
     let end = max
     if (rangePart !== '*') {
       const dashIdx = rangePart.indexOf('-')
-      if (dashIdx >= 0) {
-        start = Number(rangePart.slice(0, dashIdx))
-        end = Number(rangePart.slice(dashIdx + 1))
-      } else {
-        start = Number(rangePart)
-        end = slashIdx >= 0 ? max : start
-      }
+      start = Number(dashIdx >= 0 ? rangePart.slice(0, dashIdx) : rangePart)
+      end =
+        dashIdx >= 0
+          ? Number(rangePart.slice(dashIdx + 1))
+          : slashIdx >= 0
+            ? max
+            : start
       if (
         !Number.isInteger(start) ||
         !Number.isInteger(end) ||
@@ -90,8 +91,9 @@ export function computeNextCronMs(
 ): number | null {
   const trimmed = rawExpr.trim()
   if (!trimmed) return null
-  const normalized = CRON_SHORTHANDS[trimmed.toLowerCase()] ?? trimmed
-  const fields = normalized.split(/\s+/)
+  const fields = (CRON_SHORTHANDS[trimmed.toLowerCase()] ?? trimmed).split(
+    /\s+/,
+  )
   if (fields.length !== 5) return null
 
   const minutes = parseCronField(fields[0]!, 0, 59)
@@ -140,27 +142,24 @@ export function computeNextCronMs(
   return null
 }
 
-export function asObj(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
+export function parseJsonRecord(raw: string): Record<string, unknown> | null {
+  try {
+    return asRecord(JSON.parse(raw))
+  } catch {
+    return null
+  }
 }
 
 export function parseTimestampMs(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Math.round(value)
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (!trimmed) return null
-    if (/^\d+$/.test(trimmed)) {
-      const num = Number(trimmed)
-      return Number.isFinite(num) && num > 0 ? Math.round(num) : null
-    }
-    const parsed = Date.parse(trimmed)
-    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null
-  }
-  return null
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim()
+        ? /^\d+$/.test(value.trim())
+          ? Number(value.trim())
+          : Date.parse(value.trim())
+        : Number.NaN
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : null
 }
 
 export function contentText(content: unknown): string {
@@ -168,7 +167,7 @@ export function contentText(content: unknown): string {
   if (!Array.isArray(content)) return ''
   return content
     .map((part) => {
-      const rec = asObj(part)
+      const rec = asRecord(part)
       return typeof rec?.text === 'string' ? rec.text : ''
     })
     .filter(Boolean)
@@ -176,23 +175,19 @@ export function contentText(content: unknown): string {
 }
 
 export function normalizeGoalStatus(raw: unknown): HerdrOngoingGoalStatus {
-  if (
-    typeof raw === 'string' &&
+  return typeof raw === 'string' &&
     VALID_GOAL_STATUSES.has(raw as HerdrOngoingGoalStatus)
-  ) {
-    return raw as HerdrOngoingGoalStatus
-  }
-  return 'active'
+    ? (raw as HerdrOngoingGoalStatus)
+    : 'active'
 }
 
 export function toFiniteInt(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.round(value)
-  }
   if (typeof value === 'bigint') return Number(value)
-  if (typeof value === 'string' && value.trim()) {
-    const n = Number(value)
-    if (Number.isFinite(n)) return Math.round(n)
-  }
-  return undefined
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim()
+        ? Number(value)
+        : Number.NaN
+  return Number.isFinite(num) ? Math.round(num) : undefined
 }

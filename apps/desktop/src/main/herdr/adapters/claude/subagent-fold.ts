@@ -23,16 +23,21 @@ const TASK_OUTPUT_FILE_RE = /<output-file>\s*([^<\n]+?)\s*<\/output-file>/
 const TEAMMATE_MSG_RE =
   /<teammate-message\b([^>]*)>([\s\S]*?)<\/teammate-message>/g
 const ATTR_RE = /([a-zA-Z_][\w-]*)="([^"]*)"/g
+const TEAMMATE_DONE_TYPES = new Set([
+  'idle_notification',
+  'shutdown_approved',
+  'shutdown_response',
+])
 
 type ClaudeLaunch = {
   name: string
-  runInBg: boolean
-  teamName: string
-  teammateName: string
-  description: string
-  recipient: string
-  isShutdown: boolean
   at: number
+  runInBg?: boolean
+  teamName?: string
+  teammateName?: string
+  description?: string
+  recipient?: string
+  isShutdown?: boolean
 }
 
 export type ClaudePendingFoldData = {
@@ -50,19 +55,11 @@ function unescapeXml(text: string): string {
     .replaceAll('&amp;', '&')
 }
 
-function isClaudeSubagentNotif(summary: string, outputFile: string): boolean {
-  if (summary.startsWith('Agent ') || summary.startsWith('Subagent ')) {
-    return true
-  }
-  return outputFile.replaceAll('\\', '/').includes('/subagents/')
-}
-
 function blocksOfContent(content: unknown): unknown[] {
   if (Array.isArray(content)) return content
-  if (typeof content === 'string' && content) {
-    return [{ type: 'text', text: content }]
-  }
-  return []
+  return typeof content === 'string' && content
+    ? [{ type: 'text', text: content }]
+    : []
 }
 
 export function createClaudePendingFoldData(): ClaudePendingFoldData {
@@ -99,9 +96,8 @@ export function foldClaudePendingLine(
     const existing = state.teammates.get(name)
     if (existing) {
       existing.launchedAtMs = at
-      if (description && !existing.description) {
+      if (description && !existing.description)
         existing.description = description
-      }
       return
     }
     state.teammates.set(name, {
@@ -113,9 +109,9 @@ export function foldClaudePendingLine(
   }
 
   const at = timestampMs(e.timestamp, fallbackMs)
-  const blocks = queued
-    ? blocksOfContent(attachment?.prompt)
-    : blocksOfContent(asRecord(e.message)?.content)
+  const blocks = blocksOfContent(
+    queued ? attachment?.prompt : asRecord(e.message)?.content,
+  )
   const userTyp = queued ? 'user' : typ
   const userTexts: string[] = []
 
@@ -131,39 +127,23 @@ export function foldClaudePendingLine(
       if (name === 'Agent' || name === 'Task') {
         state.launches.set(callId, {
           name,
+          at,
           runInBg: inp?.run_in_background === true || inp?.background === true,
           teamName: readStr(inp?.team_name),
           teammateName: readStr(inp?.name),
           description: readStr(inp?.description),
-          recipient: '',
-          isShutdown: false,
-          at,
         })
       } else if (name === 'SendMessage') {
-        const rec = readStr(inp?.recipient) || readStr(inp?.to)
         const msgType =
           readStr(inp?.type) || readStr(asRecord(inp?.message)?.type)
         state.launches.set(callId, {
           name,
-          runInBg: false,
-          teamName: '',
-          teammateName: '',
-          description: '',
-          recipient: rec,
-          isShutdown: msgType === 'shutdown_request',
           at,
+          recipient: readStr(inp?.recipient) || readStr(inp?.to),
+          isShutdown: msgType === 'shutdown_request',
         })
       } else if (name === 'TeamDelete') {
-        state.launches.set(callId, {
-          name,
-          runInBg: false,
-          teamName: '',
-          teammateName: '',
-          description: '',
-          recipient: '',
-          isShutdown: false,
-          at,
-        })
+        state.launches.set(callId, { name, at })
       }
     } else if (typ === 'user' && btype === 'tool_result') {
       const callId = readStr(b.tool_use_id)
@@ -171,39 +151,33 @@ export function foldClaudePendingLine(
       const launch = state.launches.get(callId)
       const tr = asRecord(e.toolUseResult)
       const trStatus = readStr(tr?.status)
-      const trAsync = tr?.isAsync === true || trStatus === 'async_launched'
-      const trTeammate = trStatus === 'teammate_spawned'
+      const isAgentLaunch =
+        !launch || launch.name === 'Agent' || launch.name === 'Task'
 
       if (launch?.name === 'TeamDelete') {
         state.teammates.clear()
-        continue
-      }
-      if (launch?.name === 'SendMessage') {
+      } else if (launch?.name === 'SendMessage') {
         if (launch.recipient && !launch.isShutdown) {
           setTeammate(launch.recipient, at)
         }
-        continue
-      }
-      if (
-        trTeammate ||
-        (launch &&
-          (launch.name === 'Agent' || launch.name === 'Task') &&
-          launch.teamName &&
-          launch.teammateName)
+      } else if (
+        trStatus === 'teammate_spawned' ||
+        (launch && isAgentLaunch && launch.teamName && launch.teammateName)
       ) {
-        const tmName = launch?.teammateName || readStr(tr?.name)
-        setTeammate(tmName, at, launch?.description || undefined)
-        continue
-      }
-      if (
-        (!launch || launch.name === 'Agent' || launch.name === 'Task') &&
-        (trAsync || launch?.runInBg)
+        setTeammate(
+          launch?.teammateName || readStr(tr?.name),
+          at,
+          launch?.description || undefined,
+        )
+      } else if (
+        isAgentLaunch &&
+        (tr?.isAsync === true ||
+          trStatus === 'async_launched' ||
+          launch?.runInBg)
       ) {
-        const textContent = extractTextContent(b.content)
         const agentId =
-          AGENT_ID_TEXT_RE.exec(textContent)?.[1]?.trim() ||
-          readStr(tr?.agentId) ||
-          ''
+          AGENT_ID_TEXT_RE.exec(extractTextContent(b.content))?.[1]?.trim() ||
+          readStr(tr?.agentId)
         state.bg.set(callId, {
           kind: 'claude_bg',
           callId,
@@ -212,8 +186,13 @@ export function foldClaudePendingLine(
           launchedAtMs: at || launch?.at || fallbackMs,
         })
       }
-    } else if (userTyp === 'user' && btype === 'text') {
-      if (typeof b.text === 'string' && b.text) userTexts.push(b.text)
+    } else if (
+      userTyp === 'user' &&
+      btype === 'text' &&
+      typeof b.text === 'string' &&
+      b.text
+    ) {
+      userTexts.push(b.text)
     }
   }
 
@@ -226,11 +205,8 @@ export function foldClaudePendingLine(
       TASK_SUMMARY_RE.exec(joined)?.[1] ?? '',
     ).trim()
     const notifOut = TASK_OUTPUT_FILE_RE.exec(joined)?.[1] ?? ''
-    let matched = false
-    if (notifToolUseId && state.bg.has(notifToolUseId)) {
-      state.bg.delete(notifToolUseId)
-      matched = true
-    }
+    let matched = Boolean(notifToolUseId && state.bg.has(notifToolUseId))
+    if (matched) state.bg.delete(notifToolUseId)
     if (!matched && notifTaskId) {
       for (const cid of state.bg.keys()) {
         const p = state.bg.get(cid)
@@ -244,11 +220,12 @@ export function foldClaudePendingLine(
     if (
       !matched &&
       !notifToolUseId &&
-      isClaudeSubagentNotif(notifSummary, notifOut)
+      (notifSummary.startsWith('Agent ') ||
+        notifSummary.startsWith('Subagent ') ||
+        notifOut.replaceAll('\\', '/').includes('/subagents/'))
     ) {
       for (const cid of state.bg.keys()) {
-        const p = state.bg.get(cid)
-        if (p && !p.agentId) {
+        if (!state.bg.get(cid)?.agentId) {
           state.bg.delete(cid)
           break
         }
@@ -256,28 +233,13 @@ export function foldClaudePendingLine(
     }
   }
   if (joined.includes('<teammate-message')) {
-    TEAMMATE_MSG_RE.lastIndex = 0
-    for (
-      let m = TEAMMATE_MSG_RE.exec(joined);
-      m;
-      m = TEAMMATE_MSG_RE.exec(joined)
-    ) {
+    for (const m of joined.matchAll(TEAMMATE_MSG_RE)) {
       const attrs: Record<string, string> = {}
-      ATTR_RE.lastIndex = 0
-      for (let a = ATTR_RE.exec(m[1] ?? ''); a; a = ATTR_RE.exec(m[1] ?? '')) {
-        attrs[a[1]!] = a[2]!
-      }
+      for (const a of (m[1] ?? '').matchAll(ATTR_RE)) attrs[a[1]!] = a[2]!
       const body = (m[2] ?? '').trim()
       if (!body.startsWith('{')) continue
       const payload = parseJsonObj(body)
-      const mt = readStr(payload?.type)
-      if (
-        mt !== 'idle_notification' &&
-        mt !== 'shutdown_approved' &&
-        mt !== 'shutdown_response'
-      ) {
-        continue
-      }
+      if (!TEAMMATE_DONE_TYPES.has(readStr(payload?.type))) continue
       const from = (attrs.teammate_id ?? '').trim() || readStr(payload?.from)
       if (from) state.teammates.delete(from)
     }

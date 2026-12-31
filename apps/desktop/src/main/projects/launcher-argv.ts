@@ -1,11 +1,6 @@
 /**
  * Pure CLI flag, `--add-dir`, environment, label, and repository resolution
- * helpers for `ProjectLauncher`.
- *
- * Verified against local installed CLI `--help` + offline arg parsing:
- * - `claude`, `codex`, `agy`: repeatable `--add-dir <dir>` supported.
- * - `pi`, `vela`: no `--add-dir`; mutable paths travel in the initial bootstrap
- *   message so system-prompt prefixes stay invariant for Prompt Caching.
+ * helpers for `ProjectLauncher`, driven by `HerdrEngineAdapter.cli` descriptors.
  */
 
 import { homedir } from 'node:os'
@@ -18,6 +13,11 @@ import {
   type ProjectRepo,
   type ProjectRole,
 } from '../../shared/projects.ts'
+import {
+  ADAPTER_REGISTRY,
+  REGISTERED_ENGINE_IDS,
+  requireHerdrEngineAdapter,
+} from '../herdr/adapters/registry.ts'
 import { validateHerdrAddress } from '../herdr/open-herdr.ts'
 import { type ProjectLayout, physicalPath } from './paths.ts'
 import {
@@ -34,10 +34,9 @@ import {
   projectSessionIdFor,
   refreshProjectWakeSessionBundle,
 } from './session-bundle.ts'
+import { assertNonEmptyString } from './store-schemas.ts'
 
 export { attachProjectSessionBundleToArgv }
-
-import { assertNonEmptyString } from './store-schemas.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in CLI flags and paths
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
@@ -52,38 +51,13 @@ export type EngineCliCapability = {
 
 export const ENGINE_CLI_CAPABILITIES: Readonly<
   Record<ProjectEngineId, EngineCliCapability>
-> = {
-  claude: {
-    supportsAddDir: true,
-    addDirFlag: '--add-dir',
-    modelFlag: '--model',
-    effortFlag: '--effort',
-  },
-  codex: {
-    supportsAddDir: true,
-    addDirFlag: '--add-dir',
-    modelFlag: '-m',
-    effortFlag: 'codex-config',
-  },
-  agy: {
-    supportsAddDir: true,
-    addDirFlag: '--add-dir',
-    modelFlag: '--model',
-    effortFlag: '--effort',
-  },
-  pi: {
-    supportsAddDir: false,
-    addDirFlag: null,
-    modelFlag: '--model',
-    effortFlag: '--thinking',
-  },
-  vela: {
-    supportsAddDir: false,
-    addDirFlag: null,
-    modelFlag: '--model',
-    effortFlag: '--thinking',
-  },
-}
+> = Object.fromEntries(
+  REGISTERED_ENGINE_IDS.map((id) => {
+    const { supportsAddDir, addDirFlag, modelFlag, effortFlag } =
+      ADAPTER_REGISTRY[id].cli
+    return [id, { supportsAddDir, addDirFlag, modelFlag, effortFlag }]
+  }),
+) as Record<ProjectEngineId, EngineCliCapability>
 
 export type ProjectMcpSessionCredentials = {
   url: string
@@ -101,6 +75,108 @@ export type ProjectMcpSessionProvider = (context: {
   | Promise<ProjectMcpSessionCredentials | null>
   | ProjectMcpSessionCredentials
   | null
+
+function resolvePhysicalOrLexical(rawPath: string): string {
+  try {
+    return physicalPath(rawPath)
+  } catch {
+    return resolve(rawPath)
+  }
+}
+
+async function resolveAndMaterializeBundle(input: {
+  mode: 'launch' | 'wake'
+  project: ProjectRecord
+  threadId: string
+  role: ProjectRole
+  engine: ProjectEngineId
+  machine: string | null
+  agentDir?: string
+  explicitMcpSession?: ProjectMcpSessionCredentials | null
+  mcpSessionProvider?: ProjectMcpSessionProvider | null
+  injectHostContext?: boolean
+  home?: string
+  env?: Record<string, string | undefined>
+  machineExec?: ProjectRemoteMachineExec | null
+  onTokenMinted?: (token: string) => void
+  now?: () => number
+}): Promise<{
+  bundle: MaterializedProjectSessionBundle
+  mcpToken: string | null
+} | null> {
+  if (input.mode === 'wake' && input.machine === null && !input.agentDir) {
+    return null
+  }
+  const creds =
+    input.explicitMcpSession !== undefined
+      ? input.explicitMcpSession
+      : await input.mcpSessionProvider?.({
+          project: input.project,
+          threadId: input.threadId,
+          role: input.role,
+          engine: input.engine,
+          machine: input.machine,
+        })
+  if (!creds) return null
+  input.onTokenMinted?.(creds.token)
+  const cli = requireHerdrEngineAdapter(input.engine).cli
+  const sessionId =
+    creds.sessionId?.trim() ||
+    projectSessionIdFor(input.project.slug, input.threadId)
+  const common = {
+    engine: input.engine,
+    role: input.role,
+    projectSlug: input.project.slug,
+    threadId: input.threadId,
+    mcpUrl: creds.url,
+    token: creds.token,
+    injectHostContext: input.injectHostContext,
+  }
+  if (input.machine === null) {
+    if (!input.agentDir) return null
+    const localArgs = {
+      ...common,
+      agentDir: input.agentDir,
+      home: input.home,
+      env: input.env,
+      now: input.now,
+    }
+    if (input.mode === 'wake') {
+      const { bundle, codexToken } = await refreshProjectWakeSessionBundle({
+        ...localArgs,
+        sessionId: creds.sessionId,
+      })
+      return { bundle, mcpToken: codexToken }
+    }
+    return {
+      bundle: await materializeProjectSessionBundle({
+        ...localArgs,
+        sessionId,
+      }),
+      mcpToken: cli.passesMcpTokenInEnv ? creds.token : null,
+    }
+  }
+  const bundle = await materializeRemoteProjectSessionBundle({
+    ...common,
+    machine: input.machine,
+    sessionId,
+    machineExec: input.machineExec,
+  })
+  if (!bundle) return null
+  if (
+    bundle.remote &&
+    input.agentDir &&
+    cli.needsLocalTurnStateForRemoteBundle
+  ) {
+    await ensureProjectTurnStateInitialized({
+      agentDir: input.agentDir,
+      sessionId,
+      preserveExisting: true,
+      now: input.now,
+    })
+  }
+  return { bundle, mcpToken: cli.passesMcpTokenInEnv ? creds.token : null }
+}
 
 export async function prepareProjectSessionLaunch(input: {
   agentDir: string
@@ -125,67 +201,13 @@ export async function prepareProjectSessionLaunch(input: {
   env: Record<string, string>
   sessionBundle: MaterializedProjectSessionBundle | null
 }> {
-  let sessionBundle: MaterializedProjectSessionBundle | null = null
-  let mcpToken: string | null = null
-  const creds =
-    input.explicitMcpSession !== undefined
-      ? input.explicitMcpSession
-      : input.mcpSessionProvider
-        ? await input.mcpSessionProvider({
-            project: input.project,
-            threadId: input.threadId,
-            role: input.role,
-            engine: input.target.engine,
-            machine: input.machine,
-          })
-        : null
-  if (creds) {
-    const sessionId =
-      creds.sessionId?.trim() ||
-      projectSessionIdFor(input.project.slug, input.threadId)
-    sessionBundle =
-      input.machine === null
-        ? await materializeProjectSessionBundle({
-            agentDir: input.agentDir,
-            sessionId,
-            engine: input.target.engine,
-            role: input.role,
-            projectSlug: input.project.slug,
-            threadId: input.threadId,
-            mcpUrl: creds.url,
-            token: creds.token,
-            injectHostContext: input.injectHostContext,
-            home: input.home,
-            env: input.env,
-            now: input.now,
-          })
-        : await materializeRemoteProjectSessionBundle({
-            machine: input.machine,
-            sessionId,
-            engine: input.target.engine,
-            role: input.role,
-            projectSlug: input.project.slug,
-            threadId: input.threadId,
-            mcpUrl: creds.url,
-            token: creds.token,
-            injectHostContext: input.injectHostContext,
-            machineExec: input.machineExec,
-          })
-    if (
-      sessionBundle?.remote &&
-      (input.target.engine === 'claude' || input.target.engine === 'agy')
-    ) {
-      await ensureProjectTurnStateInitialized({
-        agentDir: input.agentDir,
-        sessionId,
-        preserveExisting: true,
-        now: input.now,
-      })
-    }
-    if (sessionBundle) {
-      mcpToken = creds.token
-    }
-  }
+  const cli = requireHerdrEngineAdapter(input.target.engine).cli
+  const materialized = await resolveAndMaterializeBundle({
+    ...input,
+    mode: 'launch',
+    engine: input.target.engine,
+  })
+  const sessionBundle = materialized?.bundle ?? null
   try {
     const built = buildProjectEngineArgv({
       target: input.target,
@@ -194,27 +216,22 @@ export async function prepareProjectSessionLaunch(input: {
       bypassPermissions: input.bypassPermissions,
       sessionBundle,
     })
-    const codexMcpToken =
-      sessionBundle && input.target.engine === 'codex' ? mcpToken : null
-    const env = buildProjectEnv({
-      project: input.project,
-      threadId: input.threadId,
-      role: input.role,
-      mcpToken: codexMcpToken,
-      hasV3Bundle: Boolean(sessionBundle),
-    })
     return {
       argv: built.argv,
       nativeMountedDirs: built.nativeMountedDirs,
-      env,
+      env: buildProjectEnv({
+        project: input.project,
+        threadId: input.threadId,
+        role: input.role,
+        mcpToken: materialized?.mcpToken ?? null,
+        hasV3Bundle: Boolean(sessionBundle),
+      }),
       sessionBundle,
     }
   } catch (error) {
     if (
       sessionBundle &&
-      (!sessionBundle.remote ||
-        input.target.engine === 'claude' ||
-        input.target.engine === 'agy')
+      (!sessionBundle.remote || cli.needsLocalTurnStateForRemoteBundle)
     ) {
       await disposeProjectSessionBundle(
         input.agentDir,
@@ -227,9 +244,7 @@ export async function prepareProjectSessionLaunch(input: {
 
 function assertSafeCliValue(raw: string, label: string): string {
   const trimmed = raw.trim()
-  if (!trimmed) {
-    throw new Error(`Invalid ${label}: expected a non-empty value.`)
-  }
+  if (!trimmed) throw new Error(`Invalid ${label}: expected a non-empty value.`)
   if (CONTROL_CHARS_RE.test(trimmed)) {
     throw new Error(`Invalid ${label}: control characters are not allowed.`)
   }
@@ -245,14 +260,9 @@ export function dedupeLocalPaths(
   homeDir?: string,
 ): string[] {
   const effectiveHome = homeDir?.trim() || homedir()
-  const seen = new Set<string>()
-  if (excludePath) {
-    try {
-      seen.add(physicalPath(excludePath))
-    } catch {
-      seen.add(resolve(excludePath))
-    }
-  }
+  const seen = new Set<string>(
+    excludePath ? [resolvePhysicalOrLexical(excludePath)] : [],
+  )
   const out: string[] = []
   for (const raw of paths) {
     const trimmed = raw.trim()
@@ -260,62 +270,48 @@ export function dedupeLocalPaths(
       continue
     }
     const expanded = trimmed.replace(/^~(?=[/\\]|$)/, () => effectiveHome)
-    const resolved = isAbsolute(expanded) ? resolve(expanded) : expanded
-    let canonical = resolved
-    try {
-      canonical = physicalPath(resolved)
-    } catch {
-      canonical = resolved
+    const canonical = resolvePhysicalOrLexical(
+      isAbsolute(expanded) ? resolve(expanded) : expanded,
+    )
+    if (!seen.has(canonical)) {
+      seen.add(canonical)
+      out.push(canonical)
     }
-    if (seen.has(canonical)) continue
-    seen.add(canonical)
-    out.push(canonical)
   }
   return out
 }
 
-/**
- * Builds verified engine CLI `argv` for a Project Main or Worker session.
- * Never mutates `--system-prompt` / `--append-system-prompt` with mutable project
- * directories so Prompt Cache prefixes stay invariant across turns.
- */
+/** Builds verified engine CLI `argv` for a Project Main or Worker session. */
 export function buildProjectEngineArgv(input: {
   target: ProjectEngineTarget
   mountDirs: readonly string[]
   initialPrompt?: string
   bypassPermissions?: boolean
   sessionBundle?: MaterializedProjectSessionBundle | null
-}): {
-  argv: string[]
-  nativeMountedDirs: string[]
-  unmountedDirs: string[]
-} {
+}): { argv: string[]; nativeMountedDirs: string[]; unmountedDirs: string[] } {
   const { target, sessionBundle } = input
-  const capability = ENGINE_CLI_CAPABILITIES[target.engine]
+  const cli = requireHerdrEngineAdapter(target.engine).cli
   const argv: string[] = [target.engine]
 
   if (target.model?.trim()) {
-    const model = assertSafeCliValue(target.model, 'engine model')
-    argv.push(capability.modelFlag, model)
+    argv.push(cli.modelFlag, assertSafeCliValue(target.model, 'engine model'))
   }
-
   if (target.effort?.trim()) {
     const effort = target.effort.trim()
     if (!SAFE_EFFORT_RE.test(effort)) {
       throw new Error(`Invalid engine effort "${effort}".`)
     }
-    if (capability.effortFlag === 'codex-config') {
-      argv.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`)
-    } else {
-      argv.push(capability.effortFlag, effort)
-    }
+    argv.push(
+      ...(cli.effortFlag === 'codex-config'
+        ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`]
+        : [cli.effortFlag, effort]),
+    )
   }
 
   const effectiveMountDirs =
-    target.engine === 'agy' && sessionBundle?.sessionDir
+    cli.mountSessionBundleDir && sessionBundle?.sessionDir
       ? [...input.mountDirs, sessionBundle.sessionDir]
-      : [...input.mountDirs]
-
+      : input.mountDirs
   const nativeMountedDirs: string[] = []
   const unmountedDirs: string[] = []
   const mountArgs: string[] = []
@@ -324,19 +320,16 @@ export function buildProjectEngineArgv(input: {
     const safeDir = assertSafeCliValue(dir, 'mount directory')
     if (seenMounts.has(safeDir)) continue
     seenMounts.add(safeDir)
-    if (capability.supportsAddDir && capability.addDirFlag) {
-      mountArgs.push(capability.addDirFlag, safeDir)
+    if (cli.supportsAddDir && cli.addDirFlag) {
+      mountArgs.push(cli.addDirFlag, safeDir)
       nativeMountedDirs.push(safeDir)
     } else {
       unmountedDirs.push(safeDir)
     }
   }
 
-  // Codex rejects `--add-dir` with exit code 1 under its default read-only sandbox;
-  // pass `-s workspace-write` unless `bypassPermissions` is enabled (in which case
-  // `prepareCodexLaunch` supplies `--dangerously-bypass-approvals-and-sandbox`).
   if (
-    target.engine === 'codex' &&
+    cli.addDirRequiresWorkspaceWriteSandbox &&
     nativeMountedDirs.length > 0 &&
     input.bypassPermissions !== true
   ) {
@@ -356,13 +349,11 @@ export function buildProjectEngineArgv(input: {
 
   const prompt = input.initialPrompt?.trim()
   if (prompt) {
-    if (target.engine === 'agy') {
-      argv.push(`--prompt-interactive=${prompt}`)
-    } else {
-      // Terminate options with `--` so Claude's variadic `--add-dir` / `--mcp-config`
-      // can never consume the prompt as a config/directory argument.
-      argv.push('--', prompt)
-    }
+    argv.push(
+      ...(cli.interactivePromptFlag
+        ? [`${cli.interactivePromptFlag}=${prompt}`]
+        : ['--', prompt]),
+    )
   } else if (needsClaudeOptionTerminator) {
     argv.push('--')
   }
@@ -377,23 +368,18 @@ function buildProjectEnv(input: {
   mcpToken?: string | null
   hasV3Bundle?: boolean
 }): Record<string, string> {
-  const env: Record<string, string> = {
+  const token = input.mcpToken?.trim()
+  if (token && CONTROL_CHARS_RE.test(token)) {
+    throw new Error('Invalid VELA_PROJECT_TOKEN: control characters rejected.')
+  }
+  return {
     VELA_PROJECT_ID: input.project.id,
     VELA_PROJECT_SLUG: input.project.slug,
     VELA_THREAD_ID: input.threadId,
     VELA_PROJECT_ROLE: input.role,
     ...(input.hasV3Bundle ? { VELA_PROJECT_V3: '1' } : {}),
+    ...(token ? { VELA_PROJECT_TOKEN: token } : {}),
   }
-  const token = input.mcpToken?.trim()
-  if (token) {
-    if (CONTROL_CHARS_RE.test(token)) {
-      throw new Error(
-        'Invalid VELA_PROJECT_TOKEN: control characters rejected.',
-      )
-    }
-    env.VELA_PROJECT_TOKEN = token
-  }
-  return env
 }
 
 export function mergeProjectLabels(
@@ -401,10 +387,8 @@ export function mergeProjectLabels(
   requiredLabels: Readonly<Record<string, string>>,
 ): Record<string, string> {
   const out: Record<string, string> = {}
-  if (extraLabels) {
-    for (const [k, v] of Object.entries(extraLabels)) {
-      if (typeof v === 'string') out[k] = v
-    }
+  for (const [k, v] of Object.entries(extraLabels ?? {})) {
+    if (typeof v === 'string') out[k] = v
   }
   return { ...out, ...requiredLabels }
 }
@@ -412,10 +396,9 @@ export function mergeProjectLabels(
 /** Normalizes a terminal address, stripping an optional `herdr:` URI prefix. */
 export function normalizeProjectTerminalAddress(rawAddress: string): string {
   const trimmed = rawAddress.trim()
-  const withoutScheme = trimmed.startsWith('herdr:')
-    ? trimmed.slice('herdr:'.length).trim()
-    : trimmed
-  return validateHerdrAddress(withoutScheme)
+  return validateHerdrAddress(
+    trimmed.startsWith('herdr:') ? trimmed.slice(6).trim() : trimmed,
+  )
 }
 
 function normalizePathForRepoMatch(
@@ -423,14 +406,9 @@ function normalizePathForRepoMatch(
   machine: string | null,
 ): string {
   const trimmed = rawPath.trim().replace(/\/+$/, '') || '/'
-  if (machine === null) {
-    try {
-      return physicalPath(trimmed)
-    } catch {
-      return resolve(trimmed)
-    }
-  }
-  return posix.normalize(trimmed).replace(/\/+$/, '') || '/'
+  return machine === null
+    ? resolvePhysicalOrLexical(trimmed)
+    : posix.normalize(trimmed).replace(/\/+$/, '') || '/'
 }
 
 export function matchProjectRepoId(
@@ -440,14 +418,19 @@ export function matchProjectRepoId(
 ): string | undefined {
   if (!repoRoot) return undefined
   const normalizedRoot = normalizePathForRepoMatch(repoRoot, machine)
-  for (const repo of project.repos) {
-    if (repo.machine !== machine) continue
-    if (normalizePathForRepoMatch(repo.path, machine) === normalizedRoot) {
-      return repo.id
-    }
-  }
-  return undefined
+  return project.repos.find(
+    (repo) =>
+      repo.machine === machine &&
+      normalizePathForRepoMatch(repo.path, machine) === normalizedRoot,
+  )?.id
 }
+
+const toRepoTarget = (repo: ProjectRepo) => ({
+  repoId: repo.id,
+  repoPath: repo.path,
+  machine: repo.machine,
+  defaultBranch: repo.defaultBranch,
+})
 
 export function resolveWorkerRepoTarget(
   project: ProjectRecord,
@@ -470,12 +453,7 @@ export function resolveWorkerRepoTarget(
         `Repository "${input.repoId}" is not configured in project "${project.slug}".`,
       )
     }
-    return {
-      repoId: found.id,
-      repoPath: found.path,
-      machine: found.machine,
-      defaultBranch: found.defaultBranch,
-    }
+    return toRepoTarget(found)
   }
   if (input.repoPath !== undefined) {
     const repoPath = assertNonEmptyString(input.repoPath, 'repoPath')
@@ -493,22 +471,11 @@ export function resolveWorkerRepoTarget(
       defaultBranch: input.baseRef?.trim() || matched?.defaultBranch || 'HEAD',
     }
   }
-  if (project.repos.length === 1) {
-    const only = project.repos[0]!
-    return {
-      repoId: only.id,
-      repoPath: only.path,
-      machine: only.machine,
-      defaultBranch: only.defaultBranch,
-    }
-  }
-  if (project.repos.length === 0) {
-    throw new Error(
-      `Project "${project.slug}" has no connected repositories. Add a repository or pass repoPath before launching a worker thread.`,
-    )
-  }
+  if (project.repos.length === 1) return toRepoTarget(project.repos[0]!)
   throw new Error(
-    `Project "${project.slug}" has ${project.repos.length} repositories; specify repoId to choose which repository the worker thread should use.`,
+    project.repos.length === 0
+      ? `Project "${project.slug}" has no connected repositories. Add a repository or pass repoPath before launching a worker thread.`
+      : `Project "${project.slug}" has ${project.repos.length} repositories; specify repoId to choose which repository the worker thread should use.`,
   )
 }
 
@@ -522,12 +489,7 @@ export type ProjectLaunchBootstrapContext = {
   instructionsFile: string
   memoryDir: string
   libraryDir: string
-  /** Directories mounted natively via CLI `--add-dir` flags. */
   nativeMountedDirs: string[]
-  /**
-   * Mutable context directories carried in the initial bootstrap message
-   * (for `pi`/`vela` without `--add-dir`, or cross-machine remote SSH repos).
-   */
   bootstrapContextDirs: {
     repos: ProjectRepo[]
     linkedFolders: Array<{ id: string; name: string; hostPath: string }>
@@ -543,10 +505,9 @@ export function buildBootstrapContext(input: {
   nativeMountedDirs: string[]
   bootstrapContextDirs: ProjectLaunchBootstrapContext['bootstrapContextDirs']
 }): ProjectLaunchBootstrapContext {
-  const { role, project, layout, nativeMountedDirs, bootstrapContextDirs } =
-    input
+  const { project, layout, ...rest } = input
   return {
-    role,
+    ...rest,
     projectId: project.id,
     projectSlug: project.slug,
     projectName: project.name,
@@ -555,8 +516,6 @@ export function buildBootstrapContext(input: {
     instructionsFile: layout.instructionsFile,
     memoryDir: layout.memoryDir,
     libraryDir: layout.libraryDir,
-    nativeMountedDirs,
-    bootstrapContextDirs,
   }
 }
 
@@ -566,12 +525,8 @@ export function resolveWorktreeRunSetupScript(
 ): boolean {
   if (explicitOverride === false) return false
   const normalized = configuredScript.trim().replace(/^\.\//, '')
-  if (!normalized) {
-    return explicitOverride === true
-  }
-  if (normalized === DEFAULT_WORKTREE_SETUP_SCRIPT) {
-    return true
-  }
+  if (!normalized) return explicitOverride === true
+  if (normalized === DEFAULT_WORKTREE_SETUP_SCRIPT) return true
   throw new Error(
     `Custom worktreeSetupScript "${configuredScript}" is not supported by GitWorktreeService (only "${DEFAULT_WORKTREE_SETUP_SCRIPT}" or empty to disable is supported). Update project worktreeSetupScript or pass runSetupScript: false.`,
   )
@@ -582,22 +537,12 @@ export function mergeProjectEngineTarget(
   override?: Partial<ProjectEngineTarget>,
 ): ProjectEngineTarget {
   if (!override) return { ...base }
-  const nextEngine = override.engine ?? base.engine
-  const sameEngine = nextEngine === base.engine
-  const model =
-    override.model !== undefined
-      ? override.model
-      : sameEngine
-        ? base.model
-        : undefined
-  const effort =
-    override.effort !== undefined
-      ? override.effort
-      : sameEngine
-        ? base.effort
-        : undefined
+  const engine = override.engine ?? base.engine
+  const same = engine === base.engine
+  const model = override.model ?? (same ? base.model : undefined)
+  const effort = override.effort ?? (same ? base.effort : undefined)
   return {
-    engine: nextEngine,
+    engine,
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
   }
@@ -608,13 +553,13 @@ export function buildWorktreeBranchSuggestion(
   title: string,
   suffix: string,
 ): string {
-  const titleSlug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 28)
-    .replace(/-+$/g, '')
-  const seg = titleSlug || 'thread'
+  const seg =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28)
+      .replace(/-+$/g, '') || 'thread'
   return `vela/${projectSlug}/${seg}-${suffix}`
 }
 
@@ -636,86 +581,22 @@ export async function buildProjectWakeEnv(input: {
   now?: () => number
 }): Promise<Record<string, string>> {
   const { project, threadId, role } = input
-  const machine = input.machine ?? null
-  const engine =
-    input.engine ??
-    (role === 'main'
-      ? project.engineDefaults.coordinator.engine
-      : project.engineDefaults.defaultThread.engine)
-  if (input.mcpSessionProvider && (machine !== null || input.agentDir)) {
-    const creds = await input.mcpSessionProvider({
-      project,
-      threadId,
-      role,
-      engine,
-      machine,
-    })
-    if (creds) {
-      input.onTokenMinted?.(creds.token)
-      if (machine === null && input.agentDir) {
-        const { bundle, codexToken } = await refreshProjectWakeSessionBundle({
-          agentDir: input.agentDir,
-          projectSlug: project.slug,
-          threadId,
-          role,
-          engine,
-          mcpUrl: creds.url,
-          token: creds.token,
-          sessionId: creds.sessionId,
-          injectHostContext: input.injectHostContext,
-          home: input.home,
-          env: input.env,
-          now: input.now,
-        })
-        input.onBundleReady?.(bundle)
-        return buildProjectEnv({
-          project,
-          threadId,
-          role,
-          mcpToken: codexToken,
-          hasV3Bundle: true,
-        })
-      }
-      if (machine !== null) {
-        const sessionId =
-          creds.sessionId?.trim() || projectSessionIdFor(project.slug, threadId)
-        const bundle = await materializeRemoteProjectSessionBundle({
-          machine,
-          sessionId,
-          engine,
-          role,
-          projectSlug: project.slug,
-          threadId,
-          mcpUrl: creds.url,
-          token: creds.token,
-          injectHostContext: input.injectHostContext,
-          machineExec: input.machineExec,
-        })
-        if (bundle) {
-          if (input.agentDir && (engine === 'claude' || engine === 'agy')) {
-            await ensureProjectTurnStateInitialized({
-              agentDir: input.agentDir,
-              sessionId,
-              preserveExisting: true,
-              now: input.now,
-            })
-          }
-          input.onBundleReady?.(bundle)
-          return buildProjectEnv({
-            project,
-            threadId,
-            role,
-            mcpToken: engine === 'codex' ? creds.token : null,
-            hasV3Bundle: true,
-          })
-        }
-      }
-    }
-  }
+  const outcome = await resolveAndMaterializeBundle({
+    ...input,
+    mode: 'wake',
+    machine: input.machine ?? null,
+    engine:
+      input.engine ??
+      (role === 'main'
+        ? project.engineDefaults.coordinator.engine
+        : project.engineDefaults.defaultThread.engine),
+  })
+  if (outcome) input.onBundleReady?.(outcome.bundle)
   return buildProjectEnv({
     project,
     threadId,
     role,
-    hasV3Bundle: false,
+    ...(outcome ? { mcpToken: outcome.mcpToken } : {}),
+    hasV3Bundle: Boolean(outcome),
   })
 }

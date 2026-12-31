@@ -3,20 +3,18 @@
  * rewind/branch capabilities, and `vela.db` `trusted_paths` + `--approve` trust.
  */
 
-import { lstatSync } from 'node:fs'
 import path from 'node:path'
 import { normalizeSessionTitle } from '../../parsers/normalize.ts'
-import { withReadonlyVelaDb } from '../../vela-direct-read.ts'
+import { withReadonlySqliteFile } from '../../sqlite-ro.ts'
 import { fetchRemoteVelaTitle } from '../../vela-remote.ts'
 import { applyApproveTrustArgv } from '../../worktree-trust-toml.ts'
 import {
-  canonicalLocalPath,
+  isAncestorPathTrusted,
   listStandardRewindPointModes,
+  makeCliFlagTrustDriver,
   resolveLocalPathStrict,
   resolveTrustEnv,
   resolveTrustHome,
-  resolveTrustPolicyAccess,
-  untrustedResult,
 } from '../engine-driver-helpers.ts'
 import type {
   EngineCapabilityDriver,
@@ -25,41 +23,34 @@ import type {
 
 const VELA_APPROVE_FLAGS = new Set(['--approve', '--no-approve'])
 
-function resolveVelaDbPath(ctx: EngineLocalTrustContext): string {
+function isLocalVelaTrusted(
+  ctx: EngineLocalTrustContext,
+  parentRepoPath: string,
+): boolean {
   const env = resolveTrustEnv(ctx)
   const velaDir = env.VELA_AGENT_DIR?.trim() || env.VELA_DIR?.trim()
-  const base = velaDir
-    ? path.resolve(velaDir)
-    : path.join(resolveTrustHome(ctx), '.vela')
-  return path.join(base, 'vela.db')
-}
-
-function isLocalVelaTrusted(dbPath: string, parentRepoPath: string): boolean {
-  const st = lstatSync(dbPath, { throwIfNoEntry: false })
-  if (!st || st.isSymbolicLink() || !st.isFile()) return false
+  const dbPath = path.join(
+    velaDir ? path.resolve(velaDir) : path.join(resolveTrustHome(ctx), '.vela'),
+    'vela.db',
+  )
   try {
-    const rows = withReadonlyVelaDb(path.dirname(dbPath), (db) => {
-      return db
-        .prepare('SELECT path, trusted FROM trusted_paths')
-        .all() as Array<{ path?: unknown; trusted?: unknown }>
-    })
+    const rows = withReadonlySqliteFile(
+      dbPath,
+      (db) =>
+        db.prepare('SELECT path, trusted FROM trusted_paths').all() as Array<{
+          path?: unknown
+          trusted?: unknown
+        }>,
+      { rejectSymlink: true, immutableWhenNoWal: true },
+    )
     if (!rows) return false
     const map = new Map<string, boolean>()
     for (const row of rows) {
       if (typeof row.path === 'string' && typeof row.trusted === 'number') {
-        const trusted = row.trusted === 1
-        const canonical = resolveLocalPathStrict(row.path)
-        map.set(canonical ?? row.path, trusted)
+        map.set(resolveLocalPathStrict(row.path) ?? row.path, row.trusted === 1)
       }
     }
-    let cur = canonicalLocalPath(parentRepoPath)
-    for (;;) {
-      const match = map.get(cur)
-      if (match !== undefined) return match
-      const parent = path.dirname(cur)
-      if (parent === cur) return false
-      cur = parent
-    }
+    return isAncestorPathTrusted(map, parentRepoPath)
   } catch {
     return false
   }
@@ -67,6 +58,21 @@ function isLocalVelaTrusted(dbPath: string, parentRepoPath: string): boolean {
 
 export const velaCapabilityDriver: EngineCapabilityDriver = {
   id: 'vela',
+  cli: {
+    supportsAddDir: false,
+    addDirFlag: null,
+    modelFlag: '--model',
+    effortFlag: '--thinking',
+    configEnvVar: 'VELA_DIR',
+  },
+  permission: {
+    supported: false,
+    unsupportedReasonKey: 'main.herdr.permission.velaManaged',
+    defaultTier: 'ask',
+    sourceOrder: [],
+    bareArgvImpliesAsk: false,
+    stopOnFirstArgvMatch: true,
+  },
   transcript: {
     storageKind: 'rpc',
     extensions: [],
@@ -84,17 +90,15 @@ export const velaCapabilityDriver: EngineCapabilityDriver = {
     extractFromHead: () => undefined,
     async resolveTitle({ binding, on, io, fetchVelaSessionTitle }) {
       if (binding.kind !== 'vela-rpc') return undefined
-      if (io.isLocal(on)) {
-        if (!fetchVelaSessionTitle) return undefined
-        const raw = await fetchVelaSessionTitle(binding.sessionId).catch(
-          () => undefined,
-        )
-        return raw ? normalizeSessionTitle(raw) : undefined
-      }
-      if (on === null) return undefined
-      const raw = await fetchRemoteVelaTitle(io, on, binding.sessionId).catch(
-        () => undefined,
-      )
+      const raw = io.isLocal(on)
+        ? await fetchVelaSessionTitle?.(binding.sessionId).catch(
+            () => undefined,
+          )
+        : on !== null
+          ? await fetchRemoteVelaTitle(io, on, binding.sessionId).catch(
+              () => undefined,
+            )
+          : undefined
       return raw ? normalizeSessionTitle(raw) : undefined
     },
   },
@@ -109,21 +113,10 @@ export const velaCapabilityDriver: EngineCapabilityDriver = {
     listPointModes: listStandardRewindPointModes,
     buildResumeRef: ({ sessionId }) => ({ sessionId }),
   },
-  trust: {
-    mode: 'cli_flag',
-    needsRemoteWriteLock: false,
-    revokesOnWorktreeRemove: false,
+  trust: makeCliFlagTrustDriver({
     buildCliTrustFlags: () => ['--approve'],
     applyTrustArgv: (argv, extra) =>
       applyApproveTrustArgv(argv, extra, VELA_APPROVE_FLAGS),
-    async prepareLocal(ctx, { policy }) {
-      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
-      const allowed =
-        directManaged ||
-        (parentRepo !== null &&
-          isLocalVelaTrusted(resolveVelaDbPath(ctx), parentRepo))
-      if (!allowed) return untrustedResult('parent_not_trusted')
-      return { trusted: true, mode: 'cli_flag', extraArgv: ['--approve'] }
-    },
-  },
+    isParentTrusted: (ctx, parentRepo) => isLocalVelaTrusted(ctx, parentRepo),
+  }),
 }

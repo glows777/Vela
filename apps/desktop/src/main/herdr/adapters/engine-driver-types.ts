@@ -6,7 +6,10 @@
  */
 
 import type { Message } from '../../../shared/bridge.ts'
-import type { HerdrRewindMode } from '../../../shared/herdr.ts'
+import type {
+  HerdrPermissionTier,
+  HerdrRewindMode,
+} from '../../../shared/herdr.ts'
 import type {
   IndexedLine,
   SessionBinding,
@@ -20,6 +23,24 @@ import type {
 } from '../worktree-trust-toml.ts'
 
 export type HerdrEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
+
+type EngineCliDescriptor = {
+  readonly supportsAddDir: boolean
+  readonly addDirFlag: '--add-dir' | null
+  readonly modelFlag: '--model' | '-m'
+  readonly effortFlag: '--effort' | '--thinking' | 'codex-config'
+  readonly configEnvVar:
+    | 'CLAUDE_CONFIG_DIR'
+    | 'CODEX_HOME'
+    | 'ANTIGRAVITY_APP_DATA_DIR'
+    | 'PI_CODING_AGENT_DIR'
+    | 'VELA_DIR'
+  readonly interactivePromptFlag?: '--prompt-interactive'
+  readonly addDirRequiresWorkspaceWriteSandbox?: boolean
+  readonly mountSessionBundleDir?: boolean
+  readonly needsLocalTurnStateForRemoteBundle?: boolean
+  readonly passesMcpTokenInEnv?: boolean
+}
 
 type EngineTitleResolveInput = {
   binding: SessionBinding
@@ -41,13 +62,14 @@ type EngineTranscriptDriver = {
   readonly supportsZstdFallback: boolean
   readonly hasSiblingFullTranscript: boolean
   idFromPath?(filePath: string): string | null
+  extractCwdFromRecord?(rec: Record<string, unknown>): unknown
   buildSessionLabels(
     sessionId: string,
     filePath?: string,
   ): Record<string, string>
 }
 
-type EngineTitleDriver = {
+export type EngineTitleDriver = {
   cleanUserPrompt(rawText: string): { prompt?: string; skillFallback?: string }
   extractFromHead(headText: string): string | undefined
   parsePastHead?(headText: string): EnginePastHeadResult | null
@@ -73,7 +95,7 @@ export type EngineForkedSessionFile = {
   file: string
 }
 
-type EngineFileRewindExtractInput = {
+export type EngineFileRewindExtractInput = {
   sessionId: string
   messages: readonly Message[]
   indexedLines: IndexedLine[]
@@ -121,7 +143,7 @@ type EngineLocalTrustInput = {
   policy: ManagedTrustPolicy
 }
 
-type EngineTrustDriver = {
+export type EngineTrustDriver = {
   readonly mode: 'config_write' | 'cli_flag'
   readonly needsRemoteWriteLock: boolean
   readonly revokesOnWorktreeRemove: boolean
@@ -160,8 +182,39 @@ type EngineSubagentActiveDriver = {
   snapshot(state: EngineSubagentActiveFoldState): PendingSubagentRecord[]
 }
 
+type PermissionValueFlagRule = {
+  readonly flags: readonly string[]
+  readonly configKey?: string
+  readonly bypassValues: ReadonlySet<string>
+  readonly autoValues?: ReadonlySet<string>
+}
+
+type EnginePermissionDescriptor = {
+  readonly supported: boolean
+  readonly unsupportedReasonKey?: 'main.herdr.permission.velaManaged'
+  readonly defaultTier: HerdrPermissionTier
+  readonly sourceOrder: readonly ('label' | 'argv' | 'transcript')[]
+  readonly bareArgvImpliesAsk: boolean
+  readonly stopOnFirstArgvMatch: boolean
+  readonly bypassFlags?: ReadonlySet<string>
+  readonly askFlags?: ReadonlySet<string>
+  readonly valueFlags?: readonly PermissionValueFlagRule[]
+  readonly transcriptModes?: {
+    readonly bypass: ReadonlySet<string>
+    readonly auto?: ReadonlySet<string>
+    readonly ask: ReadonlySet<string>
+  }
+  readonly supportsLiveLabel?: (
+    unwrappedArgv: readonly string[],
+    fgArgv: readonly string[],
+  ) => boolean
+  readonly askResetFlagsWhenFromTranscript?: readonly string[]
+}
+
 export type EngineCapabilityDriver = {
   readonly id: HerdrEngineId
+  readonly cli: EngineCliDescriptor
+  readonly permission: EnginePermissionDescriptor
   readonly transcript: EngineTranscriptDriver
   readonly title: EngineTitleDriver
   readonly rewind: EngineRewindDriver

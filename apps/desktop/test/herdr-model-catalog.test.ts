@@ -9,7 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { executeEffortChange } from '../src/main/herdr/model-apply.ts'
+import { executeSlashChange } from '../src/main/herdr/model-apply.ts'
 import {
   CATALOG_MISS_TTL_MS,
   CATALOG_SUCCESS_TTL_MS,
@@ -1009,24 +1009,27 @@ describe('HerdrModelCatalog', () => {
       expect(state.current.model).toBe('gate-b/gpt-5.4')
       expect(state.efforts).toEqual(['medium', 'xhigh'])
 
-      // executeEffortChange resolves short slug to gateway-prefixed slug before issuing /model.
+      // executeSlashChange('effort') resolves short slug to gateway-prefixed slug before issuing /model.
       const sentCommands: string[] = []
-      const res = await executeEffortChange(
+      const res = await executeSlashChange(
         {
           client: {
             get: async () => term,
             keys: async () => ({ turn: 1, status: 'idle' }),
+            readScreen: async () => ({
+              text: 'Model changed to gate/gpt-5.4 (high)\n› \ngpt-5.4 high · 100% left',
+              cols: 80,
+              rows: 24,
+              cursor: [0, 0] as [number, number],
+            }),
           },
           isDisposed: () => false,
-          disposedResult: { ok: false, code: 'failed', message: 'disposed' },
           pollIntervalMs: 1,
           confirmTimeoutMs: 50,
           modeStepDelayMs: 1,
           modeStepPollMs: 10,
           sleep: async () => {},
           now: () => 1_000,
-          safeReadScreen: async () =>
-            'Model changed to gate/gpt-5.4 (high)\n› \ngpt-5.4 high · 100% left',
           safeReadTranscriptMeta: async () => null,
           buildState: async (_t, _v, opts) => ({
             ...state,
@@ -1051,6 +1054,7 @@ describe('HerdrModelCatalog', () => {
         term,
         'codex',
         state.binding,
+        'effort',
         'high',
         '› \ngpt-5.4 medium · 100% left',
         {

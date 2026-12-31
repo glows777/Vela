@@ -4,8 +4,8 @@
  */
 
 import type {
+  HerdrOngoingState,
   HerdrSideChatAskResult,
-  HerdrSideChatVia,
   HerdrSlashCommand,
   HerdrTerminal,
 } from '../../../shared/herdr.ts'
@@ -16,24 +16,24 @@ import type {
   IndexedLine,
   SessionBinding,
   SessionCandidate,
-  TranscriptEngine,
   TranscriptIO,
 } from '../parsers/types.ts'
 import type { RemoteMachineLook } from '../remote-look.ts'
 import type { IdentityClaim } from '../session-identity.ts'
-import type { AgyRunnerHost } from '../side-chat-agy.ts'
-import type { SideChatCleanupRecord } from '../side-chat-cleanup.ts'
-import type { SideChatExchangeSummary } from '../side-chat-engines.ts'
 import type {
-  HerdrSideChatClient,
-  SideChatCommandRunner,
-  SideChatFileReader,
+  AdapterSideChatFirstTurnContext,
+  AdapterSideChatHost,
+  AdapterSideChatThread,
+  EngineSideChatCleanupDescriptor,
 } from '../side-chat-io.ts'
-import type { VelaSideServiceOptions } from '../side-chat-vela.ts'
 import type {
   EngineCapabilityDriver,
   HerdrEngineId,
 } from './engine-driver-types.ts'
+import type {
+  EngineModelDescriptor,
+  EngineScreenDescriptor,
+} from './fallback-screen-shared.ts'
 
 export type { HerdrEngineId }
 
@@ -83,84 +83,45 @@ type AdapterCandidateContext = {
   readonly listLocalVelaCandidates?: LocalVelaCandidatesLister
 }
 
-export type AdapterSideChatThread = {
-  id: string
-  terminalAddress: string
-  machine: string | null
-  engine: TranscriptEngine | 'vela'
-  parentSessionId: string
-  parentPath: string
-  parentFullPath?: string
-  cwd: string
-  homeDir: string
-  agyDataDir?: string
-  via: HerdrSideChatVia
-  copyId: string
-  copyFile?: string
-  scratchDir?: string
-  cleanup: SideChatCleanupRecord | null
-  exchanges: SideChatExchangeSummary[]
-  inFlight: boolean
-  lastUsedMs: number
-  idleTimer?: ReturnType<typeof setTimeout>
+export type OngoingFileScanner<TState = unknown> = {
+  createState(): TState
+  shouldParseLine?(raw: string | Buffer, state: TState): boolean
+  foldLine(state: TState, line: string, nowMs: number): void
 }
 
-type AdapterSideChatFirstTurnContext = {
+type OngoingEvaluationHost = {
   readonly terminal: HerdrTerminal
-  readonly binding:
-    | FileSessionBinding
-    | Extract<SessionBinding, { kind: 'vela-rpc' }>
+  readonly binding: SessionBinding | null
+  readonly nowMs: number
   readonly homeDir: string
-  readonly agyDataDir?: string
-  readonly question: string
-  readonly deadlineMs: number
-  readonly signal: AbortSignal
+  readonly env: Record<string, string | undefined>
+  readonly velaAgentDir?: string
+  scanFile<TState>(
+    filePath: string,
+    scanner: OngoingFileScanner<TState>,
+  ): TState | null
+  readScreenCached<TResult>(
+    address: string,
+    parse: (text: string) => TResult,
+    fallback: TResult,
+  ): Promise<TResult>
 }
 
-export type AdapterSideChatHost = {
-  readonly client: HerdrSideChatClient
-  readonly tmpDir: string
-  readonly runCommand: SideChatCommandRunner
-  readonly readTextFile: SideChatFileReader
-  readonly velaOpts: VelaSideServiceOptions
-  trackCleanup(record: SideChatCleanupRecord): () => void
-  cleanupRecord(record: SideChatCleanupRecord | null): Promise<void>
-  saveThread(
-    ctx: AdapterSideChatFirstTurnContext,
-    extra: {
-      cwd: string
-      via: HerdrSideChatVia
-      copyId: string
-      copyFile?: string
-      scratchDir?: string
-      cleanup: SideChatCleanupRecord | null
-      answer: string
-    },
-  ): string | null
-  agyHost(): AgyRunnerHost
-  cleanupAgyKey(record: SideChatCleanupRecord | null): void
-}
-
-type AdapterLaunchPrepInput = {
-  readonly argv: readonly string[]
-  readonly labels: Readonly<Record<string, string>>
-  readonly bypassPermissions: boolean
-  readonly on?: string
-  readonly idGenerator: () => string
-}
-
-type AdapterLaunchPrepResult = {
-  readonly argv: string[]
-  readonly labels: Record<string, string>
+type EngineOngoingDriver = {
+  evaluate(
+    host: OngoingEvaluationHost,
+  ): Promise<HerdrOngoingState | null> | HerdrOngoingState | null
 }
 
 export type HerdrEngineAdapter = EngineCapabilityDriver & {
   readonly capabilities: HerdrAdapterCapabilities
+  readonly screen: EngineScreenDescriptor
+  readonly model: EngineModelDescriptor
+  readonly ongoing?: EngineOngoingDriver
   readonly builtinCommands: readonly HerdrSlashCommand[]
   readonly prefixDiscoveredSkills?: boolean
   buildLaunchArgv(firstMessage: string): string[]
   buildResumeArgv?(ref: { sessionId: string; path?: string }): string[]
-  prepareLaunch?(input: AdapterLaunchPrepInput): AdapterLaunchPrepResult
   buildCommandScanSpecs(homeDir: string, cwd: string): AdapterCommandScanSpec[]
   collectIdentityClaims(ctx: AdapterBindingContext): Promise<IdentityClaim[]>
   resolveBinding(ctx: AdapterBindingContext): Promise<SessionBinding | null>
@@ -180,6 +141,7 @@ export type HerdrEngineAdapter = EngineCapabilityDriver & {
     sessionId: string,
   ): EngineParseResult
   listCandidates?(ctx: AdapterCandidateContext): Promise<SessionCandidate[]>
+  readonly sideChatCleanup?: EngineSideChatCleanupDescriptor
   runSideChatFirstTurn?(
     host: AdapterSideChatHost,
     ctx: AdapterSideChatFirstTurnContext,

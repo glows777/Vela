@@ -2,7 +2,9 @@
  * Vertical engine adapter for OpenAI Codex CLI (`codex`).
  */
 
-import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
+import { readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
 import {
   extractCodexResumeIdFromArgv,
   parseHerdrSessionLabel,
@@ -10,35 +12,45 @@ import {
 } from '../../../../shared/herdr-resume.ts'
 import { stripAnsi } from '../../ansi.ts'
 import { isExcludedCodexLeftSession } from '../../codex-left-session.ts'
+import {
+  createCodexOngoingFoldState,
+  evaluateCodexOngoing,
+  foldCodexOngoingLine,
+  readCodexGoalFromSqlite,
+  resolveCodexHomeFromRollout,
+} from '../../ongoing-detect-engines.ts'
 import { parseCodexTranscript } from '../../parsers/codex.ts'
-import { isValidPid, isValidSessionId } from '../../parsers/normalize.ts'
-import type { BindingTerminal } from '../../parsers/types.ts'
+import {
+  allowedRootPath,
+  isValidPid,
+  isValidSessionId,
+} from '../../parsers/normalize.ts'
 import {
   extractOsc7577Claim,
   type IdentityClaim,
 } from '../../session-identity.ts'
-import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
 import {
   buildCodexEnv,
   buildCodexForkArgv,
-  buildSideQuestionPrompt,
-  clampSideAnswer,
+  buildCodexResumeArgv,
   parseCodexOutput,
+  verifyLocalCleanupPaths,
 } from '../../side-chat-engines.ts'
 import {
-  checkSideChatRunOutcome,
   localEnvVar,
+  runForkFirstTurn,
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
 import { isTranscriptFilePath } from '../../transcript-store/addressing.ts'
 import {
-  builtinCommand as builtin,
+  builtinCommands,
   commandScanSpec,
+  fileIdentityClaim,
   findUniqueEngineFile,
-  listEngineFileCandidates,
   makeFileBinding,
-  makePendingBinding,
+  makeFileCandidateLister,
+  pendingIdentityClaim,
   resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
@@ -49,10 +61,9 @@ import {
   isStaleUncorroboratedCodexLaunch,
 } from './fallback-fd.ts'
 import {
-  buildCodexLaunchArgv,
-  buildCodexResumeArgv,
-  prepareCodexLaunch,
-} from './launch.ts'
+  codexModelDescriptor,
+  codexScreenDescriptor,
+} from './fallback-picker.ts'
 
 const EXACT_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -61,23 +72,12 @@ const CODEX_SCREEN_RESUME_LINE_RE =
 const CODEX_SCREEN_EXIT_BANNER_RE =
   /To\s+(?:continue\s+this\s+session|reconnect),\s*run:\s*codex(?:\.exe)?\s+resume\s+([0-9a-f\s-]{36,64})/gi
 
-/**
- * Extracts the session UUID from Codex CLI's normal-exit banner
- * (`To continue this session, run:` in `--no-daemon` mode or `To reconnect, run:`
- * in default managed-daemon mode), preferring the bottommost explicit exit banner
- * (including narrow-pane wrapped lines) and falling back to standalone
- * `codex resume <uuid>` command lines from bottom to top.
- */
+/** Extracts the session UUID from Codex CLI's normal-exit banner or standalone `codex resume <uuid>` line. */
 export function extractCodexScreenResumeSessionId(raw: string): string | null {
   if (!raw) return null
   const clean = stripAnsi(raw, 'screen')
   let bannerId: string | null = null
-  CODEX_SCREEN_EXIT_BANNER_RE.lastIndex = 0
-  for (
-    let match = CODEX_SCREEN_EXIT_BANNER_RE.exec(clean);
-    match;
-    match = CODEX_SCREEN_EXIT_BANNER_RE.exec(clean)
-  ) {
+  for (const match of clean.matchAll(CODEX_SCREEN_EXIT_BANNER_RE)) {
     const compact = match[1]!.replace(/\s+/g, '').slice(0, 36)
     if (EXACT_UUID_RE.test(compact)) bannerId = compact.toLowerCase()
   }
@@ -90,40 +90,71 @@ export function extractCodexScreenResumeSessionId(raw: string): string | null {
   return null
 }
 
-function extractCodexArgvResumeId(
-  terminal: BindingTerminal,
-  argv: readonly string[],
+const CODEX_BUILTIN_COMMANDS = builtinCommands([
+  ['compact', 'Compact conversation context to free up space'],
+  ['clear', 'Clear conversation history and start fresh'],
+  ['init', 'Initialize project AGENTS.md guide'],
+  ['model', 'Switch or inspect active model'],
+  ['permissions', 'Configure tool approval policy', true],
+  ['plan', 'Switch to or inspect plan mode'],
+  ['review', 'Review current repository changes'],
+  ['resume', 'Resume a previous Codex session', true],
+  ['status', 'Show session and model status'],
+  ['mcp', 'Manage MCP server connections', true],
+  ['skills', 'List available skills'],
+  ['config', 'Open Codex configuration', true],
+  ['login', 'Sign in to OpenAI account', true],
+  ['logout', 'Sign out of OpenAI account', true],
+  ['help', 'Show available Codex commands'],
+])
+
+function findLocalCodexRollout(
+  sessionsRoot: string,
+  id: string,
+  sinceMs: number,
 ): string | null {
-  return (
-    extractCodexResumeIdFromArgv(argv) ??
-    extractCodexResumeIdFromArgv(terminal.argv)
-  )
-}
-
-const CODEX_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
-  builtin('compact', 'Compact conversation context to free up space'),
-  builtin('clear', 'Clear conversation history and start fresh'),
-  builtin('init', 'Initialize project AGENTS.md guide'),
-  builtin('model', 'Switch or inspect active model'),
-  builtin('permissions', 'Configure tool approval policy', true),
-  builtin('plan', 'Switch to or inspect plan mode'),
-  builtin('review', 'Review current repository changes'),
-  builtin('resume', 'Resume a previous Codex session', true),
-  builtin('status', 'Show session and model status'),
-  builtin('mcp', 'Manage MCP server connections', true),
-  builtin('skills', 'List available skills'),
-  builtin('config', 'Open Codex configuration', true),
-  builtin('login', 'Sign in to OpenAI account', true),
-  builtin('logout', 'Sign out of OpenAI account', true),
-  builtin('help', 'Show available Codex commands'),
-]
-
-function extractPersistedCodexSessionId(
-  raw: string | undefined,
-): string | undefined {
-  if (!raw) return undefined
-  const target = toStaticResumeTarget(parseHerdrSessionLabel(raw, 'codex'))
-  return target?.engine === 'codex' ? target.sessionId : undefined
+  const suffix = `-${id}.jsonl`
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const dirs = new Set<string>([sessionsRoot])
+  const addDateDir = (y: number, m: number, day: number) => {
+    dirs.add(path.join(sessionsRoot, String(y), pad(m), pad(day)))
+  }
+  const nowMs = Date.now()
+  for (const ms of [
+    sinceMs,
+    sinceMs - 86_400_000,
+    sinceMs + 86_400_000,
+    nowMs,
+    nowMs - 86_400_000,
+  ]) {
+    const d = new Date(ms)
+    addDateDir(d.getFullYear(), d.getMonth() + 1, d.getDate())
+    addDateDir(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate())
+  }
+  const scanDir = (dir: string, depth: number): string | null => {
+    try {
+      for (const e of readdirSync(dir, {
+        withFileTypes: true,
+        encoding: 'utf8',
+      })) {
+        if (e.isSymbolicLink()) continue
+        const full = path.join(dir, e.name)
+        if (e.isFile() && e.name.endsWith(suffix)) return full
+        if (depth > 1 && e.isDirectory()) {
+          const hit = scanDir(full, depth - 1)
+          if (hit) return hit
+        }
+      }
+    } catch {
+      // Missing or unreadable directory.
+    }
+    return null
+  }
+  for (const dir of dirs) {
+    const hit = scanDir(dir, 1)
+    if (hit) return hit
+  }
+  return scanDir(sessionsRoot, 4)
 }
 
 export const codexAdapter: HerdrEngineAdapter = {
@@ -139,20 +170,55 @@ export const codexAdapter: HerdrEngineAdapter = {
     supportsModelSwitch: true,
     supportsEffortSwitch: true,
   },
-  builtinCommands: CODEX_BUILTIN_COMMANDS,
-
-  buildLaunchArgv: buildCodexLaunchArgv,
-  buildResumeArgv: buildCodexResumeArgv,
-  prepareLaunch: prepareCodexLaunch,
-
-  buildCommandScanSpecs(homeDir: string) {
-    return [
-      commandScanSpec(homeDir, ['.codex', 'skills'], 'skills'),
-      commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
-    ]
+  screen: codexScreenDescriptor,
+  model: codexModelDescriptor,
+  ongoing: {
+    evaluate(host) {
+      const fileBinding = host.binding?.kind === 'file' ? host.binding : null
+      const threadId =
+        fileBinding?.sessionId ??
+        /^codex:id:([A-Za-z0-9._-]+)$/.exec(
+          host.terminal.labels['vela.session'] ?? '',
+        )?.[1]
+      if (!threadId) return null
+      const codexHome = resolveCodexHomeFromRollout(
+        fileBinding?.path,
+        host.env.CODEX_HOME,
+        host.homeDir,
+      )
+      if (codexHome) {
+        const sqlRes = readCodexGoalFromSqlite(codexHome, threadId)
+        if (sqlRes.available)
+          return evaluateCodexOngoing(sqlRes.goal, host.nowMs)
+      }
+      if (!fileBinding) return null
+      const state = host.scanFile(fileBinding.path, {
+        createState: createCodexOngoingFoldState,
+        foldLine: foldCodexOngoingLine,
+      })
+      return state?.status
+        ? evaluateCodexOngoing(
+            {
+              objective: state.objective ?? '',
+              status: state.status,
+              sinceMs: state.atMs,
+              updatedAtMs: state.atMs,
+            },
+            host.nowMs,
+          )
+        : null
+    },
   },
+  builtinCommands: CODEX_BUILTIN_COMMANDS,
+  buildLaunchArgv: (msg) =>
+    msg.trim() ? ['codex', '--', msg.trim()] : ['codex'],
+  buildResumeArgv: ({ sessionId }) => ['codex', 'resume', sessionId],
+  buildCommandScanSpecs: (homeDir) => [
+    commandScanSpec(homeDir, ['.codex', 'skills'], 'skills'),
+    commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
+  ],
 
-  argvHint(argv: readonly string[]) {
+  argvHint(argv) {
     const sessionId = extractCodexResumeIdFromArgv(argv)
     return sessionId ? { sessionId } : null
   },
@@ -188,53 +254,69 @@ export const codexAdapter: HerdrEngineAdapter = {
     const claims: IdentityClaim[] = []
     let hasConfirmedLiveClaim = false
     const left = ctx.io.getCodexLeftSession?.(ctx.terminal.address)
+    const resolveId = (id: string, source: 'argv' | 'lock') =>
+      codexAdapter.resolveById?.(
+        id,
+        ctx.cwd,
+        source,
+        ctx.on,
+        ctx.io,
+        ctx.remoteLook,
+      )
+    const pushResolvedOrPending = async (
+      id: string,
+      tier: IdentityClaim['tier'],
+      source: IdentityClaim['source'],
+      base?: IdentityClaim,
+    ): Promise<boolean> => {
+      if (isExcludedCodexLeftSession(left, id)) return false
+      const bound = await resolveId(id, 'argv')
+      if (bound) {
+        claims.push(
+          base
+            ? { ...base, path: bound.path, binding: bound }
+            : fileIdentityClaim(tier, source, bound),
+        )
+        return true
+      }
+      if (ctx.isLive) {
+        const pending = pendingIdentityClaim('codex', id, tier, source)
+        claims.push(
+          base ? { ...base, pending: true, binding: pending.binding } : pending,
+        )
+      }
+      return false
+    }
 
     if (phase === 'all' || phase === 'live') {
-      // P1: Real-time OSC 7577 / keep-resume telemetry.
       const oscClaim = extractOsc7577Claim(ctx.terminal)
-      if (oscClaim && !isExcludedCodexLeftSession(left, oscClaim.sessionId)) {
-        const bound = await codexAdapter.resolveById?.(
+      if (
+        oscClaim &&
+        (await pushResolvedOrPending(
           oscClaim.sessionId,
-          ctx.cwd,
-          'argv',
-          ctx.on,
-          ctx.io,
-          ctx.remoteLook,
-        )
-        if (bound) {
-          claims.push({
-            ...oscClaim,
-            path: bound.path,
-            binding: bound,
-          })
-          return claims
-        }
-        if (ctx.isLive) {
-          claims.push({
-            ...oscClaim,
-            pending: true,
-            binding: makePendingBinding('codex', oscClaim.sessionId),
-          })
-        }
+          oscClaim.tier,
+          oscClaim.source,
+          oscClaim,
+        ))
+      ) {
+        return claims
       }
 
-      // P2: Verified live writable rollout FD or writer lock.
       if (ctx.isLive && isValidPid(ctx.probePid)) {
-        const rawPersistedSessionId = extractPersistedCodexSessionId(
-          ctx.terminal.labels['vela.session'],
-        )
-        const persistedSessionId = isExcludedCodexLeftSession(
-          left,
-          rawPersistedSessionId,
-        )
-          ? undefined
-          : rawPersistedSessionId
+        const rawLabel = ctx.terminal.labels['vela.session']
+        const rawPersisted = rawLabel
+          ? toStaticResumeTarget(parseHerdrSessionLabel(rawLabel, 'codex'))
+          : null
+        const rawId =
+          rawPersisted?.engine === 'codex' ? rawPersisted.sessionId : undefined
         const open = await findCodexOpenSession({
           pid: ctx.probePid,
           title: ctx.terminal.title,
           cwd: ctx.cwd,
           argv: ctx.argv,
-          persistedSessionId,
+          persistedSessionId: isExcludedCodexLeftSession(left, rawId)
+            ? undefined
+            : rawId,
           ...(left ? { excluded: left } : {}),
           on: ctx.on,
           io: ctx.io,
@@ -259,145 +341,113 @@ export const codexAdapter: HerdrEngineAdapter = {
               ctx.io,
             )
             if (abs) {
-              const bound = makeFileBinding(
-                'codex',
-                open.sessionId,
-                abs,
-                'pid',
-                ctx.on,
-                ctx.io,
+              claims.push(
+                fileIdentityClaim(
+                  'P2',
+                  'live_writable_fd',
+                  makeFileBinding(
+                    'codex',
+                    open.sessionId,
+                    abs,
+                    'pid',
+                    ctx.on,
+                    ctx.io,
+                  ),
+                ),
               )
-              claims.push({
-                engine: 'codex',
-                sessionId: open.sessionId,
-                tier: 'P2',
-                source: 'live_writable_fd',
-                path: bound.path,
-                binding: bound,
-              })
               hasConfirmedLiveClaim = true
             }
           }
         } else if (open?.kind === 'lock') {
-          const bound = await codexAdapter.resolveById?.(
-            open.sessionId,
-            ctx.cwd,
-            'lock',
-            ctx.on,
-            ctx.io,
-            ctx.remoteLook,
-          )
+          const bound = await resolveId(open.sessionId, 'lock')
           if (bound) {
-            claims.push({
-              engine: 'codex',
-              sessionId: open.sessionId,
-              tier: 'P2',
-              source: 'live_lock',
-              path: bound.path,
-              binding: bound,
-            })
+            claims.push(fileIdentityClaim('P2', 'live_lock', bound))
             hasConfirmedLiveClaim = true
           } else {
-            claims.push({
-              engine: 'codex',
-              sessionId: open.sessionId,
-              tier: 'P2',
-              source: 'live_lock',
-              pending: true,
-              binding: makePendingBinding('codex', open.sessionId),
-            })
+            claims.push(
+              pendingIdentityClaim('codex', open.sessionId, 'P2', 'live_lock'),
+            )
           }
         }
       }
     }
 
     if ((phase === 'all' || phase === 'fallback') && !hasConfirmedLiveClaim) {
-      // P4: Explicit launch argv (`codex resume <uuid>`).
-      const argvSessionId = extractCodexArgvResumeId(ctx.terminal, ctx.argv)
-      if (argvSessionId && !isExcludedCodexLeftSession(left, argvSessionId)) {
-        const bound = await codexAdapter.resolveById?.(
-          argvSessionId,
-          ctx.cwd,
-          'argv',
-          ctx.on,
-          ctx.io,
-          ctx.remoteLook,
-        )
-        if (bound) {
-          claims.push({
-            engine: 'codex',
-            sessionId: argvSessionId,
-            tier: 'P4',
-            source: 'launch_argv',
-            path: bound.path,
-            binding: bound,
-          })
-          return claims
-        }
-        if (ctx.isLive) {
-          claims.push({
-            engine: 'codex',
-            sessionId: argvSessionId,
-            tier: 'P4',
-            source: 'launch_argv',
-            pending: true,
-            binding: makePendingBinding('codex', argvSessionId),
-          })
-        }
+      const argvId =
+        extractCodexResumeIdFromArgv(ctx.argv) ??
+        extractCodexResumeIdFromArgv(ctx.terminal.argv)
+      if (
+        argvId &&
+        (await pushResolvedOrPending(argvId, 'P4', 'launch_argv'))
+      ) {
+        return claims
       }
 
-      // P4: Clean finished-terminal exit screen banner.
       if (!ctx.isLive && ctx.io.readScreen) {
         const screen = await ctx.io.readScreen(ctx.terminal.address)
-        const screenSessionId = screen
+        const screenId = screen
           ? extractCodexScreenResumeSessionId(screen)
           : null
-        if (
-          screenSessionId &&
-          !isExcludedCodexLeftSession(left, screenSessionId)
-        ) {
-          const bound = await codexAdapter.resolveById?.(
-            screenSessionId,
-            ctx.cwd,
-            'argv',
-            ctx.on,
-            ctx.io,
-            ctx.remoteLook,
-          )
-          if (bound) {
-            claims.push({
-              engine: 'codex',
-              sessionId: screenSessionId,
-              tier: 'P4',
-              source: 'exit_screen_banner',
-              path: bound.path,
-              binding: bound,
-            })
-          }
+        if (screenId) {
+          await pushResolvedOrPending(screenId, 'P4', 'exit_screen_banner')
         }
       }
     }
-
     return claims
   },
 
-  async resolveBinding(ctx) {
-    return resolveAdapterClaimsBinding(codexAdapter, ctx)
-  },
-
+  resolveBinding: (ctx) => resolveAdapterClaimsBinding(codexAdapter, ctx),
   parseTranscript: parseCodexTranscript,
+  listCandidates: makeFileCandidateLister({
+    engine: 'codex',
+    depth: 4,
+    localFilter: isTranscriptFilePath,
+    remoteGlob: '*.jsonl*',
+    driver: codexCapabilityDriver,
+  }),
 
-  async listCandidates(ctx) {
-    return listEngineFileCandidates({
-      engine: 'codex',
-      depth: 4,
-      localFilter: isTranscriptFilePath,
-      remoteGlob: '*.jsonl*',
-      driver: codexCapabilityDriver,
-      on: ctx.on,
-      io: ctx.io,
-      limit: ctx.limit,
-    })
+  sideChatCleanup: {
+    requireUuid: true,
+    isValidRecord: (rec) =>
+      rec.codexHome === undefined || typeof rec.codexHome === 'string',
+    verifyOwnership(record, options) {
+      if (record.kind !== 'codex') {
+        return { ok: false, reason: 'Kind mismatch.' }
+      }
+      if (record.machine !== null) return { ok: true }
+      const home = path.resolve(options.homeDir ?? homedir())
+      const sessionsRoot = record.codexHome
+        ? path.resolve(record.codexHome, 'sessions')
+        : allowedRootPath('codex', home)
+      const rollout = findLocalCodexRollout(
+        sessionsRoot,
+        record.id,
+        record.sinceMs,
+      )
+      return rollout
+        ? verifyLocalCleanupPaths(
+            sessionsRoot,
+            [rollout],
+            record.sinceMs,
+            [],
+            `Codex rollout escapes root: ${rollout}`,
+          )
+        : { ok: true, alreadyGone: true }
+    },
+    async executeCleanup(record, _proof, execFn) {
+      if (record.kind !== 'codex') return false
+      const env =
+        record.machine === null && record.codexHome
+          ? { CODEX_HOME: record.codexHome }
+          : undefined
+      const res = await execFn({
+        machine: record.machine,
+        argv: ['codex', 'delete', '--force', record.id],
+        ...(env ? { env } : {}),
+        timeoutMs: 20_000,
+      })
+      return res.code === 0
+    },
   },
 
   async runSideChatFirstTurn(host, ctx) {
@@ -411,68 +461,44 @@ export const codexAdapter: HerdrEngineAdapter = {
     const codexHome = localEnvVar(machine, 'CODEX_HOME')
     const cwd = ctx.terminal.foreground?.cwd || ctx.terminal.cwd
     const sinceMs = Date.now()
-    const makeCleanup = (id: string): SideChatCleanupRecord => ({
-      kind: 'codex',
-      id,
-      parentSessionId: ctx.binding.sessionId,
-      machine,
-      ...(codexHome ? { codexHome } : {}),
-      sinceMs,
-    })
-
-    const res = await host.runCommand({
+    return runForkFirstTurn(host, {
+      ctx,
       machine,
       argv: buildCodexForkArgv(ctx.binding.sessionId),
       cwd,
       env: buildCodexEnv(codexHome),
-      stdin: buildSideQuestionPrompt(ctx.question),
-      timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
+      question: ctx.question,
+      deadlineMs: ctx.deadlineMs,
       signal: ctx.signal,
-      onLateRemoteSettle: (lateStdout) => {
-        const late = parseCodexOutput(lateStdout, ctx.binding.sessionId)
-        if (late.threadId) {
-          const rec = makeCleanup(late.threadId)
-          const rel = host.trackCleanup(rec)
-          void host.cleanupRecord(rec).finally(rel)
-        }
+      parseOutput: (stdout) => parseCodexOutput(stdout, ctx.binding.sessionId),
+      postCleanup: {
+        getCopyId: (parsed) => parsed.threadId,
+        makeCleanup: (id) => ({
+          kind: 'codex',
+          id,
+          parentSessionId: ctx.binding.sessionId,
+          machine,
+          ...(codexHome ? { codexHome } : {}),
+          sinceMs,
+        }),
       },
+      opName: 'Codex side question',
     })
-
-    const parsed = parseCodexOutput(res.stdout, ctx.binding.sessionId)
-    const cleanup = parsed.threadId ? makeCleanup(parsed.threadId) : null
-    const rel = cleanup ? host.trackCleanup(cleanup) : null
-    try {
-      const err = checkSideChatRunOutcome(res, parsed, 'Codex side question')
-      if (err || !parsed.ok) {
-        await host.cleanupRecord(cleanup)
-        return (
-          err ??
-          sideChatFail('side_question_failed', 'Codex side question failed.')
-        )
-      }
-      const answer = clampSideAnswer(parsed.answer)
-      const threadId = parsed.threadId
-        ? host.saveThread(ctx, {
-            cwd,
-            via: 'fork',
-            copyId: parsed.threadId,
-            cleanup,
-            answer,
-          })
-        : null
-      return { ok: true, answer, via: 'fork', thread: threadId }
-    } finally {
-      rel?.()
-    }
   },
 
-  async runSideChatFollowUp(host, thread, question, deadlineMs, signal) {
-    return runForkFollowUpTurn(
+  runSideChatFollowUp: (host, thread, question, deadlineMs, signal) =>
+    runForkFollowUpTurn(
       host.runCommand,
-      thread as typeof thread & { engine: 'codex' },
+      thread,
+      {
+        argv: buildCodexResumeArgv(thread.copyId),
+        env: buildCodexEnv(localEnvVar(thread.machine, 'CODEX_HOME')),
+        parseOutput: (stdout) =>
+          parseCodexOutput(stdout, thread.parentSessionId),
+        opName: 'codex follow-up',
+      },
       question,
       deadlineMs,
       signal,
-    )
-  },
+    ),
 }

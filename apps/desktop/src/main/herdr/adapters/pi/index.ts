@@ -2,62 +2,115 @@
  * Vertical engine adapter for `pi` coding agent sessions.
  */
 
+import { mkdtempSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
+import {
+  createPiOngoingFoldState,
+  evaluatePiOngoing,
+  foldPiOngoingLine,
+} from '../../ongoing-detect-engines.ts'
 import { encodePiCwd, isValidSessionId } from '../../parsers/normalize.ts'
 import { parsePiTranscript } from '../../parsers/pi.ts'
-import type { IdentityClaim } from '../../session-identity.ts'
-import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
 import {
   buildPiEnv,
   buildPiForkArgv,
-  buildSideQuestionPrompt,
-  clampSideAnswer,
+  buildPiResumeArgv,
   parsePiOutput,
+  removeCleanupTargets,
   resolvePiForkArg,
+  verifyLocalCleanupPaths,
 } from '../../side-chat-engines.ts'
 import {
-  checkSideChatRunOutcome,
-  createPiScratchDir,
-  findPiCopyFile,
+  type HerdrSideChatClient,
   localEnvVar,
+  runForkFirstTurn,
   runForkFollowUpTurn,
+  type SideChatCleanupRecord,
   sideChatFail,
 } from '../../side-chat-io.ts'
 import {
-  builtinCommand as builtin,
+  builtinCommands,
   commandScanSpec,
   extractArgvFlagValue,
+  fileIdentityClaim,
+  fileOngoingDriver,
   findUniqueEngineFile,
-  listEngineFileCandidates,
   makeFileBinding,
-  makePendingBinding,
+  makeFileCandidateLister,
+  pendingIdentityClaim,
   resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
 import { piCapabilityDriver } from './driver.ts'
-import {
-  buildPiLaunchArgv,
-  buildPiResumeArgv,
-  preparePiLaunch,
-} from './launch.ts'
+import { piModelDescriptor, piScreenDescriptor } from './fallback-screen.ts'
 
-const PI_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
-  builtin('compact', 'Compact conversation context to free up space'),
-  builtin('clear', 'Clear conversation history and start fresh'),
-  builtin('model', 'Switch or inspect active model'),
-  builtin('thinking', 'Set reasoning thinking level'),
-  builtin('tree', 'Browse and switch conversation branches', true),
-  builtin('fork', 'Fork conversation from a previous message'),
-  builtin('resume', 'Resume a saved pi session', true),
-  builtin('settings', 'Open pi settings', true),
-  builtin('login', 'Sign in to a model provider', true),
-  builtin('logout', 'Manage stored provider credentials', true),
-  builtin('skills', 'List loaded skills'),
-  builtin('status', 'Show session overview'),
-  builtin('help', 'Show available pi commands'),
-]
+const PI_SCRATCH_NAME_RE = /^vela-side-[A-Za-z0-9._-]+$/
+const REMOTE_PI_SCRATCH_RE = /^\/tmp\/vela-side-[A-Za-z0-9._-]+$/
+
+async function createPiScratchDir(
+  client: HerdrSideChatClient,
+  machine: string | null,
+  tmpDir: string,
+): Promise<string | null> {
+  if (machine === null) return mkdtempSync(path.join(tmpDir, 'vela-side-'))
+  const res = await client
+    .machineExec({
+      on: machine,
+      argv: ['mktemp', '-d', '/tmp/vela-side-XXXXXX'],
+      timeout: 10,
+    })
+    .catch(() => null)
+  const dir = res?.code === 0 ? res.stdout.trim() : ''
+  return REMOTE_PI_SCRATCH_RE.test(dir) ? dir : null
+}
+
+async function findPiCopyFile(
+  client: HerdrSideChatClient,
+  machine: string | null,
+  scratchDir: string,
+): Promise<string | null> {
+  if (machine === null) {
+    try {
+      const hit = readdirSync(scratchDir).find((n) => n.endsWith('.jsonl'))
+      return hit ? path.join(scratchDir, hit) : null
+    } catch {
+      return null
+    }
+  }
+  const res = await client
+    .machineExec({
+      on: machine,
+      argv: ['ls', '-1', '--', scratchDir],
+      timeout: 10,
+    })
+    .catch(() => null)
+  const hit =
+    res?.code === 0
+      ? res.stdout
+          .split('\n')
+          .map((l) => l.trim())
+          .find((n) => n.endsWith('.jsonl') && !n.includes('/'))
+      : undefined
+  return hit ? `${scratchDir}/${hit}` : null
+}
+
+const PI_BUILTIN_COMMANDS = builtinCommands([
+  ['compact', 'Compact conversation context to free up space'],
+  ['clear', 'Clear conversation history and start fresh'],
+  ['model', 'Switch or inspect active model'],
+  ['thinking', 'Set reasoning thinking level'],
+  ['tree', 'Browse and switch conversation branches', true],
+  ['fork', 'Fork conversation from a previous message'],
+  ['resume', 'Resume a saved pi session', true],
+  ['settings', 'Open pi settings', true],
+  ['login', 'Sign in to a model provider', true],
+  ['logout', 'Manage stored provider credentials', true],
+  ['skills', 'List loaded skills'],
+  ['status', 'Show session overview'],
+  ['help', 'Show available pi commands'],
+])
 
 export const piAdapter: HerdrEngineAdapter = {
   ...piCapabilityDriver,
@@ -71,21 +124,26 @@ export const piAdapter: HerdrEngineAdapter = {
     supportsModelSwitch: true,
     supportsEffortSwitch: true,
   },
+  screen: piScreenDescriptor,
+  model: piModelDescriptor,
+  ongoing: fileOngoingDriver(
+    { createState: createPiOngoingFoldState, foldLine: foldPiOngoingLine },
+    evaluatePiOngoing,
+  ),
   builtinCommands: PI_BUILTIN_COMMANDS,
   prefixDiscoveredSkills: true,
+  buildLaunchArgv: (msg) => (msg.trim() ? ['pi', '--', msg.trim()] : ['pi']),
+  buildResumeArgv: ({ sessionId, path: p }) => [
+    'pi',
+    '--session',
+    p?.trim() || sessionId,
+  ],
+  buildCommandScanSpecs: (homeDir) => [
+    commandScanSpec(homeDir, ['.pi', 'agent', 'prompts'], 'markdown'),
+    commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
+  ],
 
-  buildLaunchArgv: buildPiLaunchArgv,
-  buildResumeArgv: buildPiResumeArgv,
-  prepareLaunch: preparePiLaunch,
-
-  buildCommandScanSpecs(homeDir: string) {
-    return [
-      commandScanSpec(homeDir, ['.pi', 'agent', 'prompts'], 'markdown'),
-      commandScanSpec(homeDir, ['.agents', 'skills'], 'skills'),
-    ]
-  },
-
-  argvHint(argv: readonly string[]) {
+  argvHint(argv) {
     if (argv.length < 2) return null
     const val = extractArgvFlagValue(argv, ['--session', '--session-id'])
     if (!val) return null
@@ -96,52 +154,39 @@ export const piAdapter: HerdrEngineAdapter = {
   async resolveById(sessionId, cwd, source, on, io, remoteLook) {
     if (!isValidSessionId(sessionId)) return null
     const suffix = `_${sessionId}.jsonl`
-    const found =
-      (await findUniqueEngineFile(
+    for (const subDir of [encodePiCwd(cwd), undefined]) {
+      const found = await findUniqueEngineFile(
         'pi',
         suffix,
         2,
         on,
         io,
-        encodePiCwd(cwd),
+        subDir,
         remoteLook,
         sessionId,
-      )) ??
-      (await findUniqueEngineFile(
-        'pi',
-        suffix,
-        2,
-        on,
-        io,
-        undefined,
-        remoteLook,
-        sessionId,
-      ))
-    return found
-      ? makeFileBinding('pi', sessionId, found, source, on, io)
-      : null
+      )
+      if (found) return makeFileBinding('pi', sessionId, found, source, on, io)
+    }
+    return null
   },
 
   async collectIdentityClaims(ctx) {
-    const phase = ctx.claimPhase ?? 'all'
-    if (phase === 'live') return []
-    const claims: IdentityClaim[] = []
+    if ((ctx.claimPhase ?? 'all') === 'live') return []
     const hint = piAdapter.argvHint?.(ctx.argv)
     if (hint?.path) {
       const abs = validateTranscriptPath('pi', hint.path, ctx.on, ctx.io)
       const id = abs ? piCapabilityDriver.transcript.idFromPath!(abs) : null
-      if (abs && id) {
-        const bound = makeFileBinding('pi', id, abs, 'argv', ctx.on, ctx.io)
-        claims.push({
-          engine: 'pi',
-          sessionId: id,
-          tier: 'P4',
-          source: 'launch_argv',
-          path: bound.path,
-          binding: bound,
-        })
-      }
-    } else if (hint?.sessionId) {
+      return abs && id
+        ? [
+            fileIdentityClaim(
+              'P4',
+              'launch_argv',
+              makeFileBinding('pi', id, abs, 'argv', ctx.on, ctx.io),
+            ),
+          ]
+        : []
+    }
+    if (hint?.sessionId) {
       const bound = await piAdapter.resolveById?.(
         hint.sessionId,
         ctx.cwd,
@@ -150,46 +195,62 @@ export const piAdapter: HerdrEngineAdapter = {
         ctx.io,
         ctx.remoteLook,
       )
-      if (bound) {
-        claims.push({
-          engine: 'pi',
-          sessionId: bound.sessionId,
-          tier: 'P4',
-          source: 'launch_argv',
-          path: bound.path,
-          binding: bound,
-        })
-      } else if (ctx.isLive) {
-        claims.push({
-          engine: 'pi',
-          sessionId: hint.sessionId,
-          tier: 'P4',
-          source: 'launch_argv',
-          pending: true,
-          binding: makePendingBinding('pi', hint.sessionId),
-        })
+      if (bound) return [fileIdentityClaim('P4', 'launch_argv', bound)]
+      if (ctx.isLive) {
+        return [pendingIdentityClaim('pi', hint.sessionId, 'P4', 'launch_argv')]
       }
     }
-    return claims
+    return []
   },
 
-  async resolveBinding(ctx) {
-    return resolveAdapterClaimsBinding(piAdapter, ctx)
-  },
-
+  resolveBinding: (ctx) => resolveAdapterClaimsBinding(piAdapter, ctx),
   parseTranscript: parsePiTranscript,
+  listCandidates: makeFileCandidateLister({
+    engine: 'pi',
+    depth: 2,
+    localFilter: (name) => name.endsWith('.jsonl'),
+    remoteGlob: '*.jsonl',
+    driver: piCapabilityDriver,
+  }),
 
-  async listCandidates(ctx) {
-    return listEngineFileCandidates({
-      engine: 'pi',
-      depth: 2,
-      localFilter: (name) => name.endsWith('.jsonl'),
-      remoteGlob: '*.jsonl',
-      driver: piCapabilityDriver,
-      on: ctx.on,
-      io: ctx.io,
-      limit: ctx.limit,
-    })
+  sideChatCleanup: {
+    isValidRecord: (rec) => typeof rec.scratchDir === 'string',
+    verifyOwnership(record, options) {
+      if (record.kind !== 'pi') return { ok: false, reason: 'Kind mismatch.' }
+      if (!PI_SCRATCH_NAME_RE.test(record.id)) {
+        return { ok: false, reason: `Invalid pi scratch id: ${record.id}` }
+      }
+      if (record.machine !== null) {
+        return REMOTE_PI_SCRATCH_RE.test(record.scratchDir) &&
+          path.posix.basename(record.scratchDir) === record.id
+          ? { ok: true, targets: [record.scratchDir] }
+          : {
+              ok: false,
+              reason: `Invalid remote pi scratch dir: ${record.scratchDir}`,
+            }
+      }
+      const baseTmp = path.resolve(options.tmpDir ?? tmpdir())
+      const resolvedScratch = path.resolve(record.scratchDir)
+      if (path.basename(resolvedScratch) !== record.id) {
+        return {
+          ok: false,
+          reason: `Local pi scratch dir escapes tmpdir: ${record.scratchDir}`,
+        }
+      }
+      return verifyLocalCleanupPaths(
+        baseTmp,
+        [resolvedScratch],
+        record.sinceMs,
+        [],
+        `Local pi scratch dir escapes tmpdir: ${record.scratchDir}`,
+      )
+    },
+    async executeCleanup(record, proof, execFn) {
+      const target = proof.targets?.[0]
+      return target
+        ? removeCleanupTargets(record.machine, [target], execFn)
+        : false
+    },
   },
 
   async runSideChatFirstTurn(host, ctx) {
@@ -215,7 +276,6 @@ export const piAdapter: HerdrEngineAdapter = {
       machine === null
         ? path.basename(scratchDir)
         : path.posix.basename(scratchDir)
-    const piAgentDir = localEnvVar(machine, 'PI_CODING_AGENT_DIR')
     const cleanup: SideChatCleanupRecord = {
       kind: 'pi',
       id: scratchId,
@@ -224,61 +284,61 @@ export const piAdapter: HerdrEngineAdapter = {
       scratchDir,
       sinceMs: Date.now(),
     }
-    const release = host.trackCleanup(cleanup)
-    let handOffLateSettle = false
-    try {
-      const cwd = ctx.terminal.foreground?.cwd || ctx.terminal.cwd
-      const forkArg = resolvePiForkArg(ctx.binding.path, machine !== null)
-      const res = await host.runCommand({
-        machine,
-        argv: buildPiForkArgv(forkArg, scratchDir),
-        cwd,
-        env: buildPiEnv(piAgentDir),
-        stdin: buildSideQuestionPrompt(ctx.question),
-        timeoutMs: Math.max(1_000, ctx.deadlineMs - Date.now()),
-        signal: ctx.signal,
-        onLateRemoteSettle: () => {
-          void host.cleanupRecord(cleanup).finally(release)
-        },
-      })
-      const parsed = parsePiOutput(res.stdout)
-      const err = checkSideChatRunOutcome(res, parsed, 'pi side question')
-      if (err || !parsed.ok) {
-        if (res.aborted && machine !== null) {
-          handOffLateSettle = true
-        } else {
-          await host.cleanupRecord(cleanup)
-        }
-        return (
-          err ??
-          sideChatFail('side_question_failed', 'pi side question failed.')
-        )
-      }
-      const answer = clampSideAnswer(parsed.answer)
-      const copyFile = await findPiCopyFile(host.client, machine, scratchDir)
-      if (!copyFile) {
-        await host.cleanupRecord(cleanup)
-        return { ok: true, answer, via: 'fork', thread: null }
-      }
-      const threadId = host.saveThread(ctx, {
-        cwd,
-        via: 'fork',
-        copyId: scratchId,
-        copyFile,
+    const cwd = ctx.terminal.foreground?.cwd || ctx.terminal.cwd
+    return runForkFirstTurn(host, {
+      machine,
+      preCleanup: cleanup,
+      argv: buildPiForkArgv(
+        resolvePiForkArg(ctx.binding.path, machine !== null),
         scratchDir,
-        cleanup,
-        answer,
-      })
-      return { ok: true, answer, via: 'fork', thread: threadId }
-    } finally {
-      if (!handOffLateSettle) release()
-    }
+      ),
+      cwd,
+      env: buildPiEnv(localEnvVar(machine, 'PI_CODING_AGENT_DIR')),
+      question: ctx.question,
+      deadlineMs: ctx.deadlineMs,
+      signal: ctx.signal,
+      parseOutput: parsePiOutput,
+      opName: 'pi side question',
+      onSuccess: async (answer) => {
+        const copyFile = await findPiCopyFile(host.client, machine, scratchDir)
+        if (!copyFile) {
+          await host.cleanupRecord(cleanup)
+          return { ok: true, answer, via: 'fork', thread: null }
+        }
+        return {
+          ok: true,
+          answer,
+          via: 'fork',
+          thread: host.saveThread(ctx, {
+            cwd,
+            via: 'fork',
+            copyId: scratchId,
+            copyFile,
+            scratchDir,
+            cleanup,
+            answer,
+          }),
+        }
+      },
+    })
   },
 
   async runSideChatFollowUp(host, thread, question, deadlineMs, signal) {
+    if (!thread.copyFile || !thread.scratchDir) {
+      return sideChatFail(
+        'side_question_gone',
+        'That pi side conversation is no longer available.',
+      )
+    }
     return runForkFollowUpTurn(
       host.runCommand,
-      thread as typeof thread & { engine: 'pi' },
+      thread,
+      {
+        argv: buildPiResumeArgv(thread.copyFile, thread.scratchDir),
+        env: buildPiEnv(localEnvVar(thread.machine, 'PI_CODING_AGENT_DIR')),
+        parseOutput: parsePiOutput,
+        opName: 'pi follow-up',
+      },
       question,
       deadlineMs,
       signal,
