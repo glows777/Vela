@@ -15,6 +15,7 @@ import type {
 import {
   isProjectInterAgentMessage,
   type ProjectMessage,
+  type ProjectThreadRef,
   type ProjectTurnStatus,
   STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../shared/projects.ts'
@@ -95,6 +96,36 @@ export function isProjectTurnActive(
       terminal.state === 'live' &&
       terminal.status?.state === 'working',
   )
+}
+
+/**
+ * Returns true when an empty Projects v3 message stream should stay cleanly blank
+ * because Main or the Thread is actively starting/working and `ProjectTurnStatusBar`
+ * already communicates live progress above the composer.
+ */
+export function isProjectStreamWorking({
+  turnStatus,
+  terminal,
+  thread,
+  waking = false,
+}: {
+  turnStatus: ProjectTurnStatus | null | undefined
+  terminal?: HerdrTerminal
+  thread?: Pick<ProjectThreadRef, 'status'> | null
+  waking?: boolean
+}): boolean {
+  if (waking) return true
+  if (isProjectTurnActive(turnStatus, terminal)) return true
+  if (turnStatus) return false
+  if (!thread) return false
+  if (terminal?.state === 'live') {
+    const state = terminal.status?.state
+    if (state === 'blocked' || state === 'error') return false
+    if ((state === 'idle' || state === 'done') && terminal.turn > 0) {
+      return false
+    }
+  }
+  return thread.status === 'working'
 }
 
 export function ProjectTurnStatusBar({

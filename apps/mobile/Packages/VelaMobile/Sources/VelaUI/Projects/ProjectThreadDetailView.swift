@@ -175,7 +175,6 @@ public struct ProjectThreadDetailView: View {
                     session: session,
                     projectSlug: projectSlug,
                     target: threadId,
-                    hasLegacySession: terminal != nil,
                     terminalAddress: thread?.terminalAddress,
                     workspaceRoot: threadWorkspaceRoot,
                     onSendToAgent: canSendToActiveThread

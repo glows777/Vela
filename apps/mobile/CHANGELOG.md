@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Removed the obsolete pre-v3 legacy session history hint banner (`hasLegacySession`, `projectLegacyOpenSessionButton`) from `ProjectMessageStreamView`, `ProjectMainView`, and `ProjectThreadDetailView` (preserving `[ Messages | Session ]` toggles and `ProjectTurnStatusBannerView` `Open Session` buttons), and kept empty Main/Thread streams cleanly blank while a turn is actively `waking`, `working`, or `nudging` so quiet empty text appears only when idle. [#1445](https://github.com/glows777/Vela/issues/1445)
+
 ### Added
 
 - Projects v3 Message Stream UX upgrade (`1A` + `2A` + `3A` parity with Desktop): increased turn rhythm to `22pt` with hairline dividers strictly between consecutive Coordinator/Thread turns and Copy context menus; coalesced inline `[[thread:...]]` pills inside bold/bulleted Markdown into tappable `vela-thread-pill:` links (eliminating raw `**` and forced block breaks) while upgrading standalone thread pills to `2A` semantic capsules (`VelaStatusMark` + `chevron.right`); upgraded uploaded Herdr raster image `attachedOutputs` to clickable `176pt` thumbnails backed by `herdr.readAttachmentImage` opening a native pinch/double-tap full-screen Lightbox (`fullScreenCover`); and compacted `url` / non-image `file` outputs into `30pt` single-row horizontal chips with `.contextMenu` details. [#1440](https://github.com/glows777/Vela/issues/1440)

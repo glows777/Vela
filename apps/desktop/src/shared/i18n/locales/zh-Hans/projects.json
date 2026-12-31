@@ -456,8 +456,6 @@
   "projects.v3.messages.emptyChannel": "暂无频道消息，向 Coordinator 发消息即可开始。",
   "projects.v3.messages.emptyThread": "该 Thread 暂无消息。",
   "projects.v3.messages.jumpToBottom": "跳至最新消息",
-  "projects.v3.messages.legacyMainHint": "升级前的历史记录可在 Session 中查看；你新发的消息会直接显示在这里。",
-  "projects.v3.messages.legacyThreadHint": "底层会话历史可在 Session 中查看；新消息会直接显示在这里。",
   "projects.v3.messages.loadEarlier": "加载更早的消息",
   "projects.v3.messages.loading": "正在加载消息…",
   "projects.v3.messages.openSession": "查看 Session",
