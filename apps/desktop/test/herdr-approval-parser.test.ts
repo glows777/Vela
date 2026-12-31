@@ -6,6 +6,7 @@ import {
 import { alignApprovalPrompt } from '../src/main/herdr/approval-prompt-align.ts'
 import { inputBoxShowsLines } from '../src/main/herdr/live-input-box.ts'
 import { prepareScreen } from '../src/main/herdr/screen-state/prepared.ts'
+import { setMainLocale } from '../src/main/i18n.ts'
 import {
   isAgyWriteInLabel,
   isFreeTextPlaceholderLabel,
@@ -660,5 +661,40 @@ describe('parseApprovalScreen (truth-driven 3A)', () => {
       'Switch model',
       'Not now',
     ])
+  })
+
+  test('re-localizes cached approval prompts immediately when main locale changes', () => {
+    const confirmScreen = 'Continue? [Y/n]'
+    const inlineScreen = 'Ambiguous waiting output'
+    try {
+      setMainLocale('en')
+      const enConfirm = parseApprovalScreen({
+        screen: confirmScreen,
+        kind: 'permission',
+        engine: 'claude',
+      })
+      const enInline = parseApprovalScreen({
+        screen: inlineScreen,
+        kind: 'permission',
+        engine: 'claude',
+      })
+      expect(enConfirm.options?.map((o) => o.label)).toEqual(['Yes', 'No'])
+
+      setMainLocale('zh-Hans')
+      const zhConfirm = parseApprovalScreen({
+        screen: confirmScreen,
+        kind: 'permission',
+        engine: 'claude',
+      })
+      const zhInline = parseApprovalScreen({
+        screen: inlineScreen,
+        kind: 'permission',
+        engine: 'claude',
+      })
+      expect(zhConfirm.options?.map((o) => o.label)).not.toEqual(['Yes', 'No'])
+      expect(zhInline.title).not.toBe(enInline.title)
+    } finally {
+      setMainLocale('en')
+    }
   })
 })

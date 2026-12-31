@@ -17,7 +17,7 @@ import type {
   HerdrParsedApproval,
 } from '../../shared/herdr-interactions.ts'
 import { createTranslator, SUPPORTED_LOCALES } from '../../shared/i18n/index.ts'
-import { getMainTranslator } from '../i18n.ts'
+import { getMainLocale, getMainTranslator } from '../i18n.ts'
 import { moveKeys } from './approval-prompt-align.ts'
 import {
   dividerColumn,
@@ -632,7 +632,7 @@ export function parseApprovalScreen(input: ApprovalParseInput): ParsedApproval {
 
   return getOrComputePrepared(
     prepareScreen(input.screen),
-    `approval:${kind}:${engine}:${trimmedMsg ?? ''}`,
+    `approval:${getMainLocale()}:${kind}:${engine}:${trimmedMsg ?? ''}`,
     (p): ParsedApproval => {
       const screen = sanitizeText(input.screen.trimEnd(), 16_384)
       const whole = p.trimmedOwnRows
