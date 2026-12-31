@@ -29,7 +29,10 @@ import {
   REMOTE_PYTHON_SEARCH_PREFILTER_SCRIPT,
 } from '../src/main/herdr/remote-probe/scripts.ts'
 import { discoverFileRewindPoints } from '../src/main/herdr/rewind-fork.ts'
-import { REMOTE_REWIND_PYTHON_SCRIPT } from '../src/main/herdr/rewind-remote-script.ts'
+import {
+  discoverRemoteFileRewindPoints,
+  forkRemoteJsonl,
+} from '../src/main/herdr/rewind-remote.ts'
 import { readSubagentJsonlTail } from '../src/main/herdr/subagent-transcript-io.ts'
 import {
   REMOTE_CLAUDE_SUBAGENTS_PY,
@@ -54,7 +57,9 @@ import {
   resolveLocalTranscriptWithZstdFallback,
 } from '../src/main/herdr/transcript-store/io.ts'
 import { parseEngineDeltaLines } from '../src/main/usage/parsers.ts'
-import { REMOTE_USAGE_PYTHON_SCRIPT } from '../src/main/usage/remote-sync-script.ts'
+import { RemoteUsageSyncer } from '../src/main/usage/remote-sync.ts'
+import { UsageStore } from '../src/main/usage/store.ts'
+import { createRealPythonMachineExec } from './support/fixtures.ts'
 
 const tempRoots: string[] = []
 function makeTempDir(prefix: string): string {
@@ -549,7 +554,7 @@ print(json.dumps(res))
 
   itPyZstd(
     'supports remote .jsonl.zst across search prefilter, rewind discover/fork, and usage sync',
-    () => {
+    async () => {
       const home = makeTempDir('vela-py-zstd-')
       const codexDir = join(home, '.codex', 'sessions', '2026', '12', '31')
       mkdirSync(codexDir, { recursive: true })
@@ -612,192 +617,104 @@ print(json.dumps(res))
       expect(searchJson.candidates).toHaveLength(1)
       expect(searchJson.candidates[0]?.text).toContain('quantum widget drift')
 
-      // 2. Remote rewind discover & fork work on `.jsonl.zst`.
-      const discoverRes = spawnSync(
-        'python3',
-        ['-c', REMOTE_REWIND_PYTHON_SCRIPT],
-        {
-          env: { ...process.env, HOME: home },
-          input: JSON.stringify({
-            action: 'discover',
-            engine: 'codex',
-            rootRel: '.codex/sessions',
-            path: rel,
-          }),
-          encoding: 'utf8',
-        },
+      // 2. Remote rewind discover & fork work on `.jsonl.zst` through unified micro-runner.
+      const { machineExec } = createRealPythonMachineExec(home)
+      const discovered = await discoverRemoteFileRewindPoints({
+        machineExec,
+        machine: 'zst-box',
+        engine: 'codex',
+        sessionId: sid,
+        filePath: rel,
+      })
+      expect(discovered.points).toHaveLength(2)
+      expect(discovered.points[0]?.text).toBe(
+        'Investigate quantum widget drift',
       )
-      expect(discoverRes.status).toBe(0)
-      const discoverJson = JSON.parse(discoverRes.stdout) as {
-        ok: boolean
-        lines: string[]
-        offsets: number[]
-      }
-      expect(discoverJson.ok).toBe(true)
-      expect(discoverJson.lines).toHaveLength(5)
+      expect(discovered.points[1]?.text).toBe('Second remote turn')
 
-      const forkRes = spawnSync(
-        'python3',
-        ['-c', REMOTE_REWIND_PYTHON_SCRIPT],
-        {
-          env: { ...process.env, HOME: home },
-          input: JSON.stringify({
-            action: 'fork',
-            engine: 'codex',
-            rootRel: '.codex/sessions',
-            sourcePath: rel,
-            newSessionId: '99999999-8888-7777-6666-555555555555',
-            cutByteOffset: discoverJson.offsets[4],
-          }),
-          encoding: 'utf8',
-        },
-      )
-      expect(forkRes.status).toBe(0)
-      const forkJson = JSON.parse(forkRes.stdout) as {
-        ok: boolean
-        file: string
-      }
-      expect(forkJson.ok).toBe(true)
-      const forkedText = readFileSync(forkJson.file, 'utf8')
+      const forked = await forkRemoteJsonl({
+        machineExec,
+        machine: 'zst-box',
+        engine: 'codex',
+        sourcePath: rel,
+        newSessionId: '99999999-8888-7777-6666-555555555555',
+        cutByteOffset: discovered.points[1]!.byteOffset,
+      })
+      const forkedText = readFileSync(forked.file, 'utf8')
       expect(forkedText).toContain('quantum widget drift')
       expect(forkedText).not.toContain('Second remote turn')
 
       // 3. Remote usage sync discovers, paginates cleanly with maxEvents, and skips unchanged `.jsonl.zst`.
-      // Remove the forked plain file first so only the `.jsonl.zst` archive is scanned.
-      rmSync(forkJson.file, { force: true })
-      const usageBatch1 = spawnSync(
-        'python3',
-        ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
-        {
-          env: { ...process.env, HOME: home },
-          input: JSON.stringify({ watermarks: {}, maxEvents: 1 }),
-          encoding: 'utf8',
-        },
-      )
-      expect(usageBatch1.status).toBe(0)
-      const b1 = JSON.parse(usageBatch1.stdout) as {
-        events: Array<{ id: string; inputTokens: number; outputTokens: number }>
-        watermarks: Array<{
-          engine: string
-          filePath: string
-          ino: number
-          mtime_ms: number
-          size: number
-          offset: number
-          last_model: string | null
-          last_total_json: string | null
-        }>
-        hasMore: boolean
-      }
-      expect(b1.hasMore).toBe(true)
-      expect(b1.events).toHaveLength(1)
-      expect(b1.events[0]?.id).toBe('codex:resp-z1')
-      expect(b1.events[0]?.inputTokens).toBe(250)
-      expect(b1.events[0]?.outputTokens).toBe(40)
-      const zstWm1 = b1.watermarks.find((w) =>
-        w.filePath.endsWith('.jsonl.zst'),
-      )
-      expect(zstWm1?.size).toBe(-1)
+      rmSync(forked.file, { force: true })
+      const store = new UsageStore(join(makeTempDir('vela-zst-usage-'), 'u.db'))
+      try {
+        const syncer = new RemoteUsageSyncer({
+          exec: machineExec,
+          getConnectedHosts: () => ['zst-box'],
+          maxEventsPerHost: 1,
+        })
+        const b1 = await syncer.syncAll(store, { force: true })
+        expect(b1.hasMore).toBe(true)
+        expect(b1.addedEvents).toBe(1)
+        const wm1 = store.listWatermarks('zst-box').get(`codex:${rel}`)
+        expect(wm1?.sizeBytes).toBe(-1)
 
-      const wmMap1: Record<string, unknown> = {}
-      for (const w of b1.watermarks) {
-        wmMap1[`${w.engine}:${w.filePath}`] = w
-      }
-      // Batch 2 resumes mid-zst file without resetting, emits resp-z2, and marks final compressed size.
-      const usageBatch2 = spawnSync(
-        'python3',
-        ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
-        {
-          env: { ...process.env, HOME: home },
-          input: JSON.stringify({ watermarks: wmMap1, maxEvents: 10 }),
-          encoding: 'utf8',
-        },
-      )
-      expect(usageBatch2.status).toBe(0)
-      const b2 = JSON.parse(usageBatch2.stdout) as {
-        events: Array<{ id: string; inputTokens: number; outputTokens: number }>
-        watermarks: Array<{
-          engine: string
-          filePath: string
-          size: number
-          offset: number
-        }>
-        resetFiles: unknown[]
-        hasMore: boolean
-      }
-      expect(b2.resetFiles).toHaveLength(0)
-      expect(b2.hasMore).toBe(false)
-      expect(b2.events).toHaveLength(1)
-      expect(b2.events[0]?.id).toBe('codex:resp-z2')
-      expect(b2.watermarks[0]?.size).toBeGreaterThan(0)
+        // Batch 2 resumes mid-zst file without resetting, emits resp-z2, and marks final compressed size.
+        const syncer2 = new RemoteUsageSyncer({
+          exec: machineExec,
+          getConnectedHosts: () => ['zst-box'],
+          maxEventsPerHost: 10,
+        })
+        const b2 = await syncer2.syncAll(store, { force: true })
+        expect(b2.hasMore).toBe(false)
+        expect(b2.addedEvents).toBe(1)
+        const wm2 = store.listWatermarks('zst-box').get(`codex:${rel}`)
+        expect(wm2?.sizeBytes).toBeGreaterThan(0)
 
-      // Batch 3 hits the (ino, mtime_ms, size) fast-path and skips the unchanged `.jsonl.zst`.
-      const wmMap2: Record<string, unknown> = {}
-      for (const w of b2.watermarks) {
-        wmMap2[`codex:${w.filePath}`] = w
-      }
-      const usageBatch3 = spawnSync(
-        'python3',
-        ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
-        {
-          env: { ...process.env, HOME: home },
-          input: JSON.stringify({ watermarks: wmMap2 }),
-          encoding: 'utf8',
-        },
-      )
-      expect(usageBatch3.status).toBe(0)
-      const b3 = JSON.parse(usageBatch3.stdout) as {
-        events: unknown[]
-        resetFiles: unknown[]
-      }
-      expect(b3.events).toHaveLength(0)
-      expect(b3.resetFiles).toHaveLength(0)
+        // Batch 3 hits the (ino, mtime_ms, size) fast-path and skips the unchanged `.jsonl.zst`.
+        const b3 = await syncer2.syncAll(store, { force: true })
+        expect(b3.addedEvents).toBe(0)
 
-      // 4. Same-inode, same-mtime in-place rewrite with changed compressed size triggers reset.
-      const prevStat = lstatSync(abs)
-      const rewrittenContent = [
-        JSON.stringify({
-          type: 'session_meta',
-          payload: { id: sid, cwd: '/workspace/remote' },
-        }),
-        JSON.stringify({
-          type: 'token_usage_record',
-          timestamp: '2026-12-31T12:00:05Z',
-          payload: {
-            session_id: sid,
-            response_id: 'resp-z3-rewritten',
-            model: 'gpt-5',
-            usage: { input_tokens: 500, output_tokens: 90 },
-          },
-        }),
-      ].join('\n')
-      writeFileSync(
-        abs,
-        zstdCompressSync(Buffer.from(`${rewrittenContent}\n`, 'utf8')),
-      )
-      utimesSync(abs, prevStat.atime, prevStat.mtime)
-      const afterRewriteStat = lstatSync(abs)
-      expect(afterRewriteStat.ino).toBe(prevStat.ino)
-      expect(afterRewriteStat.size).not.toBe(prevStat.size)
+        // 4. Same-inode, same-mtime in-place rewrite with changed compressed size triggers reset.
+        const prevStat = lstatSync(abs)
+        const rewrittenContent = [
+          JSON.stringify({
+            type: 'session_meta',
+            payload: { id: sid, cwd: '/workspace/remote' },
+          }),
+          JSON.stringify({
+            type: 'token_usage_record',
+            timestamp: '2026-12-31T12:00:05Z',
+            payload: {
+              session_id: sid,
+              response_id: 'resp-z3-rewritten',
+              model: 'gpt-5',
+              usage: { input_tokens: 500, output_tokens: 90 },
+            },
+          }),
+        ].join('\n')
+        writeFileSync(
+          abs,
+          zstdCompressSync(Buffer.from(`${rewrittenContent}\n`, 'utf8')),
+        )
+        utimesSync(abs, prevStat.atime, prevStat.mtime)
+        const afterRewriteStat = lstatSync(abs)
+        expect(afterRewriteStat.ino).toBe(prevStat.ino)
+        expect(afterRewriteStat.size).not.toBe(prevStat.size)
 
-      const usageAfterRewrite = spawnSync(
-        'python3',
-        ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
-        {
-          env: { ...process.env, HOME: home },
-          input: JSON.stringify({ watermarks: wmMap2 }),
-          encoding: 'utf8',
-        },
-      )
-      expect(usageAfterRewrite.status).toBe(0)
-      const rewriteOut = JSON.parse(usageAfterRewrite.stdout) as {
-        events: Array<{ id: string; inputTokens: number }>
-        resetFiles: Array<{ engine: string; filePath: string }>
+        const b4 = await syncer2.syncAll(store, { force: true })
+        expect(b4.addedEvents).toBe(1)
+        const totals = store.queryEvents({
+          startMs: 0,
+          endMs: Date.UTC(2027, 0, 1),
+          hosts: ['zst-box'],
+        })
+        expect(totals.map((e) => e.id)).toEqual([
+          'zst-box:codex:resp-z3-rewritten',
+        ])
+      } finally {
+        store.close()
       }
-      expect(rewriteOut.resetFiles).toHaveLength(1)
-      expect(rewriteOut.events.map((e) => e.id)).toContain(
-        'codex:resp-z3-rewritten',
-      )
     },
   )
 
@@ -859,119 +776,100 @@ print(json.dumps({"ok": ok.decode("utf-8") if ok is not None else None, "bomb": 
   )
 
   it.skipIf(!hasPython3())(
-    'REMOTE_USAGE_PYTHON_SCRIPT leaves watermark untouched on zstd decode failure and hardlink rejection',
-    () => {
+    'RemoteUsageSyncer leaves watermark untouched on zstd decode failure and hardlink rejection',
+    async () => {
       const home = makeTempDir('vela-remote-usage-fail-')
       const sessDir = join(home, '.codex', 'sessions', '2026', '12', '31')
       mkdirSync(sessDir, { recursive: true })
       const zstPath = join(sessDir, 'rollout-corrupt.jsonl.zst')
       writeFileSync(zstPath, Buffer.from('not-a-valid-zstd-frame', 'utf8'))
 
-      const failRes = spawnSync('python3', ['-c', REMOTE_USAGE_PYTHON_SCRIPT], {
-        env: { ...process.env, HOME: home },
-        input: JSON.stringify({ watermarks: {} }),
-        encoding: 'utf8',
-      })
-      expect(failRes.status).toBe(0)
-      const failed = JSON.parse(failRes.stdout) as {
-        events: unknown[]
-        watermarks: unknown[]
-        zstdError: string | null
-      }
-      expect(failed.events).toHaveLength(0)
-      expect(failed.watermarks).toHaveLength(0)
-      expect(typeof failed.zstdError).toBe('string')
-      expect(failed.zstdError).toContain('rollout-corrupt.jsonl.zst')
-
-      if (hasRemoteZstdDecoder()) {
-        // Also verify missing-zstd-CLI retryability: with PATH emptied, no watermark is emitted;
-        // once PATH is restored, the same valid `.jsonl.zst` syncs cleanly.
-        const validPath = join(sessDir, 'rollout-retry.jsonl.zst')
-        const record = JSON.stringify({
-          type: 'token_usage_record',
-          timestamp: '2026-12-31T12:10:00Z',
-          payload: {
-            session_id: 'retry-s1',
-            response_id: 'resp-retry-1',
-            model: 'gpt-5',
-            usage: { input_tokens: 90, output_tokens: 15 },
-          },
+      const store = new UsageStore(join(makeTempDir('vela-u-fail-'), 'u.db'))
+      try {
+        const { machineExec } = createRealPythonMachineExec(home)
+        const syncer = new RemoteUsageSyncer({
+          exec: machineExec,
+          getConnectedHosts: () => ['fail-box'],
         })
-        rmSync(zstPath, { force: true })
-        writeFileSync(
-          validPath,
-          zstdCompressSync(Buffer.from(`${record}\n`, 'utf8')),
-        )
-        const pyBin =
-          spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], {
-            encoding: 'utf8',
-          }).stdout.trim() || 'python3'
-        const hasPyZstd =
-          spawnSync(
-            pyBin,
-            [
-              '-c',
-              'try:\n from compression import zstd\nexcept Exception:\n import zstandard\n',
-            ],
-            { encoding: 'utf8' },
-          ).status === 0
-        if (!hasPyZstd) {
-          const noZstdRes = spawnSync(
-            pyBin,
-            ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
-            {
-              env: { HOME: home, PATH: '/nonexistent' },
-              input: JSON.stringify({ watermarks: {} }),
-              encoding: 'utf8',
+        const failed = await syncer.syncAll(store, { force: true })
+        expect(failed.addedEvents).toBe(0)
+        expect(store.listWatermarks('fail-box').size).toBe(0)
+        expect(failed.hosts[0]?.status).toBe('error')
+        expect(failed.hosts[0]?.error).toContain('rollout-corrupt.jsonl.zst')
+
+        if (hasRemoteZstdDecoder()) {
+          const validPath = join(sessDir, 'rollout-retry.jsonl.zst')
+          const record = JSON.stringify({
+            type: 'token_usage_record',
+            timestamp: '2026-12-31T12:10:00Z',
+            payload: {
+              session_id: 'retry-s1',
+              response_id: 'resp-retry-1',
+              model: 'gpt-5',
+              usage: { input_tokens: 90, output_tokens: 15 },
             },
+          })
+          rmSync(zstPath, { force: true })
+          writeFileSync(
+            validPath,
+            zstdCompressSync(Buffer.from(`${record}\n`, 'utf8')),
           )
-          expect(noZstdRes.status).toBe(0)
-          const noZstd = JSON.parse(noZstdRes.stdout) as {
-            events: unknown[]
-            watermarks: unknown[]
-            zstdError: string | null
+          const pyBin =
+            spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], {
+              encoding: 'utf8',
+            }).stdout.trim() || 'python3'
+          const hasPyZstd =
+            spawnSync(
+              pyBin,
+              [
+                '-c',
+                'try:\n from compression import zstd\nexcept Exception:\n import zstandard\n',
+              ],
+              { encoding: 'utf8' },
+            ).status === 0
+          if (!hasPyZstd) {
+            const noZstdSyncer = new RemoteUsageSyncer({
+              exec: async (opts) => {
+                const r = spawnSync(pyBin, opts.argv.slice(1), {
+                  env: { HOME: home, PATH: '/nonexistent' },
+                  input: typeof opts.input === 'string' ? opts.input : '',
+                  encoding: 'utf8',
+                })
+                return {
+                  stdout: r.stdout ?? '',
+                  stderr: r.stderr ?? '',
+                  code: r.status,
+                }
+              },
+              getConnectedHosts: () => ['fail-box'],
+            })
+            const noZstd = await noZstdSyncer.syncAll(store, { force: true })
+            expect(noZstd.addedEvents).toBe(0)
+            expect(store.listWatermarks('fail-box').size).toBe(0)
+            expect(noZstd.hosts[0]?.status).toBe('error')
           }
-          expect(noZstd.events).toHaveLength(0)
-          expect(noZstd.watermarks).toHaveLength(0)
-          expect(noZstd.zstdError).toBeTruthy()
-        }
 
-        const retryRes = spawnSync(
-          'python3',
-          ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
-          {
-            env: { ...process.env, HOME: home },
-            input: JSON.stringify({ watermarks: {} }),
-            encoding: 'utf8',
-          },
-        )
-        expect(retryRes.status).toBe(0)
-        const retried = JSON.parse(retryRes.stdout) as {
-          events: Array<{ id: string }>
-          watermarks: Array<{ size: number }>
-          zstdError: string | null
-        }
-        expect(retried.events.map((e) => e.id)).toEqual(['codex:resp-retry-1'])
-        expect(retried.watermarks).toHaveLength(1)
-        expect(retried.zstdError).toBeNull()
+          const retried = await syncer.syncAll(store, { force: true })
+          expect(retried.addedEvents).toBe(1)
+          expect(store.listWatermarks('fail-box').size).toBe(1)
+          expect(retried.hosts[0]?.status).toBe('ok')
 
-        // Hardlinked `.jsonl.zst` must be rejected without emitting a watermark.
-        const hlAlias = join(home, 'hardlink-alias.jsonl.zst')
-        linkSync(validPath, hlAlias)
-        const hlRes = spawnSync('python3', ['-c', REMOTE_USAGE_PYTHON_SCRIPT], {
-          env: { ...process.env, HOME: home },
-          input: JSON.stringify({ watermarks: {} }),
-          encoding: 'utf8',
-        })
-        expect(hlRes.status).toBe(0)
-        const hlOut = JSON.parse(hlRes.stdout) as {
-          events: unknown[]
-          watermarks: unknown[]
-          zstdError: string | null
+          // Hardlinked `.jsonl.zst` must be rejected without emitting a watermark.
+          const hlStore = new UsageStore(
+            join(makeTempDir('vela-u-hl-'), 'u.db'),
+          )
+          try {
+            linkSync(validPath, join(home, 'hardlink-alias.jsonl.zst'))
+            const hlOut = await syncer.syncAll(hlStore, { force: true })
+            expect(hlOut.addedEvents).toBe(0)
+            expect(hlStore.listWatermarks('fail-box').size).toBe(0)
+            expect(hlOut.hosts[0]?.error).toContain('hardlink')
+          } finally {
+            hlStore.close()
+          }
         }
-        expect(hlOut.events).toHaveLength(0)
-        expect(hlOut.watermarks).toHaveLength(0)
-        expect(hlOut.zstdError).toContain('hardlink')
+      } finally {
+        store.close()
       }
     },
   )
@@ -1017,8 +915,8 @@ print(json.dumps({"ok": ok.decode("utf-8") if ok is not None else None, "bomb": 
   )
 
   it.skipIf(!hasPython3())(
-    'REMOTE_REWIND_PYTHON_SCRIPT enforces 16 MiB compressed cap before reading `.jsonl.zst`',
-    () => {
+    'discoverRemoteFileRewindPoints enforces 16 MiB compressed cap before reading `.jsonl.zst`',
+    async () => {
       const home = makeTempDir('vela-remote-rewind-cap-')
       const sessDir = join(home, '.codex', 'sessions', '2026', '12', '31')
       mkdirSync(sessDir, { recursive: true })
@@ -1026,25 +924,16 @@ print(json.dumps({"ok": ok.decode("utf-8") if ok is not None else None, "bomb": 
       writeFileSync(oversized, Buffer.alloc(0))
       truncateSync(oversized, 17 * 1024 * 1024)
 
-      const res = spawnSync('python3', ['-c', REMOTE_REWIND_PYTHON_SCRIPT], {
-        env: { ...process.env, HOME: home },
-        input: JSON.stringify({
-          action: 'discover',
+      const { machineExec } = createRealPythonMachineExec(home)
+      await expect(
+        discoverRemoteFileRewindPoints({
+          machineExec,
+          machine: 'cap-box',
           engine: 'codex',
-          rootRel: '.codex/sessions',
-          path: '.codex/sessions/2026/12/31/rollout-oversized.jsonl.zst',
+          sessionId: 'oversized-zst',
+          filePath: '.codex/sessions/2026/12/31/rollout-oversized.jsonl.zst',
         }),
-        encoding: 'utf8',
-      })
-      expect(res.status).toBe(0)
-      const parsed = JSON.parse(res.stdout) as {
-        ok: boolean
-        code?: string
-        message?: string
-      }
-      expect(parsed.ok).toBe(false)
-      expect(parsed.code).toBe('file_too_large')
-      expect(parsed.message).toContain('16 MiB')
+      ).rejects.toThrow(/16 MiB/)
     },
   )
 })
