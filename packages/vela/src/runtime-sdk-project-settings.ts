@@ -39,18 +39,11 @@ export function createProjectSettings(
   async function workspace(record: ProjectRecord) {
     const target = location(record)
     if (!target) throw Error(`No persisted workspace for project ${record.id}`)
-    const env =
-      target.environment === 'local'
-        ? createLocalExecutionEnv({ cwd: target.cwd })
-        : await engine.environments.resolve({
-            sessionId: record.hubSessionId ?? record.id,
-            location: target,
-          })
-    if (!env)
+    if (target.environment !== 'local')
       throw Error(
         `Workspace environment "${target.environment}" is unavailable`,
       )
-    return { target, env }
+    return { target, env: createLocalExecutionEnv({ cwd: target.cwd }) }
   }
   async function instructions(id: string, content?: string) {
     const { target, env } = await workspace(project(id))
@@ -62,8 +55,7 @@ export function createProjectSettings(
     if (!file.ok && file.error.code !== 'not_found') throw file.error
     if (file.ok && file.value.kind !== 'file')
       throw Error('Project AGENTS.md must be a regular file')
-    const trusted =
-      savedTrust(db, { ...target, cwd }, engine.environments.dataDir) === true
+    const trusted = savedTrust(db, { ...target, cwd }, agentDir) === true
     if (content !== undefined) unwrap(await env.writeFile(path, content))
     return {
       path,

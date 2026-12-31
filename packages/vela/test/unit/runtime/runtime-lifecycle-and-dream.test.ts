@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, posix } from 'node:path'
+import { join } from 'node:path'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
@@ -18,8 +18,6 @@ import {
   type DriverTerminalOutcome,
   type DriverTurnRequest,
   type DriverTurnResult,
-  EnvironmentRegistry,
-  type EnvironmentRegistryOptions,
   type RunTrigger,
   type SessionKind,
   type SessionState,
@@ -35,13 +33,6 @@ import {
   sendSessionFile,
   startProjectSession,
 } from '../../../src/runtime/control-ops.ts'
-import {
-  createDockerRunner,
-  type DockerContainerEnv,
-  dockerContainerId,
-} from '../../../src/runtime/docker/container.ts'
-import { withDockerCwd } from '../../../src/runtime/docker/operations.ts'
-import { createEnvironmentRegistryForTest } from '../../../src/runtime/environments.ts'
 import { RuntimeEventBus } from '../../../src/runtime/event-bus.ts'
 import {
   type ChannelAdapter,
@@ -99,20 +90,16 @@ test('4A: public exports cover full Runtime/Driver contract including waitForBac
       waited = true
     },
   }
-  const envOpts: EnvironmentRegistryOptions = {
-    dataDir: tempRoot('vela-4a-env-'),
-  }
-  const envRegistry = new EnvironmentRegistry(envOpts)
+  const agentDir = tempRoot('vela-4a-env-')
   expect(approvalStatus).toBe('approved')
   expect(sessionKind).toBe('work')
   expect(sessionState).toBe('idle')
   expect(item.source).toBe('channel')
   expect(outcome.status).toBe('completed')
-  expect(envRegistry.dataDir).toBe(envOpts.dataDir)
 
   const engine = new VelaRuntimeEngine({
     db: openDatabase({ path: ':memory:' }),
-    agentDir: envOpts.dataDir,
+    agentDir,
     drivers: [driver],
   })
   await engine.waitForIdle()
@@ -265,7 +252,7 @@ test('2A & memory fixes: Dream skips aborted shutdown backoff, advances cursor o
   db.close()
 })
 
-test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, timers, session cleanup, control-ops, and EnvironmentRegistry sharing', async () => {
+test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, timers, session cleanup, and control-ops', async () => {
   const root = tempRoot('vela-rt-fix-')
   const db = openDatabase({ path: join(root, 'vela.db') })
   const delivered: string[] = []
@@ -275,7 +262,6 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: createFauxModel({
         responses: [
           fauxText('first'),
@@ -561,80 +547,6 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
     await runtime.dispose()
     db.close()
   }
-
-  // 7. EnvironmentRegistry shares one Docker container across normalized cwds under same env name
-  let opens = 0
-  let disposedCount = 0
-  const makeContainerEnv = (cwd: string): DockerContainerEnv => {
-    const env = {
-      id: 'docker:dev',
-      cwd,
-      exec: async () => ({
-        ok: true,
-        value: {
-          exitCode: 0,
-          stdout: '',
-          stderr: '',
-          timedOut: false,
-          truncated: false,
-        },
-      }),
-      exists: async () => ({ ok: true, value: false }),
-      readTextFile: async () => ({
-        ok: false,
-        error: Object.assign(Error('missing'), { code: 'not_found' as const }),
-      }),
-      readBinaryFile: async () => ({
-        ok: false,
-        error: Object.assign(Error('missing'), { code: 'not_found' as const }),
-      }),
-      writeFile: async () => ({ ok: true, value: undefined }),
-      listDir: async () => ({ ok: true, value: [] }),
-      absolutePath: async (p: string) => ({
-        ok: true,
-        value: posix.resolve(cwd, p),
-      }),
-      canonicalPath: async (p: string) => ({
-        ok: true,
-        value: posix.resolve(cwd, p),
-      }),
-      joinPath: async (parts: string[]) => ({
-        ok: true,
-        value: posix.join(...parts),
-      }),
-      cleanup: async () => {
-        disposedCount++
-      },
-    } as unknown as DockerContainerEnv
-    Object.assign(env, {
-      [dockerContainerId]: 'cid-dev-1',
-      [withDockerCwd]: (nextCwd: string) => makeContainerEnv(nextCwd),
-    })
-    return env
-  }
-  const envReg = createEnvironmentRegistryForTest({
-    dataDir: root,
-    environments: { dev: { image: 'node:22-bookworm', network: 'off' } },
-    openDocker: async (_config, cwd = '/workspace') => {
-      opens++
-      return makeContainerEnv(cwd)
-    },
-    probeAlive: async () => true,
-  })
-  const e1 = await envReg.resolve({
-    sessionId: 's1',
-    location: { environment: 'dev', cwd: '/workspace/a/' },
-  })
-  const e2 = await envReg.resolve({
-    sessionId: 's2',
-    location: { environment: 'dev', cwd: '/workspace/b' },
-  })
-  expect(opens).toBe(1)
-  expect(e1?.cwd).toBe('/workspace/a')
-  expect(e2?.cwd).toBe('/workspace/b')
-  await envReg.dispose()
-  expect(disposedCount).toBe(1)
-  expect(createDockerRunner).toBeDefined()
 })
 
 test('MCP & Driver regressions: McpPool retries failed, honors AbortSignal, and VelaAgentDriver waitForBackground awaits dream tasks', async () => {
@@ -711,7 +623,6 @@ test('MCP & Driver regressions: McpPool retries failed, honors AbortSignal, and 
     db,
     agentDir: dir,
     blobs: runtime.blobs,
-    environments: runtime.environments,
     defaultModel: model,
     extensions: ['builtin:memory'],
     tools: [

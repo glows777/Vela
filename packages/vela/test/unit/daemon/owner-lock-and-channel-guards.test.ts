@@ -8,7 +8,6 @@ import {
   readOwnerRecord,
 } from '../../../src/daemon/owner-lock.ts'
 import { openDatabase } from '../../../src/db/index.ts'
-import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
 import {
   buildSteeringMessage,
   commitSteeredInboxInTx,
@@ -31,10 +30,6 @@ import {
   ProjectStore,
   SessionStoreControl,
 } from '../../../src/runtime/domain.ts'
-import {
-  createEnvironmentRegistryForTest,
-  updateEnvironmentRegistryConfig,
-} from '../../../src/runtime/environments.ts'
 import { enqueueInboxEvent } from '../../../src/runtime/inbox.ts'
 import { BlobStore } from '../../../src/runtime/index.ts'
 import { OutboxDispatcher } from '../../../src/runtime/outbox.ts'
@@ -42,7 +37,6 @@ import { recoverRuntimeState } from '../../../src/runtime/recovery.ts'
 import { TimerScheduler } from '../../../src/runtime/timers.ts'
 import { scheduleRuntimeWakeTimer } from '../../../src/runtime/wake-timer.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
-import type { ExecutionEnv } from '../../../src/shared/execution.ts'
 import { silentLogger } from '../../../src/shared/logger.ts'
 import { createFauxModel, fauxText } from '../../../src/testing/core/index.ts'
 import { makeMockLarkTransport } from '../../support/lark-fixtures.ts'
@@ -78,57 +72,6 @@ test('acquireOwnerLock reclaims stale dead-PID lock and rejects active owners', 
 
   release1()
   expect(readOwnerRecord(lockPath)).toBeUndefined()
-})
-
-test('updateEnvironmentRegistryConfig hot-reloads unopened definitions and blocks mutating an already-open container', async () => {
-  const dir = tempDir('vela-env-reload-')
-  const openedImages: string[] = []
-  let retiredCleanup = 0
-  const registry = createEnvironmentRegistryForTest({
-    dataDir: dir,
-    environments: { box: { image: 'alpine:v1', network: 'off' } },
-    openDocker: async (options) => {
-      openedImages.push(options.image)
-      const env: ExecutionEnv = Object.assign(
-        createLocalExecutionEnv({ cwd: '/workspace' }),
-        {
-          canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
-          cleanup: async () => {
-            retiredCleanup += 1
-          },
-        },
-      )
-      return env
-    },
-    probeAlive: async () => true,
-  })
-  cleanups.push(() => registry.dispose())
-
-  await registry.resolve({
-    sessionId: 's1',
-    location: { environment: 'box', cwd: '/workspace' },
-  })
-  expect(openedImages).toEqual(['alpine:v1'])
-
-  // Changing an already-open container must reject rather than hit Docker identity mismatch.
-  expect(() =>
-    updateEnvironmentRegistryConfig(registry, {
-      box: { image: 'alpine:v2', network: 'on' },
-    }),
-  ).toThrow(/explicit owner restart required/i)
-
-  // Adding a new unopened environment while preserving `box` succeeds immediately.
-  updateEnvironmentRegistryConfig(registry, {
-    box: { image: 'alpine:v1', network: 'off' },
-    box2: { image: 'alpine:v2', network: 'on' },
-  })
-  await registry.resolve({
-    sessionId: 's2',
-    location: { environment: 'box2', cwd: '/workspace' },
-  })
-  expect(openedImages).toEqual(['alpine:v1', 'alpine:v2'])
-  await registry.dispose()
-  expect(retiredCleanup).toBe(2)
 })
 
 test('steering helpers commit inbox done atomically with transcript append and roll back on tx failure', async () => {

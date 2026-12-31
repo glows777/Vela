@@ -120,7 +120,6 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
       db: dbRes1,
       agentDir: dir1,
       blobs: engRes1.blobs,
-      environments: engRes1.environments,
       defaultModel: createFauxModel({
         responses: [
           () => {
@@ -177,7 +176,6 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
       db: dbLock,
       agentDir: dir2,
       blobs: engLock.blobs,
-      environments: engLock.environments,
       tools: [
         {
           name: 'hold_lock_tool',
@@ -314,7 +312,6 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
       db: dbStop,
       agentDir: dir3,
       blobs: engStop.blobs,
-      environments: engStop.environments,
       tools: [
         {
           name: 'hold_late_send',
@@ -723,7 +720,6 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
       db: db2,
       agentDir: dir,
       blobs: eng2.blobs,
-      environments: eng2.environments,
       tools: [
         {
           name: 'hold_late_attach',
@@ -968,7 +964,6 @@ test('Codex P2 (#4754343668): persisted retry deadline auto-arms timer on idle a
       db: db2,
       agentDir: dir,
       blobs: eng2.blobs,
-      environments: eng2.environments,
       defaultModel: createFauxModel({ responses: [] }),
     }),
   )

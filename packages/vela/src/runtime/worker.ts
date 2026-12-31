@@ -668,7 +668,6 @@ export async function disposeRuntimeResources(input: {
   workerPromises: ReadonlyArray<Promise<void>>
   drainOutbox: () => Promise<unknown>
   drivers: Iterable<{ dispose?: () => void | Promise<void> }>
-  disposeEnvironments: () => Promise<void>
   logError: (message: string) => void
 }): Promise<void> {
   await Promise.allSettled([
@@ -689,5 +688,4 @@ export async function disposeRuntimeResources(input: {
       input.logError(`[runtime] driver dispose failed: ${error}`),
     )
   }
-  await input.disposeEnvironments()
 }

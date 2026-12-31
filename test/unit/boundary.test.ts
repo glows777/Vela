@@ -8,12 +8,8 @@ import ts from 'typescript'
  */
 const SRC = resolve(import.meta.dir, '../../packages')
 
-/** Allowed places: the CLI, the standalone Docker guest binary entrypoint, and test tools */
-const ALLOWED = [
-  'vela/src/cli/',
-  'vela/src/driver/execution/docker-guest.ts',
-  'vela/src/testing/',
-]
+/** Allowed places: the CLI and test tools */
+const ALLOWED = ['vela/src/cli/', 'vela/src/testing/']
 
 const FORBIDDEN: [RegExp, string][] = [
   [/\bconsole\.\w+/, 'console'],

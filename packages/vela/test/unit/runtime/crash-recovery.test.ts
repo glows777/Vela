@@ -123,7 +123,6 @@ test('inbox_events batches passive + wake=0 notes, persists structural events(se
       db: db2,
       agentDir,
       blobs: runtime2.blobs,
-      environments: runtime2.environments,
       defaultModel: createFauxModel({
         responses: [
           (req) => {
@@ -267,7 +266,6 @@ test('tool crash recovery replays safe tools (<5 attempts), marks unsafe tools i
         db,
         agentDir,
         blobs: runtime.blobs,
-        environments: runtime.environments,
         defaultModel: createFauxModel({
           responses: [
             fauxToolCall('danger_op', { action: 'deploy' }),
@@ -318,7 +316,6 @@ test('tool crash recovery replays safe tools (<5 attempts), marks unsafe tools i
       db: db2,
       agentDir,
       blobs: runtime2.blobs,
-      environments: runtime2.environments,
       defaultModel: createFauxModel({
         responses: [
           fauxText('Tools reconciled'),
@@ -470,7 +467,6 @@ test('outbox idempotent retry/backoff and background_jobs restart reconciliation
       db: db2,
       agentDir,
       blobs: runtime2.blobs,
-      environments: runtime2.environments,
       defaultModel: createFauxModel({ responses: [fauxText('Ack job end')] }),
     }),
   )

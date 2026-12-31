@@ -133,7 +133,6 @@
     dataDir?: string | undefined
     docs?: false | DocsPaths | undefined
     dreamEnabled?: boolean | undefined
-    environments?: Record<string, unknown> | EnvironmentRegistry | undefined
     ephemeral?: boolean | undefined
     ephemeralSessions?: boolean | undefined
     extensionConfig?: Record<string, Record<string, unknown>> | undefined

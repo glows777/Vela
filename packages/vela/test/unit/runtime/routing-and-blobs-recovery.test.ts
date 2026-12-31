@@ -58,7 +58,6 @@ test('R1 P0: approval continuation delivers reply to originating chat B (never c
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: createFauxModel({
         responses: [
           fauxToolCall('danger_op', {}),
@@ -262,7 +261,6 @@ test('R1 P1: dual-engine shared owners, stopSession across engines, delete guard
       db: db1,
       agentDir: root,
       blobs: rt1.blobs,
-      environments: rt1.environments,
       defaultModel: model1,
     }),
   )
@@ -271,7 +269,6 @@ test('R1 P1: dual-engine shared owners, stopSession across engines, delete guard
       db: db2,
       agentDir: root,
       blobs: rt2.blobs,
-      environments: rt2.environments,
       defaultModel: model2,
     }),
   )
@@ -332,7 +329,6 @@ test('R1 P1: queued prompt during waiting_human runs after approval; !stop repai
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: model,
       tools: [
         {
@@ -645,7 +641,6 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
         db,
         agentDir: root,
         blobs: runtime.blobs,
-        environments: runtime.environments,
         defaultModel: modelTools,
       }),
     )

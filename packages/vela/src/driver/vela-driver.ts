@@ -62,7 +62,6 @@ export interface VelaDriverRunOptions {
   limits?: Partial<VelaLimits>
   abortSignal?: AbortSignal
   isDraining?: () => boolean
-  beforeModelStep?: () => void
   /** Return true when preparation replaced history and the request needs a fresh projection. */
   prepareContext?: (
     request: RequestSnapshot,
@@ -261,7 +260,6 @@ export class VelaDriver {
       for (;;) {
         if (options.isDraining?.()) throw shutdownError()
         options.abortSignal?.throwIfAborted()
-        options.beforeModelStep?.()
         turn++
         this.emit({ type: 'turn_start', turn })
 

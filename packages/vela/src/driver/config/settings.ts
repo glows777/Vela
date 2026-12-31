@@ -220,9 +220,7 @@ export function loadConfig(options: LoadConfigOptions = {}): VelaConfig {
   const appendSystemPrompt = readLocalSystemFile(promptDirs, 'APPEND_SYSTEM.md')
   const dataPath = (path?: string) =>
     path ? resolveConfigPath(cwd, path) : projectDataDir(agentDir, cwd)
-  const previous = dataPath(settings.dataDir)
-  const dataDir =
-    'environments' in userSettings ? dataPath(userSettings.dataDir) : previous
+  const dataDir = dataPath(settings.dataDir)
   return {
     cwd,
     agentDir,
@@ -234,8 +232,6 @@ export function loadConfig(options: LoadConfigOptions = {}): VelaConfig {
     sessionResources: {
       agentDir,
       cwd,
-      previousDataDir:
-        resolve(previous) === resolve(dataDir) ? undefined : previous,
       userSettings,
       hostExtensions: resolveExtensionEntries(
         userSettings.extensions ?? [],

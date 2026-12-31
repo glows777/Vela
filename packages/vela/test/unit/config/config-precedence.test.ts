@@ -85,8 +85,7 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
   const { agentDir, cwd } = setupProject(
     {
       model: 'openai/gpt-5.5',
-      environments: { dev: { image: 'user-image' } },
-      location: { environment: 'dev' },
+      location: { environment: 'local', cwd: '/tmp' },
       providers: {
         custom: { api: 'openai-completions', models: [{ id: 'm' }] },
       },
@@ -104,15 +103,16 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
   )
   expect(PROJECT_PRIVILEGED_KEYS).toEqual([
     'defaultDriver',
-    'environments',
     'location',
     'providers',
     'lark',
   ])
   const loaded = loadConfig({ cwd, agentDir, trusted: true })
   expect(loaded.settings.thinkingLevel).toBe('high')
-  expect(loaded.settings.environments).toEqual({ dev: { image: 'user-image' } })
-  expect(loaded.settings.location).toEqual({ environment: 'dev' })
+  expect(loaded.settings.location).toEqual({
+    environment: 'local',
+    cwd: '/tmp',
+  })
   expect(loaded.settings.lark).toEqual({ appId: 'user-app' })
   expect(loaded.providers.custom?.models?.map((m) => m.id)).toEqual(['m'])
 
@@ -123,20 +123,22 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
   expect(() =>
     loadConfig({ cwd: legacyLocal.cwd, agentDir: legacyLocal.agentDir }),
   ).toThrow('top-level "local" channel was removed in v0.9')
+
+  const retiredEnvs = setupProject({
+    model: 'openai/gpt-5.5',
+    environments: { dev: { image: 'ubuntu:24.04' } },
+  })
+  expect(() =>
+    loadConfig({ cwd: retiredEnvs.cwd, agentDir: retiredEnvs.agentDir }),
+  ).toThrow(
+    'top-level "environments" (Docker sandbox execution environments) was retired',
+  )
 })
 
-test('Fix #1: $VAR expansion runs single-pass per layer and keeps environments literal', () => {
+test('Fix #1: $VAR expansion runs single-pass per layer', () => {
   const { agentDir, cwd } = setupProject(
     {
       web: { tavilyKey: '$KEY' },
-      environments: {
-        box: {
-          image: 'ubuntu:24.04',
-          credentials: {
-            GH_TOKEN: { value: '$GH_TOKEN', origins: ['https://github.com'] },
-          },
-        },
-      },
     },
     {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: testing $VAR non-recursive expansion
@@ -151,20 +153,12 @@ test('Fix #1: $VAR expansion runs single-pass per layer and keeps environments l
       KEY: 'first-$SECOND',
       SECOND_HOLDER: 'pwned-$SECOND',
       SECOND: 'MUST_NOT_EXPAND',
-      GH_TOKEN: 'secret-token',
     },
   })
   expect(config.extensionConfig.web).toEqual({
     tavilyKey: 'first-$SECOND',
     serperKey: 'pwned-$SECOND',
   })
-  expect(
-    (
-      config.settings.environments?.box as
-        | { credentials: { GH_TOKEN: { value: string } } }
-        | undefined
-    )?.credentials.GH_TOKEN.value,
-  ).toBe('$GH_TOKEN')
 })
 
 test('Fix #2: expired ChatGPT OAuth falls back to API key in channel sessions without refresh or ChatGPT transform', async () => {
@@ -406,16 +400,15 @@ test('R1 #1: home directory retains owner privileged keys and custom providers',
           models: [{ id: 'm1' }],
         },
       },
-      environments: { dev: { image: 'ubuntu:24.04' } },
-      location: { environment: 'dev' },
+      location: { environment: 'local', cwd: '/tmp' },
       lark: { appId: 'owner-app' },
     }),
   )
   const loaded = loadConfig({ cwd: home, agentDir, trusted: true })
-  expect(loaded.settings.environments).toEqual({
-    dev: { image: 'ubuntu:24.04' },
+  expect(loaded.settings.location).toEqual({
+    environment: 'local',
+    cwd: '/tmp',
   })
-  expect(loaded.settings.location).toEqual({ environment: 'dev' })
   expect(loaded.settings.lark).toEqual({ appId: 'owner-app' })
   expect(loaded.providers.custom?.models?.map((m) => m.id)).toEqual(['m1'])
 })

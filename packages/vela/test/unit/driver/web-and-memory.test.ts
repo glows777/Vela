@@ -13,7 +13,6 @@ import {
   ContextManager,
   createRequestSnapshot,
 } from '../../../src/driver/context/manager.ts'
-import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
 import type { ExecutionEnv } from '../../../src/driver/execution/types.ts'
 import { createMemoryTool } from '../../../src/driver/extensions/memory/tool.ts'
 import {
@@ -28,15 +27,10 @@ import {
 import { rules } from '../../../src/driver/prompt/index.ts'
 import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
 import { SessionStore } from '../../../src/driver/session/index.ts'
-import { ToolRegistry } from '../../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../../src/driver/usage/tracker.ts'
 import { createLarkChannelAdapter } from '../../../src/lark/index.ts'
-import { createEnvironmentRegistryForTest } from '../../../src/runtime/environments.ts'
 import { enqueueInboxEvent } from '../../../src/runtime/inbox.ts'
-import {
-  EnvironmentRegistry,
-  VelaRuntimeEngine,
-} from '../../../src/runtime/index.ts'
+import { VelaRuntimeEngine } from '../../../src/runtime/index.ts'
 import {
   MAX_NOTE_CHARS,
   MemoryRegistry,
@@ -127,91 +121,6 @@ test('web_search passes 15s AbortSignal timeout to Tavily and Serper fetch reque
     expect(signals[1]).toBeInstanceOf(AbortSignal)
   } finally {
     spy.mockRestore()
-  }
-})
-
-test('restricted network mode disables web_fetch/web_search in EnvironmentRegistry, ToolRegistry, and createVela', async () => {
-  const root = tempDir('vela-s3c-net-')
-  const envs = new EnvironmentRegistry({
-    dataDir: root,
-    environments: {
-      'docker-isolated': {
-        image: 'alpine:latest',
-        network: 'restricted',
-      },
-    },
-  })
-  expect(envs.networkMode('local')).toBe('on')
-  expect(envs.networkMode('docker-isolated')).toBe('restricted')
-
-  const registry = new ToolRegistry(join(root, 'spill'))
-  registry.register(
-    {
-      name: 'web_fetch',
-      description: 'fetch',
-      inputSchema: webFetchTool.inputSchema,
-      execute: async () => 'ok',
-    },
-    {
-      name: 'read',
-      description: 'read',
-      inputSchema: webFetchTool.inputSchema,
-      execute: async () => 'ok',
-    },
-  )
-  registry.register({ ...tavilySearchTool('test'), name: 'web_search' })
-  registry.setRestrictedNetwork(true)
-  registry.setDefaultToolModifiers(['+web_fetch', '+web_search'])
-  expect(registry.isAvailable('web_search')).toBe(false)
-  expect(registry.isAvailable('web_fetch')).toBe(false)
-  expect(registry.isAvailable('read')).toBe(true)
-
-  const mockEnvs = createEnvironmentRegistryForTest({
-    dataDir: root,
-    environments: {
-      'docker-isolated': {
-        image: 'alpine:latest',
-        network: 'restricted',
-      },
-    },
-    openDocker: async (_cfg, cwd = '/workspace') => {
-      const base = createLocalExecutionEnv({ cwd: root })
-      return Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
-        id: 'docker:isolated',
-        cwd,
-        cleanup: () => base.cleanup(),
-      })
-    },
-    probeAlive: async () => true,
-  })
-  const v = createRuntime({
-    agentDir: join(root, 'data'),
-    ephemeralSessions: true,
-    defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
-    environments: mockEnvs,
-    extensions: ['builtin:web'],
-    extensionConfig: { web: { tavilyKey: 'key' } },
-    mcp: false,
-    trustOverride: () => true,
-  })
-  try {
-    await v.ready()
-    const sRestricted = await v.sessions.create({
-      id: 's1',
-      location: { environment: 'docker-isolated', cwd: '/workspace' },
-    })
-    const sLocal = await v.sessions.create({
-      id: 's-local',
-      location: { environment: 'local', cwd: root },
-    })
-    expect(
-      (await v.sessions.inspect(sRestricted.id)).activeTools,
-    ).not.toContain('web_fetch')
-    expect((await v.sessions.inspect(sLocal.id)).activeTools).toContain(
-      'web_fetch',
-    )
-  } finally {
-    await v.dispose()
   }
 })
 
@@ -337,7 +246,6 @@ test('MemoryDream in Runtime uses vela.db kv_meta + vela_messages cursor with ze
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: model,
     }),
   )
@@ -402,7 +310,6 @@ test('VelaAgentDriver injects initial [memory] index before user turn and system
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       defaultModel: model,
     }),
   )
@@ -567,7 +474,6 @@ test('MemoryDream isolates scopes, excludes disabled/non-human turns, ignores ro
         db,
         agentDir: root,
         blobs: runtime.blobs,
-        environments: runtime.environments,
         defaultModel: model,
         dreamEnabled: false,
       }),
@@ -779,7 +685,6 @@ test('R2: MemoryStore prevents cross-name overwrites, keeps legacy # scalars & D
         db,
         agentDir: root,
         blobs: runtime.blobs,
-        environments: runtime.environments,
         defaultModel: tplModel,
         extensions: ['builtin:memory'],
         dreamEnabled: false,

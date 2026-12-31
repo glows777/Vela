@@ -432,27 +432,26 @@ test('SessionStore, seedFrom, cycle CTE guard, and createVela cleanup on init fa
     const parentStore = new SessionStore('seed-parent', db, {
       blobsDir: parentUploadDir,
     })
-    const wrapEnv = (id: string, sub: string) => {
-      const base = createLocalExecutionEnv({ cwd: envDir })
-      return new Proxy(base, {
-        get(target, prop) {
-          if (prop === 'id') return id
-          if (prop === 'absolutePath') {
-            return (p: string, sig?: AbortSignal) =>
-              p.startsWith('~/')
-                ? base.absolutePath(join(envDir, sub, p.slice(2)), sig)
-                : base.absolutePath(p, sig)
-          }
-          const val = Reflect.get(target, prop, target)
-          return typeof val === 'function' ? val.bind(target) : val
-        },
-      })
-    }
-    const remoteLikeEnv = wrapEnv('docker:test', 'home-parent')
-    const materializedPath = await parentStore.materializeUpload(
-      remoteLikeEnv,
-      { name: 'upload.txt', hostPath: parentFile },
-    )
+    const localEnv = createLocalExecutionEnv({ cwd: envDir })
+    const remoteLikeEnv = new Proxy(localEnv, {
+      get(target, prop) {
+        if (prop === 'id') return 'docker:test'
+        const val = Reflect.get(target, prop, target)
+        return typeof val === 'function' ? val.bind(target) : val
+      },
+    })
+    await expect(
+      parentStore.materializeUpload(remoteLikeEnv, {
+        name: 'upload.txt',
+        hostPath: parentFile,
+      }),
+    ).rejects.toThrow(/Unsupported non-local execution environment/)
+
+    const materializedPath = await parentStore.materializeUpload(localEnv, {
+      name: 'upload.txt',
+      hostPath: parentFile,
+    })
+    expect(materializedPath).toBe(parentFile)
     parentStore.appendMessage({
       role: 'user',
       content: `check [file: upload.txt, saved at ${materializedPath}]`,
@@ -489,16 +488,16 @@ test('SessionStore, seedFrom, cycle CTE guard, and createVela cleanup on init fa
     const childStore = new SessionStore('seed-child', db, {
       blobsDir: childUploadDir,
     })
-    const childEnv = wrapEnv('docker:child', 'home-child')
     await childStore.seedFrom(
       parentStore.getBranch(),
       { id: parentStore.id, store: parentStore },
-      async () => childEnv,
+      async () => localEnv,
     )
     const childContext = childStore.buildContext()
     expect(childContext.latestAssistantUsage?.inputTokens).toBe(120)
     const serializedChild = JSON.stringify(childContext.messages)
     expect(serializedChild).not.toContain(materializedPath)
+    expect(serializedChild).toContain(childUploadDir)
   } finally {
     db.close()
   }

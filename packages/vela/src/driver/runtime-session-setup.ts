@@ -40,10 +40,6 @@ import {
   retireOrDisposeCachedRunner,
   withSessionRunnerLock,
 } from './runtime-dispose.ts'
-import {
-  hasRecordedInstance,
-  resolveSandboxEnvironment,
-} from './runtime-environment-reset.ts'
 import type { RuntimeExtensionHost } from './runtime-extensions.ts'
 import {
   buildRuntimePromptSections,
@@ -194,40 +190,36 @@ export async function prepareSessionSetup(params: {
   }>('SELECT kind, created_at, name FROM sessions WHERE id = ?', sessionId)
   const sessionKind = (sessionRow?.kind ??
     (projectId ? 'work' : 'chat')) as SessionRecord['kind']
-  const networkMode = state.options.environments.networkMode(
-    location.environment,
-  )
+
+  if (location.environment !== 'local') {
+    throw new Error(
+      `Execution environment "${location.environment}" is unavailable (Docker sandboxes were retired)`,
+    )
+  }
 
   let resolvedProjectShellPath: string | undefined
   const spillDir = state.options.spillRoot
     ? join(state.options.spillRoot, sessionId, 'tool-results')
     : join(state.options.agentDir, 'sessions', sessionId, 'tool-results')
   const resolveEnv = async (): Promise<ExecutionEnv> => {
-    if (location.environment === 'local') {
-      return createSessionLocalExecutionEnv({
-        cwd: location.cwd,
-        shellPath: resolveShellPath(
-          state.options.explicitShellPath ??
-            resolvedProjectShellPath ??
-            state.reloadable.shellPath,
-          {
-            env: effectiveEnv,
-            platform: process.platform,
-          },
-        ),
-        tempRoot: spillDir,
-        defaultEnv: {
-          OPEN_ARTIFACTS_HARNESS: 'vela',
-          OPEN_ARTIFACTS_SESSION: `vela:${sessionId}`,
+    return createSessionLocalExecutionEnv({
+      cwd: location.cwd,
+      shellPath: resolveShellPath(
+        state.options.explicitShellPath ??
+          resolvedProjectShellPath ??
+          state.reloadable.shellPath,
+        {
+          env: effectiveEnv,
+          platform: process.platform,
         },
-      })
-    }
-    return resolveSandboxEnvironment(state, sessionId, location)
+      ),
+      tempRoot: spillDir,
+      defaultEnv: {
+        OPEN_ARTIFACTS_HARNESS: 'vela',
+        OPEN_ARTIFACTS_SESSION: `vela:${sessionId}`,
+      },
+    })
   }
-
-  // A warm turn can otherwise use the cached workspace without resolving the sandbox at all.
-  if (runId && hasRecordedInstance(state.db, sessionId, location.environment))
-    await resolveEnv()
 
   const memoryStores = resolveRuntimeMemoryStores({
     db: state.db,
@@ -242,19 +234,12 @@ export async function prepareSessionSetup(params: {
     override,
     state.options.trustOverride,
   )
-  const savedTrustState = savedTrust(
-    state.db,
-    location,
-    state.options.environments.dataDir,
-  )
-  const policy = state.options.environments.policyFor(location.environment)
+  const savedTrustState = savedTrust(state.db, location, state.options.agentDir)
   const resourceSnapshotKey = JSON.stringify([
     location.environment,
     location.cwd,
     savedTrustState ?? null,
     trustOverride ?? null,
-    policy?.skills ?? null,
-    policy?.prompts ?? null,
     override?.systemPrompt ?? state.options.systemPrompt ?? null,
     override?.appendSystemPrompt ?? state.options.appendSystemPrompt ?? null,
     Boolean(override?.noContextFiles),
@@ -265,7 +250,6 @@ export async function prepareSessionSetup(params: {
     const resources = await loadTrustedRuntimeResources({
       db: state.db,
       agentDir: state.options.agentDir,
-      trustDataDir: state.options.environments.dataDir,
       location,
       resolveEnv,
       signal,
@@ -278,11 +262,7 @@ export async function prepareSessionSetup(params: {
       hostSkills: state.options.skills,
       homeDir: state.options.homeDir,
       hostSkillDirs: state.reloadable.hostSkillDirs,
-      skillAllowlist: policy?.skills,
-      materializeSkills: () =>
-        state.options.environments.refreshSkills(location.environment, signal),
       hostPromptTemplates: state.options.promptTemplates,
-      promptAllowlist: policy?.prompts,
       hostEnv: effectiveEnv,
       trustOverride,
       loadUntrustedContextFiles: override?.loadUntrustedContextFiles,
@@ -296,7 +276,7 @@ export async function prepareSessionSetup(params: {
         cwd: location.cwd,
         trusted: true,
         agentDir: state.options.agentDir,
-        env: location.environment === 'local' ? effectiveEnv : {},
+        env: effectiveEnv,
         signal,
       })
     }
@@ -611,10 +591,7 @@ export async function prepareSessionSetup(params: {
       registry,
       agentDir: state.options.agentDir,
       cwd: location.cwd,
-      environment: location.environment,
       trusted: resources.trusted,
-      allowedServers: policy?.mcp,
-      network: policy?.network,
       env: effectiveEnv,
       discoveredTools: saved?.discoveredTools,
       signal,
@@ -625,7 +602,6 @@ export async function prepareSessionSetup(params: {
   if (boundChannel) {
     registry.setChannel(boundChannel)
   }
-  registry.setRestrictedNetwork(networkMode !== 'on')
   const scope = { hasChannelBinding, sessionKind, projectId }
   const explicitTools = override?.tools !== undefined || override?.noTools
   if (explicitTools) applyRuntimeProjectToolSelection(state.db, registry, scope)

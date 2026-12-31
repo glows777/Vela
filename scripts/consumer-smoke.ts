@@ -35,7 +35,6 @@ import {
   createLocalExecutionEnv,
   createRuntime,
   DaemonAlreadyRunningError,
-  EnvironmentRegistry,
   fileCredentialStore,
   getDaemonStatus,
   LarkChannelAdapter,
@@ -80,14 +79,13 @@ import {
 } from '@glows777/vela/testing'
 import { z } from 'zod'
 
-// Verify root package converges to the 17 Runtime/Daemon symbols (no legacy/retired exports).
+// Verify root package converges to the 16 Runtime/Daemon symbols (no legacy/retired exports).
 const rootExports = Object.entries(rootNamespace as Record<string, unknown>)
   .filter(([, value]) => value !== undefined)
   .map(([key]) => key)
   .sort()
 const expectedRootExports = [
   'DaemonAlreadyRunningError',
-  'EnvironmentRegistry',
   'LarkChannelAdapter',
   'connectRuntime',
   'createLarkChannelAdapter',
@@ -106,6 +104,7 @@ const expectedRootExports = [
 ].sort()
 assert.deepEqual(rootExports, expectedRootExports)
 for (const retired of [
+  'EnvironmentRegistry',
   'RuntimeWebhookReceiver',
   'createVela',
   'VelaSession',
@@ -143,7 +142,6 @@ const _smokeChecks = (
   _cap?: AgentDriverCapabilities,
   _kind?: SessionKind,
   _state?: SessionState,
-  _env?: EnvironmentRegistry,
   _cls?: typeof LarkChannelAdapter,
   _err?: typeof DaemonAlreadyRunningError,
   _cfg?: typeof larkConfig,
@@ -158,7 +156,7 @@ const _smokeChecks = (
   _st?: typeof stopDaemon,
   _rt?: VelaRuntime,
 ) => void [
-  _c, _s, _cap, _kind, _state, _env, _cls, _err, _cfg, _lc, _lm, _fc,
+  _c, _s, _cap, _kind, _state, _cls, _err, _cfg, _lc, _lm, _fc,
   _mc, _le, _sl, _gs, _sd, _st, _rt,
 ]
 void _smokeChecks

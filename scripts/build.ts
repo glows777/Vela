@@ -7,7 +7,6 @@ import {
   builtCheckout,
   checkoutBuild,
 } from '../packages/vela/src/shared/environment.ts'
-import { buildDockerGuest } from './build-docker-guest.ts'
 
 const root = resolve(import.meta.dir, '..')
 const REPO_TREE_MAIN = 'https://github.com/glows777/Vela/tree/main'
@@ -41,7 +40,6 @@ if (import.meta.main) {
   if (
     process.argv.includes('--if-needed') &&
     existsSync(join(root, 'packages/vela/dist/index.js')) &&
-    existsSync(join(root, 'packages/vela/dist/docker/guest.cjs')) &&
     existsSync(join(root, 'packages/vela/README.md')) &&
     existsSync(join(root, 'packages/vela/docs')) &&
     builtCheckout(root).revision === source
@@ -59,9 +57,6 @@ if (import.meta.main) {
       await chmod(join(dir, 'dist/cli/main.js'), 0o755)
     }
   }
-  // Build into the clean package directory; development artifacts cannot enter the tarball.
-  const docker = join(root, 'packages', 'vela', 'dist', 'docker')
-  await buildDockerGuest(docker)
   const output = checkoutBuild(root, 'dist').revision
   const cache = join(root, 'packages/vela/.cache')
   await mkdir(cache, { recursive: true })

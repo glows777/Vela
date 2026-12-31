@@ -49,7 +49,6 @@ import type {
   ChannelStatusInfo,
   CreateProjectInput,
   CreateSessionInput,
-  EnvironmentRegistry,
   ProjectRecord,
   RuntimeEvent,
   RuntimeEventListener,
@@ -114,35 +113,6 @@ export interface ProjectUsage {
   unknownCostRecords: number
 }
 
-export interface OwnerEnvironmentInput {
-  image: string
-  type?: 'docker'
-  network?: 'on' | 'off' | 'restricted'
-  allow?: string[]
-  env?: Record<string, string>
-  skills?: string[]
-  mcp?: string[]
-  prompts?: string[]
-}
-
-export interface OwnerEnvironment {
-  name: string
-  definition: OwnerEnvironmentInput | null
-  credentials: {
-    name: string
-    reference: string
-    origins: string[]
-    present: boolean
-  }[]
-}
-
-export interface HostAssetCatalog {
-  skills: { name: string; description: string }[]
-  prompts: { name: string }[]
-  mcp: { name: string; transport: 'http' | 'stdio' | 'sse' }[]
-  builtinTools: { name: string }[]
-}
-
 export interface RuntimePromptInput
   extends Omit<SubmitRuntimePromptInput, 'sessionId'> {
   expectedLeafId?: string | null
@@ -167,17 +137,6 @@ export interface VelaRuntime {
   ready(): Promise<void>
   extensionErrors(): Promise<string[]>
   reloadConfig(): Promise<void>
-  readonly environments: {
-    list(): Promise<OwnerEnvironment[]>
-    save(
-      name: string,
-      definition: OwnerEnvironmentInput,
-      options?: { force?: boolean },
-    ): Promise<void>
-    delete(name: string): Promise<void>
-    restart(name: string, options?: { force?: boolean }): Promise<void>
-    catalog(): Promise<HostAssetCatalog>
-  }
   readonly memory: {
     list(projectId?: string | null): Promise<MemoryEntry[]>
     get(
@@ -538,8 +497,6 @@ export interface CreateRuntimeOptions {
   ignoredChannels?: readonly string[]
   /** Allow `localOnly` OAuth tokens (e.g. terminal ChatGPT OAuth) when no channel is bound; default `true`. */
   allowLocalOnlyOAuth?: boolean
-  /** Owner Docker environment definitions or a pre-constructed `EnvironmentRegistry`. Defaults to `<agentDir>/config.json` unless `ephemeral`. */
-  environments?: Record<string, unknown> | EnvironmentRegistry
   drivers?: AgentDriver[]
   trustOverride?: (location: ExecutionLocation) => boolean | Promise<boolean>
   toolApprovalCheck?: (

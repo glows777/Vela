@@ -5,7 +5,6 @@ import type { ThinkingLevel } from '../driver/index.ts'
 const chatSchema = z
   .object({
     id: z.string().trim().min(1),
-    environment: z.string().trim().min(1).optional(),
     tools: z.array(z.string().min(1)).optional(),
     readUntagged: z.boolean().optional(),
     /** `provider/id` for the group session. */
@@ -60,7 +59,6 @@ export function parseChats(value: unknown): LarkChat[] {
 
 export function larkChatBindingConfig(chat: LarkChat): Record<string, unknown> {
   return {
-    ...(chat.environment ? { environment: chat.environment } : {}),
     ...(chat.tools ? { tools: [...chat.tools] } : {}),
     ...(chat.readUntagged !== undefined
       ? { readUntagged: chat.readUntagged }

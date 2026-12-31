@@ -4,8 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-required-${{ github.ref }}
@@ -14,54 +13,8 @@ concurrency:
 jobs:
   integrations:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      VELA_TEST_BASE: ${{ github.event.pull_request.base.sha }}
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.5.0
-      - name: Select required integration suites
-        id: plan
-        run: echo "suites=$(bun scripts/test-required.ts plan "$RUNNER_TEMP/required")" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/setup
-        if: steps.plan.outputs.suites != ''
-        with:
-          node-version: 24.20.0
-      - name: Run required Docker sandboxes (or record not-required evidence)
-        if: success() && steps.plan.outcome == 'success'
-        env:
-          SUITES: ${{ steps.plan.outputs.suites }}
+      - name: Retired Docker integration suites placeholder
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/required"
-          if [[ "$SUITES" == *docker* ]]; then
-            export VELA_TEST_DOCKER_IMAGE="vela-test-$(uuidgen | tr '[:upper:]' '[:lower:]')"
-            export VELA_TEST_DOCKER_VOLUME_IMAGE="$VELA_TEST_DOCKER_IMAGE-volume"
-            cleanup() {
-              for tag in "$VELA_TEST_DOCKER_VOLUME_IMAGE" "$VELA_TEST_DOCKER_IMAGE"; do
-                if [[ -s "$RUNNER_TEMP/$tag" ]]; then
-                  test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(<"$RUNNER_TEMP/$tag")"
-                  docker image rm --no-prune "$tag"
-                fi
-              done
-            }
-            trap cleanup EXIT
-            docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE" -t "$VELA_TEST_DOCKER_IMAGE" - < packages/vela/src/runtime/docker/Dockerfile
-            printf 'FROM %s\nVOLUME ["/vela-test-volume"]\n' "$VELA_TEST_DOCKER_IMAGE" | docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_VOLUME_IMAGE" -t "$VELA_TEST_DOCKER_VOLUME_IMAGE" -
-          fi
-          bun scripts/test-required.ts docker "$RUNNER_TEMP/required"
-      - name: Require complete evidence for this checkout
-        if: always()
-        run: bun scripts/test-required.ts check "$RUNNER_TEMP/required"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: integrations-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/required/*.json
-          if-no-files-found: error
-          retention-days: 3
+          echo "Docker integration suites retired in #1474; safe to delete once removed from Ruleset #27524316."

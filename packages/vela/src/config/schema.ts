@@ -38,8 +38,6 @@ export interface VelaSettings {
   /** MCP server configurations keyed by server name. */
   mcpServers?: Record<string, unknown>
   defaultDriver?: string
-  /** Host-owned execution environment definitions (e.g. Docker containers). */
-  environments?: Record<string, unknown>
   /** Host-owned default execution location (reserved for future CLI default placement; not yet applied at startup). */
   location?: { environment: string; cwd?: string }
   /** Built-in Lark channel configuration; strings support `$VAR` / `${VAR}`. */
@@ -71,7 +69,6 @@ export const RESOURCE_KEYS = ['extensions', 'skills', 'prompts'] as const
 /** Host-level privileged keys that `<cwd>/.vela/config.json` must never override. */
 export const PROJECT_PRIVILEGED_KEYS = [
   'defaultDriver',
-  'environments',
   'location',
   'providers',
   'lark',
@@ -275,7 +272,6 @@ const configObjectSchema = z.strictObject({
   providers: z.record(z.string(), z.unknown()).optional(),
   mcpServers: z.record(z.string(), z.unknown()).optional(),
   defaultDriver: z.string().trim().min(1).optional(),
-  environments: z.record(z.string(), z.unknown()).optional(),
   location: z
     .strictObject({
       environment: z.string().min(1),
@@ -323,6 +319,7 @@ export function parseConfig(
   if (options.layer === 'project') {
     for (const key of PROJECT_PRIVILEGED_KEYS) delete raw[key]
     delete raw.drivers
+    delete raw.environments
   }
 
   // Check common array/object/scalar fields with clear file-scoped diagnostics before/alongside Zod strict check.
@@ -351,6 +348,11 @@ export function parseConfig(
       `${file}: top-level "drivers" launcher overrides for headless external drivers (claude-code, codex, pi) were retired; remove "drivers" from config.json and use Vela Desktop / Herdr for external CLIs (see docs/upgrading.md)`,
     )
   }
+  if (raw.environments !== undefined) {
+    throw new Error(
+      `${file}: top-level "environments" (Docker sandbox execution environments) was retired; remove "environments" from config.json (see docs/upgrading.md)`,
+    )
+  }
 
   for (const key of [
     'limits',
@@ -358,7 +360,6 @@ export function parseConfig(
     'web',
     'memory',
     'mcpServers',
-    'environments',
     'extensionConfig',
   ] as const) {
     if (raw[key] !== undefined && !isPlainObject(raw[key]))
@@ -450,8 +451,8 @@ export function parseConfig(
 
 /**
  * Single-pass `$VAR` interpolation for one raw config layer before merging.
- * Deliberately leaves `environments` (Docker credential `$VAR` refs), `mcpServers` (strict `${VAR}`
- * resolver), and `providers` (per-provider interpolator & `authSource` `$VAR` labels) verbatim.
+ * Deliberately leaves `mcpServers` (strict `${VAR}` resolver) and `providers`
+ * (per-provider interpolator & `authSource` `$VAR` labels) verbatim.
  */
 export function interpolateConfigLayer(
   settings: VelaSettings,

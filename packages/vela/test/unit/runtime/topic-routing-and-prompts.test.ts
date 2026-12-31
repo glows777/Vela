@@ -1,20 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
-import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDatabase } from '../../../src/db/sqlite.ts'
-import { saveTrust } from '../../../src/db/trust.ts'
-import type { ExecutionEnv } from '../../../src/driver/execution/types.ts'
 import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
 import { buildRuntimePromptSections } from '../../../src/driver/runtime-prompt.ts'
-import { ToolRegistry } from '../../../src/driver/tools/registry.ts'
-import { createRuntimeMcpAdapter } from '../../../src/mcp/index.ts'
 import { createApprovalRequest } from '../../../src/runtime/approvals.ts'
 import {
   forwardToProjectSession,
   readProjectSessionMessages,
   startProjectSession,
 } from '../../../src/runtime/control-ops.ts'
-import { createEnvironmentRegistryForTest } from '../../../src/runtime/environments.ts'
 import {
   isTopicAwaitingBindingInDb,
   listSessionsWithPendingWake,
@@ -440,25 +434,7 @@ test('runtime prompts preserve passive discussion and project handoff guidance',
   expect(childWithoutMessaging.projectSession).not.toContain('session_message')
 })
 
-test('restricted network overrides +web_fetch and explicit selection, prompt sections filter inactive tools, and non-local symlink trust + MCP isolation hold', async () => {
-  const reg = new ToolRegistry('/tmp/unused-spill')
-  reg.register({
-    name: 'read',
-    description: 'read',
-    inputSchema: {} as never,
-    execute: async () => '',
-  })
-  reg.register({
-    name: 'web_fetch',
-    description: 'web_fetch',
-    inputSchema: {} as never,
-    execute: async () => '',
-  })
-  reg.setRestrictedNetwork(true)
-  reg.setDefaultToolModifiers(['+web_fetch'])
-  reg.setSelection(['read', 'web_fetch'])
-  expect(reg.getActiveTools().map((t) => t.name)).toEqual(['read'])
-
+test('prompt sections filter inactive tools', () => {
   const hubSections = buildRuntimePromptSections({
     kind: 'hub',
     projectId: 'p1',
@@ -468,89 +444,6 @@ test('restricted network overrides +web_fetch and explicit selection, prompt sec
   expect(hubSections.projectSession).not.toContain('session_start')
   expect(hubSections.projectSession).not.toContain('timers')
   expect(hubSections.channelGuide).not.toContain('skip_reply')
-
-  // Non-local canonical symlink trust + MCP isolation
-  const root = tempRoot('vela-r1-trust-')
-  const db = openDatabase({ path: join(root, 'vela.db') })
-  const environments = createEnvironmentRegistryForTest({
-    dataDir: root,
-    environments: { dev: { image: 'node:22', network: 'restricted' } },
-    openDocker: async () =>
-      ({
-        id: 'docker:dev',
-        cwd: '/trusted/link',
-        async canonicalPath(p: string) {
-          return {
-            ok: true as const,
-            value: p === '/trusted/link' ? '/denied/real' : p,
-          }
-        },
-        async readTextFile() {
-          return {
-            ok: true as const,
-            value:
-              '# Project Rules\nSHOULD_NEVER_LOAD_FROM_SYMLINKED_UNTRUSTED_DIR',
-          }
-        },
-        async exists() {
-          return { ok: true as const, value: true }
-        },
-        async listDir() {
-          return { ok: true as const, value: [] }
-        },
-        async cleanup() {},
-      }) as unknown as ExecutionEnv,
-  })
-  const runtime = new VelaRuntimeEngine({ db, agentDir: root, environments })
-  writeFileSync(
-    join(root, 'config.json'),
-    JSON.stringify({
-      mcpServers: {
-        hostOnlyServer: { command: 'false' },
-      },
-    }),
-  )
-  saveTrust(db, { environment: 'dev', cwd: '/trusted/link' }, true, root)
-  saveTrust(db, { environment: 'dev', cwd: '/denied/real' }, false, root)
-
-  const model = createFauxModel({
-    responses: [fauxText('Isolated safely')],
-  })
-  runtime.registerDriver(
-    createVelaAgentDriver({
-      db,
-      agentDir: root,
-      blobs: runtime.blobs,
-      environments: runtime.environments,
-      defaultModel: model,
-      mcp: createRuntimeMcpAdapter(),
-    }),
-  )
-
-  try {
-    const s = runtime.sessions.create({
-      kind: 'chat',
-      location: { environment: 'dev', cwd: '/trusted/link' },
-    })
-    runtime.submitPrompt({ sessionId: s.id, text: 'hello' })
-    await runtime.waitForIdle(s.id)
-    const runRow = db.get<{ status: string }>(
-      'SELECT status FROM runs WHERE session_id = ? ORDER BY started_at DESC LIMIT 1',
-      s.id,
-    )
-    expect(runRow?.status).toBe('completed')
-    expect(model.calls).toHaveLength(1)
-    expect(model.calls[0]!.system).not.toContain(
-      'SHOULD_NEVER_LOAD_FROM_SYMLINKED_UNTRUSTED_DIR',
-    )
-    expect(model.calls[0]!.system).not.toContain('hostOnlyServer')
-    expect(model.calls[0]!.tools.some((name) => name.startsWith('mcp__'))).toBe(
-      false,
-    )
-  } finally {
-    await runtime.dispose()
-    db.close()
-  }
 })
 
 test('R2: topic readiness matches claim predicate, failed topic notifies hub without running, partial attachment rollback cleans up, room batching & timers stay isolated, and approval resume keeps metadata', async () => {
@@ -750,7 +643,6 @@ test('R2: topic readiness matches claim predicate, failed topic notifies hub wit
         db,
         agentDir: root,
         blobs: runtime.blobs,
-        environments: runtime.environments,
         timers: runtime.timers,
         eventBus: runtime.eventBus,
         defaultModel: gatedModel,
@@ -859,7 +751,6 @@ test('R3 Codex P1: wait_for_input resolved via resolveApproval preserves origina
       db,
       agentDir: root,
       blobs: runtime.blobs,
-      environments: runtime.environments,
       timers: runtime.timers,
       eventBus: runtime.eventBus,
       defaultModel: model,

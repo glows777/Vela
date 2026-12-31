@@ -66,8 +66,6 @@ declare const __VELA_APP_VERSION__: string | undefined
 export { DaemonAlreadyRunningError }
 
 export interface StartDaemonServerOptions {
-  /** @internal Supply a disposable sandbox registry for daemon integration tests. */
-  environments?: import('../runtime/environments.ts').EnvironmentRegistry
   /** @internal Override the shutdown and failed-startup cleanup deadline in ms. */
   shutdownDeadlineMs?: number
   agentDir?: string
@@ -172,7 +170,6 @@ export async function startDaemonServer(
 
     initialConfigSig = readConfigStatSig(paths.agentDir)
     runtime = createRuntime({
-      environments: options.environments,
       agentDir: paths.agentDir,
       hostEnv,
       ...(options.defaultModel ? { defaultModel: options.defaultModel } : {}),

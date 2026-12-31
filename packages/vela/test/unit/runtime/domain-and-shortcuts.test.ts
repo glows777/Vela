@@ -250,7 +250,6 @@ test('!stop / !restart / !status / !timers shortcuts bypass inbox_events while !
     db,
     agentDir,
     blobs: runtime.blobs,
-    environments: runtime.environments,
     defaultModel: createFauxModel({
       responses: [
         () => {

@@ -139,7 +139,6 @@ engine.registerDriver(
     db,
     agentDir: dir,
     blobs: engine.blobs,
-    environments: engine.environments,
     defaultModel: createFauxModel({
       responses: mode === 'crash' ? [fauxText('Recovered final reply')] : [],
     }),
@@ -452,7 +451,6 @@ test('#643: startup reconciliation retires stale cards when run is already stopp
       db: db2,
       agentDir: dir,
       blobs: engine2.blobs,
-      environments: engine2.environments,
       defaultModel: createFauxModel({
         responses: [fauxText('Resumed reply complete')],
       }),
@@ -579,7 +577,6 @@ test('#643: recover() before registerChannel() still finalizes a persisted progr
       db: db2,
       agentDir: dir,
       blobs: engine2.blobs,
-      environments: engine2.environments,
       defaultModel: createFauxModel({ responses: [] }),
     }),
   )
@@ -723,7 +720,6 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
       db: db2,
       agentDir: dir,
       blobs: engine2.blobs,
-      environments: engine2.environments,
       defaultModel: createFauxModel({ responses: [] }),
     }),
   )
@@ -1001,7 +997,6 @@ test('Codex R1 regressions: reattached running card publishes fresh Stop token a
       db: db2,
       agentDir: dir,
       blobs: engine2.blobs,
-      environments: engine2.environments,
       tools: [
         {
           name: 'hold_resumed',

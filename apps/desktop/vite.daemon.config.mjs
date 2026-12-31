@@ -14,12 +14,6 @@ const photonWasm = join(
   dirname(require.resolve('@silvia-odwyer/photon-node')),
   'photon_rs_bg.wasm',
 )
-const dockerGuest = join(
-  dirname(velaPackageJson),
-  'dist',
-  'docker',
-  'guest.cjs',
-)
 
 export const daemon = {
   resolve: {
@@ -45,18 +39,6 @@ export const daemon = {
           type: 'asset',
           fileName: 'photon_rs_bg.wasm',
           source: readFileSync(photonWasm),
-        })
-      },
-    },
-    {
-      name: 'docker-guest',
-      apply: 'build',
-      buildStart() {
-        // Docker environments load guest.cjs from the unpacked daemon build directory.
-        this.emitFile({
-          type: 'asset',
-          fileName: 'guest.cjs',
-          source: readFileSync(dockerGuest),
         })
       },
     },

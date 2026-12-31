@@ -71,7 +71,7 @@ Relative paths in `extensions`, `skills` and `prompts` resolve from the director
 | `providers` | object | `{}` | Host-only custom model providers and overrides (see [Models](models.md#providers)). |
 | `mcpServers` | object | `{}` | MCP server definitions (see [MCP servers](mcp.md)). |
 | `defaultDriver` | string | `vela` | Default driver for new projects and standalone sessions created without an explicit driver. The terminal CLI always selects `vela`. An unknown or retired external default stops creation when used and the error lists the registered drivers. Children inherit the project or thread default unless created with an explicit driver. |
-| `environments`, `location` | object | none | Host-only execution environments (Docker containers with `env`, `credentials`, `skills`, `mcp`, `prompts` and `allow` boundary controls; see [Docker](docker.md)) and reserved default location (not yet applied by CLI startup). |
+| `location` | object | none | Reserved default local execution location (not yet applied by CLI startup). Top-level `environments` (Docker sandboxes) was retired; see [Upgrading](upgrading.md#retired-docker-sandbox-execution-environments). |
 | `lark` | object | `{}` | Host-only built-in Lark channel settings (`appId`, `appSecret`, `owners`, `chats`, `timezone`). |
 | `web` | object | `{}` | Built-in web search configuration (`tavilyKey`, `serperKey`). |
 | `memory` | object | `{}` | Built-in memory extension settings (`dream`). |

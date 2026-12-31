@@ -2,17 +2,10 @@ import { afterEach, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
-import {
-  createLocalExecutionEnv,
-  createRuntime,
-  type ExecutionEnv,
-  loadModels,
-  type VelaExtension,
-} from '@glows777/vela'
+import { createRuntime, loadModels, type VelaExtension } from '@glows777/vela'
 import z from 'zod'
 import { openDatabase } from '../../packages/vela/src/db/index.ts'
 import { buildSessionContext } from '../../packages/vela/src/driver/session/entries.ts'
-import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 import {
   createFauxModel,
   fauxSummary,
@@ -167,94 +160,6 @@ test('unscoped tool_call hook still preserves hosted web_search tool in requests
   }
 })
 
-test('ctx.requireEnv() resolves ExecutionEnv lazily once and only when requested', async () => {
-  const dir = tempDir('vela-s2a-lazy-env-')
-  let resolveCount = 0
-  let resolvesBeforePureTool = -1
-  let resolvesAfterPureTool = -1
-  let noEnvResult = ''
-  let withEnvSame = false
-  const envExt: VelaExtension = function envExt(vela) {
-    vela.registerTool({
-      name: 'pure_calc',
-      description: 'no env needed',
-      inputSchema: z.object({}),
-      execute: async () => {
-        noEnvResult = 'computed'
-        return noEnvResult
-      },
-    })
-    vela.registerTool({
-      name: 'needs_env',
-      description: 'calls requireEnv twice',
-      inputSchema: z.object({}),
-      execute: async (_input, ctx) => {
-        const e1 = await ctx?.requireEnv?.()
-        const e2 = await ctx?.requireEnv?.()
-        withEnvSame = Boolean(e1 && e1 === e2)
-        return 'env-ok'
-      },
-    })
-  }
-  const model = createFauxModel({
-    responses: [
-      () => {
-        resolvesBeforePureTool = resolveCount
-        return fauxToolCall('envExt_pure_calc', {})
-      },
-      () => {
-        resolvesAfterPureTool = resolveCount
-        return fauxToolCall('envExt_needs_env', {})
-      },
-      fauxText('done'),
-    ],
-  })
-  const environments = createEnvironmentRegistryForTest({
-    dataDir: dir.path,
-    environments: { box: { image: 'alpine:3', network: 'off' } },
-    openDocker: async () => {
-      resolveCount++
-      const env: ExecutionEnv = Object.assign(
-        createLocalExecutionEnv({ cwd: dir.path }),
-        {
-          id: 'docker:box',
-          cwd: '/workspace',
-          canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
-          cleanup: async () => {},
-        },
-      )
-      return env
-    },
-    probeAlive: async () => true,
-  })
-  const runtime = createRuntime({
-    agentDir: dir.path,
-    hostEnv: {},
-    mcp: false,
-    defaultModel: model,
-    extensions: [envExt],
-    environments,
-    trustOverride: () => false,
-  })
-  try {
-    await runtime.ready()
-    await runtime.sessions.create({
-      id: 'lazy-env',
-      location: { environment: 'box', cwd: '/workspace' },
-    })
-    await runtime.prompt('lazy-env', { text: 'run pure tool then env tool' })
-    await runtime.waitForIdle('lazy-env')
-    expect(noEnvResult).toBe('computed')
-    expect(resolvesBeforePureTool).toBe(0)
-    expect(resolvesAfterPureTool).toBe(0)
-    expect(resolveCount).toBe(1)
-    expect(withEnvSame).toBe(true)
-  } finally {
-    await runtime.dispose()
-    dir.cleanup()
-  }
-})
-
 test('SDK rejects retired core tool names in session tools and setActiveTools', async () => {
   let activeToolsError = ''
   const t = createTestVela({
@@ -361,95 +266,6 @@ test('HTTP 200 model_context_window_exceeded compacts once within the same turn 
     'Context overflow: model_context_window_exceeded',
   )
   expect(tRepeat.eventsOf('compaction_started')).toHaveLength(1)
-})
-
-test('tool_search succeeds while container is offline and offline tool failure does not poison future tools', async () => {
-  const dir = tempDir('vela-s2a-offline-spill-')
-  let offline = false
-  const ext: VelaExtension = function ext(vela) {
-    vela.registerTool({
-      name: 'deferred_calc',
-      description: 'deferred helper',
-      exposure: 'deferred',
-      inputSchema: z.object({}),
-      execute: async () => 'calc-ok',
-    })
-    vela.registerTool({
-      name: 'needs_offline_env',
-      description: 'requests offline container env',
-      inputSchema: z.object({}),
-      execute: async (_input, ctx) => {
-        await ctx?.requireEnv?.()
-        return 'unreachable'
-      },
-    })
-    vela.registerTool({
-      name: 'tiny_pure',
-      description: 'small output after offline failure',
-      inputSchema: z.object({}),
-      execute: async () => 'still-healthy',
-    })
-  }
-  const model = createFauxModel({
-    responses: [
-      fauxText('prepared'),
-      () => {
-        offline = true
-        return fauxToolCall('tool_search', { query: 'deferred_calc' })
-      },
-      fauxToolCall('ext_needs_offline_env', {}),
-      fauxToolCall('ext_tiny_pure', {}),
-      fauxText('all-done'),
-    ],
-  })
-  const environments = createEnvironmentRegistryForTest({
-    dataDir: dir.path,
-    environments: { box: { image: 'alpine:3', network: 'off' } },
-    openDocker: async () => {
-      if (offline) throw new Error('adapter offline')
-      const env: ExecutionEnv = Object.assign(
-        createLocalExecutionEnv({ cwd: dir.path }),
-        {
-          id: 'docker:box',
-          cwd: '/workspace',
-          canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
-          cleanup: async () => {},
-        },
-      )
-      return env
-    },
-    probeAlive: async () => !offline,
-  })
-  const runtime = createRuntime({
-    agentDir: dir.path,
-    hostEnv: {},
-    mcp: false,
-    defaultModel: model,
-    extensions: [ext],
-    environments,
-    trustOverride: () => false,
-  })
-  try {
-    await runtime.ready()
-    await runtime.sessions.create({
-      id: 'offline-control',
-      location: { environment: 'box', cwd: '/workspace' },
-    })
-    await runtime.prompt('offline-control', { text: 'warm up' })
-    await runtime.waitForIdle('offline-control')
-    await runtime.prompt('offline-control', { text: 'use control tools' })
-    await runtime.waitForIdle('offline-control')
-    expect(String(model.calls[2]!.toolResults[0]!.output)).toContain(
-      'deferred_calc',
-    )
-    expect(String(model.calls[3]!.toolResults[0]!.output)).toContain(
-      'adapter offline',
-    )
-    expect(String(model.calls[4]!.toolResults[0]!.output)).toBe('still-healthy')
-  } finally {
-    await runtime.dispose()
-    dir.cleanup()
-  }
 })
 
 test('scoped hooks match extension-local tool names and structured error hook results persist identically', async () => {

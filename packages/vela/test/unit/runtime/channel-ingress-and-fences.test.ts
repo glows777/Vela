@@ -23,7 +23,6 @@ import { loadMcpServers } from '../../../src/mcp/config.ts'
 import { McpPool } from '../../../src/mcp/pool.ts'
 import { createRuntimeMcpAdapter } from '../../../src/mcp/runtime-adapter.ts'
 import { ingestChannelMessageInRuntime } from '../../../src/runtime/channel-ingress.ts'
-import { createEnvironmentRegistryForTest } from '../../../src/runtime/environments.ts'
 import {
   type ChannelAdapter,
   type ChannelInboundMessage,
@@ -641,7 +640,6 @@ test('P1-9, P1-10, P2-1: MCP adapter releases lease on abort, skips symlinked ow
       registry: new ToolRegistry(dir),
       agentDir: ownerDir,
       cwd: projDir,
-      environment: 'local',
       trusted: true,
       waitMs: 5000,
       signal: ac.signal,
@@ -651,39 +649,8 @@ test('P1-9, P1-10, P2-1: MCP adapter releases lease on abort, skips symlinked ow
   expect(closedCount).toBeGreaterThanOrEqual(1)
 })
 
-test('P2-2, P2-3, P2-4: warm docker rejects relative/NUL cwd, routine re-enable enforces 20-cap, C5 new arm tools exist in runtime registry', async () => {
+test('P2-3, P2-4: routine re-enable enforces 20-cap, C5 new arm tools exist in runtime registry', async () => {
   const dir = tempDir('vela-r1-p2-')
-  const envReg = createEnvironmentRegistryForTest({
-    dataDir: dir,
-    environments: { dev: { image: 'node:22-bookworm', network: 'off' } },
-    openDocker: async (_cfg, cwd = '/workspace') =>
-      ({
-        os: 'linux',
-        cwd,
-        cleanup: async () => {},
-      }) as never,
-    probeAlive: async () => true,
-  })
-  // Warm cache first
-  await expect(
-    envReg.resolve({
-      sessionId: 's-env',
-      location: { environment: 'dev', cwd: '/workspace' },
-    }),
-  ).resolves.toBeDefined()
-  await expect(
-    envReg.resolve({
-      sessionId: 's-env',
-      location: { environment: 'dev', cwd: 'relative/path' },
-    }),
-  ).rejects.toThrow(/absolute/i)
-  await expect(
-    envReg.resolve({
-      sessionId: 's-env',
-      location: { environment: 'dev', cwd: '/workspace\0bad' },
-    }),
-  ).rejects.toThrow(/absolute|Docker/i)
-  await envReg.dispose()
 
   // P2-3: re-enabling a disabled routine enforces the 20-routine cap
   const db = openDatabase({ path: join(dir, 'vela.db') })

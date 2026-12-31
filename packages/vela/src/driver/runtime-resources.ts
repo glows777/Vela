@@ -15,7 +15,6 @@ import type {
 } from '../runtime/memory/index.ts'
 import { resolveMemoryDirs } from '../runtime/memory/index.ts'
 import { projectWorkspace } from '../runtime/project-workspace.ts'
-import type { MaterializedSkillLocation } from '../runtime/skill-materializer.ts'
 import { isReleaseProject } from '../shared/environment.ts'
 import { resolveHostSkillDirs } from './config/paths.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
@@ -33,19 +32,9 @@ import {
 } from './prompt/context-files.ts'
 import { loadEnvironmentContextFiles } from './prompt/environment-context-files.ts'
 import { loadEnvironmentTemplates } from './prompt/environment-templates.ts'
-import {
-  loadOwnerPromptTemplates,
-  loadPromptTemplates,
-  type PromptTemplate,
-} from './prompt/templates.ts'
+import { loadPromptTemplates, type PromptTemplate } from './prompt/templates.ts'
 import type { RuntimeSessionOverride } from './runtime-types.ts'
-import { canonicalEnvironmentPath } from './session/project-config.ts'
 import { sessionSystemFile } from './session/resources.ts'
-import {
-  type InventoryEnv,
-  workspaceDiscovery,
-} from './session/workspace-discovery.ts'
-import { parseSkill } from './skills/definition.ts'
 import { loadEnvironmentSkills } from './skills/environment-skills.ts'
 import { type SkillDefinition, SkillLoader } from './skills/loader.ts'
 import type { ToolDefinition, ToolRegistry } from './tools/registry.ts'
@@ -88,7 +77,6 @@ export async function sessionTrustOverride(
 export async function loadTrustedRuntimeResources(options: {
   db: VelaDatabase
   agentDir: string
-  trustDataDir?: string
   location: ExecutionLocation
   resolveEnv: () => Promise<ExecutionEnv>
   signal: AbortSignal
@@ -98,125 +86,89 @@ export async function loadTrustedRuntimeResources(options: {
   hostSkills?: readonly SkillDefinition[]
   homeDir?: string
   hostSkillDirs?: readonly string[]
-  skillAllowlist?: readonly string[]
-  materializeSkills?: () => Promise<readonly MaterializedSkillLocation[]>
   hostPromptTemplates?: readonly PromptTemplate[]
-  promptAllowlist?: readonly string[]
   hostEnv?: Record<string, string | undefined>
   trustOverride?: boolean
   loadUntrustedContextFiles?: boolean
 }): Promise<TrustedRuntimeResources> {
-  const isLocal = options.location.environment === 'local'
   const homeDir = options.homeDir ?? homedir()
-  const trustScopeDir = options.trustDataDir ?? options.agentDir
   const contextFiles: ContextFile[] = []
   const skillsByName = new Map<string, SkillDefinition>()
-  const allowed = options.skillAllowlist && new Set(options.skillAllowlist)
   const templatesByName = new Map<string, PromptTemplate>()
 
   if (options.hostContextFiles !== undefined) {
     contextFiles.push(...options.hostContextFiles)
-  } else if (isLocal) {
+  } else {
     const userContext = loadAgentContextFile(options.agentDir)
     if (userContext) contextFiles.push(userContext)
   }
   const promptDir = join(options.agentDir, 'prompts')
   const userTemplates =
-    options.hostPromptTemplates ??
-    (isLocal
-      ? loadPromptTemplates([promptDir]).templates
-      : loadOwnerPromptTemplates(promptDir, options.promptAllowlist ?? []))
+    options.hostPromptTemplates ?? loadPromptTemplates([promptDir]).templates
   for (const tpl of userTemplates) {
     templatesByName.set(tpl.name, tpl)
   }
 
   let env: ExecutionEnv | undefined
-  let targetCwd = options.location.cwd
-  let trusted: boolean
-  if (options.trustOverride !== undefined) {
-    trusted = options.trustOverride
-  } else if (isLocal) {
-    trusted = savedTrust(options.db, options.location, trustScopeDir) === true
-  } else {
-    env = await options.resolveEnv()
-    targetCwd = await canonicalEnvironmentPath(
-      env,
-      options.location.cwd,
-      options.signal,
-    )
-    trusted =
-      savedTrust(
-        options.db,
-        { environment: options.location.environment, cwd: targetCwd },
-        trustScopeDir,
-      ) === true
-  }
+  const targetCwd = options.location.cwd
+  const trusted =
+    options.trustOverride !== undefined
+      ? options.trustOverride
+      : savedTrust(options.db, options.location, options.agentDir) === true
 
-  if (isLocal) {
-    for (const skill of options.hostSkills ??
-      new SkillLoader(
-        options.hostSkillDirs ??
-          resolveHostSkillDirs(options.agentDir, homeDir),
-        homeDir,
-      ).load())
-      skillsByName.set(skill.name, skill)
-  } else if (allowed?.size && options.materializeSkills) {
-    env ??= await options.resolveEnv()
-    for (const location of await options.materializeSkills()) {
-      if (!allowed.has(location.name)) continue
-      const content = await env.readTextFile(location.filePath, options.signal)
-      if (!content.ok) throw content.error
-      const skill = parseSkill(location.filePath, content.value, () => {})
-      if (skill?.name !== location.name)
-        throw Error(`Invalid SKILL.md for ${location.name}`)
-      skillsByName.set(skill.name, { ...skill, ...location })
-    }
-  }
+  for (const skill of options.hostSkills ??
+    new SkillLoader(
+      options.hostSkillDirs ?? resolveHostSkillDirs(options.agentDir, homeDir),
+      homeDir,
+    ).load())
+    skillsByName.set(skill.name, skill)
 
-  if (!trusted || (isLocal && isReleaseProject(targetCwd))) {
-    if (
-      options.loadUntrustedContextFiles &&
-      options.hostContextFiles === undefined &&
-      isLocal
-    ) {
-      env ??= await options.resolveEnv()
-      const loadedContext = await loadEnvironmentContextFiles(
-        env,
-        options.location.cwd,
-        options.signal,
-      )
-      const seenPaths = new Set(contextFiles.map((f) => f.path))
-      for (const file of loadedContext) {
-        if (!seenPaths.has(file.path)) {
-          seenPaths.add(file.path)
-          contextFiles.push(file)
-        }
+  const appendUniqueContextFiles = (loaded: readonly ContextFile[]) => {
+    const seenPaths = new Set(contextFiles.map((f) => f.path))
+    for (const file of loaded) {
+      if (!seenPaths.has(file.path)) {
+        seenPaths.add(file.path)
+        contextFiles.push(file)
       }
     }
-    const systemPrompt =
-      options.systemPrompt ??
-      readLocalSystemFile([options.agentDir], 'SYSTEM.md')
-    const appendSystemPrompt =
-      options.appendSystemPrompt ??
-      readLocalSystemFile([options.agentDir], 'APPEND_SYSTEM.md')
-    return {
-      trusted: false,
-      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-      ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
-      contextFiles,
-      skills: [...skillsByName.values()],
-      promptTemplates: [...templatesByName.values()],
+  }
+  const buildResult = (
+    isTrusted: boolean,
+    systemPrompt: string | undefined,
+    appendSystemPrompt: string | undefined,
+  ): TrustedRuntimeResources => ({
+    trusted: isTrusted,
+    ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+    ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
+    contextFiles,
+    skills: [...skillsByName.values()],
+    promptTemplates: [...templatesByName.values()],
+  })
+
+  if (!trusted || isReleaseProject(targetCwd)) {
+    if (
+      options.loadUntrustedContextFiles &&
+      options.hostContextFiles === undefined
+    ) {
+      env ??= await options.resolveEnv()
+      appendUniqueContextFiles(
+        await loadEnvironmentContextFiles(
+          env,
+          options.location.cwd,
+          options.signal,
+        ),
+      )
     }
+    return buildResult(
+      false,
+      options.systemPrompt ??
+        readLocalSystemFile([options.agentDir], 'SYSTEM.md'),
+      options.appendSystemPrompt ??
+        readLocalSystemFile([options.agentDir], 'APPEND_SYSTEM.md'),
+    )
   }
 
   env ??= await options.resolveEnv()
-  if (!isLocal && targetCwd === options.location.cwd) {
-    targetCwd = await canonicalEnvironmentPath(
-      env,
-      options.location.cwd,
-      options.signal,
-    )
-  }
   const systemPrompt =
     options.systemPrompt ??
     (await sessionSystemFile(
@@ -239,59 +191,37 @@ export async function loadTrustedRuntimeResources(options: {
     cwd: targetCwd,
     trusted: true,
     agentDir: options.agentDir,
-    env: isLocal ? (options.hostEnv ?? {}) : {},
+    env: options.hostEnv ?? {},
     signal: options.signal,
   })
-  const batch = !isLocal ? (env as InventoryEnv)[workspaceDiscovery] : undefined
-  const discovered = batch
-    ? await batch(true, options.signal, project.skillDirs, project.promptDirs)
-    : undefined
-  const loadedContext = discovered
-    ? discovered.contextFiles
-    : await loadEnvironmentContextFiles(env, targetCwd, options.signal)
-  const seenPaths = new Set(contextFiles.map((f) => f.path))
-  for (const file of loadedContext) {
-    if (!seenPaths.has(file.path)) {
-      seenPaths.add(file.path)
-      contextFiles.push(file)
-    }
-  }
+  appendUniqueContextFiles(
+    await loadEnvironmentContextFiles(env, targetCwd, options.signal),
+  )
 
-  const loadedSkills = discovered
-    ? discovered.skills
-    : await loadEnvironmentSkills(
-        env,
-        targetCwd,
-        options.signal,
-        false,
-        () => {},
-        project.skillDirs,
-        isLocal ? homeDir : undefined,
-      )
+  const loadedSkills = await loadEnvironmentSkills(
+    env,
+    targetCwd,
+    options.signal,
+    false,
+    () => {},
+    project.skillDirs,
+    homeDir,
+  )
   for (const skill of loadedSkills) {
     skillsByName.set(skill.name, skill)
   }
 
-  const loadedTemplates = discovered
-    ? discovered.promptTemplates
-    : await loadEnvironmentTemplates(
-        env,
-        targetCwd,
-        options.signal,
-        project.promptDirs,
-      )
+  const loadedTemplates = await loadEnvironmentTemplates(
+    env,
+    targetCwd,
+    options.signal,
+    project.promptDirs,
+  )
   for (const tpl of loadedTemplates) {
     templatesByName.set(tpl.name, tpl)
   }
 
-  return {
-    trusted: true,
-    ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-    ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
-    contextFiles,
-    skills: [...skillsByName.values()],
-    promptTemplates: [...templatesByName.values()],
-  }
+  return buildResult(true, systemPrompt, appendSystemPrompt)
 }
 
 function promptLayer(label: string, store: MemoryStore): string | null {

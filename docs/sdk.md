@@ -49,7 +49,7 @@ Vela publishes a single npm package, `@glows777/vela`, with explicit export-map 
 
 | Entry | Public contract |
 |---|---|
-| `@glows777/vela` | Root Runtime & Daemon SDK (`createRuntime`, `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `EnvironmentRegistry`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) and the `vela` CLI/TUI |
+| `@glows777/vela` | Root Runtime & Daemon SDK (`createRuntime`, `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) and the `vela` CLI/TUI |
 | `@glows777/vela/extension-api` | Extension authoring types (`ExtensionAPI`, `VelaExtension`, hook event/result types) and helpers (`createJsonSchema`, `defineJsonSchemaTool`, `ToolExecutionResult`, `SpilledToolOutput`, `configString`, `configStrings`, `customMessageIfChanged`, `customMessageMissing`, `lastCustomMessage`, `messageText`, `silentLogger`) |
 | `@glows777/vela/testing` | Offline faux model, test harness (`createTestVela`), and scenario recording/replay |
 
@@ -72,7 +72,6 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 | `docs` | package docs | `{ readme?, docs?, examples? }` paths rendered into `<docs>`, or `false` to omit `<docs>`. Defaults to `@glows777/vela`'s bundled README, `docs/`, and `examples/`. |
 | `dreamEnabled` | `true` / `config.json` | Enable automatic Dream memory consolidation (`memory.dream`). |
 | `drivers` | `[]` | Custom `AgentDriver` implementations registered alongside the built-in `vela` driver. |
-| `environments` | `config.json` | Declarative Docker environment definitions or a pre-constructed `EnvironmentRegistry` (ignored when `ephemeral: true` unless passed). |
 | `ephemeral` | `false` | Use `:memory:` SQLite DB and isolate completely from on-disk `config.json`, `auth.json`, and user `mcpServers`. |
 | `ephemeralSessions` | `false` | Use `:memory:` SQLite DB while still reading owner `config.json`, `auth.json`, and memory from `agentDir`. |
 | `extensionConfig` | `config.json` | Per-extension configuration map keyed by extension name (merged on top of `<agentDir>/config.json` `extensionConfig`). |
@@ -86,7 +85,7 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 | `promptTemplates` | auto-discovered | Preloaded `PromptTemplate[]` definitions for `/<name>` command expansion. |
 | `providers` | `{}` | Custom `ProviderDefinition` entries merged after `loadModels()`. |
 | `shellPath` | platform shell / `config.json` | Override shell executable path used for local `bash` execution. |
-| `skills` | auto-discovered | Preloaded `SkillDefinition[]` for local sessions. Docker sessions discover trusted workspace skills and owner bundles selected by the environment. See [Sharing owner skills](docker.md#sharing-owner-skills). |
+| `skills` | auto-discovered | Preloaded `SkillDefinition[]` for local sessions. |
 | `systemPrompt` | none | Override system prompt text (replaces default intro paragraph and omits `<tools>`, `<rules>`, and `<docs>`). |
 | `toolApprovalCheck` | none | Host callback invoked before tool calls to request human approval (`{ requireApproval, summary }`). |
 | `tools` | none | Additional host `ToolDefinition[]` registered alongside built-in tools. |
@@ -104,7 +103,7 @@ Key `VelaRuntime` namespaces and methods:
 |---|---|
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
 | Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove,getInstructions,saveInstructions,usage}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
-| Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
+| Owner configuration | `memory.{list,get,save,delete,lint}` |
 | Sessions | `sessions.{list,listSummaries,activity,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,branchInfo,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?, options?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `bindings`, `channels.{list,setEnabled,chats,subscribe}` |
@@ -117,7 +116,7 @@ Key `VelaRuntime` namespaces and methods:
 
 Built-in headless external drivers (`claude-code`, `codex`, and `pi`) were retired from `@glows777/vela` (use Vela Desktop / Herdr for interactive external CLIs). Existing `~/.vela/vela.db` rows for those drivers remain readable via `sessions.list()`, `sessions.get()`, `sessions.messages()`, and `sessions.branchInfo()`, while attempting to create sessions or run turns for an unregistered retired driver fails loudly with an actionable error.
 
-To host a custom execution engine in process, pass `AgentDriver` implementations to `createRuntime({ drivers })` or call `registerDriver(driver)`. Project defaults and new sessions accept any registered driver. Main sessions use project `defaultDriver`, `defaultModel` and `defaultThinkingLevel`; worker threads use `config.threadDriver`, `threadModel` and `threadThinkingLevel`, with legacy `topicModel` and `topicThinkingLevel` as fallbacks when the worker uses the Main engine. Drivers declaring `capabilities.executionEnv: 'self'` require a `local` execution environment and refuse Docker-bound projects or sessions.
+To host a custom execution engine in process, pass `AgentDriver` implementations to `createRuntime({ drivers })` or call `registerDriver(driver)`. Project defaults and new sessions accept any registered driver. Main sessions use project `defaultDriver`, `defaultModel` and `defaultThinkingLevel`; worker threads use `config.threadDriver`, `threadModel` and `threadThinkingLevel`, with legacy `topicModel` and `topicThinkingLevel` as fallbacks when the worker uses the Main engine. Drivers declaring `capabilities.executionEnv: 'self'` require a `local` execution environment and refuse non-local projects or sessions.
 
 `sessions.messages({ sessionId, recent: true, limit: 32 })` returns the most recent persisted branch rows in chronological order, without contacting a channel or engine.
 
@@ -131,13 +130,9 @@ const filename = await runtime.memory.save(note, { projectId })
 await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targetFilename: filename })
 ```
 
-`projects.getInstructions(id)` and `saveInstructions(id, content)` return `{ path, content, exists, environment, trusted }` for the project's own `AGENTS.md`. They use its saved workspace, including group workspaces and the selected Docker environment. A missing file in an available workspace returns empty content and `exists: false`. Reading and saving preserve the existing trust decision and running turns' instruction snapshots.
+`projects.getInstructions(id)` and `saveInstructions(id, content)` return `{ path, content, exists, environment, trusted }` for the project's own `AGENTS.md`. They use its saved workspace, including group workspaces. A missing file in an available workspace returns empty content and `exists: false`. Reading and saving preserve the existing trust decision and running turns' instruction snapshots.
 
 `projects.usage(id)` returns the retained run count, usage record count, input/output and cache read/write tokens, `knownCostUsd` (the sum of priced records, or `null` if none were priced), and `unknownCostRecords`. A usage record can identify the project directly or through its session. Direct attribution survives thread deletion.
-
-`environments.list()` includes the built-in local environment and named owner definitions. Each credential reports its name, host-variable reference, allowed origins and whether its host variable is present. Edit credentials in the owner's `config.json`. `environments.catalog()` lists owner skills, MCP server names and transport kinds, prompt names and built-in tools for allowlist selection. The catalog resolves host variables for enabled owner MCP servers and reports configuration errors without exposing their values. Disabled servers remain visible even when their host variables are unset.
-
-`environments.save(name, definition, { force? })` replaces the editable Docker definition and preserves existing credentials. A changed, open sandbox is replaced before the new config is published, including a container that survived a daemon restart. `environments.restart(name, { force? })` releases the selected sandbox so the next use opens a fresh instance. Both operations report active runs and background jobs before interrupting work. Passing `force: true` stops the selected environment's runs and interrupts its jobs. Other environments continue running. `environments.delete(name)` requires a named definition without credentials, project defaults, unarchived session references, managed checkout dependencies or active work. During container removal, the owner runtime refuses new references to that environment.
 
 `settings.get().logPath` and `getDaemonStatus().logPath` point to the owner's resolved daemon log file.
 
@@ -145,7 +140,6 @@ await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targ
 
 - `getDaemonStatus(options?)`, `startDaemon(options?)`, `stopDaemon(options?)`: inspect, start, and stop the background daemon programmatically. With no reachable endpoint, `getDaemonStatus()` rejects if ownership records indicate a live process or cannot be verified. For an absent daemon it returns `running: false`. Use the original socket override for a custom endpoint.
 - `startDaemonServer(options?)` & `DaemonAlreadyRunningError`: host the single-writer daemon server directly inside a host process (used by CLI and Electron Desktop).
-- `EnvironmentRegistry`: manage Docker execution environments.
 
 ### Multiple sessions & prompting
 

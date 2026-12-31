@@ -503,7 +503,6 @@ test('createRuntimeMcpAdapter registers visibility:["app"] tools as hidden so mo
       registry,
       agentDir: dir,
       cwd: dir,
-      environment: 'local',
       trusted: false,
       waitMs: 5_000,
     })

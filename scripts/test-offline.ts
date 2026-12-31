@@ -18,7 +18,6 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'apps/desktop/test/terminal-xterm-ui.test.ts': 23_500,
   'test/unit/runner-recovery.test.ts': 21_000,
   'apps/desktop/test/herdr-resume-launch.test.ts': 18_000,
-  'test/e2e/docker-environment.test.ts': 17_500,
   'apps/desktop/test/artifacts-enhancements-ui.test.ts': 17_500,
   'test/e2e/tui-program-status.test.ts': 15_500,
   'apps/desktop/test/herdr-ops-sleep.test.ts': 14_000,

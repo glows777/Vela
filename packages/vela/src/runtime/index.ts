@@ -44,11 +44,6 @@ export type {
   DriverTurnResult,
   RunTrigger,
 } from './driver.ts'
-export {
-  EnvironmentRegistry,
-  type EnvironmentRegistryOptions,
-  updateEnvironmentRegistryConfig,
-} from './environments.ts'
 export type {
   ChannelRuntimeEventListener,
   RuntimeEventListener,

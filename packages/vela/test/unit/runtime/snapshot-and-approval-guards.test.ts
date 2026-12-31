@@ -20,7 +20,6 @@ import { openDatabase } from '../../../src/db/index.ts'
 import { importExtension } from '../../../src/driver/config/extensions.ts'
 import type { VelaExtension } from '../../../src/extension-api.ts'
 import type { ChannelAdapterContext } from '../../../src/runtime/channels.ts'
-import { resolveDockerGuestPath } from '../../../src/runtime/docker/adapter.ts'
 import type { RuntimeEvent } from '../../../src/runtime/events.ts'
 import { TimerScheduler } from '../../../src/runtime/timers.ts'
 import { createRuntime, type VelaRuntime } from '../../../src/runtime-sdk.ts'
@@ -43,13 +42,6 @@ afterEach(async () => {
     const fn = cleanups.pop()
     await fn?.()
   }
-})
-
-test('resolveDockerGuestPath prefers explicit path and locates sibling/dist guest.cjs', () => {
-  const custom = join(tempDir('vela-guest-'), 'custom-guest.cjs')
-  writeFileSync(custom, '// guest')
-  expect(resolveDockerGuestPath(custom)).toBe(custom)
-  expect(resolveDockerGuestPath()).toMatch(/guest\.cjs$/)
 })
 
 test('openDatabase readonly falls back to immutable=1 when directory is non-writable (SQLITE_CANTOPEN / SQLITE_READONLY_CANTINIT)', () => {

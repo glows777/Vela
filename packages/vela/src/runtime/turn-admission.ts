@@ -1,10 +1,8 @@
-/** Keeps session stops and owner environment changes from admitting overlapping turns. */
+/** Keeps session stops, branch operations, and updates from admitting overlapping turns. */
 export class TurnAdmission {
   private readonly stopping = new Map<string, number>()
-  private readonly paused = new Map<string, Set<string>>()
 
   constructor(
-    private readonly environmentOf: (id: string) => string,
     private readonly resume: (id: string) => void,
     private readonly reschedule?: () => void,
   ) {}
@@ -12,7 +10,7 @@ export class TurnAdmission {
   private updateDeferred?: Set<string>
 
   get busy() {
-    return this.branches.size + this.stopping.size + this.paused.size > 0
+    return this.branches.size + this.stopping.size > 0
   }
 
   get updating() {
@@ -86,27 +84,6 @@ export class TurnAdmission {
       this.deferredBranches.add(id)
       return true
     }
-    if (!this.paused.size) return false
-    const deferred = this.paused.get(this.environmentOf(id))
-    deferred?.add(id)
-    return Boolean(deferred)
-  }
-
-  async withEnvironmentPaused<T>(
-    name: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    if (this.paused.has(name))
-      throw Error(
-        `Environment "${name}" is being updated; retry after it finishes`,
-      )
-    const deferred = new Set<string>()
-    this.paused.set(name, deferred)
-    try {
-      return await operation()
-    } finally {
-      this.paused.delete(name)
-      for (const id of deferred) this.resume(id)
-    }
+    return false
   }
 }

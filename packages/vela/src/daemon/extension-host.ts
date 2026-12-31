@@ -19,7 +19,6 @@ export function registerBuiltinExtensionHostModules(
         lark,
         loadCfg,
         authStore,
-        runtimeMod,
         runtimeSdk,
         loggerMod,
       ] = await Promise.all([
@@ -30,19 +29,17 @@ export function registerBuiltinExtensionHostModules(
         import('../lark/index.ts'),
         import('../load-config.ts'),
         import('../providers/auth/store.ts'),
-        import('../runtime/index.ts'),
         import('../runtime-sdk.ts'),
         import('../shared/logger.ts'),
       ])
       return {
-        // 17 converged root runtime symbols (matching packages/vela/src/index.ts)
+        // 16 converged root runtime symbols (matching packages/vela/src/index.ts)
         createRuntime: runtimeSdk.createRuntime,
         connectRuntime: client.connectRuntime,
         getDaemonStatus: launcher.getDaemonStatus,
         startDaemon: launcher.startDaemon,
         stopDaemon: launcher.stopDaemon,
         DaemonAlreadyRunningError: ownerLock.DaemonAlreadyRunningError,
-        EnvironmentRegistry: runtimeMod.EnvironmentRegistry,
         createLarkChannelAdapter: lark.createLarkChannelAdapter,
         LarkChannelAdapter: lark.LarkChannelAdapter,
         larkConfig: lark.larkConfig,

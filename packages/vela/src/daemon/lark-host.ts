@@ -25,8 +25,6 @@ function resolveChatWorkspace(
   chat: LarkChat,
   savedDataDir?: string | null,
 ): string {
-  const envName = chat.environment ?? 'local'
-  if (envName !== 'local') return '/workspace'
   const safeId = chat.id.replace(/[^A-Za-z0-9._-]/g, '_') || 'chat'
   if (safeId === '.' || safeId === '..')
     throw Error('Invalid Lark chat directory')
@@ -178,8 +176,7 @@ export class DaemonLarkHost {
         chat,
         existingProject?.dataDir,
       )
-      const environment = chat.environment ?? 'local'
-      const desiredLocation = { environment, cwd }
+      const desiredLocation = { environment: 'local', cwd }
       const desiredTools = chat.tools ? [...chat.tools] : null
       // Chat configuration owns the legacy keys. Preserve Desktop's worker slot and other project settings.
       const projectConfig = { ...existingProject?.config }
@@ -201,8 +198,7 @@ export class DaemonLarkHost {
         managed: true,
         synced: desiredSemanticConfig,
       }
-      const dataDir =
-        environment === 'local' ? dirname(cwd) : existingProject?.dataDir
+      const dataDir = dirname(cwd)
       if (existingProject && projectId) {
         const locationChanged =
           existingProject.cwd !== cwd ||

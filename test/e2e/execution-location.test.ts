@@ -1,41 +1,12 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  createFauxModel,
-  fauxText,
-  fauxToolCall,
-  tempDir,
-} from '@glows777/vela/testing'
+import { fauxText, tempDir } from '@glows777/vela/testing'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import {
-  createLocalExecutionEnv,
-  type ExecutionEnv,
-  type ExecutionLocation,
-} from '../../packages/vela/src/driver/index.ts'
-import { EnvironmentRegistry } from '../../packages/vela/src/runtime/index.ts'
+import { createLocalExecutionEnv } from '../../packages/vela/src/driver/index.ts'
 import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
-
-class MockEnvironmentRegistry extends EnvironmentRegistry {
-  constructor(
-    dataDir: string,
-    private readonly resolver: (target: {
-      sessionId: string
-      location: ExecutionLocation
-    }) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>,
-  ) {
-    super({ dataDir, environments: { sandbox: { image: 'mock' } } })
-  }
-
-  override async resolve(target: {
-    sessionId: string
-    location: ExecutionLocation
-  }): Promise<ExecutionEnv | undefined> {
-    return await this.resolver(target)
-  }
-}
 
 test('saved local execution location survives session restart and clone', async () => {
   const dir = tempDir()
@@ -296,73 +267,6 @@ test('local shell returns timeout and spawn failures as results', async () => {
     ).toMatchObject({ ok: false, error: { code: 'timeout' } })
   } finally {
     await env.cleanup()
-    dir.cleanup()
-  }
-})
-
-test('execution environment resolver is consulted for each tool call and fails closed', async () => {
-  const dir = tempDir()
-  const calls: string[] = []
-  let offline = false
-  writeFileSync(join(dir.path, 'secret.txt'), 'host marker')
-  const model = createFauxModel({
-    responses: [
-      fauxToolCall('read', { path: 'secret.txt' }),
-      () => {
-        offline = true
-        return fauxToolCall('read', { path: 'secret.txt' })
-      },
-      fauxText('done'),
-    ],
-  })
-  const t = createTestVela({
-    cwd: dir.path,
-    model,
-    sessionId: 'resolver',
-    session: { location: { environment: 'sandbox', cwd: dir.path } },
-    environments: new MockEnvironmentRegistry(
-      join(dir.path, '.vela-data'),
-      ({ sessionId, location }) => {
-        calls.push(`${sessionId}:${location.environment}`)
-        return offline
-          ? undefined
-          : createLocalExecutionEnv({ cwd: location.cwd })
-      },
-    ),
-  })
-  try {
-    await t.ready()
-    calls.length = 0
-    await t.run('read twice')
-    expect(calls).toEqual(['resolver:sandbox', 'resolver:sandbox'])
-    expect(model.calls[1]!.toolResults[0]!.output).toContain('host marker')
-    expect(model.calls[2]!.toolResults[0]!.output).not.toContain('host marker')
-    expect(model.calls[2]!.toolResults[0]!.output).toContain('unavailable')
-  } finally {
-    await t.cleanup()
-    dir.cleanup()
-  }
-})
-
-test('a missing resolver cannot run a user shell command on the host', async () => {
-  const dir = tempDir()
-  const t = createTestVela({
-    cwd: dir.path,
-    sessionId: 'user-command',
-    session: { location: { environment: 'sandbox', cwd: dir.path } },
-    environments: new MockEnvironmentRegistry(
-      join(dir.path, '.vela-data'),
-      () => undefined,
-    ),
-  })
-  try {
-    await expect(t.ready()).rejects.toThrow('unavailable')
-    await expect(
-      t.runtime.sessions.execBash('user-command', 'touch should-not-exist'),
-    ).rejects.toThrow('unavailable')
-    expect(existsSync(join(dir.path, 'should-not-exist'))).toBe(false)
-  } finally {
-    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -751,52 +655,6 @@ test('environment cleanup stops a command and its descendants', async () => {
   }
 })
 
-test('disposing the runtime while its environment resolves cannot start a user command', async () => {
-  const dir = tempDir()
-  const entered = Promise.withResolvers<void>()
-  let release!: (env: ReturnType<typeof createLocalExecutionEnv>) => void
-  const pending = new Promise<ReturnType<typeof createLocalExecutionEnv>>(
-    (resolve) => {
-      release = resolve
-    },
-  )
-  let gated = false
-  const t = createTestVela({
-    cwd: dir.path,
-    sessionId: 'close-pending',
-    session: { location: { environment: 'sandbox', cwd: dir.path } },
-    environments: new MockEnvironmentRegistry(
-      join(dir.path, '.vela-data'),
-      () => {
-        if (!gated) return createLocalExecutionEnv({ cwd: dir.path })
-        entered.resolve()
-        return pending
-      },
-    ),
-  })
-  try {
-    await t.ready()
-    gated = true
-    const command = t.runtime.sessions.execBash(
-      'close-pending',
-      'touch must-not-exist',
-    )
-    await entered.promise
-    const disposing = t.cleanup()
-    await Bun.sleep(5)
-    release(createLocalExecutionEnv({ cwd: dir.path }))
-    const cancelled = await command.then(
-      (r) => r.cancelled,
-      () => true,
-    )
-    expect(cancelled).toBe(true)
-    await disposing
-    expect(existsSync(join(dir.path, 'must-not-exist'))).toBe(false)
-  } finally {
-    dir.cleanup()
-  }
-})
-
 test('shell output is delivered before a slow spill file is created', async () => {
   const dir = tempDir()
   const env = createLocalExecutionEnv({ cwd: dir.path })
@@ -862,54 +720,6 @@ test('aborting while resolving a working directory never starts the command', as
     expect(existsSync(join(dir.path, 'must-not-exist'))).toBe(false)
   } finally {
     await env.cleanup()
-    dir.cleanup()
-  }
-})
-
-test('aborting a user command while its environment resolves never runs it', async () => {
-  const dir = tempDir()
-  const entered = Promise.withResolvers<void>()
-  let release!: (env: ReturnType<typeof createLocalExecutionEnv>) => void
-  const pending = new Promise<ReturnType<typeof createLocalExecutionEnv>>(
-    (resolve) => {
-      release = resolve
-    },
-  )
-  let gated = false
-  const t = createTestVela({
-    cwd: dir.path,
-    sessionId: 'abort-pending',
-    session: { location: { environment: 'sandbox', cwd: dir.path } },
-    environments: new MockEnvironmentRegistry(
-      join(dir.path, '.vela-data'),
-      () => {
-        if (!gated) return createLocalExecutionEnv({ cwd: dir.path })
-        entered.resolve()
-        return pending
-      },
-    ),
-  })
-  try {
-    await t.ready()
-    gated = true
-    const command = t.runtime.sessions.execBash(
-      'abort-pending',
-      'touch must-not-exist',
-    )
-    await entered.promise
-    expect(
-      (await t.runtime.sessions.inspect('abort-pending')).isBashRunning,
-    ).toBe(true)
-    await t.runtime.sessions.abortBash('abort-pending')
-    release(createLocalExecutionEnv({ cwd: dir.path }))
-    const cancelled = await command.then(
-      (r) => r.cancelled,
-      () => true,
-    )
-    expect(cancelled).toBe(true)
-    expect(existsSync(join(dir.path, 'must-not-exist'))).toBe(false)
-  } finally {
-    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -1045,56 +855,6 @@ test('local commands inherit and override the host environment only when request
     if (previous === undefined) delete process.env[key]
     else process.env[key] = previous
     await env.cleanup()
-    dir.cleanup()
-  }
-})
-
-test('stopping a model tool call does not wait for an unresolved environment', async () => {
-  const dir = tempDir()
-  let release!: (env: ReturnType<typeof createLocalExecutionEnv>) => void
-  let entered!: () => void
-  const called = new Promise<void>((resolve) => {
-    entered = resolve
-  })
-  const pending = new Promise<ReturnType<typeof createLocalExecutionEnv>>(
-    (resolve) => {
-      release = resolve
-    },
-  )
-  let prepared = false
-  const t = createTestVela({
-    cwd: dir.path,
-    sessionId: 'stop-resolver',
-    session: { location: { environment: 'sandbox', cwd: dir.path } },
-    responses: [fauxToolCall('read', { path: 'marker' })],
-    allowPendingResponses: true,
-    environments: new MockEnvironmentRegistry(
-      join(dir.path, '.vela-data'),
-      () => {
-        if (!prepared) return createLocalExecutionEnv({ cwd: dir.path })
-        entered()
-        return pending
-      },
-    ),
-  })
-  try {
-    await t.ready()
-    prepared = true
-    await t.runtime.prompt('stop-resolver', { text: 'read' })
-    await called
-    const stopped = t.runtime.stop('stop-resolver')
-    const result = await Promise.race([
-      stopped.then(() => 'stopped'),
-      new Promise<string>((resolve) =>
-        setTimeout(() => resolve('timeout'), 500),
-      ),
-    ])
-    expect(result).toBe('stopped')
-    release(createLocalExecutionEnv({ cwd: dir.path }))
-    await t.runtime.waitForIdle('stop-resolver')
-  } finally {
-    release(createLocalExecutionEnv({ cwd: dir.path }))
-    await t.cleanup()
     dir.cleanup()
   }
 })

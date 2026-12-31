@@ -1,17 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
-import type { ExecutionEnv, FileError, Result } from '../shared/execution.ts'
 
 export interface ChannelUploadMeta {
   blobId: string
   name: string
   path: string
   environment: string
-}
-
-function unwrap<T>(result: Result<T, FileError>): T {
-  if (!result.ok) throw result.error
-  return result.value
 }
 
 function channelUploadMetaKey(
@@ -81,43 +75,4 @@ export function getChannelUploadMeta(
     return undefined
   }
   return undefined
-}
-
-/**
- * Atomically stages `safeName` under `~/.vela/uploads/<sessionId>` via a `.part`
- * temporary file, returning the existing path without overwriting if already present.
- */
-export async function writeRemoteUploadAtomic(
-  env: ExecutionEnv,
-  sessionId: string,
-  safeName: string,
-  bytesOrLoader: Uint8Array | (() => Promise<Uint8Array>),
-  signal?: AbortSignal,
-  created?: (path: string) => void,
-): Promise<string> {
-  const root = unwrap(
-    await env.absolutePath(`~/.vela/uploads/${sessionId}`, signal),
-  )
-  const dest = unwrap(await env.joinPath([root, safeName], signal))
-  const existing = await env.fileInfo(dest, signal)
-  if (existing.ok) {
-    if (existing.value.kind !== 'file') {
-      throw new Error('Upload destination is not a regular file')
-    }
-    return dest
-  }
-  if (existing.error.code !== 'not_found') throw existing.error
-  const bytes =
-    typeof bytesOrLoader === 'function' ? await bytesOrLoader() : bytesOrLoader
-  unwrap(await env.createDir(root, { recursive: true }, signal))
-  const tmp = unwrap(await env.joinPath([root, `${randomUUID()}.part`], signal))
-  try {
-    unwrap(await env.writeFile(tmp, bytes, signal))
-    unwrap(await env.renameFile(tmp, dest, signal))
-  } catch (error) {
-    await env.remove(tmp, { force: true }).catch(() => {})
-    throw error
-  }
-  created?.(dest)
-  return dest
 }
