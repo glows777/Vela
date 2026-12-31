@@ -725,10 +725,10 @@ describe('Hardening Slice H2: Single Session Identity Arbiter (session-identity.
     try {
       const slept = await sleepSvc.sleepTerminal('t-ext-codex')
       expect(slept.slept).toBe(true)
-      // P1 OSC 7577 (UUID_2) beat P2 pid (UUID_3) and wrote through `vela.session=codex:id:UUID_2`!
-      expect(sleepLabelWrites).toEqual([
-        ['t-ext-codex', { 'vela.session': `codex:id:${UUID_2}` }],
-      ])
+      // P1 OSC 7577 (UUID_2) beat P2 pid (UUID_3) and wrote vela.session + vela.sleeping.
+      const expected = { 'vela.session': `codex:id:${UUID_2}` }
+      expect(sleepLabelWrites[0]).toEqual(['t-ext-codex', expected])
+      expect(sleepLabelWrites[1]?.[1]).toEqual({ 'vela.sleeping': '1' })
       expect(term.labels['vela.session']).toBe(`codex:id:${UUID_2}`)
 
       const woken = await sleepSvc.wakeTerminal('t-ext-codex')

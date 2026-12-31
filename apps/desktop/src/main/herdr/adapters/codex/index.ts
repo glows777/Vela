@@ -402,7 +402,7 @@ export const codexAdapter: HerdrEngineAdapter = {
       engine: 'codex',
       depth: 4,
       localFilter: isTranscriptFilePath,
-      remoteGlob: ['*.jsonl', '*.jsonl.zst'],
+      remoteGlob: '*.jsonl*',
       driver: codexCapabilityDriver,
       on: ctx.on,
       io: ctx.io,

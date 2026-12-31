@@ -63,6 +63,14 @@ import type { ManagedTrustPolicy } from './worktree-trust.ts'
 export type { StoredSleepRecord }
 
 const MAX_SLEEP_PER_SWEEP = 4
+const NO_BACKOFF_SLEEP_REASONS = new Set([
+  'disposed',
+  'ongoing_work',
+  'active_subagents',
+  'viewed',
+  'snooze_imminent',
+  'queued_messages',
+])
 const MAX_REST_PER_SWEEP = 8
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000
 const DEFAULT_REST_IDLE_MS = 30 * 60_000
@@ -282,7 +290,7 @@ export class HerdrSleepService {
       const outcome = await this.attemptSleep(address, options)
       if (
         !outcome.slept &&
-        outcome.reason !== 'disposed' &&
+        !NO_BACKOFF_SLEEP_REASONS.has(outcome.reason) &&
         !this.sweeper.isDisposed()
       ) {
         this.sleepBusyUntilMs.set(address, this.now() + SLEEP_BUSY_COOLDOWN_MS)

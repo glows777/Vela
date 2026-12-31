@@ -165,20 +165,9 @@ async function remoteFindFiles(
   on: string,
   relRoot: string,
   maxDepth: number,
-  nameGlob: string | readonly string[],
+  nameGlob: string,
   io: TranscriptIO,
 ): Promise<string[]> {
-  const globs = Array.isArray(nameGlob) ? nameGlob : [nameGlob]
-  const nameArgs =
-    globs.length <= 1
-      ? ['-name', globs[0] ?? '*']
-      : [
-          '(',
-          ...globs.flatMap((g, idx) =>
-            idx === 0 ? ['-name', g] : ['-o', '-name', g],
-          ),
-          ')',
-        ]
   const res = await io
     .exec({
       on,
@@ -189,7 +178,8 @@ async function remoteFindFiles(
         String(maxDepth),
         '-type',
         'f',
-        ...nameArgs,
+        '-name',
+        nameGlob,
       ],
       timeout: FIND_TIMEOUT_SEC,
     })
@@ -308,13 +298,10 @@ export async function findUniqueEngineFile(
       ? validateTranscriptPath(engine, hits[0]!, on, io)
       : null
   }
-  const glob: string | readonly string[] = isCodexForkPrefix
-    ? [`rollout-*${suffix}*.jsonl`, `rollout-*${suffix}*.jsonl.zst`]
+  const glob = isCodexForkPrefix
+    ? `rollout-*${suffix}*.jsonl*`
     : isCodex
-      ? [
-          `rollout-*${codexStemSuffix}.jsonl`,
-          `rollout-*${codexStemSuffix}.jsonl.zst`,
-        ]
+      ? `rollout-*${codexStemSuffix}.jsonl*`
       : isClaude
         ? suffix
         : `*${suffix}`
@@ -378,7 +365,7 @@ export async function listEngineFileCandidates(input: {
   engine: TranscriptEngine
   depth: number
   localFilter: (name: string) => boolean
-  remoteGlob: string | readonly string[]
+  remoteGlob: string
   driver: Pick<EngineCapabilityDriver, 'transcript' | 'title'>
   on: string | null
   io: TranscriptIO
@@ -431,6 +418,7 @@ export async function listEngineFileCandidates(input: {
       remoteGlob,
       io,
     )) {
+      if (!localFilter(posix.basename(hit))) continue
       const abs = validateTranscriptPath(engine, hit, on, io)
       const sessionId = abs ? idFromPath(abs) : null
       if (abs && sessionId) {
