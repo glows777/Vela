@@ -49,7 +49,10 @@ import {
  * and fails closed (`false`) if status was truncated without a verified `stagedCount`.
  */
 export function shouldStageAllOnCommit(
-  status: Pick<WorkspaceGitStatus, 'truncated' | 'stagedCount'> | undefined,
+  status:
+    | Pick<WorkspaceGitStatus, 'truncated' | 'stagedCount'>
+    | null
+    | undefined,
   visibleStagedCount: number,
 ): boolean {
   if (visibleStagedCount > 0) return false
