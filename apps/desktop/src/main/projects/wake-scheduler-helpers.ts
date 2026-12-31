@@ -95,6 +95,8 @@ export type QueuedWakeItem = {
   absorbedHeldUpdateCount?: number
   routineRunId?: string
   engineOverride?: Partial<ProjectEngineTarget>
+  /** Set on recovered wakes so startup-blocked auto-recovery executes at most once. */
+  skipBlockedRecovery?: boolean
   beforeDeliver?: () => Promise<boolean>
   onDispatchStart?: (info: { wakeId: string }) => void
   onBeforeSend?: (terminalAddress: string) => void

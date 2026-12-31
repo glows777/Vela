@@ -24,6 +24,7 @@ import {
   readFileNoFollow,
   writeFileAtomic,
 } from './atomic-fs.ts'
+import type { BlockedWakeRecoveryManager } from './blocked-wake-recovery.ts'
 import {
   type ProjectMcpRuntimePorts,
   type ProjectMcpServerHandle,
@@ -520,6 +521,7 @@ export function createSerializedP2PWakeDeliverer(ctx: {
   herdr: ProjectRuntimeHerdrHost
   sleepPolicy: ProjectSleepPolicy
   wakeScheduler: ProjectWakeScheduler
+  blockedWakeRecovery?: BlockedWakeRecoveryManager
   now: () => number
 }): P2PWakeDeliveryFn {
   return async (deps) => {
@@ -621,6 +623,7 @@ export function createSerializedP2PWakeDeliverer(ctx: {
     )
 
     if (outcome.mode === 'delivered') {
+      ctx.blockedWakeRecovery?.cancelTarget(toSlug, { role: 'coordinator' })
       return outcome.result
     }
     return {
