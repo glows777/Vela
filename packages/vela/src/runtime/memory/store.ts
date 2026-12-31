@@ -3,8 +3,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parseFrontmatter } from '../../shared/frontmatter.ts'
 import type { VelaLogger } from '../../shared/logger.ts'
+import {
+  formatYamlScalar,
+  memorySlug,
+  truncateMemoryIndex,
+} from '../../shared/memory-primitives.ts'
 import { bm25Search, type SearchHit } from './search.ts'
 import { lintAll, lintAllAsync, type ValidationReport } from './validator.ts'
+
+export { memorySlug }
 
 export interface MemoryEntry {
   name: string
@@ -21,7 +28,6 @@ export const MAX_NOTE_CHARS = 16_000
 const INDEX_FILE = 'MEMORY.md'
 const MAX_INDEX_LINES = 200
 const MAX_FILE_CHARS = 4000
-const SAFE_PLAIN_NAME_RE = /^[a-zA-Z0-9\u4e00-\u9fff\s_-]+$/
 
 /** Fixed usage rules for the system prompt; only the index (buildIndex) changes between turns. */
 export const MEMORY_RULES = [
@@ -39,22 +45,6 @@ function writePrivate(filePath: string, content: string): void {
   fs.chmodSync(filePath, 0o600)
 }
 
-/**
- * Generates a collision-safe, cross-platform filename slug for a memory name.
- * Preserves legacy readable slugs for plain ASCII/CJK names while adding a deterministic
- * short hash whenever symbols, punctuation, or non-ASCII scripts could collide (e.g. `C++` vs `C#`).
- */
-export function memorySlug(name: string): string {
-  const normalized = name.normalize('NFKC').toLowerCase()
-  const full = normalized.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')
-  const base = full.slice(0, 64).replace(/-+$/g, '')
-  if (SAFE_PLAIN_NAME_RE.test(name) && full.length > 0 && full.length <= 64) {
-    return base
-  }
-  const hash = createHash('sha256').update(name).digest('hex').slice(0, 8)
-  return base ? `${base}-${hash}` : `note-${hash}`
-}
-
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -63,25 +53,6 @@ function indexEntryPattern(filename: string): RegExp {
   return new RegExp(
     `^\\s*-\\s+\\[[^\\]]*\\]\\(${escapeRegExp(filename)}\\)(?:\\s|$)`,
   )
-}
-
-const YAML_NUMBER_RE =
-  /^[+-]?(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?$|^0[xbo][\da-f_]+$/i
-const YAML_KEYWORD_RE =
-  /^(?:true|false|yes|no|on|off|y|n|null|~|\.inf|-\.inf|\+\.inf|\.nan)$/i
-const YAML_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T\s].*)?$/
-
-function formatYamlScalar(value: string): string {
-  if (
-    value.length > 0 &&
-    !/[\r\n:#{}[\],&*!|>'"%@`]|^\s|\s$|^(?:-|\?)(?:\s|$)/.test(value) &&
-    !YAML_KEYWORD_RE.test(value) &&
-    !YAML_NUMBER_RE.test(value) &&
-    !YAML_DATE_RE.test(value)
-  ) {
-    return value
-  }
-  return JSON.stringify(value)
 }
 
 export class MemoryStore {
@@ -266,19 +237,7 @@ export class MemoryStore {
   loadIndex(maxChars = MAX_FILE_CHARS): string {
     this.init()
     const raw = fs.readFileSync(this.indexPath, 'utf-8')
-    if (raw.length <= maxChars) return raw
-    const lines = raw.split('\n')
-    const total = lines.filter((line) => line.startsWith('- ')).length
-    const kept: string[] = []
-    let shown = 0
-    for (const line of lines) {
-      const nextShown = shown + (line.startsWith('- ') ? 1 : 0)
-      const marker = `\n${total - nextShown} more entries not shown; use memory search`
-      if ([...kept, line].join('\n').length + marker.length > maxChars) break
-      kept.push(line)
-      shown = nextShown
-    }
-    return `${kept.join('\n')}\n${total - shown} more entries not shown; use memory search`
+    return truncateMemoryIndex(raw, maxChars)
   }
 
   indexWarnings(): string[] {

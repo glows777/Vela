@@ -4,7 +4,7 @@ import {
   legacyWorktreeDisplay,
   publicTurnDetails,
 } from '../shared/managed-worktree-message.ts'
-import type { ModelMessage } from '../shared/messages.ts'
+import { extractContentText, type ModelMessage } from '../shared/messages.ts'
 
 /** Receipt for the outbound delivery an assistant message became on its channel. */
 export interface RuntimeMessageDelivery {
@@ -101,21 +101,6 @@ function parseDelivery(value: unknown): RuntimeMessageDelivery | undefined {
   }
 }
 
-function extractText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter(
-      (part): part is { type: string; text: string } =>
-        typeof part === 'object' &&
-        part !== null &&
-        (part as { type?: unknown }).type === 'text' &&
-        typeof (part as { text?: unknown }).text === 'string',
-    )
-    .map((part) => part.text)
-    .join('\n')
-}
-
 export function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
   const parsed = JSON.parse(row.content_json) as Record<string, unknown>
   let text = ''
@@ -131,10 +116,10 @@ export function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
       parsed as unknown as ModelMessage,
       isRecord(details) ? details : undefined,
     ).content
-    text = extractText(content)
+    text = extractContentText(content)
   } else if (row.kind === 'custom_message') {
     content = parsed.content
-    text = extractText(parsed.content)
+    text = extractContentText(parsed.content)
     if (typeof parsed.customType === 'string') customType = parsed.customType
     if (typeof parsed.display === 'boolean') display = parsed.display
   } else if (row.kind === 'bash_execution') {

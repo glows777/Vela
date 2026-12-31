@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
+import { bundleDesktopMain } from '../../../../scripts/preload-vela-internal.ts'
 import { PROJECT_LABEL_KEY } from '../../src/shared/projects.ts'
 import {
   ensureTestRendererBundle,
@@ -357,17 +358,7 @@ contextBridge.exposeInMainWorld('__testReadLibraryFile', (relPath: string, offse
 `,
   )
 
-  const mainBuild = await Bun.build({
-    entrypoints: [mainSrc],
-    outdir: scratch,
-    naming: 'electron.cjs',
-    target: 'node',
-    format: 'cjs',
-    external: ['electron'],
-  })
-  if (!mainBuild.success) {
-    throw new Error(mainBuild.logs.map((l) => l.message).join('\n'))
-  }
+  await bundleDesktopMain(mainSrc, scratch, 'electron.cjs', 'cjs')
   const preloadBuild = await Bun.build({
     entrypoints: [preloadSrc],
     outdir: scratch,

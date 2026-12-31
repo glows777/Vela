@@ -1,18 +1,15 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
-  writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { withPrivateFileLockSync } from '../shared/file-lock.ts'
 import { isPlainObject } from '../shared/interpolate.ts'
 import { formatJsonParseError, parseConfig } from './schema.ts'
 
@@ -21,11 +18,6 @@ export const LEGACY_CONFIG_FILES = [
   'models.json',
   'mcp.json',
 ] as const
-
-const CONFIG_LOCK_TIMEOUT_MS = 10_000
-const CONFIG_STALE_LOCK_MS = 30_000
-const CONFIG_LOCK_RETRY_MS = 15
-const sleepBuffer = new Int32Array(new SharedArrayBuffer(4))
 
 /**
  * Throws if `<dir>` contains legacy v0.8 config files (`settings.json`, `models.json`, `mcp.json`)
@@ -44,50 +36,17 @@ function withConfigLockSync<T>(
   agentDir: string,
   fn: (assertOwned: () => void) => T,
 ): T {
-  mkdirSync(agentDir, { recursive: true, mode: 0o700 })
-  chmodSync(agentDir, 0o700)
-  const lock = join(agentDir, 'config.json.lock')
-  const token = `${process.pid}:${randomUUID()}`
-  const started = Date.now()
-  for (;;) {
-    try {
-      const fd = openSync(lock, 'wx', 0o600)
-      try {
-        writeSync(fd, token)
-      } finally {
-        closeSync(fd)
-      }
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > CONFIG_STALE_LOCK_MS)
-          rmSync(lock, { force: true })
-      } catch {}
-      if (Date.now() - started > CONFIG_LOCK_TIMEOUT_MS)
-        throw new Error(
-          `Timed out waiting for ${lock}; if no other Vela is modifying config.json, delete it`,
-        )
-      Atomics.wait(sleepBuffer, 0, 0, CONFIG_LOCK_RETRY_MS)
-    }
-  }
-  const assertOwned = () => {
-    let holder: string | undefined
-    try {
-      holder = readFileSync(lock, 'utf8')
-    } catch {}
-    if (holder !== token)
-      throw new Error(
+  return withPrivateFileLockSync(
+    agentDir,
+    join(agentDir, 'config.json.lock'),
+    fn,
+    {
+      timeoutMessage: (lock) =>
+        `Timed out waiting for ${lock}; if no other Vela is modifying config.json, delete it`,
+      lostOwnershipMessage: (lock) =>
         `Lost ${lock} ownership before committing config.json update`,
-      )
-  }
-  try {
-    return fn(assertOwned)
-  } finally {
-    try {
-      if (readFileSync(lock, 'utf8') === token) rmSync(lock, { force: true })
-    } catch {}
-  }
+    },
+  )
 }
 
 function readRawConfigUnlocked(agentDir: string): Record<string, unknown> {

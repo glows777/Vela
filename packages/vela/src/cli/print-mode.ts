@@ -2,6 +2,7 @@ import type { AgentErrorKind, ImageContent } from '../driver/index.ts'
 import { failureHint } from '../driver/index.ts'
 import type { RuntimeEvent } from '../runtime/events.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
+import { extractContentText } from '../shared/messages.ts'
 import {
   isStdoutClosed,
   jsonEvent,
@@ -11,18 +12,7 @@ import {
 import type { CliSessionClient } from './runtime-client.ts'
 
 function extractMessageText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter(
-      (part): part is { type: string; text: string } =>
-        typeof part === 'object' &&
-        part !== null &&
-        (part as { type?: unknown }).type === 'text' &&
-        typeof (part as { text?: unknown }).text === 'string',
-    )
-    .map((part) => part.text)
-    .join('')
+  return extractContentText(content, '')
 }
 
 /**

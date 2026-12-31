@@ -36,16 +36,22 @@
     },
     "apps/desktop": {
       "entry": [
-        "src/main/index.ts",
-        "src/main/daemon.ts",
-        "src/main/updates/worker.ts",
-        "src/renderer/specimen.tsx",
+        "src/main/index.ts!",
+        "src/main/daemon.ts!",
+        "src/main/updates/worker.ts!",
+        "src/main/intelligent-ui/sandbox-worker.ts!",
+        "src/bridge/cli.ts!",
+        "src/bridge/pair.ts!",
+        "src/preload/index.ts!",
+        "src/preload/notification-hud.ts!",
+        "src/renderer/specimen.tsx!",
+        "src/shared/protocol/index.ts!",
         "test/**/*.test.ts",
         "scripts/*.ts",
         "forge.config.cjs",
         "vite.*.config.mjs"
       ],
-      "project": ["src/**/*.{ts,tsx,css}", "scripts/**/*.ts", "*.mjs", "*.cjs"]
+      "project": ["src/**/*.{ts,tsx,css}!", "scripts/**/*.ts", "*.mjs", "*.cjs"]
     }
   }
 }

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { $ } from 'bun'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
+import { bundleDesktopMain } from '../../../scripts/preload-vela-internal.ts'
 import {
   boundIntelligentUiId,
   buildFixInChatPrompt,
@@ -267,9 +268,7 @@ app.whenReady().then(() => {
 })
 `,
     )
-    await $`bun build ${mainEntryTs} --target=node --format=esm --external electron --outfile=${join(scratch, 'electron-main.mjs')}`
-      .cwd(desktopRoot)
-      .quiet()
+    await bundleDesktopMain(mainEntryTs, scratch, 'electron-main.mjs', 'esm')
 
     // 3. Build real preload using createIntelligentUiBridge + contextBridge.
     const preloadEntryTs = join(scratch, 'preload-entry.ts')
@@ -304,9 +303,7 @@ contextBridge.exposeInMainWorld('__iuiHost', {
 })
 `,
     )
-    await $`bun build ${preloadEntryTs} --target=node --format=cjs --external electron --outfile=${join(scratch, 'preload.cjs')}`
-      .cwd(desktopRoot)
-      .quiet()
+    await bundleDesktopMain(preloadEntryTs, scratch, 'preload.cjs', 'cjs')
 
     // 4. Build real renderer harness with Tailwind v4 + base.css + ReplyText + CodeBlock + IntelligentUiContext.
     const entryTsx = join(scratch, 'harness.tsx')

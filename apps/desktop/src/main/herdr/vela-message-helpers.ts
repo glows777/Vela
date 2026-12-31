@@ -4,11 +4,15 @@
  * `herdr/vela-rpc-merge.ts` without importing any legacy `main/runtime-*.ts` module.
  */
 
+import { extractContentText } from '@glows777/vela/internal/shared/messages'
 import type {
   Message,
   MessageToolCall,
   ReplyBlock,
 } from '../../shared/bridge.ts'
+
+export { extractContentText }
+
 import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
 import { extractToolMcpApp } from '../artifacts/mcp-tool-meta.ts'
 import {
@@ -42,22 +46,6 @@ type ToolResultSource = { id: string; details?: unknown }
 
 const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
 const TOOL_OUTPUT_PREVIEW_MAX = 12_000
-
-/** Extracts plain text from either a string or an array of `{ type: 'text', text }` parts. */
-export function extractContentText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter(
-      (part): part is { type: string; text: string } =>
-        typeof part === 'object' &&
-        part !== null &&
-        (part as { type?: unknown }).type === 'text' &&
-        typeof (part as { text?: unknown }).text === 'string',
-    )
-    .map((part) => part.text)
-    .join('\n')
-}
 
 /** Deterministic chronological comparator for messages & notices (`createdAt`, then `id`). */
 export function compareMessagesChronological(
