@@ -586,6 +586,10 @@ export class ProjectWorktreeGcService {
   async cleanupCapturedProjectWorktreesOnDelete(
     project: ProjectRecord,
     threads: readonly ProjectThreadRef[],
+    opts?: {
+      preStoppedAddresses?: ReadonlySet<string>
+      skipTerminalStop?: boolean
+    },
   ): Promise<ProjectDeleteWorktreeSummary> {
     const summary: ProjectDeleteWorktreeSummary = {
       removedWorktrees: [],
@@ -595,38 +599,42 @@ export class ProjectWorktreeGcService {
     // 1. Stop captured project terminals (Main + Workers) and drop stale sleep records.
     // Track only terminals confirmed stopped so any live terminal whose kill failed
     // remains visible to the in-use check and preserves its worktree.
-    const addresses = new Set<string>()
-    if (project.mainTerminalAddress) addresses.add(project.mainTerminalAddress)
-    for (const thread of threads) {
-      if (thread.terminalAddress) addresses.add(thread.terminalAddress)
-    }
-    const stoppedAddresses = new Set<string>()
-    const snap = this.herdrClient.getSnapshot()
-    for (const addr of addresses) {
-      const term = snap.terminals.find((t) => t.address === addr)
-      let stopped = term?.state !== 'live'
-      if (term?.state === 'live') {
-        if (this.herdrClient.kill) {
-          try {
-            await this.herdrClient.kill(addr)
-            stopped = true
-          } catch (cause) {
-            if (isTerminalNotFoundError(cause)) {
+    const stoppedAddresses = new Set<string>(opts?.preStoppedAddresses ?? [])
+    if (!opts?.skipTerminalStop) {
+      const addresses = new Set<string>()
+      if (project.mainTerminalAddress)
+        addresses.add(project.mainTerminalAddress)
+      for (const thread of threads) {
+        if (thread.terminalAddress) addresses.add(thread.terminalAddress)
+      }
+      const snap = this.herdrClient.getSnapshot()
+      for (const addr of addresses) {
+        if (stoppedAddresses.has(addr)) continue
+        const term = snap.terminals.find((t) => t.address === addr)
+        let stopped = term?.state !== 'live'
+        if (term?.state === 'live') {
+          if (this.herdrClient.kill) {
+            try {
+              await this.herdrClient.kill(addr)
               stopped = true
-            } else {
-              this.onError?.(
-                cause instanceof Error ? cause : new Error(String(cause)),
-              )
+            } catch (cause) {
+              if (isTerminalNotFoundError(cause)) {
+                stopped = true
+              } else {
+                this.onError?.(
+                  cause instanceof Error ? cause : new Error(String(cause)),
+                )
+              }
             }
           }
         }
-      }
-      if (stopped) {
-        stoppedAddresses.add(addr)
-        if (term && this.herdrClient.rm) {
-          await this.herdrClient.rm(addr).catch(() => {})
+        if (stopped) {
+          stoppedAddresses.add(addr)
+          if (term && this.herdrClient.rm) {
+            await this.herdrClient.rm(addr).catch(() => {})
+          }
+          this.sleepPolicy?.forgetSleepingTerminal(addr)
         }
-        this.sleepPolicy?.forgetSleepingTerminal(addr)
       }
     }
 

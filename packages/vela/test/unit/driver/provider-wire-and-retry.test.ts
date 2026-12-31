@@ -16,6 +16,8 @@ import { toAiModelMessages } from '../../../src/providers/messages.ts'
 import { ModelRegistry } from '../../../src/providers/models/index.ts'
 import { loadModels } from '../../../src/providers/models-config.ts'
 import { deepMergeProviderOptions } from '../../../src/providers/stream-metadata.ts'
+import { createRuntime } from '../../../src/runtime-sdk.ts'
+import { silentLogger } from '../../../src/shared/logger.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'vela-s2a-unit-'))
 
@@ -589,4 +591,154 @@ test('providers: openai-completions forceReasoning, null encrypted rs_ strip, me
       (p, ch) => mr.authMode(p, ch),
     ),
   ).toBe('openai/gpt-5')
+})
+
+test('streamSingleStepWithRetries retries empty zero-tool finishReason=other up to 3 times and fails when exhausted', async () => {
+  const makeStreamModel = (
+    outcomes: Array<{
+      finishReason: 'other' | 'stop'
+      text?: string
+    }>,
+  ) => {
+    let calls = 0
+    const model: LanguageModelV4 = {
+      specificationVersion: 'v4',
+      provider: 'faux',
+      modelId: 'faux-other',
+      supportedUrls: {},
+      doGenerate: async () => {
+        throw new Error('unused')
+      },
+      doStream: async () => {
+        const outcome = outcomes[Math.min(calls, outcomes.length - 1)]!
+        calls++
+        const parts: unknown[] = [{ type: 'stream-start', warnings: [] }]
+        if (outcome.text) {
+          parts.push(
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: outcome.text },
+            { type: 'text-end', id: 't1' },
+          )
+        }
+        parts.push({
+          type: 'finish',
+          finishReason: {
+            unified: outcome.finishReason,
+            raw: outcome.finishReason,
+          },
+          usage: {
+            inputTokens: {
+              total: 10,
+              noCache: 10,
+              cacheRead: 0,
+              cacheWrite: 0,
+            },
+            outputTokens: {
+              total: outcome.text ? 5 : 0,
+              text: 0,
+              reasoning: 0,
+            },
+          },
+        })
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              for (const part of parts) controller.enqueue(part as never)
+              controller.close()
+            },
+          }),
+        }
+      },
+    }
+    return { model, getCalls: () => calls }
+  }
+
+  const runPromptAndCollect = async (
+    rt: ReturnType<typeof createRuntime>,
+    sessionId: string,
+    text: string,
+  ) => {
+    let finishedStatus: string | undefined
+    const unsub = rt.events.subscribe((ev) => {
+      if (ev.sessionId === sessionId && ev.type === 'run_finished') {
+        finishedStatus = ev.status
+      }
+    })
+    try {
+      await rt.prompt(sessionId, { text })
+      await rt.waitForIdle(sessionId)
+      const page = await rt.sessions.messages({ sessionId })
+      const lastAssistant = [...page.messages]
+        .reverse()
+        .find((m) => m.role === 'assistant')
+      const replyText = lastAssistant?.text ?? ''
+      return { status: finishedStatus, replyText }
+    } finally {
+      unsub()
+    }
+  }
+
+  // 1) Two empty 'other' responses followed by valid 'stop' reply -> recovers on 3rd attempt
+  const recDir = mkdtempSync(join(dir, 'other-rec-'))
+  const rec = makeStreamModel([
+    { finishReason: 'other' },
+    { finishReason: 'other' },
+    { finishReason: 'stop', text: 'Recovered reply' },
+  ])
+  const rt1 = createRuntime({
+    agentDir: recDir,
+    defaultModel: rec.model,
+    limits: { maxRetries: 3, retryBaseMs: 0, retryMaxMs: 0 },
+    logger: silentLogger,
+  })
+  try {
+    const s1 = await rt1.sessions.create({ kind: 'chat' })
+    const res1 = await runPromptAndCollect(rt1, s1.id, 'hello')
+    expect(res1.status).toBe('completed')
+    expect(res1.replyText).toBe('Recovered reply')
+    expect(rec.getCalls()).toBe(3)
+    expect((await rt1.sessions.status(s1.id)).usage.inputTokens).toBe(30)
+  } finally {
+    await rt1.dispose()
+  }
+
+  // 2) Persistent empty 'other' responses -> bounded at 3 retries (4 total attempts) and fails loudly
+  const failDir = mkdtempSync(join(dir, 'other-fail-'))
+  const failing = makeStreamModel([{ finishReason: 'other' }])
+  const rt2 = createRuntime({
+    agentDir: failDir,
+    defaultModel: failing.model,
+    limits: { maxRetries: 5, retryBaseMs: 0, retryMaxMs: 0 },
+    logger: silentLogger,
+  })
+  try {
+    const s2 = await rt2.sessions.create({ kind: 'chat' })
+    const res2 = await runPromptAndCollect(rt2, s2.id, 'hello')
+    expect(res2.status).toBe('failed')
+    expect(failing.getCalls()).toBe(4)
+    expect((await rt2.sessions.status(s2.id)).usage.inputTokens).toBe(40)
+  } finally {
+    await rt2.dispose()
+  }
+
+  // 3) Non-empty 'other' response completes without retrying
+  const textDir = mkdtempSync(join(dir, 'other-text-'))
+  const withText = makeStreamModel([
+    { finishReason: 'other', text: 'Has content' },
+  ])
+  const rt3 = createRuntime({
+    agentDir: textDir,
+    defaultModel: withText.model,
+    limits: { maxRetries: 3, retryBaseMs: 0, retryMaxMs: 0 },
+    logger: silentLogger,
+  })
+  try {
+    const s3 = await rt3.sessions.create({ kind: 'chat' })
+    const res3 = await runPromptAndCollect(rt3, s3.id, 'hello')
+    expect(res3.status).toBe('completed')
+    expect(res3.replyText).toBe('Has content')
+    expect(withText.getCalls()).toBe(1)
+  } finally {
+    await rt3.dispose()
+  }
 })

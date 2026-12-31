@@ -199,6 +199,7 @@ export async function loadTrustedRuntimeResources(options: {
       new SkillLoader(
         options.hostSkillDirs ??
           resolveHostSkillDirs(options.agentDir, homeDir),
+        homeDir,
       ).load())
       skillsByName.set(skill.name, skill)
   } else if (allowed?.size && options.materializeSkills) {

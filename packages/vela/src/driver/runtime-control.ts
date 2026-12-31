@@ -51,6 +51,7 @@ export interface RuntimeControlHandle {
     sessionId: string,
     instructions?: string,
   ): Promise<CompactionResult | undefined>
+  abortActiveControl(sessionId: string, reason?: string): Promise<boolean>
   tree(sessionId: string): Promise<{
     tree: SessionTreeNode[]
     branch: SessionEntry[]
@@ -123,6 +124,10 @@ export function createRuntimeControl(
   workspaces?: import('../runtime/worktrees/fork.ts').ForkWorkspaces,
 ): RuntimeControlHandle {
   const controlQueues = new Map<string, Promise<unknown>>()
+  const activeControls = new Map<
+    string,
+    { controller: AbortController; done: Promise<void> }
+  >()
   const withSessionLock = <T>(
     sessionId: string,
     task: () => Promise<T>,
@@ -299,19 +304,26 @@ export function createRuntimeControl(
         if (!row) throw new Error(`Session ${sessionId} not found`)
         const { store, saved } = await loadStore(sessionId)
         const controller = new AbortController()
-        const messages: ModelMessage[] = [...(saved?.messages ?? [])]
-        const prepared = await prepareSessionSetup({
-          state,
-          sessionId,
-          projectId: row.project_id,
-          saved,
-          store,
-          messages,
-          signal: controller.signal,
-          attachMcp: false,
-          allowNoModel: false,
+        let resolveDone!: () => void
+        const done = new Promise<void>((resolve) => {
+          resolveDone = resolve
         })
+        state.activeAbort.set(sessionId, controller)
+        activeControls.set(sessionId, { controller, done })
+        let prepared: PreparedSessionEnv | undefined
         try {
+          const messages: ModelMessage[] = [...(saved?.messages ?? [])]
+          prepared = await prepareSessionSetup({
+            state,
+            sessionId,
+            projectId: row.project_id,
+            saved,
+            store,
+            messages,
+            signal: controller.signal,
+            attachMcp: false,
+            allowNoModel: false,
+          })
           const { contextManager } = buildTrackerAndContext({
             store,
             saved,
@@ -352,9 +364,31 @@ export function createRuntimeControl(
             messages: 0,
           }
         } finally {
-          await prepared.releaseSession()
+          if (state.activeAbort.get(sessionId) === controller) {
+            state.activeAbort.delete(sessionId)
+          }
+          if (activeControls.get(sessionId)?.controller === controller) {
+            activeControls.delete(sessionId)
+          }
+          try {
+            await prepared?.releaseSession()
+          } finally {
+            resolveDone()
+          }
         }
       })
+    },
+
+    async abortActiveControl(
+      sessionId: string,
+      reason = 'Stopped by user',
+    ): Promise<boolean> {
+      const active = activeControls.get(sessionId)
+      if (!active) return false
+      active.controller.abort(new DOMException(reason, 'AbortError'))
+      await active.done
+      await Promise.resolve()
+      return true
     },
 
     ...treeControl,

@@ -11,6 +11,8 @@ import {
 } from './prompts.ts'
 
 export const SAFE_PROJECT_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
+export const CLAUDE_TERMINATE_TOOL_MATCHER =
+  'mcp__vela_project__(post_message|no_reply_needed)'
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in URLs/tokens
 export const PROJECT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 
@@ -51,6 +53,177 @@ export function buildProjectStaticRolePrompt(
 
 export function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+function formatCurlConfigValue(value: string): string {
+  return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`
+}
+
+/**
+ * Generates a `0600` `curl -K` config file carrying the MCP endpoint URL and
+ * scoped Bearer token so remote SSH hooks query `vela/turn_state` with zero
+ * secrets on process `argv`.
+ */
+export function buildRemoteHookAuthConfig(
+  mcpUrl: string,
+  token: string,
+): string {
+  const safeUrl = assertSafeProjectSecretOrUrl(mcpUrl, 'mcpUrl')
+  const safeToken = assertSafeProjectSecretOrUrl(token, 'token')
+  return [
+    `url = ${formatCurlConfigValue(safeUrl)}`,
+    `header = ${formatCurlConfigValue(`Authorization: Bearer ${safeToken}`)}`,
+    'header = "Content-Type: application/json"',
+    '',
+  ].join('\n')
+}
+
+const REMOTE_AUTH_CFG_LOOKUP = `script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+auth_cfg="$script_dir/../hook-auth.cfg"`
+
+export function buildRemoteClaudePostToolUseScript(): string {
+  const body = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'vela/turn_state',
+    params: { consumeTerminated: true },
+  })
+  return `#!/bin/sh
+# managed-by: vela-project-session
+[ -n "\${VELA_PROJECT_ROLE:-}" ] || { printf '{}\\n'; exit 0; }
+${REMOTE_AUTH_CFG_LOOKUP}
+if [ -f "$auth_cfg" ] && command -v curl >/dev/null 2>&1; then
+  resp=$(curl -sS --max-time 2 -K "$auth_cfg" -X POST -d ${shellSingleQuote(body)} 2>/dev/null || true)
+  if printf '%s' "$resp" | LC_ALL=C grep -q '"terminated"[[:space:]]*:[[:space:]]*true' 2>/dev/null; then
+    if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
+      hc label "$HC_TERMINAL_ID" "vela.phase=done" >/dev/null 2>&1 || true
+    fi
+    printf '{"continue":false,"stopReason":"Turn concluded via vela-project-mcp."}\\n'
+    exit 0
+  fi
+fi
+printf '{}\\n'
+`
+}
+
+export function buildRemoteClaudeStopScript(): string {
+  const body = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'vela/turn_state',
+    params: { consumeTerminated: false },
+  })
+  const blockJson = JSON.stringify({
+    decision: 'block',
+    reason: UNCLOSED_TURN_REMINDER_TEXT,
+  })
+  return `#!/bin/sh
+# managed-by: vela-project-session
+input=""
+if [ ! -t 0 ]; then
+  input=$(cat 2>/dev/null || true)
+fi
+${REMOTE_AUTH_CFG_LOOKUP}
+if [ -n "\${VELA_PROJECT_ROLE:-}" ] && [ -f "$auth_cfg" ] && command -v curl >/dev/null 2>&1; then
+  if ! printf '%s' "$input" | LC_ALL=C grep -q '"stop_hook_active"[[:space:]]*:[[:space:]]*true' 2>/dev/null; then
+    resp=$(curl -sS --max-time 2 -K "$auth_cfg" -X POST -d ${shellSingleQuote(body)} 2>/dev/null || true)
+    if printf '%s' "$resp" | LC_ALL=C grep -q '"closed"[[:space:]]*:[[:space:]]*false' 2>/dev/null && printf '%s' "$resp" | LC_ALL=C grep -q '"wakeId"[[:space:]]*:[[:space:]]*"[^"]' 2>/dev/null; then
+      printf '%s\\n' ${shellSingleQuote(blockJson)}
+      exit 0
+    fi
+  fi
+fi
+if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
+  hc label "$HC_TERMINAL_ID" "vela.phase=done" >/dev/null 2>&1 || true
+fi
+printf '{}\\n'
+`
+}
+
+export function buildAgyProjectHooksConfig(pluginName: string) {
+  return {
+    [pluginName]: {
+      SessionStart: [
+        {
+          type: 'command',
+          command: '/bin/sh ./hooks/session-start.sh',
+          timeout: 5,
+        },
+      ],
+      PostInvocation: [
+        {
+          type: 'command',
+          command: '/bin/sh ./hooks/post-invocation.sh',
+          timeout: 3,
+        },
+      ],
+      Stop: [
+        {
+          type: 'command',
+          command: '/bin/sh ./hooks/stop.sh',
+          timeout: 3,
+        },
+      ],
+    },
+  }
+}
+
+export function buildRemoteAgyPostInvocationScript(): string {
+  const body = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'vela/turn_state',
+    params: { consumeTerminated: true },
+  })
+  return `#!/bin/sh
+# managed-by: vela-project-session
+[ -n "\${VELA_PROJECT_ROLE:-}" ] || { printf '{}\\n'; exit 0; }
+${REMOTE_AUTH_CFG_LOOKUP}
+if [ -f "$auth_cfg" ] && command -v curl >/dev/null 2>&1; then
+  resp=$(curl -sS --max-time 2 -K "$auth_cfg" -X POST -d ${shellSingleQuote(body)} 2>/dev/null || true)
+  if printf '%s' "$resp" | LC_ALL=C grep -q '"terminated"[[:space:]]*:[[:space:]]*true' 2>/dev/null; then
+    if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
+      hc label "$HC_TERMINAL_ID" "vela.phase=done" >/dev/null 2>&1 || true
+    fi
+    printf '{"terminationBehavior":"terminate"}\\n'
+    exit 0
+  fi
+fi
+printf '{}\\n'
+`
+}
+
+export function buildRemoteAgyStopScript(): string {
+  const body = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'vela/turn_state',
+    params: { consumeTerminated: false },
+  })
+  const continueJson = JSON.stringify({
+    decision: 'continue',
+    reason: UNCLOSED_TURN_REMINDER_TEXT,
+  })
+  return `#!/bin/sh
+# managed-by: vela-project-session
+input=""
+if [ ! -t 0 ]; then
+  input=$(cat 2>/dev/null || true)
+fi
+${REMOTE_AUTH_CFG_LOOKUP}
+if [ -n "\${VELA_PROJECT_ROLE:-}" ] && [ -f "$auth_cfg" ] && command -v curl >/dev/null 2>&1; then
+  if printf '%s' "$input" | LC_ALL=C grep -q '"terminationReason"[[:space:]]*:[[:space:]]*"NO_TOOL_CALL"' 2>/dev/null; then
+    if ! printf '%s' "$input" | LC_ALL=C grep -q '"continuationActive"[[:space:]]*:[[:space:]]*true' 2>/dev/null; then
+      resp=$(curl -sS --max-time 2 -K "$auth_cfg" -X POST -d ${shellSingleQuote(body)} 2>/dev/null || true)
+      if printf '%s' "$resp" | LC_ALL=C grep -q '"closed"[[:space:]]*:[[:space:]]*false' 2>/dev/null && printf '%s' "$resp" | LC_ALL=C grep -q '"wakeId"[[:space:]]*:[[:space:]]*"[^"]' 2>/dev/null; then
+        printf '%s\\n' ${shellSingleQuote(continueJson)}
+        exit 0
+      fi
+    fi
+  fi
+fi
+printf '{}\\n'
+`
 }
 
 function buildConsumeTerminatedSnippet(

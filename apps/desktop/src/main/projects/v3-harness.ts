@@ -584,6 +584,7 @@ export class ProjectV3Harness {
       stalledThreads: this.stalledThreads,
       store: this.deps.store,
       now: this.deps.now,
+      onError: this.deps.reportBackgroundError,
     })
   }
 
@@ -695,9 +696,8 @@ export class ProjectV3Harness {
         attachedOutputs: staged.attachedOutputs,
       },
     })
-    if (target !== 'channel') {
+    if (target !== 'channel')
       this.presence.setUserActiveThread(project.slug, target)
-    }
     await this.wakeScheduler.enqueueUserMessageWake({
       projectSlug: project.slug,
       target:
@@ -748,12 +748,10 @@ export class ProjectV3Harness {
       slug,
       input.view === 'thread' ? input.threadId?.trim() || null : null,
     )
-    if (input.hasMainDraft !== undefined) {
+    if (input.hasMainDraft !== undefined)
       await this.wakeScheduler.onMainDraftChanged(slug, input.hasMainDraft)
-    }
-    if (input.view !== 'none') {
+    if (input.view !== 'none')
       await this.wakeScheduler.onUserReturnedToProject(slug)
-    }
     return { projectSlug: slug, ok: true }
   }
 
@@ -762,15 +760,16 @@ export class ProjectV3Harness {
     threadId: string,
     opts?: { disposeBundle?: boolean },
   ): Promise<void> {
+    const target = { role: 'thread' as const, threadId }
     this.stalledThreads.delete(`${slug}:${threadId}`)
-    this.blockedWakeRecovery.cancelTarget(slug, { role: 'thread', threadId })
+    this.blockedWakeRecovery.cancelTarget(slug, target)
     this.routineCoordinator.cancelTargetWaiters(
       slug,
-      { role: 'thread', threadId },
+      target,
       'Thread closed before routine concluded.',
     )
     await this.wakeScheduler
-      .resetSession(slug, { role: 'thread', threadId }, { clearPending: true })
+      .resetSession(slug, target, { clearPending: true })
       .catch(() => {})
     await this.eventWatcher
       .clearThreadSubscriptions(slug, threadId)
@@ -786,9 +785,8 @@ export class ProjectV3Harness {
   async clearProjectState(slug: string): Promise<void> {
     this.activeChannelViews.delete(slug)
     this.blockedWakeRecovery.cancelProject(slug)
-    const prefix = `${slug}:`
-    for (const key of [...this.stalledThreads.keys()]) {
-      if (key.startsWith(prefix)) this.stalledThreads.delete(key)
+    for (const key of this.stalledThreads.keys()) {
+      if (key.startsWith(`${slug}:`)) this.stalledThreads.delete(key)
     }
     this.routineCoordinator.cancelProjectWaiters(
       slug,

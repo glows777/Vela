@@ -52,7 +52,6 @@ import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import { acquireAndInitRuntimeLock } from './rpc-auth-reconcile.ts'
 import {
   buildReconcileTriggerSignature,
-  executeDeleteProject,
   killProjectThread,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
@@ -64,10 +63,13 @@ import {
 } from './runtime-helpers.ts'
 import {
   createProjectRuntimeSubsystems,
+  type DeactivateProjectCleanupOptions,
   disposeRuntimeSubsystems,
+  executeDeleteProject,
   executeRuntimeReconcilePass,
   type ProjectRuntimeSubsystems,
   steerProjectThread,
+  stopOwnedProjectTerminals,
 } from './runtime-wiring.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectsControllerLock } from './socket-lock.ts'
@@ -473,33 +475,60 @@ export class ProjectRuntime {
   listThreads = (slug: string) =>
     this.usable(() => this.store.listThreads(slug))
   unarchiveProject = (slug: string) =>
-    this.mutateProject(this.store.unarchiveProject(slug))
+    this.runSerialized(() =>
+      this.mutateProject(this.store.unarchiveProject(slug)),
+    )
 
-  private async cleanupDeactivatedProject(slug: string): Promise<void> {
+  private async cleanupDeactivatedProject(
+    slug: string,
+    opts: DeactivateProjectCleanupOptions,
+  ): Promise<Set<string>> {
     await this.v3.clearProjectState(slug)
+    this.orchestrator.clearProject(slug)
+    const stoppedAddresses = await stopOwnedProjectTerminals({
+      slug,
+      mode: opts.mode,
+      herdr: this.herdr,
+      sleepPolicy: this.sleepPolicy,
+      capturedProject: opts.capturedProject,
+      capturedThreads: opts.capturedThreads,
+      reportBackgroundError: (cause) => this.reportBackgroundError(cause),
+    })
     this.rpcAuth.revokeProjectTokens(slug)
     await this.rpcAuth.flush()
     await this.p2pGateway.onProjectP2PDisabled(slug)
+    return stoppedAddresses
   }
 
-  updateProject(slug: string, patch: UpdateProjectInput) {
-    return this.trackAuthMutation(async () => {
-      const project = await this.mutateProject(
-        this.store.updateProject(slug, patch),
-      )
-      if (patch.archived === true) {
-        await this.cleanupDeactivatedProject(project.slug)
-      } else if (patch.p2pEnabled === false) {
-        await this.p2pGateway.onProjectP2PDisabled(project.slug)
-      }
-      return project
+  private async deactivateArchivedProject(project: ProjectRecord) {
+    const threads = await this.store.listThreads(project.slug).catch(() => [])
+    await this.cleanupDeactivatedProject(project.slug, {
+      mode: 'archive',
+      capturedProject: project,
+      capturedThreads: threads,
     })
   }
 
+  updateProject(slug: string, patch: UpdateProjectInput) {
+    const apply = async () => {
+      const project = await this.mutateProject(
+        this.store.updateProject(slug, patch),
+      )
+      if (patch.archived === true) await this.deactivateArchivedProject(project)
+      else if (patch.p2pEnabled === false) {
+        await this.p2pGateway.onProjectP2PDisabled(project.slug)
+      }
+      return project
+    }
+    return patch.archived !== undefined
+      ? this.runSerializedWithAuthFlush(apply)
+      : this.trackAuthMutation(apply)
+  }
+
   archiveProject(slug: string) {
-    return this.trackAuthMutation(async () => {
+    return this.runSerializedWithAuthFlush(async () => {
       const project = await this.mutateProject(this.store.archiveProject(slug))
-      await this.cleanupDeactivatedProject(project.slug)
+      await this.deactivateArchivedProject(project)
       return project
     })
   }
@@ -509,7 +538,8 @@ export class ProjectRuntime {
       executeDeleteProject({
         store: this.store,
         worktreeGc: this.worktreeGc,
-        cleanupDeactivatedProject: (s) => this.cleanupDeactivatedProject(s),
+        cleanupDeactivatedProject: (s, cleanupOpts) =>
+          this.cleanupDeactivatedProject(s, cleanupOpts),
         emit: (event) => this.emit(event),
         slug,
         cleanupWorktrees: opts?.cleanupWorktrees,
@@ -686,12 +716,12 @@ export class ProjectRuntime {
     return result
   }
 
-  adoptTerminal(
+  adoptTerminal = (
     slug: string,
     terminalAddress: string,
     opts?: AdoptTerminalOptions,
-  ) {
-    return this.runSerialized(async () => {
+  ) =>
+    this.runSerialized(async () => {
       const result = await this.launcher.adoptTerminal(
         slug,
         terminalAddress,
@@ -700,45 +730,40 @@ export class ProjectRuntime {
       this.emit({ type: 'thread_adopted', result })
       return result
     })
-  }
 
-  readThread(
+  readThread = (
     slug: string,
     threadId: string,
     opts?: { limit?: number; includeScreen?: boolean; fresh?: boolean },
-  ) {
-    this.assertUsable()
-    return readProjectThreadView({
-      store: this.store,
-      herdr: this.herdr,
-      todoTracker: this.todoTracker,
-      slug,
-      threadId,
-      ...opts,
-    })
-  }
+  ) =>
+    this.usable(() =>
+      readProjectThreadView({
+        store: this.store,
+        herdr: this.herdr,
+        todoTracker: this.todoTracker,
+        slug,
+        threadId,
+        ...opts,
+      }),
+    )
 
-  steerThread(
+  steerThread = (
     slug: string,
     threadId: string,
-    input: {
-      text: string
-      force?: boolean
-      wakeIfSleeping?: boolean
-    },
-  ) {
-    this.assertUsable()
-    return steerProjectThread({
-      store: this.store,
-      herdr: this.herdr,
-      sleepPolicy: this.sleepPolicy,
-      wakeThread: (s, id) => this.wakeThread(s, id),
-      reopenThread: (s, id) => this.reopenThread(s, id),
-      slug,
-      threadId,
-      ...input,
-    })
-  }
+    input: { text: string; force?: boolean; wakeIfSleeping?: boolean },
+  ) =>
+    this.usable(() =>
+      steerProjectThread({
+        store: this.store,
+        herdr: this.herdr,
+        sleepPolicy: this.sleepPolicy,
+        wakeThread: (s, id) => this.wakeThread(s, id),
+        reopenThread: (s, id) => this.reopenThread(s, id),
+        slug,
+        threadId,
+        ...input,
+      }),
+    )
 
   killThread = (slug: string, threadId: string): Promise<boolean> =>
     this.runSerialized(async () => {

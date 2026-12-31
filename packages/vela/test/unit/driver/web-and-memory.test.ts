@@ -30,6 +30,7 @@ import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
 import { SessionStore } from '../../../src/driver/session/index.ts'
 import { ToolRegistry } from '../../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../../src/driver/usage/tracker.ts'
+import { createLarkChannelAdapter } from '../../../src/lark/index.ts'
 import { createEnvironmentRegistryForTest } from '../../../src/runtime/environments.ts'
 import { enqueueInboxEvent } from '../../../src/runtime/inbox.ts'
 import {
@@ -44,7 +45,13 @@ import {
   resolveMemoryDirs,
 } from '../../../src/runtime/memory/index.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
+import { silentLogger } from '../../../src/shared/logger.ts'
 import { createFauxModel, fauxText } from '../../../src/testing/core/index.ts'
+import {
+  createControlledLarkTransport,
+  larkMessageEvent,
+} from '../../support/lark-fixtures.ts'
+import { waitFor } from '../../support/runtime-fixtures.ts'
 
 const dirs: string[] = []
 
@@ -799,5 +806,179 @@ test('R2: MemoryStore prevents cross-name overwrites, keeps legacy # scalars & D
     await runtime.dispose()
   } finally {
     db.close()
+  }
+})
+
+test('MemoryDream writes before deleting with atomic MemoryStore and excludes non-owner Lark group messages', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vela-dream-safe-'))
+  try {
+    // 1. Delete listed before a failing create must NOT destroy existing memory
+    const memDir = join(root, 'mem-order')
+    const store = new MemoryStore(memDir)
+    store.save(
+      {
+        name: 'Keep Me',
+        description: 'Existing durable note',
+        type: 'user',
+        content: 'Important preference',
+      },
+      'user_keep.md',
+    )
+    const dream = new MemoryDream(store, undefined, {
+      kind: 'tagged',
+      key: `dir:${memDir}`,
+    })
+    const failingCreateModel = createFauxModel({
+      responses: [
+        fauxText(
+          JSON.stringify({
+            report: 'Replace old note with new note',
+            ops: [
+              {
+                action: 'delete',
+                filename: 'user_keep.md',
+                reason: 'superseded',
+                source: 'sess-1',
+              },
+              {
+                action: 'create',
+                filename: 'user_new.md',
+                name: 'New Note',
+                description: 'Replacement note',
+                type: 'user',
+                content: 'Updated preference',
+                reason: 'replacement',
+                source: 'sess-1',
+              },
+            ],
+          }),
+        ),
+      ],
+    })
+    const saveSpy = spyOn(store, 'save').mockImplementation(() => {
+      throw new Error('simulated ENOSPC write failure')
+    })
+    try {
+      await expect(
+        dream.run({
+          sessionId: 'sess-1',
+          model: failingCreateModel,
+          recordUsage: () => {},
+        }),
+      ).rejects.toThrow(/simulated ENOSPC write failure/)
+    } finally {
+      saveSpy.mockRestore()
+    }
+    // Old memory must still exist intact because creates/updates run BEFORE deletes.
+    expect(store.get('user_keep.md')?.content).toBe('Important preference')
+    expect(store.get('user_new.md')).toBeNull()
+
+    // 2. Non-owner Lark group messages are excluded from Dream while owner group messages are kept
+    const larkDir = join(root, 'lark-dream')
+    const fake = createControlledLarkTransport()
+    const model = createFauxModel({
+      responses: [fauxText('Got Bob'), fauxText('Got Alice')],
+    })
+    const rt = createRuntime({
+      agentDir: larkDir,
+      defaultModel: model,
+      extensions: ['builtin:memory'],
+      dreamEnabled: false,
+      logger: silentLogger,
+    })
+    try {
+      const proj = await rt.projects.create({
+        name: 'dream-group',
+        cwd: larkDir,
+        hubSessionId: true,
+      })
+      await rt.bindings.upsert({
+        channel: 'lark',
+        externalId: 'oc_dream_grp',
+        threadId: null,
+        kind: 'group',
+        projectId: proj.id,
+        enabled: true,
+      })
+      await rt.registerChannel(
+        createLarkChannelAdapter({
+          appId: 'ou_bot',
+          owners: ['ou_alice'],
+          chats: ['oc_dream_grp'],
+          transport: fake.transport,
+          logger: silentLogger,
+        }),
+      )
+      fake.deliver(
+        larkMessageEvent(
+          {
+            chat_id: 'oc_dream_grp',
+            message_id: 'om_bob_1',
+            content: JSON.stringify({
+              text: '@_user_1 Bob says prefer tabs',
+            }),
+            mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' } }],
+          },
+          'ou_bob',
+        ),
+      )
+      await waitFor(
+        () => fake.replies.some((m) => m.text.includes('Got Bob')),
+        'bob reply',
+      )
+      await rt.waitForIdle(proj.hubSessionId!)
+
+      fake.deliver(
+        larkMessageEvent(
+          {
+            chat_id: 'oc_dream_grp',
+            message_id: 'om_alice_1',
+            content: JSON.stringify({
+              text: '@_user_1 Alice says prefer spaces',
+            }),
+            mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' } }],
+          },
+          'ou_alice',
+        ),
+      )
+      await waitFor(
+        () => fake.replies.some((m) => m.text.includes('Got Alice')),
+        'alice reply',
+      )
+      await rt.waitForIdle(proj.hubSessionId!)
+
+      const db = openDatabase({ path: join(larkDir, 'vela.db') })
+      try {
+        const dirs = resolveMemoryDirs(larkDir, proj.id)
+        const pending = new MemoryDream(new MemoryStore(dirs.localDir), db, {
+          kind: 'project',
+          projectId: proj.id,
+        }).auditState().pendingTurns
+        const combined = pending.map((t) => t.user).join('\n')
+        expect(combined).toContain('Alice says prefer spaces')
+        expect(combined).not.toContain('Bob says prefer tabs')
+        // Even if Bob's message ID were explicitly re-fed into Dream, dreamSkip prevents hydration
+        const bobRow = db.get<{ id: string }>(
+          `SELECT id FROM vela_messages
+           WHERE session_id = ? AND kind = 'message' AND role = 'user' AND content_json LIKE '%Bob says prefer tabs%'`,
+          proj.hubSessionId!,
+        )
+        expect(bobRow?.id).toBeTruthy()
+        const probeDream = new MemoryDream(new MemoryStore(dirs.localDir), db, {
+          kind: 'tagged',
+          key: 'probe-skip-non-owner',
+        })
+        probeDream.recordMessages(proj.hubSessionId!, [
+          { messageId: bobRow!.id, time: Date.now() },
+        ])
+        expect(probeDream.auditState().pendingTurns).toHaveLength(0)
+      } finally {
+        db.close()
+      }
+    } finally {
+      await rt.dispose()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
