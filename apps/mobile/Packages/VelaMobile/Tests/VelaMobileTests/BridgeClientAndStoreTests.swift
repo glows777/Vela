@@ -170,4 +170,54 @@ struct BridgeClientAndStoreTests {
             try await client.sendVoidRequest(scope: .bridge, payload: BridgeScopeRequest.getBridgeInfo)
         }
     }
+
+    @Test("BridgeClient SendWait suspends during reconnecting, wakes on connected, and cancels immediately on Stop or timeout")
+    func sendWaitDuringReconnectLifecycle() async throws {
+        let client = BridgeClient(sendWaitSeconds: 2.0)
+
+        // 1. Wakes cleanly when transitioning from .reconnecting -> .connected.
+        await client.setStatusForTesting(.reconnecting(attempt: 1, delaySeconds: 1.0, lastError: "blip"))
+        let waitTask = Task {
+            try await client.waitForReconnectWindow(timeoutSeconds: 2.0)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        await client.setStatusForTesting(.connected)
+        try await waitTask.value
+
+        // 2. Stop (`cancelPendingSendWaits`) cancels waiting send immediately with CancellationError.
+        await client.setStatusForTesting(.reconnecting(attempt: 1, delaySeconds: 1.0, lastError: "blip"))
+        let stopTask = Task {
+            try await client.waitForReconnectWindow(timeoutSeconds: 2.0)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        await client.cancelPendingSendWaits()
+        await #expect(throws: CancellationError.self) {
+            try await stopTask.value
+        }
+
+        // 3. Task cancellation cancels SendWait immediately.
+        let taskCancel = Task {
+            try await client.waitForReconnectWindow(timeoutSeconds: 2.0)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        taskCancel.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await taskCancel.value
+        }
+
+        // 4. Short timeout fails cleanly with notConnected.
+        await #expect(throws: BridgeClientError.notConnected) {
+            try await client.waitForReconnectWindow(timeoutSeconds: 0.04)
+        }
+
+        // 5. Explicit disconnect rejects waiting send immediately with notConnected.
+        let disconnectTask = Task {
+            try await client.waitForReconnectWindow(timeoutSeconds: 2.0)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        await client.disconnect()
+        await #expect(throws: BridgeClientError.notConnected) {
+            try await disconnectTask.value
+        }
+    }
 }

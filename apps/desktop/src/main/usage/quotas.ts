@@ -376,11 +376,17 @@ export class UsageQuotasService {
           timeout: AGY_TIMEOUT_MS,
         })
         const card = parseAgyUsageOutput(stdout, this.now())
-        this.agyCache = { fetchedAtMs: this.now(), card }
-        return card
+        if (card) {
+          this.agyCache = { fetchedAtMs: this.now(), card }
+          return card
+        }
+        const preserved = this.agyCache?.card ?? null
+        this.agyCache = { fetchedAtMs: this.now(), card: preserved }
+        return preserved
       } catch {
-        this.agyCache = { fetchedAtMs: this.now(), card: null }
-        return null
+        const preserved = this.agyCache?.card ?? null
+        this.agyCache = { fetchedAtMs: this.now(), card: preserved }
+        return preserved
       } finally {
         this.agyInFlight = null
       }
@@ -474,15 +480,21 @@ export class UsageQuotasService {
           signal: AbortSignal.timeout(CLAUDE_TIMEOUT_MS),
         })
         if (!res.ok) {
-          this.claudeCache = { fetchedAtMs: this.now(), card: null }
-          return null
+          const authRejected = res.status === 401 || res.status === 403
+          const preserved = authRejected
+            ? null
+            : (this.claudeCache?.card ?? null)
+          this.claudeCache = { fetchedAtMs: this.now(), card: preserved }
+          return preserved
         }
         const card = parseClaudeOAuthUsagePayload(await res.json(), this.now())
-        this.claudeCache = { fetchedAtMs: this.now(), card }
-        return card
+        const nextCard = card ?? this.claudeCache?.card ?? null
+        this.claudeCache = { fetchedAtMs: this.now(), card: nextCard }
+        return nextCard
       } catch {
-        this.claudeCache = { fetchedAtMs: this.now(), card: null }
-        return null
+        const preserved = this.claudeCache?.card ?? null
+        this.claudeCache = { fetchedAtMs: this.now(), card: preserved }
+        return preserved
       } finally {
         this.claudeInFlight = null
       }

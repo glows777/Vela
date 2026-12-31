@@ -66,189 +66,6 @@ public enum BridgeClientError: Error, LocalizedError, Sendable, Equatable {
     }
 }
 
-/// Parsed inbound text frame from the Host Bridge `/v1/ws` stream.
-public enum BridgeInboundMessage: Sendable {
-    case responseOK(id: String, data: Data)
-    case responseError(id: String, error: BridgeErrorPayload)
-    case event(BridgePushEvent)
-    case ping
-    case pong
-}
-
-/// Pure parser for Host Bridge JSON text envelopes (isolated for direct unit testing).
-public enum BridgeWireParser {
-    private struct TypeProbe: Decodable {
-        let type: String
-    }
-
-    private struct ResponseProbe: Decodable {
-        let id: String
-        let ok: Bool
-        let error: BridgeErrorPayload?
-    }
-
-    private struct EventProbe: Decodable {
-        let event: String
-        let streamId: String?
-    }
-
-    private struct SnapshotEnvelope: Decodable {
-        let data: HerdrSnapshot
-    }
-
-    private struct TranscriptEnvelope: Decodable {
-        let data: HerdrTranscriptState<ChatMessage>
-    }
-
-    private struct LivePreviewEnvelope: Decodable {
-        let data: HerdrLivePreview
-    }
-
-    private struct ReplySuggestionsEnvelope: Decodable {
-        let data: HerdrReplySuggestionsState
-    }
-
-    private struct StepSummaryEnvelope: Decodable {
-        let data: HerdrStepSummaryUpdate
-    }
-
-    private struct AttachEnvelope: Decodable {
-        let data: HerdrAttachEvent
-    }
-
-    private struct ProjectEventEnvelope: Decodable {
-        let data: ProjectBridgeEvent
-    }
-
-    public static func parseServerText(_ text: String) throws -> BridgeInboundMessage {
-        guard let rawData = text.data(using: .utf8) else {
-            throw BridgeClientError.invalidEnvelope("Server text frame is not valid UTF-8.")
-        }
-        return try parseServerData(rawData)
-    }
-
-    public static func parseServerData(_ rawData: Data) throws -> BridgeInboundMessage {
-        let decoder = JSONDecoder()
-        let probe: TypeProbe
-        do {
-            probe = try decoder.decode(TypeProbe.self, from: rawData)
-        } catch {
-            throw BridgeClientError.invalidEnvelope("Missing or invalid 'type' field: \(error.localizedDescription)")
-        }
-
-        switch probe.type {
-        case "ping":
-            return .ping
-        case "pong":
-            return .pong
-        case "res":
-            let res = try decoder.decode(ResponseProbe.self, from: rawData)
-            if res.ok {
-                let dataBytes = try extractResponseDataField(from: rawData)
-                return .responseOK(id: res.id, data: dataBytes)
-            } else {
-                let errorPayload = res.error ?? BridgeErrorPayload(code: "unknown", message: "Request failed.")
-                return .responseError(id: res.id, error: errorPayload)
-            }
-        case "event":
-            let eventProbe = try decoder.decode(EventProbe.self, from: rawData)
-            switch eventProbe.event {
-            case "snapshot":
-                let env = try decoder.decode(SnapshotEnvelope.self, from: rawData)
-                return .event(.snapshot(env.data))
-            case "transcript":
-                let env = try decoder.decode(TranscriptEnvelope.self, from: rawData)
-                return .event(.transcript(env.data))
-            case "livePreview":
-                let env = try decoder.decode(LivePreviewEnvelope.self, from: rawData)
-                return .event(.livePreview(env.data))
-            case "replySuggestions":
-                let env = try decoder.decode(ReplySuggestionsEnvelope.self, from: rawData)
-                return .event(.replySuggestions(env.data))
-            case "stepSummary":
-                let env = try decoder.decode(StepSummaryEnvelope.self, from: rawData)
-                return .event(.stepSummary(env.data))
-            case "attach":
-                guard let streamId = eventProbe.streamId, !streamId.isEmpty else {
-                    throw BridgeClientError.invalidEnvelope("Attach event is missing streamId.")
-                }
-                let env = try decoder.decode(AttachEnvelope.self, from: rawData)
-                return .event(.attachEvent(streamId: streamId, event: env.data))
-            case "project":
-                let env = try decoder.decode(ProjectEventEnvelope.self, from: rawData)
-                return .event(.project(env.data))
-            default:
-                throw BridgeClientError.invalidEnvelope("Unknown server push event '\(eventProbe.event)'.")
-            }
-        default:
-            throw BridgeClientError.invalidEnvelope("Unknown server frame type '\(probe.type)'.")
-        }
-    }
-
-    private static func extractResponseDataField(from rawData: Data) throws -> Data {
-        let object = try JSONSerialization.jsonObject(with: rawData, options: [.fragmentsAllowed])
-        guard let dict = object as? [String: Any] else {
-            throw BridgeClientError.invalidEnvelope("Response envelope must be a JSON object.")
-        }
-        guard let value = dict["data"], !(value is NSNull) else {
-            return Data("null".utf8)
-        }
-        return try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
-    }
-
-    /// Best-effort extraction of `"id"` from a malformed `"res"` frame so pending RPCs fail immediately.
-    public static func extractResponseID(from rawData: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: rawData, options: [.fragmentsAllowed]),
-            let dict = object as? [String: Any],
-            (dict["type"] as? String) == "res",
-            let id = dict["id"] as? String,
-            !id.isEmpty
-        else {
-            return nil
-        }
-        return id
-    }
-
-    private struct RequestEnvelope<P: Encodable>: Encodable {
-        let type = "req"
-        let id: String
-        let scope: BridgeRequestScope
-        let payload: P
-    }
-
-    private struct AttachControlEnvelope: Encodable {
-        let type = "attachControl"
-        let payload: HerdrAttachControl
-    }
-
-    public static func encodeRequest<Payload: Encodable>(
-        id: String,
-        scope: BridgeRequestScope,
-        payload: Payload
-    ) throws -> String {
-        let encoded = try JSONEncoder().encode(RequestEnvelope(id: id, scope: scope, payload: payload))
-        guard let text = String(data: encoded, encoding: .utf8) else {
-            throw BridgeClientError.invalidEnvelope("Failed to encode request as UTF-8.")
-        }
-        return text
-    }
-
-    public static func encodeAttachControl(_ control: HerdrAttachControl) throws -> String {
-        let encoded = try JSONEncoder().encode(AttachControlEnvelope(payload: control))
-        guard let text = String(data: encoded, encoding: .utf8) else {
-            throw BridgeClientError.invalidEnvelope("Failed to encode attachControl as UTF-8.")
-        }
-        return text
-    }
-
-    /// Computes exponential backoff delay (1s, 2s, 4s, 8s, 15s, 30s max).
-    public static func reconnectDelay(attempt: Int) -> Double {
-        let schedule: [Double] = [1, 2, 4, 8, 15, 30]
-        let clampedIndex = max(0, min(attempt - 1, schedule.count - 1))
-        return schedule[clampedIndex]
-    }
-}
-
 /// WebSocket + HTTP client actor for the Vela Host Bridge over Tailscale.
 public actor BridgeClient {
     private static let logger = Logger(subsystem: "si.velab.Vela", category: "BridgeClient")
@@ -256,11 +73,13 @@ public actor BridgeClient {
     /// Matches Host Bridge `BRIDGE_MAX_JSON_BYTES` (16 MiB) so large transcripts never trip
     /// `URLSessionWebSocketTask`'s default 1 MiB `EMSGSIZE` cap.
     public static let maxMessageBytes = 16 * 1024 * 1024
+    public static let defaultSendWaitSeconds: Double = 5
 
     private let session: URLSession
     private let pingIntervalSeconds: Double
     private let pongTimeoutSeconds: Double
     private let rpcTimeoutSeconds: Double
+    private let sendWaitSeconds: Double
 
     private var credentials: BridgeCredentials?
     private var shouldReconnect = false
@@ -279,18 +98,24 @@ public actor BridgeClient {
     private var pendingRPCTimeoutTasks: [String: Task<Void, Never>] = [:]
     private var pendingRPCSendTasks: [String: Task<Void, Never>] = [:]
     private var cancelledRPCIDs: Set<String> = []
+    private var activeSendWaitIDs: Set<UUID> = []
+    private var sendWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private var sendWaitTimeoutTasks: [UUID: Task<Void, Never>] = [:]
+    private var cancelledSendWaitIDs: Set<UUID> = []
     private var subscribers: [UUID: AsyncStream<BridgePushEvent>.Continuation] = [:]
 
     public init(
         session: URLSession = .shared,
         pingIntervalSeconds: Double = 20,
         pongTimeoutSeconds: Double = 8,
-        rpcTimeoutSeconds: Double = 20
+        rpcTimeoutSeconds: Double = 20,
+        sendWaitSeconds: Double = BridgeClient.defaultSendWaitSeconds
     ) {
         self.session = session
         self.pingIntervalSeconds = pingIntervalSeconds
         self.pongTimeoutSeconds = pongTimeoutSeconds
         self.rpcTimeoutSeconds = rpcTimeoutSeconds
+        self.sendWaitSeconds = max(0, sendWaitSeconds)
     }
 
     /// Verifies connectivity and bearer token authentication against `GET /v1/health`.
@@ -358,8 +183,14 @@ public actor BridgeClient {
         reconnectAttempt = 0
         reconnectTask?.cancel()
         reconnectTask = nil
+        failAllSendWaiters(error: BridgeClientError.notConnected)
         teardownSocket(reason: "Disconnected by client.")
         updateStatus(.disconnected)
+    }
+
+    /// Cancels any sends currently waiting in the transient reconnect `SendWait` window.
+    public func cancelPendingSendWaits() {
+        failAllSendWaiters(error: CancellationError())
     }
 
     /// Probes an apparently connected socket (to catch half-open TCP after iOS suspension)
@@ -392,12 +223,14 @@ public actor BridgeClient {
         scope: BridgeRequestScope,
         payload: Payload,
         as responseType: Response.Type = Response.self,
-        timeoutSeconds: Double? = nil
+        timeoutSeconds: Double? = nil,
+        waitForReconnect: Bool = false
     ) async throws -> Response {
         let rawResponseData = try await sendRawRequest(
             scope: scope,
             payload: payload,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            waitForReconnect: waitForReconnect
         )
         return try JSONDecoder().decode(responseType, from: rawResponseData)
     }
@@ -406,12 +239,14 @@ public actor BridgeClient {
     public func sendVoidRequest<Payload: Encodable & Sendable>(
         scope: BridgeRequestScope,
         payload: Payload,
-        timeoutSeconds: Double? = nil
+        timeoutSeconds: Double? = nil,
+        waitForReconnect: Bool = false
     ) async throws {
         _ = try await sendRawRequest(
             scope: scope,
             payload: payload,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            waitForReconnect: waitForReconnect
         )
     }
 
@@ -442,8 +277,18 @@ public actor BridgeClient {
     private func sendRawRequest<Payload: Encodable & Sendable>(
         scope: BridgeRequestScope,
         payload: Payload,
-        timeoutSeconds: Double? = nil
+        timeoutSeconds: Double? = nil,
+        waitForReconnect: Bool = false
     ) async throws -> Data {
+        try Task.checkCancellation()
+        if !(webSocketTask != nil && status.isConnected),
+            waitForReconnect,
+            sendWaitSeconds > 0,
+            canWaitForReconnect()
+        {
+            let waitLimit = min(sendWaitSeconds, timeoutSeconds ?? rpcTimeoutSeconds)
+            try await waitForReconnectWindow(timeoutSeconds: waitLimit)
+        }
         try Task.checkCancellation()
         guard let socket = webSocketTask, status.isConnected else {
             throw BridgeClientError.notConnected
@@ -781,7 +626,132 @@ public actor BridgeClient {
     private func updateStatus(_ newStatus: BridgeConnectionStatus) {
         guard status != newStatus else { return }
         status = newStatus
+        switch newStatus {
+        case .connected:
+            resolveAllSendWaiters()
+        case .disconnected, .failed:
+            failAllSendWaiters(error: BridgeClientError.notConnected)
+        case .connecting, .reconnecting:
+            break
+        }
         broadcast(.connectionChanged(newStatus))
+    }
+
+    private func canWaitForReconnect() -> Bool {
+        switch status {
+        case .reconnecting:
+            return true
+        case .connecting:
+            return shouldReconnect
+        case .connected, .disconnected, .failed:
+            return false
+        }
+    }
+
+    internal func waitForReconnectWindow(timeoutSeconds: Double) async throws {
+        try Task.checkCancellation()
+        if status.isConnected { return }
+        guard canWaitForReconnect(), timeoutSeconds > 0 else {
+            throw BridgeClientError.notConnected
+        }
+        let waitID = UUID()
+        activeSendWaitIDs.insert(waitID)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                registerSendWaiter(id: waitID, timeoutSeconds: timeoutSeconds, continuation: continuation)
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelSendWaiter(id: waitID)
+            }
+        }
+    }
+
+    private func registerSendWaiter(
+        id: UUID,
+        timeoutSeconds: Double,
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        if cancelledSendWaitIDs.remove(id) != nil || Task.isCancelled {
+            activeSendWaitIDs.remove(id)
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        if status.isConnected {
+            activeSendWaitIDs.remove(id)
+            continuation.resume(returning: ())
+            return
+        }
+        guard canWaitForReconnect() else {
+            activeSendWaitIDs.remove(id)
+            continuation.resume(throwing: BridgeClientError.notConnected)
+            return
+        }
+        sendWaiters[id] = continuation
+        sendWaitTimeoutTasks[id] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(timeoutSeconds))
+            } catch {
+                return
+            }
+            await self?.expireSendWaiter(id: id)
+        }
+    }
+
+    private func cleanupSendWaiter(id: UUID) {
+        sendWaitTimeoutTasks.removeValue(forKey: id)?.cancel()
+        activeSendWaitIDs.remove(id)
+        cancelledSendWaitIDs.remove(id)
+    }
+
+    private func expireSendWaiter(id: UUID) {
+        cleanupSendWaiter(id: id)
+        if let continuation = sendWaiters.removeValue(forKey: id) {
+            continuation.resume(throwing: BridgeClientError.notConnected)
+        }
+    }
+
+    private func cancelSendWaiter(id: UUID) {
+        let wasActive = activeSendWaitIDs.contains(id)
+        cleanupSendWaiter(id: id)
+        if let continuation = sendWaiters.removeValue(forKey: id) {
+            continuation.resume(throwing: CancellationError())
+        } else if wasActive {
+            cancelledSendWaitIDs.insert(id)
+        }
+    }
+
+    private func resolveAllSendWaiters() {
+        for (_, task) in sendWaitTimeoutTasks {
+            task.cancel()
+        }
+        sendWaitTimeoutTasks.removeAll()
+        activeSendWaitIDs.removeAll()
+        cancelledSendWaitIDs.removeAll()
+        let waiters = sendWaiters
+        sendWaiters.removeAll()
+        for (_, continuation) in waiters {
+            continuation.resume(returning: ())
+        }
+    }
+
+    private func failAllSendWaiters(error: Error) {
+        for (_, task) in sendWaitTimeoutTasks {
+            task.cancel()
+        }
+        sendWaitTimeoutTasks.removeAll()
+        activeSendWaitIDs.removeAll()
+        cancelledSendWaitIDs.removeAll()
+        let waiters = sendWaiters
+        sendWaiters.removeAll()
+        for (_, continuation) in waiters {
+            continuation.resume(throwing: error)
+        }
+    }
+
+    internal func setStatusForTesting(_ newStatus: BridgeConnectionStatus, shouldReconnect: Bool = true) {
+        self.shouldReconnect = shouldReconnect
+        updateStatus(newStatus)
     }
 
     private func broadcast(_ event: BridgePushEvent) {

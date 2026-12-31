@@ -38,6 +38,7 @@ function sendPage(
   response.writeHead(status, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
   })
   return new Promise((resolve) => {
     response.end(

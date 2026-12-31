@@ -27,6 +27,7 @@ import {
   resumePausedWatchedAddresses,
   validateManualBinding,
 } from './transcript-store/binding-load.ts'
+import { withTerminalTranscriptIO } from './transcript-store/io.ts'
 import {
   bindingKeyOf,
   emptyBindingState,
@@ -146,7 +147,8 @@ export async function loadTranscriptForBinding(input: {
   state: HerdrTranscriptState<Message>
   entry: TranscriptCacheEntry
 }> {
-  const { terminal, binding, cached, manualKey, io } = input
+  const { terminal, binding, cached, manualKey } = input
+  const io = withTerminalTranscriptIO(toBindingTerminal(terminal), input.io)
   const address = terminal.address
   const key = bindingKeyOf(binding)
   const bindingSig = terminalBindingSignature(terminal)
@@ -373,11 +375,13 @@ export async function executeLoadEarlier(input: {
     address,
     cached,
     terminal,
-    io,
     fetchVelaMessages,
     isDisposed,
     getCurrent,
   } = input
+  const io = terminal
+    ? withTerminalTranscriptIO(toBindingTerminal(terminal), input.io)
+    : input.io
   if (cached.binding.kind === 'file' && cached.reader) {
     let state: HerdrTranscriptState<Message>
     let failed = false

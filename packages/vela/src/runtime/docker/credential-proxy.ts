@@ -148,7 +148,12 @@ export async function openCredentialProxy(options: Options) {
       !path?.startsWith('/') ||
       path.startsWith('//')
     ) {
-      outgoing.writeHead(403, { connection: 'close' }).end()
+      outgoing
+        .writeHead(403, {
+          'x-content-type-options': 'nosniff',
+          connection: 'close',
+        })
+        .end()
       return
     }
     const headers = endToEndHeaders(incoming.headers)
@@ -159,7 +164,13 @@ export async function openCredentialProxy(options: Options) {
       )
     const failed = () => {
       if (outgoing.headersSent) outgoing.destroy()
-      else outgoing.writeHead(502, { connection: 'close' }).end()
+      else
+        outgoing
+          .writeHead(502, {
+            'x-content-type-options': 'nosniff',
+            connection: 'close',
+          })
+          .end()
     }
     try {
       const channel = (options.upstreamRequest ?? request)(
@@ -193,7 +204,12 @@ export async function openCredentialProxy(options: Options) {
   tls.on('connection', own)
   const innerPort = await listen(tls, loopback)
   const proxy = createHttpServer((_incoming, outgoing) => {
-    outgoing.writeHead(403, { connection: 'close' }).end()
+    outgoing
+      .writeHead(403, {
+        'x-content-type-options': 'nosniff',
+        connection: 'close',
+      })
+      .end()
   })
   proxy.on('connection', own)
   proxy.on('connect', (incoming, socket, head) => {

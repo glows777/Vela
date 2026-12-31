@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dispatchHerdrCoreRequest } from '../src/main/herdr/dispatch-core.ts'
-import { parseAgyQueuedOn } from '../src/main/herdr/native-queue-agy.ts'
+import {
+  extractAgyBox,
+  parseAgyQueuedOn,
+} from '../src/main/herdr/native-queue-agy.ts'
 import {
   replayClaudeQueue,
   restoreClaudeImagePaths,
@@ -438,5 +441,29 @@ describe('Round 1 review regressions: truncation ambiguity, partial popAll, note
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  test('P3-4: findAgyBoxEdges skips non-icon footer/background panels instead of misreading them as the input box', () => {
+    const screenWithPlainFooterPanel = [
+      '▸ follow up check (alt+m to send immediately)',
+      '────────────────────────────────────────',
+      '> draft text inside real box',
+      '────────────────────────────────────────',
+      'Background task: compiling assets',
+      'Elapsed 00:14 · press tab to inspect',
+      '────────────────────────────────────────',
+      'Press up to edit queued messages',
+    ].join('\n')
+
+    const parsed = parseAgyQueuedOn(screenWithPlainFooterPanel, [
+      'follow up check',
+    ])
+    expect(parsed.ok).toBe(true)
+    expect(parsed.items).toHaveLength(1)
+    expect(parsed.items[0]?.text).toBe('follow up check')
+
+    const extracted = extractAgyBox(screenWithPlainFooterPanel)
+    expect(extracted.ok).toBe(true)
+    expect(extracted.box).toEqual(['draft text inside real box'])
   })
 })

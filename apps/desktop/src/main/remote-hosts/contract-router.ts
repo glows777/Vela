@@ -36,6 +36,7 @@ import {
   RemoteBridgeClientError,
   type RemoteHostBridgeClient,
 } from './bridge-client.ts'
+import { isReconnectWaitableRequest } from './bridge-client-frames.ts'
 import type { RemoteHostRegistry } from './registry.ts'
 
 export type ConnectedRemoteHost = {
@@ -87,6 +88,7 @@ export function requireConnectedRemoteHost(
   registry: RemoteHostRegistry,
   hostId: string,
   syncBinder?: () => void,
+  options?: { allowReconnecting?: boolean },
 ): ConnectedRemoteHost {
   syncBinder?.()
   if (!isValidRemoteHostId(hostId)) {
@@ -103,7 +105,10 @@ export function requireConnectedRemoteHost(
     )
   }
   const client = registry.getClient(hostId)
-  if (!client?.isConnected()) {
+  const canWait =
+    options?.allowReconnecting === true &&
+    client?.getStatus().state === 'reconnecting'
+  if (!client || (!client.isConnected() && !canWait)) {
     throw new RemoteBridgeClientError(
       'disconnected',
       `Remote host "${summary.name}" (${hostId}) is not connected (status: ${summary.status.state}).`,
@@ -234,10 +239,16 @@ export async function dispatchTerminalContractRequest<
       if (!target) {
         return await dispatchLocal(request)
       }
+      if (scope === 'herdr' && method === 'interrupt') {
+        registry
+          .getClient(target.hostId)
+          ?.cancelPendingSendWaits('Cancelled by interrupt.')
+      }
       const { client } = requireConnectedRemoteHost(
         registry,
         target.hostId,
         syncBinder,
+        { allowReconnecting: isReconnectWaitableRequest(scope, request) },
       )
       const forwarded = withStrippedTerminalField(
         request,
@@ -440,6 +451,12 @@ export async function dispatchProjectsContractRequest<
         registry,
         ctx.effectiveHostId,
         syncBinder,
+        {
+          allowReconnecting: isReconnectWaitableRequest(
+            'projects',
+            ctx.payload,
+          ),
+        },
       )
       const remoteResult = await client.request('projects', ctx.payload)
       return rewriteResponse(

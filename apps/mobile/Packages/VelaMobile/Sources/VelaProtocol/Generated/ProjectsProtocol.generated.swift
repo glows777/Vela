@@ -4054,7 +4054,7 @@ public extension BridgeRPCClientHost {
         attachedOutputs: [ProjectAttachedOutput]? = nil,
         attachments: [HerdrQueueAttachmentInput]? = nil
     ) async throws -> ProjectSendMessageResult {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments), as: ProjectSendMessageResult.self, timeoutSeconds: 45)
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments), as: ProjectSendMessageResult.self, timeoutSeconds: 45, waitForReconnect: true)
     }
 
     func listProjectSubscriptions(slug: String, threadId: String? = nil) async throws -> ProjectSubscriptionsListResult {

@@ -8,7 +8,7 @@ import { vela } from '../vela.ts'
 import { styles } from './composer-styles.ts'
 import type { DraftFile } from './draft-files.ts'
 import { ImageAnnotateDialog } from './image-annotate-dialog.tsx'
-import { ImageViewer } from './image-preview.tsx'
+import { ImageViewer, isSvgImageRef } from './image-preview.tsx'
 
 export const chooseDesktopFiles = () => vela.chooseFiles()
 
@@ -125,7 +125,9 @@ export function ComposerAttachmentStrip({
                       ? formatAttachmentSize(att.ready.size)
                       : t('chat.composer.reading')}
                 </span>
-                {imageSrc && onReplace ? (
+                {imageSrc &&
+                onReplace &&
+                !isSvgImageRef(att.name, att.ready?.mimeType, imageSrc) ? (
                   <button
                     type="button"
                     className={styles.attachAnnotate}

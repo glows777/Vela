@@ -32,14 +32,159 @@ import { formatSanitizedBridgeError } from './url-policy.ts'
 
 const FALLBACK_RPC_ERROR_TEXT = 'Remote Host Bridge RPC failed.'
 const CLOSE_GRACE_MS = 250
+const PROJECTS_NOT_CONFIGURED_HINT =
+  'Remote Host Bridge does not have Projects enabled (check for .projects-controller.lock contention with another Vela process or --no-projects).'
 
 export type RemoteBridgeClientErrorCode =
   | 'disconnected'
   | 'unauthorized'
   | 'redirect_disallowed'
   | 'timeout'
+  | 'aborted'
   | 'protocol_error'
   | 'disposed'
+
+export type RemoteBridgeRequestOptions = {
+  timeoutMs?: number
+  signal?: AbortSignal
+  waitForReconnect?: boolean
+  sendWaitMs?: number
+}
+
+export type RemoteHostBridgeClientOptions = {
+  hostId?: import('./types.ts').RemoteHostId
+  baseUrl: string
+  token: string
+  autoReconnect?: boolean
+  rpcTimeoutMs?: number
+  sendWaitMs?: number
+  handshakeTimeoutMs?: number
+  heartbeatIntervalMs?: number
+  readTimeoutMs?: number
+  reconnectBaseDelayMs?: number
+  reconnectMaxDelayMs?: number
+  now?: () => number
+  random?: () => number
+  onError?: (context: string, error: Error) => void
+}
+
+const RECONNECT_WAITABLE_METHODS: Readonly<
+  Record<string, ReadonlySet<string>>
+> = {
+  herdr: new Set(['send', 'queueSend', 'put']),
+  projects: new Set(['sendMessage']),
+}
+
+/**
+ * Only user send/upload RPCs wait across a brief `reconnecting` window; read
+ * probes and health checks still fail fast with `disconnected`.
+ */
+export function isReconnectWaitableRequest(
+  scope: BridgeRequestScope,
+  payload: Record<string, unknown>,
+): boolean {
+  const method = typeof payload.method === 'string' ? payload.method : ''
+  return Boolean(RECONNECT_WAITABLE_METHODS[scope]?.has(method))
+}
+
+export function resolveBridgeRequestConfig(
+  scope: BridgeRequestScope,
+  payload: Record<string, unknown>,
+  timeoutOrOptions: number | RemoteBridgeRequestOptions,
+  defaults: { rpcTimeoutMs: number; sendWaitMs: number },
+): {
+  timeoutMs: number
+  waitMs: number
+  shouldWait: boolean
+  signal?: AbortSignal
+} {
+  const opts =
+    typeof timeoutOrOptions === 'number'
+      ? { timeoutMs: timeoutOrOptions }
+      : timeoutOrOptions
+  const timeoutMs = opts.timeoutMs ?? defaults.rpcTimeoutMs
+  const waitMs = opts.sendWaitMs ?? defaults.sendWaitMs
+  const shouldWait =
+    (opts.waitForReconnect ?? isReconnectWaitableRequest(scope, payload)) &&
+    waitMs > 0
+  return { timeoutMs, waitMs, shouldWait, signal: opts.signal }
+}
+
+type SendWaitEntry = {
+  resolve: () => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+  signal?: AbortSignal
+  onAbort?: () => void
+}
+
+/** Bounded, AbortSignal-cancellable queue for sends issued during transient reconnects. */
+export class ReconnectSendWaitQueue {
+  private readonly waiters = new Set<SendWaitEntry>()
+
+  wait(options: { waitMs: number; signal?: AbortSignal }): Promise<void> {
+    if (options.signal?.aborted) {
+      return Promise.reject(
+        new RemoteBridgeClientError(
+          'aborted',
+          'Send cancelled while waiting for reconnect.',
+        ),
+      )
+    }
+    const effectiveWaitMs = Math.max(10, Math.trunc(options.waitMs))
+    return new Promise<void>((resolve, reject) => {
+      const entry: SendWaitEntry = {
+        resolve: () => {
+          this.detach(entry)
+          resolve()
+        },
+        reject: (err) => {
+          this.detach(entry)
+          reject(err)
+        },
+        timer: setTimeout(() => {
+          entry.reject(
+            new RemoteBridgeClientError(
+              'disconnected',
+              `Remote Host Bridge did not reconnect within ${effectiveWaitMs}ms.`,
+            ),
+          )
+        }, effectiveWaitMs),
+        signal: options.signal,
+      }
+      entry.timer.unref?.()
+      if (options.signal) {
+        const onAbort = () => {
+          entry.reject(
+            new RemoteBridgeClientError(
+              'aborted',
+              'Send cancelled while waiting for reconnect.',
+            ),
+          )
+        }
+        entry.onAbort = onAbort
+        options.signal.addEventListener('abort', onAbort, { once: true })
+      }
+      this.waiters.add(entry)
+    })
+  }
+
+  resolveAll(): void {
+    for (const entry of [...this.waiters]) entry.resolve()
+  }
+
+  rejectAll(error: Error): void {
+    for (const entry of [...this.waiters]) entry.reject(error)
+  }
+
+  private detach(entry: SendWaitEntry): void {
+    if (!this.waiters.delete(entry)) return
+    clearTimeout(entry.timer)
+    if (entry.signal && entry.onAbort) {
+      entry.signal.removeEventListener('abort', entry.onAbort)
+    }
+  }
+}
 
 export class RemoteBridgeClientError extends Error {
   readonly code: RemoteBridgeClientErrorCode
@@ -304,7 +449,7 @@ export class PendingRpcTracker {
   }
 }
 
-export function dispatchBridgeServerEvent(
+function dispatchBridgeServerEvent(
   frame: Record<string, unknown>,
   snapshotReceiver: ReturnType<typeof createSnapshotDeltaReceiver>,
   emit: <K extends RemoteBridgeEventKey>(
@@ -371,5 +516,59 @@ export function dispatchBridgeServerEvent(
         })
       }
       return
+  }
+}
+
+export function dispatchBridgeTextFrame(
+  text: string,
+  ctx: {
+    token: string
+    pendingRpcs: PendingRpcTracker
+    snapshotReceiver: ReturnType<typeof createSnapshotDeltaReceiver>
+    sendPong: () => void
+    onPong: () => void
+    onProjectsOk: () => void
+    onProjectsError: (hint: string) => void
+    emit: <K extends RemoteBridgeEventKey>(
+      event: K,
+      payload: RemoteBridgeEventMap[K],
+    ) => void
+    reportError: (context: string, err: unknown) => void
+  },
+): void {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (err) {
+    ctx.reportError('ws:json', err)
+    return
+  }
+  if (!isRecord(parsed) || typeof parsed.type !== 'string') return
+  if (parsed.type === 'ping') {
+    ctx.sendPong()
+    return
+  }
+  if (parsed.type === 'pong') {
+    ctx.onPong()
+    return
+  }
+  if (parsed.type === 'res') {
+    ctx.pendingRpcs.handleResponse(parsed, {
+      token: ctx.token,
+      onProjectsOk: ctx.onProjectsOk,
+      onProjectsNotConfigured: (errPayload) => {
+        const sanitized = formatSanitizedBridgeError(errPayload.message, [
+          ctx.token,
+        ])
+        const hint = sanitized
+          ? `${sanitized} ${PROJECTS_NOT_CONFIGURED_HINT}`
+          : PROJECTS_NOT_CONFIGURED_HINT
+        ctx.onProjectsError(hint)
+      },
+    })
+    return
+  }
+  if (parsed.type === 'event') {
+    dispatchBridgeServerEvent(parsed, ctx.snapshotReceiver, ctx.emit)
   }
 }

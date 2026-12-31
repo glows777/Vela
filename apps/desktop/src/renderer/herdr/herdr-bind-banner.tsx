@@ -54,10 +54,12 @@ function formatCandidateTime(t: TranslateFn, updatedAtMs?: number): string {
 
 export function HerdrBindBanner({
   engine,
+  reason,
   listCandidates,
   onBind,
 }: {
   engine: string
+  reason?: string
   listCandidates: () => Promise<HerdrTranscriptCandidate[]>
   onBind: (sessionId: string, path: string) => Promise<void>
 }) {
@@ -127,27 +129,34 @@ export function HerdrBindBanner({
     }
   }
 
+  const isSessionNotSaved = reason === 'session_not_saved'
+
   return (
     <div
       ref={wrapRef}
+      data-bind-reason={reason}
       className="relative flex items-center justify-between gap-3 px-3 py-2 rounded-inner border border-hairline bg-paper text-[12px] text-muted"
     >
       <div className="flex items-center gap-2 min-w-0">
         <Link2 size={13} className="flex-none text-subtle" aria-hidden="true" />
         <span className="truncate">
-          {t('herdr.bind.bannerMessage', { engine })}
+          {isSessionNotSaved
+            ? t('herdr.bind.sessionNotSaved', { engine })
+            : t('herdr.bind.bannerMessage', { engine })}
         </span>
       </div>
-      <Button
-        variant="secondary"
-        size="sm"
-        className="flex-none gap-1"
-        aria-expanded={open}
-        onClick={() => void handleToggle()}
-      >
-        <span>{t('herdr.bind.button')}</span>
-        <ChevronDown size={12} aria-hidden="true" />
-      </Button>
+      {!isSessionNotSaved ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="flex-none gap-1"
+          aria-expanded={open}
+          onClick={() => void handleToggle()}
+        >
+          <span>{t('herdr.bind.button')}</span>
+          <ChevronDown size={12} aria-hidden="true" />
+        </Button>
+      ) : null}
 
       {open ? (
         <div

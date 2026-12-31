@@ -270,3 +270,58 @@ export function matchesComposerHeldText(
     (held.length >= Math.min(sent.length, 12) && sent.includes(held))
   )
 }
+
+const MAX_CLEAR_DRAFT_LINES = 12
+const SLASH_COMMAND_HEAD_RE = /^\/[\w:-]+/
+
+export const BRACKETED_PASTE_START = '\x1b[200~'
+export const BRACKETED_PASTE_END = '\x1b[201~'
+export const NOT_SUBMITTED_MESSAGE =
+  "The message reached the agent's input box, but Enter didn't send it. It is still there: press Enter in the agent's terminal to send it."
+
+export type PromptDeliveryMode =
+  | 'claude-raw-slash'
+  | 'pi-pasted-slash'
+  | 'standard'
+
+export class HerdrPromptNotSubmittedError extends Error {
+  readonly code = 'not_submitted' as const
+  constructor(message = NOT_SUBMITTED_MESSAGE) {
+    super(message)
+    this.name = 'HerdrPromptNotSubmittedError'
+  }
+}
+
+/** Builds terminal control bytes (`\x15\x0b`, capped at 12 lines, leading `\x1b` only for `pi` slash popup). */
+export function clearDraftBytes(draft: string, piSlash: boolean): string {
+  const lines = Math.min(
+    MAX_CLEAR_DRAFT_LINES,
+    Math.max(1, draft.split('\n').length),
+  )
+  const prefix = piSlash ? '\x1b' : ''
+  return lines <= 1
+    ? `${prefix}\x15\x0b`
+    : `${prefix}${'\x15\x0b\x7f\x0b'.repeat(lines - 1)}\x15\x0b`
+}
+
+/** True for `/compact`, `/model foo`, `/skill:bar` — false for file paths like `/tmp/a.png`. */
+export function isSlashCommand(text: string): boolean {
+  const trimmed = text.trimStart()
+  const match = SLASH_COMMAND_HEAD_RE.exec(trimmed)
+  if (!match) return false
+  const rest = trimmed.slice(match[0]!.length)
+  return rest === '' || /^\s/.test(rest)
+}
+
+/** True for single-line slash commands (<= 500 chars, no CR/LF) eligible for engine-specific delivery. */
+export function isSingleLineSlashCommand(text: string): boolean {
+  return text.length <= 500 && !/[\r\n]/.test(text) && isSlashCommand(text)
+}
+
+/** True when a single-line slash command carries non-empty arguments (e.g. `/model sonnet`). */
+export function hasSlashArg(text: string): boolean {
+  if (!isSingleLineSlashCommand(text)) return false
+  const trimmed = text.trim()
+  const match = SLASH_COMMAND_HEAD_RE.exec(trimmed)
+  return Boolean(match && trimmed.slice(match[0]!.length).trim().length > 0)
+}

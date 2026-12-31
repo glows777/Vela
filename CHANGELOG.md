@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Skip persisting uncommitted `discoveredTools` when a turn is aborted before commit (`packages/vela/src/driver/runtime-adapter.ts`) so aborted turns never mutate the session's prompt-cache tool prefix; emit `X-Content-Type-Options: nosniff` across local Core HTTP handlers (`oauth/callback-server.ts`, `webhooks/event-receiver.ts`, `docker-guest-https-router.ts`, and `docker/credential-proxy.ts` error responses). [#1446](https://github.com/glows777/Vela/issues/1446)
+
 ## [0.14.1] - 2026-12-31
 
 ### Added

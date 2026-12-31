@@ -45,13 +45,13 @@ function asValidRate(raw: unknown): ModelRate | null {
     Number.isFinite(rec.cacheRead) &&
     rec.cacheRead >= 0
       ? rec.cacheRead
-      : 0
+      : input
   const cacheWrite =
     typeof rec.cacheWrite === 'number' &&
     Number.isFinite(rec.cacheWrite) &&
     rec.cacheWrite >= 0
       ? rec.cacheWrite
-      : 0
+      : input
   return { input, output, cacheRead, cacheWrite }
 }
 

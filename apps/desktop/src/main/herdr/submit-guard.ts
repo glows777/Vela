@@ -28,6 +28,7 @@ import {
 } from './codex-takeover.ts'
 import { closeClaudeLimitMenu } from './limit-menu.ts'
 import {
+  classifyTerminalScreen,
   ENGINE_SCREEN_RULES,
   evaluateDeliveryGate,
   HerdrAgentStartupBlockedError,
@@ -45,7 +46,30 @@ import {
   preparePiSendTracker,
   waitOutPiRetrying,
 } from './startup-readiness.ts'
-import type { SubmitGuardEngine } from './submit-composer-extract.ts'
+import {
+  BRACKETED_PASTE_END,
+  BRACKETED_PASTE_START,
+  clearDraftBytes,
+  HerdrPromptNotSubmittedError,
+  hasSlashArg,
+  isSingleLineSlashCommand,
+  isSlashCommand,
+  NOT_SUBMITTED_MESSAGE,
+  type PromptDeliveryMode,
+  type SubmitGuardEngine,
+} from './submit-composer-extract.ts'
+
+export {
+  BRACKETED_PASTE_END,
+  BRACKETED_PASTE_START,
+  clearDraftBytes,
+  HerdrPromptNotSubmittedError,
+  hasSlashArg,
+  isSingleLineSlashCommand,
+  isSlashCommand,
+  NOT_SUBMITTED_MESSAGE,
+  type PromptDeliveryMode,
+}
 
 function toSubmitGuardEngine(
   raw: string | null | undefined,
@@ -68,26 +92,6 @@ const CLEAR_DRAFT_SETTLE_MS = 80
 const PI_ESC_SPLIT_MS = 60
 const PI_SLASH_RETRY_SETTLE_MS = 250
 const PI_SLASH_RETRY_TRIES = 2
-const MAX_CLEAR_DRAFT_LINES = 12
-const SLASH_COMMAND_HEAD_RE = /^\/[\w:-]+/
-
-export const BRACKETED_PASTE_START = '\x1b[200~'
-export const BRACKETED_PASTE_END = '\x1b[201~'
-export const NOT_SUBMITTED_MESSAGE =
-  "The message reached the agent's input box, but Enter didn't send it. It is still there: press Enter in the agent's terminal to send it."
-
-export type PromptDeliveryMode =
-  | 'claude-raw-slash'
-  | 'pi-pasted-slash'
-  | 'standard'
-
-export class HerdrPromptNotSubmittedError extends Error {
-  readonly code = 'not_submitted' as const
-  constructor(message = NOT_SUBMITTED_MESSAGE) {
-    super(message)
-    this.name = 'HerdrPromptNotSubmittedError'
-  }
-}
 
 export type SubmitGuardIO = {
   readScreen(): Promise<string | null>
@@ -150,40 +154,6 @@ export type DeliverHardenedPromptOptions = {
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 
-/** Builds terminal control bytes (`\x15\x0b`, capped at 12 lines, leading `\x1b` only for `pi` slash popup). */
-export function clearDraftBytes(draft: string, piSlash: boolean): string {
-  const lines = Math.min(
-    MAX_CLEAR_DRAFT_LINES,
-    Math.max(1, draft.split('\n').length),
-  )
-  const prefix = piSlash ? '\x1b' : ''
-  return lines <= 1
-    ? `${prefix}\x15\x0b`
-    : `${prefix}${'\x15\x0b\x7f\x0b'.repeat(lines - 1)}\x15\x0b`
-}
-
-/** True for `/compact`, `/model foo`, `/skill:bar` — false for file paths like `/tmp/a.png`. */
-export function isSlashCommand(text: string): boolean {
-  const trimmed = text.trimStart()
-  const match = SLASH_COMMAND_HEAD_RE.exec(trimmed)
-  if (!match) return false
-  const rest = trimmed.slice(match[0]!.length)
-  return rest === '' || /^\s/.test(rest)
-}
-
-/** True for single-line slash commands (<= 500 chars, no CR/LF) eligible for engine-specific delivery. */
-export function isSingleLineSlashCommand(text: string): boolean {
-  return text.length <= 500 && !/[\r\n]/.test(text) && isSlashCommand(text)
-}
-
-/** True when a single-line slash command carries non-empty arguments (e.g. `/model sonnet`). */
-export function hasSlashArg(text: string): boolean {
-  if (!isSingleLineSlashCommand(text)) return false
-  const trimmed = text.trim()
-  const match = SLASH_COMMAND_HEAD_RE.exec(trimmed)
-  return Boolean(match && trimmed.slice(match[0]!.length).trim().length > 0)
-}
-
 /** Selects raw-typed (`claude`), bracketed-paste (`pi`/`omp`), or standard `terminal.send` delivery. */
 export function resolvePromptDeliveryMode(
   engine: string | null | undefined,
@@ -194,6 +164,17 @@ export function resolvePromptDeliveryMode(
   if (norm === 'claude') return 'claude-raw-slash'
   if (norm === 'pi') return 'pi-pasted-slash'
   return 'standard'
+}
+
+function isPiSpinnerWorking(
+  screen: string,
+  engine: string | null | undefined,
+): boolean {
+  const norm = normalizeScreenEngine(engine)
+  return (
+    (norm === 'pi' || norm === 'vela') &&
+    classifyTerminalScreen({ screen, engine: norm }).kind === 'working'
+  )
 }
 
 /**
@@ -217,7 +198,11 @@ export async function ensureSubmitted(
   const holds = async (): Promise<boolean> => {
     if (io.isBlocked?.()) return false
     const screen = await io.readScreen()
-    return screen !== null && screenComposerHolds(screen, text, options?.engine)
+    return (
+      screen !== null &&
+      !isPiSpinnerWorking(screen, options?.engine) &&
+      screenComposerHolds(screen, text, options?.engine)
+    )
   }
   const goes = async (windowMs: number): Promise<boolean> => {
     for (let waited = 0; ; waited += pollMs) {
@@ -374,7 +359,6 @@ export async function deliverHardenedPrompt(
     preScreen = await safeReadScreenText(client, address)
     return preScreen
   }
-
   const gateFor = (screen: string, phase: 'pre_send' | 'blocked_recovery') =>
     evaluateDeliveryGate({
       screen,
@@ -385,7 +369,6 @@ export async function deliverHardenedPrompt(
       force: false,
       phase,
     })
-
   const dismissLimitMenu = async (screen: string) =>
     guardEngine === 'claude' &&
     client.readScreen &&
@@ -394,10 +377,7 @@ export async function deliverHardenedPrompt(
           {
             readScreen: readCurrentScreen,
             sendEsc: async () => {
-              if (client.keys) {
-                await client.keys(address, ['esc'])
-                return
-              }
+              if (client.keys) return void (await client.keys(address, ['esc']))
               await writeViaAttach(client, address, terminal, (h) =>
                 h.write('\x1b', h.automaticInput),
               )
@@ -618,15 +598,19 @@ export async function deliverHardenedPrompt(
       for (let attempt = 0; attempt < PI_SLASH_RETRY_TRIES; attempt++) {
         await sleep(retrySettleMs)
         const after = await safeReadScreenText(client, address)
-        if (after === null || !screenComposerHolds(after, wireText, 'pi')) break
+        if (
+          after === null ||
+          isPiSpinnerWorking(after, 'pi') ||
+          !screenComposerHolds(after, wireText, 'pi')
+        )
+          break
         await writeViaAttach(client, address, liveTerminal, (handle) => {
           if (
             handle.terminal.state === 'live' &&
             (effectiveSendOpts?.force ||
               handle.terminal.status?.state !== 'blocked')
-          ) {
+          )
             handle.write('\r', handle.automaticInput)
-          }
         })
       }
     }

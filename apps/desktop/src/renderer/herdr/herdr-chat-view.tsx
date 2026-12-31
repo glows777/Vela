@@ -429,6 +429,7 @@ export function HerdrChatView({
       <HerdrBindBanner
         key={terminal.address}
         engine={autoTranscript.state.binding.engine}
+        reason={autoTranscript.state.binding.reason}
         listCandidates={autoTranscript.listCandidates}
         onBind={autoTranscript.bind}
       />
@@ -571,9 +572,18 @@ export function HerdrChatView({
             contentVersion={`${terminal.address}:${boundTranscript?.messages.length ?? 0}:${boundTranscript?.totalLines ?? 0}`}
             focusSeq={findCtrl.findFocusSeq}
             initialQuery={findCtrl.initialQuery}
+            initialAnchor={findCtrl.initialAnchor}
             initialQuerySeq={findCtrl.initialQuerySeq}
             preferLatest={findCtrl.preferLatest}
+            loadingInitial={
+              tier1Content === undefined &&
+              (!boundTranscript
+                ? autoTranscript.loading
+                : !boundTranscript.hasEarlier && autoTranscript.revalidating)
+            }
             hasEarlier={Boolean(boundTranscript?.hasEarlier)}
+            loadingEarlier={autoTranscript.loadingEarlier}
+            onLoadEarlier={autoTranscript.loadEarlier}
             onClose={findCtrl.closeFind}
           />
         ) : null}

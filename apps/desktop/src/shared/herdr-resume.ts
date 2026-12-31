@@ -5,6 +5,7 @@
  */
 
 import { normalizeHerdrEngine, unwrapHerdrShellArgv } from './herdr.ts'
+import { splitShellWords } from './herdr-helpers.ts'
 
 export type ResumableEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
 
@@ -46,16 +47,6 @@ const UUID_RE =
 // biome-ignore lint/suspicious/noControlCharactersInRegex: match OSC 7577 resume frames
 const OSC_7577_RE = /\x1b\]7577;([^\x07\x1b]*)(?:\x07|\x1b\\|$)/g
 const OSC_7577_META_SUFFIX_RE = /(?::(?:pid|time|mac)=[^:\s]*)+$/
-const SHELL_C_FLAG_RE = /^-[a-zA-Z]*c[a-zA-Z]*$/
-const WRAPPER_SHELLS = new Set([
-  'sh',
-  'zsh',
-  'bash',
-  'dash',
-  'ksh',
-  'ash',
-  'fish',
-])
 
 function isResumableEngine(
   raw: string | null | undefined,
@@ -97,59 +88,11 @@ export function extractArgvFlagValue(
 }
 
 function splitCommandTokens(command: string): string[] {
-  const tokens: string[] = []
-  let current = ''
-  let quote: '"' | "'" | null = null
-  let escaped = false
-  let hasToken = false
-  for (const ch of command.trim()) {
-    if (escaped) {
-      current += ch
-      escaped = false
-      hasToken = true
-      continue
-    }
-    if (ch === '\\' && quote !== "'") {
-      escaped = true
-      hasToken = true
-      continue
-    }
-    if (quote) {
-      if (ch === quote) quote = null
-      else current += ch
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      hasToken = true
-      continue
-    }
-    if (/\s/.test(ch)) {
-      if (hasToken) {
-        tokens.push(current)
-        current = ''
-        hasToken = false
-      }
-      continue
-    }
-    current += ch
-    hasToken = true
-  }
-  if (hasToken) tokens.push(current)
-  return tokens
+  return splitShellWords(command, false) ?? []
 }
 
 function unwrapResumeTokens(argv: readonly string[]): readonly string[] {
-  let unwrapped = unwrapHerdrShellArgv(argv)
-  if (
-    unwrapped.length === 3 &&
-    SHELL_C_FLAG_RE.test(unwrapped[1] ?? '') &&
-    WRAPPER_SHELLS.has(normalizeHerdrEngine(unwrapped[0]) ?? '')
-  ) {
-    const inner = splitCommandTokens(unwrapped[2] ?? '')
-    unwrapped = inner[0] === 'exec' ? inner.slice(1) : inner
-  }
-  return unwrapped
+  return unwrapHerdrShellArgv(argv)
 }
 
 export function extractCodexResumeIdFromArgv(

@@ -4688,6 +4688,22 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrTranscriptSearchAnchor: Codable, Sendable, Equatable {
+        public var messageId: String?
+        public var byteOffset: Int?
+        public var excerpt: String?
+
+        public init(
+            messageId: String? = nil,
+            byteOffset: Int? = nil,
+            excerpt: String? = nil
+        ) {
+            self.messageId = messageId
+            self.byteOffset = byteOffset
+            self.excerpt = excerpt
+        }
+    }
+
     struct HerdrTranscriptSearchHit: Codable, Sendable, Equatable {
         public var terminal: String
         public var engine: String
@@ -4698,6 +4714,7 @@ public extension GeneratedProtocol {
         public var role: HerdrTranscriptSearchRole
         public var live: Bool
         public var updatedAt: Int64
+        public var anchor: HerdrTranscriptSearchAnchor?
 
         public init(
             terminal: String,
@@ -4708,7 +4725,8 @@ public extension GeneratedProtocol {
             snippet: String,
             role: HerdrTranscriptSearchRole,
             live: Bool,
-            updatedAt: Int64
+            updatedAt: Int64,
+            anchor: HerdrTranscriptSearchAnchor? = nil
         ) {
             self.terminal = terminal
             self.engine = engine
@@ -4719,6 +4737,7 @@ public extension GeneratedProtocol {
             self.role = role
             self.live = live
             self.updatedAt = updatedAt
+            self.anchor = anchor
         }
 
         enum CodingKeys: String, CodingKey {
@@ -4731,6 +4750,7 @@ public extension GeneratedProtocol {
             case role
             case live
             case updatedAt
+            case anchor
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -4744,6 +4764,7 @@ public extension GeneratedProtocol {
             try container.encode(role, forKey: .role)
             try container.encode(live, forKey: .live)
             try container.encode(updatedAt, forKey: .updatedAt)
+            try container.encodeIfPresent(anchor, forKey: .anchor)
         }
     }
 
@@ -6158,7 +6179,7 @@ public extension BridgeRPCClientHost {
         text: String,
         opts: HerdrSendOptions? = nil
     ) async throws -> HerdrSendResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts), as: HerdrSendResult.self)
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts), as: HerdrSendResult.self, waitForReconnect: true)
     }
 
     func loadEarlierTranscript(terminal: String) async throws -> HerdrTranscriptState<ChatMessage> {
