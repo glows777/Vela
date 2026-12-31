@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createIntelligentUiPool } from '../src/main/intelligent-ui/pool.ts'
@@ -33,12 +33,11 @@ import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import { createPoolMdxPreviewRenderer } from '../src/shared/intelligent-ui/mdx-preview.ts'
 import { THEME_PRESETS } from '../src/shared/theme-palettes.ts'
+import { cleanupTrackedTempDirs } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('notification-hud-model', () => {

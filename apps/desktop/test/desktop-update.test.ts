@@ -129,17 +129,19 @@ async function fixture(machine = 62, asar = false) {
   return { base, exe, build, deps, signal }
 }
 
-test('Electron updater extracts app.asar as one file and fingerprints its physical bytes', async () => {
-  const { base, exe, build } = await fixture(62, true)
-  const input = join(base, 'input.json')
-  writeFileSync(input, JSON.stringify({ exe, build }))
+async function runUpdateWorker(
+  base: string,
+  sha256: string,
+  input: string,
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number; errors: string; messages: unknown[] }> {
   const messages: unknown[] = []
   const helper = Bun.spawn(
     [
       createRequire(import.meta.url)('electron'),
       join(import.meta.dir, 'fixtures/update-worker.mjs'),
       '--apply',
-      build.sha256,
+      sha256,
       input,
     ],
     {
@@ -147,6 +149,7 @@ test('Electron updater extracts app.asar as one file and fingerprints its physic
         HOME: base,
         VELA_DIR: join(base, 'data'),
         ELECTRON_RUN_AS_NODE: '1',
+        ...extraEnv,
       },
       serialization: 'json',
       ipc: (message) => messages.push(message),
@@ -158,6 +161,18 @@ test('Electron updater extracts app.asar as one file and fingerprints its physic
     helper.exited,
     new Response(helper.stderr).text(),
   ])
+  return { code, errors, messages }
+}
+
+test('Electron updater extracts app.asar as one file and fingerprints its physical bytes', async () => {
+  const { base, exe, build } = await fixture(62, true)
+  const input = join(base, 'input.json')
+  writeFileSync(input, JSON.stringify({ exe, build }))
+  const { code, errors, messages } = await runUpdateWorker(
+    base,
+    build.sha256,
+    input,
+  )
   expect(code, errors).toBe(0)
   expect(messages).toContainEqual({
     phase: 'cancelled',
@@ -208,33 +223,15 @@ test('staged Electron updater verifies Ed25519 envelope and SHA-256 with zero di
       verifyArch: 'x64',
     }),
   )
-  const messages: unknown[] = []
-  const helper = Bun.spawn(
-    [
-      createRequire(import.meta.url)('electron'),
-      join(import.meta.dir, 'fixtures/update-worker.mjs'),
-      '--apply',
-      build.sha256,
-      input,
-    ],
+  const { code, errors, messages } = await runUpdateWorker(
+    base,
+    build.sha256,
+    input,
     {
-      env: {
-        HOME: base,
-        VELA_DIR: join(base, 'data'),
-        ELECTRON_RUN_AS_NODE: '1',
-        VELA_UPDATE_STAGED_ENVELOPE: envelopePath,
-        VELA_UPDATE_STAGED_ARCHIVE: archivePath,
-      },
-      serialization: 'json',
-      ipc: (message) => messages.push(message),
-      stderr: 'pipe',
-      timeout: 10000,
+      VELA_UPDATE_STAGED_ENVELOPE: envelopePath,
+      VELA_UPDATE_STAGED_ARCHIVE: archivePath,
     },
   )
-  const [code, errors] = await Promise.all([
-    helper.exited,
-    new Response(helper.stderr).text(),
-  ])
   expect(code, errors).toBe(0)
   expect(messages).toContainEqual({
     phase: 'cancelled',
@@ -251,32 +248,15 @@ test('staged Electron updater verifies Ed25519 envelope and SHA-256 with zero di
   tampered[0] = (tampered[0]! ^ 0xff) & 0xff
   writeFileSync(badEnv, JSON.stringify(envelope))
   writeFileSync(badArc, tampered)
-  const badHelper = Bun.spawn(
-    [
-      createRequire(import.meta.url)('electron'),
-      join(import.meta.dir, 'fixtures/update-worker.mjs'),
-      '--apply',
-      build.sha256,
-      input,
-    ],
+  const { code: badCode, errors: badErr } = await runUpdateWorker(
+    base,
+    build.sha256,
+    input,
     {
-      env: {
-        HOME: base,
-        VELA_DIR: join(base, 'data'),
-        ELECTRON_RUN_AS_NODE: '1',
-        VELA_UPDATE_STAGED_ENVELOPE: badEnv,
-        VELA_UPDATE_STAGED_ARCHIVE: badArc,
-      },
-      serialization: 'json',
-      ipc: () => {},
-      stderr: 'pipe',
-      timeout: 10000,
+      VELA_UPDATE_STAGED_ENVELOPE: badEnv,
+      VELA_UPDATE_STAGED_ARCHIVE: badArc,
     },
   )
-  const [badCode, badErr] = await Promise.all([
-    badHelper.exited,
-    new Response(badHelper.stderr).text(),
-  ])
   expect(badCode).not.toBe(0)
   expect(badErr).toContain('SHA-256')
   expect(existsSync(badDir)).toBe(false)
@@ -309,32 +289,15 @@ test('staged Electron updater verifies Ed25519 envelope and SHA-256 with zero di
       [keepEnv, keepArc],
     ],
   ] as const) {
-    const rejected = Bun.spawn(
-      [
-        createRequire(import.meta.url)('electron'),
-        join(import.meta.dir, 'fixtures/update-worker.mjs'),
-        '--apply',
-        build.sha256,
-        input,
-      ],
+    const { code: rejCode, errors: rejErr } = await runUpdateWorker(
+      base,
+      build.sha256,
+      input,
       {
-        env: {
-          HOME: base,
-          VELA_DIR: join(base, 'data'),
-          ELECTRON_RUN_AS_NODE: '1',
-          VELA_UPDATE_STAGED_ENVELOPE: envPath,
-          VELA_UPDATE_STAGED_ARCHIVE: arcPath,
-        },
-        serialization: 'json',
-        ipc: () => {},
-        stderr: 'pipe',
-        timeout: 10000,
+        VELA_UPDATE_STAGED_ENVELOPE: envPath,
+        VELA_UPDATE_STAGED_ARCHIVE: arcPath,
       },
     )
-    const [rejCode, rejErr] = await Promise.all([
-      rejected.exited,
-      new Response(rejected.stderr).text(),
-    ])
     expect(rejCode).not.toBe(0)
     expect(rejErr).toContain('Invalid staged Desktop update paths')
     for (const file of preserved) expect(existsSync(file)).toBe(true)

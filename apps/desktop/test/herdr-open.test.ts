@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -62,14 +55,16 @@ import {
   HERDR_TITLE_LABEL,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 function writeExecutable(filePath: string): void {
@@ -101,9 +96,7 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('herdr-app discovery and Open in Herdr', () => {

@@ -1,24 +1,27 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import {
-  _electron,
-  type ElectronApplication,
-  type FrameLocator,
-  type Locator,
-  type Page,
+import type {
+  ElectronApplication,
+  FrameLocator,
+  Locator,
+  Page,
 } from 'playwright'
 import { DEFAULT_WINDOW_BOUNDS } from '../src/main/window-bounds.ts'
-import { installFinalRendererBridge } from './fixtures/artifacts-final-bridge.ts'
+import {
+  expectSingleIsolatedSlice2Popout,
+  installFinalArtifactsBridge,
+  installSlice2ArtifactsBridge,
+  launchArtifactElectronApp,
+  waitUntilEqual as waitUntil,
+} from './fixtures/artifacts-electron-harness.ts'
 import {
   buildFinalElectronHarness,
   SAMPLE_JSX_ARTIFACT,
 } from './fixtures/artifacts-final-samples.ts'
-import { installSlice2RendererBridge } from './fixtures/artifacts-slice2-bridge.ts'
 import {
   buildSlice2ElectronHarness,
   INTERACTIVE_HTML,
@@ -113,26 +116,12 @@ function seedMarkdownFiles() {
 }
 
 async function launchDesktop(deviceScaleFactor = 2): Promise<Page> {
-  app = await _electron.launch({
-    executablePath: createRequire(import.meta.url)('electron'),
-    env: {
-      HOME: scratch,
-      TMPDIR: scratch,
-      VELA_DIR: join(scratch, 'data'),
-      VELA_OFFLINE: '1',
-      PATH: process.env.PATH,
-    },
-    args: [
-      ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
-      `--force-device-scale-factor=${deviceScaleFactor}`,
-      `--user-data-dir=${join(scratch, 'profile')}`,
-      join(scratch, 'electron.cjs'),
-    ],
+  const launched = await launchArtifactElectronApp(scratch, {
+    deviceScaleFactor,
+    viewport: DEFAULT_WINDOW_BOUNDS,
   })
-  const page = await app.firstWindow()
-  await page.setViewportSize(DEFAULT_WINDOW_BOUNDS)
-  page.setDefaultTimeout(process.env.CI ? 15_000 : 10_000)
-  return page
+  app = launched.app
+  return launched.page
 }
 
 afterEach(async () => {
@@ -143,22 +132,6 @@ afterEach(async () => {
     if (scratch) await rm(scratch, { recursive: true, force: true })
   }
 }, 15_000)
-
-async function waitUntil<T>(
-  probe: () => Promise<T>,
-  expected: T,
-  timeoutMs = 8000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  let last!: T
-  while (Date.now() < deadline) {
-    last = await probe()
-    if (last === expected) return last
-    await Bun.sleep(40)
-  }
-  expect(last).toBe(expected)
-  return last
-}
 
 async function checkViewport(
   panel: Locator,
@@ -280,7 +253,7 @@ test.serial(
     )
     // A 1px border is fractional in CSS pixels at 150% display scaling.
     const page = await launchDesktop(1.5)
-    await page.addInitScript(installFinalRendererBridge, {
+    await installFinalArtifactsBridge(page, {
       baseSettings: initialSettings,
       localCwd: localWorkspace,
       jsxSource: SAMPLE_JSX_ARTIFACT,
@@ -331,7 +304,7 @@ test.serial(
     seedMarkdownFiles()
     await buildSlice2ElectronHarness(desktop, scratch, localWorkspace)
     const page = await launchDesktop()
-    await page.addInitScript(installSlice2RendererBridge, {
+    await installSlice2ArtifactsBridge(page, {
       baseSettings: initialSettings,
       localCwd: localWorkspace,
       htmlContent: INTERACTIVE_HTML,
@@ -875,32 +848,7 @@ test.serial(
     // Markdown Pop-out opens isolated window with rendered content + inline Mermaid SVG + unwrapped image and zero window.vela/buttons
     await panel.locator('[data-artifact-overflow-trigger="true"]').click()
     await page.getByRole('menuitem', { name: 'Pop out window' }).click()
-    await waitUntil(
-      () =>
-        page.evaluate(
-          () =>
-            (
-              window as unknown as {
-                __s2Api?: { getPopoutCount: () => Promise<number> }
-              }
-            ).__s2Api?.getPopoutCount() ?? 0,
-        ),
-      1,
-    )
-    expect(
-      await page.evaluate(() =>
-        (
-          window as unknown as {
-            __s2Api?: {
-              getPopoutSecurityCheck: () => Promise<{
-                count: number
-                hasPreloadExposed: boolean
-              }>
-            }
-          }
-        ).__s2Api?.getPopoutSecurityCheck(),
-      ),
-    ).toEqual({ count: 1, hasPreloadExposed: false })
+    await expectSingleIsolatedSlice2Popout(page)
     await waitUntil(
       () =>
         page.evaluate(async () => {

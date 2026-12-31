@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseClaudeTranscript } from '../src/main/herdr/parsers/claude.ts'
 import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
@@ -22,19 +15,19 @@ import {
   SUBAGENT_LAUNCH_GRACE_MS,
   SUBAGENT_STALE_MS,
 } from '../src/main/herdr/subagent-transcript-io.ts'
-import { makeLocalIO as makeBaseLocalIO } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeLocalIO as makeBaseLocalIO,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-subagent-tx-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeLocalIO(homeDir: string): TranscriptIO {

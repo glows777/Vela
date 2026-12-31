@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { HerdrSleepingBar } from '../../src/renderer/herdr/herdr-finished-bar.tsx'
@@ -14,7 +14,6 @@ import {
   computeProjectThreadCounts,
   getProjectsStoreSnapshot,
   loadProjectDetail,
-  resetProjectsStoreForTest,
   startProjectsStore,
   totalProjectsWaitingCount,
 } from '../../src/renderer/projects/projects-store.ts'
@@ -34,42 +33,24 @@ import type {
   ProjectThreadRef,
 } from '../../src/shared/projects.ts'
 import type { ProjectsBridge } from '../../src/shared/projects-bridge.ts'
+import { makeProject as makeBaseProject } from '../support/fixtures.ts'
+import {
+  installMockProjectsBridge,
+  makeEmptyProjectDetail,
+  registerProjectsUiAfterEach,
+} from './projects-test-helpers.ts'
 
-const origWindow = (globalThis as { window?: unknown }).window
-
-afterEach(() => {
-  resetProjectsStoreForTest()
-  applyLocalePreference('en', undefined, false)
-  if (origWindow === undefined) {
-    delete (globalThis as { window?: unknown }).window
-  } else {
-    ;(globalThis as { window?: unknown }).window = origWindow
-  }
-})
+registerProjectsUiAfterEach()
 
 function makeProject(slug: string, name: string): ProjectRecord {
   const now = Date.UTC(2026, 11, 27, 10, 0, 0)
-  return {
-    schemaVersion: 1,
+  return makeBaseProject(slug, name, {
     id: `proj-${slug}`,
-    slug,
-    name,
     goal: '',
     repos: [],
-    engineDefaults: {
-      coordinator: { engine: 'claude', model: 'sonnet-4' },
-      defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-    },
-    useAccountMemory: true,
-    p2pEnabled: true,
-    autoSleepIdleThreads: true,
-    worktreeSetupScript: '',
-    pinned: false,
-    archived: false,
-    mainTerminalAddress: null,
     createdAt: now,
     updatedAt: now,
-  }
+  })
 }
 
 describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProjectThread error surfacing', () => {
@@ -297,25 +278,14 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     let shouldFail = true
     const proj = makeProject('alpha', 'Alpha')
 
-    const bridge = {
+    installMockProjectsBridge({
       listProjects: async () => [],
       info: async ({ projectSlug }: { projectSlug: string }) => {
         if (shouldFail) throw new Error(`disk read failed for ${projectSlug}`)
-        return {
-          project: proj,
-          instructions: '',
-          threads: [],
-          pendingProposals: [],
-          pendingP2PApprovals: [],
-          p2pGrants: [],
-        }
+        return makeEmptyProjectDetail(proj) as never
       },
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: bridge },
-    }
+    })
 
     const failed = await loadProjectDetail('alpha')
     expect(failed).toBeNull()
@@ -345,22 +315,14 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
   test('p2p_approval_resolved with bilateral grant updates p2pGrants on BOTH cached projects', async () => {
     const projA = makeProject('proj-a', 'Project A')
     const projB = makeProject('proj-b', 'Project B')
-    const bridge = {
+    installMockProjectsBridge({
       listProjects: async () => [projA, projB],
-      info: async ({ projectSlug }: { projectSlug: string }) => ({
-        project: projectSlug === 'proj-a' ? projA : projB,
-        instructions: '',
-        threads: [],
-        pendingProposals: [],
-        pendingP2PApprovals: [],
-        p2pGrants: [],
-      }),
+      info: async ({ projectSlug }: { projectSlug: string }) =>
+        makeEmptyProjectDetail(
+          projectSlug === 'proj-a' ? projA : projB,
+        ) as never,
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: bridge },
-    }
+    })
     startProjectsStore()
     await Bun.sleep(20)
 
@@ -491,21 +453,11 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
       computeProjectThreadCounts([], [workingMain], 0, 'local/proj-alpha-main'),
     ).toEqual({ waiting: 0, working: 1, ready: 0, done: 0 })
 
-    const bridge = {
+    installMockProjectsBridge({
       listProjects: async () => [proj],
-      info: async () => ({
-        project: proj,
-        instructions: '',
-        threads: [],
-        pendingProposals: [],
-        pendingP2PApprovals: [],
-        p2pGrants: [],
-      }),
+      info: async () => makeEmptyProjectDetail(proj) as never,
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: bridge },
-    }
+    })
     startProjectsStore()
     await Bun.sleep(20)
     expect(

@@ -8,9 +8,7 @@ import {
   filterHerdrModels,
   type HerdrModelApi,
 } from '../src/renderer/herdr/use-herdr-model.ts'
-import type { DesktopBridge, SettingsState } from '../src/shared/bridge.ts'
 import type {
-  HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -28,26 +26,91 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeLocalSpaceDocs,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
-    title: address,
+  return makeBaseTerminal(address, {
     labels: { 'herdr.space': 'sp-test', 'vela.gui': '1' },
-    argv: ['claude'],
     cwd: '/fixture/vela',
     pid: 4200,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    identity: `id-${address}`,
     ...overrides,
   })
+}
+
+const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'max'] as const
+
+function makeClaudeModelState(
+  overrides: Partial<HerdrModelState> = {},
+): HerdrModelState {
+  return {
+    terminal: 't-claude',
+    via: 'claude' as HerdrModelVia,
+    binding: 'bind-claude-2',
+    capabilities: { model: 'live', effort: 'live', mode: 'live' },
+    models: [
+      {
+        id: 'claude-sonnet-4-6',
+        label: 'Sonnet 4.6',
+        efforts: [...CLAUDE_EFFORTS],
+      },
+      { id: 'claude-haiku-4-5', label: 'Haiku 4.5' },
+    ],
+    efforts: [...CLAUDE_EFFORTS],
+    modes: [
+      { id: 'default', label: 'Default' },
+      { id: 'auto', label: 'Auto' },
+    ],
+    current: { model: 'claude-haiku-4-5', effort: 'high', mode: 'auto' },
+    persistsDefault: true,
+    ...overrides,
+  }
+}
+
+function makeBootClaudeState(
+  overrides: Partial<HerdrModelState> = {},
+): HerdrModelState {
+  return makeClaudeModelState({
+    terminal: 't-boot',
+    binding: 'bind-boot-0',
+    models: [
+      {
+        id: 'claude-sonnet-4-6',
+        label: 'Claude Sonnet 4.6',
+        efforts: [...CLAUDE_EFFORTS],
+      },
+      {
+        id: 'claude-opus-4-6',
+        label: 'Claude Opus 4.6',
+        efforts: [...CLAUDE_EFFORTS],
+      },
+    ],
+    modes: [
+      { id: 'default', label: 'Default' },
+      { id: 'plan', label: 'Plan' },
+    ],
+    current: { model: null, effort: null, mode: 'default' },
+    ...overrides,
+  })
+}
+
+function waitForModelLabel(label: string) {
+  return page.waitForFunction(
+    (expected) =>
+      document
+        .querySelector('button[aria-label="Model"]')
+        ?.textContent?.trim() === expected,
+    label,
+  )
 }
 
 test('detectHerdrModelVia and filterHerdrModels normalize engines and match tokens', () => {
@@ -375,28 +438,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       current: { model: 'gemini-4-neon', effort: 'medium', mode: null },
       persistsDefault: true,
     },
-    't-boot': {
-      terminal: 't-boot',
-      via: 'claude',
-      binding: 'bind-boot-0',
-      capabilities: cap('live', 'live', 'live'),
-      models: [
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          efforts: ['low', 'medium', 'high', 'max'],
-        },
-        {
-          id: 'claude-opus-4-6',
-          label: 'Claude Opus 4.6',
-          efforts: ['low', 'medium', 'high', 'max'],
-        },
-      ],
-      efforts: ['low', 'medium', 'high', 'max'],
-      modes: claudeModes,
-      current: { model: null, effort: null, mode: 'default' },
-      persistsDefault: true,
-    },
+    't-boot': makeBootClaudeState({ modes: claudeModes }),
     't-null': null,
   }
 
@@ -468,51 +510,31 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     }),
   ]
 
-  const herdrSnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const herdrSnapshot = makeSnapshot(terminals, {
     socketPath: '/tmp/herdr-model-test.sock',
     version: '0.1.23',
     coreName: 'default',
-    features: ['automatic_input'],
-    herdrAppAvailable: false,
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-test',
-            name: 'model-suite',
-            folder: '/fixture/vela',
-            tabs: [
-              {
-                id: 'tab-1',
-                name: 'main',
-                terminals: terminals.map((t) => t.address),
-              },
-            ],
-          },
-        ],
+    docs: makeLocalSpaceDocs(
+      terminals.map((t) => t.address),
+      {
+        spaceId: 'sp-test',
+        spaceName: 'model-suite',
+        folder: '/fixture/vela',
+        tabId: 'tab-1',
+        tabName: 'main',
       },
-    },
-    terminals,
-  }
+    ),
+  })
 
-  const script = await page.addInitScript(
-    ({
-      settings,
-      snapshot,
-      states,
-    }: {
-      settings: SettingsState
-      snapshot: HerdrSnapshot
-      states: Record<string, HerdrModelState | null>
-    }) => {
-      const liveSnapshot = structuredClone(snapshot)
-      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
-      const navigateListeners = new Set<(address: string) => void>()
+  const script = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: herdrSnapshot,
+      defaultBypassPermissions: true,
+    },
+    ({ states }: { states: Record<string, HerdrModelState | null> }) => {
+      const tb = window.__velaTestBridge!
       const modelStates = new Map<string, HerdrModelState | null>(
         Object.entries(structuredClone(states)),
       )
@@ -557,30 +579,26 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           modelStates.set(terminal, state ? structuredClone(state) : null)
         },
         emitNavigate(address) {
-          for (const listener of navigateListeners) listener(address)
+          tb.emitNavigateTerminal(address)
         },
         bumpTerminalTurn(address) {
-          const found = liveSnapshot.terminals.find(
-            (t) => t.address === address,
-          )
+          const snap = structuredClone(tb.getSnapshot())
+          const found = snap.terminals.find((t) => t.address === address)
           if (!found) return
           found.turn += 1
-          const copy = structuredClone(liveSnapshot)
-          for (const listener of snapshotListeners) listener(copy)
+          tb.emitSnapshot(snap)
         },
         patchTerminal(address, patch) {
-          const found = liveSnapshot.terminals.find(
-            (t) => t.address === address,
-          )
+          const snap = structuredClone(tb.getSnapshot())
+          const found = snap.terminals.find((t) => t.address === address)
           if (!found) return
           Object.assign(found, structuredClone(patch))
-          const copy = structuredClone(liveSnapshot)
-          for (const listener of snapshotListeners) listener(copy)
+          tb.emitSnapshot(snap)
         },
       }
 
       const makeTranscript = (addr: string): HerdrTranscriptState<unknown> => {
-        const term = snapshot.terminals.find((t) => t.address === addr)
+        const term = tb.getSnapshot().terminals.find((t) => t.address === addr)
         const engine = term?.engine ?? 'claude'
         if (engine === 'vela') {
           return {
@@ -643,108 +661,10 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
         }
       }
 
-      const herdrBridge = {
-        getSnapshot: async () => structuredClone(liveSnapshot),
-        onSnapshot: (listener: (snap: HerdrSnapshot) => void) => {
-          snapshotListeners.add(listener)
-          return () => snapshotListeners.delete(listener)
-        },
-        reconnect: async () => {},
-        run: async () => snapshot.terminals[0]!,
-        get: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        kill: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        rm: async () => {},
-        label: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        markSeen: async () => {},
-        markUnread: async () => {},
-        setPinned: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        send: async () => ({ turn: 2, started: true, status: 'working' }),
-        keys: async () => ({ turn: 2, status: 'idle' }),
-        interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-        put: async (_t: string, name: string) => ({
-          path: `/tmp/${name}`,
-          bytes: 8,
-        }),
-        readAttachmentImage: async () => undefined,
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        openInHerdr: async () => {},
-        renameSpace: async () => {},
-        machineConnect: async () => {
-          throw new Error('no remote')
-        },
-        machineAdd: async () => {
-          throw new Error('no remote')
-        },
-        machineRename: async () => {
-          throw new Error('no remote')
-        },
-        machineRm: async () => {},
-        attach: async (opts: { terminal: string }) => ({
-          terminal: snapshot.terminals.find(
-            (t) => t.address === opts.terminal,
-          )!,
-          automaticInput: true,
-          resizeNotifications: true,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }),
+      tb.patchHerdr({
         getTranscript: async (addr: string) => makeTranscript(addr),
-        unwatchTranscript: async () => {},
         loadEarlierTranscript: async (addr: string) => makeTranscript(addr),
-        listTranscriptCandidates: async () => [],
         bindTranscript: async (addr: string) => makeTranscript(addr),
-        onTranscriptUpdate: () => () => {},
-        onLivePreview: () => () => {},
-        getApproval: async () => null,
-        resolveApproval: async () => ({
-          ok: true as const,
-          via: 'keys' as const,
-        }),
-        setActiveTerminal: async () => {},
-        onNavigateTerminal: (listener: (address: string) => void) => {
-          navigateListeners.add(listener)
-          return () => navigateListeners.delete(listener)
-        },
-        getSettings: async () => ({
-          suppressWhenHerdrFrontmost: true,
-          bypassPermissionsByDefault: true,
-          notifyOnTurnComplete: true,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
-        saveSettings: async (patch: {
-          suppressWhenHerdrFrontmost?: boolean
-          bypassPermissionsByDefault?: boolean
-          notifyOnTurnComplete?: boolean
-          mutedTerminals?: string[]
-          mutedSpaces?: string[]
-        }) => ({
-          suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
-          bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
-          notifyOnTurnComplete: patch.notifyOnTurnComplete ?? true,
-          mutedTerminals: patch.mutedTerminals ?? [],
-          mutedSpaces: patch.mutedSpaces ?? [],
-        }),
-        askSideChat: async () => ({
-          ok: true as const,
-          answer: 'ok',
-          via: 'fork' as const,
-          thread: null,
-        }),
-        cancelSideChat: async () => {},
-        closeSideChat: async () => {},
         getModelControl: async (
           terminal: string,
           refresh = false,
@@ -798,48 +718,12 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           modelStates.set(input.terminal, next)
           return { ok: true, applied: true, state: structuredClone(next) }
         },
-      }
+      })
 
-      const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        listApprovals: async () => [],
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'medium', 'high'],
-        }),
-        listEnvironments: async () => [],
-        showContextMenu: async () => null,
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr: herdrBridge as unknown as DesktopBridge['herdr'],
-      }
-
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-      localStorage.removeItem('vela:herdr-sidebar-collapsed')
       localStorage.removeItem('vela:rail-width')
       localStorage.removeItem('vela:theme')
     },
-    {
-      settings: initialSettings,
-      snapshot: herdrSnapshot,
-      states: initialModelStates,
-    },
+    { states: initialModelStates },
   )
 
   const pageErrors: string[] = []
@@ -1113,33 +997,10 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     await modelDialog.getByRole('button', { name: /Sonnet 4\.6/ }).click()
     await modelDialog.locator('[data-herdr-model-error="stale"]').waitFor()
     // Update backend binding to bind-claude-2 so forced refresh picks it up.
-    await page.evaluate(() => {
-      window.__herdrModelTest?.setStateFor('t-claude', {
-        terminal: 't-claude',
-        via: 'claude',
-        binding: 'bind-claude-2',
-        capabilities: { model: 'live', effort: 'live', mode: 'live' },
-        models: [
-          {
-            id: 'claude-sonnet-4-6',
-            label: 'Sonnet 4.6',
-            efforts: ['low', 'medium', 'high', 'max'],
-          },
-          { id: 'claude-haiku-4-5', label: 'Haiku 4.5' },
-        ],
-        efforts: ['low', 'medium', 'high', 'max'],
-        modes: [
-          { id: 'default', label: 'Default' },
-          { id: 'auto', label: 'Auto' },
-        ],
-        current: {
-          model: 'claude-haiku-4-5',
-          effort: 'high',
-          mode: 'auto',
-        },
-        persistsDefault: true,
-      })
-    })
+    await page.evaluate(
+      (state) => window.__herdrModelTest?.setStateFor('t-claude', state),
+      makeClaudeModelState(),
+    )
     await modelDialog
       .getByRole('button', { name: 'Retry', exact: true })
       .click()
@@ -1205,33 +1066,17 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     expect(await page.locator('[data-herdr-model-error]').count()).toBe(0)
 
     // Confirmed label retention: if applyModelChange succeeds before backend current.model settles (null), label holds cleanly.
-    await page.evaluate(() => {
-      window.__herdrModelTest?.setNextApplyResult({
-        ok: true,
-        applied: true,
-        state: {
-          terminal: 't-claude',
-          via: 'claude',
-          binding: 'bind-claude-2',
-          capabilities: { model: 'live', effort: 'live', mode: 'live' },
-          models: [
-            {
-              id: 'claude-sonnet-4-6',
-              label: 'Sonnet 4.6',
-              efforts: ['low', 'medium', 'high', 'max'],
-            },
-            { id: 'claude-haiku-4-5', label: 'Haiku 4.5' },
-          ],
-          efforts: ['low', 'medium', 'high', 'max'],
-          modes: [
-            { id: 'default', label: 'Default' },
-            { id: 'auto', label: 'Auto' },
-          ],
-          current: { model: null, effort: 'high', mode: 'auto' },
-          persistsDefault: true,
-        },
-      })
-    })
+    await page.evaluate(
+      (state) =>
+        window.__herdrModelTest?.setNextApplyResult({
+          ok: true,
+          applied: true,
+          state,
+        }),
+      makeClaudeModelState({
+        current: { model: null, effort: 'high', mode: 'auto' },
+      }),
+    )
     await modelBtn.click()
     await modelDialog.waitFor()
     await modelDialog.getByRole('button', { name: /Haiku 4\.5/ }).click()
@@ -1363,108 +1208,50 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
     expect(await modelBtn.textContent()).toContain('Gemini 3 Pro')
 
     // 6c. Regression #2: Older mid-switch fetchControl resolving after applyChange must NOT overwrite newer state or binding.
-    await page.evaluate(() => {
-      window.__herdrModelTest?.setStateFor('t-claude', {
-        terminal: 't-claude',
-        via: 'claude',
-        binding: 'bind-claude-2',
-        capabilities: { model: 'live', effort: 'live', mode: 'live' },
-        models: [
-          {
-            id: 'claude-sonnet-4-6',
-            label: 'Sonnet 4.6',
-            efforts: ['low', 'medium', 'high', 'max'],
-          },
-          { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
-        ],
-        efforts: ['low', 'medium', 'high', 'max'],
-        modes: [
-          { id: 'default', label: 'Default' },
-          { id: 'auto', label: 'Auto' },
-        ],
-        current: {
-          model: 'claude-haiku-4-5',
-          effort: 'high',
-          mode: 'auto',
-        },
-        persistsDefault: true,
-      })
-    })
-    await agents.getByRole('button', { name: /Claude Agent/ }).click()
-    await page.waitForFunction(
-      () =>
-        document
-          .querySelector('button[aria-label="Model"]')
-          ?.textContent?.trim() === 'Haiku 4.5',
+    const claudeWithNoHaikuEfforts: HerdrModelChoice[] = [
+      {
+        id: 'claude-sonnet-4-6',
+        label: 'Sonnet 4.6',
+        efforts: [...CLAUDE_EFFORTS],
+      },
+      { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
+    ]
+    await page.evaluate(
+      (state) => window.__herdrModelTest?.setStateFor('t-claude', state),
+      makeClaudeModelState({ models: claudeWithNoHaikuEfforts }),
     )
+    await agents.getByRole('button', { name: /Claude Agent/ }).click()
+    await waitForModelLabel('Haiku 4.5')
     await modelBtn.click()
     await modelDialog.waitFor()
     await page.evaluate(() => {
       window.__herdrModelTest?.setDeferNextGet(true)
       window.__herdrModelTest?.bumpTerminalTurn('t-claude')
     })
-    await page.evaluate(() => {
-      window.__herdrModelTest?.setNextApplyResult({
-        ok: true,
-        applied: true,
-        state: {
-          terminal: 't-claude',
-          via: 'claude',
-          binding: 'bind-claude-fresh',
-          capabilities: { model: 'live', effort: 'live', mode: 'live' },
-          models: [
-            {
-              id: 'claude-sonnet-4-6',
-              label: 'Sonnet 4.6',
-              efforts: ['low', 'medium', 'high', 'max'],
-            },
-            { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
-          ],
-          efforts: ['low', 'medium', 'high', 'max'],
-          modes: [
-            { id: 'default', label: 'Default' },
-            { id: 'auto', label: 'Auto' },
-          ],
-          current: {
-            model: 'claude-sonnet-4-6',
-            effort: 'high',
-            mode: 'auto',
-          },
-          persistsDefault: true,
-        },
-      })
-    })
+    await page.evaluate(
+      (state) =>
+        window.__herdrModelTest?.setNextApplyResult({
+          ok: true,
+          applied: true,
+          state,
+        }),
+      makeClaudeModelState({
+        binding: 'bind-claude-fresh',
+        models: claudeWithNoHaikuEfforts,
+        current: { model: 'claude-sonnet-4-6', effort: 'high', mode: 'auto' },
+      }),
+    )
     await modelDialog.getByRole('button', { name: /Sonnet 4\.6/ }).click()
     await modelDialog.waitFor({ state: 'hidden' })
     expect(await modelBtn.textContent()).toContain('Sonnet 4.6')
     // Now resolve the older pre-switch fetchControl with stale Haiku + old binding.
-    await page.evaluate(() => {
-      window.__herdrModelTest?.resolveDeferredGet({
-        terminal: 't-claude',
-        via: 'claude',
+    await page.evaluate(
+      (state) => window.__herdrModelTest?.resolveDeferredGet(state),
+      makeClaudeModelState({
         binding: 'bind-claude-stale',
-        capabilities: { model: 'live', effort: 'live', mode: 'live' },
-        models: [
-          {
-            id: 'claude-sonnet-4-6',
-            label: 'Sonnet 4.6',
-            efforts: ['low', 'medium', 'high', 'max'],
-          },
-          { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
-        ],
-        efforts: ['low', 'medium', 'high', 'max'],
-        modes: [
-          { id: 'default', label: 'Default' },
-          { id: 'auto', label: 'Auto' },
-        ],
-        current: {
-          model: 'claude-haiku-4-5',
-          effort: 'high',
-          mode: 'auto',
-        },
-        persistsDefault: true,
-      })
-    })
+        models: claudeWithNoHaikuEfforts,
+      }),
+    )
     await page.waitForTimeout(50)
     expect(await modelBtn.textContent()).toContain('Sonnet 4.6')
 
@@ -1486,40 +1273,18 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
       binding: 'bind-claude-fresh',
       change: { kind: 'model', model: 'claude-haiku-4-5' },
     })
-    await page.evaluate(() => {
-      window.__herdrModelTest?.resolveDeferredApply(
-        {
-          ok: true,
-          applied: true,
-          state: {
-            terminal: 't-claude',
-            via: 'claude',
-            binding: 'bind-claude-fresh',
-            capabilities: { model: 'live', effort: 'live', mode: 'live' },
-            models: [
-              {
-                id: 'claude-sonnet-4-6',
-                label: 'Sonnet 4.6',
-                efforts: ['low', 'medium', 'high', 'max'],
-              },
-              { id: 'claude-haiku-4-5', label: 'Haiku 4.5', efforts: [] },
-            ],
-            efforts: ['low', 'medium', 'high', 'max'],
-            modes: [
-              { id: 'default', label: 'Default' },
-              { id: 'auto', label: 'Auto' },
-            ],
-            current: {
-              model: 'claude-haiku-4-5',
-              effort: null,
-              mode: 'auto',
-            },
-            persistsDefault: true,
-          },
-        },
-        't-claude',
-      )
-    })
+    await page.evaluate(
+      (state) =>
+        window.__herdrModelTest?.resolveDeferredApply(
+          { ok: true, applied: true, state },
+          't-claude',
+        ),
+      makeClaudeModelState({
+        binding: 'bind-claude-fresh',
+        models: claudeWithNoHaikuEfforts,
+        current: { model: 'claude-haiku-4-5', effort: null, mode: 'auto' },
+      }),
+    )
     await page.waitForFunction(
       () =>
         !document
@@ -1660,94 +1425,42 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           ?.textContent?.trim() === 'Claude',
     )
     expect(await effortBtn.textContent()).toContain('Effort')
-    await page.evaluate(() => {
-      window.__herdrModelTest?.setStateFor('t-boot', {
-        terminal: 't-boot',
-        via: 'claude',
+    await page.evaluate(
+      (state) => {
+        window.__herdrModelTest?.setStateFor('t-boot', state)
+        window.__herdrModelTest?.patchTerminal('t-boot', {
+          status: { state: 'idle', app: 'claude' },
+          foreground: {
+            pid: 20074,
+            name: 'claude',
+            argv: ['claude'],
+            cwd: '/fixture/vela',
+          },
+        })
+      },
+      makeBootClaudeState({
         binding: 'bind-boot-ready',
-        capabilities: { model: 'live', effort: 'live', mode: 'live' },
-        models: [
-          {
-            id: 'claude-sonnet-4-6',
-            label: 'Claude Sonnet 4.6',
-            efforts: ['low', 'medium', 'high', 'max'],
-          },
-          {
-            id: 'claude-opus-4-6',
-            label: 'Claude Opus 4.6',
-            efforts: ['low', 'medium', 'high', 'max'],
-          },
-        ],
-        efforts: ['low', 'medium', 'high', 'max'],
-        modes: [
-          { id: 'default', label: 'Default' },
-          { id: 'plan', label: 'Plan' },
-        ],
         current: {
           model: 'claude-sonnet-4-6',
           effort: 'medium',
           mode: 'default',
         },
-        persistsDefault: true,
-      })
-      window.__herdrModelTest?.patchTerminal('t-boot', {
-        status: { state: 'idle', app: 'claude' },
-        foreground: {
-          pid: 20074,
-          name: 'claude',
-          argv: ['claude'],
-          cwd: '/fixture/vela',
-        },
-      })
-    })
-    await page.waitForFunction(
-      () =>
-        document
-          .querySelector('button[aria-label="Model"]')
-          ?.textContent?.trim() === 'Claude Sonnet 4.6',
+      }),
     )
+    await waitForModelLabel('Claude Sonnet 4.6')
     expect(await effortBtn.textContent()).toContain('Medium')
 
     // Manual terminal /model switch refreshes quietly when opening the Model popover.
-    await page.evaluate(() => {
-      window.__herdrModelTest?.setStateFor('t-boot', {
-        terminal: 't-boot',
-        via: 'claude',
+    await page.evaluate(
+      (state) => window.__herdrModelTest?.setStateFor('t-boot', state),
+      makeBootClaudeState({
         binding: 'bind-boot-manual',
-        capabilities: { model: 'live', effort: 'live', mode: 'live' },
-        models: [
-          {
-            id: 'claude-sonnet-4-6',
-            label: 'Claude Sonnet 4.6',
-            efforts: ['low', 'medium', 'high', 'max'],
-          },
-          {
-            id: 'claude-opus-4-6',
-            label: 'Claude Opus 4.6',
-            efforts: ['low', 'medium', 'high', 'max'],
-          },
-        ],
-        efforts: ['low', 'medium', 'high', 'max'],
-        modes: [
-          { id: 'default', label: 'Default' },
-          { id: 'plan', label: 'Plan' },
-        ],
-        current: {
-          model: 'claude-opus-4-6',
-          effort: 'high',
-          mode: 'plan',
-        },
-        persistsDefault: true,
-      })
-    })
+        current: { model: 'claude-opus-4-6', effort: 'high', mode: 'plan' },
+      }),
+    )
     await modelBtn.click()
     await modelDialog.waitFor()
-    await page.waitForFunction(
-      () =>
-        document
-          .querySelector('button[aria-label="Model"]')
-          ?.textContent?.trim() === 'Claude Opus 4.6',
-    )
+    await waitForModelLabel('Claude Opus 4.6')
     expect(await effortBtn.textContent()).toContain('High')
     expect(await modeBtn.textContent()).toContain('Plan')
     await page.keyboard.press('Escape')

@@ -1,14 +1,11 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import {
   appendFileSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseAgyTranscript } from '../src/main/herdr/parsers/agy.ts'
 import { parseClaudeTranscript } from '../src/main/herdr/parsers/claude.ts'
@@ -29,48 +26,28 @@ import {
   salvageTruncatedOversizedLine,
 } from '../src/main/herdr/transcript-byte-salvage.ts'
 import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
+import { createTempDirTracker } from './support/fixtures.ts'
+import { runRealCommand as runRealExec } from './support/herdr-test-client.ts'
 
-function withTempHome(fn: (homeDir: string) => Promise<void> | void) {
-  const dir = mkdtempSync(join(tmpdir(), 'vela-large-tx-rev-'))
-  try {
-    const out = fn(dir)
-    if (out && typeof (out as Promise<void>).then === 'function') {
-      return (out as Promise<void>).finally(() => {
-        rmSync(dir, { recursive: true, force: true })
-      })
-    }
-    rmSync(dir, { recursive: true, force: true })
-    return out
-  } catch (err) {
-    rmSync(dir, { recursive: true, force: true })
-    throw err
-  }
+const dirs = createTempDirTracker()
+afterEach(() => dirs.cleanup())
+
+async function withTempHome(fn: (homeDir: string) => Promise<void> | void) {
+  await fn(dirs.makeTempDir('vela-large-tx-rev-'))
 }
 
 async function runRealCommand(
   homeDir: string,
   argv: string[],
 ): Promise<TranscriptExecResult> {
-  try {
-    const proc = Bun.spawn(argv, {
-      env: { ...process.env, HOME: homeDir },
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    return { code, stdout, stderr }
-  } catch (err) {
-    return {
-      code: 127,
-      stdout: '',
-      stderr: err instanceof Error ? err.message : String(err),
-    }
-  }
+  const res = await runRealExec(homeDir, '', argv)
+  return { code: res.code ?? 127, stdout: res.stdout, stderr: res.stderr }
+}
+
+const NO_PYTHON_RESULT: TranscriptExecResult = {
+  code: 127,
+  stdout: '',
+  stderr: 'python3: not found',
 }
 
 function makeIO(
@@ -91,6 +68,70 @@ function makeIO(
     },
     ...overrides,
   }
+}
+
+function makeRemoteCodexReader(
+  homeDir: string,
+  opts: {
+    sessionId: string
+    path: string
+    on?: string
+    posixOnly?: boolean
+    pageSize?: number
+    byteWindowTargetBytes?: number
+    exec?: TranscriptIO['exec']
+  },
+) {
+  const exec: TranscriptIO['exec'] =
+    opts.exec ??
+    (async ({ argv }) =>
+      opts.posixOnly && argv[0] === 'python3'
+        ? NO_PYTHON_RESULT
+        : await runRealCommand(homeDir, argv))
+  return createTranscriptTailReader({
+    binding: {
+      kind: 'file',
+      engine: 'codex',
+      sessionId: opts.sessionId,
+      path: opts.path,
+      source: 'label',
+    },
+    on: opts.on ?? (opts.posixOnly ? 'minimal' : 'box'),
+    pageSize: opts.pageSize,
+    byteWindowTargetBytes: opts.byteWindowTargetBytes,
+    io: makeIO(homeDir, {
+      async readLines() {
+        throw new Error('file is over 64 MB')
+      },
+      exec,
+    }),
+  })
+}
+
+function makeTruncatedPosixReader(
+  homeDir: string,
+  opts: {
+    sessionId: string
+    path: string
+    requestedMaxBytes: number[]
+    truncate: (
+      real: TranscriptExecResult,
+      maxBytes: number,
+    ) => TranscriptExecResult
+  },
+) {
+  return makeRemoteCodexReader(homeDir, {
+    sessionId: opts.sessionId,
+    path: opts.path,
+    posixOnly: true,
+    byteWindowTargetBytes: 2 * 1024 * 1024,
+    exec: async ({ argv }) => {
+      if (argv[0] === 'python3') return NO_PYTHON_RESULT
+      const maxBytes = Number.parseInt(argv[8]!, 10)
+      opts.requestedMaxBytes.push(maxBytes)
+      return opts.truncate(await runRealCommand(homeDir, argv), maxBytes)
+    },
+  })
 }
 
 function codexUser(text: string, ts = '2026-12-24T00:00:00Z'): string {
@@ -138,26 +179,10 @@ describe('PR #1181 review regression suite', () => {
         'utf8',
       )
 
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'posix-huge',
-          path: rel,
-          source: 'label',
-        },
-        on: 'minimal',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            if (argv[0] === 'python3') {
-              return { code: 127, stdout: '', stderr: 'python3: not found' }
-            }
-            return await runRealCommand(homeDir, argv)
-          },
-        }),
+      const reader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'posix-huge',
+        path: rel,
+        posixOnly: true,
         byteWindowTargetBytes: 1200,
       })
 
@@ -192,26 +217,10 @@ describe('PR #1181 review regression suite', () => {
       const line2 = `${codexUser(`mid-${'a'.repeat(1150)}`)}\n`
       const line3 = `${codexUser('last-msg')}\n`
       writeFileSync(abs, line1 + line2 + line3, 'utf8')
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'posix-bnd',
-          path: rel,
-          source: 'label',
-        },
-        on: 'minimal',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            if (argv[0] === 'python3') {
-              return { code: 127, stdout: '', stderr: 'python3: not found' }
-            }
-            return await runRealCommand(homeDir, argv)
-          },
-        }),
+      const reader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'posix-bnd',
+        path: rel,
+        posixOnly: true,
         byteWindowTargetBytes: line2.length,
       })
 
@@ -242,26 +251,10 @@ describe('PR #1181 review regression suite', () => {
       writeFileSync(decoy, `${codexUser('decoy')}\n`, 'utf8')
 
       const makePosixReader = (path: string) =>
-        createTranscriptTailReader({
-          binding: {
-            kind: 'file',
-            engine: 'codex',
-            sessionId: 'sec',
-            path,
-            source: 'label',
-          },
-          on: 'minimal',
-          io: makeIO(homeDir, {
-            async readLines() {
-              throw new Error('file is over 64 MB')
-            },
-            async exec({ argv }) {
-              if (argv[0] === 'python3') {
-                return { code: 127, stdout: '', stderr: 'python3: not found' }
-              }
-              return await runRealCommand(homeDir, argv)
-            },
-          }),
+        makeRemoteCodexReader(homeDir, {
+          sessionId: 'sec',
+          path,
+          posixOnly: true,
         })
 
       // Hardlink rejected with clean non-raw message.
@@ -316,25 +309,14 @@ describe('PR #1181 review regression suite', () => {
       )
 
       const stdouts: number[] = []
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'nul-exp',
-          path: rel,
-          source: 'label',
+      const reader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'nul-exp',
+        path: rel,
+        exec: async ({ argv }) => {
+          const res = await runRealCommand(homeDir, argv)
+          stdouts.push(Buffer.byteLength(res.stdout, 'utf8'))
+          return res
         },
-        on: 'box',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            const res = await runRealCommand(homeDir, argv)
-            stdouts.push(Buffer.byteLength(res.stdout, 'utf8'))
-            return res
-          },
-        }),
       })
       let opened = await reader.open()
       expect(stdouts.every((n) => n < REMOTE_MAX_WINDOW_BYTES)).toBe(true)
@@ -548,23 +530,9 @@ describe('PR #1181 review regression suite', () => {
       )
 
       // Remote Python inode replacement test.
-      const remoteReader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'rep-rem',
-          path: rel,
-          source: 'label',
-        },
-        on: 'box',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            return await runRealCommand(homeDir, argv)
-          },
-        }),
+      const remoteReader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'rep-rem',
+        path: rel,
         pageSize: 1,
         byteWindowTargetBytes: 200,
       })
@@ -613,28 +581,17 @@ describe('PR #1181 review regression suite', () => {
       expect(res.messages.map((m) => m.text)).toEqual(['local-fallback-ok'])
 
       const calls: string[] = []
-      const missingRemote = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'miss',
-          path: '.codex/sessions/2026/missing.jsonl',
-          source: 'label',
+      const missingRemote = makeRemoteCodexReader(homeDir, {
+        sessionId: 'miss',
+        path: '.codex/sessions/2026/missing.jsonl',
+        exec: async ({ argv }) => {
+          calls.push(argv[0]!)
+          return {
+            code: 11,
+            stdout: '',
+            stderr: 'No such file or directory',
+          }
         },
-        on: 'box',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            calls.push(argv[0]!)
-            return {
-              code: 11,
-              stdout: '',
-              stderr: 'No such file or directory',
-            }
-          },
-        }),
       })
       const missRes = await missingRemote.open()
       expect(missRes.messages).toEqual([])
@@ -660,28 +617,11 @@ describe('PR #1181 review regression suite', () => {
         },
       })}\n`
       writeFileSync(abs, seed, 'utf8')
-      const makeReader = () =>
-        createTranscriptTailReader({
-          binding: {
-            kind: 'file',
-            engine: 'codex',
-            sessionId: 'r2',
-            path: rel,
-            source: 'label',
-          },
-          on: 'minimal',
-          io: makeIO(homeDir, {
-            async readLines() {
-              throw new Error('file is over 64 MB')
-            },
-            async exec({ argv }) {
-              return argv[0] === 'python3'
-                ? { code: 127, stdout: '', stderr: 'python3: not found' }
-                : await runRealCommand(homeDir, argv)
-            },
-          }),
-        })
-      const fwdReader = makeReader()
+      const fwdReader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'r2',
+        path: rel,
+        posixOnly: true,
+      })
       await fwdReader.open()
       // Exact 4 MiB + 100 bytes puts '\n' inside first 4095 bytes of chunk i >= 1.
       const pad4m = 'F'.repeat(4 * 1024 * 1024 + 100)
@@ -735,25 +675,10 @@ describe('PR #1181 review regression suite', () => {
         })}\n${hugeBack}\n${padMid}${suffix}`,
         'utf8',
       )
-      const backReader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'r2b',
-          path: backRel,
-          source: 'label',
-        },
-        on: 'minimal',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            return argv[0] === 'python3'
-              ? { code: 127, stdout: '', stderr: 'python3: not found' }
-              : await runRealCommand(homeDir, argv)
-          },
-        }),
+      const backReader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'r2b',
+        path: backRel,
+        posixOnly: true,
       })
       let cur = await backReader.open()
       for (let i = 0; i < 6 && cur.hasEarlier; i++)
@@ -1160,39 +1085,19 @@ describe('PR #1181 review regression suite', () => {
       const body = `${Array.from({ length: 40 }, (_, i) => codexUser(`msg-${i}-${'x'.repeat(20_000)}`)).join('\n')}\n`
       writeFileSync(abs, body, 'utf8')
       const requestedMaxBytes: number[] = []
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'trunc-retry',
-          path: rel,
-          source: 'label',
-        },
-        on: 'minimal',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            if (argv[0] === 'python3') {
-              return { code: 127, stdout: '', stderr: 'python3: not found' }
-            }
-            const maxBytes = Number.parseInt(argv[8]!, 10)
-            requestedMaxBytes.push(maxBytes)
-            const real = await runRealCommand(homeDir, argv)
-            if (maxBytes > 512 * 1024) {
-              // Simulate truncated stdout on larger window with exitCode 0.
-              return {
+      const reader = makeTruncatedPosixReader(homeDir, {
+        sessionId: 'trunc-retry',
+        path: rel,
+        requestedMaxBytes,
+        truncate: (real, maxBytes) =>
+          maxBytes > 512 * 1024
+            ? {
                 code: 0,
                 stdout: real.stdout.slice(0, 128),
                 stderr: '',
                 truncated: true,
               }
-            }
-            return real
-          },
-        }),
-        byteWindowTargetBytes: 2 * 1024 * 1024,
+            : real,
       })
       const opened = await reader.open()
       expect(requestedMaxBytes).toEqual([
@@ -1206,54 +1111,34 @@ describe('PR #1181 review regression suite', () => {
       expect(opened.hasEarlier).toBe(true)
 
       // 1b. Unmarked short base64 body (buf.length !== sliceEnd - sliceStart) fails cleanly instead of committing partial data.
-      const shortReader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'short-body',
-          path: rel,
-          source: 'label',
+      const shortReader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'short-body',
+        path: rel,
+        posixOnly: true,
+        exec: async ({ argv }) => {
+          if (argv[0] === 'python3') return NO_PYTHON_RESULT
+          const real = await runRealCommand(homeDir, argv)
+          const nl = real.stdout.indexOf('\n')
+          return {
+            code: 0,
+            stdout: `${real.stdout.slice(0, nl + 1)}${Buffer.from('{"a":1}\n').toString('base64')}`,
+            stderr: '',
+          }
         },
-        on: 'minimal',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            if (argv[0] === 'python3') {
-              return { code: 127, stdout: '', stderr: 'python3: not found' }
-            }
-            const real = await runRealCommand(homeDir, argv)
-            const nl = real.stdout.indexOf('\n')
-            return {
-              code: 0,
-              stdout: `${real.stdout.slice(0, nl + 1)}${Buffer.from('{"a":1}\n').toString('base64')}`,
-              stderr: '',
-            }
-          },
-        }),
       })
       await expect(shortReader.open()).rejects.toThrow(
         LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
       )
 
       // 1c. Python exec returning truncated: true fails cleanly.
-      const pyTruncReader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'py-trunc',
-          path: rel,
-          source: 'label',
-        },
-        on: 'box',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec() {
-            return { code: 0, stdout: '{}', stderr: '', truncated: true }
-          },
+      const pyTruncReader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'py-trunc',
+        path: rel,
+        exec: async () => ({
+          code: 0,
+          stdout: '{}',
+          stderr: '',
+          truncated: true,
         }),
       })
       await expect(pyTruncReader.open()).rejects.toThrow(
@@ -1344,25 +1229,10 @@ describe('PR #1181 review regression suite', () => {
         'utf8',
       )
 
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'posix-short-fp',
-          path: rel,
-          source: 'label',
-        },
-        on: 'minimal',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            return argv[0] === 'python3'
-              ? { code: 127, stdout: '', stderr: 'python3: not found' }
-              : await runRealCommand(homeDir, argv)
-          },
-        }),
+      const reader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'posix-short-fp',
+        path: rel,
+        posixOnly: true,
         byteWindowTargetBytes: 2 * 1024 * 1024,
       })
 
@@ -1518,28 +1388,13 @@ describe('PR #1181 review regression suite', () => {
       const maxStdoutBytes = 1024 * 1024
       const requestedMaxBytes: number[] = []
       const makeCappedReader = (sessionId: string) =>
-        createTranscriptTailReader({
-          binding: {
-            kind: 'file',
-            engine: 'codex',
-            sessionId,
-            path: rel,
-            source: 'label',
-          },
-          on: 'minimal',
-          io: makeIO(homeDir, {
-            async readLines() {
-              throw new Error('file is over 64 MB')
-            },
-            async exec({ argv }) {
-              if (argv[0] === 'python3') {
-                return { code: 127, stdout: '', stderr: 'python3: not found' }
-              }
-              const maxBytes = Number.parseInt(argv[8]!, 10)
-              requestedMaxBytes.push(maxBytes)
-              const real = await runRealCommand(homeDir, argv)
-              if (Buffer.byteLength(real.stdout, 'utf8') > maxStdoutBytes) {
-                return {
+        makeTruncatedPosixReader(homeDir, {
+          sessionId,
+          path: rel,
+          requestedMaxBytes,
+          truncate: (real) =>
+            Buffer.byteLength(real.stdout, 'utf8') > maxStdoutBytes
+              ? {
                   code: 0,
                   stdout: Buffer.from(real.stdout, 'utf8')
                     .subarray(0, maxStdoutBytes)
@@ -1547,11 +1402,7 @@ describe('PR #1181 review regression suite', () => {
                   stderr: '',
                   truncated: true,
                 }
-              }
-              return real
-            },
-          }),
-          byteWindowTargetBytes: 2 * 1024 * 1024,
+              : real,
         })
 
       // 1. open() reduces 2 MiB -> 1 MiB -> 512 KiB, then salvages the 1.5 MiB record via 512 KiB chunks.
@@ -1649,26 +1500,11 @@ describe('PR #1181 review regression suite', () => {
       )
       writeFileSync(abs, `${initial.join('\n')}\n`, 'utf8')
 
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'posix-ps',
-          path: rel,
-          source: 'label',
-        },
-        on: 'minimal',
+      const reader = makeRemoteCodexReader(homeDir, {
+        sessionId: 'posix-ps',
+        path: rel,
+        posixOnly: true,
         pageSize: 2,
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            return argv[0] === 'python3'
-              ? { code: 127, stdout: '', stderr: 'python3: not found' }
-              : await runRealCommand(homeDir, argv)
-          },
-        }),
       })
 
       // 1. open() returns only the trailing 2 records with hasEarlier: true.
@@ -1736,42 +1572,29 @@ describe('PR #1181 review regression suite', () => {
     const fileSize65m = 65 * 1024 * 1024
     const fill4m = Buffer.alloc(4 * 1024 * 1024, 0x41)
     const makeMockReader = (fakeSize: number, sessionId: string) =>
-      createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId,
-          path: '.codex/sessions/2026/no-nl.jsonl',
-          source: 'label',
+      makeRemoteCodexReader('/tmp/unused-home', {
+        sessionId,
+        path: '.codex/sessions/2026/no-nl.jsonl',
+        posixOnly: true,
+        exec: async ({ argv }) => {
+          if (argv[0] === 'python3') return NO_PYTHON_RESULT
+          const mode = argv[6]
+          const cursor = Number.parseInt(argv[7]!, 10)
+          const maxBytes = Number.parseInt(argv[8]!, 10)
+          const end =
+            mode === 'tail_open'
+              ? fakeSize
+              : Math.min(fakeSize, cursor + maxBytes)
+          const start =
+            mode === 'tail_open' ? Math.max(0, end - maxBytes) : cursor
+          const len = Math.max(0, end - start)
+          const body = len > 0 ? fill4m.subarray(0, len).toString('base64') : ''
+          return {
+            code: 0,
+            stdout: `VELA_BYTE_WIN:${fakeSize}:${start}:${end}:\n${body}`,
+            stderr: '',
+          }
         },
-        on: 'minimal',
-        io: makeIO('/tmp/unused-home', {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            if (argv[0] === 'python3') {
-              return { code: 127, stdout: '', stderr: 'python3: not found' }
-            }
-            const mode = argv[6]
-            const cursor = Number.parseInt(argv[7]!, 10)
-            const maxBytes = Number.parseInt(argv[8]!, 10)
-            const end =
-              mode === 'tail_open'
-                ? fakeSize
-                : Math.min(fakeSize, cursor + maxBytes)
-            const start =
-              mode === 'tail_open' ? Math.max(0, end - maxBytes) : cursor
-            const len = Math.max(0, end - start)
-            const body =
-              len > 0 ? fill4m.subarray(0, len).toString('base64') : ''
-            return {
-              code: 0,
-              stdout: `VELA_BYTE_WIN:${fakeSize}:${start}:${end}:\n${body}`,
-              stderr: '',
-            }
-          },
-        }),
       })
 
     await expect(
@@ -1797,25 +1620,10 @@ describe('PR #1181 review regression suite', () => {
       )
 
       const makePosixReader = (sessionId: string) =>
-        createTranscriptTailReader({
-          binding: {
-            kind: 'file',
-            engine: 'codex',
-            sessionId,
-            path: rel,
-            source: 'label',
-          },
-          on: 'minimal',
-          io: makeIO(homeDir, {
-            async readLines() {
-              throw new Error('file is over 64 MB')
-            },
-            async exec({ argv }) {
-              return argv[0] === 'python3'
-                ? { code: 127, stdout: '', stderr: 'python3: not found' }
-                : await runRealCommand(homeDir, argv)
-            },
-          }),
+        makeRemoteCodexReader(homeDir, {
+          sessionId,
+          path: rel,
+          posixOnly: true,
         })
 
       const shortRes = await makePosixReader('r13-short').open()

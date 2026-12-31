@@ -845,19 +845,14 @@ test('the Codex adapter parses typed vela.session labels for the shared-daemon p
   const spy = spyOn(fd, 'findCodexOpenSession').mockResolvedValue(null)
   try {
     const argv = ['codex']
-    for (const rawLabel of [
-      `codex:id:${sessionId}`,
-      `codex:file:/h/.codex/sessions/2026/12/24/rollout-2026-12-24T10-00-00-${sessionId}.jsonl`,
-      ` ${sessionId} `,
-    ]) {
-      spy.mockClear()
-      await codexAdapter.resolveBinding({
+    const resolveWithSessionLabel = (labelValue: string) =>
+      codexAdapter.resolveBinding({
         terminal: {
           address: '1',
           machine: null,
           cwd: '/w',
           argv,
-          labels: { 'vela.session': rawLabel },
+          labels: { 'vela.session': labelValue },
           title: 'hello | w',
           created_ms: 1,
           turn: 1,
@@ -871,6 +866,14 @@ test('the Codex adapter parses typed vela.session labels for the shared-daemon p
         isLive: true,
         isGuiLaunch: false,
       })
+
+    for (const rawLabel of [
+      `codex:id:${sessionId}`,
+      `codex:file:/h/.codex/sessions/2026/12/24/rollout-2026-12-24T10-00-00-${sessionId}.jsonl`,
+      ` ${sessionId} `,
+    ]) {
+      spy.mockClear()
+      await resolveWithSessionLabel(rawLabel)
       expect(spy.mock.calls[0]?.[0]).toMatchObject({
         pid: 4242,
         title: 'hello | w',
@@ -880,26 +883,7 @@ test('the Codex adapter parses typed vela.session labels for the shared-daemon p
     }
 
     spy.mockClear()
-    await codexAdapter.resolveBinding({
-      terminal: {
-        address: '1',
-        machine: null,
-        cwd: '/w',
-        argv,
-        labels: { 'vela.session': `claude:id:${sessionId}` },
-        title: 'hello | w',
-        created_ms: 1,
-        turn: 1,
-        pid: 4242,
-      },
-      cwd: '/w',
-      io: localIO('/h'),
-      on: null,
-      probePid: 4242,
-      argv,
-      isLive: true,
-      isGuiLaunch: false,
-    })
+    await resolveWithSessionLabel(`claude:id:${sessionId}`)
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
       pid: 4242,
       title: 'hello | w',

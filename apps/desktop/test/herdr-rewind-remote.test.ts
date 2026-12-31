@@ -1,15 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { branchHerdrSession } from '../src/main/herdr/branch.ts'
 import { HerdrCheckpointStore } from '../src/main/herdr/checkpoints.ts'
@@ -34,284 +24,61 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-import { createRealPythonMachineExec } from './support/fixtures.ts'
+import {
+  createRealPythonMachineExec,
+  createTempDirTracker,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import {
+  initRewindGitRepo,
+  makeRewindTerminal,
+  writeAgyRewindFixture,
+  writeClaudeRewindFixture,
+  writeCodexRewindFixture,
+  writePiRewindFixture,
+} from './support/herdr-rewind-helpers.ts'
 
-const tempDirs: string[] = []
+const dirs = createTempDirTracker()
 const activeCores: FakeHerdrCore[] = []
 const activeRuntimes: HerdrRuntime[] = []
 
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
+const makeTempDir = (prefix: string) =>
+  dirs.makeTempDir(prefix, { realpath: true })
+const createGitRepo = () =>
+  initRewindGitRepo(makeTempDir('vela-remote-rw-repo-'))
 
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test User',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'Test User',
-      GIT_COMMITTER_EMAIL: 'test@example.com',
-      GIT_TERMINAL_PROMPT: '0',
-    },
-  }).trim()
-}
+const writeClaudeFile = (remoteHome: string, sid: string) =>
+  writeClaudeRewindFixture(remoteHome, sid, {
+    projectDir: '-srv-repo',
+    withToolUse: true,
+    withParentUuid: true,
+  })
+const writeCodexFile = (remoteHome: string, sid: string) =>
+  writeCodexRewindFixture(remoteHome, sid, {
+    cwd: '/srv/repo',
+    withTaskStarted: false,
+  })
+const writePiFile = (remoteHome: string, sid: string) =>
+  writePiRewindFixture(remoteHome, sid, {
+    projectDir: '--srv-repo--',
+    cwd: '/srv/repo',
+  })
+const writeAgyFile = (remoteHome: string, sid: string) =>
+  writeAgyRewindFixture(remoteHome, sid, { remote: true })
 
-function createGitRepo(): string {
-  const repo = makeTempDir('vela-remote-rw-repo-')
-  git(repo, ['init', '-q', '-b', 'main'])
-  writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n', 'utf8')
-  git(repo, ['add', '.'])
-  git(repo, ['commit', '-q', '-m', 'init'])
-  return repo
-}
-
-function writeClaudeFile(remoteHome: string, sid: string) {
-  const dir = join(remoteHome, '.claude', 'projects', '-srv-repo')
-  mkdirSync(dir, { recursive: true })
-  const abs = join(dir, `${sid}.jsonl`)
-  const rel = `.claude/projects/-srv-repo/${sid}.jsonl`
-  const lines = [
-    JSON.stringify({
-      type: 'user',
-      uuid: 'u-1',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:00:00.000Z',
-      message: { role: 'user', content: 'First prompt' },
-    }),
-    JSON.stringify({
-      type: 'assistant',
-      uuid: 'a-1',
-      parentUuid: 'u-1',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:00:10.000Z',
-      message: {
-        id: 'msg_1',
-        role: 'assistant',
-        content: [
-          { type: 'text', text: 'First answer' },
-          {
-            type: 'tool_use',
-            id: 'tu_1',
-            name: 'Edit',
-            input: { file_path: 'app.ts', old_string: '1', new_string: '2' },
-          },
-        ],
-      },
-    }),
-    JSON.stringify({
-      type: 'user',
-      uuid: 'u-2',
-      parentUuid: 'a-1',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:01:00.000Z',
-      message: { role: 'user', content: 'Second prompt' },
-    }),
-    JSON.stringify({
-      type: 'assistant',
-      uuid: 'a-2',
-      parentUuid: 'u-2',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:01:10.000Z',
-      message: {
-        id: 'msg_2',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Second answer' }],
-      },
-    }),
-  ]
-  writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
-  return { abs, rel }
-}
-
-function writeCodexFile(remoteHome: string, sid: string) {
-  const dir = join(remoteHome, '.codex', 'sessions', '2026', '12', '20')
-  mkdirSync(dir, { recursive: true })
-  const name = `rollout-2026-12-20T10-00-00-${sid}.jsonl`
-  const abs = join(dir, name)
-  const rel = `.codex/sessions/2026/12/20/${name}`
-  const lines = [
-    JSON.stringify({
-      type: 'session_meta',
-      timestamp: '2026-12-20T10:00:00.000Z',
-      payload: { id: sid, cwd: '/srv/repo' },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:00:02.000Z',
-      payload: { type: 'user_message', message: 'Codex turn 1' },
-    }),
-    JSON.stringify({
-      type: 'response_item',
-      timestamp: '2026-12-20T10:00:05.000Z',
-      payload: {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Codex reply 1' }],
-      },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:01:01.000Z',
-      payload: { type: 'user_message', message: 'Codex turn 2' },
-    }),
-    JSON.stringify({
-      type: 'response_item',
-      timestamp: '2026-12-20T10:01:05.000Z',
-      payload: {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Codex reply 2' }],
-      },
-    }),
-  ]
-  writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
-  return { abs, rel }
-}
-
-function writePiFile(remoteHome: string, sid: string) {
-  const dir = join(remoteHome, '.pi', 'agent', 'sessions', '--srv-repo--')
-  mkdirSync(dir, { recursive: true })
-  const name = `2026-12-20T10-00-00-000Z_${sid}.jsonl`
-  const abs = join(dir, name)
-  const rel = `.pi/agent/sessions/--srv-repo--/${name}`
-  const lines = [
-    JSON.stringify({
-      type: 'session',
-      version: 3,
-      id: sid,
-      timestamp: '2026-12-20T10:00:00.000Z',
-      cwd: '/srv/repo',
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e1',
-      parentId: null,
-      timestamp: '2026-12-20T10:00:01.000Z',
-      message: { role: 'user', content: 'Pi turn 1' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e2',
-      parentId: 'e1',
-      timestamp: '2026-12-20T10:00:05.000Z',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Pi reply 1' }],
-      },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e3',
-      parentId: 'e2',
-      timestamp: '2026-12-20T10:01:00.000Z',
-      message: { role: 'user', content: 'Pi turn 2' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e4',
-      parentId: 'e3',
-      timestamp: '2026-12-20T10:01:05.000Z',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Pi reply 2' }],
-      },
-    }),
-  ]
-  writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
-  return { abs, rel }
-}
-
-function writeAgyFile(remoteHome: string, sid: string) {
-  const dir = join(
-    remoteHome,
-    '.gemini',
-    'antigravity-cli',
-    'brain',
-    sid,
-    '.system_generated',
-    'logs',
-  )
-  mkdirSync(dir, { recursive: true })
-  const abs = join(dir, 'transcript.jsonl')
-  const rel = `.gemini/antigravity-cli/brain/${sid}/.system_generated/logs/transcript.jsonl`
-  const lines = [
-    JSON.stringify({
-      type: 'USER_INPUT',
-      step_index: 1,
-      status: 'DONE',
-      created_at: '2026-12-20T10:00:00.000Z',
-      content: '<USER_REQUEST>Agy remote turn 1</USER_REQUEST>',
-    }),
-    JSON.stringify({
-      type: 'PLANNER_RESPONSE',
-      step_index: 2,
-      status: 'DONE',
-      created_at: '2026-12-20T10:00:10.000Z',
-      content: 'Agy remote reply 1',
-    }),
-    JSON.stringify({
-      type: 'USER_INPUT',
-      step_index: 3,
-      status: 'DONE',
-      created_at: '2026-12-20T10:01:00.000Z',
-      content: '<USER_REQUEST>Agy remote turn 2</USER_REQUEST>',
-    }),
-    JSON.stringify({
-      type: 'PLANNER_RESPONSE',
-      step_index: 4,
-      status: 'DONE',
-      created_at: '2026-12-20T10:01:10.000Z',
-      content: 'Agy remote reply 2',
-    }),
-  ]
-  writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
-  return { abs, rel }
-}
-
-function makeRemoteTerminal(
+const makeRemoteTerminal = (
   address: string,
   engine: string,
   cwd: string,
   overrides: Partial<HerdrTerminal> = {},
-): HerdrTerminal {
-  const now = Date.UTC(2026, 11, 20, 12, 0, 0)
-  return {
-    address,
+): HerdrTerminal =>
+  makeRewindTerminal(address, engine, cwd, {
     machine: 'devbox',
-    engine,
-    name: null,
     title: `${engine} remote`,
     labels: { [HERDR_SPACE_LABEL]: 'sp-remote' },
-    argv: [engine],
-    cwd,
-    state: 'live',
-    created_ms: now - 60_000,
-    finished_ms: null,
     pid: 4200,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 2,
-    reported: true,
-    status: { state: 'done', app: engine },
-    status_ms: now - 1_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
-    identity: `id-${address}`,
     ...overrides,
-  }
-}
+  })
 
 function createRemoteFakeClient(
   initialTerminals: HerdrTerminal[],
@@ -335,30 +102,38 @@ function createRemoteFakeClient(
   const keyCalls: Array<{ terminal: string; keys: string[] }> = []
   const putCalls: Array<{ terminal: string; name: string }> = []
   let failRunOnce = false
-  let readScreenHandler: (address: string) => Promise<{
+  type ScreenRes = {
     text: string
     complete: boolean
     how: string
     why: string | null
-  }> = async () => ({ text: '', complete: true, how: 'screen', why: null })
+  }
+  let readScreenHandler: (address: string) => Promise<ScreenRes> =
+    async () => ({
+      text: '',
+      complete: true,
+      how: 'screen',
+      why: null,
+    })
   let onKeysHandler:
     | ((address: string, keys: string[]) => Promise<void> | void)
     | null = null
+  const update = (addr: string, fn: (t: HerdrTerminal) => HerdrTerminal) => {
+    terminals = terminals.map((t) => (t.address === addr ? fn(t) : t))
+    return terminals.find((t) => t.address === addr)!
+  }
+  const noop = () => {}
 
   const client: HerdrRewindClient & {
     setFailRunOnce(v: boolean): void
     setReadScreen(fn: typeof readScreenHandler): void
     setOnKeys(fn: typeof onKeysHandler): void
   } = {
-    getSnapshot: () => ({
-      connection: 'connected',
-      socketPath: '/tmp/herdr-remote-test.sock',
-      docs: {},
-      terminals,
-      templates: [],
-      herdrAppAvailable: false,
-      machines,
-    }),
+    getSnapshot: () =>
+      makeSnapshot(terminals, {
+        socketPath: '/tmp/herdr-remote-test.sock',
+        machines,
+      }),
     machineExec,
     run: async (input) => {
       runCalls.push(input)
@@ -366,9 +141,8 @@ function createRemoteFakeClient(
         failRunOnce = false
         throw new Error('simulated remote spawn failure')
       }
-      const addr = `${input.on ?? 'local'}/t-spawned-${seq++}`
-      const spawned = makeRemoteTerminal(
-        addr,
+      const next = makeRemoteTerminal(
+        `${input.on ?? 'local'}/t-spawned-${seq++}`,
         input.argv?.[0] ?? 'claude',
         input.cwd ?? '/tmp',
         {
@@ -377,37 +151,26 @@ function createRemoteFakeClient(
           labels: { ...(input.labels ?? {}) },
         },
       )
-      terminals = [...terminals, spawned]
-      return spawned
+      terminals = [...terminals, next]
+      return next
     },
     get: async (addr) => {
-      const found = terminals.find((t) => t.address === addr)
-      if (!found) throw new Error(`missing terminal ${addr}`)
-      return found
+      const hit = terminals.find((t) => t.address === addr)
+      if (!hit) throw new Error(`missing terminal ${addr}`)
+      return hit
     },
-    label: async (addr, labels) => {
-      terminals = terminals.map((t) =>
-        t.address === addr ? { ...t, labels: { ...t.labels, ...labels } } : t,
-      )
-      return terminals.find((t) => t.address === addr)!
-    },
+    label: async (addr, labels) =>
+      update(addr, (t) => ({ ...t, labels: { ...t.labels, ...labels } })),
     kill: async (addr) => {
       killed.push(addr)
-      terminals = terminals.map((t) =>
-        t.address === addr ? { ...t, state: 'finished' } : t,
-      )
-      return terminals.find((t) => t.address === addr)!
+      return update(addr, (t) => ({ ...t, state: 'finished' }))
     },
     rm: async (addr) => {
       removed.push(addr)
       terminals = terminals.filter((t) => t.address !== addr)
     },
     interrupt: async (addr) => {
-      terminals = terminals.map((t) =>
-        t.address === addr
-          ? { ...t, status: { state: 'done', app: t.engine } }
-          : t,
-      )
+      update(addr, (t) => ({ ...t, status: { state: 'done', app: t.engine } }))
       return { outcome: 'sent', key: 'ctrl+c' }
     },
     put: async (terminal, name, dataBase64) => {
@@ -428,11 +191,11 @@ function createRemoteFakeClient(
         terminals.find((t) => t.address === opts.terminal) ?? terminals[0]!,
       automaticInput: true,
       resizeNotifications: false,
-      write: () => {},
-      resize: () => {},
-      focus: () => {},
-      ack: () => {},
-      flush: () => {},
+      write: noop,
+      resize: noop,
+      focus: noop,
+      ack: noop,
+      flush: noop,
       close: async () => {},
     }),
     readScreen: (addr) => readScreenHandler(addr),
@@ -453,9 +216,7 @@ function createRemoteFakeClient(
 afterEach(async () => {
   for (const rt of activeRuntimes.splice(0)) rt.dispose()
   for (const core of activeCores.splice(0)) await core.close()
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('End-to-end remote SSH Rewind, Resend, Branch & Runtime turn-edge checkpoints', () => {

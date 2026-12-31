@@ -1,16 +1,8 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
 import { buildArtifactVendorBundles } from '../scripts/artifact-vendor.mjs'
-import { buildArtifactCsp } from '../src/main/artifacts/csp.ts'
 import { createArtifactRequestHandler } from '../src/main/artifacts/handler.ts'
 import {
   buildArtifactImportMapJson,
@@ -36,7 +28,12 @@ import {
   ARTIFACT_BRIDGE_SOURCE,
   ARTIFACT_SCHEME,
 } from '../src/shared/artifacts.ts'
-import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeLocalWorkspaceResolverDeps,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import { expectUniformStrictHeaders } from './support/test-utils.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -51,9 +48,7 @@ const tempDirs: string[] = []
 const cleanupCallbacks: Array<() => void> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function makeFakeVendorDir(): string {
@@ -70,23 +65,9 @@ function makeFakeVendorDir(): string {
   return dir
 }
 
-function expectUniformStrictHeaders(
-  response: Response,
-  allowNetwork = false,
-): void {
-  expect(response.headers.get('content-security-policy')).toBe(
-    buildArtifactCsp({ allowNetwork }),
-  )
-  expect(response.headers.get('x-content-type-options')).toBe('nosniff')
-  expect(response.headers.get('referrer-policy')).toBe('no-referrer')
-  expect(response.headers.get('cache-control')).toBe('no-store')
-}
-
 afterEach(() => {
   for (const fn of cleanupCallbacks.splice(0)) fn()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('JSX/TSX sucrase transpilation and importmap shell generation', () => {

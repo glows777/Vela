@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createBridgeServer } from '../../src/bridge/server.ts'
 import {
@@ -8,22 +7,22 @@ import {
   makeTerminalRecord,
   waitFor,
 } from '../herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 import { openProjectsBridgeWs } from './bridge-projects-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
 
 function makeShortTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(scratchDirs, prefix)
 }
 
 afterEach(async () => {
   for (const fn of cleanupFns.splice(0).reverse()) await fn()
-  for (const dir of scratchDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {

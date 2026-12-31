@@ -3,14 +3,11 @@ import { execFile, execFileSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -38,25 +35,20 @@ import type {
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
 import { extractAllowedLaunchFlags } from '../../src/shared/herdr-ops.ts'
+import {
+  cleanupTrackedTempDirs,
+  initGitRepo as initBaseGitRepo,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function initGitRepo(repoDir: string): void {
-  mkdirSync(repoDir, { recursive: true })
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-  execFileSync('git', ['config', 'user.email', 'test@vela.local'], {
-    cwd: repoDir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Vela Test'], { cwd: repoDir })
-  writeFileSync(path.join(repoDir, 'README.md'), 'hello\n', 'utf8')
-  execFileSync('git', ['add', '.'], { cwd: repoDir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+  initBaseGitRepo(repoDir)
 }
 
 function seedVelaTrustDb(dbPath: string, rows: Array<[string, number]>): void {
@@ -170,9 +162,7 @@ function makeStubHerdrClient() {
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('worktree-trust TOML & argv helpers', () => {

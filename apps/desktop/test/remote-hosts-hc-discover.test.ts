@@ -4,15 +4,12 @@ import {
   chmodSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   type BridgeServerHandle,
@@ -28,6 +25,10 @@ import {
 } from '../src/main/remote-hosts/hc-discover.ts'
 import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
 import { FakeHerdrCore } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
@@ -35,9 +36,7 @@ const activeHttpServers: Server[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function makeExecResult(
@@ -93,9 +92,7 @@ afterEach(async () => {
       srv.closeAllConnections?.()
     })
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('hc-discover real Python & Node read-only probe scripts (0600, symlink, hardlink)', () => {

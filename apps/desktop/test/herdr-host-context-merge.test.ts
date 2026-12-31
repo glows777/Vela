@@ -3,13 +3,11 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   applyHostContextToLaunchArgv,
@@ -34,44 +32,19 @@ import {
 import { prepareRunParams } from '../src/main/herdr/model.ts'
 import { buildProjectEngineArgv } from '../src/main/projects/launcher-argv.ts'
 import { materializeProjectSessionBundle } from '../src/main/projects/session-bundle.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import type { HerdrSnapshot } from '../src/shared/herdr.ts'
 import {
+  createTempDirTracker,
   makeSnapshot as makeBaseSnapshot,
-  makeTerminal as makeBaseTerminal,
 } from './support/fixtures.ts'
+import { makeBareHerdrTerminal as makeTerminal } from './support/test-utils.ts'
 
-const tempDirs: string[] = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
+const tempDirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => tempDirs.makeTempDir(prefix)
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
-
-function makeTerminal(address: string, argv: string[]): HerdrTerminal {
-  return makeBaseTerminal({
-    address,
-    machine: null,
-    cwd: '/tmp/project',
-    argv,
-    pid: 4242,
-    name: '',
-    title: '',
-    turn: 0,
-    reported: false,
-    status_ms: null,
-    status: null,
-    engine: null,
-    identity: 'test-id',
-  })
-}
 
 function makeSnapshot(): HerdrSnapshot {
   return makeBaseSnapshot({

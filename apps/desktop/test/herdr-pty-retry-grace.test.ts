@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
 import {
@@ -51,8 +44,10 @@ import {
   waitFor,
 } from './herdr-fake-core.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
 } from './support/fixtures.ts'
 
 const UUID_1 = '11111111-2222-3333-4444-555555555511'
@@ -61,17 +56,13 @@ const tempDirs: string[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeRuntimes: HerdrRuntime[] = []
 function makeTempDir(prefix = 'vela-c3-ops-'): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 afterEach(async () => {
   for (const rt of activeRuntimes.splice(0)) rt.dispose()
   for (const core of activeCores.splice(0)) await core.close()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {

@@ -1,16 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   dispatchHerdrRequest,
@@ -53,34 +48,18 @@ import {
   prRefMatchesResolvedUrl,
 } from '../../src/shared/pr-ref.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
 } from '../support/fixtures.ts'
+import { gitExec as git } from '../support/test-utils.ts'
 
 const tempDirs: string[] = []
 const disposables: Array<{ dispose(): void }> = []
 
-const GIT_ENV: NodeJS.ProcessEnv = {
-  ...process.env,
-  GIT_AUTHOR_NAME: 'Vela Test',
-  GIT_AUTHOR_EMAIL: 'test@vela.local',
-  GIT_COMMITTER_NAME: 'Vela Test',
-  GIT_COMMITTER_EMAIL: 'test@vela.local',
-  GIT_TERMINAL_PROMPT: '0',
-}
-
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    env: GIT_ENV,
-    encoding: 'utf8',
-  }).trim()
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function makeTerminal(
@@ -117,9 +96,7 @@ afterEach(() => {
   resetWorktreeHistoryForTest()
   discardComposerDraft('herdr:t-quote')
   for (const item of disposables.splice(0)) item.dispose()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('parsePrInput & prRefMatchesResolvedUrl', () => {

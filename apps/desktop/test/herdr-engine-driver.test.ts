@@ -6,8 +6,7 @@
  */
 
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import {
@@ -31,34 +30,17 @@ import {
   compactOversizedLine,
   salvageTruncatedOversizedLine,
 } from '../src/main/herdr/transcript-byte-salvage.ts'
+import { createTempDirTracker, makeLocalIO } from './support/fixtures.ts'
 
-const tempRoots: string[] = []
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempRoots.push(dir)
-  return dir
-}
+const tempDirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => tempDirs.makeTempDir(prefix)
 
 afterAll(() => {
-  for (const dir of tempRoots) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
 
 function makeLocalIo(homeDir: string): TranscriptIO {
-  return {
-    homeDir,
-    isLocal: (on) => on === null,
-    readLines: async () => ({
-      text: '',
-      first: 1,
-      last: 0,
-      lines: 0,
-      eof: true,
-    }),
-    readLocalFile: async () => null,
-    exec: async () => ({ code: 1, stdout: '', stderr: '' }),
-  }
+  return { ...makeLocalIO(homeDir), readLocalFile: async () => null }
 }
 
 describe('5-Engine Capability Driver Registry completeness', () => {

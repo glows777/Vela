@@ -27,6 +27,7 @@ import {
 } from '../../src/shared/projects.ts'
 import { PROJECTS_RESOURCE_MODELS } from '../../src/shared/protocol/projects-wire-resources.ts'
 import { ProjectThreadRefSchema } from '../../src/shared/protocol/projects-wire-schemas.ts'
+import { cleanupTrackedTempDirs } from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 
@@ -43,9 +44,7 @@ function topicDoc(name: string, description: string, body: string): string {
 }
 
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('ProjectMemoryService OCC 2.0 (virtual paths)', () => {

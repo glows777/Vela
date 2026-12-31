@@ -8,22 +8,22 @@ import { resolveSettledStepSummaryLabel } from '../src/renderer/components/tool-
 import { HerdrSuggestionChip } from '../src/renderer/herdr/herdr-suggestion-chip.tsx'
 import { applyLocalePreference } from '../src/renderer/i18n.tsx'
 import { UtilityModelRow } from '../src/renderer/settings/utility-model-section.tsx'
-import type {
-  DesktopBridge,
-  Message,
-  SettingsState,
-} from '../src/shared/bridge.ts'
+import type { Message, SettingsState } from '../src/shared/bridge.ts'
 import type {
   HerdrReplySuggestionsState,
-  HerdrSnapshot,
   HerdrStepSummaryUpdate,
-  HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import {
+  makeLocalSpaceDocs,
+  makeSnapshot,
+  makeTerminal,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 afterEach(() => {
   applyLocalePreference('en', undefined, false)
@@ -226,31 +226,15 @@ declare global {
 describe('Slice 4 full-window Electron renderer flows', () => {
   test('renders ReplyChips above composer, settled LLM step summary, live pushes, and Settings utility selector', async () => {
     const segmentKey = 'herdr:abcdef0123456789'
-    const terminal: HerdrTerminal = {
-      address: 't-codex',
-      machine: null,
+    const terminal = makeTerminal('t-codex', {
       engine: 'codex',
       name: 't-codex',
       title: 'Background Intelligence Verification',
       labels: { 'vela.gui_launch': '1', 'herdr.space': 'sp-vela' },
       argv: ['codex'],
       cwd: '/workspace/vela',
-      state: 'live',
-      created_ms: 1_700_000_000_000,
-      finished_ms: null,
       pid: 4100,
-      parent: null,
-      cols: 120,
-      rows: 40,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 1,
-      reported: true,
-      status: { state: 'idle', app: 'codex' },
       status_ms: 1_700_000_005_000,
-      records: {},
       foreground: {
         pid: 4100,
         name: 'codex',
@@ -258,9 +242,7 @@ describe('Slice 4 full-window Electron renderer flows', () => {
         cwd: '/workspace/vela',
       },
       first_message: { sent: true, started: true, turn: 1 },
-      template: null,
-      identity: 'id-t-codex',
-    }
+    })
     const assistantMsg: Message = {
       id: 'm-assistant-1',
       sessionId: 't-codex',
@@ -364,32 +346,16 @@ describe('Slice 4 full-window Electron renderer flows', () => {
       hasEarlier: false,
       totalLines: 2,
     }
-    const snapshot: HerdrSnapshot = {
-      connection: 'connected',
+    const snapshot = makeSnapshot([terminal], {
       socketPath: '/tmp/herdr-slice4-ui.sock',
       version: '0.1.23',
       coreName: 'default',
-      features: ['automatic_input'],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-      machines: [],
-      templates: [],
-      docs: {
-        '': {
-          machine: null,
-          version: 1,
-          spaces: [
-            {
-              id: 'sp-vela',
-              name: 'vela',
-              folder: '/workspace/vela',
-              tabs: [{ id: 'tab-1', name: '1', terminals: ['t-codex'] }],
-            },
-          ],
-        },
-      },
-      terminals: [terminal],
-    }
+      docs: makeLocalSpaceDocs(['t-codex'], {
+        spaceName: 'vela',
+        folder: '/workspace/vela',
+        tabName: '1',
+      }),
+    })
     const settings: SettingsState = {
       ...initialSettings,
       model: 'deepseek/deepseek-chat',
@@ -403,21 +369,44 @@ describe('Slice 4 full-window Electron renderer flows', () => {
       ],
     }
 
-    await page.addInitScript(
-      (arg) => {
-        const {
-          initialSnapshot,
-          initialTranscript,
-          settings: initSettings,
-        } = arg as {
-          initialSnapshot: HerdrSnapshot
-          initialTranscript: HerdrTranscriptState<Message>
-          settings: SettingsState
-        }
-        let currentSnapshot = initialSnapshot
+    const handle = await installHerdrUiBridge(
+      page,
+      {
+        settings,
+        snapshot,
+        transcripts: { 't-codex': transcript },
+        defaultBypassPermissions: true,
+        withDefaultWorkspaceInspector: true,
+        legacyProjects: [
+          {
+            id: 'proj-vela',
+            channel: 'local',
+            name: 'Vela',
+            cwd: '/workspace/vela',
+            hubSessionId: 'hub-vela',
+          },
+        ],
+        sessions: [
+          {
+            channel: 'local',
+            sessionId: 'hub-vela',
+            source: 'Desktop',
+            chatId: 'proj-vela',
+            chatKind: 'direct',
+            projectId: 'proj-vela',
+            isHub: true,
+            task: '',
+            state: 'idle',
+            requester: { id: 'local-user', name: 'You' },
+            updatedAt: '2026-12-28T06:00:00.000Z',
+          },
+        ],
+      },
+      () => {
+        const tb = window.__velaTestBridge!
+        const initSettings = tb.getSettings()
         let currentUtilityModel: string | undefined = initSettings.utilityModel
         let holdReplyFetch = false
-        const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
         const replyListeners = new Set<
           (s: HerdrReplySuggestionsState) => void
         >()
@@ -435,28 +424,28 @@ describe('Slice 4 full-window Electron renderer flows', () => {
             for (const fn of summaryListeners) fn(update)
           },
           setTerminalStatus(statusState) {
-            currentSnapshot = {
-              ...currentSnapshot,
-              terminals: currentSnapshot.terminals.map((t) => ({
+            const cur = tb.getSnapshot()
+            tb.emitSnapshot({
+              ...cur,
+              terminals: cur.terminals.map((t) => ({
                 ...t,
                 status: { state: statusState, app: 'codex' },
                 status_ms: Date.now(),
               })),
-            }
-            for (const fn of snapshotListeners) fn(currentSnapshot)
+            })
           },
           advanceIdleTurnPending() {
             holdReplyFetch = true
-            currentSnapshot = {
-              ...currentSnapshot,
-              terminals: currentSnapshot.terminals.map((t) => ({
+            const cur = tb.getSnapshot()
+            tb.emitSnapshot({
+              ...cur,
+              terminals: cur.terminals.map((t) => ({
                 ...t,
                 turn: t.turn + 1,
                 status: { state: 'idle', app: 'codex' },
                 status_ms: Date.now() + 10,
               })),
-            }
-            for (const fn of snapshotListeners) fn(currentSnapshot)
+            })
           },
         }
 
@@ -473,89 +462,58 @@ describe('Slice 4 full-window Electron renderer flows', () => {
         })
 
         const currentSettings = () => ({
-          ...initSettings,
+          ...tb.getSettings(),
           homeDir: '/fixture/home',
           ...(currentUtilityModel ? { utilityModel: currentUtilityModel } : {}),
         })
 
-        const bridge: Partial<DesktopBridge> = {
+        tb.patchHerdr({
+          getReplySuggestions: async () => {
+            if (holdReplyFetch) {
+              return await new Promise<HerdrReplySuggestionsState>(() => {})
+            }
+            return {
+              terminal: 't-codex',
+              turnHash: 'hash-1',
+              chips: ['Push and open a PR', 'Run desktop:verify first'],
+              pending: false,
+            }
+          },
+          onReplySuggestions: (fn: (s: HerdrReplySuggestionsState) => void) => {
+            replyListeners.add(fn)
+            return () => replyListeners.delete(fn)
+          },
+          getStepSummaries: async () => ({ summaries: {}, pending: [] }),
+          onStepSummary: (fn: (u: HerdrStepSummaryUpdate) => void) => {
+            summaryListeners.add(fn)
+            return () => summaryListeners.delete(fn)
+          },
+          send: async (t: string, text: string) => {
+            sentTexts.push({ terminal: t, text })
+            return { ok: true }
+          },
+          listFiles: async () => [],
+          getQueueState: async () => ({ terminal: 't-codex', items: [] }),
+          onQueueUpdate: () => () => {},
+          listArchivedChats: async () => [],
+          listRewindPoints: async () => [],
+          listWorktrees: async () => ({ isGitRepo: false, worktrees: [] }),
+        })
+
+        tb.patchBridge({
           settings: async () => currentSettings(),
-          savePreferences: async (patch) => ({
+          savePreferences: async (patch: Partial<SettingsState>) => ({
             ...currentSettings(),
             ...patch,
           }),
-          channels: async () => [{ name: 'local', description: 'Local' }],
-          connection: async (channel) => ({
-            channel,
-            connected: channel === 'local',
-          }),
-          legacyProjects: async () => [
-            {
-              id: 'proj-vela',
-              channel: 'local',
-              name: 'Vela',
-              cwd: '/workspace/vela',
-              hubSessionId: 'hub-vela',
-            },
-          ],
-          sessions: async () => [
-            {
-              channel: 'local',
-              sessionId: 'hub-vela',
-              source: 'Desktop',
-              chatId: 'proj-vela',
-              chatKind: 'direct',
-              projectId: 'proj-vela',
-              isHub: true,
-              task: '',
-              state: 'idle',
-              requester: { id: 'local-user', name: 'You' },
-              updatedAt: '2026-12-28T06:00:00.000Z',
-            },
-          ],
-          messages: async () => ({ messages: [] }),
-          inspectSession: async (sessionId) => ({
-            sessionId,
-            cwd: '/workspace/vela',
-            modelLabel: 'deepseek/deepseek-chat',
-            thinkingLevel: 'off',
-            availableThinkingLevels: ['off'],
-            usage: { tokens: 0, contextWindow: 1000, percent: 0, costTotal: 0 },
-            activeTools: [],
-            skills: [],
-            promptTemplates: [],
-            commands: [],
-            extensions: [],
-            hooks: { pre: [], post: [] },
-            runningJobs: [],
-            trusted: true,
-          }),
-          listDrivers: async () => [
-            { id: 'vela', label: 'Vela', available: true },
-          ],
           driverModels: async () => ({
             driver: 'vela',
             models: [{ id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat' }],
             thinkingLevels: ['off'],
           }),
-          listApprovals: async () => [],
-          listEnvironments: async () => [],
-          listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-          listMemory: async () => [],
-          branchInfo: async () => ({
-            native: false,
-            busy: false,
-            leafId: null,
-            canClone: false,
-            entries: [],
-          }),
-          forkPreview: async () => null,
-          onEvent: () => () => {},
           onStatus: () => () => {},
           onFocus: () => () => {},
           onStateChanged: () => () => {},
-          onNavigateSession: () => () => {},
-          onOpenSettings: () => () => {},
           chooseFiles: async () => [],
           modelsConfig: {
             getState: async () => directModelsState(),
@@ -577,180 +535,102 @@ describe('Slice 4 full-window Electron renderer flows', () => {
             },
             listVelaModels: async () => [],
           },
-          herdr: {
-            getSnapshot: async () => currentSnapshot,
-            onSnapshot: (fn: (s: HerdrSnapshot) => void) => {
-              snapshotListeners.add(fn)
-              return () => snapshotListeners.delete(fn)
-            },
-            reconnect: async () => {},
-            get: async () => currentSnapshot.terminals[0]!,
-            markSeen: async () => {},
-            setActiveTerminal: async () => {},
-            onNavigateTerminal: () => () => {},
-            getSettings: async () => ({
-              suppressWhenHerdrFrontmost: true,
-              bypassPermissionsByDefault: true,
-              injectHostContext: false,
-              notifyOnTurnComplete: true,
-              mutedTerminals: [],
-              mutedSpaces: [],
-            }),
-            saveSettings: async (p: unknown) => p,
-            getTranscript: async () => initialTranscript,
-            onTranscriptUpdate: () => () => {},
-            onLivePreview: () => () => {},
-            unwatchTranscript: async () => {},
-            listTranscriptCandidates: async () => [],
-            bindTranscript: async () => initialTranscript,
-            loadEarlierTranscript: async () => initialTranscript,
-            listCommands: async () => [],
-            getModelControl: async () => null,
-            applyModelChange: async () => ({
-              ok: false,
-              code: 'unsupported',
-              message: 'n/a',
-            }),
-            getReplySuggestions: async () => {
-              if (holdReplyFetch) {
-                return await new Promise<HerdrReplySuggestionsState>(() => {})
-              }
-              return {
-                terminal: 't-codex',
-                turnHash: 'hash-1',
-                chips: ['Push and open a PR', 'Run desktop:verify first'],
-                pending: false,
-              }
-            },
-            onReplySuggestions: (
-              fn: (s: HerdrReplySuggestionsState) => void,
-            ) => {
-              replyListeners.add(fn)
-              return () => replyListeners.delete(fn)
-            },
-            getStepSummaries: async () => ({ summaries: {}, pending: [] }),
-            onStepSummary: (fn: (u: HerdrStepSummaryUpdate) => void) => {
-              summaryListeners.add(fn)
-              return () => summaryListeners.delete(fn)
-            },
-            send: async (t: string, text: string) => {
-              sentTexts.push({ terminal: t, text })
-              return { ok: true }
-            },
-            readScreen: async () => ({ text: '', cols: 120, rows: 40 }),
-            listFiles: async () => [],
-            getApproval: async () => null,
-            getQueueState: async () => ({ terminal: 't-codex', items: [] }),
-            onQueueUpdate: () => () => {},
-            listArchivedChats: async () => [],
-            listRewindPoints: async () => [],
-            listWorktrees: async () => ({ isGitRepo: false, worktrees: [] }),
-          } as unknown as DesktopBridge['herdr'],
-          workspaceInspector: {
-            gitStatus: async () => ({
-              isRepo: true,
-              branch: 'main',
-              ahead: 0,
-              behind: 0,
-              files: [],
-              totalAdditions: 0,
-              totalDeletions: 0,
-            }),
-          } as DesktopBridge['workspaceInspector'],
-        }
-        window.vela = { ...window.vela, ...bridge } as DesktopBridge
-      },
-      {
-        initialSnapshot: snapshot,
-        initialTranscript: transcript,
-        settings,
+        })
       },
     )
-    await openRenderer()
+    try {
+      await openRenderer()
 
-    // Click our Codex session in the sidebar so the chat stage mounts.
-    const sidebar = page.getByLabel('Sidebar')
-    await sidebar
-      .getByRole('button', { name: /Background Intelligence/ })
-      .click()
+      // Click our Codex session in the sidebar so the chat stage mounts.
+      const sidebar = page.getByLabel('Sidebar')
+      await sidebar
+        .getByRole('button', { name: /Background Intelligence/ })
+        .click()
 
-    // ReplyChips appear above composer once async getReplySuggestions resolves.
-    await page.getByText('Push and open a PR').waitFor({ state: 'visible' })
-    await page
-      .getByText('Run desktop:verify first')
-      .waitFor({ state: 'visible' })
-    const chips = page.locator('[data-reply-chip="true"]')
-    expect(await chips.count()).toBe(2)
+      // ReplyChips appear above composer once async getReplySuggestions resolves.
+      await page.getByText('Push and open a PR').waitFor({ state: 'visible' })
+      await page
+        .getByText('Run desktop:verify first')
+        .waitFor({ state: 'visible' })
+      const chips = page.locator('[data-reply-chip="true"]')
+      expect(await chips.count()).toBe(2)
 
-    // Live step-group summary push replaces deterministic label smoothly without reload.
-    await page.evaluate((key) => {
-      window.__bgIntelTest?.emitStepSummary({
-        terminal: 't-codex',
-        segmentKey: key,
-        summary: {
-          en: 'Verified utility model & protocol checks',
-          zh: '验证了辅助模型与协议检查',
-        },
+      // Live step-group summary push replaces deterministic label smoothly without reload.
+      await page.evaluate((key) => {
+        window.__bgIntelTest?.emitStepSummary({
+          terminal: 't-codex',
+          segmentKey: key,
+          summary: {
+            en: 'Verified utility model & protocol checks',
+            zh: '验证了辅助模型与协议检查',
+          },
+        })
+      }, segmentKey)
+      await page
+        .getByText('Verified utility model & protocol checks')
+        .waitFor({ state: 'visible' })
+
+      // Right-click chip fills composer for editing instead of sending immediately.
+      await chips.nth(1).click({ button: 'right' })
+      const textarea = page.locator('textarea').first()
+      expect(await textarea.inputValue()).toBe('Run desktop:verify first')
+      await textarea.fill('')
+
+      // Left-click chip sends immediately.
+      await chips.nth(0).click()
+      const sent = await page.evaluate(
+        () => window.__bgIntelTest?.sentTexts ?? [],
+      )
+      expect(sent).toEqual([
+        { terminal: 't-codex', text: 'Push and open a PR' },
+      ])
+
+      // Rapid consecutive idle turn resets stale turnHash filter so next-turn push arrives while fetch is pending.
+      await page.evaluate(() => {
+        window.__bgIntelTest?.advanceIdleTurnPending()
       })
-    }, segmentKey)
-    await page
-      .getByText('Verified utility model & protocol checks')
-      .waitFor({ state: 'visible' })
-
-    // Right-click chip fills composer for editing instead of sending immediately.
-    await chips.nth(1).click({ button: 'right' })
-    const textarea = page.locator('textarea').first()
-    expect(await textarea.inputValue()).toBe('Run desktop:verify first')
-    await textarea.fill('')
-
-    // Left-click chip sends immediately.
-    await chips.nth(0).click()
-    const sent = await page.evaluate(
-      () => window.__bgIntelTest?.sentTexts ?? [],
-    )
-    expect(sent).toEqual([{ terminal: 't-codex', text: 'Push and open a PR' }])
-
-    // Rapid consecutive idle turn resets stale turnHash filter so next-turn push arrives while fetch is pending.
-    await page.evaluate(() => {
-      window.__bgIntelTest?.advanceIdleTurnPending()
-    })
-    await page.waitForTimeout(30)
-    await page.evaluate(() => {
-      window.__bgIntelTest?.emitReplySuggestions({
-        terminal: 't-codex',
-        turnHash: 'hash-2',
-        chips: ['Merge PR now'],
-        pending: false,
+      await page.waitForTimeout(30)
+      await page.evaluate(() => {
+        window.__bgIntelTest?.emitReplySuggestions({
+          terminal: 't-codex',
+          turnHash: 'hash-2',
+          chips: ['Merge PR now'],
+          pending: false,
+        })
       })
-    })
-    await page.getByText('Merge PR now').waitFor({ state: 'visible' })
+      await page.getByText('Merge PR now').waitFor({ state: 'visible' })
 
-    // Transitioning terminal to `working` immediately hides ReplyChips.
-    await page.evaluate(() => {
-      window.__bgIntelTest?.setTerminalStatus('working')
-    })
-    await page
-      .locator('[data-reply-chip="true"]')
-      .first()
-      .waitFor({ state: 'detached' })
+      // Transitioning terminal to `working` immediately hides ReplyChips.
+      await page.evaluate(() => {
+        window.__bgIntelTest?.setTerminalStatus('working')
+      })
+      await page
+        .locator('[data-reply-chip="true"]')
+        .first()
+        .waitFor({ state: 'detached' })
 
-    // Open Settings › Agents & Models and verify UtilityModelRow persists selection.
-    await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
-    await page
-      .getByRole('button', { name: 'Agents & Models', exact: true })
-      .click()
-    await page
-      .locator('[data-utility-model-section="true"]')
-      .waitFor({ state: 'visible' })
-    await page
-      .locator('[data-utility-model-section="true"]')
-      .scrollIntoViewIfNeeded()
-    const trigger = page.locator('#settings-utility-model')
-    await trigger.click()
-    await page.getByRole('option', { name: 'Off' }).click()
-    const utilityCalls = await page.evaluate(
-      () => window.__bgIntelTest?.utilityModelCalls ?? [],
-    )
-    expect(utilityCalls).toEqual(['off'])
+      // Open Settings › Agents & Models and verify UtilityModelRow persists selection.
+      await sidebar
+        .getByRole('button', { name: 'Settings', exact: true })
+        .click()
+      await page
+        .getByRole('button', { name: 'Agents & Models', exact: true })
+        .click()
+      await page
+        .locator('[data-utility-model-section="true"]')
+        .waitFor({ state: 'visible' })
+      await page
+        .locator('[data-utility-model-section="true"]')
+        .scrollIntoViewIfNeeded()
+      const trigger = page.locator('#settings-utility-model')
+      await trigger.click()
+      await page.getByRole('option', { name: 'Off' }).click()
+      const utilityCalls = await page.evaluate(
+        () => window.__bgIntelTest?.utilityModelCalls ?? [],
+      )
+      expect(utilityCalls).toEqual(['off'])
+    } finally {
+      await handle.dispose()
+    }
   }, 25_000)
 })

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { createElement, useCallback, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -14,7 +14,6 @@ import {
 } from '../../src/renderer/artifacts/herdr-artifacts-hook.ts'
 import { discoverProjectMessageArtifacts } from '../../src/renderer/artifacts/project-message-artifacts.ts'
 import { discardComposerDraft } from '../../src/renderer/components/composer-drafts.ts'
-import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { ProjectArtifactModal } from '../../src/renderer/projects/project-artifact-modal.tsx'
 import {
   createProjectMessageFeedbackSender,
@@ -33,19 +32,12 @@ import {
   resolveThreadSplitStage,
 } from '../../src/renderer/projects/thread-artifact-split-modal.tsx'
 import type { ProjectMessage } from '../../src/shared/projects.ts'
+import { registerProjectsUiAfterEach } from './projects-test-helpers.ts'
 
-const origWindow = (globalThis as { window?: unknown }).window
-
-afterEach(() => {
+registerProjectsUiAfterEach(() => {
   resetProjectMessagesStoreForTest()
   discardComposerDraft(projectMessageComposerDraftKey('vela-core:channel'))
   discardComposerDraft(projectMessageComposerDraftKey('vela-core:th-1'))
-  applyLocalePreference('en', undefined, false)
-  if (origWindow === undefined) {
-    delete (globalThis as { window?: unknown }).window
-  } else {
-    ;(globalThis as { window?: unknown }).window = origWindow
-  }
 })
 
 function makeItem(

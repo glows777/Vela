@@ -15,24 +15,31 @@ import type {
   HerdrWorktreeInspection,
 } from '../../src/shared/herdr-worktree.ts'
 import { initialSettings } from '../renderer-test-harness.ts'
-import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeSnapshot,
+} from '../support/fixtures.ts'
+
+const WORKTREE_TERMINAL_DEFAULTS: Partial<HerdrTerminal> = {
+  pid: 100,
+  rows: 36,
+  turn: 2,
+  status_ms: 1_700_000_050_000,
+  labels: { 'herdr.space': 'sp-vela', 'vela.gui': '1' },
+  foreground: {
+    pid: 101,
+    name: 'claude',
+    argv: ['claude'],
+    cwd: '/fixture/vela-app',
+  },
+}
 
 export function makeWorktreeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   return makeBaseTerminal(address, {
-    labels: { 'herdr.space': 'sp-vela', 'vela.gui': '1' },
-    pid: 100,
-    rows: 36,
-    turn: 2,
-    status_ms: 1_700_000_050_000,
-    foreground: {
-      pid: 101,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/fixture/vela-app',
-    },
+    ...WORKTREE_TERMINAL_DEFAULTS,
     ...overrides,
   })
 }
@@ -138,82 +145,77 @@ export function createWorktreeUiSeed(): WorktreeUiBridgeSeed {
     status_ms: now - 30_000,
   })
 
-  const herdrSnapshot: HerdrSnapshot = {
-    connection: 'connected',
-    socketPath: '/tmp/herdr-b2-ui.sock',
+  const gpuMachine = {
+    id: 'm-gpu',
+    name: 'gpu-box',
+    target: 'gpu-box',
+    host: 'gpu-box.internal',
     version: '0.1.24',
-    coreName: 'herdr-b2',
-    features: ['automatic_input'],
-    terminals: [dirtyWorktreeAgent, landedWorktreeAgent, mainRepoAgent],
-    machines: [
-      {
-        name: 'gpu-box',
-        target: 'gpu-box',
-        id: 'm-gpu',
-        host: 'gpu-box.internal',
-        version: '0.1.24',
-        state: 'connected',
-        session: 'default',
-        temporary: false,
-        via: false,
-        since_ms: now - 60_000,
-        why: null,
-      },
-    ],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'vela-app',
-            folder: '/fixture/vela-app',
-            tabs: [
-              {
-                id: 'tab-local',
-                name: 'Local',
-                terminals: ['t-dirty', 't-landed'],
-              },
-            ],
-          },
-          {
-            id: 'sp-nogit',
-            name: 'plain-notes',
-            folder: '/fixture/plain-notes',
-            tabs: [{ id: 'tab-nogit', name: 'Notes', terminals: [] }],
-          },
-          {
-            id: 'sp-slow-repo',
-            name: 'slow-repo',
-            folder: '/fixture/slow-repo',
-            tabs: [{ id: 'tab-slow-repo', name: 'Slow', terminals: [] }],
-          },
-        ],
-      },
-      'gpu-box': {
-        machine: 'gpu-box',
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-gpu',
-            name: 'ml-gateway',
-            folder: '/srv/ml-gateway',
-            tabs: [
-              {
-                id: 'tab-gpu',
-                name: 'GPU',
-                terminals: ['gpu-box/t-remote'],
-              },
-            ],
-          },
-        ],
+    state: 'connected' as const,
+    session: 'default',
+    temporary: false,
+    via: false,
+    since_ms: now - 60_000,
+    why: null,
+  }
+  const herdrSnapshot = makeSnapshot(
+    [dirtyWorktreeAgent, landedWorktreeAgent, mainRepoAgent],
+    {
+      socketPath: '/tmp/herdr-b2-ui.sock',
+      coreName: 'herdr-b2',
+      machines: [gpuMachine],
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-vela',
+              name: 'vela-app',
+              folder: '/fixture/vela-app',
+              tabs: [
+                {
+                  id: 'tab-local',
+                  name: 'Local',
+                  terminals: ['t-dirty', 't-landed'],
+                },
+              ],
+            },
+            {
+              id: 'sp-nogit',
+              name: 'plain-notes',
+              folder: '/fixture/plain-notes',
+              tabs: [{ id: 'tab-nogit', name: 'Notes', terminals: [] }],
+            },
+            {
+              id: 'sp-slow-repo',
+              name: 'slow-repo',
+              folder: '/fixture/slow-repo',
+              tabs: [{ id: 'tab-slow-repo', name: 'Slow', terminals: [] }],
+            },
+          ],
+        },
+        'gpu-box': {
+          machine: 'gpu-box',
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-gpu',
+              name: 'ml-gateway',
+              folder: '/srv/ml-gateway',
+              tabs: [
+                {
+                  id: 'tab-gpu',
+                  name: 'GPU',
+                  terminals: ['gpu-box/t-remote'],
+                },
+              ],
+            },
+          ],
+        },
       },
     },
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  )
 
   const transcripts: Record<string, HerdrTranscriptState> = {
     't-dirty': {
@@ -339,24 +341,55 @@ export const installWorktreeUiBridge = ({
     for (const fn of snapListeners) fn(clone)
   }
 
+  const makeInspection = (
+    overrides: Partial<HerdrWorktreeInspection> & {
+      machine: string | null
+      worktreePath: string
+    },
+  ): HerdrWorktreeInspection => ({
+    repoRoot: overrides.worktreePath,
+    isGitRepo: true,
+    isWorktree: false,
+    detached: false,
+    branchName: 'main',
+    defaultBranch: 'main',
+    headSha: '00001111',
+    dirty: false,
+    dirtyCount: 0,
+    stagedCount: 0,
+    unstagedCount: 0,
+    untrackedCount: 0,
+    dirtyFiles: [],
+    unpushedCount: 0,
+    aheadOfDefaultCount: 0,
+    warnings: [],
+    safeToRemove: false,
+    landed: true,
+    landedState: {
+      landed: true,
+      reason: 'same_commit',
+      headSha: '00001111',
+      baseRef: 'origin/main',
+      baseSha: '00001111',
+      cached: true,
+    },
+    ...overrides,
+  })
+
   const inspectionFor = (
     machine: string | null,
     worktreePath: string,
   ): HerdrWorktreeInspection => {
     if (worktreePath === '/fixture/worktrees/vela-dirty') {
-      return {
+      return makeInspection({
         machine: null,
-        isGitRepo: true,
         isWorktree: true,
         repoRoot: '/fixture/vela-app',
         worktreePath,
         branchName: 'feat/worktree-ui',
-        detached: false,
-        defaultBranch: 'main',
         headSha: 'aaaa1111',
         dirty: true,
         dirtyCount: 2,
-        stagedCount: 0,
         unstagedCount: 1,
         untrackedCount: 1,
         dirtyFiles: ['src/ui.tsx', 'notes.md'],
@@ -371,9 +404,8 @@ export const installWorktreeUiBridge = ({
           baseSha: '00001111',
           cached: false,
         },
-        safeToRemove: false,
         warnings: ['2 uncommitted changes', '1 unpushed commit'],
-      }
+      })
     }
     if (
       worktreePath === '/fixture/worktrees/vela-landed' ||
@@ -381,9 +413,8 @@ export const installWorktreeUiBridge = ({
       worktreePath === '/fixture/worktrees/vela-finished' ||
       worktreePath.startsWith('/fixture/worktrees/vela-queued-')
     ) {
-      return {
+      return makeInspection({
         machine: null,
-        isGitRepo: true,
         isWorktree: true,
         repoRoot: '/fixture/vela-app',
         worktreePath,
@@ -395,18 +426,7 @@ export const installWorktreeUiBridge = ({
               : worktreePath.startsWith('/fixture/worktrees/vela-queued-')
                 ? `feat/${worktreePath.slice('/fixture/worktrees/'.length)}`
                 : 'feat/landed-slice',
-        detached: false,
-        defaultBranch: 'main',
         headSha: 'bbbb2222',
-        dirty: false,
-        dirtyCount: 0,
-        stagedCount: 0,
-        unstagedCount: 0,
-        untrackedCount: 0,
-        dirtyFiles: [],
-        unpushedCount: 0,
-        aheadOfDefaultCount: 0,
-        landed: true,
         landedState: {
           landed: true,
           reason: 'patch_equivalent',
@@ -416,39 +436,9 @@ export const installWorktreeUiBridge = ({
           cached: true,
         },
         safeToRemove: true,
-        warnings: [],
-      }
+      })
     }
-    return {
-      machine,
-      isGitRepo: true,
-      isWorktree: false,
-      repoRoot: worktreePath,
-      worktreePath,
-      branchName: 'main',
-      detached: false,
-      defaultBranch: 'main',
-      headSha: '00001111',
-      dirty: false,
-      dirtyCount: 0,
-      stagedCount: 0,
-      unstagedCount: 0,
-      untrackedCount: 0,
-      dirtyFiles: [],
-      unpushedCount: 0,
-      aheadOfDefaultCount: 0,
-      landed: true,
-      landedState: {
-        landed: true,
-        reason: 'same_commit',
-        headSha: '00001111',
-        baseRef: 'origin/main',
-        baseSha: '00001111',
-        cached: true,
-      },
-      safeToRemove: false,
-      warnings: [],
-    }
+    return makeInspection({ machine, worktreePath })
   }
 
   const prStatusFor = (
@@ -501,13 +491,26 @@ export const installWorktreeUiBridge = ({
     }
   }
 
+  const noop = async () => {}
+  const noopSub = () => () => {}
+  const defaultHerdrPrefs = {
+    suppressWhenHerdrFrontmost: true,
+    bypassPermissionsByDefault: false,
+    injectHostContext: false,
+    notifyOnTurnComplete: true,
+    mutedTerminals: [] as string[],
+    mutedSpaces: [] as string[],
+  }
+  const getTerm = (addr: string) =>
+    liveSnap.terminals.find((t) => t.address === addr) ?? liveSnap.terminals[0]!
+
   const herdr = {
     getSnapshot: async () => structuredClone(liveSnap),
     onSnapshot: (listener: (s: HerdrSnapshot) => void) => {
       snapListeners.add(listener)
       return () => snapListeners.delete(listener)
     },
-    reconnect: async () => {},
+    reconnect: noop,
     run: async (input: HerdrRunInput) => {
       runInputs.push(structuredClone(input))
       const addr = input.on
@@ -549,9 +552,7 @@ export const installWorktreeUiBridge = ({
       emitSnap()
       return created
     },
-    get: async (addr: string) =>
-      liveSnap.terminals.find((t) => t.address === addr) ??
-      liveSnap.terminals[0]!,
+    get: async (addr: string) => getTerm(addr),
     kill: async (addr: string) => {
       killedAddresses.push(addr)
       const target = liveSnap.terminals.find((t) => t.address === addr)
@@ -579,17 +580,11 @@ export const installWorktreeUiBridge = ({
       emitSnap()
       return { archived: true }
     },
-    label: async (addr: string) =>
-      liveSnap.terminals.find((t) => t.address === addr) ??
-      liveSnap.terminals[0]!,
-    rename: async (addr: string) =>
-      liveSnap.terminals.find((t) => t.address === addr) ??
-      liveSnap.terminals[0]!,
-    markSeen: async () => {},
-    markUnread: async () => {},
-    setPinned: async (addr: string) =>
-      liveSnap.terminals.find((t) => t.address === addr) ??
-      liveSnap.terminals[0]!,
+    label: async (addr: string) => getTerm(addr),
+    rename: async (addr: string) => getTerm(addr),
+    markSeen: noop,
+    markUnread: noop,
+    setPinned: async (addr: string) => getTerm(addr),
     send: async (addr: string, text: string) => {
       sentPrompts.push({ address: addr, text })
       return { turn: 3, started: true, status: 'working' }
@@ -604,12 +599,12 @@ export const installWorktreeUiBridge = ({
       how: 'screen',
       why: null,
     }),
-    openInHerdr: async () => {},
-    renameSpace: async () => {},
+    openInHerdr: noop,
+    renameSpace: noop,
     machineConnect: async () => liveSnap.machines[0]!,
     machineAdd: async () => liveSnap.machines[0]!,
     machineRename: async () => liveSnap.machines[0]!,
-    machineRm: async () => {},
+    machineRm: noop,
     attach: async () => {
       throw new Error('attach not needed')
     },
@@ -621,44 +616,30 @@ export const installWorktreeUiBridge = ({
         totalLines: 0,
         hasEarlier: false,
       },
-    unwatchTranscript: async () => {},
+    unwatchTranscript: noop,
     loadEarlierTranscript: async (addr: string) => transcriptsArg[addr]!,
     listTranscriptCandidates: async () => [],
     bindTranscript: async (addr: string) => transcriptsArg[addr]!,
-    onTranscriptUpdate: () => () => {},
-    onLivePreview: () => () => {},
+    onTranscriptUpdate: noopSub,
+    onLivePreview: noopSub,
     getApproval: async () => null,
     resolveApproval: async () => ({ ok: true as const }),
-    setActiveTerminal: async () => {},
-    setDraftTerminals: async () => {},
+    setActiveTerminal: noop,
+    setDraftTerminals: noop,
     onNavigateTerminal: (listener: (address: string) => void) => {
       navigateListeners.add(listener)
       return () => navigateListeners.delete(listener)
     },
-    getSettings: async () => ({
-      suppressWhenHerdrFrontmost: true,
-      bypassPermissionsByDefault: false,
-      injectHostContext: false,
-      notifyOnTurnComplete: true,
-      mutedTerminals: [],
-      mutedSpaces: [],
-    }),
-    saveSettings: async () => ({
-      suppressWhenHerdrFrontmost: true,
-      bypassPermissionsByDefault: false,
-      injectHostContext: false,
-      notifyOnTurnComplete: true,
-      mutedTerminals: [],
-      mutedSpaces: [],
-    }),
+    getSettings: async () => ({ ...defaultHerdrPrefs }),
+    saveSettings: async () => ({ ...defaultHerdrPrefs }),
     askSideChat: async () => ({
       ok: true as const,
       answer: 'ok',
       via: 'fork' as const,
       thread: null,
     }),
-    cancelSideChat: async () => {},
-    closeSideChat: async () => {},
+    cancelSideChat: noop,
+    closeSideChat: noop,
     getModelControl: async () => null,
     applyModelChange: async () => ({
       ok: false as const,
@@ -809,12 +790,21 @@ export const installWorktreeUiBridge = ({
     },
   }
 
+  const cleanWtGit = {
+    isRepo: true,
+    branch: 'feat/worktree-ui',
+    ahead: 1,
+    behind: 0,
+    files: [],
+    totalAdditions: 0,
+    totalDeletions: 0,
+  }
+  const unusedGitMethod = async () => {
+    throw new Error('unused')
+  }
   const workspaceInspector = {
     gitStatus: async () => ({
-      isRepo: true,
-      branch: 'feat/worktree-ui',
-      ahead: 1,
-      behind: 0,
+      ...cleanWtGit,
       files: [
         {
           path: 'src/ui.tsx',
@@ -868,45 +858,10 @@ export const installWorktreeUiBridge = ({
         ],
       }
     },
-    stage: async () => ({
-      isRepo: true,
-      branch: 'feat/worktree-ui',
-      ahead: 1,
-      behind: 0,
-      files: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    }),
-    unstage: async () => ({
-      isRepo: true,
-      branch: 'feat/worktree-ui',
-      ahead: 1,
-      behind: 0,
-      files: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    }),
-    discard: async () => ({
-      isRepo: true,
-      branch: 'feat/worktree-ui',
-      ahead: 1,
-      behind: 0,
-      files: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    }),
-    commit: async () => ({
-      sha: 'abc',
-      status: {
-        isRepo: true,
-        branch: 'feat/worktree-ui',
-        ahead: 2,
-        behind: 0,
-        files: [],
-        totalAdditions: 0,
-        totalDeletions: 0,
-      },
-    }),
+    stage: async () => cleanWtGit,
+    unstage: async () => cleanWtGit,
+    discard: async () => cleanWtGit,
+    commit: async () => ({ sha: 'abc', status: { ...cleanWtGit, ahead: 2 } }),
     push: async () => ({ summary: 'ok' }),
     gitLog: async () => ({
       isRepo: true,
@@ -915,23 +870,8 @@ export const installWorktreeUiBridge = ({
       behind: 0,
       commits: [],
     }),
-    gitCommitDetail: async () => {
-      throw new Error('unused')
-    },
-    gitCommitDiff: async () => {
-      throw new Error('unused')
-    },
-    listDir: async () => ({
-      rootName: 'vela-app',
-      dir: '',
-      entries: [],
-      truncated: false,
-    }),
-    searchFiles: async () => ({
-      rootName: 'vela-app',
-      entries: [],
-      truncated: false,
-    }),
+    gitCommitDetail: unusedGitMethod,
+    gitCommitDiff: unusedGitMethod,
     readFile: async () => ({
       path: 'README.md',
       content: '# Vela',
@@ -940,13 +880,23 @@ export const installWorktreeUiBridge = ({
       truncated: false,
       lineCount: 1,
     }),
+    searchFiles: async () => ({
+      rootName: 'vela-app',
+      entries: [],
+      truncated: false,
+    }),
+    listDir: async () => ({
+      rootName: 'vela-app',
+      dir: '',
+      entries: [],
+      truncated: false,
+    }),
   }
 
+  const emptyArray = async () => []
   const bridge: Partial<DesktopBridge> = {
     channels: async () => [{ name: 'local', description: 'Local' }],
-    connection: async (channel) => ({
-      connected: channel === 'local',
-    }),
+    connection: async (channel) => ({ connected: channel === 'local' }),
     legacyProjects: async () => [
       {
         channel: 'local',
@@ -956,21 +906,21 @@ export const installWorktreeUiBridge = ({
         hubSessionId: 'hub-1',
       },
     ],
-    sessions: async () => [],
+    sessions: emptyArray,
     messages: async () => ({ messages: [] }),
-    listApprovals: async () => [],
+    listApprovals: emptyArray,
     settings: async () => ({ ...settingsArg, homeDir: '/fixture/home' }),
     savePreferences: async (patch) => ({ ...settingsArg, ...patch }),
     listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-    listMemory: async () => [],
+    listMemory: emptyArray,
     listDrivers: async () => [{ id: 'vela', label: 'Vela', available: true }],
     driverModels: async () => ({
       driver: 'vela',
       models: [{ id: 'test-provider/original', name: 'Original' }],
       thinkingLevels: ['off', 'medium', 'high'],
     }),
-    listEnvironments: async () => [],
-    searchMessages: async () => [],
+    listEnvironments: emptyArray,
+    searchMessages: emptyArray,
     showContextMenu: async (items: ContextMenuItem[]) => {
       lastContextMenuItems = structuredClone(items)
       const action = nextContextMenuAction
@@ -980,8 +930,8 @@ export const installWorktreeUiBridge = ({
     openMessageLink: async (url: string) => {
       openedUrls.push(url)
     },
-    copyMessageCode: async () => {},
-    onEvent: () => () => {},
+    copyMessageCode: noop,
+    onEvent: noopSub,
     herdr: herdr as unknown as DesktopBridge['herdr'],
     workspaceInspector:
       workspaceInspector as unknown as DesktopBridge['workspaceInspector'],

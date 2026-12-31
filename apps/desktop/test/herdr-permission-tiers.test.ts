@@ -29,10 +29,11 @@ import type {
 import {
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  waitForValue,
 } from './support/fixtures.ts'
 
-function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return makeBaseTerminal({
+const makeTerminal = (overrides: Partial<HerdrTerminal> = {}): HerdrTerminal =>
+  makeBaseTerminal({
     title: 'Claude',
     cwd: '/workspace/vela',
     pid: 100,
@@ -47,17 +48,15 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
     },
     ...overrides,
   })
-}
 
-function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return makeBaseSnapshot(terminals, {
+const makeSnapshot = (terminals: HerdrTerminal[]): HerdrSnapshot =>
+  makeBaseSnapshot(terminals, {
     socketPath: '/tmp/fake.sock',
     version: '0.1.23',
     features: [],
   })
-}
 
-async function waitFor<T>(
+const waitFor = <T>(
   predicate: () =>
     | Promise<T | false | null | undefined>
     | T
@@ -66,14 +65,60 @@ async function waitFor<T>(
     | undefined,
   label: string,
   timeoutMs = 15_000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const value = await predicate()
-    if (value) return value
-    await Bun.sleep(40)
+) => waitForValue(predicate, label, timeoutMs, 40)
+
+function buildSseReply(nextCmd: string | undefined, callIdx: number): Response {
+  const block = (index: number, content_block: unknown, delta: unknown) => [
+    { type: 'content_block_start', index, content_block },
+    { type: 'content_block_delta', index, delta },
+    { type: 'content_block_stop', index },
+  ]
+  const message = {
+    type: 'message',
+    id: `msg_${crypto.randomUUID()}`,
+    role: 'assistant',
+    model: 'mock',
+    content: [],
+    stop_reason: null,
+    stop_sequence: null,
+    usage: { input_tokens: 30, output_tokens: 0 },
   }
-  throw new Error(`Timed out waiting for: ${label}`)
+  const text = nextCmd ? 'Executing bash...' : 'Turn complete.'
+  const blocks = [
+    ...block(0, { type: 'text', text: '' }, { type: 'text_delta', text }),
+    ...(nextCmd
+      ? block(
+          1,
+          {
+            type: 'tool_use',
+            id: `toolu_c4_${callIdx}`,
+            name: 'bash',
+            input: {},
+          },
+          {
+            type: 'input_json_delta',
+            partial_json: JSON.stringify({ command: nextCmd }),
+          },
+        )
+      : []),
+  ]
+  const events = [
+    { type: 'message_start', message },
+    ...blocks,
+    {
+      type: 'message_delta',
+      delta: {
+        stop_reason: nextCmd ? 'tool_use' : 'end_turn',
+        stop_sequence: null,
+      },
+      usage: { output_tokens: nextCmd ? 12 : 6 },
+    },
+    { type: 'message_stop' },
+  ]
+  const sse = events
+    .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+    .join('')
+  return new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
 describe('Permission tier inspection, switching, Ask default & live pi toggle', () => {
@@ -429,82 +474,7 @@ describe('Permission tier inspection, switching, Ask default & live pi toggle', 
                 (b: { type?: string }) => b?.type === 'tool_result',
               )
             const nextCmd = hasToolResult ? undefined : commands[callIdx++]
-            const message = {
-              type: 'message',
-              id: `msg_${crypto.randomUUID()}`,
-              role: 'assistant',
-              model: 'mock',
-              content: [],
-              stop_reason: null,
-              stop_sequence: null,
-              usage: { input_tokens: 30, output_tokens: 0 },
-            }
-            const events = !nextCmd
-              ? [
-                  { type: 'message_start', message },
-                  {
-                    type: 'content_block_start',
-                    index: 0,
-                    content_block: { type: 'text', text: '' },
-                  },
-                  {
-                    type: 'content_block_delta',
-                    index: 0,
-                    delta: { type: 'text_delta', text: 'Turn complete.' },
-                  },
-                  { type: 'content_block_stop', index: 0 },
-                  {
-                    type: 'message_delta',
-                    delta: { stop_reason: 'end_turn', stop_sequence: null },
-                    usage: { output_tokens: 6 },
-                  },
-                  { type: 'message_stop' },
-                ]
-              : [
-                  { type: 'message_start', message },
-                  {
-                    type: 'content_block_start',
-                    index: 0,
-                    content_block: { type: 'text', text: '' },
-                  },
-                  {
-                    type: 'content_block_delta',
-                    index: 0,
-                    delta: { type: 'text_delta', text: 'Executing bash...' },
-                  },
-                  { type: 'content_block_stop', index: 0 },
-                  {
-                    type: 'content_block_start',
-                    index: 1,
-                    content_block: {
-                      type: 'tool_use',
-                      id: `toolu_c4_${callIdx}`,
-                      name: 'bash',
-                      input: {},
-                    },
-                  },
-                  {
-                    type: 'content_block_delta',
-                    index: 1,
-                    delta: {
-                      type: 'input_json_delta',
-                      partial_json: JSON.stringify({ command: nextCmd }),
-                    },
-                  },
-                  { type: 'content_block_stop', index: 1 },
-                  {
-                    type: 'message_delta',
-                    delta: { stop_reason: 'tool_use', stop_sequence: null },
-                    usage: { output_tokens: 12 },
-                  },
-                  { type: 'message_stop' },
-                ]
-            return new Response(
-              events
-                .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
-                .join(''),
-              { headers: { 'Content-Type': 'text/event-stream' } },
-            )
+            return buildSseReply(nextCmd, callIdx)
           },
         })
 
@@ -515,18 +485,15 @@ describe('Permission tier inspection, switching, Ask default & live pi toggle', 
 
         const agentDir = join(home, '.pi', 'agent')
         mkdirSync(agentDir, { recursive: true })
+        const providerCfg = {
+          baseUrl: `http://127.0.0.1:${server.port}`,
+          api: 'anthropic-messages',
+          apiKey: 'loopback',
+          models: [{ id: 'mock', name: 'Mock' }],
+        }
         writeFileSync(
           join(agentDir, 'models.json'),
-          JSON.stringify({
-            providers: {
-              local: {
-                baseUrl: `http://127.0.0.1:${server.port}`,
-                api: 'anthropic-messages',
-                apiKey: 'loopback',
-                models: [{ id: 'mock', name: 'Mock' }],
-              },
-            },
-          }),
+          JSON.stringify({ providers: { local: providerCfg } }),
         )
         writeFileSync(
           join(agentDir, 'settings.json'),
@@ -775,43 +742,25 @@ describe('Permission tier inspection, switching, Ask default & live pi toggle', 
     expect((validPerm as { ok: boolean; tier: string }).tier).toBe('bypass')
 
     // Invalid tier / empty query / control chars MUST fail loudly with TypeError.
-    await expect(
-      dispatchHerdrRequest(
-        fakeClient,
-        seen,
-        registry,
-        sender,
-        { method: 'searchTranscripts', input: { query: '   ' } },
-        undefined,
-        extras,
-      ),
-    ).rejects.toThrow(TypeError)
-
-    await expect(
-      dispatchHerdrRequest(
-        fakeClient,
-        seen,
-        registry,
-        sender,
-        {
-          method: 'setPermissionMode',
-          input: { terminal: 't1', tier: 'superadmin' },
-        },
-        undefined,
-        extras,
-      ),
-    ).rejects.toThrow(TypeError)
-
-    await expect(
-      dispatchHerdrRequest(
-        fakeClient,
-        seen,
-        registry,
-        sender,
-        { method: 'getPermissionState', terminal: 'bad\nterm' },
-        undefined,
-        extras,
-      ),
-    ).rejects.toThrow(TypeError)
+    for (const invalidReq of [
+      { method: 'searchTranscripts', input: { query: '   ' } },
+      {
+        method: 'setPermissionMode',
+        input: { terminal: 't1', tier: 'superadmin' },
+      },
+      { method: 'getPermissionState', terminal: 'bad\nterm' },
+    ]) {
+      await expect(
+        dispatchHerdrRequest(
+          fakeClient,
+          seen,
+          registry,
+          sender,
+          invalidReq,
+          undefined,
+          extras,
+        ),
+      ).rejects.toThrow(TypeError)
+    }
   })
 })

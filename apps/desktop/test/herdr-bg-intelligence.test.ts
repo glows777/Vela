@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ProviderDefinition } from '@glows777/vela'
@@ -43,20 +36,19 @@ import {
   pickLocalizedStepSummary,
 } from '../src/shared/herdr-step-summary.ts'
 import { waitFor } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeStubRunner(opts: {

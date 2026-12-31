@@ -1,16 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -53,26 +49,74 @@ import {
 } from '../src/shared/herdr-snapshot-delta.ts'
 import { archiveIdSchema } from '../src/shared/protocol/herdr-extras-schemas.ts'
 import {
+  createRealPythonMachineExec,
+  createTempDirTracker,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
 } from './support/fixtures.ts'
 
-const tempDirs: string[] = []
+const dirs = createTempDirTracker()
 const activeServices: HerdrArchiveService[] = []
 
-function makeTempDir(prefix = 'vela-past-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
+const makeTempDir = (prefix = 'vela-past-') => dirs.makeTempDir(prefix)
 
 afterEach(() => {
   for (const svc of activeServices.splice(0)) svc.dispose()
   clearPastHeadCacheForTest()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
+
+function assertNoSqliteSidecars(dbPaths: string[]): void {
+  for (const dbPath of dbPaths) {
+    expect(existsSync(`${dbPath}-wal`)).toBe(false)
+    expect(existsSync(`${dbPath}-shm`)).toBe(false)
+  }
+}
+
+function makeArchiveClient(
+  getSnapshot: () => HerdrSnapshot,
+  overrides: Partial<HerdrArchiveClient> = {},
+): HerdrArchiveClient {
+  const fallbackTerm = makeTerminal('t1')
+  return {
+    getSnapshot,
+    get: async () => fallbackTerm,
+    run: async () => fallbackTerm,
+    kill: async () => fallbackTerm,
+    rm: async () => {},
+    label: async () => fallbackTerm,
+    fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+    machineExec: async () =>
+      makeHerdrExecResult({ stdout: '{"sessions":[]}', code: 0 }),
+    setArchivedChats: () => {},
+    setPastChatsCount: () => {},
+    ...overrides,
+  }
+}
+
+const readLocalTextFile = async ({ path }: { path: string }) => {
+  const text = readFileSync(path, 'utf8')
+  const lines = text.split('\n').filter(Boolean).length
+  return { text, first: 1, last: lines, lines }
+}
+
+const makeSingleSpaceSnapshot = (
+  id: string,
+  name: string,
+  folder: string,
+  extra: Partial<HerdrSnapshot> = {},
+) =>
+  makeSnapshot({
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [{ id, name, folder, tabs: [] }],
+      },
+    },
+    ...extra,
+  })
 
 function setMtime(filePath: string, ms: number): void {
   const sec = ms / 1000
@@ -651,14 +695,11 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     const results = discovery.sessions
 
     // Zero -wal/-shm sidecars created on checkpointed SQLite DBs!
-    for (const dbPath of [
+    assertNoSqliteSidecars([
       seeded.codexDbPath,
       seeded.agyDbPath,
       seeded.velaDbPath,
-    ]) {
-      expect(existsSync(`${dbPath}-wal`)).toBe(false)
-      expect(existsSync(`${dbPath}-shm`)).toBe(false)
-    }
+    ])
 
     const byKey = new Map(results.map((r) => [`${r.engine}:${r.sessionId}`, r]))
     expect(byKey.get(`claude:${seeded.claudeId}`)).toMatchObject({
@@ -772,6 +813,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     const seeded = seedFiveEngineHome(remoteHome, wsRemote, nowMs)
 
     const execCalls: string[] = []
+    const { machineExec: realPyExec } = createRealPythonMachineExec(remoteHome)
     const scanner = new RemotePastSessionsScanner({
       homeDir: join(dir, 'local-home'),
       cooldownMs: 60_000,
@@ -781,18 +823,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
         if (opts.on === 'offline-host') {
           throw new Error('ssh: host unreachable')
         }
-        const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
-          input: typeof opts.input === 'string' ? opts.input : '',
-          encoding: 'utf8',
-          env: { ...process.env, HOME: remoteHome },
-        })
-        return {
-          stdout: proc.stdout ?? '',
-          stderr: proc.stderr ?? '',
-          code: proc.status ?? 1,
-          timed_out: false,
-          truncated: false,
-        }
+        return realPyExec(opts)
       },
     })
 
@@ -817,14 +848,11 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     const first = firstRes.sessions
     expect(execCalls.sort()).toEqual(['good-host', 'offline-host'])
     // Zero -wal/-shm sidecars created on remote SQLite DBs!
-    for (const dbPath of [
+    assertNoSqliteSidecars([
       seeded.codexDbPath,
       seeded.agyDbPath,
       seeded.velaDbPath,
-    ]) {
-      expect(existsSync(`${dbPath}-wal`)).toBe(false)
-      expect(existsSync(`${dbPath}-shm`)).toBe(false)
-    }
+    ])
 
     const engines = new Set(first.map((s) => s.engine))
     expect(engines).toEqual(new Set(['claude', 'codex', 'agy', 'pi', 'vela']))
@@ -915,37 +943,18 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     const publishedArchived: HerdrArchivedChat[][] = []
     const publishedPastCounts: number[] = []
 
-    const client: HerdrArchiveClient = {
-      getSnapshot: () => snapshot,
+    const client = makeArchiveClient(() => snapshot, {
       get: async () => makeTerminal('t-new'),
       run: async (input) => {
         runCalls.push(input)
         return makeTerminal('t-reopened', { cwd: wsAlpha })
       },
       kill: async () => makeTerminal('t-killed', { state: 'finished' }),
-      rm: async () => {},
       label: async () => makeTerminal('t-reopened'),
-      fileRead: async ({ path }) => {
-        const text = readFileSync(path, 'utf8')
-        const lines = text.split('\n').filter(Boolean).length
-        return { text, first: 1, last: lines, lines }
-      },
-      machineExec: async () => ({
-        stdout: '{"sessions":[]}',
-        stderr: '',
-        stdoutBytes: new Uint8Array(),
-        stderrBytes: new Uint8Array(),
-        stdoutBase64: '',
-        stderrBase64: '',
-        code: 0,
-        signal: null,
-        truncated: false,
-        timed_out: false,
-        ms: 1,
-      }),
+      fileRead: readLocalTextFile,
       setArchivedChats: (chats) => publishedArchived.push([...chats]),
       setPastChatsCount: (count) => publishedPastCounts.push(count),
-    }
+    })
 
     const svc = new HerdrArchiveService({
       client,
@@ -1170,30 +1179,13 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
 
     const counts: number[] = []
     const svc = new HerdrArchiveService({
-      client: {
-        getSnapshot: () => snapshot,
+      client: makeArchiveClient(() => snapshot, {
         get: async () => liveClaude,
         run: async () => liveClaude,
         kill: async () => liveClaude,
-        rm: async () => {},
         label: async () => liveClaude,
-        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
-        machineExec: async () => ({
-          stdout: '{"sessions":[]}',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 0,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
-        setArchivedChats: () => {},
         setPastChatsCount: (c) => counts.push(c),
-      },
+      }),
       transcriptService: {
         resolveActiveBinding: async () => null,
         getCachedBinding: (addr) =>
@@ -1273,14 +1265,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
       })
 
     const svc = new HerdrArchiveService({
-      client: {
-        getSnapshot: getSnap,
-        get: async () => makeTerminal('t1'),
-        run: async () => makeTerminal('t1'),
-        kill: async () => makeTerminal('t1'),
-        rm: async () => {},
-        label: async () => makeTerminal('t1'),
-        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+      client: makeArchiveClient(getSnap, {
         machineExec: async () => {
           remoteCallCount++
           const callNum = remoteCallCount
@@ -1290,7 +1275,7 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
               releaseFirstRemote = resolve
             })
           }
-          return {
+          return makeHerdrExecResult({
             stdout: JSON.stringify({
               sessions: [
                 {
@@ -1302,21 +1287,10 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
                 },
               ],
             }),
-            stderr: '',
-            stdoutBytes: new Uint8Array(),
-            stderrBytes: new Uint8Array(),
-            stdoutBase64: '',
-            stderrBase64: '',
             code: 0,
-            signal: null,
-            truncated: false,
-            timed_out: false,
-            ms: 1,
-          }
+          })
         },
-        setArchivedChats: () => {},
-        setPastChatsCount: () => {},
-      },
+      }),
       userDataDir,
       homeDir: fakeHome,
       pastLocalTtlMs: 30_000,
@@ -1361,8 +1335,8 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     let topoStage = 1
     let topoCalls = 0
     const svcTopo = new HerdrArchiveService({
-      client: {
-        getSnapshot: () =>
+      client: makeArchiveClient(
+        () =>
           makeSnapshot({
             machines: [
               {
@@ -1396,48 +1370,33 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
               },
             },
           }),
-        get: async () => makeTerminal('t1'),
-        run: async () => makeTerminal('t1'),
-        kill: async () => makeTerminal('t1'),
-        rm: async () => {},
-        label: async () => makeTerminal('t1'),
-        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
-        machineExec: async (opts) => {
-          topoCalls++
-          const spec = JSON.parse(String(opts.input ?? '{}')) as {
-            workspaces: string[]
-          }
-          if (topoCalls === 1) {
-            topoScan1Entered?.()
-            await new Promise<void>((resolve) => {
-              releaseTopoScan1 = resolve
+        {
+          machineExec: async (opts) => {
+            topoCalls++
+            const spec = JSON.parse(String(opts.input ?? '{}')) as {
+              workspaces: string[]
+            }
+            if (topoCalls === 1) {
+              topoScan1Entered?.()
+              await new Promise<void>((resolve) => {
+                releaseTopoScan1 = resolve
+              })
+            }
+            return makeHerdrExecResult({
+              stdout: JSON.stringify({
+                sessions: spec.workspaces.map((cwd, idx) => ({
+                  engine: 'claude',
+                  sessionId: `cccccccc-cccc-4ccc-8ccc-00000000000${idx + 1}`,
+                  title: `Chat for ${cwd}`,
+                  cwd,
+                  updatedAtMs: nowMs - 1_000 - idx,
+                })),
+              }),
+              code: 0,
             })
-          }
-          return {
-            stdout: JSON.stringify({
-              sessions: spec.workspaces.map((cwd, idx) => ({
-                engine: 'claude',
-                sessionId: `cccccccc-cccc-4ccc-8ccc-00000000000${idx + 1}`,
-                title: `Chat for ${cwd}`,
-                cwd,
-                updatedAtMs: nowMs - 1_000 - idx,
-              })),
-            }),
-            stderr: '',
-            stdoutBytes: new Uint8Array(),
-            stderrBytes: new Uint8Array(),
-            stdoutBase64: '',
-            stderrBase64: '',
-            code: 0,
-            signal: null,
-            truncated: false,
-            timed_out: false,
-            ms: 1,
-          }
+          },
         },
-        setArchivedChats: () => {},
-        setPastChatsCount: () => {},
-      },
+      ),
       userDataDir,
       homeDir: fakeHome,
       pastLocalTtlMs: 30_000,
@@ -1654,40 +1613,9 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
 
     // Wire HerdrArchiveService with 30s success TTL and 5s failure cooldown.
     const svcErrors: LocalPastDiscoveryError[] = []
-    const snapshot = makeSnapshot({
-      docs: {
-        '': {
-          machine: null,
-          version: 1,
-          spaces: [{ id: 'sp-c', name: 'C', folder: ws, tabs: [] }],
-        },
-      },
-    })
+    const snapshot = makeSingleSpaceSnapshot('sp-c', 'C', ws)
     const svc = new HerdrArchiveService({
-      client: {
-        getSnapshot: () => snapshot,
-        get: async () => makeTerminal('t1'),
-        run: async () => makeTerminal('t1'),
-        kill: async () => makeTerminal('t1'),
-        rm: async () => {},
-        label: async () => makeTerminal('t1'),
-        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
-        machineExec: async () => ({
-          stdout: '{"sessions":[]}',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 0,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
-        setArchivedChats: () => {},
-        setPastChatsCount: () => {},
-      },
+      client: makeArchiveClient(() => snapshot),
       userDataDir,
       homeDir: fakeHome,
       velaAgentDir: seeded.velaDir,
@@ -1800,21 +1728,11 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     )
 
     // Remote real python3 probe for wsDash must also strictly filter out wsSlash!
+    const { machineExec: realFix7Exec } = createRealPythonMachineExec(fakeHome)
     const scanner = new RemotePastSessionsScanner({
       homeDir: join(dir, 'local-home'),
       now: () => nowMs,
-      machineExec: async (opts) => {
-        const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
-          input: typeof opts.input === 'string' ? opts.input : '',
-          encoding: 'utf8',
-          env: { ...process.env, HOME: fakeHome },
-        })
-        return {
-          stdout: proc.stdout ?? '',
-          stderr: proc.stderr ?? '',
-          code: proc.status ?? 1,
-        }
-      },
+      machineExec: realFix7Exec,
     })
     const remoteDash = await scanner.discoverAll(
       new Map([['remote-box', [{ cwd: wsDash, machine: 'remote-box' }]]]),
@@ -1915,44 +1833,11 @@ describe('Slice 1: Past CLI Sessions Discovery (Local + Remote) & HerdrArchiveSe
     )
     expect(loadArchiveStore(archiveFile).chats).toHaveLength(0)
 
-    const snapshot = makeSnapshot({
-      docs: {
-        '': {
-          machine: null,
-          version: 1,
-          spaces: [{ id: 'sp-cc', name: 'CC', folder: ws, tabs: [] }],
-        },
-      },
-    })
+    const snapshot = makeSingleSpaceSnapshot('sp-cc', 'CC', ws)
     const svc = new HerdrArchiveService({
-      client: {
-        getSnapshot: () => snapshot,
-        get: async () => makeTerminal('t1'),
-        run: async () => makeTerminal('t1'),
-        kill: async () => makeTerminal('t1'),
-        rm: async () => {},
-        label: async () => makeTerminal('t1'),
-        fileRead: async ({ path }) => {
-          const text = readFileSync(path, 'utf8')
-          const lines = text.split('\n').filter(Boolean).length
-          return { text, first: 1, last: lines, lines }
-        },
-        machineExec: async () => ({
-          stdout: '{"sessions":[]}',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 0,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
-        setArchivedChats: () => {},
-        setPastChatsCount: () => {},
-      },
+      client: makeArchiveClient(() => snapshot, {
+        fileRead: readLocalTextFile,
+      }),
       userDataDir,
       homeDir: fakeHome,
       env: { CODEX_HOME: customCodexHome },

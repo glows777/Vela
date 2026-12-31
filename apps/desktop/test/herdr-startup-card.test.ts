@@ -21,6 +21,7 @@ import {
 import type { Message } from '../src/shared/bridge.ts'
 import type { HerdrTerminal } from '../src/shared/herdr.ts'
 import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import { installMockLocalStorage } from './support/test-utils.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return makeBaseTerminal({
@@ -411,36 +412,19 @@ describe('HerdrStartupCard lifecycle state machine and rendering', () => {
   })
 })
 
-const originalLocalStorage = Object.getOwnPropertyDescriptor(
-  globalThis,
-  'localStorage',
-)
-
 describe('pending launch view persistence guard', () => {
   let backing: Map<string, string>
+  let restoreStorage: (() => void) | null = null
 
   beforeEach(() => {
-    backing = new Map()
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      value: {
-        getItem: (key: string) => backing.get(key) ?? null,
-        setItem: (key: string, value: string) => {
-          backing.set(key, value)
-        },
-        removeItem: (key: string) => {
-          backing.delete(key)
-        },
-      },
-    })
+    const mock = installMockLocalStorage()
+    backing = mock.store
+    restoreStorage = mock.restore
   })
 
   afterEach(() => {
-    if (originalLocalStorage) {
-      Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
-    } else {
-      Reflect.deleteProperty(globalThis, 'localStorage')
-    }
+    restoreStorage?.()
+    restoreStorage = null
   })
 
   test('does not persist or restore transient __launching__: agent views', () => {

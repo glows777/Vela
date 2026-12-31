@@ -1,19 +1,18 @@
 import { expect } from 'bun:test'
 import type { Page } from 'playwright'
 import type {
-  DesktopBridge,
   Message,
   Project,
   Session,
   SettingsState,
 } from '../src/shared/bridge.ts'
 import type {
-  HerdrBridge,
   HerdrLivePreview,
-  HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
+import { makeSnapshot, makeTerminal } from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -63,42 +62,21 @@ export async function verifyHerdrLiveStream(
   const baseTerminal = (
     address: string,
     overrides: Partial<HerdrTerminal>,
-  ): HerdrTerminal => ({
-    address,
-    machine: null,
-    engine: 'claude',
-    name: null,
-    title: '',
-    labels: {},
-    argv: ['claude'],
-    cwd: '/fixture/live-stream',
-    state: 'live',
-    created_ms: now - 300_000,
-    finished_ms: null,
-    pid: 3100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
-    status: { state: 'idle', app: 'claude-code' },
-    status_ms: now - 5_000,
-    records: {},
-    foreground: {
-      pid: 3100,
-      name: 'claude',
-      argv: ['claude'],
+  ): HerdrTerminal =>
+    makeTerminal(address, {
+      title: '',
       cwd: '/fixture/live-stream',
-    },
-    first_message: null,
-    template: null,
-    identity: `id-${address}`,
-    ...overrides,
-  })
+      created_ms: now - 300_000,
+      pid: 3100,
+      status_ms: now - 5_000,
+      foreground: {
+        pid: 3100,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/fixture/live-stream',
+      },
+      ...overrides,
+    })
 
   const claudeHistoryMsg: Message = {
     id: 'c-hist-a1',
@@ -165,14 +143,11 @@ export async function verifyHerdrLiveStream(
     }),
   ]
 
-  const initialSnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const initialSnapshot = makeSnapshot(terminals, {
     socketPath: '/tmp/fake-live-stream.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: [],
-    terminals,
-    machines: [],
     docs: {
       '': {
         machine: null,
@@ -191,10 +166,7 @@ export async function verifyHerdrLiveStream(
         ],
       },
     },
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 
   const transcripts: Record<string, HerdrTranscriptState<Message>> = {
     't-claude': {
@@ -243,167 +215,79 @@ export async function verifyHerdrLiveStream(
     },
   }
 
-  await page.addInitScript(
-    ({
-      settings,
-      project,
-      hubSession,
-      initialSnapshot,
+  const handle = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: initialSnapshot,
       transcripts,
+      legacyProjects: [project],
+      sessions: [hubSession],
+      defaultBypassPermissions: true,
+    },
+    ({
+      hubSession,
       earlierMsg,
+    }: {
+      hubSession: Session
+      earlierMsg: Message
     }) => {
-      let currentSnapshot = structuredClone(initialSnapshot)
-      const currentTranscripts = structuredClone(transcripts)
-      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
-      const transcriptListeners = new Set<
-        (state: HerdrTranscriptState<Message>) => void
-      >()
-      const livePreviewListeners = new Set<
-        (preview: HerdrLivePreview) => void
-      >()
+      const tb = window.__velaTestBridge!
+      let livePreviewSubs = 0
+      const baseOnLivePreview = tb.herdrBridge.onLivePreview as (
+        listener: (preview: HerdrLivePreview) => void,
+      ) => () => void
 
       window.__liveStreamTest = {
         emitLivePreview(preview) {
-          for (const listener of livePreviewListeners) listener(preview)
+          tb.emitLivePreview(preview)
         },
         emitTranscript(state) {
-          currentTranscripts[state.terminal] = structuredClone(state)
-          for (const listener of transcriptListeners)
-            listener(structuredClone(state))
+          tb.emitTranscript(state)
         },
         emitTerminalPatch(address, patch) {
-          currentSnapshot = {
-            ...currentSnapshot,
-            terminals: currentSnapshot.terminals.map((t) =>
+          const cur = tb.getSnapshot()
+          tb.emitSnapshot({
+            ...cur,
+            terminals: cur.terminals.map((t) =>
               t.address === address ? { ...t, ...patch } : t,
             ),
-          }
-          for (const listener of snapshotListeners) {
-            listener(structuredClone(currentSnapshot))
-          }
+          })
         },
         livePreviewSubscriberCount() {
-          return livePreviewListeners.size
+          return livePreviewSubs
         },
       }
 
-      const herdr = {
-        getSnapshot: async () => structuredClone(currentSnapshot),
-        onSnapshot(listener) {
-          snapshotListeners.add(listener)
-          return () => snapshotListeners.delete(listener)
-        },
-        reconnect: async () => {},
-        run: async () => currentSnapshot.terminals[0]!,
-        get: async (addr) =>
-          currentSnapshot.terminals.find((t) => t.address === addr) ??
-          currentSnapshot.terminals[0]!,
-        kill: async () => currentSnapshot.terminals[0]!,
-        rm: async () => {},
-        label: async () => currentSnapshot.terminals[0]!,
-        rename: async () => currentSnapshot.terminals[0]!,
-        markSeen: async () => {},
-        markUnread: async () => {},
-        setPinned: async () => currentSnapshot.terminals[0]!,
-        send: async () => ({ turn: 2, started: true, status: 'working' }),
+      tb.patchHerdr({
         keys: async () => ({ turn: 2, status: 'working' }),
         interrupt: async () => ({ outcome: 'sent', key: 'escape' }),
-        put: async (_t, name) => ({ path: `/tmp/${name}`, bytes: 1 }),
-        readAttachmentImage: async () => undefined,
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        openInHerdr: async () => {},
-        renameSpace: async () => {},
-        machineConnect: async () => {
-          throw new Error('unused')
-        },
-        machineAdd: async () => {
-          throw new Error('unused')
-        },
-        machineRename: async () => {
-          throw new Error('unused')
-        },
-        machineRm: async () => {},
-        attach: async () => ({
-          terminal: currentSnapshot.terminals[0]!,
-          automaticInput: true,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }),
-        getTranscript: async (addr) =>
+        getTranscript: async (addr: string) =>
           structuredClone(
-            currentTranscripts[addr] ?? currentTranscripts['t-claude']!,
+            tb.getTranscript(addr) ?? tb.getTranscript('t-claude')!,
           ),
-        unwatchTranscript: async () => {},
-        loadEarlierTranscript: async (addr) => {
-          const cur = currentTranscripts[addr]!
+        loadEarlierTranscript: async (addr: string) => {
+          const cur = tb.getTranscript(addr)!
           const next: HerdrTranscriptState<Message> = {
             ...cur,
             messages: [earlierMsg, ...cur.messages],
             hasEarlier: false,
           }
-          currentTranscripts[addr] = next
+          tb.setTranscript(addr, next)
           return structuredClone(next)
         },
-        listTranscriptCandidates: async () => [],
-        bindTranscript: async (addr) =>
-          structuredClone(currentTranscripts[addr]!),
-        onTranscriptUpdate(listener) {
-          transcriptListeners.add(listener)
-          return () => transcriptListeners.delete(listener)
+        onLivePreview(listener: (preview: HerdrLivePreview) => void) {
+          livePreviewSubs += 1
+          const unsub = baseOnLivePreview(listener)
+          return () => {
+            livePreviewSubs -= 1
+            unsub()
+          }
         },
-        onLivePreview(listener) {
-          livePreviewListeners.add(listener)
-          return () => livePreviewListeners.delete(listener)
-        },
-        getApproval: async () => null,
-        resolveApproval: async () => ({
-          ok: true as const,
-          via: 'keys' as const,
-        }),
-        setActiveTerminal: async () => {},
-        onNavigateTerminal: () => () => {},
-        getSettings: async () => ({
-          suppressWhenHerdrFrontmost: true,
-          bypassPermissionsByDefault: true,
-          notifyOnTurnComplete: true,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
-        saveSettings: async () => ({
-          suppressWhenHerdrFrontmost: true,
-          bypassPermissionsByDefault: true,
-          notifyOnTurnComplete: true,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
         askSideChat: async () => ({
           ok: false as const,
           code: 'side_question_unsupported' as const,
           message: 'unused',
-        }),
-        cancelSideChat: async () => {},
-        closeSideChat: async () => {},
-        getModelControl: async () => null,
-        applyModelChange: async () => ({
-          ok: false as const,
-          code: 'unsupported' as const,
-          message: 'unused',
-        }),
-        listCommands: async () => [],
-        enqueueMessage: async (input) => ({
-          id: 'hq-mock',
-          text: input.text,
-          createdAt: Date.now(),
-          attachments: [],
         }),
         steerMessage: async () => ({
           dispatched: true,
@@ -411,67 +295,29 @@ export async function verifyHerdrLiveStream(
           engine: null,
           uploadedPaths: [],
         }),
-        sendQueuedNow: async () => ({
-          dispatched: false,
-          steered: false,
-          uploadedPaths: [],
-        }),
-        takeQueuedMessage: async () => null,
-        removeQueuedMessage: async () => false,
-        clearQueue: async () => {},
-      } as HerdrBridge<Message>
+      })
 
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        legacyProjects: async () => [project],
-        sessions: async (channel, projectId) =>
+      const baseInspectSession = tb.bridge.inspectSession as (
+        id: string,
+      ) => Promise<Record<string, unknown>>
+      tb.patchBridge({
+        sessions: async (channel: string, projectId?: string) =>
           [hubSession].filter((s) => {
             if (s.channel !== channel) return false
             if (!projectId) return true
             return s.projectId === projectId || s.chatId === projectId
           }),
-        messages: async () => ({ messages: [] }),
-        branchInfo: async () => ({
-          native: false,
-          busy: false,
-          leafId: null,
-          canClone: false,
-          entries: [],
-        }),
-        inspectSession: async (sessionId) => ({
-          sessionId,
+        inspectSession: async (sessionId: string) => ({
+          ...(await baseInspectSession(sessionId)),
           cwd: '/fixture/live-stream',
-          modelLabel: 'test-provider/original',
-          thinkingLevel: 'off',
           availableThinkingLevels: ['off', 'low', 'medium', 'high'],
           usage: { tokens: 10, contextWindow: 1000, percent: 1, costTotal: 0 },
-          activeTools: [],
-          skills: [],
-          promptTemplates: [],
-          commands: [],
-          extensions: [],
-          hooks: { pre: [], post: [] },
-          runningJobs: [],
-          trusted: true,
         }),
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
         driverModels: async () => ({
           driver: 'vela',
           models: [{ id: 'test-provider/original', name: 'Original' }],
           thinkingLevels: ['off', 'low', 'medium', 'high'],
         }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
         getProjectUsage: async () => ({
           runs: 0,
           records: 0,
@@ -482,22 +328,43 @@ export async function verifyHerdrLiveStream(
           knownCostUsd: 0,
           unknownCostRecords: 0,
         }),
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr,
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+      })
     },
-    {
-      settings: initialSettings,
-      project,
-      hubSession,
-      initialSnapshot,
-      transcripts,
-      earlierMsg,
-    },
+    { hubSession, earlierMsg },
   )
+
+  const emitClaudeTranscript = (
+    messages: Message[],
+    totalLines: number,
+    opts?: { engine?: 'claude' | 'pi'; backgroundRefresh?: boolean },
+  ) =>
+    page.evaluate((state) => window.__liveStreamTest!.emitTranscript(state), {
+      terminal: 't-claude',
+      binding: {
+        kind: 'file' as const,
+        engine: opts?.engine ?? 'claude',
+        sessionId: 'sess-claude',
+        source: 'label' as const,
+      },
+      messages,
+      hasEarlier: false,
+      totalLines,
+      ...(opts?.backgroundRefresh ? { backgroundRefresh: true } : {}),
+    })
+
+  const emitAgyTranscript = (messages: Message[], totalLines: number) =>
+    page.evaluate((state) => window.__liveStreamTest!.emitTranscript(state), {
+      terminal: 't-agy',
+      binding: {
+        kind: 'file' as const,
+        engine: 'agy' as const,
+        sessionId: 'sess-agy',
+        source: 'lock' as const,
+      },
+      messages,
+      hasEarlier: false,
+      totalLines,
+    })
 
   try {
     await openRenderer()
@@ -780,39 +647,24 @@ export async function verifyHerdrLiveStream(
       'Antigravity single-chunk burst verification paragraph with smooth 60fps reveal pacing. '.repeat(
         18,
       )
-    await page.evaluate(
-      ({ agyHistoryMessages, agyBurst1 }) => {
-        window.__liveStreamTest!.emitTranscript({
-          terminal: 't-agy',
-          binding: {
-            kind: 'file',
-            engine: 'agy',
-            sessionId: 'sess-agy',
-            source: 'lock',
-          },
-          messages: [
-            ...agyHistoryMessages,
-            {
-              id: 'a-u2',
-              sessionId: 'sess-agy',
-              role: 'user',
-              text: 'Explain architecture',
-              createdAt: '2026-12-18T12:02:00.000Z',
-            },
-            {
-              id: 'a-burst-1',
-              sessionId: 'sess-agy',
-              role: 'assistant',
-              text: agyBurst1,
-              createdAt: '2026-12-18T12:02:02.000Z',
-            },
-          ],
-          hasEarlier: false,
-          totalLines: 16,
-        })
+    const agyAfterBurst1: Message[] = [
+      ...agyHistoryMessages,
+      {
+        id: 'a-u2',
+        sessionId: 'sess-agy',
+        role: 'user',
+        text: 'Explain architecture',
+        createdAt: '2026-12-18T12:02:00.000Z',
       },
-      { agyHistoryMessages, agyBurst1 },
-    )
+      {
+        id: 'a-burst-1',
+        sessionId: 'sess-agy',
+        role: 'assistant',
+        text: agyBurst1,
+        createdAt: '2026-12-18T12:02:02.000Z',
+      },
+    ]
+    await emitAgyTranscript(agyAfterBurst1, 16)
     // Verify it enters active reveal first (partial < full), then completes cleanly!
     await page.locator('[data-revealing="true"]').waitFor()
     const midRevealLen = await page.evaluate(
@@ -839,53 +691,24 @@ export async function verifyHerdrLiveStream(
       'Second long single-chunk reply that must snap immediately when the user scrolls upward away from bottom. '.repeat(
         20,
       )
-    await page.evaluate(
-      ({ agyHistoryMessages, agyBurst1, agyBurst2 }) => {
-        window.__liveStreamTest!.emitTranscript({
-          terminal: 't-agy',
-          binding: {
-            kind: 'file',
-            engine: 'agy',
-            sessionId: 'sess-agy',
-            source: 'lock',
-          },
-          messages: [
-            ...agyHistoryMessages,
-            {
-              id: 'a-u2',
-              sessionId: 'sess-agy',
-              role: 'user',
-              text: 'Explain architecture',
-              createdAt: '2026-12-18T12:02:00.000Z',
-            },
-            {
-              id: 'a-burst-1',
-              sessionId: 'sess-agy',
-              role: 'assistant',
-              text: agyBurst1,
-              createdAt: '2026-12-18T12:02:02.000Z',
-            },
-            {
-              id: 'a-u3',
-              sessionId: 'sess-agy',
-              role: 'user',
-              text: 'Follow up question',
-              createdAt: '2026-12-18T12:02:04.000Z',
-            },
-            {
-              id: 'a-burst-2',
-              sessionId: 'sess-agy',
-              role: 'assistant',
-              text: agyBurst2,
-              createdAt: '2026-12-18T12:02:05.000Z',
-            },
-          ],
-          hasEarlier: false,
-          totalLines: 17,
-        })
+    const agyAfterBurst2: Message[] = [
+      ...agyAfterBurst1,
+      {
+        id: 'a-u3',
+        sessionId: 'sess-agy',
+        role: 'user',
+        text: 'Follow up question',
+        createdAt: '2026-12-18T12:02:04.000Z',
       },
-      { agyHistoryMessages, agyBurst1, agyBurst2 },
-    )
+      {
+        id: 'a-burst-2',
+        sessionId: 'sess-agy',
+        role: 'assistant',
+        text: agyBurst2,
+        createdAt: '2026-12-18T12:02:05.000Z',
+      },
+    ]
+    await emitAgyTranscript(agyAfterBurst2, 17)
     await page.locator('[data-revealing="true"]').waitFor()
     const releasedImmediately = await page.evaluate(() => {
       const scroller = document.querySelector(
@@ -924,66 +747,25 @@ export async function verifyHerdrLiveStream(
       'Reduced motion reply must appear in full at 0ms with zero reveal animation. '.repeat(
         14,
       )
-    await page.evaluate(
-      ({ agyHistoryMessages, agyBurst1, agyBurst2, agyBurst3 }) => {
-        window.__liveStreamTest!.emitTranscript({
-          terminal: 't-agy',
-          binding: {
-            kind: 'file',
-            engine: 'agy',
-            sessionId: 'sess-agy',
-            source: 'lock',
-          },
-          messages: [
-            ...agyHistoryMessages,
-            {
-              id: 'a-u2',
-              sessionId: 'sess-agy',
-              role: 'user',
-              text: 'Explain architecture',
-              createdAt: '2026-12-18T12:02:00.000Z',
-            },
-            {
-              id: 'a-burst-1',
-              sessionId: 'sess-agy',
-              role: 'assistant',
-              text: agyBurst1,
-              createdAt: '2026-12-18T12:02:02.000Z',
-            },
-            {
-              id: 'a-u3',
-              sessionId: 'sess-agy',
-              role: 'user',
-              text: 'Follow up question',
-              createdAt: '2026-12-18T12:02:04.000Z',
-            },
-            {
-              id: 'a-burst-2',
-              sessionId: 'sess-agy',
-              role: 'assistant',
-              text: agyBurst2,
-              createdAt: '2026-12-18T12:02:05.000Z',
-            },
-            {
-              id: 'a-u4',
-              sessionId: 'sess-agy',
-              role: 'user',
-              text: 'Reduced motion check',
-              createdAt: '2026-12-18T12:02:08.000Z',
-            },
-            {
-              id: 'a-burst-3',
-              sessionId: 'sess-agy',
-              role: 'assistant',
-              text: agyBurst3,
-              createdAt: '2026-12-18T12:02:09.000Z',
-            },
-          ],
-          hasEarlier: false,
-          totalLines: 18,
-        })
-      },
-      { agyHistoryMessages, agyBurst1, agyBurst2, agyBurst3 },
+    await emitAgyTranscript(
+      [
+        ...agyAfterBurst2,
+        {
+          id: 'a-u4',
+          sessionId: 'sess-agy',
+          role: 'user',
+          text: 'Reduced motion check',
+          createdAt: '2026-12-18T12:02:08.000Z',
+        },
+        {
+          id: 'a-burst-3',
+          sessionId: 'sess-agy',
+          role: 'assistant',
+          text: agyBurst3,
+          createdAt: '2026-12-18T12:02:09.000Z',
+        },
+      ],
+      18,
     )
     await page.waitForFunction((expectedLen) => {
       const text =
@@ -1008,41 +790,27 @@ export async function verifyHerdrLiveStream(
       'Background turn finished while viewing another tab must appear at 0ms without replaying. '.repeat(
         6,
       )
-    await page.evaluate(
-      ({ earlierMsg, claudeHistoryMsg, bgReply }) => {
-        window.__liveStreamTest!.emitTranscript({
-          terminal: 't-claude',
-          binding: {
-            kind: 'file',
-            engine: 'claude',
-            sessionId: 'sess-claude',
-            source: 'label',
-          },
-          messages: [
-            earlierMsg,
-            claudeHistoryMsg,
-            {
-              id: 'c-bg-u',
-              sessionId: 'sess-claude',
-              role: 'user',
-              text: 'Background prompt',
-              createdAt: '2026-12-18T12:03:00.000Z',
-            },
-            {
-              id: 'c-bg-a',
-              sessionId: 'sess-claude',
-              role: 'assistant',
-              text: bgReply,
-              createdAt: '2026-12-18T12:03:02.000Z',
-            },
-          ],
-          hasEarlier: false,
-          totalLines: 26,
-          backgroundRefresh: true,
-        })
+    const claudeBgMessages: Message[] = [
+      earlierMsg,
+      claudeHistoryMsg,
+      {
+        id: 'c-bg-u',
+        sessionId: 'sess-claude',
+        role: 'user',
+        text: 'Background prompt',
+        createdAt: '2026-12-18T12:03:00.000Z',
       },
-      { earlierMsg, claudeHistoryMsg, bgReply },
-    )
+      {
+        id: 'c-bg-a',
+        sessionId: 'sess-claude',
+        role: 'assistant',
+        text: bgReply,
+        createdAt: '2026-12-18T12:03:02.000Z',
+      },
+    ]
+    await emitClaudeTranscript(claudeBgMessages, 26, {
+      backgroundRefresh: true,
+    })
     await page.waitForFunction(
       (expectedLen) =>
         (document.querySelector(
@@ -1173,76 +941,50 @@ export async function verifyHerdrLiveStream(
     )
 
     // Commit pi message_end (thinking + text) and clear live preview: expanded Thought state must hand off cleanly.
-    await page.evaluate(
-      ({ earlierMsg, claudeHistoryMsg, bgReply }) => {
-        const api = window.__liveStreamTest!
-        api.emitTranscript({
-          terminal: 't-claude',
-          binding: {
-            kind: 'file',
-            engine: 'pi',
-            sessionId: 'sess-claude',
-            source: 'label',
-          },
-          messages: [
-            earlierMsg,
-            claudeHistoryMsg,
+    await emitClaudeTranscript(
+      [
+        ...claudeBgMessages,
+        {
+          id: 'pi-u',
+          sessionId: 'sess-claude',
+          role: 'user',
+          text: 'Why is 97 prime?',
+          createdAt: '2026-12-18T12:03:50.000Z',
+        },
+        {
+          id: 'pi-final-a',
+          sessionId: 'sess-claude',
+          role: 'assistant',
+          text: '97 is prime because no prime up to 7 divides it. Verified completely.',
+          blocks: [
             {
-              id: 'c-bg-u',
-              sessionId: 'sess-claude',
-              role: 'user',
-              text: 'Background prompt',
-              createdAt: '2026-12-18T12:03:00.000Z',
+              type: 'thinking',
+              text: 'Step 1: checking primes 2, 3, 5, 7 for 97.',
             },
             {
-              id: 'c-bg-a',
-              sessionId: 'sess-claude',
-              role: 'assistant',
-              text: bgReply,
-              createdAt: '2026-12-18T12:03:02.000Z',
-            },
-            {
-              id: 'pi-u',
-              sessionId: 'sess-claude',
-              role: 'user',
-              text: 'Why is 97 prime?',
-              createdAt: '2026-12-18T12:03:50.000Z',
-            },
-            {
-              id: 'pi-final-a',
-              sessionId: 'sess-claude',
-              role: 'assistant',
+              type: 'text',
               text: '97 is prime because no prime up to 7 divides it. Verified completely.',
-              blocks: [
-                {
-                  type: 'thinking',
-                  text: 'Step 1: checking primes 2, 3, 5, 7 for 97.',
-                },
-                {
-                  type: 'text',
-                  text: '97 is prime because no prime up to 7 divides it. Verified completely.',
-                },
-              ],
-              createdAt: '2026-12-18T12:04:00.000Z',
             },
           ],
-          hasEarlier: false,
-          totalLines: 27,
-        })
-        api.emitLivePreview({
-          terminal: 't-claude',
-          engine: 'pi',
-          text: null,
-          thinking: null,
-          phase: 'settling',
-          baseTotalLines: 27,
-          baseLastMessageId: 'pi-final-a',
-          turn: 5,
-          updatedAt: Date.now(),
-        })
-      },
-      { earlierMsg, claudeHistoryMsg, bgReply },
+          createdAt: '2026-12-18T12:04:00.000Z',
+        },
+      ],
+      27,
+      { engine: 'pi' },
     )
+    await page.evaluate(() => {
+      window.__liveStreamTest!.emitLivePreview({
+        terminal: 't-claude',
+        engine: 'pi',
+        text: null,
+        thinking: null,
+        phase: 'settling',
+        baseTotalLines: 27,
+        baseLastMessageId: 'pi-final-a',
+        turn: 5,
+        updatedAt: Date.now(),
+      })
+    })
     await liveTurn.waitFor({ state: 'hidden' })
     const committedThoughtBtn = page
       .locator(
@@ -1292,87 +1034,41 @@ export async function verifyHerdrLiveStream(
       },
     ]
 
-    // 8a. Step 1: tool already done (answerBlocks empty -> live=false, rollup=false, open=true)
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: 'sess-claude',
-          source: 'label',
+    const r1Step1Msg: Message = {
+      id: 'c-r1-step1',
+      sessionId: 'sess-claude',
+      role: 'assistant',
+      text: '',
+      tools: [
+        {
+          id: 'r1-tool-1',
+          name: 'read',
+          input: { path: 'src/a.ts' },
+          output: 'export const a = 1',
+          status: 'done',
         },
-        messages: [
-          ...msgs,
-          {
-            id: 'c-r1-step1',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: '',
-            tools: [
-              {
-                id: 'r1-tool-1',
-                name: 'read',
-                input: { path: 'src/a.ts' },
-                output: 'export const a = 1',
-                status: 'done',
-              },
-            ],
-            blocks: [{ type: 'tool', id: 'r1-tool-1' }],
-            createdAt: '2026-12-18T12:05:01.000Z',
-          },
-        ],
-        hasEarlier: false,
-        totalLines: 29,
-      })
-    }, baseMsgs)
+      ],
+      blocks: [{ type: 'tool', id: 'r1-tool-1' }],
+      createdAt: '2026-12-18T12:05:01.000Z',
+    }
+    const r1Step2Msg: Message = {
+      id: 'c-r1-step2',
+      sessionId: 'sess-claude',
+      role: 'assistant',
+      text: 'R1 final answer landed cleanly.',
+      blocks: [{ type: 'text', text: 'R1 final answer landed cleanly.' }],
+      createdAt: '2026-12-18T12:05:04.000Z',
+    }
+
+    // 8a. Step 1: tool already done (answerBlocks empty -> live=false, rollup=false, open=true)
+    await emitClaudeTranscript([...baseMsgs, r1Step1Msg], 29)
     const r1Turn = page.locator('[data-reading-id="c-r1-step1"]')
     const r1StepBtn = r1Turn.locator('[data-step-block="true"] > button')
     await r1StepBtn.waitFor()
     expect(await r1StepBtn.getAttribute('aria-expanded')).toBe('true')
 
     // Step 2: final answer lands on same merged `first.id` (rollup: false -> true) -> MUST auto-collapse!
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: 'sess-claude',
-          source: 'label',
-        },
-        messages: [
-          ...msgs,
-          {
-            id: 'c-r1-step1',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: '',
-            tools: [
-              {
-                id: 'r1-tool-1',
-                name: 'read',
-                input: { path: 'src/a.ts' },
-                output: 'export const a = 1',
-                status: 'done',
-              },
-            ],
-            blocks: [{ type: 'tool', id: 'r1-tool-1' }],
-            createdAt: '2026-12-18T12:05:01.000Z',
-          },
-          {
-            id: 'c-r1-step2',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: 'R1 final answer landed cleanly.',
-            blocks: [{ type: 'text', text: 'R1 final answer landed cleanly.' }],
-            createdAt: '2026-12-18T12:05:04.000Z',
-          },
-        ],
-        hasEarlier: false,
-        totalLines: 30,
-      })
-    }, baseMsgs)
+    await emitClaudeTranscript([...baseMsgs, r1Step1Msg, r1Step2Msg], 30)
     await page.waitForFunction(() => {
       const btn = document.querySelector(
         '[data-reading-id="c-r1-step1"] [data-turn-rollup="true"] > button',
@@ -1401,54 +1097,21 @@ export async function verifyHerdrLiveStream(
       ;(window as unknown as { __r1PrevTail?: Element | null }).__r1PrevTail =
         node
     })
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
+    await emitClaudeTranscript(
+      [
+        ...baseMsgs,
+        r1Step1Msg,
+        r1Step2Msg,
+        {
+          id: 'c-r1-followup-u',
           sessionId: 'sess-claude',
-          source: 'label',
+          role: 'user',
+          text: 'Follow-up after inspecting expanded tool',
+          createdAt: '2026-12-18T12:05:06.000Z',
         },
-        messages: [
-          ...msgs,
-          {
-            id: 'c-r1-step1',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: '',
-            tools: [
-              {
-                id: 'r1-tool-1',
-                name: 'read',
-                input: { path: 'src/a.ts' },
-                output: 'export const a = 1',
-                status: 'done',
-              },
-            ],
-            blocks: [{ type: 'tool', id: 'r1-tool-1' }],
-            createdAt: '2026-12-18T12:05:01.000Z',
-          },
-          {
-            id: 'c-r1-step2',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: 'R1 final answer landed cleanly.',
-            blocks: [{ type: 'text', text: 'R1 final answer landed cleanly.' }],
-            createdAt: '2026-12-18T12:05:04.000Z',
-          },
-          {
-            id: 'c-r1-followup-u',
-            sessionId: 'sess-claude',
-            role: 'user',
-            text: 'Follow-up after inspecting expanded tool',
-            createdAt: '2026-12-18T12:05:06.000Z',
-          },
-        ],
-        hasEarlier: false,
-        totalLines: 31,
-      })
-    }, baseMsgs)
+      ],
+      31,
+    )
     await page.locator('[data-reading-id="c-r1-followup-u"]').waitFor()
     const preserved = await page.evaluate(() => {
       const node = document.querySelector('[data-reading-id="c-r1-step1"]')
@@ -1471,44 +1134,34 @@ export async function verifyHerdrLiveStream(
     })
 
     // 8b. Live Bash drawer (260px max-height) + ResizeObserver dynamic mask + tool click unlocks full height
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
+    await emitClaudeTranscript(
+      [
+        ...baseMsgs,
+        {
+          id: 'c-r1-live-bash',
           sessionId: 'sess-claude',
-          source: 'label',
+          role: 'assistant',
+          text: '',
+          thinking: 'Long reasoning line\n'.repeat(12),
+          tools: [
+            {
+              id: 'r1-bash-live',
+              name: 'bash',
+              input: { command: 'bun test' },
+              output:
+                'PASS line 1\nPASS line 2\nPASS line 3\nPASS line 4\nPASS line 5',
+              status: 'running',
+            },
+          ],
+          blocks: [
+            { type: 'thinking', text: 'Long reasoning line\n'.repeat(12) },
+            { type: 'tool', id: 'r1-bash-live' },
+          ],
+          createdAt: '2026-12-18T12:05:10.000Z',
         },
-        messages: [
-          ...msgs,
-          {
-            id: 'c-r1-live-bash',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: '',
-            thinking: 'Long reasoning line\n'.repeat(12),
-            tools: [
-              {
-                id: 'r1-bash-live',
-                name: 'bash',
-                input: { command: 'bun test' },
-                output:
-                  'PASS line 1\nPASS line 2\nPASS line 3\nPASS line 4\nPASS line 5',
-                status: 'running',
-              },
-            ],
-            blocks: [
-              { type: 'thinking', text: 'Long reasoning line\n'.repeat(12) },
-              { type: 'tool', id: 'r1-bash-live' },
-            ],
-            createdAt: '2026-12-18T12:05:10.000Z',
-          },
-        ],
-        hasEarlier: false,
-        totalLines: 31,
-      })
-    }, baseMsgs)
+      ],
+      31,
+    )
     const bashWin = page.locator(
       '[data-reading-id="c-r1-live-bash"] .vela-step-live-window',
     )
@@ -1650,21 +1303,7 @@ export async function verifyHerdrLiveStream(
       text: `Padding message ${i + 1} so transcript overflows viewport height cleanly for smooth-follow verification.`,
       createdAt: `2026-12-18T12:06:${String(i).padStart(2, '0')}.000Z`,
     }))
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: 'sess-claude',
-          source: 'label',
-        },
-        messages: msgs,
-        hasEarlier: false,
-        totalLines: 50,
-        backgroundRefresh: true,
-      })
-    }, paddedMsgs)
+    await emitClaudeTranscript(paddedMsgs, 50, { backgroundRefresh: true })
     await page.waitForFunction(() => {
       const scroller = document.querySelector<HTMLElement>(
         'section[aria-label^="Transcript for"]',
@@ -1821,36 +1460,26 @@ export async function verifyHerdrLiveStream(
     })
     const jumpLiveDot = page.locator('[data-jump-live-dot="true"]')
     await jumpLiveDot.waitFor()
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
+    await emitClaudeTranscript(
+      [
+        ...paddedMsgs,
+        {
+          id: 'c-a2-unseen-1',
           sessionId: 'sess-claude',
-          source: 'label',
+          role: 'assistant',
+          text: 'First unseen arrival while reading older messages.',
+          createdAt: '2026-12-18T12:07:01.000Z',
         },
-        messages: [
-          ...msgs,
-          {
-            id: 'c-a2-unseen-1',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: 'First unseen arrival while reading older messages.',
-            createdAt: '2026-12-18T12:07:01.000Z',
-          },
-          {
-            id: 'c-a2-unseen-2',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: 'Second unseen arrival while still scrolled up.',
-            createdAt: '2026-12-18T12:07:02.000Z',
-          },
-        ],
-        hasEarlier: false,
-        totalLines: 52,
-      })
-    }, paddedMsgs)
+        {
+          id: 'c-a2-unseen-2',
+          sessionId: 'sess-claude',
+          role: 'assistant',
+          text: 'Second unseen arrival while still scrolled up.',
+          createdAt: '2026-12-18T12:07:02.000Z',
+        },
+      ],
+      52,
+    )
     const jumpBadge = page.locator('[data-jump-badge="true"]')
     await jumpBadge.waitFor()
     expect(await jumpBadge.textContent()).toBe('2')
@@ -1909,20 +1538,7 @@ export async function verifyHerdrLiveStream(
         createdAt: '2026-12-18T12:08:01.000Z',
       },
     ]
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: 'sess-claude',
-          source: 'label',
-        },
-        messages: msgs,
-        hasEarlier: false,
-        totalLines: 54,
-      })
-    }, floorMsgs)
+    await emitClaudeTranscript(floorMsgs, 54)
     await page.locator('[data-reading-id="c-a2-floor-step"]').waitFor()
     const floorCheck = await page.evaluate(async (msgs) => {
       const scroller = document.querySelector<HTMLElement>(
@@ -2067,36 +1683,26 @@ export async function verifyHerdrLiveStream(
     //        (ii) Attribute-only `data-revealing` removal on leaf completion reconciles `streaming`
     //             and clears `data-height-floor` even without a concurrent childList mutation.
     await page.getByRole('button', { name: 'Jump to bottom' }).click()
-    await page.evaluate((msgs) => {
-      window.__liveStreamTest!.emitTranscript({
-        terminal: 't-claude',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
+    await emitClaudeTranscript(
+      [
+        ...floorMsgs,
+        {
+          id: 'c-a2-attr-u',
           sessionId: 'sess-claude',
-          source: 'label',
+          role: 'user',
+          text: 'Attribute-only reveal completion check',
+          createdAt: '2026-12-18T12:08:10.000Z',
         },
-        messages: [
-          ...msgs,
-          {
-            id: 'c-a2-attr-u',
-            sessionId: 'sess-claude',
-            role: 'user',
-            text: 'Attribute-only reveal completion check',
-            createdAt: '2026-12-18T12:08:10.000Z',
-          },
-          {
-            id: 'c-a2-attr-only',
-            sessionId: 'sess-claude',
-            role: 'assistant',
-            text: 'Leaf reveal completion without createdAt timestamp still reconciles streaming observer cleanly.',
-            createdAt: '',
-          },
-        ],
-        hasEarlier: false,
-        totalLines: 56,
-      })
-    }, floorMsgs)
+        {
+          id: 'c-a2-attr-only',
+          sessionId: 'sess-claude',
+          role: 'assistant',
+          text: 'Leaf reveal completion without createdAt timestamp still reconciles streaming observer cleanly.',
+          createdAt: '',
+        },
+      ],
+      56,
+    )
     await page.waitForFunction(() => {
       const row = document.querySelector('[data-reading-id="c-a2-attr-only"]')
       const host = row?.closest<HTMLElement>('[data-transcript-item="true"]')
@@ -2108,5 +1714,6 @@ export async function verifyHerdrLiveStream(
     })
   } finally {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await handle.dispose()
   }
 }

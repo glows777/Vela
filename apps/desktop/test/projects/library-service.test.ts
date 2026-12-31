@@ -3,7 +3,6 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   rmSync,
   statSync,
@@ -11,7 +10,6 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   assertValidTreeOptions,
@@ -25,14 +23,16 @@ import {
   LIBRARY_ARTIFACTS_DIR,
   LIBRARY_MIN_READ_CHUNK_BYTES,
 } from '../../src/shared/projects.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 const chmodRestorePaths: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(scratchDirs, prefix)
 }
 
 function makeEnv(maxFileBytes?: number) {
@@ -56,10 +56,7 @@ afterEach(() => {
       // ignore if already deleted
     }
   }
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('ProjectLibraryService tree, mutations, linked folders, and chunked reads', () => {

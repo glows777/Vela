@@ -1,16 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import ts from 'typescript'
 import { z } from 'zod'
 import { buildBridgeLaunchdPlist } from '../scripts/bridge-launchd.ts'
@@ -66,52 +56,20 @@ import {
   USAGE_METHODS,
   WORKSPACE_INSPECTOR_METHODS,
 } from '../src/shared/protocol/methods.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import { collectTransitiveElectronImports } from './support/test-utils.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
-
-function collectTransitiveElectronImports(entryPaths: string[]): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const source = readFileSync(abs, 'utf8')
-    const { importedFiles } = ts.preProcessFile(source, true, true)
-    for (const imported of importedFiles) {
-      const spec = imported.fileName
-      if (spec === 'electron' || spec.startsWith('electron/')) {
-        violations.push(`${abs} -> ${spec}`)
-        continue
-      }
-      if (!spec.startsWith('.')) continue
-      const base = resolve(dirname(abs), spec)
-      const candidates = [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        join(base, 'index.ts'),
-      ]
-      const target = candidates.find((candidate) => existsSync(candidate))
-      if (target) visit(target)
-    }
-  }
-
-  for (const entry of entryPaths) visit(entry)
-  return violations
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent', () => {

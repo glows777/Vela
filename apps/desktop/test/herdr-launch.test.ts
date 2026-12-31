@@ -56,7 +56,10 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+} from './support/fixtures.ts'
 
 const activeCores: FakeHerdrCore[] = []
 const activeClients: HerdrClient[] = []
@@ -84,19 +87,14 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
+  return makeBaseTerminal(address, {
     title: '',
-    argv: ['claude'],
     cwd: '/work/vela',
     pid: 1000,
     turn: 0,
     reported: false,
     status: { state: 'idle', app: 'claude' },
     status_ms: null,
-    identity: `id-${address}`,
     ...overrides,
   })
 }
@@ -1570,21 +1568,12 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
         input: typeof opts.input === 'string' ? opts.input : '',
         encoding: 'utf8',
       })
-      const stdout = res.stdout ?? ''
-      const stderr = res.stderr ?? ''
-      return {
-        stdout,
-        stderr,
-        stdoutBytes: Buffer.from(stdout, 'utf8'),
-        stderrBytes: Buffer.from(stderr, 'utf8'),
-        stdoutBase64: Buffer.from(stdout, 'utf8').toString('base64'),
-        stderrBase64: Buffer.from(stderr, 'utf8').toString('base64'),
+      return makeHerdrExecResult({
+        stdout: res.stdout ?? '',
+        stderr: res.stderr ?? '',
         code: res.status,
-        signal: null,
-        truncated: false,
-        timed_out: false,
         ms: 5,
-      }
+      })
     }
 
     const { client, runCalls } = makeFakeLaunchClient({

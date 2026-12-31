@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import tokens from '../design/tokens.json'
@@ -35,14 +35,12 @@ import {
   THEME_PRESETS,
   type ThemeColorMode,
 } from '../src/shared/theme-palettes.ts'
+import { cleanupTrackedTempDirs } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function parseForeground(

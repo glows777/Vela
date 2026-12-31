@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrClientPresence } from '../../src/main/herdr/client-presence.ts'
@@ -24,61 +24,10 @@ import {
   ProjectWakeScheduler,
   UNCLOSED_TURN_NUDGE_TEXT,
   type UnrecoverableTurnFailure,
-  type WakeTimerDriver,
-  type WakeTimerHandle,
 } from '../../src/main/projects/wake-scheduler.ts'
 import type { ProjectTurnStatus } from '../../src/shared/projects.ts'
-
-/** Deterministic virtual clock + timer scheduler (zero wall-clock flakiness). */
-class FakeClock {
-  nowMs: number
-  private nextId = 1
-  private readonly queue = new Map<number, { fireAt: number; fn: () => void }>()
-
-  constructor(startMs = 1_700_000_000_000) {
-    this.nowMs = startMs
-  }
-
-  readonly now = (): number => this.nowMs
-
-  readonly timers: WakeTimerDriver = {
-    setTimeout: (fn, delayMs) => {
-      const id = this.nextId++
-      this.queue.set(id, { fireAt: this.nowMs + Math.max(0, delayMs), fn })
-      return id as unknown as WakeTimerHandle
-    },
-    clearTimeout: (handle) => {
-      this.queue.delete(handle as unknown as number)
-    },
-  }
-
-  activeCount(): number {
-    return this.queue.size
-  }
-
-  async advance(ms: number): Promise<void> {
-    const target = this.nowMs + ms
-    for (;;) {
-      let earliestId: number | null = null
-      let earliestAt = Number.POSITIVE_INFINITY
-      for (const [id, item] of this.queue) {
-        if (item.fireAt <= target && item.fireAt < earliestAt) {
-          earliestAt = item.fireAt
-          earliestId = id
-        }
-      }
-      if (earliestId === null) break
-      const item = this.queue.get(earliestId)!
-      this.queue.delete(earliestId)
-      this.nowMs = item.fireAt
-      item.fn()
-      // Flush async timer callback microtasks before checking the next due timer.
-      for (let i = 0; i < 6; i++) await Promise.resolve()
-    }
-    this.nowMs = target
-    for (let i = 0; i < 4; i++) await Promise.resolve()
-  }
-}
+import { cleanupTrackedTempDirs } from '../support/fixtures.ts'
+import { FakeClock } from './projects-test-helpers.ts'
 
 const scratchDirs: string[] = []
 const activeSchedulers: ProjectWakeScheduler[] = []
@@ -87,9 +36,7 @@ afterEach(() => {
   while (activeSchedulers.length > 0) {
     activeSchedulers.pop()!.dispose()
   }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 function makeScheduler(opts?: {

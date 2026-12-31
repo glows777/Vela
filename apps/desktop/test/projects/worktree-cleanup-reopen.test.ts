@@ -3,14 +3,10 @@ import { execFileSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { HerdrLaunchClient } from '../../src/main/herdr/launch.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
@@ -21,13 +17,15 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -170,10 +168,7 @@ function makeFakeHerdrHost(
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('GitWorktreeService.recreateWorktreeAtPath (same-path reopen)', () => {
@@ -360,6 +355,30 @@ describe('GitWorktreeService.recreateWorktreeAtPath (same-path reopen)', () => {
   }, 20_000)
 })
 
+function createWorktreeGcRuntime(
+  home: string,
+  agentDir: string,
+  now: () => number,
+) {
+  const worktreeService = new GitWorktreeService({
+    home,
+    env: { PATH: process.env.PATH, HOME: home },
+  })
+  const fake = makeFakeHerdrHost(worktreeService)
+  const runtime = new ProjectRuntime({
+    herdr: fake.host,
+    paths: { agentDir },
+    launchOptions: { home, env: { PATH: process.env.PATH, HOME: home } },
+    now,
+    worktreeGcOptions: {
+      graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
+      sweepIntervalMs: 0,
+    },
+    sleepPolicyOptions: { sweepIntervalMs: 0 },
+  })
+  return { worktreeService, fake, runtime }
+}
+
 describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and safe deleteProject', () => {
   test('Resolve keeps worktree, 7-day GC cleans ONLY done+clean+landed, Reopen & steer recreate exact path with auto-trust, and deleteProject spares dirty/unmerged', async () => {
     const root = makeTempDir('vela-proj-gc-')
@@ -383,24 +402,12 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
     )
 
     let nowMs = 1_800_000_000_000
-    const worktreeService = new GitWorktreeService({
+    const { worktreeService, fake, runtime } = createWorktreeGcRuntime(
       home,
-      env: { PATH: process.env.PATH, HOME: home },
-    })
-    const fake = makeFakeHerdrHost(worktreeService)
+      agentDir,
+      () => nowMs,
+    )
     const events: string[] = []
-
-    const runtime = new ProjectRuntime({
-      herdr: fake.host,
-      paths: { agentDir },
-      launchOptions: { home, env: { PATH: process.env.PATH, HOME: home } },
-      now: () => nowMs,
-      worktreeGcOptions: {
-        graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
-        sweepIntervalMs: 0,
-      },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-    })
     runtime.subscribe((ev) => events.push(ev.type))
     await runtime.start()
 
@@ -710,22 +717,11 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
     )
 
     let nowMs = 1_800_200_000_000
-    const worktreeService = new GitWorktreeService({
+    const { worktreeService, runtime } = createWorktreeGcRuntime(
       home,
-      env: { PATH: process.env.PATH, HOME: home },
-    })
-    const fake = makeFakeHerdrHost(worktreeService)
-    const runtime = new ProjectRuntime({
-      herdr: fake.host,
-      paths: { agentDir },
-      launchOptions: { home, env: { PATH: process.env.PATH, HOME: home } },
-      now: () => nowMs,
-      worktreeGcOptions: {
-        graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
-        sweepIntervalMs: 0,
-      },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-    })
+      agentDir,
+      () => nowMs,
+    )
     await runtime.start()
 
     const projA = await runtime.createProject({
@@ -888,29 +884,17 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
 
     // 2. Corrupt sibling threads.json causes cleanup, GC, and deleteProject to fail closed (`inspect_failed`).
     const nowMs = 1_800_300_000_000
-    const worktreeService = new GitWorktreeService({
+    const { worktreeService, fake, runtime } = createWorktreeGcRuntime(
       home,
-      env: { PATH: process.env.PATH, HOME: home },
-    })
-    const fake = makeFakeHerdrHost(worktreeService)
+      agentDir,
+      () => nowMs,
+    )
     let failKill = false
     const origKill = fake.host.client.kill
     fake.host.client.kill = async (address: string) => {
       if (failKill) throw new Error(`simulated kill failure for ${address}`)
       return origKill(address)
     }
-
-    const runtime = new ProjectRuntime({
-      herdr: fake.host,
-      paths: { agentDir },
-      launchOptions: { home, env: { PATH: process.env.PATH, HOME: home } },
-      now: () => nowMs,
-      worktreeGcOptions: {
-        graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
-        sweepIntervalMs: 0,
-      },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-    })
     await runtime.start()
 
     const projClean = await runtime.createProject({

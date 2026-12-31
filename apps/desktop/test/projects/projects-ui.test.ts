@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DisplaySegmentsView } from '../../src/renderer/components/display-segments-view.tsx'
@@ -21,7 +21,6 @@ import {
   getProjectsStoreSnapshot,
   loadProjectDetail,
   mergeProjectStatusMark,
-  resetProjectsStoreForTest,
   resolveEffectiveThreadStatus,
   resolveProjectSidebarStatusMark,
   resolveThreadStatusMark,
@@ -48,47 +47,26 @@ import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
-import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
+import {
+  makeProject as makeBaseProject,
+  makeTerminal as makeBaseTerminal,
+} from '../support/fixtures.ts'
+import {
+  installMockProjectsBridge,
+  makeEmptyProjectDetail,
+  registerProjectsUiAfterEach,
+} from './projects-test-helpers.ts'
 
-const origWindow = (globalThis as { window?: unknown }).window
-
-afterEach(() => {
-  resetProjectsStoreForTest()
-  applyLocalePreference('en', undefined, false)
-  if (origWindow === undefined) {
-    delete (globalThis as { window?: unknown }).window
-  } else {
-    ;(globalThis as { window?: unknown }).window = origWindow
-  }
-})
+registerProjectsUiAfterEach()
 
 function makeProject(overrides: Partial<ProjectRecord> = {}): ProjectRecord {
   const now = Date.UTC(2026, 11, 27, 8, 0, 0)
-  return {
-    slug: 'vela-core',
-    name: 'Vela Core',
+  return makeBaseProject({
     goal: 'Ship Projects v2 cleanly',
-    repos: [
-      {
-        id: 'repo-1',
-        path: '/Users/dev/codes/Vela',
-        machine: null,
-        defaultBranch: 'main',
-      },
-    ],
-    engineDefaults: {
-      coordinator: { engine: 'claude', model: 'sonnet-4' },
-      defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-    },
-    p2pEnabled: true,
-    useAccountMemory: true,
-    autoSleepIdle: true,
-    pinned: false,
-    archived: false,
     createdAt: now,
     updatedAt: now,
     ...overrides,
-  }
+  })
 }
 
 function makeThread(
@@ -314,22 +292,14 @@ describe('Projects v2 client store lifecycle & empty-project auto-expand', () =>
     }
     let currentProposals: ProjectThreadProposal[] = [failedProposal]
 
-    const bridge = {
+    installMockProjectsBridge({
       listProjects: async () => [proj],
-      info: async () => ({
-        project: proj,
-        instructions: '',
-        threads: [],
-        pendingProposals: [...currentProposals],
-        pendingP2PApprovals: [],
-        p2pGrants: [],
-      }),
+      info: async () =>
+        makeEmptyProjectDetail(proj, {
+          pendingProposals: [...currentProposals],
+        }) as never,
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: bridge },
-    }
+    })
 
     await loadProjectDetail('fail-proj')
     let snap = getProjectsStoreSnapshot()
@@ -481,17 +451,20 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
       engine: 'claude',
       branch: 'feat/audit-sec',
     })
-    const html = renderToStaticMarkup(
-      createElement(ThreadDrilldown, {
-        projectSlug: 'vela-core',
-        thread,
-        todoSummary: null,
-        fullscreenOpen: false,
-        onBack: () => {},
-        onCloseOverview: () => {},
-        onOpenFullscreen: () => {},
-      }),
-    )
+    const renderDrill = (initialViewMode?: 'messages' | 'session') =>
+      renderToStaticMarkup(
+        createElement(ThreadDrilldown, {
+          projectSlug: 'vela-core',
+          thread,
+          todoSummary: null,
+          fullscreenOpen: false,
+          ...(initialViewMode ? { initialViewMode } : {}),
+          onBack: () => {},
+          onCloseOverview: () => {},
+          onOpenFullscreen: () => {},
+        }),
+      )
+    const html = renderDrill()
 
     // Breadcrumb `Threads › Audit Security` + Messages composer + [Messages | Session] + Full session button
     expect(html).toContain('data-thread-drilldown-back="true"')
@@ -505,23 +478,13 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     expect(html).not.toContain('>Terminal<')
     expect(html).not.toContain('data-thread-native-todo')
 
-    const sessionHtml = renderToStaticMarkup(
-      createElement(ThreadDrilldown, {
-        projectSlug: 'vela-core',
-        thread,
-        todoSummary: null,
-        fullscreenOpen: false,
-        initialViewMode: 'session',
-        onBack: () => {},
-        onCloseOverview: () => {},
-        onOpenFullscreen: () => {},
-      }),
-    )
+    const sessionHtml = renderDrill('session')
     expect(sessionHtml).toContain('Steer this thread…')
   })
 
   test('OverviewCard renders strictly 3 underline tabs (Threads, Library, Routines) with E3 mount slots', () => {
     const project = makeProject()
+    const noop = () => {}
     const html = renderToStaticMarkup(
       createElement(OverviewCard, {
         project,
@@ -533,12 +496,12 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
         terminalsByAddress: new Map(),
         todosByThreadId: {},
         worktreeMetaById: new Map(),
-        onTabChange: () => {},
-        onSelectThread: () => {},
-        onBackToThreads: () => {},
-        onOpenFullscreen: () => {},
-        onOpenNewThread: () => {},
-        onClose: () => {},
+        onTabChange: noop,
+        onSelectThread: noop,
+        onBackToThreads: noop,
+        onOpenFullscreen: noop,
+        onOpenNewThread: noop,
+        onClose: noop,
       }),
     )
     expect(html).toContain('data-overview-tab="threads"')
@@ -985,56 +948,51 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     const pThink = makeProject({ slug: 'p-think', name: 'Delta' })
     const pIdle = makeProject({ slug: 'p-idle', name: 'Gamma' })
 
-    const bridge = {
+    const detailProjectFor = (slug: string) =>
+      slug === 'p-wait'
+        ? pWait
+        : slug === 'p-work'
+          ? pWork
+          : slug === 'p-think'
+            ? pThink
+            : pIdle
+    installMockProjectsBridge({
       listProjects: async () => [pWait, pWork, pThink, pIdle],
-      info: async ({ projectSlug }: { projectSlug: string }) => ({
-        project:
-          projectSlug === 'p-wait'
-            ? pWait
-            : projectSlug === 'p-work'
-              ? pWork
-              : projectSlug === 'p-think'
-                ? pThink
-                : pIdle,
-        instructions: '',
-        threads:
-          projectSlug === 'p-wait'
-            ? [
-                makeThread('w1', {
-                  projectSlug: 'p-wait',
-                  terminalAddress: 'local/t-w1',
-                  status: 'waiting_human',
-                }),
-              ]
-            : projectSlug === 'p-work'
+      info: async ({ projectSlug }: { projectSlug: string }) =>
+        makeEmptyProjectDetail(detailProjectFor(projectSlug), {
+          threads:
+            projectSlug === 'p-wait'
               ? [
-                  makeThread('wk1', {
-                    projectSlug: 'p-work',
-                    terminalAddress: 'local/t-wk1',
-                    status: 'working',
+                  makeThread('w1', {
+                    projectSlug: 'p-wait',
+                    terminalAddress: 'local/t-w1',
+                    status: 'waiting_human',
                   }),
                 ]
-              : projectSlug === 'p-think'
+              : projectSlug === 'p-work'
                 ? [
-                    makeThread('tk1', {
-                      projectSlug: 'p-think',
-                      terminalAddress: 'local/t-tk1',
+                    makeThread('wk1', {
+                      projectSlug: 'p-work',
+                      terminalAddress: 'local/t-wk1',
                       status: 'working',
                     }),
                   ]
-                : [],
-        pendingProposals: [],
-        pendingP2PApprovals: [],
-        p2pGrants: [],
-      }),
+                : projectSlug === 'p-think'
+                  ? [
+                      makeThread('tk1', {
+                        projectSlug: 'p-think',
+                        terminalAddress: 'local/t-tk1',
+                        status: 'working',
+                      }),
+                    ]
+                  : [],
+        }) as never,
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: bridge },
+    })
+    Object.assign((globalThis as { window: Record<string, unknown> }).window, {
       addEventListener: () => {},
       removeEventListener: () => {},
-    }
+    })
     startProjectsStore()
     await Bun.sleep(20)
     delete (globalThis as { window?: unknown }).window

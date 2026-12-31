@@ -2,13 +2,10 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   applyDesktopPreferences,
@@ -61,19 +58,19 @@ import {
 } from '../src/renderer/terminal-profile-store.ts'
 import type { AppInfo, TerminalProfileSnapshot } from '../src/shared/bridge.ts'
 import type { DirectModelsConfigState } from '../src/shared/models-config.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeFakeMacFs(appNames: readonly string[]) {
@@ -906,26 +903,33 @@ describe('external folder open, preferences, and local IPC wiring', () => {
       'JetBrains Mono + Symbols Nerd Font Mono · Kaku Light / Kaku Dark · Left ⌥ Meta',
     )
 
+    const baseLocalCtx = (
+      overrides: Partial<Parameters<typeof tryHandleLocalRequest>[1]> = {},
+    ): Parameters<typeof tryHandleLocalRequest>[1] => ({
+      disconnected: true,
+      agentDir,
+      userDataDir,
+      appInfo: TEST_APP_INFO,
+      lastRuntimeSettings: runtimeSettings,
+      cachedLocalProjectRoots: [],
+      extraOpenFolderRoots: [herdrSpaceDir],
+      copyText: () => {},
+      openExternalUrl: async () => {},
+      chooseFolder: async () => undefined,
+      chooseFiles: async () => [],
+      revealFile: () => {},
+      onPreferencesSaved: () => {},
+      ...overrides,
+    })
+
     const opened: Array<{ dir: string; target: string }> = []
     for (const disconnected of [false, true]) {
       const res = await tryHandleLocalRequest(
         { method: 'getTerminalProfile' },
-        {
+        baseLocalCtx({
           disconnected,
-          agentDir,
-          userDataDir,
-          appInfo: TEST_APP_INFO,
-          lastRuntimeSettings: runtimeSettings,
-          cachedLocalProjectRoots: [],
-          extraOpenFolderRoots: [herdrSpaceDir],
-          copyText: () => {},
-          openExternalUrl: async () => {},
-          chooseFolder: async () => undefined,
-          chooseFiles: async () => [],
-          revealFile: () => {},
           getTerminalProfile: async () => stubSnapshot,
-          onPreferencesSaved: () => {},
-        },
+        }),
       )
       expect(res).toEqual({ handled: true, value: stubSnapshot })
     }
@@ -933,24 +937,11 @@ describe('external folder open, preferences, and local IPC wiring', () => {
     // Offline `openFolderInApp` honors extra local Herdr space root while still blocking outside dirs.
     await tryHandleLocalRequest(
       { method: 'openFolderInApp', path: herdrSpaceDir, target: 'terminal' },
-      {
-        disconnected: true,
-        agentDir,
-        userDataDir,
-        appInfo: TEST_APP_INFO,
-        lastRuntimeSettings: runtimeSettings,
-        cachedLocalProjectRoots: [],
-        extraOpenFolderRoots: [herdrSpaceDir],
-        copyText: () => {},
-        openExternalUrl: async () => {},
-        chooseFolder: async () => undefined,
-        chooseFiles: async () => [],
-        revealFile: () => {},
+      baseLocalCtx({
         openFolder: async (dir, target) => {
           opened.push({ dir, target })
         },
-        onPreferencesSaved: () => {},
-      },
+      }),
     )
     expect(opened).toEqual([
       { dir: realpathSync(herdrSpaceDir), target: 'terminal' },
@@ -959,22 +950,7 @@ describe('external folder open, preferences, and local IPC wiring', () => {
     await expect(
       tryHandleLocalRequest(
         { method: 'openFolderInApp', path: outsideDir, target: 'terminal' },
-        {
-          disconnected: true,
-          agentDir,
-          userDataDir,
-          appInfo: TEST_APP_INFO,
-          lastRuntimeSettings: runtimeSettings,
-          cachedLocalProjectRoots: [],
-          extraOpenFolderRoots: [herdrSpaceDir],
-          copyText: () => {},
-          openExternalUrl: async () => {},
-          chooseFolder: async () => undefined,
-          chooseFiles: async () => [],
-          revealFile: () => {},
-          openFolder: async () => {},
-          onPreferencesSaved: () => {},
-        },
+        baseLocalCtx({ openFolder: async () => {} }),
       ),
     ).rejects.toThrow(/outside/i)
   })
@@ -1374,23 +1350,27 @@ describe('app-bundled terminal fonts and Lua typography weights', () => {
       providers: [],
     }
 
+    const baseFontCtx = (
+      overrides: Partial<Parameters<typeof tryHandleLocalRequest>[1]> = {},
+    ): Parameters<typeof tryHandleLocalRequest>[1] => ({
+      disconnected: true,
+      agentDir,
+      userDataDir,
+      appInfo: TEST_APP_INFO,
+      lastRuntimeSettings: runtimeSettings,
+      cachedLocalProjectRoots: [],
+      copyText: () => {},
+      openExternalUrl: async () => {},
+      chooseFolder: async () => undefined,
+      chooseFiles: async () => [],
+      revealFile: () => {},
+      onPreferencesSaved: () => {},
+      ...overrides,
+    })
+
     const ipcRes = await tryHandleLocalRequest(
       { method: 'getTerminalBundledFonts', appId: 'kaku' },
-      {
-        disconnected: true,
-        agentDir,
-        userDataDir,
-        appInfo: TEST_APP_INFO,
-        lastRuntimeSettings: runtimeSettings,
-        cachedLocalProjectRoots: [],
-        copyText: () => {},
-        openExternalUrl: async () => {},
-        chooseFolder: async () => undefined,
-        chooseFiles: async () => [],
-        revealFile: () => {},
-        getTerminalBundledFonts: async () => loaded,
-        onPreferencesSaved: () => {},
-      },
+      baseFontCtx({ getTerminalBundledFonts: async () => loaded }),
     )
     expect(ipcRes).toEqual({ handled: true, value: loaded })
 
@@ -1400,20 +1380,7 @@ describe('app-bundled terminal fonts and Lua typography weights', () => {
           method: 'getTerminalBundledFonts',
           appId: '../etc/passwd' as unknown as 'kaku',
         },
-        {
-          disconnected: false,
-          agentDir,
-          userDataDir,
-          appInfo: TEST_APP_INFO,
-          lastRuntimeSettings: runtimeSettings,
-          cachedLocalProjectRoots: [],
-          copyText: () => {},
-          openExternalUrl: async () => {},
-          chooseFolder: async () => undefined,
-          chooseFiles: async () => [],
-          revealFile: () => {},
-          onPreferencesSaved: () => {},
-        },
+        baseFontCtx({ disconnected: false }),
       ),
     ).rejects.toThrow(/Unsupported terminal application id/)
   })

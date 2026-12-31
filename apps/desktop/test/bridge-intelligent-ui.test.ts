@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   BRIDGE_UI_COMPILE_CACHE_LIMIT,
@@ -14,6 +12,15 @@ import {
 import { VELA_UI_RUNTIME_SOURCE } from '../src/shared/intelligent-ui/runtime-source.ts'
 import { VELA_UI_LIMITS } from '../src/shared/intelligent-ui/types.ts'
 import { FakeHerdrCore } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import {
+  type BridgeRpcResponse,
+  closeTrackedWebSockets,
+  openBridgeRpcWsClient,
+} from './support/test-utils.ts'
 
 const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
@@ -21,135 +28,32 @@ const activeSockets: WebSocket[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
-
-type RpcResponse<T> =
-  | { ok: true; data: T }
-  | { ok: false; error: { code: string; message: string } }
 
 async function openUiWsClient(bridge: BridgeServerHandle): Promise<{
   request<T = BridgeUiCompileResponse>(
     payload: Record<string, unknown>,
-  ): Promise<RpcResponse<T>>
+  ): Promise<BridgeRpcResponse<T>>
   close(): Promise<void>
 }> {
-  const wsUrl = `${bridge.baseUrl.replace(/^http/, 'ws')}/v1/ws`
-  const ws = new WebSocket(wsUrl, {
-    headers: { Authorization: `Bearer ${bridge.config.token}` },
-  } as unknown as string[])
-  activeSockets.push(ws)
-
-  const pending = new Map<string, (res: RpcResponse<unknown>) => void>()
-  let seq = 0
-
-  ws.addEventListener('message', (event) => {
-    if (typeof event.data !== 'string') return
-    const parsed = JSON.parse(event.data) as Record<string, unknown>
-    if (parsed.type === 'res' && typeof parsed.id === 'string') {
-      const resolve = pending.get(parsed.id)
-      if (!resolve) return
-      pending.delete(parsed.id)
-      if (parsed.ok === true) {
-        resolve({ ok: true, data: parsed.data })
-      } else {
-        resolve({
-          ok: false,
-          error: parsed.error as { code: string; message: string },
-        })
-      }
-    }
-  })
-
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Timed out waiting for bridge WebSocket open')),
-      5000,
-    )
-    ws.addEventListener(
-      'open',
-      () => {
-        clearTimeout(timer)
-        resolve()
-      },
-      { once: true },
-    )
-    ws.addEventListener(
-      'error',
-      () => {
-        clearTimeout(timer)
-        reject(new Error('Bridge WebSocket failed to connect'))
-      },
-      { once: true },
-    )
-  })
-
+  const client = await openBridgeRpcWsClient(bridge, activeSockets, 'ui')
   return {
-    request<T = BridgeUiCompileResponse>(payload: Record<string, unknown>) {
-      const id = `ui-${++seq}`
-      return new Promise<RpcResponse<T>>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id)
-          reject(new Error(`Timed out waiting for RPC ${id}`))
-        }, 5000)
-        pending.set(id, (res) => {
-          clearTimeout(timer)
-          resolve(res as RpcResponse<T>)
-        })
-        ws.send(JSON.stringify({ type: 'req', id, scope: 'ui', payload }))
-      })
-    },
-    async close() {
-      if (ws.readyState === WebSocket.CLOSED) return
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1000)
-        ws.addEventListener(
-          'close',
-          () => {
-            clearTimeout(timer)
-            resolve()
-          },
-          { once: true },
-        )
-        ws.close()
-      })
-    },
+    request: <T = BridgeUiCompileResponse>(payload: Record<string, unknown>) =>
+      client.request<T>('ui', payload),
+    close: () => client.close(),
   }
 }
 
 afterEach(async () => {
-  for (const ws of activeSockets.splice(0)) {
-    if (ws.readyState !== WebSocket.CLOSED) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 500)
-        ws.addEventListener(
-          'close',
-          () => {
-            clearTimeout(timer)
-            resolve()
-          },
-          { once: true },
-        )
-        try {
-          ws.close()
-        } catch {
-          clearTimeout(timer)
-          resolve()
-        }
-      })
-    }
-  }
+  await closeTrackedWebSockets(activeSockets)
   for (const bridge of activeBridges.splice(0)) {
     await bridge.dispose()
   }
   for (const core of activeCores.splice(0)) {
     await core.close()
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Mobile Bridge ui.compile RPC and bounded SHA-256 LRU cache', () => {

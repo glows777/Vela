@@ -3,15 +3,11 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agyRewindRowMatches } from '../src/main/herdr/rewind-agy.ts'
 import {
@@ -20,260 +16,53 @@ import {
   forkRemoteJsonl,
   recoverRemotePointText,
 } from '../src/main/herdr/rewind-remote.ts'
-import { createRealPythonMachineExec } from './support/fixtures.ts'
+import {
+  createRealPythonMachineExec,
+  createTempDirTracker,
+} from './support/fixtures.ts'
+import {
+  writeAgyRewindFixture,
+  writeClaudeRewindFixture,
+  writeCodexRewindFixture,
+  writePiRewindFixture,
+} from './support/herdr-rewind-helpers.ts'
 
-const tempDirs: string[] = []
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) =>
+  dirs.makeTempDir(prefix, { realpath: true })
 
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
-
-function writeClaudeFile(
+const writeClaudeFile = (
   remoteHome: string,
   sid: string,
   options?: { crlf?: boolean; withBigBase64?: boolean },
-): { abs: string; rel: string; bigBlob: string } {
-  const dir = join(remoteHome, '.claude', 'projects', '-srv-repo')
-  mkdirSync(dir, { recursive: true })
-  const abs = join(dir, `${sid}.jsonl`)
-  const rel = `.claude/projects/-srv-repo/${sid}.jsonl`
-  const bigBlob = options?.withBigBase64 ? 'A'.repeat(280 * 1024) : ''
-  const sep = options?.crlf ? '\r\n' : '\n'
-  const lines = [
-    JSON.stringify({
-      type: 'user',
-      uuid: 'u-1',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:00:00.000Z',
-      message: {
-        role: 'user',
-        content: options?.withBigBase64
-          ? [
-              { type: 'text', text: 'First prompt 🚀 中文' },
-              {
-                type: 'image',
-                source: {
-                  type: 'base64',
-                  media_type: 'image/png',
-                  data: bigBlob,
-                },
-              },
-            ]
-          : 'First prompt 🚀 中文',
-      },
-      toolUseResult: { sessionId: '99999999-9999-4999-8999-999999999999' },
-    }),
-    JSON.stringify({
-      type: 'assistant',
-      uuid: 'a-1',
-      parentUuid: 'u-1',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:00:10.000Z',
-      message: {
-        id: 'msg_1',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'First answer' }],
-      },
-    }),
-    JSON.stringify({
-      type: 'file-history-snapshot',
-      messageId: 'u-2',
-      snapshot: { messageId: 'u-2', trackedFileBackups: {} },
-    }),
-    JSON.stringify({ type: 'queue-operation', operation: 'enqueue' }),
-    JSON.stringify({
-      type: 'user',
-      uuid: 'u-2',
-      parentUuid: 'a-1',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:01:00.000Z',
-      message: { role: 'user', content: 'Second prompt' },
-    }),
-    JSON.stringify({
-      type: 'assistant',
-      uuid: 'a-2',
-      parentUuid: 'u-2',
-      sessionId: sid,
-      timestamp: '2026-12-20T10:01:10.000Z',
-      message: {
-        id: 'msg_2',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Second answer' }],
-      },
-    }),
-  ]
-  writeFileSync(abs, `${lines.join(sep)}${sep}`, 'utf8')
-  return { abs, rel, bigBlob }
-}
+) =>
+  writeClaudeRewindFixture(remoteHome, sid, {
+    projectDir: '-srv-repo',
+    firstPrompt: 'First prompt 🚀 中文',
+    withPrePromptMeta: true,
+    withParentUuid: true,
+    withToolUseResult: true,
+    ...options,
+  })
 
-function writeCodexFile(remoteHome: string, sid: string) {
-  const dir = join(remoteHome, '.codex', 'sessions', '2026', '12', '20')
-  mkdirSync(dir, { recursive: true })
-  const name = `rollout-2026-12-20T10-00-00-${sid}.jsonl`
-  const abs = join(dir, name)
-  const rel = `.codex/sessions/2026/12/20/${name}`
-  const lines = [
-    JSON.stringify({
-      type: 'session_meta',
-      timestamp: '2026-12-20T10:00:00.000Z',
-      payload: { id: sid, session_id: sid, cwd: '/srv/repo' },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:00:01.000Z',
-      payload: { type: 'task_started' },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:00:02.000Z',
-      payload: { type: 'user_message', message: 'Codex turn 1' },
-    }),
-    JSON.stringify({
-      type: 'response_item',
-      timestamp: '2026-12-20T10:00:05.000Z',
-      payload: {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Codex reply 1' }],
-      },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:01:00.000Z',
-      payload: { type: 'task_started' },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:01:01.000Z',
-      payload: { type: 'user_message', message: 'Codex turn 2' },
-    }),
-    JSON.stringify({
-      type: 'response_item',
-      timestamp: '2026-12-20T10:01:05.000Z',
-      payload: {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Codex reply 2' }],
-      },
-    }),
-  ]
-  writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
-  return { abs, rel }
-}
+const writeCodexFile = (remoteHome: string, sid: string) =>
+  writeCodexRewindFixture(remoteHome, sid, {
+    cwd: '/srv/repo',
+    withSessionIdField: true,
+  })
 
-function writePiFile(remoteHome: string, sid: string) {
-  const dir = join(remoteHome, '.pi', 'agent', 'sessions', '--srv-repo--')
-  mkdirSync(dir, { recursive: true })
-  const name = `2026-12-20T10-00-00-000Z_${sid}.jsonl`
-  const abs = join(dir, name)
-  const rel = `.pi/agent/sessions/--srv-repo--/${name}`
-  const lines = [
-    JSON.stringify({
-      type: 'session',
-      version: 3,
-      id: sid,
-      timestamp: '2026-12-20T10:00:00.000Z',
-      cwd: '/srv/repo',
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e1',
-      parentId: null,
-      timestamp: '2026-12-20T10:00:01.000Z',
-      message: { role: 'user', content: 'Pi turn 1' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e2',
-      parentId: 'e1',
-      timestamp: '2026-12-20T10:00:05.000Z',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Pi reply 1' }],
-      },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e-abandoned',
-      parentId: 'e1',
-      timestamp: '2026-12-20T10:00:06.000Z',
-      message: { role: 'user', content: 'Abandoned sibling' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e3',
-      parentId: 'e2',
-      timestamp: '2026-12-20T10:01:00.000Z',
-      message: { role: 'user', content: 'Pi turn 2' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e4',
-      parentId: 'e3',
-      timestamp: '2026-12-20T10:01:05.000Z',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Pi reply 2' }],
-      },
-    }),
-  ]
-  writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
-  return { abs, rel }
-}
+const writePiFile = (remoteHome: string, sid: string) =>
+  writePiRewindFixture(remoteHome, sid, {
+    projectDir: '--srv-repo--',
+    cwd: '/srv/repo',
+    abandonedSibling: { id: 'e-abandoned', content: 'Abandoned sibling' },
+  })
 
-function writeAgyFile(remoteHome: string, sid: string) {
-  const dir = join(
-    remoteHome,
-    '.gemini',
-    'antigravity-cli',
-    'brain',
-    sid,
-    '.system_generated',
-    'logs',
-  )
-  mkdirSync(dir, { recursive: true })
-  const abs = join(dir, 'transcript.jsonl')
-  const rel = `.gemini/antigravity-cli/brain/${sid}/.system_generated/logs/transcript.jsonl`
-  const lines = [
-    JSON.stringify({
-      type: 'USER_INPUT',
-      step_index: 1,
-      status: 'DONE',
-      created_at: '2026-12-20T10:00:00.000Z',
-      content: '<USER_REQUEST>Agy remote turn 1</USER_REQUEST>',
-    }),
-    JSON.stringify({
-      type: 'PLANNER_RESPONSE',
-      step_index: 2,
-      status: 'DONE',
-      created_at: '2026-12-20T10:00:10.000Z',
-      content: 'Agy remote reply 1',
-    }),
-    JSON.stringify({
-      type: 'USER_INPUT',
-      step_index: 3,
-      status: 'DONE',
-      created_at: '2026-12-20T10:01:00.000Z',
-      content: '<USER_REQUEST>Agy remote turn 2</USER_REQUEST>',
-    }),
-    JSON.stringify({
-      type: 'PLANNER_RESPONSE',
-      step_index: 4,
-      status: 'DONE',
-      created_at: '2026-12-20T10:01:10.000Z',
-      content: 'Agy remote reply 2',
-    }),
-  ]
-  writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
-  return { abs, rel }
-}
+const writeAgyFile = (remoteHome: string, sid: string) =>
+  writeAgyRewindFixture(remoteHome, sid, { remote: true })
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('Remote transcript discovery, atomic forking, security & cleanup', () => {

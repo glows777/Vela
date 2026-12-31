@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -9,6 +9,7 @@ import {
 import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import { PROJECT_MEMORY_INDEX_FILE } from '../../src/shared/projects.ts'
+import { cleanupTrackedTempDirs } from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 
@@ -21,10 +22,7 @@ function makeHarness() {
 }
 
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('ProjectMemoryDream', () => {

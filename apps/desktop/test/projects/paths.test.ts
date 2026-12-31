@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  linkSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { linkSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   assertContainedPath,
@@ -31,21 +23,12 @@ import type {
   ProjectRecord,
   ProjectThreadRef,
 } from '../../src/shared/projects.ts'
+import { createTempDirTracker } from '../support/fixtures.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => dirs.makeTempDir(prefix)
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+afterEach(() => dirs.cleanup())
 
 describe('projects paths and isolation', () => {
   test('resolves data root with deterministic precedence and dev/packaged isolation', () => {

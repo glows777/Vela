@@ -1,131 +1,73 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { markTerminalAgentStarted } from '../../src/main/herdr/startup-readiness.ts'
 import { deliverManagedTerminalText as deliverProjectTerminalText } from '../../src/main/herdr/terminal-lifecycle/index.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectP2PError } from '../../src/main/projects/p2p-delivery.ts'
 import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
-import type {
-  HerdrRunInput,
-  HerdrSleepState,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
-import { defaultReadyScreenForEngine } from '../herdr-fake-core.ts'
+import type { HerdrSleepState } from '../../src/shared/herdr.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import { createProjectsTestScope } from './projects-test-helpers.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
-const scratchDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) await fn()
-  for (const dir of scratchDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+const {
+  cleanups,
+  callbacks: cleanupFns,
+  makeTempDir,
+} = createProjectsTestScope()
 
 describe('HerdrSleepService wake token/env injection and dead-resume cold-launch fallback (Slice C3)', () => {
   test('wake refreshes v3 session bundle token, revokes slept token, omits legacy SOCK/API env, and falls back to cold launchMain if woken Main exits', async () => {
     const root = makeTempDir('vp-slpwk-')
     const home = join(root, 'h')
-    let seq = 1
     let failResumedMainOnce = false
     let deadResumedAddr: string | null = null
-    const terminals = new Map<string, HerdrTerminal>()
     const envsByAddr = new Map<string, Record<string, string>>()
     const removedAddrs: string[] = []
     let sleepingMap: Readonly<Record<string, HerdrSleepState>> = {}
-    const worktreeService = new GitWorktreeService({ home })
 
-    const buildSnapshot = (): HerdrSnapshot => ({
-      connection: 'connected',
+    const base = createFakeProjectHerdrHost(home, {
       socketPath: '/tmp/p2p-slpwk-hc.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [...terminals.values()],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
+      defaultEngine: null,
+      pidBase: 8800,
+      emitOnMutate: false,
+      onRun: (input, term) => {
+        const argv = input.argv ?? []
+        const isResumeArgv =
+          argv.includes('--session') || argv.includes('--resume')
+        envsByAddr.set(term.address, { ...(input.env ?? {}) })
+        if (isResumeArgv && failResumedMainOnce) {
+          failResumedMainOnce = false
+          deadResumedAddr = term.address
+        }
+        return {
+          ...term,
+          labels: {
+            ...term.labels,
+            ...(input.labels?.['vela.session']
+              ? {}
+              : { 'vela.session': `pi:id:sess-${term.address}` }),
+          },
+        }
+      },
+    })
+    cleanups.track(() => base.dispose())
+    const { terminals, worktreeService } = base
+
+    const buildSnapshot = () => ({
+      ...base.getSnapshot(),
       sleeping: sleepingMap,
     })
 
-    const runTerm = async (input: HerdrRunInput): Promise<HerdrTerminal> => {
-      const address = `t${seq++}`
-      const argv = input.argv ?? []
-      const isResumeArgv =
-        argv.includes('--session') || argv.includes('--resume')
-      const term: HerdrTerminal = {
-        address,
-        machine: input.on ?? null,
-        engine: input.argv?.[0] ?? null,
-        name: input.name ?? null,
-        title: input.name ?? '',
-        labels: {
-          ...(input.labels ?? {}),
-          ...(input.labels?.['vela.session']
-            ? {}
-            : { 'vela.session': `pi:id:sess-${address}` }),
-        },
-        argv: [...(input.argv ?? [])],
-        cwd: input.cwd ?? '',
-        state: 'live',
-        created_ms: Date.now(),
-        finished_ms: null,
-        pid: 8800 + seq,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: input.keep === true,
-        reason: null,
-        exit_code: null,
-        signal: null,
-        turn: 0,
-        reported: false,
-        status: { state: 'done' },
-        status_ms: Date.now(),
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
-        identity: '',
-      }
-      terminals.set(address, term)
-      envsByAddr.set(address, { ...(input.env ?? {}) })
-      if (isResumeArgv && failResumedMainOnce) {
-        failResumedMainOnce = false
-        deadResumedAddr = address
-      }
-      return term
-    }
+    const runTerm = base.client.run.bind(base.client)
+    const origRm = base.client.rm!.bind(base.client)
 
     const client = {
+      ...base.client,
       getSnapshot: buildSnapshot,
       run: runTerm,
-      async get(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        return found
-      },
-      async label(address: string, labels: Record<string, string>) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        const updated = { ...found, labels: { ...found.labels, ...labels } }
-        terminals.set(address, updated)
-        return updated
-      },
       async send(address: string) {
         const found = terminals.get(address)
         if (deadResumedAddr === address && found) {
@@ -143,21 +85,9 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
         }
         return { turn: 1, started: true, status: 'working' }
       },
-      async kill(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        const finished: HerdrTerminal = {
-          ...found,
-          state: 'finished',
-          exit_code: 0,
-          finished_ms: Date.now(),
-        }
-        terminals.set(address, finished)
-        return finished
-      },
       async rm(address: string) {
         removedAddrs.push(address)
-        terminals.delete(address)
+        await origRm(address)
       },
       async keys(address: string) {
         const found = terminals.get(address)

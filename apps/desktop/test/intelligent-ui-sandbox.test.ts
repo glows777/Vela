@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { copyFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { $ } from 'bun'
 import {
@@ -31,6 +30,10 @@ import {
   type VelaUiEvent,
   type VelaUiNode,
 } from '../src/shared/intelligent-ui/types.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
 const activePools: IntelligentUiPool[] = []
@@ -45,9 +48,7 @@ function createTrackedPool(
 }
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 function findNode(
@@ -69,9 +70,7 @@ afterEach(async () => {
   for (const pool of activePools.splice(0)) {
     await pool.dispose()
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('QuickJS-NG worker sandbox runtime & streaming state preservation', () => {

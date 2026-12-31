@@ -1,14 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { execFile } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import ts from 'typescript'
@@ -50,6 +42,15 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import {
+  closeTrackedWebSockets,
+  collectTransitiveElectronImports,
+  openBridgeRpcWsClient,
+} from './support/test-utils.ts'
 
 mock.module('@glows777/vela/internal/cli/setup-hooks', () => realSetupHooks)
 const { IntegrationsService } = await import(
@@ -67,48 +68,13 @@ const activeOaClients: OpenArtifactsClient[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function countFileLines(filePath: string): number {
   const raw = readFileSync(filePath, 'utf8')
   const newlines = raw.split('\n').length - 1
   return raw.endsWith('\n') ? newlines : newlines + 1
-}
-
-function collectTransitiveElectronImports(entryPaths: string[]): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const source = readFileSync(abs, 'utf8')
-    const { importedFiles } = ts.preProcessFile(source, true, true)
-    for (const imported of importedFiles) {
-      const spec = imported.fileName
-      if (spec === 'electron' || spec.startsWith('electron/')) {
-        violations.push(`${abs} -> ${spec}`)
-        continue
-      }
-      if (!spec.startsWith('.')) continue
-      const base = resolve(dirname(abs), spec)
-      const candidates = [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        join(base, 'index.ts'),
-      ]
-      const target = candidates.find((candidate) => existsSync(candidate))
-      if (target) visit(target)
-    }
-  }
-
-  for (const entry of entryPaths) visit(entry)
-  return violations
 }
 
 function collectRuntimeZodImports(entryPaths: string[]): string[] {
@@ -193,99 +159,15 @@ async function openRawWsClient(bridge: BridgeServerHandle): Promise<{
   request(scope: string, payload: Record<string, unknown>): Promise<WsRes>
   close(): Promise<void>
 }> {
-  const wsUrl = `${bridge.baseUrl.replace(/^http/, 'ws')}/v1/ws`
-  const ws = new WebSocket(wsUrl, {
-    headers: { Authorization: `Bearer ${bridge.config.token}` },
-  } as unknown as string[])
-  activeSockets.push(ws)
-
-  const pending = new Map<string, (res: WsRes) => void>()
-  let seq = 0
-
-  ws.addEventListener('message', (event) => {
-    if (typeof event.data !== 'string') return
-    const parsed = JSON.parse(event.data) as Record<string, unknown>
-    if (parsed.type === 'res' && typeof parsed.id === 'string') {
-      const resolveFn = pending.get(parsed.id)
-      if (!resolveFn) return
-      pending.delete(parsed.id)
-      resolveFn(
-        parsed.ok === true
-          ? { ok: true, data: parsed.data }
-          : {
-              ok: false,
-              error: parsed.error as { code: string; message: string },
-            },
-      )
-    }
-  })
-
-  await new Promise<void>((resolveOpen, rejectOpen) => {
-    const timer = setTimeout(
-      () => rejectOpen(new Error('WS connect timeout')),
-      5000,
-    )
-    ws.addEventListener(
-      'open',
-      () => {
-        clearTimeout(timer)
-        resolveOpen()
-      },
-      { once: true },
-    )
-    ws.addEventListener(
-      'error',
-      () => {
-        clearTimeout(timer)
-        rejectOpen(new Error('WS connect error'))
-      },
-      { once: true },
-    )
-  })
-
+  const client = await openBridgeRpcWsClient(bridge, activeSockets, 'cov')
   return {
-    request(scope: string, payload: Record<string, unknown>): Promise<WsRes> {
-      const id = `cov-${++seq}`
-      return new Promise<WsRes>((resolveReq, rejectReq) => {
-        const timer = setTimeout(() => {
-          pending.delete(id)
-          rejectReq(
-            new Error(`Timeout waiting for ${scope}.${String(payload.method)}`),
-          )
-        }, 5000)
-        pending.set(id, (res) => {
-          clearTimeout(timer)
-          resolveReq(res)
-        })
-        ws.send(JSON.stringify({ type: 'req', id, scope, payload }))
-      })
-    },
-    async close() {
-      if (ws.readyState === WebSocket.CLOSED) return
-      await new Promise<void>((resolveClose) => {
-        const timer = setTimeout(resolveClose, 1000)
-        ws.addEventListener(
-          'close',
-          () => {
-            clearTimeout(timer)
-            resolveClose()
-          },
-          { once: true },
-        )
-        ws.close()
-      })
-    },
+    request: (scope, payload) => client.request(scope, payload),
+    close: () => client.close(),
   }
 }
 
 afterEach(async () => {
-  for (const ws of activeSockets.splice(0)) {
-    try {
-      ws.close()
-    } catch {
-      // Ignore already-closed sockets.
-    }
-  }
+  await closeTrackedWebSockets(activeSockets)
   for (const bridge of activeBridges.splice(0)) {
     await bridge.dispose()
   }
@@ -298,9 +180,7 @@ afterEach(async () => {
   for (const core of activeCores.splice(0)) {
     await core.close()
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 100% Bridge + Swift coverage', () => {

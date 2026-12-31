@@ -1,11 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, rm, symlink } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { $ } from 'bun'
-import { _electron, type ElectronApplication, type Page } from 'playwright'
+import type { ElectronApplication, Page } from 'playwright'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import tokensJson from '../design/tokens.json'
@@ -35,6 +32,7 @@ import {
   type VelaUiPropValue,
   type VelaUiTree,
 } from '../src/shared/intelligent-ui/types.ts'
+import { launchViteProbeElectron } from './support/test-utils.ts'
 
 const noopDispatch: VelaUiDispatch = () => {}
 
@@ -763,62 +761,36 @@ window.__iuiRender = (state) => {
 `,
     )
 
-    await symlink(
-      join(desktopRoot, 'node_modules'),
-      join(scratch, 'node_modules'),
-    )
-    await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${scratch} --mode development --logLevel error`
-      .cwd(desktopRoot)
-      .env({
-        ...process.env,
-        VELA_TEST_ENTRY: entryTsx,
-        VELA_TEST_NAME: 'harness',
-      })
-      .quiet()
-
-    await Bun.write(
-      join(scratch, 'index.html'),
-      `<!doctype html><html data-theme="light"><head><meta charset="utf-8"><link rel="stylesheet" href="./harness.css"></head><body><div id="root"></div><script defer src="./harness.js"></script></body></html>`,
-    )
-    const electronMain = join(scratch, 'electron.cjs')
-    await Bun.write(
-      electronMain,
-      `const { app, BrowserWindow } = require('electron')
-app.whenReady().then(() => {
-  const win = new BrowserWindow({
-    show: process.platform === 'linux',
-    width: 1280,
-    height: 800,
-    useContentSize: true,
-    webPreferences: { backgroundThrottling: false, nodeIntegration: false, contextIsolation: false },
-  })
-  return win.loadURL('about:blank')
-})`,
-    )
-
-    app = await _electron.launch({
-      executablePath: createRequire(import.meta.url)('electron'),
-      env: {
-        HOME: scratch,
-        TMPDIR: scratch,
-        VELA_OFFLINE: '1',
-        PATH: process.env.PATH,
+    const launched = await launchViteProbeElectron({
+      desktopRoot,
+      scratch,
+      entryTsx,
+      probeName: 'harness',
+      indexHtml:
+        '<!doctype html><html data-theme="light"><head><meta charset="utf-8"><link rel="stylesheet" href="./harness.css"></head><body><div id="root"></div><script defer src="./harness.js"></script></body></html>',
+      browserWindowOptions: {
+        show: process.platform === 'linux',
+        width: 1280,
+        height: 800,
+        useContentSize: true,
+        webPreferences: {
+          backgroundThrottling: false,
+          nodeIntegration: false,
+          contextIsolation: false,
+        },
       },
-      args: [
-        ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
-        `--user-data-dir=${join(scratch, 'profile')}`,
-        electronMain,
-      ],
+      beforeGoto: async (p) => {
+        await p.setViewportSize({ width: 1280, height: 800 })
+        p.setDefaultTimeout(process.env.CI ? 15_000 : 8_000)
+        p.on('pageerror', (err) => pageErrors.push(err.stack ?? err.message))
+        p.on('console', (msg) => {
+          if (msg.type() === 'error')
+            pageErrors.push(`console.error: ${msg.text()}`)
+        })
+      },
     })
-    page = await app.firstWindow()
-    await page.setViewportSize({ width: 1280, height: 800 })
-    page.setDefaultTimeout(process.env.CI ? 15_000 : 8_000)
-    page.on('pageerror', (err) => pageErrors.push(err.stack ?? err.message))
-    page.on('console', (msg) => {
-      if (msg.type() === 'error')
-        pageErrors.push(`console.error: ${msg.text()}`)
-    })
-    await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+    app = launched.app
+    page = launched.page
     await page.waitForFunction(() => typeof window.__iuiRender === 'function')
   }, 60_000)
 

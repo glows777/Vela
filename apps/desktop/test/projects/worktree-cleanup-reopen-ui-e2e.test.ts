@@ -1,28 +1,13 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import type { HerdrWorktreeInspection } from '../../src/shared/herdr-worktree.ts'
-import {
-  PROJECT_LABEL_KEY,
-  type ProjectThreadRef,
-} from '../../src/shared/projects.ts'
-import {
-  initialSettings,
-  setupRendererHarness,
-} from '../renderer-test-harness.ts'
+import type { ProjectThreadRef } from '../../src/shared/projects.ts'
+import { setupRendererHarness } from '../renderer-test-harness.ts'
+import { waitUntil } from '../support/fixtures.ts'
 import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
-
-async function waitUntil(
-  check: () => Promise<boolean>,
-  label: string,
-  timeoutMs = 8_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await check()) return
-    await Bun.sleep(40)
-  }
-  throw new Error(`Timed out waiting for: ${label}`)
-}
+import {
+  buildProjectsE2EInitArgs,
+  makeE2EWorktreeInspection,
+} from './projects-e3-e2e-seed.ts'
 
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {
@@ -49,55 +34,19 @@ declare global {
 test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cleanup with --force guard -> DeleteProject default-checked safe cleanup', async () => {
   const now = Date.UTC(2026, 11, 28, 10, 0, 0)
 
-  const dirtyInspection: HerdrWorktreeInspection = {
-    machine: null,
-    isGitRepo: true,
-    isWorktree: true,
+  const dirtyInspection = makeE2EWorktreeInspection({
     repoRoot: '/fixture/vela',
     worktreePath: '/fixture/wt/vela-website/th-dirty-done',
     branchName: 'feat/dirty-done',
-    detached: false,
-    defaultBranch: 'main',
-    headSha: 'abc1234',
     dirty: true,
-    dirtyCount: 2,
-    stagedCount: 1,
-    unstagedCount: 1,
-    untrackedCount: 0,
-    dirtyFiles: ['src/auth.ts', 'src/policy.ts'],
-    unpushedCount: 1,
-    aheadOfDefaultCount: 1,
-    landed: false,
-    landedState: {
-      landed: false,
-      reason: 'dirty',
-      headSha: 'abc1234',
-      baseRef: 'main',
-      baseSha: 'def5678',
-      cached: false,
-    },
-    safeToRemove: false,
-    warnings: [],
-  }
+  })
 
-  const cleanInspection: HerdrWorktreeInspection = {
-    machine: null,
-    isGitRepo: true,
-    isWorktree: true,
+  const cleanInspection = makeE2EWorktreeInspection({
     repoRoot: '/fixture/vela',
     worktreePath: '/fixture/wt/vela-website/th-clean-done',
     branchName: 'feat/clean-done',
-    detached: false,
-    defaultBranch: 'main',
     headSha: 'def5678',
     dirty: false,
-    dirtyCount: 0,
-    stagedCount: 0,
-    unstagedCount: 0,
-    untrackedCount: 0,
-    dirtyFiles: [],
-    unpushedCount: 0,
-    aheadOfDefaultCount: 0,
     landed: true,
     landedState: {
       landed: true,
@@ -107,95 +56,30 @@ test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cle
       baseSha: 'def5678',
       cached: false,
     },
-    safeToRemove: true,
-    warnings: [],
-  }
-
-  const baseScript = await page.addInitScript(installProjectsE2EBridge, {
-    settingsArg: initialSettings,
-    nowMs: now,
-    projLabelKey: PROJECT_LABEL_KEY,
-    baseProject: {
-      schemaVersion: 1,
-      id: 'proj-vela-website',
-      slug: 'vela-website',
-      name: 'Vela Website',
-      goal: 'Verify worktree lifecycle UI',
-      repos: [
-        {
-          id: 'r-web',
-          path: '/fixture/vela-website',
-          machine: null,
-          defaultBranch: 'main',
-        },
-      ],
-      engineDefaults: {
-        coordinator: { engine: 'claude', model: 'sonnet-4' },
-        defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-      },
-      useAccountMemory: true,
-      p2pEnabled: true,
-      autoSleepIdleThreads: true,
-      worktreeSetupScript: '',
-      pinned: false,
-      archived: false,
-      mainTerminalAddress: null,
-      createdAt: now - 60_000,
-      updatedAt: now - 60_000,
-    },
-    baseTerminal: {
-      address: 'base',
-      machine: null,
-      engine: 'claude',
-      name: 'base',
-      title: 'base',
-      labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-      argv: ['claude'],
-      cwd: '/fixture/vela',
-      state: 'live',
-      created_ms: now - 30_000,
-      finished_ms: null,
-      pid: 100,
-      parent: null,
-      cols: 120,
-      rows: 36,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 1,
-      reported: true,
-      status: { state: 'idle', app: 'claude' },
-      status_ms: now - 5_000,
-      records: {},
-      foreground: {
-        pid: 101,
-        name: 'claude',
-        argv: ['claude'],
-        cwd: '/fixture/vela',
-      },
-      first_message: null,
-      template: null,
-      identity: 'id-base',
-    },
-    dirtyInspection,
-    prStatus: {
-      available: false,
-      branch: null,
-      pr: null,
-      checkedAtMs: now,
-      cached: false,
-    },
-    gitStatus: {
-      isRepo: true,
-      branch: 'main',
-      ahead: 0,
-      behind: 0,
-      files: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    },
   })
+
+  const baseScript = await page.addInitScript(
+    installProjectsE2EBridge,
+    buildProjectsE2EInitArgs(now, {
+      project: {
+        id: 'proj-vela-website',
+        slug: 'vela-website',
+        name: 'Vela Website',
+        goal: 'Verify worktree lifecycle UI',
+        repos: [
+          {
+            id: 'r-web',
+            path: '/fixture/vela-website',
+            machine: null,
+            defaultBranch: 'main',
+          },
+        ],
+        createdAt: now - 60_000,
+      },
+      terminal: { cwd: '/fixture/vela', created_ms: now - 30_000 },
+      dirtyInspection,
+    }),
+  )
 
   // Augment bridge with Slice 2/3 RPCs (`reopen`, `cleanupWorktree`, `deleteProject.cleanupWorktrees`)
   // and path-aware `inspectWorktree` (clean landed vs dirty).

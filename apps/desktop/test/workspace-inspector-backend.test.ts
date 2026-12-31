@@ -3,14 +3,10 @@ import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   createHostServiceRouter,
@@ -49,7 +45,6 @@ import {
 import { resolveWorkspaceTarget } from '../src/main/workspace-inspector/resolve.ts'
 import type {
   HerdrExecOptions,
-  HerdrExecResult,
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
@@ -62,17 +57,18 @@ import type {
   WorkspaceGitStatus,
 } from '../src/shared/workspace-inspector.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
   makeLocalWorkspaceResolverDeps,
+  makeTrackedTempDir,
 } from './support/fixtures.ts'
+import { makeExecOutput as makeExecResult } from './support/test-utils.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function initGitRepo(dir: string): void {
@@ -104,38 +100,12 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return makeBaseSnapshot({
+  return makeBaseSnapshot(terminals, {
     socketPath: '/tmp/herdr.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: [],
-    terminals,
   })
-}
-
-function makeExecResult(
-  stdout: string | Uint8Array,
-  stderr = '',
-  code = 0,
-): HerdrExecResult {
-  const stdoutBytes =
-    typeof stdout === 'string'
-      ? Buffer.from(stdout, 'utf8')
-      : Buffer.from(stdout)
-  const stderrBytes = Buffer.from(stderr, 'utf8')
-  return {
-    stdout: stdoutBytes.toString('utf8'),
-    stderr,
-    stdoutBytes,
-    stderrBytes,
-    stdoutBase64: stdoutBytes.toString('base64'),
-    stderrBase64: stderrBytes.toString('base64'),
-    code,
-    signal: null,
-    truncated: false,
-    timed_out: false,
-    ms: 3,
-  }
 }
 
 async function withLocalWorkspace<T>(
@@ -156,9 +126,7 @@ async function withLocalWorkspace<T>(
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('workspace inspector git backend (local real repo)', () => {

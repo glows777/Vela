@@ -4,15 +4,140 @@ import type {
   HerdrWorktreeInspection,
   HerdrWorktreePrStatus,
 } from '../../src/shared/herdr-worktree.ts'
-import type {
-  LibraryNode,
-  P2PApprovalRequest,
-  P2PGrant,
-  ProjectMemoryEntry,
-  ProjectRecord,
-  ProjectRoutine,
-  ProjectThreadRef,
+import {
+  type LibraryNode,
+  type P2PApprovalRequest,
+  type P2PGrant,
+  PROJECT_LABEL_KEY,
+  type ProjectMemoryEntry,
+  type ProjectRecord,
+  type ProjectRoutine,
+  type ProjectThreadRef,
 } from '../../src/shared/projects.ts'
+import type { WorkspaceGitStatus } from '../../src/shared/workspace-inspector.ts'
+import { initialSettings } from '../renderer-test-harness.ts'
+import { makeProject, makeTerminal } from '../support/fixtures.ts'
+
+/** Builds the canonical base `HerdrTerminal` used across Projects Electron E2E bridges. */
+export function makeBaseE2ETerminal(
+  nowMs: number,
+  overrides: Partial<HerdrTerminal> = {},
+): HerdrTerminal {
+  const engine = overrides.engine ?? 'claude'
+  const cwd = overrides.cwd ?? '/Users/dev/codes/Vela'
+  return makeTerminal('base', {
+    engine,
+    name: 'base',
+    title: 'base',
+    labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
+    argv: [engine ?? 'claude'],
+    cwd,
+    created_ms: nowMs - 60_000,
+    pid: 100,
+    rows: 36,
+    status: { state: 'idle', app: engine ?? 'claude' },
+    status_ms: nowMs - 5_000,
+    foreground: {
+      pid: 101,
+      name: engine ?? 'claude',
+      argv: [engine ?? 'claude'],
+      cwd,
+    },
+    identity: 'id-base',
+    ...overrides,
+  })
+}
+
+/** Builds a canonical `HerdrWorktreeInspection` for Projects Electron E2E bridges. */
+export function makeE2EWorktreeInspection(
+  overrides: Partial<HerdrWorktreeInspection> = {},
+): HerdrWorktreeInspection {
+  const dirty = overrides.dirty ?? false
+  const landed = overrides.landed ?? false
+  return {
+    machine: null,
+    isGitRepo: true,
+    isWorktree: true,
+    repoRoot: '/Users/dev/codes/Vela',
+    worktreePath: '/fixture/wt/vela-core/th-1',
+    branchName: 'feat/th-1',
+    detached: false,
+    defaultBranch: 'main',
+    headSha: 'abc1234',
+    dirty,
+    dirtyCount: dirty ? 2 : 0,
+    stagedCount: dirty ? 1 : 0,
+    unstagedCount: dirty ? 1 : 0,
+    untrackedCount: 0,
+    dirtyFiles: dirty ? ['src/auth.ts', 'src/policy.ts'] : [],
+    unpushedCount: dirty ? 1 : 0,
+    aheadOfDefaultCount: dirty ? 1 : 0,
+    landed,
+    landedState: {
+      landed,
+      reason: landed ? 'ancestor' : dirty ? 'dirty' : 'unmerged',
+      headSha: 'abc1234',
+      baseRef: 'main',
+      baseSha: landed ? 'abc1234' : 'def5678',
+      cached: false,
+    },
+    safeToRemove: !dirty,
+    warnings: [],
+    ...overrides,
+  }
+}
+
+/** Builds typed arguments for `installProjectsE2EBridge` without repeating 90-line fixture literals. */
+export function buildProjectsE2EInitArgs(
+  nowMs: number,
+  opts: {
+    settingsArg?: SettingsState
+    locale?: 'en' | 'zh-Hans'
+    project?: Partial<ProjectRecord>
+    terminal?: Partial<HerdrTerminal>
+    dirtyInspection?: Partial<HerdrWorktreeInspection>
+    prStatus?: HerdrWorktreePrStatus
+    gitStatus?: WorkspaceGitStatus
+  } = {},
+) {
+  return {
+    settingsArg:
+      opts.settingsArg ??
+      (opts.locale
+        ? { ...initialSettings, locale: opts.locale }
+        : initialSettings),
+    nowMs,
+    projLabelKey: PROJECT_LABEL_KEY,
+    baseProject: makeProject({
+      id: 'proj-vela-core',
+      slug: 'vela-core',
+      name: 'Vela Core',
+      createdAt: nowMs - 300_000,
+      updatedAt: nowMs - 60_000,
+      ...opts.project,
+    }),
+    baseTerminal: makeBaseE2ETerminal(nowMs, opts.terminal),
+    dirtyInspection: makeE2EWorktreeInspection(opts.dirtyInspection),
+    prStatus: opts.prStatus ?? {
+      available: false,
+      branch: null,
+      pr: null,
+      checkedAtMs: nowMs,
+      cached: false,
+    },
+    gitStatus:
+      opts.gitStatus ??
+      ({
+        isRepo: true,
+        branch: 'main',
+        ahead: 0,
+        behind: 0,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      } as WorkspaceGitStatus),
+  }
+}
 
 export type E3FixtureSeed = {
   settingsArg: SettingsState
@@ -42,41 +167,11 @@ export function createE3FixtureSeed({
   nowMs: number
   projLabelKey: string
 }): E3FixtureSeed {
-  const baseTerminal: HerdrTerminal = {
-    address: 'base',
-    machine: null,
-    engine: 'claude',
-    name: 'base',
-    title: 'base',
+  const baseTerminal = makeBaseE2ETerminal(nowMs, {
     labels: {},
-    argv: ['claude'],
     cwd: '/fixture/vela',
-    state: 'live',
     created_ms: nowMs - 30_000,
-    finished_ms: null,
-    pid: 100,
-    parent: null,
-    cols: 120,
-    rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
-    status: { state: 'idle', app: 'claude' },
-    status_ms: nowMs - 5_000,
-    records: {},
-    foreground: {
-      pid: 101,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/fixture/vela',
-    },
-    first_message: null,
-    template: null,
-    identity: 'id-base',
-  }
+  })
 
   const makeTerm = (
     address: string,
@@ -90,8 +185,7 @@ export function createE3FixtureSeed({
     ...overrides,
   })
 
-  const project: ProjectRecord = {
-    schemaVersion: 1,
+  const project = makeProject({
     id: 'proj-vela-core',
     slug: 'vela-core',
     name: 'Vela Core',
@@ -104,20 +198,11 @@ export function createE3FixtureSeed({
         defaultBranch: 'main',
       },
     ],
-    engineDefaults: {
-      coordinator: { engine: 'claude', model: 'sonnet-4' },
-      defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-    },
-    p2pEnabled: true,
-    useAccountMemory: true,
-    autoSleepIdleThreads: true,
     worktreeSetupScript: '.vela/worktree-setup.sh',
-    pinned: false,
-    archived: false,
     mainTerminalAddress: 'local/proj-vela-core-main',
     createdAt: nowMs - 120_000,
     updatedAt: nowMs - 60_000,
-  }
+  })
 
   const peerProject: ProjectRecord = {
     ...structuredClone(project),
@@ -357,36 +442,15 @@ export function createE3FixtureSeed({
         ],
       ],
     ],
-    dirtyInspection: {
-      machine: null,
-      isGitRepo: true,
-      isWorktree: true,
+    dirtyInspection: makeE2EWorktreeInspection({
       repoRoot: '/fixture/vela',
-      worktreePath: '/fixture/wt/vela-core/th-1',
       branchName: 'feat/auth-refactor',
-      detached: false,
-      defaultBranch: 'main',
-      headSha: 'abc1234',
       dirty: true,
       dirtyCount: 1,
       stagedCount: 0,
       unstagedCount: 1,
-      untrackedCount: 0,
       dirtyFiles: ['src/auth.ts'],
-      unpushedCount: 1,
-      aheadOfDefaultCount: 1,
-      landed: false,
-      landedState: {
-        landed: false,
-        reason: 'dirty',
-        headSha: 'abc1234',
-        baseRef: 'main',
-        baseSha: 'def5678',
-        cached: false,
-      },
-      safeToRemove: false,
-      warnings: [],
-    },
+    }),
     prStatus: {
       available: false,
       branch: 'feat/auth-refactor',

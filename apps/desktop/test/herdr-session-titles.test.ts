@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
   encodeClaudeCwd,
@@ -19,39 +18,40 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  createTempDirTracker,
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+} from './support/fixtures.ts'
 
-const tempDirs: string[] = []
+const dirs = createTempDirTracker()
 const UUID_1 = '11111111-2222-4333-8444-555555555555'
 const UUID_2 = '22222222-3333-4444-8555-666666666666'
 const UUID_3 = '33333333-4444-4555-8666-777777777777'
 
-function makeTempDir(prefix = 'vela-herdr-titles-'): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
+const makeTempDir = (prefix = 'vela-herdr-titles-') => dirs.makeTempDir(prefix)
 
 function writeFile(filePath: string, content: string): void {
   mkdirSync(path.dirname(filePath), { recursive: true })
   writeFileSync(filePath, content, 'utf8')
 }
 
+function writeJsonl(filePath: string, rows: unknown[]): void {
+  writeFile(filePath, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`)
+}
+
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
+  return makeBaseTerminal(address, {
     title: '',
     argv: ['claude'],
     cwd: '/work/vela',
     pid: 2000,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_001_000,
-    identity: `id-${address}`,
     ...overrides,
   })
 }
@@ -96,6 +96,64 @@ function makeRemoteIO(
   return { io, readCalls }
 }
 
+const extractFileTitle = (
+  engine: 'agy' | 'claude' | 'pi' | 'codex',
+  filePath: string,
+  io: TranscriptIO,
+  opts: {
+    on?: string | null
+    source?: 'lock' | 'label' | 'pid' | 'manual'
+    sessionId?: string
+  } = {},
+) =>
+  extractSessionTitleForBinding({
+    binding: {
+      kind: 'file',
+      engine,
+      sessionId: opts.sessionId ?? UUID_1,
+      path: filePath,
+      source: opts.source ?? 'label',
+    },
+    on: opts.on ?? null,
+    io,
+  })
+
+function createTitleServiceHarness(opts: {
+  terminals: HerdrTerminal[]
+  io: TranscriptIO
+  snapshotOverrides?: Partial<HerdrSnapshot>
+  onTitles?: () => void
+}) {
+  let snapshot = makeBaseSnapshot(opts.terminals, {
+    socketPath: '/tmp/fake.sock',
+    version: '0.1.23',
+    coreName: 'default',
+    features: [],
+    ...opts.snapshotOverrides,
+  })
+  const service = new HerdrSessionTitleService({
+    client: {
+      getSnapshot: () => snapshot,
+      fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+      machineExec: async () => makeHerdrExecResult({ code: 1 }),
+      setSessionTitles: (next) => {
+        opts.onTitles?.()
+        snapshot = { ...snapshot, sessionTitles: { ...next } }
+      },
+    },
+    io: opts.io,
+    maxConcurrency: 2,
+  })
+  return {
+    service,
+    getSnapshot: () => snapshot,
+    updateTerminals: (fn: (t: HerdrTerminal) => HerdrTerminal) => {
+      snapshot = { ...snapshot, terminals: snapshot.terminals.map(fn) }
+      return snapshot
+    },
+  }
+}
+
 async function flushMicrotasks(rounds = 8): Promise<void> {
   for (let i = 0; i < rounds; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10))
@@ -103,9 +161,7 @@ async function flushMicrotasks(rounds = 8): Promise<void> {
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('Herdr session title parsing and normalization', () => {
@@ -162,38 +218,18 @@ describe('Per-engine session title extraction', () => {
     const io = makeLocalIO(root, agyData)
 
     // Without .pbtxt -> falls back to USER_INPUT.
-    expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'agy',
-          sessionId: UUID_1,
-          path: txPath,
-          source: 'lock',
-        },
-        on: null,
-        io,
-      }),
-    ).toBe('Refactor Herdr sidebar')
+    expect(await extractFileTitle('agy', txPath, io, { source: 'lock' })).toBe(
+      'Refactor Herdr sidebar',
+    )
 
     // With .pbtxt -> prefers .pbtxt title (including UTF-8 octal Chinese!).
     writeFile(
       pbtxtPath,
       'title: "\\344\\274\\230\\345\\214\\226 Herdr \\344\\276\\247\\350\\276\\271\\346\\240\\217"\n',
     )
-    expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'agy',
-          sessionId: UUID_1,
-          path: txPath,
-          source: 'lock',
-        },
-        on: null,
-        io,
-      }),
-    ).toBe('优化 Herdr 侧边栏')
+    expect(await extractFileTitle('agy', txPath, io, { source: 'lock' })).toBe(
+      '优化 Herdr 侧边栏',
+    )
 
     // Remote .pbtxt via file.read.
     const remote = makeRemoteIO('/home/dev', {
@@ -201,17 +237,12 @@ describe('Per-engine session title extraction', () => {
         'title: "Remote Agy Session"\n',
     })
     expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'agy',
-          sessionId: UUID_1,
-          path: `.gemini/antigravity-cli/brain/${UUID_1}/.system_generated/logs/transcript.jsonl`,
-          source: 'label',
-        },
-        on: 'buildbox',
-        io: remote.io,
-      }),
+      await extractFileTitle(
+        'agy',
+        `.gemini/antigravity-cli/brain/${UUID_1}/.system_generated/logs/transcript.jsonl`,
+        remote.io,
+        { on: 'buildbox' },
+      ),
     ).toBe('Remote Agy Session')
   })
 
@@ -227,101 +258,40 @@ describe('Per-engine session title extraction', () => {
     )
     const io = makeLocalIO(home)
     const padding = 'x'.repeat(20_000)
+    const headRows = [
+      {
+        type: 'user',
+        message: { role: 'user', content: 'Initial prompt question' },
+      },
+      { type: 'assistant', message: { role: 'assistant', content: padding } },
+    ]
 
     // First user only.
-    writeFile(
-      claudePath,
-      `${[
-        JSON.stringify({
-          type: 'user',
-          message: { role: 'user', content: 'Initial prompt question' },
-        }),
-        JSON.stringify({
-          type: 'assistant',
-          message: { role: 'assistant', content: padding },
-        }),
-      ].join('\n')}\n`,
+    writeJsonl(claudePath, headRows)
+    expect(await extractFileTitle('claude', claudePath, io)).toBe(
+      'Initial prompt question',
     )
-    expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: UUID_1,
-          path: claudePath,
-          source: 'label',
-        },
-        on: null,
-        io,
-      }),
-    ).toBe('Initial prompt question')
 
     // Append summary at tail (> 16 KiB into file) -> summary beats first user.
-    writeFile(
-      claudePath,
-      `${[
-        JSON.stringify({
-          type: 'user',
-          message: { role: 'user', content: 'Initial prompt question' },
-        }),
-        JSON.stringify({
-          type: 'assistant',
-          message: { role: 'assistant', content: padding },
-        }),
-        JSON.stringify({ type: 'summary', summary: 'Old summary' }),
-        JSON.stringify({ type: 'summary', summary: 'Latest summary title' }),
-      ].join('\n')}\n`,
+    writeJsonl(claudePath, [
+      ...headRows,
+      { type: 'summary', summary: 'Old summary' },
+      { type: 'summary', summary: 'Latest summary title' },
+    ])
+    expect(await extractFileTitle('claude', claudePath, io)).toBe(
+      'Latest summary title',
     )
-    expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: UUID_1,
-          path: claudePath,
-          source: 'label',
-        },
-        on: null,
-        io,
-      }),
-    ).toBe('Latest summary title')
 
     // Append custom-title at tail -> latest custom-title beats summary.
-    writeFile(
-      claudePath,
-      `${[
-        JSON.stringify({
-          type: 'user',
-          message: { role: 'user', content: 'Initial prompt question' },
-        }),
-        JSON.stringify({
-          type: 'assistant',
-          message: { role: 'assistant', content: padding },
-        }),
-        JSON.stringify({ type: 'summary', summary: 'Latest summary title' }),
-        JSON.stringify({
-          type: 'custom-title',
-          customTitle: 'First custom name',
-        }),
-        JSON.stringify({
-          type: 'custom-title',
-          customTitle: 'Final custom name',
-        }),
-      ].join('\n')}\n`,
+    writeJsonl(claudePath, [
+      ...headRows,
+      { type: 'summary', summary: 'Latest summary title' },
+      { type: 'custom-title', customTitle: 'First custom name' },
+      { type: 'custom-title', customTitle: 'Final custom name' },
+    ])
+    expect(await extractFileTitle('claude', claudePath, io)).toBe(
+      'Final custom name',
     )
-    expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: UUID_1,
-          path: claudePath,
-          source: 'label',
-        },
-        on: null,
-        io,
-      }),
-    ).toBe('Final custom name')
   })
 
   test('pi prioritizes latest session_info.name > first user message', async () => {
@@ -335,56 +305,23 @@ describe('Per-engine session title extraction', () => {
       `2026-12-18_${UUID_1}.jsonl`,
     )
     const io = makeLocalIO(home)
+    const piHead = [
+      { type: 'session', id: UUID_1 },
+      {
+        type: 'message',
+        message: { role: 'user', content: 'Inspect diff parser' },
+      },
+    ]
 
-    writeFile(
-      piPath,
-      `${[
-        JSON.stringify({ type: 'session', id: UUID_1 }),
-        JSON.stringify({
-          type: 'message',
-          message: { role: 'user', content: 'Inspect diff parser' },
-        }),
-      ].join('\n')}\n`,
-    )
-    expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'pi',
-          sessionId: UUID_1,
-          path: piPath,
-          source: 'label',
-        },
-        on: null,
-        io,
-      }),
-    ).toBe('Inspect diff parser')
+    writeJsonl(piPath, piHead)
+    expect(await extractFileTitle('pi', piPath, io)).toBe('Inspect diff parser')
 
-    writeFile(
-      piPath,
-      `${[
-        JSON.stringify({ type: 'session', id: UUID_1 }),
-        JSON.stringify({
-          type: 'message',
-          message: { role: 'user', content: 'Inspect diff parser' },
-        }),
-        JSON.stringify({ type: 'session_info', name: 'Draft name' }),
-        JSON.stringify({ type: 'session_info', name: 'Pi Final Title' }),
-      ].join('\n')}\n`,
-    )
-    expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'pi',
-          sessionId: UUID_1,
-          path: piPath,
-          source: 'label',
-        },
-        on: null,
-        io,
-      }),
-    ).toBe('Pi Final Title')
+    writeJsonl(piPath, [
+      ...piHead,
+      { type: 'session_info', name: 'Draft name' },
+      { type: 'session_info', name: 'Pi Final Title' },
+    ])
+    expect(await extractFileTitle('pi', piPath, io)).toBe('Pi Final Title')
   })
 
   test('codex looks up latest thread_name in session_index.jsonl and falls back to rollout user prompt', async () => {
@@ -401,68 +338,42 @@ describe('Per-engine session title extraction', () => {
     const indexPath = path.join(home, '.codex', 'session_index.jsonl')
     const io = makeLocalIO(home)
 
-    writeFile(
-      rolloutPath,
-      `${[
-        JSON.stringify({
-          type: 'response_item',
-          payload: {
-            type: 'message',
-            role: 'user',
-            content: [
-              {
-                type: 'input_text',
-                text: '<environment_context><cwd>/work</cwd></environment_context>',
-              },
-            ],
-          },
-        }),
-        JSON.stringify({
-          type: 'event_msg',
-          payload: {
-            type: 'user_message',
-            message: 'Fix optimistic scroll jump',
-          },
-        }),
-      ].join('\n')}\n`,
-    )
+    writeJsonl(rolloutPath, [
+      {
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: '<environment_context><cwd>/work</cwd></environment_context>',
+            },
+          ],
+        },
+      },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'user_message',
+          message: 'Fix optimistic scroll jump',
+        },
+      },
+    ])
 
     // Without index entry -> falls back to rollout prompt (ignoring environment_context).
     expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: UUID_1,
-          path: rolloutPath,
-          source: 'pid',
-        },
-        on: null,
-        io,
-      }),
+      await extractFileTitle('codex', rolloutPath, io, { source: 'pid' }),
     ).toBe('Fix optimistic scroll jump')
 
     // With session_index.jsonl -> picks latest thread_name for matching id.
-    writeFile(
-      indexPath,
-      `${[
-        JSON.stringify({ id: UUID_2, thread_name: 'Unrelated thread' }),
-        JSON.stringify({ id: UUID_1, thread_name: 'Early Codex name' }),
-        JSON.stringify({ id: UUID_1, thread_name: 'Updated Codex thread' }),
-      ].join('\n')}\n`,
-    )
+    writeJsonl(indexPath, [
+      { id: UUID_2, thread_name: 'Unrelated thread' },
+      { id: UUID_1, thread_name: 'Early Codex name' },
+      { id: UUID_1, thread_name: 'Updated Codex thread' },
+    ])
     expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: UUID_1,
-          path: rolloutPath,
-          source: 'pid',
-        },
-        on: null,
-        io,
-      }),
+      await extractFileTitle('codex', rolloutPath, io, { source: 'pid' }),
     ).toBe('Updated Codex thread')
 
     // Remote codex session_index.jsonl lookup via file.read.
@@ -473,17 +384,12 @@ describe('Per-engine session title extraction', () => {
       ].join('\n')}\n`,
     })
     expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: UUID_1,
-          path: `.codex/sessions/2026/12/18/rollout-2026-12-18-${UUID_1}.jsonl`,
-          source: 'label',
-        },
-        on: 'buildbox',
-        io: remote.io,
-      }),
+      await extractFileTitle(
+        'codex',
+        `.codex/sessions/2026/12/18/rollout-2026-12-18-${UUID_1}.jsonl`,
+        remote.io,
+        { on: 'buildbox' },
+      ),
     ).toBe('Remote Codex Title')
   })
 
@@ -569,60 +475,53 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
       [`.claude/projects/-work-vela/${UUID_3}.jsonl`]: `${JSON.stringify({ type: 'summary', summary: 'Third agent title' })}\n`,
     }
 
+    const remote = makeRemoteIO(home, files)
     const io: TranscriptIO = {
-      homeDir: home,
-      isLocal: (on) => on === null,
-      async readLines({ path: relPath }) {
+      ...remote.io,
+      async readLines(params) {
         activeProbes++
         maxObservedConcurrency = Math.max(maxObservedConcurrency, activeProbes)
-        readCountByPath.set(relPath, (readCountByPath.get(relPath) ?? 0) + 1)
+        readCountByPath.set(
+          params.path,
+          (readCountByPath.get(params.path) ?? 0) + 1,
+        )
         await new Promise((r) => setTimeout(r, 15))
         activeProbes--
-        const text = files[relPath]
-        if (!text) throw new Error('ENOENT')
-        const lines = text.replace(/\n$/, '').split('\n')
-        return { text, first: 1, last: lines.length, lines: lines.length }
+        return remote.io.readLines(params)
       },
-      readLocalFile: async () => null,
-      exec: async () => ({ code: 1, stdout: '', stderr: '' }),
     }
 
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'default',
-      features: [],
-      machines: [],
-      docs: {
-        box: {
-          machine: 'box',
-          version: 1,
-          spaces: [
-            {
-              id: 's1',
-              name: 'app',
-              folder: '/work/vela',
-              tabs: [
-                {
-                  id: 'tab1',
-                  name: 'main',
-                  terminals: ['box/t-pane-renamed'],
-                  panes: {
-                    'box/t-pane-renamed': {
-                      paneId: 'p1',
-                      title: 'Renamed in Herdr',
+    const harness = createTitleServiceHarness({
+      io,
+      snapshotOverrides: {
+        herdrAppAvailable: true,
+        docs: {
+          box: {
+            machine: 'box',
+            version: 1,
+            spaces: [
+              {
+                id: 's1',
+                name: 'app',
+                folder: '/work/vela',
+                tabs: [
+                  {
+                    id: 'tab1',
+                    name: 'main',
+                    terminals: ['box/t-pane-renamed'],
+                    panes: {
+                      'box/t-pane-renamed': {
+                        paneId: 'p1',
+                        title: 'Renamed in Herdr',
+                      },
                     },
                   },
-                },
-              ],
-            },
-          ],
+                ],
+              },
+            ],
+          },
         },
       },
-      templates: [],
-      herdrAppAvailable: true,
-      sessionTitles: {},
       terminals: [
         makeTerminal('box/t1', {
           turn: 0,
@@ -657,56 +556,29 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
           labels: { 'vela.session': `claude:id:${UUID_2}` },
         }),
       ],
-    }
-
-    const service = new HerdrSessionTitleService({
-      client: {
-        getSnapshot: () => snapshot,
-        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
-        machineExec: async () => ({
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
-        setSessionTitles: (next) => {
-          snapshot = { ...snapshot, sessionTitles: { ...next } }
-        },
-      },
-      io,
-      maxConcurrency: 2,
     })
 
-    service.observeSnapshot(snapshot)
+    harness.service.observeSnapshot(harness.getSnapshot())
     await flushMicrotasks(12)
 
     expect(maxObservedConcurrency).toBeLessThanOrEqual(2)
-    expect(snapshot.sessionTitles).toEqual({
+    expect(harness.getSnapshot().sessionTitles).toEqual({
       'box/t1': 'Turn 0 title',
       'box/t2': 'Second agent title',
       'box/t3': 'Third agent title',
     })
     // Re-observing the same snapshot performs ZERO additional reads.
     const countAfterFirst = new Map(readCountByPath)
-    service.observeSnapshot(snapshot)
+    harness.service.observeSnapshot(harness.getSnapshot())
     await flushMicrotasks(4)
     expect(readCountByPath).toEqual(countAfterFirst)
 
     // Advancing turn from 3 -> 6 on box/t2 stays settled (ZERO re-reads!).
-    snapshot = {
-      ...snapshot,
-      terminals: snapshot.terminals.map((t) =>
+    harness.service.observeSnapshot(
+      harness.updateTerminals((t) =>
         t.address === 'box/t2' ? { ...t, turn: 6 } : t,
       ),
-    }
-    service.observeSnapshot(snapshot)
+    )
     await flushMicrotasks(4)
     expect(
       readCountByPath.get(`.claude/projects/-work-vela/${UUID_2}.jsonl`),
@@ -715,17 +587,17 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
     // Advancing turn from 0 -> 1 on box/t1 DOES refresh title (picks up new summary!).
     files[`.claude/projects/-work-vela/${UUID_1}.jsonl`] +=
       `${JSON.stringify({ type: 'summary', summary: 'Turn 1 refined title' })}\n`
-    snapshot = {
-      ...snapshot,
-      terminals: snapshot.terminals.map((t) =>
+    harness.service.observeSnapshot(
+      harness.updateTerminals((t) =>
         t.address === 'box/t1' ? { ...t, turn: 1 } : t,
       ),
-    }
-    service.observeSnapshot(snapshot)
+    )
     await flushMicrotasks(6)
-    expect(snapshot.sessionTitles['box/t1']).toBe('Turn 1 refined title')
+    expect(harness.getSnapshot().sessionTitles['box/t1']).toBe(
+      'Turn 1 refined title',
+    )
 
-    service.dispose()
+    harness.service.dispose()
   })
 
   test('refreshes turn=1 empty cache when status settles working -> idle or notifyBinding arrives, and rejects remote path traversal', async () => {
@@ -733,49 +605,19 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
     const relA = `.claude/projects/-work-vela/${UUID_1}.jsonl`
     const relB = `.claude/projects/-work-vela/${UUID_2}.jsonl`
     const files: Record<string, string> = {}
-    const readPaths: string[] = []
-
-    const io: TranscriptIO = {
-      homeDir: home,
-      isLocal: (on) => on === null,
-      async readLines({ path: relPath }) {
-        readPaths.push(relPath)
-        const text = files[relPath]
-        if (!text) throw new Error('ENOENT')
-        const lines = text.replace(/\n$/, '').split('\n')
-        return { text, first: 1, last: lines.length, lines: lines.length }
-      },
-      readLocalFile: async () => null,
-      exec: async () => ({ code: 1, stdout: '', stderr: '' }),
-    }
+    const remote = makeRemoteIO(home, files)
 
     // Defense-in-depth: remote path traversal rejected BEFORE calling io.readLines.
     expect(
-      await extractSessionTitleForBinding({
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: UUID_1,
-          path: '../../etc/passwd',
-          source: 'manual',
-        },
+      await extractFileTitle('claude', '../../etc/passwd', remote.io, {
         on: 'box',
-        io,
+        source: 'manual',
       }),
     ).toBeUndefined()
-    expect(readPaths).toEqual([])
+    expect(remote.readCalls).toEqual([])
 
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'default',
-      features: [],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
+    const harness = createTitleServiceHarness({
+      io: remote.io,
       terminals: [
         makeTerminal('box/t-settle', {
           turn: 1,
@@ -788,37 +630,12 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
           labels: { 'vela.session': `claude:id:${UUID_2}` },
         }),
       ],
-    }
-
-    const service = new HerdrSessionTitleService({
-      client: {
-        getSnapshot: () => snapshot,
-        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
-        machineExec: async () => ({
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
-        setSessionTitles: (next) => {
-          snapshot = { ...snapshot, sessionTitles: { ...next } }
-        },
-      },
-      io,
-      maxConcurrency: 2,
     })
 
     // Initial probe at turn=1 while working finds no file yet -> caches undefined under `:1:w`.
-    service.observeSnapshot(snapshot)
+    harness.service.observeSnapshot(harness.getSnapshot())
     await flushMicrotasks(6)
-    expect(snapshot.sessionTitles).toEqual({})
+    expect(harness.getSnapshot().sessionTitles).toEqual({})
 
     // Both transcripts now flush to disk while turn is STILL 1.
     files[relA] =
@@ -827,23 +644,23 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
       `${JSON.stringify({ type: 'summary', summary: 'Notified Turn 1 Title' })}\n`
 
     // Path A: status transitions working -> idle at turn=1 -> re-probes once and picks up title!
-    snapshot = {
-      ...snapshot,
-      terminals: snapshot.terminals.map((t) =>
+    harness.service.observeSnapshot(
+      harness.updateTerminals((t) =>
         t.address === 'box/t-settle'
           ? { ...t, status: { state: 'idle', app: 'claude' } }
           : t,
       ),
-    }
-    service.observeSnapshot(snapshot)
+    )
     await flushMicrotasks(6)
-    expect(snapshot.sessionTitles['box/t-settle']).toBe('Settled Turn 1 Title')
+    expect(harness.getSnapshot().sessionTitles['box/t-settle']).toBe(
+      'Settled Turn 1 Title',
+    )
 
     // Path B: notifyBinding while still `working` at turn=1 DOES NOT skip cached `undefined` -> extracts title!
-    const notifyTerm = snapshot.terminals.find(
-      (t) => t.address === 'box/t-notify',
-    )!
-    service.notifyBinding(notifyTerm, {
+    const notifyTerm = harness
+      .getSnapshot()
+      .terminals.find((t) => t.address === 'box/t-notify')!
+    harness.service.notifyBinding(notifyTerm, {
       kind: 'file',
       engine: 'claude',
       sessionId: UUID_2,
@@ -851,9 +668,11 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
       source: 'label',
     })
     await flushMicrotasks(6)
-    expect(snapshot.sessionTitles['box/t-notify']).toBe('Notified Turn 1 Title')
+    expect(harness.getSnapshot().sessionTitles['box/t-notify']).toBe(
+      'Notified Turn 1 Title',
+    )
 
-    service.dispose()
+    harness.service.dispose()
   })
 
   test('coalesces burst title broadcasts and shares remote codex session_index.jsonl reads across terminals', async () => {
@@ -884,17 +703,11 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
       },
     }
     let broadcasts = 0
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'default',
-      features: [],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
+    const harness = createTitleServiceHarness({
+      io,
+      onTitles: () => {
+        broadcasts += 1
+      },
       terminals: uuids.map((id, i) =>
         makeTerminal(`box/t-${i}`, {
           engine: 'codex',
@@ -904,43 +717,21 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
           status: { state: 'idle', app: 'codex' },
         }),
       ),
-    }
-
-    const service = new HerdrSessionTitleService({
-      client: {
-        getSnapshot: () => snapshot,
-        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
-        machineExec: async () => ({
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
-        setSessionTitles: (next) => {
-          broadcasts += 1
-          snapshot = { ...snapshot, sessionTitles: { ...next } }
-        },
-      },
-      io,
-      maxConcurrency: 2,
     })
     try {
-      service.observeSnapshot(snapshot)
+      harness.service.observeSnapshot(harness.getSnapshot())
       await flushMicrotasks(10)
-      expect(Object.keys(snapshot.sessionTitles)).toHaveLength(6)
-      expect(snapshot.sessionTitles['box/t-0']).toBe('Codex Task 0')
-      expect(snapshot.sessionTitles['box/t-5']).toBe('Codex Task 5')
+      expect(Object.keys(harness.getSnapshot().sessionTitles)).toHaveLength(6)
+      expect(harness.getSnapshot().sessionTitles['box/t-0']).toBe(
+        'Codex Task 0',
+      )
+      expect(harness.getSnapshot().sessionTitles['box/t-5']).toBe(
+        'Codex Task 5',
+      )
       expect(remote.readCalls).toEqual(['.codex/session_index.jsonl'])
       expect(broadcasts).toBeLessThanOrEqual(2)
     } finally {
-      service.dispose()
+      harness.service.dispose()
     }
   })
 })

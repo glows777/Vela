@@ -4,14 +4,12 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
 import { createBridgeServer } from '../src/bridge/server.ts'
@@ -23,6 +21,10 @@ import type {
   OpenArtifactsInstallableAgentId,
 } from '../src/shared/open-artifacts.ts'
 import type { TerminalAction, TerminalStatus } from '../src/shared/terminal.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 // Wire Bun's test resolver to the real packages/vela implementation (matching tsconfig.main.json / vite.main.config.mjs).
 mock.module('@glows777/vela/internal/cli/setup-hooks', () => realSetupHooks)
@@ -61,15 +63,11 @@ const { VELA_DESKTOP_HOST_CONTEXT } = await import(
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeOpenArtifactsBridge(

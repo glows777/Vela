@@ -3,7 +3,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -28,6 +27,7 @@ import {
   PROJECT_MEMORY_MAX_INDEX_LINES,
   PROJECT_MEMORY_MAX_NOTE_CHARS,
 } from '../../src/shared/projects.ts'
+import { cleanupTrackedTempDirs } from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 
@@ -51,10 +51,7 @@ function makeHarness(): {
 }
 
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('ProjectMemoryService', () => {

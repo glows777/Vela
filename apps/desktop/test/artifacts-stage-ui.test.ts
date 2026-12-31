@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { _electron, type ElectronApplication, type Page } from 'playwright'
-import { installSlice2RendererBridge } from './fixtures/artifacts-slice2-bridge.ts'
+import type { ElectronApplication, Page } from 'playwright'
+import {
+  installSlice2ArtifactsBridge,
+  launchArtifactElectronApp,
+  waitUntilEqual as waitUntil,
+} from './fixtures/artifacts-electron-harness.ts'
 import {
   buildSlice2ElectronHarness,
   INTERACTIVE_HTML,
@@ -18,6 +21,7 @@ import {
   ensureTestRendererBundle,
   initialSettings,
 } from './renderer-test-harness.ts'
+import { settleFrames } from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -52,25 +56,7 @@ beforeAll(async () => {
   await ensureTestRendererBundle(desktop, scratch)
   await buildSlice2ElectronHarness(desktop, scratch, localWorkspace)
 
-  app = await _electron.launch({
-    executablePath: createRequire(import.meta.url)('electron'),
-    env: {
-      HOME: scratch,
-      TMPDIR: scratch,
-      VELA_DIR: join(scratch, 'data'),
-      VELA_OFFLINE: '1',
-      PATH: process.env.PATH,
-    },
-    args: [
-      ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
-      '--force-device-scale-factor=2',
-      `--user-data-dir=${join(scratch, 'profile')}`,
-      join(scratch, 'electron.cjs'),
-    ],
-  })
-  page = await app.firstWindow()
-  await page.setViewportSize({ width: 1440, height: 900 })
-  page.setDefaultTimeout(process.env.CI ? 15_000 : 10_000)
+  ;({ app, page } = await launchArtifactElectronApp(scratch))
 }, 60_000)
 
 afterAll(async () => {
@@ -81,35 +67,10 @@ afterAll(async () => {
   }
 }, 15_000)
 
-async function waitUntil<T>(
-  probe: () => Promise<T>,
-  expected: T,
-  timeoutMs = 6000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  let last!: T
-  while (Date.now() < deadline) {
-    last = await probe()
-    if (last === expected) return last
-    await Bun.sleep(40)
-  }
-  expect(last).toBe(expected)
-  return last
-}
-
-async function settleFrames(p: Page) {
-  await p.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  )
-}
-
 test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header ArtifactsPanel, comment/fix-in-chat, Pop-out, FilesPanel local+remote preview, Projects tab', async () => {
   if (!page) throw new Error('Electron page not ready')
 
-  await page.addInitScript(installSlice2RendererBridge, {
+  await installSlice2ArtifactsBridge(page, {
     baseSettings: initialSettings,
     localCwd: localWorkspace,
     htmlContent: INTERACTIVE_HTML,

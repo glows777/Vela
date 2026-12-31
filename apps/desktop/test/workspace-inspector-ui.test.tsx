@@ -1,11 +1,8 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test'
-import { mkdtemp, rm, symlink } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { $ } from 'bun'
-import { _electron, type ElectronApplication, type Page } from 'playwright'
+import type { ElectronApplication, Page } from 'playwright'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { InspectorDiffViewer } from '../src/renderer/inspector/inspector-diff-viewer.tsx'
@@ -24,6 +21,7 @@ import type {
   WorkspaceInspectorTarget,
 } from '../src/shared/workspace-inspector.ts'
 import type { SessionDiff } from '../src/shared/worktree.ts'
+import { launchViteProbeElectron } from './support/test-utils.ts'
 
 interface InspectorCallLog {
   gitStatus: WorkspaceInspectorTarget[]
@@ -579,22 +577,13 @@ window.__mountInspector = (config) => {
 `,
   )
 
-  await symlink(
-    join(desktopRoot, 'node_modules'),
-    join(scratch, 'node_modules'),
-  )
-  await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${scratch} --mode development --logLevel error`
-    .cwd(desktopRoot)
-    .env({
-      ...process.env,
-      VELA_TEST_ENTRY: entryTsx,
-      VELA_TEST_NAME: 'harness',
-    })
-    .quiet()
-
-  await Bun.write(
-    join(scratch, 'index.html'),
-    `<!doctype html>
+  const pageErrors: string[] = []
+  const launched = await launchViteProbeElectron({
+    desktopRoot,
+    scratch,
+    entryTsx,
+    probeName: 'harness',
+    indexHtml: `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -615,49 +604,30 @@ window.vela = {
 <script defer src="./harness.js"></script>
 </body>
 </html>`,
-  )
-
-  const electronMain = join(scratch, 'electron.cjs')
-  await Bun.write(
-    electronMain,
-    `const { app, BrowserWindow } = require('electron')
-app.whenReady().then(() => {
-  const win = new BrowserWindow({
-    show: false,
-    width: 1280,
-    height: 800,
-    webPreferences: { backgroundThrottling: false, nodeIntegration: false, contextIsolation: false },
-  })
-  return win.loadURL('about:blank')
-})`,
-  )
-
-  app = await _electron.launch({
-    executablePath: createRequire(import.meta.url)('electron'),
-    env: {
-      HOME: scratch,
-      TMPDIR: scratch,
-      VELA_OFFLINE: '1',
-      PATH: process.env.PATH,
+    browserWindowOptions: {
+      show: false,
+      width: 1280,
+      height: 800,
+      webPreferences: {
+        backgroundThrottling: false,
+        nodeIntegration: false,
+        contextIsolation: false,
+      },
     },
-    args: [
-      ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
-      `--user-data-dir=${join(scratch, 'profile')}`,
-      electronMain,
-    ],
+    beforeGoto: (p) => {
+      p.setDefaultTimeout(8_000)
+      p.on('pageerror', (err) => {
+        pageErrors.push(err.message)
+        console.error('[harness pageerror]', err)
+      })
+      p.on('console', (msg) => {
+        if (msg.type() === 'error')
+          console.error('[harness console.error]', msg.text())
+      })
+    },
   })
-  page = await app.firstWindow()
-  page.setDefaultTimeout(8_000)
-  const pageErrors: string[] = []
-  page.on('pageerror', (err) => {
-    pageErrors.push(err.message)
-    console.error('[harness pageerror]', err)
-  })
-  page.on('console', (msg) => {
-    if (msg.type() === 'error')
-      console.error('[harness console.error]', msg.text())
-  })
-  await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+  app = launched.app
+  page = launched.page
   try {
     await page.waitForFunction(
       () => typeof window.__mountInspector === 'function',

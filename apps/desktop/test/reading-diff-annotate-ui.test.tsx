@@ -1,16 +1,17 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import type { DesktopBridge, Message } from '../src/shared/bridge.ts'
-import type {
-  HerdrBridge,
-  HerdrSnapshot,
-  HerdrTerminal,
-  HerdrTranscriptState,
-} from '../src/shared/herdr.ts'
+import type { Message } from '../src/shared/bridge.ts'
+import type { HerdrTranscriptState } from '../src/shared/herdr.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import {
+  makeLocalSpaceDocs,
+  makeSnapshot,
+  makeTerminal,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 const redPNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
@@ -31,65 +32,27 @@ declare global {
 
 async function installA4Fixture() {
   const pngUrl = `data:image/png;base64,${redPNG}`
-  const terminal: HerdrTerminal = {
-    address: 't-a4-1',
-    machine: null,
-    engine: 'claude',
-    name: null,
+  const terminal = makeTerminal('t-a4-1', {
     title: 'Slice A4 Demo',
     labels: { 'herdr.space': 'sp-a4' },
-    argv: ['claude'],
     cwd: '/fixture/vela',
-    state: 'live',
     created_ms: Date.UTC(2026, 11, 25, 9, 0, 0),
-    finished_ms: null,
     pid: 3100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'done', app: 'claude' },
     status_ms: Date.UTC(2026, 11, 25, 9, 5, 0),
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
-    identity: 'id-t-a4-1',
-  }
+  })
 
-  const herdrSnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const herdrSnapshot = makeSnapshot([terminal], {
     socketPath: '/tmp/herdr.sock',
-    version: '0.1.24',
     coreName: 'default',
-    features: ['automatic_input'],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-a4',
-            name: 'vela',
-            folder: '/fixture/vela',
-            tabs: [
-              { id: 'tab-1', name: 'Slice A4 Demo', terminals: ['t-a4-1'] },
-            ],
-          },
-        ],
-      },
-    },
-    terminals: [terminal],
-  }
+    docs: makeLocalSpaceDocs(['t-a4-1'], {
+      spaceId: 'sp-a4',
+      spaceName: 'vela',
+      folder: '/fixture/vela',
+      tabName: 'Slice A4 Demo',
+    }),
+  })
 
   const oldCode = [
     'const line1 = 1',
@@ -222,151 +185,43 @@ async function installA4Fixture() {
     totalLines: 4,
   }
 
-  return page.addInitScript(
-    ({ settings, herdrSnapshot, transcript, pngUrl }) => {
+  return installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: herdrSnapshot,
+      transcripts: { 't-a4-1': transcript },
+      defaultBypassPermissions: true,
+      withDefaultWorkspaceInspector: true,
+    },
+    ({ pngUrl }: { pngUrl: string }) => {
+      const tb = window.__velaTestBridge!
       const openedLinks: string[] = []
       const copiedImages: string[] = []
       window.__a4UiTest = { openedLinks, copiedImages }
 
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async () => ({ connected: true }),
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        listDrivers: async () => [{ id: 'vela', available: true }],
-        driverModels: async () => ({
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        openMessageLink: async (href) => {
+      tb.patchHerdr({
+        readAssistantImage: async () => pngUrl,
+      })
+
+      const baseInspector = tb.bridge.workspaceInspector as Record<
+        string,
+        unknown
+      >
+      tb.patchBridge({
+        openMessageLink: async (href: string) => {
           openedLinks.push(href)
         },
         readOutputImage: async () => pngUrl,
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
         artifacts: {
           ...window.vela?.artifacts,
-          copyImage: async (input) => {
+          copyImage: async (input: { pngBase64: string }) => {
             copiedImages.push(input.pngBase64)
           },
           saveFile: async () => ({ saved: true, path: '/tmp/annotated.png' }),
-        } as DesktopBridge['artifacts'],
-        herdr: {
-          getSnapshot: async () => structuredClone(herdrSnapshot),
-          onSnapshot: () => () => {},
-          reconnect: async () => {},
-          run: async () => herdrSnapshot.terminals[0]!,
-          get: async () => herdrSnapshot.terminals[0]!,
-          kill: async () => herdrSnapshot.terminals[0]!,
-          rm: async () => {},
-          label: async () => herdrSnapshot.terminals[0]!,
-          rename: async () => herdrSnapshot.terminals[0]!,
-          markSeen: async () => {},
-          markUnread: async () => {},
-          setPinned: async () => herdrSnapshot.terminals[0]!,
-          send: async () => ({ turn: 3, started: true, status: 'working' }),
-          keys: async () => ({ turn: 3, status: 'idle' }),
-          interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-          put: async () => ({ path: '/tmp/file', bytes: 4 }),
-          readAttachmentImage: async () => undefined,
-          readAssistantImage: async () => pngUrl,
-          readScreen: async () => ({
-            text: '',
-            complete: true,
-            how: 'screen',
-            why: null,
-          }),
-          openInHerdr: async () => {},
-          renameSpace: async () => {},
-          machineConnect: async () => {
-            throw Error('no machines')
-          },
-          machineAdd: async () => {
-            throw Error('no machines')
-          },
-          machineRename: async () => {
-            throw Error('no machines')
-          },
-          machineRm: async () => {},
-          attach: async () => ({
-            terminal: herdrSnapshot.terminals[0]!,
-            automaticInput: false,
-            resizeNotifications: false,
-            write: () => {},
-            resize: () => {},
-            focus: () => {},
-            ack: () => {},
-            close: async () => {},
-          }),
-          getTranscript: async () => structuredClone(transcript),
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async () => structuredClone(transcript),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async () => structuredClone(transcript),
-          onTranscriptUpdate: () => () => {},
-          onLivePreview: () => () => {},
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true, via: 'keys' }),
-          setActiveTerminal: async () => {},
-          onNavigateTerminal: () => () => {},
-          getSettings: async () => ({
-            suppressWhenHerdrFrontmost: true,
-            bypassPermissionsByDefault: true,
-            notifyOnTurnComplete: true,
-            mutedTerminals: [],
-            mutedSpaces: [],
-          }),
-          saveSettings: async () => ({
-            suppressWhenHerdrFrontmost: true,
-            bypassPermissionsByDefault: true,
-            notifyOnTurnComplete: true,
-            mutedTerminals: [],
-            mutedSpaces: [],
-          }),
-          askSideChat: async () => ({
-            status: 'answered',
-            answer: '',
-            thread: null,
-            via: 'summary',
-          }),
-          cancelSideChat: async () => {},
-          closeSideChat: async () => {},
-          getModelControl: async () => null,
-          applyModelChange: async () => ({
-            ok: false,
-            status: 'unsupported',
-            message: '',
-            state: null,
-          }),
-          listCommands: async () => [],
-          enqueueMessage: async (input) => ({
-            id: 'hq-mock',
-            text: input.text,
-            createdAt: Date.now(),
-            attachments: [],
-          }),
-          steerMessage: async () => ({
-            dispatched: true,
-            steered: false,
-            engine: null,
-            uploadedPaths: [],
-          }),
-          sendQueuedNow: async () => ({
-            dispatched: false,
-            steered: false,
-            uploadedPaths: [],
-          }),
-          takeQueuedMessage: async () => null,
-          removeQueuedMessage: async () => false,
-          clearQueue: async () => {},
-        } satisfies HerdrBridge<Message>,
+        },
         workspaceInspector: {
+          ...baseInspector,
           gitStatus: async () => ({
             isRepo: true,
             branch: 'main',
@@ -389,11 +244,10 @@ async function installA4Fixture() {
             truncated: false,
             binary: false,
           }),
-        } as unknown as DesktopBridge['workspaceInspector'],
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+        },
+      })
     },
-    { settings: initialSettings, herdrSnapshot, transcript, pngUrl },
+    { pngUrl },
   )
 }
 

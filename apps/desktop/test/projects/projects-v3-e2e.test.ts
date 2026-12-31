@@ -1,34 +1,15 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
 import { formatStartupBlockedMessage } from '../../src/main/herdr/screen-state/index.ts'
-import {
-  PROJECT_LABEL_KEY,
-  STARTUP_BLOCKED_RECOVERING_REASON,
-} from '../../src/shared/projects.ts'
-import {
-  initialSettings,
-  setupRendererHarness,
-} from '../renderer-test-harness.ts'
+import { STARTUP_BLOCKED_RECOVERING_REASON } from '../../src/shared/projects.ts'
+import { setupRendererHarness } from '../renderer-test-harness.ts'
+import { waitUntil } from '../support/fixtures.ts'
 import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
+import { buildProjectsE2EInitArgs } from './projects-e3-e2e-seed.ts'
 import {
   installProjectsTurnControlsE2EOverlay,
   verifyProjectTurnControlsAndRewindE2E,
 } from './projects-turn-controls-e2e-fixture.ts'
-
-async function waitUntil(
-  check: () => Promise<boolean>,
-  label: string,
-  timeoutMs = 8_000,
-): Promise<void> {
-  const endAt = Date.now() + timeoutMs
-  for (;;) {
-    if (await check()) return
-    if (Date.now() >= endAt) {
-      throw new Error(`Exceeded ${timeoutMs}ms waiting for: ${label}`)
-    }
-    await Bun.sleep(40)
-  }
-}
 
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {
@@ -68,138 +49,65 @@ async function clickModeSwitch(
 test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Messages | Session], Quoted Root, Subscriptions, Overview Pending Decisions, presence & draft sync', async () => {
   const now = Date.UTC(2026, 11, 29, 14, 20, 0)
 
-  const script = await page.addInitScript(installProjectsE2EBridge, {
-    settingsArg: initialSettings,
-    nowMs: now,
-    projLabelKey: PROJECT_LABEL_KEY,
-    baseProject: {
-      schemaVersion: 1,
-      id: 'proj-vela-core',
-      slug: 'vela-core',
-      name: 'Vela Core',
-      goal: 'Ship Projects v3 pure Channel/Thread Message Log',
-      repos: [
-        {
-          id: 'r-core',
-          path: '/Users/dev/codes/Vela',
-          machine: null,
-          defaultBranch: 'main',
+  const script = await page.addInitScript(
+    installProjectsE2EBridge,
+    buildProjectsE2EInitArgs(now, {
+      project: {
+        goal: 'Ship Projects v3 pure Channel/Thread Message Log',
+        repos: [
+          {
+            id: 'r-core',
+            path: '/Users/dev/codes/Vela',
+            machine: null,
+            defaultBranch: 'main',
+          },
+        ],
+        engineDefaults: {
+          coordinator: { engine: 'claude', model: 'claude-sonnet-4-6' },
+          defaultThread: { engine: 'codex', model: 'gpt-5.4' },
         },
-      ],
-      engineDefaults: {
-        coordinator: { engine: 'claude', model: 'claude-sonnet-4-6' },
-        defaultThread: { engine: 'codex', model: 'gpt-5.4' },
+        pinned: true,
       },
-      useAccountMemory: true,
-      p2pEnabled: true,
-      autoSleepIdleThreads: true,
-      worktreeSetupScript: '',
-      pinned: true,
-      archived: false,
-      mainTerminalAddress: null,
-      createdAt: now - 300_000,
-      updatedAt: now - 60_000,
-    },
-    baseTerminal: {
-      address: 'base',
-      machine: null,
-      engine: 'claude',
-      name: 'base',
-      title: 'base',
-      labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-      argv: ['claude'],
-      cwd: '/Users/dev/codes/Vela',
-      state: 'live',
-      created_ms: now - 60_000,
-      finished_ms: null,
-      pid: 100,
-      parent: null,
-      cols: 120,
-      rows: 36,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 1,
-      reported: true,
-      status: { state: 'idle', app: 'claude' },
-      status_ms: now - 5_000,
-      records: {},
-      foreground: {
-        pid: 101,
-        name: 'claude',
-        argv: ['claude'],
-        cwd: '/Users/dev/codes/Vela',
+      dirtyInspection: {
+        branchName: 'feat/auth-hardening',
+        aheadOfDefaultCount: 1,
       },
-      first_message: null,
-      template: null,
-      identity: 'id-base',
-    },
-    dirtyInspection: {
-      machine: null,
-      isGitRepo: true,
-      isWorktree: true,
-      repoRoot: '/Users/dev/codes/Vela',
-      worktreePath: '/fixture/wt/vela-core/th-1',
-      branchName: 'feat/auth-hardening',
-      detached: false,
-      defaultBranch: 'main',
-      headSha: 'abc1234',
-      dirty: false,
-      dirtyCount: 0,
-      stagedCount: 0,
-      unstagedCount: 0,
-      untrackedCount: 0,
-      dirtyFiles: [],
-      unpushedCount: 0,
-      aheadOfDefaultCount: 1,
-      landed: false,
-      landedState: {
-        landed: false,
-        reason: 'unmerged',
-        headSha: 'abc1234',
-        baseRef: 'main',
-        baseSha: 'def5678',
+      prStatus: {
+        available: true,
+        branch: 'feat/auth-hardening',
+        pr: {
+          number: 1353,
+          title: 'Projects v3 single-core harness',
+          state: 'OPEN',
+          isDraft: false,
+          url: 'https://github.com/glows777/Vela/pull/1353',
+          ci: 'passing',
+          headRefName: 'feat/auth-hardening',
+          baseRefName: 'main',
+        },
+        checkedAtMs: now,
         cached: false,
       },
-      safeToRemove: true,
-      warnings: [],
-    },
-    prStatus: {
-      available: true,
-      branch: 'feat/auth-hardening',
-      pr: {
-        number: 1353,
-        title: 'Projects v3 single-core harness',
-        state: 'OPEN',
-        isDraft: false,
-        url: 'https://github.com/glows777/Vela/pull/1353',
-        ci: 'passing',
-        headRefName: 'feat/auth-hardening',
-        baseRefName: 'main',
+      gitStatus: {
+        isRepo: true,
+        branch: 'feat/auth-hardening',
+        ahead: 1,
+        behind: 0,
+        files: [
+          {
+            path: 'apps/desktop/src/renderer/projects/project-message-stream.tsx',
+            status: 'M',
+            staged: false,
+            additions: 48,
+            deletions: 4,
+            binary: false,
+          },
+        ],
+        totalAdditions: 48,
+        totalDeletions: 4,
       },
-      checkedAtMs: now,
-      cached: false,
-    },
-    gitStatus: {
-      isRepo: true,
-      branch: 'feat/auth-hardening',
-      ahead: 1,
-      behind: 0,
-      files: [
-        {
-          path: 'apps/desktop/src/renderer/projects/project-message-stream.tsx',
-          status: 'M',
-          staged: false,
-          additions: 48,
-          deletions: 4,
-          binary: false,
-        },
-      ],
-      totalAdditions: 48,
-      totalDeletions: 4,
-    },
-  })
+    }),
+  )
   const turnControlsScript = await page.addInitScript(
     installProjectsTurnControlsE2EOverlay,
   )

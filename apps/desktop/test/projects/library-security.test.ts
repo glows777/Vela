@@ -2,22 +2,22 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   linkSync,
   mkdirSync,
-  mkdtempSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(scratchDirs, prefix)
 }
 
 function makeEnv() {
@@ -28,10 +28,7 @@ function makeEnv() {
 }
 
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('ProjectLibraryService security containment', () => {

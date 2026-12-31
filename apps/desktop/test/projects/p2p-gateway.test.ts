@@ -1,72 +1,36 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { statSync } from 'node:fs'
 import { join } from 'node:path'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectP2PError } from '../../src/main/projects/p2p-gateway.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeEvent,
-  type ProjectRuntimeHerdrHost,
 } from '../../src/main/projects/runtime.ts'
 import type { ProjectSleepServiceAdapter } from '../../src/main/projects/sleep-policy.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import type { HerdrSleepState } from '../../src/shared/herdr.ts'
+import { makeTerminal } from '../support/fixtures.ts'
+import {
+  createFakeProjectHerdrHost,
+  type FakeProjectHerdrHost,
+} from '../support/project-herdr-host.ts'
+import { createProjectsTestScope } from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
+const {
+  cleanups,
+  callbacks: cleanupFns,
+  makeTempDir,
+} = createProjectsTestScope()
 
 function createP2PHerdrHarness(home: string) {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const sleeping = new Map<
-    string,
-    {
-      agent: string
-      sessionId: string
-      sleptAtMs: number
-      resting: boolean
-      cwd?: string
-    }
-  >()
-  const sentMessages: Array<{ terminal: string; text: string }> = []
-  const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
-  const worktreeService = new GitWorktreeService({ home })
-
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
-    socketPath: '/tmp/p2p-test-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-    ...(sleeping.size > 0 ? { sleeping: Object.fromEntries(sleeping) } : {}),
-  })
-
-  const emitSnapshot = () => {
-    const snap = buildSnapshot()
-    for (const listener of snapshotListeners) listener(snap)
-  }
+  let wakeSeq = 1
+  const sleeping = new Map<string, HerdrSleepState>()
+  let harness!: FakeProjectHerdrHost
 
   const sleepService: ProjectSleepServiceAdapter = {
     isSleeping: (addr) => sleeping.has(addr),
     async sleepTerminal(addr) {
-      const term = terminals.get(addr)
-      const state = {
+      const term = harness.terminals.get(addr)
+      const state: HerdrSleepState = {
         agent: 'claude',
         sessionId: `sess_${addr}`,
         sleptAtMs: Date.now(),
@@ -74,143 +38,52 @@ function createP2PHerdrHarness(home: string) {
         cwd: term?.cwd ?? home,
       }
       sleeping.set(addr, state)
-      terminals.delete(addr)
-      emitSnapshot()
+      harness.terminals.delete(addr)
+      harness.setSleeping(Object.fromEntries(sleeping))
       return { slept: true, state }
     },
     async wakeTerminal(addr) {
       const state = sleeping.get(addr)
       if (!state) return { woken: false, reason: 'not_sleeping' }
       sleeping.delete(addr)
-      const nextAddr = `t_woke_${seq++}`
-      const wokenTerm: HerdrTerminal = {
-        address: nextAddr,
+      const nextAddr = `t_woke_${wakeSeq++}`
+      const wokenTerm = makeTerminal(nextAddr, {
         machine: null,
         engine: 'claude',
-        name: null,
         title: 'Woken Main',
         labels: { 'vela.session': `claude:id:${state.sessionId}` },
         argv: ['claude', '--resume', state.sessionId],
         cwd: state.cwd ?? home,
-        state: 'live',
         created_ms: Date.now(),
-        finished_ms: null,
-        pid: 9000 + seq,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: true,
-        reason: null,
-        exit_code: null,
-        signal: null,
+        pid: 9000 + wakeSeq,
         turn: 0,
         reported: false,
         status: { state: 'done' },
         status_ms: Date.now(),
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
         identity: '',
-      }
-      terminals.set(nextAddr, wokenTerm)
-      emitSnapshot()
+      })
+      harness.terminals.set(nextAddr, wokenTerm)
+      harness.setSleeping(Object.fromEntries(sleeping))
       return { woken: true, terminal: wokenTerm, address: nextAddr }
     },
     touchActivity() {},
   }
 
-  const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    sleepService,
-    client: {
-      getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 7000 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'done' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        emitSnapshot()
-        return term
-      },
-      async get(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        return found
-      },
-      async label(address: string, labels: Record<string, string>) {
-        const existing = terminals.get(address)
-        if (!existing) throw new Error(`Terminal not found: ${address}`)
-        const updated = {
-          ...existing,
-          labels: { ...existing.labels, ...labels },
-        }
-        terminals.set(address, updated)
-        emitSnapshot()
-        return updated
-      },
-      async send(terminal: string, text: string) {
-        sentMessages.push({ terminal, text })
-        return { turn: 1, started: true, status: 'working' }
-      },
-      async kill(address: string) {
-        const existing = terminals.get(address)
-        if (!existing) throw new Error(`Terminal not found: ${address}`)
-        const finished: HerdrTerminal = {
-          ...existing,
-          state: 'finished',
-          exit_code: 0,
-        }
-        terminals.set(address, finished)
-        emitSnapshot()
-        return finished
-      },
-      async rm(address: string) {
-        terminals.delete(address)
-        emitSnapshot()
-      },
-    },
-    subscribeSnapshot(listener) {
-      snapshotListeners.add(listener)
-      return () => snapshotListeners.delete(listener)
-    },
-  }
+  harness = createFakeProjectHerdrHost(home, {
+    socketPath: '/tmp/p2p-test-hc.sock',
+    defaultEngine: null,
+    pidBase: 7000,
+    hostOverrides: { sleepService },
+  })
+  cleanups.track(() => harness.dispose())
 
   return {
-    host,
-    terminals,
+    host: harness.host,
+    terminals: harness.terminals,
     sleeping,
-    sentMessages,
+    sentMessages: harness.sent,
     sleepService,
-    emitSnapshot,
+    emitSnapshot: harness.emitSnapshot,
   }
 }
 
@@ -253,15 +126,6 @@ async function waitForPendingApprovals(
   }
   return pending
 }
-
-afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) {
-    await fn()
-  }
-  for (const dir of scratchDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
 
 describe('Cross-Project P2P Gateway (Slice C3)', () => {
   test('3-button approval workflow: Allow once (1x only), Always allow (bilateral A<->B), Deny, and double-resolve guard', async () => {

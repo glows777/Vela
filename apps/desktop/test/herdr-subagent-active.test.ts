@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HerdrNotificationController } from '../src/main/herdr/notifications.ts'
 import { HerdrSleepService } from '../src/main/herdr/sleep-service.ts'
@@ -50,67 +43,54 @@ import {
   toneOf,
 } from '../src/shared/herdr-projectors/terminal-classify.ts'
 import {
+  createTempDirTracker,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
 } from './support/fixtures.ts'
 
-const tempDirs: string[] = []
-function makeTempDir(prefix = 'vela-subagent-active-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix = 'vela-subagent-active-') =>
+  dirs.makeTempDir(prefix)
+
+afterEach(() => dirs.cleanup())
+
+const DEFAULT_CLAUDE_FG = {
+  pid: 101,
+  name: 'claude',
+  argv: ['claude'],
+  cwd: '/workspace/app',
 }
 
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
-function makeTerminal(
+const makeTerminal = (
   address: string,
   overrides: Partial<HerdrTerminal> = {},
-): HerdrTerminal {
-  return makeBaseTerminal({
-    address,
-    machine: null,
-    title: address,
+): HerdrTerminal =>
+  makeBaseTerminal(address, {
     labels: {
       'herdr.space': 'sp-vela',
       'vela.gui': '1',
       'vela.session': 'claude:id:11111111-2222-3333-4444-555555555501',
     },
-    argv: ['claude'],
     cwd: '/workspace/app',
     created_ms: 1_000,
     pid: 100,
     rows: 36,
     turn: 2,
-    status: { state: 'idle', app: 'claude-code' },
     status_ms: 2_000,
-    foreground: {
-      pid: 101,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/workspace/app',
-    },
-    identity: `id-${address}`,
+    foreground: DEFAULT_CLAUDE_FG,
     ...overrides,
   })
-}
 
-function makeSnapshot(
+const makeSnapshot = (
   terminals: HerdrTerminal[],
   extra: Partial<HerdrSnapshot> = {},
-): HerdrSnapshot {
-  return makeBaseSnapshot({
+): HerdrSnapshot =>
+  makeBaseSnapshot(terminals, {
     socketPath: '/tmp/test.sock',
     coreName: 'test',
     features: [],
-    terminals,
     ...extra,
   })
-}
 
 describe('Multi-engine pending subagent & teammate tail scanners', () => {
   const baseMs = Date.parse('2026-12-28T09:00:00.000Z')
@@ -511,45 +491,41 @@ describe('Disk liveness, Working keep-alive projection, notifications, and Auto-
     mkdirSync(subDir, { recursive: true })
 
     const nowMs = Date.now()
+    const toolLaunch = {
+      type: 'assistant',
+      timestamp: new Date(nowMs - 5_000).toISOString(),
+      message: {
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_keepalive',
+            name: 'Agent',
+            input: { description: 'Background audit', run_in_background: true },
+          },
+        ],
+      },
+    }
+    const asyncAck = {
+      type: 'user',
+      timestamp: new Date(nowMs - 4_000).toISOString(),
+      toolUseResult: {
+        status: 'async_launched',
+        isAsync: true,
+        agentId: 'ka1',
+      },
+      message: {
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_keepalive',
+            content: 'started',
+          },
+        ],
+      },
+    }
     writeFileSync(
       sessionFile,
-      `${[
-        JSON.stringify({
-          type: 'assistant',
-          timestamp: new Date(nowMs - 5_000).toISOString(),
-          message: {
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_keepalive',
-                name: 'Agent',
-                input: {
-                  description: 'Background audit',
-                  run_in_background: true,
-                },
-              },
-            ],
-          },
-        }),
-        JSON.stringify({
-          type: 'user',
-          timestamp: new Date(nowMs - 4_000).toISOString(),
-          toolUseResult: {
-            status: 'async_launched',
-            isAsync: true,
-            agentId: 'ka1',
-          },
-          message: {
-            content: [
-              {
-                type: 'tool_result',
-                tool_use_id: 'toolu_keepalive',
-                content: 'started',
-              },
-            ],
-          },
-        }),
-      ].join('\n')}\n`,
+      `${JSON.stringify(toolLaunch)}\n${JSON.stringify(asyncAck)}\n`,
     )
     const subMeta = join(subDir, 'agent-ka1.meta.json')
     const subJsonl = join(subDir, 'agent-ka1.jsonl')

@@ -26,6 +26,7 @@ import {
   waitFor,
 } from '../herdr-fake-core.ts'
 import { createTempDirTracker } from '../support/fixtures.ts'
+import { runBunWorker } from './projects-test-helpers.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 
@@ -35,6 +36,28 @@ const activeCores: FakeHerdrCore[] = []
 const tempDirs = createTempDirTracker()
 const makeTempDir = (prefix: string) =>
   tempDirs.makeTempDir(prefix, { realpath: true })
+
+async function startHerdrForWiring(
+  rootDir: string,
+  core: FakeHerdrCore,
+  waitConnected = false,
+) {
+  await core.listen()
+  const herdrRuntime = createHerdrRuntime(
+    { socketPath: core.socketPath, home: rootDir },
+    { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
+  )
+  activeRuntimes.push(herdrRuntime)
+  if (waitConnected) {
+    herdrRuntime.client.start()
+    await waitFor(
+      () => herdrRuntime.client.getSnapshot().connection === 'connected',
+      2_000,
+      'herdr connected',
+    )
+  }
+  return herdrRuntime
+}
 
 afterEach(async () => {
   for (const wiring of activeWirings.splice(0)) {
@@ -89,18 +112,9 @@ describe('Desktop ProjectRuntime wiring, generic preload proxy, and loopback MCP
       }
       console.log(JSON.stringify({ methods, invoked, received }));
     `
-    const proc = Bun.spawn([process.execPath, '-e', script], {
-      cwd: DESKTOP_ROOT,
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    expect(exitCode, stderr).toBe(0)
-    const parsed = JSON.parse(stdout.trim()) as {
+    const res = await runBunWorker('-e', [script])
+    expect(res.code, res.stderr).toBe(0)
+    const parsed = JSON.parse(res.stdout.trim()) as {
       methods: string[]
       invoked: Array<{ channel: string; payload: Record<string, unknown> }>
       received: ProjectsBridgeEvent[]
@@ -136,16 +150,7 @@ describe('Desktop ProjectRuntime wiring, generic preload proxy, and loopback MCP
     const agentDir = join(rootDir, 'a')
     const core = new FakeHerdrCore()
     activeCores.push(core)
-    await core.listen()
-
-    const herdrRuntime = createHerdrRuntime(
-      { socketPath: core.socketPath, home: rootDir },
-      {
-        userDataDir: rootDir,
-        sleepOptions: { sweepIntervalMs: 0 },
-      },
-    )
-    activeRuntimes.push(herdrRuntime)
+    const herdrRuntime = await startHerdrForWiring(rootDir, core)
 
     const router = createHostServiceRouter()
     const wiring = createDesktopProjectsWiring({
@@ -419,22 +424,7 @@ describe('Desktop ProjectRuntime wiring, generic preload proxy, and loopback MCP
         state: 'finished',
       }),
     )
-    await core.listen()
-
-    const herdrRuntime = createHerdrRuntime(
-      { socketPath: core.socketPath, home: rootDir },
-      { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
-    )
-    activeRuntimes.push(herdrRuntime)
-    herdrRuntime.client.start()
-    const deadline = Date.now() + 2_000
-    while (
-      herdrRuntime.client.getSnapshot().connection !== 'connected' &&
-      Date.now() < deadline
-    ) {
-      await Bun.sleep(10)
-    }
-    expect(herdrRuntime.client.getSnapshot().connection).toBe('connected')
+    const herdrRuntime = await startHerdrForWiring(rootDir, core, true)
 
     const wiring = createDesktopProjectsWiring({
       herdrRuntime,

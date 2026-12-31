@@ -3,16 +3,12 @@ import {
   appendFileSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
-  realpathSync,
   renameSync,
-  rmSync,
   symlinkSync,
   truncateSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
@@ -26,19 +22,19 @@ import {
   LineScanSlotPool,
 } from '../src/main/herdr/transcript-linescan.ts'
 import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeHome(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vela-c4-tail-')))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, 'vela-c4-tail-', { realpath: true })
 }
 
 afterAll(() => {
-  for (const dir of tempDirs) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeLocalIO(homeDir: string): TranscriptIO {

@@ -1,11 +1,8 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, rm, symlink } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { $ } from 'bun'
-import { _electron, type ElectronApplication } from 'playwright'
+import type { ElectronApplication } from 'playwright'
 import {
   discardComposerDraft,
   listHerdrDraftAddresses,
@@ -22,6 +19,7 @@ import {
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
 } from './support/fixtures.ts'
+import { launchViteProbeElectron } from './support/test-utils.ts'
 
 function makeTerminal(
   address: string,
@@ -244,51 +242,13 @@ createRoot(document.getElementById('root')!).render(<AppProbe />)
 `,
     )
 
-    await symlink(
-      join(desktopRoot, 'node_modules'),
-      join(scratch, 'node_modules'),
-    )
-    await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${scratch} --mode development --logLevel error`
-      .cwd(desktopRoot)
-      .env({
-        ...process.env,
-        VELA_TEST_ENTRY: entryTsx,
-        VELA_TEST_NAME: 'probe',
-      })
-      .quiet()
-
-    await Bun.write(
-      join(scratch, 'index.html'),
-      '<!doctype html><meta charset="utf-8"><div id="root"></div><script defer src="probe.js"></script>',
-    )
-    const entry = join(scratch, 'electron.cjs')
-    await Bun.write(
-      entry,
-      `const { app, BrowserWindow } = require('electron')
-app.whenReady().then(() => {
-  const win = new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: { backgroundThrottling: false } })
-  return win.loadURL('about:blank')
-})`,
-    )
-
-    app = await _electron.launch({
-      executablePath: createRequire(import.meta.url)('electron'),
-      env: {
-        HOME: scratch,
-        TMPDIR: scratch,
-        VELA_DIR: join(scratch, 'data'),
-        VELA_OFFLINE: '1',
-        PATH: process.env.PATH,
-      },
-      args: [
-        ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
-        `--user-data-dir=${join(scratch, 'profile')}`,
-        entry,
-      ],
+    const launched = await launchViteProbeElectron({
+      desktopRoot,
+      scratch,
+      entryTsx,
     })
-
-    const page = await app.firstWindow()
-    await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+    app = launched.app
+    const page = launched.page
     await page.locator('[data-probe="needs"]').waitFor()
 
     const initial = makeSnapshot()

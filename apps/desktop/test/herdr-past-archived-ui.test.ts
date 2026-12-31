@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { Page } from 'playwright'
-import type { DesktopBridge, SettingsState } from '../src/shared/bridge.ts'
+import type { Locator, Page } from 'playwright'
 import type {
   HerdrArchivedChat,
   HerdrSnapshot,
@@ -11,23 +10,32 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeLocalSpaceDocs,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
+
+const ARCHIVED_DEFAULTS = {
+  engine: 'claude' as const,
+  machine: null,
+  cwd: '/fixture/vela-app',
+  spaceName: 'vela-app',
+  archivedAt: 1_700_000_000_000,
+  canReopen: true,
+}
 
 function makeArchivedChat(
   id: string,
   overrides: Partial<HerdrArchivedChat> = {},
 ): HerdrArchivedChat {
   return {
+    ...ARCHIVED_DEFAULTS,
     id,
     title: `Session ${id}`,
-    engine: 'claude',
-    machine: null,
-    cwd: '/fixture/vela-app',
-    spaceName: 'vela-app',
     sessionId: `sess-${id}`,
     terminalAddress: id,
-    archivedAt: 1_700_000_000_000,
-    canReopen: true,
     source: id.startsWith('past:') ? 'past' : 'archived',
     ...overrides,
   }
@@ -37,16 +45,10 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
-    title: address,
+  return makeBaseTerminal(address, {
     labels: { 'herdr.space': 'sp-vela', 'vela.gui': '1' },
-    argv: ['claude'],
     pid: 100,
     rows: 36,
-    status: { state: 'idle', app: 'claude-code' },
     status_ms: 1_700_000_050_000,
     foreground: {
       pid: 101,
@@ -54,8 +56,21 @@ function makeTerminal(
       argv: ['claude'],
       cwd: '/fixture/vela-app',
     },
-    identity: `id-${address}`,
     ...overrides,
+  })
+}
+
+async function dispatchImeEnterAndEscape(target: Locator) {
+  await target.evaluate((el) => {
+    for (const key of ['Enter', 'Escape']) {
+      const ev = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
+      Object.defineProperty(ev, 'keyCode', { value: 229 })
+      el.dispatchEvent(ev)
+    }
   })
 }
 
@@ -160,13 +175,9 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
     source: 'past',
   })
 
-  const initialPastOnlySnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const initialPastOnlySnapshot = makeSnapshot([liveAgent], {
     socketPath: '/tmp/herdr-past-ui.sock',
-    version: '0.1.24',
     coreName: 'herdr-core',
-    features: ['automatic_input'],
-    terminals: [liveAgent],
     machines: [
       {
         name: 'gpu-box',
@@ -175,26 +186,10 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
         version: '0.1.24',
       },
     ],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'vela-app',
-            folder: '/fixture/vela-app',
-            tabs: [{ id: 'tab-1', name: 'Main', terminals: ['t-live'] }],
-          },
-        ],
-      },
-    },
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
+    docs: makeLocalSpaceDocs(['t-live']),
     archivedChats: [manualArchived],
     pastChatsCount: 4,
-  }
+  })
 
   const archivedTranscripts: Record<string, HerdrTranscriptState> = {
     [pastClaude.id]: {
@@ -243,24 +238,24 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
     },
   }
 
-  await page.addInitScript(
+  const handle = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: initialPastOnlySnapshot,
+    },
     ({
-      initialSettings: settingsArg,
-      snapshotArg,
       allArchivedArg,
       transcriptsArg,
     }: {
-      initialSettings: SettingsState
-      snapshotArg: HerdrSnapshot
       allArchivedArg: HerdrArchivedChat[]
       transcriptsArg: Record<string, HerdrTranscriptState>
     }) => {
-      let liveSnap = structuredClone(snapshotArg)
+      const tb = window.__velaTestBridge!
       let allArchived = structuredClone(allArchivedArg)
       let nextListError: string | null = null
       let nextReopenBehavior: { error?: string; delayMs?: number } | null = null
       let nextForgetError: string | null = null
-      const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
       const forgetCalls: string[] = []
       const reopenCalls: string[] = []
       const transcriptCalls: string[] = []
@@ -269,11 +264,7 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
         forgetCalls,
         reopenCalls,
         transcriptCalls,
-        emitSnapshot: (next) => {
-          liveSnap = structuredClone(next)
-          const clone = structuredClone(liveSnap)
-          for (const fn of snapListeners) fn(clone)
-        },
+        emitSnapshot: (next) => tb.emitSnapshot(next),
         setPastItems: (next) => {
           allArchived = structuredClone(next)
         },
@@ -288,65 +279,15 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
         },
       }
 
-      const emitCurrent = () => {
-        const clone = structuredClone(liveSnap)
-        for (const fn of snapListeners) fn(clone)
-      }
+      const emptyTranscript = (terminal: string) => ({
+        terminal,
+        binding: { kind: 'unbound' as const, engine: 'claude' },
+        messages: [],
+        totalLines: 0,
+        hasEarlier: false,
+      })
 
-      const herdrBridge = {
-        getSnapshot: async () => structuredClone(liveSnap),
-        onSnapshot: (listener: (snap: HerdrSnapshot) => void) => {
-          snapListeners.add(listener)
-          return () => snapListeners.delete(listener)
-        },
-        reconnect: async () => structuredClone(liveSnap),
-        run: async () => structuredClone(liveSnap.terminals[0]!),
-        get: async (addr: string) =>
-          structuredClone(
-            liveSnap.terminals.find((t) => t.address === addr) ??
-              liveSnap.terminals[0]!,
-          ),
-        kill: async () => structuredClone(liveSnap.terminals[0]!),
-        rm: async () => {},
-        interrupt: async () => ({ outcome: 'sent' as const, key: 'ctrl+c' }),
-        label: async () => structuredClone(liveSnap.terminals[0]!),
-        rename: async () => structuredClone(liveSnap.terminals[0]!),
-        markSeen: async () => {},
-        markUnread: async () => {},
-        setPinned: async () => {},
-        send: async () => ({ turn: 2, started: true, status: 'working' }),
-        keys: async () => ({ turn: 2, status: 'idle' }),
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        openInHerdr: async () => {},
-        renameSpace: async () => {},
-        machineConnect: async () => {
-          throw new Error('unused')
-        },
-        machineAdd: async () => {
-          throw new Error('unused')
-        },
-        machineRename: async () => {
-          throw new Error('unused')
-        },
-        machineRm: async () => {},
-        attach: async (opts: { terminal: string }) => ({
-          terminal: structuredClone(
-            liveSnap.terminals.find((t) => t.address === opts.terminal) ??
-              liveSnap.terminals[0]!,
-          ),
-          automaticInput: true,
-          resizeNotifications: true,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }),
+      tb.patchHerdr({
         getTranscript: async (addr: string) => ({
           terminal: addr,
           binding: {
@@ -366,35 +307,10 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
           totalLines: 1,
           hasEarlier: false,
         }),
-        unwatchTranscript: async () => {},
-        loadEarlierTranscript: async () => ({
-          terminal: 't-live',
-          binding: { kind: 'unbound' as const, engine: 'claude' },
-          messages: [],
-          totalLines: 0,
-          hasEarlier: false,
-        }),
-        listTranscriptCandidates: async () => [],
-        bindTranscript: async () => ({
-          terminal: 't-live',
-          binding: { kind: 'unbound' as const, engine: 'claude' },
-          messages: [],
-          totalLines: 0,
-          hasEarlier: false,
-        }),
-        onTranscriptUpdate: () => () => {},
-        onLivePreview: () => () => {},
-        getApproval: async () => null,
-        resolveApproval: async () => ({
-          ok: true as const,
-          via: 'keys' as const,
-        }),
-        setActiveTerminal: async () => {},
-        onNavigateTerminal: () => () => {},
+        loadEarlierTranscript: async () => emptyTranscript('t-live'),
+        bindTranscript: async () => emptyTranscript('t-live'),
         getReplySuggestions: async () => ({ suggestions: [] }),
-        onReplySuggestions: () => () => {},
         getStepSummaries: async () => ({ summaries: {} }),
-        onStepSummary: () => () => {},
         getSubagentTranscript: async () => null,
         listRewindPoints: async () => ({ points: [] }),
         previewRewind: async () => ({ files: [] }),
@@ -411,15 +327,9 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
         },
         getArchivedTranscript: async (archiveId: string) => {
           transcriptCalls.push(archiveId)
-          const hit = transcriptsArg[archiveId]
-          if (hit) return structuredClone(hit)
-          return {
-            terminal: `archived:${archiveId}`,
-            binding: { kind: 'unbound' as const, engine: 'claude' },
-            messages: [],
-            totalLines: 0,
-            hasEarlier: false,
-          }
+          return transcriptsArg[archiveId]
+            ? structuredClone(transcriptsArg[archiveId]!)
+            : emptyTranscript(`archived:${archiveId}`)
         },
         loadEarlierArchivedTranscript: async (archiveId: string) =>
           structuredClone(transcriptsArg[archiveId]!),
@@ -435,9 +345,10 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
           }
           const chat = allArchived.find((c) => c.id === archiveId)
           if (!chat) return { resumed: false as const, reason: 'not_found' }
+          const snap = tb.getSnapshot()
           const resumedAddr = `resumed-${reopenCalls.length}`
           const created: HerdrTerminal = {
-            ...structuredClone(liveSnap.terminals[0]!),
+            ...structuredClone(snap.terminals[0]!),
             address: resumedAddr,
             engine: chat.engine,
             machine: chat.machine,
@@ -450,16 +361,15 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
             },
           }
           allArchived = allArchived.filter((c) => c.id !== archiveId)
-          liveSnap = {
-            ...liveSnap,
-            terminals: [...liveSnap.terminals, created],
-            archivedChats: (liveSnap.archivedChats ?? []).filter(
+          tb.emitSnapshot({
+            ...snap,
+            terminals: [...snap.terminals, created],
+            archivedChats: (snap.archivedChats ?? []).filter(
               (c) => c.id !== archiveId,
             ),
             pastChatsCount: allArchived.filter((c) => c.source === 'past')
               .length,
-          }
-          emitCurrent()
+          })
           return {
             resumed: true as const,
             terminal: structuredClone(created),
@@ -473,16 +383,16 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
             nextForgetError = null
             throw new Error(err)
           }
+          const snap = tb.getSnapshot()
           allArchived = allArchived.filter((c) => c.id !== archiveId)
-          liveSnap = {
-            ...liveSnap,
-            archivedChats: (liveSnap.archivedChats ?? []).filter(
+          tb.emitSnapshot({
+            ...snap,
+            archivedChats: (snap.archivedChats ?? []).filter(
               (c) => c.id !== archiveId,
             ),
             pastChatsCount: allArchived.filter((c) => c.source === 'past')
               .length,
-          }
-          emitCurrent()
+          })
           return true
         },
         searchTranscripts: async () => ({
@@ -490,90 +400,21 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
           hits: [],
           truncated: false,
         }),
-        sleepTerminal: async () => ({ slept: false }),
-        wakeTerminal: async () => ({ woken: false }),
-        resumeTerminal: async () => ({ resumed: false }),
+        getWorktreePrStatus: async () => null,
+        inspectWorktree: async () => null,
+        removeWorktree: async () => ({ ok: true }),
         listWorktreeBranches: async () => ({
           branches: [],
           defaultBranch: null,
         }),
-        inspectWorktree: async () => null,
-        removeWorktree: async () => ({ ok: true }),
-        getWorktreePrStatus: async () => null,
-        getSettings: async () => ({
-          notifyOnTurnComplete: true,
-          suppressWhenHerdrFrontmost: true,
-          injectHostContext: true,
-          bypassPermissionsByDefault: false,
-          defaultEngine: 'claude',
-          autoSleepMinutes: 0,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
-        saveSettings: async () => ({
-          notifyOnTurnComplete: true,
-          suppressWhenHerdrFrontmost: true,
-          injectHostContext: true,
-          bypassPermissionsByDefault: false,
-          defaultEngine: 'claude',
-          autoSleepMinutes: 0,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
-        askSideChat: async () => ({
-          ok: true as const,
-          answer: 'ok',
-          via: 'fork' as const,
-          thread: null,
-        }),
-        cancelSideChat: async () => {},
-        closeSideChat: async () => {},
-        getModelControl: async () => null,
-        applyModelChange: async () => ({
-          ok: false as const,
-          code: 'unsupported' as const,
-          message: 'none',
-        }),
-        listCommands: async () => [],
-      }
+        sleepTerminal: async () => ({ slept: false }),
+        wakeTerminal: async () => ({ woken: false }),
+        resumeTerminal: async () => ({ resumed: false }),
+      })
 
-      const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        listApprovals: async () => [],
-        settings: async () => ({ ...settingsArg, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settingsArg, ...patch }),
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'medium', 'high'],
-        }),
-        listEnvironments: async () => [],
-        showContextMenu: async () => null,
-        searchMessages: async () => [],
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr: herdrBridge as unknown as DesktopBridge['herdr'],
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
       window.__pastArchivedUiTest = harness
-      localStorage.removeItem('vela:herdr-sidebar-collapsed')
     },
     {
-      initialSettings,
-      snapshotArg: initialPastOnlySnapshot,
       allArchivedArg: [
         pastClaude,
         pastCodexRemote,
@@ -586,385 +427,375 @@ test('Slice 2 real Electron E2E: compact sidebar count, PastArchivedDialog searc
   )
 
   const pageErrors: string[] = []
-  page.on('pageerror', (err) => pageErrors.push(err.message))
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
 
-  await openRenderer()
+  try {
+    await openRenderer()
 
-  // 1. Compact 1-row sidebar trigger shows total count (1 manual + 4 past = 5)
-  // and keeps z-index: auto (no stacking context) while spaceRow stays z-index: 1 so NavPill glides behind headers.
-  const shelf = page.locator('[data-herdr-archived-shelf="true"]')
-  await shelf.waitFor({ state: 'visible' })
-  const toggle = page.locator('[data-herdr-archived-toggle="true"]')
-  expect(await toggle.textContent()).toContain('Past & Archived')
-  expect(
-    await page.locator('[data-herdr-archived-count="true"]').textContent(),
-  ).toBe('5')
-  const stackingInactive = await page.evaluate(() => {
-    const trigger = document.querySelector(
-      '[data-herdr-archived-toggle="true"]',
-    )
-    const spaceRow = document.querySelector('[data-space-row="true"]')
-    return {
-      triggerZ: trigger ? getComputedStyle(trigger).zIndex : null,
-      spaceRowZ: spaceRow ? getComputedStyle(spaceRow).zIndex : null,
-    }
-  })
-  expect(stackingInactive).toEqual({ triggerZ: 'auto', spaceRowZ: '1' })
-
-  // Verify count updates live when snapshot.pastChatsCount changes even with 0 manual archives.
-  await page.evaluate((snap) => {
-    window.__pastArchivedUiTest?.emitSnapshot({
-      ...snap,
-      archivedChats: [],
-      pastChatsCount: 4,
-    })
-  }, initialPastOnlySnapshot)
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-herdr-archived-count="true"]')
-        ?.textContent === '4',
-  )
-  // Restore original snapshot with 1 manual + 4 past = 5.
-  await page.evaluate((snap) => {
-    window.__pastArchivedUiTest?.emitSnapshot(snap)
-  }, initialPastOnlySnapshot)
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[data-herdr-archived-count="true"]')
-        ?.textContent === '5',
-  )
-
-  // 2. Click sidebar trigger -> opens PastArchivedDialog with search auto-focused, 5 engine pills, and workspace groups.
-  await toggle.click()
-  const dialog = page.locator('[data-past-archived-dialog="true"]')
-  await dialog.waitFor({ state: 'visible' })
-  const searchInput = dialog.locator('[data-past-archived-search="true"]')
-  await expect(
-    searchInput.evaluate((el) => document.activeElement === el),
-  ).resolves.toBe(true)
-
-  // Engine filter pills render All + all 5 engines.
-  for (const eng of ['all', 'claude', 'codex', 'agy', 'pi', 'vela']) {
-    await dialog
-      .locator(`[data-past-archived-engine="${eng}"]`)
-      .waitFor({ state: 'visible' })
-  }
-  // Remote workspace group shows gpu-box machine badge.
-  await dialog
-    .locator('[data-past-archived-machine-badge="gpu-box"]')
-    .waitFor({ state: 'visible' })
-  // Only `past:` items show the subtle `Past` tag.
-  expect(
-    await dialog
-      .locator(`[data-past-archived-item="${pastClaude.id}"] [data-past-tag]`)
-      .count(),
-  ).toBe(1)
-  expect(
-    await dialog
-      .locator(
-        `[data-past-archived-item="${manualArchived.id}"] [data-past-tag]`,
+    // 1. Compact 1-row sidebar trigger shows total count (1 manual + 4 past = 5)
+    // and keeps z-index: auto (no stacking context) while spaceRow stays z-index: 1 so NavPill glides behind headers.
+    const shelf = page.locator('[data-herdr-archived-shelf="true"]')
+    await shelf.waitFor({ state: 'visible' })
+    const toggle = page.locator('[data-herdr-archived-toggle="true"]')
+    expect(await toggle.textContent()).toContain('Past & Archived')
+    expect(
+      await page.locator('[data-herdr-archived-count="true"]').textContent(),
+    ).toBe('5')
+    const stackingInactive = await page.evaluate(() => {
+      const trigger = document.querySelector(
+        '[data-herdr-archived-toggle="true"]',
       )
-      .count(),
-  ).toBe(0)
+      const spaceRow = document.querySelector('[data-space-row="true"]')
+      return {
+        triggerZ: trigger ? getComputedStyle(trigger).zIndex : null,
+        spaceRowZ: spaceRow ? getComputedStyle(spaceRow).zIndex : null,
+      }
+    })
+    expect(stackingInactive).toEqual({ triggerZ: 'auto', spaceRowZ: '1' })
 
-  // 3. Collapse remote group, then search -> verifies auto-expand while searching & two-step Escape!
-  const remoteToggle = dialog.locator(
-    '[data-past-archived-machine="gpu-box"] [data-past-archived-group-toggle]',
-  )
-  await remoteToggle.click()
-  expect(await remoteToggle.getAttribute('aria-expanded')).toBe('false')
-
-  await searchInput.fill('CUDA gpu-box')
-  expect(await remoteToggle.getAttribute('aria-expanded')).toBe('true')
-  await dialog
-    .locator(`[data-past-archived-item="${pastCodexRemote.id}"]`)
-    .waitFor({ state: 'visible' })
-  expect(await dialog.locator('[data-past-archived-item]').count()).toBe(1)
-
-  // First Escape clears query without closing dialog!
-  // CJK IME keyCode 229 on Enter & Escape must NOT activate rows, clear query, or close dialog.
-  await searchInput.evaluate((el) => {
-    const mk = (key: string) => {
-      const ev = new KeyboardEvent('keydown', {
-        key,
-        bubbles: true,
-        cancelable: true,
+    // Verify count updates live when snapshot.pastChatsCount changes even with 0 manual archives.
+    await page.evaluate((snap) => {
+      window.__pastArchivedUiTest?.emitSnapshot({
+        ...snap,
+        archivedChats: [],
+        pastChatsCount: 4,
       })
-      Object.defineProperty(ev, 'keyCode', { value: 229 })
-      el.dispatchEvent(ev)
-    }
-    mk('Enter')
-    mk('Escape')
-  })
-  expect(await searchInput.inputValue()).toBe('CUDA gpu-box')
-  expect(await dialog.isVisible()).toBe(true)
-
-  await searchInput.press('Escape')
-  expect(await searchInput.inputValue()).toBe('')
-  expect(await dialog.isVisible()).toBe(true)
-
-  // Second Escape closes dialog!
-  await searchInput.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
-
-  // 4. Reopen dialog, filter by Codex pill, then click Past Claude item -> opens read-only preview (0 CLI spawn!).
-  await toggle.click()
-  await dialog.waitFor({ state: 'visible' })
-  await dialog.locator('[data-past-archived-engine="codex"]').click()
-  expect(await dialog.locator('[data-past-archived-item]').count()).toBe(1)
-  await dialog.locator('[data-past-archived-engine="all"]').click()
-  expect(await dialog.locator('[data-past-archived-item]').count()).toBe(5)
-
-  await dialog
-    .locator(`[data-past-archived-item="${pastClaude.id}"] [role="option"]`)
-    .click()
-  await dialog.waitFor({ state: 'hidden' })
-
-  const preview = page.locator(
-    `[data-herdr-archived-preview="${pastClaude.id}"]`,
-  )
-  await preview.waitFor({ state: 'visible' })
-  const stackingActive = await page.evaluate(() => {
-    const trigger = document.querySelector(
-      '[data-herdr-archived-toggle="true"]',
+    }, initialPastOnlySnapshot)
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-herdr-archived-count="true"]')
+          ?.textContent === '4',
     )
-    const spaceRow = document.querySelector('[data-space-row="true"]')
-    return {
-      ariaCurrent: trigger?.getAttribute('aria-current') ?? null,
-      triggerZ: trigger ? getComputedStyle(trigger).zIndex : null,
-      spaceRowZ: spaceRow ? getComputedStyle(spaceRow).zIndex : null,
+    // Restore original snapshot with 1 manual + 4 past = 5.
+    await page.evaluate((snap) => {
+      window.__pastArchivedUiTest?.emitSnapshot(snap)
+    }, initialPastOnlySnapshot)
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-herdr-archived-count="true"]')
+          ?.textContent === '5',
+    )
+
+    // 2. Click sidebar trigger -> opens PastArchivedDialog with search auto-focused, 5 engine pills, and workspace groups.
+    await toggle.click()
+    const dialog = page.locator('[data-past-archived-dialog="true"]')
+    await dialog.waitFor({ state: 'visible' })
+    const searchInput = dialog.locator('[data-past-archived-search="true"]')
+    await expect(
+      searchInput.evaluate((el) => document.activeElement === el),
+    ).resolves.toBe(true)
+
+    // Engine filter pills render All + all 5 engines.
+    for (const eng of ['all', 'claude', 'codex', 'agy', 'pi', 'vela']) {
+      await dialog
+        .locator(`[data-past-archived-engine="${eng}"]`)
+        .waitFor({ state: 'visible' })
     }
-  })
-  expect(stackingActive).toEqual({
-    ariaCurrent: 'page',
-    triggerZ: 'auto',
-    spaceRowZ: '1',
-  })
-  expect(await preview.getAttribute('data-archived-source')).toBe('past')
-  expect(
-    await preview
-      .locator('[data-archived-readonly-badge="true"]')
-      .textContent(),
-  ).toBe('Past session · Read-only')
-  const hidePreviewBtn = preview.locator(
-    '[data-archived-preview-action="hide"]',
-  )
-  await hidePreviewBtn.waitFor({ state: 'visible' })
-  expect(await hidePreviewBtn.getAttribute('title')).toContain(
-    'untouched on disk',
-  )
-  await preview
-    .getByText('Verified read-only past Claude transcript preview')
-    .waitFor({ state: 'visible' })
-
-  // Verify 0 CLI reopen calls happened on preview!
-  expect(
-    await page.evaluate(() => window.__pastArchivedUiTest?.reopenCalls.length),
-  ).toBe(0)
-
-  // Emit another snapshot tick (archivedChats still does NOT contain pastClaude!) -> preview MUST stay open!
-  await page.evaluate((snap) => {
-    window.__pastArchivedUiTest?.emitSnapshot({
-      ...snap,
-      version: '0.1.25',
-    })
-  }, initialPastOnlySnapshot)
-  await page.waitForTimeout(150)
-  expect(await preview.isVisible()).toBe(true)
-
-  // Blocking Fix #1 regression: Preview Reopen & Hide failures must keep HerdrArchivedPreview mounted and render inline alert + rollback!
-  await page.evaluate(() => {
-    window.__pastArchivedUiTest?.setNextReopenBehavior({
-      delayMs: 60,
-      error: 'SSH remote unreachable',
-    })
-  })
-  await preview.locator('[data-archived-preview-action="reopen"]').click()
-  const previewAlert = preview.getByRole('alert')
-  await previewAlert.waitFor({ state: 'visible' })
-  expect(await previewAlert.textContent()).toContain('SSH remote unreachable')
-  expect(await preview.isVisible()).toBe(true)
-
-  await page.evaluate(() => {
-    window.__pastArchivedUiTest?.setNextForgetError('Disk locked')
-  })
-  await hidePreviewBtn.click()
-  await page.waitForFunction(
-    () =>
-      document
-        .querySelector(
-          `[data-herdr-archived-preview="${CSS.escape('past:claude:111111111111111111111111')}"] [role="alert"]`,
+    // Remote workspace group shows gpu-box machine badge.
+    await dialog
+      .locator('[data-past-archived-machine-badge="gpu-box"]')
+      .waitFor({ state: 'visible' })
+    // Only `past:` items show the subtle `Past` tag.
+    expect(
+      await dialog
+        .locator(`[data-past-archived-item="${pastClaude.id}"] [data-past-tag]`)
+        .count(),
+    ).toBe(1)
+    expect(
+      await dialog
+        .locator(
+          `[data-past-archived-item="${manualArchived.id}"] [data-past-tag]`,
         )
-        ?.textContent?.includes('Disk locked') ?? false,
-  )
-  expect(await preview.isVisible()).toBe(true)
+        .count(),
+    ).toBe(0)
 
-  // Blocking Fix #1 regression: Cmd+K Shift+Enter Reopen on the CURRENTLY previewed session (with delayed RPC) must NOT bounce Home or drop navigation!
-  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
-  await page.evaluate(() => {
-    window.__pastArchivedUiTest?.setNextReopenBehavior({ delayMs: 120 })
-  })
-  await page.keyboard.press(`${modKey}+k`)
-  const paletteInput = page.getByRole('combobox', {
-    name: 'Command palette search',
-  })
-  await paletteInput.waitFor({ state: 'visible' })
-  await paletteInput.fill('External Claude auth')
-  await page
-    .getByRole('option', { name: /External Claude auth refactor/ })
-    .waitFor({ state: 'visible' })
-  // CJK IME keyCode 229 on Enter & Escape inside CommandPalette must not fire action or close palette!
-  await paletteInput.evaluate((el) => {
-    const mk = (key: string) => {
-      const ev = new KeyboardEvent('keydown', {
-        key,
-        bubbles: true,
-        cancelable: true,
-      })
-      Object.defineProperty(ev, 'keyCode', { value: 229 })
-      el.dispatchEvent(ev)
-    }
-    mk('Enter')
-    mk('Escape')
-  })
-  expect(await paletteInput.isVisible()).toBe(true)
-  await paletteInput.press('Shift+Enter')
-  // Wait for delayed reopen -> navigates straight into the resumed live terminal!
-  await page
-    .locator('[data-herdr-row="resumed-2"] [aria-current="page"]')
-    .waitFor({ state: 'visible' })
-  await page
-    .getByText('Live resumed terminal resumed-2')
-    .waitFor({ state: 'visible' })
-
-  // 5. Open dialog -> Hide a `past:` item non-destructively (pastVela).
-  await toggle.click()
-  await dialog.waitFor({ state: 'visible' })
-  const velaRow = dialog.locator(`[data-past-archived-item="${pastVela.id}"]`)
-  await velaRow.hover()
-  const hideRowBtn = velaRow.locator('[data-past-archived-action="hide"]')
-  expect(await hideRowBtn.getAttribute('title')).toContain('untouched on disk')
-  await hideRowBtn.click()
-  await velaRow.waitFor({ state: 'detached' })
-  expect(
-    await page.evaluate(() => window.__pastArchivedUiTest?.forgetCalls),
-  ).toEqual([pastClaude.id, pastVela.id])
-
-  // Close dialog via Close button.
-  await dialog.locator('[data-past-archived-close="true"]').click()
-  await dialog.waitFor({ state: 'hidden' })
-
-  // 6. Cmd+K integration: Open Past & Archived command + Past & Archived group Enter preview & Shift+Enter Reopen!
-  await page.keyboard.press(`${modKey}+k`)
-  await paletteInput.waitFor({ state: 'visible' })
-
-  // Search for "Open Past & Archived" command and open the dialog directly from Cmd+K.
-  await paletteInput.fill('Open Past')
-  const openPastOption = page.getByRole('option', {
-    name: /Open Past & Archived/,
-  })
-  await openPastOption.waitFor({ state: 'visible' })
-  await openPastOption.click()
-  await dialog.waitFor({ state: 'visible' })
-  await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
-
-  // Reopen Cmd+K -> search for Remote Codex CUDA profiler -> Enter opens read-only preview (no extra reopen calls!).
-  const reopensBeforePreview = await page.evaluate(
-    () => window.__pastArchivedUiTest?.reopenCalls.length ?? 0,
-  )
-  await page.keyboard.press(`${modKey}+k`)
-  await paletteInput.waitFor({ state: 'visible' })
-  await paletteInput.fill('CUDA profiler')
-  const codexOpt = page.getByRole('option', {
-    name: /Remote Codex CUDA profiler/,
-  })
-  await codexOpt.waitFor({ state: 'visible' })
-  await paletteInput.press('Enter')
-  const codexPreview = page.locator(
-    `[data-herdr-archived-preview="${pastCodexRemote.id}"]`,
-  )
-  await codexPreview.waitFor({ state: 'visible' })
-  await codexPreview
-    .getByText('CUDA kernel flamegraph captured cleanly on gpu-box.')
-    .waitFor({ state: 'visible' })
-  expect(
-    await page.evaluate(() => window.__pastArchivedUiTest?.reopenCalls.length),
-  ).toBe(reopensBeforePreview)
-
-  // Reopen Cmd+K -> search for Agy Mono palette audit -> Shift+Enter triggers direct Reopen!
-  await page.keyboard.press(`${modKey}+k`)
-  await paletteInput.waitFor({ state: 'visible' })
-  await paletteInput.fill('Agy Mono palette')
-  await page
-    .getByRole('option', { name: /Agy Mono palette audit/ })
-    .waitFor({ state: 'visible' })
-  await paletteInput.press('Shift+Enter')
-
-  await page.waitForFunction(
-    (expected) =>
-      (window.__pastArchivedUiTest?.reopenCalls.length ?? 0) === expected,
-    reopensBeforePreview + 1,
-  )
-  if (pageErrors.length > 0) {
-    throw new Error(`Renderer pageerror: ${pageErrors.join(' | ')}`)
-  }
-  await page
-    .locator('[data-herdr-row="resumed-3"] [aria-current="page"]')
-    .waitFor({ state: 'visible' })
-  await page
-    .getByText('Live resumed terminal resumed-3')
-    .waitFor({ state: 'visible' })
-
-  // 7. Back navigation (Cmd+[ / Alt+Left) returns cleanly to the previously previewed `past:` session!
-  await page.evaluate((isMacPlatform) => {
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: isMacPlatform ? '[' : 'ArrowLeft',
-        code: isMacPlatform ? 'BracketLeft' : 'ArrowLeft',
-        metaKey: isMacPlatform,
-        altKey: !isMacPlatform,
-        bubbles: true,
-        cancelable: true,
-      }),
+    // 3. Collapse remote group, then search -> verifies auto-expand while searching & two-step Escape!
+    const remoteToggle = dialog.locator(
+      '[data-past-archived-machine="gpu-box"] [data-past-archived-group-toggle]',
     )
-  }, process.platform === 'darwin')
-  await codexPreview.waitFor({ state: 'visible' })
+    await remoteToggle.click()
+    expect(await remoteToggle.getAttribute('aria-expanded')).toBe('false')
 
-  // 8. Refresh error surfaces inline error + Retry recovers cleanly, then Reopen keeps row visible with loading spinner before switching!
-  await page.evaluate(() => {
-    window.__pastArchivedUiTest?.setNextListError(
+    await searchInput.fill('CUDA gpu-box')
+    expect(await remoteToggle.getAttribute('aria-expanded')).toBe('true')
+    await dialog
+      .locator(`[data-past-archived-item="${pastCodexRemote.id}"]`)
+      .waitFor({ state: 'visible' })
+    expect(await dialog.locator('[data-past-archived-item]').count()).toBe(1)
+
+    // First Escape clears query without closing dialog!
+    // CJK IME keyCode 229 on Enter & Escape must NOT activate rows, clear query, or close dialog.
+    await dispatchImeEnterAndEscape(searchInput)
+    expect(await searchInput.inputValue()).toBe('CUDA gpu-box')
+    expect(await dialog.isVisible()).toBe(true)
+
+    await searchInput.press('Escape')
+    expect(await searchInput.inputValue()).toBe('')
+    expect(await dialog.isVisible()).toBe(true)
+
+    // Second Escape closes dialog!
+    await searchInput.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+
+    // 4. Reopen dialog, filter by Codex pill, then click Past Claude item -> opens read-only preview (0 CLI spawn!).
+    await toggle.click()
+    await dialog.waitFor({ state: 'visible' })
+    await dialog.locator('[data-past-archived-engine="codex"]').click()
+    expect(await dialog.locator('[data-past-archived-item]').count()).toBe(1)
+    await dialog.locator('[data-past-archived-engine="all"]').click()
+    expect(await dialog.locator('[data-past-archived-item]').count()).toBe(5)
+
+    await dialog
+      .locator(`[data-past-archived-item="${pastClaude.id}"] [role="option"]`)
+      .click()
+    await dialog.waitFor({ state: 'hidden' })
+
+    const preview = page.locator(
+      `[data-herdr-archived-preview="${pastClaude.id}"]`,
+    )
+    await preview.waitFor({ state: 'visible' })
+    const stackingActive = await page.evaluate(() => {
+      const trigger = document.querySelector(
+        '[data-herdr-archived-toggle="true"]',
+      )
+      const spaceRow = document.querySelector('[data-space-row="true"]')
+      return {
+        ariaCurrent: trigger?.getAttribute('aria-current') ?? null,
+        triggerZ: trigger ? getComputedStyle(trigger).zIndex : null,
+        spaceRowZ: spaceRow ? getComputedStyle(spaceRow).zIndex : null,
+      }
+    })
+    expect(stackingActive).toEqual({
+      ariaCurrent: 'page',
+      triggerZ: 'auto',
+      spaceRowZ: '1',
+    })
+    expect(await preview.getAttribute('data-archived-source')).toBe('past')
+    expect(
+      await preview
+        .locator('[data-archived-readonly-badge="true"]')
+        .textContent(),
+    ).toBe('Past session · Read-only')
+    const hidePreviewBtn = preview.locator(
+      '[data-archived-preview-action="hide"]',
+    )
+    await hidePreviewBtn.waitFor({ state: 'visible' })
+    expect(await hidePreviewBtn.getAttribute('title')).toContain(
+      'untouched on disk',
+    )
+    await preview
+      .getByText('Verified read-only past Claude transcript preview')
+      .waitFor({ state: 'visible' })
+
+    // Verify 0 CLI reopen calls happened on preview!
+    expect(
+      await page.evaluate(
+        () => window.__pastArchivedUiTest?.reopenCalls.length,
+      ),
+    ).toBe(0)
+
+    // Emit another snapshot tick (archivedChats still does NOT contain pastClaude!) -> preview MUST stay open!
+    await page.evaluate((snap) => {
+      window.__pastArchivedUiTest?.emitSnapshot({
+        ...snap,
+        version: '0.1.25',
+      })
+    }, initialPastOnlySnapshot)
+    await page.waitForTimeout(150)
+    expect(await preview.isVisible()).toBe(true)
+
+    // Blocking Fix #1 regression: Preview Reopen & Hide failures must keep HerdrArchivedPreview mounted and render inline alert + rollback!
+    await page.evaluate(() => {
+      window.__pastArchivedUiTest?.setNextReopenBehavior({
+        delayMs: 60,
+        error: 'SSH remote unreachable',
+      })
+    })
+    await preview.locator('[data-archived-preview-action="reopen"]').click()
+    const previewAlert = preview.getByRole('alert')
+    await previewAlert.waitFor({ state: 'visible' })
+    expect(await previewAlert.textContent()).toContain('SSH remote unreachable')
+    expect(await preview.isVisible()).toBe(true)
+
+    await page.evaluate(() => {
+      window.__pastArchivedUiTest?.setNextForgetError('Disk locked')
+    })
+    await hidePreviewBtn.click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector(
+            `[data-herdr-archived-preview="${CSS.escape('past:claude:111111111111111111111111')}"] [role="alert"]`,
+          )
+          ?.textContent?.includes('Disk locked') ?? false,
+    )
+    expect(await preview.isVisible()).toBe(true)
+
+    // Blocking Fix #1 regression: Cmd+K Shift+Enter Reopen on the CURRENTLY previewed session (with delayed RPC) must NOT bounce Home or drop navigation!
+    const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await page.evaluate(() => {
+      window.__pastArchivedUiTest?.setNextReopenBehavior({ delayMs: 120 })
+    })
+    await page.keyboard.press(`${modKey}+k`)
+    const paletteInput = page.getByRole('combobox', {
+      name: 'Command palette search',
+    })
+    await paletteInput.waitFor({ state: 'visible' })
+    await paletteInput.fill('External Claude auth')
+    await page
+      .getByRole('option', { name: /External Claude auth refactor/ })
+      .waitFor({ state: 'visible' })
+    // CJK IME keyCode 229 on Enter & Escape inside CommandPalette must not fire action or close palette!
+    await dispatchImeEnterAndEscape(paletteInput)
+    expect(await paletteInput.isVisible()).toBe(true)
+    await paletteInput.press('Shift+Enter')
+    // Wait for delayed reopen -> navigates straight into the resumed live terminal!
+    await page
+      .locator('[data-herdr-row="resumed-2"] [aria-current="page"]')
+      .waitFor({ state: 'visible' })
+    await page
+      .getByText('Live resumed terminal resumed-2')
+      .waitFor({ state: 'visible' })
+
+    // 5. Open dialog -> Hide a `past:` item non-destructively (pastVela).
+    await toggle.click()
+    await dialog.waitFor({ state: 'visible' })
+    const velaRow = dialog.locator(`[data-past-archived-item="${pastVela.id}"]`)
+    await velaRow.hover()
+    const hideRowBtn = velaRow.locator('[data-past-archived-action="hide"]')
+    expect(await hideRowBtn.getAttribute('title')).toContain(
+      'untouched on disk',
+    )
+    await hideRowBtn.click()
+    await velaRow.waitFor({ state: 'detached' })
+    expect(
+      await page.evaluate(() => window.__pastArchivedUiTest?.forgetCalls),
+    ).toEqual([pastClaude.id, pastVela.id])
+
+    // Close dialog via Close button.
+    await dialog.locator('[data-past-archived-close="true"]').click()
+    await dialog.waitFor({ state: 'hidden' })
+
+    // 6. Cmd+K integration: Open Past & Archived command + Past & Archived group Enter preview & Shift+Enter Reopen!
+    await page.keyboard.press(`${modKey}+k`)
+    await paletteInput.waitFor({ state: 'visible' })
+
+    // Search for "Open Past & Archived" command and open the dialog directly from Cmd+K.
+    await paletteInput.fill('Open Past')
+    const openPastOption = page.getByRole('option', {
+      name: /Open Past & Archived/,
+    })
+    await openPastOption.waitFor({ state: 'visible' })
+    await openPastOption.click()
+    await dialog.waitFor({ state: 'visible' })
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+
+    // Reopen Cmd+K -> search for Remote Codex CUDA profiler -> Enter opens read-only preview (no extra reopen calls!).
+    const reopensBeforePreview = await page.evaluate(
+      () => window.__pastArchivedUiTest?.reopenCalls.length ?? 0,
+    )
+    await page.keyboard.press(`${modKey}+k`)
+    await paletteInput.waitFor({ state: 'visible' })
+    await paletteInput.fill('CUDA profiler')
+    const codexOpt = page.getByRole('option', {
+      name: /Remote Codex CUDA profiler/,
+    })
+    await codexOpt.waitFor({ state: 'visible' })
+    await paletteInput.press('Enter')
+    const codexPreview = page.locator(
+      `[data-herdr-archived-preview="${pastCodexRemote.id}"]`,
+    )
+    await codexPreview.waitFor({ state: 'visible' })
+    await codexPreview
+      .getByText('CUDA kernel flamegraph captured cleanly on gpu-box.')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page.evaluate(
+        () => window.__pastArchivedUiTest?.reopenCalls.length,
+      ),
+    ).toBe(reopensBeforePreview)
+
+    // Reopen Cmd+K -> search for Agy Mono palette audit -> Shift+Enter triggers direct Reopen!
+    await page.keyboard.press(`${modKey}+k`)
+    await paletteInput.waitFor({ state: 'visible' })
+    await paletteInput.fill('Agy Mono palette')
+    await page
+      .getByRole('option', { name: /Agy Mono palette audit/ })
+      .waitFor({ state: 'visible' })
+    await paletteInput.press('Shift+Enter')
+
+    await page.waitForFunction(
+      (expected) =>
+        (window.__pastArchivedUiTest?.reopenCalls.length ?? 0) === expected,
+      reopensBeforePreview + 1,
+    )
+    if (pageErrors.length > 0) {
+      throw new Error(`Renderer pageerror: ${pageErrors.join(' | ')}`)
+    }
+    await page
+      .locator('[data-herdr-row="resumed-3"] [aria-current="page"]')
+      .waitFor({ state: 'visible' })
+    await page
+      .getByText('Live resumed terminal resumed-3')
+      .waitFor({ state: 'visible' })
+
+    // 7. Back navigation (Cmd+[ / Alt+Left) returns cleanly to the previously previewed `past:` session!
+    await page.evaluate((isMacPlatform) => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: isMacPlatform ? '[' : 'ArrowLeft',
+          code: isMacPlatform ? 'BracketLeft' : 'ArrowLeft',
+          metaKey: isMacPlatform,
+          altKey: !isMacPlatform,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    }, process.platform === 'darwin')
+    await codexPreview.waitFor({ state: 'visible' })
+
+    // 8. Refresh error surfaces inline error + Retry recovers cleanly, then Reopen keeps row visible with loading spinner before switching!
+    await page.evaluate(() => {
+      window.__pastArchivedUiTest?.setNextListError(
+        'Temporary remote SSH timeout',
+      )
+    })
+    await toggle.click()
+    await dialog.waitFor({ state: 'visible' })
+    const inlineError = dialog.locator(
+      '[data-past-archived-inline-error="true"]',
+    )
+    await inlineError.waitFor({ state: 'visible' })
+    expect(await inlineError.textContent()).toContain(
       'Temporary remote SSH timeout',
     )
-  })
-  await toggle.click()
-  await dialog.waitFor({ state: 'visible' })
-  const inlineError = dialog.locator('[data-past-archived-inline-error="true"]')
-  await inlineError.waitFor({ state: 'visible' })
-  expect(await inlineError.textContent()).toContain(
-    'Temporary remote SSH timeout',
-  )
-  await inlineError.getByRole('button', { name: 'Retry' }).click()
-  await inlineError.waitFor({ state: 'hidden' })
+    await inlineError.getByRole('button', { name: 'Retry' }).click()
+    await inlineError.waitFor({ state: 'hidden' })
 
-  await page.evaluate(() => {
-    window.__pastArchivedUiTest?.setNextReopenBehavior({ delayMs: 180 })
-  })
-  const codexRow = dialog.locator(
-    `[data-past-archived-item="${pastCodexRemote.id}"]`,
-  )
-  await codexRow.hover()
-  await codexRow.locator('[data-past-archived-action="reopen"]').click()
-  // Row stays visible with StatusMark loading spinner while Reopen is in flight!
-  await codexRow
-    .locator(
-      '[data-past-archived-action="reopen"] [data-status-mark="loading"]',
+    await page.evaluate(() => {
+      window.__pastArchivedUiTest?.setNextReopenBehavior({ delayMs: 180 })
+    })
+    const codexRow = dialog.locator(
+      `[data-past-archived-item="${pastCodexRemote.id}"]`,
     )
-    .waitFor({ state: 'visible' })
-  await dialog.waitFor({ state: 'hidden' })
-  await page
-    .locator('[data-herdr-row="resumed-4"] [aria-current="page"]')
-    .waitFor({ state: 'visible' })
+    await codexRow.hover()
+    await codexRow.locator('[data-past-archived-action="reopen"]').click()
+    // Row stays visible with StatusMark loading spinner while Reopen is in flight!
+    await codexRow
+      .locator(
+        '[data-past-archived-action="reopen"] [data-status-mark="loading"]',
+      )
+      .waitFor({ state: 'visible' })
+    await dialog.waitFor({ state: 'hidden' })
+    await page
+      .locator('[data-herdr-row="resumed-4"] [aria-current="page"]')
+      .waitFor({ state: 'visible' })
 
-  expect(pageErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await handle.dispose()
+  }
 }, 45_000)

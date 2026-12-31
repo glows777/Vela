@@ -1,14 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HerdrClient } from '../src/main/herdr/client.ts'
@@ -43,21 +35,19 @@ import type {
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
 } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-ongoing-test-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function createSilentOngoingClient(snap: ReturnType<typeof makeSnapshot>) {

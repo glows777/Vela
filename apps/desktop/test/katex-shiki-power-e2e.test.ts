@@ -13,11 +13,18 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
 import { buildNotificationHudHtml } from '../src/main/notification-hud-html.ts'
-import type { DesktopBridge, Event, Message } from '../src/shared/bridge.ts'
+import type { Event, Message } from '../src/shared/bridge.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import {
+  makeLocalSpaceDocs,
+  makeSnapshot,
+  makeTerminal,
+  makeTranscriptState,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -123,141 +130,73 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
         createdAt: '2026-12-25T10:00:01.000Z',
       },
     ]
-    const herdrSnapshot = {
-      connection: 'connected' as const,
-      socketPath: '/tmp/herdr.sock',
-      version: '0.1.23',
-      coreName: 'herdr-core',
-      features: ['v1'],
-      herdrAppAvailable: true,
-      machines: [],
-      templates: [],
-      docs: {
-        '': {
-          machine: null,
-          spaces: [
-            {
-              id: 'sp-a5',
-              name: 'Slice A5 Lab',
-              folder: '/fixture/a5',
-              tabs: [{ id: 'tab-a5', name: '1', terminals: ['t-a5'] }],
-            },
-          ],
-        },
-      },
-      terminals: [
-        {
-          address: 't-a5',
-          machine: null,
-          engine: 'claude' as const,
-          name: null,
+    const herdrSnapshot = makeSnapshot(
+      [
+        makeTerminal('t-a5', {
           title: 'Slice A5 Lab',
           labels: { 'herdr.space': 'sp-a5', 'vela.title': 'Slice A5 Lab' },
-          argv: ['claude'],
           cwd: '/fixture/a5',
-          state: 'live' as const,
-          created_ms: 1_700_000_000_000,
-          finished_ms: null,
-          pid: 1001,
-          parent: null,
-          cols: 120,
           rows: 36,
           keep: false,
-          reason: null,
-          exit_code: null,
-          signal: null,
           turn: 2,
-          reported: true,
           status: { state: 'blocked', kind: 'permission' },
-          status_ms: 1_700_000_010_000,
-          records: {},
           foreground: {
             pid: 1002,
             name: 'claude',
             argv: ['claude'],
             cwd: '/fixture/a5',
           },
-          first_message: null,
-          template: null,
           identity: 't-a5',
-        },
+        }),
       ],
-      sessionTitles: {},
-    }
+      {
+        socketPath: '/tmp/herdr.sock',
+        version: '0.1.23',
+        coreName: 'herdr-core',
+        features: ['v1'],
+        herdrAppAvailable: true,
+        docs: makeLocalSpaceDocs(['t-a5'], {
+          spaceId: 'sp-a5',
+          spaceName: 'Slice A5 Lab',
+          folder: '/fixture/a5',
+          tabId: 'tab-a5',
+          tabName: '1',
+        }),
+      },
+    )
 
-    const script = await page.addInitScript(
-      ({ settings, herdrSnapshot, messages }) => {
+    const script = await installHerdrUiBridge(
+      page,
+      {
+        settings: initialSettings,
+        snapshot: herdrSnapshot,
+        transcripts: {
+          't-a5': makeTranscriptState('t-a5', {
+            binding: {
+              kind: 'file',
+              engine: 'claude',
+              sessionId: 'sess-a5',
+              source: 'label',
+            },
+            messages,
+          }),
+        },
+      },
+      () => {
+        const tb = window.__velaTestBridge!
         const listeners = new Set<(event: Event) => void>()
-        const noopAsync = async () => {}
-        const noopSub = () => () => {}
         window.__a5EmitEvent = (event: Event) => {
           for (const fn of listeners) fn(event)
         }
-        const bridge: Partial<DesktopBridge> = {
-          settings: async () => settings,
-          savePreferences: async (patch) => ({ ...settings, ...patch }),
-          onEvent: (listener) => {
+        tb.patchBridge({
+          onEvent: (listener: (event: Event) => void) => {
             listeners.add(listener)
             return () => {
               listeners.delete(listener)
             }
           },
-          herdr: {
-            getSnapshot: async () => herdrSnapshot,
-            onSnapshot: noopSub,
-            reconnect: noopAsync,
-            get: async () => herdrSnapshot.terminals[0]!,
-            markSeen: noopAsync,
-            setActiveTerminal: noopAsync,
-            onNavigateTerminal: noopSub,
-            getTranscript: async () => ({
-              terminal: 't-a5',
-              binding: {
-                kind: 'file',
-                engine: 'claude',
-                sessionId: 'sess-a5',
-                source: 'label',
-              },
-              messages,
-              hasEarlier: false,
-              totalLines: messages.length,
-            }),
-            unwatchTranscript: noopAsync,
-            loadEarlierTranscript: async () => ({
-              terminal: 't-a5',
-              binding: {
-                kind: 'file',
-                engine: 'claude',
-                sessionId: 'sess-a5',
-                source: 'label',
-              },
-              messages,
-              hasEarlier: false,
-              totalLines: messages.length,
-            }),
-            listTranscriptCandidates: async () => [],
-            onTranscriptUpdate: noopSub,
-            onLivePreview: noopSub,
-            getApproval: async () => null,
-            getSettings: async () => ({
-              notificationsEnabled: true,
-              suppressWhenHerdrFrontmost: true,
-              defaultBypassPermissions: false,
-              mutedTerminals: [],
-            }),
-            saveSettings: async () => ({
-              notificationsEnabled: true,
-              suppressWhenHerdrFrontmost: true,
-              defaultBypassPermissions: false,
-              mutedTerminals: [],
-            }),
-            getModelControl: async () => null,
-            listCommands: async () => [],
-          } as DesktopBridge['herdr'],
-        }
-        window.vela = { ...window.vela, ...bridge } as DesktopBridge
+        })
       },
-      { settings: initialSettings, herdrSnapshot, messages },
     )
 
     // Write a strict-CSP HTML entry using the exact production CSP from `apps/desktop/index.html`.
@@ -585,10 +524,16 @@ test('Electron E2E: Notification HUD plays 160ms exit animation with fallback cl
   const init = await page.addInitScript(() => {
     const heights: number[] = []
     let stateListener: ((state: unknown) => void) | undefined
-    ;(window as unknown as Record<string, unknown>).__hudHeights = heights
-    ;(window as unknown as Record<string, unknown>).__hudPushState = (
-      state: unknown,
-    ) => stateListener?.(state)
+    ;(window as unknown as Record<string, unknown>).__hudTest = {
+      heights,
+      pushCards: (cards: unknown[]) =>
+        stateListener?.({
+          themeMode: 'light',
+          themeVars: {},
+          icons: {},
+          cards,
+        }),
+    }
     ;(window as unknown as Record<string, unknown>).velaHud = {
       onState: (listener: (state: unknown) => void) => {
         stateListener = listener
@@ -624,22 +569,17 @@ test('Electron E2E: Notification HUD plays 160ms exit animation with fallback cl
     }
 
     const normalExit = await page.evaluate(async (sampleCard) => {
-      const push = (
-        window as unknown as { __hudPushState: (s: unknown) => void }
-      ).__hudPushState
-      const heights = (window as unknown as { __hudHeights: number[] })
-        .__hudHeights
-      push({
-        themeMode: 'light',
-        themeVars: {},
-        icons: {},
-        cards: [sampleCard],
-      })
+      const hud = (
+        window as unknown as {
+          __hudTest: { heights: number[]; pushCards: (c: unknown[]) => void }
+        }
+      ).__hudTest
+      hud.pushCards([sampleCard])
       await new Promise((r) => requestAnimationFrame(r))
       const mountedCount = document.querySelectorAll('.hud-card').length
 
       // Remove card: should enter `.exiting` immediately (not vanish at 0ms).
-      push({ themeMode: 'light', themeVars: {}, icons: {}, cards: [] })
+      hud.pushCards([])
       const exitingImmediate =
         document.querySelectorAll('.hud-card.exiting').length
       const exitingTransition = getComputedStyle(
@@ -653,7 +593,7 @@ test('Electron E2E: Notification HUD plays 160ms exit animation with fallback cl
         exitingImmediate,
         exitingTransition,
         remainingAfterExit: document.querySelectorAll('.hud-card').length,
-        lastHeight: heights.at(-1),
+        lastHeight: hud.heights.at(-1),
       }
     }, card)
 
@@ -666,28 +606,23 @@ test('Electron E2E: Notification HUD plays 160ms exit animation with fallback cl
     // 2. prefers-reduced-motion: reduce disables entering slide/transitions and removes immediately at 0ms.
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const reducedAudit = await page.evaluate((sampleCard) => {
-      const push = (
-        window as unknown as { __hudPushState: (s: unknown) => void }
-      ).__hudPushState
-      const heights = (window as unknown as { __hudHeights: number[] })
-        .__hudHeights
-      push({
-        themeMode: 'light',
-        themeVars: {},
-        icons: {},
-        cards: [sampleCard],
-      })
+      const hud = (
+        window as unknown as {
+          __hudTest: { heights: number[]; pushCards: (c: unknown[]) => void }
+        }
+      ).__hudTest
+      hud.pushCards([sampleCard])
       const enteringEl = document.querySelector('.hud-card.entering')!
       const enteringStyle = getComputedStyle(enteringEl)
       const animationName = enteringStyle.animationName
       const transitionDuration = enteringStyle.transitionDuration
 
-      push({ themeMode: 'light', themeVars: {}, icons: {}, cards: [] })
+      hud.pushCards([])
       return {
         animationName,
         transitionDuration,
         remainingImmediate: document.querySelectorAll('.hud-card').length,
-        lastHeight: heights.at(-1),
+        lastHeight: hud.heights.at(-1),
       }
     }, card)
 

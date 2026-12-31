@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { formatStartupBlockedMessage } from '../../src/main/herdr/screen-state/index.ts'
@@ -49,10 +49,7 @@ import {
   findRetryableHumanPrompt,
   ProjectTurnStatusBar,
 } from '../../src/renderer/projects/project-turn-status-bar.tsx'
-import {
-  applyProjectsBridgeEvent,
-  resetProjectsStoreForTest,
-} from '../../src/renderer/projects/projects-store.ts'
+import { applyProjectsBridgeEvent } from '../../src/renderer/projects/projects-store.ts'
 import {
   type P2PApprovalRequest,
   type ProjectAttachedOutput,
@@ -62,19 +59,11 @@ import {
   type ProjectThreadRef,
   STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../src/shared/projects.ts'
+import { registerProjectsUiAfterEach } from './projects-test-helpers.ts'
 
-const origWindow = (globalThis as { window?: unknown }).window
-
-afterEach(() => {
-  resetProjectsStoreForTest()
+registerProjectsUiAfterEach(() => {
   resetProjectMessagesStoreForTest()
   discardComposerDraft('herdr:local/standalone-1')
-  applyLocalePreference('en', undefined, false)
-  if (origWindow === undefined) {
-    delete (globalThis as { window?: unknown }).window
-  } else {
-    ;(globalThis as { window?: unknown }).window = origWindow
-  }
 })
 
 function makeMessage(
@@ -795,28 +784,39 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
       },
     ]
 
-    const enHtml = renderToStaticMarkup(
-      createElement(
-        'div',
-        null,
-        createElement(ProjectMessageModeSwitch, {
-          value: 'messages',
-          onChange: () => {},
-          dataAttr: 'main:vela-core',
-        }),
-        createElement(ProjectQuotedRootBanner, {
-          quoted: {
-            id: 'msg_root',
-            authorKind: 'human',
-            content: 'Ship pure Channel Message Log without raw CLI noise.',
-            timestamp: Date.UTC(2026, 11, 29, 9, 30, 0),
-          },
-        }),
-        createElement(ProjectSubscriptionBadges, {
-          threadId: 'th-1',
-          subscriptions: subs,
-        }),
-      ),
+    const renderModeAndQuote = (
+      content: string,
+      withSubs?: ProjectSubscriptionSummary[],
+    ) =>
+      renderToStaticMarkup(
+        createElement(
+          'div',
+          null,
+          createElement(ProjectMessageModeSwitch, {
+            value: 'messages',
+            onChange: () => {},
+            dataAttr: 'main:vela-core',
+          }),
+          createElement(ProjectQuotedRootBanner, {
+            quoted: {
+              id: 'msg_root',
+              authorKind: 'human',
+              content,
+              timestamp: Date.UTC(2026, 11, 29, 9, 30, 0),
+            },
+          }),
+          withSubs
+            ? createElement(ProjectSubscriptionBadges, {
+                threadId: 'th-1',
+                subscriptions: withSubs,
+              })
+            : null,
+        ),
+      )
+
+    const enHtml = renderModeAndQuote(
+      'Ship pure Channel Message Log without raw CLI noise.',
+      subs,
     )
     expect(enHtml).toContain('Messages')
     expect(enHtml).toContain('Session')
@@ -828,25 +828,7 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
     expect(enHtml).toContain('ci.example.com/builds/42')
 
     applyLocalePreference('zh-Hans', undefined, false)
-    const zhHtml = renderToStaticMarkup(
-      createElement(
-        'div',
-        null,
-        createElement(ProjectMessageModeSwitch, {
-          value: 'messages',
-          onChange: () => {},
-          dataAttr: 'main:vela-core',
-        }),
-        createElement(ProjectQuotedRootBanner, {
-          quoted: {
-            id: 'msg_root',
-            authorKind: 'human',
-            content: '保持纯消息流视图。',
-            timestamp: Date.UTC(2026, 11, 29, 9, 30, 0),
-          },
-        }),
-      ),
-    )
+    const zhHtml = renderModeAndQuote('保持纯消息流视图。')
     expect(zhHtml).toContain('消息')
     expect(zhHtml).toContain('会话')
     expect(zhHtml).toContain('原始需求')

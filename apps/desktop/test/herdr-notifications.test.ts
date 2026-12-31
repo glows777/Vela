@@ -15,6 +15,7 @@ import type {
 import {
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  waitUntil as waitUntilCondition,
 } from './support/fixtures.ts'
 
 async function waitUntil(
@@ -22,13 +23,7 @@ async function waitUntil(
   label: string,
   timeoutMs = 2_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (check()) return
-    await Bun.sleep(5)
-  }
-  if (check()) return
-  throw new Error(`Timed out waiting for: ${label}`)
+  return waitUntilCondition(check, label, timeoutMs, 25)
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {

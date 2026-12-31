@@ -1,15 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { WebSocketServer } from 'ws'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
@@ -22,7 +14,6 @@ import {
   FRAME_DATA,
   FRAME_RESIZE,
 } from '../src/main/herdr/framing.ts'
-import type { HerdrIpcSender } from '../src/main/herdr/ipc-dispatch.ts'
 import {
   openTerminalInHerdr,
   validateHerdrAddress,
@@ -46,7 +37,6 @@ import {
 import { resolveUsageDbPath, UsageStore } from '../src/main/usage/store.ts'
 import { buildHerdrSidebarModel } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import type {
-  HerdrAttachEvent,
   HerdrAttachInfo,
   HerdrLivePreview,
   HerdrReplySuggestionsState,
@@ -65,6 +55,13 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  initGitRepo,
+  makeSnapshot,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import { makeHerdrIpcSender as makeMockSender } from './support/test-utils.ts'
 
 const activeProxies: RemoteHerdrProxy[] = []
 const activeRegistries: RemoteHostRegistry[] = []
@@ -75,63 +72,26 @@ const activeWsServers: Array<{ server: Server; wss: WebSocketServer }> = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function initTempGitRepo(dir: string): void {
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# Remote Workspace Repo\n', 'utf8')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir })
+  initGitRepo(dir, { readmeContent: '# Remote Workspace Repo\n' })
   writeFileSync(join(dir, 'README.md'), '# Modified Remote Repo\n', 'utf8')
-}
-
-function makeMockSender(id: number): {
-  sender: HerdrIpcSender
-  events: Array<{ streamId: string; event: HerdrAttachEvent }>
-  destroy(): void
-} {
-  let destroyed = false
-  const events: Array<{ streamId: string; event: HerdrAttachEvent }> = []
-  return {
-    sender: {
-      id,
-      isDestroyed: () => destroyed,
-      sendEvent: (streamId, event) => {
-        events.push({ streamId, event })
-      },
-    },
-    events,
-    destroy: () => {
-      destroyed = true
-    },
-  }
 }
 
 function makeBaseSnapshot(
   terminals: HerdrTerminal[],
   extra?: Partial<HerdrSnapshot>,
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeSnapshot(terminals, {
     socketPath: '/tmp/fake.sock',
     version: '0.1.23',
     coreName: 'hc',
     features: [],
-    terminals,
-    machines: [],
-    docs: {},
-    templates: [],
     herdrAppAvailable: true,
-    sessionTitles: {},
     ...extra,
-  }
+  })
 }
 
 afterEach(async () => {
@@ -148,9 +108,7 @@ afterEach(async () => {
       entry.server.closeAllConnections?.()
     })
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Snapshot overlay, AGENTS non-pollution, and openTerminalInHerdr fail-closed guardrail', () => {

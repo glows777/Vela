@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import {
@@ -30,8 +29,10 @@ import { HerdrTranscriptService } from '../../src/main/herdr/transcript-service.
 import { buildAppPaletteItems } from '../../src/renderer/frame/app-palette.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
 } from '../support/fixtures.ts'
 
 const UUID_1 = '11111111-2222-4333-8444-555555555551'
@@ -42,15 +43,11 @@ const UUID_5 = '55555555-6666-4777-8888-999999999995'
 
 const tempDirs: string[] = []
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTempDir(prefix = 'vela-h2-identity-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {

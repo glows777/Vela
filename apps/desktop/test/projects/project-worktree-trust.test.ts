@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFile, execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -28,35 +27,28 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import {
+  cleanupTrackedTempDirs,
+  initGitRepo as initBaseGitRepo,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } = fs
-const nativeRealpath = realpathSync.native ?? realpathSync
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = nativeRealpath(mkdtempSync(path.join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { nativeRealpath: true })
 }
 
 function initGitRepo(repoDir: string): void {
-  mkdirSync(repoDir, { recursive: true })
-  const runGit = (args: string[]) => execFileSync('git', args, { cwd: repoDir })
-  runGit(['init', '-q', '-b', 'main'])
-  runGit(['config', 'user.email', 'test@vela.local'])
-  runGit(['config', 'user.name', 'Vela Test'])
-  writeFileSync(path.join(repoDir, 'README.md'), 'hello\n', 'utf8')
-  runGit(['add', '.'])
-  runGit(['commit', '-q', '-m', 'init'])
+  initBaseGitRepo(repoDir)
 }
 
 function seedVelaTrustDb(dbPath: string, rows: Array<[string, number]>): void {
@@ -252,10 +244,7 @@ function makeLocalExecAsRemote(remoteHome: string) {
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('project worktree auto-trust & macOS APFS case canonicalization', () => {

@@ -1,7 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { describe, expect, test } from 'bun:test'
 import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
 import { ProjectEventWatcher } from '../../src/main/projects/event-watcher.ts'
@@ -21,18 +19,10 @@ import {
 } from '../../src/main/projects/prompts.ts'
 import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
+import { makeThread } from '../support/fixtures.ts'
+import { createProjectsTestScope } from './projects-test-helpers.ts'
 
-const cleanupDirs: string[] = []
-const closeables: Array<() => Promise<void> | void> = []
-
-afterEach(async () => {
-  for (const fn of closeables.splice(0).reverse()) {
-    await fn()
-  }
-  for (const dir of cleanupDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+const { dirs, callbacks: closeables } = createProjectsTestScope()
 
 async function mcpPost(
   url: string,
@@ -88,8 +78,7 @@ async function callTool(
 }
 
 async function setupHarness() {
-  const agentDir = mkdtempSync(join(tmpdir(), 'vela-mcp-test-'))
-  cleanupDirs.push(agentDir)
+  const agentDir = dirs.makeTempDir('vela-mcp-test-')
   const store = new ProjectStore({ agentDir, env: {} })
   const channelStore = new ProjectChannelStore({ store })
   const memoryService = new ProjectMemoryService({ store })
@@ -107,17 +96,13 @@ async function setupHarness() {
   // Seed a worker thread in projA
   await store.mutateThreads(projA.slug, () => ({
     next: [
-      {
-        id: 'thr_1',
+      makeThread('thr_1', {
         title: 'Build MCP',
         terminalAddress: 't1',
-        machine: null,
         engine: 'claude',
-        status: 'working',
-        pinned: false,
         createdAt: 1000,
         updatedAt: 1000,
-      },
+      }),
     ],
     result: undefined,
   }))

@@ -1,12 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   parseAgyTranscript,
@@ -62,18 +55,13 @@ import {
   failedBindingState,
   stateSignature,
 } from '../src/main/herdr/transcript-watch.ts'
+import { createTempDirTracker } from './support/fixtures.ts'
 
-const tempRoots: string[] = []
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempRoots.push(dir)
-  return dir
-}
+const tempDirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => tempDirs.makeTempDir(prefix)
 
 afterAll(() => {
-  for (const dir of tempRoots) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
 
 function jsonl(entries: unknown[], firstLine = 1) {

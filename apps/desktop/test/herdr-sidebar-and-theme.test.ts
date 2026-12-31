@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type HerdrArchiveClient,
@@ -72,23 +64,21 @@ import {
 } from '../src/renderer/herdr/terminal-viewport-helpers.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
 } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 afterEach(() => {
   resetSidebarJumpRegistryForTest()
   discardComposerDraft('herdr:b4-draft-test')
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTerminal(

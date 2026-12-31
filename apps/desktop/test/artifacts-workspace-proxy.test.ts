@@ -1,16 +1,7 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
-import { buildArtifactCsp } from '../src/main/artifacts/csp.ts'
 import { dispatchArtifactsRequest } from '../src/main/artifacts/dispatch.ts'
 import { createArtifactRequestHandler } from '../src/main/artifacts/handler.ts'
 import { createArtifactRegistry } from '../src/main/artifacts/registry.ts'
@@ -20,14 +11,20 @@ import {
 } from '../src/shared/artifacts.ts'
 import type {
   HerdrExecOptions,
-  HerdrExecResult,
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
   makeLocalWorkspaceResolverDeps,
+  makeTrackedTempDir,
 } from './support/fixtures.ts'
+import {
+  expectUniformStrictHeaders,
+  makeExecOutput as makeExecResult,
+} from './support/test-utils.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -41,99 +38,40 @@ const tempDirs: string[] = []
 const cleanupCallbacks: Array<() => void> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function makeRemoteTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
-    address: 'rohan/t1',
-    machine: 'rohan',
-    engine: 'claude',
-    name: null,
+  return makeBaseTerminal('rohan/t1', {
     title: 'Remote Claude',
-    labels: {},
-    argv: ['claude'],
     cwd: '/srv/project',
-    state: 'live',
     created_ms: 1000,
-    finished_ms: null,
     pid: 123,
-    parent: null,
     cols: 80,
     rows: 24,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
     reported: false,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'remote-id-1',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return makeBaseSnapshot({
+  return makeBaseSnapshot(terminals, {
     socketPath: '/tmp/herdr.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: [],
-    terminals,
   })
-}
-
-function makeExecResult(
-  stdout: string | Uint8Array,
-  stderr = '',
-  code = 0,
-): HerdrExecResult {
-  const stdoutBytes =
-    typeof stdout === 'string'
-      ? Buffer.from(stdout, 'utf8')
-      : Buffer.from(stdout)
-  const stderrBytes = Buffer.from(stderr, 'utf8')
-  return {
-    stdout: stdoutBytes.toString('utf8'),
-    stderr,
-    stdoutBytes,
-    stderrBytes,
-    stdoutBase64: stdoutBytes.toString('base64'),
-    stderrBase64: stderrBytes.toString('base64'),
-    code,
-    signal: null,
-    truncated: false,
-    timed_out: false,
-    ms: 2,
-  }
-}
-
-function expectUniformStrictHeaders(
-  response: Response,
-  allowNetwork = false,
-): void {
-  expect(response.headers.get('content-security-policy')).toBe(
-    buildArtifactCsp({ allowNetwork }),
-  )
-  expect(response.headers.get('x-content-type-options')).toBe('nosniff')
-  expect(response.headers.get('referrer-policy')).toBe('no-referrer')
-  expect(response.headers.get('cache-control')).toBe('no-store')
 }
 
 afterEach(() => {
   for (const fn of cleanupCallbacks.splice(0)) fn()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('local and remote Herdr workspace proxy + confinement', () => {

@@ -6,8 +6,15 @@
  */
 
 import type { Page } from 'playwright'
-import type { DesktopBridge, SettingsState } from '../../src/shared/bridge.ts'
 import type {
+  DesktopBridge,
+  Message,
+  Project,
+  Session,
+  SettingsState,
+} from '../../src/shared/bridge.ts'
+import type {
+  HerdrLivePreview,
   HerdrSnapshot,
   HerdrTranscriptState,
 } from '../../src/shared/herdr.ts'
@@ -15,9 +22,16 @@ import type {
 export interface BaseHerdrBridgeSeed {
   settings: SettingsState
   snapshot: HerdrSnapshot
-  transcripts?: Record<string, HerdrTranscriptState>
+  transcripts?: Record<string, HerdrTranscriptState<Message>>
   homeDir?: string
   clearSidebarCollapsed?: boolean
+  legacyProjects?: Project[]
+  sessions?: Session[]
+  messagesBySession?: Record<string, Message[]>
+  defaultBypassPermissions?: boolean
+  withDefaultWorkspaceInspector?: boolean
+  withDefaultTerminalProfile?: boolean
+  skipSubframes?: boolean
 }
 
 export interface VelaTestBridgeHandle {
@@ -26,9 +40,13 @@ export interface VelaTestBridgeHandle {
   emitSnapshot(next?: HerdrSnapshot): void
   getSettings(): SettingsState
   setSettings(next: SettingsState): void
-  getTranscript(addr: string): HerdrTranscriptState | undefined
-  setTranscript(addr: string, state: HerdrTranscriptState): void
-  emitTranscript(addr: string, state: HerdrTranscriptState): void
+  getTranscript(addr: string): HerdrTranscriptState<Message> | undefined
+  setTranscript(addr: string, state: HerdrTranscriptState<Message>): void
+  emitTranscript(
+    addrOrState: string | HerdrTranscriptState<Message>,
+    maybeState?: HerdrTranscriptState<Message>,
+  ): void
+  emitLivePreview(preview: HerdrLivePreview): void
   emitNavigateTerminal(addr: string): void
   patchHerdr(overrides: Record<string, unknown>): void
   patchBridge(overrides: Record<string, unknown>): void
@@ -47,16 +65,22 @@ declare global {
  * runtime closure imports because Playwright serializes it via `.toString()`).
  */
 export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
+  if (seed.skipSubframes && window.top !== window) return
   let liveSnap = structuredClone(seed.snapshot)
   let currentSettings = structuredClone(seed.settings)
-  const transcripts: Record<string, HerdrTranscriptState> = structuredClone(
-    seed.transcripts ?? {},
-  )
+  const transcripts: Record<
+    string,
+    HerdrTranscriptState<Message>
+  > = structuredClone(seed.transcripts ?? {})
   const homeDir = seed.homeDir ?? seed.settings.homeDir ?? '/fixture/home'
+  const legacyProjects = structuredClone(seed.legacyProjects ?? [])
+  const sessions = structuredClone(seed.sessions ?? [])
+  const messagesBySession = structuredClone(seed.messagesBySession ?? {})
   const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
   const transcriptListeners = new Set<
-    (addr: string, state: HerdrTranscriptState) => void
+    (state: HerdrTranscriptState<Message>) => void
   >()
+  const livePreviewListeners = new Set<(preview: HerdrLivePreview) => void>()
   const navigateListeners = new Set<(addr: string) => void>()
 
   const emitSnapshot = (next?: HerdrSnapshot) => {
@@ -65,10 +89,20 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
     for (const fn of snapListeners) fn(payload)
   }
 
-  const emitTranscript = (addr: string, state: HerdrTranscriptState) => {
+  const emitTranscript = (
+    addrOrState: string | HerdrTranscriptState<Message>,
+    maybeState?: HerdrTranscriptState<Message>,
+  ) => {
+    const state = typeof addrOrState === 'string' ? maybeState! : addrOrState
+    const addr = typeof addrOrState === 'string' ? addrOrState : state.terminal
     transcripts[addr] = structuredClone(state)
     const payload = structuredClone(state)
-    for (const fn of transcriptListeners) fn(addr, payload)
+    for (const fn of transcriptListeners) fn(payload)
+  }
+
+  const emitLivePreview = (preview: HerdrLivePreview) => {
+    const payload = structuredClone(preview)
+    for (const fn of livePreviewListeners) fn(payload)
   }
 
   const findTerminal = (addr: string) =>
@@ -76,7 +110,7 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
 
   const defaultHerdrSettings = {
     suppressWhenHerdrFrontmost: true,
-    bypassPermissionsByDefault: false,
+    bypassPermissionsByDefault: seed.defaultBypassPermissions ?? false,
     injectHostContext: false,
     notifyOnTurnComplete: true,
     mutedTerminals: [] as string[],
@@ -168,12 +202,15 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
         },
       ),
     onTranscriptUpdate: (
-      listener: (addr: string, state: HerdrTranscriptState) => void,
+      listener: (state: HerdrTranscriptState<Message>) => void,
     ) => {
       transcriptListeners.add(listener)
       return () => transcriptListeners.delete(listener)
     },
-    onLivePreview: () => () => {},
+    onLivePreview: (listener: (preview: HerdrLivePreview) => void) => {
+      livePreviewListeners.add(listener)
+      return () => livePreviewListeners.delete(listener)
+    },
     onReplySuggestions: () => () => {},
     onStepSummary: () => () => {},
     getApproval: async () => null,
@@ -204,6 +241,36 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
       message: 'none',
     }),
     listCommands: async () => [],
+    enqueueMessage: async (input: { text: string }) => ({
+      id: 'q1',
+      text: input.text,
+      createdAt: Date.now(),
+      attachments: [],
+    }),
+    steerMessage: async () => ({
+      dispatched: true,
+      steered: true,
+      engine: 'claude',
+      uploadedPaths: [],
+    }),
+    sendQueuedNow: async () => ({
+      dispatched: false,
+      steered: false,
+      uploadedPaths: [],
+    }),
+    takeQueuedMessage: async () => null,
+    removeQueuedMessage: async () => false,
+    clearQueue: async () => {},
+  }
+
+  const emptyGit = {
+    isRepo: true,
+    branch: 'main',
+    ahead: 0,
+    behind: 0,
+    files: [],
+    totalAdditions: 0,
+    totalDeletions: 0,
   }
 
   const bridge: Record<string, unknown> = {
@@ -212,9 +279,35 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
       channel,
       connected: channel === 'local',
     }),
-    legacyProjects: async () => [],
-    sessions: async () => [],
-    messages: async () => ({ messages: [] }),
+    legacyProjects: async () => structuredClone(legacyProjects),
+    sessions: async () => structuredClone(sessions),
+    messages: async (sessionId: string) => ({
+      messages: structuredClone(messagesBySession[sessionId] ?? []),
+    }),
+    inspectSession: async (sessionId: string) => ({
+      sessionId,
+      cwd: '/fixture/vela',
+      modelLabel: 'test-provider/original',
+      thinkingLevel: 'off',
+      availableThinkingLevels: ['off'],
+      usage: { tokens: 0, contextWindow: 1000, percent: 0, costTotal: 0 },
+      activeTools: [],
+      skills: [],
+      promptTemplates: [],
+      commands: [],
+      extensions: [],
+      hooks: { pre: [], post: [] },
+      runningJobs: [],
+      trusted: true,
+    }),
+    branchInfo: async () => ({
+      native: false,
+      busy: false,
+      leafId: null,
+      canClone: false,
+      entries: [],
+    }),
+    forkPreview: async () => null,
     listApprovals: async () => [],
     settings: async () => ({
       ...structuredClone(currentSettings),
@@ -222,7 +315,7 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
     }),
     savePreferences: async (patch: Partial<SettingsState>) => {
       currentSettings = { ...currentSettings, ...patch }
-      return structuredClone(currentSettings)
+      return { ...structuredClone(currentSettings), homeDir }
     },
     listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
     listMemory: async () => [],
@@ -235,9 +328,137 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
     listEnvironments: async () => [],
     showContextMenu: async () => null,
     searchMessages: async () => [],
+    copyMessageCode: async () => {},
+    openMessageLink: async () => {},
     onEvent: () => () => {},
     onNavigateSession: () => () => {},
     onOpenSettings: () => () => {},
+    ...(seed.withDefaultWorkspaceInspector
+      ? {
+          workspaceInspector: {
+            gitStatus: async () => emptyGit,
+            gitDiff: async () => ({
+              path: '',
+              text: '',
+              binary: false,
+              truncated: false,
+            }),
+            stage: async () => emptyGit,
+            unstage: async () => emptyGit,
+            discard: async () => emptyGit,
+            commit: async () => ({
+              sha: 'abc',
+              shortSha: 'abc',
+              subject: 'test',
+            }),
+            push: async () => ({ pushed: true }),
+            gitLog: async () => ({
+              isRepo: true,
+              branch: 'main',
+              ahead: 0,
+              behind: 0,
+              commits: [],
+            }),
+            gitCommitDetail: async () => ({
+              commit: {
+                sha: 'abc',
+                shortSha: 'abc',
+                subject: 'test',
+                body: '',
+                author: 'Liam',
+                relativeTime: 'now',
+                unpushed: false,
+              },
+              files: [],
+            }),
+            gitCommitDiff: async () => ({
+              path: '',
+              text: '',
+              binary: false,
+              truncated: false,
+            }),
+            listDir: async () => ({
+              rootName: 'vela',
+              dir: '',
+              entries: [],
+              truncated: false,
+            }),
+            searchFiles: async () => ({
+              rootName: 'vela',
+              entries: [],
+              truncated: false,
+            }),
+            readFile: async (_t: unknown, relPath: string) => ({
+              path: relPath,
+              content: '',
+              size: 0,
+              binary: false,
+              truncated: false,
+              lineCount: 0,
+            }),
+          },
+        }
+      : {}),
+    ...(seed.withDefaultTerminalProfile
+      ? {
+          getTerminalProfile: async () => ({
+            configuredApp:
+              (currentSettings as { defaultTerminal?: string })
+                .defaultTerminal ?? 'auto',
+            appearanceMode:
+              (currentSettings as { terminalAppearance?: string })
+                .terminalAppearance ?? 'system',
+            detectedDefaultApp: {
+              id: 'kaku',
+              name: 'Kaku',
+              bundleId: 'fun.tw93.kaku',
+              path: '/Applications/Kaku.app',
+              installed: true,
+            },
+            resolvedApp: {
+              id: 'kaku',
+              name: 'Kaku',
+              bundleId: 'fun.tw93.kaku',
+              path: '/Applications/Kaku.app',
+              installed: true,
+            },
+            resolutionSource: 'launchservices',
+            installedApps: [
+              {
+                id: 'kaku',
+                name: 'Kaku',
+                bundleId: 'fun.tw93.kaku',
+                path: '/Applications/Kaku.app',
+                installed: true,
+              },
+            ],
+            profile: {
+              sourceAppId: 'kaku',
+              sourceAppName: 'Kaku',
+              configPaths: ['/fixture/.config/kaku/kaku.lua'],
+              fontFamilies: ['JetBrains Mono'],
+              nerdFontFamily: 'Symbols Nerd Font Mono',
+              fontSize: 13,
+              lineHeight: 1.25,
+              cursorStyle: 'bar',
+              cursorBlink: false,
+              scrollback: 12_000,
+              optionAsMeta: 'left',
+              colorSchemeName: 'Kaku',
+              lightPalette: {
+                background: '#f7f7f5',
+                foreground: '#1c2423',
+                cursor: '#2b6369',
+              },
+              darkPalette: {
+                background: '#16181a',
+                foreground: '#ebedf0',
+                cursor: '#82d9b0',
+              },
+            },
+          }),
+        }
+      : {}),
     herdr: herdrBridge,
   }
 
@@ -261,6 +482,7 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
       transcripts[addr] = structuredClone(state)
     },
     emitTranscript,
+    emitLivePreview,
     emitNavigateTerminal: (addr) => {
       for (const fn of navigateListeners) fn(addr)
     },
@@ -281,6 +503,16 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
   if (seed.clearSidebarCollapsed !== false) {
     localStorage.removeItem('vela:herdr-sidebar-collapsed')
   }
+}
+
+/** Waits two animation frames in Playwright to let React/CSS settle. */
+export async function settleFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  )
 }
 
 /**

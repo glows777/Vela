@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  chmodSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { buildPairingUri } from '../src/bridge/pair-model.ts'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
@@ -67,6 +59,10 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
 
@@ -80,9 +76,7 @@ const activeCores: FakeHerdrCore[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 async function startHostStack(options: {
@@ -178,9 +172,7 @@ afterEach(async () => {
   for (const pr of activeProjectRuntimes.splice(0)) await pr.dispose()
   for (const hr of activeHerdrRuntimes.splice(0)) hr.dispose()
   for (const core of activeCores.splice(0)) await core.close()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Shared ProjectKey, bridge terminal virtualization helpers, and preload bridge', () => {
@@ -785,42 +777,45 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
       ],
     }
     const port = Number(new URL(hostB.bridge.baseUrl).port)
-    const service = createRemoteHostsService({
-      registry,
-      getHerdrClient: () => ({
-        getSnapshot: () => fakeSnapshot,
-        machineExec: async (): Promise<HerdrExecResult> => {
-          const payload = JSON.stringify({
-            ok: true,
-            serverId: hostB.bridge.config.serverId,
-            serverName: 'Mac IPC B',
-            token: secretToken,
-            hostname: 'mac-ipc-b',
-            configuredPort: port,
-            tailscaleServeJson: null,
-            tailscaleIpv4s: ['100.75.47.115'],
-          })
-          return {
-            stdout: payload,
-            stderr: '',
-            stdoutBytes: new TextEncoder().encode(payload),
-            stderrBytes: new Uint8Array(),
-            stdoutBase64: Buffer.from(payload).toString('base64'),
-            stderrBase64: '',
-            code: 0,
-            signal: null,
-            truncated: false,
-            timed_out: false,
-            ms: 5,
-          }
+    const makeProbeService = (token: string) =>
+      createRemoteHostsService({
+        registry,
+        getHerdrClient: () => ({
+          getSnapshot: () => fakeSnapshot,
+          machineExec: async (): Promise<HerdrExecResult> => {
+            const payload = JSON.stringify({
+              ok: true,
+              serverId: hostB.bridge.config.serverId,
+              serverName: 'Mac IPC B',
+              token,
+              hostname: 'mac-ipc-b',
+              configuredPort: port,
+              tailscaleServeJson: null,
+              tailscaleIpv4s: ['100.75.47.115'],
+            })
+            return {
+              stdout: payload,
+              stderr: '',
+              stdoutBytes: new TextEncoder().encode(payload),
+              stderrBytes: new Uint8Array(),
+              stdoutBase64: Buffer.from(payload).toString('base64'),
+              stderrBase64: '',
+              code: 0,
+              signal: null,
+              truncated: false,
+              timed_out: false,
+              ms: 5,
+            }
+          },
+        }),
+        fetchFn: (input, init) => {
+          const rawUrl = typeof input === 'string' ? input : input.toString()
+          const rewritten = rawUrl.replace('100.75.47.115', '127.0.0.1')
+          return fetch(rewritten, init)
         },
-      }),
-      fetchFn: (input, init) => {
-        const rawUrl = typeof input === 'string' ? input : input.toString()
-        const rewritten = rawUrl.replace('100.75.47.115', '127.0.0.1')
-        return fetch(rewritten, init)
-      },
-    })
+      })
+
+    const service = makeProbeService(secretToken)
 
     // 1. discoverFromHc strips token completely.
     const probe = await dispatchRemoteHostsRequest(service, {
@@ -894,42 +889,7 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
     ).toEqual([])
 
     // Update probe mock token to match rotated Bridge token, then run importFromHc.
-    const importService = createRemoteHostsService({
-      registry,
-      getHerdrClient: () => ({
-        getSnapshot: () => fakeSnapshot,
-        machineExec: async (): Promise<HerdrExecResult> => {
-          const payload = JSON.stringify({
-            ok: true,
-            serverId: hostB.bridge.config.serverId,
-            serverName: 'Mac IPC B',
-            token: freshToken,
-            hostname: 'mac-ipc-b',
-            configuredPort: port,
-            tailscaleServeJson: null,
-            tailscaleIpv4s: ['100.75.47.115'],
-          })
-          return {
-            stdout: payload,
-            stderr: '',
-            stdoutBytes: new TextEncoder().encode(payload),
-            stderrBytes: new Uint8Array(),
-            stdoutBase64: Buffer.from(payload).toString('base64'),
-            stderrBase64: '',
-            code: 0,
-            signal: null,
-            truncated: false,
-            timed_out: false,
-            ms: 5,
-          }
-        },
-      }),
-      fetchFn: (input, init) => {
-        const rawUrl = typeof input === 'string' ? input : input.toString()
-        const rewritten = rawUrl.replace('100.75.47.115', '127.0.0.1')
-        return fetch(rewritten, init)
-      },
-    })
+    const importService = makeProbeService(freshToken)
     const imported = (await dispatchRemoteHostsRequest(importService, {
       method: 'importFromHc',
       machine: 'studio-b',

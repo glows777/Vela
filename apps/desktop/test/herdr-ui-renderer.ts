@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Page } from 'playwright'
 import type {
   ContextMenuItem,
-  DesktopBridge,
+  Message,
   Project,
   Session,
   SettingsState,
@@ -15,7 +15,6 @@ import type {
   HerdrSettings,
   HerdrSideChatAskInput,
   HerdrSideChatAskResult,
-  HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -23,6 +22,14 @@ import type {
   HerdrSideChatCancelInput,
   HerdrSideChatCloseInput,
 } from '../src/shared/herdr-interactions.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import {
+  installHerdrUiBridge,
+  settleFrames,
+} from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -96,16 +103,7 @@ declare global {
   }
 }
 
-async function settleFrames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  )
-}
-
-async function captureThemePair(
+export async function captureThemePair(
   page: Page,
   shotDir: string | undefined,
   baseName: string,
@@ -122,6 +120,7 @@ async function captureThemePair(
   await page.evaluate(() => {
     delete document.documentElement.dataset.theme
   })
+  await settleFrames(page)
 }
 
 export async function verifyHerdrUi(
@@ -180,105 +179,20 @@ export async function verifyHerdrUi(
   const baseTerminal = (
     address: string,
     overrides: Partial<HerdrTerminal>,
-  ): HerdrTerminal => {
-    const slash = address.indexOf('/')
-    return {
-      address,
-      machine: slash > 0 ? address.slice(0, slash) : null,
-      engine: 'claude',
-      name: null,
+  ): HerdrTerminal =>
+    makeBaseTerminal(address, {
       title: '',
-      labels: {},
-      argv: ['claude'],
       cwd: '/fixture/vela',
-      state: 'live',
       created_ms: now - 300_000,
-      finished_ms: null,
       pid: 2000,
-      parent: null,
-      cols: 120,
-      rows: 40,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
       turn: 2,
-      reported: true,
       status: null,
       status_ms: now - 60_000,
-      records: {},
-      foreground: null,
-      first_message: null,
-      template: null,
-      identity: `id-${address}`,
       ...overrides,
-    }
-  }
+    })
 
-  const initialHerdr: HerdrSnapshot = {
-    connection: 'connected',
-    socketPath: '/tmp/herdr-fixture.sock',
-    version: '0.1.23',
-    coreName: 'default',
-    features: ['automatic_input'],
-    herdrAppAvailable: true,
-    sessionTitles: {},
-    machines: [
-      {
-        name: 'buildbox',
-        target: 'dev@buildbox',
-        id: 'm-buildbox',
-        host: 'buildbox.internal',
-        version: '0.1.23',
-        state: 'connected',
-        session: 'default',
-        temporary: false,
-        via: false,
-        since_ms: now - 900_000,
-        why: null,
-      },
-    ],
-    templates: [
-      {
-        name: 'reviewer',
-        description: 'Read-only reviewer',
-        command: 'claude',
-        error: null,
-      },
-    ],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'vela-app',
-            folder: '/fixture/vela',
-            tabs: [{ id: 'tab-1', name: 'main', terminals: ['t1', 't2'] }],
-          },
-        ],
-      },
-      buildbox: {
-        machine: 'buildbox',
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-api',
-            name: 'api-server',
-            folder: '/srv/api',
-            tabs: [
-              {
-                id: 'tab-r1',
-                name: 'oauth',
-                terminals: ['buildbox/t10', 'buildbox/t11'],
-              },
-            ],
-          },
-        ],
-      },
-    },
-    terminals: [
+  const initialHerdr = makeSnapshot(
+    [
       baseTerminal('t1', {
         title: 'Refactor sidebar navigation',
         engine: 'agy',
@@ -353,16 +267,81 @@ export async function verifyHerdrUi(
         status_ms: now - 90_000,
       }),
     ],
-  }
+    {
+      socketPath: '/tmp/herdr-fixture.sock',
+      version: '0.1.23',
+      coreName: 'default',
+      herdrAppAvailable: true,
+      machines: [
+        {
+          name: 'buildbox',
+          target: 'dev@buildbox',
+          id: 'm-buildbox',
+          host: 'buildbox.internal',
+          version: '0.1.23',
+          state: 'connected',
+          session: 'default',
+          temporary: false,
+          via: false,
+          since_ms: now - 900_000,
+          why: null,
+        },
+      ],
+      templates: [
+        {
+          name: 'reviewer',
+          description: 'Read-only reviewer',
+          command: 'claude',
+          error: null,
+        },
+      ],
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-vela',
+              name: 'vela-app',
+              folder: '/fixture/vela',
+              tabs: [{ id: 'tab-1', name: 'main', terminals: ['t1', 't2'] }],
+            },
+          ],
+        },
+        buildbox: {
+          machine: 'buildbox',
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-api',
+              name: 'api-server',
+              folder: '/srv/api',
+              tabs: [
+                {
+                  id: 'tab-r1',
+                  name: 'oauth',
+                  terminals: ['buildbox/t10', 'buildbox/t11'],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  )
 
-  const script = await page.addInitScript(
-    ({ settings, projects, sessions, herdrSnapshot }) => {
-      let currentHerdr: HerdrSnapshot = structuredClone(herdrSnapshot)
-      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
-      const navigateListeners = new Set<(address: string) => void>()
-      const transcriptListeners = new Set<
-        (state: HerdrTranscriptState<unknown>) => void
-      >()
+  const script = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: initialHerdr,
+      legacyProjects: [project],
+      sessions: [hubSession, waitingSession],
+      defaultBypassPermissions: true,
+      withDefaultWorkspaceInspector: true,
+    },
+    ({ nowMs }: { nowMs: number }) => {
+      const tb = window.__velaTestBridge!
       const runCalls: HerdrRunInput[] = []
       const activeTerminals: Array<string | null> = []
       const openInHerdrCalls: string[] = []
@@ -462,11 +441,6 @@ export async function verifyHerdrUi(
         dataBase64?: string
       }> | null = null
 
-      const emitSnapshot = () => {
-        const copy = structuredClone(currentHerdr)
-        for (const listener of snapshotListeners) listener(copy)
-      }
-
       const createRunTerminal = (
         input: HerdrRunInput,
         overrides?: Partial<HerdrTerminal>,
@@ -519,11 +493,11 @@ export async function verifyHerdrUi(
           identity: `id-${address}`,
           ...overrides,
         }
-        currentHerdr = {
-          ...currentHerdr,
-          terminals: [...currentHerdr.terminals, created],
-        }
-        emitSnapshot()
+        const cur = tb.getSnapshot()
+        tb.emitSnapshot({
+          ...cur,
+          terminals: [...cur.terminals, created],
+        })
         return created
       }
 
@@ -615,29 +589,27 @@ export async function verifyHerdrUi(
           cur?.reject(new Error(message))
         },
         emitTerminalPatch(address: string, patch: Partial<HerdrTerminal>) {
-          currentHerdr = {
-            ...currentHerdr,
-            terminals: currentHerdr.terminals.map((t) =>
+          const cur = tb.getSnapshot()
+          tb.emitSnapshot({
+            ...cur,
+            terminals: cur.terminals.map((t) =>
               t.address === address ? { ...t, ...patch } : t,
             ),
-          }
-          emitSnapshot()
+          })
         },
         addTerminal(terminal: HerdrTerminal) {
-          currentHerdr = {
-            ...currentHerdr,
-            terminals: [...currentHerdr.terminals, terminal],
-          }
-          emitSnapshot()
+          const cur = tb.getSnapshot()
+          tb.emitSnapshot({
+            ...cur,
+            terminals: [...cur.terminals, terminal],
+          })
         },
         removeTerminal(address: string) {
-          currentHerdr = {
-            ...currentHerdr,
-            terminals: currentHerdr.terminals.filter(
-              (t) => t.address !== address,
-            ),
-          }
-          emitSnapshot()
+          const cur = tb.getSnapshot()
+          tb.emitSnapshot({
+            ...cur,
+            terminals: cur.terminals.filter((t) => t.address !== address),
+          })
         },
         advanceClockMs(deltaMs: number) {
           clockOffsetMs += deltaMs
@@ -652,19 +624,19 @@ export async function verifyHerdrUi(
           failNextRename = message
         },
         emitSnapshotTick(patch?: { address: string; title?: string }) {
-          currentHerdr = {
-            ...currentHerdr,
-            terminals: currentHerdr.terminals.map((t) => ({
+          const cur = tb.getSnapshot()
+          tb.emitSnapshot({
+            ...cur,
+            terminals: cur.terminals.map((t) => ({
               ...t,
-              status_ms: (t.status_ms ?? now) + 1000,
+              status_ms: (t.status_ms ?? nowMs) + 1000,
               ...(patch &&
               t.address === patch.address &&
               patch.title !== undefined
                 ? { title: patch.title }
                 : {}),
             })),
-          }
-          emitSnapshot()
+          })
         },
         resolvePendingPut(result = { path: '/tmp/note.txt', bytes: 16 }) {
           const cur = pendingPut
@@ -689,37 +661,333 @@ export async function verifyHerdrUi(
           deferNextSideChat = defer
         },
         emitNavigate(address: string) {
-          for (const listener of navigateListeners) listener(address)
+          tb.emitNavigateTerminal(address)
         },
         emitTranscript(state: HerdrTranscriptState<unknown>) {
-          for (const listener of transcriptListeners) listener(state)
+          tb.emitTranscript(state as HerdrTranscriptState<Message>)
         },
       }
 
-      const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
+      tb.patchHerdr({
+        run: async (input: HerdrRunInput) => {
+          runCalls.push(input)
+          if (deferNextRun) {
+            deferNextRun = false
+            return new Promise<HerdrTerminal>((resolve, reject) => {
+              pendingRun = { input, resolve, reject }
+            })
+          }
+          return createRunTerminal(input)
+        },
+        get: async (addr: string) => {
+          const found = tb
+            .getSnapshot()
+            .terminals.find((t) => t.address === addr)
+          if (!found) throw new Error(`Not found: ${addr}`)
+          return found
+        },
+        kill: async (addr: string) => {
+          const cur = tb.getSnapshot()
+          const found = cur.terminals.find((t) => t.address === addr)
+          tb.emitSnapshot({
+            ...cur,
+            terminals: cur.terminals.filter((t) => t.address !== addr),
+          })
+          return found!
+        },
+        rename: async (addr: string, title: string) => {
+          if (failNextRename) {
+            const msg = failNextRename
+            failNextRename = null
+            throw new Error(msg)
+          }
+          const trimmed = title.trim()
+          renameCalls.push({ terminal: addr, title: trimmed })
+          let updated: HerdrTerminal | undefined
+          const cur = tb.getSnapshot()
+          tb.emitSnapshot({
+            ...cur,
+            terminals: cur.terminals.map((t) => {
+              if (t.address !== addr) return t
+              updated = {
+                ...t,
+                labels: { ...t.labels, 'vela.title': trimmed },
+              }
+              return updated
+            }),
+          })
+          return updated!
+        },
+        send: async (terminal: string, text: string) => {
+          sendCalls.push({ terminal, text })
+          return { turn: 1, started: true, status: 'working' }
+        },
+        keys: async () => ({ turn: 1, status: 'working' }),
+        put: async (_t: string, name: string) => {
+          if (deferNextPut) {
+            deferNextPut = false
+            return new Promise<{ path: string; bytes: number }>(
+              (resolve, reject) => {
+                pendingPut = { resolve, reject }
+              },
+            )
+          }
+          return { path: `/tmp/${name}`, bytes: 10 }
+        },
+        readAttachmentImage: async (
+          terminal: string,
+          path: string,
+          opts?: { thumbnail?: boolean },
+        ) => {
+          readAttachmentImageCalls.push({
+            terminal,
+            path,
+            ...(opts?.thumbnail !== undefined
+              ? { thumbnail: opts.thumbnail }
+              : {}),
+          })
+          return attachmentImages.get(path)
+        },
+        readScreen: async () => ({
+          text: 'Allow running cargo test?',
+          complete: true,
+          how: 'screen',
+          why: null,
         }),
-        legacyProjects: async () => projects,
-        sessions: async () => sessions,
-        messages: async () => ({ messages: [] }),
-        searchMessages: async () => [],
-        listApprovals: async () => [],
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'medium', 'high'],
+        openInHerdr: async (addr: string) => {
+          openInHerdrCalls.push(addr)
+        },
+        machineConnect: async () => tb.getSnapshot().machines[0]!,
+        machineAdd: async () => tb.getSnapshot().machines[0]!,
+        machineRename: async () => tb.getSnapshot().machines[0]!,
+        attach: async (opts: HerdrAttachOptions) => {
+          attachCalls.push(opts)
+          const found = tb
+            .getSnapshot()
+            .terminals.find((t) => t.address === opts.terminal)!
+          return {
+            terminal: found,
+            automaticInput: true,
+            resizeNotifications: true,
+            write: (data: string | Uint8Array) => {
+              writeCalls.push({
+                terminal: opts.terminal,
+                data:
+                  typeof data === 'string'
+                    ? data
+                    : new TextDecoder().decode(data),
+              })
+            },
+            resize: (cols: number, rows: number) => {
+              resizeCalls.push({ terminal: opts.terminal, cols, rows })
+            },
+            focus: (focused: boolean) => {
+              focusCalls.push({ terminal: opts.terminal, focused })
+            },
+            ack: () => {},
+            close: async () => {},
+          }
+        },
+        getTranscript: async (addr: string) => {
+          if (addr === 'buildbox/t10') {
+            return {
+              terminal: addr,
+              binding: {
+                kind: 'file',
+                engine: 'claude',
+                sessionId: 'sess-oauth',
+                source: 'pid',
+              },
+              messages: [
+                {
+                  id: 'hm-1',
+                  sessionId: 'sess-oauth',
+                  role: 'user',
+                  text: 'Investigate the OAuth token refresh race.',
+                  createdAt: '2026-12-17T14:50:00.000Z',
+                },
+                {
+                  id: 'hm-2',
+                  sessionId: 'sess-oauth',
+                  role: 'assistant',
+                  text: 'Found concurrent refresh callers in `auth/refresh.ts`. Running `cargo test` to verify the mutex fix.',
+                  createdAt: '2026-12-17T14:52:00.000Z',
+                },
+              ],
+              model: 'claude-sonnet-4-6',
+              hasEarlier: false,
+              totalLines: 2,
+            }
+          }
+          const term = tb
+            .getSnapshot()
+            .terminals.find((t) => t.address === addr)
+          if (term?.labels['vela.gui'] === '1') {
+            return {
+              terminal: addr,
+              binding: {
+                kind: 'pending',
+                engine: term.engine ?? 'claude',
+                reason: 'awaiting_transcript',
+              },
+              messages: [],
+              hasEarlier: false,
+              totalLines: 0,
+            }
+          }
+          return {
+            terminal: addr,
+            binding: {
+              kind: 'unbound',
+              engine: term?.engine ?? 'claude',
+              reason: 'fresh',
+            },
+            messages: [],
+            hasEarlier: false,
+            totalLines: 0,
+          }
+        },
+        loadEarlierTranscript: async (addr: string) => {
+          loadEarlierCalls.push(addr)
+          if (deferNextLoadEarlier) {
+            deferNextLoadEarlier = false
+            return new Promise<HerdrTranscriptState<unknown>>(
+              (resolve, reject) => {
+                pendingLoadEarlier = { resolve, reject }
+              },
+            )
+          }
+          return {
+            terminal: addr,
+            binding: { kind: 'unbound', engine: 'claude', reason: 'fresh' },
+            messages: [],
+            hasEarlier: false,
+            totalLines: 0,
+          }
+        },
+        bindTranscript: async (addr: string) => ({
+          terminal: addr,
+          binding: { kind: 'unbound', engine: 'claude', reason: 'fresh' },
+          messages: [],
+          hasEarlier: false,
+          totalLines: 0,
         }),
-        listEnvironments: async () => [],
+        getApproval: async (addr: string) =>
+          addr === 'buildbox/t10'
+            ? {
+                address: addr,
+                foregroundPid: 2000,
+                turn: 2,
+                statusKind: 'permission',
+                observedAtMs: Date.now(),
+                parsed: {
+                  kind: 'permission',
+                  mode: 'numbered',
+                  title: 'Permission requested',
+                  screen: 'Allow running cargo test?\n1. Yes\n2. No',
+                  options: [
+                    { label: '1. Yes', keys: ['1', 'enter'], primary: true },
+                    { label: '2. No', keys: ['2', 'enter'] },
+                  ],
+                },
+              }
+            : null,
+        resolveApproval: async () => ({ ok: true, via: 'automatic_input' }),
+        setActiveTerminal: async (addr: string | null) => {
+          activeTerminals.push(addr)
+        },
+        getSettings: async () => {
+          if (deferNextGetSettings) {
+            deferNextGetSettings = false
+            return new Promise<HerdrSettings>((resolve) => {
+              pendingGetSettings = () => resolve({ ...herdrSettings })
+            })
+          }
+          return { ...herdrSettings }
+        },
+        saveSettings: async (patch: Partial<HerdrSettings>) => {
+          saveSettingsCalls.push({ ...patch })
+          if (deferSaveSettings) {
+            const nextPatch = { ...patch }
+            return new Promise<HerdrSettings>((resolve, reject) => {
+              pendingSaveSettings.push({
+                resolve: () => {
+                  herdrSettings = { ...herdrSettings, ...nextPatch }
+                  resolve({ ...herdrSettings })
+                },
+                reject: (message) => reject(new Error(message)),
+              })
+            })
+          }
+          herdrSettings = { ...herdrSettings, ...patch }
+          return { ...herdrSettings }
+        },
+        askSideChat: async (input: HerdrSideChatAskInput) => {
+          sideChatAskCalls.push(input)
+          if (deferNextSideChat) {
+            deferNextSideChat = false
+            return new Promise<HerdrSideChatAskResult>((resolve) => {
+              pendingSideChats.set(input.requestId, resolve)
+            })
+          }
+          const thread = input.thread ?? `side-thread-${++sideThreadSeq}`
+          if (input.question.includes('summary check')) {
+            return {
+              ok: true,
+              answer: 'Answered from **summary** context.',
+              via: 'summary',
+              thread,
+            }
+          }
+          if (input.thread) {
+            return {
+              ok: true,
+              answer: `Follow-up answer for: ${input.question}`,
+              via: 'fork',
+              thread,
+            }
+          }
+          return {
+            ok: true,
+            answer: 'The mutex in `auth/refresh.ts` guards token refreshes.',
+            via: 'fork',
+            thread,
+          }
+        },
+        cancelSideChat: async (input: HerdrSideChatCancelInput) => {
+          sideChatCancelCalls.push(input)
+          const resolve = pendingSideChats.get(input.requestId)
+          if (resolve) {
+            pendingSideChats.delete(input.requestId)
+            resolve({
+              ok: false,
+              code: 'side_question_cancelled',
+              message: 'Side question cancelled.',
+            })
+          }
+        },
+        closeSideChat: async (input: HerdrSideChatCloseInput) => {
+          sideChatCloseCalls.push(input)
+        },
+      })
+
+      const cleanGit = {
+        isRepo: true,
+        branch: 'main',
+        ahead: 1,
+        behind: 0,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      }
+      const sampleDiff = (path: string) => ({
+        path,
+        text: `--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n export const ok = true\n+export const locked = true\n`,
+        binary: false,
+        truncated: false,
+      })
+
+      tb.patchBridge({
         chooseFolder: async () => '/fixture/picked',
         chooseFiles: async () => {
           const override = nextChosenFiles
@@ -736,7 +1004,7 @@ export async function verifyHerdrUi(
             ]
           )
         },
-        showContextMenu: async (items) => {
+        showContextMenu: async (items: ContextMenuItem[]) => {
           lastContextMenuItems = items
           const action = nextContextMenuAction
           nextContextMenuAction = null
@@ -745,338 +1013,9 @@ export async function verifyHerdrUi(
         copyMessageCode: async (text: string) => {
           copiedTexts.push(text)
         },
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr: {
-          getSnapshot: async () => structuredClone(currentHerdr),
-          onSnapshot(listener) {
-            snapshotListeners.add(listener)
-            return () => snapshotListeners.delete(listener)
-          },
-          reconnect: async () => {},
-          run: async (input) => {
-            runCalls.push(input)
-            if (deferNextRun) {
-              deferNextRun = false
-              return new Promise<HerdrTerminal>((resolve, reject) => {
-                pendingRun = { input, resolve, reject }
-              })
-            }
-            return createRunTerminal(input)
-          },
-          get: async (addr) => {
-            const found = currentHerdr.terminals.find((t) => t.address === addr)
-            if (!found) throw new Error(`Not found: ${addr}`)
-            return found
-          },
-          kill: async (addr) => {
-            const found = currentHerdr.terminals.find((t) => t.address === addr)
-            currentHerdr = {
-              ...currentHerdr,
-              terminals: currentHerdr.terminals.filter(
-                (t) => t.address !== addr,
-              ),
-            }
-            emitSnapshot()
-            return found!
-          },
-          rm: async () => {},
-          label: async (addr) =>
-            currentHerdr.terminals.find((t) => t.address === addr)!,
-          rename: async (addr, title) => {
-            if (failNextRename) {
-              const msg = failNextRename
-              failNextRename = null
-              throw new Error(msg)
-            }
-            const trimmed = title.trim()
-            renameCalls.push({ terminal: addr, title: trimmed })
-            let updated: HerdrTerminal | undefined
-            currentHerdr = {
-              ...currentHerdr,
-              terminals: currentHerdr.terminals.map((t) => {
-                if (t.address !== addr) return t
-                updated = {
-                  ...t,
-                  labels: { ...t.labels, 'vela.title': trimmed },
-                }
-                return updated
-              }),
-            }
-            emitSnapshot()
-            return updated!
-          },
-          markSeen: async () => {},
-          markUnread: async () => {},
-          setPinned: async (addr) =>
-            currentHerdr.terminals.find((t) => t.address === addr)!,
-          send: async (terminal, text) => {
-            sendCalls.push({ terminal, text })
-            return { turn: 1, started: true, status: 'working' }
-          },
-          keys: async () => ({ turn: 1, status: 'working' }),
-          interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-          put: async (_t, name) => {
-            if (deferNextPut) {
-              deferNextPut = false
-              return new Promise<{ path: string; bytes: number }>(
-                (resolve, reject) => {
-                  pendingPut = { resolve, reject }
-                },
-              )
-            }
-            return { path: `/tmp/${name}`, bytes: 10 }
-          },
-          readAttachmentImage: async (terminal, path, opts) => {
-            readAttachmentImageCalls.push({
-              terminal,
-              path,
-              ...(opts?.thumbnail !== undefined
-                ? { thumbnail: opts.thumbnail }
-                : {}),
-            })
-            return attachmentImages.get(path)
-          },
-          readScreen: async () => ({
-            text: 'Allow running cargo test?',
-            complete: true,
-            how: 'screen',
-            why: null,
-          }),
-          openInHerdr: async (addr) => {
-            openInHerdrCalls.push(addr)
-          },
-          renameSpace: async () => {},
-          machineConnect: async () => currentHerdr.machines[0]!,
-          machineAdd: async () => currentHerdr.machines[0]!,
-          machineRename: async () => currentHerdr.machines[0]!,
-          machineRm: async () => {},
-          attach: async (opts) => {
-            attachCalls.push(opts)
-            const found = currentHerdr.terminals.find(
-              (t) => t.address === opts.terminal,
-            )!
-            return {
-              terminal: found,
-              automaticInput: true,
-              resizeNotifications: true,
-              write: (data) => {
-                writeCalls.push({
-                  terminal: opts.terminal,
-                  data:
-                    typeof data === 'string'
-                      ? data
-                      : new TextDecoder().decode(data),
-                })
-              },
-              resize: (cols, rows) => {
-                resizeCalls.push({ terminal: opts.terminal, cols, rows })
-              },
-              focus: (focused) => {
-                focusCalls.push({ terminal: opts.terminal, focused })
-              },
-              ack: () => {},
-              close: async () => {},
-            }
-          },
-          getTranscript: async (addr) => {
-            if (addr === 'buildbox/t10') {
-              return {
-                terminal: addr,
-                binding: {
-                  kind: 'file',
-                  engine: 'claude',
-                  sessionId: 'sess-oauth',
-                  source: 'pid',
-                },
-                messages: [
-                  {
-                    id: 'hm-1',
-                    sessionId: 'sess-oauth',
-                    role: 'user',
-                    text: 'Investigate the OAuth token refresh race.',
-                    createdAt: '2026-12-17T14:50:00.000Z',
-                  },
-                  {
-                    id: 'hm-2',
-                    sessionId: 'sess-oauth',
-                    role: 'assistant',
-                    text: 'Found concurrent refresh callers in `auth/refresh.ts`. Running `cargo test` to verify the mutex fix.',
-                    createdAt: '2026-12-17T14:52:00.000Z',
-                  },
-                ],
-                model: 'claude-sonnet-4-6',
-                hasEarlier: false,
-                totalLines: 2,
-              }
-            }
-            const term = currentHerdr.terminals.find((t) => t.address === addr)
-            if (term?.labels['vela.gui'] === '1') {
-              return {
-                terminal: addr,
-                binding: {
-                  kind: 'pending',
-                  engine: term.engine ?? 'claude',
-                  reason: 'awaiting_transcript',
-                },
-                messages: [],
-                hasEarlier: false,
-                totalLines: 0,
-              }
-            }
-            return {
-              terminal: addr,
-              binding: {
-                kind: 'unbound',
-                engine: term?.engine ?? 'claude',
-                reason: 'fresh',
-              },
-              messages: [],
-              hasEarlier: false,
-              totalLines: 0,
-            }
-          },
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (addr) => {
-            loadEarlierCalls.push(addr)
-            if (deferNextLoadEarlier) {
-              deferNextLoadEarlier = false
-              return new Promise<HerdrTranscriptState<unknown>>(
-                (resolve, reject) => {
-                  pendingLoadEarlier = { resolve, reject }
-                },
-              )
-            }
-            return {
-              terminal: addr,
-              binding: { kind: 'unbound', engine: 'claude', reason: 'fresh' },
-              messages: [],
-              hasEarlier: false,
-              totalLines: 0,
-            }
-          },
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (addr) => ({
-            terminal: addr,
-            binding: { kind: 'unbound', engine: 'claude', reason: 'fresh' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          onTranscriptUpdate(listener) {
-            transcriptListeners.add(listener)
-            return () => transcriptListeners.delete(listener)
-          },
-          onLivePreview: () => () => {},
-          getApproval: async (addr) =>
-            addr === 'buildbox/t10'
-              ? {
-                  address: addr,
-                  foregroundPid: 2000,
-                  turn: 2,
-                  statusKind: 'permission',
-                  observedAtMs: Date.now(),
-                  parsed: {
-                    kind: 'permission',
-                    mode: 'numbered',
-                    title: 'Permission requested',
-                    screen: 'Allow running cargo test?\n1. Yes\n2. No',
-                    options: [
-                      { label: '1. Yes', keys: ['1', 'enter'], primary: true },
-                      { label: '2. No', keys: ['2', 'enter'] },
-                    ],
-                  },
-                }
-              : null,
-          resolveApproval: async () => ({ ok: true, via: 'automatic_input' }),
-          setActiveTerminal: async (addr) => {
-            activeTerminals.push(addr)
-          },
-          onNavigateTerminal(listener) {
-            navigateListeners.add(listener)
-            return () => navigateListeners.delete(listener)
-          },
-          getSettings: async () => {
-            if (deferNextGetSettings) {
-              deferNextGetSettings = false
-              return new Promise<HerdrSettings>((resolve) => {
-                pendingGetSettings = () => resolve({ ...herdrSettings })
-              })
-            }
-            return { ...herdrSettings }
-          },
-          saveSettings: async (patch) => {
-            saveSettingsCalls.push({ ...patch })
-            if (deferSaveSettings) {
-              const nextPatch = { ...patch }
-              return new Promise<HerdrSettings>((resolve, reject) => {
-                pendingSaveSettings.push({
-                  resolve: () => {
-                    herdrSettings = { ...herdrSettings, ...nextPatch }
-                    resolve({ ...herdrSettings })
-                  },
-                  reject: (message) => reject(new Error(message)),
-                })
-              })
-            }
-            herdrSettings = { ...herdrSettings, ...patch }
-            return { ...herdrSettings }
-          },
-          askSideChat: async (input) => {
-            sideChatAskCalls.push(input)
-            if (deferNextSideChat) {
-              deferNextSideChat = false
-              return new Promise<HerdrSideChatAskResult>((resolve) => {
-                pendingSideChats.set(input.requestId, resolve)
-              })
-            }
-            const thread = input.thread ?? `side-thread-${++sideThreadSeq}`
-            if (input.question.includes('summary check')) {
-              return {
-                ok: true,
-                answer: 'Answered from **summary** context.',
-                via: 'summary',
-                thread,
-              }
-            }
-            if (input.thread) {
-              return {
-                ok: true,
-                answer: `Follow-up answer for: ${input.question}`,
-                via: 'fork',
-                thread,
-              }
-            }
-            return {
-              ok: true,
-              answer: 'The mutex in `auth/refresh.ts` guards token refreshes.',
-              via: 'fork',
-              thread,
-            }
-          },
-          cancelSideChat: async (input) => {
-            sideChatCancelCalls.push(input)
-            const resolve = pendingSideChats.get(input.requestId)
-            if (resolve) {
-              pendingSideChats.delete(input.requestId)
-              resolve({
-                ok: false,
-                code: 'side_question_cancelled',
-                message: 'Side question cancelled.',
-              })
-            }
-          },
-          closeSideChat: async (input) => {
-            sideChatCloseCalls.push(input)
-          },
-        },
         workspaceInspector: {
           gitStatus: async () => ({
-            isRepo: true,
-            branch: 'main',
-            ahead: 1,
-            behind: 0,
+            ...cleanGit,
             files: [
               {
                 path: 'auth/refresh.ts',
@@ -1090,50 +1029,14 @@ export async function verifyHerdrUi(
             totalAdditions: 8,
             totalDeletions: 2,
           }),
-          gitDiff: async (_target, options) => ({
-            path: options.path,
-            text: `--- a/${options.path}\n+++ b/${options.path}\n@@ -1 +1,2 @@\n export const ok = true\n+export const locked = true\n`,
-            binary: false,
-            truncated: false,
-          }),
-          stage: async () => ({
-            isRepo: true,
-            branch: 'main',
-            ahead: 1,
-            behind: 0,
-            files: [],
-            totalAdditions: 0,
-            totalDeletions: 0,
-          }),
-          unstage: async () => ({
-            isRepo: true,
-            branch: 'main',
-            ahead: 1,
-            behind: 0,
-            files: [],
-            totalAdditions: 0,
-            totalDeletions: 0,
-          }),
-          discard: async () => ({
-            isRepo: true,
-            branch: 'main',
-            ahead: 1,
-            behind: 0,
-            files: [],
-            totalAdditions: 0,
-            totalDeletions: 0,
-          }),
+          gitDiff: async (_target: unknown, options: { path: string }) =>
+            sampleDiff(options.path),
+          stage: async () => cleanGit,
+          unstage: async () => cleanGit,
+          discard: async () => cleanGit,
           commit: async () => ({
             sha: 'deadbeef1234',
-            status: {
-              isRepo: true,
-              branch: 'main',
-              ahead: 2,
-              behind: 0,
-              files: [],
-              totalAdditions: 0,
-              totalDeletions: 0,
-            },
+            status: { ...cleanGit, ahead: 2 },
           }),
           push: async () => ({ summary: 'Pushed to origin/main' }),
           gitLog: async () => ({
@@ -1152,7 +1055,7 @@ export async function verifyHerdrUi(
               },
             ],
           }),
-          gitCommitDetail: async (_target, sha) => ({
+          gitCommitDetail: async (_target: unknown, sha: string) => ({
             commit: {
               sha,
               shortSha: sha.slice(0, 7),
@@ -1171,13 +1074,9 @@ export async function verifyHerdrUi(
               },
             ],
           }),
-          gitCommitDiff: async (_target, _sha, path) => ({
-            path,
-            text: `--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n export const ok = true\n+export const locked = true\n`,
-            binary: false,
-            truncated: false,
-          }),
-          listDir: async (_target, dir) => ({
+          gitCommitDiff: async (_target: unknown, _sha: string, path: string) =>
+            sampleDiff(path),
+          listDir: async (_target: unknown, dir?: string) => ({
             rootName: 'api',
             dir: dir ?? '',
             entries: [
@@ -1202,7 +1101,7 @@ export async function verifyHerdrUi(
             ],
             truncated: false,
           }),
-          readFile: async (_target, path) => ({
+          readFile: async (_target: unknown, path: string) => ({
             path,
             content: 'export const ok = true\n',
             size: 23,
@@ -1211,18 +1110,12 @@ export async function verifyHerdrUi(
             lineCount: 1,
           }),
         },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-      localStorage.removeItem('vela:herdr-sidebar-collapsed')
+      })
+
       localStorage.removeItem('vela:rail-width')
       localStorage.removeItem('vela:theme')
     },
-    {
-      settings: initialSettings,
-      projects: [project],
-      sessions: [hubSession, waitingSession],
-      herdrSnapshot: initialHerdr,
-    },
+    { nowMs: now },
   )
 
   const pageErrors: string[] = []
@@ -1542,45 +1435,37 @@ export async function verifyHerdrUi(
     // Scrolling the sidebar inner container so the anchor scrolls behind the fixed Sidebar header dismisses the popover!
     await terminalsChip.click()
     await terminalsPopover.waitFor()
-    const scrollDismissed = await page.evaluate(() => {
-      const chip = document.querySelector<HTMLElement>(
-        '[data-terminals-chip="sp-vela"]',
-      )
-      const aside = chip?.closest<HTMLElement>('aside[aria-label="Sidebar"]')
-      let scroller = chip?.parentElement ?? null
-      while (scroller && scroller !== aside) {
-        if (/auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))
-          break
-        scroller = scroller.parentElement
-      }
-      if (!chip || !scroller || scroller === aside) return false
-      scroller.dataset.testPrevPad = scroller.style.paddingBottom
-      scroller.style.paddingBottom = '1200px'
-      const chipTop = chip.getBoundingClientRect().top
-      const scrollerTop = scroller.getBoundingClientRect().top
-      scroller.scrollTop = Math.max(0, chipTop - scrollerTop + 80)
-      scroller.dispatchEvent(new Event('scroll'))
-      return true
-    })
-    expect(scrollDismissed).toBe(true)
+    const scrollSidebarAroundChip = (action: 'dismiss' | 'restore') =>
+      page.evaluate((mode) => {
+        const chip = document.querySelector<HTMLElement>(
+          '[data-terminals-chip="sp-vela"]',
+        )
+        const aside = chip?.closest<HTMLElement>('aside[aria-label="Sidebar"]')
+        let scroller = chip?.parentElement ?? null
+        while (scroller && scroller !== aside) {
+          if (/auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))
+            break
+          scroller = scroller.parentElement
+        }
+        if (!chip || !scroller || scroller === aside) return false
+        if (mode === 'dismiss') {
+          scroller.dataset.testPrevPad = scroller.style.paddingBottom
+          scroller.style.paddingBottom = '1200px'
+          const chipTop = chip.getBoundingClientRect().top
+          const scrollerTop = scroller.getBoundingClientRect().top
+          scroller.scrollTop = Math.max(0, chipTop - scrollerTop + 80)
+          scroller.dispatchEvent(new Event('scroll'))
+          return true
+        }
+        scroller.scrollTop = 0
+        scroller.style.paddingBottom = scroller.dataset.testPrevPad ?? ''
+        delete scroller.dataset.testPrevPad
+        return true
+      }, action)
+    expect(await scrollSidebarAroundChip('dismiss')).toBe(true)
     await terminalsPopover.waitFor({ state: 'hidden' })
     expect(await terminalsChip.getAttribute('aria-expanded')).toBe('false')
-    await page.evaluate(() => {
-      const chip = document.querySelector<HTMLElement>(
-        '[data-terminals-chip="sp-vela"]',
-      )
-      const aside = chip?.closest<HTMLElement>('aside[aria-label="Sidebar"]')
-      let scroller = chip?.parentElement ?? null
-      while (scroller && scroller !== aside) {
-        if (/auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))
-          break
-        scroller = scroller.parentElement
-      }
-      if (!scroller || scroller === aside) return
-      scroller.scrollTop = 0
-      scroller.style.paddingBottom = scroller.dataset.testPrevPad ?? ''
-      delete scroller.dataset.testPrevPad
-    })
+    await scrollSidebarAroundChip('restore')
     await settleFrames(page)
 
     // Re-open popover and click non-AI process (`t31`) -> opens clean Tier 2 TerminalPane, closes popover, highlights chip!
@@ -2091,17 +1976,20 @@ export async function verifyHerdrUi(
       })
       .waitFor()
     const spaceCombo = newAgentDlg.getByRole('combobox', { name: 'Space' })
-    await newAgentDlg
-      .getByText('Opens a new tab in this space · /fixture/vela', {
-        exact: true,
-      })
-      .waitFor()
-    expect(await spaceCombo.textContent()).toContain('vela-app')
-    expect(await spaceCombo.textContent()).toContain('This computer')
+    const expectVelaSpaceSelected = async () => {
+      await newAgentDlg
+        .getByText('Opens a new tab in this space · /fixture/vela', {
+          exact: true,
+        })
+        .waitFor()
+      expect(await spaceCombo.textContent()).toContain('vela-app')
+      expect(await spaceCombo.textContent()).toContain('This computer')
+      expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
+    }
+    await expectVelaSpaceSelected()
     expect(
       await newAgentDlg.getByRole('combobox', { name: 'Machine' }).count(),
     ).toBe(0)
-    expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
     await captureThemePair(page, shotDir, 'new-agent-space-dialog')
 
     // Open Space menu to verify machine-grouped sections (This computer + buildbox), valid listbox ARIA (no role="separator"/<hr>), and New space option.
@@ -2700,63 +2588,69 @@ export async function verifyHerdrUi(
     // cross-page split-turn anchor stability, quiet delayed spinner, and inline error retry.
     const uploadedImgPath =
       '/Users/dev/.local/state/herdr-core/default/files/t10/image-8.png'
-    await page.evaluate((imgPath) => {
-      const tailMessages = [
-        {
-          id: 'split-step-2',
-          sessionId: 'sess-oauth',
-          role: 'assistant',
-          text: 'Running checks on trailing step.',
-          tools: [
-            {
-              id: 'tc-split-2',
-              name: 'run_command',
-              input: { CommandLine: 'bun test' },
-              output: 'ok',
-              status: 'done',
-            },
-          ],
-          blocks: [
-            { type: 'text', text: 'Running checks on trailing step.' },
-            { type: 'tool', id: 'tc-split-2' },
-          ],
-          createdAt: '2026-12-17T14:20:02.000Z',
-        },
-        {
-          id: 'split-step-3',
-          sessionId: 'sess-oauth',
-          role: 'assistant',
-          text: 'Anchor target answer after split step.',
-          blocks: [
-            { type: 'text', text: 'Anchor target answer after split step.' },
-          ],
-          createdAt: '2026-12-17T14:20:05.000Z',
-        },
-        ...Array.from({ length: 22 }, (_, idx) => ({
-          id: `tail-msg-${idx}`,
-          sessionId: 'sess-oauth',
-          role: idx % 2 === 0 ? 'user' : 'assistant',
-          text:
-            idx === 20
-              ? `Inspect screenshot\n${imgPath}`
-              : `Tail line ${idx + 1}: ${'context '.repeat(24)}`,
-          createdAt: `2026-12-17T14:${String(21 + idx).padStart(2, '0')}:00.000Z`,
-        })),
-      ]
-      window.__herdrUiTest?.emitTranscript({
-        terminal: 'buildbox/t10',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: 'sess-oauth',
-          source: 'pid',
-        },
-        messages: tailMessages,
-        model: 'claude-sonnet-4-6',
-        hasEarlier: true,
-        totalLines: 60,
-      })
-    }, uploadedImgPath)
+    const splitTailMessages: Message[] = [
+      {
+        id: 'split-step-2',
+        sessionId: 'sess-oauth',
+        role: 'assistant',
+        text: 'Running checks on trailing step.',
+        tools: [
+          {
+            id: 'tc-split-2',
+            name: 'run_command',
+            input: { CommandLine: 'bun test' },
+            output: 'ok',
+            status: 'done',
+          },
+        ],
+        blocks: [
+          { type: 'text', text: 'Running checks on trailing step.' },
+          { type: 'tool', id: 'tc-split-2' },
+        ],
+        createdAt: '2026-12-17T14:20:02.000Z',
+      },
+      {
+        id: 'split-step-3',
+        sessionId: 'sess-oauth',
+        role: 'assistant',
+        text: 'Anchor target answer after split step.',
+        blocks: [
+          { type: 'text', text: 'Anchor target answer after split step.' },
+        ],
+        createdAt: '2026-12-17T14:20:05.000Z',
+      },
+      ...Array.from({ length: 22 }, (_, idx) => ({
+        id: `tail-msg-${idx}`,
+        sessionId: 'sess-oauth',
+        role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+        text:
+          idx === 20
+            ? `Inspect screenshot\n${uploadedImgPath}`
+            : `Tail line ${idx + 1}: ${'context '.repeat(24)}`,
+        createdAt: `2026-12-17T14:${String(21 + idx).padStart(2, '0')}:00.000Z`,
+      })),
+    ]
+    const makeOauthTranscript = (
+      messages: Message[],
+      hasEarlier = false,
+      totalLines = messages.length,
+    ): HerdrTranscriptState<Message> => ({
+      terminal: 'buildbox/t10',
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'sess-oauth',
+        source: 'pid',
+      },
+      messages,
+      model: 'claude-sonnet-4-6',
+      hasEarlier,
+      totalLines,
+    })
+    await page.evaluate(
+      (t) => window.__herdrUiTest?.emitTranscript(t),
+      makeOauthTranscript(splitTailMessages, true, 60),
+    )
 
     // Compact chip renders cleanly for persisted upload path (never raw path in bubble text) and copies full path on click.
     const imgChip = page.locator(
@@ -2818,90 +2712,40 @@ export async function verifyHerdrUi(
     await page.getByText('Loading earlier…', { exact: true }).waitFor()
 
     // Resolve earlier page prepending older messages + `split-step-1` (merges with `split-step-2` + `split-step-3` -> id changes to `split-step-1`).
-    await page.evaluate((imgPath) => {
-      const earlierMessages = [
-        ...Array.from({ length: 13 }, (_, idx) => ({
-          id: `earlier-msg-${idx}`,
-          sessionId: 'sess-oauth',
-          role: idx % 2 === 0 ? 'user' : 'assistant',
-          text: `Earlier history ${idx + 1}: ${'older '.repeat(26)}`,
-          createdAt: `2026-12-17T14:${String(1 + idx).padStart(2, '0')}:00.000Z`,
-        })),
-        {
-          id: 'split-step-1',
-          sessionId: 'sess-oauth',
-          role: 'assistant',
-          text: 'Inspecting files in prepended step.',
-          tools: [
-            {
-              id: 'tc-split-1',
-              name: 'read_file',
-              input: { Path: '/repo/auth.ts' },
-              output: 'ok',
-              status: 'done',
-            },
-          ],
-          blocks: [
-            { type: 'text', text: 'Inspecting files in prepended step.' },
-            { type: 'tool', id: 'tc-split-1' },
-          ],
-          createdAt: '2026-12-17T14:20:00.000Z',
-        },
-        {
-          id: 'split-step-2',
-          sessionId: 'sess-oauth',
-          role: 'assistant',
-          text: 'Running checks on trailing step.',
-          tools: [
-            {
-              id: 'tc-split-2',
-              name: 'run_command',
-              input: { CommandLine: 'bun test' },
-              output: 'ok',
-              status: 'done',
-            },
-          ],
-          blocks: [
-            { type: 'text', text: 'Running checks on trailing step.' },
-            { type: 'tool', id: 'tc-split-2' },
-          ],
-          createdAt: '2026-12-17T14:20:02.000Z',
-        },
-        {
-          id: 'split-step-3',
-          sessionId: 'sess-oauth',
-          role: 'assistant',
-          text: 'Anchor target answer after split step.',
-          blocks: [
-            { type: 'text', text: 'Anchor target answer after split step.' },
-          ],
-          createdAt: '2026-12-17T14:20:05.000Z',
-        },
-        ...Array.from({ length: 22 }, (_, idx) => ({
-          id: `tail-msg-${idx}`,
-          sessionId: 'sess-oauth',
-          role: idx % 2 === 0 ? 'user' : 'assistant',
-          text:
-            idx === 20
-              ? `Inspect screenshot\n${imgPath}`
-              : `Tail line ${idx + 1}: ${'context '.repeat(24)}`,
-          createdAt: `2026-12-17T14:${String(21 + idx).padStart(2, '0')}:00.000Z`,
-        })),
-      ]
-      window.__herdrUiTest?.resolvePendingLoadEarlier({
-        terminal: 'buildbox/t10',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: 'sess-oauth',
-          source: 'pid',
-        },
-        messages: earlierMessages,
-        model: 'claude-sonnet-4-6',
-        hasEarlier: true,
-        totalLines: 60,
-      })
-    }, uploadedImgPath)
+    const earlierMessages: Message[] = [
+      ...Array.from({ length: 13 }, (_, idx) => ({
+        id: `earlier-msg-${idx}`,
+        sessionId: 'sess-oauth',
+        role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+        text: `Earlier history ${idx + 1}: ${'older '.repeat(26)}`,
+        createdAt: `2026-12-17T14:${String(1 + idx).padStart(2, '0')}:00.000Z`,
+      })),
+      {
+        id: 'split-step-1',
+        sessionId: 'sess-oauth',
+        role: 'assistant',
+        text: 'Inspecting files in prepended step.',
+        tools: [
+          {
+            id: 'tc-split-1',
+            name: 'read_file',
+            input: { Path: '/repo/auth.ts' },
+            output: 'ok',
+            status: 'done',
+          },
+        ],
+        blocks: [
+          { type: 'text', text: 'Inspecting files in prepended step.' },
+          { type: 'tool', id: 'tc-split-1' },
+        ],
+        createdAt: '2026-12-17T14:20:00.000Z',
+      },
+      ...splitTailMessages,
+    ]
+    await page.evaluate(
+      (t) => window.__herdrUiTest?.resolvePendingLoadEarlier(t),
+      makeOauthTranscript(earlierMessages, true, 60),
+    )
 
     await page
       .locator('[data-reading-id="split-step-1"][data-reading-ids]')
@@ -3020,42 +2864,29 @@ export async function verifyHerdrUi(
     const optimisticImgPath =
       '/Users/dev/.local/state/herdr-core/default/files/t10/pasted-shot.png'
 
+    const imgPreviewMsg: Message = {
+      id: 'img-preview-msg',
+      sessionId: 'sess-oauth',
+      role: 'user',
+      text: [
+        'Check all three attachments',
+        availableImgPath,
+        missingImgPath,
+        reportPdfPath,
+      ].join('\n'),
+      createdAt: '2026-12-17T14:55:00.000Z',
+    }
     await page.evaluate(
-      ({ okPath, missingPath, pdfPath, dataUrl }) => {
+      ({ okPath, missingPath, dataUrl, transcript }) => {
         window.__herdrUiTest?.setAttachmentImage(okPath, dataUrl)
         window.__herdrUiTest?.setAttachmentImage(missingPath, undefined)
-        window.__herdrUiTest?.emitTranscript({
-          terminal: 'buildbox/t10',
-          binding: {
-            kind: 'file',
-            engine: 'claude',
-            sessionId: 'sess-oauth',
-            source: 'pid',
-          },
-          messages: [
-            {
-              id: 'img-preview-msg',
-              sessionId: 'sess-oauth',
-              role: 'user',
-              text: [
-                'Check all three attachments',
-                okPath,
-                missingPath,
-                pdfPath,
-              ].join('\n'),
-              createdAt: '2026-12-17T14:55:00.000Z',
-            },
-          ],
-          model: 'claude-sonnet-4-6',
-          hasEarlier: false,
-          totalLines: 1,
-        })
+        window.__herdrUiTest?.emitTranscript(transcript)
       },
       {
         okPath: availableImgPath,
         missingPath: missingImgPath,
-        pdfPath: reportPdfPath,
         dataUrl: tinyPngDataUrl,
+        transcript: makeOauthTranscript([imgPreviewMsg], false, 1),
       },
     )
 
@@ -3168,47 +2999,21 @@ export async function verifyHerdrUi(
       sendCountBeforeOptImg,
     )
     await page.evaluate(
-      ({ uploadedPath, okPath, missingPath, pdfPath }) => {
-        window.__herdrUiTest?.emitTranscript({
-          terminal: 'buildbox/t10',
-          binding: {
-            kind: 'file',
-            engine: 'claude',
+      (transcript) => window.__herdrUiTest?.emitTranscript(transcript),
+      makeOauthTranscript(
+        [
+          imgPreviewMsg,
+          {
+            id: 'img-committed-msg',
             sessionId: 'sess-oauth',
-            source: 'pid',
+            role: 'user',
+            text: `Optimistic screenshot check\n${optimisticImgPath}`,
+            createdAt: '2026-12-17T14:56:00.000Z',
           },
-          messages: [
-            {
-              id: 'img-preview-msg',
-              sessionId: 'sess-oauth',
-              role: 'user',
-              text: [
-                'Check all three attachments',
-                okPath,
-                missingPath,
-                pdfPath,
-              ].join('\n'),
-              createdAt: '2026-12-17T14:55:00.000Z',
-            },
-            {
-              id: 'img-committed-msg',
-              sessionId: 'sess-oauth',
-              role: 'user',
-              text: `Optimistic screenshot check\n${uploadedPath}`,
-              createdAt: '2026-12-17T14:56:00.000Z',
-            },
-          ],
-          model: 'claude-sonnet-4-6',
-          hasEarlier: false,
-          totalLines: 2,
-        })
-      },
-      {
-        uploadedPath: optimisticImgPath,
-        okPath: availableImgPath,
-        missingPath: missingImgPath,
-        pdfPath: reportPdfPath,
-      },
+        ],
+        false,
+        2,
+      ),
     )
     const committedImg = page.locator(
       `[data-herdr-attachment-image="true"][data-attachment-path="${optimisticImgPath}"] img[alt="pasted-shot.png"]`,
@@ -3395,14 +3200,7 @@ export async function verifyHerdrUi(
     })
     await velaSpaceAdd.click()
     await newAgentDlg.waitFor()
-    await newAgentDlg
-      .getByText('Opens a new tab in this space · /fixture/vela', {
-        exact: true,
-      })
-      .waitFor()
-    expect(await spaceCombo.textContent()).toContain('vela-app')
-    expect(await spaceCombo.textContent()).toContain('This computer')
-    expect(await newAgentDlg.getByLabel('Folder').count()).toBe(0)
+    await expectVelaSpaceSelected()
     await newAgentDlg.getByLabel('Name').fill('staged-run')
     await newAgentDlg
       .getByLabel('First message')
@@ -3518,16 +3316,20 @@ export async function verifyHerdrUi(
       .waitFor()
     expect(await page.locator('[data-herdr-startup-card]').count()).toBe(0)
 
+    const launchDeferredAgent = async (name: string) => {
+      await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
+      await agentsSection
+        .getByRole('button', { name: 'New agent', exact: true })
+        .click()
+      await newAgentDlg.waitFor()
+      await newAgentDlg.getByLabel('Name').fill(name)
+      await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
+      await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    }
+
     // Blank launch (no first message) renders HerdrStartupCard while booting (NOT HerdrEmptyStage),
     // then hands off cleanly to HerdrEmptyStage once the agent reports idle readiness.
-    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
-    await agentsSection
-      .getByRole('button', { name: 'New agent', exact: true })
-      .click()
-    await newAgentDlg.waitFor()
-    await newAgentDlg.getByLabel('Name').fill('booting-empty')
-    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
-    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    await launchDeferredAgent('booting-empty')
     expect(await page.locator('[data-herdr-empty-stage="true"]').count()).toBe(
       0,
     )
@@ -3554,14 +3356,7 @@ export async function verifyHerdrUi(
     expect(await page.locator('[data-herdr-startup-card]').count()).toBe(0)
 
     // Launch failure during opening shows inline error + Retry + Dismiss.
-    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
-    await agentsSection
-      .getByRole('button', { name: 'New agent', exact: true })
-      .click()
-    await newAgentDlg.waitFor()
-    await newAgentDlg.getByLabel('Name').fill('fail-launch')
-    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
-    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    await launchDeferredAgent('fail-launch')
     await page.evaluate(() =>
       window.__herdrUiTest?.rejectPendingRun('herdr-core timed out'),
     )
@@ -3618,14 +3413,7 @@ export async function verifyHerdrUi(
     const intervalsBeforeLaunch = await page.evaluate(
       () => window.__herdrUiTest?.activeIntervalCount() ?? 0,
     )
-    await page.evaluate(() => window.__herdrUiTest?.setDeferNextRun(true))
-    await agentsSection
-      .getByRole('button', { name: 'New agent', exact: true })
-      .click()
-    await newAgentDlg.waitFor()
-    await newAgentDlg.getByLabel('Name').fill('abandoned-run')
-    await newAgentDlg.getByRole('button', { name: 'Launch agent' }).click()
-    await page.locator('[data-herdr-startup-card="opening"]').waitFor()
+    await launchDeferredAgent('abandoned-run')
     // Switch away to t1 while launch is still in flight.
     await agentsSection
       .getByRole('button', { name: /Refactor sidebar navigation/ })
@@ -3746,72 +3534,34 @@ export async function verifyHerdrUi(
     const fallbackFolder = newAgentDlg.getByLabel('Folder')
     await fallbackFolder.waitFor()
     await fallbackFolder.fill('/fixture/custom-override')
-    await page.evaluate(() =>
-      window.__herdrUiTest?.addTerminal({
-        address: 't99',
-        machine: null,
-        engine: 'shell',
-        name: null,
+    await page.evaluate(
+      (term) => window.__herdrUiTest?.addTerminal(term),
+      baseTerminal('t99', {
         title: 'ops-shell',
-        labels: {},
+        engine: 'shell',
         argv: ['/bin/zsh', '-l'],
         cwd: '/fixture/scripts',
-        state: 'live',
-        created_ms: Date.now() - 5_000,
-        finished_ms: null,
         pid: 4999,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: true,
-        reason: null,
-        exit_code: null,
-        signal: null,
         turn: 0,
         reported: false,
-        status: null,
         status_ms: null,
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
-        identity: 'id-t99',
       }),
     )
     await settleFrames(page)
     expect(await fallbackFolder.inputValue()).toBe('/fixture/custom-override')
 
     // Regression (#4): A very long space path detail must truncate the path FIRST without shrinking short space names.
-    await page.evaluate(() =>
-      window.__herdrUiTest?.addTerminal({
-        address: 't98',
-        machine: null,
-        engine: 'shell',
-        name: null,
+    await page.evaluate(
+      (term) => window.__herdrUiTest?.addTerminal(term),
+      baseTerminal('t98', {
         title: 'deep-shell',
-        labels: {},
+        engine: 'shell',
         argv: ['/bin/zsh', '-l'],
         cwd: '/Users/developer/workspace/organization/monorepo/packages/nested/very-long-directory-segment/Vela',
-        state: 'live',
-        created_ms: Date.now() - 4_000,
-        finished_ms: null,
         pid: 4998,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: true,
-        reason: null,
-        exit_code: null,
-        signal: null,
         turn: 0,
         reported: false,
-        status: null,
         status_ms: null,
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
-        identity: 'id-t98',
       }),
     )
     await spaceCombo.click()

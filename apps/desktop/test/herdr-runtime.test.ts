@@ -1,18 +1,8 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { HerdrIpcSender } from '../src/main/herdr/ipc-dispatch.ts'
 import type { HerdrNotificationPayload } from '../src/main/herdr/notifications.ts'
-import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
 import {
   createHerdrRuntime,
   type HerdrRuntime,
@@ -23,7 +13,6 @@ import {
 } from '../src/main/protocol-router/index.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {
-  HerdrAttachEvent,
   HerdrSnapshot,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -37,7 +26,17 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeLocalWorkspaceResolverDeps,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import {
+  claudeJsonlLine as claudeLine,
+  createClaudeTranscriptFile,
+  makeFileReadingFakeCore,
+  makeHerdrIpcSender as makeSender,
+} from './support/test-utils.ts'
 
 const UUID_1 = '11111111-2222-3333-4444-555555555551'
 const UUID_2 = '11111111-2222-3333-4444-555555555552'
@@ -47,9 +46,7 @@ const activeRuntimes: HerdrRuntime[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function trackCore(core: FakeHerdrCore): FakeHerdrCore {
@@ -58,30 +55,7 @@ function trackCore(core: FakeHerdrCore): FakeHerdrCore {
 }
 
 function makeFileReadingCore(): FakeHerdrCore {
-  return trackCore(
-    new FakeHerdrCore({
-      onRpc: (call) => {
-        if (call.method !== 'file.read') return undefined
-        const targetPath = String(call.params.path ?? '')
-        const raw = readFileSync(targetPath, 'utf8')
-        const allLines = raw.split('\n').filter((line) => line.length > 0)
-        const offset =
-          typeof call.params.offset === 'number' ? call.params.offset : 1
-        const limit =
-          typeof call.params.limit === 'number'
-            ? call.params.limit
-            : allLines.length
-        const startIdx = Math.max(0, offset - 1)
-        const slice = allLines.slice(startIdx, startIdx + Math.max(0, limit))
-        return {
-          text: slice.length > 0 ? `${slice.join('\n')}\n` : '',
-          first: slice.length > 0 ? startIdx + 1 : 0,
-          last: slice.length > 0 ? startIdx + slice.length : 0,
-          lines: allLines.length,
-        }
-      },
-    }),
-  )
+  return trackCore(makeFileReadingFakeCore())
 }
 
 function trackRuntime(runtime: HerdrRuntime): HerdrRuntime {
@@ -89,71 +63,62 @@ function trackRuntime(runtime: HerdrRuntime): HerdrRuntime {
   return runtime
 }
 
-function makeSender(id: number): {
-  sender: HerdrIpcSender
-  events: Array<{ streamId: string; event: HerdrAttachEvent }>
-  destroy(): void
-} {
-  let destroyed = false
-  const events: Array<{ streamId: string; event: HerdrAttachEvent }> = []
-  return {
-    sender: {
-      id,
-      isDestroyed: () => destroyed,
-      sendEvent: (streamId, event) => {
-        events.push({ streamId, event })
+async function startNotifyingRuntime(
+  core: FakeHerdrCore,
+  homeDir: string,
+  userDataDir: string,
+  label: string,
+) {
+  await core.listen()
+  const presented: HerdrNotificationPayload[] = []
+  const runtime = trackRuntime(
+    createHerdrRuntime(
+      { socketPath: core.socketPath, home: homeDir },
+      {
+        userDataDir,
+        notifications: {
+          present: (payload) => {
+            presented.push(payload)
+            return undefined
+          },
+          onNavigateTerminal: () => {},
+          isWindowFocused: () => true,
+          isHerdrFrontmost: async () => false,
+          env: {},
+        },
       },
-    },
-    events,
-    destroy: () => {
-      destroyed = true
-    },
-  }
+    ),
+  )
+  await waitFor(
+    () => runtime.client.getSnapshot().connection === 'connected',
+    3000,
+    label,
+  )
+  return { runtime, presented }
 }
 
-function claudeLine(role: 'user' | 'assistant', text: string, uuid: string) {
-  if (role === 'user') {
-    return JSON.stringify({
-      type: 'user',
-      uuid,
-      timestamp: '2026-12-20T00:00:00.000Z',
-      message: { role: 'user', content: text },
-    })
-  }
-  return JSON.stringify({
-    type: 'assistant',
-    uuid,
-    timestamp: '2026-12-20T00:00:01.000Z',
-    message: {
-      role: 'assistant',
-      content: [{ type: 'text', text }],
+function sendStatusEvent(
+  core: FakeHerdrCore,
+  terminal: string,
+  status: Record<string, unknown>,
+  statusMs: number,
+) {
+  core.latestConnection().sendEvent({
+    jsonrpc: '2.0',
+    method: 'event',
+    params: {
+      seq: ++core.seq,
+      type: 'status',
+      terminal,
+      data: { status, status_ms: statusMs },
     },
   })
-}
-
-function createClaudeTranscriptFile(
-  homeDir: string,
-  cwd: string,
-  sessionId: string,
-  initialText: string,
-): string {
-  const dir = join(homeDir, '.claude', 'projects', encodeClaudeCwd(cwd))
-  mkdirSync(dir, { recursive: true })
-  const filePath = join(dir, `${sessionId}.jsonl`)
-  writeFileSync(
-    filePath,
-    `${claudeLine('user', 'hello', `u-${sessionId}`)}\n${claudeLine('assistant', initialText, `a-${sessionId}`)}\n`,
-    'utf8',
-  )
-  return filePath
 }
 
 afterEach(async () => {
   for (const runtime of activeRuntimes.splice(0)) runtime.dispose()
   for (const core of activeCores.splice(0)) await core.close()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
@@ -441,46 +406,20 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     const homeDir = makeTempDir('vela-herdr-rt-notify-home-')
     const userDataDir = makeTempDir('vela-herdr-rt-notify-data-')
     const core = trackCore(new FakeHerdrCore())
-    core.terminals.set(
-      't1',
-      makeTerminalRecord('t1', {
-        status: { state: 'working', app: 'claude-code' },
-        status_ms: 100,
-        turn: 1,
-      }),
-    )
-    core.terminals.set(
-      't2',
-      makeTerminalRecord('t2', {
-        status: { state: 'working', app: 'claude-code' },
-        status_ms: 100,
-        turn: 1,
-      }),
-    )
-    await core.listen()
-
-    const presented: HerdrNotificationPayload[] = []
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: homeDir },
-        {
-          userDataDir,
-          notifications: {
-            present: (payload) => {
-              presented.push(payload)
-              return undefined
-            },
-            onNavigateTerminal: () => {},
-            isWindowFocused: () => true,
-            isHerdrFrontmost: async () => false,
-            env: {},
-          },
-        },
-      ),
-    )
-    await waitFor(
-      () => runtime.client.getSnapshot().connection === 'connected',
-      3000,
+    for (const addr of ['t1', 't2']) {
+      core.terminals.set(
+        addr,
+        makeTerminalRecord(addr, {
+          status: { state: 'working', app: 'claude-code' },
+          status_ms: 100,
+          turn: 1,
+        }),
+      )
+    }
+    const { runtime, presented } = await startNotifyingRuntime(
+      core,
+      homeDir,
+      userDataDir,
       'notify runtime connected',
     )
 
@@ -498,23 +437,11 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     })
     runtime.disconnectClient(clientB.sender.id)
 
-    const conn = core.latestConnection()
     const emitStatus = (
       terminal: string,
       status: Record<string, unknown>,
       statusMs: number,
-    ) => {
-      conn.sendEvent({
-        jsonrpc: '2.0',
-        method: 'event',
-        params: {
-          seq: ++core.seq,
-          type: 'status',
-          terminal,
-          data: { status, status_ms: statusMs },
-        },
-      })
-    }
+    ) => sendStatusEvent(core, terminal, status, statusMs)
     emitStatus(
       't1',
       { state: 'blocked', app: 'claude-code', msg: 'Approve t1' },
@@ -635,46 +562,20 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     const homeDir = makeTempDir('vela-herdr-rt-multi-focus-home-')
     const userDataDir = makeTempDir('vela-herdr-rt-multi-focus-data-')
     const core = trackCore(new FakeHerdrCore())
-    core.terminals.set(
-      't1',
-      makeTerminalRecord('t1', {
-        status: { state: 'working', app: 'claude-code' },
-        status_ms: 100,
-        turn: 1,
-      }),
-    )
-    core.terminals.set(
-      't2',
-      makeTerminalRecord('t2', {
-        status: { state: 'working', app: 'claude-code' },
-        status_ms: 100,
-        turn: 1,
-      }),
-    )
-    await core.listen()
-
-    const presented: HerdrNotificationPayload[] = []
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: homeDir },
-        {
-          userDataDir,
-          notifications: {
-            present: (payload) => {
-              presented.push(payload)
-              return undefined
-            },
-            onNavigateTerminal: () => {},
-            isWindowFocused: () => true,
-            isHerdrFrontmost: async () => false,
-            env: {},
-          },
-        },
-      ),
-    )
-    await waitFor(
-      () => runtime.client.getSnapshot().connection === 'connected',
-      3000,
+    for (const addr of ['t1', 't2']) {
+      core.terminals.set(
+        addr,
+        makeTerminalRecord(addr, {
+          status: { state: 'working', app: 'claude-code' },
+          status_ms: 100,
+          turn: 1,
+        }),
+      )
+    }
+    const { runtime, presented } = await startNotifyingRuntime(
+      core,
+      homeDir,
+      userDataDir,
       'multi-focus runtime connected',
     )
 
@@ -689,23 +590,11 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
       terminal: 't2',
     })
 
-    const conn = core.latestConnection()
     const emitStatus = (
       terminal: string,
       status: Record<string, unknown>,
       statusMs: number,
-    ) => {
-      conn.sendEvent({
-        jsonrpc: '2.0',
-        method: 'event',
-        params: {
-          seq: ++core.seq,
-          type: 'status',
-          terminal,
-          data: { status, status_ms: statusMs },
-        },
-      })
-    }
+    ) => sendStatusEvent(core, terminal, status, statusMs)
 
     // Both t1 (focused by Client A) and t2 (focused by Client B) enter blocked simultaneously.
     emitStatus(
@@ -772,30 +661,10 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
         foreground: { pid: 401, name: 'claude', argv: ['claude'], cwd },
       })
     core.terminals.set('t1', makeT1(100))
-    await core.listen()
-
-    const presented: HerdrNotificationPayload[] = []
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: homeDir },
-        {
-          userDataDir,
-          notifications: {
-            present: (payload) => {
-              presented.push(payload)
-              return undefined
-            },
-            onNavigateTerminal: () => {},
-            isWindowFocused: () => true,
-            isHerdrFrontmost: async () => false,
-            env: {},
-          },
-        },
-      ),
-    )
-    await waitFor(
-      () => runtime.client.getSnapshot().connection === 'connected',
-      3000,
+    const { runtime, presented } = await startNotifyingRuntime(
+      core,
+      homeDir,
+      userDataDir,
       'prune runtime connected',
     )
 

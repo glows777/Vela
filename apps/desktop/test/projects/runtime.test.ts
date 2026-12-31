@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
@@ -28,7 +27,6 @@ import {
 } from '../../src/main/projects/socket-lock.ts'
 import type { Message } from '../../src/shared/bridge-messages.ts'
 import type {
-  HerdrRunInput,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
@@ -40,115 +38,67 @@ import {
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
 } from '../../src/shared/projects.ts'
+import { createTempDirTracker, makeSnapshot } from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  initProjectGitRepo,
+  trackWorktreeCleanup,
+} from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return dirs.makeTempDir(prefix)
 }
 
 function initGitRepo(name = 'rt-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# runtime test\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return initProjectGitRepo(dirs, `vela-${name}-`)
 }
 
 function createControllableHerdrHost(home: string) {
-  let seq = 1
   let connection: HerdrSnapshot['connection'] = 'connected'
-  const terminals = new Map<string, HerdrTerminal>()
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const transcriptListeners = new Set<
     (state: HerdrTranscriptState<Message>) => void
   >()
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
-  const worktreeService = new GitWorktreeService({ home })
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection,
+  const base = createFakeProjectHerdrHost(home, {
     socketPath: '/tmp/isolated-rt-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
+    defaultEngine: null,
+    pidBase: 5100,
+    initialStatus: { state: 'working' },
+    emitOnMutate: false,
   })
+
+  const buildSnapshot = (): HerdrSnapshot =>
+    makeSnapshot([...base.terminals.values()], {
+      connection,
+      socketPath: '/tmp/isolated-rt-hc.sock',
+      version: '0.1.23',
+      features: [],
+    })
 
   const emitSnapshot = () => {
     const snap = buildSnapshot()
     for (const listener of snapshotListeners) listener(snap)
   }
 
+  const origRun = base.client.run.bind(base.client)
+  const origLabel = base.client.label.bind(base.client)
   const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
+    worktreeService: base.worktreeService,
     client: {
       getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 5100 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'working' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
+      async run(input) {
+        const term = await origRun(input)
         emitSnapshot()
         return term
       },
-      async get(terminal: string): Promise<HerdrTerminal> {
-        const found = terminals.get(terminal)
-        if (!found) throw new Error(`Terminal not found: ${terminal}`)
-        return found
-      },
-      async label(
-        terminal: string,
-        labels: Record<string, string>,
-      ): Promise<HerdrTerminal> {
-        const existing = terminals.get(terminal)
-        if (!existing) throw new Error(`Terminal not found: ${terminal}`)
-        const updated = {
-          ...existing,
-          labels: { ...existing.labels, ...labels },
-        }
-        terminals.set(terminal, updated)
+      get: base.client.get.bind(base.client),
+      async label(terminal, labels) {
+        const updated = await origLabel(terminal, labels)
         emitSnapshot()
         return updated
       },
@@ -178,15 +128,15 @@ function createControllableHerdrHost(home: string) {
 
   return {
     host,
-    terminals,
+    terminals: base.terminals,
     setConnection(next: HerdrSnapshot['connection']) {
       connection = next
       emitSnapshot()
     },
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
-      const existing = terminals.get(address)
+      const existing = base.terminals.get(address)
       if (!existing) throw new Error(`Missing terminal ${address}`)
-      terminals.set(address, { ...existing, ...patch })
+      base.terminals.set(address, { ...existing, ...patch })
       emitSnapshot()
     },
     emitTranscript(state: HerdrTranscriptState<Message>) {
@@ -194,7 +144,7 @@ function createControllableHerdrHost(home: string) {
       for (const listener of transcriptListeners) listener(state)
     },
     dispose() {
-      worktreeService.dispose()
+      base.dispose()
       snapshotListeners.clear()
       transcriptListeners.clear()
     },
@@ -244,26 +194,41 @@ afterEach(async () => {
       firstError ??= error
     }
   }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  dirs.cleanup()
   if (firstError) throw firstError
 })
 
+function waitForWaitingHumanWake(runtime: ProjectRuntime, threadId: string) {
+  return waitForRuntimeEvent(runtime, 'wake_events', (ev) =>
+    ev.events.some(
+      (w) => w.threadId === threadId && w.kind === 'waiting_human',
+    ),
+  )
+}
+
+function setupControllableRuntime(
+  prefix: string,
+  extraOpts?: Partial<ConstructorParameters<typeof ProjectRuntime>[0]>,
+) {
+  const agentDir = makeTempDir(`vela-${prefix}-agent-`)
+  const fakeHome = makeTempDir(`vela-${prefix}-home-`)
+  const repo = initGitRepo(prefix)
+  const controllable = createControllableHerdrHost(fakeHome)
+  cleanupCallbacks.push(() => controllable.dispose())
+  const runtime = new ProjectRuntime({
+    herdr: controllable.host,
+    paths: { agentDir, env: {} },
+    controllerOwner: 'desktop',
+    launchOptions: { home: fakeHome, env: {} },
+    ...extraOpts,
+  })
+  return { agentDir, fakeHome, repo, controllable, runtime }
+}
+
 describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projection', () => {
   test('enforces single-controller PID lock, reconciles on reconnect, and projects passive native Todos', async () => {
-    const agentDir = makeTempDir('vela-rt-agent-')
-    const fakeHome = makeTempDir('vela-rt-home-')
-    const repo = initGitRepo('rt-main')
-    const controllable = createControllableHerdrHost(fakeHome)
-    cleanupCallbacks.push(() => controllable.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: controllable.host,
-      paths: { agentDir, env: {} },
-      controllerOwner: 'desktop',
-      launchOptions: { home: fakeHome, env: {} },
-    })
+    const { agentDir, repo, controllable, runtime } =
+      setupControllableRuntime('rt')
     const events: ProjectRuntimeEvent[] = []
     runtime.subscribe((ev) => events.push(ev))
 
@@ -297,16 +262,11 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await controllable.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      cleanupCallbacks,
+      controllable.host.worktreeService,
+      worker.worktree.worktreePath,
+    )
 
     // Passive Todo projection: null before any native Todo tool call
     expect(
@@ -442,16 +402,11 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       repoId: 'repo-1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await controllable.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      cleanupCallbacks,
+      controllable.host.worktreeService,
+      worker.worktree.worktreePath,
+    )
 
     // Trigger another live snapshot transition right away
     controllable.updateTerminal(worker.terminal.address, {
@@ -476,16 +431,11 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       baseRef: 'main',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await controllable.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: adoptedWt.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      cleanupCallbacks,
+      controllable.host.worktreeService,
+      adoptedWt.worktreePath,
+    )
     const standalone = await controllable.host.client.run({
       argv: ['claude'],
       cwd: adoptedWt.worktreePath,
@@ -504,13 +454,9 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
 
     // Codex P2 #2: Repeated waiting_human -> working -> waiting_human cycles within the SAME turn
     // MUST reset wake dedup when resuming working so Main receives the second approval wake!
-    const firstApprovalWake = waitForRuntimeEvent(
+    const firstApprovalWake = waitForWaitingHumanWake(
       runtime,
-      'wake_events',
-      (ev) =>
-        ev.events.some(
-          (w) => w.threadId === adopted.thread.id && w.kind === 'waiting_human',
-        ),
+      adopted.thread.id,
     )
     controllable.updateTerminal(adopted.terminal.address, {
       turn: 0,
@@ -531,13 +477,9 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     })
     await resumedWorking
 
-    const secondApprovalWake = waitForRuntimeEvent(
+    const secondApprovalWake = waitForWaitingHumanWake(
       runtime,
-      'wake_events',
-      (ev) =>
-        ev.events.some(
-          (w) => w.threadId === adopted.thread.id && w.kind === 'waiting_human',
-        ),
+      adopted.thread.id,
     )
     controllable.updateTerminal(adopted.terminal.address, {
       turn: 0,
@@ -841,19 +783,10 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
   }, 25_000)
 
   test('emits thread_launched once per thread and strictly before proposal_updated across startAllProposedThreads, startProposedThread, and launchWorkerThread', async () => {
-    const agentDir = makeTempDir('vela-rt-order-agent-')
-    const fakeHome = makeTempDir('vela-rt-order-home-')
-    const repo = initGitRepo('rt-order')
-    const controllable = createControllableHerdrHost(fakeHome)
-    cleanupCallbacks.push(() => controllable.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: controllable.host,
-      paths: { agentDir, env: {} },
-      controllerOwner: 'desktop',
-      launchOptions: { home: fakeHome, env: {} },
-      v3Options: { mcpServer: { enabled: false } },
-    })
+    const { repo, controllable, runtime } = setupControllableRuntime(
+      'rt-order',
+      { v3Options: { mcpServer: { enabled: false } } },
+    )
     cleanupCallbacks.push(() => runtime.dispose())
     await runtime.start()
 

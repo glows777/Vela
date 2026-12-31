@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -38,14 +37,16 @@ import {
   normalizeSafeLibraryRelativePath,
   type ProjectMessage,
 } from '../../src/shared/projects.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(scratchDirs, prefix)
 }
 
 function makeProjectMessage(
@@ -96,9 +97,7 @@ afterEach(async () => {
   while (cleanupCallbacks.length > 0) {
     await cleanupCallbacks.pop()!()
   }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('discoverProjectMessageArtifacts and buildProjectLibraryArtifactItem', () => {

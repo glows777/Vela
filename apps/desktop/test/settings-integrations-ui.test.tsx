@@ -318,30 +318,33 @@ describe('Settings › Integrations UI & badge store', () => {
     expect(getIntegrationsAttentionCount(badge)).toBe(3)
     syncIntegrationsBadge(badge)
 
-    const sidebarHtml = renderToStaticMarkup(
-      createElement(
-        I18nProvider,
-        null,
-        createElement(Sidebar, {
-          projects: [],
-          sessions: {},
-          connections: {},
-          current: 'home',
-          onHome: noop,
-          onRoutines: noop,
-          onMemory: noop,
-          onProject: noop,
-          onSettings: noop,
-          onLarkSettings: noop,
-          newSessionShortcut: '⌘N',
-          paletteShortcut: '⌘K',
-          settingsShortcut: '⌘,',
-          onNewSession: noop,
-          onOpenPalette: noop,
-          onNewProject: noop,
-        }),
-      ),
-    )
+    const renderSidebarMarkup = () =>
+      renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(Sidebar, {
+            projects: [],
+            sessions: {},
+            connections: {},
+            current: 'home',
+            onHome: noop,
+            onRoutines: noop,
+            onMemory: noop,
+            onProject: noop,
+            onSettings: noop,
+            onLarkSettings: noop,
+            newSessionShortcut: '⌘N',
+            paletteShortcut: '⌘K',
+            settingsShortcut: '⌘,',
+            onNewSession: noop,
+            onOpenPalette: noop,
+            onNewProject: noop,
+          }),
+        ),
+      )
+
+    const sidebarHtml = renderSidebarMarkup()
     expect(sidebarHtml).toContain('data-settings-integrations-dot="true"')
     expect(sidebarHtml).toContain('3 local integration updates available')
 
@@ -360,30 +363,7 @@ describe('Settings › Integrations UI & badge store', () => {
 
     // Clearing the badge removes both indicators immediately.
     syncIntegrationsBadge({ outdatedCount: 0, brokenCount: 0, items: [] })
-    const clearedSidebarHtml = renderToStaticMarkup(
-      createElement(
-        I18nProvider,
-        null,
-        createElement(Sidebar, {
-          projects: [],
-          sessions: {},
-          connections: {},
-          current: 'home',
-          onHome: noop,
-          onRoutines: noop,
-          onMemory: noop,
-          onProject: noop,
-          onSettings: noop,
-          onLarkSettings: noop,
-          newSessionShortcut: '⌘N',
-          paletteShortcut: '⌘K',
-          settingsShortcut: '⌘,',
-          onNewSession: noop,
-          onOpenPalette: noop,
-          onNewProject: noop,
-        }),
-      ),
-    )
+    const clearedSidebarHtml = renderSidebarMarkup()
     expect(clearedSidebarHtml).not.toContain('data-settings-integrations-dot')
   })
 

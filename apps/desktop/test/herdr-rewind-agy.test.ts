@@ -5,9 +5,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HerdrCheckpointStore } from '../src/main/herdr/checkpoints.ts'
 import {
@@ -16,42 +14,50 @@ import {
   parseAgyRewindSelectedRow,
 } from '../src/main/herdr/rewind-agy.ts'
 import type { HerdrPromptDeliveryClient } from '../src/main/herdr/submit-guard.ts'
-import type { HerdrTerminal } from '../src/shared/herdr.ts'
+import { createTempDirTracker } from './support/fixtures.ts'
+import {
+  initRewindGitRepo,
+  makeRewindTerminal,
+} from './support/herdr-rewind-helpers.ts'
 
-const tempDirs: string[] = []
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => dirs.makeTempDir(prefix)
+const createGitRepo = () =>
+  initRewindGitRepo(makeTempDir('vela-agy-rw-git-'), {
+    'app.ts': 'export const v = 1\n',
+  })
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function createGitRepo(): string {
-  const dir = makeTempDir('vela-agy-rw-git-')
-  execFileSync('git', ['init', '-q'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@vela.local'], { cwd: dir })
-  execFileSync('git', ['config', 'user.name', 'Vela Test'], { cwd: dir })
-  writeFileSync(join(dir, 'app.ts'), 'export const v = 1\n', 'utf8')
-  execFileSync('git', ['add', '.'], { cwd: dir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir })
-  return dir
-}
-
-function makeAgyTerminal(address: string, cwd: string): HerdrTerminal {
-  return {
-    address,
-    machine: null,
+const makeAgyTerminal = (address: string, cwd: string) =>
+  makeRewindTerminal(address, 'agy', cwd, {
     name: 'agy',
-    state: 'live',
-    pid: 4242,
-    cwd,
-    argv: ['agy'],
     labels: {},
+    pid: 4242,
     status: { state: 'done', app: 'antigravity' },
-    started_at: '2026-12-30T00:00:00.000Z',
-    turn: 2,
-  }
-}
+  })
+
+const runAgyConversationRewind = (
+  client: HerdrPromptDeliveryClient,
+  checkpoints: HerdrCheckpointStore,
+  address: string,
+  cwd: string,
+) =>
+  executeAgyRewindMode({
+    client,
+    checkpoints,
+    terminal: makeAgyTerminal(address, cwd),
+    cwd,
+    mode: 'conversation',
+    back: 1,
+    targetText: 'Second prompt',
+    codeCheckpoint: null,
+    sleep: async () => {},
+    timing: FAST_TIMING,
+    mapRestoreError: (err) => ({
+      ok: false,
+      code: 'rewind_failed',
+      message: String(err),
+    }),
+  })
 
 const FAST_TIMING = {
   sendEnterDelayMs: 0,
@@ -234,9 +240,7 @@ function createAgyTuiHarness(options: {
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('agy native double-Esc chat-only rewind', () => {
@@ -362,23 +366,12 @@ describe('agy native double-Esc chat-only rewind', () => {
       },
     })
 
-    const res = await executeAgyRewindMode({
-      client: harness.client,
+    const res = await runAgyConversationRewind(
+      harness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-nongit', nonGitDir),
-      cwd: nonGitDir,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-nongit',
+      nonGitDir,
+    )
 
     expect(res.ok).toBe(true)
     if (res.ok) {
@@ -416,23 +409,12 @@ describe('agy native double-Esc chat-only rewind', () => {
       },
     })
 
-    const res = await executeAgyRewindMode({
-      client: harness.client,
+    const res = await runAgyConversationRewind(
+      harness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-git', repo),
-      cwd: repo,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-git',
+      repo,
+    )
 
     expect(res.ok).toBe(false)
     if (!res.ok) expect(res.code).toBe('rewind_failed')
@@ -464,23 +446,12 @@ describe('agy native double-Esc chat-only rewind', () => {
       },
     })
 
-    const res = await executeAgyRewindMode({
-      client: harness.client,
+    const res = await runAgyConversationRewind(
+      harness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-full-git', repo),
-      cwd: repo,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-full-git',
+      repo,
+    )
 
     expect(res.ok).toBe(true)
     expect(harness.getScreenState()).toBe('idle')
@@ -513,23 +484,12 @@ describe('agy native double-Esc chat-only rewind', () => {
       scrollbackPrefix: 'Rewind Conversation (chat only)\n> Second prompt',
     })
 
-    const res = await executeAgyRewindMode({
-      client: harness.client,
+    const res = await runAgyConversationRewind(
+      harness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-full-nongit', nonGitDir),
-      cwd: nonGitDir,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-full-nongit',
+      nonGitDir,
+    )
 
     expect(res.ok).toBe(false)
     if (!res.ok) {
@@ -552,23 +512,12 @@ describe('agy native double-Esc chat-only rewind', () => {
       mode: 'legacy-full-on-esc',
       rows: ['First prompt', 'Second prompt', '(current)'],
     })
-    const ngRes = await executeAgyRewindMode({
-      client: nonGitHarness.client,
+    const ngRes = await runAgyConversationRewind(
+      nonGitHarness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-legacy-ng', nonGitDir),
-      cwd: nonGitDir,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-legacy-ng',
+      nonGitDir,
+    )
     expect(ngRes.ok).toBe(false)
     if (!ngRes.ok) expect(ngRes.code).toBe('unsupported_agent')
     expect(nonGitHarness.getScreenState()).toBe('idle')
@@ -582,23 +531,12 @@ describe('agy native double-Esc chat-only rewind', () => {
         writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
       },
     })
-    const gitRes = await executeAgyRewindMode({
-      client: gitHarness.client,
+    const gitRes = await runAgyConversationRewind(
+      gitHarness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-legacy-git', repo),
-      cwd: repo,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-legacy-git',
+      repo,
+    )
     expect(gitRes.ok).toBe(true)
     expect(gitHarness.getScreenState()).toBe('idle')
     expect(gitHarness.attachWrites).toEqual(['/rewind'])
@@ -619,23 +557,12 @@ describe('agy native double-Esc chat-only rewind', () => {
         'Rewind Conversation (chat only)\n> Second prompt\n  (current)',
     })
 
-    const res = await executeAgyRewindMode({
-      client: harness.client,
+    const res = await runAgyConversationRewind(
+      harness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-idle-sb', nonGitDir),
-      cwd: nonGitDir,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-idle-sb',
+      nonGitDir,
+    )
 
     expect(res.ok).toBe(false)
     if (!res.ok) expect(res.code).toBe('unsupported_agent')
@@ -654,23 +581,12 @@ describe('agy native double-Esc chat-only rewind', () => {
       failTrailingCtrlU: true,
     })
 
-    const res = await executeAgyRewindMode({
-      client: harness.client,
+    const res = await runAgyConversationRewind(
+      harness.client,
       checkpoints,
-      terminal: makeAgyTerminal('t-agy-trailing', nonGitDir),
-      cwd: nonGitDir,
-      mode: 'conversation',
-      back: 1,
-      targetText: 'Second prompt',
-      codeCheckpoint: null,
-      sleep: async () => {},
-      timing: FAST_TIMING,
-      mapRestoreError: (err) => ({
-        ok: false,
-        code: 'rewind_failed',
-        message: String(err),
-      }),
-    })
+      't-agy-trailing',
+      nonGitDir,
+    )
 
     expect(res.ok).toBe(true)
   })

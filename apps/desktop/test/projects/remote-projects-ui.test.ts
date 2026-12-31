@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { createElement, createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { OpenArtifactsNativeBroker } from '../../src/main/artifacts/open-artifacts-broker.ts'
@@ -37,7 +37,6 @@ import {
   applyProjectsBridgeEvent,
   refreshProjectsList,
   refreshRemoteHostProjects,
-  resetProjectsStoreForTest,
 } from '../../src/renderer/projects/projects-store.ts'
 import { RemoteHostStrip } from '../../src/renderer/projects/remote-host-strip.tsx'
 import {
@@ -56,19 +55,15 @@ import type {
 } from '../../src/shared/projects.ts'
 import type { ProjectsBridge } from '../../src/shared/projects-bridge.ts'
 import { makeSnapshot as makeBaseSnapshot } from '../support/fixtures.ts'
+import {
+  installMockProjectsBridge,
+  makeEmptyProjectDetail,
+  registerProjectsUiAfterEach,
+} from './projects-test-helpers.ts'
 
-const origWindow = (globalThis as { window?: unknown }).window
-
-afterEach(() => {
-  resetProjectsStoreForTest()
+registerProjectsUiAfterEach(() => {
   resetProjectMessagesStoreForTest()
   resetRemoteHostsStoreForTest()
-  applyLocalePreference('en', undefined, false)
-  if (origWindow === undefined) {
-    delete (globalThis as { window?: unknown }).window
-  } else {
-    ;(globalThis as { window?: unknown }).window = origWindow
-  }
 })
 
 import {
@@ -89,6 +84,30 @@ function makeHerdrSnapshot(
     features: [],
     herdrAppAvailable: true,
     ...overrides,
+  })
+}
+
+function emitRemoteHosts(
+  hosts: Array<{
+    id: string
+    name: string
+    state: 'connected' | 'reconnecting' | 'disconnected' | 'auth_required'
+    latencyMs: number | null
+    lastConnectedAt: number
+  }>,
+): void {
+  applyRemoteHostsEvent({
+    type: 'hosts_updated',
+    hosts: hosts.map((h) =>
+      makeHost(h.id, {
+        name: h.name,
+        status: {
+          state: h.state,
+          latencyMs: h.latencyMs,
+          lastConnectedAt: h.lastConnectedAt,
+        },
+      }),
+    ),
   })
 }
 
@@ -123,49 +142,43 @@ describe('SidebarProjects zero-noise 0-host vs multi-host collapsible groups', (
     const waitingThread = makeThread('th-w1', { status: 'waiting_human' })
     const workingThread = makeThread('th-r1', { status: 'working' })
 
-    const projectsBridge = {
+    installMockProjectsBridge({
       listProjects: async () => [localProj, remoteProj],
-      info: async (params: { projectSlug: string; hostId?: string }) => ({
-        project: params.hostId === 'mbp' ? remoteProj : localProj,
-        instructions: '',
-        threads: [params.hostId === 'mbp' ? waitingThread : workingThread],
-        pendingProposals: [],
-        pendingP2PApprovals: [],
-        p2pGrants: [],
-      }),
+      info: async (params: { projectSlug: string; hostId?: string }) =>
+        makeEmptyProjectDetail(
+          params.hostId === 'mbp' ? remoteProj : localProj,
+          {
+            threads: [params.hostId === 'mbp' ? waitingThread : workingThread],
+          },
+        ) as never,
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: projectsBridge },
-    }
+    })
 
     await refreshProjectsList()
     delete (globalThis as { window?: unknown }).window
-    applyRemoteHostsEvent({
-      type: 'hosts_updated',
-      hosts: [
-        makeHost('mbp', {
-          name: 'MacBook Pro',
-          status: { state: 'connected', latencyMs: 12, lastConnectedAt: 10 },
-        }),
-        makeHost('linux-box', {
-          name: 'Linux Dev',
-          status: {
-            state: 'reconnecting',
-            latencyMs: null,
-            lastConnectedAt: 5,
-          },
-        }),
-        makeHost('studio', {
-          name: 'Mac Studio',
-          status: {
-            state: 'auth_required',
-            latencyMs: null,
-            lastConnectedAt: 1,
-          },
-        }),
-      ],
-    })
+    emitRemoteHosts([
+      {
+        id: 'mbp',
+        name: 'MacBook Pro',
+        state: 'connected',
+        latencyMs: 12,
+        lastConnectedAt: 10,
+      },
+      {
+        id: 'linux-box',
+        name: 'Linux Dev',
+        state: 'reconnecting',
+        latencyMs: null,
+        lastConnectedAt: 5,
+      },
+      {
+        id: 'studio',
+        name: 'Mac Studio',
+        state: 'auth_required',
+        latencyMs: null,
+        lastConnectedAt: 1,
+      },
+    ])
 
     const html = renderToStaticMarkup(
       createElement(SidebarProjects, {
@@ -605,6 +618,7 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
     )
     expect(bridgeMenuHtml).not.toContain('Open in Herdr')
 
+    const noop = () => {}
     const topbarHtml = renderToStaticMarkup(
       createElement(HerdrTopbar, {
         terminal: bridgeTerm,
@@ -617,12 +631,12 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
         herdrAppAvailable: true,
         sidebarCollapsed: false,
         isMac: true,
-        onChangeViewMode: () => {},
-        onToggleViewMode: () => {},
-        onToggleDrawer: () => {},
-        onOpenInHerdr: () => {},
-        onCopyAddress: () => {},
-        onRename: () => {},
+        onChangeViewMode: noop,
+        onToggleViewMode: noop,
+        onToggleDrawer: noop,
+        onOpenInHerdr: noop,
+        onCopyAddress: noop,
+        onRename: noop,
       }),
     )
     expect(topbarHtml).not.toContain('Open in Herdr')
@@ -637,16 +651,16 @@ describe('Workspace host chip, disconnect read-only strip, and honest remote act
       sidebarCollapsed: false,
       mod: '⌘',
       shiftMod: '⇧⌘',
-      openAgentInHerdr: () => {},
-      newSession: () => {},
-      openNewProject: () => {},
-      goHome: () => {},
-      goRoutines: () => {},
-      goMemory: () => {},
-      toggleSidebar: () => {},
-      openGeneralSettings: () => {},
-      openSettingsSection: () => {},
-      setTheme: () => {},
+      openAgentInHerdr: noop,
+      newSession: noop,
+      openNewProject: noop,
+      goHome: noop,
+      goRoutines: noop,
+      goMemory: noop,
+      toggleSidebar: noop,
+      openGeneralSettings: noop,
+      openSettingsSection: noop,
+      setTheme: noop,
     }
     const bridgePalette = buildAppPaletteItems({
       ...commonPaletteOpts,
@@ -721,63 +735,46 @@ describe('Cross-host Home & Command Palette aggregation', () => {
       terminalAddress: 'bridge:studio:t-off',
     })
 
-    const projectsBridge = {
+    installMockProjectsBridge({
       listProjects: async () => [localProj, remoteProj, offlineProj],
       info: async (params: { projectSlug: string; hostId?: string }) => {
         if (params.hostId === 'mbp') {
-          return {
-            project: remoteProj,
-            instructions: '',
+          return makeEmptyProjectDetail(remoteProj, {
             threads: [remoteWaiting],
             pendingProposals: [remoteProposal],
             pendingP2PApprovals: [remoteP2P],
-            p2pGrants: [],
-          }
+          }) as never
         }
         if (params.hostId === 'studio') {
-          return {
-            project: offlineProj,
-            instructions: '',
+          return makeEmptyProjectDetail(offlineProj, {
             threads: [offlineWaiting],
-            pendingProposals: [],
-            pendingP2PApprovals: [],
-            p2pGrants: [],
-          }
+          }) as never
         }
-        return {
-          project: localProj,
-          instructions: '',
+        return makeEmptyProjectDetail(localProj, {
           threads: [localWaiting],
-          pendingProposals: [],
-          pendingP2PApprovals: [],
-          p2pGrants: [],
-        }
+        }) as never
       },
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: projectsBridge },
-    }
+    })
 
     await refreshProjectsList()
     delete (globalThis as { window?: unknown }).window
-    applyRemoteHostsEvent({
-      type: 'hosts_updated',
-      hosts: [
-        makeHost('mbp', {
-          name: 'MacBook Pro',
-          status: { state: 'connected', latencyMs: 14, lastConnectedAt: 10 },
-        }),
-        makeHost('studio', {
-          name: 'Mac Studio',
-          status: {
-            state: 'disconnected',
-            latencyMs: null,
-            lastConnectedAt: 1,
-          },
-        }),
-      ],
-    })
+    emitRemoteHosts([
+      {
+        id: 'mbp',
+        name: 'MacBook Pro',
+        state: 'connected',
+        latencyMs: 14,
+        lastConnectedAt: 10,
+      },
+      {
+        id: 'studio',
+        name: 'Mac Studio',
+        state: 'disconnected',
+        latencyMs: null,
+        lastConnectedAt: 1,
+      },
+    ])
 
     function HomeNeedsHarness() {
       const data = useHomeProjects(true, makeHerdrSnapshot())

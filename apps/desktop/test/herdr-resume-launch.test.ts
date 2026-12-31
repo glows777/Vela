@@ -3,7 +3,6 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -20,7 +19,6 @@ import { prepareRunParams } from '../src/main/herdr/model.ts'
 import {
   encodeClaudeCwd,
   encodePiCwd,
-  readLocalFileNoFollow,
 } from '../src/main/herdr/parsers/normalize.ts'
 import type {
   SessionBinding,
@@ -49,6 +47,8 @@ import {
 } from '../src/shared/herdr.ts'
 import { hasResumableHerdrSession } from '../src/shared/herdr-resume.ts'
 import {
+  cleanupTrackedTempDirs,
+  makeLocalIO as makeBaseLocalIO,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
 } from './support/fixtures.ts'
@@ -73,9 +73,7 @@ const originalWindowDescriptor = Object.getOwnPropertyDescriptor(
 
 afterEach(() => {
   applyLocalePreference('en', 'en', false)
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
   if (originalWindowDescriptor) {
     Object.defineProperty(globalThis, 'window', originalWindowDescriptor)
   } else {
@@ -145,13 +143,7 @@ function makeFakeClient(snapshot: HerdrSnapshot) {
 }
 
 function makeLocalIO(homeDir: string): TranscriptIO {
-  return {
-    homeDir,
-    isLocal: (on) => on === null,
-    readLocalFile: async (p, maxBytes) => readLocalFileNoFollow(p, maxBytes),
-    exec: async () => ({ code: 1, stdout: '', stderr: '' }),
-    readLines: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
-  }
+  return makeBaseLocalIO(homeDir)
 }
 
 describe('buildResumeArgv and prepareRunParams across all 5 engines', () => {

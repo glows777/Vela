@@ -1,9 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import type { DesktopBridge, Message } from '../src/shared/bridge.ts'
+import type { Message } from '../src/shared/bridge.ts'
 import type {
-  HerdrBridge,
-  HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -11,7 +9,12 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeLocalSpaceDocs,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {
@@ -101,41 +104,61 @@ async function installActionsFixture() {
     }),
   ]
 
-  const herdrSnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const herdrSnapshot = makeSnapshot(terminals, {
     socketPath: '/tmp/herdr.sock',
-    version: '0.1.24',
     coreName: 'default',
-    features: ['automatic_input'],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'vela',
-            folder: '/fixture/vela',
-            tabs: [
-              {
-                id: 'tab-1',
-                name: 'main',
-                terminals: terminals.map((t) => t.address),
-              },
-            ],
-          },
-        ],
+    docs: makeLocalSpaceDocs(
+      terminals.map((t) => t.address),
+      {
+        spaceName: 'vela',
+        folder: '/fixture/vela',
+        tabName: 'main',
       },
-    },
-    terminals,
+    ),
+  })
+
+  const transcripts: Record<string, HerdrTranscriptState<Message>> = {}
+  for (const term of terminals) {
+    transcripts[term.address] = {
+      terminal: term.address,
+      binding: {
+        kind: 'file',
+        engine: term.engine as 'claude' | 'codex' | 'pi' | 'agy' | 'vela',
+        sessionId: `sid-${term.address}`,
+        source: 'pid',
+      },
+      messages: [
+        {
+          id: `${term.address}-u1`,
+          sessionId: term.address,
+          role: 'user',
+          text: `Prompt for **${term.engine}**`,
+          createdAt: '2026-12-20T10:10:00.000Z',
+        },
+        {
+          id: `${term.address}-a1`,
+          sessionId: term.address,
+          role: 'assistant',
+          text: `Reply from **${term.engine}** with \`code\`.`,
+          createdAt: '2026-12-20T10:11:00.000Z',
+        },
+      ],
+      hasEarlier: false,
+      totalLines: 2,
+    }
   }
 
-  return page.addInitScript(
-    ({ settings, herdrSnapshot }) => {
+  return installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: herdrSnapshot,
+      transcripts,
+      defaultBypassPermissions: true,
+      withDefaultWorkspaceInspector: true,
+    },
+    () => {
+      const tb = window.__velaTestBridge!
       const copied: string[] = []
       const herdrSends: Array<{ terminal: string; text: string }> = []
       const herdrKeys: Array<{ terminal: string; keys: string[] }> = []
@@ -154,34 +177,34 @@ async function installActionsFixture() {
         messageId?: string
         mode: 'after' | 'before'
       }> = []
-      const navListeners = new Set<(address: string) => void>()
-      const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
-      const liveSnapshot: HerdrSnapshot = structuredClone(herdrSnapshot)
-      const publishSnapshot = () => {
-        const clone = structuredClone(liveSnapshot)
-        for (const listener of snapListeners) listener(clone)
-      }
+
+      const findTerm = (addr: string) =>
+        tb.getSnapshot().terminals.find((t) => t.address === addr) ??
+        tb.getSnapshot().terminals[0]!
+
       const addMockTerminal = (
         baseAddr: string,
         nextAddr: string,
         titleSuffix: string,
       ) => {
-        const base =
-          liveSnapshot.terminals.find((t) => t.address === baseAddr) ??
-          liveSnapshot.terminals[0]!
+        const cur = tb.getSnapshot()
+        const base = findTerm(baseAddr)
         const spawned: HerdrTerminal = {
           ...structuredClone(base),
           address: nextAddr,
           title: `${base.title} (${titleSuffix})`,
           identity: `id-${nextAddr}`,
         }
-        liveSnapshot.terminals = [
-          ...liveSnapshot.terminals.filter((t) => t.address !== nextAddr),
-          spawned,
-        ]
-        transcripts[nextAddr] = structuredClone(transcripts[baseAddr]!)
-        transcripts[nextAddr]!.terminal = nextAddr
-        publishSnapshot()
+        const clonedTranscript = structuredClone(tb.getTranscript(baseAddr)!)
+        clonedTranscript.terminal = nextAddr
+        tb.setTranscript(nextAddr, clonedTranscript)
+        tb.emitSnapshot({
+          ...cur,
+          terminals: [
+            ...cur.terminals.filter((t) => t.address !== nextAddr),
+            spawned,
+          ],
+        })
         return spawned
       }
 
@@ -194,392 +217,230 @@ async function installActionsFixture() {
         herdrBranches,
         failNextResend: false,
         nextPreviewUnavailable: false,
-        navigateTerminal: (address: string) => {
-          for (const listener of navListeners) listener(address)
-        },
+        navigateTerminal: (address: string) => tb.emitNavigateTerminal(address),
       }
       window.__msgActionTest = state
 
-      const transcripts: Record<string, HerdrTranscriptState<Message>> = {}
-      for (const term of herdrSnapshot.terminals) {
-        transcripts[term.address] = {
-          terminal: term.address,
-          binding: {
-            kind: 'file',
-            engine: term.engine as 'claude' | 'codex' | 'pi' | 'agy' | 'vela',
-            sessionId: `sid-${term.address}`,
-            source: 'pid',
-          },
-          messages: [
-            {
-              id: `${term.address}-u1`,
-              sessionId: term.address,
-              role: 'user',
-              text: `Prompt for **${term.engine}**`,
-              createdAt: '2026-12-20T10:10:00.000Z',
-            },
-            {
-              id: `${term.address}-a1`,
-              sessionId: term.address,
-              role: 'assistant',
-              text: `Reply from **${term.engine}** with \`code\`.`,
-              createdAt: '2026-12-20T10:11:00.000Z',
-            },
-          ],
-          hasEarlier: false,
-          totalLines: 2,
-        }
-      }
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        copyMessageCode: async (text) => {
-          copied.push(text)
+      tb.patchHerdr({
+        send: async (terminal: string, text: string) => {
+          herdrSends.push({ terminal, text })
+          return { turn: 3, started: true, status: 'working' }
         },
-        onEvent: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr: {
-          getSnapshot: async () => structuredClone(liveSnapshot),
-          onSnapshot: (listener) => {
-            snapListeners.add(listener)
-            return () => snapListeners.delete(listener)
-          },
-          reconnect: async () => {},
-          run: async () => liveSnapshot.terminals[0]!,
-          get: async (addr) =>
-            liveSnapshot.terminals.find((t) => t.address === addr)!,
-          kill: async (addr) =>
-            liveSnapshot.terminals.find((t) => t.address === addr)!,
-          rm: async () => {},
-          label: async (addr) =>
-            liveSnapshot.terminals.find((t) => t.address === addr)!,
-          rename: async (addr) =>
-            liveSnapshot.terminals.find((t) => t.address === addr)!,
-          markSeen: async () => {},
-          markUnread: async () => {},
-          setPinned: async (addr) =>
-            liveSnapshot.terminals.find((t) => t.address === addr)!,
-          send: async (terminal, text) => {
-            herdrSends.push({ terminal, text })
-            return { turn: 3, started: true, status: 'working' }
-          },
-          keys: async (terminal, keys) => {
-            herdrKeys.push({ terminal, keys })
-            return { turn: 3, status: 'idle' }
-          },
-          interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-          put: async () => ({ path: '/tmp/file', bytes: 4 }),
-          readAttachmentImage: async () => undefined,
-          readScreen: async () => ({
-            text: '',
-            complete: true,
-            how: 'screen',
-            why: null,
-          }),
-          openInHerdr: async () => {},
-          renameSpace: async () => {},
-          machineConnect: async () => {
-            throw Error('no machines')
-          },
-          machineAdd: async () => {
-            throw Error('no machines')
-          },
-          machineRename: async () => {
-            throw Error('no machines')
-          },
-          machineRm: async () => {},
-          attach: async (opts) => ({
-            terminal:
-              herdrSnapshot.terminals.find(
-                (t) => t.address === opts.terminal,
-              ) ?? herdrSnapshot.terminals[0]!,
-            automaticInput: false,
-            resizeNotifications: false,
-            write: () => {},
-            resize: () => {},
-            focus: () => {},
-            ack: () => {},
-            close: async () => {},
-          }),
-          getTranscript: async (addr) => structuredClone(transcripts[addr]!),
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (addr) =>
-            structuredClone(transcripts[addr]!),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (addr) => structuredClone(transcripts[addr]!),
-          onTranscriptUpdate: () => () => {},
-          onLivePreview: () => () => {},
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true, via: 'keys' }),
-          setActiveTerminal: async () => {},
-          onNavigateTerminal: (listener) => {
-            navListeners.add(listener)
-            return () => navListeners.delete(listener)
-          },
-          getSettings: async () => ({
-            suppressWhenHerdrFrontmost: true,
-            bypassPermissionsByDefault: true,
-            notifyOnTurnComplete: true,
-            mutedTerminals: [],
-            mutedSpaces: [],
-          }),
-          saveSettings: async () => ({
-            suppressWhenHerdrFrontmost: true,
-            bypassPermissionsByDefault: true,
-            notifyOnTurnComplete: true,
-            mutedTerminals: [],
-            mutedSpaces: [],
-          }),
-          askSideChat: async () => ({
-            status: 'answered',
-            answer: '',
-            thread: null,
-            via: 'summary',
-          }),
-          cancelSideChat: async () => {},
-          closeSideChat: async () => {},
-          getModelControl: async () => null,
-          applyModelChange: async () => ({
-            ok: false,
-            status: 'unsupported',
-            message: '',
-            state: null,
-          }),
-          listCommands: async () => [],
-          enqueueMessage: async (input) => ({
-            id: 'hq-mock',
-            text: input.text,
-            createdAt: Date.now(),
-            attachments: [],
-          }),
-          steerMessage: async () => ({
-            dispatched: true,
-            steered: false,
-            engine: null,
-            uploadedPaths: [],
-          }),
-          sendQueuedNow: async () => ({
-            dispatched: false,
-            steered: false,
-            uploadedPaths: [],
-          }),
-          takeQueuedMessage: async () => null,
-          removeQueuedMessage: async () => false,
-          clearQueue: async () => {},
-          listRewindPoints: async (addr) => {
-            const term = liveSnapshot.terminals.find((t) => t.address === addr)
-            if (!term) {
-              return {
-                supported: false,
-                reason: 'terminal_not_found',
-                canRestoreConversation: false,
-                canRestoreCode: false,
-                points: [],
-              }
+        keys: async (terminal: string, keys: string[]) => {
+          herdrKeys.push({ terminal, keys })
+          return { turn: 3, status: 'idle' }
+        },
+        listRewindPoints: async (addr: string) => {
+          const term = tb
+            .getSnapshot()
+            .terminals.find((t) => t.address === addr)
+          if (!term) {
+            return {
+              supported: false,
+              reason: 'terminal_not_found',
+              canRestoreConversation: false,
+              canRestoreCode: false,
+              points: [],
             }
-            if (term.machine !== null && term.engine === 'vela') {
-              return {
-                supported: false,
-                reason: 'remote',
-                canRestoreConversation: false,
-                canRestoreCode: false,
-                points: [],
-              }
+          }
+          if (term.machine !== null && term.engine === 'vela') {
+            return {
+              supported: false,
+              reason: 'remote',
+              canRestoreConversation: false,
+              canRestoreCode: false,
+              points: [],
             }
-            if (term.engine === 'agy') {
-              return {
-                supported: true,
-                agent: 'agy',
-                canRestoreConversation: true,
-                canRestoreCode: false,
-                points: [
-                  {
-                    id: `${addr}-u1`,
-                    text: `Prompt for **${term.engine}**`,
-                    time: '2026-12-20T10:10:00.000Z',
-                    canRestoreCode: false,
-                    modes: ['both', 'conversation'],
-                  },
-                ],
-              }
-            }
+          }
+          if (term.engine === 'agy') {
             return {
               supported: true,
-              agent: term.engine,
-              canRestoreConversation: term.engine !== 'vela',
-              canRestoreCode: true,
+              agent: 'agy',
+              canRestoreConversation: true,
+              canRestoreCode: false,
               points: [
                 {
                   id: `${addr}-u1`,
                   text: `Prompt for **${term.engine}**`,
                   time: '2026-12-20T10:10:00.000Z',
-                  canRestoreCode: true,
-                  modes:
-                    term.engine === 'vela'
-                      ? ['code']
-                      : ['both', 'conversation', 'code'],
-                  checkpointSource: 'git-shadow',
+                  canRestoreCode: false,
+                  modes: ['both', 'conversation'],
                 },
               ],
             }
-          },
-          previewRewind: async (_addr, _messageId) => {
-            if (state.nextPreviewUnavailable) {
-              state.nextPreviewUnavailable = false
-              return {
-                available: false,
-                filesChanged: 0,
-                insertions: 0,
-                deletions: 0,
-                files: [],
-              }
-            }
+          }
+          return {
+            supported: true,
+            agent: term.engine,
+            canRestoreConversation: term.engine !== 'vela',
+            canRestoreCode: true,
+            points: [
+              {
+                id: `${addr}-u1`,
+                text: `Prompt for **${term.engine}**`,
+                time: '2026-12-20T10:10:00.000Z',
+                canRestoreCode: true,
+                modes:
+                  term.engine === 'vela'
+                    ? ['code']
+                    : ['both', 'conversation', 'code'],
+                checkpointSource: 'git-shadow',
+              },
+            ],
+          }
+        },
+        previewRewind: async () => {
+          if (state.nextPreviewUnavailable) {
+            state.nextPreviewUnavailable = false
             return {
-              available: true,
-              source: 'git-shadow',
-              filesChanged: 1,
-              insertions: 1,
-              deletions: 1,
-              files: [
-                {
-                  path: 'src/app.ts',
-                  status: 'modified',
-                  added: 1,
-                  removed: 1,
-                  rows: [
-                    {
-                      op: 'context',
-                      oldLine: 1,
-                      newLine: 1,
-                      text: 'const a = 1',
-                    },
-                    {
-                      op: 'remove',
-                      oldLine: 2,
-                      newLine: null,
-                      text: 'const b = 2',
-                    },
-                    {
-                      op: 'add',
-                      oldLine: null,
-                      newLine: 2,
-                      text: 'const b = 1',
-                    },
-                  ],
-                },
-              ],
+              available: false,
+              filesChanged: 0,
+              insertions: 0,
+              deletions: 0,
+              files: [],
             }
-          },
-          executeRewind: async (input) => {
-            herdrRewinds.push({
-              terminal: input.terminal,
-              messageId: input.messageId,
-              mode: input.mode,
-            })
-            const base =
-              liveSnapshot.terminals.find(
-                (t) => t.address === input.terminal,
-              ) ?? liveSnapshot.terminals[0]!
-            const nextTerm =
-              input.mode === 'code' || base.engine === 'agy'
-                ? base
-                : addMockTerminal(
-                    input.terminal,
-                    `${input.terminal}-rewound`,
-                    'rewound',
-                  )
+          }
+          return {
+            available: true,
+            source: 'git-shadow',
+            filesChanged: 1,
+            insertions: 1,
+            deletions: 1,
+            files: [
+              {
+                path: 'src/app.ts',
+                status: 'modified',
+                added: 1,
+                removed: 1,
+                rows: [
+                  {
+                    op: 'context',
+                    oldLine: 1,
+                    newLine: 1,
+                    text: 'const a = 1',
+                  },
+                  {
+                    op: 'remove',
+                    oldLine: 2,
+                    newLine: null,
+                    text: 'const b = 2',
+                  },
+                  {
+                    op: 'add',
+                    oldLine: null,
+                    newLine: 2,
+                    text: 'const b = 1',
+                  },
+                ],
+              },
+            ],
+          }
+        },
+        executeRewind: async (input: {
+          terminal: string
+          messageId: string
+          mode: string
+        }) => {
+          herdrRewinds.push({
+            terminal: input.terminal,
+            messageId: input.messageId,
+            mode: input.mode,
+          })
+          const base = findTerm(input.terminal)
+          const nextTerm =
+            input.mode === 'code' || base.engine === 'agy'
+              ? base
+              : addMockTerminal(
+                  input.terminal,
+                  `${input.terminal}-rewound`,
+                  'rewound',
+                )
+          return {
+            ok: true,
+            mode: input.mode,
+            terminal: nextTerm,
+            ...(nextTerm.address !== input.terminal
+              ? { replacedTerminal: input.terminal }
+              : {}),
+            text: `Prompt for **${base.engine}**`,
+            filesChanged: input.mode === 'conversation' ? 0 : 1,
+          }
+        },
+        rewindForResend: async (input: {
+          terminal: string
+          messageId: string
+          text: string
+        }) => {
+          herdrResends.push({
+            terminal: input.terminal,
+            messageId: input.messageId,
+            text: input.text,
+          })
+          const base = tb
+            .getSnapshot()
+            .terminals.find((t) => t.address === input.terminal)
+          if (state.failNextResend) {
+            state.failNextResend = false
+            return {
+              ok: false,
+              rewound: false,
+              code: 'rewind_failed',
+              message: 'Simulated rewind failure',
+            }
+          }
+          if (base?.engine === 'agy') {
             return {
               ok: true,
-              mode: input.mode,
-              terminal: nextTerm,
-              ...(nextTerm.address !== input.terminal
-                ? { replacedTerminal: input.terminal }
-                : {}),
-              text: `Prompt for **${base.engine}**`,
-              filesChanged: input.mode === 'conversation' ? 0 : 1,
-            }
-          },
-          rewindForResend: async (input) => {
-            herdrResends.push({
-              terminal: input.terminal,
-              messageId: input.messageId,
+              terminal: base,
+              rewound: true,
+              sent: true,
               text: input.text,
-            })
-            const base = liveSnapshot.terminals.find(
-              (t) => t.address === input.terminal,
-            )
-            if (state.failNextResend) {
-              state.failNextResend = false
-              return {
-                ok: false,
-                rewound: false,
-                code: 'rewind_failed',
-                message: 'Simulated rewind failure',
-              }
             }
-            if (base?.engine === 'agy') {
-              return {
-                ok: true,
-                terminal: base,
-                rewound: true,
-                sent: true,
-                text: input.text,
-              }
-            }
-            const nextTerm = addMockTerminal(
-              input.terminal,
-              `${input.terminal}-resend`,
-              'resend',
-            )
-            return {
-              ok: true,
-              terminal: nextTerm,
-              replacedTerminal: input.terminal,
-              send: { turn: 3, started: true, status: 'working' },
-            }
-          },
-          branchSession: async (input) => {
-            herdrBranches.push({
-              terminal: input.terminal,
-              messageId: input.messageId,
-              mode: input.mode,
-            })
-            const base =
-              liveSnapshot.terminals.find(
-                (t) => t.address === input.terminal,
-              ) ?? liveSnapshot.terminals[0]!
-            const nextTerm = addMockTerminal(
-              input.terminal,
-              `${input.terminal}-branch-${input.mode}`,
-              'branch',
-            )
-            return {
-              ok: true,
-              terminal: nextTerm,
-              sessionId: `branch-${input.terminal}`,
-              ...(input.mode === 'before'
-                ? { text: `Prompt for **${base.engine}**` }
-                : {}),
-            }
-          },
-        } satisfies HerdrBridge<Message>,
-        workspaceInspector: {
-          gitStatus: async () => ({
-            isRepo: true,
-            branch: 'main',
-            ahead: 0,
-            behind: 0,
-            files: [],
-            totalAdditions: 0,
-            totalDeletions: 0,
-          }),
-        } as DesktopBridge['workspaceInspector'],
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-    },
-    {
-      settings: initialSettings,
-      herdrSnapshot,
+          }
+          const nextTerm = addMockTerminal(
+            input.terminal,
+            `${input.terminal}-resend`,
+            'resend',
+          )
+          return {
+            ok: true,
+            terminal: nextTerm,
+            replacedTerminal: input.terminal,
+            send: { turn: 3, started: true, status: 'working' },
+          }
+        },
+        branchSession: async (input: {
+          terminal: string
+          messageId?: string
+          mode: 'after' | 'before'
+        }) => {
+          herdrBranches.push({
+            terminal: input.terminal,
+            messageId: input.messageId,
+            mode: input.mode,
+          })
+          const base = findTerm(input.terminal)
+          const nextTerm = addMockTerminal(
+            input.terminal,
+            `${input.terminal}-branch-${input.mode}`,
+            'branch',
+          )
+          return {
+            ok: true,
+            terminal: nextTerm,
+            sessionId: `branch-${input.terminal}`,
+            ...(input.mode === 'before'
+              ? { text: `Prompt for **${base.engine}**` }
+              : {}),
+          }
+        },
+      })
+
+      tb.patchBridge({
+        copyMessageCode: async (text: string) => {
+          copied.push(text)
+        },
+      })
     },
   )
 }

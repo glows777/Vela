@@ -46,6 +46,7 @@ import {
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
 } from './support/fixtures.ts'
+import { installMockLocalStorage } from './support/test-utils.ts'
 
 function makeTerminal(
   address: string,
@@ -1803,38 +1804,18 @@ test('buildAppPaletteItems includes Agents group (live + recent finished) and He
   expect(items.some((i) => i.id === 'cmd:settings-agents')).toBe(true)
 })
 
-const originalLocalStorage = Object.getOwnPropertyDescriptor(
-  globalThis,
-  'localStorage',
-)
-
 describeStoragePersistence()
 
 function describeStoragePersistence() {
-  let backing: Map<string, string>
+  let restoreStorage: (() => void) | null = null
 
   beforeEach(() => {
-    backing = new Map<string, string>()
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      value: {
-        getItem: (key: string) => backing.get(key) ?? null,
-        setItem: (key: string, value: string) => {
-          backing.set(key, value)
-        },
-        removeItem: (key: string) => {
-          backing.delete(key)
-        },
-      },
-    })
+    restoreStorage = installMockLocalStorage().restore
   })
 
   afterEach(() => {
-    if (originalLocalStorage) {
-      Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
-    } else {
-      Reflect.deleteProperty(globalThis, 'localStorage')
-    }
+    restoreStorage?.()
+    restoreStorage = null
   })
 
   test('ui-persistence round-trips agent last-view and herdr composer drafts', () => {

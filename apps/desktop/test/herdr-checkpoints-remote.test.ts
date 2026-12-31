@@ -5,7 +5,6 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -14,50 +13,34 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrCheckpointStore } from '../src/main/herdr/checkpoints.ts'
 import { WorkspaceContainmentError } from '../src/main/herdr/workspace-path-guard.ts'
-import { createRealPythonMachineExec } from './support/fixtures.ts'
+import {
+  createRealPythonMachineExec,
+  createTempDirTracker,
+} from './support/fixtures.ts'
+import {
+  assertCheckpointPreviewMutations,
+  runGit as git,
+  initRewindGitRepo,
+  mutateCheckpointWorkspace,
+  writeIndexedFiles,
+} from './support/herdr-rewind-helpers.ts'
 
-const tempDirs: string[] = []
-
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test User',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'Test User',
-      GIT_COMMITTER_EMAIL: 'test@example.com',
-      GIT_TERMINAL_PROMPT: '0',
-    },
-  }).trim()
-}
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) =>
+  dirs.makeTempDir(prefix, { realpath: true })
 
 function createGitRepo(prefix = 'vela-remote-cp-repo-'): string {
-  const repo = makeTempDir(prefix)
-  git(repo, ['init', '-q', '-b', 'main'])
-  writeFileSync(join(repo, 'app.ts'), 'const a = 1\nconst b = 2\n', 'utf8')
-  writeFileSync(join(repo, 'keep.txt'), 'original keep\n', 'utf8')
-  git(repo, ['add', '.'])
-  git(repo, ['commit', '-q', '-m', 'init'])
-  return repo
+  return initRewindGitRepo(makeTempDir(prefix), {
+    'app.ts': 'const a = 1\nconst b = 2\n',
+    'keep.txt': 'original keep\n',
+  })
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('Remote shadow-git checkpoints (real python3 + git)', () => {
@@ -162,19 +145,7 @@ describe('Remote shadow-git checkpoints (real python3 + git)', () => {
 
     // Mutate workspace: modified, added (deleted on disk -> added by restore), deleted (created on disk -> deleted by restore), binary, and >256 KiB text file.
     clock += 5_000
-    writeFileSync(
-      join(repo, 'app.ts'),
-      'const a = 1\nconst b = 99\nconst c = 3\n',
-      'utf8',
-    )
-    writeFileSync(join(repo, 'created.ts'), 'export const created = true\n')
-    rmSync(join(repo, 'keep.txt'))
-    writeFileSync(join(repo, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02, 0xff]))
-    writeFileSync(
-      join(repo, 'large.txt'),
-      `${'x'.repeat(270 * 1024)}\n`,
-      'utf8',
-    )
+    mutateCheckpointWorkspace(repo, true)
 
     const probed = await store.listWithGitProbe(repo, { machine: 'devbox' })
     expect(probed.isGitRepo).toBe(true)
@@ -183,19 +154,7 @@ describe('Remote shadow-git checkpoints (real python3 + git)', () => {
     const preview = await store.previewRestore(repo, cp1!.tree, {
       machine: 'devbox',
     })
-    expect(preview.available).toBe(true)
-    expect(preview.source).toBe('git-shadow')
-    expect(preview.filesChanged).toBe(5)
-
-    const byPath = new Map(preview.files.map((f) => [f.path, f]))
-    expect(byPath.get('app.ts')?.status).toBe('modified')
-    expect(byPath.get('app.ts')?.rows.some((r) => r.op === 'remove')).toBe(true)
-    expect(byPath.get('app.ts')?.rows.some((r) => r.op === 'add')).toBe(true)
-    expect(byPath.get('created.ts')?.status).toBe('deleted')
-    expect(byPath.get('keep.txt')?.status).toBe('added')
-    expect(byPath.get('bin.dat')?.binary).toBe(true)
-    expect(byPath.get('bin.dat')?.rows).toEqual([])
-    expect(byPath.get('large.txt')?.truncated).toBe(true)
+    assertCheckpointPreviewMutations(preview, true)
 
     // Restore back to cp1: records logged pre-restore safety backup snapshot and restores files cleanly.
     clock += 5_000
@@ -245,17 +204,14 @@ describe('Remote shadow-git checkpoints (real python3 + git)', () => {
     const outer = makeTempDir('vela-remote-cp-sec-')
     const remoteHome = join(outer, 'home')
     const localBase = join(outer, 'local')
-    const repo = join(outer, 'repo')
     const secret = join(outer, 'secret.txt')
     mkdirSync(remoteHome, { recursive: true })
     mkdirSync(localBase, { recursive: true })
-    mkdirSync(join(repo, 'sub'), { recursive: true })
     writeFileSync(secret, 'TOP_SECRET', 'utf8')
-    git(repo, ['init', '-q', '-b', 'main'])
-    writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
-    writeFileSync(join(repo, 'sub', 'item.ts'), 'export const i = 1\n', 'utf8')
-    git(repo, ['add', '.'])
-    git(repo, ['commit', '-q', '-m', 'init'])
+    const repo = initRewindGitRepo(join(outer, 'repo'), {
+      'app.ts': 'export const v = 1\n',
+      'sub/item.ts': 'export const i = 1\n',
+    })
 
     let clock = 1_700_000_000_000
     const { machineExec, calls } = createRealPythonMachineExec(remoteHome)
@@ -309,13 +265,7 @@ describe('Remote shadow-git checkpoints (real python3 + git)', () => {
     writeFileSync(join(repo, 'sub', 'item.ts'), 'export const i = 1\n', 'utf8')
 
     // 2. Snapshot containing >20 normal files plus a mode 120000 symlink sorted past slice 20.
-    for (let i = 0; i < 24; i++) {
-      writeFileSync(
-        join(repo, `file-${String(i).padStart(2, '0')}.txt`),
-        `v1-${i}\n`,
-        'utf8',
-      )
-    }
+    writeIndexedFiles(repo, 'v1')
     const linkPath = join(repo, 'z-escape-link')
     symlinkSync(secret, linkPath)
     clock += 5_000
@@ -326,13 +276,7 @@ describe('Remote shadow-git checkpoints (real python3 + git)', () => {
     expect(symlinkCp).not.toBeNull()
 
     rmSync(linkPath)
-    for (let i = 0; i < 24; i++) {
-      writeFileSync(
-        join(repo, `file-${String(i).padStart(2, '0')}.txt`),
-        `v2-${i}\n`,
-        'utf8',
-      )
-    }
+    writeIndexedFiles(repo, 'v2')
     clock += 5_000
     await expect(
       store.previewRestore(repo, symlinkCp!.tree, { machine: 'devbox' }),
@@ -365,16 +309,13 @@ describe('Remote shadow-git checkpoints (real python3 + git)', () => {
     const outer = makeTempDir('vela-remote-cp-hardening-')
     const remoteHome = join(outer, 'home')
     const localBase = join(outer, 'local')
-    const repo = join(outer, 'repo')
     const outsideTarget = join(outer, 'outside-target.txt')
     mkdirSync(remoteHome, { recursive: true })
     mkdirSync(localBase, { recursive: true })
-    mkdirSync(repo, { recursive: true })
     writeFileSync(outsideTarget, 'ORIGINAL_OUTSIDE\n', 'utf8')
-    git(repo, ['init', '-q', '-b', 'main'])
-    writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
-    git(repo, ['add', '.'])
-    git(repo, ['commit', '-q', '-m', 'init'])
+    const repo = initRewindGitRepo(join(outer, 'repo'), {
+      'app.ts': 'export const v = 1\n',
+    })
 
     let clock = 1_700_000_000_000
     const { machineExec, calls } = createRealPythonMachineExec(remoteHome)

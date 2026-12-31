@@ -2,15 +2,12 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   chmodSync,
   linkSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
 import {
@@ -28,6 +25,10 @@ import {
   type TokenCipher,
 } from '../src/main/remote-hosts/registry.ts'
 import { FakeHerdrCore, waitFor } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const activeRegistries: RemoteHostRegistry[] = []
 const activeBridges: BridgeServerHandle[] = []
@@ -35,9 +36,7 @@ const activeCores: FakeHerdrCore[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function trackRegistry(reg: RemoteHostRegistry): RemoteHostRegistry {
@@ -88,9 +87,7 @@ afterEach(async () => {
   for (const reg of activeRegistries.splice(0)) reg.dispose()
   for (const bridge of activeBridges.splice(0)) await bridge.dispose()
   for (const core of activeCores.splice(0)) await core.close()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('RemoteHostRegistry encrypted persistence, filesystem hardening, and host lifecycle', () => {

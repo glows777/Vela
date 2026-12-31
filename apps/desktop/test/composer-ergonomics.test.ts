@@ -23,16 +23,9 @@ import {
 } from '../src/renderer/components/mention-trigger.ts'
 import { classifyTypeFocusKeyDown } from '../src/renderer/components/use-composer-type-focus.ts'
 import { detectHerdrUsageLimit } from '../src/renderer/herdr/herdr-usage-limit.tsx'
-import type {
-  DesktopBridge,
-  Message,
-  Project,
-  Session,
-  SettingsState,
-} from '../src/shared/bridge.ts'
+import type { Message, Project, Session } from '../src/shared/bridge.ts'
 import type {
   HerdrSlashCommand,
-  HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -46,7 +39,12 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeLocalSpaceDocs,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 describe('Slice B3 pure ergonomics modules', () => {
   afterEach(() => {
@@ -331,18 +329,13 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return makeBaseTerminal({
-    address,
-    machine: null,
-    title: address,
+  return makeBaseTerminal(address, {
     labels: { 'herdr.space': 'sp-b3', 'vela.gui': '1' },
-    argv: ['claude'],
     cwd: '/fixture/vela',
     pid: 5100,
     turn: 2,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    identity: `id-${address}`,
     ...overrides,
   })
 }
@@ -368,38 +361,19 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
     }),
   ]
 
-  const herdrSnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const herdrSnapshot = makeSnapshot(terminals, {
     socketPath: '/tmp/herdr-b3.sock',
     version: '0.1.0',
     coreName: 'herdr-test',
-    features: ['automatic_input'],
-    terminals,
-    machines: [],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-b3',
-            name: 'Vela Repo',
-            folder: '/fixture/vela',
-            tabs: [
-              {
-                id: 'tab-b3',
-                name: 'Agents',
-                terminals: ['t-claude', 't-codex'],
-              },
-            ],
-          },
-        ],
-      },
-    },
-    templates: [],
     herdrAppAvailable: true,
-    sessionTitles: {},
-  }
+    docs: makeLocalSpaceDocs(['t-claude', 't-codex'], {
+      spaceId: 'sp-b3',
+      spaceName: 'Vela Repo',
+      folder: '/fixture/vela',
+      tabId: 'tab-b3',
+      tabName: 'Agents',
+    }),
+  })
 
   const claudeModelState: HerdrModelState = {
     terminal: 't-claude',
@@ -477,33 +451,45 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
     location: { environment: 'local', cwd: '/fixture/vela' },
   }
 
-  await page.addInitScript(
+  const handle = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: herdrSnapshot,
+      legacyProjects: [project],
+      sessions: [session],
+      messagesBySession: {
+        [session.sessionId]: [
+          {
+            id: 'p-1',
+            sessionId: session.sessionId,
+            role: 'assistant',
+            text: 'Project assistant ready.',
+            createdAt: '2026-12-25T00:00:00.000Z',
+          },
+        ],
+      },
+      defaultBypassPermissions: true,
+      withDefaultWorkspaceInspector: true,
+    },
     ({
-      settings,
-      snapshot,
       modelState,
       claudeCmds,
       codexCmds,
-      proj,
-      sess,
+      sessionId,
     }: {
-      settings: SettingsState
-      snapshot: HerdrSnapshot
       modelState: HerdrModelState
       claudeCmds: HerdrSlashCommand[]
       codexCmds: HerdrSlashCommand[]
-      proj: Project
-      sess: Session
+      sessionId: string
     }) => {
+      const tb = window.__velaTestBridge!
       const sendCalls: Array<{ terminal: string; text: string }> = []
       const applyCalls: HerdrModelChangeInput[] = []
       const searchCalls: Array<{
         target: WorkspaceInspectorTarget
         query: string
       }> = []
-      const transcriptListeners = new Set<
-        (state: HerdrTranscriptState) => void
-      >()
       const liveModel = structuredClone(modelState)
       const messagesByAddr = new Map<string, Message[]>([
         [
@@ -539,7 +525,9 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
         'README.md',
       ]
 
-      const buildTranscript = (addr: string): HerdrTranscriptState => ({
+      const buildTranscript = (
+        addr: string,
+      ): HerdrTranscriptState<Message> => ({
         terminal: addr,
         binding: {
           kind: 'file',
@@ -571,111 +559,18 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
             createdAt: '2026-12-25T00:05:00.000Z',
           })
           messagesByAddr.set(address, list)
-          const next = buildTranscript(address)
-          for (const listener of transcriptListeners) listener(next)
+          tb.emitTranscript(buildTranscript(address))
         },
       }
 
-      const herdrBridge = {
-        getSnapshot: async () => structuredClone(snapshot),
-        onSnapshot: () => () => {},
-        reconnect: async () => {},
-        run: async () => snapshot.terminals[0]!,
-        get: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        kill: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        rm: async () => {},
-        label: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        rename: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
-        markSeen: async () => {},
-        markUnread: async () => {},
-        setPinned: async (addr: string) =>
-          snapshot.terminals.find((t) => t.address === addr)!,
+      tb.patchHerdr({
         send: async (terminal: string, text: string) => {
           sendCalls.push({ terminal, text })
           return { turn: 3, started: true, status: 'working' }
         },
-        keys: async () => ({ turn: 3, status: 'idle' }),
-        interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-        put: async (_t: string, name: string) => ({
-          path: `/tmp/${name}`,
-          bytes: 12,
-        }),
-        readAttachmentImage: async () => undefined,
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        openInHerdr: async () => {},
-        renameSpace: async () => {},
-        machineConnect: async () => {
-          throw new Error('no remote')
-        },
-        machineAdd: async () => {
-          throw new Error('no remote')
-        },
-        machineRename: async () => {
-          throw new Error('no remote')
-        },
-        machineRm: async () => {},
-        attach: async (opts: { terminal: string }) => ({
-          terminal: snapshot.terminals.find(
-            (t) => t.address === opts.terminal,
-          )!,
-          automaticInput: true,
-          resizeNotifications: true,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }),
         getTranscript: async (addr: string) => buildTranscript(addr),
-        unwatchTranscript: async () => {},
         loadEarlierTranscript: async (addr: string) => buildTranscript(addr),
-        listTranscriptCandidates: async () => [],
         bindTranscript: async (addr: string) => buildTranscript(addr),
-        onTranscriptUpdate: (
-          listener: (state: HerdrTranscriptState) => void,
-        ) => {
-          transcriptListeners.add(listener)
-          return () => transcriptListeners.delete(listener)
-        },
-        onLivePreview: () => () => {},
-        getApproval: async () => null,
-        resolveApproval: async () => ({
-          ok: true as const,
-          via: 'keys' as const,
-        }),
-        setActiveTerminal: async () => {},
-        onNavigateTerminal: () => () => {},
-        getSettings: async () => ({
-          suppressWhenHerdrFrontmost: true,
-          bypassPermissionsByDefault: true,
-          notifyOnTurnComplete: true,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
-        saveSettings: async () => ({
-          suppressWhenHerdrFrontmost: true,
-          bypassPermissionsByDefault: true,
-          notifyOnTurnComplete: true,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
-        askSideChat: async () => ({
-          ok: true as const,
-          answer: 'ok',
-          via: 'fork' as const,
-          thread: null,
-        }),
-        cancelSideChat: async () => {},
-        closeSideChat: async () => {},
         getModelControl: async (addr: string) =>
           addr === 't-claude' ? structuredClone(liveModel) : null,
         applyModelChange: async (
@@ -695,87 +590,18 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
           addr === 't-codex'
             ? structuredClone(codexCmds)
             : structuredClone(claudeCmds),
-      }
+      })
 
-      const workspaceInspector = {
-        gitStatus: async () => ({
-          isRepo: true,
-          branch: 'main',
-          ahead: 0,
-          behind: 0,
-          files: [
-            {
-              path: 'README.md',
-              status: 'M' as const,
-              staged: false,
-              additions: 1,
-              deletions: 0,
-              binary: false,
-            },
-          ],
-          totalAdditions: 1,
-          totalDeletions: 0,
-        }),
-        gitDiff: async () => ({
-          path: 'README.md',
-          text: '@@ -1 +1 @@\n-old\n+new\n',
-          binary: false,
-          truncated: false,
-        }),
-        searchFiles: async (
-          target: WorkspaceInspectorTarget,
-          query: string,
-        ) => {
-          searchCalls.push({ target, query })
-          const needle = query.trim().toLowerCase()
-          const entries = allFiles
-            .filter((p) => !needle || p.toLowerCase().includes(needle))
-            .map((p) => ({
-              name: p.slice(p.lastIndexOf('/') + 1),
-              path: p,
-              kind: 'file' as const,
-            }))
-          return { rootName: 'vela', entries, truncated: false }
-        },
-      }
-
-      const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        legacyProjects: async () => [proj],
-        sessions: async () => [sess],
-        messages: async () => ({
-          messages: [
-            {
-              id: 'p-1',
-              sessionId: sess.sessionId,
-              role: 'assistant',
-              text: 'Project assistant ready.',
-              createdAt: '2026-12-25T00:00:00.000Z',
-            },
-          ],
-        }),
-        listApprovals: async () => [],
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'medium', 'high'],
-        }),
-        listEnvironments: async () => [],
+      const baseInspector = tb.bridge.workspaceInspector as Record<
+        string,
+        unknown
+      >
+      const baseInspectSession = tb.bridge.inspectSession as (
+        id: string,
+      ) => Promise<Record<string, unknown>>
+      tb.patchBridge({
         inspectSession: async () => ({
-          sessionId: sess.sessionId,
-          cwd: '/fixture/vela',
-          modelLabel: 'test-provider/original',
+          ...(await baseInspectSession(sessionId)),
           thinkingLevel: 'medium',
           availableThinkingLevels: ['off', 'medium', 'high'],
           usage: {
@@ -784,34 +610,56 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
             percent: 0.6,
             costTotal: 0.01,
           },
-          activeTools: [],
-          skills: [],
-          promptTemplates: [],
-          commands: [],
-          extensions: [],
-          hooks: { pre: [], post: [] },
-          runningJobs: [],
-          trusted: true,
         }),
-        showContextMenu: async () => null,
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr: herdrBridge as unknown as DesktopBridge['herdr'],
-        workspaceInspector:
-          workspaceInspector as unknown as DesktopBridge['workspaceInspector'],
-      }
-
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+        workspaceInspector: {
+          ...baseInspector,
+          gitStatus: async () => ({
+            isRepo: true,
+            branch: 'main',
+            ahead: 0,
+            behind: 0,
+            files: [
+              {
+                path: 'README.md',
+                status: 'M' as const,
+                staged: false,
+                additions: 1,
+                deletions: 0,
+                binary: false,
+              },
+            ],
+            totalAdditions: 1,
+            totalDeletions: 0,
+          }),
+          gitDiff: async () => ({
+            path: 'README.md',
+            text: '@@ -1 +1 @@\n-old\n+new\n',
+            binary: false,
+            truncated: false,
+          }),
+          searchFiles: async (
+            target: WorkspaceInspectorTarget,
+            query: string,
+          ) => {
+            searchCalls.push({ target, query })
+            const needle = query.trim().toLowerCase()
+            const entries = allFiles
+              .filter((p) => !needle || p.toLowerCase().includes(needle))
+              .map((p) => ({
+                name: p.slice(p.lastIndexOf('/') + 1),
+                path: p,
+                kind: 'file' as const,
+              }))
+            return { rootName: 'vela', entries, truncated: false }
+          },
+        },
+      })
     },
     {
-      settings: initialSettings,
-      snapshot: herdrSnapshot,
       modelState: claudeModelState,
       claudeCmds: claudeCommands,
       codexCmds: codexCommands,
-      proj: project,
-      sess: session,
+      sessionId: session.sessionId,
     },
   )
 
@@ -1117,5 +965,6 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)
+    await handle.dispose()
   }
 }, 60_000)

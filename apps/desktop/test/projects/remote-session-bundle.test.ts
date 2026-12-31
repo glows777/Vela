@@ -1,14 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { execFile, execFileSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
@@ -33,27 +25,14 @@ import { startPersistedProjectMcpServer } from '../../src/main/projects/v3-mcp-b
 import type {
   HerdrExecOptions,
   HerdrExecResult,
-  HerdrTerminal,
 } from '../../src/shared/herdr.ts'
 import type { ProjectEngineId } from '../../src/shared/projects.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import { createProjectsTestScope } from './projects-test-helpers.ts'
 
-const tempDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
-
-afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) {
-    await fn()
-  }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+const { callbacks: cleanupFns, makeTempDir } = createProjectsTestScope({
+  realpath: true,
 })
-
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
 
 function createMockRemoteMachineExec(
   fakeRemoteHome: string,
@@ -132,71 +111,21 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
     }
     cleanupFns.push(() => worktreeService.dispose())
 
-    const terminals = new Map<string, HerdrTerminal>()
+    const herdr = createFakeProjectHerdrHost(fakeLocalHome, {
+      socketPath: '/tmp/rem-hc.sock',
+      addressPrefix: 'ssh-box:t',
+      defaultEngine: null,
+      pidBase: 9000,
+      initialStatus: null,
+      emitOnMutate: false,
+      worktreeService,
+    })
     const herdrClient: ProjectHerdrClient = {
-      getSnapshot: () => ({
-        connection: 'connected',
-        socketPath: '/tmp/rem-hc.sock',
-        version: '0.1.23',
-        coreName: 'local',
-        features: [],
-        terminals: [...terminals.values()],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-        sessionTitles: {},
-      }),
+      ...herdr.client,
       async machineExec(opts) {
         // Prove `this` stays bound to herdrClient (matching real HerdrClient class method)
         expect(this).toBe(herdrClient)
         return await machineExec(opts)
-      },
-      async run(input) {
-        const addr = `ssh-box:t${terminals.size + 1}`
-        const term: HerdrTerminal = {
-          address: addr,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 9000,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: null,
-          status_ms: null,
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(addr, term)
-        return term
-      },
-      async get(addr) {
-        return terminals.get(addr)!
-      },
-      async label(addr, labels) {
-        const next = {
-          ...terminals.get(addr)!,
-          labels: { ...terminals.get(addr)!.labels, ...labels },
-        }
-        terminals.set(addr, next)
-        return next
       },
     }
 

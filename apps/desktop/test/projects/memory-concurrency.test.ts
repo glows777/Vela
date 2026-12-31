@@ -1,14 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { spawn } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   ProjectMemoryService,
@@ -19,66 +10,19 @@ import {
   PROJECT_MEMORY_INDEX_FILE,
   PROJECT_MEMORY_MAX_INDEX_LINES,
 } from '../../src/shared/projects.ts'
+import { createTempDirTracker } from '../support/fixtures.ts'
+import { runBunWorker } from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
 const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return dirs.makeTempDir(prefix)
 }
 
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
-
-function runBunWorker(
-  scriptPath: string,
-  args: string[],
-  timeoutMs = 20_000,
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, [scriptPath, ...args], {
-      cwd: DESKTOP_ROOT,
-      env: { ...process.env },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      child.kill('SIGKILL')
-      rejectPromise(
-        new Error(`Worker timed out after ${timeoutMs}ms: ${stderr}`),
-      )
-    }, timeoutMs)
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8')
-    })
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8')
-    })
-    child.on('error', (error) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      rejectPromise(error)
-    })
-    child.on('close', (code) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolvePromise({ code: code ?? 1, stdout, stderr })
-    })
-  })
-}
 
 describe('multi-process OS concurrency stress tests', () => {
   test('6 real OS processes concurrently writing distinct notes and appending to a shared note lose 0 updates', async () => {

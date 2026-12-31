@@ -1,15 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { Buffer } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
-  mkdtempSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   truncateSync,
   utimesSync,
-  writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
 import { createElement } from 'react'
@@ -43,11 +39,21 @@ import type { Message } from '../src/shared/bridge.ts'
 import {
   HERDR_MAX_PUT_BYTES,
   type HerdrExecOptions,
-  type HerdrExecResult,
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import {
+  execPosixScript,
+  makeJpeg,
+  makePng,
+  makeWebpVp8x,
+  writeFixtureFile as writeFile,
+} from './support/test-utils.ts'
 
 const tempDirs: string[] = []
 const nonTempBaseDir = (() => {
@@ -72,49 +78,7 @@ const nonTempBaseDir = (() => {
 
 // Keep fixtures outside `/tmp` / `os.tmpdir()` even when the repo itself lives under `/tmp`.
 function makeTempDir(prefix = '.tmp-asst-img-'): string {
-  const dir = mkdtempSync(path.join(nonTempBaseDir, prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function makePng(width: number, height: number): Buffer {
-  const buf = Buffer.alloc(33)
-  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buf, 0)
-  buf.writeUInt32BE(13, 8)
-  buf.write('IHDR', 12, 'ascii')
-  buf.writeUInt32BE(width, 16)
-  buf.writeUInt32BE(height, 20)
-  return buf
-}
-
-function makeJpeg(width: number, height: number): Buffer {
-  const buf = Buffer.alloc(16)
-  buf[0] = 0xff
-  buf[1] = 0xd8
-  buf[2] = 0xff
-  buf[3] = 0xc0
-  buf.writeUInt16BE(11, 4)
-  buf[6] = 8
-  buf.writeUInt16BE(height, 7)
-  buf.writeUInt16BE(width, 9)
-  return buf
-}
-
-function makeWebpVp8x(width: number, height: number): Buffer {
-  const buf = Buffer.alloc(30)
-  buf.write('RIFF', 0, 'ascii')
-  buf.writeUInt32LE(22, 4)
-  buf.write('WEBP', 8, 'ascii')
-  buf.write('VP8X', 12, 'ascii')
-  buf.writeUInt32LE(10, 16)
-  buf.writeUIntLE(width - 1, 24, 3)
-  buf.writeUIntLE(height - 1, 27, 3)
-  return buf
-}
-
-function writeFile(filePath: string, data: Buffer | string): void {
-  mkdirSync(path.dirname(filePath), { recursive: true })
-  writeFileSync(filePath, data)
+  return makeTrackedTempDir(tempDirs, prefix, { baseDir: nonTempBaseDir })
 }
 
 function makeTerminal(
@@ -136,39 +100,8 @@ function makeTerminal(
   })
 }
 
-function execPosixScript(
-  argv: string[],
-  env: Record<string, string>,
-): HerdrExecResult {
-  const res = spawnSync('/bin/sh', argv.slice(1), {
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...env },
-    maxBuffer: HERDR_MAX_PUT_BYTES + 1024 * 1024,
-  })
-  const stdoutBytes = Buffer.isBuffer(res.stdout)
-    ? res.stdout
-    : Buffer.from(res.stdout ?? '')
-  const stderrBytes = Buffer.isBuffer(res.stderr)
-    ? res.stderr
-    : Buffer.from(res.stderr ?? '')
-  return {
-    stdout: stdoutBytes.toString('utf8'),
-    stderr: stderrBytes.toString('utf8'),
-    stdoutBytes,
-    stderrBytes,
-    stdoutBase64: stdoutBytes.toString('base64'),
-    stderrBase64: stderrBytes.toString('base64'),
-    code: res.status,
-    signal: null,
-    truncated: false,
-    timed_out: false,
-    ms: 1,
-  }
-}
-
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('shared assistant image path parsing & sentinel encoding', () => {

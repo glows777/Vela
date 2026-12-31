@@ -3,14 +3,10 @@ import { execFile } from 'node:child_process'
 import {
   appendFileSync,
   mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createHostServiceRouter } from '../src/main/protocol-router/index.ts'
@@ -25,14 +21,16 @@ import {
   type UsageService,
 } from '../src/main/usage/service.ts'
 import type { RemoteMachineExec } from '../src/main/usage/types.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 const openServices: UsageService[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function trackService(service: UsageService): UsageService {
@@ -69,9 +67,7 @@ function makePythonRemoteExec(remoteHome: string): RemoteMachineExec {
 
 afterEach(() => {
   for (const s of openServices.splice(0)) s.dispose()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Slice 1 adversarial review regressions (B1-B7 + polish)', () => {

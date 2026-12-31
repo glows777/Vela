@@ -8,27 +8,93 @@ import { getHerdrApproval } from '../src/main/herdr/approval-service.ts'
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import { Osc7599Decoder } from '../src/main/herdr/osc-7599.ts'
 import { resolveHerdrSocket } from '../src/main/herdr/socket.ts'
+import { waitForValue } from './support/fixtures.ts'
 
 const piBin = Bun.which('pi')
 const hcBin = Bun.which('hc')
 
-async function waitFor<T>(
-  predicate: () =>
+const waitFor = <T>(
+  fn: () =>
     | Promise<T | false | null | undefined>
     | T
     | false
     | null
     | undefined,
   label: string,
-  timeoutMs = 15_000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const value = await predicate()
-    if (value) return value
-    await Bun.sleep(40)
+) => waitForValue(fn, label, 15_000, 40)
+
+function connectIsoHerdr(isoHc: {
+  home: string
+  env: Record<string, string>
+  socketPath: string
+}): HerdrClient {
+  const sockRes = resolveHerdrSocket({ env: isoHc.env, home: isoHc.home })
+  expect(sockRes.kind).toBe('socket')
+  const socketPath = sockRes.kind === 'socket' ? sockRes.path : ''
+  expect(socketPath).toBe(isoHc.socketPath)
+  const client = new HerdrClient({
+    socketPath,
+    env: isoHc.env,
+    home: isoHc.home,
+  })
+  client.start()
+  return client
+}
+
+function formatAnthropicEvents(nextCmd: string | undefined, callIdx: number) {
+  const message = {
+    type: 'message',
+    id: `msg_${crypto.randomUUID()}`,
+    role: 'assistant',
+    model: 'mock',
+    content: [],
+    stop_reason: null,
+    stop_sequence: null,
+    usage: { input_tokens: 40, output_tokens: 0 },
   }
-  throw new Error(`Timed out waiting for: ${label}`)
+  const emitBlock = (idx: number, content_block: unknown, delta: unknown) => [
+    { type: 'content_block_start', index: idx, content_block },
+    { type: 'content_block_delta', index: idx, delta },
+    { type: 'content_block_stop', index: idx },
+  ]
+  const events = [
+    { type: 'message_start', message },
+    ...emitBlock(
+      0,
+      { type: 'text', text: '' },
+      {
+        type: 'text_delta',
+        text: nextCmd ? 'Running command...' : 'Final summary done.',
+      },
+    ),
+    ...(nextCmd
+      ? emitBlock(
+          1,
+          {
+            type: 'tool_use',
+            id: `toolu_c2_bash_${callIdx}`,
+            name: 'bash',
+            input: {},
+          },
+          {
+            type: 'input_json_delta',
+            partial_json: JSON.stringify({ command: nextCmd }),
+          },
+        )
+      : []),
+    {
+      type: 'message_delta',
+      delta: {
+        stop_reason: nextCmd ? 'tool_use' : 'end_turn',
+        stop_sequence: null,
+      },
+      usage: { output_tokens: nextCmd ? 16 : 8 },
+    },
+    { type: 'message_stop' },
+  ]
+  return events
+    .map((ev) => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`)
+    .join('')
 }
 
 function createToolCallingAnthropicMock(commandsToRun: readonly string[]) {
@@ -46,82 +112,9 @@ function createToolCallingAnthropicMock(commandsToRun: readonly string[]) {
       }
       const nextCmd = commandsToRun[callIdx]
       callIdx += 1
-      const message = {
-        type: 'message',
-        id: `msg_${crypto.randomUUID()}`,
-        role: 'assistant',
-        model: 'mock',
-        content: [],
-        stop_reason: null,
-        stop_sequence: null,
-        usage: { input_tokens: 40, output_tokens: 0 },
-      }
-      const events = !nextCmd
-        ? [
-            { type: 'message_start', message },
-            {
-              type: 'content_block_start',
-              index: 0,
-              content_block: { type: 'text', text: '' },
-            },
-            {
-              type: 'content_block_delta',
-              index: 0,
-              delta: { type: 'text_delta', text: 'Final summary done.' },
-            },
-            { type: 'content_block_stop', index: 0 },
-            {
-              type: 'message_delta',
-              delta: { stop_reason: 'end_turn', stop_sequence: null },
-              usage: { output_tokens: 8 },
-            },
-            { type: 'message_stop' },
-          ]
-        : [
-            { type: 'message_start', message },
-            {
-              type: 'content_block_start',
-              index: 0,
-              content_block: { type: 'text', text: '' },
-            },
-            {
-              type: 'content_block_delta',
-              index: 0,
-              delta: { type: 'text_delta', text: 'Running command...' },
-            },
-            { type: 'content_block_stop', index: 0 },
-            {
-              type: 'content_block_start',
-              index: 1,
-              content_block: {
-                type: 'tool_use',
-                id: `toolu_c2_bash_${callIdx}`,
-                name: 'bash',
-                input: {},
-              },
-            },
-            {
-              type: 'content_block_delta',
-              index: 1,
-              delta: {
-                type: 'input_json_delta',
-                partial_json: JSON.stringify({ command: nextCmd }),
-              },
-            },
-            { type: 'content_block_stop', index: 1 },
-            {
-              type: 'message_delta',
-              delta: { stop_reason: 'tool_use', stop_sequence: null },
-              usage: { output_tokens: 16 },
-            },
-            { type: 'message_stop' },
-          ]
-      return new Response(
-        events
-          .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
-          .join(''),
-        { headers: { 'Content-Type': 'text/event-stream' } },
-      )
+      return new Response(formatAnthropicEvents(nextCmd, callIdx), {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
     },
   })
   return {
@@ -134,27 +127,23 @@ function createToolCallingAnthropicMock(commandsToRun: readonly string[]) {
 function writePiConfig(home: string, port: number): string {
   const agentDir = join(home, '.pi', 'agent')
   mkdirSync(agentDir, { recursive: true })
-  writeFileSync(
-    join(agentDir, 'models.json'),
-    JSON.stringify({
-      providers: {
-        local: {
-          baseUrl: `http://127.0.0.1:${port}`,
-          api: 'anthropic-messages',
-          apiKey: 'loopback',
-          models: [{ id: 'mock', name: 'Mock' }],
-        },
+  const modelsCfg = {
+    providers: {
+      local: {
+        baseUrl: `http://127.0.0.1:${port}`,
+        api: 'anthropic-messages',
+        apiKey: 'loopback',
+        models: [{ id: 'mock', name: 'Mock' }],
       },
-    }),
-  )
-  writeFileSync(
-    join(agentDir, 'settings.json'),
-    JSON.stringify({
-      defaultProvider: 'local',
-      defaultModel: 'mock',
-      retry: { enabled: false },
-    }),
-  )
+    },
+  }
+  const settingsCfg = {
+    defaultProvider: 'local',
+    defaultModel: 'mock',
+    retry: { enabled: false },
+  }
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify(modelsCfg))
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify(settingsCfg))
   return agentDir
 }
 
@@ -170,7 +159,7 @@ describe('real pi + hc synthetic tool_call interactive approval & OSC 7599 live 
       })
       if (!isoHc) return
 
-      const { root, home, env: hcEnv } = isoHc
+      const { root } = isoHc
       const workDir = join(root, 'w')
       mkdirSync(workDir, { recursive: true })
 
@@ -184,13 +173,7 @@ describe('real pi + hc synthetic tool_call interactive approval & OSC 7599 live 
         })
         expect(extPath).not.toBeNull()
 
-        const sockRes = resolveHerdrSocket({ env: hcEnv, home })
-        expect(sockRes.kind).toBe('socket')
-        const socketPath = sockRes.kind === 'socket' ? sockRes.path : ''
-        expect(socketPath).toBe(isoHc.socketPath)
-
-        client = new HerdrClient({ socketPath, env: hcEnv, home })
-        client.start()
+        client = connectIsoHerdr(isoHc)
         const hcClient = client
 
         await waitFor(

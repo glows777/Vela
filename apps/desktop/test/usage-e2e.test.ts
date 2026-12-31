@@ -1,10 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import type {
-  DesktopBridge,
-  Event,
-  SettingsState,
-} from '../src/shared/bridge.ts'
+import type { Event, SettingsState } from '../src/shared/bridge.ts'
 import type {
   UsagePreferences,
   UsageQuotasResponse,
@@ -15,6 +11,8 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import { makeSnapshot } from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -47,693 +45,689 @@ const { openRenderer } = setupRendererHarness((p) => {
   page = p
 })
 
-test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overflow, periods (⌘⇧1-5), metrics, Collapsible Day Inspector, Plan pricing Switch, sorting, Refresh, zh-Hans, empty & error states', async () => {
+const EMPTY_USAGE_SUMMARY: UsageStatsResponse['summary'] = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0,
+  totalTokens: 0,
+  cacheHitRate: 0,
+  turns: 0,
+  costUsd: 0,
+  pricedTurns: 0,
+  includedTurns: 0,
+  unknownTurns: 0,
+  costStatus: 'priced',
+  unpricedModelCount: 0,
+  activeDays: 0,
+  engineCount: 0,
+  hostCount: 1,
+}
+
+function makeDisconnectedUsageSnapshot() {
+  return makeSnapshot([], {
+    connection: 'disconnected',
+    socketPath: '/tmp/herdr.sock',
+    version: '0.1.23',
+    coreName: 'herdr-core',
+    features: [],
+  })
+}
+
+function attachPageErrorCollectors(target: Page) {
   const consoleErrors: string[] = []
   const pageErrors: string[] = []
   const onConsole = (msg: { type(): string; text(): string }) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text())
   }
-  const onPageError = (err: Error) => {
-    pageErrors.push(err.message)
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  target.on('console', onConsole)
+  target.on('pageerror', onPageError)
+  return {
+    consoleErrors,
+    pageErrors,
+    detach: () => {
+      target.off('console', onConsole)
+      target.off('pageerror', onPageError)
+    },
   }
-  page.on('console', onConsole)
-  page.on('pageerror', onPageError)
+}
 
-  const script = await page.addInitScript(
-    ({ settings }: { settings: SettingsState }) => {
-      const listeners = new Set<(event: Event) => void>()
-      let currentSettings: SettingsState = { ...settings }
-      let mode:
-        | 'normal'
-        | 'empty'
-        | 'error'
-        | 'day-error'
-        | 'stats-error-after-refresh' = 'normal'
-      let refreshDelayMs = 0
-      let planDelayMs = 0
-      let planFailEngines = new Set<string>()
-      let includedEngines: Record<string, boolean> = {
-        claude: false,
-        codex: true,
-        agy: true,
-        vela: false,
-        pi: false,
-      }
+async function openUsageFromSidebar() {
+  const sidebarUsageBtn = page
+    .locator('aside[data-vela-sidebar="true"] button')
+    .filter({ hasText: 'Usage' })
+    .first()
+  await sidebarUsageBtn.waitFor({ state: 'visible' })
+  await sidebarUsageBtn.click()
+  await page.locator('[data-usage-page="true"]').waitFor({ state: 'visible' })
+  return sidebarUsageBtn
+}
 
-      const statsCalls: UsageStatsQuery[] = []
-      const refreshCalls: Array<{
-        includeRemote?: boolean
-        forceRemote?: boolean
-      }> = []
-      const quotaCalls: Array<{ force?: boolean }> = []
-      const includedUpdates: Array<Record<string, boolean>> = []
+async function assertTooltipInsideCard(cardSelector: string) {
+  await page
+    .locator(`${cardSelector} [data-usage-tooltip="true"][data-visible="true"]`)
+    .waitFor({ state: 'visible' })
+  const bounds = await page.evaluate((sel) => {
+    const card = document.querySelector(sel)!.getBoundingClientRect()
+    const tip = document
+      .querySelector(`${sel} [data-usage-tooltip="true"]`)!
+      .getBoundingClientRect()
+    return {
+      topOk: tip.top >= card.top - 1,
+      bottomOk: tip.bottom <= card.bottom + 1,
+      leftOk: tip.left >= card.left - 1,
+      rightOk: tip.right <= card.right + 1,
+    }
+  }, cardSelector)
+  expect(bounds).toEqual({
+    topOk: true,
+    bottomOk: true,
+    leftOk: true,
+    rightOk: true,
+  })
+}
 
-      const emit = (event: Event) => {
-        for (const listener of listeners) listener(event)
-      }
+function installUsageBridge(
+  patchFn: (arg: { emptySummary: UsageStatsResponse['summary'] }) => void,
+) {
+  return installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: makeDisconnectedUsageSnapshot(),
+    },
+    patchFn,
+    { emptySummary: EMPTY_USAGE_SUMMARY },
+  )
+}
 
-      const makeStats = (query: UsageStatsQuery = {}): UsageStatsResponse => {
-        const period = query.period ?? 'month'
-        const selectedDate = query.date ?? null
-        const nowMs = Date.now()
+test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overflow, periods (⌘⇧1-5), metrics, Collapsible Day Inspector, Plan pricing Switch, sorting, Refresh, zh-Hans, empty & error states', async () => {
+  const errors = attachPageErrorCollectors(page)
 
-        if (mode === 'empty') {
-          return {
-            period,
-            startDate: '2026-12-01',
-            endDate: '2026-12-28',
-            selectedDate,
-            summary: {
-              inputTokens: 0,
-              outputTokens: 0,
-              cacheReadTokens: 0,
-              cacheWriteTokens: 0,
-              reasoningTokens: 0,
-              totalTokens: 0,
-              cacheHitRate: 0,
-              turns: 0,
-              costUsd: 0,
-              pricedTurns: 0,
-              includedTurns: 0,
-              unknownTurns: 0,
-              costStatus: 'priced',
-              unpricedModelCount: 0,
-              activeDays: 0,
-              engineCount: 0,
-              hostCount: 1,
-            },
-            byDate: [],
-            activityData: [],
-            byEngine: [],
-            byProject: [],
-            byMachine: [],
-            byModel: [],
-            filters: { engines: [], hosts: ['local'], models: [] },
-            syncMeta: {
-              lastSyncMs: nowMs - 4000,
-              scanning: false,
-              scannedFiles: 0,
-              totalEvents: 0,
-              remoteHosts: [],
-            },
-          }
-        }
+  const script = await installUsageBridge(({ emptySummary }) => {
+    const tb = window.__velaTestBridge!
+    const listeners = new Set<(event: Event) => void>()
+    let mode:
+      | 'normal'
+      | 'empty'
+      | 'error'
+      | 'day-error'
+      | 'stats-error-after-refresh' = 'normal'
+    let refreshDelayMs = 0
+    let planDelayMs = 0
+    let planFailEngines = new Set<string>()
+    let includedEngines: Record<string, boolean> = {
+      claude: false,
+      codex: true,
+      agy: true,
+      vela: false,
+      pi: false,
+    }
 
-        const codexIncluded = includedEngines.codex === true
-        const claudeIncluded = includedEngines.claude === true
-        const claudeCost = claudeIncluded ? 0 : selectedDate ? 3.2 : 21.4
-        const codexCost = codexIncluded ? 0 : selectedDate ? 2.1 : 14.8
-        const auxCost = selectedDate ? 0.04 : 0.28
-        const totalCost = claudeCost + codexCost + auxCost
-        const scale = selectedDate ? 0.15 : period === 'day' ? 0.2 : 1
-        const totalTokens = Math.round(14_200_000 * scale)
+    const statsCalls: UsageStatsQuery[] = []
+    const refreshCalls: Array<{
+      includeRemote?: boolean
+      forceRemote?: boolean
+    }> = []
+    const quotaCalls: Array<{ force?: boolean }> = []
+    const includedUpdates: Array<Record<string, boolean>> = []
 
-        const byDate = Array.from({ length: 14 }, (_, idx) => {
-          const dayNum = String(15 + idx).padStart(2, '0')
-          const date = `2026-12-${dayNum}`
-          const dayTok = 800_000 + idx * 45_000
-          return {
-            date,
-            inputTokens: 90_000,
-            outputTokens: 25_000,
-            cacheReadTokens: dayTok - 125_000,
-            cacheWriteTokens: 10_000,
-            reasoningTokens: 0,
-            totalTokens: dayTok,
-            cacheHitRate: 0.89,
-            turns: 24 + idx,
-            costUsd: claudeIncluded ? 0.02 : 1.5 + idx * 0.1,
-            pricedTurns: 18,
-            includedTurns: 6,
-            unknownTurns: 0,
-            costStatus: 'priced' as const,
-            byEngine: {
-              claude: {
-                inputTokens: 50_000,
-                outputTokens: 15_000,
-                cacheReadTokens: Math.round(dayTok * 0.45),
-                cacheWriteTokens: 10_000,
-                tokens: Math.round(dayTok * 0.52),
-                turns: 12,
-                costUsd: claudeIncluded ? 0 : 1.5,
-              },
-              codex: {
-                inputTokens: 40_000,
-                outputTokens: 10_000,
-                cacheReadTokens: Math.round(dayTok * 0.4),
-                cacheWriteTokens: 0,
-                tokens: Math.round(dayTok * 0.48),
-                turns: 12 + idx,
-                costUsd: codexIncluded ? 0 : 1.1,
-              },
-            },
-          }
-        })
+    const emit = (event: Event) => {
+      for (const listener of listeners) listener(event)
+    }
 
-        const activityData = Array.from({ length: 365 }, (_, idx) => {
-          const d = new Date(Date.UTC(2026, 0, 1 + idx))
-          const iso = d.toISOString().slice(0, 10)
-          const isToday = idx === 364
-          return {
-            date: iso,
-            totalTokens: isToday ? 2_840_000 : (idx % 5) * 250_000,
-            turns: isToday ? 76 : (idx % 5) * 8,
-            costUsd: isToday ? 4.2 : (idx % 5) * 0.4,
-            level: isToday ? 4 : idx % 5,
-          }
-        })
+    const makeStats = (query: UsageStatsQuery = {}): UsageStatsResponse => {
+      const period = query.period ?? 'month'
+      const selectedDate = query.date ?? null
+      const nowMs = Date.now()
 
-        const byHour =
-          period === 'day'
-            ? Array.from({ length: 24 }, (_, hour) => {
-                const active = hour === 9
-                const hTok = active ? totalTokens : 0
-                return {
-                  hour,
-                  inputTokens: active ? Math.round(1_200_000 * scale) : 0,
-                  outputTokens: active ? Math.round(310_000 * scale) : 0,
-                  cacheReadTokens: active ? Math.round(12_300_000 * scale) : 0,
-                  cacheWriteTokens: active ? Math.round(390_000 * scale) : 0,
-                  reasoningTokens: 0,
-                  totalTokens: hTok,
-                  cacheHitRate: active ? 0.885 : 0,
-                  turns: active ? Math.round(380 * scale) : 0,
-                  costUsd: active ? totalCost : 0,
-                  pricedTurns: active ? 200 : 0,
-                  includedTurns: active && codexIncluded ? 140 : 0,
-                  unknownTurns: active ? 40 : 0,
-                  costStatus: 'priced' as const,
-                  byEngine: active
-                    ? {
-                        claude: {
-                          inputTokens: Math.round(600_000 * scale),
-                          outputTokens: Math.round(160_000 * scale),
-                          cacheReadTokens: Math.round(6_200_000 * scale),
-                          cacheWriteTokens: Math.round(390_000 * scale),
-                          tokens: Math.round(7_100_000 * scale),
-                          turns: Math.round(180 * scale),
-                          costUsd: claudeCost,
-                        },
-                        codex: {
-                          inputTokens: Math.round(420_000 * scale),
-                          outputTokens: Math.round(100_000 * scale),
-                          cacheReadTokens: Math.round(4_600_000 * scale),
-                          cacheWriteTokens: 0,
-                          tokens: Math.round(5_120_000 * scale),
-                          turns: Math.round(140 * scale),
-                          costUsd: codexCost,
-                        },
-                      }
-                    : {},
-                }
-              })
-            : undefined
-
+      if (mode === 'empty') {
         return {
           period,
-          startDate: '2026-12-15',
+          startDate: '2026-12-01',
           endDate: '2026-12-28',
           selectedDate,
-          summary: {
-            inputTokens: Math.round(1_200_000 * scale),
-            outputTokens: Math.round(310_000 * scale),
-            cacheReadTokens: Math.round(12_300_000 * scale),
-            cacheWriteTokens: Math.round(390_000 * scale),
-            reasoningTokens: 0,
-            totalTokens,
-            cacheHitRate: 0.885,
-            turns: Math.round(380 * scale),
-            costUsd: totalCost,
-            pricedTurns: 200,
-            includedTurns: codexIncluded ? 140 : 0,
-            unknownTurns: 40,
-            costStatus: 'priced',
-            unpricedModelCount: 1,
-            activeDays: selectedDate ? 1 : 14,
-            engineCount: 4,
-            hostCount: 2,
-          },
-          byDate,
-          ...(byHour ? { byHour } : {}),
-          activityData,
-          byEngine: [
-            {
-              engine: 'claude',
-              included: claudeIncluded,
-              share: 0.5,
-              inputTokens: Math.round(600_000 * scale),
-              outputTokens: Math.round(160_000 * scale),
-              cacheReadTokens: Math.round(6_200_000 * scale),
-              cacheWriteTokens: Math.round(390_000 * scale),
-              reasoningTokens: 0,
-              totalTokens: Math.round(7_100_000 * scale),
-              cacheHitRate: 0.87,
-              turns: Math.round(180 * scale),
-              costUsd: claudeCost,
-              pricedTurns: claudeIncluded ? 0 : 180,
-              includedTurns: claudeIncluded ? 180 : 0,
-              unknownTurns: 0,
-              costStatus: claudeIncluded ? 'included' : 'priced',
-            },
-            {
-              engine: 'codex',
-              included: codexIncluded,
-              share: 0.36,
-              inputTokens: Math.round(420_000 * scale),
-              outputTokens: Math.round(100_000 * scale),
-              cacheReadTokens: Math.round(4_600_000 * scale),
-              cacheWriteTokens: 0,
-              reasoningTokens: 0,
-              totalTokens: Math.round(5_120_000 * scale),
-              cacheHitRate: 0.916,
-              turns: Math.round(140 * scale),
-              costUsd: codexCost,
-              pricedTurns: codexIncluded ? 0 : 140,
-              includedTurns: codexIncluded ? 140 : 0,
-              unknownTurns: 0,
-              costStatus: codexIncluded ? 'included' : 'priced',
-            },
-          ],
-          byProject: [
-            {
-              projectSlug: 'vela-desktop',
-              share: 0.65,
-              inputTokens: 700_000,
-              outputTokens: 200_000,
-              cacheReadTokens: 8_000_000,
-              cacheWriteTokens: 250_000,
-              reasoningTokens: 0,
-              totalTokens: Math.round(9_230_000 * scale),
-              cacheHitRate: 0.89,
-              turns: Math.round(240 * scale),
-              costUsd: totalCost * 0.65,
-              pricedTurns: 180,
-              includedTurns: 60,
-              unknownTurns: 0,
-              costStatus: 'priced',
-            },
-            {
-              projectSlug: 'standalone',
-              share: 0.35,
-              inputTokens: 500_000,
-              outputTokens: 110_000,
-              cacheReadTokens: 4_300_000,
-              cacheWriteTokens: 140_000,
-              reasoningTokens: 0,
-              totalTokens: Math.round(4_970_000 * scale),
-              cacheHitRate: 0.87,
-              turns: Math.round(140 * scale),
-              costUsd: totalCost * 0.35,
-              pricedTurns: 60,
-              includedTurns: 80,
-              unknownTurns: 0,
-              costStatus: 'priced',
-            },
-          ],
-          byMachine: [
-            {
-              host: 'local',
-              share: 0.72,
-              inputTokens: 860_000,
-              outputTokens: 220_000,
-              cacheReadTokens: 8_900_000,
-              cacheWriteTokens: 280_000,
-              reasoningTokens: 0,
-              totalTokens: Math.round(10_224_000 * scale),
-              cacheHitRate: 0.89,
-              turns: Math.round(280 * scale),
-              costUsd: totalCost * 0.72,
-              pricedTurns: 160,
-              includedTurns: 100,
-              unknownTurns: 20,
-              costStatus: 'priced',
-            },
-            {
-              host: 'dev-linux-01',
-              share: 0.28,
-              remoteStatus: 'ok',
-              inputTokens: 340_000,
-              outputTokens: 90_000,
-              cacheReadTokens: 3_400_000,
-              cacheWriteTokens: 110_000,
-              reasoningTokens: 0,
-              totalTokens: Math.round(3_976_000 * scale),
-              cacheHitRate: 0.88,
-              turns: Math.round(100 * scale),
-              costUsd: totalCost * 0.28,
-              pricedTurns: 40,
-              includedTurns: 40,
-              unknownTurns: 20,
-              costStatus: 'priced',
-            },
-          ],
-          byModel: [
-            {
-              model: 'claude-opus-5-5',
-              engine: 'claude',
-              provider: 'anthropic',
-              share: 0.5,
-              inputTokens: Math.round(600_000 * scale),
-              outputTokens: Math.round(160_000 * scale),
-              cacheReadTokens: Math.round(6_200_000 * scale),
-              cacheWriteTokens: Math.round(390_000 * scale),
-              reasoningTokens: 0,
-              totalTokens: Math.round(7_100_000 * scale),
-              cacheHitRate: 0.87,
-              turns: Math.round(180 * scale),
-              costUsd: claudeCost,
-              pricedTurns: claudeIncluded ? 0 : 180,
-              includedTurns: claudeIncluded ? 180 : 0,
-              unknownTurns: 0,
-              costStatus: claudeIncluded ? 'included' : 'priced',
-            },
-            {
-              model: 'gpt-6.3-astra',
-              engine: 'codex',
-              provider: 'openai',
-              share: 0.36,
-              inputTokens: Math.round(420_000 * scale),
-              outputTokens: Math.round(100_000 * scale),
-              cacheReadTokens: Math.round(4_600_000 * scale),
-              cacheWriteTokens: 0,
-              reasoningTokens: 0,
-              totalTokens: Math.round(5_120_000 * scale),
-              cacheHitRate: 0.916,
-              turns: Math.round(140 * scale),
-              costUsd: codexCost,
-              pricedTurns: codexIncluded ? 0 : 140,
-              includedTurns: codexIncluded ? 140 : 0,
-              unknownTurns: 0,
-              costStatus: codexIncluded ? 'included' : 'priced',
-            },
-            {
-              model: 'qwen-3.5-coder-local',
-              engine: 'pi',
-              provider: 'local',
-              share: 0.09,
-              inputTokens: Math.round(120_000 * scale),
-              outputTokens: Math.round(30_000 * scale),
-              cacheReadTokens: Math.round(1_000_000 * scale),
-              cacheWriteTokens: 0,
-              reasoningTokens: 0,
-              totalTokens: Math.round(1_280_000 * scale),
-              cacheHitRate: 0.892,
-              turns: Math.round(20 * scale),
-              costUsd: 0,
-              pricedTurns: 0,
-              includedTurns: 0,
-              unknownTurns: 20,
-              costStatus: 'unknown',
-            },
-            {
-              model: 'deepseek-flash',
-              engine: 'aux',
-              provider: 'deepseek',
-              share: 0.05,
-              inputTokens: Math.round(60_000 * scale),
-              outputTokens: Math.round(20_000 * scale),
-              cacheReadTokens: Math.round(500_000 * scale),
-              cacheWriteTokens: 0,
-              reasoningTokens: 0,
-              totalTokens: Math.round(700_000 * scale),
-              cacheHitRate: 0.893,
-              turns: Math.round(40 * scale),
-              costUsd: auxCost,
-              pricedTurns: 40,
-              includedTurns: 0,
-              unknownTurns: 0,
-              costStatus: 'priced',
-            },
-          ],
-          filters: {
-            engines: ['claude', 'codex', 'pi', 'aux'],
-            hosts: ['local', 'dev-linux-01'],
-            models: [
-              'claude-opus-5-5',
-              'gpt-6.3-astra',
-              'qwen-3.5-coder-local',
-              'deepseek-flash',
-            ],
-          },
+          summary: structuredClone(emptySummary),
+          byDate: [],
+          activityData: [],
+          byEngine: [],
+          byProject: [],
+          byMachine: [],
+          byModel: [],
+          filters: { engines: [], hosts: ['local'], models: [] },
           syncMeta: {
-            lastSyncMs: nowMs - 8_000,
+            lastSyncMs: nowMs - 4000,
             scanning: false,
-            scannedFiles: 42,
-            totalEvents: 380,
-            remoteHosts: [
-              { host: 'dev-linux-01', status: 'ok', syncedAtMs: nowMs - 8_000 },
+            scannedFiles: 0,
+            totalEvents: 0,
+            remoteHosts: [],
+          },
+        }
+      }
+
+      const codexIncluded = includedEngines.codex === true
+      const claudeIncluded = includedEngines.claude === true
+      const claudeCost = claudeIncluded ? 0 : selectedDate ? 3.2 : 21.4
+      const codexCost = codexIncluded ? 0 : selectedDate ? 2.1 : 14.8
+      const auxCost = selectedDate ? 0.04 : 0.28
+      const totalCost = claudeCost + codexCost + auxCost
+      const scale = selectedDate ? 0.15 : period === 'day' ? 0.2 : 1
+      const totalTokens = Math.round(14_200_000 * scale)
+
+      const claudeMetrics = {
+        share: 0.5,
+        inputTokens: Math.round(600_000 * scale),
+        outputTokens: Math.round(160_000 * scale),
+        cacheReadTokens: Math.round(6_200_000 * scale),
+        cacheWriteTokens: Math.round(390_000 * scale),
+        reasoningTokens: 0,
+        totalTokens: Math.round(7_100_000 * scale),
+        cacheHitRate: 0.87,
+        turns: Math.round(180 * scale),
+        costUsd: claudeCost,
+        pricedTurns: claudeIncluded ? 0 : 180,
+        includedTurns: claudeIncluded ? 180 : 0,
+        unknownTurns: 0,
+        costStatus: (claudeIncluded ? 'included' : 'priced') as
+          | 'included'
+          | 'priced',
+      }
+      const codexMetrics = {
+        share: 0.36,
+        inputTokens: Math.round(420_000 * scale),
+        outputTokens: Math.round(100_000 * scale),
+        cacheReadTokens: Math.round(4_600_000 * scale),
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: Math.round(5_120_000 * scale),
+        cacheHitRate: 0.916,
+        turns: Math.round(140 * scale),
+        costUsd: codexCost,
+        pricedTurns: codexIncluded ? 0 : 140,
+        includedTurns: codexIncluded ? 140 : 0,
+        unknownTurns: 0,
+        costStatus: (codexIncluded ? 'included' : 'priced') as
+          | 'included'
+          | 'priced',
+      }
+
+      const byDate = Array.from({ length: 14 }, (_, idx) => {
+        const dayNum = String(15 + idx).padStart(2, '0')
+        const date = `2026-12-${dayNum}`
+        const dayTok = 800_000 + idx * 45_000
+        return {
+          date,
+          inputTokens: 90_000,
+          outputTokens: 25_000,
+          cacheReadTokens: dayTok - 125_000,
+          cacheWriteTokens: 10_000,
+          reasoningTokens: 0,
+          totalTokens: dayTok,
+          cacheHitRate: 0.89,
+          turns: 24 + idx,
+          costUsd: claudeIncluded ? 0.02 : 1.5 + idx * 0.1,
+          pricedTurns: 18,
+          includedTurns: 6,
+          unknownTurns: 0,
+          costStatus: 'priced' as const,
+          byEngine: {
+            claude: {
+              inputTokens: 50_000,
+              outputTokens: 15_000,
+              cacheReadTokens: Math.round(dayTok * 0.45),
+              cacheWriteTokens: 10_000,
+              tokens: Math.round(dayTok * 0.52),
+              turns: 12,
+              costUsd: claudeIncluded ? 0 : 1.5,
+            },
+            codex: {
+              inputTokens: 40_000,
+              outputTokens: 10_000,
+              cacheReadTokens: Math.round(dayTok * 0.4),
+              cacheWriteTokens: 0,
+              tokens: Math.round(dayTok * 0.48),
+              turns: 12 + idx,
+              costUsd: codexIncluded ? 0 : 1.1,
+            },
+          },
+        }
+      })
+
+      const activityData = Array.from({ length: 365 }, (_, idx) => {
+        const d = new Date(Date.UTC(2026, 0, 1 + idx))
+        const iso = d.toISOString().slice(0, 10)
+        const isToday = idx === 364
+        return {
+          date: iso,
+          totalTokens: isToday ? 2_840_000 : (idx % 5) * 250_000,
+          turns: isToday ? 76 : (idx % 5) * 8,
+          costUsd: isToday ? 4.2 : (idx % 5) * 0.4,
+          level: isToday ? 4 : idx % 5,
+        }
+      })
+
+      const byHour =
+        period === 'day'
+          ? Array.from({ length: 24 }, (_, hour) => {
+              const active = hour === 9
+              const hTok = active ? totalTokens : 0
+              return {
+                hour,
+                inputTokens: active ? Math.round(1_200_000 * scale) : 0,
+                outputTokens: active ? Math.round(310_000 * scale) : 0,
+                cacheReadTokens: active ? Math.round(12_300_000 * scale) : 0,
+                cacheWriteTokens: active ? Math.round(390_000 * scale) : 0,
+                reasoningTokens: 0,
+                totalTokens: hTok,
+                cacheHitRate: active ? 0.885 : 0,
+                turns: active ? Math.round(380 * scale) : 0,
+                costUsd: active ? totalCost : 0,
+                pricedTurns: active ? 200 : 0,
+                includedTurns: active && codexIncluded ? 140 : 0,
+                unknownTurns: active ? 40 : 0,
+                costStatus: 'priced' as const,
+                byEngine: active
+                  ? {
+                      claude: {
+                        inputTokens: claudeMetrics.inputTokens,
+                        outputTokens: claudeMetrics.outputTokens,
+                        cacheReadTokens: claudeMetrics.cacheReadTokens,
+                        cacheWriteTokens: claudeMetrics.cacheWriteTokens,
+                        tokens: claudeMetrics.totalTokens,
+                        turns: claudeMetrics.turns,
+                        costUsd: claudeCost,
+                      },
+                      codex: {
+                        inputTokens: codexMetrics.inputTokens,
+                        outputTokens: codexMetrics.outputTokens,
+                        cacheReadTokens: codexMetrics.cacheReadTokens,
+                        cacheWriteTokens: 0,
+                        tokens: codexMetrics.totalTokens,
+                        turns: codexMetrics.turns,
+                        costUsd: codexCost,
+                      },
+                    }
+                  : {},
+              }
+            })
+          : undefined
+
+      return {
+        period,
+        startDate: '2026-12-15',
+        endDate: '2026-12-28',
+        selectedDate,
+        summary: {
+          inputTokens: Math.round(1_200_000 * scale),
+          outputTokens: Math.round(310_000 * scale),
+          cacheReadTokens: Math.round(12_300_000 * scale),
+          cacheWriteTokens: Math.round(390_000 * scale),
+          reasoningTokens: 0,
+          totalTokens,
+          cacheHitRate: 0.885,
+          turns: Math.round(380 * scale),
+          costUsd: totalCost,
+          pricedTurns: 200,
+          includedTurns: codexIncluded ? 140 : 0,
+          unknownTurns: 40,
+          costStatus: 'priced',
+          unpricedModelCount: 1,
+          activeDays: selectedDate ? 1 : 14,
+          engineCount: 4,
+          hostCount: 2,
+        },
+        byDate,
+        ...(byHour ? { byHour } : {}),
+        activityData,
+        byEngine: [
+          { engine: 'claude', included: claudeIncluded, ...claudeMetrics },
+          { engine: 'codex', included: codexIncluded, ...codexMetrics },
+        ],
+        byProject: [
+          {
+            projectSlug: 'vela-desktop',
+            share: 0.65,
+            inputTokens: 700_000,
+            outputTokens: 200_000,
+            cacheReadTokens: 8_000_000,
+            cacheWriteTokens: 250_000,
+            reasoningTokens: 0,
+            totalTokens: Math.round(9_230_000 * scale),
+            cacheHitRate: 0.89,
+            turns: Math.round(240 * scale),
+            costUsd: totalCost * 0.65,
+            pricedTurns: 180,
+            includedTurns: 60,
+            unknownTurns: 0,
+            costStatus: 'priced',
+          },
+          {
+            projectSlug: 'standalone',
+            share: 0.35,
+            inputTokens: 500_000,
+            outputTokens: 110_000,
+            cacheReadTokens: 4_300_000,
+            cacheWriteTokens: 140_000,
+            reasoningTokens: 0,
+            totalTokens: Math.round(4_970_000 * scale),
+            cacheHitRate: 0.87,
+            turns: Math.round(140 * scale),
+            costUsd: totalCost * 0.35,
+            pricedTurns: 60,
+            includedTurns: 80,
+            unknownTurns: 0,
+            costStatus: 'priced',
+          },
+        ],
+        byMachine: [
+          {
+            host: 'local',
+            share: 0.72,
+            inputTokens: 860_000,
+            outputTokens: 220_000,
+            cacheReadTokens: 8_900_000,
+            cacheWriteTokens: 280_000,
+            reasoningTokens: 0,
+            totalTokens: Math.round(10_224_000 * scale),
+            cacheHitRate: 0.89,
+            turns: Math.round(280 * scale),
+            costUsd: totalCost * 0.72,
+            pricedTurns: 160,
+            includedTurns: 100,
+            unknownTurns: 20,
+            costStatus: 'priced',
+          },
+          {
+            host: 'dev-linux-01',
+            share: 0.28,
+            remoteStatus: 'ok',
+            inputTokens: 340_000,
+            outputTokens: 90_000,
+            cacheReadTokens: 3_400_000,
+            cacheWriteTokens: 110_000,
+            reasoningTokens: 0,
+            totalTokens: Math.round(3_976_000 * scale),
+            cacheHitRate: 0.88,
+            turns: Math.round(100 * scale),
+            costUsd: totalCost * 0.28,
+            pricedTurns: 40,
+            includedTurns: 40,
+            unknownTurns: 20,
+            costStatus: 'priced',
+          },
+        ],
+        byModel: [
+          {
+            model: 'claude-opus-5-5',
+            engine: 'claude',
+            provider: 'anthropic',
+            ...claudeMetrics,
+          },
+          {
+            model: 'gpt-6.3-astra',
+            engine: 'codex',
+            provider: 'openai',
+            ...codexMetrics,
+          },
+          {
+            model: 'qwen-3.5-coder-local',
+            engine: 'pi',
+            provider: 'local',
+            share: 0.09,
+            inputTokens: Math.round(120_000 * scale),
+            outputTokens: Math.round(30_000 * scale),
+            cacheReadTokens: Math.round(1_000_000 * scale),
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: Math.round(1_280_000 * scale),
+            cacheHitRate: 0.892,
+            turns: Math.round(20 * scale),
+            costUsd: 0,
+            pricedTurns: 0,
+            includedTurns: 0,
+            unknownTurns: 20,
+            costStatus: 'unknown',
+          },
+          {
+            model: 'deepseek-flash',
+            engine: 'aux',
+            provider: 'deepseek',
+            share: 0.05,
+            inputTokens: Math.round(60_000 * scale),
+            outputTokens: Math.round(20_000 * scale),
+            cacheReadTokens: Math.round(500_000 * scale),
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: Math.round(700_000 * scale),
+            cacheHitRate: 0.893,
+            turns: Math.round(40 * scale),
+            costUsd: auxCost,
+            pricedTurns: 40,
+            includedTurns: 0,
+            unknownTurns: 0,
+            costStatus: 'priced',
+          },
+        ],
+        filters: {
+          engines: ['claude', 'codex', 'pi', 'aux'],
+          hosts: ['local', 'dev-linux-01'],
+          models: [
+            'claude-opus-5-5',
+            'gpt-6.3-astra',
+            'qwen-3.5-coder-local',
+            'deepseek-flash',
+          ],
+        },
+        syncMeta: {
+          lastSyncMs: nowMs - 8_000,
+          scanning: false,
+          scannedFiles: 42,
+          totalEvents: 380,
+          remoteHosts: [
+            { host: 'dev-linux-01', status: 'ok', syncedAtMs: nowMs - 8_000 },
+          ],
+        },
+      }
+    }
+
+    const makeQuotas = (): UsageQuotasResponse => {
+      if (mode === 'empty') {
+        return { fetchedAtMs: Date.now(), cards: [] }
+      }
+      return {
+        fetchedAtMs: Date.now(),
+        cards: [
+          {
+            engine: 'agy',
+            label: 'Antigravity',
+            source: 'cli',
+            fetchedAtMs: Date.now(),
+            windows: [
+              {
+                id: 'agy-5h',
+                label: 'Gemini · 5h',
+                remainingPercent: 85,
+                usedPercent: 15,
+                resetsAt: new Date(Date.now() + 90 * 60_000).toISOString(),
+              },
+              {
+                id: 'agy-weekly',
+                label: 'Claude & GPT · Weekly',
+                remainingPercent: 0,
+                usedPercent: 100,
+              },
             ],
           },
-        }
+          {
+            engine: 'codex',
+            label: 'Codex',
+            planLabel: 'Plus',
+            source: 'transcript',
+            fetchedAtMs: Date.now(),
+            windows: [
+              {
+                id: 'codex-5h',
+                label: '5-hour window',
+                remainingPercent: 3,
+                usedPercent: 97,
+                resetsAt: new Date(Date.now() + 35 * 60_000).toISOString(),
+              },
+              {
+                id: 'codex-7d',
+                label: '7-day window',
+                remainingPercent: 77,
+                usedPercent: 23,
+              },
+            ],
+          },
+          {
+            engine: 'claude',
+            label: 'Claude Code',
+            source: 'oauth',
+            fetchedAtMs: Date.now(),
+            windows: [
+              {
+                id: 'claude-5h',
+                label: '5-hour window',
+                remainingPercent: 68,
+                usedPercent: 32,
+              },
+            ],
+          },
+        ],
       }
+    }
 
-      const makeQuotas = (): UsageQuotasResponse => {
-        if (mode === 'empty') {
-          return { fetchedAtMs: Date.now(), cards: [] }
-        }
-        return {
-          fetchedAtMs: Date.now(),
-          cards: [
-            {
-              engine: 'agy',
-              label: 'Antigravity',
-              source: 'cli',
-              fetchedAtMs: Date.now(),
-              windows: [
-                {
-                  id: 'agy-5h',
-                  label: 'Gemini · 5h',
-                  remainingPercent: 85,
-                  usedPercent: 15,
-                  resetsAt: new Date(Date.now() + 90 * 60_000).toISOString(),
-                },
-                {
-                  id: 'agy-weekly',
-                  label: 'Claude & GPT · Weekly',
-                  remainingPercent: 0,
-                  usedPercent: 100,
-                },
-              ],
-            },
-            {
-              engine: 'codex',
-              label: 'Codex',
-              planLabel: 'Plus',
-              source: 'transcript',
-              fetchedAtMs: Date.now(),
-              windows: [
-                {
-                  id: 'codex-5h',
-                  label: '5-hour window',
-                  remainingPercent: 3,
-                  usedPercent: 97,
-                  resetsAt: new Date(Date.now() + 35 * 60_000).toISOString(),
-                },
-                {
-                  id: 'codex-7d',
-                  label: '7-day window',
-                  remainingPercent: 77,
-                  usedPercent: 23,
-                },
-              ],
-            },
-            {
-              engine: 'claude',
-              label: 'Claude Code',
-              source: 'oauth',
-              fetchedAtMs: Date.now(),
-              windows: [
-                {
-                  id: 'claude-5h',
-                  label: '5-hour window',
-                  remainingPercent: 68,
-                  usedPercent: 32,
-                },
-              ],
-            },
-          ],
-        }
+    window.__usageE2e = {
+      statsCalls,
+      refreshCalls,
+      quotaCalls,
+      includedUpdates,
+      setMode: (next) => {
+        mode = next
+      },
+      setRefreshDelayMs: (ms) => {
+        refreshDelayMs = ms
+      },
+      setPlanBehavior: (opts) => {
+        planDelayMs = opts.delayMs ?? 0
+        planFailEngines = new Set(opts.failEngines ?? [])
+      },
+      setTheme: (theme) => {
+        const next = { ...tb.getSettings(), theme }
+        tb.setSettings(next)
+        emit({ type: 'settings', value: next })
+      },
+      setLocale: (locale) => {
+        const next = { ...tb.getSettings(), locale, resolvedLocale: locale }
+        tb.setSettings(next)
+        emit({ type: 'settings', value: next })
+        emit({ type: 'locale_changed', locale, resolvedLocale: locale })
+      },
+    }
+
+    const applySettings = (patch: Partial<SettingsState>) => {
+      const prev = tb.getSettings()
+      const resolvedLocale =
+        patch.locale === 'zh-Hans' || patch.locale === 'en'
+          ? patch.locale
+          : prev.resolvedLocale
+      const next: SettingsState = { ...prev, ...patch, resolvedLocale }
+      tb.setSettings(next)
+      emit({ type: 'settings', value: next })
+      if (patch.locale) {
+        emit({ type: 'locale_changed', locale: patch.locale, resolvedLocale })
       }
+      return next
+    }
 
-      window.__usageE2e = {
-        statsCalls,
-        refreshCalls,
-        quotaCalls,
-        includedUpdates,
-        setMode: (next) => {
-          mode = next
-        },
-        setRefreshDelayMs: (ms) => {
-          refreshDelayMs = ms
-        },
-        setPlanBehavior: (opts) => {
-          planDelayMs = opts.delayMs ?? 0
-          planFailEngines = new Set(opts.failEngines ?? [])
-        },
-        setTheme: (theme) => {
-          currentSettings = { ...currentSettings, theme }
-          emit({ type: 'settings', value: currentSettings })
-        },
-        setLocale: (locale) => {
-          currentSettings = {
-            ...currentSettings,
-            locale,
-            resolvedLocale: locale,
+    tb.patchBridge({
+      savePreferences: async (patch: Partial<SettingsState>) =>
+        applySettings(patch),
+      onEvent: (listener: (event: Event) => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      usage: {
+        getStats: async (query: UsageStatsQuery = {}) => {
+          statsCalls.push(query)
+          if (mode === 'error') {
+            throw new Error('Simulated usage store failure')
           }
-          emit({ type: 'settings', value: currentSettings })
-          emit({ type: 'locale_changed', locale, resolvedLocale: locale })
-        },
-      }
-
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => currentSettings,
-        savePreferences: async (patch) => {
-          currentSettings = {
-            ...currentSettings,
-            ...patch,
-            resolvedLocale:
-              patch.locale === 'zh-Hans'
-                ? 'zh-Hans'
-                : patch.locale === 'en'
-                  ? 'en'
-                  : currentSettings.resolvedLocale,
+          if (mode === 'stats-error-after-refresh') {
+            throw new Error('Simulated post-refresh stats failure')
           }
-          emit({ type: 'settings', value: currentSettings })
-          if (patch.locale) {
-            emit({
-              type: 'locale_changed',
-              locale: patch.locale,
-              resolvedLocale: currentSettings.resolvedLocale,
-            })
+          if (mode === 'day-error' && query.date) {
+            throw new Error('Simulated day drill failure')
           }
-          return currentSettings
+          return makeStats(query)
         },
-        onEvent: (listener) => {
-          listeners.add(listener)
-          return () => listeners.delete(listener)
+        getQuotas: async (input: { force?: boolean } = {}) => {
+          quotaCalls.push(input)
+          return makeQuotas()
         },
-        usage: {
-          getStats: async (query = {}) => {
-            statsCalls.push(query)
-            if (mode === 'error') {
-              throw new Error('Simulated usage store failure')
-            }
-            if (mode === 'stats-error-after-refresh') {
-              throw new Error('Simulated post-refresh stats failure')
-            }
-            if (mode === 'day-error' && query.date) {
-              throw new Error('Simulated day drill failure')
-            }
-            return makeStats(query)
-          },
-          getQuotas: async (input = {}) => {
-            quotaCalls.push(input)
-            return makeQuotas()
-          },
-          refresh: async (input = {}) => {
-            refreshCalls.push(input)
-            if (refreshDelayMs > 0) {
-              await new Promise((r) => setTimeout(r, refreshDelayMs))
-            }
-            if (mode === 'error') {
-              throw new Error('Simulated usage refresh failure')
-            }
-            return {
-              syncedAtMs: Date.now(),
-              scannedFiles: 42,
-              addedEvents: 3,
-              velaAddedEvents: 1,
-              remoteHosts: [
-                {
-                  host: 'dev-linux-01',
-                  status: 'ok',
-                  syncedAtMs: Date.now(),
-                },
-              ],
-              durationMs: 18,
-            }
-          },
-          getPreferences: async (): Promise<UsagePreferences> => ({
-            includedEngines: { ...includedEngines },
-          }),
-          setIncludedEngines: async (next): Promise<UsagePreferences> => {
-            includedUpdates.push({ ...next })
-            if (planDelayMs > 0) {
-              await new Promise((r) => setTimeout(r, planDelayMs))
-            }
-            for (const eng of planFailEngines) {
-              if (next[eng] !== includedEngines[eng]) {
-                throw new Error(`Simulated plan save failure for ${eng}`)
-              }
-            }
-            includedEngines = { ...next }
-            return { includedEngines: { ...includedEngines } }
-          },
+        refresh: async (
+          input: { includeRemote?: boolean; forceRemote?: boolean } = {},
+        ) => {
+          refreshCalls.push(input)
+          if (refreshDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, refreshDelayMs))
+          }
+          if (mode === 'error') {
+            throw new Error('Simulated usage refresh failure')
+          }
+          return {
+            syncedAtMs: Date.now(),
+            scannedFiles: 42,
+            addedEvents: 3,
+            velaAddedEvents: 1,
+            remoteHosts: [
+              {
+                host: 'dev-linux-01',
+                status: 'ok',
+                syncedAtMs: Date.now(),
+              },
+            ],
+            durationMs: 18,
+          }
         },
-        herdr: {
-          getSnapshot: async () => ({
-            connection: 'disconnected' as const,
-            socketPath: '/tmp/herdr.sock',
-            version: '0.1.23',
-            coreName: 'herdr-core',
-            features: [],
-            herdrAppAvailable: false,
-            machines: [],
-            templates: [],
-            docs: {},
-            terminals: [],
-            sessionTitles: {},
-          }),
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          markSeen: noopAsync,
-          onNavigateTerminal: noopSub,
-          getSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-          saveSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-        } as unknown as DesktopBridge['herdr'],
-        integrations: {
-          getBadge: async () => ({
-            outdatedCount: 0,
-            repairCount: 0,
-            checkedAtMs: Date.now(),
-          }),
-        } as unknown as DesktopBridge['integrations'],
-      }
-
-      window.vela = {
-        ...window.vela,
-        ...bridge,
-      } as DesktopBridge
-    },
-    { settings: initialSettings },
-  )
+        getPreferences: async (): Promise<UsagePreferences> => ({
+          includedEngines: { ...includedEngines },
+        }),
+        setIncludedEngines: async (
+          next: Record<string, boolean>,
+        ): Promise<UsagePreferences> => {
+          includedUpdates.push({ ...next })
+          if (planDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, planDelayMs))
+          }
+          for (const eng of planFailEngines) {
+            if (next[eng] !== includedEngines[eng]) {
+              throw new Error(`Simulated plan save failure for ${eng}`)
+            }
+          }
+          includedEngines = { ...next }
+          return { includedEngines: { ...includedEngines } }
+        },
+      },
+      integrations: {
+        getBadge: async () => ({
+          outdatedCount: 0,
+          repairCount: 0,
+          checkedAtMs: Date.now(),
+        }),
+      },
+    })
+  })
 
   try {
     await page.setViewportSize({ width: 1280, height: 820 })
     await openRenderer()
 
     // 1. Navigate to Usage via Sidebar & verify active NavPill.
-    const sidebarUsageBtn = page
-      .locator('aside[data-vela-sidebar="true"] button')
-      .filter({ hasText: 'Usage' })
-      .first()
-    await sidebarUsageBtn.waitFor({ state: 'visible' })
-    await sidebarUsageBtn.click()
-
-    await page.locator('[data-usage-page="true"]').waitFor({ state: 'visible' })
+    const sidebarUsageBtn = await openUsageFromSidebar()
     await page
       .locator('[data-usage-kpi-ribbon="true"]')
       .waitFor({ state: 'visible' })
@@ -856,33 +850,7 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       lastBarBox!.x + lastBarBox!.width / 2,
       lastBarBox!.y + lastBarBox!.height * 0.88,
     )
-    await page
-      .locator(
-        '[data-usage-daily-chart="true"] [data-usage-tooltip="true"][data-visible="true"]',
-      )
-      .waitFor({ state: 'visible' })
-    const chartTipBounds = await page.evaluate(() => {
-      const card = document
-        .querySelector('[data-usage-daily-chart="true"]')!
-        .getBoundingClientRect()
-      const tip = document
-        .querySelector(
-          '[data-usage-daily-chart="true"] [data-usage-tooltip="true"]',
-        )!
-        .getBoundingClientRect()
-      return {
-        topOk: tip.top >= card.top - 1,
-        bottomOk: tip.bottom <= card.bottom + 1,
-        leftOk: tip.left >= card.left - 1,
-        rightOk: tip.right <= card.right + 1,
-      }
-    })
-    expect(chartTipBounds).toEqual({
-      topOk: true,
-      bottomOk: true,
-      leftOk: true,
-      rightOk: true,
-    })
+    await assertTooltipInsideCard('[data-usage-daily-chart="true"]')
 
     // Also verify heatmap tooltip stays inside heatmap paperCard.
     const heatCell = page.locator('[data-heat-date="2026-12-20"]')
@@ -892,33 +860,7 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       heatBox!.x + heatBox!.width / 2,
       heatBox!.y + heatBox!.height / 2,
     )
-    await page
-      .locator(
-        '[data-usage-heatmap="true"] [data-usage-tooltip="true"][data-visible="true"]',
-      )
-      .waitFor({ state: 'visible' })
-    const heatTipBounds = await page.evaluate(() => {
-      const card = document
-        .querySelector('[data-usage-heatmap="true"]')!
-        .getBoundingClientRect()
-      const tip = document
-        .querySelector(
-          '[data-usage-heatmap="true"] [data-usage-tooltip="true"]',
-        )!
-        .getBoundingClientRect()
-      return {
-        topOk: tip.top >= card.top - 1,
-        bottomOk: tip.bottom <= card.bottom + 1,
-        leftOk: tip.left >= card.left - 1,
-        rightOk: tip.right <= card.right + 1,
-      }
-    })
-    expect(heatTipBounds).toEqual({
-      topOk: true,
-      bottomOk: true,
-      leftOk: true,
-      rightOk: true,
-    })
+    await assertTooltipInsideCard('[data-usage-heatmap="true"]')
 
     await page.locator('[data-legend-engine="claude"]').click()
     expect(
@@ -1325,310 +1267,220 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       .locator('[data-usage-kpi-ribbon="true"]')
       .waitFor({ state: 'visible' })
 
-    expect(consoleErrors).toEqual([])
-    expect(pageErrors).toEqual([])
+    expect(errors.consoleErrors).toEqual([])
+    expect(errors.pageErrors).toEqual([])
   } finally {
-    page.off('console', onConsole)
-    page.off('pageerror', onPageError)
+    errors.detach()
     await script.dispose()
   }
 }, 45_000)
 
 test('Usage Slice 2 Codex regressions (P1 confirmed prefs + quotas error surfacing, P2 empty period preserves heatmap & historical drill)', async () => {
-  const consoleErrors: string[] = []
-  const pageErrors: string[] = []
-  const onConsole = (msg: { type(): string; text(): string }) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text())
-  }
-  const onPageError = (err: Error) => {
-    pageErrors.push(err.message)
-  }
-  page.on('console', onConsole)
-  page.on('pageerror', onPageError)
+  const errors = attachPageErrorCollectors(page)
 
-  const script = await page.addInitScript(
-    ({ settings }: { settings: SettingsState }) => {
-      const listeners = new Set<(event: Event) => void>()
-      let failPrefs = true
-      let failQuotas = true
-      let includedEngines: Record<string, boolean> = {
-        claude: false,
-        codex: true,
-        agy: true,
-        vela: false,
-        pi: false,
+  const script = await installUsageBridge(({ emptySummary }) => {
+    const tb = window.__velaTestBridge!
+    let failPrefs = true
+    let failQuotas = true
+    let includedEngines: Record<string, boolean> = {
+      claude: false,
+      codex: true,
+      agy: true,
+      vela: false,
+      pi: false,
+    }
+    const includedUpdates: Array<Record<string, boolean>> = []
+    const win = window as unknown as {
+      __codexReg?: {
+        includedUpdates: Array<Record<string, boolean>>
+        setFailPrefs: (v: boolean) => void
+        setFailQuotas: (v: boolean) => void
       }
-      const includedUpdates: Array<Record<string, boolean>> = []
-      const win = window as unknown as {
-        __codexReg?: {
-          includedUpdates: Array<Record<string, boolean>>
-          setFailPrefs: (v: boolean) => void
-          setFailQuotas: (v: boolean) => void
-        }
+    }
+    win.__codexReg = {
+      includedUpdates,
+      setFailPrefs: (v) => {
+        failPrefs = v
+      },
+      setFailQuotas: (v) => {
+        failQuotas = v
+      },
+    }
+
+    const activityData = Array.from({ length: 365 }, (_, idx) => {
+      const d = new Date(Date.UTC(2026, 0, 1 + idx))
+      const iso = d.toISOString().slice(0, 10)
+      const isHist = iso === '2026-12-20'
+      return {
+        date: iso,
+        totalTokens: isHist ? 1_850_000 : idx < 350 ? (idx % 4) * 150_000 : 0,
+        turns: isHist ? 42 : idx < 350 ? (idx % 4) * 5 : 0,
+        costUsd: isHist ? 3.2 : idx < 350 ? (idx % 4) * 0.25 : 0,
+        level: isHist ? 4 : idx < 350 ? idx % 4 : 0,
       }
-      win.__codexReg = {
-        includedUpdates,
-        setFailPrefs: (v) => {
-          failPrefs = v
-        },
-        setFailQuotas: (v) => {
-          failQuotas = v
-        },
-      }
+    })
 
-      const activityData = Array.from({ length: 365 }, (_, idx) => {
-        const d = new Date(Date.UTC(2026, 0, 1 + idx))
-        const iso = d.toISOString().slice(0, 10)
-        const isHist = iso === '2026-12-20'
-        return {
-          date: iso,
-          totalTokens: isHist ? 1_850_000 : idx < 350 ? (idx % 4) * 150_000 : 0,
-          turns: isHist ? 42 : idx < 350 ? (idx % 4) * 5 : 0,
-          costUsd: isHist ? 3.2 : idx < 350 ? (idx % 4) * 0.25 : 0,
-          level: isHist ? 4 : idx < 350 ? idx % 4 : 0,
-        }
-      })
-
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({ ...settings }),
-        savePreferences: async () => ({ ...settings }),
-        onEvent: (listener) => {
-          listeners.add(listener)
-          return () => listeners.delete(listener)
-        },
-        usage: {
-          getStats: async (query = {}): Promise<UsageStatsResponse> => {
-            const nowMs = Date.now()
-            if (query.date === '2026-12-20') {
-              return {
-                period: 'day',
-                startDate: '2026-12-20',
-                endDate: '2026-12-20',
-                selectedDate: '2026-12-20',
-                summary: {
-                  inputTokens: 150_000,
-                  outputTokens: 40_000,
-                  cacheReadTokens: 1_660_000,
-                  cacheWriteTokens: 0,
-                  reasoningTokens: 0,
-                  totalTokens: 1_850_000,
-                  cacheHitRate: 0.917,
-                  turns: 42,
-                  costUsd: 3.2,
-                  pricedTurns: 42,
-                  includedTurns: 0,
-                  unknownTurns: 0,
-                  costStatus: 'priced',
-                  unpricedModelCount: 0,
-                  activeDays: 1,
-                  engineCount: 1,
-                  hostCount: 1,
-                },
-                byDate: [],
-                activityData,
-                byEngine: [
-                  {
-                    engine: 'claude',
-                    included: includedEngines.claude === true,
-                    share: 1,
-                    inputTokens: 150_000,
-                    outputTokens: 40_000,
-                    cacheReadTokens: 1_660_000,
-                    cacheWriteTokens: 0,
-                    reasoningTokens: 0,
-                    totalTokens: 1_850_000,
-                    cacheHitRate: 0.917,
-                    turns: 42,
-                    costUsd: includedEngines.claude ? 0 : 3.2,
-                    pricedTurns: includedEngines.claude ? 0 : 42,
-                    includedTurns: includedEngines.claude ? 42 : 0,
-                    unknownTurns: 0,
-                    costStatus: includedEngines.claude ? 'included' : 'priced',
-                  },
-                ],
-                byProject: [],
-                byMachine: [],
-                byModel: [
-                  {
-                    model: 'claude-opus-5-5',
-                    engine: 'claude',
-                    provider: 'anthropic',
-                    share: 1,
-                    inputTokens: 150_000,
-                    outputTokens: 40_000,
-                    cacheReadTokens: 1_660_000,
-                    cacheWriteTokens: 0,
-                    reasoningTokens: 0,
-                    totalTokens: 1_850_000,
-                    cacheHitRate: 0.917,
-                    turns: 42,
-                    costUsd: includedEngines.claude ? 0 : 3.2,
-                    pricedTurns: includedEngines.claude ? 0 : 42,
-                    includedTurns: includedEngines.claude ? 42 : 0,
-                    unknownTurns: 0,
-                    costStatus: includedEngines.claude ? 'included' : 'priced',
-                  },
-                ],
-                filters: {
-                  engines: ['claude'],
-                  hosts: ['local'],
-                  models: ['claude-opus-5-5'],
-                },
-                syncMeta: {
-                  lastSyncMs: nowMs - 2000,
-                  scanning: false,
-                  scannedFiles: 10,
-                  totalEvents: 42,
-                  remoteHosts: [],
-                },
-              }
+    tb.patchBridge({
+      usage: {
+        getStats: async (
+          query: UsageStatsQuery = {},
+        ): Promise<UsageStatsResponse> => {
+          const nowMs = Date.now()
+          if (query.date === '2026-12-20') {
+            const claudeIncl = includedEngines.claude === true
+            const claudeRow = {
+              share: 1,
+              inputTokens: 150_000,
+              outputTokens: 40_000,
+              cacheReadTokens: 1_660_000,
+              cacheWriteTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 1_850_000,
+              cacheHitRate: 0.917,
+              turns: 42,
+              costUsd: claudeIncl ? 0 : 3.2,
+              pricedTurns: claudeIncl ? 0 : 42,
+              includedTurns: claudeIncl ? 42 : 0,
+              unknownTurns: 0,
+              costStatus: (claudeIncl ? 'included' : 'priced') as
+                | 'included'
+                | 'priced',
             }
-            // Empty selected period (e.g. Today before first turn) WITH annual history in activityData!
             return {
-              period: query.period ?? 'month',
-              startDate: '2026-12-28',
-              endDate: '2026-12-28',
-              selectedDate: null,
+              period: 'day',
+              startDate: '2026-12-20',
+              endDate: '2026-12-20',
+              selectedDate: '2026-12-20',
               summary: {
-                inputTokens: 0,
-                outputTokens: 0,
-                cacheReadTokens: 0,
+                inputTokens: 150_000,
+                outputTokens: 40_000,
+                cacheReadTokens: 1_660_000,
                 cacheWriteTokens: 0,
                 reasoningTokens: 0,
-                totalTokens: 0,
-                cacheHitRate: 0,
-                turns: 0,
-                costUsd: 0,
-                pricedTurns: 0,
+                totalTokens: 1_850_000,
+                cacheHitRate: 0.917,
+                turns: 42,
+                costUsd: 3.2,
+                pricedTurns: 42,
                 includedTurns: 0,
                 unknownTurns: 0,
                 costStatus: 'priced',
                 unpricedModelCount: 0,
-                activeDays: 0,
-                engineCount: 0,
+                activeDays: 1,
+                engineCount: 1,
                 hostCount: 1,
               },
               byDate: [],
               activityData,
-              byEngine: [],
+              byEngine: [
+                { engine: 'claude', included: claudeIncl, ...claudeRow },
+              ],
               byProject: [],
               byMachine: [],
-              byModel: [],
-              filters: { engines: [], hosts: ['local'], models: [] },
+              byModel: [
+                {
+                  model: 'claude-opus-5-5',
+                  engine: 'claude',
+                  provider: 'anthropic',
+                  ...claudeRow,
+                },
+              ],
+              filters: {
+                engines: ['claude'],
+                hosts: ['local'],
+                models: ['claude-opus-5-5'],
+              },
               syncMeta: {
                 lastSyncMs: nowMs - 2000,
                 scanning: false,
                 scannedFiles: 10,
-                totalEvents: 0,
+                totalEvents: 42,
                 remoteHosts: [],
               },
             }
-          },
-          getQuotas: async (): Promise<UsageQuotasResponse> => {
-            if (failQuotas) throw new Error('Simulated quotas failure')
-            return {
-              fetchedAtMs: Date.now(),
-              cards: [
-                {
-                  engine: 'codex',
-                  label: 'Codex',
-                  planLabel: 'Plus',
-                  source: 'transcript',
-                  fetchedAtMs: Date.now(),
-                  windows: [
-                    {
-                      id: 'codex-5h',
-                      label: '5-hour window',
-                      remainingPercent: 82,
-                      usedPercent: 18,
-                    },
-                  ],
-                },
-              ],
-            }
-          },
-          refresh: async () => ({
-            syncedAtMs: Date.now(),
-            scannedFiles: 10,
-            addedEvents: 0,
-            velaAddedEvents: 0,
-            remoteHosts: [],
-            durationMs: 5,
-          }),
-          getPreferences: async (): Promise<UsagePreferences> => {
-            if (failPrefs) {
-              throw new Error('Simulated preferences read failure')
-            }
-            return { includedEngines: { ...includedEngines } }
-          },
-          setIncludedEngines: async (next): Promise<UsagePreferences> => {
-            includedUpdates.push({ ...next })
-            includedEngines = { ...next }
-            return { includedEngines: { ...includedEngines } }
-          },
+          }
+          // Empty selected period (e.g. Today before first turn) WITH annual history in activityData!
+          return {
+            period: query.period ?? 'month',
+            startDate: '2026-12-28',
+            endDate: '2026-12-28',
+            selectedDate: null,
+            summary: structuredClone(emptySummary),
+            byDate: [],
+            activityData,
+            byEngine: [],
+            byProject: [],
+            byMachine: [],
+            byModel: [],
+            filters: { engines: [], hosts: ['local'], models: [] },
+            syncMeta: {
+              lastSyncMs: nowMs - 2000,
+              scanning: false,
+              scannedFiles: 10,
+              totalEvents: 0,
+              remoteHosts: [],
+            },
+          }
         },
-        herdr: {
-          getSnapshot: async () => ({
-            connection: 'disconnected' as const,
-            socketPath: '/tmp/herdr.sock',
-            version: '0.1.23',
-            coreName: 'herdr-core',
-            features: [],
-            herdrAppAvailable: false,
-            machines: [],
-            templates: [],
-            docs: {},
-            terminals: [],
-            sessionTitles: {},
-          }),
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          markSeen: noopAsync,
-          onNavigateTerminal: noopSub,
-          getSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-          saveSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-        } as unknown as DesktopBridge['herdr'],
-        integrations: {
-          getBadge: async () => ({
-            outdatedCount: 0,
-            repairCount: 0,
-            checkedAtMs: Date.now(),
-          }),
-        } as unknown as DesktopBridge['integrations'],
-      }
-
-      window.vela = {
-        ...window.vela,
-        ...bridge,
-      } as DesktopBridge
-    },
-    { settings: initialSettings },
-  )
+        getQuotas: async (): Promise<UsageQuotasResponse> => {
+          if (failQuotas) throw new Error('Simulated quotas failure')
+          return {
+            fetchedAtMs: Date.now(),
+            cards: [
+              {
+                engine: 'codex',
+                label: 'Codex',
+                planLabel: 'Plus',
+                source: 'transcript',
+                fetchedAtMs: Date.now(),
+                windows: [
+                  {
+                    id: 'codex-5h',
+                    label: '5-hour window',
+                    remainingPercent: 82,
+                    usedPercent: 18,
+                  },
+                ],
+              },
+            ],
+          }
+        },
+        refresh: async () => ({
+          syncedAtMs: Date.now(),
+          scannedFiles: 10,
+          addedEvents: 0,
+          velaAddedEvents: 0,
+          remoteHosts: [],
+          durationMs: 5,
+        }),
+        getPreferences: async (): Promise<UsagePreferences> => {
+          if (failPrefs) {
+            throw new Error('Simulated preferences read failure')
+          }
+          return { includedEngines: { ...includedEngines } }
+        },
+        setIncludedEngines: async (
+          next: Record<string, boolean>,
+        ): Promise<UsagePreferences> => {
+          includedUpdates.push({ ...next })
+          includedEngines = { ...next }
+          return { includedEngines: { ...next } }
+        },
+      },
+      integrations: {
+        getBadge: async () => ({
+          outdatedCount: 0,
+          repairCount: 0,
+          checkedAtMs: 0,
+        }),
+      },
+    })
+  })
 
   try {
     await page.setViewportSize({ width: 1280, height: 820 })
     await openRenderer()
-
-    const sidebarUsageBtn = page
-      .locator('aside[data-vela-sidebar="true"] button')
-      .filter({ hasText: 'Usage' })
-      .first()
-    await sidebarUsageBtn.waitFor({ state: 'visible' })
-    await sidebarUsageBtn.click()
-    await page.locator('[data-usage-page="true"]').waitFor({ state: 'visible' })
+    await openUsageFromSidebar()
 
     // P1a: Failed initial getQuotas surfaces error + Retry instead of hiding silently.
     await page
@@ -1770,11 +1622,10 @@ test('Usage Slice 2 Codex regressions (P1 confirmed prefs + quotas error surfaci
       .locator('[data-usage-heatmap="true"]')
       .waitFor({ state: 'visible' })
 
-    expect(consoleErrors).toEqual([])
-    expect(pageErrors).toEqual([])
+    expect(errors.consoleErrors).toEqual([])
+    expect(errors.pageErrors).toEqual([])
   } finally {
-    page.off('console', onConsole)
-    page.off('pageerror', onPageError)
+    errors.detach()
     await script.dispose()
   }
 }, 45_000)

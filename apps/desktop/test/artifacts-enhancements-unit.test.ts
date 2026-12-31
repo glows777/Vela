@@ -459,25 +459,24 @@ describe('Issue #1166: Read-only MCP App pop-out security, CSP, and token lifecy
       ),
     ).rejects.toThrow(/theme must be/i)
 
-    // Opens read-only MCP App pop-out cleanly
-    await expect(
-      dispatchArtifactsRequest(
-        {
-          method: 'openMcpAppPopout',
-          input: {
-            token: mcpHandle.token,
-            title: 'Metrics </script><script>alert(1)</script>',
-            theme: 'dark',
-            toolArguments: { window: '24h' },
-            toolResult: {
-              content: [{ type: 'text', text: '</script>p95=42ms' }],
-              structuredContent: { p95Ms: 42 },
-            },
-          },
+    const mcpPopoutReq = {
+      method: 'openMcpAppPopout',
+      input: {
+        token: mcpHandle.token,
+        title: 'Metrics </script><script>alert(1)</script>',
+        theme: 'dark',
+        toolArguments: { window: '24h' },
+        toolResult: {
+          content: [{ type: 'text', text: '</script>p95=42ms' }],
+          structuredContent: { p95Ms: 42 },
         },
-        deps,
-      ),
-    ).resolves.toBe(true)
+      },
+    }
+
+    // Opens read-only MCP App pop-out cleanly
+    await expect(dispatchArtifactsRequest(mcpPopoutReq, deps)).resolves.toBe(
+      true,
+    )
 
     expect(popped).toHaveLength(1)
     const { hostToken, childToken, hostUrl, childUrl, win } = popped[0]!
@@ -603,24 +602,9 @@ describe('Issue #1166: Read-only MCP App pop-out security, CSP, and token lifecy
     ).toBe(false)
 
     // Re-opening the exact same snapshot focuses the existing window without cloning again
-    await expect(
-      dispatchArtifactsRequest(
-        {
-          method: 'openMcpAppPopout',
-          input: {
-            token: mcpHandle.token,
-            title: 'Metrics </script><script>alert(1)</script>',
-            theme: 'dark',
-            toolArguments: { window: '24h' },
-            toolResult: {
-              content: [{ type: 'text', text: '</script>p95=42ms' }],
-              structuredContent: { p95Ms: 42 },
-            },
-          },
-        },
-        deps,
-      ),
-    ).resolves.toBe(true)
+    await expect(dispatchArtifactsRequest(mcpPopoutReq, deps)).resolves.toBe(
+      true,
+    )
     expect(popped).toHaveLength(1)
     expect(manager.count()).toBe(1)
 

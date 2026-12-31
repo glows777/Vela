@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import {
-  type ProjectHerdrClient,
-  ProjectLauncher,
-} from '../../src/main/projects/launcher.ts'
+import { ProjectLauncher } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import {
   computeApprovalFingerprint,
@@ -15,39 +7,25 @@ import {
   ProjectConflictError,
   ProjectOrchestrator,
 } from '../../src/main/projects/orchestrator.ts'
-import { physicalPath } from '../../src/main/projects/paths.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import { truncateHeadTail } from '../../src/main/projects/truncation.ts'
 import type {
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
   HerdrResolveApprovalResult,
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import {
+  createCleanupStack,
+  createTempDirTracker,
+} from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  initProjectGitRepo,
+  trackWorktreeCleanup,
+} from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
-const cleanupCallbacks: Array<() => Promise<void> | void> = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-function initGitRepo(name = 'ask-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# ask lock test\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
-}
+const dirs = createTempDirTracker()
+const cleanups = createCleanupStack()
 
 function makeApprovalSnapshot(
   address: string,
@@ -84,12 +62,8 @@ function makeApprovalSnapshot(
 }
 
 afterEach(async () => {
-  while (cleanupCallbacks.length > 0) {
-    await cleanupCallbacks.pop()!()
-  }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  await cleanups.flush()
+  dirs.cleanup()
 })
 
 describe('Head 1/3 + Tail 2/3 tail-preserving truncation', () => {
@@ -128,16 +102,22 @@ describe('Head 1/3 + Tail 2/3 tail-preserving truncation', () => {
 
 describe('Unified Ask 409 optimistic lock', () => {
   test('rejects stale fingerprint/version/promptKey, expired prompts, concurrent races, and unblocks repeat identical prompts in the same turn', async () => {
-    const agentDir = makeTempDir('vela-ask-agent-')
-    const fakeHome = makeTempDir('vela-ask-home-')
-    const repo = initGitRepo()
+    const agentDir = dirs.makeTempDir('vela-ask-agent-')
+    const fakeHome = dirs.makeTempDir('vela-ask-home-')
+    const repo = initProjectGitRepo(dirs, 'vela-ask-repo-')
     const store = new ProjectStore({ agentDir, env: {} })
     const libraryService = new ProjectLibraryService({ store })
-    const worktreeService = new GitWorktreeService({ home: fakeHome })
-    cleanupCallbacks.push(() => worktreeService.dispose())
 
-    let seq = 1
-    const terminals = new Map<string, HerdrTerminal>()
+    const herdr = createFakeProjectHerdrHost(fakeHome, {
+      socketPath: '/tmp/ask-hc.sock',
+      addressPrefix: 'a',
+      defaultEngine: null,
+      pidBase: 6100,
+      initialStatus: { state: 'working' },
+      emitOnMutate: false,
+    })
+    cleanups.track(() => herdr.dispose())
+    const { worktreeService } = herdr
     const approvals = new Map<string, HerdrApprovalSnapshot | null>()
     const resolvedApprovals: HerdrResolveApprovalInput[] = []
     let resolveHook:
@@ -145,70 +125,6 @@ describe('Unified Ask 409 optimistic lock', () => {
           input: HerdrResolveApprovalInput,
         ) => Promise<HerdrResolveApprovalResult>)
       | null = null
-
-    const getSnapshot = (): HerdrSnapshot => ({
-      connection: 'connected',
-      socketPath: '/tmp/ask-hc.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: ['automatic_input'],
-      terminals: [...terminals.values()],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    })
-
-    const herdrClient: ProjectHerdrClient = {
-      getSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = `a${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: null,
-          engine: input.argv?.[0] ?? null,
-          name: null,
-          title: '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 6100 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'working' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        return term
-      },
-      async get(address) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Missing terminal ${address}`)
-        return found
-      },
-      async label(address, labels) {
-        const found = terminals.get(address)!
-        const updated = { ...found, labels: { ...found.labels, ...labels } }
-        terminals.set(address, updated)
-        return updated
-      },
-    }
 
     const approvalAdapter: ProjectApprovalAdapter = {
       async getApproval(address) {
@@ -225,16 +141,16 @@ describe('Unified Ask 409 optimistic lock', () => {
       store,
       libraryService,
       worktreeService,
-      herdrClient,
+      herdrClient: herdr.client,
       launchOptions: { home: fakeHome, env: {} },
     })
     const orchestrator = new ProjectOrchestrator({
       store,
       launcher,
-      herdrClient,
+      herdrClient: herdr.client,
       approval: approvalAdapter,
     })
-    cleanupCallbacks.push(() => orchestrator.dispose())
+    cleanups.track(() => orchestrator.dispose())
 
     const proj = await store.createProject({
       name: 'Ask Lock',
@@ -245,16 +161,13 @@ describe('Unified Ask 409 optimistic lock', () => {
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    const cleanupList: Array<() => Promise<void> | void> = []
+    trackWorktreeCleanup(
+      cleanupList,
+      worktreeService,
+      worker.worktree.worktreePath,
+    )
+    for (const fn of cleanupList) cleanups.track(fn)
 
     const safePrompt = makeApprovalSnapshot(worker.terminal.address, {
       title: 'Run safe unit tests?',

@@ -1,15 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFile } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { createHerdrRuntime } from '../../src/main/herdr/runtime.ts'
 import {
   createDesktopProjectsWiring,
@@ -20,47 +11,16 @@ import {
   makeTerminalRecord,
   waitFor,
 } from '../herdr-fake-core.ts'
+import { createTempDirTracker, initGitRepo } from '../support/fixtures.ts'
+import { callProjectMcpTool as callMcpTool } from './projects-test-helpers.ts'
 
-const execFileAsync = promisify(execFile)
 const activeWirings: DesktopProjectsWiring[] = []
 const activeRuntimes: Array<{ dispose(): void }> = []
 const activeCores: FakeHerdrCore[] = []
-const tempDirs: string[] = []
+const dirs = createTempDirTracker()
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
-
-async function callMcpTool(
-  mcpUrl: string,
-  token: string,
-  name: string,
-  args: Record<string, unknown> = {},
-): Promise<{ httpStatus: number; isError: boolean }> {
-  const res = await fetch(mcpUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    }),
-  })
-  const json = (await res.json()) as {
-    result?: { isError?: boolean }
-    error?: { code: number; message: string }
-  }
-  return {
-    httpStatus: res.status,
-    isError: Boolean(json.result?.isError || json.error),
-  }
+  return dirs.makeTempDir(prefix, { realpath: true })
 }
 
 function readTokenFromRunArgv(argv: readonly string[]): string | null {
@@ -75,6 +35,47 @@ function readTokenFromRunArgv(argv: readonly string[]): string | null {
     }
   }
   return null
+}
+
+async function setupRoutineWiring(
+  prefix: string,
+  extraRuntimeOpts?: Partial<
+    NonNullable<
+      Parameters<typeof createDesktopProjectsWiring>[0]['runtimeOptions']
+    >
+  >,
+) {
+  const rootDir = makeTempDir(prefix)
+  const agentDir = join(rootDir, 'a')
+  const core = new FakeHerdrCore()
+  activeCores.push(core)
+  await core.listen()
+
+  const herdrRuntime = createHerdrRuntime(
+    { socketPath: core.socketPath, home: rootDir },
+    { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
+  )
+  activeRuntimes.push(herdrRuntime)
+  herdrRuntime.client.start()
+  await waitFor(
+    () => herdrRuntime.client.getSnapshot().connection === 'connected',
+    2_000,
+    'herdr connected',
+  )
+
+  const wiring = createDesktopProjectsWiring({
+    herdrRuntime,
+    agentDir,
+    routineTimeoutMs: 5_000,
+    runtimeOptions: {
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+      ...extraRuntimeOpts,
+    },
+  })
+  activeWirings.push(wiring)
+  await wiring.start()
+  return { rootDir, agentDir, core, herdrRuntime, wiring }
 }
 
 afterEach(async () => {
@@ -94,54 +95,14 @@ afterEach(async () => {
     const core = activeCores.pop()!
     await core.close().catch(() => {})
   }
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('Desktop routine executor (v3 MCP-only)', () => {
   test('awaits v3 MCP completion (no_reply_needed / post_message), ignores non-MCP done/idle transitions, fails on abnormal/early exit or agent error, and aborts on dispose', async () => {
-    const rootDir = makeTempDir('vp-e3-rt-')
-    const agentDir = join(rootDir, 'a')
     const repoDir = makeTempDir('vp-e3-rt-repo-')
-    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repoDir })
-    await execFileAsync('git', ['config', 'user.email', 'test@vela.local'], {
-      cwd: repoDir,
-    })
-    await execFileAsync('git', ['config', 'user.name', 'Test'], {
-      cwd: repoDir,
-    })
-    await execFileAsync('git', ['commit', '--allow-empty', '-m', 'init'], {
-      cwd: repoDir,
-    })
-    const core = new FakeHerdrCore()
-    activeCores.push(core)
-    await core.listen()
-
-    const herdrRuntime = createHerdrRuntime(
-      { socketPath: core.socketPath, home: rootDir },
-      { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
-    )
-    activeRuntimes.push(herdrRuntime)
-    herdrRuntime.client.start()
-    await waitFor(
-      () => herdrRuntime.client.getSnapshot().connection === 'connected',
-      2_000,
-      'herdr connected',
-    )
-
-    const wiring = createDesktopProjectsWiring({
-      herdrRuntime,
-      agentDir,
-      routineTimeoutMs: 5_000,
-      runtimeOptions: {
-        sleepPolicyOptions: { sweepIntervalMs: 0 },
-        routinePollIntervalMs: 0,
-      },
-    })
-    activeWirings.push(wiring)
-    await wiring.start()
+    initGitRepo(repoDir)
+    const { core, herdrRuntime, wiring } = await setupRoutineWiring('vp-e3-rt-')
     const mcpUrl = wiring.runtime.getMcpServerUrl()!
     const conn = core.latestConnection()
     const emitEvent = (
@@ -464,36 +425,10 @@ describe('Desktop routine executor (v3 MCP-only)', () => {
   })
 
   test('fails routine immediately when Unclosed Turn Guard exhausts nudges without MCP close', async () => {
-    const rootDir = makeTempDir('vp-e3-rt-nudge-')
-    const agentDir = join(rootDir, 'a')
-    const core = new FakeHerdrCore()
-    activeCores.push(core)
-    await core.listen()
-
-    const herdrRuntime = createHerdrRuntime(
-      { socketPath: core.socketPath, home: rootDir },
-      { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
+    const { core, herdrRuntime, wiring } = await setupRoutineWiring(
+      'vp-e3-rt-nudge-',
+      { v3Options: { wakeScheduler: { maxUnclosedTurnNudges: 1 } } },
     )
-    activeRuntimes.push(herdrRuntime)
-    herdrRuntime.client.start()
-    await waitFor(
-      () => herdrRuntime.client.getSnapshot().connection === 'connected',
-      2_000,
-      'herdr connected',
-    )
-
-    const wiring = createDesktopProjectsWiring({
-      herdrRuntime,
-      agentDir,
-      routineTimeoutMs: 5_000,
-      runtimeOptions: {
-        sleepPolicyOptions: { sweepIntervalMs: 0 },
-        routinePollIntervalMs: 0,
-        v3Options: { wakeScheduler: { maxUnclosedTurnNudges: 1 } },
-      },
-    })
-    activeWirings.push(wiring)
-    await wiring.start()
 
     const proj = await wiring.runtime.createProject({ name: 'Guard Main' })
     const launchedMain = await wiring.runtime.launchMain(proj.slug)
@@ -580,35 +515,8 @@ describe('Desktop routine executor (v3 MCP-only)', () => {
   })
 
   test('cancels in-flight Main routine on handoffMain/archiveProject and completes cleanly when MCP closes before fast terminal exit', async () => {
-    const rootDir = makeTempDir('vp-e3-rt-edge-')
-    const agentDir = join(rootDir, 'a')
-    const core = new FakeHerdrCore()
-    activeCores.push(core)
-    await core.listen()
-
-    const herdrRuntime = createHerdrRuntime(
-      { socketPath: core.socketPath, home: rootDir },
-      { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
-    )
-    activeRuntimes.push(herdrRuntime)
-    herdrRuntime.client.start()
-    await waitFor(
-      () => herdrRuntime.client.getSnapshot().connection === 'connected',
-      2_000,
-      'herdr connected',
-    )
-
-    const wiring = createDesktopProjectsWiring({
-      herdrRuntime,
-      agentDir,
-      routineTimeoutMs: 5_000,
-      runtimeOptions: {
-        sleepPolicyOptions: { sweepIntervalMs: 0 },
-        routinePollIntervalMs: 0,
-      },
-    })
-    activeWirings.push(wiring)
-    await wiring.start()
+    const { core, herdrRuntime, wiring } =
+      await setupRoutineWiring('vp-e3-rt-edge-')
     const mcpUrl = wiring.runtime.getMcpServerUrl()!
     const conn = core.latestConnection()
     const emit = (

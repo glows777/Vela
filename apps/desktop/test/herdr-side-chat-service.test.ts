@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
@@ -32,20 +24,21 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTerminal(
@@ -71,21 +64,7 @@ function makeTerminal(
 function makeExecResult(
   overrides: Partial<HerdrExecResult> = {},
 ): HerdrExecResult {
-  const stdout = overrides.stdout ?? ''
-  const stderr = overrides.stderr ?? ''
-  return {
-    stdout,
-    stderr,
-    stdoutBytes: Buffer.from(stdout),
-    stderrBytes: Buffer.from(stderr),
-    stdoutBase64: Buffer.from(stdout).toString('base64'),
-    stderrBase64: Buffer.from(stderr).toString('base64'),
-    code: overrides.code ?? 0,
-    signal: overrides.signal ?? null,
-    truncated: overrides.truncated ?? false,
-    timed_out: overrides.timed_out ?? false,
-    ms: overrides.ms ?? 10,
-  }
+  return makeHerdrExecResult(overrides)
 }
 
 function makeClient(opts: {

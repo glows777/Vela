@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { branchHerdrSession } from '../src/main/herdr/branch.ts'
 import { HerdrCheckpointStore } from '../src/main/herdr/checkpoints.ts'
@@ -22,14 +15,16 @@ import {
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import { defaultReadyScreenForEngine } from './herdr-fake-core.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 function createGitRepo(): string {
@@ -198,9 +193,7 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Herdr byte-mode rewind & branch ID alignment', () => {

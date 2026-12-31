@@ -5,21 +5,9 @@ import {
   initialSettings,
   setupRendererHarness,
 } from '../renderer-test-harness.ts'
+import { waitUntil } from '../support/fixtures.ts'
 import { installProjectsE3Bridge } from './projects-e3-e2e-fixture.ts'
 import { createE3FixtureSeed } from './projects-e3-e2e-seed.ts'
-
-async function waitUntil(
-  check: () => Promise<boolean>,
-  label: string,
-  timeoutMs = 8_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await check()) return
-    await Bun.sleep(40)
-  }
-  throw new Error(`Timed out waiting for: ${label}`)
-}
 
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {

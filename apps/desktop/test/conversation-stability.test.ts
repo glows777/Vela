@@ -121,29 +121,52 @@ function makeFakeBox(
   return el
 }
 
+function withFakeRafClock(
+  startNow: number,
+  fn: (clock: {
+    getNow(): number
+    setNow(ms: number): void
+    scheduled: Map<number, FrameRequestCallback>
+  }) => void,
+) {
+  const origRaf = globalThis.requestAnimationFrame
+  const origCaf = globalThis.cancelAnimationFrame
+  const origPerf = globalThis.performance
+  const scheduled = new Map<number, FrameRequestCallback>()
+  let nextId = 1
+  let now = startNow
+
+  globalThis.performance = {
+    ...origPerf,
+    now: () => now,
+  } as Performance
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextId++
+    scheduled.set(id, cb)
+    return id
+  }
+  globalThis.cancelAnimationFrame = (id) => {
+    scheduled.delete(id)
+  }
+
+  try {
+    fn({
+      getNow: () => now,
+      setNow: (ms) => {
+        now = ms
+      },
+      scheduled,
+    })
+  } finally {
+    globalThis.requestAnimationFrame = origRaf
+    globalThis.cancelAnimationFrame = origCaf
+    globalThis.performance = origPerf
+  }
+}
+
 describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
   test('holds min-height on mid-turn shrink, eases out over 200ms on settle, and clears on !following or reducedMotion', () => {
-    const origRaf = globalThis.requestAnimationFrame
-    const origCaf = globalThis.cancelAnimationFrame
-    const origPerf = globalThis.performance
-    const scheduled = new Map<number, FrameRequestCallback>()
-    let nextId = 1
-    let now = 1000
-
-    globalThis.performance = {
-      ...origPerf,
-      now: () => now,
-    } as Performance
-    globalThis.requestAnimationFrame = (cb) => {
-      const id = nextId++
-      scheduled.set(id, cb)
-      return id
-    }
-    globalThis.cancelAnimationFrame = (id) => {
-      scheduled.delete(id)
-    }
-
-    try {
+    withFakeRafClock(1000, ({ setNow, scheduled }) => {
       const ctrl = new StreamingHeightFloorController()
       const container = {
         clientHeight: 800,
@@ -183,10 +206,10 @@ describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
       expect(scheduled.size).toBe(1)
 
       // Mid-release (100ms): floor has eased partway from 420px toward 260px.
-      now = 1100
+      setNow(1100)
       const [id1, cb1] = [...scheduled.entries()][0]!
       scheduled.delete(id1)
-      cb1(now)
+      cb1(1100)
       const midPx = parseFloat(turn.floorVar() ?? '0')
       expect(midPx).toBeGreaterThan(260)
       expect(midPx).toBeLessThan(420)
@@ -194,10 +217,10 @@ describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
       expect(scheduled.size).toBe(1)
 
       // Finish release (210ms): cleans up attribute, style, and rAF (leaks=0).
-      now = 1210
+      setNow(1210)
       const [id2, cb2] = [...scheduled.entries()][0]!
       scheduled.delete(id2)
-      cb2(now)
+      cb2(1210)
       expect(turn.dataset.heightFloor).toBeUndefined()
       expect(turn.floorVar()).toBeUndefined()
       expect(scheduled.size).toBe(0)
@@ -233,35 +256,11 @@ describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
 
       ctrl.clear()
       expect(scheduled.size).toBe(0)
-    } finally {
-      globalThis.requestAnimationFrame = origRaf
-      globalThis.cancelAnimationFrame = origCaf
-      globalThis.performance = origPerf
-    }
+    })
   })
 
   test('hands off floor to enclosing assistant article on Native multi-step settle (skipping collapsed TurnRollup processPart) and carries floor across Tier 1 -> Tier 2 Herdr handoff', () => {
-    const origRaf = globalThis.requestAnimationFrame
-    const origCaf = globalThis.cancelAnimationFrame
-    const origPerf = globalThis.performance
-    const scheduled = new Map<number, FrameRequestCallback>()
-    let nextId = 1
-    let now = 2000
-
-    globalThis.performance = {
-      ...origPerf,
-      now: () => now,
-    } as Performance
-    globalThis.requestAnimationFrame = (cb) => {
-      const id = nextId++
-      scheduled.set(id, cb)
-      return id
-    }
-    globalThis.cancelAnimationFrame = (id) => {
-      scheduled.delete(id)
-    }
-
-    try {
+    withFakeRafClock(2000, ({ scheduled, setNow }) => {
       // 1. Native multi-step settle: LiveStreamTurn unmounts, MessageView renders enclosing
       //    <article data-role="assistant"> with a hidden collapsed processPart followed by visible answerPart.
       const assistantArticle = makeFakeBox(240, { role: 'assistant' })
@@ -313,10 +312,10 @@ describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
       expect(scheduled.size).toBe(1)
 
       // Finish 200ms release cleanly.
-      now = 2220
+      setNow(2220)
       const [id1, cb1] = [...scheduled.entries()][0]!
       scheduled.delete(id1)
-      cb1(now)
+      cb1(2220)
       expect(assistantArticle.dataset.heightFloor).toBeUndefined()
       expect(assistantArticle.floorVar()).toBeUndefined()
       expect(scheduled.size).toBe(0)
@@ -346,37 +345,13 @@ describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
 
       ctrl.clear()
       expect(scheduled.size).toBe(0)
-    } finally {
-      globalThis.requestAnimationFrame = origRaf
-      globalThis.cancelAnimationFrame = origCaf
-      globalThis.performance = origPerf
-    }
+    })
   })
 })
 
 describe('DisclosureCursorLockController & findDisclosureHeader', () => {
   test('locks toggled historical header viewport top across transition and cancels cleanly on scroll', () => {
-    const origRaf = globalThis.requestAnimationFrame
-    const origCaf = globalThis.cancelAnimationFrame
-    const origPerf = globalThis.performance
-    const scheduled = new Map<number, FrameRequestCallback>()
-    let nextId = 1
-    let now = 5000
-
-    globalThis.performance = {
-      ...origPerf,
-      now: () => now,
-    } as Performance
-    globalThis.requestAnimationFrame = (cb) => {
-      const id = nextId++
-      scheduled.set(id, cb)
-      return id
-    }
-    globalThis.cancelAnimationFrame = (id) => {
-      scheduled.delete(id)
-    }
-
-    try {
+    withFakeRafClock(5000, ({ scheduled, setNow }) => {
       let scrollTop = 200
       let headerDocY = 480
       const box = {
@@ -416,10 +391,10 @@ describe('DisclosureCursorLockController & findDisclosureHeader', () => {
 
       // Simulate layout shift moving headerDocY by +90px mid-transition.
       headerDocY = 570
-      now = 5080
+      setNow(5080)
       const [id1, cb1] = [...scheduled.entries()][0]!
       scheduled.delete(id1)
-      cb1(now)
+      cb1(5080)
       expect(scrollTop).toBe(290)
       expect(
         header.getBoundingClientRect().top - box.getBoundingClientRect().top,
@@ -428,10 +403,11 @@ describe('DisclosureCursorLockController & findDisclosureHeader', () => {
       expect(settled).toBe(0)
 
       // After DISCLOSURE_LOCK_MS, settles cleanly and releases rAF (leaks=0).
-      now = 5000 + DISCLOSURE_LOCK_MS + 10
+      const settleAt = 5000 + DISCLOSURE_LOCK_MS + 10
+      setNow(settleAt)
       const [id2, cb2] = [...scheduled.entries()][0]!
       scheduled.delete(id2)
-      cb2(now)
+      cb2(settleAt)
       expect(ctrl.active).toBe(false)
       expect(settled).toBe(1)
       expect(scheduled.size).toBe(0)
@@ -449,11 +425,7 @@ describe('DisclosureCursorLockController & findDisclosureHeader', () => {
       expect(ctrl.active).toBe(false)
       expect(scheduled.size).toBe(0)
       expect(settled).toBe(1)
-    } finally {
-      globalThis.requestAnimationFrame = origRaf
-      globalThis.cancelAnimationFrame = origCaf
-      globalThis.performance = origPerf
-    }
+    })
   })
 
   test('findDisclosureHeader accepts visible historical step/thinking headers and rejects live or off-screen headers', () => {
@@ -551,94 +523,47 @@ describe('UnseenTrackerState for JumpToBottom badge', () => {
     ).toBe(0)
 
     // New assistant reply m3 arrives at bottom while !following -> 1 unseen.
+    const baseRows = [row('m0'), row('m1'), row('m2')]
+    const mergedPrev = row('m_prev', ['m_prev', 'm3', 'm4'])
     expect(
-      syncUnseenTracker(tracker, [row('m0'), row('m1'), row('m2'), row('m3')], {
+      syncUnseenTracker(tracker, [...baseRows, row('m3')], {
         following: false,
       }),
     ).toBe(1)
 
     // Merged final answer m4 lands into trailing assistant turn m3 -> 2 unseen.
     expect(
-      syncUnseenTracker(
-        tracker,
-        [row('m0'), row('m1'), row('m2'), row('m3', ['m3', 'm4'])],
-        { following: false },
-      ),
+      syncUnseenTracker(tracker, [...baseRows, row('m3', ['m3', 'm4'])], {
+        following: false,
+      }),
     ).toBe(2)
 
     // Earlier step m_prev prepended into m3 via loadEarlier -> MUST NOT increment unseen!
     expect(
-      syncUnseenTracker(
-        tracker,
-        [
-          row('m0'),
-          row('m1'),
-          row('m2'),
-          row('m_prev', ['m_prev', 'm3', 'm4']),
-        ],
-        { following: false },
-      ),
+      syncUnseenTracker(tracker, [...baseRows, mergedPrev], {
+        following: false,
+      }),
     ).toBe(2)
 
     // Optimistic pending user row ignored; committed follow-up m5 increments -> 3 unseen.
     expect(
       syncUnseenTracker(
         tracker,
-        [
-          row('m0'),
-          row('m1'),
-          row('m2'),
-          row('m_prev', ['m_prev', 'm3', 'm4']),
-          row('pending:1', ['pending:1'], true),
-        ],
+        [...baseRows, mergedPrev, row('pending:1', ['pending:1'], true)],
         { following: false },
       ),
     ).toBe(2)
-    expect(
-      syncUnseenTracker(
-        tracker,
-        [
-          row('m0'),
-          row('m1'),
-          row('m2'),
-          row('m_prev', ['m_prev', 'm3', 'm4']),
-          row('m5'),
-        ],
-        { following: false },
-      ),
-    ).toBe(3)
+    const withM5 = [...baseRows, mergedPrev, row('m5')]
+    expect(syncUnseenTracker(tracker, withM5, { following: false })).toBe(3)
 
     // Suppressed revalidation while !following does not falsely increment.
+    const withM6 = [...withM5, row('m6')]
     expect(
-      syncUnseenTracker(
-        tracker,
-        [
-          row('m0'),
-          row('m1'),
-          row('m2'),
-          row('m_prev', ['m_prev', 'm3', 'm4']),
-          row('m5'),
-          row('m6'),
-        ],
-        { following: false, suppress: true },
-      ),
+      syncUnseenTracker(tracker, withM6, { following: false, suppress: true }),
     ).toBe(3)
 
     // Jumping back to bottom (following: true) resets unseen count to 0.
-    expect(
-      syncUnseenTracker(
-        tracker,
-        [
-          row('m0'),
-          row('m1'),
-          row('m2'),
-          row('m_prev', ['m_prev', 'm3', 'm4']),
-          row('m5'),
-          row('m6'),
-        ],
-        { following: true },
-      ),
-    ).toBe(0)
+    expect(syncUnseenTracker(tracker, withM6, { following: true })).toBe(0)
 
     // Session switch reset clears state cleanly.
     resetUnseenTracker(tracker)

@@ -1,15 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync, spawnSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   dispatchHerdrRequest,
@@ -36,22 +27,24 @@ import type {
   HerdrRunInput,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
+import { TEST_GIT_ENV as GIT_ENV } from '../support/test-utils.ts'
 
 const tempDirs: string[] = []
 const disposables: Array<{ dispose(): void }> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 afterEach(() => {
   for (const item of disposables.splice(0)) item.dispose()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 const TEST_HOME = '/tmp/vela-wt-launch-home'
@@ -64,32 +57,18 @@ const DEFAULT_TEST_SOCKET = (() => {
   return res.path
 })()
 
-const GIT_ENV: NodeJS.ProcessEnv = {
-  ...process.env,
-  GIT_AUTHOR_NAME: 'Vela Test',
-  GIT_AUTHOR_EMAIL: 'test@vela.local',
-  GIT_COMMITTER_NAME: 'Vela Test',
-  GIT_COMMITTER_EMAIL: 'test@vela.local',
-  GIT_TERMINAL_PROMPT: '0',
-}
-
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
+  return makeBaseTerminal(address, {
     title: '',
-    argv: ['claude'],
     cwd: '/work/vela',
     pid: 1000,
     turn: 0,
     reported: false,
     status: { state: 'idle', app: 'claude' },
     status_ms: null,
-    identity: `id-${address}`,
     ...overrides,
   })
 }
@@ -659,21 +638,12 @@ describe('launch.ts remote worktree, worktreeBaseRef, and vela.project/backgroun
         env: { ...GIT_ENV, HOME: remoteHome, ...(opts.env ?? {}) },
         encoding: 'utf8',
       })
-      const stdout = res.stdout ?? ''
-      const stderr = res.stderr ?? ''
-      return {
-        stdout,
-        stderr,
-        stdoutBytes: Buffer.from(stdout, 'utf8'),
-        stderrBytes: Buffer.from(stderr, 'utf8'),
-        stdoutBase64: Buffer.from(stdout, 'utf8').toString('base64'),
-        stderrBase64: Buffer.from(stderr, 'utf8').toString('base64'),
+      return makeHerdrExecResult({
+        stdout: res.stdout ?? '',
+        stderr: res.stderr ?? '',
         code: res.status,
-        signal: null,
-        truncated: false,
-        timed_out: false,
         ms: 5,
-      }
+      })
     }
 
     const { client, runCalls } = makeFakeLaunchClient({ machineExec })

@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   isWriteInOpenOnScreen,
@@ -46,7 +45,6 @@ import {
   saveHerdrSettings,
 } from '../src/main/herdr/preferences.ts'
 import type {
-  HerdrAttachHandle,
   HerdrAttachOptions,
   HerdrSendOptions,
   HerdrSettings,
@@ -57,17 +55,21 @@ import {
   encodeApprovalPromptKey,
   mergeScrolledApproval,
 } from '../src/shared/herdr-approval-scroll.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import { makeNoopAttachHandle } from './support/test-utils.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'vela-herdr-s5-'))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, 'vela-herdr-s5-')
 }
 
 afterAll(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
@@ -109,19 +111,11 @@ function makeFakeClient(options: {
   screen?: string
 }) {
   const snapshotTerminal = options.terminal ?? makeTerminal()
-  const snapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const snapshot: HerdrSnapshot = makeBaseSnapshot([snapshotTerminal], {
     socketPath: '/tmp/fake.sock',
     version: '0.1.23',
-    coreName: 'local',
     features: options.features ?? ['automatic_input'],
-    terminals: [snapshotTerminal],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 
   const readCalls: string[] = []
   const sendCalls: {
@@ -159,25 +153,20 @@ function makeFakeClient(options: {
     },
     async attach(opts) {
       attachCalls.push(opts)
-      const handle: HerdrAttachHandle = {
-        terminal:
-          options.attachTerminal ??
-          (options.liveTerminal instanceof Error
-            ? snapshotTerminal
-            : (options.liveTerminal ?? snapshotTerminal)),
+      const terminal =
+        options.attachTerminal ??
+        (options.liveTerminal instanceof Error
+          ? snapshotTerminal
+          : (options.liveTerminal ?? snapshotTerminal))
+      return makeNoopAttachHandle(terminal, {
         automaticInput: options.attachAutomaticInput ?? true,
-        resizeNotifications: false,
         write(data, automatic) {
           attachWrites.push({ data, automatic })
         },
-        resize() {},
-        focus() {},
-        ack() {},
         async close() {
           attachClosed++
         },
-      }
-      return handle
+      })
     },
   }
 

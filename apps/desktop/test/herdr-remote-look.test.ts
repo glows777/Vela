@@ -3,14 +3,10 @@ import { spawn, spawnSync } from 'node:child_process'
 import {
   closeSync,
   mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveSessionBinding } from '../src/main/herdr/binding.ts'
 import {
@@ -34,6 +30,10 @@ import {
 } from '../src/main/herdr/remote-look.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const UUID_1 = '11111111-2222-4333-8444-555555555551'
 const UUID_2 = '11111111-2222-4333-8444-555555555552'
@@ -51,9 +51,7 @@ const openFds: number[] = []
 const childProcs: Array<ReturnType<typeof spawn>> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 afterEach(() => {
@@ -71,9 +69,7 @@ afterEach(() => {
       // Already closed.
     }
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeRemoteTerminal(

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type BridgeServerHandle,
@@ -23,7 +22,11 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const activeCores: FakeHerdrCore[] = []
 const activeClients: HerdrClient[] = []
@@ -32,9 +35,7 @@ const activeSockets: WebSocket[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix = 'vh-c3-'): string {
-  const dir = mkdtempSync(`/tmp/${prefix}`)
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(async () => {
@@ -46,9 +47,7 @@ afterEach(async () => {
   for (const bridge of activeBridges.splice(0)) await bridge.dispose()
   for (const client of activeClients.splice(0)) client.stop()
   for (const core of activeCores.splice(0)) await core.close()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {

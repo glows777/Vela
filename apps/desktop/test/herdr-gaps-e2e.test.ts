@@ -1,27 +1,25 @@
 import { expect, test } from 'bun:test'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
 import type { Page } from 'playwright'
-import type {
-  ContextMenuItem,
-  DesktopBridge,
-  SettingsState,
-} from '../src/shared/bridge.ts'
+import type { ContextMenuItem } from '../src/shared/bridge.ts'
 import type {
   HerdrMachine,
   HerdrMachineAddInput,
   HerdrMachineRenameInput,
   HerdrSettings,
-  HerdrSnapshot,
   HerdrSpaceRenameInput,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
+import { captureThemePair } from './herdr-ui-renderer.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -41,56 +39,20 @@ declare global {
   }
 }
 
-async function settleFrames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  )
-}
-
-async function captureThemePair(
-  page: Page,
-  shotDir: string | undefined,
-  baseName: string,
-) {
-  if (!shotDir) return
-  await mkdir(shotDir, { recursive: true })
-  for (const theme of ['light', 'dark'] as const) {
-    await page.evaluate((next) => {
-      document.documentElement.dataset.theme = next
-    }, theme)
-    await settleFrames(page)
-    await page.screenshot({ path: join(shotDir, `${baseName}-${theme}.png`) })
-  }
-  await page.evaluate(() => {
-    delete document.documentElement.dataset.theme
-  })
-  await settleFrames(page)
-}
-
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
-    title: address,
+  return makeBaseTerminal(address, {
     labels: { 'herdr.space': 'sp-vela', 'herdr.seen': '1', 'vela.gui': '1' },
-    argv: ['claude'],
     cwd: '/fixture/vela',
     pid: 4200,
-    status: { state: 'idle', app: 'claude-code' },
     foreground: {
       pid: 4200,
       name: 'claude',
       argv: ['claude'],
       cwd: '/fixture/vela',
     },
-    identity: `id-${address}`,
     ...overrides,
   })
 }
@@ -196,16 +158,12 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
     }),
   ]
 
-  const herdrSnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const herdrSnapshot = makeSnapshot(terminals, {
     socketPath: '/tmp/herdr-gaps-e2e.sock',
     version: '0.1.23',
     coreName: 'default',
-    features: ['automatic_input'],
     herdrAppAvailable: true,
-    sessionTitles: {},
     machines: initialMachines,
-    templates: [],
     docs: {
       '': {
         machine: null,
@@ -234,19 +192,17 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
         ],
       },
     },
-    terminals,
-  }
+  })
 
-  const script = await page.addInitScript(
-    ({
-      settings,
-      snapshot,
-    }: {
-      settings: SettingsState
-      snapshot: HerdrSnapshot
-    }) => {
-      const liveSnapshot = structuredClone(snapshot)
-      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
+  const script = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: herdrSnapshot,
+      defaultBypassPermissions: true,
+    },
+    () => {
+      const tb = window.__velaTestBridge!
       const machineAddCalls: HerdrMachineAddInput[] = []
       const machineRenameCalls: HerdrMachineRenameInput[] = []
       const machineRmCalls: string[] = []
@@ -264,11 +220,6 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
         notifyOnTurnComplete: true,
         mutedTerminals: [],
         mutedSpaces: [],
-      }
-
-      const emitSnapshot = () => {
-        const copy = structuredClone(liveSnapshot)
-        for (const listener of snapshotListeners) listener(copy)
       }
 
       window.__herdrGapsTest = {
@@ -328,64 +279,43 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
         }
       }
 
-      const herdrBridge = {
-        getSnapshot: async () => structuredClone(liveSnapshot),
-        onSnapshot: (listener: (snap: HerdrSnapshot) => void) => {
-          snapshotListeners.add(listener)
-          return () => snapshotListeners.delete(listener)
-        },
-        reconnect: async () => {},
-        run: async () => liveSnapshot.terminals[0]!,
-        get: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
+      const baseAttach = tb.herdrBridge.attach as (opts: {
+        terminal: string
+      }) => Promise<unknown>
+
+      tb.patchHerdr({
         kill: async (addr: string) => {
           killCalls.push(addr)
-          const idx = liveSnapshot.terminals.findIndex(
-            (t) => t.address === addr,
-          )
+          const snap = structuredClone(tb.getSnapshot())
+          const idx = snap.terminals.findIndex((t) => t.address === addr)
           if (idx >= 0) {
-            liveSnapshot.terminals[idx] = {
-              ...liveSnapshot.terminals[idx]!,
+            snap.terminals[idx] = {
+              ...snap.terminals[idx]!,
               state: 'finished',
               reason: 'killed',
             }
-            emitSnapshot()
-            return structuredClone(liveSnapshot.terminals[idx]!)
+            tb.emitSnapshot(snap)
+            return structuredClone(snap.terminals[idx]!)
           }
-          return liveSnapshot.terminals[0]!
+          return structuredClone(snap.terminals[0]!)
         },
         rm: async (addr: string) => {
           rmCalls.push(addr)
-          liveSnapshot.terminals = liveSnapshot.terminals.filter(
-            (t) => t.address !== addr,
-          )
-          emitSnapshot()
+          const snap = structuredClone(tb.getSnapshot())
+          snap.terminals = snap.terminals.filter((t) => t.address !== addr)
+          tb.emitSnapshot(snap)
         },
-        label: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
-        rename: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
         renameSpace: async (input: HerdrSpaceRenameInput) => {
           renameSpaceCalls.push(structuredClone(input))
-          const doc = liveSnapshot.docs['']
-          const space = doc?.spaces.find((s) => s.id === input.spaceId)
+          const snap = structuredClone(tb.getSnapshot())
+          const space = snap.docs['']?.spaces.find(
+            (s) => s.id === input.spaceId,
+          )
           if (space) {
             space.name = input.name.trim() || 'vela-app'
-            emitSnapshot()
+            tb.emitSnapshot(snap)
           }
         },
-        markSeen: async () => {},
-        markUnread: async () => {},
-        setPinned: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
-        send: async () => ({ turn: 2, started: true, status: 'working' }),
-        keys: async () => ({ turn: 2, status: 'idle' }),
-        interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-        put: async (_t: string, name: string) => ({
-          path: `/tmp/${name}`,
-          bytes: 8,
-        }),
-        readAttachmentImage: async () => undefined,
         readScreen: async (addr: string) => {
           readScreenCalls.push(addr)
           return {
@@ -395,15 +325,16 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
             why: null,
           }
         },
-        openInHerdr: async () => {},
         machineConnect: async (name: string) => {
-          const found = liveSnapshot.machines.find((m) => m.name === name)!
+          const snap = structuredClone(tb.getSnapshot())
+          const found = snap.machines.find((m) => m.name === name)!
           found.state = 'connected'
-          emitSnapshot()
+          tb.emitSnapshot(snap)
           return structuredClone(found)
         },
         machineAdd: async (input: HerdrMachineAddInput) => {
           machineAddCalls.push(structuredClone(input))
+          const snap = structuredClone(tb.getSnapshot())
           const name = input.name || input.target || 'remote'
           const created: HerdrMachine = {
             name,
@@ -420,121 +351,51 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
             keeps_running_after_logout: null,
             logout_linger_user: null,
           }
-          liveSnapshot.machines = [...liveSnapshot.machines, created]
-          emitSnapshot()
+          snap.machines = [...snap.machines, created]
+          tb.emitSnapshot(snap)
           return structuredClone(created)
         },
         machineRename: async (input: HerdrMachineRenameInput) => {
           machineRenameCalls.push(structuredClone(input))
-          const found = liveSnapshot.machines.find(
-            (m) => m.name === input.machine,
-          )!
+          const snap = structuredClone(tb.getSnapshot())
+          const found = snap.machines.find((m) => m.name === input.machine)!
           found.name = input.newName
-          emitSnapshot()
+          tb.emitSnapshot(snap)
           return structuredClone(found)
         },
         machineRm: async (name: string) => {
           machineRmCalls.push(name)
-          liveSnapshot.machines = liveSnapshot.machines.filter(
-            (m) => m.name !== name,
-          )
-          emitSnapshot()
+          const snap = structuredClone(tb.getSnapshot())
+          snap.machines = snap.machines.filter((m) => m.name !== name)
+          tb.emitSnapshot(snap)
         },
         attach: async (opts: { terminal: string }) => {
           attachCalls.push(opts.terminal)
-          return {
-            terminal: liveSnapshot.terminals.find(
-              (t) => t.address === opts.terminal,
-            )!,
-            automaticInput: true,
-            resizeNotifications: true,
-            write: () => {},
-            resize: () => {},
-            focus: () => {},
-            ack: () => {},
-            close: async () => {},
-          }
+          return baseAttach(opts)
         },
         getTranscript: async (addr: string) => makeTranscript(addr),
-        unwatchTranscript: async () => {},
         loadEarlierTranscript: async (addr: string) => makeTranscript(addr),
-        listTranscriptCandidates: async () => [],
         bindTranscript: async (addr: string) => makeTranscript(addr),
-        onTranscriptUpdate: () => () => {},
-        onLivePreview: () => () => {},
-        getApproval: async () => null,
-        resolveApproval: async () => ({
-          ok: true as const,
-          via: 'keys' as const,
-        }),
-        setActiveTerminal: async () => {},
-        onNavigateTerminal: () => () => {},
         getSettings: async () => structuredClone(herdrSettings),
         saveSettings: async (patch: Partial<HerdrSettings>) => {
           saveSettingsCalls.push(structuredClone(patch))
           herdrSettings = { ...herdrSettings, ...patch }
           return structuredClone(herdrSettings)
         },
-        askSideChat: async () => ({
-          ok: true as const,
-          answer: 'ok',
-          via: 'fork' as const,
-          thread: null,
-        }),
-        cancelSideChat: async () => {},
-        closeSideChat: async () => {},
-        getModelControl: async () => null,
-        applyModelChange: async () => ({
-          ok: false as const,
-          code: 'unsupported' as const,
-          message: 'unused',
-        }),
-        listCommands: async () => [],
-      }
+      })
 
-      const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        searchMessages: async () => [],
-        listApprovals: async () => [],
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'medium', 'high'],
-        }),
-        listEnvironments: async () => [],
-        showContextMenu: async (items) => {
+      tb.patchBridge({
+        showContextMenu: async (items: ContextMenuItem[]) => {
           lastContextMenuItems = items
           const action = nextContextMenuAction
           nextContextMenuAction = null
           return action
         },
-        copyMessageCode: async () => {},
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr: herdrBridge as unknown as DesktopBridge['herdr'],
-      }
+      })
 
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-      localStorage.removeItem('vela:herdr-sidebar-collapsed')
       localStorage.removeItem('vela:herdr-sidebar-sort')
       localStorage.removeItem('vela:theme')
     },
-    { settings: initialSettings, snapshot: herdrSnapshot },
   )
 
   try {

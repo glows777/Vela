@@ -4,7 +4,13 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RemoteCheckpointExecFn } from '../../src/main/herdr/checkpoints-remote.ts'
@@ -16,25 +22,38 @@ import type {
   HerdrMachineExecResult,
   HerdrSnapshot,
   HerdrTerminal,
+  HerdrTranscriptState,
 } from '../../src/shared/herdr.ts'
 import type {
   ProjectRecord,
   ProjectThreadRef,
 } from '../../src/shared/projects.ts'
 
+export interface MakeTempDirOptions {
+  realpath?: boolean
+  nativeRealpath?: boolean
+  baseDir?: string
+}
+
 export interface TempDirTracker {
-  makeTempDir(prefix?: string, opts?: { realpath?: boolean }): string
+  makeTempDir(prefix?: string, opts?: MakeTempDirOptions): string
   makeShortTempDir(prefix?: string): string
   cleanup(): void
+}
+
+function resolveTempDir(raw: string, opts?: MakeTempDirOptions): string {
+  if (opts?.nativeRealpath) return (realpathSync.native ?? realpathSync)(raw)
+  if (opts?.realpath) return realpathSync(raw)
+  return raw
 }
 
 /** Creates an isolated temporary directory tracker for `afterEach(() => dirs.cleanup())`. */
 export function createTempDirTracker(): TempDirTracker {
   const dirs: string[] = []
   return {
-    makeTempDir(prefix = 'vela-desktop-test-', opts?: { realpath?: boolean }) {
-      const raw = mkdtempSync(join(tmpdir(), prefix))
-      const dir = opts?.realpath ? realpathSync(raw) : raw
+    makeTempDir(prefix = 'vela-desktop-test-', opts?: MakeTempDirOptions) {
+      const raw = mkdtempSync(join(opts?.baseDir ?? tmpdir(), prefix))
+      const dir = resolveTempDir(raw, opts)
       dirs.push(dir)
       return dir
     },
@@ -54,10 +73,10 @@ export function createTempDirTracker(): TempDirTracker {
 export function makeTrackedTempDir(
   dirs: string[],
   prefix = 'vela-desktop-test-',
-  opts?: { realpath?: boolean },
+  opts?: MakeTempDirOptions,
 ): string {
-  const raw = mkdtempSync(join(tmpdir(), prefix))
-  const dir = opts?.realpath ? realpathSync(raw) : raw
+  const raw = mkdtempSync(join(opts?.baseDir ?? tmpdir(), prefix))
+  const dir = resolveTempDir(raw, opts)
   dirs.push(dir)
   return dir
 }
@@ -65,6 +84,26 @@ export function makeTrackedTempDir(
 export function cleanupTrackedTempDirs(dirs: string[]): void {
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+export interface CleanupStack {
+  track(fn: () => Promise<void> | void): void
+  flush(): Promise<void>
+}
+
+/** LIFO async/sync teardown stack for `afterEach(() => cleanups.flush())`. */
+export function createCleanupStack(): CleanupStack {
+  const fns: Array<() => Promise<void> | void> = []
+  return {
+    track(fn) {
+      fns.push(fn)
+    },
+    async flush() {
+      for (const fn of fns.splice(0).reverse()) {
+        await fn()
+      }
+    },
   }
 }
 
@@ -302,6 +341,50 @@ export function makeExecResult(
   return { code, stdout, stderr }
 }
 
+/** Builds a full `HerdrExecResult` fixture (with byte buffers and base64 fields). */
+export function makeHerdrExecResult(
+  overrides: Partial<HerdrExecResult> = {},
+): HerdrExecResult {
+  const stdout = overrides.stdout ?? ''
+  const stderr = overrides.stderr ?? ''
+  const stdoutBytes =
+    overrides.stdoutBytes ?? new Uint8Array(Buffer.from(stdout, 'utf8'))
+  const stderrBytes =
+    overrides.stderrBytes ?? new Uint8Array(Buffer.from(stderr, 'utf8'))
+  return {
+    stdout,
+    stderr,
+    stdoutBytes,
+    stderrBytes,
+    stdoutBase64:
+      overrides.stdoutBase64 ?? Buffer.from(stdoutBytes).toString('base64'),
+    stderrBase64:
+      overrides.stderrBase64 ?? Buffer.from(stderrBytes).toString('base64'),
+    code: 0,
+    signal: null,
+    truncated: false,
+    timed_out: false,
+    ms: 1,
+    ...overrides,
+  }
+}
+
+/** Builds a canonical `HerdrTranscriptState<Message>` fixture. */
+export function makeTranscriptState(
+  terminal: string,
+  overrides: Partial<HerdrTranscriptState<Message>> = {},
+): HerdrTranscriptState<Message> {
+  const messages = overrides.messages ?? []
+  return {
+    terminal,
+    binding: { kind: 'pending', engine: 'claude' },
+    messages,
+    hasEarlier: false,
+    totalLines: messages.length,
+    ...overrides,
+  }
+}
+
 /** Spawns real local python/shell commands with `HOME = remoteHome` to test remote Herdr exec paths. */
 export function createRealPythonMachineExec(remoteHome: string): {
   machineExec: RemoteCheckpointExecFn
@@ -396,7 +479,11 @@ export function initGitRepo(
   } = {},
 ): string {
   const branch = opts.branch ?? 'main'
-  execFileSync('git', ['init', '-b', branch], { cwd: dir, stdio: 'pipe' })
+  mkdirSync(dir, { recursive: true })
+  execFileSync('git', ['init', '-q', '-b', branch], {
+    cwd: dir,
+    stdio: 'pipe',
+  })
   execFileSync('git', ['config', 'user.email', 'test@example.com'], {
     cwd: dir,
     stdio: 'pipe',
@@ -411,11 +498,20 @@ export function initGitRepo(
     'utf8',
   )
   execFileSync('git', ['add', 'README.md'], { cwd: dir, stdio: 'pipe' })
-  execFileSync('git', ['commit', '-m', opts.commitMessage ?? 'init'], {
+  execFileSync('git', ['commit', '-q', '-m', opts.commitMessage ?? 'init'], {
     cwd: dir,
     stdio: 'pipe',
   })
   return realpathSync(dir)
+}
+
+/** Creates a tracked temp directory and initializes a local git repository in it. */
+export function initTempGitRepo(
+  tracker: TempDirTracker,
+  prefix = 'vela-git-repo-',
+  opts?: Parameters<typeof initGitRepo>[1],
+): string {
+  return initGitRepo(tracker.makeTempDir(prefix), opts)
 }
 
 /** Polls `predicate` until truthy or fails loudly after `timeoutMs`. */
@@ -433,6 +529,37 @@ export async function waitUntil(
   while (Date.now() < deadline) {
     if (await predicate()) return
     await Bun.sleep(intervalMs)
+  }
+  if (await predicate()) return
+  throw new Error(
+    `Timed out waiting for: ${label} (after ${effectiveTimeout}ms)`,
+  )
+}
+
+/** Polls `predicate` until it returns a truthy value (not `false`/`null`/`undefined`). */
+export async function waitForValue<T>(
+  predicate: () =>
+    | T
+    | false
+    | null
+    | undefined
+    | Promise<T | false | null | undefined>,
+  labelOrTimeout: string | number = 'value',
+  timeoutMs = 8_000,
+  intervalMs = 25,
+): Promise<T> {
+  const effectiveTimeout =
+    typeof labelOrTimeout === 'number' ? labelOrTimeout : timeoutMs
+  const label = typeof labelOrTimeout === 'string' ? labelOrTimeout : 'value'
+  const deadline = Date.now() + effectiveTimeout
+  while (Date.now() < deadline) {
+    const value = await predicate()
+    if (value !== false && value !== null && value !== undefined) return value
+    await Bun.sleep(intervalMs)
+  }
+  const finalValue = await predicate()
+  if (finalValue !== false && finalValue !== null && finalValue !== undefined) {
+    return finalValue
   }
   throw new Error(
     `Timed out waiting for: ${label} (after ${effectiveTimeout}ms)`,

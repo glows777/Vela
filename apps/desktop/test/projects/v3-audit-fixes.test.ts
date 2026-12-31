@@ -1,17 +1,7 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHerdrRuntime } from '../../src/main/herdr/runtime.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
   createDesktopProjectsWiring,
   type DesktopProjectsWiring,
@@ -22,114 +12,34 @@ import {
   formatWakeContextHeader,
   ProjectPresenceTracker,
 } from '../../src/main/projects/presence.ts'
-import {
-  ProjectRuntime,
-  type ProjectRuntimeHerdrHost,
-} from '../../src/main/projects/runtime.ts'
+import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
 import { projectTurnStateLocation } from '../../src/main/projects/session-bundle.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import type { HerdrTerminal } from '../../src/shared/herdr.ts'
 import {
   FakeHerdrCore,
   makeTerminalRecord,
   waitFor,
 } from '../herdr-fake-core.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  callProjectMcpTool as callMcpTool,
+  createProjectsTestScope,
+  initProjectGitRepo,
+} from './projects-test-helpers.ts'
+import { readProjectSessionToken } from './test-token-helper.ts'
 
-const tempDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
-
-afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) {
-    await fn()
-  }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
+const {
+  dirs,
+  callbacks: cleanupFns,
+  makeTempDir,
+} = createProjectsTestScope({ realpath: true })
 
 function initGitRepo(name: string, remoteOrigin?: string): string {
-  const dir = makeTempDir(`vela-audit-repo-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' })
-  execFileSync('git', ['config', 'user.email', 'test@vela.dev'], {
-    cwd: dir,
-    stdio: 'ignore',
+  return initProjectGitRepo(dirs, `vela-audit-repo-${name}-`, {
+    readmeContent: `# ${name}\n`,
+    remoteOrigin,
+    realpath: true,
   })
-  execFileSync('git', ['config', 'user.name', 'Vela Test'], {
-    cwd: dir,
-    stdio: 'ignore',
-  })
-  writeFileSync(join(dir, 'README.md'), `# ${name}\n`)
-  execFileSync('git', ['add', 'README.md'], { cwd: dir, stdio: 'ignore' })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
-  if (remoteOrigin) {
-    execFileSync('git', ['remote', 'add', 'origin', remoteOrigin], {
-      cwd: dir,
-      stdio: 'ignore',
-    })
-  }
-  return dir
-}
-
-async function callMcpTool(
-  mcpUrl: string,
-  token: string,
-  name: string,
-  args: Record<string, unknown> = {},
-): Promise<{
-  httpStatus: number
-  isError: boolean
-  errorCode?: number
-  errorMessage?: string
-  payload?: Record<string, unknown>
-  rawText?: string
-}> {
-  const res = await fetch(mcpUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    }),
-  })
-  const json = (await res.json()) as {
-    result?: {
-      isError?: boolean
-      content?: Array<{ type: string; text: string }>
-    }
-    error?: { code: number; message: string }
-  }
-  const rawText = json.result?.content?.[0]?.text
-  let payload: Record<string, unknown> | undefined
-  if (rawText) {
-    try {
-      payload = JSON.parse(rawText) as Record<string, unknown>
-    } catch {
-      // Plain text error payload
-    }
-  }
-  return {
-    httpStatus: res.status,
-    isError: Boolean(json.result?.isError || json.error),
-    errorCode: json.error?.code,
-    errorMessage: json.error?.message,
-    payload,
-    rawText,
-  }
 }
 
 function readTokenFromLaunch(launched: {
@@ -141,18 +51,8 @@ function readTokenFromLaunch(launched: {
     agyPluginDir?: string
   }
 }): string | null {
-  if (launched.env.VELA_PROJECT_TOKEN) return launched.env.VELA_PROJECT_TOKEN
-  const b = launched.sessionBundle
-  const files = [
-    b?.mcpConfigFile,
-    b?.claudeMcpConfigFile,
-    b?.agyPluginDir ? join(b.agyPluginDir, 'mcp_config.json') : undefined,
-  ].filter((p): p is string => Boolean(p && existsSync(p)))
-  for (const file of files) {
-    const raw = readFileSync(file, 'utf8')
-    const match = /vpt_[A-Za-z0-9_-]+/.exec(raw)
-    if (match?.[0]) return match[0]
-  }
+  const fromBundle = readProjectSessionToken(launched)
+  if (fromBundle) return fromBundle
   for (const arg of launched.argv) {
     const match = /vpt_[A-Za-z0-9_-]+/.exec(arg)
     if (match?.[0]) return match[0]
@@ -161,119 +61,26 @@ function readTokenFromLaunch(launched: {
 }
 
 function createV3FakeHost(home: string) {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
-  const sent: Array<{ terminal: string; text: string }> = []
   let onSendHook:
     | ((address: string, text: string) => Promise<void> | void)
     | null = null
-  const worktreeService = new GitWorktreeService({ home })
-
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
+  const base = createFakeProjectHerdrHost(home, {
     socketPath: '/tmp/v3-audit-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
+    pidBase: 6200,
+    initialStatus: { state: 'idle' },
   })
-
-  const emitSnapshot = () => {
-    const snap = buildSnapshot()
-    for (const listener of snapshotListeners) listener(snap)
-  }
-
-  const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    client: {
-      getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? 'claude',
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 6200 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'idle' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        emitSnapshot()
-        return term
-      },
-      async get(address) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Missing terminal ${address}`)
-        return found
-      },
-      async label(address, labels) {
-        const cur = terminals.get(address)!
-        const next = { ...cur, labels: { ...cur.labels, ...labels } }
-        terminals.set(address, next)
-        emitSnapshot()
-        return next
-      },
-      async send(address, text) {
-        if (onSendHook) await onSendHook(address, text)
-        sent.push({ terminal: address, text })
-        const cur = terminals.get(address)
-        if (cur) terminals.set(address, { ...cur, turn: cur.turn + 1 })
-        return { ok: true }
-      },
-      async kill(address) {
-        const cur = terminals.get(address)!
-        const next: HerdrTerminal = {
-          ...cur,
-          state: 'finished',
-          exit_code: 0,
-          finished_ms: Date.now(),
-        }
-        terminals.set(address, next)
-        emitSnapshot()
-        return next
-      },
-      async rm(address) {
-        terminals.delete(address)
-        emitSnapshot()
-      },
-    },
-    subscribeSnapshot(listener) {
-      snapshotListeners.add(listener)
-      return () => snapshotListeners.delete(listener)
-    },
+  const sent: Array<{ terminal: string; text: string }> = []
+  base.host.client.send = async (address: string, text: string) => {
+    if (onSendHook) await onSendHook(address, text)
+    sent.push({ terminal: address, text })
+    const cur = base.terminals.get(address)
+    if (cur) base.terminals.set(address, { ...cur, turn: cur.turn + 1 })
+    return { ok: true } as never
   }
 
   return {
-    host,
-    terminals,
+    host: base.host,
+    terminals: base.terminals,
     sent,
     setOnSend(
       fn: ((address: string, text: string) => Promise<void> | void) | null,
@@ -281,13 +88,12 @@ function createV3FakeHost(home: string) {
       onSendHook = fn
     },
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
-      const cur = terminals.get(address)!
-      terminals.set(address, { ...cur, ...patch })
-      emitSnapshot()
+      const cur = base.terminals.get(address)!
+      base.terminals.set(address, { ...cur, ...patch })
+      base.emitSnapshot()
     },
     dispose() {
-      worktreeService.dispose()
-      snapshotListeners.clear()
+      base.dispose()
     },
   }
 }
@@ -333,26 +139,35 @@ function observeQueuedWakes(
   }
 }
 
+async function startV3AuditRuntime(
+  prefix: string,
+  v3Options?: ConstructorParameters<typeof ProjectRuntime>[0]['v3Options'],
+) {
+  const agentDir = makeTempDir(`vela-${prefix}-agent-`)
+  const home = makeTempDir(`vela-${prefix}-home-`)
+  const harness = createV3FakeHost(home)
+  cleanupFns.push(() => harness.dispose())
+  const runtime = new ProjectRuntime({
+    herdr: harness.host,
+    paths: { agentDir, env: {} },
+    launchOptions: { home, env: {} },
+    sleepPolicyOptions: { sweepIntervalMs: 0 },
+    routinePollIntervalMs: 0,
+    ...(v3Options ? { v3Options } : {}),
+  })
+  cleanupFns.push(() => runtime.dispose())
+  await runtime.start()
+  return { agentDir, home, harness, runtime }
+}
+
 describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
   test('P1 #2: Restored MCP tools (get_project_info, library_*, register_artifact, message_*) enforce ACL, P2P turn-state, and single-flight queueing', async () => {
-    const agentDir = makeTempDir('vela-p12-agent-')
-    const home = makeTempDir('vela-p12-home-')
     const repo1 = initGitRepo('p12-r1', 'git@github.com:acme/alpha-api.git')
     const repo2 = initGitRepo('p12-r2', 'https://github.com/acme/alpha-ui.git')
     const linkedDir = makeTempDir('vela-p12-linked-')
     writeFileSync(join(linkedDir, 'spec.txt'), 'Spec notes')
 
-    const harness = createV3FakeHost(home)
-    cleanupFns.push(() => harness.dispose())
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
+    const { agentDir, harness, runtime } = await startV3AuditRuntime('p12')
 
     const alpha = await runtime.createProject({
       name: 'Alpha Hub',
@@ -569,44 +384,31 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
     expect(parseGitRemoteOwnerRepo('git@github.com:../evil.git')).toBeNull()
     expect(parseGitRemoteOwnerRepo('https://github.com/acme/..')).toBeNull()
 
-    const agentDir = makeTempDir('vela-p135-agent-')
-    const home = makeTempDir('vela-p135-home-')
     const repoOrigin = initGitRepo(
       'p135-origin',
       'git@github.com:acme/vela-core.git',
     )
     const repoFallback = initGitRepo('p135-fallback')
 
-    const harness = createV3FakeHost(home)
-    cleanupFns.push(() => harness.dispose())
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-      v3Options: {
-        eventWatcher: {
-          prPollIntervalSec: 3600,
-          runGhApi: async (req) => {
-            if (req.endpoint.endsWith('/pulls/101')) {
-              return {
-                status: 200,
-                data: {
-                  state: 'open',
-                  merged: false,
-                  title: 'PR 101',
-                  head: { sha: 'abc' },
-                },
-              }
+    const { agentDir, harness, runtime } = await startV3AuditRuntime('p135', {
+      eventWatcher: {
+        prPollIntervalSec: 3600,
+        runGhApi: async (req) => {
+          if (req.endpoint.endsWith('/pulls/101')) {
+            return {
+              status: 200,
+              data: {
+                state: 'open',
+                merged: false,
+                title: 'PR 101',
+                head: { sha: 'abc' },
+              },
             }
-            return { status: 200, data: [] }
-          },
+          }
+          return { status: 200, data: [] }
         },
       },
     })
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
 
     const proj = await runtime.createProject({
       name: 'Contract Precision',
@@ -1080,20 +882,7 @@ describe('Projects v3 Spec Audit Fixes (#86 + #89)', () => {
   })
 
   test('Concurrency regressions: fast routine MCP response during deliverWake + queued P2P ask immediate rejection on grant revocation or send failure', async () => {
-    const agentDir = makeTempDir('vela-conc-agent-')
-    const home = makeTempDir('vela-conc-home-')
-    const harness = createV3FakeHost(home)
-    cleanupFns.push(() => harness.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
+    const { harness, runtime } = await startV3AuditRuntime('conc')
 
     const alpha = await runtime.createProject({
       name: 'Conc Alpha',
