@@ -1120,17 +1120,12 @@ test('zh-Hans visually clamped proposal summary (<96 chars) exposes 展开/收�
     expect(
       await resizeCard.locator('[data-proposal-summary-toggle]').count(),
     ).toBe(0)
+
+    // Narrow to 640px so both prop-narrow-resize and prop-zh-89 deterministically wrap even on fontless CI runners.
     await page.setViewportSize({ width: 640, height: 860 })
     await resizeCard
       .locator('[data-proposal-summary-toggle="prop-narrow-resize"]')
       .waitFor()
-    await page.setViewportSize({ width: 1280, height: 860 })
-    await waitUntil(
-      async () =>
-        (await resizeCard.locator('[data-proposal-summary-toggle]').count()) ===
-        0,
-      'ResizeObserver hides toggle after widening back to 1280px',
-    )
 
     const longCard = page.locator('[data-propose-threads-card="prop-zh-89"]')
     await longCard.waitFor()
@@ -1157,6 +1152,14 @@ test('zh-Hans visually clamped proposal summary (<96 chars) exposes 展开/收�
     expect(
       (await measureSummary('prop-zh-89')).clientHeight,
     ).toBeLessThanOrEqual(clampedMetrics.clientHeight + 1)
+
+    await page.setViewportSize({ width: 1280, height: 860 })
+    await waitUntil(
+      async () =>
+        (await resizeCard.locator('[data-proposal-summary-toggle]').count()) ===
+        0,
+      'ResizeObserver hides toggle after widening back to 1280px',
+    )
 
     await longCard.locator('[data-proposal-start-all="prop-zh-89"]').click()
     const settledCard = page.locator(

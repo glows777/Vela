@@ -223,13 +223,33 @@ function createOrchestratorHarness(opts?: {
   }
 }
 
+function trackWorktreeCleanup(
+  worktreeService: GitWorktreeService,
+  worktreePath: string,
+): void {
+  cleanupCallbacks.push(async () => {
+    await worktreeService.removeWorktree({
+      machine: null,
+      worktreePath,
+      deleteBranch: true,
+      force: true,
+    })
+  })
+}
+
 afterEach(async () => {
+  let firstError: unknown
   while (cleanupCallbacks.length > 0) {
-    await cleanupCallbacks.pop()!()
+    try {
+      await cleanupCallbacks.pop()!()
+    } catch (error) {
+      firstError ??= error
+    }
   }
   while (scratchDirs.length > 0) {
     rmSync(scratchDirs.pop()!, { recursive: true, force: true })
   }
+  if (firstError) throw firstError
 })
 
 describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wakes', () => {
@@ -593,16 +613,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
     releaseBatchRelay()
     const batch = await batchPromise
     for (const launched of batch.started) {
-      cleanupCallbacks.push(() =>
-        h.worktreeService
-          .removeWorktree({
-            machine: null,
-            worktreePath: launched.worktree.worktreePath,
-            deleteBranch: true,
-            force: true,
-          })
-          .catch(() => {}),
-      )
+      trackWorktreeCleanup(h.worktreeService, launched.worktree.worktreePath)
     }
 
     // Single startProposedThread and immediate spawnThread follow the same causal contract.
@@ -616,15 +627,9 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
       's1',
       { runSetupScript: false },
     )
-    cleanupCallbacks.push(() =>
-      h.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: single.launched.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {}),
+    trackWorktreeCleanup(
+      h.worktreeService,
+      single.launched.worktree.worktreePath,
     )
     expect(timeline).toEqual([
       'thread_launched:Single Launch',
@@ -639,16 +644,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(() =>
-      h.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: direct.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {}),
-    )
+    trackWorktreeCleanup(h.worktreeService, direct.worktree.worktreePath)
     expect(timeline).toEqual(['thread_launched:Direct Spawn'])
   })
 })

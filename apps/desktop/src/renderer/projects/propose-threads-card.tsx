@@ -80,7 +80,7 @@ export function ProposeThreadsCard({
   onStartAll: (proposalId: string) => Promise<void>
   onOpenThread: (threadId: string) => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const reduced = useReducedMotion() ?? false
   const liveMotion = useLiveMotionScope()
   const animateEnter =
@@ -130,7 +130,9 @@ export function ProposeThreadsCard({
     const el = summaryRef.current
     if (!el) return
 
+    let cancelled = false
     const measure = () => {
+      if (cancelled) return
       if (el.clientHeight > 0 || el.clientWidth > 0) {
         setSummaryOverflows(
           el.scrollHeight > el.clientHeight + 1 ||
@@ -142,16 +144,25 @@ export function ProposeThreadsCard({
     }
 
     measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => observer.disconnect()
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    observer?.observe(el)
+    if (typeof document !== 'undefined') {
+      void document.fonts?.ready?.then(() => {
+        if (!cancelled) measure()
+      })
+    }
+    return () => {
+      cancelled = true
+      observer?.disconnect()
+    }
   }, [
     trimmedSummary,
     summaryExpanded,
     allStarted,
     detailsExpanded,
     visibleItems.length,
+    locale,
   ])
 
   if (visibleItems.length === 0) return null

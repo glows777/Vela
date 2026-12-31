@@ -895,6 +895,17 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       }
     })
 
+    const trackWorktree = (worktreePath: string) => {
+      cleanupCallbacks.push(async () => {
+        await controllable.host.worktreeService.removeWorktree({
+          machine: null,
+          worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+      })
+    }
+
     const prop = await runtime.proposeThreads(proj.slug, [
       { id: 'rt-1', title: 'Open Me', repoId: 'r1' },
       { id: 'rt-2', title: 'Immediate Alpha', repoId: 'r1' },
@@ -903,16 +914,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       runSetupScript: false,
     })
     for (const launched of batch.started) {
-      cleanupCallbacks.push(() =>
-        controllable.host.worktreeService
-          .removeWorktree({
-            machine: null,
-            worktreePath: launched.worktree.worktreePath,
-            deleteBranch: true,
-            force: true,
-          })
-          .catch(() => {}),
-      )
+      trackWorktree(launched.worktree.worktreePath)
     }
     expect(events).toEqual([
       'thread_launched:Open Me',
@@ -930,16 +932,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       'rt-single',
       { runSetupScript: false },
     )
-    cleanupCallbacks.push(() =>
-      controllable.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: single.launched.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {}),
-    )
+    trackWorktree(single.launched.worktree.worktreePath)
     expect(events).toEqual([
       'thread_launched:Single Row',
       'proposal_updated:resolved',
@@ -951,16 +944,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(() =>
-      controllable.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: spawned.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {}),
-    )
+    trackWorktree(spawned.worktree.worktreePath)
     expect(events).toEqual(['thread_launched:Direct Worker'])
   })
 })
