@@ -233,7 +233,7 @@ To attach to a running session without drawing text twice, subscribe to deltas f
 
 A `thread_updated` event belongs to the coordinator (`sessionId`) and identifies the child in `threadSessionId`. Its reason is `created`, `renamed`, `archived`, `reopened`, `deleted` or `state_changed`. Refresh the session projection on these events. On reconnect, replay `events.list({ sessionId: hubId, afterSeq })` or filter by `projectId`, including after a child was deleted. Pass optional `types` (a list of non-empty event type strings; `[]` returns `[]`) to filter rows in SQLite before deserializing payloads, and `order: 'asc' | 'desc'` (default `'asc'`) to control sequence order.
 
-See [02-events.ts](../examples/sdk/02-events.ts) and [JSON mode](json.md).
+See [02-events.ts](../examples/sdk/02-events.ts) and [JSON mode](json.md). For in-process extension hook events (`vela.on(...)` / `VelaEvent` from `@glows777/vela/extension-api`), see [Extensions](extensions.md#notification-events).
 
 ### Failed agent runs
 

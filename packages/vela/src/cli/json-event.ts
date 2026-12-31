@@ -21,10 +21,46 @@ const CLOSED_PIPE_CODES = new Set([
   'ERR_STREAM_WRITE_AFTER_END',
 ])
 let guarded = false
+let stdoutClosed = false
+let stdoutCloseHandler: ((code: string) => void) | undefined
 
-function onStdoutError(error: unknown): never {
+function closedPipeCode(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | undefined)?.code
-  if (typeof code === 'string' && CLOSED_PIPE_CODES.has(code)) process.exit(0)
+  return typeof code === 'string' && CLOSED_PIPE_CODES.has(code)
+    ? code
+    : undefined
+}
+
+/** Returns true once stdout has reported a closed downstream pipe (`EPIPE` / destroyed stream). */
+export function isStdoutClosed(): boolean {
+  return stdoutClosed
+}
+
+/**
+ * Registers the handler invoked once when stdout closes (`EPIPE` / `ERR_STREAM_DESTROYED` /
+ * `ERR_STREAM_WRITE_AFTER_END`). Returns an unregister function.
+ */
+export function setStdoutCloseHandler(
+  handler: ((code: string) => void) | undefined,
+): () => void {
+  stdoutCloseHandler = handler
+  return () => {
+    if (stdoutCloseHandler === handler) stdoutCloseHandler = undefined
+  }
+}
+
+function onStdoutError(error: unknown): void {
+  const pipeCode = closedPipeCode(error)
+  if (pipeCode) {
+    if (stdoutClosed) return
+    stdoutClosed = true
+    if (stdoutCloseHandler) {
+      stdoutCloseHandler(pipeCode)
+      return
+    }
+    process.exit(0)
+  }
+  if (stdoutClosed) return
   console.error(`[stdout] ${error instanceof Error ? error.message : error}`)
   process.exit(1)
 }
@@ -32,9 +68,10 @@ function onStdoutError(error: unknown): never {
 /**
  * Write to stdout and wait for it to drain when the buffer is full.
  * All json / print protocol output goes through here; console is redirected to stderr.
- * If the reader closes stdout (EPIPE), the process exits quietly with code 0.
+ * If the reader closes stdout (EPIPE), the registered close handler runs (or the process exits 0).
  */
 export function writeStdout(text: string): Promise<void> {
+  if (stdoutClosed) return Promise.resolve()
   if (!guarded) {
     guarded = true
     process.stdout.on('error', onStdoutError)
@@ -43,7 +80,9 @@ export function writeStdout(text: string): Promise<void> {
     if (process.stdout.write(text)) return Promise.resolve()
   } catch (error) {
     onStdoutError(error)
+    return Promise.resolve()
   }
+  if (stdoutClosed) return Promise.resolve()
   return new Promise((resolve) => {
     const finish = () => {
       process.stdout.off('drain', finish)

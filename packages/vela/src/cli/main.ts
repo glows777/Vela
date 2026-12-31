@@ -25,7 +25,12 @@ import { formatContextFileList } from './context-display.ts'
 import { transferInstallation } from './daemon-transfer.ts'
 import { errorMessage } from './error.ts'
 import { readAttachments } from './files.ts'
-import { redirectConsoleToStderr, writeStdout } from './json-event.ts'
+import {
+  isStdoutClosed,
+  redirectConsoleToStderr,
+  setStdoutCloseHandler,
+  writeStdout,
+} from './json-event.ts'
 import { createConsoleLogger, createInteractiveLogger } from './logger.ts'
 import { installationId } from './login.ts'
 import { runPrintMode } from './print-mode.ts'
@@ -48,6 +53,7 @@ import {
   SESSIONS_HELP,
   USAGE,
 } from './setup.ts'
+import { createCliShutdownController } from './shutdown.ts'
 
 // Forge ships one unpacked CLI module and its adjacent Photon WASM. A preview
 // worker in that bundle must stop here before argument parsing or daemon startup.
@@ -358,16 +364,28 @@ let activeSessionId: string | undefined
 let probeSessionId: string | undefined
 let clearSessionOverrides: (() => Promise<void>) | undefined
 let disconnectListener: ((error: Error) => void) | undefined
-let signalCode: number | undefined
+const shutdown = createCliShutdownController({
+  stopActiveRun: async (reason) => {
+    if (activeSessionId && runtime) {
+      await runtime.stop(activeSessionId, reason)
+    }
+  },
+  cleanup: async () => {
+    if (probeSessionId && runtime) {
+      const id = probeSessionId
+      probeSessionId = undefined
+      await runtime.sessions.delete(id).catch(() => {})
+    }
+    await clearSessionOverrides?.().catch(() => {})
+    await runtime?.dispose().catch(() => {})
+  },
+  exitProcess: (code) => {
+    process.exit(code)
+  },
+})
 const exit = async (code: number): Promise<never> => {
-  if (probeSessionId && runtime) {
-    const id = probeSessionId
-    probeSessionId = undefined
-    await runtime.sessions.delete(id).catch(() => {})
-  }
-  await clearSessionOverrides?.().catch(() => {})
-  await runtime?.dispose().catch(() => {})
-  process.exit(signalCode ?? code)
+  await shutdown.exit(code)
+  process.exit(code)
 }
 
 try {
@@ -380,6 +398,9 @@ try {
   })
 
   if (mode !== 'interactive') {
+    setStdoutCloseHandler((code) => {
+      void shutdown.onStdoutClosed(code)
+    })
     const signals: [NodeJS.Signals, number][] = [
       ['SIGINT', 130],
       ['SIGTERM', 143],
@@ -389,16 +410,7 @@ try {
     ]
     for (const [signal, code] of signals)
       process.on(signal, () => {
-        if (signalCode !== undefined) process.exit(code)
-        signalCode = code
-        if (activeSessionId && runtime) {
-          void runtime
-            .stop(activeSessionId, signal)
-            .catch(() => {})
-            .finally(() => exit(code))
-        } else {
-          void exit(code)
-        }
+        void shutdown.onSignal(signal, code)
       })
   }
   const transientEnv = pickTransientEnv(env)
@@ -652,6 +664,9 @@ try {
     process.exit(0)
   }
 } catch (error) {
+  if (isStdoutClosed()) {
+    await exit(0)
+  }
   const errMsgs: string[] = []
   for (
     let cause: unknown = error;

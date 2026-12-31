@@ -123,7 +123,7 @@ export interface ExtensionAPI {
    * credential with `ctx.credential()` on each request.
    */
   registerProvider(name: string, provider: ProviderDefinition): void
-  /** Registers a `/name` command: `session.prompt('/name args')` runs it instead of sending it to the model. */
+  /** Registers a `/name` command: `runtime.sessions.runCommand(sessionId, '/name args')` (and CLI slash-command input) runs it instead of sending it to the model. */
   registerCommand(name: string, command: ExtensionCommand): void
   /** Subscribes to an event; handlers run in extension load and registration order. Returns an unsubscribe function. */
   on<K extends ExtensionEventName>(
