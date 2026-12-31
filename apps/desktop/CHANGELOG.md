@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Desktop updates modal layout & warning strip (`UpdateControls` in `updates.tsx`)**: switched `dialog = true` from the horizontal Settings card row (`cardRow`) to a stacked inset `bg-canvas` status panel inside the `bg-paper` modal so version titles and multi-sentence status descriptions always span full width (2–3 readable lines instead of wrapping into a cramped narrow column beside action buttons), placed `Release notes` and the primary/secondary action on a dedicated right-aligned row below the description (omitting empty action rows during `switching`/`disabled`), styled the `blocked` unsaved-draft alert (`role="alert"`) with semantic vermilion warning tokens (`bg-accent-soft`, `border-accent/25`, `text-accent-ink`) and an `AlertCircle` icon inside `<Collapsible>`, separated the `Automatically check for updates` preference row cleanly on the modal paper surface aligned to the dialog rail, and allowed graceful wrapping (`flex-wrap` + `min-w-[min(100%,240px)]`) on the inline `Settings › About & Data` `#row-updates` row on narrow viewports. [#1434](https://github.com/glows777/Vela/issues/1434)
+
 ## [0.17.5] - 2026-12-31
 
 ### Fixed
