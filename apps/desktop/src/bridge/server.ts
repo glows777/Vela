@@ -11,6 +11,7 @@ import { dirname, join, resolve } from 'node:path'
 import { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
+import { createHerdrNotificationPreviewResolver } from '../main/herdr/snooze-wiring.ts'
 import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import type { HostServiceRouter } from '../main/protocol-router/index.ts'
 import { createUsageService, type UsageService } from '../main/usage/service.ts'
@@ -210,6 +211,10 @@ export async function createBridgeServer(
       runtime.activeSubagentsService.hasActiveSubagents(address),
     awaitActiveSubagentsCheck: (address) =>
       runtime.activeSubagentsService.checkHasActiveSubagentsFresh(address),
+    resolvePreview: createHerdrNotificationPreviewResolver(
+      runtime.client,
+      runtime.transcriptService,
+    ),
     env: options.notificationEnv,
     onDeliveryError: (channel, error) => {
       options.onError?.(`webhook:${channel}`, error)

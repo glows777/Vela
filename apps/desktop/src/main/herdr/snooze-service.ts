@@ -18,21 +18,16 @@ import type {
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import { deliverTerminalPrompt } from './commands.ts'
-import { dismissClaudeLimitMenuForKeysClient } from './limit-menu.ts'
-import {
-  inspectTerminalScreen,
-  resolveTerminalScreenEngine,
-} from './screen-state/index.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
 import {
   type ParsedRateLimit,
-  parseRateLimitText,
   parseTerminalStatusRateLimit,
 } from './snooze-parse.ts'
 import {
   type AutoRunMark,
   buildPersistedSnoozeDoc,
   captureSuspendedWorkingSnooze,
+  checkBlockedScreenIsRateLimit,
   computeSnoozeSchedule,
   type IncidentMark,
   isDismissedIncident,
@@ -41,6 +36,8 @@ import {
   MAX_SNOOZED_ENTRIES,
   migrateSnoozeAddressMarks,
   normalizeSnoozeDetail,
+  performSnoozeWake,
+  probeRateLimitForTerminal,
   resolveSnoozeStorePath,
   resolveSuspendedWorkingSnooze,
   SNOOZE_STATE_TTL_MS,
@@ -101,6 +98,7 @@ export class HerdrSnoozeService {
   private readonly autoRuns: Map<string, AutoRunMark>
   private readonly prevStatus = new Map<string, string>()
   private readonly evaluatedSig = new Map<string, string>()
+  private readonly snoozedBlockedSig = new Map<string, string>()
   private readonly suspendedOnWorking = new Map<
     string,
     SuspendedWorkingSnooze
@@ -206,6 +204,7 @@ export class HerdrSnoozeService {
       ...(prompt ? { prompt } : {}),
     }
     this.items.set(input.terminal, item)
+    this.snoozedBlockedSig.delete(input.terminal)
     this.suspendedOnWorking.delete(input.terminal)
     this.dismissed.delete(input.terminal)
     this.fired.delete(input.terminal)
@@ -231,7 +230,7 @@ export class HerdrSnoozeService {
     const shouldPrompt =
       existing.reason !== 'manual' || Boolean(existing.prompt?.trim())
     const prompt = existing.prompt?.trim() || DEFAULT_RESUME_PROMPT
-    await this.performWake(terminal, shouldPrompt ? prompt : null)
+    await this.wakeTerminal(terminal, shouldPrompt ? prompt : null)
     return true
   }
 
@@ -257,6 +256,7 @@ export class HerdrSnoozeService {
     const existing = this.items.get(terminal)
     if (!existing) return null
     this.items.delete(terminal)
+    this.snoozedBlockedSig.delete(terminal)
     if (existing.incidentKey) {
       const detail = normalizeSnoozeDetail(existing.detail)
       this.dismissed.set(terminal, {
@@ -299,6 +299,7 @@ export class HerdrSnoozeService {
       if (captured) this.suspendedOnWorking.set(terminal, captured)
     }
     const hadItem = this.items.delete(terminal)
+    this.snoozedBlockedSig.delete(terminal)
 
     let changed = hadItem
     if (this.dismissed.delete(terminal)) changed = true
@@ -471,7 +472,23 @@ export class HerdrSnoozeService {
         this.suspendedOnWorking.delete(addr)
       }
 
-      if (this.items.has(addr)) continue
+      if (this.items.has(addr)) {
+        if (next === 'blocked' && !this.inFlightWakes.has(addr)) {
+          const bSig = `${terminal.turn}:blocked:${terminal.status_ms ?? 0}`
+          if (
+            this.snoozedBlockedSig.get(addr) !== bSig &&
+            !parseTerminalStatusRateLimit(terminal.status, this.now())
+          ) {
+            this.snoozedBlockedSig.set(addr, bSig)
+            this.enqueueEvaluation(addr, () =>
+              this.probeSnoozedBlocked(terminal, bSig),
+            )
+          }
+        } else {
+          this.snoozedBlockedSig.delete(addr)
+        }
+        continue
+      }
 
       // Fast synchronous check on status.msg/title so notification suppression has 0ms race.
       const directLimit = parseTerminalStatusRateLimit(
@@ -499,7 +516,9 @@ export class HerdrSnoozeService {
       const sig = `${terminal.turn}:${next}:${terminal.status_ms ?? 0}`
       if (this.evaluatedSig.get(addr) === sig) continue
       this.evaluatedSig.set(addr, sig)
-      this.scheduleAsyncProbe(terminal)
+      this.enqueueEvaluation(addr, () =>
+        this.probeTerminalForRateLimit(terminal),
+      )
     }
 
     this.checkDue()
@@ -509,6 +528,7 @@ export class HerdrSnoozeService {
   forgetTerminal(address: string): void {
     this.prevStatus.delete(address)
     this.evaluatedSig.delete(address)
+    this.snoozedBlockedSig.delete(address)
     this.suspendedOnWorking.delete(address)
     const hadItem = this.items.delete(address)
     const hadMeta =
@@ -543,13 +563,13 @@ export class HerdrSnoozeService {
     this.inFlightEvaluations.clear()
     this.prevStatus.clear()
     this.evaluatedSig.clear()
+    this.snoozedBlockedSig.clear()
     this.suspendedOnWorking.clear()
   }
 
-  private scheduleAsyncProbe(terminal: HerdrTerminal): void {
-    const addr = terminal.address
-    if (this.inFlightEvaluations.has(addr)) return
-    const task = this.probeTerminalForRateLimit(terminal).finally(() => {
+  private enqueueEvaluation(addr: string, run: () => Promise<void>): void {
+    const prev = this.inFlightEvaluations.get(addr)
+    const task = (prev ? prev.catch(() => {}).then(run) : run()).finally(() => {
       if (this.inFlightEvaluations.get(addr) === task) {
         this.inFlightEvaluations.delete(addr)
       }
@@ -557,42 +577,57 @@ export class HerdrSnoozeService {
     this.inFlightEvaluations.set(addr, task)
   }
 
+  private async probeSnoozedBlocked(
+    terminal: HerdrTerminal,
+    sig: string,
+  ): Promise<void> {
+    const addr = terminal.address
+    if (
+      this.disposed ||
+      !this.items.has(addr) ||
+      this.inFlightWakes.has(addr)
+    ) {
+      return
+    }
+    const isRateLimit = await checkBlockedScreenIsRateLimit({
+      terminal,
+      nowMs: this.now(),
+      readScreen: (a) => this.client.readScreen(a),
+    })
+    if (this.disposed) return
+    if (isRateLimit === null) {
+      if (this.snoozedBlockedSig.get(addr) === sig) {
+        this.snoozedBlockedSig.delete(addr)
+      }
+      return
+    }
+    if (isRateLimit || !this.items.has(addr) || this.inFlightWakes.has(addr)) {
+      return
+    }
+    const latest = this.client
+      .getSnapshot()
+      .terminals.find((t) => t.address === addr)
+    if (latest?.state !== 'live' || latest.status?.state !== 'blocked') return
+    if (parseTerminalStatusRateLimit(latest.status, this.now())) return
+    this.items.delete(addr)
+    this.snoozedBlockedSig.delete(addr)
+    this.suspendedOnWorking.delete(addr)
+    this.persist()
+    this.publish()
+    this.armTimer()
+  }
+
   private async probeTerminalForRateLimit(
     terminal: HerdrTerminal,
   ): Promise<void> {
     if (this.disposed || this.opts.isEnabled?.() === false) return
     const addr = terminal.address
-    const nowMs = this.now()
-
-    let detected: ParsedRateLimit | null = null
-    try {
-      const screenRes = await this.client.readScreen(addr)
-      if (this.disposed) return
-      if (screenRes?.text) {
-        detected = inspectTerminalScreen({
-          screen: screenRes.text,
-          terminal,
-          nowMs,
-        }).facts.rateLimit
-      }
-    } catch {
-      // Fall through to transcript check.
-    }
-
-    if (!detected && this.opts.readLatestAssistantText) {
-      const text = await this.opts
-        .readLatestAssistantText(addr)
-        .catch(() => null)
-      if (this.disposed) return
-      if (text) {
-        detected = parseRateLimitText(
-          text,
-          nowMs,
-          terminal.status?.state === 'error',
-        )
-      }
-    }
-
+    const detected = await probeRateLimitForTerminal({
+      terminal,
+      nowMs: this.now(),
+      readScreen: (a) => this.client.readScreen(a),
+      readLatestAssistantText: this.opts.readLatestAssistantText,
+    })
     if (this.disposed || !detected) return
     const latest = this.client
       .getSnapshot()
@@ -604,10 +639,16 @@ export class HerdrSnoozeService {
     ) {
       return
     }
-    this.observeRateLimit(addr, detected, {
+    const armed = this.observeRateLimit(addr, detected, {
       turn: latest.turn,
       statusMs: latest.status_ms ?? undefined,
     })
+    if (armed && latest.status?.state === 'blocked') {
+      this.snoozedBlockedSig.set(
+        addr,
+        `${latest.turn}:blocked:${latest.status_ms ?? 0}`,
+      )
+    }
   }
 
   private async fireEntry(item: StoredSnoozeItem): Promise<void> {
@@ -648,7 +689,7 @@ export class HerdrSnoozeService {
       const shouldPrompt =
         item.reason !== 'manual' || Boolean(item.prompt?.trim())
       const prompt = item.prompt?.trim() || DEFAULT_RESUME_PROMPT
-      const targetAddr = await this.performWake(
+      const targetAddr = await this.wakeTerminal(
         addr,
         shouldPrompt ? prompt : null,
       )
@@ -676,67 +717,25 @@ export class HerdrSnoozeService {
     }
   }
 
-  private async performWake(
+  private wakeTerminal(
     address: string,
     prompt: string | null,
   ): Promise<string> {
-    let targetAddr = address
-    if (this.opts.ensureAwakeForSend) {
-      targetAddr = await this.opts.ensureAwakeForSend(address)
-    }
-    const snap = this.client.getSnapshot()
-    const snapTerm = snap.terminals.find((t) => t.address === targetAddr)
-    if (snap.disconnected?.[targetAddr]) {
-      if (!this.opts.reconnectDisconnectedTerminal) {
-        throw new Error(
-          `Cannot auto-resume disconnected terminal ${targetAddr}: reconnect unavailable`,
-        )
-      }
-      const reconnected =
-        await this.opts.reconnectDisconnectedTerminal(targetAddr)
-      if (!reconnected) {
-        throw new Error(
-          `Could not reconnect disconnected terminal ${targetAddr} before resuming`,
-        )
-      }
-      targetAddr = reconnected
-    } else if (
-      snapTerm &&
-      snapTerm.state !== 'live' &&
-      this.opts.resumeFinishedTerminal
-    ) {
-      const resumed = await this.opts.resumeFinishedTerminal(targetAddr)
-      if (resumed) targetAddr = resumed
-    }
-
-    if (!prompt) return targetAddr
-
-    const targetTerm = this.client
-      .getSnapshot()
-      .terminals.find((t) => t.address === targetAddr)
-    const engine = resolveTerminalScreenEngine(targetTerm)
-    if (engine === 'claude') {
-      const readText = async () =>
-        (await this.client.readScreen(targetAddr).catch(() => null))?.text ??
-        null
-      const initialScreen = await readText()
-      if (initialScreen) {
-        await dismissClaudeLimitMenuForKeysClient({
-          engine,
-          address: targetAddr,
-          initialScreen,
-          readScreen: readText,
-          sendEsc: async () => {
-            await this.client.keys(targetAddr, ['Escape'])
-          },
-          sleep: this.opts.sleep,
-        })
-      }
-    }
-
-    await this.deliver(targetAddr, prompt)
-    this.opts.notifySent?.(targetAddr)
-    return targetAddr
+    return performSnoozeWake({
+      address,
+      prompt,
+      getSnapshot: () => this.client.getSnapshot(),
+      readScreen: (a) => this.client.readScreen(a),
+      sendEscape: async (a) => {
+        await this.client.keys(a, ['Escape'])
+      },
+      deliver: (a, text) => this.deliver(a, text),
+      ensureAwakeForSend: this.opts.ensureAwakeForSend,
+      reconnectDisconnectedTerminal: this.opts.reconnectDisconnectedTerminal,
+      resumeFinishedTerminal: this.opts.resumeFinishedTerminal,
+      notifySent: this.opts.notifySent,
+      sleep: this.opts.sleep,
+    })
   }
 
   private nextWakeDelayMs(nowMs: number): number | null {

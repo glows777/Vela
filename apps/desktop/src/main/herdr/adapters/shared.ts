@@ -35,6 +35,12 @@ import {
   identityToSessionBinding,
   resolveSessionIdentity,
 } from '../session-identity.ts'
+import {
+  isTranscriptFilePath,
+  isZstdTranscriptPath,
+  stripTranscriptExtension,
+} from '../transcript-store/addressing.ts'
+import { readTranscriptHeadAndTail } from '../transcript-store/io.ts'
 import type { EngineCapabilityDriver } from './engine-driver-types.ts'
 
 const FIND_TIMEOUT_SEC = 5
@@ -205,7 +211,19 @@ async function remoteListDirEntries(
 }
 
 const CODEX_FORK_TAIL_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl(?:\.zst)?$/i
+
+function selectPreferredUniquePath(
+  engine: 'pi' | 'codex' | 'claude',
+  paths: readonly string[],
+): string | null {
+  if (paths.length === 1) return paths[0]!
+  if (engine === 'codex' && paths.length > 1) {
+    const uncompressed = paths.filter((p) => !isZstdTranscriptPath(p))
+    if (uncompressed.length === 1) return uncompressed[0]!
+  }
+  return null
+}
 
 export async function findUniqueEngineFile(
   engine: 'pi' | 'codex' | 'claude',
@@ -221,15 +239,26 @@ export async function findUniqueEngineFile(
   const isCodex = engine === 'codex'
   const isClaude = engine === 'claude'
   const isCodexForkPrefix = isCodex && suffix.endsWith('_')
+  const codexStemSuffix =
+    isCodex && !isCodexForkPrefix ? stripTranscriptExtension(suffix) : suffix
   const matchesName = (name: string): boolean => {
     if (isClaude) return name === suffix
     if (isCodexForkPrefix) {
-      if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) return false
+      if (!name.startsWith('rollout-') || !isTranscriptFilePath(name)) {
+        return false
+      }
       const idx = name.indexOf(suffix)
       if (idx < 0) return false
       return CODEX_FORK_TAIL_RE.test(name.slice(idx + suffix.length))
     }
-    return (!isCodex || name.startsWith('rollout-')) && name.endsWith(suffix)
+    if (isCodex) {
+      return (
+        name.startsWith('rollout-') &&
+        isTranscriptFilePath(name) &&
+        stripTranscriptExtension(name).endsWith(codexStemSuffix)
+      )
+    }
+    return name.endsWith(suffix)
   }
   if (io.isLocal(on)) {
     const root = allowedRootPath(engine, io.homeDir)
@@ -238,9 +267,11 @@ export async function findUniqueEngineFile(
       depth,
       matchesName,
     )
-    return hits.length === 1
-      ? validateTranscriptPath(engine, hits[0]!.path, on, io)
-      : null
+    const chosen = selectPreferredUniquePath(
+      engine,
+      hits.map((h) => h.path),
+    )
+    return chosen ? validateTranscriptPath(engine, chosen, on, io) : null
   }
   if (on === null) return null
   if (remoteLook) {
@@ -270,15 +301,18 @@ export async function findUniqueEngineFile(
   const glob = isCodexForkPrefix
     ? `rollout-*${suffix}*.jsonl`
     : isCodex
-      ? `rollout-*${suffix}`
+      ? `rollout-*${codexStemSuffix}.jsonl`
       : isClaude
         ? suffix
         : `*${suffix}`
-  const rawHits = await remoteFindFiles(on, rel, depth, glob, io)
-  const hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
-  return hits.length === 1
-    ? validateTranscriptPath(engine, hits[0]!, on, io)
-    : null
+  let rawHits = await remoteFindFiles(on, rel, depth, glob, io)
+  let hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
+  if (isCodex && hits.length === 0) {
+    rawHits = await remoteFindFiles(on, rel, depth, `${glob}.zst`, io)
+    hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
+  }
+  const chosen = selectPreferredUniquePath(engine, hits)
+  return chosen ? validateTranscriptPath(engine, chosen, on, io) : null
 }
 
 function sanitizeCandidateCwd(value: unknown): string | undefined {
@@ -345,7 +379,31 @@ export async function listEngineFileCandidates(input: {
     input
   const idFromPath = driver.transcript.idFromPath
   if (limit <= 0 || !idFromPath) return []
-  const raw: { sessionId: string; path: string; updatedAtMs?: number }[] = []
+  const bySession = new Map<
+    string,
+    { sessionId: string; path: string; updatedAtMs?: number }
+  >()
+  const recordCandidate = (item: {
+    sessionId: string
+    path: string
+    updatedAtMs?: number
+  }) => {
+    const existing = bySession.get(item.sessionId)
+    if (!existing) {
+      bySession.set(item.sessionId, item)
+      return
+    }
+    const existingZst = isZstdTranscriptPath(existing.path)
+    const itemZst = isZstdTranscriptPath(item.path)
+    if (existingZst && !itemZst) {
+      bySession.set(item.sessionId, item)
+    } else if (
+      existingZst === itemZst &&
+      (item.updatedAtMs ?? 0) > (existing.updatedAtMs ?? 0)
+    ) {
+      bySession.set(item.sessionId, item)
+    }
+  }
 
   if (io.isLocal(on)) {
     const root = allowedRootPath(engine, io.homeDir, io.agyDataDir)
@@ -353,10 +411,9 @@ export async function listEngineFileCandidates(input: {
       const abs = validateTranscriptPath(engine, file.path, on, io)
       const sessionId = abs ? idFromPath(abs) : null
       if (abs && sessionId) {
-        raw.push({ sessionId, path: abs, updatedAtMs: file.mtimeMs })
+        recordCandidate({ sessionId, path: abs, updatedAtMs: file.mtimeMs })
       }
     }
-    raw.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
   } else if (on !== null) {
     for (const hit of await remoteFindFiles(
       on,
@@ -365,12 +422,22 @@ export async function listEngineFileCandidates(input: {
       remoteGlob,
       io,
     )) {
+      if (!localFilter(posix.basename(hit))) continue
       const abs = validateTranscriptPath(engine, hit, on, io)
       const sessionId = abs ? idFromPath(abs) : null
       if (abs && sessionId) {
-        raw.push({ sessionId, path: boundTranscriptPath(abs, on, io) })
+        recordCandidate({
+          sessionId,
+          path: boundTranscriptPath(abs, on, io),
+        })
       }
     }
+  }
+
+  const raw = [...bySession.values()]
+  if (io.isLocal(on)) {
+    raw.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
+  } else {
     raw.sort((a, b) => b.path.localeCompare(a.path))
   }
 
@@ -392,7 +459,18 @@ export async function listEngineFileCandidates(input: {
         .catch(() => undefined)
       let head: string | null = null
       if (!extractedTitle || engine !== 'agy') {
-        if (io.isLocal(on)) {
+        if (isZstdTranscriptPath(item.path)) {
+          head = (
+            await readTranscriptHeadAndTail({
+              engine,
+              filePath: item.path,
+              on,
+              io,
+              headBytes: 16 * 1024,
+              remoteHeadLines: 6,
+            }).catch(() => ({ head: null }))
+          ).head
+        } else if (io.isLocal(on)) {
           head = readLocalBoundedNoFollow(item.path, 16 * 1024)
         } else {
           const res = await io

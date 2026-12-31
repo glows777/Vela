@@ -16,6 +16,8 @@ CHECKPOINT_BIG_FILE_BYTES = 8 * 1024 * 1024
 CHECKPOINT_MAX_UNTRACKED = 20000
 CHECKPOINT_KEEP_COUNT = 400
 CHECKPOINT_KEEP_MS = 30 * 24 * 3600 * 1000
+CHECKPOINT_GIT_TIMEOUT_SEC = 30
+CHECKPOINT_STALE_LOCK_SEC = 60
 MAX_PREVIEW_RESPONSE_BYTES = 3 * 1024 * 1024
 ALLOWED_GIT_MODES = ("000000", "100644", "100755")
 
@@ -36,18 +38,37 @@ def git_base_env(extra=None):
 
 
 def run_git(args, cwd, extra_env=None, check=True):
-  proc = subprocess.run(
-    ["git", *args],
-    cwd=cwd,
-    env=git_base_env(extra_env),
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-  )
+  cmd = args[0] if args else ""
+  try:
+    proc = subprocess.run(
+      ["git", *args],
+      cwd=cwd,
+      env=git_base_env(extra_env),
+      stdout=subprocess.PIPE,
+      stderr=subprocess.PIPE,
+      timeout=CHECKPOINT_GIT_TIMEOUT_SEC,
+    )
+  except subprocess.TimeoutExpired as exc:
+    raise RuntimeError(f"git {cmd}: timed out after {CHECKPOINT_GIT_TIMEOUT_SEC}s") from exc
   if check and proc.returncode != 0:
     err = proc.stderr.decode("utf-8", "replace").strip()
-    cmd = args[0] if args else ""
     raise RuntimeError(f"git {cmd}: {err or f'exit code {proc.returncode}'}")
   return proc
+
+
+def clear_stale_index_lock(shadow):
+  lock_path = os.path.join(shadow, "index.lock")
+  try:
+    st = os.lstat(lock_path)
+  except FileNotFoundError:
+    return
+  if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+    raise UnsafePathError(lock_path, f"Refusing unsafe shadow lock file: {lock_path}")
+  if time.time() - st.st_mtime > CHECKPOINT_STALE_LOCK_SEC:
+    try:
+      os.unlink(lock_path)
+    except FileNotFoundError:
+      pass
 
 
 def check_dir_no_symlink(path, create=False):
@@ -353,6 +374,7 @@ def take_snapshot(repo, log_entry, now_ms):
       big_excludes.append("/" + EXCLUDE_SPECIAL_RE.sub(r"\\\\\\1", rel))
   if big_excludes:
     append_unique_excludes(repo["shadow"], big_excludes)
+  clear_stale_index_lock(repo["shadow"])
   add_proc = run_git(["add", "-A", "--ignore-errors", "--", "."], repo["root"], env, check=False)
   if add_proc.returncode != 0:
     err = add_proc.stderr.decode("utf-8", "replace").strip()

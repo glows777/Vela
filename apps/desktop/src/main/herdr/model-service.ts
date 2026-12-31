@@ -274,6 +274,7 @@ export class HerdrModelControlService {
       models: catalogRes.models,
       parsed: parseAdapterModelScreen(via, screen),
       meta,
+      activeConfigModel: catalogRes.activeConfigModel,
       catalogError: catalogRes.error,
       overrideCurrent: opts?.overrideCurrent,
     })
@@ -607,19 +608,13 @@ export class HerdrModelControlService {
       safeReadTranscriptMeta: (address, fresh) =>
         this.safeReadTranscriptMeta(address, fresh),
       buildState: (terminal, via, opts) => this.buildState(terminal, via, opts),
-      sendSlashCommand: (
-        address,
-        command,
-        fallbackState,
-        expectedBinding,
-        liveStatus,
-      ) =>
+      sendSlashCommand: (addr, cmd, fallback, binding, status) =>
         this.sendSlashCommand(
-          address,
-          command,
-          fallbackState,
-          expectedBinding,
-          liveStatus,
+          addr,
+          cmd,
+          fallback,
+          binding,
+          status,
           forceAfterLimitDismiss,
         ),
       verifyLiveAndSafeScreen: (address, expectedBinding, fallbackState) =>

@@ -30,6 +30,7 @@ import {
   REMOTE_LOOK_TIMEOUT_SEC,
   type RemoteLookRequest,
 } from './remote-look-script.ts'
+import { isZstdTranscriptPath } from './transcript-store/addressing.ts'
 
 export {
   parseClaudePidSessionJson,
@@ -481,7 +482,17 @@ export function lookupRemoteUniqueEngineFile(
     if (matchesName(posix.basename(rel))) hits.push(rel)
   }
 
-  if (hits.length > 1) return { hit: true, path: null }
+  if (hits.length > 1) {
+    if (engine === 'codex') {
+      const plain = hits.filter((p) => !isZstdTranscriptPath(p))
+      if (plain.length === 1) {
+        return exhaustiveForQuery
+          ? { hit: true, path: plain[0]! }
+          : { hit: false }
+      }
+    }
+    return { hit: true, path: null }
+  }
   if (!exhaustiveForQuery) return { hit: false }
   if (hits.length === 1) return { hit: true, path: hits[0]! }
   return { hit: true, path: null }

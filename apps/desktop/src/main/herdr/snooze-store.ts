@@ -12,8 +12,22 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { HerdrSnoozeState } from '../../shared/herdr.ts'
-import { normalizeRelativeResetText } from './snooze-parse.ts'
+import type {
+  HerdrSnapshot,
+  HerdrSnoozeState,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
+import { dismissClaudeLimitMenuForKeysClient } from './limit-menu.ts'
+import {
+  inspectTerminalScreen,
+  resolveTerminalScreenEngine,
+} from './screen-state/index.ts'
+import {
+  normalizeRelativeResetText,
+  type ParsedRateLimit,
+  parseRateLimitText,
+  parseTerminalStatusRateLimit,
+} from './snooze-parse.ts'
 
 export const MAX_SNOOZED_ENTRIES = 128
 export const SNOOZE_STATE_TTL_MS = 35 * 24 * 60 * 60_000
@@ -432,4 +446,133 @@ export function savePersistedSnoozeDoc(
     rmSync(tmpPath, { force: true })
     throw error
   }
+}
+
+/** Probes screen and optional latest transcript text for a rate-limit notice. */
+export async function probeRateLimitForTerminal(params: {
+  terminal: HerdrTerminal
+  nowMs: number
+  readScreen: (address: string) => Promise<{ text?: string } | null>
+  readLatestAssistantText?: (address: string) => Promise<string | null>
+}): Promise<ParsedRateLimit | null> {
+  const { terminal, nowMs, readScreen, readLatestAssistantText } = params
+  let detected: ParsedRateLimit | null = null
+  try {
+    const screenRes = await readScreen(terminal.address)
+    if (screenRes?.text) {
+      detected = inspectTerminalScreen({
+        screen: screenRes.text,
+        terminal,
+        nowMs,
+      }).facts.rateLimit
+    }
+  } catch {
+    // Fall through to transcript check.
+  }
+  if (!detected && readLatestAssistantText) {
+    const text = await readLatestAssistantText(terminal.address).catch(
+      () => null,
+    )
+    if (text) {
+      detected = parseRateLimitText(
+        text,
+        nowMs,
+        terminal.status?.state === 'error',
+      )
+    }
+  }
+  return detected
+}
+
+/** Returns true if a snoozed terminal's blocked screen is a rate-limit notice/menu, false for real approvals, or null when the screen is unavailable or empty. */
+export async function checkBlockedScreenIsRateLimit(params: {
+  terminal: HerdrTerminal
+  nowMs: number
+  readScreen: (address: string) => Promise<{ text?: string } | null>
+}): Promise<boolean | null> {
+  if (parseTerminalStatusRateLimit(params.terminal.status, params.nowMs)) {
+    return true
+  }
+  let text: string | undefined
+  try {
+    text = (await params.readScreen(params.terminal.address))?.text
+  } catch {
+    return null
+  }
+  if (!text?.trim()) return null
+  const { facts } = inspectTerminalScreen({
+    screen: text,
+    terminal: params.terminal,
+    nowMs: params.nowMs,
+  })
+  return Boolean(facts.rateLimit || facts.claudeLimitMenuOpen)
+}
+
+/** Wakes/reconnects/resumes a snoozed terminal, dismisses Claude's limit menu, and sends the resume prompt. */
+export async function performSnoozeWake(params: {
+  address: string
+  prompt: string | null
+  getSnapshot: () => HerdrSnapshot
+  readScreen: (address: string) => Promise<{ text?: string } | null>
+  sendEscape: (address: string) => Promise<void>
+  deliver: (address: string, prompt: string) => Promise<unknown>
+  ensureAwakeForSend?: (address: string) => Promise<string>
+  reconnectDisconnectedTerminal?: (address: string) => Promise<string | null>
+  resumeFinishedTerminal?: (address: string) => Promise<string | null>
+  notifySent?: (address: string) => void
+  sleep?: (ms: number) => Promise<void>
+}): Promise<string> {
+  let targetAddr = params.address
+  if (params.ensureAwakeForSend) {
+    targetAddr = await params.ensureAwakeForSend(params.address)
+  }
+  const snap = params.getSnapshot()
+  const snapTerm = snap.terminals.find((t) => t.address === targetAddr)
+  if (snap.disconnected?.[targetAddr]) {
+    if (!params.reconnectDisconnectedTerminal) {
+      throw new Error(
+        `Cannot auto-resume disconnected terminal ${targetAddr}: reconnect unavailable`,
+      )
+    }
+    const reconnected = await params.reconnectDisconnectedTerminal(targetAddr)
+    if (!reconnected) {
+      throw new Error(
+        `Could not reconnect disconnected terminal ${targetAddr} before resuming`,
+      )
+    }
+    targetAddr = reconnected
+  } else if (
+    snapTerm &&
+    snapTerm.state !== 'live' &&
+    params.resumeFinishedTerminal
+  ) {
+    const resumed = await params.resumeFinishedTerminal(targetAddr)
+    if (resumed) targetAddr = resumed
+  }
+
+  if (!params.prompt) return targetAddr
+
+  const targetTerm = params
+    .getSnapshot()
+    .terminals.find((t) => t.address === targetAddr)
+  const engine = resolveTerminalScreenEngine(targetTerm)
+  if (engine === 'claude') {
+    const readText = async () =>
+      (await params.readScreen(targetAddr).catch(() => null))?.text ?? null
+    const initialScreen = await readText()
+    if (initialScreen) {
+      await dismissClaudeLimitMenuForKeysClient({
+        engine,
+        address: targetAddr,
+        initialScreen,
+        readScreen: readText,
+        sendEsc: () => params.sendEscape(targetAddr),
+        sleep: params.sleep,
+      })
+    }
+  }
+
+  await params.deliver(targetAddr, params.prompt)
+  params.notifySent?.(targetAddr)
+  return targetAddr
 }

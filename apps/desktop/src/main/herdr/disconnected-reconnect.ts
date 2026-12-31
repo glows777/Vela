@@ -28,6 +28,10 @@ import {
   parseScreenDisconnected,
 } from './pane-disconnected.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import {
+  PERMISSION_MODE_LABEL,
+  resolvePreservedPermissionMode,
+} from './permission-inspect.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import {
   formatVelaSessionLabel,
@@ -74,6 +78,7 @@ export type ResolvedDisconnectedTarget =
       sessionId: string
       piPath?: string
       allowedFlags: string[]
+      sourceArgv: string[]
     }
   | { ok: false; reason: string }
 
@@ -160,7 +165,7 @@ export async function resolveDisconnectedReconnectTarget(opts: {
       : terminal.argv
   const allowedFlags = extractAllowedLaunchFlags(engine, sourceArgv)
 
-  return { ok: true, engine, sessionId, piPath, allowedFlags }
+  return { ok: true, engine, sessionId, piPath, allowedFlags, sourceArgv }
 }
 
 export async function canResumeDisconnectedInPlace(opts: {
@@ -253,6 +258,7 @@ export async function executeDisconnectedRelaunch(opts: {
   engine: ResumableEngineId
   sessionId: string
   resumeArgv: readonly string[]
+  sourceArgv?: readonly string[]
   safePiPath?: string
   settings?: Pick<
     HerdrSettings,
@@ -282,15 +288,25 @@ export async function executeDisconnectedRelaunch(opts: {
     snapshot.sessionTitles[address]?.trim() ||
     undefined
   const pinned = terminal.labels[HERDR_PINNED_LABEL] === '1'
+  const defaultBypassPermissions =
+    settings?.bypassPermissionsByDefault ??
+    DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+  const preservedPerm = resolvePreservedPermissionMode({
+    engine,
+    terminal,
+    sourceArgv: opts.sourceArgv,
+    defaultBypassPermissions,
+  })
   const labels: Record<string, string> = {
     'vela.session': formatVelaSessionLabel(engine, sessionId),
     ...(customTitle ? { [HERDR_TITLE_LABEL]: customTitle } : {}),
     ...(pinned ? { [HERDR_PINNED_LABEL]: '1' } : {}),
+    ...(preservedPerm.permissionLabel
+      ? { [PERMISSION_MODE_LABEL]: preservedPerm.permissionLabel }
+      : {}),
     ...(engine === 'pi' && safePiPath ? { 'pi.session_file': safePiPath } : {}),
   }
-  const bypassPermissions =
-    settings?.bypassPermissionsByDefault ??
-    DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+  const bypassPermissions = preservedPerm.bypassPermissions
   const injectHostContext =
     settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
 

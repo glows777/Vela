@@ -9,6 +9,7 @@ import {
 } from '../../parsers/normalize.ts'
 import type { TranscriptIO } from '../../parsers/types.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../../safe-fs.ts'
+import { isZstdTranscriptPath } from '../../transcript-store/addressing.ts'
 import {
   type CodexOpenFd,
   type CodexOpenSession,
@@ -263,7 +264,7 @@ function localThreads(
       !lstatSync(file.path, { throwIfNoEntry: false })?.isFile()
     )
       continue
-    if (file && (!row.title || !row.cwd)) {
+    if (file && !isZstdTranscriptPath(file.path) && (!row.title || !row.cwd)) {
       for (const rec of records(
         readLocalBoundedNoFollow(file.path, HEAD_BYTES),
       )) {
@@ -332,10 +333,10 @@ for key, row in rows.items():
     if not path:
         continue
     if not path.startswith(root + "/sessions/") or not re.fullmatch(
-        r"rollout-.*-" + re.escape(key) + r"(_[0-9a-fA-F-]{36})?[.]jsonl", os.path.basename(path)):
+        r"rollout-.*-" + re.escape(key) + r"(_[0-9a-fA-F-]{36})?[.]jsonl([.]zst)?", os.path.basename(path)):
         sys.exit(43)
     regular(path)
-    if not row.get("title") or not row.get("cwd"):
+    if not path.endswith(".zst") and (not row.get("title") or not row.get("cwd")):
         for rec in lines(path, ${HEAD_BYTES}):
             payload = rec.get("payload") or {}
             if rec.get("type") == "session_meta" and not row.get("cwd"):

@@ -124,6 +124,7 @@ export function reconcileSleepingRecordsWithSnapshot(params: {
   nowMs: number
   pruneMissingMs: number
   isBusy: (address: string) => boolean
+  onWokenExternally?: (address: string) => void
 }): boolean {
   const {
     records,
@@ -134,6 +135,7 @@ export function reconcileSleepingRecordsWithSnapshot(params: {
     nowMs,
     pruneMissingMs,
     isBusy,
+    onWokenExternally,
   } = params
   let changed = false
   for (const [address, rec] of [...records]) {
@@ -166,6 +168,7 @@ export function reconcileSleepingRecordsWithSnapshot(params: {
       records.delete(address)
       restCheckedMs.delete(address)
       activity.touch(address, nowMs)
+      onWokenExternally?.(address)
       changed = true
     }
   }

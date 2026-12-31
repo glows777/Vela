@@ -689,7 +689,7 @@ export class HerdrDisconnectedService {
     })
     if (!target.ok) return { reconnected: false, reason: target.reason }
 
-    const { engine, sessionId, piPath, allowedFlags } = target
+    const { engine, sessionId, piPath, allowedFlags, sourceArgv } = target
     const safePiPath =
       engine === 'pi' && current.machine === null
         ? validateSafeLocalPiPath(piPath, this.homeDir)
@@ -747,6 +747,7 @@ export class HerdrDisconnectedService {
       engine,
       sessionId,
       resumeArgv,
+      sourceArgv,
       safePiPath,
       settings: this.opts.getSettings?.(),
       lifecycle: this.opts.lifecycle,

@@ -19,6 +19,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -50,6 +51,7 @@ const CHECKPOINT_KEEP_COUNT = 400
 const CHECKPOINT_KEEP_MS = 30 * 24 * 3_600_000
 const CHECKPOINT_COALESCE_MS = 1_500
 const CHECKPOINT_GIT_TIMEOUT_MS = 30_000
+const CHECKPOINT_STALE_LOCK_MS = 60_000
 const CHECKPOINT_RETRY_REPO_MS = 60_000
 const MAX_CACHED_REPOS = 256
 const MAX_CACHED_LAST = 64
@@ -145,6 +147,19 @@ function shadowEnv(repo: ShadowRepo): Record<string, string> {
     GIT_DIR: repo.shadow,
     GIT_WORK_TREE: repo.root,
     GIT_INDEX_FILE: join(repo.shadow, 'index'),
+  }
+}
+
+function clearStaleShadowIndexLock(shadow: string, nowMs: number): void {
+  const lockPath = join(shadow, 'index.lock')
+  const st = lstatSync(lockPath, { throwIfNoEntry: false })
+  if (!st || st.isSymbolicLink() || !st.isFile()) return
+  if (nowMs - st.mtimeMs > CHECKPOINT_STALE_LOCK_MS) {
+    try {
+      unlinkSync(lockPath)
+    } catch {
+      // Already removed concurrently.
+    }
   }
 }
 
@@ -651,6 +666,7 @@ export class HerdrCheckpointStore {
       )
     }
 
+    clearStaleShadowIndexLock(repo.shadow, this.now())
     try {
       await this.git(
         ['add', '-A', '--ignore-errors', '--', '.'],

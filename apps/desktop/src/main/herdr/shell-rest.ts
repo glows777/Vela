@@ -62,9 +62,9 @@ const SAFE_PLAIN_WORD_RE = /^[A-Za-z0-9_@%+=:,./-]+$/
 const SHELL_ARG_CONTROL_RE = /[\x00-\x1f\x7f]/
 
 const SHELL_PROMPT_HELPER_RE =
-  /(?:^|\/)(?:gitstatusd(?:-[^\s/]+)?|p10k|starship|oh-my-posh|caffeinate)\b/i
+  /(?:^|\/)(?:gitstatusd(?:-[^\s/]+)?|p10k|starship|oh-my-posh|caffeinate)\b|^(?:\S*\/)?git(?:\.exe)?(?:-|\s+(?:.*\s)?)fsmonitor--daemon\b/i
 const AGENT_HELPER_PROC_RE =
-  /\bmcp\b|mcp[-_]server|[-_]mcp\b|language[-_]server|\blsp\b|caffeinate|statusline|code-mode-host|cua_node|ipykernel/i
+  /\bmcp\b|mcp[-_]server|[-_]mcp\b|language[-_]server|\blsp\b|caffeinate|statusline|code-mode-host|cua_node|ipykernel|^(?:\S*\/)?git(?:\.exe)?(?:-|\s+(?:.*\s)?)fsmonitor--daemon\b/i
 const AGENT_SUBAGENT_PROC_RE = /__omp_worker_subagent/
 
 const OSC_7577_FRAME_RE =

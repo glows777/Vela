@@ -85,6 +85,7 @@ type PrevTerminalState = {
   statusMs: number | null
   turn: number
   errorKey?: string
+  snoozedSuppressed?: boolean
 }
 
 /** Parse `"LSDisplayName"="Herdr"` (or similar `lsappinfo info -only name` output). */
@@ -275,6 +276,15 @@ export class HerdrNotificationController {
           snapshot.snoozed?.[terminal.address] ||
           this.options.isTerminalSnoozed?.(terminal.address)
         ) {
+          this.prevStates.set(terminal.address, {
+            state: currentState,
+            statusMs: terminal.status_ms,
+            turn: terminal.turn,
+            ...(currentState === 'error'
+              ? { errorKey: alertKeyOf('error', terminal) }
+              : {}),
+            snoozedSuppressed: true,
+          })
           this.dismissTerminal(terminal.address)
           continue
         }
@@ -309,6 +319,7 @@ export class HerdrNotificationController {
         if (this.notifiedKeys.get(terminal.address) === key) continue
         const transitioned =
           !prev ||
+          prev.snoozedSuppressed === true ||
           prev.state !== currentState ||
           prev.statusMs !== terminal.status_ms ||
           prev.turn !== terminal.turn ||

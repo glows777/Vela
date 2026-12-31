@@ -311,3 +311,56 @@ export function inspectTerminalPermissionState(
     ...notRunningReason,
   }
 }
+
+/**
+ * Resolves the effective permission tier to preserve across wake/resume/reconnect:
+ * explicit `vela.permission_mode` label > explicit CLI permission flags >
+ * observed bare-engine invocation (Ask for claude/codex/agy) > global default.
+ * Never upgrades an explicitly observed `Ask` session to `Bypass`.
+ */
+export function resolvePreservedPermissionMode(input: {
+  engine: string
+  terminal: HerdrTerminal
+  sourceArgv?: readonly string[]
+  defaultBypassPermissions: boolean
+}): {
+  bypassPermissions: boolean
+  permissionLabel?: HerdrPermissionTier
+} {
+  const { engine, terminal, sourceArgv, defaultBypassPermissions } = input
+  const labelTier = normalizeTierLabel(terminal.labels[PERMISSION_MODE_LABEL])
+  if (labelTier) {
+    return {
+      bypassPermissions: labelTier === 'bypass',
+      permissionLabel: labelTier,
+    }
+  }
+
+  const argLists: Array<readonly string[]> = []
+  if (sourceArgv && sourceArgv.length > 0) argLists.push(sourceArgv)
+  if (terminal.foreground?.argv.length) argLists.push(terminal.foreground.argv)
+  if (terminal.argv.length > 0) argLists.push(terminal.argv)
+
+  for (const rawArgv of argLists) {
+    const argvTier = permissionTierFromArgv(engine, rawArgv)
+    if (argvTier) {
+      return {
+        bypassPermissions: argvTier === 'bypass',
+        ...(argvTier === 'ask' || argvTier === 'bypass'
+          ? { permissionLabel: argvTier }
+          : {}),
+      }
+    }
+  }
+
+  if (engine === 'claude' || engine === 'codex' || engine === 'agy') {
+    const sawEngineArgv = argLists.some((rawArgv) =>
+      hasEngineProgramInArgv(engine, rawArgv),
+    )
+    if (sawEngineArgv) {
+      return { bypassPermissions: false }
+    }
+  }
+
+  return { bypassPermissions: defaultBypassPermissions }
+}

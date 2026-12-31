@@ -19,6 +19,7 @@ const TOML_KV_RE =
 
 export type CodexCatalogLookupResult = {
   models: HerdrModelChoice[]
+  activeConfigModel?: string
   error?: string
 }
 
@@ -59,11 +60,12 @@ emit_file() {
 }
 cfg="$r_ch/config.toml"
 custom=""
+active_model=""
 if [ -f "$cfg" ] && [ ! -L "$cfg" ] && command -v awk >/dev/null 2>&1; then
   csz=$(wc -c < "$cfg" 2>/dev/null | tr -d ' \\t\\r\\n')
   case "$csz" in ''|*[!0-9]*) csz=0 ;; esac
   if [ "$csz" -gt 0 ] && [ "$csz" -le ${MAX_CODEX_CONFIG_BYTES} ]; then
-    custom=$(awk '
+    meta=$(awk '
       function unq(s,  q, i, c, esc, res) {
         q = substr(s, 1, 1)
         if (q == "\\047") { s = substr(s, 2); i = index(s, "\\047"); return i > 0 ? substr(s, 1, i - 1) : "" }
@@ -88,22 +90,32 @@ if [ -f "$cfg" ] && [ ! -L "$cfg" ] && command -v awk >/dev/null 2>&1; then
           gsub(/["\\047]/, "", s); sec = s; next
         }
         if (sec == "\\001") next
-        if (line ~ /^(profile|model_catalog_json)[ \\t]*=/) {
+        if (line ~ /^(profile|model_catalog_json|model)[ \\t]*=/) {
           k = line; sub(/[ \\t]*=.*/, "", k)
           v = line; sub(/^[^=]*=[ \\t]*/, "", v)
           val = unq(v)
           if (val == "") next
           if (sec == "" && k == "profile") prof = val
           else if (sec == "" && k == "model_catalog_json") top_cat = val
+          else if (sec == "" && k == "model") top_mod = val
           else if (k == "model_catalog_json") prof_cat[sec] = val
+          else if (k == "model") prof_mod[sec] = val
         }
       }
       END {
-        if (prof != "" && ("profiles." prof) in prof_cat) print prof_cat["profiles." prof]
-        else if (top_cat != "") print top_cat
+        c = (prof != "" && ("profiles." prof) in prof_cat) ? prof_cat["profiles." prof] : top_cat
+        m = (prof != "" && ("profiles." prof) in prof_mod) ? prof_mod["profiles." prof] : top_mod
+        if (c != "") print "CAT=" c
+        if (m != "") print "MOD=" m
       }
     ' "$cfg" 2>/dev/null || true)
+    custom=$(printf '%s\\n' "$meta" | sed -n 's/^CAT=//p' | head -n 1)
+    active_model=$(printf '%s\\n' "$meta" | sed -n 's/^MOD=//p' | head -n 1)
+    case "$active_model" in *[!A-Za-z0-9._/:@-]*) active_model="" ;; esac
   fi
+fi
+if [ -n "$active_model" ]; then
+  printf 'VELA_CODEX_MODEL:%s\\n' "$active_model"
 fi
 cache="$r_ch/models_cache.json"
 if [ -n "$custom" ]; then
@@ -154,15 +166,16 @@ function splitTomlTable(header: string): string {
   return parts.join('.')
 }
 
-/**
- * Extracts `model_catalog_json` from Codex `config.toml`, honoring the active
- * top-level `profile` (`[profiles.<name>]`) over top-level `model_catalog_json`.
- */
-export function parseCodexConfigCatalogPath(configText: string): string | null {
+function parseCodexConfigMeta(configText: string): {
+  catalogPath: string | null
+  activeModel: string | null
+} {
   let table: string | null = ''
   let activeProfile = ''
   let topCatalog = ''
+  let topModel = ''
   const profileCatalogs = new Map<string, string>()
+  const profileModels = new Map<string, string>()
 
   for (const rawLine of configText.split(/\r?\n/)) {
     const line = rawLine.trim()
@@ -190,34 +203,60 @@ export function parseCodexConfigCatalogPath(configText: string): string | null {
     if (!value) continue
     if (table === '' && key === 'profile') activeProfile = value
     else if (table === '' && key === 'model_catalog_json') topCatalog = value
+    else if (table === '' && key === 'model') topModel = value
     else if (table.startsWith('profiles.') && key === 'model_catalog_json') {
       profileCatalogs.set(table, value)
+    } else if (table.startsWith('profiles.') && key === 'model') {
+      profileModels.set(table, value)
     }
   }
 
-  if (activeProfile) {
-    const profPath = profileCatalogs.get(`profiles.${activeProfile}`)
-    if (profPath) return profPath
-  }
-  return topCatalog || null
+  const catalogPath =
+    (activeProfile && profileCatalogs.get(`profiles.${activeProfile}`)) ||
+    topCatalog ||
+    null
+  const activeModel =
+    (activeProfile && profileModels.get(`profiles.${activeProfile}`)) ||
+    topModel ||
+    null
+  return { catalogPath, activeModel }
+}
+
+/**
+ * Extracts `model_catalog_json` from Codex `config.toml`, honoring the active
+ * top-level `profile` (`[profiles.<name>]`) over top-level `model_catalog_json`.
+ */
+export function parseCodexConfigCatalogPath(configText: string): string | null {
+  return parseCodexConfigMeta(configText).catalogPath
 }
 
 /** Parse sentinel-framed output from `CODEX_REMOTE_CATALOG_SCRIPT` (`CUSTOM` > `CACHE`). */
 function parseRemoteCodexCatalogOutput(
   stdoutBytes: Uint8Array,
   parseModels: (jsonText: string) => HerdrModelChoice[],
-): { models: HerdrModelChoice[]; sawFile: boolean } {
+): {
+  models: HerdrModelChoice[]
+  sawFile: boolean
+  activeConfigModel?: string
+} {
   const buf = Buffer.from(
     stdoutBytes.buffer,
     stdoutBytes.byteOffset,
     stdoutBytes.byteLength,
   )
   const sections = new Map<string, string>()
+  let activeConfigModel: string | undefined
   let offset = 0
   while (offset < buf.byteLength) {
     const nl = buf.indexOf(0x0a, offset)
     if (nl < 0) break
     const header = buf.subarray(offset, nl).toString('utf8').trim()
+    const modelMatch = /^VELA_CODEX_MODEL:(\S+)$/.exec(header)
+    if (modelMatch) {
+      activeConfigModel = modelMatch[1]!
+      offset = nl + 1
+      continue
+    }
     const match = /^VELA_CODEX_FILE:(CUSTOM|CACHE):(\d+)$/.exec(header)
     if (!match) break
     const size = Number(match[2])
@@ -242,9 +281,19 @@ function parseRemoteCodexCatalogOutput(
     const text = sections.get(tag)
     if (!text) continue
     const models = parseModels(text)
-    if (models.length > 0) return { models, sawFile: true }
+    if (models.length > 0) {
+      return {
+        models,
+        sawFile: true,
+        ...(activeConfigModel ? { activeConfigModel } : {}),
+      }
+    }
   }
-  return { models: [], sawFile: sections.size > 0 }
+  return {
+    models: [],
+    sawFile: sections.size > 0,
+    ...(activeConfigModel ? { activeConfigModel } : {}),
+  }
 }
 
 function expandTildePath(raw: string, homeDir: string): string {
@@ -290,7 +339,11 @@ export function probeCodexLocalCatalog(opts: {
     MAX_CODEX_CONFIG_BYTES,
     { rejectOversize: true },
   )
-  const rawCustom = configText ? parseCodexConfigCatalogPath(configText) : null
+  const configMeta = configText
+    ? parseCodexConfigMeta(configText)
+    : { catalogPath: null, activeModel: null }
+  const rawCustom = configMeta.catalogPath
+  const activeConfigModel = configMeta.activeModel ?? undefined
   let sawReadableFile = false
 
   if (rawCustom && !rawCustom.includes('\0')) {
@@ -312,7 +365,12 @@ export function probeCodexLocalCatalog(opts: {
       if (text !== null) {
         sawReadableFile = true
         const models = parseModels(text)
-        if (models.length > 0) return { models }
+        if (models.length > 0) {
+          return {
+            models,
+            ...(activeConfigModel ? { activeConfigModel } : {}),
+          }
+        }
       }
     }
   }
@@ -325,7 +383,12 @@ export function probeCodexLocalCatalog(opts: {
   if (cacheText !== null) {
     sawReadableFile = true
     const models = parseModels(cacheText)
-    if (models.length > 0) return { models }
+    if (models.length > 0) {
+      return {
+        models,
+        ...(activeConfigModel ? { activeConfigModel } : {}),
+      }
+    }
   }
 
   return {
@@ -359,7 +422,14 @@ export async function probeCodexRemoteCatalog(opts: {
       }
     }
     const parsed = parseRemoteCodexCatalogOutput(res.stdoutBytes, parseModels)
-    if (parsed.models.length > 0) return { models: parsed.models }
+    if (parsed.models.length > 0) {
+      return {
+        models: parsed.models,
+        ...(parsed.activeConfigModel
+          ? { activeConfigModel: parsed.activeConfigModel }
+          : {}),
+      }
+    }
     if (res.code !== 0) {
       const detail = res.stderr.trim().split('\n')[0]?.trim()
       return {

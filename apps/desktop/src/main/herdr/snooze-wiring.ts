@@ -8,6 +8,7 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
+  HerdrParsedApproval,
   HerdrRunInput,
   HerdrSettings,
   HerdrTerminal,
@@ -387,7 +388,118 @@ export function createHerdrLifecycleServices(params: {
   }
 }
 
-function createHerdrNotificationPreviewResolver(
+const SECRET_URL_CREDS_RE = /(https?:\/\/)([^:@\s/]+:[^@\s/]+@)/gi
+const SECRET_AUTH_HEADER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi
+const SECRET_PREFIX_TOKEN_RE =
+  /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|vpt_[A-Za-z0-9_-]{8,})\b/g
+const SECRET_ENV_ASSIGN_RE =
+  /(\b[A-Za-z0-9_.-]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTH|CREDENTIAL)[A-Za-z0-9_.-]*\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"';&|]+)/gi
+const SECRET_CLI_FLAG_RE =
+  /(--?(?:api-key|token|secret|password|passwd|auth-token|bearer)(?:\s+|=))(?:"[^"]*"|'[^']*'|[^\s"';&|]+)/gi
+const EDIT_ACTION_RE =
+  /\b(?:edit|write|update|create|modify|delete|remove|patch|apply_patch|multiedit|file)\b/i
+const BOILERPLATE_APPROVAL_TITLE_RE =
+  /^(?:do you want to (?:proceed|continue|run this|make this edit|allow this)|allow this (?:command|action|tool)|proceed|confirm)\??$/i
+const MAX_APPROVAL_PREVIEW_CHARS = 180
+
+function sanitizeApprovalSnippet(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  if (!collapsed) return ''
+  const redacted = collapsed
+    .replace(SECRET_URL_CREDS_RE, '$1[REDACTED]@')
+    .replace(SECRET_AUTH_HEADER_RE, '$1 [REDACTED]')
+    .replace(SECRET_ENV_ASSIGN_RE, '$1[REDACTED]')
+    .replace(SECRET_CLI_FLAG_RE, '$1[REDACTED]')
+    .replace(SECRET_PREFIX_TOKEN_RE, '[REDACTED]')
+  return redacted.length > MAX_APPROVAL_PREVIEW_CHARS
+    ? `${redacted.slice(0, MAX_APPROVAL_PREVIEW_CHARS - 1).trimEnd()}…`
+    : redacted
+}
+
+function extractEditTargetList(
+  parsed: HerdrParsedApproval,
+): string | undefined {
+  const ctx = parsed.context
+  if (!ctx) return undefined
+  const ctxTitle = ctx.title.trim()
+  const rawLines = (ctx.raw ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+  const isEdit =
+    EDIT_ACTION_RE.test(ctxTitle) ||
+    EDIT_ACTION_RE.test(parsed.title) ||
+    (rawLines.length > 0 && EDIT_ACTION_RE.test(rawLines[0]!))
+  if (!isEdit) return undefined
+
+  const parenMatch = /\(([^()]{1,160})\)/.exec(ctxTitle)
+  if (parenMatch?.[1]?.trim()) {
+    return sanitizeApprovalSnippet(parenMatch[1])
+  }
+  const detailItems = ctx.detail
+    .map((line) => line.trim())
+    .filter(
+      (line) => line.length > 0 && !BOILERPLATE_APPROVAL_TITLE_RE.test(line),
+    )
+  if (detailItems.length > 0) {
+    return sanitizeApprovalSnippet(detailItems.slice(0, 3).join(', '))
+  }
+  if (rawLines.length > 1) {
+    const firstIsHeader = EDIT_ACTION_RE.test(rawLines[0]!)
+    const targets = (firstIsHeader ? rawLines.slice(1) : rawLines).slice(0, 3)
+    if (targets.length > 0) {
+      return sanitizeApprovalSnippet(targets.join(', '))
+    }
+  }
+  return undefined
+}
+
+/**
+ * Formats a concise, secret-redacted notification preview (`Run: <cmd>` or
+ * `Edit: <files>`) from a parsed approval screen for desktop HUD & webhook pushes.
+ */
+function formatApprovalNotificationPreview(
+  parsed: HerdrParsedApproval,
+  statusMsg?: string,
+): string | undefined {
+  const ctx = parsed.context
+  if (ctx?.command?.trim()) {
+    const cmd = sanitizeApprovalSnippet(ctx.command)
+    if (cmd) return `Run: ${cmd}`
+  }
+  const editTargets = extractEditTargetList(parsed)
+  if (editTargets) return `Edit: ${editTargets}`
+
+  const parsedTitle = parsed.title.trim()
+  if (ctx) {
+    const ctxTitle = sanitizeApprovalSnippet(ctx.title)
+    const firstDetail = ctx.detail
+      .map((line) => sanitizeApprovalSnippet(line))
+      .find(Boolean)
+    const ctxRaw = ctx.raw ? sanitizeApprovalSnippet(ctx.raw) : ''
+    if (ctxTitle && firstDetail) return `${ctxTitle}: ${firstDetail}`
+    if (firstDetail) return firstDetail
+    if (ctxTitle && !isGenericApprovalTitle(ctxTitle)) return ctxTitle
+    if (
+      ctxRaw &&
+      (!parsedTitle ||
+        isGenericApprovalTitle(parsedTitle) ||
+        BOILERPLATE_APPROVAL_TITLE_RE.test(parsedTitle))
+    ) {
+      return ctxRaw
+    }
+  }
+  if (parsedTitle && !isGenericApprovalTitle(parsedTitle)) {
+    return sanitizeApprovalSnippet(parsedTitle)
+  }
+  return (
+    sanitizeApprovalSnippet(statusMsg ?? '') ||
+    sanitizeApprovalSnippet(parsedTitle) ||
+    undefined
+  )
+}
+
+export function createHerdrNotificationPreviewResolver(
   client: HerdrClient,
   transcriptService: HerdrTranscriptService,
   renderMdxPreview?: MdxPreviewRenderer,
@@ -410,11 +522,10 @@ function createHerdrNotificationPreviewResolver(
           readPendingApprovalToolCalls(transcriptService, address),
       })
       if (!approval) return undefined
-      const parsedTitle = approval.parsed.title.trim()
-      if (parsedTitle && !isGenericApprovalTitle(parsedTitle)) {
-        return parsedTitle
-      }
-      return terminal.status?.msg?.trim() || parsedTitle || undefined
+      return formatApprovalNotificationPreview(
+        approval.parsed,
+        terminal.status?.msg,
+      )
     }
     return undefined
   }

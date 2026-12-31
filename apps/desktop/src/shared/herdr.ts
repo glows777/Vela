@@ -121,6 +121,7 @@ export const HERDR_SEEN_LABEL = 'herdr.seen'
 export const HERDR_PINNED_LABEL = 'herdr.pinned'
 export const HERDR_GUI_LAUNCH_LABEL = 'vela.gui'
 export const HERDR_TITLE_LABEL = 'vela.title'
+export const HERDR_SLEEPING_LABEL = 'vela.sleeping'
 
 export type HerdrRewindResult = HerdrRewind.HerdrRewindResultOf<HerdrTerminal>
 export type HerdrRewindForResendResult =

@@ -84,7 +84,8 @@ function hasProjectTerminals(snapshot: HerdrSnapshot | null): boolean {
   return Boolean(
     snapshot?.terminals.some((t) =>
       Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()),
-    ),
+    ) ||
+      (snapshot?.sleeping && Object.keys(snapshot.sleeping).length > 0),
   )
 }
 

@@ -8,6 +8,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -540,5 +541,52 @@ describe('Claude file-history & transcript-patch checkpoints', () => {
         }),
       ).toThrow(PatchConflictError)
     }
+  })
+
+  test('clears stale regular shadow index.lock (>60s) before git add while preserving fresh locks and refusing symlinks', async () => {
+    const repo = createGitWorkspace()
+    const baseDir = makeTempDir('vela-herdr-cp-lock-')
+    const outsideTarget = join(
+      makeTempDir('vela-herdr-cp-outside-'),
+      'keep.txt',
+    )
+    writeFileSync(outsideTarget, 'do-not-delete\n', 'utf8')
+
+    const clock = 1_700_000_200_000
+    const store = new HerdrCheckpointStore({ baseDir, now: () => clock })
+    const cp1 = await store.snapshot(repo, { force: true })
+    expect(cp1).not.toBeNull()
+
+    const shadowDirs = readdirSync(baseDir)
+    expect(shadowDirs).toHaveLength(1)
+    const lockPath = join(baseDir, shadowDirs[0]!, 'index.lock')
+
+    // 1. Stale regular index.lock (>60s old) is automatically unlinked so snapshot recovers cleanly.
+    writeFileSync(lockPath, 'stale', 'utf8')
+    const staleSec = (clock - 65_000) / 1000
+    utimesSync(lockPath, staleSec, staleSec)
+    writeFileSync(join(repo, 'a.txt'), 'after stale lock\n', 'utf8')
+
+    const cp2 = await store.snapshot(repo, { force: true })
+    expect(cp2).not.toBeNull()
+    expect(cp2!.tree).not.toBe(cp1!.tree)
+    expect(existsSync(lockPath)).toBe(false)
+
+    // 2. Fresh index.lock (<60s old) is NOT removed prematurely (git fails loudly).
+    writeFileSync(lockPath, 'fresh', 'utf8')
+    const freshSec = (clock - 10_000) / 1000
+    utimesSync(lockPath, freshSec, freshSec)
+    await expect(store.snapshot(repo, { force: true })).rejects.toThrow(
+      /index\.lock/i,
+    )
+    expect(existsSync(lockPath)).toBe(true)
+    rmSync(lockPath, { force: true })
+
+    // 3. Symlink index.lock is NEVER unlinked or followed.
+    symlinkSync(outsideTarget, lockPath)
+    await expect(store.snapshot(repo, { force: true })).rejects.toThrow(
+      /index\.lock|symlink/i,
+    )
+    expect(readFileSync(outsideTarget, 'utf8')).toBe('do-not-delete\n')
   })
 })

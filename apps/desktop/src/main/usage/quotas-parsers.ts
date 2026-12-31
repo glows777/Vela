@@ -108,15 +108,20 @@ function formatCodexPlanLabel(planType: unknown): string | undefined {
   return `ChatGPT ${lower[0]!.toUpperCase()}${lower.slice(1)}`
 }
 
-function formatEpochSecIso(raw: unknown): string | undefined {
+function parseEpochMs(raw: unknown): number | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    const ms = raw > 1e11 ? raw : raw * 1000
-    return new Date(ms).toISOString()
+    return raw > 1e11 ? raw : raw * 1000
   }
-  if (typeof raw === 'string' && Number.isFinite(Date.parse(raw))) {
-    return new Date(raw).toISOString()
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw)
+    if (Number.isFinite(parsed)) return parsed
   }
   return undefined
+}
+
+function formatEpochSecIso(raw: unknown): string | undefined {
+  const ms = parseEpochMs(raw)
+  return ms !== undefined ? new Date(ms).toISOString() : undefined
 }
 
 function parseCodexWindow(
@@ -124,22 +129,18 @@ function parseCodexWindow(
   id: string,
   defaultLabel: string,
   defaultMinutes: number,
+  nowMs?: number,
 ): UsageQuotaWindow | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
-  if (
-    typeof rec.used_percent !== 'number' ||
-    !Number.isFinite(rec.used_percent)
-  ) {
+  const rawUsed = rec.used_percent ?? rec.usedPercent
+  if (typeof rawUsed !== 'number' || !Number.isFinite(rawUsed)) {
     return null
   }
-  const usedPercent = clampPercent(rec.used_percent)
-  const remainingPercent = 100 - usedPercent
+  const rawMins = rec.window_minutes ?? rec.windowDurationMins
   const windowMinutes =
-    typeof rec.window_minutes === 'number' &&
-    Number.isFinite(rec.window_minutes) &&
-    rec.window_minutes > 0
-      ? Math.trunc(rec.window_minutes)
+    typeof rawMins === 'number' && Number.isFinite(rawMins) && rawMins > 0
+      ? Math.trunc(rawMins)
       : defaultMinutes
   const label =
     windowMinutes === 300
@@ -147,7 +148,15 @@ function parseCodexWindow(
       : windowMinutes === 10_080
         ? '7d'
         : defaultLabel
-  const resetsAt = formatEpochSecIso(rec.resets_at)
+  const resetsAtMs = parseEpochMs(rec.resets_at ?? rec.resetsAt)
+  const expired =
+    nowMs !== undefined && resetsAtMs !== undefined && resetsAtMs <= nowMs
+  const usedPercent = expired ? 0 : clampPercent(rawUsed)
+  const remainingPercent = 100 - usedPercent
+  const resetsAt =
+    !expired && resetsAtMs !== undefined
+      ? new Date(resetsAtMs).toISOString()
+      : undefined
   return {
     id,
     label,
@@ -158,14 +167,49 @@ function parseCodexWindow(
   }
 }
 
-/**
- * Extracts the most recent valid Codex `rate_limits` card from JSONL lines
- * (skipping records where both `primary` and `secondary` are null).
- */
-export function parseCodexRateLimitsFromLines(
-  lines: readonly string[],
+function buildCodexQuotaCard(
+  rl: Record<string, unknown>,
+  source: UsageQuotaCard['source'],
   fetchedAtMs: number,
+  nowMs: number,
 ): UsageQuotaCard | null {
+  const windows: UsageQuotaWindow[] = []
+  const primary = parseCodexWindow(rl.primary, 'primary', '5h', 300, nowMs)
+  const secondary = parseCodexWindow(
+    rl.secondary,
+    'secondary',
+    '7d',
+    10_080,
+    nowMs,
+  )
+  if (primary) windows.push(primary)
+  if (secondary) windows.push(secondary)
+  if (windows.length === 0) return null
+
+  const planLabel = formatCodexPlanLabel(rl.planType ?? rl.plan_type)
+  return {
+    engine: 'codex',
+    label: 'Codex',
+    ...(planLabel ? { planLabel } : {}),
+    source,
+    fetchedAtMs: Math.trunc(fetchedAtMs),
+    windows,
+  }
+}
+
+export type ParsedCodexRateLimitsRecord = {
+  card: UsageQuotaCard
+  recordTimestampMs: number | null
+}
+
+/**
+ * Extracts the most recent valid Codex `rate_limits` card and record timestamp
+ * from JSONL lines (skipping records where both `primary` and `secondary` are null).
+ */
+export function parseCodexRateLimitsRecordFromLines(
+  lines: readonly string[],
+  nowMs: number,
+): ParsedCodexRateLimitsRecord | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]
     if (!line?.includes('"rate_limits"')) continue
@@ -185,28 +229,70 @@ export function parseCodexRateLimitsFromLines(
     const rl = payload.rate_limits as Record<string, unknown> | undefined
     if (!rl || typeof rl !== 'object') continue
 
-    const windows: UsageQuotaWindow[] = []
-    const primary = parseCodexWindow(rl.primary, 'primary', '5h', 300)
-    const secondary = parseCodexWindow(rl.secondary, 'secondary', '7d', 10_080)
-    if (primary) windows.push(primary)
-    if (secondary) windows.push(secondary)
-    if (windows.length === 0) continue
-
-    const planLabel = formatCodexPlanLabel(rl.plan_type)
-    const tsMs =
+    const recordTimestampMs =
       typeof rec.timestamp === 'string' &&
       Number.isFinite(Date.parse(rec.timestamp))
         ? Date.parse(rec.timestamp)
-        : fetchedAtMs
+        : null
+    const card = buildCodexQuotaCard(
+      rl,
+      'transcript',
+      recordTimestampMs ?? nowMs,
+      nowMs,
+    )
+    if (!card) continue
+    return { card, recordTimestampMs }
+  }
+  return null
+}
 
-    return {
-      engine: 'codex',
-      label: 'Codex',
-      ...(planLabel ? { planLabel } : {}),
-      source: 'transcript',
-      fetchedAtMs: Math.trunc(tsMs),
-      windows,
+/**
+ * Extracts the most recent valid Codex `rate_limits` card from JSONL lines
+ * (skipping records where both `primary` and `secondary` are null).
+ */
+export function parseCodexRateLimitsFromLines(
+  lines: readonly string[],
+  fetchedAtMs: number,
+): UsageQuotaCard | null {
+  return parseCodexRateLimitsRecordFromLines(lines, fetchedAtMs)?.card ?? null
+}
+
+/** Parses `codex app-server` `account/rateLimits/read` JSON-RPC result into a `UsageQuotaCard`. */
+export function parseCodexAppServerRateLimits(
+  raw: unknown,
+  nowMs: number,
+): UsageQuotaCard | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const candidates: Array<Record<string, unknown>> = []
+  if (
+    rec.rateLimits &&
+    typeof rec.rateLimits === 'object' &&
+    !Array.isArray(rec.rateLimits)
+  ) {
+    candidates.push(rec.rateLimits as Record<string, unknown>)
+  }
+  const byId = rec.rateLimitsByLimitId
+  if (byId && typeof byId === 'object' && !Array.isArray(byId)) {
+    const map = byId as Record<string, unknown>
+    if (
+      map.codex &&
+      typeof map.codex === 'object' &&
+      !Array.isArray(map.codex)
+    ) {
+      candidates.push(map.codex as Record<string, unknown>)
     }
+    for (const [key, val] of Object.entries(map)) {
+      if (key === 'codex') continue
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        candidates.push(val as Record<string, unknown>)
+      }
+    }
+  }
+
+  for (const rl of candidates) {
+    const card = buildCodexQuotaCard(rl, 'cli', nowMs, nowMs)
+    if (card) return card
   }
   return null
 }

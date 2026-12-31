@@ -20,6 +20,10 @@ import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import {
+  PERMISSION_MODE_LABEL,
+  resolvePreservedPermissionMode,
+} from './permission-inspect.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import {
@@ -268,14 +272,23 @@ export async function resumeHerdrTerminal(
     const cwd = (terminal.foreground?.cwd || terminal.cwd).trim() || undefined
     const spaceId = resolveExplicitSpaceIdForTerminal(terminal, latestSnapshot)
     const customTitle = terminal.labels[HERDR_TITLE_LABEL]?.trim()
+    const settings = options.getSettings?.()
+    const defaultBypassPermissions =
+      settings?.bypassPermissionsByDefault ??
+      DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+    const preservedPerm = resolvePreservedPermissionMode({
+      engine: ref.engine,
+      terminal,
+      defaultBypassPermissions,
+    })
     const labels: Record<string, string> = {
       'vela.session': formatVelaSessionLabel(ref.engine, ref.sessionId),
       ...(customTitle ? { [HERDR_TITLE_LABEL]: customTitle } : {}),
+      ...(preservedPerm.permissionLabel
+        ? { [PERMISSION_MODE_LABEL]: preservedPerm.permissionLabel }
+        : {}),
     }
-    const settings = options.getSettings?.()
-    const bypassPermissions =
-      settings?.bypassPermissionsByDefault ??
-      DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+    const bypassPermissions = preservedPerm.bypassPermissions
     const injectHostContext =
       settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
 

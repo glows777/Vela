@@ -294,9 +294,15 @@ function normalizeCodexLookup(raw: string): string {
     .replace(/[\s_-]+/g, '-')
 }
 
+function codexSlugTail(raw: string): string {
+  const slash = raw.lastIndexOf('/')
+  return slash >= 0 ? raw.slice(slash + 1) : raw
+}
+
 export function resolveCodexModelId(
   raw: string | null | undefined,
   models: readonly HerdrModelChoice[],
+  preferredModelId?: string | null,
 ): string | null {
   const trimmed = raw?.trim()
   if (!trimmed) return null
@@ -314,6 +320,34 @@ export function resolveCodexModelId(
       normalizeCodexLookup(choice.label) === norm
     ) {
       return choice.id
+    }
+  }
+  // Match short slugs to gateway-prefixed catalog entries (e.g. `gpt-5.4` <-> `gate/gpt-5.4`).
+  const hasPrefix = trimmed.includes('/')
+  const rawTailNorm = normalizeCodexLookup(codexSlugTail(trimmed))
+  if (rawTailNorm) {
+    const tailMatches = models.filter((choice) => {
+      if (hasPrefix) {
+        return (
+          !choice.id.includes('/') &&
+          normalizeCodexLookup(choice.id) === rawTailNorm
+        )
+      }
+      return (
+        choice.id.includes('/') &&
+        normalizeCodexLookup(codexSlugTail(choice.id)) === rawTailNorm
+      )
+    })
+    if (tailMatches.length === 1) return tailMatches[0]!.id
+    if (tailMatches.length > 1 && preferredModelId?.trim()) {
+      const prefLow = preferredModelId.trim().toLowerCase()
+      const prefNorm = normalizeCodexLookup(preferredModelId)
+      const preferred = tailMatches.find(
+        (choice) =>
+          choice.id.toLowerCase() === prefLow ||
+          normalizeCodexLookup(choice.id) === prefNorm,
+      )
+      if (preferred) return preferred.id
     }
   }
   return trimmed
@@ -388,11 +422,20 @@ export function assembleHerdrModelState(input: {
   models: HerdrModelChoice[]
   parsed: ParsedScreenModelState
   meta: TranscriptModelMeta | null
+  activeConfigModel?: string
   catalogError?: string
   overrideCurrent?: Partial<HerdrModelState['current']>
 }): HerdrModelState {
-  const { terminal, via, models, parsed, meta, catalogError, overrideCurrent } =
-    input
+  const {
+    terminal,
+    via,
+    models,
+    parsed,
+    meta,
+    activeConfigModel,
+    catalogError,
+    overrideCurrent,
+  } = input
 
   let currentModel: string | null = null
   let currentEffort: string | null = null
@@ -432,13 +475,17 @@ export function assembleHerdrModelState(input: {
       (via === 'vela' ? (parsed.setEffortText ?? null) : null)
     currentMode = null
   } else {
-    const screenModel = resolveCodexModelId(parsed.model, models)
+    const screenModel = resolveCodexModelId(
+      parsed.model,
+      models,
+      activeConfigModel,
+    )
     const screenExact =
       screenModel !== null && models.some((m) => m.id === screenModel)
     currentModel = screenExact
       ? screenModel
-      : (resolveCodexModelId(meta?.model, models) ??
-        resolveCodexModelId(parsed.setModelText, models) ??
+      : (resolveCodexModelId(meta?.model, models, activeConfigModel) ??
+        resolveCodexModelId(parsed.setModelText, models, activeConfigModel) ??
         screenModel)
     currentEffort =
       parsed.effort ?? meta?.effort ?? parsed.setEffortText ?? null

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { HerdrClient } from '../src/main/herdr/client.ts'
+import {
+  HerdrCodexOpenElsewhereError,
+  isCodexHeldElsewhere,
+} from '../src/main/herdr/codex-takeover.ts'
 import { deliverTerminalPrompt } from '../src/main/herdr/commands.ts'
 import { FRAME_AUTOMATIC_INPUT } from '../src/main/herdr/framing.ts'
 import {
@@ -24,6 +28,7 @@ import {
   BRACKETED_PASTE_END,
   BRACKETED_PASTE_START,
   clearDraftBytes,
+  deliverHardenedPrompt,
   ensureSubmitted,
   HerdrPromptNotSubmittedError,
   hasSlashArg,
@@ -995,5 +1000,114 @@ describe('submit-guard: end-to-end FakeHerdrCore delivery wiring', () => {
           c.params.terminal === 't-claude-limit',
       ),
     ).toHaveLength(1)
+  })
+
+  test('detects Codex 0.180 read-only lock variants without lock emoji or with r-to-retry/f-to-fork/q-to-quit and takes over in blocked_recovery', async () => {
+    const noEmojiLock = [
+      '• Ready.',
+      'This conversation is open in another app.',
+      'Close it there and press R to continue here.',
+    ].join('\n')
+    const retryForkQuitLock = [
+      '• Session attached elsewhere.',
+      'This conversation is open in another client.',
+      'Press r to retry / f to fork / q to quit',
+    ].join('\n')
+    const compactFooterLock = [
+      'Read-only session',
+      'r to retry · f to fork · q to quit',
+    ].join('\n')
+    const proseAbovePrompt = [
+      'Note: Codex uses r to retry / f to fork / q to quit when locked.',
+      '',
+      '› ',
+      '  gpt-5.4 high · 100% left',
+    ].join('\n')
+
+    expect(isCodexHeldElsewhere(noEmojiLock)).toBe(true)
+    expect(isCodexHeldElsewhere(retryForkQuitLock)).toBe(true)
+    expect(isCodexHeldElsewhere(compactFooterLock)).toBe(true)
+    expect(isCodexHeldElsewhere(proseAbovePrompt)).toBe(false)
+
+    // blocked_recovery takes over when Codex transitions to held-elsewhere right as send throws blocked.
+    let screen = codexScreen('')
+    const pressedKeys: string[][] = []
+    let sendCalls = 0
+    const term = makeTerminalRecord('t-codex-held', {
+      argv: ['codex'],
+      status: { state: 'idle', app: 'codex' },
+      foreground: { pid: 301, name: 'codex', argv: ['codex'], cwd: '/repo' },
+    }) as unknown as HerdrTerminal
+    const res = await deliverHardenedPrompt(
+      {
+        getSnapshot: () => ({ terminals: [term] }),
+        readScreen: async () => ({
+          text: screen,
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        keys: async (_addr, keys) => {
+          pressedKeys.push(keys)
+          if (keys.includes('r')) screen = codexScreen('')
+          return { turn: 1, status: 'idle' }
+        },
+        send: async (_addr, _text, opts) => {
+          sendCalls++
+          if (sendCalls === 1 && !opts?.force) {
+            screen = retryForkQuitLock
+            throw Object.assign(new Error('t-codex-held is blocked'), {
+              code: 'blocked',
+            })
+          }
+          return { turn: 2, started: true, status: 'working' }
+        },
+      },
+      't-codex-held',
+      'please fork? no, just check tests',
+      {
+        sleep: instantSleep,
+        clearDraft: false,
+        codexTakeoverPollMs: 1,
+        codexTakeoverTimeoutMs: 5,
+      },
+    )
+    expect(res.started).toBe(true)
+    expect(sendCalls).toBe(2)
+    expect(pressedKeys).toEqual([['r']])
+
+    // If still held after pressing 'r' in blocked_recovery, throws HerdrCodexOpenElsewhereError without pasting text.
+    let sendCalls2 = 0
+    screen = codexScreen('')
+    await expect(
+      deliverHardenedPrompt(
+        {
+          getSnapshot: () => ({ terminals: [term] }),
+          readScreen: async () => ({
+            text: screen,
+            complete: true,
+            how: 'screen',
+            why: null,
+          }),
+          keys: async () => ({ turn: 1, status: 'blocked' }),
+          send: async () => {
+            sendCalls2++
+            screen = noEmojiLock
+            throw Object.assign(new Error('t-codex-held is blocked'), {
+              code: 'blocked',
+            })
+          },
+        },
+        't-codex-held',
+        'quit now',
+        {
+          sleep: instantSleep,
+          clearDraft: false,
+          codexTakeoverPollMs: 1,
+          codexTakeoverTimeoutMs: 2,
+        },
+      ),
+    ).rejects.toBeInstanceOf(HerdrCodexOpenElsewhereError)
+    expect(sendCalls2).toBe(1)
   })
 })

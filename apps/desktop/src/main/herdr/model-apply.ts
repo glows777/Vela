@@ -452,7 +452,11 @@ export async function executeEffortChange(
 ): Promise<HerdrModelChangeResult> {
   let command: string
   if (via === 'codex') {
-    const currentModel = initialState.current.model?.trim()
+    const rawModel = initialState.current.model?.trim()
+    const currentModel = resolveCodexModelId(
+      rawModel,
+      initialState.models,
+    )?.trim()
     if (
       !currentModel ||
       currentModel.startsWith('-') ||
