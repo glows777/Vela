@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { spawn } from 'node:child_process'
 import {
   existsSync,
   linkSync,
@@ -14,7 +13,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { RemoteCheckpointExecFn } from '../src/main/herdr/checkpoints-remote.ts'
 import { agyRewindRowMatches } from '../src/main/herdr/rewind-agy.ts'
 import {
   cleanupRemoteForkedFile,
@@ -22,7 +20,7 @@ import {
   forkRemoteJsonl,
   recoverRemotePointText,
 } from '../src/main/herdr/rewind-remote.ts'
-import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
+import { createRealPythonMachineExec } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -30,54 +28,6 @@ function makeTempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   tempDirs.push(dir)
   return dir
-}
-
-function createRealPythonMachineExec(remoteHome: string): {
-  machineExec: RemoteCheckpointExecFn
-  calls: HerdrExecOptions[]
-} {
-  const calls: HerdrExecOptions[] = []
-  const machineExec: RemoteCheckpointExecFn = (opts) => {
-    calls.push(opts)
-    return new Promise<HerdrExecResult>((resolvePromise, reject) => {
-      const argv = opts.argv ?? []
-      if (argv.length === 0) {
-        reject(new Error('machineExec requires argv'))
-        return
-      }
-      const started = Date.now()
-      const child = spawn(argv[0]!, argv.slice(1), {
-        cwd: opts.cwd,
-        env: { ...process.env, ...(opts.env ?? {}), HOME: remoteHome },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
-      const stdoutChunks: Buffer[] = []
-      const stderrChunks: Buffer[] = []
-      child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
-      child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
-      child.on('error', reject)
-      child.on('close', (code, signal) => {
-        const stdoutBytes = Buffer.concat(stdoutChunks)
-        const stderrBytes = Buffer.concat(stderrChunks)
-        resolvePromise({
-          stdout: stdoutBytes.toString('utf8'),
-          stderr: stderrBytes.toString('utf8'),
-          stdoutBytes,
-          stderrBytes,
-          stdoutBase64: stdoutBytes.toString('base64'),
-          stderrBase64: stderrBytes.toString('base64'),
-          code,
-          signal: signal ? 9 : null,
-          truncated: false,
-          timed_out: false,
-          ms: Date.now() - started,
-        })
-      })
-      if (opts.input !== undefined) child.stdin.write(opts.input)
-      child.stdin.end()
-    })
-  }
-  return { machineExec, calls }
 }
 
 function writeClaudeFile(

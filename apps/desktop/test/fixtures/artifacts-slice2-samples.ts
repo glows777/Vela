@@ -308,7 +308,20 @@ contextBridge.exposeInMainWorld('__s2PopoutProbe', () => ipcRenderer.invoke('s2:
 contextBridge.exposeInMainWorld('__s2PopoutDetails', () => ipcRenderer.invoke('s2:popout-details'))
 `
   writeFileSync(preloadEntrySrc, preloadCode, 'utf8')
+  await bundleArtifactElectronHarness(
+    desktop,
+    scratch,
+    mainEntrySrc,
+    preloadEntrySrc,
+  )
+}
 
+export async function bundleArtifactElectronHarness(
+  desktop: string,
+  scratch: string,
+  mainEntrySrc: string,
+  preloadEntrySrc: string,
+): Promise<void> {
   const velaInternalDist = resolve(desktop, '../../packages/vela/dist')
   const mainBuild = await Bun.build({
     entrypoints: [mainEntrySrc],

@@ -37,6 +37,7 @@ import {
   isPreviewableRasterImageName,
   parseHerdrAttachmentPath,
 } from '../src/shared/herdr-attachments.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -84,36 +85,17 @@ function makeTerminal(
   address: string,
   machine: string | null = null,
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine,
-    engine: 'claude',
-    name: null,
     title: 'Claude',
-    labels: {},
     argv: ['claude'],
     cwd: '/repo',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
-  }
+  })
 }
 
 function writeFile(filePath: string, data: Buffer | string): void {

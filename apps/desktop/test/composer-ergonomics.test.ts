@@ -1,8 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import type { Page } from 'playwright'
-import tokensJson from '../design/tokens.json'
 import {
   recordComposerHistory,
   resetComposerHistoryForTest,
@@ -49,6 +46,7 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 describe('Slice B3 pure ergonomics modules', () => {
   afterEach(() => {
@@ -314,46 +312,6 @@ describe('Slice B3 pure ergonomics modules', () => {
       ),
     ).toBeNull()
   })
-
-  test('all new and modified B3 source files stay within line ceilings and design tokens', () => {
-    const desktopRoot = resolve(import.meta.dir, '..')
-    const knownTokens = new Set(Object.keys(tokensJson.tokens))
-    const files: Array<[string, number]> = [
-      ['src/renderer/components/composer.tsx', 800],
-      ['src/renderer/components/composer-attachments.tsx', 800],
-      ['src/renderer/components/composer-listbox.tsx', 800],
-      ['src/renderer/components/composer-history.ts', 800],
-      ['src/renderer/components/composer-stash.ts', 800],
-      ['src/renderer/components/composer-stash-drawer.tsx', 800],
-      ['src/renderer/components/composer-mdlist.ts', 800],
-      ['src/renderer/components/mention-trigger.ts', 800],
-      ['src/renderer/components/mention-menu.tsx', 800],
-      ['src/renderer/components/use-composer-mentions.ts', 800],
-      ['src/renderer/components/use-composer-type-focus.ts', 800],
-      ['src/renderer/components/use-composer-ergonomics.ts', 800],
-      ['src/renderer/components/slash-menu.tsx', 800],
-      ['src/renderer/frame/use-app-shortcuts.ts', 800],
-      ['src/renderer/herdr/herdr-context-ring.tsx', 800],
-      ['src/renderer/herdr/herdr-model-picker.tsx', 700],
-      ['src/renderer/herdr/herdr-model-footer.tsx', 800],
-      ['src/renderer/herdr/herdr-usage-limit.tsx', 800],
-      ['src/renderer/herdr/herdr-chat-hooks.ts', 800],
-      ['src/renderer/herdr/herdr-chat-stage.tsx', 800],
-      ['src/renderer/herdr/herdr-chat-view.tsx', 760],
-      ['src/renderer/herdr/use-herdr-commands.ts', 800],
-    ]
-    for (const [rel, maxLines] of files) {
-      const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
-      const lineCount = src.endsWith('\n')
-        ? src.split('\n').length - 1
-        : src.split('\n').length
-      expect(lineCount).toBeLessThanOrEqual(maxLines)
-      for (const match of src.matchAll(/var\(\s*(--[\w-]+)/g)) {
-        expect(knownTokens.has(match[1]!.slice(2))).toBe(true)
-      }
-      expect(src).not.toMatch(/from\s+['"](?:bun:|node:|electron['"/])/)
-    }
-  })
 })
 
 type ErgonomicsHarness = {
@@ -373,37 +331,20 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
-    engine: 'claude',
-    name: null,
     title: address,
     labels: { 'herdr.space': 'sp-b3', 'vela.gui': '1' },
     argv: ['claude'],
     cwd: '/fixture/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 5100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 let page: Page

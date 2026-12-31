@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -14,18 +13,13 @@ import { ToolCard } from '../src/renderer/components/tool-card.tsx'
 import { formatStorageBytes } from '../src/renderer/settings/logs-data.tsx'
 import type { ExternalAppTarget } from '../src/shared/bridge.ts'
 import { engineLabel } from '../src/shared/engine.ts'
+import { createTempDirTracker } from './support/fixtures.ts'
 
-const dirs: string[] = []
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  dirs.push(dir)
-  return dir
-}
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => dirs.makeTempDir(prefix)
 
 afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('commandExecution RunningBashCard', () => {

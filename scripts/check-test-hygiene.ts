@@ -995,17 +995,41 @@ export async function checkTestHygiene(
     ? RATCHET_SCHEMA.parse(ratchetOverride)
     : loadRatchet(root)
   const contractTests = new Set(ratchet.dedicatedContractTests)
+  const legacySliceNames = new Set(ratchet.legacySliceNamedTests)
   const allowedSliceNames = new Set([
     ...ratchet.legacySliceNamedTests,
     ...ratchet.inFlightSliceNamedTests,
   ])
-  const ceilings: Readonly<Record<string, number>> = {
+  const ceilings: Record<string, number> = {
     ...ratchet.inFlightOversizedTestCeilings,
     ...ratchet.oversizedTestCeilings,
   }
   const allowedInlineStatic = new Set(ratchet.legacyInlineStaticGuardTests)
   const allowedSourceReads = new Set(ratchet.legacySourceReadTests)
   const errors: string[] = []
+
+  for (const rel of ratchet.inFlightSliceNamedTests) {
+    if (legacySliceNames.has(rel)) {
+      errors.push(
+        `${rel}: listed in both legacySliceNamedTests and inFlightSliceNamedTests; keep each path in at most one list`,
+      )
+    }
+  }
+  for (const rel of Object.keys(ratchet.inFlightOversizedTestCeilings)) {
+    if (Object.hasOwn(ratchet.oversizedTestCeilings, rel)) {
+      errors.push(
+        `${rel}: listed in both oversizedTestCeilings and inFlightOversizedTestCeilings; keep each path in at most one record`,
+      )
+    }
+  }
+
+  const seenAllFiles = new Set<string>()
+  const seenSpecFiles = new Set<string>()
+  const fileLines = new Map<string, number>()
+  const specAnalysis = new Map<
+    string,
+    { inlineStaticGuard: boolean; readsRepoSrc: boolean }
+  >()
 
   for (const { dir, includeSupport } of discoverTestRoots(root)) {
     const absBase = join(root, dir)
@@ -1020,6 +1044,8 @@ export async function checkTestHygiene(
 
       const sourceText = readFileSync(join(absBase, file), 'utf8')
       const lines = countLines(sourceText)
+      seenAllFiles.add(rel)
+      fileLines.set(rel, lines)
       const ceiling = ceilings[rel] ?? TEST_LINE_LIMIT
       if (lines > ceiling) {
         errors.push(
@@ -1030,6 +1056,7 @@ export async function checkTestHygiene(
       }
 
       if (!isSpec) continue
+      seenSpecFiles.add(rel)
 
       if (isSliceOrRoundNamedSpec(rel) && !allowedSliceNames.has(rel)) {
         errors.push(
@@ -1039,19 +1066,102 @@ export async function checkTestHygiene(
 
       if (contractTests.has(rel)) continue
 
-      const { inlineStaticGuard, readsRepoSrc } = analyzeTestSource(
-        rel,
-        sourceText,
-      )
-      if (inlineStaticGuard) {
+      const analysis = analyzeTestSource(rel, sourceText)
+      specAnalysis.set(rel, analysis)
+      if (analysis.inlineStaticGuard) {
         if (!allowedInlineStatic.has(rel)) {
           errors.push(
             `${rel}: duplicates global static guardrails (<=800 lines or tokens.json scan); rely on scripts/quality-check.ts and apps/desktop/scripts/check.ts`,
           )
         }
-      } else if (readsRepoSrc && !allowedSourceReads.has(rel)) {
+      } else if (analysis.readsRepoSrc && !allowedSourceReads.has(rel)) {
         errors.push(
           `${rel}: reads production src/ files as raw text inside a behavioral test; assert exported behavior, rendered output, or runtime state instead`,
+        )
+      }
+    }
+  }
+
+  // Strict stale-allowlist fail-closed enforcement: allowlists and ceilings only come down.
+  for (const rel of ratchet.dedicatedContractTests) {
+    if (!seenSpecFiles.has(rel)) {
+      errors.push(
+        `${rel}: stale dedicatedContractTests entry in scripts/test-hygiene-ratchet.json (file not found; remove it)`,
+      )
+    }
+  }
+
+  for (const [listName, entries] of [
+    ['legacySliceNamedTests', ratchet.legacySliceNamedTests],
+    ['inFlightSliceNamedTests', ratchet.inFlightSliceNamedTests],
+  ] as const) {
+    for (const rel of entries) {
+      if (!seenSpecFiles.has(rel)) {
+        errors.push(
+          `${rel}: stale ${listName} entry in scripts/test-hygiene-ratchet.json (file not found; remove it)`,
+        )
+      } else if (!isSliceOrRoundNamedSpec(rel)) {
+        errors.push(
+          `${rel}: stale ${listName} entry in scripts/test-hygiene-ratchet.json (filename is already domain-named; remove it)`,
+        )
+      }
+    }
+  }
+
+  for (const [recordName, record] of [
+    ['oversizedTestCeilings', ratchet.oversizedTestCeilings],
+    ['inFlightOversizedTestCeilings', ratchet.inFlightOversizedTestCeilings],
+  ] as const) {
+    for (const [rel, ceiling] of Object.entries(record)) {
+      if (!seenAllFiles.has(rel)) {
+        errors.push(
+          `${rel}: stale ${recordName} entry in scripts/test-hygiene-ratchet.json (file not found; remove it)`,
+        )
+        continue
+      }
+      const lines = fileLines.get(rel)!
+      if (lines <= TEST_LINE_LIMIT) {
+        errors.push(
+          `${rel}: ${lines} lines is now within the ${TEST_LINE_LIMIT}-line limit; remove from ${recordName} in scripts/test-hygiene-ratchet.json`,
+        )
+      } else if (lines < ceiling) {
+        errors.push(
+          `${rel}: ${lines} lines, ${ceiling - lines} under its ceiling of ${ceiling}; lower ${recordName} in scripts/test-hygiene-ratchet.json to ${lines}`,
+        )
+      }
+    }
+  }
+
+  for (const rel of ratchet.legacyInlineStaticGuardTests) {
+    if (!seenSpecFiles.has(rel)) {
+      errors.push(
+        `${rel}: stale legacyInlineStaticGuardTests entry in scripts/test-hygiene-ratchet.json (file not found; remove it)`,
+      )
+    } else if (contractTests.has(rel)) {
+      errors.push(
+        `${rel}: listed in both dedicatedContractTests and legacyInlineStaticGuardTests; remove from legacyInlineStaticGuardTests`,
+      )
+    } else if (!specAnalysis.get(rel)?.inlineStaticGuard) {
+      errors.push(
+        `${rel}: no longer duplicates inline static guardrails; remove from legacyInlineStaticGuardTests in scripts/test-hygiene-ratchet.json`,
+      )
+    }
+  }
+
+  for (const rel of ratchet.legacySourceReadTests) {
+    if (!seenSpecFiles.has(rel)) {
+      errors.push(
+        `${rel}: stale legacySourceReadTests entry in scripts/test-hygiene-ratchet.json (file not found; remove it)`,
+      )
+    } else if (contractTests.has(rel)) {
+      errors.push(
+        `${rel}: listed in both dedicatedContractTests and legacySourceReadTests; remove from legacySourceReadTests`,
+      )
+    } else {
+      const analysis = specAnalysis.get(rel)
+      if (!analysis || analysis.inlineStaticGuard || !analysis.readsRepoSrc) {
+        errors.push(
+          `${rel}: no longer reads production src/ text; remove from legacySourceReadTests in scripts/test-hygiene-ratchet.json`,
         )
       }
     }

@@ -36,39 +36,23 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Agent',
     labels: { 'herdr.space': 'sp-b' },
     argv: ['claude'],
     cwd: '/work/beta',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 1_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'id-1',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {

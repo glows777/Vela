@@ -29,6 +29,10 @@ import { resolveHerdrSocket } from '../../src/main/herdr/socket.ts'
 import { HerdrTranscriptService } from '../../src/main/herdr/transcript-service.ts'
 import { buildAppPaletteItems } from '../../src/renderer/frame/app-palette.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from '../support/fixtures.ts'
 
 const UUID_1 = '11111111-2222-4333-8444-555555555551'
 const UUID_2 = '22222222-3333-4444-8555-666666666662'
@@ -50,58 +54,35 @@ function makeTempDir(prefix = 'vela-h2-identity-'): string {
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't-ext',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'claude',
-    labels: {},
     argv: ['claude'],
     cwd: '/workspace/app',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 4100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
     reported: false,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_001_000,
-    records: {},
     foreground: {
       pid: 4100,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: 'id-t-ext',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/hc.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 }
 
 function makeLocalIO(homeDir: string): TranscriptIO {

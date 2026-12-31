@@ -50,6 +50,10 @@ import {
   buildResumedEngineArgv,
   extractAllowedLaunchFlags,
 } from '../src/shared/herdr-ops.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const UUID_1 = '11111111-2222-3333-4444-555555555501'
 const UUID_2 = '11111111-2222-3333-4444-555555555502'
@@ -68,62 +72,43 @@ afterEach(() => {
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Claude Work',
     labels: { 'vela.session': `claude:id:${UUID_1}` },
     argv: ['/bin/zsh', '-l'],
     cwd: '/workspace/app',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 80,
     rows: 24,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 2_000,
-    records: {},
     foreground: {
       pid: 200,
       name: 'claude',
       argv: ['claude', '--model', 'opus', '--api-key', 'sk-secret-123'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: '',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(
   terminals: HerdrTerminal[],
   overrides: Partial<HerdrSnapshot> = {},
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/hc.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: ['automatic_input'],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
     ...overrides,
-  }
+  })
 }
 
 describe('Slice C3: Explicit per-engine CLI launch flag allowlist', () => {

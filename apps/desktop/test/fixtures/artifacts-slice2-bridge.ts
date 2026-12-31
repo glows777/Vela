@@ -1,5 +1,5 @@
 /**
- * Renderer `window.vela` bridge seed for `artifacts-slice2-ui.test.ts`, combining
+ * Renderer `window.vela` bridge seed for `artifacts-stage-ui.test.ts`, combining
  * real `vela-artifact://` IPC with realistic Herdr (local + remote) and Project transcripts.
  */
 

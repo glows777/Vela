@@ -33,64 +33,48 @@ import {
 } from '../src/main/notification-hud-model.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
 import type { SupportedLocale } from '../src/shared/i18n/index.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 afterEach(() => {
   setMainLocale('en')
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Refactor i18n',
-    labels: {},
     argv: ['claude'],
     cwd: '/workspace/vela',
-    state: 'live',
     created_ms: 1,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 80,
     rows: 24,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'working', app: 'claude-code' },
     status_ms: 100,
-    records: {},
     foreground: {
       pid: 200,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/vela',
     },
-    first_message: null,
-    template: null,
     identity: '',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/fake.sock',
     version: '0.1.23',
-    coreName: 'local',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
     herdrAppAvailable: true,
-    sessionTitles: {},
-  }
+  })
 }
 
 describe('main i18n: application menu & about panel', () => {

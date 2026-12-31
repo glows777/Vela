@@ -11,6 +11,7 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {
@@ -51,37 +52,22 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const now = Date.UTC(2026, 11, 20, 12, 0, 0)
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
     engine,
-    name: null,
     title: `${engine} session`,
     labels: { 'herdr.space': 'sp-vela' },
     argv: [engine],
     cwd: '/fixture/vela',
-    state: 'live',
     created_ms: now - 300_000,
-    finished_ms: null,
     pid: 2000,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'done', app: engine },
     status_ms: now - 5_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 async function installActionsFixture() {

@@ -24,6 +24,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { makeSnapshot as makeBaseSnapshot } from './support/fixtures.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -79,19 +80,13 @@ function makeRemoteTerminal(
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/herdr.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 }
 
 function makeExecResult(

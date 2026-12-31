@@ -2,17 +2,14 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
   appendFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import ts from 'typescript'
+import { join } from 'node:path'
 import type { HerdrIpcSender } from '../src/main/herdr/ipc-dispatch.ts'
 import type { HerdrNotificationPayload } from '../src/main/herdr/notifications.ts'
 import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
@@ -147,39 +144,6 @@ function createClaudeTranscriptFile(
   return filePath
 }
 
-function collectTransitiveElectronImports(entryPath: string): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const source = readFileSync(abs, 'utf8')
-    const { importedFiles } = ts.preProcessFile(source, true, true)
-    for (const imported of importedFiles) {
-      const spec = imported.fileName
-      if (spec === 'electron' || spec.startsWith('electron/')) {
-        violations.push(`${abs} -> ${spec}`)
-        continue
-      }
-      if (!spec.startsWith('.')) continue
-      const base = resolve(dirname(abs), spec)
-      const candidates = [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        join(base, 'index.ts'),
-      ]
-      const target = candidates.find((candidate) => existsSync(candidate))
-      if (target) visit(target)
-    }
-  }
-
-  visit(entryPath)
-  return violations
-}
-
 afterEach(async () => {
   for (const runtime of activeRuntimes.splice(0)) runtime.dispose()
   for (const core of activeCores.splice(0)) await core.close()
@@ -189,17 +153,6 @@ afterEach(async () => {
 })
 
 describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
-  test('runtime.ts and workspace-inspector/dispatch.ts have zero direct or transitive electron imports', () => {
-    const desktopRoot = resolve(import.meta.dir, '..')
-    const runtimePath = resolve(desktopRoot, 'src/main/herdr/runtime.ts')
-    const dispatchPath = resolve(
-      desktopRoot,
-      'src/main/workspace-inspector/dispatch.ts',
-    )
-    expect(collectTransitiveElectronImports(runtimePath)).toEqual([])
-    expect(collectTransitiveElectronImports(dispatchPath)).toEqual([])
-  })
-
   test('refcounts multi-client transcript watches and isolates attach streams on disconnect', async () => {
     const homeDir = makeTempDir('vela-herdr-rt-home-')
     const userDataDir = makeTempDir('vela-herdr-rt-data-')

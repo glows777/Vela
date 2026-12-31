@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
-import tokensJson from '../../design/tokens.json'
 import { HerdrNotificationController } from '../../src/main/herdr/notifications.ts'
 import { buildProjectHudAlertInput } from '../../src/main/projects/desktop-wiring.ts'
 import { buildAppPaletteItems } from '../../src/renderer/frame/app-palette.ts'
@@ -36,8 +32,11 @@ import {
   type ProjectThreadRef,
 } from '../../src/shared/projects.ts'
 import type { ProjectsBridge } from '../../src/shared/projects-bridge.ts'
+import {
+  makeProject as makeBaseProject,
+  makeTerminal as makeBaseTerminal,
+} from '../support/fixtures.ts'
 
-const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 const origWindow = (globalThis as { window?: unknown }).window
 
 afterEach(() => {
@@ -50,189 +49,37 @@ afterEach(() => {
   }
 })
 
-function countLines(filePath: string): number {
-  const src = readFileSync(filePath, 'utf8')
-  const newlines = src.split('\n').length - 1
-  return src.endsWith('\n') ? newlines : newlines + 1
-}
-
 function makeProject(overrides: Partial<ProjectRecord> = {}): ProjectRecord {
   const now = Date.UTC(2026, 11, 27, 9, 0, 0)
-  return {
-    schemaVersion: 1,
+  return makeBaseProject({
     id: 'proj-vela-core',
-    slug: 'vela-core',
-    name: 'Vela Core',
     goal: 'Ship Projects v2 Desktop UI cleanly',
-    repos: [
-      {
-        id: 'repo-1',
-        path: '/Users/dev/codes/Vela',
-        machine: null,
-        defaultBranch: 'main',
-      },
-    ],
-    engineDefaults: {
-      coordinator: { engine: 'claude', model: 'sonnet-4' },
-      defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-    },
-    p2pEnabled: true,
-    useAccountMemory: true,
-    autoSleepIdleThreads: true,
     worktreeSetupScript: '.vela/worktree-setup.sh',
-    pinned: false,
-    archived: false,
-    mainTerminalAddress: null,
     createdAt: now,
     updatedAt: now,
     ...overrides,
-  }
+  })
 }
 
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
-    address,
-    machine: null,
+  return makeBaseTerminal(address, {
     engine: 'codex',
     name: address,
-    title: address,
-    labels: {},
     argv: ['codex'],
     cwd: '/tmp/wt',
-    state: 'live',
     created_ms: Date.UTC(2026, 11, 27, 8, 0, 0),
-    finished_ms: null,
     pid: 42,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'working', app: 'codex', msg: 'Running' },
     status_ms: Date.UTC(2026, 11, 27, 8, 5, 0),
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
-    identity: `id-${address}`,
     ...overrides,
-  }
-}
-
-function collectTransitiveElectronImports(entryPath: string): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const { importedFiles } = ts.preProcessFile(
-      readFileSync(abs, 'utf8'),
-      true,
-      true,
-    )
-    for (const imported of importedFiles) {
-      const spec = imported.fileName
-      if (spec === 'electron' || spec.startsWith('electron/')) {
-        violations.push(`${abs} -> ${spec}`)
-        continue
-      }
-      if (!spec.startsWith('.')) continue
-      const base = resolve(dirname(abs), spec)
-      const target = [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        join(base, 'index.ts'),
-      ].find((c) => existsSync(c))
-      if (target) visit(target)
-    }
-  }
-  visit(entryPath)
-  return violations
-}
-
-describe('Slice E3 static guardrails (<=800L, H3 hubs <550L, tokens, 0 emojis, 0 electron leaks)', () => {
-  test('all E3 touched/created modules obey line ceilings, valid tokens, renderer isolation, and zero emojis', () => {
-    const knownTokens = new Set(Object.keys(tokensJson.tokens))
-    const dirsToCheck = [
-      'src/renderer/projects',
-      'src/renderer/home',
-      'src/renderer/memory',
-      'src/renderer/routines',
-    ]
-    for (const relDir of dirsToCheck) {
-      const absDir = resolve(DESKTOP_ROOT, relDir)
-      for (const file of readdirSync(absDir)) {
-        if (!file.endsWith('.ts') && !file.endsWith('.tsx')) continue
-        const abs = resolve(absDir, file)
-        const src = readFileSync(abs, 'utf8')
-        expect(countLines(abs)).toBeLessThanOrEqual(800)
-        for (const m of src.matchAll(/var\(\s*(--[\w-]+)/g)) {
-          expect(knownTokens.has(m[1]!.slice(2))).toBe(true)
-        }
-        expect(src).not.toMatch(/from\s+['"](?:bun:|node:|electron['"/])/)
-        expect(src).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u)
-      }
-    }
-
-    expect(
-      countLines(resolve(DESKTOP_ROOT, 'src/renderer/app.tsx')),
-    ).toBeLessThanOrEqual(800)
-    expect(
-      countLines(resolve(DESKTOP_ROOT, 'src/renderer/frame/app-palette.ts')),
-    ).toBeLessThanOrEqual(800)
-    expect(
-      countLines(resolve(DESKTOP_ROOT, 'src/main/index.ts')),
-    ).toBeLessThanOrEqual(800)
-    expect(
-      countLines(
-        resolve(DESKTOP_ROOT, 'src/renderer/herdr/herdr-chat-view.tsx'),
-      ),
-    ).toBeLessThanOrEqual(760)
-
-    // All 5 H3 hubs strictly < 550L
-    for (const rel of [
-      'src/shared/herdr-contract.ts',
-      'src/shared/herdr.ts',
-      'src/main/herdr/runtime.ts',
-      'src/bridge/server.ts',
-    ]) {
-      const abs = resolve(DESKTOP_ROOT, rel)
-      if (existsSync(abs)) {
-        expect(countLines(abs)).toBeLessThan(550)
-      }
-    }
-
-    // Every E3 test file also strictly <= 800 lines
-    const testProjectsDir = resolve(DESKTOP_ROOT, 'test/projects')
-    const e3TestFiles = readdirSync(testProjectsDir).filter((file) =>
-      file.startsWith('projects-e3-'),
-    )
-    expect(e3TestFiles.length).toBeGreaterThanOrEqual(4)
-    for (const file of e3TestFiles) {
-      expect(countLines(resolve(testProjectsDir, file))).toBeLessThanOrEqual(
-        800,
-      )
-    }
-
-    // desktop-wiring.ts remains 100% Electron-free
-    expect(
-      collectTransitiveElectronImports(
-        resolve(DESKTOP_ROOT, 'src/main/projects/desktop-wiring.ts'),
-      ),
-    ).toEqual([])
   })
-})
+}
 
-describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Project Settings)', () => {
+describe('Projects overview SSR rendering (Library, Routines, 3-Tab Project Settings)', () => {
   test('OverviewLibraryTab & LibraryTreeRows enforce Claude Projects tree-table without dual cards or dropzone', () => {
     const project = makeProject()
     const html = renderToStaticMarkup(

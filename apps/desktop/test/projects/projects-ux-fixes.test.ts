@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readdirSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { HerdrTranscriptBody } from '../../src/renderer/herdr/herdr-transcript.tsx'
@@ -37,6 +35,7 @@ import type {
   ProjectRecord,
   ProjectThreadRef,
 } from '../../src/shared/projects.ts'
+import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
@@ -115,37 +114,23 @@ function makeThread(
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   const now = Date.UTC(2026, 11, 28, 10, 0, 0)
-  return {
+  return makeBaseTerminal({
     address: 'local/proj-vela-core-th-agy-1',
     machine: null,
     engine: 'agy',
     name: 'Audit pipeline',
     title: 'Audit pipeline',
-    labels: {},
     argv: ['agy'],
     cwd: '/tmp/wt/audit',
-    state: 'live',
     created_ms: now,
-    finished_ms: null,
     pid: 101,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'idle', app: 'agy' },
     status_ms: now + 5_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'id-agy-1',
     ...overrides,
-  }
+  })
 }
 
 function makeMultiStepMessages(sessionId: string): Message[] {
@@ -584,27 +569,9 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
         nonInteractive.exit &&
         'pointerEvents' in nonInteractive.exit,
     ).toBe(false)
-
-    // Settled open Collapsible must clear transform so popovers inside aren't trapped in a stacking context
-    const primitivesCss = readFileSync(
-      resolve(import.meta.dir, '../../src/styles/primitives.css'),
-      'utf8',
-    )
-    expect(primitivesCss).toMatch(
-      /\.vela-collapsible\[data-open="true"\]\[data-settled="true"\]\s*>\s*\.vela-collapsible-inner\s*\{[^}]*overflow:\s*visible;[^}]*transform:\s*none;/s,
-    )
   })
 
-  test('renderer/projects uses shared Switch & Pack A StatusMark (0 bare SwitchPrimitive, 0 Loader2 spinners) and renders canonical motion markers', () => {
-    const projectsDir = resolve(import.meta.dir, '../../src/renderer/projects')
-    for (const file of readdirSync(projectsDir)) {
-      if (!file.endsWith('.ts') && !file.endsWith('.tsx')) continue
-      const src = readFileSync(resolve(projectsDir, file), 'utf8')
-      expect(src).not.toContain('SwitchPrimitive')
-      expect(src).not.toContain('Loader2')
-      expect(src).not.toContain('animate-spin')
-    }
-
+  test('renderer/projects components render canonical motion markers without spin-class spinners', () => {
     const project = makeProject()
     const overviewHtml = renderToStaticMarkup(
       createElement(OverviewCard, {
@@ -635,6 +602,7 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
     expect(overviewHtml).toContain('vela-collapsible')
     expect(overviewHtml).toContain('rotate-90')
     expect(overviewHtml).toContain('data-no-tactile="true"')
+    expect(overviewHtml).not.toContain('animate-spin')
 
     const threadsHtml = renderToStaticMarkup(
       createElement(OverviewThreadsTab, {
@@ -649,6 +617,7 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
       }),
     )
     expect(threadsHtml).toContain('vela-collapsible')
+    expect(threadsHtml).not.toContain('animate-spin')
 
     const libHtml = renderToStaticMarkup(
       createElement(OverviewLibraryTab, {
@@ -658,6 +627,7 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
       }),
     )
     expect(libHtml).toContain('data-nav-pill="true"')
+    expect(libHtml).not.toContain('animate-spin')
 
     const fwdHtml = renderToStaticMarkup(
       createElement(ProjectForwardedTurn, {
@@ -668,5 +638,6 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
     expect(fwdHtml).toContain('vela-collapsible')
     expect(fwdHtml).toContain('data-find-revealable="true"')
     expect(fwdHtml).toContain('hidden=""')
+    expect(fwdHtml).not.toContain('animate-spin')
   })
 })

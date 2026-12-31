@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readdirSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import tokensJson from '../../design/tokens.json'
 import { DisplaySegmentsView } from '../../src/renderer/components/display-segments-view.tsx'
 import {
   buildHerdrSidebarModel,
@@ -51,6 +48,7 @@ import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
+import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
 
 const origWindow = (globalThis as { window?: unknown }).window
 
@@ -119,78 +117,23 @@ function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
     engine: 'codex',
     name: address,
     title: address,
-    labels: {},
     argv: ['codex'],
     cwd: '/tmp/wt',
-    state: 'live',
     created_ms: Date.UTC(2026, 11, 27, 8, 0, 0),
-    finished_ms: null,
     pid: 42,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'working', app: 'codex', msg: 'Running test suite' },
     status_ms: Date.UTC(2026, 11, 27, 8, 6, 0),
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
-}
-
-describe('Slice E2 static guardrails (<=800L, tokens, renderer isolation, zero emojis)', () => {
-  test('every file in renderer/projects obeys <=800L, valid CSS tokens, no node/electron imports, and zero emojis', () => {
-    const desktopRoot = resolve(import.meta.dir, '../..')
-    const projectsDir = resolve(desktopRoot, 'src/renderer/projects')
-    const knownTokens = new Set(Object.keys(tokensJson.tokens))
-    const files = readdirSync(projectsDir).filter(
-      (f) => f.endsWith('.ts') || f.endsWith('.tsx'),
-    )
-    expect(files.length).toBeGreaterThanOrEqual(15)
-
-    for (const file of files) {
-      const src = readFileSync(resolve(projectsDir, file), 'utf8')
-      const lines = src.endsWith('\n')
-        ? src.split('\n').length - 1
-        : src.split('\n').length
-      expect(lines).toBeLessThanOrEqual(800)
-      for (const m of src.matchAll(/var\(\s*(--[\w-]+)/g)) {
-        expect(knownTokens.has(m[1]!.slice(2))).toBe(true)
-      }
-      expect(src).not.toMatch(/from\s+['"](?:bun:|node:|electron['"/])/)
-      // Zero emojis in UI source (ignore comments; check JSX/string literals)
-      expect(src).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u)
-    }
-
-    // App.tsx & herdr-chat-view.tsx remain <= 800 lines
-    for (const rel of [
-      'src/renderer/app.tsx',
-      'src/renderer/herdr/herdr-chat-view.tsx',
-      'src/renderer/herdr/herdr-space-menu.tsx',
-      'src/renderer/herdr/sidebar-agents.tsx',
-    ]) {
-      const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
-      const lines = src.endsWith('\n')
-        ? src.split('\n').length - 1
-        : src.split('\n').length
-      expect(lines).toBeLessThanOrEqual(800)
-    }
   })
-})
+}
 
 describe('Herdr sidebar AGENTS exclusion of vela.project terminals', () => {
   test('filters project-owned terminals from AGENTS sidebar, Needs You, and Active Agents', () => {

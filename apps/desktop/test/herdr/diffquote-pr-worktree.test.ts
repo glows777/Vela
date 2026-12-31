@@ -52,6 +52,10 @@ import {
   parsePrInput,
   prRefMatchesResolvedUrl,
 } from '../../src/shared/pr-ref.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from '../support/fixtures.ts'
 
 const tempDirs: string[] = []
 const disposables: Array<{ dispose(): void }> = []
@@ -84,53 +88,29 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
-    engine: 'claude',
-    name: null,
     title: address,
-    labels: {},
     argv: ['claude'],
     cwd: '/work/vela',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1000,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 0,
     reported: false,
     status: { state: 'idle', app: 'claude' },
     status_ms: null,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/test.sock',
     version: '0.1.23',
-    coreName: 'local',
     features: [],
     terminals,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
+  })
 }
 
 afterEach(() => {

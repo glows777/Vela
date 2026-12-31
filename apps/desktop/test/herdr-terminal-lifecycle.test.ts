@@ -30,6 +30,7 @@ import type {
   HerdrTerminal,
   HerdrWakeTerminalResult,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -39,44 +40,30 @@ afterEach(() => {
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
-    engine: 'claude',
-    name: null,
     title: 'Session 1',
     labels: {
       'vela.session': 'claude:id:11111111-2222-3333-4444-555555555501',
     },
     argv: ['/bin/zsh', '-l'],
     cwd: '/workspace/app',
-    state: 'live',
     created_ms: 1_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
     cols: 80,
     rows: 24,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 2_000,
-    records: {},
     foreground: {
       pid: 200,
       name: 'claude',
       argv: ['claude'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: 'id-t1',
     ...overrides,
-  }
+  })
 }
 
 function makeSnapshot(

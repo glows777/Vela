@@ -48,17 +48,14 @@ import { SidebarProjects } from '../../src/renderer/projects/sidebar-projects.ts
 import { ThreadDrilldown } from '../../src/renderer/projects/thread-drilldown.tsx'
 import { ThreadFullscreenDialog } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
 import { Dialog } from '../../src/renderer/ui/dialog.tsx'
-import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
+import type { HerdrSnapshot } from '../../src/shared/herdr.ts'
 import type {
   LibraryNode,
   P2PApprovalRequest,
-  ProjectMessage,
-  ProjectRecord,
   ProjectThreadProposal,
-  ProjectThreadRef,
 } from '../../src/shared/projects.ts'
 import type { ProjectsBridge } from '../../src/shared/projects-bridge.ts'
-import type { RemoteHostSummary } from '../../src/shared/remote-hosts.ts'
+import { makeSnapshot as makeBaseSnapshot } from '../support/fixtures.ts'
 
 const origWindow = (globalThis as { window?: unknown }).window
 
@@ -74,157 +71,25 @@ afterEach(() => {
   }
 })
 
-function makeHost(
-  id: string,
-  overrides: Partial<RemoteHostSummary> = {},
-): RemoteHostSummary {
-  return {
-    id,
-    name: id === 'mbp' ? 'MacBook Pro' : id,
-    baseUrl: `https://${id}.tailnet.ts.net`,
-    serverId: `srv-${id}`,
-    source: 'hc_import',
-    addedAt: 1000,
-    updatedAt: 2000,
-    status: {
-      state: 'connected',
-      latencyMs: 18,
-      lastConnectedAt: 2000,
-    },
-    hasToken: true,
-    tokenStorage: 'safeStorage',
-    ...overrides,
-  }
-}
-
-function makeProject(
-  slug: string,
-  overrides: Partial<ProjectRecord> = {},
-): ProjectRecord {
-  const now = Date.UTC(2026, 11, 29, 12, 0, 0)
-  return {
-    schemaVersion: 1,
-    id: `proj-${overrides.hostId ?? 'local'}-${slug}`,
-    slug,
-    name: slug === 'vela-core' ? 'Vela Core' : slug,
-    goal: 'Ship multi-host projects cleanly',
-    repos: [
-      {
-        id: 'repo-1',
-        path: `/Users/dev/code/${slug}`,
-        machine: null,
-        defaultBranch: 'main',
-      },
-    ],
-    engineDefaults: {
-      coordinator: { engine: 'claude', model: 'sonnet-4' },
-      defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-    },
-    useAccountMemory: true,
-    p2pEnabled: true,
-    autoSleepIdleThreads: true,
-    worktreeSetupScript: '.vela/worktree-setup.sh',
-    pinned: false,
-    archived: false,
-    mainTerminalAddress: null,
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  }
-}
-
-function makeThread(
-  id: string,
-  overrides: Partial<ProjectThreadRef> = {},
-): ProjectThreadRef {
-  const now = Date.UTC(2026, 11, 29, 12, 0, 0)
-  return {
-    id,
-    title: `Thread ${id}`,
-    terminalAddress: `t-${id}`,
-    machine: null,
-    engine: 'codex',
-    status: 'working',
-    pinned: false,
-    branch: `feat/${id}`,
-    worktreePath: `/tmp/wt/${id}`,
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  }
-}
-
-function makeTerminal(
-  address: string,
-  overrides: Partial<HerdrTerminal> = {},
-): HerdrTerminal {
-  const now = Date.UTC(2026, 11, 29, 12, 0, 0)
-  return {
-    address,
-    machine: null,
-    name: address,
-    title: address,
-    cwd: '/Users/dev/code/vela-core',
-    argv: ['claude'],
-    state: 'live',
-    created_ms: now,
-    finished_ms: null,
-    pid: 1001,
-    cols: 120,
-    rows: 36,
-    keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
-    status: { state: 'idle', app: 'claude' },
-    status_ms: now,
-    parent: null,
-    labels: {},
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
-    identity: '',
-    engine: 'claude',
-    ...overrides,
-  }
-}
-
-function makeMessage(
-  id: string,
-  projectSlug: string,
-  content: string,
-  target = 'channel',
-): ProjectMessage {
-  return {
-    id,
-    projectSlug,
-    target,
-    author: { kind: 'coordinator' },
-    content,
-    timestamp: Date.UTC(2026, 11, 29, 12, 5, 0),
-  }
-}
+import {
+  makeRemoteHost as makeHost,
+  makeRemoteProjectMessage as makeMessage,
+  makeRemoteProject as makeProject,
+  makeRemoteTerminal as makeTerminal,
+  makeRemoteThread as makeThread,
+} from './remote-projects-fixtures.ts'
 
 function makeHerdrSnapshot(
   overrides: Partial<HerdrSnapshot> = {},
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/hc.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: [],
-    terminals: [],
-    machines: [],
-    docs: {},
-    templates: [],
     herdrAppAvailable: true,
-    sessionTitles: {},
     ...overrides,
-  }
+  })
 }
 
 describe('SidebarProjects zero-noise 0-host vs multi-host collapsible groups', () => {

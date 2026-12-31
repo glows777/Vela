@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { HerdrSleepingBar } from '../../src/renderer/herdr/herdr-finished-bar.tsx'
@@ -8,6 +6,7 @@ import { isBindableHerdrTerminal } from '../../src/renderer/herdr/herdr-transcri
 import { SidebarAgentRow } from '../../src/renderer/herdr/sidebar-agent-row.tsx'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { OverviewThreadsTab } from '../../src/renderer/projects/overview-threads.tsx'
+import { NewProjectForm } from '../../src/renderer/projects/project-crud-dialogs.tsx'
 import { ProjectWorkspacePage } from '../../src/renderer/projects/project-workspace-page.tsx'
 import { wakeProjectThread } from '../../src/renderer/projects/projects-actions.ts'
 import {
@@ -26,6 +25,7 @@ import {
   ThreadFullscreenDialog,
 } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
 import { HerdrAutoSleepRow } from '../../src/renderer/settings/herdr-auto-sleep-row.tsx'
+import { Dialog } from '../../src/renderer/ui/dialog.tsx'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import { buildHerdrSidebarTree } from '../../src/shared/herdr-projectors/sidebar-tree.ts'
 import type {
@@ -388,20 +388,50 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     expect(snap.detailsByKey['proj-b']?.p2pGrants).toEqual([grant])
   })
 
-  test('fail-loud guards stay intact in thread-drilldown, sidebar-projects, and use-app-projects', () => {
-    const root = resolve(import.meta.dir, '../../src/renderer/projects')
-    const drillSrc = readFileSync(resolve(root, 'thread-drilldown.tsx'), 'utf8')
-    const sidebarSrc = readFileSync(
-      resolve(root, 'sidebar-projects.tsx'),
-      'utf8',
+  test('projects store surfaces bridge failures loudly and ThreadDrilldown renders safely', async () => {
+    const failingBridge = {
+      listProjects: async () => {
+        throw new Error('projects bridge offline')
+      },
+      info: async () => {
+        throw new Error('detail fetch rejected')
+      },
+      onEvent: () => () => {},
+    } as unknown as ProjectsBridge
+    ;(globalThis as { window?: unknown }).window = {
+      vela: { projects: failingBridge },
+    }
+    startProjectsStore()
+    await Bun.sleep(20)
+    expect(getProjectsStoreSnapshot().error).toContain(
+      'projects bridge offline',
     )
-    const hookSrc = readFileSync(resolve(root, 'use-app-projects.tsx'), 'utf8')
 
-    expect(drillSrc).not.toContain('.catch(() => {})')
-    expect(drillSrc).toContain('data-thread-read-error=')
-    expect(sidebarSrc).toContain('data-sidebar-projects-error="true"')
-    expect(sidebarSrc).toContain('await updateProject(')
-    expect(hookSrc).toContain('!projectsCore.error')
+    await expect(loadProjectDetail('alpha')).resolves.toBeNull()
+
+    delete (globalThis as { window?: unknown }).window
+    const html = renderToStaticMarkup(
+      createElement(ThreadDrilldown, {
+        projectSlug: 'alpha',
+        thread: {
+          id: 'th-err-1',
+          title: 'Error Check',
+          terminalAddress: 'local/t-err-1',
+          machine: null,
+          engine: 'codex',
+          status: 'working',
+          pinned: false,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        todoSummary: null,
+        fullscreenOpen: false,
+        onBack: () => {},
+        onCloseOverview: () => {},
+        onOpenFullscreen: () => {},
+      }),
+    )
+    expect(html).toContain('data-project-thread-drilldown="th-err-1"')
   })
 
   test('inspectProjectWorktreesForDelete surfaces SSH/bridge failures instead of falsely reporting clean', async () => {
@@ -435,16 +465,6 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     ;(globalThis as { window?: unknown }).window = { vela: {} }
     const unavailableResults = await inspectProjectWorktreesForDelete([thread])
     expect(unavailableResults[0]?.error).toContain('unavailable')
-
-    const crudSrc = readFileSync(
-      resolve(
-        import.meta.dir,
-        '../../src/renderer/projects/project-crud-dialogs.tsx',
-      ),
-      'utf8',
-    )
-    expect(crudSrc).toContain('risky.length > 0 || failed.length > 0')
-    expect(crudSrc).toContain('data-delete-worktree-error={thread.id}')
   })
 
   test('blocked/errored Main Coordinators count toward project and global waiting badges', async () => {
@@ -493,17 +513,37 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     ).toBe(1)
   })
 
-  test('SendP2PMessageDialog and NewThreadDialog preserve drafts across live snapshot updates', () => {
-    const dialogsSrc = readFileSync(
-      resolve(
-        import.meta.dir,
-        '../../src/renderer/projects/project-workspace-dialogs.tsx',
+  test('NewProjectForm renders clean local and remote host controls', () => {
+    delete (globalThis as { window?: unknown }).window
+    const localHtml = renderToStaticMarkup(
+      createElement(
+        Dialog,
+        { open: true, onOpenChange: () => {} },
+        createElement(NewProjectForm, {
+          open: true,
+          onOpenChange: () => {},
+          onCreated: () => {},
+        }),
       ),
-      'utf8',
     )
-    expect(dialogsSrc).toContain('[open, fromProjectKey, action.reset]')
-    expect(dialogsSrc).toContain('[open, projectKey, action.reset]')
-    expect(dialogsSrc).not.toContain('[open, otherProjects, action.reset]')
+    expect(localHtml).toContain('data-new-project-form="true"')
+    expect(localHtml).toContain('data-new-project-host="local"')
+    expect(localHtml).toContain('id="proj-name"')
+
+    const remoteHtml = renderToStaticMarkup(
+      createElement(
+        Dialog,
+        { open: true, onOpenChange: () => {} },
+        createElement(NewProjectForm, {
+          open: true,
+          targetHostId: 'host-studio',
+          onOpenChange: () => {},
+          onCreated: () => {},
+        }),
+      ),
+    )
+    expect(remoteHtml).toContain('data-new-project-host="host-studio"')
+    expect(remoteHtml).toContain('data-new-project-host-pill="host-studio"')
   })
 
   test('Cleaned Done threads render Reopen + calm inline hint (en + zh-Hans), skip delete inspection, and expose Done manual cleanup', async () => {

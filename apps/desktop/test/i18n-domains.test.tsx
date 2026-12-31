@@ -54,33 +54,23 @@ import enInspector from '../src/shared/i18n/locales/en/inspector.json'
 import zhArtifacts from '../src/shared/i18n/locales/zh-Hans/artifacts.json'
 import zhHerdr from '../src/shared/i18n/locales/zh-Hans/herdr.json'
 import zhInspector from '../src/shared/i18n/locales/zh-Hans/inspector.json'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 afterEach(() => {
   applyLocalePreference('en', 'en', false)
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 'claude-1',
     machine: null,
-    engine: 'claude',
     name: 'claude-1',
     title: 'Build',
-    labels: {},
     argv: ['claude'],
     cwd: '/tmp/vela',
-    state: 'live',
     created_ms: Date.UTC(2026, 11, 21, 10, 0, 0),
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
     reported: false,
     status: {
       app: 'claude',
@@ -88,13 +78,9 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
       message: '',
     },
     status_ms: Date.UTC(2026, 11, 21, 11, 55, 0),
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'claude-1',
     ...overrides,
-  }
+  })
 }
 
 describe('Slice 4 i18n — herdr domain', () => {

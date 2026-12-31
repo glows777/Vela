@@ -32,6 +32,7 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const activeCores: FakeHerdrCore[] = []
 const activeRuntimes: HerdrRuntime[] = []
@@ -44,42 +45,28 @@ afterEach(async () => {
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
     engine: 'agy',
-    name: null,
     title: 'Agy',
-    labels: {},
     argv: ['agy'],
     cwd: '/workspace/app',
-    state: 'live',
     created_ms: 1,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
     rows: 36,
     keep: false,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'working', app: 'agy' },
     status_ms: 1000,
-    records: {},
     foreground: {
       pid: 500,
       name: 'agy',
       argv: ['agy'],
       cwd: '/workspace/app',
     },
-    first_message: null,
-    template: null,
     identity: 'id-t1',
     ...overrides,
-  }
+  })
 }
 
 type FakeClientHarness = {

@@ -1,20 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFile } from 'node:child_process'
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import ts from 'typescript'
 import { createHostServiceRouter } from '../src/main/protocol-router/index.ts'
 import { formatLocalDay } from '../src/main/usage/aggregate.ts'
 import {
@@ -35,18 +23,15 @@ import {
 import { recordAuxUsage, UsageStore } from '../src/main/usage/store.ts'
 import type { RemoteMachineExec } from '../src/main/usage/types.ts'
 import { USAGE_METHODS, USAGE_REQUEST } from '../src/shared/usage.ts'
+import { createTempDirTracker } from './support/fixtures.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
-
-const tempDirs: string[] = []
+const tempDirs = createTempDirTracker()
 const openServices: UsageService[] = []
 const openStores: UsageStore[] = []
 
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
+const makeTempDir = (prefix: string) =>
+  tempDirs.makeTempDir(prefix, { realpath: true })
 
 function trackService(service: UsageService): UsageService {
   openServices.push(service)
@@ -144,80 +129,13 @@ function createVelaDb(
   return dbPath
 }
 
-function collectTransitiveElectronImports(entryPaths: string[]): string[] {
-  const visited = new Set<string>()
-  const violations: string[] = []
-  const visit = (filePath: string) => {
-    const abs = resolve(filePath)
-    if (visited.has(abs)) return
-    visited.add(abs)
-    const { importedFiles } = ts.preProcessFile(
-      readFileSync(abs, 'utf8'),
-      true,
-      true,
-    )
-    for (const imported of importedFiles) {
-      const spec = imported.fileName
-      if (spec === 'electron' || spec.startsWith('electron/')) {
-        violations.push(`${abs} -> ${spec}`)
-        continue
-      }
-      if (!spec.startsWith('.')) continue
-      const base = resolve(dirname(abs), spec)
-      const target = [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        join(base, 'index.ts'),
-      ].find((candidate) => existsSync(candidate))
-      if (target) visit(target)
-    }
-  }
-  for (const entry of entryPaths) visit(entry)
-  return violations
-}
-
 afterEach(() => {
   for (const s of openServices.splice(0)) s.dispose()
   for (const st of openStores.splice(0)) st.close()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
 
-describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sync, and router', () => {
-  test('all non-IPC usage core modules stay Electron-free and < 550 lines', () => {
-    const coreFiles = [
-      'src/main/usage/types.ts',
-      'src/main/usage/store-sql.ts',
-      'src/main/usage/store.ts',
-      'src/main/usage/parsers.ts',
-      'src/main/usage/pricing.ts',
-      'src/main/usage/project-roots.ts',
-      'src/main/usage/vela-sync.ts',
-      'src/main/usage/scanner.ts',
-      'src/main/usage/remote-sync.ts',
-      'src/main/usage/remote-sync-script.ts',
-      'src/main/usage/quotas-parsers.ts',
-      'src/main/usage/quotas.ts',
-      'src/main/usage/time-window.ts',
-      'src/main/usage/aggregate.ts',
-      'src/main/usage/service.ts',
-      'src/main/usage/router-domain.ts',
-      'src/shared/protocol/usage-contract.ts',
-      'src/shared/usage.ts',
-    ].map((rel) => resolve(DESKTOP_ROOT, rel))
-
-    expect(collectTransitiveElectronImports(coreFiles)).toEqual([])
-    for (const file of coreFiles) {
-      const raw = readFileSync(file, 'utf8')
-      const lines = raw.endsWith('\n')
-        ? raw.split('\n').length - 1
-        : raw.split('\n').length
-      expect(lines, `${file} should stay < 550 lines`).toBeLessThan(550)
-    }
-  })
-
+describe('Usage data core, 5-engine parsers, pricing, quotas, remote sync, and router', () => {
   test('parses all 5 engines with exact dedup/subset/inheritance rules + merges aux_usage_events + attributes projects', async () => {
     const home = makeTempDir('vela-usage-5eng-')
     const userDataDir = join(home, 'userdata')

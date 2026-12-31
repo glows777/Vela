@@ -48,6 +48,7 @@ import {
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import { defaultReadyScreenForEngine } from './herdr-fake-core.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
@@ -102,37 +103,22 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const now = Date.UTC(2026, 11, 20, 12, 0, 0)
-  return {
+  return makeBaseTerminal({
     address,
     machine: null,
     engine,
-    name: null,
     title: `${engine} session`,
     labels: { [HERDR_SPACE_LABEL]: 'sp-1' },
     argv: [engine],
     cwd,
-    state: 'live',
     created_ms: now - 60_000,
-    finished_ms: null,
     pid: 3100,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
     turn: 2,
-    reported: true,
     status: { state: 'done', app: engine },
     status_ms: now - 1_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 function createFakeClient(initialTerminals: HerdrTerminal[]) {

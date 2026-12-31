@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import {
   mkdirSync,
   mkdtempSync,
@@ -25,8 +25,6 @@ import {
 } from '../src/main/herdr/runtime.ts'
 import {
   HERDR_SPACE_LABEL,
-  type HerdrExecOptions,
-  type HerdrExecResult,
   type HerdrRunInput,
   type HerdrSnapshot,
   type HerdrTerminal,
@@ -36,6 +34,7 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import { createRealPythonMachineExec } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 const activeCores: FakeHerdrCore[] = []
@@ -69,54 +68,6 @@ function createGitRepo(): string {
   git(repo, ['add', '.'])
   git(repo, ['commit', '-q', '-m', 'init'])
   return repo
-}
-
-function createRealPythonMachineExec(remoteHome: string): {
-  machineExec: RemoteCheckpointExecFn
-  calls: HerdrExecOptions[]
-} {
-  const calls: HerdrExecOptions[] = []
-  const machineExec: RemoteCheckpointExecFn = (opts) => {
-    calls.push(opts)
-    return new Promise<HerdrExecResult>((resolvePromise, reject) => {
-      const argv = opts.argv ?? []
-      if (argv.length === 0) {
-        reject(new Error('machineExec requires argv'))
-        return
-      }
-      const started = Date.now()
-      const child = spawn(argv[0]!, argv.slice(1), {
-        cwd: opts.cwd,
-        env: { ...process.env, ...(opts.env ?? {}), HOME: remoteHome },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
-      const stdoutChunks: Buffer[] = []
-      const stderrChunks: Buffer[] = []
-      child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
-      child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
-      child.on('error', reject)
-      child.on('close', (code, signal) => {
-        const stdoutBytes = Buffer.concat(stdoutChunks)
-        const stderrBytes = Buffer.concat(stderrChunks)
-        resolvePromise({
-          stdout: stdoutBytes.toString('utf8'),
-          stderr: stderrBytes.toString('utf8'),
-          stdoutBytes,
-          stderrBytes,
-          stdoutBase64: stdoutBytes.toString('base64'),
-          stderrBase64: stderrBytes.toString('base64'),
-          code,
-          signal: signal ? 9 : null,
-          truncated: false,
-          timed_out: false,
-          ms: Date.now() - started,
-        })
-      })
-      if (opts.input !== undefined) child.stdin.write(opts.input)
-      child.stdin.end()
-    })
-  }
-  return { machineExec, calls }
 }
 
 function writeClaudeFile(remoteHome: string, sid: string) {

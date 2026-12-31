@@ -11,6 +11,7 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function makeArchivedChat(
   id: string,
@@ -37,42 +38,25 @@ function makeTerminal(
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
   const slash = address.indexOf('/')
-  return {
+  return makeBaseTerminal({
     address,
     machine: slash > 0 ? address.slice(0, slash) : null,
-    engine: 'claude',
-    name: null,
     title: address,
     labels: { 'herdr.space': 'sp-vela', 'vela.gui': '1' },
     argv: ['claude'],
-    cwd: '/fixture/vela-app',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 100,
-    parent: null,
-    cols: 120,
     rows: 36,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'idle', app: 'claude-code' },
     status_ms: 1_700_000_050_000,
-    records: {},
     foreground: {
       pid: 101,
       name: 'claude',
       argv: ['claude'],
       cwd: '/fixture/vela-app',
     },
-    first_message: null,
-    template: null,
     identity: `id-${address}`,
     ...overrides,
-  }
+  })
 }
 
 type PastArchivedUiHarness = {

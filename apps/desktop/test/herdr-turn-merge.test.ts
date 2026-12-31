@@ -24,38 +24,21 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 function makeTerminal(engine: 'agy' | 'pi'): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: `t-${engine}`,
     machine: null,
     engine,
-    name: null,
     title: `${engine} session`,
-    labels: {},
     argv: [engine],
     cwd: '/repo',
-    state: 'live',
-    created_ms: 1_700_000_000_000,
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'done', app: engine },
     status_ms: 1_700_000_000_000,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: `id-${engine}`,
-  }
+  })
 }
 
 describe('mergeHerdrAssistantTurns', () => {

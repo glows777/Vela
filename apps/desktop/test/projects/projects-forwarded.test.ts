@@ -22,40 +22,24 @@ import {
   isProjectThreadTerminal,
   parseProjectForwardedMessage,
 } from '../../src/shared/projects-forwarded.ts'
+import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   const now = Date.UTC(2026, 11, 28, 10, 0, 0)
-  return {
+  return makeBaseTerminal({
     address: 't1',
     machine: null,
     engine: 'agy',
-    name: null,
     title: 'Project Session',
-    labels: {},
     argv: ['agy'],
     cwd: '/tmp/project',
-    state: 'live',
     created_ms: now,
-    finished_ms: null,
     pid: 1234,
-    parent: null,
-    cols: 120,
-    rows: 40,
-    keep: true,
-    reason: null,
-    exit_code: null,
-    signal: null,
-    turn: 1,
-    reported: true,
     status: { state: 'done', app: 'agy' },
     status_ms: now,
-    records: {},
-    foreground: null,
-    first_message: null,
-    template: null,
     identity: 'id-t1',
     ...overrides,
-  }
+  })
 }
 
 function makeMsg(
