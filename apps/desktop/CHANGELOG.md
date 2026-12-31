@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Honest auto-recovering copy & duplicate-`Retry` suppression for startup-blocked Project wakes (`en` & `zh-Hans`, Desktop + iOS 26)**: added `main.herdr.submit.startupBlocked*AutoRecover` localized copy (`formatStartupBlockedMessage(..., { autoRecover: true })`) telling users to complete Terminal confirmation and that Vela will send their message automatically once ready instead of contradicting auto-recovery with `"then send again"` / `"再重新发送"`; tagged stashed `BlockedWakeRecoveryManager` failures with `reason: 'startup_blocked_recovering'` so both Desktop `ProjectTurnStatusBar` and iOS 26 `ProjectTurnStatusBannerView` suppress `Retry` (preventing duplicate wakes while keeping `Open Session` available), while preserving manual-resend wording and `Retry` for standalone Herdr chats, non-recoverable blocks (`skipBlockedRecovery: true`, routine/P2P/nudge wakes, non-startup modals), and when auto-recovery times out or the terminal exits/sleeps/disappears. [#1413](https://github.com/glows777/Vela/issues/1413)
+
 ## [0.17.4] - 2026-12-31
 
 ### Improved

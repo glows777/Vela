@@ -11,8 +11,10 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectTurnStatus,
+  STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../shared/projects.ts'
 import { mutateProjectTurnState } from './mcp-tools.ts'
+import type { ProjectWakeReason } from './presence.ts'
 import { projectTurnStateLocation } from './session-bundle.ts'
 import type { ProjectStore } from './store.ts'
 import { mutateProjectThreadById } from './thread-status.ts'
@@ -27,6 +29,24 @@ import { sessionSlotKey } from './wake-scheduler-helpers.ts'
 
 function projectWakeTargetId(target: ProjectWakeTarget): string {
   return target.role === 'coordinator' ? 'channel' : target.threadId
+}
+
+function resolveTurnErrorReason(cause: unknown): string | undefined {
+  if (!cause || typeof cause !== 'object') return undefined
+  const tagged = cause as {
+    turnErrorReason?: unknown
+    autoRecovering?: unknown
+  }
+  if (
+    typeof tagged.turnErrorReason === 'string' &&
+    tagged.turnErrorReason.trim()
+  ) {
+    return tagged.turnErrorReason.trim()
+  }
+  if (tagged.autoRecovering === true) {
+    return STARTUP_BLOCKED_RECOVERING_REASON
+  }
+  return undefined
 }
 
 export class ProjectTurnStatusTracker {
@@ -146,17 +166,19 @@ export class ProjectTurnStatusTracker {
       'wakeId' | 'reason' | 'sentAt' | 'nudgeCount'
     > | null,
     error: string,
+    reasonOverride?: string,
   ): void {
     const nowMs = this.now()
     const startedAt = active?.sentAt
     const durationMs =
       startedAt !== undefined ? Math.max(0, nowMs - startedAt) : undefined
+    const reason = reasonOverride ?? active?.reason
     this.emit(projectSlug, target, {
       projectSlug,
       target: projectWakeTargetId(target),
       phase: 'error',
       ...(active?.wakeId ? { wakeId: active.wakeId } : {}),
-      ...(active?.reason ? { reason: active.reason } : {}),
+      ...(reason ? { reason } : {}),
       ...(active && active.nudgeCount > 0
         ? { nudgeCount: active.nudgeCount }
         : {}),
@@ -165,6 +187,53 @@ export class ProjectTurnStatusTracker {
       ...(durationMs !== undefined ? { durationMs } : {}),
       error: error.trim() || 'Turn failed.',
     })
+  }
+
+  recordCaughtError(
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    active: Pick<
+      ActiveWakeState,
+      'wakeId' | 'reason' | 'sentAt' | 'nudgeCount'
+    > | null,
+    cause: unknown,
+  ): void {
+    const msg = cause instanceof Error ? cause.message : String(cause)
+    this.recordError(
+      projectSlug,
+      target,
+      active,
+      msg,
+      resolveTurnErrorReason(cause),
+    )
+  }
+
+  recordRecoveryFallbackError(
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    error: string,
+    reason: ProjectWakeReason,
+  ): boolean {
+    const current = this.get(projectSlug, target)
+    if (
+      current?.phase !== 'error' ||
+      current.reason !== STARTUP_BLOCKED_RECOVERING_REASON
+    ) {
+      return false
+    }
+    this.recordError(
+      projectSlug,
+      target,
+      {
+        wakeId: current.wakeId ?? '',
+        reason,
+        sentAt: current.startedAt ?? current.updatedAt,
+        nudgeCount: current.nudgeCount ?? 0,
+      },
+      error,
+      reason,
+    )
+    return true
   }
 
   clearTarget(projectSlug: string, target: ProjectWakeTarget): void {
