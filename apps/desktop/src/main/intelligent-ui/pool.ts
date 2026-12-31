@@ -12,9 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { compileIntelligentUi } from '../../shared/intelligent-ui/compiler.ts'
 import {
-  type IntelligentUiRequest,
   VELA_UI_LIMITS,
-  type VelaUiCompileMode,
   type VelaUiDispatchInput,
   type VelaUiEvent,
   type VelaUiRenderInput,
@@ -64,138 +62,6 @@ type PendingRequest = {
 }
 
 const DISABLED_VALUES = new Set(['off', '0', 'false', 'disabled'])
-const MAX_ID_LENGTH = 200
-const MAX_HANDLER_ID_LENGTH = 64
-const MAX_DISPATCH_ARGS = 16
-
-function assertNonEmptyString(
-  value: unknown,
-  field: string,
-  maxLength: number,
-): string {
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new Error(
-      `Invalid Intelligent UI ${field}: expected non-empty string`,
-    )
-  }
-  if (value.length > maxLength) {
-    throw new Error(
-      `Invalid Intelligent UI ${field}: exceeds maximum length of ${maxLength}`,
-    )
-  }
-  return value
-}
-
-/** Validates and dispatches an IPC request against an `IntelligentUiPool`. */
-export function dispatchIntelligentUiRequest(
-  pool: IntelligentUiPool,
-  rawRequest: unknown,
-): Promise<unknown> {
-  if (
-    !rawRequest ||
-    typeof rawRequest !== 'object' ||
-    !('method' in rawRequest)
-  ) {
-    throw new Error('Invalid Intelligent UI IPC request payload')
-  }
-  const request = rawRequest as Partial<IntelligentUiRequest>
-  switch (request.method) {
-    case 'render': {
-      const input = request.input as Record<string, unknown> | undefined
-      if (!input || typeof input !== 'object') {
-        throw new Error('Invalid Intelligent UI render input')
-      }
-      const instanceId = assertNonEmptyString(
-        input.instanceId,
-        'instanceId',
-        MAX_ID_LENGTH,
-      )
-      const scope = assertNonEmptyString(input.scope, 'scope', MAX_ID_LENGTH)
-      if (typeof input.source !== 'string') {
-        throw new Error('Invalid Intelligent UI source: expected string')
-      }
-      if (input.source.length > VELA_UI_LIMITS.maxSourceBytes) {
-        throw new Error('Invalid Intelligent UI source: exceeds byte limit')
-      }
-      if (typeof input.streaming !== 'boolean') {
-        throw new Error(
-          'Invalid Intelligent UI streaming flag: expected boolean',
-        )
-      }
-      let mode: VelaUiCompileMode | undefined
-      if (input.mode !== undefined) {
-        if (input.mode !== 'fenced' && input.mode !== 'mdx') {
-          throw new Error(
-            'Invalid Intelligent UI compile mode: expected "fenced" or "mdx"',
-          )
-        }
-        mode = input.mode
-      }
-      let ptySoftWrap: boolean | undefined
-      if (input.ptySoftWrap !== undefined) {
-        if (typeof input.ptySoftWrap !== 'boolean') {
-          throw new Error(
-            'Invalid Intelligent UI ptySoftWrap flag: expected boolean',
-          )
-        }
-        ptySoftWrap = input.ptySoftWrap
-      }
-      return pool.render({
-        instanceId,
-        scope,
-        source: input.source,
-        streaming: input.streaming,
-        ...(mode !== undefined ? { mode } : {}),
-        ...(ptySoftWrap !== undefined ? { ptySoftWrap } : {}),
-      })
-    }
-    case 'dispatch': {
-      const input = request.input as Record<string, unknown> | undefined
-      if (!input || typeof input !== 'object') {
-        throw new Error('Invalid Intelligent UI dispatch input')
-      }
-      const instanceId = assertNonEmptyString(
-        input.instanceId,
-        'instanceId',
-        MAX_ID_LENGTH,
-      )
-      const handlerId = assertNonEmptyString(
-        input.handlerId,
-        'handlerId',
-        MAX_HANDLER_ID_LENGTH,
-      )
-      let args: readonly unknown[] | undefined
-      if (input.args !== undefined) {
-        if (
-          !Array.isArray(input.args) ||
-          input.args.length > MAX_DISPATCH_ARGS
-        ) {
-          throw new Error(
-            `Invalid Intelligent UI dispatch args: expected array of at most ${MAX_DISPATCH_ARGS} items`,
-          )
-        }
-        args = input.args
-      }
-      return pool.dispatch({ instanceId, handlerId, args })
-    }
-    case 'dispose': {
-      const instanceId = assertNonEmptyString(
-        request.instanceId,
-        'instanceId',
-        MAX_ID_LENGTH,
-      )
-      return pool.disposeInstance(instanceId)
-    }
-    case 'disposeScope': {
-      const scope = assertNonEmptyString(request.scope, 'scope', MAX_ID_LENGTH)
-      return pool.disposeScope(scope)
-    }
-    default:
-      throw new Error(
-        `Unknown Intelligent UI IPC method: ${String((request as { method?: unknown }).method)}`,
-      )
-  }
-}
 
 /** True when `VELA_INTELLIGENT_UI` explicitly disables the Intelligent UI sandbox. */
 export function isIntelligentUiDisabled(

@@ -9,7 +9,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ProviderDefinition } from '@glows777/vela'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import { HerdrReplySuggestionService } from '../src/main/herdr/reply-suggestions.ts'
 import {
   computeStepGroupKey,
@@ -28,7 +31,7 @@ import {
 } from './herdr-fake-core.ts'
 
 const tempDirs: string[] = []
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeSockets: WebSocket[] = []
 

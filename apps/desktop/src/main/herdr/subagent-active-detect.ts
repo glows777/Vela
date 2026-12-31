@@ -52,19 +52,3 @@ export function snapshotPendingSubagents(
     requireHerdrEngineAdapter(state.kind).subagentActive?.snapshot(state) ?? []
   )
 }
-
-/**
- * Scans parent transcript lines across `claude`, `pi`, `agy`, and `codex`
- * and returns pending unfinished background subagents or teammates.
- */
-export function parsePendingSubagents(
-  engine: TranscriptEngine,
-  lines: readonly string[],
-  fallbackMs: number,
-): PendingSubagentRecord[] {
-  const fold = createPendingSubagentFoldState(engine)
-  for (const line of lines) {
-    foldPendingSubagentLine(fold, line, fallbackMs)
-  }
-  return snapshotPendingSubagents(fold)
-}

@@ -23,7 +23,6 @@ import type {
   IntegrationsBadgeSummary,
   IntegrationsBatchResult,
   IntegrationsBridge,
-  IntegrationsRequest,
   IntegrationsSnapshot,
   IntegrationsUpdateAllResult,
   IntegrationsUpdateItemResult,
@@ -37,13 +36,9 @@ import type {
   OpenArtifactsAgentIntegrationsSnapshot,
   OpenArtifactsInstallableAgentId,
 } from '../../shared/open-artifacts.ts'
-import { parseContractRequest } from '../../shared/protocol/contract.ts'
-import { integrationsRpcContract } from '../../shared/protocol/integrations-contract.ts'
-import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
 import { KeyedSerialQueue } from '../artifacts/open-artifacts-runtime.ts'
 import { VELA_DESKTOP_HOST_CONTEXT } from '../herdr/host-context.ts'
-import { dispatchValidatedIntegrationsRequest } from '../protocol-router/integrations-domain.ts'
 import {
   buildProjectMcpMetadata,
   collectHookBadgeItems,
@@ -624,21 +619,4 @@ export class IntegrationsService implements IntegrationsBridge {
       }
     })
   }
-}
-
-/** Validates and dispatches an IPC request against an `IntegrationsBridge`. */
-export function dispatchIntegrationsRequest(
-  bridge: IntegrationsBridge,
-  request: unknown,
-): Promise<unknown> {
-  let valid: IntegrationsRequest
-  try {
-    valid = parseContractRequest(integrationsRpcContract, request)
-  } catch (error) {
-    if (error instanceof BridgeRpcError && error.code === 'invalid_request') {
-      throw new TypeError(error.message)
-    }
-    throw error
-  }
-  return dispatchValidatedIntegrationsRequest(bridge, valid)
 }

@@ -14,7 +14,10 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import {
   BRIDGE_SETUP_HINT,
   discoverRemoteHostViaHc,
@@ -26,7 +29,7 @@ import {
 import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
 import { FakeHerdrCore } from './herdr-fake-core.ts'
 
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeHttpServers: Server[] = []
 const tempDirs: string[] = []

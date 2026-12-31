@@ -4,7 +4,6 @@ import type { View } from './view-history.ts'
 
 export const LAST_VIEW_STORAGE_KEY = 'vela:last-view'
 export const COMPOSER_DRAFTS_STORAGE_KEY = 'vela:composer-drafts'
-export const SIDEBAR_WIDTH_STORAGE_KEY = 'vela:sidebar-width'
 
 export const SIDEBAR_MIN_WIDTH = 180
 export const SIDEBAR_DEFAULT_WIDTH = 240

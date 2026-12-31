@@ -12,7 +12,6 @@ import {
   BRIDGE_DEFAULT_HOST,
   BRIDGE_DEFAULT_PORT,
   BRIDGE_MAX_JSON_BYTES,
-  type BridgeClientFrame,
   type BridgeErrorPayload,
   type BridgeHealthResponse,
   type BridgeInfo,
@@ -33,7 +32,6 @@ export {
   BRIDGE_DEFAULT_HOST,
   BRIDGE_DEFAULT_PORT,
   BRIDGE_MAX_JSON_BYTES,
-  type BridgeClientFrame,
   type BridgeErrorPayload,
   type BridgeHealthResponse,
   type BridgeInfo,
@@ -43,6 +41,8 @@ export {
   BridgeRpcError,
   type BridgeTestNotificationResult,
   type BridgeTestNotificationTarget,
+  parseBridgeClientFrameFromRaw as parseBridgeClientFrame,
+  validateBridgeNotificationSettingsPatch as validateNotificationSettingsPatch,
 }
 
 export type BridgeNotificationSettingsPatch =
@@ -127,14 +127,4 @@ export function extractClientRequestId(raw: string): string | null {
   }
   if (!isRecord(parsed) || parsed.type !== 'req') return null
   return isValidBridgeRequestId(parsed.id) ? parsed.id : null
-}
-
-export function parseBridgeClientFrame(raw: string): BridgeClientFrame {
-  return parseBridgeClientFrameFromRaw(raw)
-}
-
-export function validateNotificationSettingsPatch(
-  value: unknown,
-): BridgeNotificationSettingsPatch {
-  return validateBridgeNotificationSettingsPatch(value)
 }

@@ -1,10 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import http from 'node:http'
 import {
-  assertSafeWatchUrl,
   createPinnedLookup,
   isPrivateOrReservedIp,
 } from '../../src/main/projects/event-watcher.ts'
+import { resolveSafeWatchTarget } from '../../src/main/projects/event-watcher-ssrf.ts'
+
+const assertSafeWatchUrl = async (
+  rawUrl: string,
+  dnsLookup?: Parameters<typeof resolveSafeWatchTarget>[1],
+) => (await resolveSafeWatchTarget(rawUrl, dnsLookup)).url
 
 const publicDns = async () => [{ address: '93.184.216.34', family: 4 }]
 

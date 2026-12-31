@@ -3,8 +3,6 @@ import {
   composerDraft,
   discardComposerDraft,
   drafts,
-  prunePersistedDrafts,
-  seedComposerDraft,
   transferComposerDraft,
 } from '../src/renderer/components/composer-drafts.ts'
 import { findTextMatches } from '../src/renderer/components/session-find.tsx'
@@ -201,24 +199,8 @@ test('draft persistence skips transient edit keys, caps size, transfers across t
   transferComposerDraft('home:proj-1', 'home:alive-proj')
   expect(drafts.get('home:alive-proj')).toBe('Switch target safely')
 
-  // Prune removes deleted session/project drafts and retired Quick Chat drafts while keeping workspace home drafts.
-  seedComposerDraft('session:alive', 'keep')
-  seedComposerDraft('session:gone', 'drop')
-  seedComposerDraft('project:gone-proj', 'drop')
-  seedComposerDraft('home:__quick__', 'retired quick draft')
-  seedComposerDraft('home:ws:/fixture/ws', 'keep ws')
-  prunePersistedDrafts(new Set(['alive']), new Set(['alive-proj']))
-  expect(drafts.has('session:alive')).toBe(true)
-  expect(drafts.has('session:gone')).toBe(false)
-  expect(drafts.has('project:gone-proj')).toBe(false)
-  expect(drafts.has('home:__quick__')).toBe(false)
-  expect(drafts.has('home:ws:/fixture/ws')).toBe(true)
-  expect(drafts.get('home:alive-proj')).toBe('Switch target safely')
-
   discardComposerDraft('home:alive-proj')
   discardComposerDraft('home:proj-1')
-  discardComposerDraft('session:alive')
-  discardComposerDraft('home:ws:/fixture/ws')
   expect(store.has(COMPOSER_DRAFTS_STORAGE_KEY)).toBe(false)
 })
 

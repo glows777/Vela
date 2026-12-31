@@ -13,7 +13,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import {
   createPrivateFileTokenCipher,
   createRemoteHostRegistry,
@@ -27,7 +30,7 @@ import {
 import { FakeHerdrCore, waitFor } from './herdr-fake-core.ts'
 
 const activeRegistries: RemoteHostRegistry[] = []
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const tempDirs: string[] = []
 

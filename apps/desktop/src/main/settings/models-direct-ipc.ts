@@ -55,7 +55,6 @@ import { handleTerminal } from '../terminal-request.ts'
 import { applyWindowTheme } from '../window-material.ts'
 import {
   type DirectModelsConfigOptions,
-  listDirectDrivers,
   readDirectModelsConfig,
   saveDirectModelSetup,
   setDirectDefaultDriver,
@@ -225,8 +224,6 @@ export function setupDesktopShellIpc(options: {
         applySavedPrefs(saved)
         return toSettingsState(directOpts(), options.userDataDir)
       }
-      case 'listDrivers':
-        return listDirectDrivers(directOpts())
       case 'terminal':
         return handleTerminal(request.action)
       case 'loadExternalImage':

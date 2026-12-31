@@ -19,15 +19,14 @@ import {
   AGY_HOST_CONTEXT_PLUGIN_JSON,
   AGY_HOST_CONTEXT_PLUGIN_NAME,
   AGY_HOST_CONTEXT_PLUGIN_VERSION,
-  dispatchHerdrHostContextHookRequest,
   getAgyHostContextHookStatus,
   manageAgyHostContextHook,
   resolveAgyHostContextPluginDir,
 } from '../src/main/herdr/adapters/agy/host-context-hook.ts'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
-  appendCodexDeveloperInstructionsArgv,
   appendSystemPromptArgv,
+  applyHostContextToLaunchArgv,
   buildLaunchContextString,
   projectSessionContextForRole,
   VELA_DESKTOP_HOST_CONTEXT,
@@ -384,13 +383,15 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
       ['codex', '--config=developer_instructions="mine"', '--', 'hi'],
       ['codex', '-c=developer_instructions="mine"', '--', 'hi'],
     ]) {
-      const copy = [...explicit]
-      appendCodexDeveloperInstructionsArgv(copy)
-      expect(copy).toEqual(explicit)
+      const next = applyHostContextToLaunchArgv('codex', explicit, true)
+      expect(next).toEqual(explicit)
     }
 
-    const otherConfig = ['codex', '-c', 'model="o3"', '--', 'hi']
-    appendCodexDeveloperInstructionsArgv(otherConfig)
+    const otherConfig = applyHostContextToLaunchArgv(
+      'codex',
+      ['codex', '-c', 'model="o3"', '--', 'hi'],
+      true,
+    )
     expect(otherConfig).toContain(
       `developer_instructions=${JSON.stringify(VELA_DESKTOP_HOST_CONTEXT)}`,
     )
@@ -1164,34 +1165,6 @@ describe('HerdrSettings persistence, store, IPC launch, and Electron-only hook d
     expect(runInput?.argv).toContain('--no-daemon')
     expect(runInput?.argv).toContain(
       `developer_instructions=${JSON.stringify(VELA_DESKTOP_HOST_CONTEXT)}`,
-    )
-
-    // Electron-only host-context hook dispatcher validates payloads strictly.
-    const hookOpts = { home: fakeHome, env: { HOME: fakeHome } }
-    expect(
-      (
-        dispatchHerdrHostContextHookRequest(
-          { method: 'getStatus' },
-          hookOpts,
-        ) as { state: string }
-      ).state,
-    ).toBe('absent')
-
-    const installed = dispatchHerdrHostContextHookRequest(
-      { method: 'manage', action: 'install' },
-      hookOpts,
-    ) as { ok: boolean; status: { state: string } }
-    expect(installed.ok).toBe(true)
-    expect(installed.status.state).toBe('installed')
-
-    expect(() =>
-      dispatchHerdrHostContextHookRequest(
-        { method: 'manage', action: 'evil' },
-        hookOpts,
-      ),
-    ).toThrow(TypeError)
-    expect(() => dispatchHerdrHostContextHookRequest(null, hookOpts)).toThrow(
-      TypeError,
     )
   })
 })

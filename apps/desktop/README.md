@@ -19,8 +19,6 @@ bun run desktop:package
 
 Development, `bun run desktop:preview` and double-clicking a locally packaged app all select [Vela Dev](../../docs/cli.md#development-and-verification). The release job sets `VELA_DESKTOP_RELEASE=1` for Forge packaging. Forge start ignores it. Development packages have a separate macOS bundle ID and cannot install a launcher over the released CLI.
 
-For a focused macOS isolation check, build the local package and run `bun apps/desktop/scripts/verify-isolation.ts apps/desktop/out/Vela-darwin-arm64/Vela.app /path/to/unpacked/npm/package`. Use a trusted unpacked 0.12.x Vela release. The script copies its code into a temporary fixture, uses the checkout's dependencies and runs a faux background job alongside Dev and two Test apps. It also checks linked worktrees, rebuilds, reconnect and schema upgrades. Verification passes `VELA_TEST_ROOT` to its child processes with a disposable HOME and `VELA_DIR` inside the root. Keep that variable local to the test process.
-
 ### Reading conversations and appearance
 
 Choose **Appearance** in the sidebar footer or **Settings → Appearance** to switch between **Auto**, **Light**, and **Dark** modes (with **High contrast** and **Reduce motion** in **Settings → General → Accessibility**), six Light/Dark palettes (**Mono**, **Vela**, **Soft Dark**, **Linen**, **Pacific**, **Dusk**), custom **OKLCH** accent colors (with WCAG AA contrast enforcement), and **Chat text size**. Small, Default, Large, and XL use 12, 14, 16, and 18 pixels respectively, scaling chat prose, thinking blocks, tool outputs, `<hc>` sub-agent cards, and embedded `@xterm/xterm` terminals together. Window zoom (`⌘=` / `⌘-` / `⌘0`) persists across restarts in `desktop-preferences.json`.

@@ -23,7 +23,6 @@ import {
   type TerminalAppId,
   type TerminalWidthMode,
   type WindowBounds,
-  type WorkspacePreference,
 } from '../shared/bridge.ts'
 import { type EngineId, isEngine } from '../shared/engine.ts'
 import { isLocalePreference } from '../shared/i18n/locales.ts'
@@ -39,7 +38,6 @@ import { normalizeZoomLevel } from './window-zoom.ts'
 export type { DesktopPreferences }
 
 const DEFAULT_PREFERENCES: DesktopPreferences = {
-  stopDaemonOnQuit: false,
   theme: 'system',
   chatTextSize: 'default',
 }
@@ -142,48 +140,6 @@ function normalizePinnedWorkspaces(value: unknown): string[] {
   return out
 }
 
-function normalizeWorkspacePreferences(
-  value: unknown,
-): Record<string, WorkspacePreference> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-  const out: Record<string, WorkspacePreference> = {}
-  for (const [rawKey, rawPref] of Object.entries(value)) {
-    const key = normalizeWorkspacePathKey(rawKey)
-    if (
-      !key ||
-      !rawPref ||
-      typeof rawPref !== 'object' ||
-      Array.isArray(rawPref)
-    ) {
-      continue
-    }
-    const candidate = rawPref as {
-      name?: unknown
-      defaultModel?: unknown
-      defaultDriver?: unknown
-      defaultThinkingLevel?: unknown
-    }
-    const clean: WorkspacePreference = {}
-    if (typeof candidate.name === 'string' && candidate.name.trim()) {
-      clean.name = candidate.name.trim()
-    }
-    if (
-      typeof candidate.defaultModel === 'string' &&
-      candidate.defaultModel.trim()
-    ) {
-      clean.defaultModel = candidate.defaultModel.trim()
-    }
-    for (const key of ['defaultDriver', 'defaultThinkingLevel'] as const) {
-      const value = candidate[key]
-      if (typeof value === 'string' && value.trim()) clean[key] = value.trim()
-    }
-    if (Object.keys(clean).length > 0) {
-      out[key] = clean
-    }
-  }
-  return out
-}
-
 function backupCorruptPreferences(filePath: string): string {
   const base = `${filePath}.corrupt.${Date.now()}`
   let candidate = base
@@ -276,7 +232,6 @@ function readPreferences(filePath: string): {
     terminalAppearance?: unknown
     terminalFontSize?: unknown
     terminalWidthMode?: unknown
-    stopDaemonOnQuit?: unknown
     theme?: unknown
     themePreset?: unknown
     themeAccent?: unknown
@@ -287,13 +242,9 @@ function readPreferences(filePath: string): {
     sidebarCollapsed?: unknown
     windowBounds?: unknown
     pinnedWorkspaces?: unknown
-    workspacePreferences?: unknown
   }
   const windowBounds = normalizeBounds(parsed.windowBounds)
   const pinnedWorkspaces = normalizePinnedWorkspaces(parsed.pinnedWorkspaces)
-  const workspacePreferences = normalizeWorkspacePreferences(
-    parsed.workspacePreferences,
-  )
   const defaultDriver: EngineId | undefined =
     isEngine(parsed.defaultDriver) && parsed.defaultDriver !== 'vela'
       ? parsed.defaultDriver
@@ -345,7 +296,6 @@ function readPreferences(filePath: string): {
       terminalAppearance,
       terminalFontSize,
       terminalWidthMode,
-      stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed.theme)
         ? parsed.theme
         : DEFAULT_PREFERENCES.theme,
@@ -363,7 +313,6 @@ function readPreferences(filePath: string): {
           : undefined,
       windowBounds,
       pinnedWorkspaces,
-      workspacePreferences,
     }),
   }
 }
@@ -382,7 +331,6 @@ function buildSharedPreferenceFields(opts: {
   terminalAppearance?: DesktopPreferences['terminalAppearance']
   terminalFontSize?: DesktopPreferences['terminalFontSize']
   terminalWidthMode?: DesktopPreferences['terminalWidthMode']
-  stopDaemonOnQuit: boolean
   theme: DesktopPreferences['theme']
   themePreset?: DesktopPreferences['themePreset']
   themeAccent?: DesktopPreferences['themeAccent']
@@ -393,7 +341,6 @@ function buildSharedPreferenceFields(opts: {
   sidebarCollapsed?: DesktopPreferences['sidebarCollapsed']
   windowBounds?: DesktopPreferences['windowBounds']
   pinnedWorkspaces: string[]
-  workspacePreferences: Record<string, WorkspacePreference>
 }): DesktopPreferences {
   return {
     ...(opts.locale ? { locale: opts.locale } : {}),
@@ -419,7 +366,6 @@ function buildSharedPreferenceFields(opts: {
     ...(opts.terminalWidthMode
       ? { terminalWidthMode: opts.terminalWidthMode }
       : {}),
-    stopDaemonOnQuit: opts.stopDaemonOnQuit,
     theme: opts.theme,
     ...(opts.themePreset ? { themePreset: opts.themePreset } : {}),
     ...(opts.themeAccent ? { themeAccent: opts.themeAccent } : {}),
@@ -433,9 +379,6 @@ function buildSharedPreferenceFields(opts: {
     ...(opts.windowBounds ? { windowBounds: opts.windowBounds } : {}),
     ...(opts.pinnedWorkspaces.length > 0
       ? { pinnedWorkspaces: opts.pinnedWorkspaces }
-      : {}),
-    ...(Object.keys(opts.workspacePreferences).length > 0
-      ? { workspacePreferences: opts.workspacePreferences }
       : {}),
   }
 }
@@ -459,10 +402,6 @@ export function savePreferences(
     patch.pinnedWorkspaces !== undefined
       ? normalizePinnedWorkspaces(patch.pinnedWorkspaces)
       : (current.pinnedWorkspaces ?? [])
-  const workspacePreferences =
-    patch.workspacePreferences !== undefined
-      ? normalizeWorkspacePreferences(patch.workspacePreferences)
-      : (current.workspacePreferences ?? {})
   const sidebarCollapsed =
     typeof patch.sidebarCollapsed === 'boolean'
       ? patch.sidebarCollapsed
@@ -576,10 +515,6 @@ export function savePreferences(
     terminalAppearance,
     terminalFontSize,
     terminalWidthMode,
-    stopDaemonOnQuit:
-      typeof patch.stopDaemonOnQuit === 'boolean'
-        ? patch.stopDaemonOnQuit
-        : current.stopDaemonOnQuit === true,
     theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
     themePreset,
     themeAccent,
@@ -593,7 +528,6 @@ export function savePreferences(
       typeof sidebarCollapsed === 'boolean' ? sidebarCollapsed : undefined,
     windowBounds: patchedBounds,
     pinnedWorkspaces,
-    workspacePreferences,
   })
   mkdirSync(dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`
@@ -605,29 +539,4 @@ export function savePreferences(
     throw error
   }
   return next
-}
-
-export function pinWorkspacePreference(
-  rawCwd: string,
-  userDataDir?: string,
-): { cwd: string; preferences: DesktopPreferences } {
-  const trimmed = typeof rawCwd === 'string' ? rawCwd.trim() : ''
-  if (!trimmed) throw new Error('Workspace folder path is required')
-  let canonicalCwd: string
-  try {
-    canonicalCwd = realpathSync(trimmed)
-    if (!statSync(canonicalCwd).isDirectory()) {
-      throw new Error('Workspace must be an existing directory')
-    }
-  } catch {
-    throw new Error('Workspace must be an existing directory')
-  }
-  const current = loadPreferences(userDataDir).pinnedWorkspaces ?? []
-  const next = current.includes(canonicalCwd)
-    ? current
-    : [...current, canonicalCwd]
-  return {
-    cwd: canonicalCwd,
-    preferences: savePreferences({ pinnedWorkspaces: next }, userDataDir),
-  }
 }

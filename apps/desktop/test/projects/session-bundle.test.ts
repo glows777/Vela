@@ -36,7 +36,6 @@ import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
 import {
   disposeProjectSessionBundle,
   materializeProjectSessionBundle,
-  pruneProjectSessionBundles,
 } from '../../src/main/projects/session-bundle.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import type {
@@ -424,10 +423,7 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
       expect(done[Symbol.for('vela.internal.terminateTurn')]).toBe(true)
     }
 
-    // Pruning & disposal
-    expect(
-      await pruneProjectSessionBundles(agentDir, new Set(['codex-1'])),
-    ).toBe(2)
+    // Disposal
     expect(existsSync(codexBundle.sessionDir)).toBe(true)
     expect(await disposeProjectSessionBundle(agentDir, 'codex-1')).toBe(true)
     expect(existsSync(codexBundle.sessionDir)).toBe(false)

@@ -6,7 +6,6 @@ import type {
   ModelSetup,
   SettingsState,
 } from './bridge-settings.ts'
-import type { EngineAvailability } from './engine.ts'
 import type { LocalePreference, SupportedLocale } from './i18n/locales.ts'
 import type { ReadOutputImageInput } from './images.ts'
 import {
@@ -65,7 +64,6 @@ export interface DesktopBridge extends MaintenanceBridge, UpdateBridge {
   /** Checks the key with one small request, then saves the choice; returns the new state. */
   saveModel(input: ModelSetup): Promise<SettingsState>
   savePreferences(input: Partial<DesktopPreferences>): Promise<SettingsState>
-  listDrivers(): Promise<EngineAvailability[]>
   /** Native folder picker in main. Cancel and dismissal both return undefined. */
   chooseFolder(): Promise<string | undefined>
   /** Native file picker in main for composer attachments. */
@@ -118,7 +116,6 @@ export type Request =
   | { method: 'terminal'; action: TerminalAction }
   | { method: 'saveModel'; input: ModelSetup }
   | { method: 'savePreferences'; input: Partial<DesktopPreferences> }
-  | { method: 'listDrivers' }
   | { method: 'chooseFolder' }
   | { method: 'chooseFiles' }
   | { method: 'readClipboardFiles' }

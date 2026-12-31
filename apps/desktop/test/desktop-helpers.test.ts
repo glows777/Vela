@@ -14,7 +14,6 @@ import {
   formatApprovalAge,
   formatClock,
   formatShortTime,
-  isKeyError,
   shortHomePath,
 } from '../src/renderer/format.ts'
 
@@ -30,17 +29,16 @@ test('desktop preferences persist edits and ignore invalid or corrupt values', (
   const dir = mkdtempSync(join(tmpdir(), 'vela-prefs-'))
   dirs.push(dir)
   expect(loadPreferences(dir)).toEqual({
-    stopDaemonOnQuit: false,
     theme: 'system',
     chatTextSize: 'default',
   })
 
   const saved = savePreferences(
-    { stopDaemonOnQuit: true, theme: 'dark', chatTextSize: 'xl' },
+    { reducedMotion: true, theme: 'dark', chatTextSize: 'xl' },
     dir,
   )
   expect(saved).toEqual({
-    stopDaemonOnQuit: true,
+    reducedMotion: true,
     theme: 'dark',
     chatTextSize: 'xl',
   })
@@ -57,21 +55,20 @@ test('desktop preferences persist edits and ignore invalid or corrupt values', (
   writeFileSync(
     join(dir, 'desktop-preferences.json'),
     JSON.stringify({
-      stopDaemonOnQuit: true,
+      reducedMotion: true,
       theme: 'sepia',
       chatTextSize: '20px',
       zoomLevel: 'big',
     }),
   )
   expect(loadPreferences(dir)).toEqual({
-    stopDaemonOnQuit: true,
+    reducedMotion: true,
     theme: 'system',
     chatTextSize: 'default',
   })
 
   writeFileSync(join(dir, 'desktop-preferences.json'), '{not-json')
   expect(loadPreferences(dir)).toEqual({
-    stopDaemonOnQuit: false,
     theme: 'system',
     chatTextSize: 'default',
   })
@@ -89,7 +86,6 @@ test('corrupt or non-object desktop preferences are backed up safely instead of 
 
     writeFileSync(filePath, '{broken-json', 'utf8')
     expect(loadPreferences(dir)).toEqual({
-      stopDaemonOnQuit: false,
       theme: 'system',
       chatTextSize: 'default',
     })
@@ -112,7 +108,6 @@ test('corrupt or non-object desktop preferences are backed up safely instead of 
     for (const raw of ['[]', 'null', '"text"', '42']) {
       writeFileSync(filePath, raw, 'utf8')
       expect(loadPreferences(dir)).toEqual({
-        stopDaemonOnQuit: false,
         theme: 'system',
         chatTextSize: 'default',
       })
@@ -146,13 +141,10 @@ test('corrupt or non-object desktop preferences are backed up safely instead of 
   }
 })
 
-test('format helpers shorten home paths, detect auth errors, and format timestamps', () => {
+test('format helpers shorten home paths and format timestamps', () => {
   expect(shortHomePath('/Users/liam/code', '/Users/liam')).toBe('~/code')
   expect(shortHomePath('/Users/liam', '/Users/liam')).toBe('~')
   expect(shortHomePath('/tmp/work', '/Users/liam')).toBe('/tmp/work')
-  expect(isKeyError('401 Unauthorized')).toBe(true)
-  expect(isKeyError('Network error', 'network')).toBe(false)
-  expect(isKeyError('anything', 'auth')).toBe(true)
 
   const now = new Date(2026, 11, 12, 15, 0, 0).getTime()
   const today = new Date(2026, 11, 12, 11, 34, 0).toISOString()

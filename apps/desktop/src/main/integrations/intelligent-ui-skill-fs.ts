@@ -30,7 +30,7 @@ import type {
 } from '../../shared/integrations.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../herdr/safe-fs.ts'
 
-export const INTELLIGENT_UI_SKILL_NAME: ManagedSkillId = 'intelligent-ui'
+const INTELLIGENT_UI_SKILL_NAME: ManagedSkillId = 'intelligent-ui'
 export const INTELLIGENT_UI_SKILL_META_FILE = '.vela-skill-meta.json'
 const MAX_SKILL_BYTES = 256 * 1024
 const ALLOWED_MANAGED_ENTRIES = new Set([

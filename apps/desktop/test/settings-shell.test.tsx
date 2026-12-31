@@ -36,7 +36,6 @@ const SAMPLE_SETTINGS: SettingsState = {
   keepAwakeWhileAgentsWork: true,
   keepAwakeForMobile: false,
   reduceMotion: false,
-  stopDaemonOnQuit: false,
   lark: { enabled: false, configured: false, chats: [] },
   model: 'anthropic/claude-sonnet-4-5',
   thinkingLevel: 'medium',

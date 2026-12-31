@@ -306,7 +306,6 @@ export function applyDesktopPreferences(
     reducedMotion: prefs.reducedMotion === true,
     sidebarCollapsed: prefs.sidebarCollapsed === true,
     pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
-    workspacePreferences: prefs.workspacePreferences ?? {},
     homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
     appInfo,
   }

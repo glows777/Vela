@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
   applyProjectMessageEvent,
-  getProjectMessagesSnapshot,
+  getProjectMessagesSnapshotForTest,
   loadProjectMessages,
   loadProjectSubscriptions,
   projectMessageFeedKey,
@@ -271,7 +271,7 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       'remote inst',
     )
 
-    const msgSnap = getProjectMessagesSnapshot()
+    const msgSnap = getProjectMessagesSnapshotForTest()
     expect(
       msgSnap.feedsByKey[
         projectMessageFeedKey('vela-core', 'channel')
@@ -319,12 +319,12 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       message: makeMessage('m-remote-3', 'vela-core', 'Live remote event'),
     })
     expect(
-      getProjectMessagesSnapshot().feedsByKey[
+      getProjectMessagesSnapshotForTest().feedsByKey[
         projectMessageFeedKey('vela-core', 'channel')
       ]?.messages.map((m) => m.id),
     ).toEqual(['m-local'])
     expect(
-      getProjectMessagesSnapshot().feedsByKey[
+      getProjectMessagesSnapshotForTest().feedsByKey[
         projectMessageFeedKey('@mbp/vela-core', 'channel')
       ]?.messages.map((m) => m.id),
     ).toEqual(['m-remote', 'm-remote-2', 'm-remote-3'])
@@ -472,7 +472,7 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       getProjectsStoreSnapshot().detailsByKey['@mbp/vela-core'],
     ).toBeDefined()
     expect(
-      getProjectMessagesSnapshot().feedsByKey['@mbp/vela-core:channel']
+      getProjectMessagesSnapshotForTest().feedsByKey['@mbp/vela-core:channel']
         ?.messages.length,
     ).toBe(1)
 
@@ -501,7 +501,7 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       getProjectsStoreSnapshot().detailsByKey['@mbp/vela-core']?.instructions,
     ).toBe('cached instructions')
     expect(
-      getProjectMessagesSnapshot().feedsByKey['@mbp/vela-core:channel']
+      getProjectMessagesSnapshotForTest().feedsByKey['@mbp/vela-core:channel']
         ?.messages[0]?.content,
     ).toBe('Message #1')
 
@@ -532,7 +532,7 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       getProjectsStoreSnapshot().detailsByKey['@mbp/vela-core'],
     ).toBeUndefined()
     expect(
-      getProjectMessagesSnapshot().feedsByKey['@mbp/vela-core:channel'],
+      getProjectMessagesSnapshotForTest().feedsByKey['@mbp/vela-core:channel'],
     ).toBeUndefined()
   })
 

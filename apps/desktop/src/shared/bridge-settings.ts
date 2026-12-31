@@ -3,7 +3,7 @@
 import type { EngineId } from './engine.ts'
 import type { LocalePreference, SupportedLocale } from './i18n/locales.ts'
 import type { NotificationStyle } from './notification-hud.ts'
-import type { AppInfo, WorkspacePreference } from './owner-bridge.ts'
+import type { AppInfo } from './owner-bridge.ts'
 import type {
   TerminalAppearanceMode,
   TerminalAppId,
@@ -60,14 +60,12 @@ export type DesktopPreferences = ThemeAppearance & {
   terminalFontSize?: number | null
   /** How embedded terminals handle PTY widths wider than the pane (default `'shrink'`). */
   terminalWidthMode?: TerminalWidthMode
-  stopDaemonOnQuit?: boolean
   chatTextSize: ChatTextSize
   reducedMotion?: boolean
   zoomLevel?: number
   sidebarCollapsed?: boolean
   windowBounds?: WindowBounds
   pinnedWorkspaces?: string[]
-  workspacePreferences?: Record<string, WorkspacePreference>
 }
 
 /** What the pages show of Vela's configuration. Keys never cross this boundary. */
@@ -103,7 +101,6 @@ export type SettingsState = ThemeAppearance & {
   reducedMotion?: boolean
   sidebarCollapsed?: boolean
   pinnedWorkspaces: string[]
-  workspacePreferences: Record<string, WorkspacePreference>
   /** Verified home directory for formatting local paths in the renderer. */
   homeDir?: string
   /** Desktop application version, links, and runtime metadata. */

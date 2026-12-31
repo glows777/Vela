@@ -438,31 +438,3 @@ export function manageAgyHostContextHook(
     }
   }
 }
-
-/**
- * Pure validator/dispatcher for Electron-main-frame-only `HERDR_HOST_CONTEXT_HOOK`
- * IPC calls (never exposed over the remote Mobile Bridge).
- */
-export function dispatchHerdrHostContextHookRequest(
-  payload: unknown,
-  options?: AgyHostContextHookOptions,
-): HerdrAgyHostContextHookStatus | HerdrAgyHostContextHookResult {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new TypeError('Invalid host-context hook request payload')
-  }
-  const rec = payload as { method?: unknown; action?: unknown }
-  if (rec.method === 'getStatus') {
-    return getAgyHostContextHookStatus(options)
-  }
-  if (
-    rec.method === 'manage' &&
-    typeof rec.action === 'string' &&
-    VALID_ACTIONS.has(rec.action as HerdrAgyHostContextHookAction)
-  ) {
-    return manageAgyHostContextHook(
-      rec.action as HerdrAgyHostContextHookAction,
-      options,
-    )
-  }
-  throw new TypeError('Invalid host-context hook request method or action')
-}

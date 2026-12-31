@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  type BridgeServer,
+  type BridgeServerHandle,
   createBridgeServer,
 } from '../../src/bridge/server.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
@@ -200,7 +200,7 @@ describe('Remote Host Bridge HTTP POST /v1/projects/mcp (and retired /v1/project
     cleanupFns.push(() => runtime.dispose())
     await runtime.start()
 
-    const bridge: BridgeServer = await createBridgeServer({
+    const bridge: BridgeServerHandle = await createBridgeServer({
       host: '127.0.0.1',
       port: 0,
       serverName: 'v3 MCP Bridge',
@@ -466,7 +466,7 @@ describe('Remote Host Bridge HTTP POST /v1/projects/mcp (and retired /v1/project
     cleanupFns.push(() => runtime.dispose())
     await runtime.start()
 
-    const bridge: BridgeServer = await createBridgeServer({
+    const bridge: BridgeServerHandle = await createBridgeServer({
       host: '127.0.0.1',
       port: 0,
       serverName: 'v3 Redaction Bridge',

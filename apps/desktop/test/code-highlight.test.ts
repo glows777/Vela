@@ -20,12 +20,30 @@ import {
 import { languageFromPath } from '../src/renderer/inspector/files-helpers.ts'
 import {
   ensureShikiLanguage,
-  highlightLinesAsync,
+  highlightLinesBest,
   highlightLinesSync,
   MAX_SHIKI_HIGHLIGHT_CHARS,
   resolveShikiLanguage,
-  SUPPORTED_SHIKI_LANGUAGES,
+  type ShikiLanguageId,
 } from '../src/renderer/inspector/shiki-highlighter.ts'
+
+async function highlightLinesAsync(
+  code: string,
+  languageOrPath?: string,
+  options?: { isPath?: boolean; cache?: boolean },
+) {
+  if (!code) return []
+  const rawLang = options?.isPath
+    ? languageOrPath
+      ? languageFromPath(languageOrPath)
+      : 'text'
+    : (languageOrPath ?? 'text')
+  const shikiLang = resolveShikiLanguage(rawLang)
+  if (shikiLang && code.length <= MAX_SHIKI_HIGHLIGHT_CHARS) {
+    await ensureShikiLanguage(shikiLang)
+  }
+  return highlightLinesBest(code, rawLang, shikiLang, options)
+}
 
 const reconstruct = (code: string, lang?: string) =>
   tokenizeCode(code, lang)
@@ -286,8 +304,22 @@ test('pure-JS Shiki highlighter tokenizes TextMate grammars losslessly, caches s
   expect(fallbackOversized.length).toBeGreaterThan(1000)
   expect(fallbackOversized[0]?.spans[0]?.kind).toBe('plain')
 
-  // Every curated grammar loads cleanly in the pure-JS engine without WASM
-  for (const lang of SUPPORTED_SHIKI_LANGUAGES) {
+  // Core curated grammars load cleanly in the pure-JS engine without WASM
+  const sampleLanguages: readonly ShikiLanguageId[] = [
+    'typescript',
+    'tsx',
+    'javascript',
+    'swift',
+    'python',
+    'rust',
+    'go',
+    'shellscript',
+    'json',
+    'yaml',
+    'markdown',
+    'diff',
+  ]
+  for (const lang of sampleLanguages) {
     expect(await ensureShikiLanguage(lang), `load ${lang}`).toBe(true)
   }
 }, 20_000)

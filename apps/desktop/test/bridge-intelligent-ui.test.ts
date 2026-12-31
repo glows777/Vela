@@ -7,12 +7,15 @@ import {
   type BridgeUiCompileResponse,
   createBridgeUiCompiler,
 } from '../src/bridge/intelligent-ui.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import { VELA_UI_RUNTIME_SOURCE } from '../src/shared/intelligent-ui/runtime-source.ts'
 import { VELA_UI_LIMITS } from '../src/shared/intelligent-ui/types.ts'
 import { FakeHerdrCore } from './herdr-fake-core.ts'
 
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeSockets: WebSocket[] = []
 const tempDirs: string[] = []
@@ -27,7 +30,7 @@ type RpcResponse<T> =
   | { ok: true; data: T }
   | { ok: false; error: { code: string; message: string } }
 
-async function openUiWsClient(bridge: BridgeServer): Promise<{
+async function openUiWsClient(bridge: BridgeServerHandle): Promise<{
   request<T = BridgeUiCompileResponse>(
     payload: Record<string, unknown>,
   ): Promise<RpcResponse<T>>

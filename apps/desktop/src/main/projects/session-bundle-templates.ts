@@ -10,7 +10,7 @@ import {
   UNCLOSED_TURN_REMINDER_TEXT,
 } from './prompts.ts'
 
-export const SAFE_PROJECT_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
+const SAFE_PROJECT_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
 export const CLAUDE_TERMINATE_TOOL_MATCHER =
   'mcp__vela_project__(post_message|no_reply_needed)'
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in URLs/tokens

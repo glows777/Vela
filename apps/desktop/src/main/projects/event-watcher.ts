@@ -73,7 +73,6 @@ export {
   type UrlWatchSubscription,
 } from './event-watcher-helpers.ts'
 export {
-  assertSafeWatchUrl,
   createPinnedLookup,
   type DnsLookupFn,
   isPrivateOrReservedIp,

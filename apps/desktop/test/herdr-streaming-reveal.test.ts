@@ -12,7 +12,8 @@ import {
   StreamingRevealPacer,
   safeRevealBoundary,
   snapWordRevealBoundary,
-  useHerdrStreamingReveal,
+  useHerdrRevealSnapshot,
+  useHerdrRevealStore,
 } from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
 import {
   LIVE_PREVIEW_STREAM_MAX_BYTES,
@@ -766,15 +767,16 @@ describe('HerdrStreamingRevealState guardrails & Layer 1 -> Layer 2 handoff', ()
     expect(liveTurn3.isAnimating).toBe(true)
   })
 
-  test('useHerdrStreamingReveal renders cleanly in SSR with 0ms initial history snap', () => {
+  test('useHerdrRevealStore + useHerdrRevealSnapshot render cleanly in SSR with 0ms initial history snap', () => {
     function Probe() {
-      const out = useHerdrStreamingReveal({
+      const store = useHerdrRevealStore({
         sessionKey: 't-ssr',
         committedMessageId: 'm1',
         committedText: 'SSR initial history',
         livePreviewText: null,
         following: true,
       })
+      const out = useHerdrRevealSnapshot(store)
       return createElement(
         'div',
         { 'data-anim': String(out.isAnimating) },

@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BridgeWebhookNotifier } from '../src/bridge/notify-webhook.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   createHerdrRuntime,
@@ -23,7 +26,7 @@ import {
 } from './herdr-fake-core.ts'
 import { makeSnapshot, makeTerminal } from './support/fixtures.ts'
 
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeRuntimes: HerdrRuntime[] = []
 const activeCores: FakeHerdrCore[] = []
 const tempDirs: string[] = []

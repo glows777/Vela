@@ -4,7 +4,8 @@ import {
   parseUnreportedApprovalScreen,
 } from '../src/main/herdr/approval-parser.ts'
 import { alignApprovalPrompt } from '../src/main/herdr/approval-prompt-align.ts'
-import { inputBoxShows } from '../src/main/herdr/live-input-box.ts'
+import { inputBoxShowsLines } from '../src/main/herdr/live-input-box.ts'
+import { prepareScreen } from '../src/main/herdr/screen-state/prepared.ts'
 import {
   isAgyWriteInLabel,
   isFreeTextPlaceholderLabel,
@@ -589,7 +590,9 @@ describe('parseApprovalScreen (truth-driven 3A)', () => {
       'esc to cancel                                          Gemini 4 Neon · xhigh',
     ].join('\n')
 
-    expect(inputBoxShows(swarmWorkScreen)).toBe(true)
+    expect(inputBoxShowsLines(prepareScreen(swarmWorkScreen).ownRows)).toBe(
+      true,
+    )
     expect(
       parseUnreportedApprovalScreen({ screen: swarmWorkScreen, engine: 'agy' }),
     ).toBeNull()

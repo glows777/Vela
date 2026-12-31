@@ -9,7 +9,7 @@ import { _electron, type ElectronApplication } from 'playwright'
 import {
   discardComposerDraft,
   listHerdrDraftAddresses,
-  seedComposerDraft,
+  seedComposerDraftForTest,
 } from '../src/renderer/components/composer-drafts.ts'
 import {
   getHerdrSnapshot,
@@ -98,9 +98,9 @@ describe('herdr-store granular selectors', () => {
     expect(getHerdrSnapshot()).toBe(base)
 
     // Verify listHerdrDraftAddresses tracks `herdr:` composer drafts cleanly.
-    seedComposerDraft('herdr:t2', 'unsent draft')
-    seedComposerDraft('herdr:t1', 'another draft')
-    seedComposerDraft('session:s1', 'non-herdr draft')
+    seedComposerDraftForTest('herdr:t2', 'unsent draft')
+    seedComposerDraftForTest('herdr:t1', 'another draft')
+    seedComposerDraftForTest('session:s1', 'non-herdr draft')
     expect(listHerdrDraftAddresses()).toEqual(['t1', 't2'])
     discardComposerDraft('herdr:t1')
     discardComposerDraft('herdr:t2')
@@ -158,7 +158,7 @@ import {
 } from ${JSON.stringify(routeViewPath)}
 import {
   discardComposerDraft,
-  seedComposerDraft,
+  seedComposerDraftForTest,
 } from ${JSON.stringify(draftsPath)}
 
 const counts = { needs: 0, t1Title: 0, footer: 0, grace: 0 }
@@ -178,7 +178,7 @@ let graceApi: {
 } | null = null
 ;(window as unknown as { __selectorCounts: typeof counts }).__selectorCounts = counts
 ;(window as unknown as { __draftSyncCalls: string[][] }).__draftSyncCalls = draftSyncCalls
-;(window as unknown as { __seedDraft: typeof seedComposerDraft }).__seedDraft = seedComposerDraft
+;(window as unknown as { __seedDraft: typeof seedComposerDraftForTest }).__seedDraft = seedComposerDraftForTest
 ;(window as unknown as { __discardDraft: typeof discardComposerDraft }).__discardDraft = discardComposerDraft
 ;(window as unknown as { __pushHerdrSnapshot: typeof setHerdrSnapshotForTest }).__pushHerdrSnapshot =
   setHerdrSnapshotForTest

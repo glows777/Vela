@@ -101,7 +101,6 @@ export type BridgeServerHandle = {
   readonly runtime: HerdrRuntime
   readonly projectRuntime: ProjectRuntime | null
   readonly router: HostServiceRouter
-  readonly connectedClientCount: () => number
   readonly isVelaDaemonConnected: () => boolean
   readonly isProjectsEnabled: () => boolean
   getClientCount(): number
@@ -117,8 +116,6 @@ export type BridgeServerHandle = {
   ): Promise<{ ok: boolean; error?: string }>
   dispose(): Promise<void>
 }
-
-export type BridgeServer = BridgeServerHandle
 
 function assertPort(port: number | undefined): number {
   const value = port ?? BRIDGE_DEFAULT_PORT
@@ -429,7 +426,6 @@ export async function createBridgeServer(
     runtime,
     projectRuntime: projectRuntime ?? null,
     router: routerSession.router,
-    connectedClientCount: () => clients.size,
     isVelaDaemonConnected: checkVelaDaemonConnected,
     isProjectsEnabled: () => routerSession.router.hasDomain('projects'),
     getClientCount: () => clients.size,

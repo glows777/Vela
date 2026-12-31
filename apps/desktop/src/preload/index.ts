@@ -56,7 +56,6 @@ const api: DesktopBridge = {
   terminal: (action) => ask({ method: 'terminal', action }),
   saveModel: (input) => ask({ method: 'saveModel', input }),
   savePreferences: (input) => ask({ method: 'savePreferences', input }),
-  listDrivers: () => ask({ method: 'listDrivers' }),
   chooseFolder: () => ask({ method: 'chooseFolder' }),
   chooseFiles: () => ask({ method: 'chooseFiles' }),
   hasClipboardFiles: () => ipcRenderer.sendSync(CLIPBOARD_HAS_FILES) === true,

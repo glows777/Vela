@@ -26,7 +26,10 @@ import type {
   BridgeNotificationSettings,
   BridgeTestNotificationResult,
 } from '../src/bridge/protocol.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import {
   encodeResize,
   FRAME_AUTOMATIC_INPUT,
@@ -52,7 +55,7 @@ import {
 const UUID_1 = '11111111-2222-3333-4444-555555555561'
 const UUID_2 = '11111111-2222-3333-4444-555555555562'
 
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeSockets: WebSocket[] = []
 const tempDirs: string[] = []
@@ -68,7 +71,7 @@ function trackCore(core: FakeHerdrCore): FakeHerdrCore {
   return core
 }
 
-function trackBridge(bridge: BridgeServer): BridgeServer {
+function trackBridge(bridge: BridgeServerHandle): BridgeServerHandle {
   activeBridges.push(bridge)
   return bridge
 }
@@ -124,7 +127,7 @@ type TestWsClient = {
 }
 
 async function openWsClient(
-  bridge: Pick<BridgeServer, 'baseUrl'> & { config?: { token: string } },
+  bridge: Pick<BridgeServerHandle, 'baseUrl'> & { config?: { token: string } },
   token = bridge.config?.token ?? '',
 ): Promise<TestWsClient> {
   const wsUrl = `${bridge.baseUrl.replace(/^http/, 'ws')}/v1/ws`
@@ -722,7 +725,7 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
     // Client A disconnects: t2 unwatched + attach closed; t1 remains watched for Client B!
     await clientA.close()
     await waitFor(
-      () => stream.closed === true && bridge.connectedClientCount() === 1,
+      () => stream.closed === true && bridge.getClientCount() === 1,
       2000,
       'client A disconnect cleans up attach stream',
     )
@@ -749,7 +752,7 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
     await clientB.close()
     await waitFor(
       () =>
-        bridge.connectedClientCount() === 0 &&
+        bridge.getClientCount() === 0 &&
         unwatchSpy.mock.calls.map((args) => args[0]).includes('t1'),
       2000,
       'client B disconnect unwatches t1',
@@ -836,7 +839,7 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
     await waitFor(
       () =>
         client.textFrames.some((f) => f.type === 'ping') &&
-        bridge.connectedClientCount() === 0,
+        bridge.getClientCount() === 0,
       2000,
       'silent client swept on heartbeat timeout',
     )
@@ -931,7 +934,7 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
     })
     expect(oldHealth.status).toBe(401)
     await waitFor(
-      () => bridge.connectedClientCount() === 0,
+      () => bridge.getClientCount() === 0,
       2000,
       'stale token client disconnected after rotation',
     )

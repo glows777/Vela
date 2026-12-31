@@ -1,4 +1,4 @@
-import type { BridgeServer } from '../../src/bridge/server.ts'
+import type { BridgeServerHandle } from '../../src/bridge/server.ts'
 import type { ProjectBridgeEvent } from '../../src/shared/protocol/projects-wire-results.ts'
 
 export type ProjectsBridgeWsRes =
@@ -17,7 +17,7 @@ export type ProjectsBridgeWsRes =
     }
 
 export async function openProjectsBridgeWs(
-  bridge: BridgeServer,
+  bridge: BridgeServerHandle,
   cleanupFns: Array<() => Promise<void> | void>,
 ): Promise<{
   request(

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { getLayoutSnapshot } from '../src/renderer/frame/layout-store.ts'
 import {
   buildRelaunchPrefill,
   formatFinishedSummary,
@@ -26,7 +27,6 @@ import {
   HERDR_TIME_TERMS_COLLAPSE_KEY,
   herdrStatusCollapseKey,
   herdrTimeCollapseKey,
-  loadHerdrSidebarSortMode,
   saveHerdrSidebarSortMode,
   sortHerdrSidebarModel,
 } from '../src/renderer/herdr/herdr-sidebar-sort.ts'
@@ -456,11 +456,11 @@ describe('Herdr sidebar sorting, status grouping, and attention navigation', () 
       },
     })
     try {
-      expect(loadHerdrSidebarSortMode()).toBe('space')
+      expect(getLayoutSnapshot().herdrSidebarSort).toBe('space')
       saveHerdrSidebarSortMode('time')
-      expect(loadHerdrSidebarSortMode()).toBe('time')
+      expect(getLayoutSnapshot().herdrSidebarSort).toBe('time')
       store.set('vela:herdr-sidebar-sort', 'invalid')
-      expect(loadHerdrSidebarSortMode()).toBe('space')
+      expect(getLayoutSnapshot().herdrSidebarSort).toBe('space')
     } finally {
       if (orig) Object.defineProperty(globalThis, 'localStorage', orig)
       else delete (globalThis as { localStorage?: unknown }).localStorage

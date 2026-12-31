@@ -95,8 +95,6 @@ import {
   zoomLevelToFactor,
 } from './window-zoom.ts'
 
-export { createFullscreenHideController }
-
 const environment = selectEnvironment(process.env)
 configureIsolatedElectronProfile(app, environment, {
   join: path.join,

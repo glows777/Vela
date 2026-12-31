@@ -13,14 +13,15 @@ import { isMissingTranscriptError } from '../src/main/herdr/transcript-tail.ts'
 import {
   fetchRemoteVelaSession,
   fetchRemoteVelaTitle,
+  fetchVelaRpcEarlierPage,
   foldPendingRemoteToolRows,
   isRemoteVelaSessionMissingError,
   listRemoteVelaCandidates,
-  loadVelaRpcEarlierState,
   loadVelaRpcState,
   parseVelaContextUsage,
   RemoteVelaSessionMissingError,
 } from '../src/main/herdr/vela-remote.ts'
+import { applyVelaRpcEarlierPage } from '../src/main/herdr/vela-rpc-merge.ts'
 import type { HerdrTerminal } from '../src/shared/herdr.ts'
 
 function makeBindingTerminal(
@@ -628,14 +629,18 @@ describe('vela-remote adapter (read, list, title, error classification, cursors)
       'm3',
     ])
 
-    const combined = await loadVelaRpcEarlierState({
-      address: terminal.address,
+    const earlierPage = await fetchVelaRpcEarlierPage({
       terminal,
       binding,
       prevCursor: recent.prevCursor!,
+      io,
+    })
+    const combined = applyVelaRpcEarlierPage({
+      address: terminal.address,
+      binding,
       cached: recent.state,
       pendingRemoteToolRows: recent.pendingRemoteToolRows,
-      io,
+      page: earlierPage,
     })
     expect(combined.state.messages.map((m) => m.id)).toEqual([
       'm0',

@@ -100,7 +100,6 @@ export const initialSettings: SettingsState = {
   folder: '/fixture',
   files: { config: '/fixture/config.json', auth: '/fixture/auth.json' },
   pinnedWorkspaces: [],
-  workspacePreferences: {},
 }
 
 /**

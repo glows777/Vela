@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   mkdirSync,
   mkdtempSync,
@@ -18,7 +19,6 @@ import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import { selectReclaimableSleepingTabs } from '../src/main/herdr/pty-headroom.ts'
 import {
   buildRestExecCommand,
-  buildSignedOsc7577Frame,
   ensureVelaRestScript,
   findActiveShellChildren,
   hasBlockingShellPrompt,
@@ -28,11 +28,28 @@ import {
   resolveRestorableShellArgv,
   restShellTerminal,
   type ShellRestClient,
-  signOsc7577Body,
   VELA_REST_SCRIPT,
-  verifySignedOsc7577Frame,
   wakeRestingShell,
 } from '../src/main/herdr/shell-rest.ts'
+
+const TEST_OSC_7577_FRAME_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: verify OSC 7577 frames emitted by VELA_REST_SCRIPT
+  /^\x1b\]7577;([^\x07\x1b]+):mac=([0-9a-f]{64})(?:\x1b\\|\x07)$/
+
+function verifySignedOsc7577Frame(frame: string, token: string) {
+  const match = token ? TEST_OSC_7577_FRAME_RE.exec(frame) : null
+  if (!match) return { valid: false as const }
+  const body = match[1]!
+  const expected = createHash('sha256').update(`${body}:${token}`).digest('hex')
+  const a = Buffer.from(match[2]!, 'hex')
+  const b = Buffer.from(expected, 'hex')
+  if (a.length !== b.length || !timingSafeEqual(a, b))
+    return { valid: false as const }
+  const pidMatch = /^pid=(\d+):time=(\d+):(.*)$/.exec(body)
+  if (!pidMatch) return { valid: false as const }
+  return { valid: true as const, body, clear: pidMatch[3] === 'clear=1' }
+}
+
 import { HerdrSleepService } from '../src/main/herdr/sleep-service.ts'
 import { GitWorktreeService } from '../src/main/herdr/worktree-service.ts'
 import { ProjectLauncher } from '../src/main/projects/launcher.ts'
@@ -751,27 +768,7 @@ describe('Slice C3: Idle Auto-Sleep & Seamless Auto-Wake (HerdrSleepService)', (
 })
 
 describe('Slice C3: Signed OSC 7577 In-Place Shell Resting (shell-rest.ts)', () => {
-  test('signs and verifies OSC 7577 frames, quotes POSIX args safely, and filters shell argv/prompts/children', () => {
-    const token = '0123456789abcdef0123456789abcdef'
-    const body = 'pid=42:time=1700000000:argv=L2Jpbi9zaA==:cwd=L3RtcA=='
-    const mac = signOsc7577Body(body, token)
-    expect(mac).toHaveLength(64)
-
-    const frame = buildSignedOsc7577Frame(body, token)
-    expect(verifySignedOsc7577Frame(frame, token)).toMatchObject({
-      valid: true,
-      pid: 42,
-      time: 1700000000,
-      clear: false,
-    })
-    expect(verifySignedOsc7577Frame(frame, 'wrong-token').valid).toBe(false)
-    expect(
-      verifySignedOsc7577Frame(
-        buildSignedOsc7577Frame('pid=42:time=1700000001:clear=1', token),
-        token,
-      ),
-    ).toMatchObject({ valid: true, clear: true })
-
+  test('quotes POSIX args safely and filters shell argv/prompts/children', () => {
     // POSIX quoting prevents all injection and rejects control chars.
     expect(posixShellQuote("a'b $(rm -rf /) `id`;")).toBe(
       `'a'\\''b $(rm -rf /) \`id\`;'`,

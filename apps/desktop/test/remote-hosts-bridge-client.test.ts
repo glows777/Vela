@@ -9,7 +9,10 @@ import { join } from 'node:path'
 import { buildPairingUri } from '../src/bridge/pair-model.ts'
 import { bootstrapBridgeProjectRuntime } from '../src/bridge/projects-bootstrap.ts'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import {
   encodeResize,
   FRAME_AUTOMATIC_INPUT,
@@ -56,7 +59,7 @@ import {
 } from './herdr-fake-core.ts'
 
 const activeClients: RemoteHostBridgeClient[] = []
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeControllers: MobileBridgeController[] = []
 const activeProjectRuntimes: ProjectRuntime[] = []
 const activeHerdrRuntimes: HerdrRuntime[] = []
@@ -75,7 +78,7 @@ function trackClient(client: RemoteHostBridgeClient): RemoteHostBridgeClient {
   return client
 }
 
-function trackBridge(bridge: BridgeServer): BridgeServer {
+function trackBridge(bridge: BridgeServerHandle): BridgeServerHandle {
   activeBridges.push(bridge)
   return bridge
 }

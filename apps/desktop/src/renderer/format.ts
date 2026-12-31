@@ -84,16 +84,6 @@ export function formatFullTime(
   })
 }
 
-export function isKeyError(message: string, errorKind?: string): boolean {
-  if (errorKind === 'auth') return true
-  if (errorKind && errorKind !== 'failed' && errorKind !== 'unknown') {
-    return false
-  }
-  return /(api[\s_-]?key|unauthorized|authentication|invalid[\s_-]?credential|invalid.*key|\b401\b)/i.test(
-    message,
-  )
-}
-
 const COUNT_WORDS = [
   'No',
   'One',

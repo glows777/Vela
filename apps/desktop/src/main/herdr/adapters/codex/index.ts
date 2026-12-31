@@ -4,7 +4,6 @@
 
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import {
-  extractCodexOsc7577ResumeId,
   extractCodexResumeIdFromArgv,
   parseHerdrSessionLabel,
   toStaticResumeTarget,
@@ -89,15 +88,6 @@ export function extractCodexScreenResumeSessionId(raw: string): string | null {
     if (match?.[1]) return match[1].toLowerCase()
   }
   return null
-}
-
-/**
- * Parses a `herdr-core` `OSC 7577` / `terminal.keep` resume-command payload
- * (e.g. `codex resume <uuid>` or `\x1b]7577;codex resume <uuid>:pid=...:mac=...\x07`).
- * Returns `null` for `clear`, non-Codex commands, `--last`, or arguments after `--`.
- */
-export function parseCodexOsc7577ResumeCommand(raw: string): string | null {
-  return extractCodexOsc7577ResumeId(raw)
 }
 
 function extractCodexArgvResumeId(

@@ -6,7 +6,7 @@
  * 100% cache-invariant (`pi`/`vela` use exact basename `mcp.ts`).
  */
 
-import { lstat, readdir, rm } from 'node:fs/promises'
+import { lstat, rm } from 'node:fs/promises'
 import type { ProjectEngineId, ProjectRole } from '../../shared/projects.ts'
 import { mergeClaudeSettingsWithTelemetry } from '../herdr/adapters/claude/launch.ts'
 import {
@@ -46,7 +46,6 @@ import {
   buildProjectStaticRolePrompt,
   CLAUDE_TERMINATE_TOOL_MATCHER,
   PROJECT_CONTROL_CHARS_RE,
-  SAFE_PROJECT_SESSION_ID_RE,
   shellSingleQuote,
 } from './session-bundle-templates.ts'
 
@@ -478,35 +477,6 @@ export async function disposeProjectSessionBundle(
   if (!sessionDir) return false
   await rm(sessionDir, { recursive: true, force: false })
   return true
-}
-
-/** Prunes stale session bundle directories not present in `keepSessionIds`. */
-export async function pruneProjectSessionBundles(
-  agentDir: string,
-  keepSessionIds: ReadonlySet<string> = new Set(),
-): Promise<number> {
-  const { sessionsRoot } = resolveProjectSessionsRoot(agentDir)
-  const entries = await readdir(sessionsRoot, { withFileTypes: true }).catch(
-    (error: unknown) => {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return []
-      throw error
-    },
-  )
-  let removed = 0
-  for (const entry of entries) {
-    if (entry.name.startsWith('.') || keepSessionIds.has(entry.name)) continue
-    if (entry.isSymbolicLink()) {
-      throw new Error(
-        `Refusing symbolic link "${entry.name}" inside ${sessionsRoot}.`,
-      )
-    }
-    if (!entry.isDirectory() || !SAFE_PROJECT_SESSION_ID_RE.test(entry.name))
-      continue
-    if (await disposeProjectSessionBundle(agentDir, entry.name)) {
-      removed++
-    }
-  }
-  return removed
 }
 
 export type ProjectSessionBundleConfigSnapshot = {
