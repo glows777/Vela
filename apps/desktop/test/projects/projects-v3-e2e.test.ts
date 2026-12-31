@@ -1086,26 +1086,29 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       await drillIdle.locator('[data-project-legacy-history-hint]').count(),
     ).toBe(0)
     await clickModeSwitch('thread:th-idle', 'Session')
-    await page
-      .locator(
-        '[data-project-thread-drilldown="th-idle"][data-thread-drilldown-mode="session"]',
-      )
-      .waitFor()
+    const drillIdleSession = page.locator(
+      '[data-project-thread-drilldown="th-idle"][data-thread-drilldown-mode="session"]',
+    )
+    await drillIdleSession.waitFor()
+    const steerInput = drillIdleSession.locator(
+      '[data-thread-steer-input="th-idle"]',
+    )
+    await steerInput.fill('Preserve session steer draft')
+    await clickModeSwitch('thread:th-idle', 'Messages')
+    await drillIdle.waitFor()
+    await clickModeSwitch('thread:th-idle', 'Session')
+    await drillIdleSession.waitFor()
+    expect(await steerInput.inputValue()).toBe('Preserve session steer draft')
     await clickModeSwitch('thread:th-idle', 'Messages')
     await drillIdle.waitFor()
     await drillIdle.locator('[data-thread-drilldown-back="true"]').click()
     await page.locator('[data-thread-row="th-1"]').click()
     await drill.waitFor()
-    expect(
-      await drill
-        .locator('[data-project-msg-input="thread:th-1"]')
-        .inputValue(),
-    ).toBe('Draft scoped to th-1')
+    const drillInput = drill.locator('[data-project-msg-input="thread:th-1"]')
+    expect(await drillInput.inputValue()).toBe('Draft scoped to th-1')
 
     // Send a thread message in Messages mode
-    await drill
-      .locator('[data-project-msg-input="thread:th-1"]')
-      .fill('Proceed with strict rotation')
+    await drillInput.fill('Proceed with strict rotation')
     await drill.locator('[data-project-msg-send="thread:th-1"]').click()
     await waitUntil(
       async () =>
@@ -1114,9 +1117,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     )
 
     // 9. Open Fullscreen Thread Dialog -> shares reactive draft with mounted Drilldown -> sending clears both -> Session switch
-    await drill
-      .locator('[data-project-msg-input="thread:th-1"]')
-      .fill('Shared draft from drilldown')
+    await drillInput.fill('Shared draft from drilldown')
     await drill.locator('[data-thread-fullscreen-btn="th-1"]').click()
     const fullscreen = page.locator(
       '[data-thread-fullscreen-dialog="th-1"][data-fullscreen-mode="messages"]',
@@ -1159,11 +1160,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
           .count()) === 0,
       'fullscreen closed cleanly',
     )
-    expect(
-      await drill
-        .locator('[data-project-msg-input="thread:th-1"]')
-        .inputValue(),
-    ).toBe('')
+    expect(await drillInput.inputValue()).toBe('')
 
     // 10. Window focus return re-emits setPresenceView for Catch-up Wake
     const beforeFocusCount = await page.evaluate(

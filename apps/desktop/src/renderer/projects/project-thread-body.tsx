@@ -13,7 +13,14 @@ import {
   Maximize2,
   RotateCcw,
 } from 'lucide-react'
-import { type ReactNode, useCallback, useMemo, useState } from 'react'
+import {
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+  useCallback,
+  useMemo,
+  useState,
+} from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrTranscriptBinding,
@@ -280,6 +287,20 @@ function ThreadComposerStatusBanner({
   )
 }
 
+interface DrawerSteerState {
+  threadId: string
+  text: string
+  sending: boolean
+  optimistic: Message[]
+}
+
+const emptySteer = (threadId: string): DrawerSteerState => ({
+  threadId,
+  text: '',
+  sending: false,
+  optimistic: [],
+})
+
 function DrawerSessionBody({
   controller,
   thread,
@@ -287,6 +308,8 @@ function DrawerSessionBody({
   fullscreenOpen,
   askCardNode,
   footerRight,
+  steerState,
+  setSteerState,
   onOpenSessionArtifact,
 }: {
   controller: ProjectThreadController
@@ -295,16 +318,27 @@ function DrawerSessionBody({
   fullscreenOpen: boolean
   askCardNode: ReactNode
   footerRight: ReactNode
-  onOpenSessionArtifact: (
-    artifactId: string,
-    item?: SessionArtifactItem,
-  ) => void
+  steerState: DrawerSteerState
+  setSteerState: Dispatch<SetStateAction<DrawerSteerState>>
+  onOpenSessionArtifact: (id: string, item?: SessionArtifactItem) => void
 }) {
   const { t } = useI18n()
   const { projectSlug, terminal, isRemoteOffline, isLiveTerminal } = controller
-  const [steerText, setSteerText] = useState('')
-  const [sending, setSending] = useState(false)
-  const [optimisticSteers, setOptimisticSteers] = useState<Message[]>([])
+  const {
+    text: steerText,
+    sending,
+    optimistic: optimisticSteers,
+  } = steerState.threadId === thread.id ? steerState : emptySteer(thread.id)
+
+  const setSteerText = useCallback(
+    (text: string) =>
+      setSteerState((prev) =>
+        prev.threadId === thread.id
+          ? { ...prev, text }
+          : { ...emptySteer(thread.id), text },
+      ),
+    [setSteerState, thread.id],
+  )
 
   const view = useMemo(
     () =>
@@ -347,7 +381,7 @@ function DrawerSessionBody({
   const handleSteer = useCallback(async () => {
     const trimmed = steerText.trim()
     if (isRemoteOffline || !trimmed || sending) return
-    setSending(true)
+    const targetThreadId = thread.id
     controller.setActionError(null)
     const msg: Message = {
       id: `pending:steer:${Date.now()}`,
@@ -356,23 +390,40 @@ function DrawerSessionBody({
       text: trimmed,
       createdAt: new Date().toISOString(),
     }
-    setOptimisticSteers((prev) => [...prev, msg])
-    setSteerText('')
+    setSteerState((prev) => ({
+      threadId: targetThreadId,
+      text: '',
+      sending: true,
+      optimistic: [
+        ...(prev.threadId === targetThreadId ? prev.optimistic : []),
+        msg,
+      ],
+    }))
     try {
-      await steerProjectThread(projectSlug, thread.id, trimmed)
+      await steerProjectThread(projectSlug, targetThreadId, trimmed)
       controller.refreshSession()
     } catch (cause) {
-      setOptimisticSteers((prev) => prev.filter((m) => m.id !== msg.id))
-      setSteerText(trimmed)
+      setSteerState((prev) =>
+        prev.threadId === targetThreadId
+          ? {
+              ...prev,
+              text: prev.text || trimmed,
+              optimistic: prev.optimistic.filter((m) => m.id !== msg.id),
+            }
+          : prev,
+      )
       controller.setActionError(errorMessage(cause))
     } finally {
-      setSending(false)
+      setSteerState((prev) =>
+        prev.threadId === targetThreadId ? { ...prev, sending: false } : prev,
+      )
     }
   }, [
     controller,
     isRemoteOffline,
     projectSlug,
     sending,
+    setSteerState,
     steerText,
     thread.id,
     thread.terminalAddress,
@@ -556,6 +607,9 @@ export function ProjectThreadBody({
   const { variant, projectSlug, terminal, herdrSnapshot, isRemoteOffline } =
     controller
   const isDrawer = variant === 'drawer'
+  const [steerState, setSteerState] = useState<DrawerSteerState>(() =>
+    emptySteer(thread.id),
+  )
   const attrPrefix = isDrawer ? 'thread' : 'fullscreen'
   const todoCard =
     isDrawer && todoSummary && todoSummary.total > 0 ? (
@@ -614,6 +668,8 @@ export function ProjectThreadBody({
           fullscreenOpen={fullscreenOpen}
           askCardNode={askCardNode}
           footerRight={drawerFooterRight}
+          steerState={steerState}
+          setSteerState={setSteerState}
           onOpenSessionArtifact={onOpenSessionArtifact ?? (() => {})}
         />
         {controller.interactions.rewindDialogNode}
