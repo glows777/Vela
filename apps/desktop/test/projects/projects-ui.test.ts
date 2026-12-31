@@ -787,6 +787,45 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     // Footer exposes both Dismiss all and Start 1 thread
     expect(html).toContain('data-proposal-dismiss-all="prop-compact"')
     expect(html).toContain('Start 1 thread')
+
+    // Under-96-char zh-Hans summary (89 chars) still overflows visually -> shows 展开 toggle;
+    // a short 1-line summary hides the toggle.
+    const zh89Summary =
+      '这是一段比较长的提议摘要，用来检查中文界面下标题是否被挤成竖排，以及展开和收起按钮是否显示为展开与收起。后面还有更多说明文字，确保超过一行的长度阈值，这样 More 按钮会出现。'
+    expect(zh89Summary.length).toBe(89)
+    applyLocalePreference('zh-Hans', undefined, false)
+    const zhLongHtml = renderToStaticMarkup(
+      createElement(ProposeThreadsCard, {
+        proposal: {
+          ...compactProposal,
+          id: 'prop-zh-89',
+          summary: zh89Summary,
+        },
+        defaultEngine: 'codex',
+        onStartItem: async () => {},
+        onDismissItem: async () => {},
+        onStartAll: async () => {},
+        onOpenThread: () => {},
+      }),
+    )
+    expect(zhLongHtml).toContain('data-proposal-summary-toggle="prop-zh-89"')
+    expect(zhLongHtml).toContain('>展开<')
+
+    const zhShortHtml = renderToStaticMarkup(
+      createElement(ProposeThreadsCard, {
+        proposal: {
+          ...compactProposal,
+          id: 'prop-zh-short',
+          summary: '单行摘要检查',
+        },
+        defaultEngine: 'codex',
+        onStartItem: async () => {},
+        onDismissItem: async () => {},
+        onStartAll: async () => {},
+        onOpenThread: () => {},
+      }),
+    )
+    expect(zhShortHtml).not.toContain('data-proposal-summary-toggle=')
   })
 
   test('resolveProjectSidebarStatusMark unifies priority (blocked > working > thinking > idle) via shared statusMarkOf and suppresses stuck done marks', () => {

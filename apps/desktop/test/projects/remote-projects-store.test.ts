@@ -20,6 +20,7 @@ import {
   resolveProjectThread,
   sendP2PMessage,
   spawnProjectThread,
+  startAllProposedThreads,
   startProposedThread,
   steerProjectThread,
   updateProject,
@@ -45,6 +46,7 @@ import {
   writeProjectInstructions,
 } from '../../src/renderer/projects/projects-resources-actions.ts'
 import {
+  applyProjectsBridgeEvent,
   getProjectsStoreSnapshot,
   loadProjectDetail,
   refreshProjectsList,
@@ -65,6 +67,7 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   type ProjectRecord,
+  type ProjectThreadProposal,
   type ProjectThreadRef,
 } from '../../src/shared/projects.ts'
 import type { ProjectsBridge } from '../../src/shared/projects-bridge.ts'
@@ -868,5 +871,126 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       revokeProjectP2PGrant('@mbp/api', '@studio/web'),
     ).rejects.toThrow(/Cross-host P2P grant revocation/i)
     expect(seen).toHaveLength(countBeforeGuards)
+  })
+
+  test('in-flight stale loadProjectDetail never clobbers live thread_launched or startAllProposedThreads results', async () => {
+    const proj = makeProject('vela-core', { name: 'Vela Core' })
+    const th1 = makeThread('th-1', { title: 'Open Me' })
+    const th2 = makeThread('th-2', { title: 'Immediate Alpha' })
+    const resolvedProposal: ProjectThreadProposal = {
+      id: 'prop-race',
+      projectSlug: 'vela-core',
+      status: 'resolved',
+      createdAt: 1,
+      updatedAt: 2,
+      items: [
+        {
+          id: 'pi-1',
+          title: 'Open Me',
+          status: 'started',
+          threadId: th1.id,
+        },
+        {
+          id: 'pi-2',
+          title: 'Immediate Alpha',
+          status: 'started',
+          threadId: th2.id,
+        },
+      ],
+    }
+
+    let infoCallCount = 0
+    let staleInfo1: ReturnType<
+      typeof createDeferred<ProjectThreadRef[]>
+    > | null = null
+    let staleInfo2: ReturnType<
+      typeof createDeferred<ProjectThreadRef[]>
+    > | null = null
+    let latestServerThreads: ProjectThreadRef[] = []
+
+    const bridge = {
+      info: async () => {
+        infoCallCount += 1
+        let threads: ProjectThreadRef[]
+        if (infoCallCount === 2 && staleInfo1) {
+          threads = await staleInfo1.promise
+        } else if (infoCallCount === 4 && staleInfo2) {
+          threads = await staleInfo2.promise
+        } else {
+          threads = [...latestServerThreads]
+        }
+        return {
+          project: proj,
+          instructions: '',
+          threads,
+          pendingProposals: [],
+          pendingP2PApprovals: [],
+          p2pGrants: [],
+        }
+      },
+      startAllProposedThreads: async () => {
+        latestServerThreads = [th1, th2]
+        return {
+          proposal: resolvedProposal,
+          started: [{ thread: th1 }, { thread: th2 }],
+          failed: [],
+        }
+      },
+      onEvent: () => () => {},
+    } as unknown as ProjectsBridge
+
+    ;(globalThis as { window?: unknown }).window = {
+      vela: { projects: bridge },
+    }
+
+    // 1. Seed initial empty detail (info call #1)
+    await loadProjectDetail('vela-core')
+    expect(
+      getProjectsStoreSnapshot().detailsByKey['vela-core']?.threads,
+    ).toEqual([])
+
+    // 2. Start stale info call #2 -> live thread_launched arrives mid-flight -> stale resolves with []
+    staleInfo1 = createDeferred<ProjectThreadRef[]>()
+    const inflight1 = loadProjectDetail('vela-core')
+    latestServerThreads = [th1]
+    applyProjectsBridgeEvent({
+      type: 'thread_launched',
+      projectSlug: 'vela-core',
+      thread: th1,
+    })
+    expect(
+      getProjectsStoreSnapshot().detailsByKey['vela-core']?.threads.map(
+        (t) => t.id,
+      ),
+    ).toEqual(['th-1'])
+
+    staleInfo1.resolve([])
+    await inflight1
+    expect(
+      getProjectsStoreSnapshot().detailsByKey['vela-core']?.threads.map(
+        (t) => t.id,
+      ),
+    ).toEqual(['th-1'])
+
+    // 3. Start another stale info call (#4) -> startAllProposedThreads bypasses stale coalescing
+    //    via force: true and applies started threads immediately; stale #4 resolving later is discarded.
+    staleInfo2 = createDeferred<ProjectThreadRef[]>()
+    const inflight2 = loadProjectDetail('vela-core')
+    const batchRes = await startAllProposedThreads('vela-core', 'prop-race')
+    expect(batchRes).toEqual({ startedCount: 2, failedCount: 0 })
+    expect(
+      getProjectsStoreSnapshot()
+        .detailsByKey['vela-core']?.threads.map((t) => t.id)
+        .sort(),
+    ).toEqual(['th-1', 'th-2'])
+
+    staleInfo2.resolve([th1])
+    await inflight2
+    expect(
+      getProjectsStoreSnapshot()
+        .detailsByKey['vela-core']?.threads.map((t) => t.id)
+        .sort(),
+    ).toEqual(['th-1', 'th-2'])
+    expect(infoCallCount).toBe(5)
   })
 })

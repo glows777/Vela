@@ -46,6 +46,89 @@ async function measureAnchoredCardAndLater(page: Page) {
   })
 }
 
+function makeCleanE2EBridgeArgs(
+  now: number,
+  opts?: { locale?: 'en' | 'zh-Hans'; slug?: string; name?: string },
+) {
+  const slug = opts?.slug ?? 'vela-leader'
+  return {
+    settingsArg: opts?.locale
+      ? { ...initialSettings, locale: opts.locale }
+      : initialSettings,
+    nowMs: now,
+    projLabelKey: PROJECT_LABEL_KEY,
+    baseProject: {
+      schemaVersion: 1,
+      id: `proj-${slug}`,
+      slug,
+      name: opts?.name ?? 'Vela Leader',
+      goal: 'Coordinate work cleanly',
+      repos: [
+        {
+          id: 'r-vela',
+          path: '/fixture/vela',
+          machine: null,
+          defaultBranch: 'main',
+        },
+      ],
+      engineDefaults: {
+        coordinator: { engine: 'claude' as const, model: 'sonnet-4' },
+        defaultThread: { engine: 'agy' as const, model: 'gemini' },
+      },
+      useAccountMemory: true,
+      p2pEnabled: true,
+      autoSleepIdleThreads: true,
+      worktreeSetupScript: '',
+      pinned: false,
+      archived: false,
+      mainTerminalAddress: null,
+      createdAt: now - 60_000,
+      updatedAt: now - 60_000,
+    },
+    baseTerminal: makeBaseE2ETerminal(now),
+    dirtyInspection: {
+      machine: null,
+      isGitRepo: true,
+      isWorktree: false,
+      repoRoot: '/fixture/vela',
+      worktreePath: '/fixture/vela',
+      branchName: 'main',
+      detached: false,
+      defaultBranch: 'main',
+      headSha: 'abc1234',
+      dirty: false,
+      dirtyCount: 0,
+      stagedCount: 0,
+      unstagedCount: 0,
+      untrackedCount: 0,
+      dirtyFiles: [],
+      unpushedCount: 0,
+      aheadOfDefaultCount: 0,
+      landed: true,
+      landedState: {
+        landed: true,
+        reason: 'clean' as const,
+        headSha: 'abc1234',
+        baseRef: 'main',
+        baseSha: 'abc1234',
+        cached: false,
+      },
+      safeToRemove: true,
+      warnings: [],
+    },
+    prStatus: { available: false as const, checkedAtMs: now, cached: false },
+    gitStatus: {
+      isRepo: true,
+      branch: 'main',
+      ahead: 0,
+      behind: 0,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+    },
+  }
+}
+
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {
   page = p
@@ -671,80 +754,10 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
       `Check ${i + 1}: Audit weekly metrics, slop ratchet, and three user journeys across main.`,
   ).join('\n')
 
-  const script = await page.addInitScript(installProjectsE2EBridge, {
-    settingsArg: initialSettings,
-    nowMs: now,
-    projLabelKey: PROJECT_LABEL_KEY,
-    baseProject: {
-      schemaVersion: 1,
-      id: 'proj-scroll',
-      slug: 'vela-leader',
-      name: 'Vela Leader',
-      goal: 'Coordinate work cleanly',
-      repos: [
-        {
-          id: 'r-vela',
-          path: '/fixture/vela',
-          machine: null,
-          defaultBranch: 'main',
-        },
-      ],
-      engineDefaults: {
-        coordinator: { engine: 'claude', model: 'sonnet-4' },
-        defaultThread: { engine: 'agy', model: 'gemini' },
-      },
-      useAccountMemory: true,
-      p2pEnabled: true,
-      autoSleepIdleThreads: true,
-      worktreeSetupScript: '',
-      pinned: false,
-      archived: false,
-      mainTerminalAddress: null,
-      createdAt: now - 60_000,
-      updatedAt: now - 60_000,
-    },
-    baseTerminal: makeBaseE2ETerminal(now),
-    dirtyInspection: {
-      machine: null,
-      isGitRepo: true,
-      isWorktree: false,
-      repoRoot: '/fixture/vela',
-      worktreePath: '/fixture/vela',
-      branchName: 'main',
-      detached: false,
-      defaultBranch: 'main',
-      headSha: 'abc1234',
-      dirty: false,
-      dirtyCount: 0,
-      stagedCount: 0,
-      unstagedCount: 0,
-      untrackedCount: 0,
-      dirtyFiles: [],
-      unpushedCount: 0,
-      aheadOfDefaultCount: 0,
-      landed: true,
-      landedState: {
-        landed: true,
-        reason: 'clean',
-        headSha: 'abc1234',
-        baseRef: 'main',
-        baseSha: 'abc1234',
-        cached: false,
-      },
-      safeToRemove: true,
-      warnings: [],
-    },
-    prStatus: { available: false, checkedAtMs: now, cached: false },
-    gitStatus: {
-      isRepo: true,
-      branch: 'main',
-      ahead: 0,
-      behind: 0,
-      files: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    },
-  })
+  const script = await page.addInitScript(
+    installProjectsE2EBridge,
+    makeCleanE2EBridgeArgs(now),
+  )
 
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)
@@ -1002,6 +1015,171 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
     ).toBe(1)
     const orderAfter = await measureAnchoredCardAndLater(page)
     expect(orderAfter.cardY).toBeLessThan(orderAfter.laterY)
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 45_000)
+
+test('zh-Hans visually clamped proposal summary (<96 chars) exposes 展开/收起 via real DOM overflow and settled chips open newly started threads immediately', async () => {
+  const now = Date.UTC(2026, 11, 31, 6, 0, 0)
+  const zh89Summary =
+    '这是一段比较长的提议摘要，用来检查中文界面下标题是否被挤成竖排，以及展开和收起按钮是否显示为展开与收起。后面还有更多说明文字，确保超过一行的长度阈值，这样 More 按钮会出现。'
+  expect(zh89Summary.length).toBe(89)
+  const script = await page.addInitScript(
+    installProjectsE2EBridge,
+    makeCleanE2EBridgeArgs(now, {
+      locale: 'zh-Hans',
+      slug: 'vela-zh',
+      name: 'Vela ZH',
+    }),
+  )
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 860 })
+    await openRenderer()
+    await page.locator('[data-sidebar-project="vela-zh"]').click()
+    await page.locator('[data-project-workspace="vela-zh"]').waitFor()
+    await page.evaluate(
+      ({ ts, summary }) => {
+        const push = (
+          id: string,
+          s: string,
+          offset: number,
+          items: Array<{ id: string; title: string; description?: string }>,
+        ) =>
+          window.__projectsE2E!.pushProposal('vela-zh', {
+            id,
+            projectSlug: 'vela-zh',
+            summary: s,
+            status: 'pending',
+            items: items.map((it) => ({
+              ...it,
+              prompt: `${it.title} prompt`,
+              engine: { engine: 'codex' },
+              status: 'pending',
+            })),
+            createdAt: ts + offset,
+            updatedAt: ts + offset,
+          })
+        push('prop-zh-short', '单行摘要检查', 0, [
+          { id: 'ps-1', title: 'Short Row' },
+        ])
+        push(
+          'prop-narrow-resize',
+          'Medium summary under ninety-six characters that fits wide but wraps narrow.',
+          500,
+          [{ id: 'pn-1', title: 'Resize Row' }],
+        )
+        push('prop-zh-89', summary, 1000, [
+          {
+            id: 'pz-1',
+            title: 'Open Me',
+            description: 'Verify immediate chip click after Start all.',
+          },
+          {
+            id: 'pz-2',
+            title: 'Immediate Alpha',
+            description: 'Verify Overview lists both started threads.',
+          },
+        ])
+      },
+      { ts: now, summary: zh89Summary },
+    )
+
+    const measureSummary = (cardId: string) =>
+      page
+        .locator(
+          `[data-propose-threads-card="${cardId}"] [data-proposal-summary="true"]`,
+        )
+        .evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+        }))
+
+    const shortCard = page.locator(
+      '[data-propose-threads-card="prop-zh-short"]',
+    )
+    await shortCard.waitFor()
+    const shortMetrics = await measureSummary('prop-zh-short')
+    expect(shortMetrics.scrollHeight).toBeLessThanOrEqual(
+      shortMetrics.clientHeight + 1,
+    )
+    expect(
+      await shortCard.locator('[data-proposal-summary-toggle]').count(),
+    ).toBe(0)
+
+    const resizeCard = page.locator(
+      '[data-propose-threads-card="prop-narrow-resize"]',
+    )
+    await resizeCard.waitFor()
+    expect(
+      await resizeCard.locator('[data-proposal-summary-toggle]').count(),
+    ).toBe(0)
+
+    // Narrow to 640px so both prop-narrow-resize and prop-zh-89 deterministically wrap even on fontless CI runners.
+    await page.setViewportSize({ width: 640, height: 860 })
+    await resizeCard
+      .locator('[data-proposal-summary-toggle="prop-narrow-resize"]')
+      .waitFor()
+
+    const longCard = page.locator('[data-propose-threads-card="prop-zh-89"]')
+    await longCard.waitFor()
+    const toggleBtn = longCard.locator(
+      '[data-proposal-summary-toggle="prop-zh-89"]',
+    )
+    await toggleBtn.waitFor()
+    const clampedMetrics = await measureSummary('prop-zh-89')
+    expect(clampedMetrics.scrollHeight).toBeGreaterThan(
+      clampedMetrics.clientHeight + 1,
+    )
+    expect((await toggleBtn.innerText()).trim()).toBe('展开')
+    expect(await toggleBtn.getAttribute('aria-expanded')).toBe('false')
+
+    await toggleBtn.click()
+    expect(await toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    expect((await toggleBtn.innerText()).trim()).toBe('收起')
+    expect((await measureSummary('prop-zh-89')).clientHeight).toBeGreaterThan(
+      clampedMetrics.clientHeight + 4,
+    )
+    await toggleBtn.click()
+    expect(await toggleBtn.getAttribute('aria-expanded')).toBe('false')
+    expect((await toggleBtn.innerText()).trim()).toBe('展开')
+    expect(
+      (await measureSummary('prop-zh-89')).clientHeight,
+    ).toBeLessThanOrEqual(clampedMetrics.clientHeight + 1)
+
+    await page.setViewportSize({ width: 1280, height: 860 })
+    await waitUntil(
+      async () =>
+        (await resizeCard.locator('[data-proposal-summary-toggle]').count()) ===
+        0,
+      'ResizeObserver hides toggle after widening back to 1280px',
+    )
+
+    await longCard.locator('[data-proposal-start-all="prop-zh-89"]').click()
+    const settledCard = page.locator(
+      '[data-propose-threads-card="prop-zh-89"][data-proposal-settled-compact="true"]',
+    )
+    await settledCard.waitFor()
+    const chips = settledCard.locator('[data-proposal-open]')
+    expect(await chips.count()).toBe(2)
+    const firstThreadId = await chips.nth(0).getAttribute('data-proposal-open')
+    const secondThreadId = await chips.nth(1).getAttribute('data-proposal-open')
+    expect(firstThreadId && secondThreadId).toBeTruthy()
+    await page.locator(`[data-thread-row="${firstThreadId}"]`).waitFor()
+    await page.locator(`[data-thread-row="${secondThreadId}"]`).waitFor()
+
+    await chips.first().click()
+    const drilldown = page.locator(
+      `[data-project-thread-drilldown="${firstThreadId}"]`,
+    )
+    await drilldown.waitFor()
+    expect(await drilldown.innerText()).toContain('Open Me')
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)

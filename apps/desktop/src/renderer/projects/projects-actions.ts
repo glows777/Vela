@@ -199,6 +199,20 @@ export async function handoffProjectMain(
   await loadProjectDetail(key)
 }
 
+function applyThreadLaunchedEvent(
+  projectSlug: string,
+  thread: ProjectThreadRef | undefined,
+  hostId?: string,
+): void {
+  if (!thread) return
+  applyProjectsBridgeEvent({
+    type: 'thread_launched',
+    projectSlug,
+    thread,
+    ...(hostId ? { hostId } : {}),
+  })
+}
+
 export async function spawnProjectThread(
   projectKey: ProjectKey,
   input: {
@@ -218,9 +232,31 @@ export async function spawnProjectThread(
     ...(input.repoId ? { repoId: input.repoId } : {}),
     ...(input.engineOverride ? { engineOverride: input.engineOverride } : {}),
   })) as { thread?: ProjectThreadRef }
+  applyThreadLaunchedEvent(projectSlug, res?.thread, hostId)
   setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key)
+  await loadProjectDetail(key, { force: true })
   return res?.thread ?? null
+}
+
+async function finalizeStartedProposalThreads(
+  key: ProjectKey,
+  projectSlug: string,
+  hostId: string | undefined,
+  threads: readonly (ProjectThreadRef | undefined)[],
+  proposal: ProjectThreadProposal | undefined,
+): Promise<void> {
+  for (const thread of threads) {
+    applyThreadLaunchedEvent(projectSlug, thread, hostId)
+  }
+  if (proposal) {
+    applyProjectsBridgeEvent({
+      type: 'proposal_updated',
+      proposal,
+      ...(hostId ? { hostId } : {}),
+    })
+  }
+  setProjectOverviewOpen(key, true)
+  await loadProjectDetail(key, { force: true })
 }
 
 export async function startProposedThread(
@@ -239,16 +275,15 @@ export async function startProposedThread(
     proposal?: ProjectThreadProposal
     launched?: { thread?: ProjectThreadRef }
   }
-  if (res?.proposal) {
-    applyProjectsBridgeEvent({
-      type: 'proposal_updated',
-      proposal: res.proposal,
-      ...(hostId ? { hostId } : {}),
-    })
-  }
-  setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key)
-  return res?.launched?.thread ?? null
+  const launchedThread = res?.launched?.thread
+  await finalizeStartedProposalThreads(
+    key,
+    projectSlug,
+    hostId,
+    [launchedThread],
+    res?.proposal,
+  )
+  return launchedThread ?? null
 }
 
 export async function startAllProposedThreads(
@@ -263,18 +298,16 @@ export async function startAllProposedThreads(
     proposalId,
   })) as {
     proposal?: ProjectThreadProposal
-    started?: unknown[]
+    started?: Array<{ thread?: ProjectThreadRef }>
     failed?: unknown[]
   }
-  if (res?.proposal) {
-    applyProjectsBridgeEvent({
-      type: 'proposal_updated',
-      proposal: res.proposal,
-      ...(hostId ? { hostId } : {}),
-    })
-  }
-  setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key)
+  await finalizeStartedProposalThreads(
+    key,
+    projectSlug,
+    hostId,
+    (res?.started ?? []).map((launched) => launched?.thread),
+    res?.proposal,
+  )
   return {
     startedCount: res?.started?.length ?? 0,
     failedCount: res?.failed?.length ?? 0,
