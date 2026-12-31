@@ -189,6 +189,7 @@ async function sidebarStatusMarkParity(
   idleProjectSlug: string,
   report: LiveRun['report'],
   snapshot: LiveRun['snapshot'],
+  defer: LiveRun['defer'],
 ) {
   const createdTerminals: string[] = []
   const spawnOscTerminal = (oscPayload: string, labels: string[]): string => {
@@ -312,15 +313,17 @@ async function sidebarStatusMarkParity(
             if (!btn) return null
             const mark = btn.querySelector<HTMLElement>('[data-status-mark]')
             if (!mark) return null
-            const visual =
-              mark.querySelector<HTMLElement | SVGElement>(
-                'svg, .vela-thinking-mark',
-              ) ?? mark
-            const rect = visual.getBoundingClientRect()
+            const visual = mark.querySelector<HTMLElement | SVGElement>(
+              'svg, .vela-thinking-mark',
+            )
+            // Measure the untransformed [data-status-mark] inline-flex wrapper rather than
+            // the inner spinning <svg>, whose rotated bounding box varies 13..18px mid-frame.
+            const rect = mark.getBoundingClientRect()
             const colorSource =
               mark.querySelector<HTMLElement>('.vela-thinking-mark') ?? mark
             return {
               state: mark.getAttribute('data-status-mark'),
+              hasVisual: Boolean(visual),
               width: Math.round(rect.width),
               height: Math.round(rect.height),
               color: getComputedStyle(colorSource).color,
@@ -394,6 +397,7 @@ async function sidebarStatusMarkParity(
       for (const spec of specs) {
         const pair = measured.pairs[spec.state]!
         assert(pair.project && pair.agent, `Missing ${spec.state} in ${theme}`)
+        assert(pair.project.hasVisual && pair.agent.hasVisual)
         assert.equal(pair.project.state, spec.state)
         assert.equal(pair.agent.state, spec.state)
         assert.equal(pair.project.width, spec.expectedSize)
@@ -415,16 +419,27 @@ async function sidebarStatusMarkParity(
     await snapshot('sidebar-pack-a')
     report.sidebarStatusMarkParity = parityByTheme
   } finally {
+    const cleanupFailures: string[] = []
     for (const addr of createdTerminals) {
       try {
         core.hc('kill', addr)
-      } catch {}
+      } catch (error) {
+        cleanupFailures.push(`kill ${addr}: ${String(error)}`)
+      }
+    }
+    if (cleanupFailures.length > 0) {
+      const failure = new Error(
+        `sidebarStatusMarkParity terminal cleanup failed: ${cleanupFailures.join('; ')}`,
+      )
+      defer(async () => {
+        throw failure
+      })
     }
   }
 }
 
 async function surfaces(run: LiveRun) {
-  const { env, scratch, launch, report, snapshot } = run
+  const { env, scratch, defer, launch, report, snapshot } = run
   const binary = Bun.which('hc')
   const core = binary ? startCore(run, env.HOME!, binary) : null
   const repoDir = join(scratch, 'demo-repo')
@@ -650,6 +665,7 @@ async function surfaces(run: LiveRun) {
       created.slug,
       report,
       snapshot,
+      defer,
     )
     const { address } = JSON.parse(
       core.hc(
