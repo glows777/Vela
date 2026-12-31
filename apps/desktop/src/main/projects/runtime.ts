@@ -62,6 +62,7 @@ import {
   readProjectThreadView,
 } from './runtime-helpers.ts'
 import {
+  cleanupDeactivatedProjectRuntime,
   createProjectRuntimeSubsystems,
   type DeactivateProjectCleanupOptions,
   disposeRuntimeSubsystems,
@@ -69,7 +70,7 @@ import {
   executeRuntimeReconcilePass,
   type ProjectRuntimeSubsystems,
   steerProjectThread,
-  stopOwnedProjectTerminals,
+  sweepIdleProjectThreads,
 } from './runtime-wiring.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectsControllerLock } from './socket-lock.ts'
@@ -479,25 +480,21 @@ export class ProjectRuntime {
       this.mutateProject(this.store.unarchiveProject(slug)),
     )
 
-  private async cleanupDeactivatedProject(
+  private cleanupDeactivatedProject(
     slug: string,
     opts: DeactivateProjectCleanupOptions,
   ): Promise<Set<string>> {
-    await this.v3.clearProjectState(slug)
-    this.orchestrator.clearProject(slug)
-    const stoppedAddresses = await stopOwnedProjectTerminals({
+    return cleanupDeactivatedProjectRuntime({
       slug,
-      mode: opts.mode,
+      opts,
+      v3: this.v3,
+      orchestrator: this.orchestrator,
       herdr: this.herdr,
       sleepPolicy: this.sleepPolicy,
-      capturedProject: opts.capturedProject,
-      capturedThreads: opts.capturedThreads,
+      rpcAuth: this.rpcAuth,
+      p2pGateway: this.p2pGateway,
       reportBackgroundError: (cause) => this.reportBackgroundError(cause),
     })
-    this.rpcAuth.revokeProjectTokens(slug)
-    await this.rpcAuth.flush()
-    await this.p2pGateway.onProjectP2PDisabled(slug)
-    return stoppedAddresses
   }
 
   private async deactivateArchivedProject(project: ProjectRecord) {
@@ -644,18 +641,22 @@ export class ProjectRuntime {
     this.usable(() => this.worktreeGc.sweepCleanableWorktrees())
   listMessages: ProjectV3Harness['listMessages'] = (slug, target, opts) =>
     this.usable(() => this.v3.listMessages(slug, target, opts))
-  sendChannelMessage: ProjectV3Harness['sendChannelMessage'] = (
-    slug,
-    content,
-    opts,
-  ) => this.usable(() => this.v3.sendChannelMessage(slug, content, opts))
-  sendThreadMessage: ProjectV3Harness['sendThreadMessage'] = (
-    slug,
-    threadId,
-    content,
-    opts,
-  ) =>
-    this.usable(() => this.v3.sendThreadMessage(slug, threadId, content, opts))
+  sendChannelMessage: ProjectV3Harness['sendChannelMessage'] = (...a) =>
+    this.usable(() => this.v3.sendChannelMessage(...a))
+  sendThreadMessage: ProjectV3Harness['sendThreadMessage'] = (...a) =>
+    this.usable(() => this.v3.sendThreadMessage(...a))
+  stopTurn: ProjectV3Harness['stopTurn'] = (...a) =>
+    this.usable(() => this.v3.stopTurn(...a))
+  promoteQueuedMessage: ProjectV3Harness['promoteQueuedMessage'] = (...a) =>
+    this.usable(() => this.v3.promoteQueuedMessage(...a))
+  cancelQueuedMessage: ProjectV3Harness['cancelQueuedMessage'] = (...a) =>
+    this.usable(() => this.v3.cancelQueuedMessage(...a))
+  listRewindPoints: ProjectV3Harness['listRewindPoints'] = (...a) =>
+    this.usable(() => this.v3.listRewindPoints(...a))
+  previewRewind: ProjectV3Harness['previewRewind'] = (...a) =>
+    this.usable(() => this.v3.previewRewind(...a))
+  rewindMessage: ProjectV3Harness['rewindMessage'] = (...a) =>
+    this.usable(() => this.v3.rewindMessage(...a))
   listSubscriptions: ProjectV3Harness['listSubscriptions'] = (slug, threadId) =>
     this.usable(() => this.v3.listSubscriptions(slug, threadId))
   setPresenceView: ProjectV3Harness['setPresenceView'] = (slug, input) =>
@@ -705,16 +706,14 @@ export class ProjectRuntime {
     })
   }
 
-  async sweepIdleThreads() {
-    this.assertUsable()
-    const result = await this.sleepPolicy.sweepIdleThreads()
-    if (result.slept.length > 0) {
-      await this.rpcAuth
-        .flush()
-        .catch((cause) => this.reportBackgroundError(cause))
-    }
-    return result
-  }
+  sweepIdleThreads = () =>
+    this.usable(() =>
+      sweepIdleProjectThreads({
+        sleepPolicy: this.sleepPolicy,
+        rpcAuth: this.rpcAuth,
+        reportBackgroundError: (cause) => this.reportBackgroundError(cause),
+      }),
+    )
 
   adoptTerminal = (
     slug: string,

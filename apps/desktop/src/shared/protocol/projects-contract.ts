@@ -48,6 +48,10 @@ import {
 } from './projects-schemas.ts'
 import { PROJECTS_PROTOCOL_MODELS } from './projects-wire-results.ts'
 import {
+  PROJECTS_TURN_CONTROL_METHODS,
+  ProjectMessageDeliveryModeSchema,
+} from './projects-wire-turn-controls.ts'
+import {
   type ProjectsRoutingPolicy,
   routeByProjectKey,
   routeCustom,
@@ -426,6 +430,7 @@ export const projectsRpcContract =
               .max(32)
               .optional(),
             attachments: HerdrAttachmentsListSchema,
+            deliveryMode: ProjectMessageDeliveryModeSchema.optional(),
           })
           .superRefine((val, ctx) => {
             if (
@@ -441,6 +446,7 @@ export const projectsRpcContract =
           }),
         result: z.unknown(),
       },
+      ...PROJECTS_TURN_CONTROL_METHODS,
       listSubscriptions: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey(),

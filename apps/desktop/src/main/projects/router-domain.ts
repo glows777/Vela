@@ -349,23 +349,54 @@ async function dispatchProjectsRequest(
           validatePutPayload(att.dataBase64)
         }
       }
+      const msgOpts = {
+        quoteMessageId: req.quoteMessageId,
+        attachedOutputs: req.attachedOutputs,
+        attachments: req.attachments,
+        deliveryMode: req.deliveryMode,
+      }
       return req.target === 'channel'
-        ? await runtime.sendChannelMessage(req.projectSlug, req.content, {
-            quoteMessageId: req.quoteMessageId,
-            attachedOutputs: req.attachedOutputs,
-            attachments: req.attachments,
-          })
+        ? await runtime.sendChannelMessage(
+            req.projectSlug,
+            req.content,
+            msgOpts,
+          )
         : await runtime.sendThreadMessage(
             req.projectSlug,
             req.target,
             req.content,
-            {
-              quoteMessageId: req.quoteMessageId,
-              attachedOutputs: req.attachedOutputs,
-              attachments: req.attachments,
-            },
+            msgOpts,
           )
     }
+    case 'stopTurn':
+      return await runtime.stopTurn(req.projectSlug, req.target)
+    case 'promoteQueuedMessage':
+      return await runtime.promoteQueuedMessage(
+        req.projectSlug,
+        req.target,
+        req.itemId,
+      )
+    case 'cancelQueuedMessage':
+      return await runtime.cancelQueuedMessage(
+        req.projectSlug,
+        req.target,
+        req.itemId,
+      )
+    case 'listRewindPoints':
+      return await runtime.listRewindPoints(req.projectSlug, req.target)
+    case 'previewRewind':
+      return await runtime.previewRewind(
+        req.projectSlug,
+        req.target,
+        req.messageId,
+      )
+    case 'rewindMessage':
+      return await runtime.rewindMessage(
+        req.projectSlug,
+        req.target,
+        req.messageId,
+        req.mode,
+      )
     case 'listSubscriptions':
       return await runtime.listSubscriptions(req.projectSlug, req.threadId)
     case 'setPresenceView':

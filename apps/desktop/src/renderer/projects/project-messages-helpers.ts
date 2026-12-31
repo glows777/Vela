@@ -4,6 +4,66 @@
  */
 
 import type { ProjectMessage, ProjectThreadRef } from '../../shared/projects.ts'
+import type { ProjectKey } from '../../shared/remote-hosts.ts'
+import {
+  clearEphemeralHerdrDraftAddresses,
+  composerDraft,
+  discardComposerDraft,
+  setEphemeralHerdrDraftAddress,
+} from '../components/composer-drafts.ts'
+
+const PROJECT_MSG_DRAFT_PREFIX = 'project-msg:'
+const trackedProjectDraftKeys = new Set<string>()
+
+export function projectMessageComposerDraftKey(draftKey: string): string {
+  return `${PROJECT_MSG_DRAFT_PREFIX}${draftKey}`
+}
+
+export function discardTrackedProjectDraftsWithPrefix(prefix: string): void {
+  for (const key of [...trackedProjectDraftKeys]) {
+    if (key.startsWith(prefix)) {
+      trackedProjectDraftKeys.delete(key)
+      discardComposerDraft(projectMessageComposerDraftKey(key))
+    }
+  }
+}
+
+export function getProjectMessageDraft(draftKey: string): string {
+  if (!draftKey) return ''
+  return composerDraft(projectMessageComposerDraftKey(draftKey)).text
+}
+
+export function setProjectMessageDraft(draftKey: string, text: string): void {
+  if (!draftKey) return
+  if (text) trackedProjectDraftKeys.add(draftKey)
+  composerDraft(projectMessageComposerDraftKey(draftKey)).write(text)
+}
+
+export function trackProjectMessageDraftKey(draftKey: string): void {
+  if (draftKey) trackedProjectDraftKeys.add(draftKey)
+}
+
+/**
+ * Registers or clears a Main Messages-mode composer draft terminal inside
+ * `composer-drafts.ts` so `useHerdrDraftPresenceSync` remains the single
+ * authoritative writer to `HerdrClientPresence.setDraftTerminals`.
+ */
+export function setProjectMainMessagesDraft(
+  projectKey: ProjectKey,
+  mainTerminalAddress: string | null | undefined,
+  hasDraft: boolean,
+): void {
+  const addr = hasDraft ? mainTerminalAddress?.trim() || null : null
+  setEphemeralHerdrDraftAddress(`project-main:${projectKey}`, addr)
+}
+
+export function resetTrackedProjectDraftsForTest(): void {
+  clearEphemeralHerdrDraftAddresses()
+  for (const key of [...trackedProjectDraftKeys]) {
+    discardComposerDraft(projectMessageComposerDraftKey(key))
+  }
+  trackedProjectDraftKeys.clear()
+}
 
 export type ProjectMessageFeedState = {
   messages: ProjectMessage[]

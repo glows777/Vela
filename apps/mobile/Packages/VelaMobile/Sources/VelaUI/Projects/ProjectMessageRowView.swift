@@ -25,6 +25,10 @@ public struct ProjectMessageRowView: View {
     public let onSendToAgent: ((String) -> Void)?
     public let onOpenThread: (String) -> Void
     public let onOpenLibraryNode: (ProjectLibraryNode) -> Void
+    public let canEditHumanMessage: Bool
+    public let canRewindHumanMessage: Bool
+    public let onEditHumanMessage: (() -> Void)?
+    public let onRewindHumanMessage: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -47,7 +51,11 @@ public struct ProjectMessageRowView: View {
         projectInlineHandlers: ProjectInlineActionHandlers? = nil,
         onSendToAgent: ((String) -> Void)? = nil,
         onOpenThread: @escaping (String) -> Void,
-        onOpenLibraryNode: @escaping (ProjectLibraryNode) -> Void
+        onOpenLibraryNode: @escaping (ProjectLibraryNode) -> Void,
+        canEditHumanMessage: Bool = false,
+        canRewindHumanMessage: Bool = false,
+        onEditHumanMessage: (() -> Void)? = nil,
+        onRewindHumanMessage: (() -> Void)? = nil
     ) {
         self.message = message
         self.target = target
@@ -65,6 +73,10 @@ public struct ProjectMessageRowView: View {
         self.onSendToAgent = onSendToAgent
         self.onOpenThread = onOpenThread
         self.onOpenLibraryNode = onOpenLibraryNode
+        self.canEditHumanMessage = canEditHumanMessage
+        self.canRewindHumanMessage = canRewindHumanMessage
+        self.onEditHumanMessage = onEditHumanMessage
+        self.onRewindHumanMessage = onRewindHumanMessage
     }
 
     private var visibleQuotedMessage: ProjectQuotedMessageSnapshot? {
@@ -151,6 +163,22 @@ public struct ProjectMessageRowView: View {
                 } label: {
                     Label(VelaL10n.r("Copy", locale: locale), systemImage: "doc.on.doc")
                 }
+            }
+            if let onEditHumanMessage {
+                Button {
+                    onEditHumanMessage()
+                } label: {
+                    Label(VelaL10n.r("Edit & Resend", locale: locale), systemImage: "pencil")
+                }
+                .disabled(!canEditHumanMessage)
+            }
+            if let onRewindHumanMessage {
+                Button {
+                    onRewindHumanMessage()
+                } label: {
+                    Label(VelaL10n.r("Rewind to Here…", locale: locale), systemImage: "arrow.counterclockwise")
+                }
+                .disabled(!canRewindHumanMessage)
             }
         }
         .accessibilityIdentifier("projectHumanMessage_\(message.id)")

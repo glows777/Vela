@@ -181,6 +181,25 @@ function toProjectBridgeEvents(
           message: event.message,
         },
       ]
+    case 'project_messages_replaced':
+      return [
+        {
+          type: 'project_messages_replaced',
+          projectSlug: event.projectSlug,
+          target: event.target,
+          messages: event.messages,
+          hasMore: event.hasMore,
+        },
+      ]
+    case 'project_queue_changed':
+      return [
+        {
+          type: 'project_queue_changed',
+          projectSlug: event.projectSlug,
+          target: event.target,
+          queue: event.queue,
+        },
+      ]
     case 'project_subscriptions_changed':
       return [
         {

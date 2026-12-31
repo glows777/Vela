@@ -8,9 +8,9 @@ import VelaProtocol
 /// Renders ONLY canonical `ProjectMessage[]`, verbatim Quoted Root Message banner, Active PR/URL
 /// Subscription badges, `attachedOutputs` cards, and a clean composer wired to `sendMessage`.
 public struct ProjectMessageStreamView<BottomOverlay: View>: View {
-    @Bindable private var session: BridgeSessionModel
-    private let projectSlug: String
-    private let target: String
+    @Bindable var session: BridgeSessionModel
+    let projectSlug: String
+    let target: String
     private let terminalAddress: String?
     private let workspaceRoot: String?
     private let projectInlineHandlers: ProjectInlineActionHandlers?
@@ -25,13 +25,19 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     @Environment(\.locale) private var locale
 
     @State private var lastReportedDraftNonEmpty = false
-    @State private var isPinnedToBottom = true
-    @State private var composerError: String?
+    @State var isPinnedToBottom = true
+    @State var composerError: String?
     @State private var showModelSheet = false
     @State private var modelState: HerdrModelState?
     @State private var isLoadingModel = false
     @State private var isApplyingModel = false
     @State private var modelError: String?
+    @State var isQueueBusy = false
+    @State var rewindInfo: ProjectRewindInfo?
+    @State var rewindRefreshSeq = 0
+    @State var rewindSheetTarget: ProjectRewindSheetTarget?
+    @State var editingMessageId: String?
+    @State var savedDraftBeforeEdit = ""
 
     public init(
         session: BridgeSessionModel,
@@ -61,11 +67,11 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         self.bottomOverlay = bottomOverlay
     }
 
-    private var projectsModel: ProjectsSessionModel {
+    var projectsModel: ProjectsSessionModel {
         session.projects
     }
 
-    private var draft: String {
+    var draft: String {
         projectsModel.messageDraft(for: projectSlug, target: target)
     }
 
@@ -76,7 +82,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         )
     }
 
-    private var attachments: [PendingChatAttachment] {
+    var attachments: [PendingChatAttachment] {
         projectsModel.messageDraftAttachments(for: projectSlug, target: target)
     }
 
@@ -104,7 +110,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         return threads.first(where: { $0.id == target })
     }
 
-    private var messages: [ProjectMessage] {
+    var messages: [ProjectMessage] {
         projectsModel.messages(for: projectSlug, target: target)
     }
 
@@ -112,7 +118,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         projectsModel.turnStatus(for: projectSlug, target: target)
     }
 
-    private var resolvedTerminalAddress: String? {
+    var resolvedTerminalAddress: String? {
         if let explicit = terminalAddress?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return explicit
         }
@@ -145,15 +151,12 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         }
     }
 
-    private var isLiveTerminal: Bool {
+    var isLiveTerminal: Bool {
         targetTerminal?.isLive == true
     }
 
-    private var isTurnWorking: Bool {
-        if let phase = turnStatus?.phase, phase == .waking || phase == .working || phase == .nudging {
-            return true
-        }
-        return targetTerminal?.isLive == true && targetTerminal?.status?.state == "working"
+    var isTurnWorking: Bool {
+        ProjectsMessagesHelpers.isTurnActive(turnStatus: turnStatus, terminal: targetTerminal)
     }
 
     private var hasMainSession: Bool {
@@ -227,7 +230,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         projectsModel.isLoadingEarlierMessages(for: projectSlug, target: target)
     }
 
-    private var isSending: Bool {
+    var isSending: Bool {
         projectsModel.isSendingMessage(for: projectSlug, target: target)
     }
 
@@ -275,9 +278,43 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
             bottomOverlay()
 
+            if let projectedQueue = herdrProjectedQueue {
+                ChatQueueBarView(
+                    queue: projectedQueue,
+                    isWorking: isTurnWorking,
+                    isBlocked: targetTerminal?.isBlocked == true,
+                    isBusy: isQueueBusy,
+                    onSendNow: { id in Task { await promoteQueuedItem(id) } },
+                    onEdit: { id in Task { await removeQueuedItem(id, restoreToDraft: true) } },
+                    onRemove: { id in Task { await removeQueuedItem(id, restoreToDraft: false) } },
+                    onClear: { Task { await removeQueuedItem(nil, restoreToDraft: false) } }
+                )
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+            }
+
             composerDock(colors: colors)
         }
         .background(colors.canvas)
+        .sheet(item: $rewindSheetTarget) { sheetTarget in
+            ProjectRewindSheetView(
+                projectsModel: projectsModel,
+                projectSlug: projectSlug,
+                target: target,
+                initialMessageId: sheetTarget.id,
+                onRewound: { restoredDraft, _ in
+                    editingMessageId = nil
+                    savedDraftBeforeEdit = ""
+                    rewindRefreshSeq += 1
+                    if let restoredDraft, !restoredDraft.isEmpty {
+                        projectsModel.setMessageDraft(restoredDraft, slug: projectSlug, target: target)
+                    }
+                }
+            )
+        }
+        .task(id: rewindRefreshKey) {
+            await refreshRewindInfo()
+        }
         .sheet(isPresented: $showModelSheet) {
             ChatModelSheetView(
                 modelState: modelState,
@@ -387,7 +424,13 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                                 projectInlineHandlers: projectInlineHandlers,
                                 onSendToAgent: effectiveSendToAgent,
                                 onOpenThread: onOpenThread,
-                                onOpenLibraryNode: onOpenLibraryNode
+                                onOpenLibraryNode: onOpenLibraryNode,
+                                canEditHumanMessage: canEditMessage(message),
+                                canRewindHumanMessage: canRewindMessage(message),
+                                onEditHumanMessage: { beginEditHumanMessage(message) },
+                                onRewindHumanMessage: {
+                                    rewindSheetTarget = ProjectRewindSheetTarget(id: message.id)
+                                }
                             )
                             .id(message.id)
                         }
@@ -567,7 +610,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             slashItems: [],
             supportsSideChat: false,
             supportsModelControl: supportsModel,
-            isWorking: isTurnWorking && isLiveTerminal,
+            isWorking: isTurnWorking,
             isSending: isSending,
             isConnected: session.connectionStatus.isConnected,
             modelLabel: fallbackModelLabel,
@@ -578,8 +621,11 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             placeholder: placeholder,
             inputIdentifier: isChannel ? "projectChannelMessageInput" : "projectThreadMessageInput",
             sendIdentifier: isChannel ? "projectChannelSendButton" : "projectThreadSendButton",
-            onSend: { Task { await submitMessage() } },
-            onInterrupt: { Task { await interruptCurrentTerminal() } },
+            editingBanner: editingMessageId != nil ? VelaL10n.r("Editing message — send to rewind & resend", locale: locale) : nil,
+            onCancelEdit: editingMessageId != nil ? { cancelEditHumanMessage() } : nil,
+            onSteer: isTurnWorking ? { Task { await submitMessageWithDelivery(.steer) } } : nil,
+            onSend: { Task { await submitMessageWithDelivery(nil) } },
+            onInterrupt: { Task { await stopCurrentTurn() } },
             onOpenModelSheet: {
                 guard supportsModel else { return }
                 showModelSheet = true
@@ -595,44 +641,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         .background(colors.canvas)
     }
 
-    private func submitMessage() async {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!trimmed.isEmpty || !attachments.isEmpty), !isSending else { return }
-        let previousText = draft
-        let previousAttachments = attachments
-        let queueAttachments: [HerdrQueueAttachmentInput]? = previousAttachments.isEmpty
-            ? nil
-            : previousAttachments.map { item in
-                let ext = (item.name as NSString).pathExtension.lowercased()
-                let isImg = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
-                return HerdrQueueAttachmentInput(
-                    name: item.name,
-                    mimeType: isImg ? "image/\(ext == "jpg" ? "jpeg" : ext)" : nil,
-                    isImage: isImg,
-                    size: item.data.count,
-                    dataBase64: item.data.base64EncodedString()
-                )
-            }
-        projectsModel.setMessageDraft("", slug: projectSlug, target: target)
-        projectsModel.setMessageDraftAttachments([], slug: projectSlug, target: target)
-        composerError = nil
-        isPinnedToBottom = true
-        do {
-            _ = try await projectsModel.sendMessage(
-                slug: projectSlug,
-                target: target,
-                content: trimmed,
-                attachments: queueAttachments
-            )
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        } catch {
-            projectsModel.setMessageDraft(previousText, slug: projectSlug, target: target)
-            projectsModel.setMessageDraftAttachments(previousAttachments, slug: projectSlug, target: target)
-            composerError = error.localizedDescription
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-        }
-    }
-
     private func retryLastPrompt(_ prompt: String) async {
         guard !isSending else { return }
         composerError = nil
@@ -642,15 +650,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         } catch {
             composerError = error.localizedDescription
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-        }
-    }
-
-    private func interruptCurrentTerminal() async {
-        guard let addr = targetTerminal?.address, isLiveTerminal else { return }
-        do {
-            _ = try await session.interruptTerminal(addr)
-        } catch {
-            composerError = error.localizedDescription
         }
     }
 

@@ -35,6 +35,9 @@ struct ChatComposerView: View {
     var replyChips: [String] = []
     var onSendReplyChip: ((String) -> Void)? = nil
     var onEditReplyChip: ((String) -> Void)? = nil
+    var editingBanner: LocalizedStringResource? = nil
+    var onCancelEdit: (() -> Void)? = nil
+    var onSteer: (() -> Void)? = nil
     let onSend: () -> Void
     let onInterrupt: () -> Void
     let onOpenModelSheet: () -> Void
@@ -93,6 +96,35 @@ struct ChatComposerView: View {
             }
 
             VStack(spacing: 8) {
+                if let editingBanner {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pencil")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(colors.ink)
+                        Text(editingBanner)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(colors.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let onCancelEdit {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onCancelEdit()
+                            } label: {
+                                Text(VelaL10n.r("Cancel"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(colors.inkSecondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("composerCancelEditButton")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityIdentifier("composerEditingBanner")
+                }
+
                 if !attachments.isEmpty {
                     attachmentsRow(colors: colors)
                 }
@@ -144,6 +176,31 @@ struct ChatComposerView: View {
                         .accessibilityLabel(VelaL10n.r("Interrupt agent"))
                         .accessibilityIdentifier("composerInterruptButton")
                     } else {
+                        if isWorking, let onSteer, canSend {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                UIApplication.shared.sendAction(
+                                    #selector(UIResponder.resignFirstResponder),
+                                    to: nil,
+                                    from: nil,
+                                    for: nil
+                                )
+                                onSteer()
+                            } label: {
+                                Text(VelaL10n.r("Steer"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(colors.ink)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 36)
+                                    .background(colors.surfaceSubtle, in: Capsule())
+                                    .overlay(
+                                        Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("composerSteerButton")
+                        }
+
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             UIApplication.shared.sendAction(

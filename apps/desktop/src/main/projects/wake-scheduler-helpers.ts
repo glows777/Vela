@@ -4,11 +4,16 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { HerdrQueueAttachmentInput } from '../../shared/herdr.ts'
+import type {
+  HerdrQueueAttachmentInput,
+  HerdrQueueAttachmentMeta,
+} from '../../shared/herdr.ts'
 import type {
   ProjectAttachedOutput,
   ProjectEngineTarget,
   ProjectMessage,
+  ProjectTargetQueuePauseReason,
+  ProjectTargetQueueState,
   ProjectTurnStatus,
 } from '../../shared/projects.ts'
 import {
@@ -95,6 +100,12 @@ export type QueuedWakeItem = {
   absorbedHeldUpdateCount?: number
   routineRunId?: string
   engineOverride?: Partial<ProjectEngineTarget>
+  /** Deferred-persist queued human message identifier for visible Queue Dock tracking. */
+  queuedHumanId?: string
+  /** Clean unformatted human text preserved for Queue Dock preview and Edit pop-back. */
+  rawContent?: string
+  /** Safe metadata (name/isImage/size) for queued attachments; never carries raw base64. */
+  queuedAttachmentsMeta?: HerdrQueueAttachmentMeta[]
   /** Set on recovered wakes so startup-blocked auto-recovery executes at most once. */
   skipBlockedRecovery?: boolean
   beforeDeliver?: () => Promise<boolean>
@@ -115,6 +126,8 @@ export type ProjectWakePacket = {
   items: readonly QueuedWakeItem[]
   /** Full Wake user-turn text containing dynamic presence header + event payload(s). */
   text: string
+  /** Checked before PTY write so concurrent `stopTurn` aborts waking deliveries cleanly. */
+  isCancelled?: () => boolean
   nudgeAttempt?: number
   heldSinceMs?: number | null
   heldUpdateCount?: number
@@ -167,6 +180,11 @@ export type ProjectWakeSchedulerOptions = {
     terminalAddress: string,
   ) => InspectedWakeTerminal | null
   onTurnStatus?: (status: ProjectTurnStatus) => void
+  onQueueChanged?: (
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    queue: ProjectTargetQueueState,
+  ) => void
   onError?: (error: Error, context?: { projectSlug?: string }) => void
   timeLimitMs?: number
   quietWindowMs?: number
@@ -242,6 +260,10 @@ export type SessionWakeSlot = {
   inFlight: ActiveWakeState | null
   pending: QueuedWakeItem[]
   draining: boolean
+  paused: boolean
+  pausedReason?: ProjectTargetQueuePauseReason
+  lastQueueError?: string
+  stopEpoch: number
 }
 
 export type ProjectHoldState = {
@@ -298,37 +320,27 @@ export function clearUnstartedWakeTimer(
 }
 
 export function takeNextWakeBatch(pending: QueuedWakeItem[]): QueuedWakeItem[] {
-  const firstRoutineIdx = pending.findIndex((it) => it.reason === 'routine')
-  if (firstRoutineIdx < 0 || pending.length <= 1) return pending.splice(0)
-  if (firstRoutineIdx === 0) return pending.splice(0, 1)
-  return pending.splice(0, firstRoutineIdx)
-}
-
-export async function filterDeliverableWakeItems(
-  rawItems: readonly QueuedWakeItem[],
-): Promise<QueuedWakeItem[]> {
-  const items: QueuedWakeItem[] = []
-  for (const candidate of rawItems) {
-    if (!candidate.beforeDeliver) {
-      items.push(candidate)
-      continue
-    }
-    try {
-      if (await candidate.beforeDeliver()) items.push(candidate)
-    } catch (cause) {
-      candidate.onDeliveryError?.(
-        cause instanceof Error ? cause : new Error(String(cause)),
-      )
-    }
-  }
-  return items
+  const firstSingletonIdx = pending.findIndex(
+    (it) => it.reason === 'routine' || Boolean(it.queuedHumanId),
+  )
+  if (firstSingletonIdx < 0 || pending.length <= 1) return pending.splice(0)
+  if (firstSingletonIdx === 0) return pending.splice(0, 1)
+  return pending.splice(0, firstSingletonIdx)
 }
 
 export function createSessionSlot(
   projectSlug: string,
   target: ProjectWakeTarget,
 ): SessionWakeSlot {
-  return { projectSlug, target, inFlight: null, pending: [], draining: false }
+  return {
+    projectSlug,
+    target,
+    inFlight: null,
+    pending: [],
+    draining: false,
+    paused: false,
+    stopEpoch: 0,
+  }
 }
 
 export function hasActiveOrPendingCatchUp(
@@ -461,6 +473,7 @@ export type ResolvedWakeSchedulerConfig = {
   onRollbackUnstartedTurnState?: ProjectWakeSchedulerOptions['onRollbackUnstartedTurnState']
   inspectDeliveredTerminal?: ProjectWakeSchedulerOptions['inspectDeliveredTerminal']
   onTurnStatus?: ProjectWakeSchedulerOptions['onTurnStatus']
+  onQueueChanged?: ProjectWakeSchedulerOptions['onQueueChanged']
   onError?: ProjectWakeSchedulerOptions['onError']
   timeLimitMs: number
   quietWindowMs: number
@@ -483,6 +496,7 @@ export function resolveWakeSchedulerConfig(
     onRollbackUnstartedTurnState: options.onRollbackUnstartedTurnState,
     inspectDeliveredTerminal: options.inspectDeliveredTerminal,
     onTurnStatus: options.onTurnStatus,
+    onQueueChanged: options.onQueueChanged,
     onError: options.onError,
     timeLimitMs: Math.max(1, options.timeLimitMs ?? DEFAULT_TIME_LIMIT_WAKE_MS),
     quietWindowMs: Math.max(1, options.quietWindowMs ?? DEFAULT_QUIET_WAKE_MS),
@@ -646,7 +660,7 @@ function followUpPromptLine(reason: ProjectWakeReason): string | null {
   }
 }
 
-function buildWakePacket(input: {
+export function buildWakePacket(input: {
   wakeId: string
   projectSlug: string
   target: ProjectWakeTarget
@@ -736,61 +750,4 @@ export function buildWakeTurnState(params: {
       absorbed?.absorbedHeldUpdateCount ?? params.hold?.heldUpdateCount,
   })
   return { active, packet }
-}
-
-export function buildUnclosedTurnNudgePacket(params: {
-  projectSlug: string
-  target: ProjectWakeTarget
-  active: ActiveWakeState
-  nowMs: number
-  presence: ProjectPresenceSnapshot
-  hold: ProjectHoldState | undefined
-  attempt: number
-  maxNudges: number
-}): ProjectWakePacket {
-  return buildWakePacket({
-    wakeId: params.active.wakeId,
-    projectSlug: params.projectSlug,
-    target: params.target,
-    reason: 'turn_unclosed_nudge',
-    nowMs: params.nowMs,
-    presence: params.presence,
-    items: [],
-    heldSinceMs: params.hold?.heldSince ?? null,
-    heldUpdateCount: params.hold?.heldUpdateCount,
-    nudgeAttempt: params.attempt,
-    maxNudges: params.maxNudges,
-  })
-}
-
-export function buildEventWakeItem(
-  input: EnqueueEventWakeInput,
-  nowMs: number,
-): QueuedWakeItem {
-  return {
-    reason: 'event',
-    timestamp: input.timestamp ?? nowMs,
-    threadId: input.threadId,
-    eventKind: input.eventKind,
-    content: input.summary,
-    ...(input.details ? { details: input.details } : {}),
-  }
-}
-
-export function buildUnrecoverableTurnFailure(
-  projectSlug: string,
-  target: ProjectWakeTarget,
-  active: ActiveWakeState,
-  failedAt: number,
-  failureKind?: 'unclosed_turn' | 'never_started',
-): UnrecoverableTurnFailure {
-  return {
-    projectSlug,
-    target,
-    wakeId: active.wakeId,
-    reason: active.reason,
-    nudgeCount: active.nudgeCount,
-    failedAt,
-    ...(failureKind ? { failureKind } : {}),
-  }
 }

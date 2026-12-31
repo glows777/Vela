@@ -42,15 +42,20 @@ import { buildFallbackThreadTerminal } from './project-message-helpers.ts'
 import { ProjectMessageStream } from './project-message-stream.tsx'
 import {
   resolveThreadSplitStage,
+  runThreadAutoWake,
+  shouldAutoWakeProjectThread,
   ThreadArtifactSplitShell,
   ThreadFullscreenArtifactsButton,
   ThreadFullscreenUnavailablePane,
   ThreadSplitSessionHeader,
 } from './thread-artifact-split-modal.tsx'
 
-export { buildFallbackThreadTerminal }
+export {
+  buildFallbackThreadTerminal,
+  runThreadAutoWake,
+  shouldAutoWakeProjectThread,
+}
 
-import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   isProjectStreamWorking,
@@ -59,52 +64,11 @@ import {
 import {
   reopenProjectThread,
   resolveProjectThread,
-  wakeProjectThread,
 } from './projects-actions.ts'
 import { splitProjectKey } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
-
-/**
- * Determines whether opening a Project thread (in-place drill-down or Fullscreen `⤢`)
- * should automatically invoke `wakeThread`. Cleaned `done` threads open history read-only
- * until explicitly reopened or steered; intact closed/sleeping threads auto-resume.
- */
-export function shouldAutoWakeProjectThread({
-  thread,
-  terminal,
-  sleeping,
-}: {
-  thread: Pick<ProjectThreadRef, 'id' | 'status' | 'worktreeCleanedAt'> | null
-  terminal?: Pick<HerdrTerminal, 'state'>
-  sleeping?: boolean
-}): boolean {
-  if (!thread) return false
-  if (thread.status === 'done' && thread.worktreeCleanedAt) {
-    return false
-  }
-  if (sleeping) return true
-  if (!terminal) return true
-  return terminal.state !== 'live'
-}
-
-export function runThreadAutoWake(opts: {
-  projectSlug: string
-  threadId: string
-  attemptKey: string
-  isCurrent: () => boolean
-  setWaking: (waking: boolean) => void
-  setError: (error: string | null) => void
-}): void {
-  opts.setWaking(true)
-  opts.setError(null)
-  void wakeProjectThread(opts.projectSlug, opts.threadId)
-    .catch((cause) => {
-      if (opts.isCurrent()) opts.setError(errorMessage(cause))
-    })
-    .finally(() => {
-      if (opts.isCurrent()) opts.setWaking(false)
-    })
-}
+import { useProjectMessageInteractions } from './use-project-message-interactions.tsx'
+import { useProjectThreadMessages } from './use-project-thread-messages.ts'
 
 export function ThreadFullscreenDialog({
   projectSlug,
@@ -219,6 +183,23 @@ export function ThreadFullscreenDialog({
     activeTerminal,
     open && viewMode === 'messages' && !isRemoteOffline,
   )
+  const handleFocusFullscreenComposer = useCallback(() => {
+    messagesPaneRef.current
+      ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
+      ?.focus()
+  }, [])
+  const interactions = useProjectMessageInteractions({
+    projectKey: projectSlug,
+    target: activeThread?.id ?? '',
+    messages: threadMessages.feed.messages,
+    turnStatus: threadMessages.turnStatus,
+    queue: threadMessages.queue,
+    terminal: activeTerminal,
+    draftKey: activeThread ? `${projectSlug}:${activeThread.id}` : '',
+    disabled: !open || isRemoteOffline || reopening || !activeThread,
+    isMac,
+    onFocusComposer: handleFocusFullscreenComposer,
+  })
 
   const extraThreadArtifacts = useMemo(
     () => (localExtraArtifact ? [localExtraArtifact] : undefined),
@@ -643,8 +624,9 @@ export function ThreadFullscreenDialog({
                     isWorking={isThreadWorking}
                     onLoadEarlier={threadMessages.loadEarlier}
                     onSendFollowUp={
-                      isRemoteOffline ? undefined : threadMessages.sendMessage
+                      isRemoteOffline ? undefined : interactions.handleSend
                     }
+                    getHumanMessageActions={interactions.getHumanMessageActions}
                   />
                 </SessionArtifactsContext.Provider>
 
@@ -681,28 +663,48 @@ export function ThreadFullscreenDialog({
                   inputDataAttr={`fullscreen:${activeThread.id}`}
                   sendDataAttr={`fullscreen:${activeThread.id}`}
                   onOpenSession={() => setViewMode('session')}
+                  queueSlot={interactions.queueDockNode}
+                  editBannerSlot={interactions.editBannerNode}
                   statusSlot={
-                    isWorktreeCleaned ? (
-                      <div
-                        className="flex items-center justify-between gap-2 px-1 text-[12px] text-muted"
-                        data-fullscreen-worktree-cleaned={activeThread.id}
-                      >
-                        <span>{t('projects.thread.worktreeCleanedHint')}</span>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={isRemoteOffline || reopening}
-                          data-fullscreen-reopen-cta={activeThread.id}
-                          onClick={() => void handleReopen()}
-                        >
-                          <RotateCcw size={12} aria-hidden="true" />
-                          <span>{t('projects.thread.reopen')}</span>
-                        </Button>
-                      </div>
+                    isWorktreeCleaned || interactions.interactionError ? (
+                      <>
+                        {isWorktreeCleaned ? (
+                          <div
+                            className="flex items-center justify-between gap-2 px-1 text-[12px] text-muted"
+                            data-fullscreen-worktree-cleaned={activeThread.id}
+                          >
+                            <span>
+                              {t('projects.thread.worktreeCleanedHint')}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={isRemoteOffline || reopening}
+                              data-fullscreen-reopen-cta={activeThread.id}
+                              onClick={() => void handleReopen()}
+                            >
+                              <RotateCcw size={12} aria-hidden="true" />
+                              <span>{t('projects.thread.reopen')}</span>
+                            </Button>
+                          </div>
+                        ) : null}
+                        {interactions.interactionError ? (
+                          <p
+                            className="m-0 px-1 text-[11.5px] text-accent-ink"
+                            role="alert"
+                          >
+                            {interactions.interactionError}
+                          </p>
+                        ) : null}
+                      </>
                     ) : undefined
                   }
-                  onSend={threadMessages.sendMessage}
+                  onSend={interactions.handleSend}
+                  onSteer={interactions.handleSteer}
+                  onStop={interactions.handleStop}
+                  onQueuePopLast={interactions.handleQueuePopLast}
+                  onQueueSteerFirst={interactions.handleQueueSteerFirst}
                 />
               </div>
             ) : activeTerminal ? (
@@ -767,6 +769,7 @@ export function ThreadFullscreenDialog({
           </ThreadArtifactSplitShell>
         </div>
       </div>
+      {interactions.rewindDialogNode}
     </>
   )
 }

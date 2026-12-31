@@ -318,3 +318,65 @@ export function ThreadDrilldownHeader({
     </header>
   )
 }
+
+export function ThreadDrilldownStatusBanner({
+  threadId,
+  waking,
+  reopening,
+  isWorktreeCleaned,
+  sending,
+  error,
+  onReopen,
+}: {
+  threadId: string
+  waking: boolean
+  reopening: boolean
+  isWorktreeCleaned: boolean
+  sending: boolean
+  error: string | null
+  onReopen: () => void
+}) {
+  const { t } = useI18n()
+  return (
+    <>
+      {waking || reopening ? (
+        <p
+          className="m-0 px-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted"
+          role="status"
+          data-thread-waking={threadId}
+        >
+          <StatusMark state="loading" size={11} />
+          <span>
+            {reopening
+              ? t('projects.thread.reopening')
+              : t('projects.thread.waking')}
+          </span>
+        </p>
+      ) : isWorktreeCleaned ? (
+        <div
+          className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-muted"
+          data-thread-worktree-cleaned-hint={threadId}
+        >
+          <span className="truncate">
+            {t('projects.thread.worktreeCleanedHint')}
+          </span>
+          <button
+            type="button"
+            className="vela-tactile inline-flex flex-none items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-fill-quiet text-ink text-[11px] font-medium cursor-default hover:bg-sidebar-hover disabled:opacity-45"
+            disabled={reopening || sending}
+            data-thread-reopen-inline={threadId}
+            onClick={onReopen}
+          >
+            <RotateCcw size={10.5} aria-hidden="true" />
+            <span>{t('projects.thread.reopen')}</span>
+          </button>
+        </div>
+      ) : null}
+      {error ? (
+        <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
+  )
+}

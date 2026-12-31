@@ -189,28 +189,6 @@ export function isProjectInterAgentMessage(
 /** `ProjectTurnStatus.reason` marker emitted while `BlockedWakeRecoveryManager` holds a stashed wake for automatic delivery. */
 export const STARTUP_BLOCKED_RECOVERING_REASON = 'startup_blocked_recovering'
 
-type ProjectTurnPhase =
-  | 'waking'
-  | 'working'
-  | 'nudging'
-  | 'holding'
-  | 'silent'
-  | 'completed'
-  | 'error'
-
-export type ProjectTurnStatus = {
-  projectSlug: string
-  target: 'channel' | string
-  phase: ProjectTurnPhase
-  wakeId?: string
-  reason?: string
-  nudgeCount?: number
-  startedAt?: number
-  updatedAt: number
-  durationMs?: number
-  error?: string
-}
-
 export type ProjectMessage = {
   id: string
   projectSlug: string
@@ -765,6 +743,25 @@ export type P2PDeliveryReceipt = {
   repliedAt?: number
   repliedByThreadId?: string
 }
+
+import type { ProjectPromoteQueuedResult as GenericProjectPromoteQueuedResult } from './projects-turn-controls.ts'
+
+export type ProjectPromoteQueuedResult =
+  GenericProjectPromoteQueuedResult<ProjectMessage>
+
+export type {
+  ProjectCancelQueuedResult,
+  ProjectMessageDeliveryMode,
+  ProjectMessageDeliveryOutcome,
+  ProjectQueuedMessageSummary,
+  ProjectRewindInfo,
+  ProjectRewindPoint,
+  ProjectRewindResult,
+  ProjectStopTurnResult,
+  ProjectTargetQueuePauseReason,
+  ProjectTargetQueueState,
+  ProjectTurnStatus,
+} from './projects-turn-controls.ts'
 
 export type P2PReplyResult = {
   correlationId: string

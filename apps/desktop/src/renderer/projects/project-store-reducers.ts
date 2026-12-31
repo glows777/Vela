@@ -481,6 +481,8 @@ export function reduceProjectsBridgeEvent(
     case 'thread_woken':
       return { reloadKeys: [formatProjectKey(hostId, event.projectSlug)] }
     case 'project_message_appended':
+    case 'project_messages_replaced':
+    case 'project_queue_changed':
     case 'project_subscriptions_changed':
     case 'project_turn_state_changed':
       return { forwardMessageEvent: true }

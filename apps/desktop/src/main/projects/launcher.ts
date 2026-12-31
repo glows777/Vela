@@ -99,6 +99,10 @@ export type ProjectHerdrClient = Omit<HerdrLaunchClient, 'getSnapshot'> & {
   getSnapshot(): HerdrSnapshot
   kill?(terminal: string): Promise<HerdrTerminal>
   rm?(terminal: string): Promise<void>
+  interrupt?(
+    terminal: string,
+    timeout?: number,
+  ): Promise<{ outcome: string; key: string }>
   send?(
     terminal: string,
     text: string,

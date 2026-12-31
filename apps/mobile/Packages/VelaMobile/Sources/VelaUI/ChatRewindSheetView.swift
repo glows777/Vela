@@ -100,14 +100,26 @@ public enum HerdrRewindGating {
 import SwiftUI
 import UIKit
 
+/// Pluggable backend allowing `ProjectRewindSheetView` to reuse `ChatRewindSheetView` directly
+/// with zero duplicated SwiftUI views while supporting Projects v3 RPCs and Main Channel notices.
+struct RewindSheetBackend {
+    let allowBranch: Bool
+    let missingInitialPointMessage: String?
+    let loadPoints: @MainActor () async throws -> (info: HerdrRewindInfo, infoNotice: String?)
+    let preview: @MainActor (_ messageId: String) async throws -> HerdrRewindPreview
+    let execute: @MainActor (_ messageId: String, _ mode: HerdrRewindMode) async throws -> String?
+}
+
 /// Native iOS 26 Mono + Liquid Glass Rewind & Branch sheet.
-/// Wires `listRewindPoints`, `previewRewind`, `executeRewind`, and `branchSession`.
+/// Wires `listRewindPoints`, `previewRewind`, `executeRewind`, and `branchSession`
+/// (or a custom `RewindSheetBackend` for Projects v3 `Messages` mode).
 public struct ChatRewindSheetView: View {
     private static let allModes: [HerdrRewindMode] = [.both, .conversation, .code]
 
-    let session: BridgeSessionModel
+    let session: BridgeSessionModel?
     let terminalAddress: String
     let initialMessageId: String?
+    let backend: RewindSheetBackend?
     let onRewound: (_ terminal: HerdrTerminal, _ replacedTerminal: String?, _ restoredDraft: String?) -> Void
     let onBranched: (_ terminal: HerdrTerminal) -> Void
 
@@ -117,6 +129,7 @@ public struct ChatRewindSheetView: View {
 
     @State private var isLoadingPoints = true
     @State private var info: HerdrRewindInfo?
+    @State private var infoNotice: String?
     @State private var loadError: String?
 
     @State private var selectedPoint: HerdrRewindPoint?
@@ -140,8 +153,21 @@ public struct ChatRewindSheetView: View {
         self.session = session
         self.terminalAddress = terminalAddress
         self.initialMessageId = initialMessageId
+        self.backend = nil
         self.onRewound = onRewound
         self.onBranched = onBranched
+    }
+
+    init(
+        initialMessageId: String?,
+        backend: RewindSheetBackend
+    ) {
+        self.session = nil
+        self.terminalAddress = ""
+        self.initialMessageId = initialMessageId
+        self.backend = backend
+        self.onRewound = { _, _, _ in }
+        self.onBranched = { _ in }
     }
 
     private var newestFirstPoints: [HerdrRewindPoint] {
@@ -173,7 +199,8 @@ public struct ChatRewindSheetView: View {
     }
 
     private var canBranchCurrentEngine: Bool {
-        HerdrRewindGating.isBranchableEngine(info?.agent)
+        if let backend, !backend.allowBranch { return false }
+        return HerdrRewindGating.isBranchableEngine(info?.agent)
     }
 
     private var canExecuteRewind: Bool {
@@ -366,6 +393,27 @@ public struct ChatRewindSheetView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(colors.hairline, lineWidth: 0.75)
             )
+
+            if let infoNotice, !infoNotice.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(colors.inkSecondary)
+                        .padding(.top, 1)
+                    Text(verbatim: infoNotice)
+                        .font(.caption)
+                        .foregroundStyle(colors.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(colors.hairline, lineWidth: 0.75)
+                )
+                .accessibilityIdentifier("projectRewindThreadsUntouchedNotice")
+            }
 
             VStack(spacing: 8) {
                 ForEach(Self.allModes, id: \.rawValue) { mode in
@@ -593,15 +641,30 @@ public struct ChatRewindSheetView: View {
         isLoadingPoints = true
         loadError = nil
         do {
-            let fetched = try await session.listRewindPoints(terminal: terminalAddress)
+            let fetched: HerdrRewindInfo
+            if let backend {
+                let res = try await backend.loadPoints()
+                fetched = res.info
+                infoNotice = res.infoNotice
+            } else if let session {
+                fetched = try await session.listRewindPoints(terminal: terminalAddress)
+            } else {
+                isLoadingPoints = false
+                loadError = VelaL10n.tr("Rewind is not supported for this session.", locale: locale)
+                return
+            }
             info = fetched
             isLoadingPoints = false
             if !fetched.supported {
                 loadError = fetched.reason ?? VelaL10n.tr("Rewind is not supported for this session.", locale: locale)
                 return
             }
-            if let initialMessageId, let hit = fetched.points.first(where: { $0.id == initialMessageId }) {
-                selectPoint(hit)
+            if let initialMessageId {
+                if let hit = fetched.points.first(where: { $0.id == initialMessageId }) {
+                    selectPoint(hit)
+                } else if let missingMsg = backend?.missingInitialPointMessage {
+                    loadError = missingMsg
+                }
             }
         } catch is CancellationError {
             return
@@ -625,7 +688,15 @@ public struct ChatRewindSheetView: View {
         isLoadingPreview = true
         Task {
             do {
-                let res = try await session.previewRewind(terminal: terminalAddress, messageId: point.id)
+                let res: HerdrRewindPreview
+                if let backend {
+                    res = try await backend.preview(point.id)
+                } else if let session {
+                    res = try await session.previewRewind(terminal: terminalAddress, messageId: point.id)
+                } else {
+                    isLoadingPreview = false
+                    return
+                }
                 guard selectedPoint?.id == point.id else { return }
                 preview = res
                 if let firstPath = res.files.first?.path {
@@ -655,6 +726,16 @@ public struct ChatRewindSheetView: View {
         submitError = nil
         defer { isSubmitting = false }
         do {
+            if let backend {
+                if let errMsg = try await backend.execute(point.id, mode) {
+                    submitError = errMsg
+                } else {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    dismiss()
+                }
+                return
+            }
+            guard let session else { return }
             let result = try await session.executeRewind(
                 HerdrRewindInput(terminal: terminalAddress, messageId: point.id, mode: mode)
             )
@@ -675,7 +756,7 @@ public struct ChatRewindSheetView: View {
     }
 
     private func performBranch(point: HerdrRewindPoint) async {
-        guard !isSubmitting, !isBranching else { return }
+        guard let session, !isSubmitting, !isBranching else { return }
         isBranching = true
         submitError = nil
         defer { isBranching = false }

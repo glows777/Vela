@@ -9,12 +9,11 @@
  */
 
 import type {
-  HerdrQueueAttachmentInput,
+  HerdrRewindMode,
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type {
-  ProjectAttachedOutput,
   ProjectMessage,
   ProjectPresenceView,
   ProjectRecord,
@@ -50,11 +49,12 @@ import type { P2PWakeDeliveryFn, ProjectP2PGateway } from './p2p-gateway.ts'
 import { ProjectPresenceTracker } from './presence.ts'
 import type { ReconcileWakeEvent } from './reconciler.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
-import type {
-  ProjectHarnessCallbacks,
-  ProjectRuntimeEvent,
-  ProjectRuntimeHerdrHost,
-  ProjectV3HarnessOptions,
+import {
+  forwardRemoteReconcileWakes,
+  type ProjectHarnessCallbacks,
+  type ProjectRuntimeEvent,
+  type ProjectRuntimeHerdrHost,
+  type ProjectV3HarnessOptions,
 } from './runtime-helpers.ts'
 import {
   disposeProjectSessionBundle,
@@ -72,36 +72,42 @@ import {
   observeV3HarnessSnapshot,
   type PrevTerminalStateEntry,
   ProjectRoutineWakeCoordinator,
-  prepareProjectHumanAttachments,
   projectHostProjectMessages,
   startPersistedProjectMcpServer,
   wrapProjectMessageEmitter,
 } from './v3-harness-extensions.ts'
 import {
-  appendAndEmitHumanProjectMessage,
   buildProjectChannelNotification,
   buildV3McpRuntimePorts,
   deliverProjectWakePacket,
-  formatTerminalExitDetail,
   formatWatcherEventSummary,
-  forwardRemoteReconcileWakes,
   notifyPhysicalThreadBlocked,
   type ProjectChannelNotificationInput,
   toProjectSubscriptionSummary,
-  toQuotedSnapshot,
 } from './v3-harness-helpers.ts'
+import {
+  executeProjectRewind,
+  listProjectRewindPoints,
+  previewProjectRewind,
+} from './v3-rewind.ts'
+import {
+  deliverInitialProjectThreadRelay,
+  handleV3SessionExited,
+} from './v3-session-lifecycle.ts'
+import {
+  cancelQueuedProjectMessage,
+  type HumanProjectMessageOptions,
+  type ProjectTurnControlDeps,
+  promoteQueuedProjectMessage,
+  sendOrSteerHumanProjectMessage,
+  stopProjectTurn,
+} from './v3-turn-control.ts'
 import {
   type ProjectWakePacket,
   ProjectWakeScheduler,
   type ProjectWakeTarget,
   type UnrecoverableTurnFailure,
 } from './wake-scheduler.ts'
-
-type HumanProjectMessageOptions = {
-  quoteMessageId?: string
-  attachedOutputs?: ProjectAttachedOutput[]
-  attachments?: HerdrQueueAttachmentInput[]
-}
 
 export type ProjectV3HarnessDeps = ProjectHarnessCallbacks & {
   store: ProjectStore
@@ -221,6 +227,15 @@ export class ProjectV3Harness {
           projectSlug: status.projectSlug,
           target: status.target,
           status,
+        })
+      },
+      onQueueChanged: (projectSlug, target, queue) => {
+        if (deps.isDisposed()) return
+        deps.emit({
+          type: 'project_queue_changed',
+          projectSlug,
+          target: target.role === 'coordinator' ? 'channel' : target.threadId,
+          queue,
         })
       },
       onError: (err) => deps.reportBackgroundError(err),
@@ -427,7 +442,7 @@ export class ProjectV3Harness {
     this.deps.emit({ type: 'project_notification', notification })
   }
 
-  private async deliverInitialThreadRelay(input: {
+  private deliverInitialThreadRelay(input: {
     projectSlug: string
     threadId: string
     coordinatorThreadId?: string
@@ -435,41 +450,14 @@ export class ProjectV3Harness {
     quoteMessageId?: string
     quoted?: ProjectMessage | null
   }): Promise<void> {
-    const quoted =
-      input.quoted !== undefined
-        ? input.quoted
-        : input.quoteMessageId
-          ? await this.channelStore.getMessageById(
-              input.projectSlug,
-              input.quoteMessageId,
-            )
-          : null
-    const relayMsg = await this.channelStore.appendMessage(input.projectSlug, {
-      target: input.threadId,
-      author: {
-        kind: 'coordinator',
-        ...(input.coordinatorThreadId
-          ? { threadId: input.coordinatorThreadId }
-          : {}),
+    return deliverInitialProjectThreadRelay(
+      {
+        channelStore: this.channelStore,
+        wakeScheduler: this.wakeScheduler,
+        emit: this.deps.emit,
       },
-      content: input.prompt,
-      quotedMessageId: input.quoteMessageId,
-    })
-    this.deps.emit({
-      type: 'project_message_appended',
-      projectSlug: input.projectSlug,
-      target: input.threadId,
-      message: relayMsg,
-    })
-    await this.wakeScheduler.enqueueRelayWake({
-      projectSlug: input.projectSlug,
-      threadId: input.threadId,
-      messageId: relayMsg.id,
-      content: input.prompt,
-      quotedMessageId: input.quoteMessageId,
-      quotedMessage: quoted ? toQuotedSnapshot(quoted) : undefined,
-      timestamp: relayMsg.timestamp,
-    })
+      input,
+    )
   }
 
   async handleProposalCreated(slug: string, proposal: ProjectThreadProposal) {
@@ -546,32 +534,23 @@ export class ProjectV3Harness {
     })
   }
 
-  private async handleSessionExited(
+  private handleSessionExited(
     slug: string,
     target: ProjectWakeTarget,
     term: Pick<HerdrTerminal, 'address' | 'exit_code' | 'signal' | 'reason'>,
   ): Promise<void> {
-    if (this.deps.isDisposed()) return
-    this.blockedWakeRecovery.cancelTerminal(slug, target, term.address)
-    if (this.deps.sleepPolicy.isTerminalSleeping(term.address)) return
-    if (target.role === 'coordinator') {
-      const project = await this.deps.store.getProject(slug).catch(() => null)
-      if (!project || project.mainTerminalAddress !== term.address) return
-      await this.wakeScheduler.resetSession(slug, target, {
-        drainPending: true,
-        errorReason: `Coordinator session exited mid-turn (${formatTerminalExitDetail(term)}).`,
-      })
-      return
-    }
-    const threads = await this.deps.store.listThreads(slug).catch(() => [])
-    const thread = threads.find((t) => t.id === target.threadId)
-    if (!thread || thread.terminalAddress !== term.address) return
-    const exitDetail = formatTerminalExitDetail(term)
-    await this.wakeScheduler.resetSession(slug, target, {
-      drainPending: false,
-      notifyCoordinatorReason: exitDetail,
-      errorReason: `Thread session exited mid-turn (${exitDetail}).`,
-    })
+    return handleV3SessionExited(
+      {
+        isDisposed: this.deps.isDisposed,
+        blockedWakeRecovery: this.blockedWakeRecovery,
+        sleepPolicy: this.deps.sleepPolicy,
+        store: this.deps.store,
+        wakeScheduler: this.wakeScheduler,
+      },
+      slug,
+      target,
+      term,
+    )
   }
 
   private async handleUnrecoverableTurnFailure(
@@ -659,58 +638,46 @@ export class ProjectV3Harness {
         ? { role: 'coordinator' }
         : { role: 'thread', threadId: target }
     const turnStatus = this.wakeScheduler.getTurnStatus(slug, wakeTarget)
+    const queue = this.wakeScheduler.getQueueState(slug, wakeTarget)
     return {
       projectSlug: slug,
       target,
       messages,
       hasMore: res.hasMore,
       ...(turnStatus ? { turnStatus } : {}),
+      queue,
     }
   }
 
-  private async sendHumanMessage(
+  private turnControlDeps(): ProjectTurnControlDeps {
+    return {
+      store: this.deps.store,
+      channelStore: this.channelStore,
+      presence: this.presence,
+      wakeScheduler: this.wakeScheduler,
+      blockedWakeRecovery: this.blockedWakeRecovery,
+      routineCoordinator: this.routineCoordinator,
+      herdr: this.deps.herdr,
+      sleepPolicy: this.deps.sleepPolicy,
+      emit: this.deps.emit,
+      idGenerator: this.deps.idGenerator,
+      now: this.deps.now,
+    }
+  }
+
+  private sendHumanMessage(
     slug: string,
     target: 'channel' | string,
     content: string,
     opts?: HumanProjectMessageOptions,
   ) {
-    const staged = await prepareProjectHumanAttachments({
-      herdr: this.deps.herdr,
-      store: this.deps.store,
-      sleepPolicy: this.deps.sleepPolicy,
-      projectSlug: slug,
-      target,
-      content,
-      attachedOutputs: opts?.attachedOutputs,
-      attachments: opts?.attachments,
-    })
-    const { project, message } = await appendAndEmitHumanProjectMessage({
-      store: this.deps.store,
-      channelStore: this.channelStore,
-      emit: this.deps.emit,
+    return sendOrSteerHumanProjectMessage(
+      this.turnControlDeps(),
       slug,
       target,
       content,
-      opts: {
-        quoteMessageId: opts?.quoteMessageId,
-        attachedOutputs: staged.attachedOutputs,
-      },
-    })
-    if (target !== 'channel')
-      this.presence.setUserActiveThread(project.slug, target)
-    await this.wakeScheduler.enqueueUserMessageWake({
-      projectSlug: project.slug,
-      target:
-        target === 'channel'
-          ? { role: 'coordinator' }
-          : { role: 'thread', threadId: target },
-      messageId: message.id,
-      timestamp: message.timestamp,
-      content: staged.wakeContent,
-      quotedMessageId: message.quotedMessageId,
-      attachments: staged.deferredAttachments,
-    })
-    return { projectSlug: project.slug, target, message }
+      opts,
+    )
   }
 
   sendChannelMessage = (
@@ -725,6 +692,38 @@ export class ProjectV3Harness {
     content: string,
     opts?: HumanProjectMessageOptions,
   ) => this.sendHumanMessage(slug, threadId, content, opts)
+
+  stopTurn = (slug: string, target: 'channel' | string = 'channel') =>
+    stopProjectTurn(this.turnControlDeps(), slug, target)
+
+  promoteQueuedMessage = (
+    slug: string,
+    target: 'channel' | string = 'channel',
+    itemId?: string,
+  ) => promoteQueuedProjectMessage(this.turnControlDeps(), slug, target, itemId)
+
+  cancelQueuedMessage = (
+    slug: string,
+    target: 'channel' | string = 'channel',
+    itemId?: string,
+  ) => cancelQueuedProjectMessage(this.turnControlDeps(), slug, target, itemId)
+
+  listRewindPoints = (slug: string, target: 'channel' | string = 'channel') =>
+    listProjectRewindPoints(this.turnControlDeps(), slug, target)
+
+  previewRewind = (
+    slug: string,
+    target: 'channel' | string,
+    messageId: string,
+  ) => previewProjectRewind(this.turnControlDeps(), slug, target, messageId)
+
+  rewindMessage = (
+    slug: string,
+    target: 'channel' | string,
+    messageId: string,
+    mode: HerdrRewindMode = 'conversation',
+  ) =>
+    executeProjectRewind(this.turnControlDeps(), slug, target, messageId, mode)
 
   async listSubscriptions(slug: string, threadId?: string) {
     const subs = await this.eventWatcher.listSubscriptions(slug, threadId)

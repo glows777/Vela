@@ -10,18 +10,24 @@ import {
   setupRendererHarness,
 } from '../renderer-test-harness.ts'
 import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
+import {
+  installProjectsTurnControlsE2EOverlay,
+  verifyProjectTurnControlsAndRewindE2E,
+} from './projects-turn-controls-e2e-fixture.ts'
 
 async function waitUntil(
   check: () => Promise<boolean>,
   label: string,
   timeoutMs = 8_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
+  const endAt = Date.now() + timeoutMs
+  for (;;) {
     if (await check()) return
+    if (Date.now() >= endAt) {
+      throw new Error(`Exceeded ${timeoutMs}ms waiting for: ${label}`)
+    }
     await Bun.sleep(40)
   }
-  throw new Error(`Timed out waiting for: ${label}`)
 }
 
 let page: Page
@@ -194,6 +200,9 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       totalDeletions: 4,
     },
   })
+  const turnControlsScript = await page.addInitScript(
+    installProjectsTurnControlsE2EOverlay,
+  )
 
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)
@@ -693,15 +702,11 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       updatedAt: now + 2_000,
     })
     await mainPane.locator('[data-project-turn-status="working"]').waitFor()
-    await mainPane.getByRole('button', { name: 'Stop', exact: true }).click()
-    await waitUntil(
-      () =>
-        page.evaluate(() =>
-          window.__projectsE2E!.interruptedAddresses.includes(
-            'local/main-vela-core',
-          ),
-        ),
-      'Stop button interrupted live Main terminal',
+    await verifyProjectTurnControlsAndRewindE2E(
+      page,
+      mainPane,
+      mainInput,
+      waitUntil,
     )
 
     // 6a. Startup-blocked auto-recovery error (EN & zh-Hans) hides Retry, avoids "then send again"/"再重新发送", and clears on waking -> working
@@ -1172,6 +1177,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)
+    await turnControlsScript.dispose()
     await script.dispose()
   }
 }, 45_000)

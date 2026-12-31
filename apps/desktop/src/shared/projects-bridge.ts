@@ -6,18 +6,27 @@
  */
 
 import type { Message } from './bridge-messages.ts'
+import type { HerdrRewindPreview } from './herdr-rewind.ts'
 import type { HerdrWorktreeInspection } from './herdr-worktree.ts'
 import type {
   LibraryTreeResult,
   P2PApprovalRequest,
   P2PDeliveryReceipt,
   P2PGrant,
+  ProjectCancelQueuedResult,
   ProjectMemoryFileSummary,
   ProjectMessage,
+  ProjectMessageDeliveryOutcome,
   ProjectNotificationEvent,
+  ProjectPromoteQueuedResult,
+  ProjectQueuedMessageSummary,
   ProjectRecord,
+  ProjectRewindInfo,
+  ProjectRewindResult,
   ProjectRoutineRunRecord,
+  ProjectStopTurnResult,
   ProjectSubscriptionSummary,
+  ProjectTargetQueueState,
   ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadTodoSummary,
@@ -89,12 +98,15 @@ type ProjectMessagesPageResult = {
   messages: ProjectMessage[]
   hasMore: boolean
   turnStatus?: ProjectTurnStatus | null
+  queue?: ProjectTargetQueueState | null
 }
 
-type ProjectSendMessageResult = {
+export type ProjectSendMessageResult = {
   projectSlug: string
   target: string
-  message: ProjectMessage
+  message?: ProjectMessage
+  delivery?: ProjectMessageDeliveryOutcome
+  queuedItem?: ProjectQueuedMessageSummary
 }
 
 type ProjectSubscriptionsListResult = {
@@ -164,6 +176,19 @@ type ProjectsBridgeEventPayload =
       projectSlug: string
       target: string
       status: ProjectTurnStatus
+    }
+  | {
+      type: 'project_queue_changed'
+      projectSlug: string
+      target: string
+      queue: ProjectTargetQueueState
+    }
+  | {
+      type: 'project_messages_replaced'
+      projectSlug: string
+      target: string
+      messages: ProjectMessage[]
+      hasMore: boolean
     }
   | { type: 'proposal_created'; proposal: ProjectThreadProposal }
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
@@ -315,6 +340,18 @@ export interface ProjectsRpcBridge {
   >
   listMessages: ProjectsMethodFn<'listMessages', ProjectMessagesPageResult>
   sendMessage: ProjectsMethodFn<'sendMessage', ProjectSendMessageResult>
+  stopTurn: ProjectsMethodFn<'stopTurn', ProjectStopTurnResult>
+  promoteQueuedMessage: ProjectsMethodFn<
+    'promoteQueuedMessage',
+    ProjectPromoteQueuedResult
+  >
+  cancelQueuedMessage: ProjectsMethodFn<
+    'cancelQueuedMessage',
+    ProjectCancelQueuedResult
+  >
+  listRewindPoints: ProjectsMethodFn<'listRewindPoints', ProjectRewindInfo>
+  previewRewind: ProjectsMethodFn<'previewRewind', HerdrRewindPreview>
+  rewindMessage: ProjectsMethodFn<'rewindMessage', ProjectRewindResult>
   listSubscriptions: ProjectsMethodFn<
     'listSubscriptions',
     ProjectSubscriptionsListResult

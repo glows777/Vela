@@ -35,6 +35,7 @@ import type { HerdrPermissionService } from './permission-service.ts'
 import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
+import type { HerdrRewindService } from './rewind.ts'
 import {
   createHerdrRuntimeServices,
   type HerdrRuntimeExtras,
@@ -58,6 +59,7 @@ export type HerdrRuntime = {
   readonly registry: HerdrAttachRegistry
   readonly transcriptService: HerdrTranscriptService
   readonly queueService: HerdrQueueService
+  readonly rewindService: HerdrRewindService
   readonly terminalLifecycle: ManagedTerminalLifecycle
   readonly sleepService: HerdrSleepService
   readonly snoozeService: HerdrSnoozeService
@@ -212,6 +214,7 @@ export function createHerdrRuntime(
     intelligenceService,
     sideChatService,
     queueService,
+    rewindService,
     checkpointStore,
     terminalLifecycle,
     sleepService,
@@ -363,6 +366,7 @@ export function createHerdrRuntime(
     registry,
     transcriptService,
     queueService,
+    rewindService,
     terminalLifecycle,
     sleepService,
     snoozeService,

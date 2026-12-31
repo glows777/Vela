@@ -77,6 +77,12 @@ export const PROJECTS_METHODS = [
   'instructions',
   'listMessages',
   'sendMessage',
+  'stopTurn',
+  'promoteQueuedMessage',
+  'cancelQueuedMessage',
+  'listRewindPoints',
+  'previewRewind',
+  'rewindMessage',
   'listSubscriptions',
   'setPresenceView',
 ] as const

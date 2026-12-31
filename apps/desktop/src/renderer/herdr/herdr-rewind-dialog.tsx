@@ -7,7 +7,7 @@
  * - Explicit `MacCheckboxTile` safety confirmation when workspace files will be modified.
  */
 
-import { RotateCcw } from 'lucide-react'
+import { Info, RotateCcw } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
@@ -41,13 +41,27 @@ import {
 } from './herdr-rewind-diff.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 
+export type HerdrRewindDialogAdapter = {
+  scopeKey: string
+  isProjectDialog?: boolean
+  listPoints: () => Promise<HerdrRewindInfo & { notice?: string }>
+  preview: (pointId: string) => Promise<HerdrRewindPreview>
+  execute: (
+    pointId: string,
+    mode: HerdrRewindMode,
+  ) => Promise<{ ok: true } | { ok: false; message: string }>
+  localizeReason?: (reason: string | undefined) => string
+  missingInitialMessageError?: string
+}
+
 export type HerdrRewindDialogProps = {
   open: boolean
   terminalAddress: string
   /** When set, jumps straight to this user message's mode & diff step; otherwise shows checkpoint picker. */
   initialMessageId?: string | null
+  adapter?: HerdrRewindDialogAdapter
   onOpenChange: (open: boolean) => void
-  onCompleted: (result: Extract<HerdrRewindResult, { ok: true }>) => void
+  onCompleted?: (result: Extract<HerdrRewindResult, { ok: true }>) => void
 }
 
 const ALL_MODES: readonly HerdrRewindMode[] = ['both', 'conversation', 'code']
@@ -56,12 +70,15 @@ export function HerdrRewindDialog({
   open,
   terminalAddress,
   initialMessageId = null,
+  adapter,
   onOpenChange,
   onCompleted,
 }: HerdrRewindDialogProps) {
   const { t } = useI18n()
   const [loading, setLoading] = useState(false)
-  const [info, setInfo] = useState<HerdrRewindInfo | null>(null)
+  const [info, setInfo] = useState<
+    (HerdrRewindInfo & { notice?: string }) | null
+  >(null)
   const [infoError, setInfoError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(initialMessageId)
   const [cursor, setCursor] = useState(0)
@@ -74,6 +91,9 @@ export function HerdrRewindDialog({
 
   const openSeqRef = useRef(0)
   const previewSeqRef = useRef(0)
+  const adapterRef = useRef(adapter)
+  adapterRef.current = adapter
+  const effectiveScopeKey = adapter?.scopeKey ?? terminalAddress
 
   const newestFirstPoints = useMemo<HerdrRewindPoint[]>(() => {
     const pts = info?.points ?? []
@@ -93,16 +113,22 @@ export function HerdrRewindDialog({
         setPreviewLoading(false)
         return
       }
-      const bridge = getHerdrBridge()
-      if (typeof bridge?.previewRewind !== 'function') {
+      const activeAdapter = adapterRef.current
+      const previewPromise = activeAdapter
+        ? activeAdapter.preview(point.id)
+        : (() => {
+            const bridge = getHerdrBridge()
+            if (typeof bridge?.previewRewind !== 'function') return null
+            return bridge.previewRewind(address, point.id)
+          })()
+      if (!previewPromise) {
         setPreview(null)
         setPreviewLoading(false)
         return
       }
       setPreview(null)
       setPreviewLoading(true)
-      void bridge
-        .previewRewind(address, point.id)
+      void previewPromise
         .then((res) => {
           if (previewSeqRef.current !== seq) return
           setPreview(res)
@@ -136,6 +162,7 @@ export function HerdrRewindDialog({
   )
 
   useEffect(() => {
+    void effectiveScopeKey
     if (!open) return
     const seq = ++openSeqRef.current
     previewSeqRef.current += 1
@@ -151,27 +178,39 @@ export function HerdrRewindDialog({
     setBusy(false)
     setSubmitError(null)
 
-    const bridge = getHerdrBridge()
-    if (typeof bridge?.listRewindPoints !== 'function') {
+    const activeAdapter = adapterRef.current
+    const listPromise = activeAdapter
+      ? activeAdapter.listPoints()
+      : (() => {
+          const bridge = getHerdrBridge()
+          if (typeof bridge?.listRewindPoints !== 'function') return null
+          return bridge.listRewindPoints(terminalAddress)
+        })()
+    if (!listPromise) {
       setLoading(false)
       setInfoError(t('herdr.rewind.unavailable'))
       return
     }
 
-    void bridge
-      .listRewindPoints(terminalAddress)
+    void listPromise
       .then((res) => {
         if (openSeqRef.current !== seq) return
         setLoading(false)
         setInfo(res)
         if (!res.supported) {
-          setInfoError(localizedRewindUnsupportedReason(res.reason, t))
+          setInfoError(
+            activeAdapter?.localizeReason
+              ? activeAdapter.localizeReason(res.reason)
+              : localizedRewindUnsupportedReason(res.reason, t),
+          )
           return
         }
         if (initialMessageId) {
           const hit = res.points.find((pt) => pt.id === initialMessageId)
           if (hit) {
             choosePoint(hit, terminalAddress)
+          } else if (activeAdapter?.missingInitialMessageError) {
+            setInfoError(activeAdapter.missingInitialMessageError)
           } else {
             setSelectedId(null)
           }
@@ -182,7 +221,14 @@ export function HerdrRewindDialog({
         setLoading(false)
         setInfoError(errorMessage(cause))
       })
-  }, [open, terminalAddress, initialMessageId, choosePoint, t])
+  }, [
+    open,
+    effectiveScopeKey,
+    terminalAddress,
+    initialMessageId,
+    choosePoint,
+    t,
+  ])
 
   const choosingCheckpoint = selectedPoint === null
   const touchesCode = mode === 'both' || mode === 'code'
@@ -209,14 +255,35 @@ export function HerdrRewindDialog({
 
   const handleSubmit = useCallback(() => {
     if (!canSubmit || !selectedPoint || !mode) return
-    const bridge = getHerdrBridge()
-    if (typeof bridge?.executeRewind !== 'function') {
-      setSubmitError(t('herdr.rewind.unavailable'))
-      return
-    }
+    const activeAdapter = adapterRef.current
     const seq = openSeqRef.current
     setBusy(true)
     setSubmitError(null)
+    if (activeAdapter) {
+      void activeAdapter
+        .execute(selectedPoint.id, mode)
+        .then((res) => {
+          if (openSeqRef.current !== seq) return
+          setBusy(false)
+          if (!res.ok) {
+            setSubmitError(res.message)
+            return
+          }
+          onOpenChange(false)
+        })
+        .catch((cause) => {
+          if (openSeqRef.current !== seq) return
+          setBusy(false)
+          setSubmitError(errorMessage(cause))
+        })
+      return
+    }
+    const bridge = getHerdrBridge()
+    if (typeof bridge?.executeRewind !== 'function') {
+      setBusy(false)
+      setSubmitError(t('herdr.rewind.unavailable'))
+      return
+    }
     void bridge
       .executeRewind({
         terminal: terminalAddress,
@@ -231,7 +298,7 @@ export function HerdrRewindDialog({
           return
         }
         onOpenChange(false)
-        onCompleted(res)
+        onCompleted?.(res)
       })
       .catch((cause) => {
         if (openSeqRef.current !== seq) return
@@ -322,7 +389,10 @@ export function HerdrRewindDialog({
             : t('herdr.rewind.description')
         }
         className="w-[min(600px,calc(100vw-32px))]"
-        data-herdr-rewind-dialog="true"
+        data-herdr-rewind-dialog={adapter?.isProjectDialog ? undefined : 'true'}
+        data-project-rewind-dialog={
+          adapter?.isProjectDialog ? 'true' : undefined
+        }
         onKeyDown={handleKeyDown}
         onEscapeKeyDown={(event) => {
           if (busy) event.preventDefault()
@@ -425,6 +495,20 @@ export function HerdrRewindDialog({
                   selectedPoint.text}
               </p>
             </div>
+
+            {info?.notice ? (
+              <div
+                className="flex items-start gap-2 rounded-[var(--vela-radius-md)] border border-hairline bg-surface-subtle px-3 py-2 text-[12px] leading-[1.45] text-muted"
+                data-project-rewind-threads-note="true"
+              >
+                <Info
+                  size={13.5}
+                  className="mt-0.5 flex-none text-subtle"
+                  aria-hidden="true"
+                />
+                <span>{info.notice}</span>
+              </div>
+            ) : null}
 
             <div
               className="flex flex-col gap-1.5"
@@ -592,6 +676,9 @@ export function HerdrRewindDialog({
                 size="md"
                 loading={busy}
                 disabled={!canSubmit}
+                data-project-rewind-confirm={
+                  adapter?.isProjectDialog ? 'true' : undefined
+                }
                 onClick={handleSubmit}
               >
                 {primaryLabel}

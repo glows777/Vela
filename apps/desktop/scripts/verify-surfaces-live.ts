@@ -742,6 +742,10 @@ async function proposalChipsAndSummary(
       { slug: proj.slug, dataBase64: verifyPngBase64, size: verifyPngSize },
     )
     const humanImageMsg = humanSendRes.message
+    assert(
+      humanImageMsg,
+      'Expected human image message to persist immediately when channel is idle',
+    )
     const verifyChannelStore = new ProjectChannelStore({
       agentDir: env.VELA_DIR!,
     })

@@ -40,6 +40,7 @@ import type { HerdrPermissionService } from './permission-service.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
 import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { HerdrQueueService } from './queue-service.ts'
+import type { HerdrRewindService } from './rewind.ts'
 import { HerdrScheduledSendService } from './scheduled-send.ts'
 import {
   HerdrSessionTitleService,
@@ -128,6 +129,7 @@ export type HerdrRuntimeServices = {
   readonly intelligenceService: HerdrIntelligenceService
   readonly sideChatService: HerdrSideChatService
   readonly queueService: HerdrQueueService
+  readonly rewindService: HerdrRewindService
   readonly checkpointStore: HerdrCheckpointStore
   readonly terminalLifecycle: ManagedTerminalLifecycle
   readonly sleepService: HerdrSleepService
@@ -458,6 +460,7 @@ export function createHerdrRuntimeServices(params: {
     intelligenceService,
     sideChatService,
     queueService,
+    rewindService,
     checkpointStore,
     terminalLifecycle,
     sleepService,

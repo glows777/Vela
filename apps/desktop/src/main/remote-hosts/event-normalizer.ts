@@ -208,51 +208,49 @@ export function applyProjectResponseRewrite(
             hostName,
           )
         : data
-    case 'project-info':
+    case 'project-info': {
       if (!isRecord(data)) return data
+      const project = isRecord(data.project)
+        ? rewriteRemoteProjectRecord(
+            data.project as unknown as ProjectRecord,
+            hostId,
+            hostName,
+          )
+        : undefined
       return {
         ...data,
-        ...(isRecord(data.project)
-          ? {
-              project: rewriteRemoteProjectRecord(
-                data.project as unknown as ProjectRecord,
-                hostId,
-                hostName,
-              ),
-            }
-          : {}),
+        ...(project ? { project } : {}),
         ...(Array.isArray(data.threads)
           ? { threads: rewriteThreadArray(data.threads, hostId) }
           : {}),
       }
+    }
     case 'launch-like':
       return rewriteLaunchLike(data, hostId, hostName)
-    case 'handoff':
+    case 'handoff': {
       if (!isRecord(data)) return data
-      return {
-        ...data,
-        ...(isRecord(data.project)
-          ? {
-              project: rewriteRemoteProjectRecord(
-                data.project as unknown as ProjectRecord,
-                hostId,
-                hostName,
-              ),
-            }
-          : {}),
-        ...(isRecord(data.launched)
-          ? { launched: rewriteLaunchLike(data.launched, hostId, hostName) }
-          : {}),
-        ...(isRecord(data.previousMain) &&
-        typeof data.previousMain.terminalAddress === 'string'
-          ? {
-              previousMain: rewritePreviousMainSession(
-                data.previousMain as unknown as ProjectMainSessionRecord,
-                hostId,
-              ),
-            }
-          : {}),
+      const next: Record<string, unknown> = { ...data }
+      if (isRecord(data.project)) {
+        next.project = rewriteRemoteProjectRecord(
+          data.project as unknown as ProjectRecord,
+          hostId,
+          hostName,
+        )
       }
+      if (isRecord(data.launched)) {
+        next.launched = rewriteLaunchLike(data.launched, hostId, hostName)
+      }
+      if (
+        isRecord(data.previousMain) &&
+        typeof data.previousMain.terminalAddress === 'string'
+      ) {
+        next.previousMain = rewritePreviousMainSession(
+          data.previousMain as unknown as ProjectMainSessionRecord,
+          hostId,
+        )
+      }
+      return next
+    }
     case 'threads':
       if (Array.isArray(data)) return rewriteThreadArray(data, hostId)
       if (isRecord(data) && Array.isArray(data.threads)) {
@@ -314,6 +312,23 @@ export function applyProjectResponseRewrite(
           data.terminalAddress,
         ),
       }
+    case 'rewind-message': {
+      if (!isRecord(data) || data.ok !== true) return data
+      const next: Record<string, unknown> = { ...data }
+      if (typeof data.terminalAddress === 'string') {
+        next.terminalAddress = prefixRemoteTerminalAddress(
+          hostId,
+          data.terminalAddress,
+        )
+      }
+      if (typeof data.replacedTerminal === 'string') {
+        next.replacedTerminal = prefixRemoteTerminalAddress(
+          hostId,
+          data.replacedTerminal,
+        )
+      }
+      return next
+    }
     case 'thread':
       return isRecord(data)
         ? rewriteRemoteProjectThread(
@@ -604,6 +619,23 @@ export function normalizeRemoteProjectBridgeEvent(
         projectSlug: event.projectSlug,
         target: event.target,
         message: event.message,
+        hostId,
+      }
+    case 'project_messages_replaced':
+      return {
+        type: 'project_messages_replaced',
+        projectSlug: event.projectSlug,
+        target: event.target,
+        messages: event.messages,
+        hasMore: event.hasMore,
+        hostId,
+      }
+    case 'project_queue_changed':
+      return {
+        type: 'project_queue_changed',
+        projectSlug: event.projectSlug,
+        target: event.target,
+        queue: event.queue,
         hostId,
       }
     case 'project_subscriptions_changed':

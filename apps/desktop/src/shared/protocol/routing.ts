@@ -41,6 +41,7 @@ export type ProjectResponseRewriteKind =
   | 'wake-thread'
   | 'routine-runs'
   | 'p2p-receipt'
+  | 'rewind-message'
 
 export type ProjectKeyFieldPath = 'projectSlug' | 'slug'
 

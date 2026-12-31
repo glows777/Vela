@@ -37,6 +37,10 @@ import {
   ProjectThreadTodoSummarySchema,
   ProjectTurnStatusSchema,
 } from './projects-wire-schemas.ts'
+import {
+  PROJECTS_TURN_CONTROL_MODELS,
+  ProjectTargetQueueStateSchema,
+} from './projects-wire-turn-controls.ts'
 
 const ProjectInfoResultSchema = z
   .object({
@@ -92,24 +96,6 @@ const ProjectSteerThreadResultSchema = z
     wokeThread: z.boolean(),
   })
   .meta({ id: 'ProjectSteerThreadResult' })
-
-const ProjectMessagesPageResultSchema = z
-  .object({
-    projectSlug: z.string(),
-    target: z.string(),
-    messages: z.array(ProjectMessageSchema),
-    hasMore: z.boolean(),
-    turnStatus: ProjectTurnStatusSchema.nullable().optional(),
-  })
-  .meta({ id: 'ProjectMessagesPageResult' })
-
-const ProjectSendMessageResultSchema = z
-  .object({
-    projectSlug: z.string(),
-    target: z.string(),
-    message: ProjectMessageSchema,
-  })
-  .meta({ id: 'ProjectSendMessageResult' })
 
 const ProjectSubscriptionsListResultSchema = z
   .object({
@@ -489,6 +475,19 @@ const ProjectBridgeEventSchema = z
       status: ProjectTurnStatusSchema,
     }),
     z.object({
+      type: z.literal('project_queue_changed'),
+      projectSlug: z.string(),
+      target: z.string(),
+      queue: ProjectTargetQueueStateSchema,
+    }),
+    z.object({
+      type: z.literal('project_messages_replaced'),
+      projectSlug: z.string(),
+      target: z.string(),
+      messages: z.array(ProjectMessageSchema),
+      hasMore: z.boolean(),
+    }),
+    z.object({
       type: z.literal('project_reconciled'),
       projectSlug: z.string(),
       mainStatus: ProjectReconcileMainStatusSchema,
@@ -505,13 +504,12 @@ export type ProjectBridgeEvent = z.infer<typeof ProjectBridgeEventSchema>
 export const PROJECTS_PROTOCOL_MODELS = {
   ...PROJECTS_CORE_MODELS,
   ...PROJECTS_RESOURCE_MODELS,
+  ...PROJECTS_TURN_CONTROL_MODELS,
   ProjectInfoResult: ProjectInfoResultSchema,
   ProjectThreadsWithProposalsResult: ProjectThreadsWithProposalsResultSchema,
   ProjectReadThreadTerminalSummary: ProjectReadThreadTerminalSummarySchema,
   ProjectReadThreadResult: ProjectReadThreadResultSchema,
   ProjectSteerThreadResult: ProjectSteerThreadResultSchema,
-  ProjectMessagesPageResult: ProjectMessagesPageResultSchema,
-  ProjectSendMessageResult: ProjectSendMessageResultSchema,
   ProjectSubscriptionsListResult: ProjectSubscriptionsListResultSchema,
   ProjectPresenceViewResult: ProjectPresenceViewResultSchema,
   ProjectThreadApproval: ProjectThreadApprovalSchema,

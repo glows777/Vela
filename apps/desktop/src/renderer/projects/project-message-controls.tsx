@@ -281,9 +281,14 @@ export function ProjectMessageComposer({
   inputDataAttr,
   sendDataAttr,
   statusSlot,
+  queueSlot,
+  editBannerSlot,
   toolbarExtraRight,
   hint,
   onSend,
+  onSteer,
+  onQueuePopLast,
+  onQueueSteerFirst,
   onStop,
   onOpenSession,
   onOpenTerminal,
@@ -308,12 +313,20 @@ export function ProjectMessageComposer({
   inputDataAttr: string
   sendDataAttr: string
   statusSlot?: ReactNode
+  queueSlot?: ReactNode
+  editBannerSlot?: ReactNode
   toolbarExtraRight?: ReactNode
   hint?: ReactNode
   onSend: (
     text: string,
     attachments?: HerdrQueueAttachmentInput[],
   ) => Promise<void>
+  onSteer?: (
+    text: string,
+    attachments?: HerdrQueueAttachmentInput[],
+  ) => Promise<void>
+  onQueuePopLast?: () => boolean
+  onQueueSteerFirst?: () => boolean
   onStop?: () => void
   onOpenSession?: () => void
   onOpenTerminal?: () => void
@@ -384,12 +397,18 @@ export function ProjectMessageComposer({
     })
   }, [onStop, terminal])
 
-  const handleComposerSend = useCallback(
+  const submitComposerPayload = useCallback(
     async (
+      handler:
+        | ((
+            text: string,
+            attachments?: HerdrQueueAttachmentInput[],
+          ) => Promise<void>)
+        | undefined,
       text: string,
       attachments: ComposerAttachment[] | undefined,
     ): Promise<boolean> => {
-      if (disabled) return false
+      if (disabled || !handler) return false
       const prepared = prepareHerdrSendAttachments(attachments, t)
       if (!prepared.ok) {
         setSendError(prepared.error)
@@ -404,14 +423,26 @@ export function ProjectMessageComposer({
       }
       setSendError(null)
       try {
-        await onSend(text, queueAttachments)
+        await handler(text, queueAttachments)
         return true
       } catch (cause) {
         setSendError(errorMessage(cause))
         return false
       }
     },
-    [disabled, onSend, t],
+    [disabled, t],
+  )
+
+  const handleComposerSend = useCallback(
+    (text: string, attachments: ComposerAttachment[] | undefined) =>
+      submitComposerPayload(onSend, text, attachments),
+    [onSend, submitComposerPayload],
+  )
+
+  const handleComposerSteer = useCallback(
+    (text: string, attachments: ComposerAttachment[] | undefined) =>
+      submitComposerPayload(onSteer, text, attachments),
+    [onSteer, submitComposerPayload],
   )
 
   const staticEngineChip =
@@ -490,6 +521,7 @@ export function ProjectMessageComposer({
           </p>
         ) : null}
         <div ref={setModelErrorSlot} className="empty:hidden" />
+        {queueSlot}
         <Composer
           label={placeholder}
           runningPlaceholder={placeholder}
@@ -509,12 +541,20 @@ export function ProjectMessageComposer({
           sendLabel={sendAria}
           sendTitle={sendAria}
           onSend={handleComposerSend}
+          onSteer={
+            isTurnRunning && !disabled && onSteer
+              ? handleComposerSteer
+              : undefined
+          }
+          onQueuePopLast={disabled ? undefined : onQueuePopLast}
+          onQueueSteerFirst={disabled ? undefined : onQueueSteerFirst}
           onStop={
             isTurnRunning && !disabled && (onStop || isLiveTerminal)
               ? handleStop
               : undefined
           }
           stopPatienceMs={HERDR_STOP_PATIENCE_MS}
+          headerSlot={editBannerSlot}
           hint={hint}
           toolbarEnd={
             <>

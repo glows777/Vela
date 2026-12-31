@@ -5,14 +5,10 @@
  * `HerdrTranscriptBody` + `Steer` composer.
  */
 
-import { CornerDownLeft, Maximize2, RotateCcw } from 'lucide-react'
+import { CornerDownLeft, Maximize2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
-import type {
-  HerdrQueueAttachmentInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
@@ -29,7 +25,6 @@ import {
 import { useI18n } from '../i18n.tsx'
 import { IntelligentUiContext } from '../intelligent-ui/index.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
-import { StatusMark } from '../ui/status-mark.tsx'
 import {
   createProjectMessageFeedbackSender,
   useProjectMessageArtifacts,
@@ -44,7 +39,6 @@ import {
   ProjectSubscriptionBadges,
 } from './project-message-controls.tsx'
 import { ProjectMessageStream } from './project-message-stream.tsx'
-import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import { isProjectStreamWorking } from './project-turn-status-bar.tsx'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
@@ -64,12 +58,15 @@ import {
   buildDrilldownTranscriptView,
   NativeTodoList,
   ThreadDrilldownHeader,
+  ThreadDrilldownStatusBanner,
 } from './thread-drilldown-helpers.tsx'
 import {
   buildFallbackThreadTerminal,
   runThreadAutoWake,
   shouldAutoWakeProjectThread,
 } from './thread-fullscreen-dialog.tsx'
+import { useProjectMessageInteractions } from './use-project-message-interactions.tsx'
+import { useProjectThreadMessages } from './use-project-thread-messages.ts'
 
 export { buildDrilldownTranscriptView, NativeTodoList }
 
@@ -139,6 +136,7 @@ export function ThreadDrilldown({
   const currentKeyRef = useRef<string | null>(null)
   const resolvedLocallyRef = useRef(false)
   const mountedRef = useRef(true)
+  const drilldownRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -360,19 +358,28 @@ export function ThreadDrilldown({
     return optimisticSteers.filter((m) => !baseTexts.has(m.text.trim()))
   }, [drilldownView.baseMessages, optimisticSteers])
 
+  const handleFocusDrilldownComposer = useCallback(() => {
+    drilldownRef.current
+      ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
+      ?.focus()
+  }, [])
+
+  const interactions = useProjectMessageInteractions({
+    projectKey: projectSlug,
+    target: thread.id,
+    messages: threadMessages.feed.messages,
+    turnStatus: threadMessages.turnStatus,
+    queue: threadMessages.queue,
+    terminal,
+    draftKey: `${projectSlug}:${thread.id}`,
+    disabled: isRemoteOffline || reopening,
+    onFocusComposer: handleFocusDrilldownComposer,
+  })
+
   const handleLoadEarlierTranscript = useCallback(async () => {
     if (!isLiveTerminal) return
     await liveTranscript.loadEarlier()
   }, [isLiveTerminal, liveTranscript])
-
-  const handleSendThreadMessage = useCallback(
-    async (text: string, attachments?: HerdrQueueAttachmentInput[]) => {
-      if (isRemoteOffline) return
-      setActionError(null)
-      await threadMessages.sendMessage(text, attachments)
-    },
-    [isRemoteOffline, threadMessages],
-  )
 
   const handleSteer = useCallback(async () => {
     const trimmed = steerText.trim()
@@ -546,50 +553,20 @@ export function ThreadDrilldown({
   )
 
   const composerStatusBanner = (
-    <>
-      {waking || reopening ? (
-        <p
-          className="m-0 px-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted"
-          role="status"
-          data-thread-waking={thread.id}
-        >
-          <StatusMark state="loading" size={11} />
-          <span>
-            {reopening
-              ? t('projects.thread.reopening')
-              : t('projects.thread.waking')}
-          </span>
-        </p>
-      ) : isWorktreeCleaned ? (
-        <div
-          className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-muted"
-          data-thread-worktree-cleaned-hint={thread.id}
-        >
-          <span className="truncate">
-            {t('projects.thread.worktreeCleanedHint')}
-          </span>
-          <button
-            type="button"
-            className="vela-tactile inline-flex flex-none items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-fill-quiet text-ink text-[11px] font-medium cursor-default hover:bg-sidebar-hover disabled:opacity-45"
-            disabled={reopening || sending}
-            data-thread-reopen-inline={thread.id}
-            onClick={() => void handleReopen()}
-          >
-            <RotateCcw size={10.5} aria-hidden="true" />
-            <span>{t('projects.thread.reopen')}</span>
-          </button>
-        </div>
-      ) : null}
-      {actionError ? (
-        <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
-          {actionError}
-        </p>
-      ) : null}
-    </>
+    <ThreadDrilldownStatusBanner
+      threadId={thread.id}
+      waking={waking}
+      reopening={reopening}
+      isWorktreeCleaned={isWorktreeCleaned}
+      sending={sending}
+      error={actionError || interactions.interactionError}
+      onReopen={() => void handleReopen()}
+    />
   )
 
   return (
     <div
+      ref={drilldownRef}
       className="flex flex-1 flex-col min-h-0"
       data-project-thread-drilldown={thread.id}
       data-thread-drilldown-mode={viewMode}
@@ -661,8 +638,9 @@ export function ThreadDrilldown({
               isWorking={isThreadWorking}
               onLoadEarlier={threadMessages.loadEarlier}
               onSendFollowUp={
-                isRemoteOffline ? undefined : handleSendThreadMessage
+                isRemoteOffline ? undefined : interactions.handleSend
               }
+              getHumanMessageActions={interactions.getHumanMessageActions}
             />
           </SessionArtifactsContext.Provider>
         </div>
@@ -733,9 +711,15 @@ export function ThreadDrilldown({
           inputDataAttr={`thread:${thread.id}`}
           sendDataAttr={`thread:${thread.id}`}
           statusSlot={composerStatusBanner}
+          queueSlot={interactions.queueDockNode}
+          editBannerSlot={interactions.editBannerNode}
           toolbarExtraRight={composerFooterRight}
           onOpenSession={() => setViewMode('session')}
-          onSend={handleSendThreadMessage}
+          onSend={interactions.handleSend}
+          onSteer={interactions.handleSteer}
+          onStop={interactions.handleStop}
+          onQueuePopLast={interactions.handleQueuePopLast}
+          onQueueSteerFirst={interactions.handleQueueSteerFirst}
         />
       ) : (
         <div className={styles.threadComposerWrap}>
@@ -792,6 +776,7 @@ export function ThreadDrilldown({
         onClose={() => setCleanupDialogOpen(false)}
         onCleaned={() => setActionError(null)}
       />
+      {interactions.rewindDialogNode}
     </div>
   )
 }

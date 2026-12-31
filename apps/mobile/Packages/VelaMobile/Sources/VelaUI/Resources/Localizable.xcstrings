@@ -4793,6 +4793,23 @@
         }
       }
     },
+    "Edit & Resend": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit & Resend"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑并重发"
+          }
+        }
+      }
+    },
     "Edit Routine": {
       "localizations": {
         "en": {
@@ -4837,6 +4854,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤回并编辑待发消息"
+          }
+        }
+      }
+    },
+    "Editing message — send to rewind & resend": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editing message — send to rewind & resend"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在编辑消息 — 发送后将回退并重发"
           }
         }
       }
@@ -11467,6 +11501,23 @@
         }
       }
     },
+    "Rewinding Main Channel only rewinds the Coordinator conversation. Existing Threads and their Git worktrees remain untouched.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rewinding Main Channel only rewinds the Coordinator conversation. Existing Threads and their Git worktrees remain untouched."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回退主频道仅会回退 Coordinator 对话，已创建的 Threads 及其 Git Worktrees 会保持不变。"
+          }
+        }
+      }
+    },
     "Rewind…": {
       "localizations": {
         "en": {
@@ -12247,6 +12298,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先发送至少一条消息后再执行回退或分支。"
+          }
+        }
+      }
+    },
+    "Send at least one message before rewinding this conversation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send at least one message before rewinding this conversation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先发送至少一条消息后再回退此对话。"
           }
         }
       }
@@ -13949,6 +14017,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "此设备没有可用的摄像头。请关闭此页面后点击“粘贴链接”，或手动输入桥接 URL 和 Token。"
+          }
+        }
+      }
+    },
+    "This message is outside the active session history (for example after Handoff or compaction).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This message is outside the active session history (for example after Handoff or compaction)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该消息已不在当前活跃会话中（例如已执行 Handoff 或上下文压缩）。"
           }
         }
       }

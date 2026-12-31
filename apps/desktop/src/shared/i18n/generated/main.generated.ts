@@ -55,10 +55,12 @@ export type SimpleMessageKey =
   | "main.menu.services" | "main.menu.settings" | "main.menu.showAll" | "main.menu.toggleDevTools"
   | "main.menu.toggleFullScreen" | "main.menu.undo" | "main.menu.velaWebsite" | "main.menu.view"
   | "main.menu.window" | "main.menu.zoom" | "main.menu.zoomIn" | "main.menu.zoomOut"
-  | "main.tailscale.commandFailed" | "main.tailscale.notFound" | "main.tailscale.timeout"
-  | "main.updates.available" | "main.updates.cachedHint" | "main.updates.cancelled"
-  | "main.updates.checking" | "main.updates.downloading" | "main.updates.idle"
-  | "main.updates.savingDrafts" | "main.updates.switchInProgress" | "main.updates.upToDate"
+  | "main.projects.rewind.agentBusy" | "main.projects.rewind.messageNotFound"
+  | "main.projects.rewind.notSupported" | "main.tailscale.commandFailed" | "main.tailscale.notFound"
+  | "main.tailscale.timeout" | "main.updates.available" | "main.updates.cachedHint"
+  | "main.updates.cancelled" | "main.updates.checking" | "main.updates.downloading"
+  | "main.updates.idle" | "main.updates.savingDrafts" | "main.updates.switchInProgress"
+  | "main.updates.upToDate"
 
 export interface ParameterizedMessageParams {
   readonly "main.about.licenseLine": { readonly homepage: string | number; readonly license: string | number }
@@ -92,5 +94,6 @@ export interface ParameterizedMessageParams {
   readonly "main.menu.about": { readonly name: string | number }
   readonly "main.menu.hide": { readonly name: string | number }
   readonly "main.menu.quitName": { readonly name: string | number }
+  readonly "main.projects.rewind.unsupportedMode": { readonly mode: string | number }
   readonly "main.updates.disabled": { readonly name: string | number }
 }

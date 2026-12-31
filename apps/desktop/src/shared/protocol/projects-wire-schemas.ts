@@ -193,6 +193,7 @@ const ProjectTurnPhaseSchema = z
     'holding',
     'silent',
     'completed',
+    'stopped',
     'error',
   ])
   .meta({ id: 'ProjectTurnPhase' })

@@ -543,6 +543,59 @@ export class ProjectChannelStore {
     return await this.findMessage(layout, safeId)
   }
 
+  /**
+   * Atomically truncates `channel/messages.jsonl` or `threads/<threadId>/messages.jsonl`
+   * strictly BEFORE `messageId` (removing `messageId` and all subsequent entries in that
+   * target log while leaving sibling thread logs untouched and preserving monotonic clocks).
+   */
+  async truncateBeforeMessage(
+    slug: string,
+    target: 'channel' | string,
+    messageId: string,
+  ): Promise<{
+    targetMessage: ProjectMessage
+    removedCount: number
+    remainingCount: number
+    remainingMessages: ProjectMessage[]
+  }> {
+    const safeMsgId = assertSafeChannelId(messageId, 'messageId')
+    const preLayout = await this.requireProjectLayout(slug)
+    const resolvedTarget = this.resolveTargetLogFile(preLayout, target)
+
+    return await withFileLock(
+      preLayout.channelLockFile,
+      async () => {
+        const layout = await this.requireProjectLayout(preLayout.slug)
+        const msgs = await this.readLogMessages(layout, resolvedTarget.filePath)
+        const idx = msgs.findIndex((m) => m.id === safeMsgId)
+        if (idx === -1) {
+          throw new Error(
+            `Message "${safeMsgId}" not found in "${resolvedTarget.target}" log for project "${layout.slug}".`,
+          )
+        }
+        const targetMessage = msgs[idx]!
+        const kept = msgs.slice(0, idx)
+        const removedCount = msgs.length - kept.length
+        const serialized =
+          kept.length === 0
+            ? ''
+            : `${kept.map((m) => JSON.stringify(m)).join('\n')}\n`
+        await writeFileAtomic(resolvedTarget.filePath, serialized, {
+          rootBoundary: layout.projectDir,
+          mode: PRIVATE_FILE_MODE,
+        })
+        this.invalidatePresenceCache(layout.slug)
+        return {
+          targetMessage,
+          removedCount,
+          remainingCount: kept.length,
+          remainingMessages: kept,
+        }
+      },
+      { rootBoundary: this.root.projectsRoot },
+    )
+  }
+
   /** Deletes a thread's message log directory atomically and invalidates presence cache. */
   async deleteThreadMessages(slug: string, threadId: string): Promise<boolean> {
     const safeThreadId = assertSafeChannelId(threadId, 'threadId')

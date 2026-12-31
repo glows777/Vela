@@ -158,6 +158,29 @@ export class ProjectTurnStatusTracker {
     })
   }
 
+  recordStopped(
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    active: Pick<ActiveWakeState, 'wakeId' | 'reason' | 'sentAt'> | null,
+  ): ProjectTurnStatus {
+    const nowMs = this.now()
+    const startedAt = active?.sentAt
+    const durationMs =
+      startedAt !== undefined ? Math.max(0, nowMs - startedAt) : undefined
+    const status: ProjectTurnStatus = {
+      projectSlug,
+      target: projectWakeTargetId(target),
+      phase: 'stopped',
+      ...(active?.wakeId ? { wakeId: active.wakeId } : {}),
+      reason: 'user_stopped',
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      updatedAt: nowMs,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    }
+    this.emit(projectSlug, target, status)
+    return status
+  }
+
   recordError(
     projectSlug: string,
     target: ProjectWakeTarget,
@@ -252,11 +275,12 @@ export class ProjectTurnStatusTracker {
   }
 }
 
-async function rollbackWakeTurnStateLocked(params: {
+async function closeProjectTurnStateLocked(params: {
   agentDir: string
   projectSlug: string
   sessionThreadId: string
-  wakeId: string
+  matchWakeId?: string
+  reason: string | null
   now: () => number
 }): Promise<void> {
   const loc = projectTurnStateLocation(
@@ -266,15 +290,43 @@ async function rollbackWakeTurnStateLocked(params: {
   )
   if (!existsSync(loc.rootBoundary)) return
   await mutateProjectTurnState(loc.filePath, loc.rootBoundary, (cur) => {
-    if (cur?.wakeId !== params.wakeId) return null
+    if (params.matchWakeId !== undefined && cur?.wakeId !== params.matchWakeId)
+      return null
     return {
       wakeId: null,
       closed: true,
       terminated: false,
-      reason: null,
+      reason: params.reason,
       updatedAt: params.now(),
     }
   }).catch(() => {})
+}
+
+async function rollbackWakeTurnStateLocked(params: {
+  agentDir: string
+  projectSlug: string
+  sessionThreadId: string
+  wakeId: string
+  now: () => number
+}): Promise<void> {
+  await closeProjectTurnStateLocked({
+    ...params,
+    matchWakeId: params.wakeId,
+    reason: null,
+  })
+}
+
+export async function disarmProjectTurnStateLocked(params: {
+  agentDir: string
+  projectSlug: string
+  sessionThreadId: string
+  reason?: string
+  now: () => number
+}): Promise<void> {
+  await closeProjectTurnStateLocked({
+    ...params,
+    reason: params.reason ?? 'user_stopped',
+  })
 }
 
 export async function openWakeTurnStateLocked(params: {
