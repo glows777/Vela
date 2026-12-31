@@ -5,13 +5,16 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import {
   adaptiveFirstChunkBytes,
@@ -404,4 +407,274 @@ describe('Slice C4 Group 2: Unified 0-byte adaptive byte-window tail + 4-slot li
       expect(pool.queuedWaiters).toBe(0)
     }
   }, 30_000)
+
+  test('ByteWindowSource edge cases: cross-chunk UTF-8, partial-line completion, rolling 4 KiB append, rotation/delete, zstd paging, and remote upgrade', async () => {
+    const home = makeHome()
+    const claudeDir = join(home, '.claude', 'projects', 'edge-cases')
+    const codexDir = join(home, '.codex', 'sessions', '2026', '12', '31')
+    mkdirSync(claudeDir, { recursive: true })
+    mkdirSync(codexDir, { recursive: true })
+    const io = makeLocalIO(home)
+
+    // 1. Cross-chunk 3-byte CJK & 4-byte emoji UTF-8 across backward/forward windows
+    const utf8Path = join(claudeDir, 'utf8-chunks.jsonl')
+    const emojiBlock = '🚀中文边界テスト😀'.repeat(120)
+    const utf8Rows = Array.from({ length: 18 }, (_, i) =>
+      claudeLine(i, emojiBlock),
+    )
+    writeFileSync(utf8Path, `${utf8Rows.join('\n')}\n`, 'utf8')
+    const utf8Reader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'utf8-edge',
+        path: utf8Path,
+        source: 'manual',
+      },
+      on: null,
+      io,
+      pageSize: 4,
+      byteWindowTargetBytes: 4096,
+    })
+    const utf8Snap1 = await utf8Reader.open()
+    expect(utf8Snap1.hasEarlier).toBe(true)
+    expect(utf8Snap1.messages).toHaveLength(2)
+    // Exact pageSize regression: loadEarlier with endByte must not count the trailing \n at lineEnd as an empty line.
+    const exactPagePath = join(claudeDir, 'exact-page.jsonl')
+    writeFileSync(
+      exactPagePath,
+      `${Array.from({ length: 12 }, (_, i) => claudeLine(i, `row-${i}`)).join('\n')}\n`,
+      'utf8',
+    )
+    const exactReader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'exact-page',
+        path: exactPagePath,
+        source: 'manual',
+      },
+      on: null,
+      io,
+      pageSize: 4,
+    })
+    const ep1 = await exactReader.open()
+    expect(ep1.messages).toHaveLength(4)
+    const ep2 = await exactReader.loadEarlier()
+    expect(ep2.messages).toHaveLength(8)
+    const ep3 = await exactReader.loadEarlier()
+    expect(ep3.messages).toHaveLength(12)
+    expect(ep3.hasEarlier).toBe(false)
+
+    let utf8Snap = utf8Snap1
+    while (utf8Snap.hasEarlier) utf8Snap = await utf8Reader.loadEarlier()
+    expect(utf8Snap.messages).toHaveLength(18)
+    for (let i = 0; i < 18; i++) {
+      expect(utf8Snap.messages[i]?.text).toBe(`msg-${i} ${emojiBlock}`)
+      expect(utf8Snap.messages[i]?.text).not.toContain('\uFFFD')
+    }
+
+    // 2. Half-line at initial EOF -> completed later, plus split multi-byte UTF-8 sequence across appends
+    const halfPath = join(claudeDir, 'half-line.jsonl')
+    const fullFirst = `${claudeLine(0, '你好世界🎉')}\n`
+    const firstBuf = Buffer.from(fullFirst, 'utf8')
+    const splitAt = firstBuf.indexOf(0xf0) + 2 // split right inside 4-byte emoji
+    writeFileSync(halfPath, firstBuf.subarray(0, splitAt))
+    const halfReader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'half-edge',
+        path: halfPath,
+        source: 'manual',
+      },
+      on: null,
+      io,
+    })
+    const emptyOpen = await halfReader.open()
+    expect(emptyOpen.messages).toEqual([])
+    expect(emptyOpen.totalLines).toBe(0)
+
+    appendFileSync(halfPath, firstBuf.subarray(splitAt))
+    const completed = await halfReader.tail()
+    expect(completed.messages.map((m) => m.text)).toEqual(['msg-0 你好世界🎉'])
+
+    // 3. Rapid sequential appends crossing 4 KiB rolling fingerprint boundary + structural sharing
+    const appPath = join(claudeDir, 'rolling-fp.jsonl')
+    writeFileSync(appPath, `${claudeLine(0, 'seed-0')}\n`, 'utf8')
+    const appReader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'rolling-fp',
+        path: appPath,
+        source: 'manual',
+      },
+      on: null,
+      io,
+    })
+    const s0 = await appReader.open()
+    expect(await appReader.tail()).toBe(s0)
+    let prevSnap = s0
+    for (let i = 1; i <= 25; i++) {
+      appendFileSync(
+        appPath,
+        `${claudeLine(i, `step-${i}-${'a'.repeat(300)}`)}\n`,
+        'utf8',
+      )
+      const next = await appReader.tail()
+      expect(next.messages).toHaveLength(i + 1)
+      expect(next.messages[0]).toBe(prevSnap.messages[0])
+      prevSnap = next
+    }
+
+    // 4. Truncation, inode rotation, and delete+recreate reset cleanly
+    truncateSync(appPath, 0)
+    writeFileSync(appPath, `${claudeLine(100, 'truncated-fresh')}\n`, 'utf8')
+    const afterTrunc = await appReader.tail()
+    expect(afterTrunc.messages.map((m) => m.text)).toEqual([
+      'msg-100 truncated-fresh',
+    ])
+
+    const rotatedTmp = join(claudeDir, 'rolling-fp.tmp')
+    writeFileSync(rotatedTmp, `${claudeLine(101, 'rotated-inode')}\n`, 'utf8')
+    renameSync(rotatedTmp, appPath)
+    const afterRot = await appReader.tail()
+    expect(afterRot.messages.map((m) => m.text)).toEqual([
+      'msg-101 rotated-inode',
+    ])
+
+    unlinkSync(appPath)
+    const afterDel = await appReader.tail()
+    expect(afterDel.messages).toEqual([])
+    writeFileSync(
+      appPath,
+      `${claudeLine(102, 'recreated-after-unlink')}\n`,
+      'utf8',
+    )
+    const afterRecreate = await appReader.tail()
+    expect(afterRecreate.messages.map((m) => m.text)).toEqual([
+      'msg-102 recreated-after-unlink',
+    ])
+
+    // 5. .jsonl.zst lazy Buffer paging + UTF-8 preservation + archive replacement
+    const zstPath = join(codexDir, 'edge-utf8.jsonl.zst')
+    const mkCodexZst = (tag: string, count: number) =>
+      zstdCompressSync(
+        Buffer.from(
+          `${Array.from({ length: count }, (_, i) =>
+            JSON.stringify({
+              type: 'event_msg',
+              timestamp: `2026-12-31T00:00:${String(i).padStart(2, '0')}Z`,
+              payload: { type: 'user_message', message: `${tag}-${i}-中文🚀` },
+            }),
+          ).join('\n')}\n`,
+          'utf8',
+        ),
+      )
+    writeFileSync(zstPath, mkCodexZst('v1', 9))
+    const zstReader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: 'zst-edge',
+        path: zstPath,
+        source: 'manual',
+      },
+      on: null,
+      io,
+      pageSize: 3,
+    })
+    const z0 = await zstReader.open()
+    expect(zstReader.getIdMode()).toBe('line')
+    expect(z0.messages.map((m) => m.text)).toEqual([
+      'v1-6-中文🚀',
+      'v1-7-中文🚀',
+      'v1-8-中文🚀',
+    ])
+    const z1 = await zstReader.loadEarlier()
+    expect(z1.messages).toHaveLength(6)
+    expect(z1.messages[0]?.text).toBe('v1-3-中文🚀')
+    writeFileSync(zstPath, mkCodexZst('v2', 2))
+    const z2 = await zstReader.tail()
+    expect(z2.messages.map((m) => m.text)).toEqual([
+      'v2-0-中文🚀',
+      'v2-1-中文🚀',
+    ])
+
+    // 6. Remote ByteWindowSource seamless upgrade from file.read -> python3 byte-window on >64MB
+    const remoteRel = '.claude/projects/edge-cases/remote-upgrade.jsonl'
+    const remoteAbs = join(home, remoteRel)
+    writeFileSync(
+      remoteAbs,
+      `${[claudeLine(0, 'remote-p1-中文'), claudeLine(1, 'remote-p2-🚀')].join('\n')}\n`,
+      'utf8',
+    )
+    let over64 = false
+    const remoteIo: TranscriptIO = {
+      homeDir: home,
+      isLocal: () => false,
+      async readLines({ offset, limit }) {
+        if (over64) throw new Error('file is over 64 MB')
+        const raw = await Bun.file(remoteAbs).text()
+        const rows = raw.trimEnd().split('\n')
+        const slice = rows.slice(offset - 1, offset - 1 + limit)
+        return {
+          text: slice.length ? `${slice.join('\n')}\n` : '',
+          first: offset,
+          last: offset + slice.length - 1,
+          lines: rows.length,
+        }
+      },
+      async readLocalFile() {
+        return null
+      },
+      async exec({ argv }) {
+        const proc = Bun.spawn(argv, {
+          cwd: home,
+          env: { ...process.env, HOME: home },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        })
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+        return { code, stdout, stderr }
+      },
+    }
+    const remoteReader = createTranscriptTailReader({
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'rem-up',
+        path: remoteRel,
+        source: 'label',
+      },
+      on: 'remote-box',
+      io: remoteIo,
+      pageSize: 1,
+    })
+    const r0 = await remoteReader.open()
+    expect(remoteReader.getIdMode()).toBe('line')
+    expect(r0.messages.map((m) => m.text)).toEqual(['msg-1 remote-p2-🚀'])
+
+    over64 = true
+    appendFileSync(
+      remoteAbs,
+      `${claudeLine(2, 'remote-p3-after-upgrade')}\n`,
+      'utf8',
+    )
+    const r1 = await remoteReader.tail()
+    expect(remoteReader.getIdMode()).toBe('byte')
+    expect(r1.messages.map((m) => m.text)).toEqual([
+      'msg-2 remote-p3-after-upgrade',
+    ])
+    const r2 = await remoteReader.loadEarlier()
+    expect(r2.messages.map((m) => m.text)).toEqual([
+      'msg-1 remote-p2-🚀',
+      'msg-2 remote-p3-after-upgrade',
+    ])
+  })
 })

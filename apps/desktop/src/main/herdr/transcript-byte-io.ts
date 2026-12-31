@@ -1,177 +1,139 @@
 /**
  * Local (`O_NOFOLLOW`, `nlink === 1`, single-pass adaptive `readSync`)
- * byte-window reader and shared byte-window types/constants for unified
- * Herdr JSONL transcript paging from byte 0 (and remote fallback when
- * `herdr-core`'s 64 MiB `file.read` cap is hit).
+ * byte-window reader and `ByteWindowSource` factory for Herdr JSONL transcripts.
  */
 
 import { assertUnderAllowedRoot } from './parsers/normalize.ts'
-import type { IndexedLine, TranscriptEngine } from './parsers/types.ts'
+import type {
+  FileSessionBinding,
+  IndexedLine,
+  TranscriptEngine,
+  TranscriptIO,
+} from './parsers/types.ts'
 import {
-  compactOversizedLine,
+  decodeWindowLine,
   salvageTruncatedOversizedLine,
 } from './transcript-byte-salvage.ts'
+import { resolveAllowedTranscriptPath } from './transcript-store/addressing.ts'
 import {
-  readExactSync as readExact,
+  readExactSync,
+  readLocalFingerprintBuf,
+  readLocalFingerprintSync,
   withLocalRegularFd,
 } from './transcript-store/local-fd.ts'
+import {
+  ADAPTIVE_MAX_CHUNK_BYTES,
+  ADAPTIVE_MIN_CHUNK_BYTES,
+  adaptiveFirstChunkBytes,
+  BYTE_WINDOW_CHUNK_BYTES,
+  type ByteWindowIdentity,
+  type ByteWindowPage,
+  type ByteWindowSource,
+  type ByteWindowTailResult,
+  createByteWindowAdapter,
+  LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
+  MAX_SINGLE_LINE_READ_BYTES,
+  OVERSIZE_HEAD_BYTES,
+  OVERSIZE_TAIL_BYTES,
+  REMOTE_MAX_WINDOW_BYTES,
+  sanitizeTranscriptError,
+  TAIL_FINGERPRINT_BYTES,
+  UNIFIED_BYTE_WINDOW_THRESHOLD_BYTES,
+} from './transcript-store/types.ts'
 
-/** Unified adaptive byte-window threshold: read every local regular transcript from byte 0. */
-export const UNIFIED_BYTE_WINDOW_THRESHOLD_BYTES = 0
-const ADAPTIVE_MIN_CHUNK_BYTES = 64 * 1024
-const ADAPTIVE_MAX_CHUNK_BYTES = 2 * 1024 * 1024
-const ADAPTIVE_BYTES_PER_ITEM = 8 * 1024
-const COMPACT_LINE_THRESHOLD_BYTES = ADAPTIVE_MAX_CHUNK_BYTES
-const BYTE_WINDOW_CHUNK_BYTES = 256 * 1024
-const MAX_SINGLE_LINE_READ_BYTES = 8 * 1024 * 1024
-export const REMOTE_MAX_WINDOW_BYTES = 4 * 1024 * 1024
-export const REMOTE_MAX_SINGLE_LINE_BYTES = 2 * 1024 * 1024
-export const TAIL_FINGERPRINT_BYTES = 4096
-const OVERSIZE_HEAD_BYTES = 64 * 1024
-const OVERSIZE_TAIL_BYTES = 4 * 1024
-const AGY_HYDRATE_MAX_BYTES = 2 * 1024 * 1024
-
-const OVER_64MB_RE = /\bis over 64\s*MB\b/i
-const RAW_REMOTE_READER_ERR_RE =
-  /\b(?:python3|traceback \(most recent call last\)|vela[-_]byte[-_]win|os\.lstat|os\.open)\b/i
-
-export const LARGE_TRANSCRIPT_UNREADABLE_MESSAGE =
-  'Unable to load this large transcript right now. Open Terminal to view it.'
-
-/**
- * Adaptive initial byte window sized to requested items/lines:
- * `min(2 MiB, max(64 KiB, want * 8 KiB))`.
- */
-export function adaptiveFirstChunkBytes(want: number): number {
-  const safeWant = Number.isFinite(want) ? Math.max(1, Math.floor(want)) : 1
-  return Math.min(
-    ADAPTIVE_MAX_CHUNK_BYTES,
-    Math.max(ADAPTIVE_MIN_CHUNK_BYTES, safeWant * ADAPTIVE_BYTES_PER_ITEM),
-  )
+export {
+  adaptiveFirstChunkBytes,
+  LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
+  REMOTE_MAX_WINDOW_BYTES,
+  sanitizeTranscriptError,
+  UNIFIED_BYTE_WINDOW_THRESHOLD_BYTES,
 }
+
+const AGY_HYDRATE_MAX_BYTES = 2 * 1024 * 1024
 
 type ByteWindowOptions = {
   targetBytes?: number
   maxSingleLineReadBytes?: number
   expectedIdentity?: ByteWindowIdentity
 }
-
-export type ByteWindowIdentity = {
-  dev: string
-  ino: string
-}
-
-export type ByteWindowPage = {
-  fileSize: number
-  identity: ByteWindowIdentity
-  windowStartByte: number
-  windowEndByte: number
-  fingerprint: string
-  lines: IndexedLine[]
-  /** Exact number of bytes read from disk during this page operation (local path). */
-  bytesRead?: number
-}
-
-export type ByteWindowTailResult =
-  | { kind: 'unchanged'; fileSize: number }
-  | { kind: 'reset' }
-  | { kind: 'append'; page: ByteWindowPage }
-
 type CachedChunk = { start: number; end: number; buf: Buffer }
 
-export function isOver64MbError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return OVER_64MB_RE.test(message)
-}
+const initialStep = (target: number, pageSize: number) =>
+  Math.min(
+    BYTE_WINDOW_CHUNK_BYTES,
+    Math.max(
+      TAIL_FINGERPRINT_BYTES,
+      Math.min(
+        target,
+        pageSize <= 8 ? ADAPTIVE_MIN_CHUNK_BYTES : BYTE_WINDOW_CHUNK_BYTES,
+      ),
+    ),
+  )
 
-/**
- * Masks `is over 64 MB` and internal remote-reader failures behind a concise
- * user-facing fallback while leaving actionable errors (e.g. `EACCES`, SSH drop)
- * intact for callers that surface them.
- */
-export function sanitizeTranscriptError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  if (OVER_64MB_RE.test(message) || RAW_REMOTE_READER_ERR_RE.test(message)) {
-    return LARGE_TRANSCRIPT_UNREADABLE_MESSAGE
-  }
-  return message
-}
+const emptyPage = (
+  fileSize: number,
+  identity: ByteWindowIdentity,
+  bytesRead: number,
+): ByteWindowPage => ({
+  fileSize,
+  identity,
+  windowStartByte: 0,
+  windowEndByte: 0,
+  fingerprint: '',
+  lines: [],
+  bytesRead,
+})
 
-/** Returns local regular-file byte size, or `null` when the file does not exist locally. */
-export function statLocalTranscriptSize(safePath: string): number | null {
-  return withLocalRegularFd(safePath, (_fd, stat) => stat.size)
-}
-
-function readLocalFingerprint(
-  fd: number,
-  endByte: number,
-): {
-  hex: string
-  bytesRead: number
-} {
-  if (endByte <= 0) return { hex: '', bytesRead: 0 }
-  const len = Math.min(TAIL_FINGERPRINT_BYTES, endByte)
-  const buf = Buffer.allocUnsafe(len)
-  const got = readExact(fd, buf, endByte - len, len)
-  return { hex: buf.subarray(0, got).toString('hex'), bytesRead: got }
-}
-
-function decodeLineBuffer(
-  raw: Buffer,
-  lineStart: number,
-  engine: TranscriptEngine,
-  compactThreshold: number,
-): IndexedLine | null {
-  let slice = raw
-  if (slice.length > 0 && slice[slice.length - 1] === 0x0d) {
-    slice = slice.subarray(0, slice.length - 1)
-  }
-  if (slice.length === 0) return null
-  const text = slice.toString('utf8')
-  const finalText =
-    slice.length > compactThreshold ? compactOversizedLine(text, engine) : text
-  return finalText ? { lineNumber: lineStart + 1, text: finalText } : null
-}
-
-function sliceFromChunks(
-  chunksDesc: readonly CachedChunk[],
-  start: number,
-  end: number,
+function sliceChunks(
+  chunks: readonly CachedChunk[],
+  s: number,
+  e: number,
 ): Buffer {
-  const parts: Buffer[] = []
-  for (let i = chunksDesc.length - 1; i >= 0; i--) {
-    const c = chunksDesc[i]!
-    if (c.end <= start || c.start >= end) continue
-    const lo = Math.max(start, c.start) - c.start
-    const hi = Math.min(end, c.end) - c.start
-    parts.push(c.buf.subarray(lo, hi))
+  if (chunks.length === 1 && chunks[0]!.start <= s && chunks[0]!.end >= e) {
+    return chunks[0]!.buf.subarray(s - chunks[0]!.start, e - chunks[0]!.start)
   }
-  if (parts.length === 0) return Buffer.alloc(0)
-  return parts.length === 1 ? parts[0]! : Buffer.concat(parts)
+  const parts: Buffer[] = []
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    const c = chunks[i]!
+    if (c.end > s && c.start < e) {
+      parts.push(
+        c.buf.subarray(
+          Math.max(s, c.start) - c.start,
+          Math.min(e, c.end) - c.start,
+        ),
+      )
+    }
+  }
+  return !parts.length
+    ? Buffer.alloc(0)
+    : parts.length === 1
+      ? parts[0]!
+      : Buffer.concat(parts)
 }
 
-function findLastNewlineInCached(
-  chunksDesc: readonly CachedChunk[],
-  beforeByte: number,
-): number {
-  for (let i = 0; i < chunksDesc.length; i++) {
-    const c = chunksDesc[i]!
-    if (c.start >= beforeByte) continue
-    const limit = Math.min(c.end, beforeByte) - c.start
-    if (limit <= 0) continue
-    const idx = c.buf.subarray(0, limit).lastIndexOf(0x0a)
+function findPrevNl(chunks: readonly CachedChunk[], before: number): number {
+  for (const c of chunks) {
+    if (c.start >= before) continue
+    const idx = c.buf
+      .subarray(0, Math.min(c.end, before) - c.start)
+      .lastIndexOf(0x0a)
     if (idx >= 0) return c.start + idx
   }
   return -1
 }
 
-/**
- * Reads a bounded, single-pass adaptive backward page of complete `\n`-terminated
- * lines ending at `endByte` (or at the last complete `\n` before EOF when
- * `endByte` is omitted). Never re-reads already scanned bytes, uses
- * `firstChunk(want) = min(2 MiB, max(64 KiB, want * 8 KiB))` by default, and
- * always advances by at least 1 complete line while salvaging lines `> 8 MiB`.
- */
+function pushSalvaged(
+  out: IndexedLine[],
+  lineStart: number,
+  head: Buffer,
+  tail: Buffer,
+  engine: TranscriptEngine,
+): void {
+  const text = salvageTruncatedOversizedLine(head, tail, engine)
+  if (text) out.push({ lineNumber: lineStart + 1, text })
+}
+
+/** Single-pass adaptive backward page reader for local regular files (`O_NOFOLLOW`, `nlink === 1`). */
 export function readLocalBackwardPage(
   safePath: string,
   engine: TranscriptEngine,
@@ -180,222 +142,132 @@ export function readLocalBackwardPage(
   options?: ByteWindowOptions,
 ): ByteWindowPage | 'shrunk' | null {
   const targetBytes = options?.targetBytes ?? adaptiveFirstChunkBytes(pageSize)
-  const compactThreshold = options?.targetBytes ?? COMPACT_LINE_THRESHOLD_BYTES
-  const maxSingleLineReadBytes =
-    options?.maxSingleLineReadBytes ?? MAX_SINGLE_LINE_READ_BYTES
-  const expectedIdentity = options?.expectedIdentity
+  const compactCap = options?.targetBytes ?? ADAPTIVE_MAX_CHUNK_BYTES
+  const maxLine = options?.maxSingleLineReadBytes ?? MAX_SINGLE_LINE_READ_BYTES
+  const expectedId = options?.expectedIdentity
 
   return withLocalRegularFd(safePath, (fd, stat) => {
     const fileSize = stat.size
-    const identity: ByteWindowIdentity = {
-      dev: String(stat.dev),
-      ino: String(stat.ino),
-    }
+    const identity = { dev: String(stat.dev), ino: String(stat.ino) }
     if (
       endByte !== undefined &&
       (fileSize < endByte ||
-        (expectedIdentity &&
-          (identity.dev !== expectedIdentity.dev ||
-            identity.ino !== expectedIdentity.ino)))
+        (expectedId &&
+          (identity.dev !== expectedId.dev || identity.ino !== expectedId.ino)))
     ) {
       return 'shrunk' as const
     }
-
-    const effectiveEnd = endByte === undefined ? fileSize : endByte
-    if (effectiveEnd <= 0) {
-      return {
-        fileSize,
-        identity,
-        windowStartByte: 0,
-        windowEndByte: 0,
-        fingerprint: '',
-        lines: [],
-        bytesRead: 0,
-      }
-    }
+    const effectiveEnd = endByte ?? fileSize
+    if (effectiveEnd <= 0) return emptyPage(fileSize, identity, 0)
 
     let bytesRead = 0
     let readFloor = effectiveEnd
-    let nextStep = Math.min(
-      BYTE_WINDOW_CHUNK_BYTES,
-      Math.max(
-        TAIL_FINGERPRINT_BYTES,
-        Math.min(targetBytes, ADAPTIVE_MIN_CHUNK_BYTES),
-      ),
-    )
-    // Contiguous descending chunks covering `[readFloor, effectiveEnd)`.
-    const chunksDesc: CachedChunk[] = []
+    let step = initialStep(targetBytes, pageSize)
+    const chunks: CachedChunk[] = []
 
-    const readPrevChunk = (retain: boolean): CachedChunk | null => {
+    const readSpan = (s: number, len: number): Buffer => {
+      const cached = sliceChunks(chunks, s, s + len)
+      if (cached.length === len) return cached
+      const buf = Buffer.allocUnsafe(len)
+      const got = readExactSync(fd, buf, s, len)
+      bytesRead += got
+      return buf.subarray(0, got)
+    }
+
+    const pullPrev = (retain: boolean): CachedChunk | null => {
       if (readFloor <= 0) return null
-      const len = Math.min(nextStep, readFloor)
+      const len = Math.min(step, readFloor)
       const start = readFloor - len
       const buf = Buffer.allocUnsafe(len)
-      const got = readExact(fd, buf, start, len)
+      const got = readExactSync(fd, buf, start, len)
       bytesRead += got
       readFloor = start
-      nextStep = Math.min(BYTE_WINDOW_CHUNK_BYTES, nextStep * 4)
+      step = Math.min(BYTE_WINDOW_CHUNK_BYTES, step * 4)
       if (got <= 0) return null
-      const chunk: CachedChunk = {
-        start,
-        end: start + got,
-        buf: buf.subarray(0, got),
-      }
-      if (retain) chunksDesc.push(chunk)
-      return chunk
+      const c = { start, end: start + got, buf: buf.subarray(0, got) }
+      if (retain) chunks.push(c)
+      return c
     }
 
     let windowEndByte = effectiveEnd
     if (endByte === undefined) {
       let lastNl = -1
       while (lastNl < 0 && readFloor > 0) {
-        const chunk = readPrevChunk(true)
-        if (!chunk) break
-        const idx = chunk.buf.lastIndexOf(0x0a)
+        const c = pullPrev(true)
+        if (!c) break
+        const idx = c.buf.lastIndexOf(0x0a)
         if (idx >= 0) {
-          lastNl = chunk.start + idx
+          lastNl = c.start + idx
           break
         }
-        // Trailing incomplete line longer than 8 MiB: drop intermediate chunks.
-        if (effectiveEnd - readFloor > maxSingleLineReadBytes) {
-          chunksDesc.length = 0
-        }
+        if (effectiveEnd - readFloor > maxLine) chunks.length = 0
       }
-      if (lastNl < 0) {
-        return {
-          fileSize,
-          identity,
-          windowStartByte: 0,
-          windowEndByte: 0,
-          fingerprint: '',
-          lines: [],
-          bytesRead,
-        }
-      }
+      if (lastNl < 0) return emptyPage(fileSize, identity, bytesRead)
       windowEndByte = lastNl + 1
     }
 
-    // Capture trailing fingerprint once while the bytes ending at `windowEndByte` are in memory.
-    const fpNeeded = Math.min(TAIL_FINGERPRINT_BYTES, windowEndByte)
-    while (readFloor > windowEndByte - fpNeeded && readFloor > 0) {
-      if (!readPrevChunk(true)) break
-    }
     let fingerprint = ''
-    if (fpNeeded > 0) {
-      const fpSlice = sliceFromChunks(
-        chunksDesc,
-        windowEndByte - fpNeeded,
-        windowEndByte,
-      )
-      if (fpSlice.length === fpNeeded) {
-        fingerprint = fpSlice.toString('hex')
-      } else {
-        const fp = readLocalFingerprint(fd, windowEndByte)
-        fingerprint = fp.hex
-        bytesRead += fp.bytesRead
-      }
+    if (endByte === undefined) {
+      const fpLen = Math.min(TAIL_FINGERPRINT_BYTES, windowEndByte)
+      while (readFloor > windowEndByte - fpLen && pullPrev(true)) {}
+      fingerprint =
+        fpLen > 0 ? readSpan(windowEndByte - fpLen, fpLen).toString('hex') : ''
     }
 
     const linesRev: IndexedLine[] = []
-    let linesScanned = 0
     let cursor = windowEndByte
-
-    while (cursor > 0 && linesScanned < pageSize) {
+    for (let scanned = 0; cursor > 0 && scanned < pageSize; scanned++) {
       const lineEnd = cursor - 1
-      let prevNl = findLastNewlineInCached(chunksDesc, lineEnd)
+      let prevNl = findPrevNl(chunks, lineEnd)
       let oversized = false
       let tailBuf: Buffer | null = null
 
       while (prevNl < 0 && readFloor > 0) {
-        const spanSoFar = lineEnd - readFloor
-        if (!oversized && spanSoFar > maxSingleLineReadBytes) {
+        if (!oversized && lineEnd - readFloor > maxLine) {
           oversized = true
-          const tailLen = Math.min(OVERSIZE_TAIL_BYTES, lineEnd)
-          tailBuf = sliceFromChunks(chunksDesc, lineEnd - tailLen, lineEnd)
-          if (tailBuf.length < tailLen) {
-            const extra = Buffer.allocUnsafe(tailLen)
-            const got = readExact(fd, extra, lineEnd - tailLen, tailLen)
-            bytesRead += got
-            tailBuf = extra.subarray(0, got)
-          }
-          chunksDesc.length = 0
+          const tLen = Math.min(OVERSIZE_TAIL_BYTES, lineEnd)
+          tailBuf = readSpan(lineEnd - tLen, tLen)
+          chunks.length = 0
         }
-
-        const chunk = readPrevChunk(!oversized)
-        if (!chunk) break
-        const idx = chunk.buf.lastIndexOf(0x0a)
+        const c = pullPrev(!oversized)
+        if (!c) break
+        const searchEnd = Math.min(c.end, lineEnd) - c.start
+        const idx =
+          searchEnd > 0 ? c.buf.subarray(0, searchEnd).lastIndexOf(0x0a) : -1
         if (idx >= 0) {
-          prevNl = chunk.start + idx
-          if (oversized) {
-            // Keep this boundary chunk for reading the head & subsequent lines.
-            chunksDesc.push(chunk)
-          }
+          prevNl = c.start + idx
+          if (oversized) chunks.push(c)
           break
         }
-        if (oversized && readFloor === 0) {
-          chunksDesc.push(chunk)
-        }
+        if (oversized && readFloor === 0) chunks.push(c)
       }
 
       const lineStart = prevNl >= 0 ? prevNl + 1 : 0
       const rawLen = lineEnd - lineStart
       if (rawLen > 0) {
-        if (oversized || rawLen > maxSingleLineReadBytes) {
-          const headLen = Math.min(OVERSIZE_HEAD_BYTES, rawLen)
-          const tailLen = Math.min(OVERSIZE_TAIL_BYTES, rawLen)
-          let headBuf = sliceFromChunks(
-            chunksDesc,
+        if (oversized || rawLen > maxLine) {
+          const tLen = Math.min(OVERSIZE_TAIL_BYTES, rawLen)
+          pushSalvaged(
+            linesRev,
             lineStart,
-            lineStart + headLen,
-          )
-          if (headBuf.length < headLen) {
-            const fullHead = Buffer.allocUnsafe(headLen)
-            const got = readExact(fd, fullHead, lineStart, headLen)
-            bytesRead += got
-            headBuf = fullHead.subarray(0, got)
-          }
-          if (!tailBuf || tailBuf.length < tailLen) {
-            const cachedTail = sliceFromChunks(
-              chunksDesc,
-              lineEnd - tailLen,
-              lineEnd,
-            )
-            if (cachedTail.length === tailLen) {
-              tailBuf = cachedTail
-            } else {
-              const fullTail = Buffer.allocUnsafe(tailLen)
-              const got = readExact(fd, fullTail, lineEnd - tailLen, tailLen)
-              bytesRead += got
-              tailBuf = fullTail.subarray(0, got)
-            }
-          }
-          const salvaged = salvageTruncatedOversizedLine(
-            headBuf,
-            tailBuf,
+            readSpan(lineStart, Math.min(OVERSIZE_HEAD_BYTES, rawLen)),
+            tailBuf && tailBuf.length >= tLen
+              ? tailBuf
+              : readSpan(lineEnd - tLen, tLen),
             engine,
           )
-          if (salvaged) {
-            linesRev.push({ lineNumber: lineStart + 1, text: salvaged })
-          }
         } else {
-          const rawLine = sliceFromChunks(chunksDesc, lineStart, lineEnd)
-          const entry = decodeLineBuffer(
-            rawLine,
+          const entry = decodeWindowLine(
+            sliceChunks(chunks, lineStart, lineEnd),
             lineStart,
             engine,
-            compactThreshold,
+            compactCap,
           )
           if (entry) linesRev.push(entry)
         }
       }
-
-      // Discard chunks strictly after `lineStart` to keep peak memory bounded.
-      while (chunksDesc.length > 0 && chunksDesc[0]!.start >= lineStart) {
-        chunksDesc.shift()
-      }
-
+      while (chunks.length > 0 && chunks[0]!.start >= lineStart) chunks.shift()
       cursor = lineStart
-      linesScanned += 1
       if (windowEndByte - cursor >= targetBytes) break
     }
 
@@ -412,155 +284,136 @@ export function readLocalBackwardPage(
   })
 }
 
-/**
- * Incrementally reads newly completed lines starting from `fromByte` in a
- * single forward pass. Detects truncation, replacement (`dev`/`ino` change),
- * and in-place rewrites via trailing byte fingerprint comparison.
- */
-export function readLocalForwardTail(
+function readLocalForwardTail(
   safePath: string,
   engine: TranscriptEngine,
   fromByte: number,
-  expectedIdentity: ByteWindowIdentity,
-  expectedFingerprint: string,
+  expectedId: ByteWindowIdentity,
+  expectedFp: string,
   pageSize: number,
   options?: ByteWindowOptions,
 ): ByteWindowTailResult {
   const targetBytes = options?.targetBytes ?? adaptiveFirstChunkBytes(pageSize)
-  const compactThreshold = options?.targetBytes ?? COMPACT_LINE_THRESHOLD_BYTES
-  const maxSingleLineReadBytes =
-    options?.maxSingleLineReadBytes ?? MAX_SINGLE_LINE_READ_BYTES
+  const compactCap = options?.targetBytes ?? ADAPTIVE_MAX_CHUNK_BYTES
+  const maxLine = options?.maxSingleLineReadBytes ?? MAX_SINGLE_LINE_READ_BYTES
 
   const outcome = withLocalRegularFd(safePath, (fd, stat) => {
     const dev = String(stat.dev)
     const ino = String(stat.ino)
     if (
-      dev !== expectedIdentity.dev ||
-      ino !== expectedIdentity.ino ||
+      dev !== expectedId.dev ||
+      ino !== expectedId.ino ||
       stat.size < fromByte
-    ) {
+    )
       return { kind: 'reset' } as const
-    }
     let bytesRead = 0
-    if (fromByte > 0) {
-      const fp = readLocalFingerprint(fd, fromByte)
-      bytesRead += fp.bytesRead
-      if (fp.hex !== expectedFingerprint) return { kind: 'reset' } as const
-    }
+    const fpLen = fromByte > 0 ? Math.min(TAIL_FINGERPRINT_BYTES, fromByte) : 0
+    let step = initialStep(targetBytes, pageSize)
+    let combinedBuf: Buffer | null = null
+    let firstChunk: Buffer | null = null
     if (stat.size === fromByte) {
+      if (fpLen > 0) {
+        const fp = readLocalFingerprintBuf(fd, fromByte)
+        bytesRead += fp.bytesRead
+        if (fp.buf.toString('hex') !== expectedFp)
+          return { kind: 'reset' } as const
+      }
       return { kind: 'unchanged', fileSize: stat.size } as const
+    }
+    if (fpLen > 0) {
+      const want = fpLen + Math.min(step, stat.size - fromByte)
+      const buf = Buffer.allocUnsafe(want)
+      const got = readExactSync(fd, buf, fromByte - fpLen, want)
+      bytesRead += got
+      if (got < fpLen || buf.subarray(0, fpLen).toString('hex') !== expectedFp)
+        return { kind: 'reset' } as const
+      combinedBuf = buf.subarray(0, got)
+      firstChunk = combinedBuf.subarray(fpLen)
     }
 
     const lines: IndexedLine[] = []
-    let linesScanned = 0
+    let scanned = 0
     let lineStart = fromByte
     let readPos = fromByte
     let windowEndByte = fromByte
     let lineChunks: Buffer[] = []
-    let lineChunkBytes = 0
+    let lineBytes = 0
     let oversized = false
     let headBuf: Buffer | null = null
     let rollingTail = Buffer.alloc(0)
+    let chunkCount = 0
 
-    const stepSize = Math.min(
-      BYTE_WINDOW_CHUNK_BYTES,
-      Math.max(
-        TAIL_FINGERPRINT_BYTES,
-        Math.min(targetBytes, ADAPTIVE_MIN_CHUNK_BYTES),
-      ),
-    )
-    let curStep = stepSize
-
-    while (readPos < stat.size && linesScanned < pageSize) {
-      const len = Math.min(curStep, stat.size - readPos)
-      const buf = Buffer.allocUnsafe(len)
-      const got = readExact(fd, buf, readPos, len)
-      bytesRead += got
-      if (got <= 0) break
-      const chunk = buf.subarray(0, got)
-      const chunkBase = readPos
-      readPos += got
-      curStep = Math.min(BYTE_WINDOW_CHUNK_BYTES, curStep * 4)
+    while (readPos < stat.size && scanned < pageSize) {
+      let chunk: Buffer
+      if (chunkCount === 0 && firstChunk && firstChunk.length > 0) {
+        chunk = firstChunk
+      } else {
+        const buf = Buffer.allocUnsafe(Math.min(step, stat.size - readPos))
+        const got = readExactSync(fd, buf, readPos, buf.length)
+        bytesRead += got
+        if (got <= 0) break
+        chunk = buf.subarray(0, got)
+        if (chunkCount === 0) firstChunk = chunk
+      }
+      chunkCount += 1
+      const base = readPos
+      readPos += chunk.length
+      step = Math.min(BYTE_WINDOW_CHUNK_BYTES, step * 4)
 
       let pos = 0
-      while (pos < chunk.length && linesScanned < pageSize) {
+      while (pos < chunk.length && scanned < pageSize) {
         const nl = chunk.indexOf(0x0a, pos)
         if (nl < 0) break
         const seg = chunk.subarray(pos, nl)
-        const lineEnd = chunkBase + nl
+        const lineEnd = base + nl
         const rawLen = lineEnd - lineStart
-
         if (rawLen > 0) {
-          if (oversized || rawLen > maxSingleLineReadBytes) {
-            const headLen = Math.min(OVERSIZE_HEAD_BYTES, rawLen)
-            const tailLen = Math.min(OVERSIZE_TAIL_BYTES, rawLen)
-            if (!headBuf || headBuf.length < headLen) {
-              const fullHead = Buffer.allocUnsafe(headLen)
-              const hGot = readExact(fd, fullHead, lineStart, headLen)
+          if (oversized || rawLen > maxLine) {
+            const hLen = Math.min(OVERSIZE_HEAD_BYTES, rawLen)
+            if (!headBuf || headBuf.length < hLen) {
+              const full = Buffer.allocUnsafe(hLen)
+              const hGot = readExactSync(fd, full, lineStart, hLen)
               bytesRead += hGot
-              headBuf = fullHead.subarray(0, hGot)
+              headBuf = full.subarray(0, hGot)
             }
-            const combinedTail = Buffer.concat([rollingTail, seg]).subarray(
-              -tailLen,
-            )
-            const salvaged = salvageTruncatedOversizedLine(
-              headBuf,
-              combinedTail,
-              engine,
-            )
-            if (salvaged) {
-              lines.push({ lineNumber: lineStart + 1, text: salvaged })
-            }
-          } else {
-            const rawLine =
-              lineChunks.length === 0
-                ? seg
-                : Buffer.concat([...lineChunks, seg])
-            const entry = decodeLineBuffer(
-              rawLine,
+            pushSalvaged(
+              lines,
               lineStart,
+              headBuf,
+              Buffer.concat([rollingTail, seg]).subarray(
+                -Math.min(OVERSIZE_TAIL_BYTES, rawLen),
+              ),
               engine,
-              compactThreshold,
             )
+          } else {
+            const raw = lineChunks.length
+              ? Buffer.concat([...lineChunks, seg])
+              : seg
+            const entry = decodeWindowLine(raw, lineStart, engine, compactCap)
             if (entry) lines.push(entry)
           }
         }
-
         lineChunks = []
-        lineChunkBytes = 0
+        lineBytes = 0
         oversized = false
         headBuf = null
         rollingTail = Buffer.alloc(0)
         windowEndByte = lineEnd + 1
         lineStart = windowEndByte
-        linesScanned += 1
+        scanned += 1
         pos = nl + 1
-
         if (windowEndByte - fromByte >= targetBytes) break
       }
 
-      if (linesScanned >= pageSize || windowEndByte - fromByte >= targetBytes) {
-        break
-      }
-
+      if (scanned >= pageSize || windowEndByte - fromByte >= targetBytes) break
       if (pos < chunk.length) {
         const rem = chunk.subarray(pos)
-        if (
-          !oversized &&
-          lineChunkBytes + rem.length > maxSingleLineReadBytes
-        ) {
-          const allSoFar = Buffer.concat([...lineChunks, rem])
-          headBuf = Buffer.from(
-            allSoFar.subarray(
-              0,
-              Math.min(OVERSIZE_HEAD_BYTES, allSoFar.length),
-            ),
-          )
-          rollingTail = Buffer.from(
-            allSoFar.subarray(-Math.min(OVERSIZE_TAIL_BYTES, allSoFar.length)),
-          )
+        if (!oversized && lineBytes + rem.length > maxLine) {
+          const all = Buffer.concat([...lineChunks, rem])
+          headBuf = Buffer.from(all.subarray(0, OVERSIZE_HEAD_BYTES))
+          rollingTail = Buffer.from(all.subarray(-OVERSIZE_TAIL_BYTES))
           lineChunks = []
-          lineChunkBytes = 0
+          lineBytes = 0
           oversized = true
         } else if (oversized) {
           rollingTail = Buffer.from(
@@ -568,17 +421,41 @@ export function readLocalForwardTail(
           )
         } else {
           lineChunks.push(rem)
-          lineChunkBytes += rem.length
+          lineBytes += rem.length
         }
       }
     }
 
-    if (linesScanned === 0) {
+    if (scanned === 0)
       return { kind: 'unchanged', fileSize: stat.size } as const
+
+    let fingerprint: string
+    const deltaLen = windowEndByte - fromByte
+    if (
+      chunkCount === 1 &&
+      combinedBuf &&
+      fpLen + deltaLen <= combinedBuf.length
+    ) {
+      fingerprint = combinedBuf
+        .subarray(
+          Math.max(0, fpLen + deltaLen - TAIL_FINGERPRINT_BYTES),
+          fpLen + deltaLen,
+        )
+        .toString('hex')
+    } else if (
+      chunkCount === 1 &&
+      firstChunk &&
+      deltaLen <= firstChunk.length
+    ) {
+      fingerprint = firstChunk
+        .subarray(Math.max(0, deltaLen - TAIL_FINGERPRINT_BYTES), deltaLen)
+        .toString('hex')
+    } else {
+      const fp = readLocalFingerprintSync(fd, windowEndByte)
+      bytesRead += fp.bytesRead
+      fingerprint = fp.hex
     }
 
-    const fp = readLocalFingerprint(fd, windowEndByte)
-    bytesRead += fp.bytesRead
     return {
       kind: 'append',
       page: {
@@ -586,7 +463,7 @@ export function readLocalForwardTail(
         identity: { dev, ino },
         windowStartByte: fromByte,
         windowEndByte,
-        fingerprint: fp.hex,
+        fingerprint,
         lines,
         bytesRead,
       },
@@ -595,60 +472,95 @@ export function readLocalForwardTail(
   return outcome ?? { kind: 'reset' }
 }
 
-/**
- * Hydrates truncated local Agy `USER_INPUT`/`PLANNER_RESPONSE` lines directly
- * from `transcript_full.jsonl` by `step_index` using a bounded `O_NOFOLLOW`
- * adaptive tail read (zero `io.readLines` calls).
- */
-export function hydrateLocalAgyTruncatedLines(input: {
-  fullPath: string
-  homeDir: string
-  agyDataDir?: string
-  neededSteps: ReadonlyMap<number, number>
-}): Map<number, string> {
-  const result = new Map<number, string>()
-  if (input.neededSteps.size === 0) return result
-  let safeFullPath: string
-  try {
-    safeFullPath = assertUnderAllowedRoot(
-      'agy',
-      input.fullPath,
-      input.homeDir,
-      {
-        agyDataDir: input.agyDataDir,
-        verifyLocal: true,
-      },
-    )
-  } catch {
-    return result
-  }
-  const page = readLocalBackwardPage(
-    safeFullPath,
-    'agy',
-    undefined,
-    Math.max(64, input.neededSteps.size * 8),
-    { targetBytes: AGY_HYDRATE_MAX_BYTES },
-  )
-  if (!page || page === 'shrunk') return result
-  for (const line of page.lines) {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(line.text)
-    } catch {
-      continue
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
-    const rec = parsed as Record<string, unknown>
-    const stepIndex =
-      typeof rec.step_index === 'number' && Number.isSafeInteger(rec.step_index)
-        ? rec.step_index
-        : null
-    if (stepIndex === null) continue
-    const targetLineNum = input.neededSteps.get(stepIndex)
-    if (targetLineNum === undefined) continue
-    if (rec.type !== 'USER_INPUT' && rec.type !== 'PLANNER_RESPONSE') continue
-    if (typeof rec.status === 'string' && rec.status !== 'DONE') continue
-    result.set(targetLineNum, line.text)
-  }
-  return result
+/** Local FD `ByteWindowSource` backed by `createByteWindowAdapter`. */
+export function createLocalByteWindowSource(input: {
+  binding: FileSessionBinding
+  io: TranscriptIO
+  pageSize: number
+  targetBytes?: number
+  maxSingleLineReadBytes?: number
+}): ByteWindowSource {
+  const { binding, io, pageSize, targetBytes, maxSingleLineReadBytes } = input
+  const assertPath = () =>
+    resolveAllowedTranscriptPath(binding.engine, binding.path, null, io)
+  const opts = { targetBytes, maxSingleLineReadBytes }
+
+  return createByteWindowAdapter({
+    open: async () => {
+      const p = readLocalBackwardPage(
+        assertPath(),
+        binding.engine,
+        undefined,
+        pageSize,
+        opts,
+      )
+      return !p || p === 'shrunk' ? 'missing' : p
+    },
+    tail: async (cur, id, fp) =>
+      readLocalForwardTail(
+        assertPath(),
+        binding.engine,
+        cur,
+        id,
+        fp,
+        pageSize,
+        opts,
+      ),
+    before: async (cur, id) =>
+      readLocalBackwardPage(assertPath(), binding.engine, cur, pageSize, {
+        ...opts,
+        ...(id ? { expectedIdentity: id } : {}),
+      }),
+    async hydrateAgy({ truncatedContentLines, buffer }) {
+      const none = { changed: false, hasPending: false }
+      if (binding.engine !== 'agy' || !binding.fullPath) return none
+      const needed = new Map<number, number>()
+      for (const n of truncatedContentLines) {
+        const raw = buffer.hydrated.has(n) ? undefined : buffer.get(n)
+        if (!raw) continue
+        try {
+          const step = (JSON.parse(raw) as Record<string, unknown>).step_index
+          if (typeof step === 'number' && Number.isSafeInteger(step))
+            needed.set(step, n)
+        } catch {}
+      }
+      if (!needed.size) return none
+      let safeFull: string
+      try {
+        safeFull = assertUnderAllowedRoot('agy', binding.fullPath, io.homeDir, {
+          agyDataDir: io.agyDataDir,
+          verifyLocal: true,
+        })
+      } catch {
+        return none
+      }
+      const page = readLocalBackwardPage(
+        safeFull,
+        'agy',
+        undefined,
+        Math.max(64, needed.size * 8),
+        { targetBytes: AGY_HYDRATE_MAX_BYTES },
+      )
+      if (!page || page === 'shrunk') return none
+      let changed = false
+      for (const line of page.lines) {
+        try {
+          const rec = JSON.parse(line.text) as Record<string, unknown>
+          const target =
+            typeof rec?.step_index === 'number'
+              ? needed.get(rec.step_index)
+              : undefined
+          if (
+            target !== undefined &&
+            (rec.type === 'USER_INPUT' || rec.type === 'PLANNER_RESPONSE') &&
+            (typeof rec.status !== 'string' || rec.status === 'DONE')
+          ) {
+            buffer.hydrated.add(target)
+            if (buffer.store(target, line.text)) changed = true
+          }
+        } catch {}
+      }
+      return { changed, hasPending: false }
+    },
+  })
 }

@@ -1734,7 +1734,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const updatesAfterRebind = updates.length
     releaseEarlierRead!()
     await staleFileEarlier
-    await Bun.sleep(10)
     expect(updates.length).toBe(updatesAfterRebind)
     const currentAfterRebind = await service.getTranscript('box/t-race2', true)
     expect(currentAfterRebind.messages.map((m) => m.text)).toEqual([
@@ -1755,7 +1754,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     service.dispose()
     releaseVelaEarlier!()
     await staleVelaEarlier
-    await Bun.sleep(10)
     expect(updates.length).toBe(updatesBeforeDispose)
   })
 
@@ -2669,8 +2667,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
       await service.getTranscript('buildbox/slow-pi', true)
       trackPolls = true
-      await Bun.sleep(360)
-      expect(slowFileReads).toBeGreaterThanOrEqual(2)
+      await waitUntil(() => slowFileReads >= 2, 'remote polls', 1_000)
       for (let i = 1; i < slowReadStarts.length; i++) {
         const gapAfterPrevEnd = slowReadStarts[i]! - slowReadEnds[i - 1]!
         expect(gapAfterPrevEnd).toBeGreaterThanOrEqual(55)
@@ -2722,8 +2719,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     try {
       await defaultService.getTranscript('buildbox/slow-pi', true)
       const afterInitial = defaultPollCount
-      await Bun.sleep(980)
-      expect(defaultPollCount).toBeGreaterThan(afterInitial)
+      await waitUntil(() => defaultPollCount > afterInitial, '800ms poll', 1050)
     } finally {
       defaultService.dispose()
     }

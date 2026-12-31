@@ -10,7 +10,7 @@ import type {
   HerdrTranscriptCandidate,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import { type LocalVelaCandidatesLister, listCandidates } from './binding.ts'
+import { listCandidates } from './binding.ts'
 import { CodexSessionResetTracker } from './codex-left-session.ts'
 import {
   handleTranscriptNotifySent,
@@ -34,32 +34,26 @@ import {
   invalidateRemoteMachineLook,
   syncRemoteLookInvalidation,
 } from './remote-look.ts'
-import type {
-  HerdrSlashEchoTracker,
-  PreSendSlashEchoSnapshot,
+import {
+  createTranscriptSlashEchoTracker,
+  type HerdrSlashEchoTracker,
+  type PreSendSlashEchoSnapshot,
 } from './slash-echo.ts'
 import {
   buildCommittedTranscriptMeta,
-  createServiceSlashEchoTracker,
+  executeBackgroundRefresh,
+  executeLoadEarlier,
   type HerdrTranscriptServiceOptions,
   type InFlightEarlierEntry,
   loadTranscriptForBinding,
+  persistAutoSessionLabel,
   resolveActiveTerminalBinding,
-  resolveTranscriptTimingOptions,
-  resumePausedWatchedAddresses,
-  runServiceGetTranscript,
-  runServiceLoadEarlier,
+  resolveBindingForLoad,
   type TranscriptCacheEntry,
 } from './transcript-load.ts'
-import {
-  executeGuardedTranscriptLoad,
-  HerdrChatMissGraceController,
-  reconcileWatchedWithMissGrace,
-  runBackgroundTranscriptRefresh,
-  runWatchedTranscriptRefresh,
-} from './transcript-miss-grace.ts'
 import { createClientIO } from './transcript-store/io.ts'
 import {
+  isReusableTranscriptCache,
   manualBindingKeyOf,
   type ResolvedActiveBinding,
   stateSignature,
@@ -68,8 +62,10 @@ import {
   unboundTranscriptState,
 } from './transcript-store/state.ts'
 import {
-  clearCollections,
-  invalidateCachedPrefetches,
+  HerdrChatMissGraceController,
+  isPopulatedTranscriptState,
+  reconcileWatchedWithMissGrace,
+  resolveLoadedStateWithMissGrace,
   TranscriptWatchRegistry,
   touchTranscriptCache,
 } from './transcript-watch.ts'
@@ -78,201 +74,251 @@ import type { VelaMessagesFetcher } from './vela-remote.ts'
 export type { HerdrTranscriptServiceOptions, VelaMessagesFetcher }
 
 const MAX_CACHE_ENTRIES = 32
-type TranscriptState = HerdrTranscriptState<Message>
-type TranscriptListener = (s: TranscriptState) => void
-type LivePreviewListener = (p: HerdrLivePreview) => void
+type State = HerdrTranscriptState<Message>
 
 export class HerdrTranscriptService {
-  private readonly client: HerdrTranscriptServiceOptions['client']
+  private readonly opts: HerdrTranscriptServiceOptions
   private readonly labelFn?: HerdrTranscriptServiceOptions['client']['label']
-  private readonly fetchVelaMessages?: VelaMessagesFetcher
-  private readonly listLocalVelaCandidates?: LocalVelaCandidatesLister
   private readonly io: TranscriptIO
-  private readonly pageSize?: number
-  private readonly timing: ReturnType<typeof resolveTranscriptTimingOptions>
-  private readonly onBindingResolved?: HerdrTranscriptServiceOptions['onBindingResolved']
-  private readonly getSessionTitle?: HerdrTranscriptServiceOptions['getSessionTitle']
+  private readonly prefetchDelayMs: number
+  private readonly sendNudgeDelaysMs: readonly [number, number]
   private readonly cache = new Map<string, TranscriptCacheEntry>()
   private readonly manualBindings = new Map<string, ManualBinding>()
-  private readonly watches = new TranscriptWatchRegistry()
-  private readonly backgroundRefreshes = new Set<string>()
-  private readonly inFlightLoads = new Map<string, Promise<TranscriptState>>()
+  private readonly watches: TranscriptWatchRegistry
+  private readonly bgRefreshes = new Set<string>()
+  private readonly inFlightLoads = new Map<string, Promise<State>>()
   private readonly inFlightVelaEarlier = new Map<string, InFlightEarlierEntry>()
-  private readonly persistedSessionLabels = new Set<string>()
+  private readonly persistedLabels = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
-  private readonly remoteProcessSig = new Map<string, string>()
-  private readonly listeners = new Set<TranscriptListener>()
-  private readonly livePreviewListeners = new Set<LivePreviewListener>()
-  private readonly liveStreamHub: HerdrLiveStreamHub
+  private readonly remoteProcSig = new Map<string, string>()
+  private readonly listeners = new Set<(s: State) => void>()
+  private readonly previewListeners = new Set<(p: HerdrLivePreview) => void>()
+  private readonly hub: HerdrLiveStreamHub
   private readonly missGrace: HerdrChatMissGraceController
   private readonly slashEcho: HerdrSlashEchoTracker
   private readonly codexResets = new CodexSessionResetTracker()
-  private readonly unsubscribeClient: () => void
+  private readonly unsubClient: () => void
   private paused = false
   private disposed = false
 
-  constructor(options: HerdrTranscriptServiceOptions) {
-    this.client = options.client
-    this.labelFn = options.client.label?.bind(options.client)
-    this.fetchVelaMessages = options.fetchVelaMessages
-    this.listLocalVelaCandidates = options.listLocalVelaCandidates
-    this.pageSize = options.pageSize
-    this.timing = resolveTranscriptTimingOptions(options)
-    this.onBindingResolved = options.onBindingResolved
-    this.getSessionTitle = options.getSessionTitle
-    const homeDir = this.timing.homeDir || homedir()
+  constructor(opts: HerdrTranscriptServiceOptions) {
+    this.opts = opts
+    this.labelFn = opts.client.label?.bind(opts.client)
+    this.prefetchDelayMs = Math.max(0, opts.prefetchDelayMs ?? 80)
+    this.sendNudgeDelaysMs = opts.sendNudgeDelaysMs ?? [350, 1200]
+    this.watches = new TranscriptWatchRegistry({
+      isDisposed: () => this.disposed,
+      isStopped: () => this.disposed || this.paused,
+      pendingPollMs: Math.max(20, opts.pendingPollMs ?? 800),
+      remoteWorkingPollMs: Math.max(20, opts.remoteWorkingPollMs ?? 800),
+      onRefresh: (a) => void this.refreshWatched(a),
+    })
     const baseIo =
-      options.io ??
-      createClientIO(options.client, homeDir, this.timing.agyDataDir)
+      opts.io ??
+      createClientIO(
+        opts.client,
+        opts.homeDir || homedir(),
+        opts.agyDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR,
+      )
     this.io = {
       ...baseIo,
       getCodexLeftSession: (a) =>
         this.codexResets.get(a) ?? baseIo.getCodexLeftSession?.(a),
     }
-    this.liveStreamHub = createTranscriptLiveStreamHub({
-      client: options.client,
-      findTerminal: (a) => this.findTerminal(a),
+    this.hub = createTranscriptLiveStreamHub({
+      client: opts.client,
+      findTerminal: (a) => this.findTerm(a),
       isStopped: () => this.disposed || this.paused,
-      getContext: (a) => this.livePreviewContext(a),
-      onPreview: (p) => {
-        for (const listener of this.livePreviewListeners) listener(p)
+      getContext: (a) => {
+        const c = this.cache.get(a)
+        return buildLivePreviewContext({
+          terminal: this.findTerm(a),
+          binding: c?.binding,
+          state: c?.state,
+          watched: this.watches.watched.has(a),
+        })
       },
-      onSettlingRefresh: (a) => this.refreshIfWatched(a),
-      localSettlingTtlMs: options.livePreviewSettlingTtlMs,
+      onPreview: (p) => {
+        for (const fn of this.previewListeners) fn(p)
+      },
+      onSettlingRefresh: (a) => {
+        if (this.watches.isActive(a)) void this.refreshWatched(a)
+      },
+      localSettlingTtlMs: opts.livePreviewSettlingTtlMs,
     })
     this.missGrace = new HerdrChatMissGraceController({
-      graceMs: options.missGraceMs,
-      now: options.now,
+      graceMs: opts.missGraceMs,
+      now: opts.now,
     })
-    this.slashEcho = createServiceSlashEchoTracker({
+    this.slashEcho = createTranscriptSlashEchoTracker({
       readScreen: (a) => this.io.readScreen?.(a) ?? Promise.resolve(null),
-      getCached: (a) => this.cache.get(a),
-      isActive: () => !this.disposed && !this.paused,
-      emit: (s) => this.emitIfChanged(s),
-      waitMs: options.slashEchoWaitMs,
+      getSnapshot: (a) => {
+        const c = this.cache.get(a)
+        return c
+          ? {
+              bindingKey: c.bindingKey,
+              engine: c.binding.engine,
+              messages: c.state.messages,
+            }
+          : null
+      },
+      onEchoReady: (a) => {
+        const c = this.cache.get(a)
+        if (!this.disposed && !this.paused && c)
+          this.emitIfChanged(this.applyEcho(a, c, c.state))
+      },
+      waitMs: opts.slashEchoWaitMs,
     })
     syncRemoteLookInvalidation(
       this.io,
-      this.remoteProcessSig,
-      this.client.getSnapshot(),
+      this.remoteProcSig,
+      opts.client.getSnapshot(),
     )
-    this.unsubscribeClient = this.client.subscribe((s) =>
-      this.handleSnapshot(s),
-    )
+    this.unsubClient = opts.client.subscribe((s) => this.handleSnapshot(s))
   }
 
-  /** Marks a terminal explicitly removed/closed so `chatMissGrace` clears immediately. */
-  markTerminalClosed(address: string): void {
-    this.codexResets.clear(address)
-    this.missGrace.markExplicitlyClosed(address)
-    if (!this.watches.watched.has(address)) return
-    this.unwatch(address)
-    this.emitIfChanged(unboundTranscriptState(address, 'terminal_not_found'))
+  markTerminalClosed(a: string): void {
+    this.codexResets.clear(a)
+    this.missGrace.markExplicitlyClosed(a)
+    if (!this.watches.watched.has(a)) return
+    this.unwatch(a)
+    this.emitIfChanged(unboundTranscriptState(a, 'terminal_not_found'))
   }
 
-  hasPendingMissGrace(address: string): boolean {
-    return this.missGrace.hasPendingMiss(address)
-  }
+  hasPendingMissGrace = (a: string) => this.missGrace.hasPendingMiss(a)
 
-  onUpdate(fn: TranscriptListener): () => void {
+  onUpdate(fn: (s: State) => void): () => void {
     this.listeners.add(fn)
     return () => void this.listeners.delete(fn)
   }
 
-  onLivePreview(fn: LivePreviewListener): () => void {
-    this.livePreviewListeners.add(fn)
-    return () => void this.livePreviewListeners.delete(fn)
+  onLivePreview(fn: (p: HerdrLivePreview) => void): () => void {
+    this.previewListeners.add(fn)
+    return () => void this.previewListeners.delete(fn)
   }
 
-  getTranscript(
-    address: string,
-    watch = false,
-    fresh = false,
-  ): Promise<TranscriptState> {
-    return runServiceGetTranscript({
-      address,
-      watch,
-      fresh,
-      isDisposed: () => this.disposed,
-      markDesiredWatch: () => this.watches.markDesired(address),
-      isWatchStillDesired: (gen) =>
-        this.watches.isStillDesired(address, this.disposed, gen),
-      isWatched: () => this.watches.watched.has(address),
-      findTerminal: () => this.findTerminal(address),
-      getCached: () => this.cache.get(address),
-      getManual: () => this.manualBindings.get(address),
-      inFlightLoads: this.inFlightLoads,
-      lastEmittedSig: this.lastEmittedSig,
-      applyEcho: (e, s) => this.applyEcho(address, e, s),
-      ensureWatched: (t, b, s) => this.ensureWatched(t, b, s),
-      touchCache: (e) => this.touchCache(address, e),
-      refreshCachedInBackground: (k, r) =>
-        void this.refreshCachedInBackground(address, k, r),
-      loadFresh: (m, g, r) => this.loadTranscript(address, m, g, r),
-    })
-  }
-
-  loadEarlier(address: string): Promise<TranscriptState> {
-    const cached = this.cache.get(address)
-    if (!cached) {
-      return this.getTranscript(address, this.watches.watched.has(address))
+  async getTranscript(a: string, watch = false, fresh = false): Promise<State> {
+    const gen =
+      watch && !this.disposed ? this.watches.markDesired(a) : undefined
+    if (!this.disposed && !fresh) {
+      const t = this.findTerm(a)
+      const c = this.cache.get(a)
+      if (
+        t &&
+        c &&
+        isReusableTranscriptCache(t, c, this.manualBindings.get(a))
+      ) {
+        const view = this.applyEcho(a, c, c.state)
+        if (watch) {
+          this.ensureWatched(t, c.binding, c.state)
+          this.lastEmittedSig.set(a, stateSignature(view))
+        }
+        this.touchCache(a, c)
+        void this.refreshCachedInBackground(
+          a,
+          c.bindingKey,
+          watch || this.watches.watched.has(a),
+        )
+        return view
+      }
     }
-    return runServiceLoadEarlier({
-      address,
+    const existing = !fresh ? this.inFlightLoads.get(a) : undefined
+    if (existing) {
+      const s = await existing
+      if (watch && this.watches.isStillDesired(a, gen)) {
+        const t = this.findTerm(a)
+        const c = this.cache.get(a)
+        if (t && c) this.ensureWatched(t, c.binding, s)
+      }
+      if (watch) this.lastEmittedSig.set(a, stateSignature(s))
+      return s
+    }
+    const p = this.loadTranscript(
+      a,
+      watch ? 'start' : 'none',
+      gen,
+      watch || !fresh,
+    )
+    this.inFlightLoads.set(a, p)
+    try {
+      const s = await p
+      if (watch) this.lastEmittedSig.set(a, stateSignature(s))
+      return s
+    } finally {
+      if (this.inFlightLoads.get(a) === p) this.inFlightLoads.delete(a)
+    }
+  }
+
+  loadEarlier(a: string): Promise<State> {
+    const cached = this.cache.get(a)
+    if (!cached) return this.getTranscript(a, this.watches.watched.has(a))
+    const isVela = cached.binding.kind === 'vela-rpc'
+    const existing = isVela ? this.inFlightVelaEarlier.get(a) : undefined
+    if (existing?.bindingKey === cached.bindingKey) return existing.promise
+    const promise = executeLoadEarlier({
+      address: a,
       cached,
-      terminal: this.findTerminal(address),
+      terminal: this.findTerm(a),
       io: this.io,
-      fetchVelaMessages: this.fetchVelaMessages,
-      inFlightVelaEarlier: this.inFlightVelaEarlier,
+      fetchVelaMessages: this.opts.fetchVelaMessages,
       isDisposed: () => this.disposed,
-      getCurrent: () => this.cache.get(address),
-      touchCache: (e) => this.touchCache(address, e),
-      applyEcho: (e, s) => this.applyEcho(address, e, s),
-      emitIfChanged: (s) => this.emitIfChanged(s),
-      schedulePrefetchNow: () => this.scheduleEarlierPrefetch(address, 0),
+      getCurrent: () => this.cache.get(a),
+    }).then((res) => {
+      if (this.disposed || !res.committed || !res.entry) return res.state
+      this.touchCache(a, res.entry)
+      const view = this.applyEcho(a, res.entry, res.state)
+      this.emitIfChanged(view)
+      if (res.scheduleFilePrefetch) this.schedulePrefetch(a, 0)
+      return view
+    })
+    if (!isVela) return promise
+    const entry = { bindingKey: cached.bindingKey, promise }
+    this.inFlightVelaEarlier.set(a, entry)
+    return promise.finally(() => {
+      if (this.inFlightVelaEarlier.get(a) === entry)
+        this.inFlightVelaEarlier.delete(a)
     })
   }
 
-  async listCandidates(address: string): Promise<HerdrTranscriptCandidate[]> {
-    const terminal = this.findTerminal(address)
-    if (!terminal) return []
-    return listCandidates(toBindingTerminal(terminal), this.io, undefined, {
-      listLocalVelaCandidates: this.listLocalVelaCandidates,
-    })
+  async listCandidates(a: string): Promise<HerdrTranscriptCandidate[]> {
+    const t = this.findTerm(a)
+    return t
+      ? listCandidates(toBindingTerminal(t), this.io, undefined, {
+          listLocalVelaCandidates: this.opts.listLocalVelaCandidates,
+        })
+      : []
   }
 
-  getCachedBinding(address: string): SessionBinding | null {
-    const t = this.findTerminal(address)
-    const c = this.cache.get(address)
+  getCachedBinding(a: string): SessionBinding | null {
+    const t = this.findTerm(a)
+    const c = this.cache.get(a)
     return t && c && c.bindingSig === terminalBindingSignature(t)
       ? c.binding
       : null
   }
 
-  async resolveActiveBinding(
-    address: string,
-  ): Promise<ResolvedActiveBinding | null> {
-    if (this.disposed) return null
-    const terminal = this.findTerminal(address)
-    if (!terminal) return null
-    return resolveActiveTerminalBinding({
-      terminal,
-      cached: this.cache.get(address),
-      manual: this.manualBindings.get(address),
-      io: this.io,
-      labelFn: this.labelFn,
-      persisted: this.persistedSessionLabels,
-    })
+  async resolveActiveBinding(a: string): Promise<ResolvedActiveBinding | null> {
+    const t = this.disposed ? undefined : this.findTerm(a)
+    return t
+      ? resolveActiveTerminalBinding({
+          terminal: t,
+          cached: this.cache.get(a),
+          manual: this.manualBindings.get(a),
+          io: this.io,
+          labelFn: this.labelFn,
+          persisted: this.persistedLabels,
+        })
+      : null
   }
 
   async bindTranscript(
-    address: string,
+    a: string,
     sessionId: string,
     path: string,
-  ): Promise<TranscriptState> {
+  ): Promise<State> {
     prepareManualTranscriptBind({
-      address,
-      terminal: this.findTerminal(address),
+      address: a,
+      terminal: this.findTerm(a),
       sessionId,
       path,
       io: this.io,
@@ -281,419 +327,397 @@ export class HerdrTranscriptService {
       cache: this.cache,
       inFlightLoads: this.inFlightLoads,
       inFlightVelaEarlier: this.inFlightVelaEarlier,
-      clearTransient: (a) => this.clearTransient(a),
+      clearTransient: (x) => this.clearTransient(x),
     })
-    const state = await this.getTranscript(
-      address,
-      this.watches.desired.has(address),
-    )
-    this.emit(state)
-    return state
+    const s = await this.getTranscript(a, this.watches.desired.has(a))
+    for (const l of this.listeners) l(s)
+    return s
   }
 
-  /** Schedules a 2.5s terminal screen-echo fallback after sending a non-JSONL slash command. */
-  scheduleSlashEcho(address: string, pre: PreSendSlashEchoSnapshot): void {
-    if (!this.disposed) this.slashEcho.schedule(address, pre)
+  scheduleSlashEcho(a: string, pre: PreSendSlashEchoSnapshot): void {
+    if (!this.disposed) this.slashEcho.schedule(a, pre)
   }
 
-  /** Nudges an actively watched terminal after `terminal.send` (and unbinds stale Codex rollouts on `/new` or `/clear`). */
-  notifySent(address: string, sentText?: string): void {
+  notifySent(a: string, sentText?: string): void {
     if (this.disposed) return
     handleTranscriptNotifySent({
-      address,
+      address: a,
       sentText,
       paused: this.paused,
-      terminal: this.findTerminal(address),
+      terminal: this.findTerm(a),
       codexResets: this.codexResets,
       io: this.io,
       cache: this.cache,
       manualBindings: this.manualBindings,
-      persistedSessionLabels: this.persistedSessionLabels,
+      persistedSessionLabels: this.persistedLabels,
       inFlightLoads: this.inFlightLoads,
       watched: this.watches.watched,
-      delaysMs: this.timing.sendNudgeDelaysMs,
-      isActive: () =>
-        this.watches.isActive(address, this.disposed, this.paused),
-      clearTransient: (a) => {
-        this.missGrace.clear(a)
-        this.clearTransient(a)
+      delaysMs: this.sendNudgeDelaysMs,
+      isActive: () => this.watches.isActive(a),
+      clearTransient: (x) => {
+        this.missGrace.clear(x)
+        this.clearTransient(x)
       },
-      onLiveStreamNotifySent: (a) => this.liveStreamHub.notifySent(a),
+      onLiveStreamNotifySent: (x) => this.hub.notifySent(x),
       labelFn: this.labelFn,
-      onRefresh: () => void this.refreshWatched(address, true),
+      onRefresh: () => void this.refreshWatched(a, true),
     })
   }
 
-  /** Pipes live local `vela daemon` stream deltas into `HERDR_LIVE_PREVIEW` for watched terminals. */
   notifyVelaStreamDelta(delta: StreamDeltaEvent): void {
-    if (this.disposed || this.paused) return
-    dispatchLocalVelaStreamDelta({ delta, ...this.velaDispatchBase() })
+    if (!this.disposed && !this.paused)
+      dispatchLocalVelaStreamDelta({ delta, ...this.velaBase() })
   }
 
-  /** Triggers a debounced refresh for any watched local `vela-rpc` terminal bound to `sessionId`. */
   notifyVelaSessionChanged(sessionId: string): void {
-    if (this.disposed || this.paused || !sessionId) return
-    dispatchLocalVelaSessionChanged({
-      sessionId,
-      ...this.velaDispatchBase(),
-      onRefresh: (a) => this.scheduleLocalRefresh(a),
-    })
+    if (!this.disposed && !this.paused && sessionId) {
+      dispatchLocalVelaSessionChanged({
+        sessionId,
+        ...this.velaBase(),
+        onRefresh: (a) => this.watches.scheduleLocalRefresh(a),
+      })
+    }
   }
 
-  unwatch(address: string): void {
-    this.watches.unwatch(address, (a) => this.clearWatchedAddress(a))
-  }
+  unwatch = (a: string) => this.watches.unwatch(a, (x) => this.clearWatched(x))
+  unwatchAll = () => this.watches.unwatchAll((x) => this.clearWatched(x))
 
-  unwatchAll(): void {
-    this.watches.unwatchAll((a) => this.clearWatchedAddress(a))
-  }
-
-  /** Suspend active watchers while windows are hidden, and resume them on reopen. */
   setPaused(paused: boolean): void {
     if (this.disposed) return
     this.paused = paused
-    this.liveStreamHub.setPaused(paused)
+    this.hub.setPaused(paused)
     if (paused) {
-      invalidateCachedPrefetches(this.cache.values())
+      for (const e of this.cache.values()) e.reader?.invalidatePrefetch()
       this.watches.suspendAll()
       return
     }
-    resumePausedWatchedAddresses({
-      pausedAddresses: this.watches.pausedAddresses,
-      desiredWatched: this.watches.desired,
-      bumpWatchGen: (a) => this.watches.bumpGen(a),
-      isValidGen: (a, gen) =>
-        !this.paused && this.watches.isStillDesired(a, this.disposed, gen),
-      load: (a, gen) => this.loadTranscript(a, 'start', gen),
-      emit: (s) => this.emitIfChanged(s),
-    })
+    const toResume = [...this.watches.pausedAddresses].filter((a) =>
+      this.watches.desired.has(a),
+    )
+    this.watches.pausedAddresses.clear()
+    for (const a of toResume) {
+      const gen = this.watches.bumpGen(a)
+      void this.loadTranscript(a, 'start', gen)
+        .then((s) => {
+          if (!this.paused && this.watches.isStillDesired(a, gen))
+            this.emitIfChanged(s)
+        })
+        .catch(() => {})
+    }
   }
 
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
     this.missGrace.dispose()
-    this.unsubscribeClient()
+    this.unsubClient()
     invalidateRemoteMachineLook(this.io)
-    this.liveStreamHub.dispose()
+    this.hub.dispose()
     this.slashEcho.dispose()
     this.codexResets.clearAll()
     this.unwatchAll()
-    invalidateCachedPrefetches(this.cache.values())
+    for (const e of this.cache.values()) e.reader?.invalidatePrefetch()
     this.watches.clearAll()
-    clearCollections([
-      this.cache,
-      this.manualBindings,
-      this.backgroundRefreshes,
-      this.inFlightLoads,
-      this.inFlightVelaEarlier,
-      this.persistedSessionLabels,
-      this.lastEmittedSig,
-      this.remoteProcessSig,
-      this.livePreviewListeners,
-      this.listeners,
-    ])
+    this.cache.clear()
+    this.manualBindings.clear()
+    this.bgRefreshes.clear()
+    this.inFlightLoads.clear()
+    this.inFlightVelaEarlier.clear()
+    this.persistedLabels.clear()
+    this.lastEmittedSig.clear()
+    this.remoteProcSig.clear()
+    this.previewListeners.clear()
+    this.listeners.clear()
   }
 
-  private clearWatchedAddress(address: string): void {
-    this.missGrace.clear(address)
-    this.liveStreamHub.unwatch(address)
-    this.slashEcho.clearTerminal(address)
-    this.cache.get(address)?.reader?.invalidatePrefetch()
+  private findTerm = (a: string) =>
+    this.opts.client.getSnapshot().terminals.find((t) => t.address === a)
+  private clearTransient(a: string) {
+    this.hub.clear(a)
+    this.slashEcho.clearTerminal(a)
   }
-
-  private clearTransient(address: string): void {
-    this.liveStreamHub.clear(address)
-    this.slashEcho.clearTerminal(address)
+  private clearWatched(a: string) {
+    this.missGrace.clear(a)
+    this.hub.unwatch(a)
+    this.slashEcho.clearTerminal(a)
+    this.cache.get(a)?.reader?.invalidatePrefetch()
   }
-
-  private sharedLoadDeps() {
-    return {
-      findTerminal: (a: string) => this.findTerminal(a),
-      io: this.io,
-      labelFn: this.labelFn,
-      persistedSessionLabels: this.persistedSessionLabels,
-      missGrace: this.missGrace,
-      onBindingResolved: this.onBindingResolved,
-    }
-  }
-
-  private velaDispatchBase() {
+  private velaBase() {
     return {
       watchedAddresses: this.watches.watched.keys(),
       getCached: (a: string) => this.cache.get(a),
-      findTerminal: (a: string) => this.findTerminal(a),
+      findTerminal: (a: string) => this.findTerm(a),
       isLocal: (m: string | null) => this.io.isLocal(m),
-      hub: this.liveStreamHub,
+      hub: this.hub,
     }
   }
+  private guardState(
+    a: string,
+    t: HerdrTerminal,
+    state: State,
+    prev: TranscriptCacheEntry | undefined,
+  ): State {
+    return resolveLoadedStateWithMissGrace(
+      a,
+      t,
+      state,
+      prev,
+      this.missGrace,
+      (c) => this.touchCache(a, c),
+      () => {
+        if (this.watches.isActive(a)) void this.refreshWatched(a, true)
+      },
+    )
+  }
 
-  private loadTranscript(
-    address: string,
+  private async loadTranscript(
+    a: string,
     watchMode: 'start' | 'refresh' | 'none',
-    expectedWatchGen?: number,
+    expectedGen?: number,
     forceRebind = true,
-  ): Promise<TranscriptState> {
-    return executeGuardedTranscriptLoad({
-      ...this.sharedLoadDeps(),
-      address,
+  ): Promise<State> {
+    if (this.disposed) return unboundTranscriptState(a, 'disposed')
+    const prev = this.cache.get(a)
+    const t = this.findTerm(a)
+    if (!t) {
+      const held = this.missGrace.holdOrExpire(
+        a,
+        'terminal_not_found',
+        isPopulatedTranscriptState(prev?.state),
+        (r) => {
+          if (this.disposed || this.findTerm(a)) return
+          this.unwatch(a)
+          this.emitIfChanged(unboundTranscriptState(a, r))
+        },
+      )
+      if (held && prev) return prev.state
+      this.unwatch(a)
+      return unboundTranscriptState(a, 'terminal_not_found')
+    }
+    const { binding, reused } = await resolveBindingForLoad({
+      terminal: t,
+      cached: prev,
+      manual: this.manualBindings.get(a),
       watchMode,
       forceRebind,
-      isDisposed: () => this.disposed,
-      prevCached: this.cache.get(address),
-      manual: this.manualBindings.get(address),
-      loadForBinding: (t, b) => this.loadForBinding(t, b),
-      restoreCached: (c) => this.touchCache(address, c),
-      onExpireRefresh: () => this.refreshIfWatched(address, true),
-      unwatch: () => this.unwatch(address),
-      emitMissing: (s) => this.emitIfChanged(s),
-      onEnsureWatched: (terminal, binding, guarded) => {
-        const ok = this.watches.isStillDesired(
-          address,
-          this.disposed,
-          expectedWatchGen,
-        )
-        if (
-          (watchMode === 'start' && ok) ||
-          (watchMode === 'refresh' &&
-            ok &&
-            this.watches.isActive(address, this.disposed, this.paused))
-        ) {
-          this.ensureWatched(
-            terminal,
-            binding,
-            guarded,
-            watchMode === 'refresh',
-          )
-        }
-      },
+      io: this.io,
+      labelFn: this.labelFn,
+      persisted: this.persistedLabels,
     })
-  }
-
-  private refreshIfWatched(address: string, forceRebind = false): void {
-    if (this.watches.isActive(address, this.disposed, this.paused)) {
-      void this.refreshWatched(address, forceRebind)
+    if (!reused) this.opts.onBindingResolved?.(t, binding)
+    const loaded = await loadTranscriptForBinding({
+      terminal: t,
+      binding,
+      cached: this.cache.get(a),
+      getCached: () => this.cache.get(a),
+      manualKey: manualBindingKeyOf(this.manualBindings.get(a)),
+      io: this.io,
+      pageSize: this.opts.pageSize,
+      fetchVelaMessages: this.opts.fetchVelaMessages,
+      getSessionTitle: this.opts.getSessionTitle,
+    })
+    this.touchCache(a, loaded.entry)
+    const guarded = this.guardState(
+      a,
+      t,
+      this.applyEcho(a, loaded.entry, loaded.state),
+      prev,
+    )
+    const ok = this.watches.isStillDesired(a, expectedGen)
+    if (
+      (watchMode === 'start' && ok) ||
+      (watchMode === 'refresh' && ok && this.watches.isActive(a))
+    ) {
+      this.ensureWatched(t, binding, guarded, watchMode === 'refresh')
     }
+    return guarded
   }
 
   private async refreshCachedInBackground(
-    address: string,
+    a: string,
     expectedBindingKey: string,
     allowRebind: boolean,
   ): Promise<void> {
-    if (this.disposed || this.paused || this.backgroundRefreshes.has(address))
-      return
-    this.backgroundRefreshes.add(address)
+    if (this.disposed || this.paused || this.bgRefreshes.has(a)) return
+    this.bgRefreshes.add(a)
     try {
-      await runBackgroundTranscriptRefresh({
-        ...this.sharedLoadDeps(),
-        address,
+      const initial = this.cache.get(a)
+      const manual = this.manualBindings.get(a)
+      const res = await executeBackgroundRefresh({
         expectedBindingKey,
+        terminal: this.findTerm(a),
+        cached: initial,
+        manual,
         allowRebind,
-        getCached: (a) => this.cache.get(a),
-        getManual: (a) => this.manualBindings.get(a),
-        pageSize: this.pageSize,
-        fetchVelaMessages: this.fetchVelaMessages,
-        getSessionTitle: this.getSessionTitle,
-        isStopped: () => this.disposed || this.paused,
-        hasInFlightRefresh: (a) => this.watches.inFlightRefreshes.has(a),
-        onClearLivePreview: (a) => this.clearTransient(a),
-        onTouchCache: (a, entry) => this.touchCache(a, entry),
-        onEnsureWatchedIfDesired: (t, b, s) => {
-          if (
-            this.watches.desired.has(address) &&
-            this.watches.watched.has(address)
-          ) {
-            this.ensureWatched(t, b, s, true)
-          }
-        },
-        transformEmitState: (a, bindingKey, s) =>
-          this.applyEcho(a, { bindingKey }, s),
-        onEmitIfChanged: (s) => this.emitIfChanged(s),
-        onSyncLivePreview: (a) => this.liveStreamHub.sync(a),
-        onExpireRefresh: () => this.refreshIfWatched(address, true),
+        io: this.io,
+        pageSize: this.opts.pageSize,
+        fetchVelaMessages: this.opts.fetchVelaMessages,
+        getSessionTitle: this.opts.getSessionTitle,
+        isAborted: () => this.disposed || this.paused,
+        getCurrentCached: () => this.cache.get(a),
       })
+      const t = this.findTerm(a)
+      if (
+        !res ||
+        !t ||
+        this.disposed ||
+        this.paused ||
+        this.watches.inFlightRefreshes.has(a) ||
+        this.cache.get(a) !== initial ||
+        manualBindingKeyOf(this.manualBindings.get(a)) !==
+          manualBindingKeyOf(manual)
+      )
+        return
+      if (res.bindingChanged) {
+        initial?.reader?.invalidatePrefetch()
+        this.clearTransient(a)
+        this.opts.onBindingResolved?.(t, res.binding)
+        persistAutoSessionLabel({
+          terminal: t,
+          binding: res.binding,
+          labelFn: this.labelFn,
+          persisted: this.persistedLabels,
+        })
+      }
+      if (this.guardState(a, t, res.state, initial) !== res.state) return
+      this.touchCache(a, res.entry)
+      if (this.watches.desired.has(a) && this.watches.watched.has(a))
+        this.ensureWatched(t, res.binding, res.state, true)
+      const view = this.applyEcho(a, res.entry, res.state)
+      this.emitIfChanged(
+        res.bindingChanged ? view : { ...view, backgroundRefresh: true },
+      )
+      this.hub.sync(a)
     } catch {
       // Foreground loads surface errors.
     } finally {
-      this.backgroundRefreshes.delete(address)
+      this.bgRefreshes.delete(a)
     }
-  }
-
-  private findTerminal(address: string): HerdrTerminal | undefined {
-    return this.client
-      .getSnapshot()
-      .terminals.find((t) => t.address === address)
-  }
-
-  private async loadForBinding(
-    terminal: HerdrTerminal,
-    binding: SessionBinding,
-  ): Promise<TranscriptState> {
-    const address = terminal.address
-    const loaded = await loadTranscriptForBinding({
-      terminal,
-      binding,
-      cached: this.cache.get(address),
-      getCached: () => this.cache.get(address),
-      manualKey: manualBindingKeyOf(this.manualBindings.get(address)),
-      io: this.io,
-      pageSize: this.pageSize,
-      fetchVelaMessages: this.fetchVelaMessages,
-      getSessionTitle: this.getSessionTitle,
-    })
-    this.touchCache(address, loaded.entry)
-    return this.applyEcho(address, loaded.entry, loaded.state)
   }
 
   private applyEcho(
-    address: string,
-    entry: Pick<TranscriptCacheEntry, 'bindingKey' | 'workspaceCwd'>,
-    state: TranscriptState,
-  ): TranscriptState {
+    a: string,
+    e: Pick<TranscriptCacheEntry, 'bindingKey' | 'workspaceCwd'>,
+    s: State,
+  ): State {
     const cwd =
-      entry.workspaceCwd ??
-      this.cache.get(address)?.workspaceCwd ??
-      this.findTerminal(address)?.cwd
-    return this.slashEcho.applyToState(address, entry.bindingKey, state, cwd)
+      e.workspaceCwd ?? this.cache.get(a)?.workspaceCwd ?? this.findTerm(a)?.cwd
+    return this.slashEcho.applyToState(a, e.bindingKey, s, cwd)
   }
 
   private ensureWatched(
-    terminal: HerdrTerminal,
-    binding: SessionBinding,
-    state: TranscriptState,
-    deferLivePreviewSync = false,
+    t: HerdrTerminal,
+    b: SessionBinding,
+    s: State,
+    deferPreview = false,
   ): void {
-    const address = terminal.address
-    if (this.disposed || !this.watches.desired.has(address)) return
+    const a = t.address
+    if (this.disposed || !this.watches.desired.has(a)) return
     if (this.paused) {
-      this.watches.pausedAddresses.add(address)
+      this.watches.pausedAddresses.add(a)
       return
     }
-    this.watches.syncEntry({
-      terminal,
-      binding,
-      state,
-      isLocal: this.io.isLocal(terminal.machine),
-      pendingPollMs: this.timing.pendingPollMs,
-      onLocalChange: () => this.scheduleLocalRefresh(address),
-      onPoll: () => void this.refreshWatched(address),
-    })
-    if (binding.kind === 'file' && state.hasEarlier) {
-      this.scheduleEarlierPrefetch(address, this.timing.prefetchDelayMs)
-    }
-    this.syncRemoteWorkingPoll(address, false)
-    if (!deferLivePreviewSync) this.liveStreamHub.sync(address)
+    this.watches.syncEntry(t, b, s, this.io.isLocal(t.machine))
+    if (b.kind === 'file' && s.hasEarlier)
+      this.schedulePrefetch(a, this.prefetchDelayMs)
+    this.syncRemotePoll(a, false)
+    if (!deferPreview) this.hub.sync(a)
   }
 
-  private scheduleEarlierPrefetch(address: string, delayMs: number): void {
-    this.watches.scheduleEarlierPrefetch({
-      address,
-      stopped: this.disposed || this.paused,
-      cached: this.cache.get(address),
+  private schedulePrefetch(a: string, delayMs: number): void {
+    this.watches.scheduleEarlierPrefetch(
+      a,
+      this.cache.get(a),
       delayMs,
-      isStillValid: (r) =>
-        this.watches.isActive(address, this.disposed, this.paused) &&
-        this.cache.get(address)?.reader === r,
-    })
-  }
-
-  private scheduleLocalRefresh(address: string): void {
-    this.watches.scheduleLocalRefresh(
-      address,
-      this.disposed || this.paused,
-      () => void this.refreshWatched(address),
+      (r) => this.watches.isActive(a) && this.cache.get(a)?.reader === r,
     )
   }
 
   private handleSnapshot(snapshot: HerdrSnapshot): void {
     if (this.disposed) return
-    syncRemoteLookInvalidation(this.io, this.remoteProcessSig, snapshot)
+    syncRemoteLookInvalidation(this.io, this.remoteProcSig, snapshot)
     if (this.paused) return
-    reconcileWatchedWithMissGrace({
+    reconcileWatchedWithMissGrace(
       snapshot,
-      watched: this.watches.watched,
-      missGrace: this.missGrace,
-      getCachedState: (a) => this.cache.get(a)?.state,
-      isPresentNow: (a) => Boolean(this.findTerminal(a)),
-      unwatchAndEmitMissing: (a, r) => {
-        if (!this.disposed) {
-          this.unwatch(a)
-          this.emitIfChanged(unboundTranscriptState(a, r))
-        }
+      this.watches.watched,
+      this.missGrace,
+      {
+        getCachedState: (a) => this.cache.get(a)?.state,
+        isPresentNow: (a) => Boolean(this.findTerm(a)),
+        unwatchAndEmitMissing: (a, r) => {
+          if (!this.disposed) {
+            this.unwatch(a)
+            this.emitIfChanged(unboundTranscriptState(a, r))
+          }
+        },
+        onRefresh: (a, f) => void this.refreshWatched(a, f),
+        onSyncLivePreview: (a) => this.hub.sync(a),
+        onSyncRemotePoll: (a) => this.syncRemotePoll(a, true),
       },
-      onRefresh: (a, f) => void this.refreshWatched(a, f),
-      onSyncLivePreview: (a) => this.liveStreamHub.sync(a),
-      onSyncRemotePoll: (a) => this.syncRemoteWorkingPoll(a, true),
-    })
-  }
-
-  private syncRemoteWorkingPoll(
-    address: string,
-    allowImmediate: boolean,
-    markCompleted = false,
-  ): void {
-    const terminal = this.findTerminal(address)
-    this.watches.syncRemoteWorkingPoll({
-      address,
-      stopped: this.disposed || this.paused,
-      terminal,
-      bindingKind: this.cache.get(address)?.binding.kind,
-      isLocal: terminal ? this.io.isLocal(terminal.machine) : true,
-      throttleMs: this.timing.remoteWorkingPollMs,
-      allowImmediate,
-      markCompleted,
-      onRefresh: () => void this.refreshWatched(address),
-    })
-  }
-
-  private refreshWatched(address: string, forceRebind = false): Promise<void> {
-    return runWatchedTranscriptRefresh({
-      address,
-      forceRebind,
-      isActive: () =>
-        this.watches.isActive(address, this.disposed, this.paused),
-      inFlight: this.watches.inFlightRefreshes,
-      queued: this.watches.queuedRefreshes,
-      load: (r) => this.loadTranscript(address, 'refresh', undefined, r),
-      onEmit: (s) => this.emitIfChanged(s),
-      onSyncLivePreview: () => this.liveStreamHub.sync(address),
-      onSyncRemotePoll: () => this.syncRemoteWorkingPoll(address, false, true),
-    })
-  }
-
-  private emitIfChanged(state: TranscriptState): void {
-    const sig = stateSignature(state)
-    if (this.lastEmittedSig.get(state.terminal) === sig) return
-    this.lastEmittedSig.set(state.terminal, sig)
-    this.emit(state)
-    this.liveStreamHub.notifyTranscriptCommitted(
-      state.terminal,
-      buildCommittedTranscriptMeta(state),
     )
   }
 
-  private touchCache(address: string, entry: TranscriptCacheEntry): void {
+  private syncRemotePoll(a: string, immediate: boolean, completed = false) {
+    const t = this.findTerm(a)
+    this.watches.syncRemoteWorkingPoll(
+      a,
+      t,
+      this.cache.get(a)?.binding.kind,
+      t ? this.io.isLocal(t.machine) : true,
+      immediate,
+      completed,
+    )
+  }
+
+  private async refreshWatched(a: string, forceRebind = false): Promise<void> {
+    if (!this.watches.isActive(a)) return
+    if (this.watches.inFlightRefreshes.has(a)) {
+      this.watches.queuedRefreshes.set(
+        a,
+        (this.watches.queuedRefreshes.get(a) ?? false) || forceRebind,
+      )
+      return
+    }
+    this.watches.inFlightRefreshes.add(a)
+    try {
+      const s = await this.loadTranscript(a, 'refresh', undefined, forceRebind)
+      if (this.watches.isActive(a)) {
+        this.emitIfChanged(s)
+        this.hub.sync(a)
+      }
+    } catch {
+      // Errors are surfaced inside HerdrTranscriptState.error.
+    } finally {
+      this.watches.inFlightRefreshes.delete(a)
+      const q = this.watches.queuedRefreshes.get(a)
+      if (
+        q !== undefined &&
+        this.watches.queuedRefreshes.delete(a) &&
+        this.watches.isActive(a)
+      ) {
+        void this.refreshWatched(a, q)
+      } else this.syncRemotePoll(a, false, true)
+    }
+  }
+
+  private emitIfChanged(s: State): void {
+    const sig = stateSignature(s)
+    if (this.lastEmittedSig.get(s.terminal) === sig) return
+    this.lastEmittedSig.set(s.terminal, sig)
+    for (const l of this.listeners) l(s)
+    this.hub.notifyTranscriptCommitted(
+      s.terminal,
+      buildCommittedTranscriptMeta(s),
+    )
+  }
+
+  private touchCache(a: string, e: TranscriptCacheEntry): void {
     touchTranscriptCache(
       this.cache,
       this.lastEmittedSig,
-      address,
-      entry,
+      a,
+      e,
       MAX_CACHE_ENTRIES,
     )
-  }
-
-  private livePreviewContext(address: string) {
-    const c = this.cache.get(address)
-    return buildLivePreviewContext({
-      terminal: this.findTerminal(address),
-      binding: c?.binding,
-      state: c?.state,
-      watched: this.watches.watched.has(address),
-    })
-  }
-
-  private emit(state: TranscriptState): void {
-    for (const l of this.listeners) l(state)
   }
 }

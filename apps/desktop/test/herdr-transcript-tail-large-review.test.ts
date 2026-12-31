@@ -534,7 +534,6 @@ describe('PR #1181 review regression suite', () => {
         on: null,
         io: makeIO(homeDir),
         pageSize: 1,
-        largeThresholdBytes: 1,
         byteWindowTargetBytes: 200,
       })
       const lOpen = await localReader.open()

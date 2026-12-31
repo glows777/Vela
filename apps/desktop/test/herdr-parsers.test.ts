@@ -1549,8 +1549,8 @@ describe('transcript tail reader', () => {
         path: claudePath,
         source: 'label',
       },
-      on: null,
-      io: baseIo,
+      on: 'remote-1',
+      io: { ...baseIo, isLocal: () => false },
     })
 
     const snap1 = await reader.open()
