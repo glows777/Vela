@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.4] - 2026-12-31
+
 ### Improved
 
 - **Compact `Start new threads` Proposal Card & Optional Human-Facing `description` (Desktop + iOS 26)**: redesigned `ProposeThreadsCard` (Desktop) and `ProjectProposalCardView` (iOS 26) into a compact decision list (`1A` + `2A`): prevented long `proposal.summary` strings from crushing the `Start new threads` header by moving summaries to a 1-line expandable sans sub-caption; added an optional `description` (`<=280` chars) field to `propose_threads` items with shared Markdown-stripping single-line fallback excerpts (`formatProposalItemSummary` / `ProjectsMessagesHelpers.proposalSummaryText`) so full worker prompts no longer flood the chat stream; added on-demand `Prompt` disclosure (collapsible drawer with Copy on Desktop; native half-sheet on iOS 26), `<AgentIcon>` leading marks, failed-item `Retry`, `Dismiss all`, and automatic single-line `Started N threads` collapse with clickable thread chips once all proposed threads have started. [#1406](https://github.com/glows777/Vela/issues/1406)
