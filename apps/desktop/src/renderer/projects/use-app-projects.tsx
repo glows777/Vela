@@ -115,9 +115,20 @@ export function useAppProjects({
 
   const enabled = hasBridge
 
-  const herdrTerminals = useHerdrSelector((s) =>
-    enabled ? s.terminals : undefined,
+  const herdrStatusSlice = useHerdrSelector(
+    (s) =>
+      enabled
+        ? {
+            terminals: s.terminals,
+            activeSubagents: s.activeSubagents,
+            sleeping: s.sleeping,
+            snoozed: s.snoozed,
+            disconnected: s.disconnected,
+          }
+        : undefined,
+    shallowEqual,
   )
+  const herdrTerminals = herdrStatusSlice?.terminals
 
   const waitingCount = useProjectsSelector((snap) =>
     enabled ? totalProjectsWaitingCount(snap, herdrTerminals) : 0,
@@ -315,6 +326,7 @@ export function useAppProjects({
           current={sidebarCurrent}
           showJumpBadges={showJumpBadges}
           herdrTerminals={herdrTerminals}
+          herdrContext={herdrStatusSlice}
           onSelectProject={(projectKey) => openProject(projectKey)}
           onNewProject={onNewProject}
           onOpenProjectSettings={openProjectSettings}

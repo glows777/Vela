@@ -246,6 +246,7 @@ export interface ParameterizedMessageParams {
   readonly "projects.settings.repoRemoveAria": { readonly path: string | number }
   readonly "projects.settings.saveChanges": { readonly shortcut: string | number }
   readonly "projects.setup.filesHint": { readonly authFile: string | number; readonly configFile: string | number }
+  readonly "projects.sidebar.statusSr.waitingCount": { readonly count: string | number }
   readonly "projects.threads.todoPillTitle": { readonly done: string | number; readonly total: string | number }
   readonly "projects.topbar.artifactsCountAria": { readonly count: string | number }
   readonly "projects.v3.decisions.moreItems": { readonly count: string | number }

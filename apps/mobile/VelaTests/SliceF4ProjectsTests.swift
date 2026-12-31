@@ -239,7 +239,7 @@ final class SliceF4ProjectsTests: XCTestCase {
 
         XCTAssertEqual(session.projects.visibleProjects.map(\.slug), ["vela-ios"])
         XCTAssertEqual(session.projects.waitingThreadCount(for: "vela-ios"), 1)
-        XCTAssertEqual(session.projects.indicator(for: "vela-ios"), .waiting(2))
+        XCTAssertEqual(session.projects.indicator(for: "vela-ios"), .blocked(waitingCount: 2))
         XCTAssertEqual(session.projects.pendingProposals(for: "vela-ios").count, 1)
         XCTAssertEqual(session.projects.pendingP2PApprovals(for: "vela-ios").count, 1)
 
@@ -273,7 +273,7 @@ final class SliceF4ProjectsTests: XCTestCase {
         // 3-button P2P resolve creates bilateral grant and clears pending approval
         await session.projects.resolveP2PApproval(approvalId: "p2p_1", decision: .alwaysAllow)
         XCTAssertTrue(session.projects.pendingP2PApprovals(for: "vela-ios").isEmpty)
-        XCTAssertEqual(session.projects.indicator(for: "vela-ios"), .waiting(1))
+        XCTAssertEqual(session.projects.indicator(for: "vela-ios"), .blocked(waitingCount: 1))
         XCTAssertEqual(session.projects.liveP2PApproval(for: "p2p_1")?.status, .alwaysAllowed)
         XCTAssertEqual(session.projects.info(for: "vela-ios")?.p2pGrants.count, 1)
 

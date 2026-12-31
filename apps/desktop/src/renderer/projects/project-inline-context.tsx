@@ -20,6 +20,7 @@ import type {
   ProjectThreadStatus,
 } from '../../shared/projects.ts'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
+import type { ProjectSidebarStatusMark } from './projects-store.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
 import { ThreadInlinePill } from './thread-inline-pill.tsx'
 
@@ -43,6 +44,7 @@ export type ProjectInlineContextValue = ProjectCardCallbacks & {
   activeThreadId: string | null
   threadsById: ReadonlyMap<string, ProjectThreadRef>
   effectiveStatusById: ReadonlyMap<string, ProjectThreadStatus>
+  statusMarkById?: ReadonlyMap<string, ProjectSidebarStatusMark | null>
   proposalsById: ReadonlyMap<string, ProjectThreadProposal>
   p2pById: ReadonlyMap<string, P2PApprovalRequest>
   onOpenArtifact?: (
@@ -153,15 +155,22 @@ export function ProjectInlineSegment({
 
   if (inline.kind === 'thread_pill') {
     const thread = ctx.threadsById.get(inline.threadId)
+    const effectiveStatus =
+      ctx.effectiveStatusById.get(inline.threadId) ??
+      thread?.status ??
+      inline.status
+    const liveMark = ctx.statusMarkById?.get(inline.threadId)
+    const resolvedMark =
+      liveMark ??
+      (effectiveStatus === 'done' || effectiveStatus === 'ready_for_review'
+        ? 'done'
+        : undefined)
     return (
       <ThreadInlinePill
         threadId={inline.threadId}
         label={inline.label || thread?.title || inline.threadId}
-        status={
-          ctx.effectiveStatusById.get(inline.threadId) ??
-          thread?.status ??
-          inline.status
-        }
+        status={effectiveStatus}
+        statusMark={resolvedMark}
         active={ctx.activeThreadId === inline.threadId}
         onOpen={ctx.onOpenThread}
       />

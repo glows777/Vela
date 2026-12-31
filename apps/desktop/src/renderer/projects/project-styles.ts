@@ -40,9 +40,6 @@ export const projectStyles = {
     'inline-flex items-center gap-[5px] py-[1px] pr-2 pl-[7px] mx-[2px] border-0 rounded-[6px] bg-fill-quiet text-ink text-[13.5px] font-medium leading-[1.45] align-baseline cursor-default [transition:background-color_110ms_var(--vela-ease-standard),transform_90ms_var(--vela-ease-standard)] hover:bg-sidebar-selected active:scale-[0.98]',
   threadPillWaiting: 'bg-need-soft text-accent-ink hover:bg-accent-soft',
   threadPillActive: 'shadow-[0_0_0_1.5px_var(--vela-ink)]',
-  threadPillDot: 'size-[6px] rounded-full flex-none bg-live-dot',
-  threadPillDotWaiting: 'bg-accent',
-  threadPillDotDone: 'bg-done',
 
   // Start new threads batch proposal card
   proposalCard:

@@ -118,6 +118,12 @@ public struct ProjectMainView: View {
                 }
                 return ProjectsHelpers.effectiveThreadStatus(for: thread, snapshot: session.snapshot)
             },
+            liveThreadStatusMark: { threadId in
+                guard let thread = projectsModel.threads(for: projectSlug).first(where: { $0.id == threadId }) else {
+                    return nil
+                }
+                return ProjectsHelpers.threadStatusMark(for: thread, snapshot: session.snapshot)
+            },
             liveProposal: { proposalId in
                 projectsModel.liveProposal(for: proposalId)
             },

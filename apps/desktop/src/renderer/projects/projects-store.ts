@@ -38,12 +38,17 @@ import {
 import {
   computeProjectThreadCounts,
   INITIAL_PROJECTS_STORE_STATE,
+  mergeProjectStatusMark,
   normalizeProjectHost,
   type ProjectDetailState,
+  type ProjectHerdrStatusContext,
+  type ProjectSidebarStatusMark,
   type ProjectsStoreState,
   pruneKeysFromState,
   reduceProjectsBridgeEvent,
   resolveEffectiveThreadStatus,
+  resolveProjectSidebarStatusMark,
+  resolveThreadStatusMark,
   sortProjects,
   totalProjectsWaitingCount,
   upsertProjectRecord,
@@ -55,13 +60,21 @@ import {
   startRemoteHostsStore,
 } from './remote-hosts-store.ts'
 
-export type { ProjectDetailState, ProjectsStoreState }
+export type {
+  ProjectDetailState,
+  ProjectHerdrStatusContext,
+  ProjectSidebarStatusMark,
+  ProjectsStoreState,
+}
 export {
   computeProjectThreadCounts,
+  mergeProjectStatusMark,
   normalizeProjectHost,
   projectHostIdOf,
   projectRecordKey,
   resolveEffectiveThreadStatus,
+  resolveProjectSidebarStatusMark,
+  resolveThreadStatusMark,
   shallowEqual,
   sortProjects,
   splitProjectKey,

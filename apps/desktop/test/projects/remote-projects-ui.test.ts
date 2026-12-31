@@ -325,10 +325,48 @@ describe('SidebarProjects zero-noise 0-host vs multi-host collapsible groups', (
     expect(html).toContain('data-remote-host-dot="auth_required"')
     expect(html).toContain('data-sidebar-new-remote-project="mbp"')
     expect(html).toContain('data-sidebar-new-remote-project="linux-box"')
-    expect(html).toContain('data-project-working-dot="true"')
-    expect(html).toContain('data-project-waiting-badge="1"')
+    expect(html).toContain('data-project-status-mark="thinking"')
+    expect(html).toContain('data-project-status-mark="blocked"')
+    expect(html).toContain('data-status-mark="thinking"')
+    expect(html).toContain('data-status-mark="blocked"')
+    expect(html).toContain('1 waiting on you')
+    expect(html).not.toContain('data-project-working-dot=')
+    expect(html).not.toContain('data-project-waiting-badge=')
     expect(html).toContain('Auth required')
     expect(html).toContain('Reconnecting…')
+
+    // Collapsing a remote host aggregates Pack A StatusMark directly on the host sub-header.
+    const prevStorage = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'localStorage',
+    )
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key: string) =>
+          key === 'vela:projects-sidebar-hosts-collapsed'
+            ? JSON.stringify({ mbp: true })
+            : null,
+        setItem: () => {},
+      },
+    })
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(SidebarProjects, {
+        current: 'project:vela-core',
+        showJumpBadges: false,
+        onSelectProject: () => {},
+        onNewProject: () => {},
+      }),
+    )
+    if (prevStorage) {
+      Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage')
+    }
+    expect(collapsedHtml).toContain(
+      'data-sidebar-remote-host-toggle="mbp" data-remote-host-status-mark="blocked"',
+    )
+    expect(collapsedHtml).not.toContain('data-remote-host-waiting-badge=')
 
     // Host refresh error surfaces inline error + Retry button instead of misleading "No projects yet".
     ;(globalThis as { window?: unknown }).window = {

@@ -392,6 +392,7 @@
   "projects.sidebar.pin": "Pin",
   "projects.sidebar.pinnedAria": "Pinned",
   "projects.sidebar.rename": "Rename…",
+  "projects.sidebar.statusSr.waitingCount": "{count} waiting on you",
   "projects.sidebar.unpin": "Unpin",
   "projects.thread.cleanupWorktree": "Clean up worktree",
   "projects.thread.emptyConversation": "No messages recorded in this thread yet.",

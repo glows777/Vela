@@ -4,6 +4,7 @@
 
 ### Improved
 
+- **Unified Project Sidebar & Thread Pack A `<StatusMark />` Parity (Desktop + iOS 26)**: replaced the standalone legacy green dot and red numeric waiting pill on Desktop `PROJECTS` sidebar rows (including collapsed remote host sub-headers) and iOS 26 `ProjectListRow` (`ProjectsTabView`, `InboxTabView`, `QuickSwitcherView`) with the exact same Pack A `<StatusMark />` / `VelaStatusMark` taxonomy used by regular `AGENTS` sessions (`blocked` vermilion double-ring > `working` rotating hairline arc > `thinking` 3×3 halftone matrix > blank when idle) derived directly from shared `statusMarkOf` / `HerdrSidebarQueries.statusMark` classifiers across Main Coordinator, active Threads, active subagents, and pending P2P approvals while preserving exact waiting counts in tooltips and screen-reader labels; aligned secondary Project surfaces (`ThreadInlinePill`, `Overview › Threads` active rows, and `Pending decisions` waiting thread rows) onto compact Pack A status marks across Desktop and iOS 26. [#1399](https://github.com/glows777/Vela/issues/1399)
 - **Remote Hosts macOS Keychain Approval Hint (`Settings → Devices & Mobile › Remote Hosts`)**: surfaced a calm, delayed (`2.5s`) bilingual status hint when saving Remote Host credentials on macOS (`hc` Import after probe success, `Add remote host`, `Re-import from hc`, and `Re-authenticate`) stays pending waiting on macOS Keychain authorization, and cleared stale `hc` probe errors immediately once discovery succeeds. [#1394](https://github.com/glows777/Vela/issues/1394)
 
 ### Changed

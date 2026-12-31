@@ -26,12 +26,17 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { useDialogPresence, usePopoverDismiss } from '../ui/dialog.tsx'
 import { velaFadeSlide } from '../ui/motion.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import {
   type OverviewDecisionProps,
   OverviewPendingDecisions,
 } from './overview-pending-decisions.tsx'
 import { projectStyles as styles } from './project-styles.ts'
-import { resolveEffectiveThreadStatus } from './projects-store.ts'
+import {
+  type ProjectHerdrStatusContext,
+  resolveEffectiveThreadStatus,
+  resolveThreadStatusMark,
+} from './projects-store.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 import { NativeTodoList } from './thread-drilldown.tsx'
 
@@ -141,6 +146,7 @@ function resolveThreadStepText(
 export function OverviewThreadsTab({
   threads,
   terminalsByAddress,
+  herdrContext,
   todosByThreadId,
   worktreeMetaById,
   pendingProposals = [],
@@ -158,6 +164,7 @@ export function OverviewThreadsTab({
 }: OverviewDecisionProps & {
   threads: readonly ProjectThreadRef[]
   terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
+  herdrContext?: ProjectHerdrStatusContext
   todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
   worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
   searchOpen: boolean
@@ -191,8 +198,13 @@ export function OverviewThreadsTab({
       .map((thread) => {
         const terminal = terminalsByAddress.get(thread.terminalAddress)
         const effectiveStatus = resolveEffectiveThreadStatus(thread, terminal)
+        const statusMark = resolveThreadStatusMark(
+          thread,
+          terminal,
+          herdrContext,
+        )
         const step = resolveThreadStepText(thread, effectiveStatus, terminal, t)
-        return { thread, terminal, effectiveStatus, step }
+        return { thread, terminal, effectiveStatus, statusMark, step }
       })
       .filter(({ thread, step }) => {
         if (!q) return true
@@ -224,7 +236,7 @@ export function OverviewThreadsTab({
       ),
       done: entries.filter((e) => e.effectiveStatus === 'done'),
     }
-  }, [threads, terminalsByAddress, searchQuery, sortMode, t])
+  }, [threads, terminalsByAddress, herdrContext, searchQuery, sortMode, t])
 
   const groups: ReadonlyArray<{
     status: ProjectThreadStatus
@@ -371,7 +383,13 @@ export function OverviewThreadsTab({
               <Collapsible open={!isCollapsed}>
                 <div className="flex flex-col gap-[3px]">
                   {group.items.map(
-                    ({ thread, terminal, effectiveStatus, step }) => {
+                    ({
+                      thread,
+                      terminal,
+                      effectiveStatus,
+                      statusMark,
+                      step,
+                    }) => {
                       const todo = todosByThreadId[thread.id] ?? null
                       const hasNativeTodo = Boolean(todo && todo.total > 0)
                       const popOpen =
@@ -400,6 +418,7 @@ export function OverviewThreadsTab({
                               type="button"
                               className={styles.threadRowBtn}
                               data-thread-row={thread.id}
+                              data-thread-status-mark={statusMark ?? 'idle'}
                               onClick={() => onOpenThread(thread.id)}
                             >
                               <AgentIcon engine={thread.engine} size={14} />
@@ -473,6 +492,16 @@ export function OverviewThreadsTab({
                                   {relTime}
                                 </span>
                               )}
+                              {statusMark ? (
+                                <StatusMark
+                                  state={statusMark}
+                                  size={statusMark === 'thinking' ? 11 : 12}
+                                  tone={
+                                    statusMark === 'blocked' ? 'accent' : 'live'
+                                  }
+                                  className="flex-none"
+                                />
+                              ) : null}
                               {canCleanupRow && onCleanupWorktree ? (
                                 <button
                                   type="button"

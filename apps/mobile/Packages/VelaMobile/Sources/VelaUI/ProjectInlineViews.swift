@@ -9,6 +9,7 @@ import VelaProtocol
 /// `ProjectsSessionModel` state and RPC actions without duplicating any host parsing.
 public struct ProjectInlineActionHandlers {
     public var liveThreadStatus: (String) -> ProjectThreadStatus?
+    public var liveThreadStatusMark: (String) -> HerdrSidebarStatusMarkKind?
     public var liveProposal: (String) -> ProjectThreadProposal?
     public var liveP2PApproval: (String) -> ProjectP2PApprovalRequest?
     public var isProposalBusy: (String, String?) -> Bool
@@ -22,6 +23,7 @@ public struct ProjectInlineActionHandlers {
 
     public init(
         liveThreadStatus: @escaping (String) -> ProjectThreadStatus? = { _ in nil },
+        liveThreadStatusMark: @escaping (String) -> HerdrSidebarStatusMarkKind? = { _ in nil },
         liveProposal: @escaping (String) -> ProjectThreadProposal? = { _ in nil },
         liveP2PApproval: @escaping (String) -> ProjectP2PApprovalRequest? = { _ in nil },
         isProposalBusy: @escaping (String, String?) -> Bool = { _, _ in false },
@@ -34,6 +36,7 @@ public struct ProjectInlineActionHandlers {
         onInlineCardIdsChange: ((ProjectInlineCardIds) -> Void)? = nil
     ) {
         self.liveThreadStatus = liveThreadStatus
+        self.liveThreadStatusMark = liveThreadStatusMark
         self.liveProposal = liveProposal
         self.liveP2PApproval = liveP2PApproval
         self.isProposalBusy = isProposalBusy
@@ -110,8 +113,12 @@ public struct ProjectInlineSegmentView: View {
             ? label!
             : threadId
         let liveStatus = handlers?.liveThreadStatus(threadId)
-        let effectiveState = liveStatus.map(signalState(for:)) ?? status.map(signalState(for:))
-        let isWaiting = effectiveState == .blocked
+        let liveMark = handlers?.liveThreadStatusMark(threadId)?.statusMarkState
+        let markState = liveMark
+            ?? liveStatus.map(statusMarkState(for:))
+            ?? status.map(statusMarkState(for:))
+            ?? .working
+        let isWaiting = markState == .blocked
 
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -124,7 +131,7 @@ public struct ProjectInlineSegmentView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                VelaStatusDot(state: effectiveState ?? .idle, size: 6.5)
+                VelaStatusMark(state: markState, size: 11)
                 Text(verbatim: displayLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(isWaiting ? colors.blocked : colors.ink)
@@ -145,22 +152,20 @@ public struct ProjectInlineSegmentView: View {
         .accessibilityIdentifier("projectThreadPill_\(threadId)")
     }
 
-    private func signalState(for status: ProjectThreadStatus) -> VelaSignalState {
+    private func statusMarkState(for status: ProjectThreadStatus) -> HerdrStatusMarkState {
         switch status {
         case .waitingHuman: .blocked
-        case .working: .live
-        case .readyForReview: .unread
-        case .done: .idle
+        case .working: .working
+        case .readyForReview, .done: .done
         }
     }
 
-    private func signalState(for raw: String) -> VelaSignalState {
+    private func statusMarkState(for raw: String) -> HerdrStatusMarkState {
         switch raw.lowercased() {
-        case "working", "running": return .live
-        case "blocked", "waiting", "waiting_human", "needs_input", "error": return .blocked
-        case "ready_for_review": return .unread
-        case "done": return .idle
-        default: return .idle
+        case "blocked", "waiting", "waiting_human", "needs_input", "error": .blocked
+        case "thinking": .thinking
+        case "ready_for_review", "ready", "done": .done
+        default: .working
         }
     }
 }

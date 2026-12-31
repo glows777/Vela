@@ -3,14 +3,15 @@
  * - Zero-noise when 0 remote hosts are configured (100% identical to single-host layout).
  * - When >= 1 remote host exists: local projects stay directly at the top under
  *   `PROJECTS`; each remote host renders a quiet collapsible sub-header row
- *   (`<hostName>` + status dot + hover `+` button) with nested single-row
- *   project pills using the exact same badge/dot indicators.
+ *   (`<hostName>` + status dot + collapsed Pack A StatusMark + hover `+` button)
+ *   with nested single-row project pills using Pack A `<StatusMark />` indicators.
  * - Right-click menu honestly gates local-only `Delete…` on remote projects.
  */
 
 import { ChevronRight, Folder, Pin, Plus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { ProjectRecord } from '../../shared/projects.ts'
 import {
   createDefaultRemoteHostStatus,
@@ -29,13 +30,18 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import { DeleteProjectDialog } from './project-crud-dialogs.tsx'
 import { archiveProject, updateProject } from './projects-actions.ts'
 import {
   computeProjectThreadCounts,
+  mergeProjectStatusMark,
+  type ProjectHerdrStatusContext,
+  type ProjectSidebarStatusMark,
   projectRecordKey,
   refreshRemoteHostProjects,
+  resolveProjectSidebarStatusMark,
   shallowEqual,
   useProjectsSelector,
 } from './projects-store.ts'
@@ -89,10 +95,25 @@ function buildFallbackHostSummary(
   }
 }
 
+function projectStatusSrLabel(
+  mark: ProjectSidebarStatusMark,
+  waitingCount: number,
+  t: TranslateFn,
+): string {
+  if (mark === 'blocked') {
+    return waitingCount > 0
+      ? t('projects.sidebar.statusSr.waitingCount', { count: waitingCount })
+      : t('herdr.sidebar.statusSr.blocked')
+  }
+  if (mark === 'working') return t('herdr.sidebar.statusSr.working')
+  return t('herdr.sidebar.statusSr.thinking')
+}
+
 export function SidebarProjects({
   current,
   showJumpBadges,
   herdrTerminals,
+  herdrContext,
   onSelectProject,
   onNewProject,
   onOpenProjectSettings,
@@ -101,6 +122,7 @@ export function SidebarProjects({
   current: string
   showJumpBadges: boolean
   herdrTerminals?: readonly HerdrTerminal[]
+  herdrContext?: ProjectHerdrStatusContext
   onSelectProject: (projectKey: ProjectKey) => void
   onNewProject: (hostId?: string) => void
   onOpenProjectSettings?: (projectKey: ProjectKey) => void
@@ -200,18 +222,30 @@ export function SidebarProjects({
     })
   }
 
-  const getProjectCounts = (project: ProjectRecord) => {
+  const getProjectStatus = (project: ProjectRecord) => {
     const key = projectRecordKey(project)
     const detail = slice.detailsByKey[key]
     const pendingP2P = (detail?.pendingP2PApprovals ?? []).filter(
       (r) => r.status === 'pending',
     ).length
-    return computeProjectThreadCounts(
-      detail?.threads ?? [],
-      herdrTerminals,
-      pendingP2P,
-      detail?.project.mainTerminalAddress ?? project.mainTerminalAddress,
-    )
+    const threads = detail?.threads ?? []
+    const mainAddr =
+      detail?.project.mainTerminalAddress ?? project.mainTerminalAddress
+    return {
+      counts: computeProjectThreadCounts(
+        threads,
+        herdrTerminals,
+        pendingP2P,
+        mainAddr,
+      ),
+      statusMark: resolveProjectSidebarStatusMark(
+        threads,
+        herdrTerminals,
+        pendingP2P,
+        mainAddr,
+        herdrContext,
+      ),
+    }
   }
 
   const handleContextMenu = async (project: ProjectRecord) => {
@@ -274,7 +308,12 @@ export function SidebarProjects({
 
   const renderProjectRow = (project: ProjectRecord) => {
     const projectKey = projectRecordKey(project)
-    const counts = getProjectCounts(project)
+    const { counts, statusMark } = getProjectStatus(project)
+    const statusSr = statusMark
+      ? projectStatusSrLabel(statusMark, counts.waiting, t)
+      : null
+    const baseTitle = project.repos[0]?.path || project.name
+    const rowTitle = statusSr ? `${baseTitle} · ${statusSr}` : baseTitle
     const isCurrent = current === `project:${projectKey}`
     const jumpIndex = jumpIndexByKey.get(projectKey)
     const showJump = showJumpBadges && jumpIndex !== undefined
@@ -285,9 +324,10 @@ export function SidebarProjects({
           type="button"
           className={cn(sidebarStyles.row, sidebarStyles.rowPill)}
           data-sidebar-project={projectKey}
+          data-project-status-mark={statusMark ?? 'idle'}
           data-sidebar-jump-index={jumpIndex}
           aria-current={isCurrent ? 'page' : undefined}
-          title={project.repos[0]?.path || project.name}
+          title={rowTitle}
           onClick={() => onSelectProject(projectKey)}
           onContextMenu={(event) => {
             event.preventDefault()
@@ -305,6 +345,9 @@ export function SidebarProjects({
             <Folder size={15} />
           </span>
           <span className={sidebarStyles.rowLabel}>{project.name}</span>
+          {statusSr ? (
+            <span className={sidebarStyles.srOnly}>{statusSr}</span>
+          ) : null}
           {project.pinned ? (
             <Pin
               size={10}
@@ -320,19 +363,16 @@ export function SidebarProjects({
             >
               {jumpIndex}
             </span>
-          ) : counts.waiting > 0 ? (
-            <span
-              className={sidebarStyles.badge}
-              data-project-waiting-badge={counts.waiting}
-              aria-hidden="true"
-            >
-              {counts.waiting}
-            </span>
-          ) : counts.working > 0 ? (
-            <span
-              className={cn(sidebarStyles.dot, sidebarStyles.dot_running)}
-              data-project-working-dot="true"
-              aria-hidden="true"
+          ) : statusMark ? (
+            <StatusMark
+              state={statusMark}
+              size={statusMark === 'thinking' ? 12 : 13}
+              tone={statusMark === 'blocked' ? 'accent' : 'live'}
+              className={
+                statusMark === 'blocked'
+                  ? sidebarStyles.statusMarkBlocked
+                  : sidebarStyles.statusMark
+              }
             />
           ) : null}
         </button>
@@ -405,13 +445,28 @@ export function SidebarProjects({
             ? remoteGroups.map(({ host, projects: hostProjects }) => {
                 const isCollapsed = Boolean(collapsedHosts[host.id])
                 const isConnected = host.status.state === 'connected'
-                const hostWaiting = isCollapsed
-                  ? hostProjects.reduce(
-                      (sum, item) => sum + getProjectCounts(item).waiting,
-                      0,
+                let hostWaiting = 0
+                let hostStatusMark: ProjectSidebarStatusMark | null = null
+                if (isCollapsed) {
+                  for (const item of hostProjects) {
+                    const status = getProjectStatus(item)
+                    hostWaiting += status.counts.waiting
+                    hostStatusMark = mergeProjectStatusMark(
+                      hostStatusMark,
+                      status.statusMark,
                     )
-                  : 0
+                  }
+                }
+                const hostStatusSr = hostStatusMark
+                  ? projectStatusSrLabel(hostStatusMark, hostWaiting, t)
+                  : null
                 const statusText = hostStatusLabel(host)
+                const hostBaseTitle = host.baseUrl
+                  ? `${host.name} · ${statusText} (${host.baseUrl})`
+                  : `${host.name} · ${statusText}`
+                const hostTitle = hostStatusSr
+                  ? `${hostBaseTitle} · ${hostStatusSr}`
+                  : hostBaseTitle
                 const hostRefreshError = slice.hostErrorsByHostId[host.id]
                 const emptyText =
                   isConnected && !host.status.projectsError && !hostRefreshError
@@ -433,12 +488,9 @@ export function SidebarProjects({
                         aria-label={t('projects.remote.toggleHostAria', {
                           host: host.name,
                         })}
-                        title={
-                          host.baseUrl
-                            ? `${host.name} · ${statusText} (${host.baseUrl})`
-                            : `${host.name} · ${statusText}`
-                        }
+                        title={hostTitle}
                         data-sidebar-remote-host-toggle={host.id}
+                        data-remote-host-status-mark={hostStatusMark ?? 'idle'}
                         onClick={() => toggleHostCollapsed(host.id)}
                       >
                         <ChevronRight
@@ -453,14 +505,20 @@ export function SidebarProjects({
                         <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold text-subtle">
                           {host.name}
                         </span>
-                        {hostWaiting > 0 ? (
-                          <span
-                            className={sidebarStyles.badge}
-                            data-remote-host-waiting-badge={hostWaiting}
-                            aria-hidden="true"
-                          >
-                            {hostWaiting}
+                        {hostStatusSr ? (
+                          <span className={sidebarStyles.srOnly}>
+                            {hostStatusSr}
                           </span>
+                        ) : null}
+                        {hostStatusMark ? (
+                          <StatusMark
+                            state={hostStatusMark}
+                            size={hostStatusMark === 'thinking' ? 11 : 12}
+                            tone={
+                              hostStatusMark === 'blocked' ? 'accent' : 'live'
+                            }
+                            className={sidebarStyles.statusMark}
+                          />
                         ) : null}
                       </button>
                       <button

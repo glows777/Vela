@@ -69,11 +69,13 @@ import {
 import {
   computeProjectThreadCounts,
   loadProjectDetail,
+  type ProjectSidebarStatusMark,
   projectHostIdOf,
   projectRecordKey,
   refreshProjectsList,
   refreshRemoteHostProjects,
   resolveEffectiveThreadStatus,
+  resolveThreadStatusMark,
   setProjectOverviewOpen,
   shallowEqual,
   splitProjectKey,
@@ -513,14 +515,17 @@ export function ProjectWorkspacePage({
   const inlineContextValue = useMemo<ProjectInlineContextValue>(() => {
     const threadsById = new Map<string, ProjectThreadRef>()
     const effectiveStatusById = new Map<string, ProjectThreadStatus>()
+    const statusMarkById = new Map<string, ProjectSidebarStatusMark | null>()
     for (const thread of threads) {
+      const terminal = terminalsByAddress.get(thread.terminalAddress)
       threadsById.set(thread.id, thread)
       effectiveStatusById.set(
         thread.id,
-        resolveEffectiveThreadStatus(
-          thread,
-          terminalsByAddress.get(thread.terminalAddress),
-        ),
+        resolveEffectiveThreadStatus(thread, terminal),
+      )
+      statusMarkById.set(
+        thread.id,
+        resolveThreadStatusMark(thread, terminal, herdrSnapshot),
       )
     }
     const proposalsById = new Map(allProposals.map((p) => [p.id, p]))
@@ -535,6 +540,7 @@ export function ProjectWorkspacePage({
       activeThreadId: overviewOpen ? activeThreadId : null,
       threadsById,
       effectiveStatusById,
+      statusMarkById,
       proposalsById,
       p2pById,
       onOpenThread: openThread,
@@ -547,6 +553,7 @@ export function ProjectWorkspacePage({
   }, [
     threads,
     terminalsByAddress,
+    herdrSnapshot,
     allProposals,
     allP2PApprovals,
     parsedKey.projectSlug,

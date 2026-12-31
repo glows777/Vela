@@ -11,8 +11,8 @@ public enum ProjectNavRoute: Hashable, Sendable {
 }
 
 /// Dedicated root `PROJECTS` screen: strictly 1 row per Project (folder icon + name + single
-/// right indicator: red accent numeric badge when `Waiting on you > 0`, quiet green dot when
-/// `Working > 0`, blank otherwise; NEVER flattens threads into the list).
+/// right Pack A `VelaStatusMark` indicator matching standalone `AGENTS` rows; NEVER flattens
+/// threads into the list).
 public struct ProjectsTabView: View {
     @Bindable private var session: BridgeSessionModel
     @Binding private var path: NavigationPath
@@ -352,8 +352,8 @@ public struct ProjectsTabView: View {
     }
 }
 
-/// Strictly 1 row per Project: folder icon + name + single right indicator
-/// (`Waiting on you > 0` vermilion numeric badge, `Working > 0` quiet green dot, blank otherwise).
+/// Strictly 1 row per Project: folder icon + name + single right Pack A `VelaStatusMark`
+/// indicator (`blocked` > `working` > `thinking` > blank when idle) matching standalone `AGENTS`.
 public struct ProjectListRow: View {
     public let project: ProjectRecord
     public let indicator: ProjectRowIndicator
@@ -390,21 +390,25 @@ public struct ProjectListRow: View {
             Spacer(minLength: 8)
 
             switch indicator {
-            case .waiting(let count):
-                Text(verbatim: "\(count)")
-                    .font(.caption2.monospaced().weight(.bold))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(colors.blocked, in: Capsule())
-                    .accessibilityLabel(VelaL10n.r("\(count) waiting on you", locale: locale))
-                    .accessibilityIdentifier("projectRowWaitingBadge_\(project.slug)")
+            case .blocked(let count):
+                statusMarkView(
+                    state: .blocked,
+                    label: count > 0
+                        ? VelaL10n.r("\(count) waiting on you", locale: locale)
+                        : VelaL10n.r("Needs your attention", locale: locale)
+                )
 
             case .working:
-                VelaStatusDot(state: .live, size: 8)
-                    .accessibilityLabel(VelaL10n.r("Working", locale: locale))
-                    .accessibilityIdentifier("projectRowWorkingDot_\(project.slug)")
+                statusMarkView(
+                    state: .working,
+                    label: VelaL10n.r("Working", locale: locale)
+                )
+
+            case .thinking:
+                statusMarkView(
+                    state: .thinking,
+                    label: VelaL10n.r("Thinking", locale: locale)
+                )
 
             case .idle:
                 EmptyView()
@@ -413,6 +417,17 @@ public struct ProjectListRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
         .contentShape(Rectangle())
+    }
+
+    private func statusMarkView(
+        state: HerdrStatusMarkState,
+        label: LocalizedStringResource
+    ) -> some View {
+        VelaStatusMark(state: state, size: 14)
+            .background(Color.clear)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("projectRowStatusMark_\(project.slug)")
     }
 }
 #endif

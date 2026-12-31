@@ -52,6 +52,9 @@ export const styles = {
   dot_running:
     'bg-live-dot animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
   dot_idle: 'bg-transparent',
+  statusMark: 'relative z-[1] flex-none',
+  statusMarkBlocked:
+    'relative z-[1] flex-none group-aria-[current=page]/nav-row:text-accent-ink',
   rowLabel: 'relative z-[1] flex-auto min-w-0 truncate',
   empty: 'm-0 py-[6px] px-[10px] text-muted text-[length:var(--vela-text-xs)]',
   footer:
