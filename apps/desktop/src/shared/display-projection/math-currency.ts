@@ -2,46 +2,26 @@
  * Pure currency-safe math detection, non-math `$` shielding, and single-line
  * TeX `%` escaping shared by the host display projector and Desktop KaTeX.
  *
+ * Built on the unified CommonMark scanner in `shared/markdown-scanner.ts`.
  * Strictly zero DOM, React, Electron, or Node imports.
  */
 
-import { FENCE_CLOSE_RE, FENCE_OPEN_RE } from '../streaming-fence-holdback.ts'
-import { findCodeSpanEnd } from '../streaming-markdown-split.ts'
+import {
+  type FenceMarker,
+  findDoubleDollarClose,
+  findSafeInlineMathClose,
+  isEscaped,
+  isMatchingFenceClose,
+  MATH_BLOCK_FENCE_RE,
+  matchOpeningFence,
+  scanBacktickSpanEnd,
+  skipAutolink,
+  skipLinkDestination,
+} from '../markdown-scanner.ts'
 
 const PUA_START = 0xe000
 const PUA_END = 0xf8ff
-const MATH_FENCE_LINE_RE = /^ {0,3}\$\$[ \t]*$/
 const MAX_SAFE_MATH_SPANS = 24
-
-function isAsciiDigit(ch: string | undefined): boolean {
-  if (!ch) return false
-  const code = ch.charCodeAt(0)
-  return code >= 48 && code <= 57
-}
-
-function isAsciiLetter(ch: string | undefined): boolean {
-  if (!ch) return false
-  const code = ch.charCodeAt(0)
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-}
-
-function isAsciiAlphaNum(ch: string | undefined): boolean {
-  return isAsciiLetter(ch) || isAsciiDigit(ch)
-}
-
-function isWhitespace(ch: string | undefined): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
-}
-
-function isEscaped(text: string, index: number): boolean {
-  let backslashes = 0
-  let i = index - 1
-  while (i >= 0 && text[i] === '\\') {
-    backslashes++
-    i--
-  }
-  return (backslashes & 1) === 1
-}
 
 function pickUnusedSentinel(text: string): string {
   for (let code = PUA_START; code <= PUA_END; code++) {
@@ -49,124 +29,6 @@ function pickUnusedSentinel(text: string): string {
     if (!text.includes(candidate)) return candidate
   }
   return '\uF8FF'
-}
-
-function findDoubleDollarClose(text: string, start: number): number {
-  let i = start + 2
-  while (i + 1 < text.length) {
-    if (text[i] === '\\') {
-      i += 2
-      continue
-    }
-    if (text[i] === '$' && text[i + 1] === '$') {
-      return i + 2
-    }
-    i++
-  }
-  return -1
-}
-
-/**
- * Scans forward from an opening single `$` at `start` to find a valid,
- * currency-safe closing single `$` within the same paragraph.
- * Returns the closing `$` index, or `-1` when the opener is plain text/currency.
- */
-function findSafeInlineMathClose(text: string, start: number): number {
-  if (isAsciiAlphaNum(text[start - 1])) return -1
-  if (start + 1 >= text.length || isWhitespace(text[start + 1])) return -1
-
-  let i = start + 1
-  while (i < text.length) {
-    const ch = text[i]!
-    if (ch === '\\') {
-      i += 2
-      continue
-    }
-    if (ch === '\n') {
-      let next = i + 1
-      while (
-        next < text.length &&
-        (text[next] === ' ' || text[next] === '\t' || text[next] === '\r')
-      ) {
-        next++
-      }
-      if (next < text.length && text[next] === '\n') return -1
-      i++
-      continue
-    }
-    if (ch === '`') {
-      const codeEnd = findCodeSpanEnd(text, i)
-      if (codeEnd !== -1) return -1
-      i++
-      continue
-    }
-    if (ch === '$') {
-      // Valid inline TeX never contains an unescaped `$`, so if the first
-      // unescaped `$` is `$$` or fails closing boundary checks, reject this opener
-      // immediately so a later `$x$` on the same line can still match.
-      if (text[i + 1] === '$') return -1
-      const prev = text[i - 1]
-      const next = text[i + 1]
-      if (isWhitespace(prev) || isAsciiDigit(next)) return -1
-      if (
-        (prev === '/' || prev === ':' || prev === '=' || prev === '@') &&
-        isAsciiLetter(next)
-      ) {
-        return -1
-      }
-      if (
-        (prev === '(' || prev === '[') &&
-        (i - 2 <= start || isWhitespace(text[i - 2]))
-      ) {
-        return -1
-      }
-      return i
-    }
-    i++
-  }
-  return -1
-}
-
-function skipLinkDestinationOrAutolink(text: string, pos: number): number {
-  if (text[pos] === '<') {
-    const gt = text.indexOf('>', pos + 1)
-    if (gt > pos + 1) {
-      const inner = text.slice(pos + 1, gt)
-      if (/^[a-z][a-z0-9+.-]*:[^\s<>]+$/i.test(inner)) return gt + 1
-    }
-    return -1
-  }
-  if (text[pos] !== ']' || text[pos + 1] !== '(') return -1
-  let cursor = pos + 2
-  while (
-    cursor < text.length &&
-    (text[cursor] === ' ' || text[cursor] === '\t')
-  ) {
-    cursor++
-  }
-  if (text[cursor] === '<') {
-    const gt = text.indexOf('>', cursor + 1)
-    return gt > cursor && !text.slice(cursor + 1, gt).includes('\n')
-      ? gt + 1
-      : -1
-  }
-  let parens = 0
-  for (; cursor < text.length; cursor++) {
-    const c = text[cursor]!
-    if (c === '\\') {
-      cursor++
-    } else if (c === '(') {
-      parens++
-    } else if (c === ')') {
-      if (parens === 0) return cursor + 1
-      parens--
-    } else if (c === '\n') {
-      return -1
-    } else if ((c === ' ' || c === '\t') && parens === 0) {
-      return cursor
-    }
-  }
-  return -1
 }
 
 type MathScanAnalysis = {
@@ -187,7 +49,7 @@ function scanMathAndCurrency(
   const inlineMathSpans: Array<readonly [number, number]> = []
   const displayMathSpans: Array<readonly [number, number]> = []
 
-  let fence: { char: '`' | '~'; len: number } | null = null
+  let fence: FenceMarker | null = null
   let lineStart = 0
   let lineIdx = 0
   let atLineStart = true
@@ -207,14 +69,7 @@ function scanMathAndCurrency(
     }
 
     if (atLineStart && fence) {
-      const close = FENCE_CLOSE_RE.exec(line)
-      if (
-        close &&
-        close[1]![0] === fence.char &&
-        close[1]!.length >= fence.len
-      ) {
-        fence = null
-      }
+      if (isMatchingFenceClose(fence, line)) fence = null
       lineStart = nl === -1 ? text.length : nl + 1
       lineIdx++
       atLineStart = true
@@ -222,17 +77,13 @@ function scanMathAndCurrency(
     }
 
     if (atLineStart) {
-      const open = FENCE_OPEN_RE.exec(line)
+      const open = matchOpeningFence(line)
       if (open) {
-        const marker = open[1]!
-        const info = open[2] ?? ''
-        if (marker[0] !== '`' || !info.includes('`')) {
-          fence = { char: marker[0] as '`' | '~', len: marker.length }
-          lineStart = nl === -1 ? text.length : nl + 1
-          lineIdx++
-          atLineStart = true
-          continue
-        }
+        fence = open
+        lineStart = nl === -1 ? text.length : nl + 1
+        lineIdx++
+        atLineStart = true
+        continue
       }
     }
 
@@ -244,16 +95,17 @@ function scanMathAndCurrency(
         continue
       }
       if (ch === '`') {
-        const codeEnd = findCodeSpanEnd(text, i)
-        if (codeEnd !== -1) {
-          i = codeEnd
-          continue
-        }
-        i++
+        const codeEnd = scanBacktickSpanEnd(text, i)
+        i = codeEnd !== -1 ? codeEnd : i + 1
         continue
       }
-      if (options?.skipLinkDestinations && (ch === ']' || ch === '<')) {
-        const skipped = skipLinkDestinationOrAutolink(text, i)
+      if (options?.skipLinkDestinations) {
+        const skipped =
+          ch === '<'
+            ? skipAutolink(text, i)
+            : ch === ']' && text[i + 1] === '('
+              ? skipLinkDestination(text, i + 1, true)
+              : -1
         if (skipped > i) {
           i = skipped
           continue
@@ -263,7 +115,7 @@ function scanMathAndCurrency(
         if (text[i + 1] === '$') {
           const close = findDoubleDollarClose(text, i)
           if (close === -1) {
-            if (atLineStart && MATH_FENCE_LINE_RE.test(line)) {
+            if (atLineStart && MATH_BLOCK_FENCE_RE.test(line)) {
               i = text.length
               break
             }
@@ -399,9 +251,7 @@ export function protectProseMathAndCurrency(
     }
   }
 
-  if (edits.length === 0) {
-    return { markdown, hasMath }
-  }
+  if (edits.length === 0) return { markdown, hasMath }
 
   edits.sort((a, b) => a.start - b.start)
   const parts: string[] = []

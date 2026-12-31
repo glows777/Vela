@@ -1,8 +1,8 @@
 /**
  * Standard syntax-highlighted fenced Markdown code block with Paper & Ink sticky
  * header (language label, Wrap toggle with horizontal-overflow cue, Copy button),
- * fast incremental Frame-0/streaming highlighting, lazy theme-invariant Shiki v4
- * upgrade once settled, and prose auto-wrap.
+ * incremental theme-invariant Shiki v4 `grammarState` highlighting while streaming,
+ * graceful plain-text rendering while uncommon grammars load, and prose auto-wrap.
  */
 
 import {
@@ -18,7 +18,9 @@ import {
 } from 'react'
 import { useI18n } from '../i18n.tsx'
 import {
+  highlightCodeIncremental,
   highlightLinesSync,
+  type IncrementalHighlightState,
   MAX_SHIKI_HIGHLIGHT_CHARS,
   resolveShikiLanguage,
   useShikiLanguageReady,
@@ -33,10 +35,6 @@ import {
   saveCodeBlockState,
 } from './code-block-state.ts'
 import type { SyntaxTokenKind } from './code-highlight.ts'
-import {
-  type IncrementalTokenState,
-  tokenizeCodeIncremental,
-} from './code-highlight-incremental.ts'
 import { useCopySweep } from './copy-sweep.ts'
 
 const useBeforePaint =
@@ -226,30 +224,30 @@ export function StandardCodeBlock({
 
   const shikiLang = useMemo(() => resolveShikiLanguage(language), [language])
   const shikiEligible = Boolean(
-    !isStreaming &&
-      shikiLang &&
+    shikiLang &&
       source !== undefined &&
       source.length > 0 &&
       source.length <= MAX_SHIKI_HIGHLIGHT_CHARS,
   )
   const shikiReadyTick = useShikiLanguageReady(shikiLang, shikiEligible)
+  const incCacheRef = useRef<IncrementalHighlightState | null>(null)
   const shikiLines = useMemo(() => {
     void shikiReadyTick
-    if (!shikiEligible || !shikiLang || !source) return null
+    if (!shikiEligible || !shikiLang || !source) {
+      incCacheRef.current = null
+      return null
+    }
+    if (isStreaming || incCacheRef.current !== null) {
+      const next = highlightCodeIncremental(
+        incCacheRef.current,
+        source,
+        shikiLang,
+      )
+      incCacheRef.current = next
+      return next ? next.lines : null
+    }
     return highlightLinesSync(source, shikiLang)
-  }, [shikiEligible, shikiLang, source, shikiReadyTick])
-
-  const tokenCacheRef = useRef<IncrementalTokenState | null>(null)
-  const tokens = useMemo(() => {
-    if (source === undefined || shikiLines !== null) return undefined
-    const next = tokenizeCodeIncremental(
-      tokenCacheRef.current,
-      source,
-      language,
-    )
-    tokenCacheRef.current = next
-    return next.tokens
-  }, [source, language, shikiLines])
+  }, [shikiEligible, shikiLang, source, isStreaming, shikiReadyTick])
 
   const handleCopy = () => {
     const text = source ?? block.current?.textContent ?? ''
@@ -381,25 +379,13 @@ export function StandardCodeBlock({
                 </Fragment>
               ))}
             </code>
-          ) : tokens !== undefined ? (
+          ) : source !== undefined ? (
             <code
               className={className}
               data-language={language}
-              data-highlighter="incremental"
+              data-highlighter="plain"
             >
-              {tokens.map((token) =>
-                token.kind === 'plain' ? (
-                  token.text
-                ) : (
-                  <span
-                    key={`${token.offset}:${token.kind}`}
-                    className={TOKEN_CLASS[token.kind]}
-                    data-token={token.kind}
-                  >
-                    {token.text}
-                  </span>
-                ),
-              )}
+              {source}
             </code>
           ) : (
             children

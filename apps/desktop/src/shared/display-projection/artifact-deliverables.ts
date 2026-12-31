@@ -7,14 +7,16 @@
 
 import { detectPreviewableKind } from '../artifacts.ts'
 import type { MessageToolCall } from '../bridge-messages.ts'
-import { findCodeSpanEnd } from '../streaming-markdown-split.ts'
+import {
+  replaceInlineCodeSpans,
+  stripContainerFencedLines,
+} from '../markdown-scanner.ts'
 import {
   basenamePosix,
   boundInlineSource,
   measureSourceStats,
   titleFromMarkdown,
 } from './artifact-classify.ts'
-import { stripContainerFencedLines } from './fence-scanner.ts'
 import type {
   CanonicalDisplayArtifactCard,
   CanonicalDisplayArtifactKind,
@@ -225,30 +227,6 @@ export function extractToolDeliverables(
   return results
 }
 
-function maskInlineCodeSpans(line: string): string {
-  if (!line.includes('`')) return line
-  let out = ''
-  let i = 0
-  while (i < line.length) {
-    if (line[i] === '`') {
-      const closed = findCodeSpanEnd(line, i)
-      if (closed > 0) {
-        out += ' '.repeat(closed - i)
-        i = closed
-        continue
-      }
-      while (i < line.length && line[i] === '`') {
-        out += '`'
-        i++
-      }
-      continue
-    }
-    out += line[i]
-    i++
-  }
-  return out
-}
-
 function findOpenArtifactWindows(text: string): Array<[number, number]> {
   const raw: Array<[number, number]> = []
   const pushWindow = (pos: number) => {
@@ -362,7 +340,7 @@ export function extractOpenArtifactCardsFromProse(
   const unscopedLines: string[] = []
   for (let i = 0; i < lines.length; i++) {
     if (fencedLines?.has(i)) continue
-    unscopedLines.push(maskInlineCodeSpans(lines[i]!))
+    unscopedLines.push(replaceInlineCodeSpans(lines[i]!, 'space'))
   }
   return scanOpenArtifactText(unscopedLines.join('\n'), turnId, seenKeys)
 }

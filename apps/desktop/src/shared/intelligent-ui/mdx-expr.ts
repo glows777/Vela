@@ -3,16 +3,21 @@
  * skipping, and streaming tail healing for full-message Vela MDX Markdown.
  */
 
+import {
+  type FenceMarker,
+  isMatchingFenceClose,
+  matchOpeningFence,
+  skipStreamingCodeSpan,
+} from '../markdown-scanner.ts'
 import { scanJsBalanced } from './jsx-lex.ts'
+
+export { skipStreamingCodeSpan as skipInlineCodeSpan }
 
 export type MdxTextPart =
   | { readonly kind: 'text'; readonly value: string }
   | { readonly kind: 'expr'; readonly code: string }
 
-export type ActiveFence = {
-  readonly char: '`' | '~'
-  readonly len: number
-}
+export type ActiveFence = FenceMarker
 
 const MAX_HOLD_EXPR_CHARS = 600
 
@@ -56,53 +61,23 @@ export function matchFenceLine(
   lineStart: number,
   activeFence: ActiveFence | null,
 ): (ActiveFence & { readonly lineEnd: number }) | null {
-  const len = source.length
   let i = lineStart
-  while (i < len && (source[i] === ' ' || source[i] === '\t')) i++
+  while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i++
   const ch = source[i]
   if (ch !== '`' && ch !== '~') return null
-  let count = 0
-  while (i + count < len && source[i + count] === ch) count++
-  if (count < 3) return null
-
-  let lineEnd = i + count
-  while (lineEnd < len && source[lineEnd] !== '\n') lineEnd++
-  const rest = source.slice(i + count, lineEnd).replace(/\r$/, '')
-
+  const nl = source.indexOf('\n', i)
+  const lineEnd = nl < 0 ? source.length : nl
+  const rawEnd =
+    lineEnd > i && source[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd
+  const trimmedLeft = source.slice(i, rawEnd)
   if (activeFence) {
-    if (ch !== activeFence.char || count < activeFence.len) return null
-    if (rest.trim().length > 0) return null
-    return { char: ch, len: count, lineEnd }
+    if (!isMatchingFenceClose(activeFence, trimmedLeft)) return null
+    let len = 0
+    while (trimmedLeft[len] === ch) len++
+    return { char: ch, len, lineEnd }
   }
-
-  // CommonMark: backtick fence info strings may not contain backticks.
-  if (ch === '`' && rest.includes('`')) return null
-  return { char: ch, len: count, lineEnd }
-}
-
-/**
- * Skips over an inline backtick code span starting at `pos`.
- * Unclosed streaming spans stop at a blank line (`\n\n`) or EOF.
- */
-export function skipInlineCodeSpan(source: string, pos: number): number {
-  const len = source.length
-  let ticks = 0
-  while (pos + ticks < len && source[pos + ticks] === '`') ticks++
-  let i = pos + ticks
-  while (i < len) {
-    if (source[i] === '`') {
-      let run = 0
-      while (i + run < len && source[i + run] === '`') run++
-      if (run === ticks) return i + run
-      i += run
-      continue
-    }
-    if (source[i] === '\n' && i + 1 < len && source[i + 1] === '\n') {
-      return i
-    }
-    i++
-  }
-  return len
+  const open = matchOpeningFence(trimmedLeft)
+  return open ? { ...open, lineEnd } : null
 }
 
 type ExprTokKind = 'val' | 'prefix' | 'op' | 'open' | 'close' | 'dot'
@@ -454,7 +429,7 @@ function healStreamingMarkdownTail(
   let lastBoldEnd = -1
   for (let i = 0; i < tailLine.length; i++) {
     if (tailLine[i] === '`') {
-      i = skipInlineCodeSpan(tailLine, i) - 1
+      i = skipStreamingCodeSpan(tailLine, i) - 1
       continue
     }
     if (
@@ -561,7 +536,7 @@ export function parseMarkdownParts(
       while (i < lineEnd) {
         const ch = markdown[i]!
         if (ch === '`') {
-          i = skipInlineCodeSpan(markdown, i)
+          i = skipStreamingCodeSpan(markdown, i)
           syncLineBounds(i)
           continue
         }

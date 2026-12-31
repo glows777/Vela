@@ -1,20 +1,31 @@
-import type {
-  HighlighterCore,
-  LanguageRegistration,
-  ThemeRegistration,
+import {
+  createHighlighterCoreSync,
+  type GrammarState,
+  type HighlighterCore,
+  type LanguageRegistration,
+  type ThemedToken,
+  type ThemeRegistration,
 } from '@shikijs/core'
+import { createJavaScriptRegexEngine } from '@shikijs/engine-javascript'
+import langDiff from '@shikijs/langs/diff'
+import langJavascript from '@shikijs/langs/javascript'
+import langJson from '@shikijs/langs/json'
+import langJsx from '@shikijs/langs/jsx'
+import langMarkdown from '@shikijs/langs/markdown'
+import langPython from '@shikijs/langs/python'
+import langShellscript from '@shikijs/langs/shellscript'
+import langSwift from '@shikijs/langs/swift'
+import langTsx from '@shikijs/langs/tsx'
+import langTypescript from '@shikijs/langs/typescript'
 import { useEffect, useMemo, useState } from 'react'
 import {
-  normalizeCodeLanguage,
-  type SyntaxTokenKind,
-  tokenizeCode,
-} from '../components/code-highlight.ts'
-import {
+  canonicalizeCodeLanguage,
   type HighlightedLine,
   type HighlightedSpan,
   languageFromPath,
-  splitTokensIntoLines,
-} from './files-helpers.ts'
+  plainHighlightedLines,
+  type SyntaxTokenKind,
+} from '../components/code-highlight.ts'
 
 export const MAX_SHIKI_HIGHLIGHT_CHARS = 100_000
 const TOKENIZE_TIME_LIMIT_MS = 5_000
@@ -22,17 +33,20 @@ const TOKENIZE_MAX_LINE_LENGTH = 10_000
 const RESULT_CACHE_LIMIT = 24
 const VELA_SHIKI_THEME_NAME = 'vela-semantic'
 
-const SENTINEL_COLORS: ReadonlyMap<string, SyntaxTokenKind> = new Map(
-  Object.entries({
-    '#000001': 'kw',
-    '#000002': 'fn',
-    '#000003': 'str',
-    '#000004': 'num',
-    '#000005': 'type',
-    '#000006': 'cm',
-    '#000007': 'op',
-  }) as [string, SyntaxTokenKind][],
-)
+const SENTINEL_COLORS: ReadonlyMap<string, SyntaxTokenKind> = new Map([
+  ['#000001', 'kw'],
+  ['#000002', 'fn'],
+  ['#000003', 'str'],
+  ['#000004', 'num'],
+  ['#000005', 'type'],
+  ['#000006', 'cm'],
+  ['#000007', 'op'],
+])
+
+const scopeRule = (foreground: string, scopes: string) => ({
+  scope: scopes.trim().split(/\s+/),
+  settings: { foreground },
+})
 
 /**
  * Theme-invariant TextMate scope mapping into Vela's 7 semantic token kinds.
@@ -45,19 +59,10 @@ const VELA_SHIKI_THEME: ThemeRegistration = {
   fg: '#000000',
   bg: '#ffffff',
   tokenColors: [
-    // Strings -> str
-    {
-      scope: [
-        'string',
-        'punctuation.definition.string',
-        'markup.inline.raw',
-        'markup.fenced_code.block',
-        'constant.character.escape',
-        'markup.deleted',
-      ],
-      settings: { foreground: '#000003' },
-    },
-    // Comments & docstrings -> cm (placed after strings so Python docstrings resolve cleanly)
+    scopeRule(
+      '#000003',
+      'string punctuation.definition.string markup.inline.raw markup.fenced_code.block constant.character.escape markup.deleted',
+    ),
     {
       scope: [
         'comment',
@@ -69,58 +74,22 @@ const VELA_SHIKI_THEME: ThemeRegistration = {
       ],
       settings: { foreground: '#000006' },
     },
-    // Numbers, units & constants -> num
-    {
-      scope: [
-        'constant.numeric',
-        'constant.language',
-        'constant.character',
-        'constant.other.color',
-        'support.constant',
-        'keyword.other.unit',
-      ],
-      settings: { foreground: '#000004' },
-    },
-    // Keywords, storage, HTML/XML tags & headings -> kw
-    {
-      scope: [
-        'keyword',
-        'storage',
-        'storage.type',
-        'storage.modifier',
-        'entity.name.tag',
-        'variable.language',
-        'markup.heading',
-        'markup.bold',
-        'markup.inserted',
-        'punctuation.definition.heading',
-        'punctuation.definition.template-expression',
-      ],
-      settings: { foreground: '#000001' },
-    },
-    // Operators & punctuation -> op
-    {
-      scope: [
-        'keyword.operator',
-        'punctuation.accessor',
-        'punctuation.separator.key-value',
-        'punctuation.definition.tag',
-      ],
-      settings: { foreground: '#000007' },
-    },
-    // Word-like operators remain keywords -> kw
-    {
-      scope: [
-        'keyword.operator.new',
-        'keyword.operator.expression',
-        'keyword.operator.wordlike',
-        'keyword.operator.logical.python',
-        'keyword.operator.sizeof',
-        'keyword.operator.instanceof',
-      ],
-      settings: { foreground: '#000001' },
-    },
-    // Functions & methods -> fn
+    scopeRule(
+      '#000004',
+      'constant.numeric constant.language constant.character constant.other.color support.constant keyword.other.unit',
+    ),
+    scopeRule(
+      '#000001',
+      'keyword storage storage.type storage.modifier entity.name.tag variable.language markup.heading markup.bold markup.inserted punctuation.definition.heading punctuation.definition.template-expression',
+    ),
+    scopeRule(
+      '#000007',
+      'keyword.operator punctuation.accessor punctuation.separator.key-value punctuation.definition.tag',
+    ),
+    scopeRule(
+      '#000001',
+      'keyword.operator.new keyword.operator.expression keyword.operator.wordlike keyword.operator.logical.python keyword.operator.sizeof keyword.operator.instanceof',
+    ),
     {
       scope: [
         'entity.name.function',
@@ -131,59 +100,34 @@ const VELA_SHIKI_THEME: ThemeRegistration = {
       ],
       settings: { foreground: '#000002' },
     },
-    // Types, classes, keys, attributes, primitives & decorators -> type
-    {
-      scope: [
-        'entity.name.type',
-        'entity.name.class',
-        'entity.name.struct',
-        'entity.name.enum',
-        'entity.name.interface',
-        'entity.name.trait',
-        'entity.name.namespace',
-        'entity.name.section',
-        'entity.other.inherited-class',
-        'entity.other.attribute-name',
-        'support.type',
-        'support.class',
-        'support.type.property-name',
-        'storage.type.primitive',
-        'storage.type.numeric',
-        'storage.type.built-in',
-        'storage.type.lifetime',
-        'meta.object-literal.key',
-        'entity.name.tag.yaml',
-        'entity.name.tag.toml',
-        'variable.other.key',
-        'keyword.other.definition.ini',
-        'variable.other.normal.shell',
-        'variable.other.bracket.shell',
-        'variable.other.special.shell',
-        'variable.css',
-        'variable.scss',
-        'variable.other.property.css',
-        'support.type.property-name.css',
-        'meta.decorator',
-        'punctuation.definition.decorator',
-        'meta.diff.range',
-      ],
-      settings: { foreground: '#000005' },
-    },
-    // Markdown headings stay uniformly kw over entity.name.section
+    scopeRule(
+      '#000005',
+      'entity.name.type entity.name.class entity.name.struct entity.name.enum entity.name.interface entity.name.trait entity.name.namespace entity.name.section entity.other.inherited-class entity.other.attribute-name support.type support.class support.type.property-name storage.type.primitive storage.type.numeric storage.type.built-in storage.type.lifetime meta.object-literal.key entity.name.tag.yaml entity.name.tag.toml variable.other.key keyword.other.definition.ini variable.other.normal.shell variable.other.bracket.shell variable.other.special.shell variable.css variable.scss variable.other.property.css support.type.property-name.css meta.decorator punctuation.definition.decorator meta.diff.range',
+    ),
     {
       scope: ['markup.heading entity.name.section'],
       settings: { foreground: '#000001' },
     },
-    // Template expression interpolation resets back to plain
-    {
-      scope: ['meta.template.expression', 'meta.embedded'],
-      settings: { foreground: '#000000' },
-    },
+    scopeRule('#000000', 'meta.template.expression meta.embedded'),
   ],
 }
 
-type LangModule = {
-  default: LanguageRegistration | LanguageRegistration[]
+type LangRegistrationInput = LanguageRegistration | LanguageRegistration[]
+type LangModule = { default: LangRegistrationInput }
+
+const PRELOADED_GRAMMARS: Readonly<
+  Partial<Record<ShikiLanguageId, LangRegistrationInput>>
+> = {
+  typescript: langTypescript,
+  tsx: langTsx,
+  javascript: langJavascript,
+  jsx: langJsx,
+  swift: langSwift,
+  python: langPython,
+  shellscript: langShellscript,
+  json: langJson,
+  markdown: langMarkdown,
+  diff: langDiff,
 }
 
 const SHIKI_LANG_LOADERS = {
@@ -236,223 +180,105 @@ const SHIKI_LANG_LOADERS = {
 
 export type ShikiLanguageId = keyof typeof SHIKI_LANG_LOADERS
 
-const SHIKI_LANGUAGE_ALIASES: ReadonlyMap<string, ShikiLanguageId> = new Map(
-  Object.entries({
-    ts: 'typescript',
-    mts: 'typescript',
-    cts: 'typescript',
-    typescript: 'typescript',
-    tsx: 'tsx',
-    js: 'javascript',
-    mjs: 'javascript',
-    cjs: 'javascript',
-    javascript: 'javascript',
-    jsx: 'jsx',
-    'vela-ui': 'jsx',
-    swift: 'swift',
-    rs: 'rust',
-    rust: 'rust',
-    go: 'go',
-    golang: 'go',
-    py: 'python',
-    pyi: 'python',
-    pyw: 'python',
-    python: 'python',
-    c: 'c',
-    h: 'c',
-    cc: 'cpp',
-    cpp: 'cpp',
-    cxx: 'cpp',
-    'c++': 'cpp',
-    hpp: 'cpp',
-    hh: 'cpp',
-    hxx: 'cpp',
-    m: 'objective-c',
-    mm: 'objective-c',
-    objc: 'objective-c',
-    'obj-c': 'objective-c',
-    'objective-c': 'objective-c',
-    java: 'java',
-    kt: 'kotlin',
-    kts: 'kotlin',
-    kotlin: 'kotlin',
-    rb: 'ruby',
-    ruby: 'ruby',
-    php: 'php',
-    lua: 'lua',
-    zig: 'zig',
-    cs: 'csharp',
-    'c#': 'csharp',
-    csharp: 'csharp',
-    dart: 'dart',
-    ex: 'elixir',
-    exs: 'elixir',
-    elixir: 'elixir',
-    sql: 'sql',
-    sh: 'shellscript',
-    bash: 'shellscript',
-    zsh: 'shellscript',
-    shell: 'shellscript',
-    shellscript: 'shellscript',
-    ps: 'powershell',
-    ps1: 'powershell',
-    pwsh: 'powershell',
-    powershell: 'powershell',
-    json: 'json',
-    jsonc: 'jsonc',
-    yml: 'yaml',
-    yaml: 'yaml',
-    toml: 'toml',
-    ini: 'ini',
-    env: 'ini',
-    dotenv: 'ini',
-    conf: 'ini',
-    cfg: 'ini',
-    properties: 'ini',
-    css: 'css',
-    scss: 'scss',
-    html: 'html',
-    htm: 'html',
-    xml: 'xml',
-    svg: 'xml',
-    plist: 'xml',
-    xhtml: 'xml',
-    astro: 'astro',
-    vue: 'vue',
-    svelte: 'svelte',
-    gql: 'graphql',
-    graphql: 'graphql',
-    proto: 'proto',
-    protobuf: 'proto',
-    prisma: 'prisma',
-    docker: 'docker',
-    dockerfile: 'docker',
-    make: 'make',
-    makefile: 'make',
-    mk: 'make',
-    md: 'markdown',
-    markdown: 'markdown',
-    mdx: 'mdx',
-    mmd: 'mermaid',
-    mermaid: 'mermaid',
-    diff: 'diff',
-    patch: 'diff',
-    nix: 'nix',
-  }) as [string, ShikiLanguageId][],
-)
+/** Top languages preloaded synchronously into the pure-JS Shiki engine for zero Frame-0 flash. */
+const COMMON_SHIKI_LANGUAGES: readonly ShikiLanguageId[] = Object.keys(
+  PRELOADED_GRAMMARS,
+) as ShikiLanguageId[]
 
 export function resolveShikiLanguage(raw?: string): ShikiLanguageId | null {
   if (!raw) return null
-  const normalized = normalizeCodeLanguage(raw)
-  return SHIKI_LANGUAGE_ALIASES.get(normalized) ?? null
+  const id = canonicalizeCodeLanguage(raw)
+  return Object.hasOwn(SHIKI_LANG_LOADERS, id) ? (id as ShikiLanguageId) : null
 }
 
-function fallbackLanguageTag(raw: string): string {
-  switch (raw) {
-    case 'shellscript':
-    case 'docker':
-      return 'sh'
-    case 'mdx':
-      return 'markdown'
-    default:
-      return raw
-  }
-}
-
-interface CacheEntry {
-  code: string
-  lines: HighlightedLine[]
+export interface IncrementalHighlightState {
+  readonly code: string
+  readonly language: ShikiLanguageId
+  readonly lines: readonly HighlightedLine[]
+  readonly lineEndOffsets: readonly number[]
+  readonly lineEndStates: readonly (GrammarState | undefined)[]
+  readonly tailEndState: GrammarState | undefined
+  readonly reusedLines: number
 }
 
 let highlighterInstance: HighlighterCore | null = null
-let highlighterPromise: Promise<HighlighterCore> | null = null
 const loadedLanguages = new Set<ShikiLanguageId>()
 const loadingLanguages = new Map<ShikiLanguageId, Promise<boolean>>()
-const resultCache = new Map<string, CacheEntry>()
-
-function fnv1a32(input: string): string {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(36)
-}
+const resultCache = new Map<
+  string,
+  { code: string; lines: HighlightedLine[] }
+>()
 
 function cacheKey(lang: ShikiLanguageId, code: string): string {
-  return `${lang}:${code.length}:${fnv1a32(code)}`
-}
-
-function getCachedLines(
-  lang: ShikiLanguageId,
-  code: string,
-): HighlightedLine[] | null {
-  const key = cacheKey(lang, code)
-  const hit = resultCache.get(key)
-  if (!hit || hit.code !== code) return null
-  resultCache.delete(key)
-  resultCache.set(key, hit)
-  return hit.lines
-}
-
-function setCachedLines(
-  lang: ShikiLanguageId,
-  code: string,
-  lines: HighlightedLine[],
-): void {
-  const key = cacheKey(lang, code)
-  resultCache.delete(key)
-  resultCache.set(key, { code, lines })
-  while (resultCache.size > RESULT_CACHE_LIMIT) {
-    const oldest = resultCache.keys().next().value
-    if (oldest === undefined) break
-    resultCache.delete(oldest)
+  let hash = 0x811c9dc5
+  for (let i = 0; i < code.length; i++) {
+    hash ^= code.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
   }
+  return `${lang}:${code.length}:${(hash >>> 0).toString(36)}`
 }
 
-async function ensureHighlighter(): Promise<HighlighterCore> {
-  if (highlighterInstance) return highlighterInstance
-  if (!highlighterPromise) {
-    highlighterPromise = Promise.all([
-      import('@shikijs/core'),
-      import('@shikijs/engine-javascript'),
-    ])
-      .then(([{ createHighlighterCore }, { createJavaScriptRegexEngine }]) =>
-        createHighlighterCore({
-          themes: [VELA_SHIKI_THEME],
-          langs: [],
-          engine: createJavaScriptRegexEngine({ forgiving: true }),
-        }),
-      )
-      .then((instance) => {
-        highlighterInstance = instance
-        return instance
+function toHighlightedLine(
+  lineTokens: readonly ThemedToken[],
+  lineNumber: number,
+  offsetBase = 0,
+): HighlightedLine {
+  const spans: HighlightedSpan[] = []
+  for (const token of lineTokens) {
+    if (!token.content) continue
+    const kind: SyntaxTokenKind =
+      (token.color ? SENTINEL_COLORS.get(token.color.toLowerCase()) : null) ??
+      'plain'
+    const prev = spans.at(-1)
+    if (prev && prev.kind === kind) prev.text += token.content
+    else {
+      spans.push({
+        key: `${lineNumber}:${offsetBase + token.offset}`,
+        kind,
+        text: token.content,
       })
-      .catch((cause) => {
-        highlighterPromise = null
-        throw cause
-      })
+    }
   }
-  return highlighterPromise
+  return { lineNumber, spans }
 }
 
-function isShikiLanguageLoaded(lang: ShikiLanguageId): boolean {
-  return highlighterInstance !== null && loadedLanguages.has(lang)
+function getHighlighterSync(): HighlighterCore {
+  if (!highlighterInstance) {
+    highlighterInstance = createHighlighterCoreSync({
+      themes: [VELA_SHIKI_THEME],
+      langs: [],
+      engine: createJavaScriptRegexEngine({ forgiving: true }),
+    })
+  }
+  return highlighterInstance
 }
+
+function ensureLanguageLoadedSync(
+  lang: ShikiLanguageId,
+): HighlighterCore | null {
+  if (loadedLanguages.has(lang)) return getHighlighterSync()
+  const preloaded = PRELOADED_GRAMMARS[lang]
+  if (!preloaded) return null
+  const highlighter = getHighlighterSync()
+  highlighter.loadLanguageSync(preloaded)
+  loadedLanguages.add(lang)
+  return highlighter
+}
+
+export const isShikiLanguageLoaded = (lang: ShikiLanguageId): boolean =>
+  loadedLanguages.has(lang) || Object.hasOwn(PRELOADED_GRAMMARS, lang)
 
 export async function ensureShikiLanguage(
   lang: ShikiLanguageId,
 ): Promise<boolean> {
-  if (isShikiLanguageLoaded(lang)) return true
+  if (ensureLanguageLoadedSync(lang)) return true
   const existing = loadingLanguages.get(lang)
   if (existing) return existing
 
   const task = (async () => {
     try {
-      const [highlighter, mod] = await Promise.all([
-        ensureHighlighter(),
-        SHIKI_LANG_LOADERS[lang](),
-      ])
+      const highlighter = getHighlighterSync()
+      const mod = await SHIKI_LANG_LOADERS[lang]()
       await highlighter.loadLanguage(mod.default)
       loadedLanguages.add(lang)
       return true
@@ -468,6 +294,12 @@ export async function ensureShikiLanguage(
   return task
 }
 
+/** Prewarms the pure-JS Shiki engine with Vela's common languages on renderer boot. */
+export function warmCommonShikiLanguages(): Promise<void> {
+  for (const lang of COMMON_SHIKI_LANGUAGES) ensureLanguageLoadedSync(lang)
+  return Promise.resolve()
+}
+
 export function highlightLinesSync(
   code: string,
   lang: ShikiLanguageId,
@@ -477,49 +309,178 @@ export function highlightLinesSync(
   if (code.length > MAX_SHIKI_HIGHLIGHT_CHARS) return null
 
   const useCache = options?.cache !== false
+  const key = useCache ? cacheKey(lang, code) : ''
   if (useCache) {
-    const cached = getCachedLines(lang, code)
-    if (cached) return cached
+    const hit = resultCache.get(key)
+    if (hit && hit.code === code) {
+      resultCache.delete(key)
+      resultCache.set(key, hit)
+      return hit.lines
+    }
+  }
+  const highlighter = ensureLanguageLoadedSync(lang)
+  if (!highlighter) return null
+
+  const lines = highlighter
+    .codeToTokensBase(code, {
+      lang,
+      theme: VELA_SHIKI_THEME_NAME,
+      tokenizeTimeLimit: TOKENIZE_TIME_LIMIT_MS,
+      tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
+    })
+    .map((lineTokens, index) => toHighlightedLine(lineTokens, index + 1))
+
+  if (useCache) {
+    resultCache.delete(key)
+    resultCache.set(key, { code, lines })
+    if (resultCache.size > RESULT_CACHE_LIMIT) {
+      const oldest = resultCache.keys().next().value
+      if (oldest !== undefined) resultCache.delete(oldest)
+    }
+  }
+  return lines
+}
+
+function findReusablePrefixLines(
+  prev: IncrementalHighlightState,
+  code: string,
+): number {
+  let commonLen = 0
+  if (code.length >= prev.code.length && code.startsWith(prev.code)) {
+    commonLen = prev.code.length
+  } else {
+    const max = Math.min(prev.code.length, code.length)
+    while (
+      commonLen < max &&
+      prev.code.charCodeAt(commonLen) === code.charCodeAt(commonLen)
+    ) {
+      commonLen++
+    }
+  }
+  let lo = 0
+  let hi = prev.lineEndOffsets.length - 1
+  let found = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    if (prev.lineEndOffsets[mid]! <= commonLen) {
+      found = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return found + 1
+}
+
+/**
+ * Incrementally highlights streaming code blocks line-by-line using Shiki v4's
+ * native TextMate `grammarState`, reusing unchanged completed prefix lines in
+ * O(delta) time across multiline comments, template literals, docstrings, and
+ * shell/SQL strings. Returns `null` while an uncommon grammar loads or oversized.
+ */
+export function highlightCodeIncremental(
+  prev: IncrementalHighlightState | null,
+  code: string,
+  lang: ShikiLanguageId,
+): IncrementalHighlightState | null {
+  if (!code) {
+    return {
+      code,
+      language: lang,
+      lines: [],
+      lineEndOffsets: [],
+      lineEndStates: [],
+      tailEndState: undefined,
+      reusedLines: 0,
+    }
+  }
+  if (code.length > MAX_SHIKI_HIGHLIGHT_CHARS) return null
+  const highlighter = ensureLanguageLoadedSync(lang)
+  if (!highlighter) return null
+  if (prev && prev.language === lang && prev.code === code) return prev
+
+  // Fast path: when `prev.code` ended at a non-empty unterminated line and the
+  // new text appends `\n...` or `\r\n...` immediately after it, promote the
+  // already-tokenized final line without re-tokenizing it.
+  let reusedLines = 0
+  let pos = 0
+  let grammarState: GrammarState | undefined
+  let lines: HighlightedLine[]
+  let lineEndOffsets: number[]
+  let lineEndStates: (GrammarState | undefined)[]
+
+  const prevLen = prev?.code.length ?? 0
+  const canPromoteTailLine =
+    prev !== null &&
+    prev.language === lang &&
+    prev.lines.length > 0 &&
+    prevLen > 0 &&
+    !prev.code.endsWith('\n') &&
+    code.length > prevLen &&
+    code.startsWith(prev.code) &&
+    (code[prevLen] === '\n' ||
+      (!prev.code.endsWith('\r') &&
+        code[prevLen] === '\r' &&
+        code[prevLen + 1] === '\n'))
+
+  if (canPromoteTailLine) {
+    const promotedEnd = code[prevLen] === '\n' ? prevLen + 1 : prevLen + 2
+    reusedLines = prev.lines.length
+    pos = promotedEnd
+    grammarState = prev.tailEndState
+    lines = prev.lines.slice()
+    lineEndOffsets = [...prev.lineEndOffsets, promotedEnd]
+    lineEndStates = [...prev.lineEndStates, prev.tailEndState]
+  } else if (prev && prev.language === lang && prev.lineEndOffsets.length > 0) {
+    reusedLines = findReusablePrefixLines(prev, code)
+    pos = reusedLines > 0 ? prev.lineEndOffsets[reusedLines - 1]! : 0
+    grammarState =
+      reusedLines > 0 ? prev.lineEndStates[reusedLines - 1] : undefined
+    lines = reusedLines > 0 ? prev.lines.slice(0, reusedLines) : []
+    lineEndOffsets =
+      reusedLines > 0 ? prev.lineEndOffsets.slice(0, reusedLines) : []
+    lineEndStates =
+      reusedLines > 0 ? prev.lineEndStates.slice(0, reusedLines) : []
+  } else {
+    lines = []
+    lineEndOffsets = []
+    lineEndStates = []
   }
 
-  if (!highlighterInstance || !loadedLanguages.has(lang)) return null
+  let tailEndState = grammarState
+  for (let lineNumber = reusedLines + 1; pos <= code.length; lineNumber++) {
+    const nl = code.indexOf('\n', pos)
+    const rawEnd = nl < 0 ? code.length : nl
+    const end = rawEnd > pos && code[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd
+    const tokenized = highlighter.codeToTokensBase(code.slice(pos, end), {
+      lang,
+      theme: VELA_SHIKI_THEME_NAME,
+      grammarState,
+      tokenizeTimeLimit: TOKENIZE_TIME_LIMIT_MS,
+      tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
+    })
+    lines.push(toHighlightedLine(tokenized[0] ?? [], lineNumber, pos))
+    tailEndState = highlighter.getLastGrammarState(tokenized)
+    if (nl < 0) break
+    grammarState = tailEndState
+    pos = nl + 1
+    lineEndOffsets.push(pos)
+    lineEndStates.push(grammarState)
+  }
 
-  const result = highlighterInstance.codeToTokens(code, {
-    lang,
-    theme: VELA_SHIKI_THEME_NAME,
-    tokenizeTimeLimit: TOKENIZE_TIME_LIMIT_MS,
-    tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
-  })
-
-  const lines: HighlightedLine[] = result.tokens.map((lineTokens, index) => {
-    const lineNumber = index + 1
-    const spans: HighlightedSpan[] = []
-    for (const token of lineTokens) {
-      if (!token.content) continue
-      const kind: SyntaxTokenKind =
-        (token.color ? SENTINEL_COLORS.get(token.color.toLowerCase()) : null) ??
-        'plain'
-      const prev = spans.at(-1)
-      if (prev && prev.kind === kind) {
-        prev.text += token.content
-      } else {
-        spans.push({
-          key: `${lineNumber}:${token.offset}`,
-          kind,
-          text: token.content,
-        })
-      }
-    }
-    return { lineNumber, spans }
-  })
-
-  if (useCache) setCachedLines(lang, code, lines)
-  return lines
+  return {
+    code,
+    language: lang,
+    lines,
+    lineEndOffsets,
+    lineEndStates,
+    tailEndState,
+    reusedLines,
+  }
 }
 
 export function highlightLinesBest(
   code: string,
-  rawLang: string,
   shikiLang: ShikiLanguageId | null,
   options?: { cache?: boolean },
 ): HighlightedLine[] {
@@ -528,7 +489,7 @@ export function highlightLinesBest(
     const shikiLines = highlightLinesSync(code, shikiLang, options)
     if (shikiLines) return shikiLines
   }
-  return splitTokensIntoLines(tokenizeCode(code, fallbackLanguageTag(rawLang)))
+  return plainHighlightedLines(code)
 }
 
 /** Triggers lazy loading of a Shiki language and returns a tick when it becomes ready. */
@@ -557,8 +518,8 @@ export function useShikiLanguageReady(
 
 /**
  * Highlights source code into line spans with zero Frame-0 flash:
- * returns synchronous Shiki tokens when the grammar is already loaded (or cached),
- * otherwise renders instant fallback tokens and upgrades once the grammar finishes loading.
+ * returns synchronous Shiki tokens immediately for preloaded or cached grammars,
+ * otherwise renders clean plain text and upgrades once an uncommon grammar loads.
  */
 export function useHighlightedLines(
   code: string | undefined,
@@ -576,7 +537,6 @@ export function useHighlightedLines(
 
   return useMemo(() => {
     void readyTick
-    if (!code) return []
-    return highlightLinesBest(code, rawLang, shikiLang)
-  }, [code, rawLang, shikiLang, readyTick])
+    return code ? highlightLinesBest(code, shikiLang) : []
+  }, [code, shikiLang, readyTick])
 }

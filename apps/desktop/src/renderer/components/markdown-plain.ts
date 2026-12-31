@@ -3,14 +3,19 @@
  * Desktop message copy actions and the Composer Reply Quote Chip.
  */
 
+import {
+  type FenceMarker,
+  isMatchingFenceClose,
+  matchOpeningFence,
+  parseRefDefLine,
+  THEMATIC_BREAK_RE,
+} from '../../shared/markdown-scanner.ts'
+
 const MAX_REPLY_QUOTE_CHARS = 400
 const MAX_REPLY_QUOTE_LINES = 6
 
-const FENCE_OPEN_RE = /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/
-const HORIZONTAL_RULE_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
 const TABLE_SEP_RE =
   /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$|^\s*\|\s*:?-{2,}:?\s*\|\s*$/
-const REF_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:\s+\S/
 const HEADING_RE = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+\s*)?$/
 const UNORDERED_LIST_RE = /^(\s*)[*+-]\s+(.*)$/
 
@@ -111,15 +116,11 @@ export function markdownToPlainText(markdown: string): string {
   if (!markdown) return ''
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
   const out: string[] = []
-  let activeFence: { char: string; len: number } | null = null
+  let activeFence: FenceMarker | null = null
 
   for (const rawLine of lines) {
     if (activeFence) {
-      const trimmed = rawLine.trim()
-      if (
-        trimmed.length >= activeFence.len &&
-        [...trimmed].every((c) => c === activeFence!.char)
-      ) {
+      if (isMatchingFenceClose(activeFence, rawLine)) {
         activeFence = null
         continue
       }
@@ -127,19 +128,14 @@ export function markdownToPlainText(markdown: string): string {
       continue
     }
 
-    const fenceOpen = FENCE_OPEN_RE.exec(rawLine)
+    const fenceOpen = matchOpeningFence(rawLine)
     if (fenceOpen) {
-      const marker = fenceOpen[1]!
-      // Backtick info strings cannot contain backticks (otherwise it's an inline code span on the line).
-      if (!(marker.startsWith('`') && fenceOpen[2]!.includes('`'))) {
-        activeFence = { char: marker[0]!, len: marker.length }
-        continue
-      }
+      activeFence = fenceOpen
+      continue
     }
 
-    if (REF_LINK_DEF_RE.test(rawLine)) continue
-    if (TABLE_SEP_RE.test(rawLine)) continue
-    if (HORIZONTAL_RULE_RE.test(rawLine)) {
+    if (parseRefDefLine(rawLine) || TABLE_SEP_RE.test(rawLine)) continue
+    if (THEMATIC_BREAK_RE.test(rawLine.trimEnd())) {
       out.push('')
       continue
     }
@@ -148,7 +144,7 @@ export function markdownToPlainText(markdown: string): string {
     let line = rawLine.replace(/^(?:\s*>\s?)+/, '')
 
     if (TABLE_SEP_RE.test(line)) continue
-    if (HORIZONTAL_RULE_RE.test(line)) {
+    if (THEMATIC_BREAK_RE.test(line.trimEnd())) {
       out.push('')
       continue
     }

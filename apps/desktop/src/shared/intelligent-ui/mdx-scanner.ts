@@ -5,7 +5,7 @@
  * renderer, worker, and Mobile Bridge share identical full-message MDX parsing.
  */
 
-import { holdbackIncompleteFenceTail } from '../streaming-fence-holdback.ts'
+import { holdbackIncompleteFenceTail } from '../markdown-scanner.ts'
 import { findJsxBlockEnd, scanJsBalanced } from './jsx-lex.ts'
 import {
   type ActiveFence,

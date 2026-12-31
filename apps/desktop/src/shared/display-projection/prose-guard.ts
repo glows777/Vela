@@ -12,9 +12,10 @@
  */
 
 import {
-  findCodeSpanEnd,
+  collectInlineCodeRanges,
+  collectLineRefLabels,
   parseRefDefLine,
-} from '../streaming-markdown-split.ts'
+} from '../markdown-scanner.ts'
 import { boundInlineSource, measureSourceStats } from './artifact-classify.ts'
 import type { CanonicalDisplayArtifactCard } from './types.ts'
 
@@ -71,8 +72,7 @@ function replaceUnsafeImagesOnLine(line: string): string {
   const n = line.length
   if (n < 4 || !line.includes('![')) return line
 
-  const codeSpanEnd = new Map<number, number>()
-  const unclosedTickLens = new Set<number>()
+  const codeSpanEnd = new Map<number, number>(collectInlineCodeRanges(line))
   const matchingBracket = new Map<number, number>()
   const matchingParen = new Map<number, number>()
   const bracketStack: number[] = []
@@ -80,32 +80,22 @@ function replaceUnsafeImagesOnLine(line: string): string {
   let lastCloseParen = -1
 
   for (let i = 0; i < n; i++) {
+    const spanEnd = codeSpanEnd.get(i)
+    if (spanEnd !== undefined) {
+      i = spanEnd - 1
+      continue
+    }
     const ch = line[i]!
     if (ch === '\\') {
       i++
-      continue
-    }
-    if (ch === '`') {
-      let ticks = 0
-      while (i + ticks < n && line[i + ticks] === '`') ticks++
-      if (!unclosedTickLens.has(ticks)) {
-        const end = findCodeSpanEnd(line, i)
-        if (end > 0) {
-          codeSpanEnd.set(i, end)
-          i = end - 1
-          continue
-        }
-        unclosedTickLens.add(ticks)
-      }
-      i += ticks - 1
-      continue
-    }
-    if (ch === '[') bracketStack.push(i)
-    else if (ch === ']') {
+    } else if (ch === '[') {
+      bracketStack.push(i)
+    } else if (ch === ']') {
       const open = bracketStack.pop()
       if (open !== undefined) matchingBracket.set(open, i)
-    } else if (ch === '(') parenStack.push(i)
-    else if (ch === ')') {
+    } else if (ch === '(') {
+      parenStack.push(i)
+    } else if (ch === ')') {
       lastCloseParen = i
       const open = parenStack.pop()
       if (open !== undefined) matchingParen.set(open, i)
@@ -224,22 +214,18 @@ function sanitizeUnsafeImageSchemes(
 
 type RefDef = { readonly normalizedLabel: string; readonly rawLine: string }
 
-function normalizeRefLabel(raw: string): string {
-  return raw.trim().replace(/\s+/g, ' ').toLowerCase()
-}
-
 function parseReferenceDefinition(line: string): RefDef | null {
   const parsed = parseRefDefLine(line)
   return parsed ? { normalizedLabel: parsed.key, rawLine: line } : null
 }
 
-function extractRefDefs(
+function appendRefDefsFromLines(
   lines: readonly string[],
-  fencedLines?: ReadonlySet<number>,
-): RefDef[] {
-  const defs: RefDef[] = []
-  const seen = new Set<string>()
-  let totalBytes = 0
+  fencedLines: ReadonlySet<number> | undefined,
+  defs: RefDef[],
+  seen: Set<string>,
+  budget: { totalBytes: number },
+): boolean {
   for (let i = 0; i < lines.length; i++) {
     if (fencedLines?.has(i)) continue
     const line = lines[i]!
@@ -249,14 +235,23 @@ function extractRefDefs(
     const bytes = utf8ByteLength(def.rawLine) + 1
     if (
       defs.length >= MAX_COLLECTED_REF_DEFS ||
-      totalBytes + bytes > MAX_REF_DEFS_TOTAL_BYTES
+      budget.totalBytes + bytes > MAX_REF_DEFS_TOTAL_BYTES
     ) {
-      break
+      return false
     }
     seen.add(def.normalizedLabel)
     defs.push(def)
-    totalBytes += bytes
+    budget.totalBytes += bytes
   }
+  return true
+}
+
+function extractRefDefs(
+  lines: readonly string[],
+  fencedLines?: ReadonlySet<number>,
+): RefDef[] {
+  const defs: RefDef[] = []
+  appendRefDefsFromLines(lines, fencedLines, defs, new Set(), { totalBytes: 0 })
   return defs
 }
 
@@ -274,24 +269,19 @@ export function collectMessageRefDefs(
 ): readonly RefDef[] {
   const defs: RefDef[] = []
   const seen = new Set<string>()
-  let totalBytes = 0
+  const budget = { totalBytes: 0 }
   for (const chunk of chunks) {
     if (chunk.kind !== 'prose' || !chunk.text?.includes(']:')) continue
-    for (const def of extractRefDefs(
-      chunk.text.split('\n'),
-      chunk.fencedLines,
-    )) {
-      if (seen.has(def.normalizedLabel)) continue
-      const bytes = utf8ByteLength(def.rawLine) + 1
-      if (
-        defs.length >= MAX_COLLECTED_REF_DEFS ||
-        totalBytes + bytes > MAX_REF_DEFS_TOTAL_BYTES
-      ) {
-        return defs
-      }
-      seen.add(def.normalizedLabel)
-      defs.push(def)
-      totalBytes += bytes
+    if (
+      !appendRefDefsFromLines(
+        chunk.text.split('\n'),
+        chunk.fencedLines,
+        defs,
+        seen,
+        budget,
+      )
+    ) {
+      return defs
     }
   }
   return defs
@@ -324,34 +314,15 @@ function attachNeededRefDefs(
   )
   const referenced = new Set<string>()
   for (let l = 0; l < lines.length; l++) {
-    if (fencedLines?.has(l)) continue
-    const line = lines[l]!
-    if (parseReferenceDefinition(line)) continue
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === '\\') {
-        i++
-        continue
-      }
-      if (line[i] === '[') {
-        let j = i + 1
-        while (j < line.length && line[j] !== ']' && line[j] !== '[') {
-          if (line[j] === '\\') j += 2
-          else j++
-        }
-        if (j < line.length && line[j] === ']') {
-          const label = normalizeRefLabel(line.slice(i + 1, j))
-          if (label && label.length <= 200) referenced.add(label)
-          i = j
-        }
-      }
-    }
+    if (!fencedLines?.has(l)) collectLineRefLabels(lines[l]!, referenced, 200)
   }
   const needed = defs.filter(
     (d) =>
       referenced.has(d.normalizedLabel) && !localDefined.has(d.normalizedLabel),
   )
-  if (needed.length === 0) return chunk
-  return `${chunk}\n\n${needed.map((d) => d.rawLine).join('\n')}`
+  return needed.length === 0
+    ? chunk
+    : `${chunk}\n\n${needed.map((d) => d.rawLine).join('\n')}`
 }
 
 function makeLargeTextCard(
@@ -476,37 +447,75 @@ export function splitSafeProseAndDenseCards(
   const blocks = splitIntoTopLevelBlocks(lines, options.fencedLines)
   const out: SafeProsePiece[] = []
 
-  let pendingLines: string[] = []
-  let pendingFenced = new Set<number>()
-  let pendingBytes = 0
-  let pendingRuns = 0
+  const createAccumulator = (dropOnlyRefDefs: boolean) => {
+    let accLines: string[] = []
+    let accFenced = new Set<number>()
+    let accBytes = 0
+    let accRuns = 0
 
-  const flushPending = () => {
-    if (pendingLines.length === 0) return
-    if (refDefs.length > 0 && isOnlyRefDefBlock(pendingLines, pendingFenced)) {
-      pendingLines = []
-      pendingFenced = new Set<number>()
-      pendingBytes = 0
-      pendingRuns = 0
-      return
+    const reset = () => {
+      accLines = []
+      accFenced = new Set<number>()
+      accBytes = 0
+      accRuns = 0
     }
-    const text = attachNeededRefDefs(
-      pendingLines.join('\n'),
-      refDefs,
-      pendingFenced,
-    )
-    if (text.trim()) {
-      out.push({
-        kind: 'prose',
-        markdown: text,
-        ...(pendingFenced.size > 0 ? { fencedLines: pendingFenced } : {}),
-      })
+
+    const flush = () => {
+      if (accLines.length === 0) return
+      if (
+        dropOnlyRefDefs &&
+        refDefs.length > 0 &&
+        isOnlyRefDefBlock(accLines, accFenced)
+      ) {
+        reset()
+        return
+      }
+      const text = attachNeededRefDefs(accLines.join('\n'), refDefs, accFenced)
+      if (text.trim()) {
+        out.push({
+          kind: 'prose',
+          markdown: text,
+          ...(accFenced.size > 0 ? { fencedLines: accFenced } : {}),
+        })
+      }
+      reset()
     }
-    pendingLines = []
-    pendingFenced = new Set<number>()
-    pendingBytes = 0
-    pendingRuns = 0
+
+    return {
+      flush,
+      append(
+        chunkLines: readonly string[],
+        chunkBytes: number,
+        chunkRuns: number,
+        separatorBytes: 1 | 2,
+        fencedIndices?: Iterable<number>,
+      ) {
+        if (
+          accLines.length > 0 &&
+          (accBytes + chunkBytes + separatorBytes > MAX_PROSE_CHUNK_BYTES ||
+            accRuns + chunkRuns > MAX_PROSE_INLINE_RUNS)
+        ) {
+          flush()
+        }
+        if (accLines.length > 0 && separatorBytes === 2) {
+          accLines.push('')
+          accBytes += 2
+        }
+        const baseOffset = accLines.length
+        if (fencedIndices) {
+          for (const localIdx of fencedIndices) {
+            accFenced.add(baseOffset + localIdx)
+          }
+        }
+        accLines.push(...chunkLines)
+        accBytes +=
+          chunkBytes + (separatorBytes === 1 && baseOffset > 0 ? 1 : 0)
+        accRuns += chunkRuns
+      },
+    }
   }
+
+  const pending = createAccumulator(true)
 
   const emitDenseLineOrOffload = (line: string) => {
     const trimmed = line.trim()
@@ -545,7 +554,7 @@ export function splitSafeProseAndDenseCards(
       blockBytes > MAX_PROSE_CHUNK_BYTES ||
       blockRuns > MAX_PROSE_INLINE_RUNS
     ) {
-      flushPending()
+      pending.flush()
       if (
         block.lines.length === 1 ||
         isMonolithicDenseBlock(blockBytes, blockRuns)
@@ -562,30 +571,7 @@ export function splitSafeProseAndDenseCards(
         continue
       }
 
-      let lineGroup: string[] = []
-      let groupFenced = new Set<number>()
-      let groupBytes = 0
-      let groupRuns = 0
-      const flushGroup = () => {
-        if (lineGroup.length === 0) return
-        const joined = attachNeededRefDefs(
-          lineGroup.join('\n'),
-          refDefs,
-          groupFenced,
-        )
-        if (joined.trim()) {
-          out.push({
-            kind: 'prose',
-            markdown: joined,
-            ...(groupFenced.size > 0 ? { fencedLines: groupFenced } : {}),
-          })
-        }
-        lineGroup = []
-        groupFenced = new Set<number>()
-        groupBytes = 0
-        groupRuns = 0
-      }
-
+      const group = createAccumulator(false)
       let idx = 0
       while (idx < block.lines.length) {
         if (block.fencedLocal.has(idx)) {
@@ -601,7 +587,7 @@ export function splitSafeProseAndDenseCards(
           const rb = utf8ByteLength(runText)
           const rr = estimateInlineRunCount(runText)
           if (rb > MAX_PROSE_CHUNK_BYTES || rr > MAX_PROSE_INLINE_RUNS) {
-            flushGroup()
+            group.flush()
             out.push({
               kind: 'artifact_card',
               card: makeLargeTextCard(
@@ -614,20 +600,13 @@ export function splitSafeProseAndDenseCards(
             idx = runEnd + 1
             continue
           }
-          if (
-            lineGroup.length > 0 &&
-            (groupBytes + rb + 1 > MAX_PROSE_CHUNK_BYTES ||
-              groupRuns + rr > MAX_PROSE_INLINE_RUNS)
-          ) {
-            flushGroup()
-          }
-          const baseOffset = lineGroup.length
-          for (let k = 0; k < runLines.length; k++) {
-            groupFenced.add(baseOffset + k)
-          }
-          lineGroup.push(...runLines)
-          groupBytes += rb + (baseOffset > 0 ? 1 : 0)
-          groupRuns += rr
+          group.append(
+            runLines,
+            rb,
+            rr,
+            1,
+            runLines.map((_, k) => k),
+          )
           idx = runEnd + 1
           continue
         }
@@ -636,48 +615,21 @@ export function splitSafeProseAndDenseCards(
         const lb = utf8ByteLength(line)
         const lr = estimateInlineRunCount(line)
         if (lb > MAX_PROSE_CHUNK_BYTES || lr > MAX_PROSE_INLINE_RUNS) {
-          flushGroup()
+          group.flush()
           emitDenseLineOrOffload(line)
           idx++
           continue
         }
-        if (
-          lineGroup.length > 0 &&
-          (groupBytes + lb + 1 > MAX_PROSE_CHUNK_BYTES ||
-            groupRuns + lr > MAX_PROSE_INLINE_RUNS)
-        ) {
-          flushGroup()
-        }
-        lineGroup.push(line)
-        groupBytes += lb + (lineGroup.length > 1 ? 1 : 0)
-        groupRuns += lr
+        group.append([line], lb, lr, 1)
         idx++
       }
-      flushGroup()
+      group.flush()
       continue
     }
 
-    if (
-      pendingLines.length > 0 &&
-      (pendingBytes + blockBytes + 2 > MAX_PROSE_CHUNK_BYTES ||
-        pendingRuns + blockRuns > MAX_PROSE_INLINE_RUNS)
-    ) {
-      flushPending()
-    }
-
-    if (pendingLines.length > 0) {
-      pendingLines.push('')
-      pendingBytes += 2
-    }
-    const baseLineOffset = pendingLines.length
-    for (const localIdx of block.fencedLocal) {
-      pendingFenced.add(baseLineOffset + localIdx)
-    }
-    pendingLines.push(...block.lines)
-    pendingBytes += blockBytes
-    pendingRuns += blockRuns
+    pending.append(block.lines, blockBytes, blockRuns, 2, block.fencedLocal)
   }
 
-  flushPending()
+  pending.flush()
   return out
 }

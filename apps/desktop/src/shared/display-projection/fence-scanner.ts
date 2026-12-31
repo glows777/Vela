@@ -1,7 +1,7 @@
 /**
  * Container-aware Markdown structural chunk splitter built directly on the
  * CommonMark blockquote/list/4-column-tab state machine in
- * `streaming-fence-holdback.ts`.
+ * `shared/markdown-scanner.ts`.
  *
  * - Extracts top-level fenced code blocks cleanly with `lang`, `info`, `body`, `isClosed`.
  * - Preserves small container-nested fences (`> ```...``` `, list-nested fences)
@@ -15,7 +15,7 @@
 import {
   createContainerFenceState,
   stepContainerFenceLine,
-} from '../streaming-fence-holdback.ts'
+} from '../markdown-scanner.ts'
 import {
   exceedsSafeInlineCodeBounds,
   measureSourceStats,
@@ -37,40 +37,7 @@ export type ScannedMarkdownChunk =
     }
 
 function parseFenceLanguage(info: string): string {
-  const first = info.trim().split(/\s+/, 1)[0] ?? ''
-  return first.toLowerCase()
-}
-
-/**
- * Replaces every line inside any top-level or container-nested code fence with
- * an empty line so `hasVelaMdxSignal` never false-triggers on fenced examples
- * nested inside blockquotes or list items.
- */
-export function stripContainerFencedLines(source: string): string {
-  if (!source.includes('```') && !source.includes('~~~')) return source
-  const lines = source.split('\n')
-  const state = createContainerFenceState()
-  const out = new Array<string>(lines.length)
-  for (let i = 0; i < lines.length; i++) {
-    const step = stepContainerFenceLine(state, lines[i]!)
-    out[i] = step.kind === 'prose' ? lines[i]! : ''
-  }
-  return out.join('\n')
-}
-
-/** Returns line indices inside any container-aware code fence in `text`. */
-export function collectContainerFencedLineIndices(
-  text: string,
-): ReadonlySet<number> {
-  if (!text.includes('```') && !text.includes('~~~')) return new Set()
-  const lines = text.split('\n')
-  const state = createContainerFenceState()
-  const indices = new Set<number>()
-  for (let i = 0; i < lines.length; i++) {
-    const step = stepContainerFenceLine(state, lines[i]!)
-    if (step.kind !== 'prose') indices.add(i)
-  }
-  return indices
+  return (info.trim().split(/\s+/, 1)[0] ?? '').toLowerCase()
 }
 
 /** Splits Markdown into ordered `prose` and `fence` chunks with container-aware fence semantics. */
@@ -109,22 +76,10 @@ export function scanMarkdownChunks(source: string): ScannedMarkdownChunk[] {
     activeFence = null
     const body = fence.bodyLines.join('\n')
 
-    if (fence.containerDepth === 0) {
-      flushProse()
-      chunks.push({
-        kind: 'fence',
-        lang: fence.lang,
-        info: fence.info,
-        body,
-        isClosed,
-        containerDepth: 0,
-      })
-      return
-    }
-
-    // Container-nested fence (`>` blockquote or list): stay inside enclosing prose
-    // when within safe inline bounds, or offload as a standalone heavy fence chunk.
-    if (exceedsSafeInlineCodeBounds(measureSourceStats(body))) {
+    if (
+      fence.containerDepth === 0 ||
+      exceedsSafeInlineCodeBounds(measureSourceStats(body))
+    ) {
       flushProse()
       chunks.push({
         kind: 'fence',
@@ -146,7 +101,6 @@ export function scanMarkdownChunks(source: string): ScannedMarkdownChunk[] {
 
   for (const rawLine of lines) {
     const step = stepContainerFenceLine(state, rawLine)
-
     if (step.kind === 'fence-open') {
       if (activeFence) finalizeActiveFence(true)
       if (step.containerDepth === 0) flushProse()
@@ -159,7 +113,6 @@ export function scanMarkdownChunks(source: string): ScannedMarkdownChunk[] {
       }
       continue
     }
-
     if (step.kind === 'fence-body') {
       if (activeFence) {
         activeFence.rawLines.push(rawLine)
@@ -169,7 +122,6 @@ export function scanMarkdownChunks(source: string): ScannedMarkdownChunk[] {
       }
       continue
     }
-
     if (step.kind === 'fence-close') {
       if (activeFence) {
         activeFence.rawLines.push(rawLine)
@@ -177,15 +129,11 @@ export function scanMarkdownChunks(source: string): ScannedMarkdownChunk[] {
       }
       continue
     }
-
-    if (step.closedPriorFence && activeFence) {
-      finalizeActiveFence(true)
-    }
+    if (step.closedPriorFence && activeFence) finalizeActiveFence(true)
     proseLines.push(rawLine)
   }
 
   if (activeFence) finalizeActiveFence(false)
   flushProse()
-
   return chunks
 }

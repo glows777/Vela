@@ -7,7 +7,7 @@
  */
 
 import type { MessageToolCall } from '../bridge-messages.ts'
-import { findCodeSpanEnd } from '../streaming-markdown-split.ts'
+import { collectInlineCodeRanges, isEscaped } from '../markdown-scanner.ts'
 import type {
   CanonicalDisplaySegment,
   CanonicalProjectInline,
@@ -245,39 +245,6 @@ export type ProseOrThreadPillPiece =
       readonly kind: 'thread_pill'
       readonly inline: Extract<CanonicalProjectInline, { kind: 'thread_pill' }>
     }
-
-function isEscaped(text: string, idx: number): boolean {
-  let count = 0
-  for (let i = idx - 1; i >= 0 && text[i] === '\\'; i--) count++
-  return (count & 1) === 1
-}
-
-/** Collects `[start, end)` ranges of closed inline backtick spans on a single line. */
-function collectInlineCodeRanges(
-  line: string,
-): Array<readonly [number, number]> {
-  if (!line.includes('`')) return []
-  const ranges: Array<readonly [number, number]> = []
-  let i = 0
-  while (i < line.length) {
-    if (line[i] === '\\') {
-      i += 2
-      continue
-    }
-    if (line[i] === '`') {
-      const end = findCodeSpanEnd(line, i)
-      if (end > 0) {
-        ranges.push([i, end])
-        i = end
-        continue
-      }
-      while (i < line.length && line[i] === '`') i++
-      continue
-    }
-    i++
-  }
-  return ranges
-}
 
 function overlapsAnyRange(
   start: number,

@@ -13,7 +13,11 @@ import {
   maskStreamingPreMdxText,
   scanVelaMdx,
 } from '../intelligent-ui/mdx-scanner.ts'
-import { holdbackIncompleteFenceTail } from '../streaming-fence-holdback.ts'
+import {
+  collectContainerFencedLineIndices,
+  holdbackIncompleteFenceTail,
+  stripContainerFencedLines,
+} from '../markdown-scanner.ts'
 import { healStreamingMarkdownTail } from '../streaming-markdown-heal.ts'
 import {
   classifyFencedBlockToArtifact,
@@ -24,11 +28,7 @@ import {
   extractOpenArtifactCardsFromProse,
   extractToolArtifactCards,
 } from './artifact-deliverables.ts'
-import {
-  collectContainerFencedLineIndices,
-  scanMarkdownChunks,
-  stripContainerFencedLines,
-} from './fence-scanner.ts'
+import { scanMarkdownChunks } from './fence-scanner.ts'
 import { protectProseMathAndCurrency } from './math-currency.ts'
 import {
   buildPlainPreviewFromSegments,
@@ -200,8 +200,10 @@ export function projectMarkdownDisplaySegments(
   let projIdx = 0
 
   // 1. Full-message allowlisted Intelligent UI MDX fast gate (ignoring container-nested fences).
-  const unfencedForMdx = stripContainerFencedLines(working)
-  if (hasVelaMdxSignal(unfencedForMdx)) {
+  if (
+    (working.includes('<vela-js') || /<[A-Z]/.test(working)) &&
+    hasVelaMdxSignal(stripContainerFencedLines(working))
+  ) {
     displaySegments.push({
       kind: 'mdx',
       id: `${baseId}:mdx:${mdxIdx++}`,

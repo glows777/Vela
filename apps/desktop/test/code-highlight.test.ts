@@ -7,12 +7,8 @@ import {
 } from '../src/renderer/components/code-block-state.ts'
 import {
   normalizeCodeLanguage,
-  tokenizeCode,
+  plainHighlightedLines,
 } from '../src/renderer/components/code-highlight.ts'
-import {
-  type IncrementalTokenState,
-  tokenizeCodeIncremental,
-} from '../src/renderer/components/code-highlight-incremental.ts'
 import {
   isProseWrapLanguage,
   StandardCodeBlock,
@@ -20,11 +16,15 @@ import {
 import { languageFromPath } from '../src/renderer/inspector/files-helpers.ts'
 import {
   ensureShikiLanguage,
+  highlightCodeIncremental,
   highlightLinesBest,
   highlightLinesSync,
+  type IncrementalHighlightState,
+  isShikiLanguageLoaded,
   MAX_SHIKI_HIGHLIGHT_CHARS,
   resolveShikiLanguage,
   type ShikiLanguageId,
+  warmCommonShikiLanguages,
 } from '../src/renderer/inspector/shiki-highlighter.ts'
 
 async function highlightLinesAsync(
@@ -42,13 +42,13 @@ async function highlightLinesAsync(
   if (shikiLang && code.length <= MAX_SHIKI_HIGHLIGHT_CHARS) {
     await ensureShikiLanguage(shikiLang)
   }
-  return highlightLinesBest(code, rawLang, shikiLang, options)
+  return highlightLinesBest(code, shikiLang, options)
 }
 
-const reconstruct = (code: string, lang?: string) =>
-  tokenizeCode(code, lang)
-    .map((token) => token.text)
-    .join('')
+const reconstructLines = (
+  lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }>,
+) =>
+  lines.map((line) => line.spans.map((span) => span.text).join('')).join('\n')
 
 test('normalizeCodeLanguage strips language- prefix, info metadata, and falls back to text', () => {
   expect(normalizeCodeLanguage(undefined)).toBe('text')
@@ -59,130 +59,6 @@ test('normalizeCodeLanguage strips language- prefix, info metadata, and falls ba
   expect(normalizeCodeLanguage('bash')).toBe('bash')
   expect(normalizeCodeLanguage('c++')).toBe('c++')
   expect(normalizeCodeLanguage('!!!')).toBe('text')
-})
-
-test('tokenizeCode classifies tokens across supported languages losslessly', () => {
-  const ts = `export async function run(n: number): Promise<string> {\n  const s = \`hi \\\`x\\\`\`; // note\n  return n === 42 ? s : 'ok'\n}`
-  const tsTokens = tokenizeCode(ts, 'ts')
-  expect(reconstruct(ts, 'ts')).toBe(ts)
-  expect(tsTokens).toContainEqual(
-    expect.objectContaining({ kind: 'kw', text: 'export' }),
-  )
-  expect(tsTokens).toContainEqual(
-    expect.objectContaining({ kind: 'fn', text: 'run' }),
-  )
-  expect(tsTokens).toContainEqual(
-    expect.objectContaining({ kind: 'type', text: 'number' }),
-  )
-  expect(tsTokens).toContainEqual(
-    expect.objectContaining({ kind: 'type', text: 'Promise' }),
-  )
-  expect(tsTokens).toContainEqual(
-    expect.objectContaining({ kind: 'str', text: '`hi \\`x\\``' }),
-  )
-  expect(tsTokens).toContainEqual(
-    expect.objectContaining({ kind: 'cm', text: '// note' }),
-  )
-  expect(tsTokens).toContainEqual(
-    expect.objectContaining({ kind: 'num', text: '42' }),
-  )
-
-  const rust = `fn keep<'a>(s: &'a str, c: char) -> char { let x = '\\n'; 'z' }`
-  const rustTokens = tokenizeCode(rust, 'rust')
-  expect(reconstruct(rust, 'rust')).toBe(rust)
-  expect(rustTokens).toContainEqual(
-    expect.objectContaining({ kind: 'type', text: "'a" }),
-  )
-  expect(rustTokens).toContainEqual(
-    expect.objectContaining({ kind: 'str', text: "'z'" }),
-  )
-
-  const samples: Array<[string, string, string]> = [
-    ['python', '@cache\ndef f(x: int = 1):\n  return f"""hi""" # c\n', 'kw'],
-    ['go', 'func main() { s := `raw\\n`; _ = len(s) }\n', 'kw'],
-    ['bash', 'export FOO="bar"\necho $' + '{FOO} --flag # comment\n', 'type'],
-    ['json', '{"key": "value", "n": -3.14, "ok": true}', 'type'],
-    ['yaml', '---\nname: vela\nenabled: true\ncount: 3 # items\n', 'type'],
-    ['css', '@media screen { .a { --x: 12px; color: #fff; } }', 'num'],
-    ['html', '<!-- hi --><div class="a" data-x>ok</div>', 'str'],
-    ['sql', "SELECT count(*) FROM items WHERE name = 'a''b' -- end", 'kw'],
-    ['markdown', '# Title\nUse `code` and **bold**.\n> quote\n', 'str'],
-    ['diff', '--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n', 'kw'],
-  ]
-  for (const [lang, sample, expectedKind] of samples) {
-    const tokens = tokenizeCode(sample, lang)
-    expect(reconstruct(sample, lang)).toBe(sample)
-    expect(
-      tokens.some((token) => token.kind === expectedKind),
-      lang,
-    ).toBe(true)
-    let cursor = 0
-    for (const token of tokens) {
-      expect(token.offset).toBe(cursor)
-      cursor += token.text.length
-    }
-  }
-})
-
-test('tokenizeCode handles unknown languages, empty input, oversized blocks, and unterminated constructs', () => {
-  expect(tokenizeCode('', 'ts')).toEqual([])
-  expect(tokenizeCode('plain text', 'unknown-lang')).toEqual([
-    { kind: 'plain', text: 'plain text', offset: 0 },
-  ])
-  const huge = 'const x = 1;\n'.repeat(10_000)
-  expect(tokenizeCode(huge, 'ts')).toEqual([
-    { kind: 'plain', text: huge, offset: 0 },
-  ])
-  const tricky = [
-    ['ts', '"unterminated\\'],
-    ['ts', '/* unclosed comment'],
-    ['python', '"""unclosed triple'],
-    ['bash', 'echo "${unclosed'],
-    ['html', '<div attr="unclosed'],
-    ['sql', "'unclosed ''"],
-    ['scss', '$'],
-    ['ts', '0'],
-    ['bash', '$'],
-  ] as const
-  for (const [lang, input] of tricky) {
-    expect(reconstruct(input, lang)).toBe(input)
-  }
-  expect(tokenizeCode('$', 'bash')).toEqual([
-    { kind: 'plain', text: '$', offset: 0 },
-  ])
-})
-
-test('tokenizeCodeIncremental matches full tokenizeCode losslessly while reusing unchanged prefix lines', () => {
-  const cases: Array<[string, string]> = [
-    [
-      'ts',
-      `const a = 1\n/* multi\nline comment */\nexport function greet(name: string) {\n  return \`hi \${name}\`\n}\n`,
-    ],
-    [
-      'python',
-      `@cache\ndef fib(n: int) -> int:\n  """triple\n  docstring"""\n  return n\n`,
-    ],
-    ['bash', `#!/usr/bin/env bash\nexport FOO="bar"\necho $FOO # note\n`],
-    [
-      'html',
-      `<!-- comment -->\n<div\n  class="card"\n  data-id="1">\n  <span>ok</span>\n</div>\n`,
-    ],
-    ['yaml', `---\nname: vela\nenabled: true\ncount: 42\n`],
-    ['diff', `--- a.ts\n+++ b.ts\n@@ -1 +1 @@\n-old\n+new\n`],
-    ['css', `.box {\n  /* note */\n  color: #fff;\n  padding: 8px;\n}\n`],
-  ]
-
-  for (const [lang, full] of cases) {
-    let state: IncrementalTokenState | null = null
-    let sawReuse = false
-    for (let len = 1; len <= full.length; len++) {
-      const prefix = full.slice(0, len)
-      state = tokenizeCodeIncremental(state, prefix, lang)
-      expect(state.tokens, `${lang}@${len}`).toEqual(tokenizeCode(prefix, lang))
-      if (state.reusedTokens > 0) sawReuse = true
-    }
-    expect(sawReuse, `${lang} should reuse prefix tokens`).toBe(true)
-  }
 })
 
 test('languageFromPath and resolveShikiLanguage resolve dotfiles, special filenames, and language aliases', () => {
@@ -246,6 +122,201 @@ test('languageFromPath and resolveShikiLanguage resolve dotfiles, special filena
   expect(resolveShikiLanguage(languageFromPath('foo.toString'))).toBeNull()
 })
 
+test('plainHighlightedLines and unloaded grammars degrade gracefully without flashing or throwing', () => {
+  expect(plainHighlightedLines('')).toEqual([])
+  expect(plainHighlightedLines('alpha\nbeta')).toEqual([
+    { lineNumber: 1, spans: [{ key: '1:0', kind: 'plain', text: 'alpha' }] },
+    { lineNumber: 2, spans: [{ key: '2:6', kind: 'plain', text: 'beta' }] },
+  ])
+  expect(highlightLinesBest('plain text', null)).toEqual([
+    {
+      lineNumber: 1,
+      spans: [{ key: '1:0', kind: 'plain', text: 'plain text' }],
+    },
+  ])
+
+  // Before an uncommon grammar loads, sync/incremental highlighting returns null
+  // and StandardCodeBlock renders clean plain text with zero crash.
+  if (!isShikiLanguageLoaded('zig')) {
+    const zigCode = 'pub fn main() void {}\n'
+    expect(highlightCodeIncremental(null, zigCode, 'zig')).toBeNull()
+    const unloadedHtml = renderToStaticMarkup(
+      createElement(
+        StandardCodeBlock,
+        { language: 'zig', source: zigCode, streaming: true },
+        null,
+      ),
+    )
+    expect(unloadedHtml).toContain('data-highlighter="plain"')
+    expect(unloadedHtml).toContain('pub fn main()')
+  }
+})
+
+test('warmCommonShikiLanguages preloads common languages and classifies tokens losslessly across languages', async () => {
+  await warmCommonShikiLanguages()
+  const preloadedCommon: readonly ShikiLanguageId[] = [
+    'typescript',
+    'tsx',
+    'javascript',
+    'jsx',
+    'swift',
+    'python',
+    'shellscript',
+    'json',
+    'markdown',
+    'diff',
+  ]
+  for (const lang of preloadedCommon) {
+    expect(isShikiLanguageLoaded(lang), `preloaded ${lang}`).toBe(true)
+  }
+
+  const ts = `export async function run(n: number): Promise<string> {\n  const s = \`hi \\\`x\\\`\`; // note\n  return n === 42 ? s : 'ok'\n}`
+  const tsLines = highlightLinesSync(ts, 'typescript')
+  expect(tsLines).not.toBeNull()
+  expect(reconstructLines(tsLines!)).toBe(ts)
+  const tsSpans = tsLines!.flatMap((line) => line.spans)
+  expect(tsSpans).toContainEqual(
+    expect.objectContaining({ kind: 'kw', text: 'export' }),
+  )
+  expect(tsSpans).toContainEqual(
+    expect.objectContaining({ kind: 'fn', text: 'run' }),
+  )
+  expect(tsSpans).toContainEqual(
+    expect.objectContaining({ kind: 'type', text: 'Promise' }),
+  )
+  expect(tsSpans).toContainEqual(
+    expect.objectContaining({ kind: 'cm', text: '// note' }),
+  )
+  expect(tsSpans).toContainEqual(
+    expect.objectContaining({ kind: 'num', text: '42' }),
+  )
+
+  const samples: Array<[string, string, string]> = [
+    ['python', '@cache\ndef f(x: int = 1):\n  return f"""hi""" # c\n', 'kw'],
+    ['go', 'func main() { s := `raw\\n`; _ = len(s) }\n', 'kw'],
+    ['rust', "fn keep<'a>(s: &'a str, c: char) -> char { 'z' }", 'kw'],
+    ['bash', 'export FOO="bar"\necho $' + '{FOO} --flag # comment\n', 'type'],
+    ['json', '{"key": "value", "n": -3.14, "ok": true}', 'type'],
+    ['yaml', '---\nname: vela\nenabled: true\ncount: 3 # items\n', 'type'],
+    ['css', '@media screen { .a { --x: 12px; color: #fff; } }', 'num'],
+    ['html', '<!-- hi --><div class="a" data-x>ok</div>', 'str'],
+    ['sql', "SELECT count(*) FROM items WHERE name = 'a''b' -- end", 'kw'],
+    ['markdown', '# Title\nUse `code` and **bold**.\n> quote\n', 'str'],
+    ['diff', '--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n', 'kw'],
+  ]
+  for (const [lang, sample, expectedKind] of samples) {
+    const lines = await highlightLinesAsync(sample, lang)
+    expect(reconstructLines(lines), lang).toBe(sample)
+    const spans = lines.flatMap((line) => line.spans)
+    expect(
+      spans.some((span) => span.kind === expectedKind),
+      lang,
+    ).toBe(true)
+  }
+}, 20_000)
+
+test('highlightCodeIncremental matches full Shiki highlighting losslessly and reuses prefix lines across multiline constructs', async () => {
+  await warmCommonShikiLanguages()
+  for (const lang of ['go', 'sql', 'html', 'css', 'yaml'] as const) {
+    expect(await ensureShikiLanguage(lang)).toBe(true)
+  }
+
+  const multilineCases: Array<[string, string, number]> = [
+    [
+      'typescript',
+      `const head = 1\n/* block line 1\n * block line 2\n * block line 3\n * block line 4\n */\nconst tail = 2\n`,
+      35,
+    ],
+    [
+      'typescript',
+      'const tpl = `line 1\\\nline 2\nline 3\nline 4`\nconst after = 1\n',
+      26,
+    ],
+    ['go', 'raw := `line 1\nline 2\nline 3\nline 4`\n_ = raw\n', 20],
+    [
+      'python',
+      'doc = """line 1\nline 2\n"" still inside\nline 4"""\nx = 1\n',
+      24,
+    ],
+    ['sql', "SELECT 'line 1\nline ''2''\nline 3', \"col\nname\" FROM t\n", 22],
+    [
+      'shellscript',
+      'msg="line 1\nline 2\nline 3"\necho "$msg"\nraw="a\nb"\n',
+      18,
+    ],
+    [
+      'html',
+      '<!-- comment 1\ncomment 2\n-- still comment\ncomment 3 -->\n<div>ok</div>\n',
+      26,
+    ],
+    ['css', '.a {\n/* c1\nc2\nc3 */\ncolor: #fff;\n}\n', 16],
+    ['yaml', '---\nname: vela\nenabled: true\ncount: 42\n', 15],
+  ]
+
+  for (const [lang, full, insideStart] of multilineCases) {
+    const shikiId = resolveShikiLanguage(lang)!
+    let state: IncrementalHighlightState | null = null
+    let reusedInsideMultiline = false
+    for (let len = 1; len <= full.length; len += 3) {
+      const prefix = full.slice(0, Math.min(len, full.length))
+      state = highlightCodeIncremental(state, prefix, shikiId)
+      expect(state, `${lang}@${len}`).not.toBeNull()
+      expect(state!.lines, `${lang}@${len}`).toEqual(
+        highlightLinesSync(prefix, shikiId, { cache: false })!,
+      )
+      if (len >= insideStart && state!.reusedLines > 0) {
+        reusedInsideMultiline = true
+      }
+    }
+    state = highlightCodeIncremental(state, full, shikiId)
+    expect(state!.lines).toEqual(
+      highlightLinesSync(full, shikiId, { cache: false })!,
+    )
+    // Settling with identical source hits O(1) reference reuse
+    expect(highlightCodeIncremental(state, full, shikiId)).toBe(state)
+    expect(
+      reusedInsideMultiline,
+      `${lang} should reuse prefix lines inside multiline construct`,
+    ).toBe(true)
+  }
+
+  // Line-by-line appends promote the prior unterminated line (LF & CRLF) with zero re-tokenization,
+  // and mid-document edits safely re-tokenize from the modified line forward.
+  for (const sep of ['\n', '\r\n'] as const) {
+    let s = highlightCodeIncremental(null, 'const a = 1', 'typescript')!
+    const line0 = s.lines[0]
+    s = highlightCodeIncremental(
+      s,
+      `const a = 1${sep}/* comment`,
+      'typescript',
+    )!
+    expect(s.reusedLines).toBe(1)
+    expect(s.lines[0]).toBe(line0)
+    const line1 = s.lines[1]
+    s = highlightCodeIncremental(
+      s,
+      `const a = 1${sep}/* comment${sep}still comment */${sep}const b = 2`,
+      'typescript',
+    )!
+    expect(s.reusedLines).toBe(2)
+    expect(s.lines[1]).toBe(line1)
+    expect(s.lines).toEqual(
+      highlightLinesSync(
+        `const a = 1${sep}/* comment${sep}still comment */${sep}const b = 2`,
+        'typescript',
+        { cache: false },
+      )!,
+    )
+    // Mid-block edit on line 2 reuses line 1 and re-tokenizes from line 2 onward.
+    const edited = `const a = 1${sep}const mid = 99${sep}const b = 2`
+    const sEdited = highlightCodeIncremental(s, edited, 'typescript')!
+    expect(sEdited.reusedLines).toBe(1)
+    expect(sEdited.lines).toEqual(
+      highlightLinesSync(edited, 'typescript', { cache: false })!,
+    )
+  }
+}, 20_000)
+
 test('pure-JS Shiki highlighter tokenizes TextMate grammars losslessly, caches sync hits, and guards oversized files', async () => {
   const swift = [
     'import Foundation',
@@ -281,25 +352,12 @@ test('pure-JS Shiki highlighter tokenizes TextMate grammars losslessly, caches s
   // Synchronous hit returns the cached lines immediately without re-tokenizing
   expect(highlightLinesSync(swift, 'swift')).toBe(swiftLines)
 
-  // TypeScript full cold line check (verifies tokenizeTimeLimit does not abort cold compile)
-  const ts =
-    'export async function greet(name: string, count = 42): Promise<boolean> {\n  return count > 0\n}'
-  const tsLines = await highlightLinesAsync(ts, 'typescript')
-  expect(tsLines[0]?.spans).toContainEqual(
-    expect.objectContaining({ kind: 'type', text: 'Promise' }),
-  )
-  expect(tsLines[0]?.spans).toContainEqual(
-    expect.objectContaining({ kind: 'num', text: '42' }),
-  )
-  expect(tsLines[1]?.spans).toContainEqual(
-    expect.objectContaining({ kind: 'kw', text: 'return' }),
-  )
-
   // Oversized code bypasses Shiki cleanly
   const oversized = 'const x = 1\n'.repeat(
     Math.ceil(MAX_SHIKI_HIGHLIGHT_CHARS / 12) + 5,
   )
   expect(highlightLinesSync(oversized, 'typescript')).toBeNull()
+  expect(highlightCodeIncremental(null, oversized, 'typescript')).toBeNull()
   const fallbackOversized = await highlightLinesAsync(oversized, 'typescript')
   expect(fallbackOversized.length).toBeGreaterThan(1000)
   expect(fallbackOversized[0]?.spans[0]?.kind).toBe('plain')
@@ -324,64 +382,7 @@ test('pure-JS Shiki highlighter tokenizes TextMate grammars losslessly, caches s
   }
 }, 20_000)
 
-test('tokenizeCodeIncremental keeps O(delta) reuse inside multiline comments, template literals, docstrings, SQL, shell, and HTML comments', () => {
-  const multilineCases: Array<[string, string, number]> = [
-    [
-      'ts',
-      `const head = 1\n/* block line 1\n * block line 2\n * block line 3\n * block line 4\n */\nconst tail = 2\n`,
-      35,
-    ],
-    [
-      'ts',
-      'const tpl = `line 1\\\nline 2\nline 3\nline 4`\nconst after = 1\n',
-      26,
-    ],
-    ['go', 'raw := `line 1\nline 2\nline 3\nline 4`\n_ = raw\n', 20],
-    [
-      'python',
-      'doc = """line 1\nline 2\n"" still inside\nline 4"""\nx = 1\n',
-      24,
-    ],
-    ['sql', "SELECT 'line 1\nline ''2''\nline 3', \"col\nname\" FROM t\n", 22],
-    [
-      'bash',
-      'msg="line 1\nline 2\nline 3"\necho "$msg"\nraw="a\nb"#attached\n',
-      18,
-    ],
-    [
-      'html',
-      '<!-- comment 1\ncomment 2\n-- still comment\ncomment 3 -->\n<div>ok</div>\n',
-      26,
-    ],
-    ['css', '.a {\n/* c1\nc2\nc3 */\ncolor: #fff;\n}\n', 16],
-    // Adjacent mixed quotes merged into a single `str` token must track the active
-    // construct entering each newline instead of checking `tok.text.startsWith(...)` at index 0.
-    ['bash', 'echo \'prefix\'"line 1\nline 2"\necho done\n', 22],
-    ['bash', 'echo "prefix"\'line 1\nline 2\'\necho done\n', 22],
-    ['bash', 'echo \'a\nb\'"c\nd"\necho end\n', 14],
-    ['python', 'x = """a"""\'\'\'line 1\nline 2\'\'\'\ny = 1\n', 22],
-    ['ts', 'const s = `a`"line 1\\\nline 2"\nconst y = 1\n', 23],
-  ]
-
-  for (const [lang, full, insideStart] of multilineCases) {
-    let state: IncrementalTokenState | null = null
-    let reusedInsideMultiline = false
-    for (let len = 1; len <= full.length; len++) {
-      const prefix = full.slice(0, len)
-      state = tokenizeCodeIncremental(state, prefix, lang)
-      expect(state.tokens, `${lang}@${len}`).toEqual(tokenizeCode(prefix, lang))
-      if (len >= insideStart && state.reusedTokens > 0) {
-        reusedInsideMultiline = true
-      }
-    }
-    expect(
-      reusedInsideMultiline,
-      `${lang} should reuse prefix tokens inside multiline construct`,
-    ).toBe(true)
-  }
-})
-
-test('StandardCodeBlock auto-wraps prose languages, preserves explicit user unwrap across handoff, keeps sticky header, and uses Shiki when settled', async () => {
+test('StandardCodeBlock auto-wraps prose languages, preserves explicit user unwrap across handoff, and uses unified Shiki for live and settled blocks', async () => {
   for (const prose of ['text', 'txt', 'plaintext', 'markdown', 'md', 'mdx']) {
     expect(isProseWrapLanguage(prose), prose).toBe(true)
   }
@@ -436,31 +437,23 @@ test('StandardCodeBlock auto-wraps prose languages, preserves explicit user unwr
   )
   expect(mdUnwrapped).toContain('aria-pressed="false"')
 
-  // Settled Swift & Dockerfile blocks upgrade to theme-invariant Shiki once loaded;
-  // live streaming blocks stay on incremental tokenizer (zero flash / zero async churn).
+  // Both settled and live streaming blocks use unified theme-invariant Shiki once loaded.
   expect(await ensureShikiLanguage('swift')).toBe(true)
   expect(await ensureShikiLanguage('docker')).toBe(true)
 
   const swiftCode = 'struct Widget {\n  let name: String\n}\n'
-  const settledSwift = renderToStaticMarkup(
-    createElement(
-      StandardCodeBlock,
-      { language: 'swift', source: swiftCode, streaming: false },
-      null,
-    ),
-  )
-  expect(settledSwift).toContain('data-highlighter="shiki"')
-  expect(settledSwift).toContain('data-token="kw"')
-  expect(settledSwift).toContain('struct')
-
-  const liveSwift = renderToStaticMarkup(
-    createElement(
-      StandardCodeBlock,
-      { language: 'swift', source: swiftCode, streaming: true },
-      null,
-    ),
-  )
-  expect(liveSwift).toContain('data-highlighter="incremental"')
+  for (const streaming of [false, true]) {
+    const html = renderToStaticMarkup(
+      createElement(
+        StandardCodeBlock,
+        { language: 'swift', source: swiftCode, streaming },
+        null,
+      ),
+    )
+    expect(html).toContain('data-highlighter="shiki"')
+    expect(html).toContain('data-token="kw"')
+    expect(html).toContain('struct')
+  }
 
   const dockerCode = 'FROM node:22-alpine\nRUN bun install\n'
   const settledDocker = renderToStaticMarkup(
@@ -472,4 +465,15 @@ test('StandardCodeBlock auto-wraps prose languages, preserves explicit user unwr
   )
   expect(settledDocker).toContain('data-highlighter="shiki"')
   expect(settledDocker).toContain('data-token="kw"')
+
+  // Unknown language renders clean plain text with zero crash.
+  const unknownHtml = renderToStaticMarkup(
+    createElement(
+      StandardCodeBlock,
+      { language: 'unknown-lang', source: 'hello world\n', streaming: false },
+      null,
+    ),
+  )
+  expect(unknownHtml).toContain('data-highlighter="plain"')
+  expect(unknownHtml).toContain('hello world')
 })
