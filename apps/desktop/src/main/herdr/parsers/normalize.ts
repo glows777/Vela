@@ -217,6 +217,30 @@ function expandDirPath(raw: string, homeDir: string, cwd?: string): string {
   return resolve(cwd || homeDir, trimmed)
 }
 
+function readPiSettingsSessionDir(
+  agentDir: string,
+  homeDir: string,
+  cwd?: string,
+): string | undefined {
+  try {
+    const settingsText = readLocalBoundedNoFollow(
+      join(agentDir, 'settings.json'),
+      64 * 1024,
+      { rejectOversize: true },
+    )
+    if (!settingsText) return undefined
+    const parsed = asRecord(JSON.parse(settingsText))
+    const rawSetting =
+      typeof parsed?.sessionDir === 'string' ? parsed.sessionDir.trim() : ''
+    if (rawSetting && !rawSetting.includes('\0')) {
+      return expandDirPath(rawSetting, homeDir, cwd)
+    }
+  } catch {
+    // Ignore missing or unreadable settings.json and fall back to <agentDir>/sessions.
+  }
+  return undefined
+}
+
 /**
  * Resolves `pi`'s session storage root following `pi`'s own precedence:
  * `--session-dir` > `PI_CODING_AGENT_SESSION_DIR` > `<agentDir>/settings.json#sessionDir`
@@ -262,34 +286,27 @@ export function resolvePiSessionDir(input: {
       : envAgentDir && !envAgentDir.includes('\0')
         ? expandDirPath(envAgentDir, homeDir, cwd)
         : undefined
-  const agentDir = customAgentDir ?? resolve(homeDir, '.pi', 'agent')
-
-  if (input.readLocalSettings !== false) {
-    try {
-      const settingsText = readLocalBoundedNoFollow(
-        join(agentDir, 'settings.json'),
-        64 * 1024,
-        { rejectOversize: true },
-      )
-      if (settingsText) {
-        const parsed = asRecord(JSON.parse(settingsText))
-        const rawSetting =
-          typeof parsed?.sessionDir === 'string' ? parsed.sessionDir.trim() : ''
-        if (rawSetting && !rawSetting.includes('\0')) {
-          return expandDirPath(rawSetting, homeDir, cwd)
-        }
-      }
-    } catch {
-      // Ignore missing or unreadable settings.json and fall back to <agentDir>/sessions.
-    }
-  }
 
   if (customAgentDir) {
-    return resolve(customAgentDir, 'sessions')
+    const fromSettings =
+      input.readLocalSettings !== false
+        ? readPiSettingsSessionDir(customAgentDir, homeDir, cwd)
+        : undefined
+    return fromSettings ?? resolve(customAgentDir, 'sessions')
   }
+
   if (input.piSessionDir?.trim() && !input.piSessionDir.includes('\0')) {
     return expandDirPath(input.piSessionDir, homeDir, cwd)
   }
+
+  if (input.readLocalSettings !== false) {
+    return readPiSettingsSessionDir(
+      resolve(homeDir, '.pi', 'agent'),
+      homeDir,
+      cwd,
+    )
+  }
+
   return undefined
 }
 

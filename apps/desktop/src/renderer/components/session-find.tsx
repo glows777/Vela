@@ -185,6 +185,7 @@ export function SessionFindBar({
   initialAnchor,
   initialQuerySeq = 0,
   preferLatest = false,
+  loadingInitial = false,
   hasEarlier = false,
   loadingEarlier = false,
   onLoadEarlier,
@@ -200,6 +201,7 @@ export function SessionFindBar({
   initialAnchor?: HerdrTranscriptSearchAnchor
   initialQuerySeq?: number
   preferLatest?: boolean
+  loadingInitial?: boolean
   hasEarlier?: boolean
   loadingEarlier?: boolean
   onLoadEarlier?: () => Promise<void> | void
@@ -230,7 +232,7 @@ export function SessionFindBar({
   const wasOpenRef = useRef(false)
   const openRef = useRef(open)
   const autoPageRef = useRef({
-    active: Boolean(initialQuery?.trim() && onLoadEarlier),
+    active: Boolean(initialQuery?.trim() && (onLoadEarlier || loadingInitial)),
     startedAt: Date.now(),
     pagesLoaded: 0,
     stalls: 0,
@@ -265,7 +267,7 @@ export function SessionFindBar({
       const trimmed = initialQuery.trim()
       pendingScrollRef.current = Boolean(trimmed)
       targetAnchorRef.current = trimmed ? initialAnchor : undefined
-      if (trimmed && onLoadEarlier) {
+      if (trimmed && (onLoadEarlier || loadingInitial)) {
         autoPageRef.current = {
           active: true,
           startedAt: Date.now(),
@@ -284,6 +286,7 @@ export function SessionFindBar({
     initialQuery,
     initialAnchor,
     initialQuerySeq,
+    loadingInitial,
     onLoadEarlier,
     contentVersion,
     cancelAutoPaging,
@@ -384,8 +387,7 @@ export function SessionFindBar({
           : -1
       const autoPagePending =
         autoPageRef.current.active &&
-        hasEarlier &&
-        Boolean(onLoadEarlier) &&
+        (loadingInitial || (hasEarlier && Boolean(onLoadEarlier))) &&
         (hasAnchor ? anchoredIndex < 0 : ranges.length === 0)
       if (shouldInitialScroll && anchoredIndex >= 0) {
         targetAnchorRef.current = undefined
@@ -421,6 +423,7 @@ export function SessionFindBar({
       cancelAutoPaging,
       containerRef,
       hasEarlier,
+      loadingInitial,
       onLoadEarlier,
       preferLatest,
     ],
@@ -478,12 +481,14 @@ export function SessionFindBar({
     const decision = evaluateFindAutoPage({
       active: pager.active,
       open,
+      loadingInitial,
       hasEarlier,
       loadingEarlier: loadingEarlier || pager.inFlight,
       hasLoadEarlier: Boolean(onLoadEarlier),
       matchCount: synced?.matchCount ?? 0,
       anchoredIndex: synced?.anchoredIndex ?? -1,
-      hasAnchor: synced?.hasAnchor ?? false,
+      hasAnchor:
+        synced?.hasAnchor ?? hasUsableFindAnchor(targetAnchorRef.current),
       pagesLoaded: pager.pagesLoaded,
       stalls: pager.stalls,
       elapsedMs,
@@ -537,6 +542,7 @@ export function SessionFindBar({
     contentVersion,
     hasEarlier,
     loadingEarlier,
+    loadingInitial,
     onLoadEarlier,
     open,
     syncMatches,

@@ -74,13 +74,25 @@ export function createClientIO(
   const resolvedCodexHome = codexHome ?? process.env.CODEX_HOME?.trim()
   const resolvedClaudeConfigDir =
     extra?.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR?.trim()
+  const envPiSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR?.trim()
+  const envPiAgentDir = process.env.PI_CODING_AGENT_DIR?.trim()
+  const piEnv =
+    !extra?.piSessionDir && (envPiSessionDir || envPiAgentDir)
+      ? {
+          ...(envPiSessionDir
+            ? { PI_CODING_AGENT_SESSION_DIR: envPiSessionDir }
+            : {}),
+          ...(envPiAgentDir ? { PI_CODING_AGENT_DIR: envPiAgentDir } : {}),
+        }
+      : undefined
   const resolvedPiSessionDir =
-    extra?.piSessionDir ?? resolvePiSessionDir({ homeDir, env: process.env })
+    extra?.piSessionDir ?? resolvePiSessionDir({ homeDir, env: piEnv })
   return {
     homeDir,
     ...(agyDataDir ? { agyDataDir } : {}),
     ...(resolvedCodexHome ? { codexHome: resolvedCodexHome } : {}),
     ...(resolvedPiSessionDir ? { piSessionDir: resolvedPiSessionDir } : {}),
+    ...(piEnv ? { piEnv } : {}),
     ...(resolvedClaudeConfigDir
       ? { claudeConfigDir: resolvedClaudeConfigDir }
       : {}),
@@ -159,6 +171,7 @@ export function withTerminalTranscriptIO(
     rawArgv,
     cwd,
     homeDir: io.homeDir,
+    env: io.piEnv,
     piSessionDir: io.piSessionDir,
     readLocalSettings: true,
   })

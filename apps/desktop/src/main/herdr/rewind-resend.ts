@@ -123,7 +123,6 @@ async function waitForSettledScreenBeforeResend(
   host: HerdrRewindResendHost,
   address: string,
   engine: string,
-  replacedTerminal: boolean,
 ): Promise<void> {
   if (!host.client.readScreen) {
     if (host.resendInitialSettleMs > 0) {
@@ -154,8 +153,7 @@ async function waitForSettledScreenBeforeResend(
         current?.status?.state === 'idle' || current?.status?.state === 'done'
       if (
         isSettledForRewindResend(state.kind) ||
-        (!replacedTerminal &&
-          statusSettled &&
+        (statusSettled &&
           state.kind !== 'working' &&
           state.kind !== 'modal_blocking')
       ) {
@@ -176,14 +174,8 @@ async function deliverWhenReady(
   address: string,
   engine: string,
   payload: string,
-  replacedTerminal: boolean,
 ): Promise<void> {
-  await waitForSettledScreenBeforeResend(
-    host,
-    address,
-    engine,
-    replacedTerminal,
-  )
+  await waitForSettledScreenBeforeResend(host, address, engine)
   const deadline = Date.now() + host.resendReadyTimeoutMs
   let lastError: unknown = null
   while (true) {
@@ -329,13 +321,7 @@ export async function runHerdrRewindForResend(
           : uploadedPaths.join('\n')
         : textToSend
 
-    await deliverWhenReady(
-      host,
-      targetTerminal.address,
-      engine,
-      wirePayload,
-      Boolean(rewound.replacedTerminal),
-    )
+    await deliverWhenReady(host, targetTerminal.address, engine, wirePayload)
     host.notifySent?.(targetTerminal.address)
     return {
       ok: true,

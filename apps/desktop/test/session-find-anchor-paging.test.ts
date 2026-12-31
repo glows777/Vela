@@ -172,5 +172,35 @@ describe('P2-9: In Agent Chats search hit anchor metadata', () => {
     expect(evaluateFindAutoPage({ ...base, pagesLoaded: 20 })).toBe('stop')
     expect(evaluateFindAutoPage({ ...base, stalls: 2 })).toBe('stop')
     expect(evaluateFindAutoPage({ ...base, active: false })).toBe('stop')
+
+    // Uncached conversation still hydrating initial transcript: hasEarlier is temporarily false,
+    // so auto-paging must wait (retaining target anchor) instead of stopping prematurely.
+    expect(
+      evaluateFindAutoPage({
+        ...base,
+        loadingInitial: true,
+        hasEarlier: false,
+        pagesLoaded: 0,
+      }),
+    ).toBe('wait')
+    // Timeout still bounds initial hydration waits so a stuck load cannot spin forever.
+    expect(
+      evaluateFindAutoPage({
+        ...base,
+        loadingInitial: true,
+        hasEarlier: false,
+        pagesLoaded: 0,
+        elapsedMs: 8_500,
+      }),
+    ).toBe('stop')
+    // Once hydration completes with no earlier pages and no match, stop cleanly.
+    expect(
+      evaluateFindAutoPage({
+        ...base,
+        loadingInitial: false,
+        hasEarlier: false,
+        pagesLoaded: 0,
+      }),
+    ).toBe('stop')
   })
 })

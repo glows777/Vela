@@ -8,7 +8,10 @@ import {
   encodeClaudeCwd,
   encodePiCwd,
 } from '../src/main/herdr/parsers/normalize.ts'
-import { createClientIO } from '../src/main/herdr/transcript-store/io.ts'
+import {
+  createClientIO,
+  withTerminalTranscriptIO,
+} from '../src/main/herdr/transcript-store/io.ts'
 import { buildPendingTranscriptState } from '../src/renderer/herdr/herdr-transcript.tsx'
 import { unwrapHerdrShellArgv } from '../src/shared/herdr-helpers.ts'
 import {
@@ -52,9 +55,14 @@ describe('P2-5: pi custom session dirs, 3-arg sh -c unwrapping, --no-session, an
       unwrapHerdrShellArgv(['zsh', '-c', 'PI_CODING_AGENT_DIR=/custom pi']),
     ).toEqual(['pi'])
 
-    // Compound commands with shell operators must NOT be unwrapped.
+    // Compound commands with shell operators and plain non-agent commands must NOT be unwrapped.
     const compound = ['sh', '-c', 'cd /tmp && pi --no-session']
     expect(unwrapHerdrShellArgv(compound)).toEqual(compound)
+    const plainShellCmd = ['sh', '-c', 'echo hi']
+    expect(unwrapHerdrShellArgv(plainShellCmd)).toEqual(plainShellCmd)
+    expect(
+      unwrapHerdrShellArgv(['sh', '-c', 'node /opt/bin/pi --no-session']),
+    ).toEqual(['node', '/opt/bin/pi', '--no-session'])
   })
 
   test('pi --no-session short-circuits to session_not_saved instead of awaiting_transcript even for live GUI launches and sh -c wrappers', async () => {
@@ -303,5 +311,108 @@ describe('P2-5: pi custom session dirs, 3-arg sh -c unwrapping, --no-session, an
         verifyLocal: true,
       }),
     ).toBe(claudeFile)
+  })
+
+  test('withTerminalTranscriptIO preserves inherited PI_CODING_AGENT_SESSION_DIR precedence over default settings.json', async () => {
+    const home = makeTempDir('vela-pi-env-precedence-')
+    const workdir = join(home, 'workspace')
+    const envSessionDir = join(home, 'env-pi-sessions')
+    const settingsSessionDir = join(home, 'settings-pi-sessions')
+    const flagSessionDir = join(home, 'flag-pi-sessions')
+    const otherAgentDir = join(home, 'other-pi-agent')
+    mkdirSync(workdir, { recursive: true })
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true })
+    writeFileSync(
+      join(home, '.pi', 'agent', 'settings.json'),
+      JSON.stringify({ sessionDir: settingsSessionDir }),
+      'utf8',
+    )
+
+    const encodedCwd = encodePiCwd(workdir)
+    const sid = '77777777-8888-9999-aaaa-bbbbbbbbbbbb'
+    const envSessionFile = join(
+      envSessionDir,
+      encodedCwd,
+      `2026-12-31T11-00-00-000Z_${sid}.jsonl`,
+    )
+    mkdirSync(join(envSessionDir, encodedCwd), { recursive: true })
+    writeFileSync(
+      envSessionFile,
+      `${JSON.stringify({ type: 'session', id: sid, cwd: workdir })}\n`,
+      'utf8',
+    )
+
+    const prevSessionEnv = process.env.PI_CODING_AGENT_SESSION_DIR
+    const prevAgentEnv = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_SESSION_DIR = envSessionDir
+    delete process.env.PI_CODING_AGENT_DIR
+    try {
+      const io = createClientIO(makeMockClient(), home)
+      expect(io.piSessionDir).toBe(envSessionDir)
+
+      const plainPi = makeBaseTerminal({
+        address: 't-pi-env-plain',
+        engine: 'pi',
+        cwd: workdir,
+        state: 'live',
+        argv: ['pi'],
+        foreground: { pid: 7001, name: 'pi', argv: ['pi'], cwd: workdir },
+        labels: { 'vela.session': sid },
+      })
+      expect(withTerminalTranscriptIO(plainPi, io).piSessionDir).toBe(
+        envSessionDir,
+      )
+      const bound = await resolveSessionBinding({ terminal: plainPi, io })
+      expect(bound.kind).toBe('file')
+      if (bound.kind === 'file') {
+        expect(bound.path).toBe(envSessionFile)
+      }
+
+      // PI_CODING_AGENT_SESSION_DIR still outranks --agent-dir, while --session-dir overrides both.
+      const withAgentFlag = makeBaseTerminal({
+        address: 't-pi-env-agentflag',
+        engine: 'pi',
+        cwd: workdir,
+        state: 'live',
+        argv: ['pi', '--agent-dir', otherAgentDir],
+        foreground: null,
+        labels: {},
+      })
+      expect(withTerminalTranscriptIO(withAgentFlag, io).piSessionDir).toBe(
+        envSessionDir,
+      )
+
+      const withSessionFlag = makeBaseTerminal({
+        address: 't-pi-env-sessionflag',
+        engine: 'pi',
+        cwd: workdir,
+        state: 'live',
+        argv: ['pi', '--session-dir', flagSessionDir],
+        foreground: null,
+        labels: {},
+      })
+      expect(withTerminalTranscriptIO(withSessionFlag, io).piSessionDir).toBe(
+        flagSessionDir,
+      )
+
+      // Inherited PI_CODING_AGENT_DIR also beats default ~/.pi/agent/settings.json.
+      delete process.env.PI_CODING_AGENT_SESSION_DIR
+      process.env.PI_CODING_AGENT_DIR = otherAgentDir
+      const agentEnvIo = createClientIO(makeMockClient(), home)
+      expect(withTerminalTranscriptIO(plainPi, agentEnvIo).piSessionDir).toBe(
+        join(otherAgentDir, 'sessions'),
+      )
+    } finally {
+      if (prevSessionEnv === undefined) {
+        delete process.env.PI_CODING_AGENT_SESSION_DIR
+      } else {
+        process.env.PI_CODING_AGENT_SESSION_DIR = prevSessionEnv
+      }
+      if (prevAgentEnv === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR
+      } else {
+        process.env.PI_CODING_AGENT_DIR = prevAgentEnv
+      }
+    }
   })
 })

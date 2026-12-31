@@ -166,4 +166,59 @@ describe('P3-2 & P3-3: pi spinner Enter suppression and rewind-resend screen-sta
     expect(screenReads).toBeGreaterThan(0)
     expect(sleeps).not.toContain(900)
   })
+
+  test('rewind-resend fails loudly when a newly booted terminal never leaves booting state before timeout', async () => {
+    const bootingTerminal = makeBaseTerminal({
+      address: 't-booting',
+      cwd: '/tmp/repo',
+      state: 'live',
+      engine: 'codex',
+      argv: ['codex'],
+      status: null,
+    })
+    let sendCount = 0
+    const host: HerdrRewindResendHost = {
+      client: {
+        getSnapshot: () => ({ terminals: [bootingTerminal] }),
+        send: async () => {
+          sendCount++
+          return { turn: 1, started: true, status: 'working' }
+        },
+        interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
+        put: async () => ({ path: '', bytes: 0 }),
+        readScreen: async () => ({ text: '', cols: 80, rows: 24 }),
+      },
+      supportedEngines: new Set(['codex']),
+      resolveBinding: async () => ({
+        kind: 'file',
+        engine: 'codex',
+        sessionId: 'sess-boot',
+        path: '/tmp/sess-boot.jsonl',
+        source: 'label',
+      }),
+      executeConversationRewind: async () => ({
+        ok: true,
+        terminal: bootingTerminal,
+        replacedTerminal: 't-old',
+        mode: 'conversation',
+        text: 'old',
+      }),
+      sleep: async (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))),
+      stopWaitTimeoutMs: 50,
+      resendInitialSettleMs: 0,
+      resendReadyTimeoutMs: 30,
+    }
+
+    const res = await runHerdrRewindForResend(host, {
+      terminal: 't-booting',
+      messageId: 'm1',
+      text: 'retry after boot',
+    })
+    expect(sendCount).toBe(0)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.code).toBe('send_failed')
+      expect(res.message).toContain('booting')
+    }
+  })
 })

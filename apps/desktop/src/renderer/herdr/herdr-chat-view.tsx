@@ -575,6 +575,12 @@ export function HerdrChatView({
             initialAnchor={findCtrl.initialAnchor}
             initialQuerySeq={findCtrl.initialQuerySeq}
             preferLatest={findCtrl.preferLatest}
+            loadingInitial={
+              tier1Content === undefined &&
+              (!boundTranscript
+                ? autoTranscript.loading
+                : !boundTranscript.hasEarlier && autoTranscript.revalidating)
+            }
             hasEarlier={Boolean(boundTranscript?.hasEarlier)}
             loadingEarlier={autoTranscript.loadingEarlier}
             onLoadEarlier={autoTranscript.loadEarlier}

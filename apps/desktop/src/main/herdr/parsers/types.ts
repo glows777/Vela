@@ -65,6 +65,11 @@ export interface TranscriptIO {
   readonly codexHome?: string
   /** Optional local override for `pi` session directory (`--session-dir` / `PI_CODING_AGENT_SESSION_DIR` / `--agent-dir` / `PI_CODING_AGENT_DIR`). */
   readonly piSessionDir?: string
+  /** Inherited host `pi` environment variables captured at IO creation so terminal enrichment preserves env precedence over default `settings.json`. */
+  readonly piEnv?: {
+    readonly PI_CODING_AGENT_SESSION_DIR?: string
+    readonly PI_CODING_AGENT_DIR?: string
+  }
   /** Optional local override mirroring `CLAUDE_CONFIG_DIR`. */
   readonly claudeConfigDir?: string
 }

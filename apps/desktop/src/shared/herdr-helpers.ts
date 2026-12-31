@@ -55,6 +55,42 @@ const SHELL_C_FLAG_RE = /^-[a-zA-Z]*c[a-zA-Z]*$/
 const SHELL_WRAPPER_ARGS_RE = /\$(?:[@*1]|argv\b)/
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=(.*)$/
 const SHELL_UNSAFE_OPERATOR_CHARS = new Set([';', '&', '|', '>', '<', '`'])
+const UNWRAPPABLE_INLINE_ENGINES = new Set([
+  'claude',
+  'agy',
+  'codex',
+  'pi',
+  'vela',
+  'kimi',
+  'qwen',
+  'grok',
+  'cmd',
+])
+const INLINE_RUNTIME_WRAPPERS = new Set(['node', 'bun', 'tsx', 'deno'])
+
+function isUnwrappableInlineCommand(command: readonly string[]): boolean {
+  const first = normalizeHerdrEngine(command[0])
+  if (!first) return false
+  if (UNWRAPPABLE_INLINE_ENGINES.has(first)) return true
+  if (!INLINE_RUNTIME_WRAPPERS.has(first)) return false
+  for (let i = 1; i < command.length; i++) {
+    const arg = command[i]!
+    if (
+      arg === '--' ||
+      arg === '-e' ||
+      arg === '--eval' ||
+      arg === '-p' ||
+      arg === '--print'
+    ) {
+      return false
+    }
+    if (!arg.startsWith('-')) {
+      const script = normalizeHerdrEngine(arg)
+      return Boolean(script && UNWRAPPABLE_INLINE_ENGINES.has(script))
+    }
+  }
+  return false
+}
 
 /**
  * Tokenizes a shell command string with single/double quotes and backslash escapes.
@@ -158,7 +194,9 @@ function parseThreeArgShellTokens(
   }
   if (tokens[idx] === 'exec') idx++
   const command = tokens.slice(idx)
-  return command.length > 0 ? { env, command } : null
+  return command.length > 0 && isUnwrappableInlineCommand(command)
+    ? { env, command }
+    : null
 }
 
 /** Extracts leading `VAR=val` inline env assignments from a 3-arg `sh -c "VAR=val cmd ..."` wrapper. */

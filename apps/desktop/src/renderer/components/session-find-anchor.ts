@@ -229,6 +229,7 @@ export function resolveAnchoredFindMatchIndex(
 export type AutoPageContinuationInput = {
   active: boolean
   open: boolean
+  loadingInitial?: boolean
   hasEarlier: boolean
   loadingEarlier: boolean
   hasLoadEarlier: boolean
@@ -255,7 +256,6 @@ export function evaluateFindAutoPage(
     ? input.anchoredIndex >= 0
     : input.matchCount > 0
   if (found) return 'found'
-  if (!input.hasEarlier || !input.hasLoadEarlier) return 'stop'
   const maxPages = input.maxPages ?? FIND_AUTO_PAGE_MAX_PAGES
   const maxStalls = input.maxStalls ?? FIND_AUTO_PAGE_MAX_STALLS
   const timeoutMs = input.timeoutMs ?? FIND_AUTO_PAGE_TIMEOUT_MS
@@ -266,5 +266,7 @@ export function evaluateFindAutoPage(
   ) {
     return 'stop'
   }
+  if (input.loadingInitial) return 'wait'
+  if (!input.hasEarlier || !input.hasLoadEarlier) return 'stop'
   return input.loadingEarlier ? 'wait' : 'load'
 }
