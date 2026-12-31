@@ -55,7 +55,6 @@ export interface McpAppsDispatchDeps {
   registry: ArtifactRegistry
   backend: McpAppsBackend
   openExternalUrl: (url: string) => Promise<void>
-  resolveSessionCwd?: (sessionId: string) => Promise<string | undefined>
   /** Explicit loopback origins (e.g. `http://127.0.0.1:4321`) permitted in MCP App CSP. Empty by default. */
   allowLoopbackOrigins?: readonly string[]
 }
@@ -361,16 +360,6 @@ function sanitizeToolResult(raw: McpAppToolResult): McpAppToolResult {
   }
 }
 
-async function resolveCwd(
-  input: { cwd?: string; sessionId?: string },
-  deps: McpAppsDispatchDeps,
-): Promise<string | undefined> {
-  if (input.sessionId && deps.resolveSessionCwd) {
-    return (await deps.resolveSessionCwd(input.sessionId)) || undefined
-  }
-  return input.cwd
-}
-
 /** Validates and executes one SEP-1865 MCP Apps IPC request. */
 export async function dispatchMcpAppsRequest(
   request: unknown,
@@ -399,12 +388,7 @@ export async function dispatchMcpAppsRequest(
         'sessionId',
         MAX_IDENTIFIER_LENGTH,
       )
-      const explicitCwd = assertOptionalString(
-        request.input.cwd,
-        'cwd',
-        MAX_CWD_LENGTH,
-      )
-      const cwd = await resolveCwd({ cwd: explicitCwd, sessionId }, deps)
+      const cwd = assertOptionalString(request.input.cwd, 'cwd', MAX_CWD_LENGTH)
 
       const resource = await deps.backend.readUiResource(server, resourceUri, {
         ...(cwd ? { cwd } : {}),
@@ -478,17 +462,12 @@ export async function dispatchMcpAppsRequest(
         throw new TypeError('approved must be a boolean')
       }
       const approved = request.input.approved === true
-      const sessionId = assertOptionalString(
+      assertOptionalString(
         request.input.sessionId,
         'sessionId',
         MAX_IDENTIFIER_LENGTH,
       )
-      const explicitCwd = assertOptionalString(
-        request.input.cwd,
-        'cwd',
-        MAX_CWD_LENGTH,
-      )
-      const cwd = await resolveCwd({ cwd: explicitCwd, sessionId }, deps)
+      const cwd = assertOptionalString(request.input.cwd, 'cwd', MAX_CWD_LENGTH)
 
       const toolInfo = await deps.backend.getToolInfo(server, tool, {
         ...(cwd ? { cwd } : {}),

@@ -1,45 +1,26 @@
 /**
- * Pure security, origin-allowlist, IPC request validation, and wake-routing
+ * Pure security, origin-allowlist, IPC request dispatch, and wake-routing
  * helpers for Open Artifacts (`@openartifactsai/harness-kit`).
  *
  * Kept free of `electron` imports so unit tests exercise every boundary directly.
  */
 
 import type { Harness } from '@openartifactsai/harness-kit'
-import {
-  isValidOpenArtifactsThemeAccent,
-  OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
-  OPEN_ARTIFACTS_HARNESS_NAME,
-  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
-  type OpenArtifactsAgentAction,
-  type OpenArtifactsAgentBridge,
-  type OpenArtifactsClientBridge,
-  type OpenArtifactsHostCaps,
-  type OpenArtifactsHostDestination,
-  type OpenArtifactsInstallableAgentId,
-  type OpenArtifactsListFilter,
-  type OpenArtifactsNativeBinding,
-  type OpenArtifactsNativeHarness,
-  type OpenArtifactsReconnectOptions,
-  type OpenArtifactsRequest,
-  type OpenArtifactsSessionCaller,
-  type OpenArtifactsSessionMeta,
-  type OpenArtifactsSessionStatus,
-  type OpenArtifactsShellCommand,
-  type OpenArtifactsTheme,
+import type {
+  OpenArtifactsAgentBridge,
+  OpenArtifactsClientBridge,
+  OpenArtifactsRequest,
 } from '../../shared/open-artifacts.ts'
+import { parseContractRequest } from '../../shared/protocol/contract.ts'
+import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import { openArtifactsRpcContract } from '../../shared/protocol/open-artifacts-contract.ts'
 
 export type OpenArtifactsEmbedOrigins = Awaited<
   ReturnType<Harness['embedOrigins']>
 >
 
 const DISABLED_VALUES = new Set(['off', 'disabled', '0'])
-const MAX_IDENTIFIER_LENGTH = 256
-const MAX_WORKSPACE_LENGTH = 1024
 const MAX_URL_LENGTH = 2048
-const MAX_HASH_LENGTH = 512
-const MAX_DESTINATIONS = 8
-const MAX_EMBED_INPUT_BYTES = 262_144
 export const MAX_WAKE_TEXT_BYTES = 64 * 1024
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls across IPC boundaries
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
@@ -145,6 +126,26 @@ function matchesWildcardOriginPattern(
   return prefix.split('.').every((label) => SUBDOMAIN_LABEL_RE.test(label))
 }
 
+function parseBoundedHttpUrl(rawUrl: string): URL | null {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_URL_LENGTH ||
+    CONTROL_CHARS_RE.test(rawUrl)
+  ) {
+    return null
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  if (parsed.username !== '' || parsed.password !== '') return null
+  return parsed
+}
+
 /**
  * Validates that a Shell or artifact URL belongs to the daemon's `embedOrigins()`
  * allowlist. Remote entries (`entry.remote === true`) are NEVER trusted unless
@@ -156,22 +157,8 @@ export function isAllowedShellUrl(
   approvedRemoteOrigins: ReadonlySet<string>,
   fallbackDaemonOrigin?: string | null,
 ): boolean {
-  if (
-    typeof rawUrl !== 'string' ||
-    rawUrl.length === 0 ||
-    rawUrl.length > MAX_URL_LENGTH ||
-    CONTROL_CHARS_RE.test(rawUrl)
-  ) {
-    return false
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(rawUrl)
-  } catch {
-    return false
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-  if (parsed.username !== '' || parsed.password !== '') return false
+  const parsed = parseBoundedHttpUrl(rawUrl)
+  if (!parsed) return false
 
   if (allowlist) {
     for (const entry of allowlist.entries) {
@@ -224,31 +211,16 @@ function isDaemonSubdomainUrl(
   rawUrl: string,
   daemonOrigin: string | null | undefined,
 ): boolean {
-  if (
-    typeof rawUrl !== 'string' ||
-    rawUrl.length === 0 ||
-    rawUrl.length > MAX_URL_LENGTH ||
-    CONTROL_CHARS_RE.test(rawUrl)
-  ) {
-    return false
-  }
   if (!daemonOrigin || !isLoopbackDaemonOrigin(daemonOrigin)) return false
+  const parsed = parseBoundedHttpUrl(rawUrl)
+  if (parsed?.protocol !== 'http:') return false
   let daemonParsed: URL
-  let parsed: URL
   try {
     daemonParsed = new URL(daemonOrigin)
-    parsed = new URL(rawUrl)
   } catch {
     return false
   }
-  if (
-    parsed.protocol !== 'http:' ||
-    parsed.username !== '' ||
-    parsed.password !== '' ||
-    parsed.port !== daemonParsed.port
-  ) {
-    return false
-  }
+  if (parsed.port !== daemonParsed.port) return false
   const host = parsed.hostname.toLowerCase()
   for (const suffix of ['.type.localhost', '.frame.localhost']) {
     if (!host.endsWith(suffix)) continue
@@ -303,25 +275,7 @@ export function isAllowedOpenArtifactsSubframeUrl(
 
 /** Validates an external `http:`/`https:` link with no embedded credentials. */
 export function isSafeExternalHttpUrl(rawUrl: string): boolean {
-  if (
-    typeof rawUrl !== 'string' ||
-    rawUrl.length === 0 ||
-    rawUrl.length > MAX_URL_LENGTH ||
-    CONTROL_CHARS_RE.test(rawUrl)
-  ) {
-    return false
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(rawUrl)
-  } catch {
-    return false
-  }
-  return (
-    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-    parsed.username === '' &&
-    parsed.password === ''
-  )
+  return parseBoundedHttpUrl(rawUrl) !== null
 }
 
 /**
@@ -337,417 +291,20 @@ export function validateWakeText(raw: unknown): string | null {
   return raw
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function assertBoundedString(
-  value: unknown,
-  label: string,
-  maxLen: number,
-  allowEmpty = false,
-): string {
-  if (typeof value !== 'string') {
-    throw new TypeError(`${label} must be a string`)
-  }
-  if ((!allowEmpty && value.length === 0) || value.length > maxLen) {
-    throw new RangeError(
-      `${label} must be ${allowEmpty ? 0 : 1}..${maxLen} characters`,
-    )
-  }
-  if (CONTROL_CHARS_RE.test(value)) {
-    throw new TypeError(`${label} contains forbidden control characters`)
-  }
-  return value
-}
-
-function assertOptionalNullableString(
-  value: unknown,
-  label: string,
-  maxLen: number,
-): string | null | undefined {
-  if (value === undefined || value === null) return value
-  return assertBoundedString(value, label, maxLen)
-}
-
-const ALLOWED_NATIVE_HARNESSES = new Set<string>([
-  ...OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
-  OPEN_ARTIFACTS_HARNESS_NAME,
-])
-
-function assertNativeBinding(
-  value: unknown,
-): OpenArtifactsNativeBinding | undefined {
-  if (value === undefined) return undefined
-  if (!isRecord(value)) {
-    throw new TypeError('caller.nativeBinding must be an object')
-  }
-  if (
-    typeof value.harness !== 'string' ||
-    !ALLOWED_NATIVE_HARNESSES.has(value.harness)
-  ) {
-    throw new TypeError('caller.nativeBinding.harness is not allowlisted')
-  }
-  const sessionId = assertBoundedString(
-    value.sessionId,
-    'caller.nativeBinding.sessionId',
-    MAX_IDENTIFIER_LENGTH,
-  )
-  if (sessionId.trim().length === 0) {
-    throw new TypeError('caller.nativeBinding.sessionId must be non-empty')
-  }
-  return {
-    harness: value.harness as OpenArtifactsNativeHarness,
-    sessionId,
-  }
-}
-
-function assertCaller(
-  value: unknown,
-  requireTarget: boolean,
-): OpenArtifactsSessionCaller {
-  if (!isRecord(value)) {
-    throw new TypeError('caller must be an object')
-  }
-  const session = assertOptionalNullableString(
-    value.session,
-    'caller.session',
-    MAX_IDENTIFIER_LENGTH,
-  )
-  const workspace = assertOptionalNullableString(
-    value.workspace,
-    'caller.workspace',
-    MAX_WORKSPACE_LENGTH,
-  )
-  const nativeBinding = assertNativeBinding(value.nativeBinding)
-  if (requireTarget && !session && !workspace) {
-    throw new TypeError('caller must specify session or workspace')
-  }
-  return {
-    ...(session !== undefined ? { session } : {}),
-    ...(workspace !== undefined ? { workspace } : {}),
-    ...(nativeBinding !== undefined ? { nativeBinding } : {}),
-  }
-}
-
-function assertSessionStatus(value: unknown): OpenArtifactsSessionStatus {
-  if (value !== 'idle' && value !== 'running') {
-    throw new TypeError('status must be "idle" or "running"')
-  }
-  return value
-}
-
-function assertTheme(value: unknown): OpenArtifactsTheme {
-  if (!isRecord(value)) {
-    throw new TypeError('theme must be an object')
-  }
-  if (value.scheme !== 'light' && value.scheme !== 'dark') {
-    throw new TypeError('theme.scheme must be "light" or "dark"')
-  }
-  if (value.accent !== undefined) {
-    if (
-      typeof value.accent !== 'string' ||
-      !isValidOpenArtifactsThemeAccent(value.accent)
-    ) {
-      throw new TypeError('theme.accent must be a #rrggbb hex color')
-    }
-    return { scheme: value.scheme, accent: value.accent.toLowerCase() }
-  }
-  return { scheme: value.scheme }
-}
-
-function assertHostCaps(value: unknown): OpenArtifactsHostCaps {
-  if (!isRecord(value)) {
-    throw new TypeError('command.caps must be an object')
-  }
-  const caps: OpenArtifactsHostCaps = {}
-  for (const key of [
-    'sessions',
-    'toolbar',
-    'artifacts',
-    'switcher',
-    'home',
-    'browser',
-  ] as const) {
-    if (value[key] === undefined) continue
-    if (typeof value[key] !== 'boolean') {
-      throw new TypeError(`command.caps.${key} must be a boolean`)
-    }
-    caps[key] = value[key]
-  }
-  return caps
-}
-
-function assertDestinations(
-  value: unknown,
-): OpenArtifactsHostDestination[] | undefined {
-  if (value === undefined) return undefined
-  if (!Array.isArray(value)) {
-    throw new TypeError('command.destinations must be an array')
-  }
-  if (value.length > MAX_DESTINATIONS) {
-    throw new RangeError(`command.destinations exceeds ${MAX_DESTINATIONS}`)
-  }
-  return value.map((item, idx) => {
-    if (!isRecord(item)) {
-      throw new TypeError(`command.destinations[${idx}] must be an object`)
-    }
-    return {
-      id: assertBoundedString(
-        item.id,
-        `command.destinations[${idx}].id`,
-        MAX_IDENTIFIER_LENGTH,
-      ),
-      label: assertBoundedString(
-        item.label,
-        `command.destinations[${idx}].label`,
-        MAX_IDENTIFIER_LENGTH,
-      ),
-    }
-  })
-}
-
-function assertShellCommand(value: unknown): OpenArtifactsShellCommand {
-  if (!isRecord(value) || typeof value.openArtifacts !== 'string') {
-    throw new TypeError('command must be a valid OpenArtifactsShellCommand')
-  }
-  switch (value.openArtifacts) {
-    case 'host_hello': {
-      const caps = assertHostCaps(value.caps)
-      const agentName =
-        value.agentName !== undefined
-          ? assertBoundedString(
-              value.agentName,
-              'command.agentName',
-              MAX_IDENTIFIER_LENGTH,
-            )
-          : undefined
-      const harness =
-        value.harness !== undefined
-          ? assertBoundedString(
-              value.harness,
-              'command.harness',
-              MAX_IDENTIFIER_LENGTH,
-            )
-          : undefined
-      if (
-        value.protocol !== undefined &&
-        (typeof value.protocol !== 'number' ||
-          !Number.isInteger(value.protocol) ||
-          value.protocol < 1 ||
-          value.protocol > 100)
-      ) {
-        throw new TypeError('command.protocol must be a positive integer')
-      }
-      const theme =
-        value.theme !== undefined ? assertTheme(value.theme) : undefined
-      const destinations = assertDestinations(value.destinations)
-      if (value.sidebar !== undefined && typeof value.sidebar !== 'boolean') {
-        throw new TypeError('command.sidebar must be a boolean')
-      }
-      return {
-        openArtifacts: 'host_hello',
-        caps,
-        ...(agentName !== undefined ? { agentName } : {}),
-        ...(harness !== undefined ? { harness } : {}),
-        ...(value.protocol !== undefined ? { protocol: value.protocol } : {}),
-        ...(theme !== undefined ? { theme } : {}),
-        ...(destinations !== undefined ? { destinations } : {}),
-        ...(value.sidebar !== undefined ? { sidebar: value.sidebar } : {}),
-      }
-    }
-    case 'goto': {
-      const hash = assertBoundedString(
-        value.hash,
-        'command.hash',
-        MAX_HASH_LENGTH,
-        true,
-      )
-      return { openArtifacts: 'goto', hash }
-    }
-    case 'embed_input': {
-      let json: string
-      try {
-        json = JSON.stringify(value.input ?? null)
-      } catch {
-        throw new TypeError('command.input must be JSON-serializable')
-      }
-      if (Buffer.byteLength(json, 'utf8') > MAX_EMBED_INPUT_BYTES) {
-        throw new RangeError(
-          `command.input exceeds ${MAX_EMBED_INPUT_BYTES}-byte limit`,
-        )
-      }
-      return { openArtifacts: 'embed_input', input: JSON.parse(json) }
-    }
-    default:
-      throw new TypeError(
-        `Unsupported shell command: ${String(value.openArtifacts)}`,
-      )
-  }
-}
-
-function assertListFilter(value: unknown): OpenArtifactsListFilter | undefined {
-  if (value === undefined) return undefined
-  if (!isRecord(value)) {
-    throw new TypeError('filter must be an object')
-  }
-  const session =
-    value.session !== undefined
-      ? assertBoundedString(
-          value.session,
-          'filter.session',
-          MAX_IDENTIFIER_LENGTH,
-        )
-      : undefined
-  const workspace =
-    value.workspace !== undefined
-      ? assertBoundedString(
-          value.workspace,
-          'filter.workspace',
-          MAX_WORKSPACE_LENGTH,
-        )
-      : undefined
-  return {
-    ...(session !== undefined ? { session } : {}),
-    ...(workspace !== undefined ? { workspace } : {}),
-  }
-}
-
-function assertSessionMeta(
-  value: unknown,
-): OpenArtifactsSessionMeta | undefined {
-  if (value === undefined) return undefined
-  if (!isRecord(value)) {
-    throw new TypeError('meta must be an object')
-  }
-  const title =
-    value.title !== undefined
-      ? assertBoundedString(value.title, 'meta.title', MAX_IDENTIFIER_LENGTH)
-      : undefined
-  const status =
-    value.status !== undefined ? assertSessionStatus(value.status) : undefined
-  return {
-    ...(title !== undefined ? { title } : {}),
-    ...(status !== undefined ? { status } : {}),
-  }
-}
-
-function assertReconnectOptions(
-  value: unknown,
-): OpenArtifactsReconnectOptions | undefined {
-  if (value === undefined) return undefined
-  if (!isRecord(value)) {
-    throw new TypeError('reconnect options must be an object')
-  }
-  if (value.start !== undefined && typeof value.start !== 'boolean') {
-    throw new TypeError('options.start must be a boolean')
-  }
-  return value.start !== undefined ? { start: value.start } : {}
-}
-
-const ALLOWED_INSTALLABLE_AGENTS = new Set<string>(
-  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
-)
-const ALLOWED_AGENT_ACTIONS = new Set<string>([
-  'install',
-  'update',
-  'uninstall',
-])
-
-function assertInstallableAgentId(
-  value: unknown,
-): OpenArtifactsInstallableAgentId {
-  if (typeof value !== 'string' || !ALLOWED_INSTALLABLE_AGENTS.has(value)) {
-    throw new TypeError('agent id is not allowlisted')
-  }
-  return value as OpenArtifactsInstallableAgentId
-}
-
-function assertAgentAction(value: unknown): OpenArtifactsAgentAction {
-  if (typeof value !== 'string' || !ALLOWED_AGENT_ACTIONS.has(value)) {
-    throw new TypeError('agent action must be install, update, or uninstall')
-  }
-  return value as OpenArtifactsAgentAction
-}
-
-/** Validates an incoming renderer IPC payload into a typed `OpenArtifactsRequest`. */
+/** Validates an incoming renderer IPC payload into a typed `OpenArtifactsRequest` via `openArtifactsRpcContract`. */
 export function validateOpenArtifactsRequest(
   request: unknown,
 ): OpenArtifactsRequest {
-  if (!isRecord(request) || typeof request.method !== 'string') {
-    throw new TypeError('Invalid Open Artifacts IPC request')
-  }
-  switch (request.method) {
-    case 'getStatus':
-      return { method: 'getStatus' }
-    case 'listArtifacts': {
-      const filter = assertListFilter(request.filter)
-      return filter !== undefined
-        ? { method: 'listArtifacts', filter }
-        : { method: 'listArtifacts' }
+  try {
+    return parseContractRequest(
+      openArtifactsRpcContract,
+      request,
+    ) as OpenArtifactsRequest
+  } catch (error) {
+    if (error instanceof BridgeRpcError && error.code === 'invalid_request') {
+      throw new TypeError(error.message)
     }
-    case 'view':
-      return {
-        method: 'view',
-        url: assertBoundedString(request.url, 'url', MAX_URL_LENGTH),
-      }
-    case 'sendShellCommand':
-      return {
-        method: 'sendShellCommand',
-        view: assertBoundedString(request.view, 'view', MAX_IDENTIFIER_LENGTH),
-        command: assertShellCommand(request.command),
-      }
-    case 'getContext': {
-      const url = assertBoundedString(request.url, 'url', MAX_URL_LENGTH)
-      const caller =
-        request.caller !== undefined
-          ? assertCaller(request.caller, false)
-          : undefined
-      return caller !== undefined
-        ? { method: 'getContext', url, caller }
-        : { method: 'getContext', url }
-    }
-    case 'reconnect': {
-      const options = assertReconnectOptions(request.options)
-      return options !== undefined
-        ? { method: 'reconnect', options }
-        : { method: 'reconnect' }
-    }
-    case 'attachSession': {
-      const caller = assertCaller(request.caller, true)
-      const meta = assertSessionMeta(request.meta)
-      return meta !== undefined
-        ? { method: 'attachSession', caller, meta }
-        : { method: 'attachSession', caller }
-    }
-    case 'detachSession':
-      return {
-        method: 'detachSession',
-        caller: assertCaller(request.caller, true),
-      }
-    case 'setSessionStatus':
-      return {
-        method: 'setSessionStatus',
-        caller: assertCaller(request.caller, true),
-        status: assertSessionStatus(request.status),
-      }
-    case 'setTheme':
-      return {
-        method: 'setTheme',
-        theme: assertTheme(request.theme),
-      }
-    case 'listAgentIntegrations':
-      return { method: 'listAgentIntegrations' }
-    case 'manageAgentIntegration':
-      return {
-        method: 'manageAgentIntegration',
-        id: assertInstallableAgentId(request.id),
-        action: assertAgentAction(request.action),
-      }
-    default:
-      throw new Error(
-        `Unsupported Open Artifacts IPC method: ${request.method}`,
-      )
+    throw error
   }
 }
 

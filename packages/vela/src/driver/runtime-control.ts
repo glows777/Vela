@@ -12,13 +12,16 @@ import { resolveRequestSnapshot } from './context/request.ts'
 import type { ModelMessage } from './messages.ts'
 import { appendPendingBash } from './pending-bash.ts'
 import { createConfigControl } from './runtime-control-config.ts'
+import {
+  buildPreparedSystemPrompt,
+  prepareControlSession,
+} from './runtime-control-helpers.ts'
 import { createInspectAndBashControl } from './runtime-control-inspect.ts'
 import { createTreeControl } from './runtime-control-tree.ts'
 import { retireOrDisposeCachedRunner } from './runtime-dispose.ts'
-import {
-  type DriverSharedState,
-  type PreparedSessionEnv,
-  prepareSessionSetup,
+import type {
+  DriverSharedState,
+  PreparedSessionEnv,
 } from './runtime-session-setup.ts'
 import { buildSteeringMessage } from './runtime-steering.ts'
 import type {
@@ -313,7 +316,7 @@ export function createRuntimeControl(
         let prepared: PreparedSessionEnv | undefined
         try {
           const messages: ModelMessage[] = [...(saved?.messages ?? [])]
-          prepared = await prepareSessionSetup({
+          prepared = await prepareControlSession({
             state,
             sessionId,
             projectId: row.project_id,
@@ -321,7 +324,6 @@ export function createRuntimeControl(
             store,
             messages,
             signal: controller.signal,
-            attachMcp: false,
             allowNoModel: false,
           })
           const { contextManager } = buildTrackerAndContext({
@@ -331,12 +333,7 @@ export function createRuntimeControl(
             sessionId,
             projectId: row.project_id,
           })
-          const systemPrompt = prepared.builder.build({
-            sessionId,
-            activeTools: prepared.registry.getActiveTools(),
-            deferredToolSummary: prepared.registry.getDeferredToolSummary(),
-            extensionSections: prepared.runtimeSections,
-          })
+          const systemPrompt = buildPreparedSystemPrompt(prepared, sessionId)
           const snapshot = await resolveRequestSnapshot(
             prepared.resolved!.model,
             systemPrompt,

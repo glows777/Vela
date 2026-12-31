@@ -7,7 +7,7 @@
  * routes wake callbacks to local Herdr terminals.
  */
 
-import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import {
   OPEN_ARTIFACTS_EVENT,
   OPEN_ARTIFACTS_REQUEST,
@@ -24,10 +24,8 @@ import {
   THEME_PRESET_LIST,
 } from '../../shared/theme-palettes.ts'
 import { openExternalHttpUrl } from '../app-identity.ts'
-import {
-  filterMainWindows,
-  isNotificationHudWindow,
-} from '../notification-hud-model.ts'
+import { registerContractIpcHandler } from '../contract-ipc.ts'
+import { filterMainWindows } from '../notification-hud-model.ts'
 import {
   createHostServiceRouter,
   type HostServiceRouter,
@@ -44,7 +42,6 @@ import {
   type DesktopWakeHandlerDeps,
 } from './open-artifacts-mappers.ts'
 import { resolveBundledOpenArtifactsRuntime } from './open-artifacts-runtime.ts'
-import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type OpenArtifactsIpcController = {
   readonly client: OpenArtifactsClient
@@ -69,21 +66,6 @@ export type SetupOpenArtifactsIpcOptions = DesktopWakeHandlerDeps & {
     | 'onOpenBrowser'
     | 'onOpenExternal'
   >
-}
-
-function isMainFrameSender(
-  sender: WebContents,
-  senderFrame: WebContents['mainFrame'] | null,
-): boolean {
-  const win = BrowserWindow.fromWebContents(sender)
-  return (
-    Boolean(
-      win &&
-        !win.isDestroyed() &&
-        !isNotificationHudWindow(win) &&
-        !isArtifactPopoutWindow(win),
-    ) && senderFrame === sender.mainFrame
-  )
 }
 
 function toOpenArtifactsTheme(
@@ -158,15 +140,14 @@ export function setupOpenArtifactsIpc(
 
   const unsubscribe = client.subscribe(broadcast)
 
-  ipcMain.handle(OPEN_ARTIFACTS_REQUEST, (event, request: unknown) => {
-    if (!isMainFrameSender(event.sender, event.senderFrame)) {
-      throw new Error(
-        'Rejected Open Artifacts IPC request from unauthorized frame',
-      )
-    }
-    return router.dispatch('openArtifacts', request, {
-      caller: 'local-electron-only',
-    })
+  const handler = registerContractIpcHandler({
+    channel: OPEN_ARTIFACTS_REQUEST,
+    unauthorizedMessage:
+      'Rejected Open Artifacts IPC request from unauthorized frame',
+    onRequest: (_sender, request) =>
+      router.dispatch('openArtifacts', request, {
+        caller: 'local-electron-only',
+      }),
   })
 
   // Never block Desktop startup when the shared local daemon is absent.
@@ -186,7 +167,7 @@ export function setupOpenArtifactsIpc(
       disposed = true
       unsubscribe()
       agentManager.dispose()
-      ipcMain.removeHandler(OPEN_ARTIFACTS_REQUEST)
+      handler.dispose()
       openArtifactsDomain.dispose()
       await client.dispose()
     },

@@ -138,9 +138,7 @@ export function inspectorStatusBadgeClass(
 }
 
 export function inspectorTargetKey(target: WorkspaceInspectorTarget): string {
-  return target.kind === 'herdr'
-    ? `herdr:${target.address}`
-    : `session:${target.sessionId}`
+  return `herdr:${target.address}`
 }
 
 export function splitRelPath(relPath: string): { name: string; dir: string } {

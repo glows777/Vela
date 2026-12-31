@@ -1138,4 +1138,63 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
       await stopProc()
     }
   }, 15_000)
+
+  test('rejects browser Origin headers with 403 on /v1/health and /v1/ws while allowing non-browser clients without Origin', async () => {
+    const core = trackCore(new FakeHerdrCore())
+    await core.listen()
+    const cfgDir = makeTempDir('vela-bridge-origin-')
+    const bridge = trackBridge(
+      await createBridgeServer({
+        host: '127.0.0.1',
+        port: 0,
+        serverName: 'Origin Guard Bridge',
+        configOptions: { configPath: join(cfgDir, 'bridge.json') },
+        herdrOptions: { socketPath: core.socketPath },
+        heartbeatIntervalMs: 0,
+      }),
+    )
+
+    const authHeaders = { Authorization: `Bearer ${bridge.config.token}` }
+    const healthBlocked = await fetch(`${bridge.baseUrl}/v1/health`, {
+      headers: { ...authHeaders, Origin: 'https://evil.example.com' },
+    })
+    expect(healthBlocked.status).toBe(403)
+
+    const wsHttpBlocked = await fetch(`${bridge.baseUrl}/v1/ws`, {
+      headers: { ...authHeaders, Origin: 'https://evil.example.com' },
+    })
+    expect(wsHttpBlocked.status).toBe(403)
+
+    const wsUpgradeBlocked = await new Promise<{
+      opened: boolean
+      statusCode?: number
+    }>((resolveUpgrade) => {
+      const ws = new WebSocket(
+        `${bridge.baseUrl.replace(/^http/, 'ws')}/v1/ws`,
+        {
+          headers: { ...authHeaders, Origin: 'https://evil.example.com' },
+        } as unknown as string[],
+      )
+      activeSockets.push(ws)
+      ws.addEventListener('open', () => {
+        ws.close()
+        resolveUpgrade({ opened: true })
+      })
+      ws.addEventListener('error', (event) => {
+        const message =
+          'message' in event && typeof event.message === 'string'
+            ? event.message
+            : ''
+        const statusCode = /403/.test(message) ? 403 : undefined
+        resolveUpgrade({ opened: false, statusCode })
+      })
+    })
+    expect(wsUpgradeBlocked.opened).toBe(false)
+    expect(wsUpgradeBlocked.statusCode).toBe(403)
+
+    const healthOk = await fetch(`${bridge.baseUrl}/v1/health`, {
+      headers: authHeaders,
+    })
+    expect(healthOk.status).toBe(200)
+  })
 })

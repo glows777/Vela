@@ -15,6 +15,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { isMacPlatform } from '../../shared/platform.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
   FOCUS_COMPOSER_EVENT,
@@ -242,8 +243,7 @@ export function useComposerErgonomics({
       return false
     }
     const el = event.currentTarget
-    const isMac =
-      typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+    const isMac = isMacPlatform()
     const primaryMod = isMac
       ? event.metaKey && !event.ctrlKey
       : event.ctrlKey && !event.metaKey
@@ -399,10 +399,7 @@ export function useComposerErgonomics({
     recordComposerHistory(draftKey, body)
   }
 
-  const shortcutLabel =
-    typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
-      ? '⌘S'
-      : 'Ctrl+S'
+  const shortcutLabel = isMacPlatform() ? '⌘S' : 'Ctrl+S'
 
   return {
     mentions,

@@ -24,6 +24,7 @@ import {
   getArtifactMimeType,
 } from '../src/shared/artifacts.ts'
 import { buildZipBuffer } from './fixtures/office-zip-fixtures.ts'
+import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -334,11 +335,11 @@ describe('built-in node:zlib Office & ZIP parsers and HTML preview renderer', ()
     writeFileSync(join(dir, 'oversize-bomb.zip'), spoofedOversizeZip)
 
     const registry = createArtifactRegistry()
-    const proxy = createArtifactWorkspaceProxy({
-      resolveSessionCwd: async () => dir,
-    })
+    const proxy = createArtifactWorkspaceProxy(
+      makeLocalWorkspaceResolverDeps(dir, 's-bomb'),
+    )
     const handler = createArtifactRequestHandler(registry, proxy)
-    const target = { kind: 'session' as const, sessionId: 's-bomb' }
+    const target = { kind: 'herdr' as const, address: 's-bomb' }
 
     const ratioHandle = registry.register({
       scope: 'session:s-bomb',
@@ -535,11 +536,11 @@ describe('built-in node:zlib Office & ZIP parsers and HTML preview renderer', ()
     )
 
     const registry = createArtifactRegistry()
-    const proxy = createArtifactWorkspaceProxy({
-      resolveSessionCwd: async () => dir,
-    })
+    const proxy = createArtifactWorkspaceProxy(
+      makeLocalWorkspaceResolverDeps(dir, 'local-1'),
+    )
     const handler = createArtifactRequestHandler(registry, proxy)
-    const target = { kind: 'session' as const, sessionId: 's1' }
+    const target = { kind: 'herdr' as const, address: 'local-1' }
 
     for (const [file, expectedText] of [
       ['report.xlsx', 'Revenue'],
@@ -618,7 +619,7 @@ describe('built-in node:zlib Office & ZIP parsers and HTML preview renderer', ()
         },
       ],
       {
-        workspaceTarget: { kind: 'session', sessionId: 's1' },
+        workspaceTarget: { kind: 'herdr', address: 'local-1' },
         workspaceCwd: '/tmp/ws',
       },
     )

@@ -292,10 +292,7 @@ export function artifactPopoutSourceKey(handle: ArtifactSessionHandle): string {
     case 'inline-binary':
       return `${handle.scope}\0bin\0${src.id}\0${src.entryPath}`
     case 'workspace': {
-      const targetKey =
-        src.target.kind === 'herdr'
-          ? `herdr:${src.target.address}`
-          : `session:${src.target.sessionId}`
+      const targetKey = `herdr:${src.target.address}`
       return `${handle.scope}\0ws\0${targetKey}\0${src.path}`
     }
     case 'open-artifacts':

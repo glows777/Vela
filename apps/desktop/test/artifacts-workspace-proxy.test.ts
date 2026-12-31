@@ -24,7 +24,10 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
-import { makeSnapshot as makeBaseSnapshot } from './support/fixtures.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeLocalWorkspaceResolverDeps,
+} from './support/fixtures.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -170,13 +173,15 @@ describe('local and remote Herdr workspace proxy + confinement', () => {
     cleanupCallbacks.push(() => registry.dispose())
     const handler = createArtifactRequestHandler(
       registry,
-      createArtifactWorkspaceProxy({ resolveSessionCwd: async () => repo }),
+      createArtifactWorkspaceProxy(
+        makeLocalWorkspaceResolverDeps(repo, 'local-1'),
+      ),
     )
     const handle = registry.register({
       scope: 'session:local',
       source: {
         kind: 'workspace',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 'local-1' },
         path: 'demo/index.html',
       },
     })
@@ -415,7 +420,7 @@ describe('Artifacts IPC dispatch input validation', () => {
     cleanupCallbacks.push(() => registry.dispose())
     const deps = {
       registry,
-      getWorkspaceResolver: () => ({ resolveSessionCwd: async () => '/tmp' }),
+      getWorkspaceResolver: () => ({}),
     }
 
     const handle = (await dispatchArtifactsRequest(
@@ -467,7 +472,7 @@ describe('Artifacts IPC dispatch input validation', () => {
           scope: 'session:ipc',
           source: {
             kind: 'workspace',
-            target: { kind: 'session', sessionId: 's1' },
+            target: { kind: 'herdr', address: 'local-1' },
             path: '../escape.html',
           },
         },
@@ -478,7 +483,7 @@ describe('Artifacts IPC dispatch input validation', () => {
           scope: 'session:ipc',
           source: {
             kind: 'workspace',
-            target: { kind: 'session', sessionId: 's1' },
+            target: { kind: 'herdr', address: 'local-1' },
             path: '.git/config',
           },
         },
@@ -489,7 +494,7 @@ describe('Artifacts IPC dispatch input validation', () => {
           scope: 'session:ipc',
           source: {
             kind: 'workspace',
-            target: { kind: 'session', sessionId: 's1' },
+            target: { kind: 'herdr', address: 'local-1' },
             path: '.GIT/config',
           },
         },
@@ -500,7 +505,7 @@ describe('Artifacts IPC dispatch input validation', () => {
           scope: 'session:ipc',
           source: {
             kind: 'workspace',
-            target: { kind: 'session', sessionId: 's1' },
+            target: { kind: 'herdr', address: 'local-1' },
             path: 'sub/.Git/HEAD',
           },
         },

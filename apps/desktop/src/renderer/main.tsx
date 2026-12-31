@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import 'katex/dist/katex.min.css'
 import '../styles/base.css'
 import { createTranslator } from '../shared/i18n/index.ts'
+import { isMacPlatform } from '../shared/platform.ts'
 import { App } from './app.tsx'
 import { styles } from './app-styles.ts'
 import { installCloseLayerSync } from './frame/close-layer.ts'
@@ -23,9 +24,7 @@ import { vela } from './vela.ts'
 import { installWindowFocusSync } from './window-focus.ts'
 
 // macOS paints the window material behind the page; styles opt into it with this flag.
-document.documentElement.dataset.platform = navigator.platform.startsWith('Mac')
-  ? 'mac'
-  : 'other'
+document.documentElement.dataset.platform = isMacPlatform() ? 'mac' : 'other'
 applyStoredAppearance()
 installSystemThemeSync(vela?.onEvent)
 applyStoredLocale()

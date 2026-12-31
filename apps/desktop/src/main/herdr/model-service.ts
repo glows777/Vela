@@ -159,7 +159,11 @@ export class HerdrModelControlService {
     )
     this.sleepFn =
       options.sleep ??
-      ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+      ((ms) =>
+        new Promise((resolve) => {
+          const timer = setTimeout(resolve, ms)
+          timer.unref?.()
+        }))
     this.now = options.now ?? (() => Date.now())
   }
 

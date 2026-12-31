@@ -2,12 +2,14 @@ import { join } from 'node:path'
 import type { ThinkingLevel } from '../shared/provider-types.ts'
 import type { ContextManager } from './context/manager.ts'
 import { resolveRequestSnapshot } from './context/request.ts'
-import type { ModelMessage } from './messages.ts'
-import { createExtensionSessionView } from './runtime-extensions.ts'
 import {
-  type DriverSharedState,
-  type PreparedSessionEnv,
-  prepareSessionSetup,
+  buildPreparedSystemPrompt,
+  createPreparedExtensionView,
+  openControlSession,
+} from './runtime-control-helpers.ts'
+import type {
+  DriverSharedState,
+  PreparedSessionEnv,
 } from './runtime-session-setup.ts'
 import {
   cloneLeaf,
@@ -79,42 +81,23 @@ export function createTreeControl(deps: TreeControlDeps) {
       const { store, saved } = await loadStore(sessionId)
       const position = options.position ?? 'before'
       const point = forkPoint(store, entryId, position)
-      const controller = new AbortController()
-      const messages: ModelMessage[] = [...(saved?.messages ?? [])]
-      const prepared = await prepareSessionSetup({
+      const { controller, messages, prepared } = await openControlSession({
         state,
+        loadStore,
         sessionId,
         projectId: row.project_id,
-        saved,
-        store,
-        messages,
-        signal: controller.signal,
-        attachMcp: false,
         allowNoModel: true,
+        existing: { store, saved },
       })
       try {
-        const extView = createExtensionSessionView({
+        const extView = createPreparedExtensionView({
+          state,
           sessionId,
-          cwd: prepared.location.cwd,
-          name: prepared.sessionName,
-          channel: prepared.boundChannel,
-          messages,
-          registry: prepared.registry,
-          store,
-          eventBus: state.options.eventBus,
           projectId: row.project_id,
+          store,
+          messages,
+          prepared,
           signal: controller.signal,
-          buildSystem: (sections, override) =>
-            override ??
-            prepared!.builder.build({
-              sessionId,
-              activeTools: prepared!.registry.getActiveTools(),
-              deferredToolSummary: prepared!.registry.getDeferredToolSummary(),
-              extensionSections: {
-                ...prepared!.runtimeSections,
-                ...(sections ?? {}),
-              },
-            }),
         })
         if (
           await prepared.extensionRunner.beforeFork(extView, entryId, position)
@@ -238,18 +221,13 @@ export function createTreeControl(deps: TreeControlDeps) {
             branch: store.getBranch().map(publicSessionEntry),
           }
         }
-        const controller = new AbortController()
-        const messages: ModelMessage[] = [...(saved?.messages ?? [])]
-        const prepared = await prepareSessionSetup({
+        const { controller, messages, prepared } = await openControlSession({
           state,
+          loadStore,
           sessionId,
           projectId: row.project_id,
-          saved,
-          store,
-          messages,
-          signal: controller.signal,
-          attachMcp: false,
           allowNoModel: !options.summarize,
+          existing: { store, saved },
         })
         try {
           const { contextManager } = buildTrackerAndContext({
@@ -259,35 +237,15 @@ export function createTreeControl(deps: TreeControlDeps) {
             sessionId,
             projectId: row.project_id,
           })
-          const systemPrompt = prepared.builder.build({
+          const systemPrompt = buildPreparedSystemPrompt(prepared, sessionId)
+          const extView = createPreparedExtensionView({
+            state,
             sessionId,
-            activeTools: prepared.registry.getActiveTools(),
-            deferredToolSummary: prepared.registry.getDeferredToolSummary(),
-            extensionSections: prepared.runtimeSections,
-          })
-          const extView = createExtensionSessionView({
-            sessionId,
-            cwd: prepared.location.cwd,
-            name: prepared.sessionName,
-            channel: prepared.boundChannel,
-            messages,
-            registry: prepared.registry,
-            store,
-            eventBus: state.options.eventBus,
             projectId: row.project_id,
+            store,
+            messages,
+            prepared,
             signal: controller.signal,
-            buildSystem: (sections, override) =>
-              override ??
-              prepared!.builder.build({
-                sessionId,
-                activeTools: prepared!.registry.getActiveTools(),
-                deferredToolSummary:
-                  prepared!.registry.getDeferredToolSummary(),
-                extensionSections: {
-                  ...prepared!.runtimeSections,
-                  ...(sections ?? {}),
-                },
-              }),
           })
           const result = await executeTreeNavigation({
             session: extView,

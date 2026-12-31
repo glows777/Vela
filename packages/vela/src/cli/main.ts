@@ -81,6 +81,19 @@ try {
   throw error
 }
 
+if (args.help || args.version) {
+  process.stdout.write(args.help ? HELP : `${packageVersion()}\n`)
+  process.exit(0)
+}
+if (args.daemonHelp) {
+  process.stdout.write(DAEMON_HELP)
+  process.exit(0)
+}
+if (args.sessionsHelp) {
+  process.stdout.write(SESSIONS_HELP)
+  process.exit(0)
+}
+
 const env = process.env
 const environment = (() => {
   try {
@@ -95,18 +108,6 @@ const environment = (() => {
 if (args.update) {
   const { cliUpdate } = await import('./update.ts')
   process.exit(await cliUpdate(args.update === 'check'))
-}
-if (args.help || args.version) {
-  process.stdout.write(args.help ? HELP : `${packageVersion()}\n`)
-  process.exit(0)
-}
-if (args.daemonHelp) {
-  process.stdout.write(DAEMON_HELP)
-  process.exit(0)
-}
-if (args.sessionsHelp) {
-  process.stdout.write(SESSIONS_HELP)
-  process.exit(0)
 }
 
 const cwd = process.cwd()

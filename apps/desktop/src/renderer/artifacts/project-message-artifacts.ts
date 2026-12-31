@@ -307,10 +307,7 @@ function resolveAuthorizedWorkspaceScopes(
     target: WorkspaceInspectorTarget,
     machine: string | null,
   ) => {
-    const targetKey =
-      target.kind === 'herdr'
-        ? `herdr:${target.address}`
-        : `session:${target.sessionId}`
+    const targetKey = `herdr:${target.address}`
     const dedupe = `${rootPath}\0${targetKey}\0${machine ?? ''}`
     if (seen.has(dedupe)) return
     seen.add(dedupe)
@@ -553,10 +550,7 @@ export function discoverProjectMessageArtifacts(
         ) {
           continue
         }
-        const targetId =
-          scope.target.kind === 'herdr'
-            ? scope.target.address
-            : scope.target.sessionId
+        const targetId = scope.target.address
         const groupKey = `workspace:${targetId}:${relPath}`
         const title = output.label.trim() || basenamePosix(relPath)
         mergePerMessageArtifact(

@@ -252,3 +252,41 @@ test('checkDesktopSecurity rejects hc CLI subprocess spawns in src/main and src/
   })
   expect(await checkDesktopSecurity(clean)).toEqual([])
 })
+
+test('checkDesktopSecurity enforces !isArtifactPopoutWindow(win) via contract-ipc.ts for artifact/bridge IPC modules', async () => {
+  const unguarded = await makeDesktopFixture({
+    'src/main/desktop-maintenance.ts': 'export const ok = true\n',
+    'src/main/contract-ipc.ts': `
+      export function isAuthorizedMainFrameSender() { return true }
+      export function registerContractIpcHandler() {}
+    `,
+    'src/main/artifacts/ipc.ts': `
+      import { registerContractIpcHandler } from '../contract-ipc.ts'
+      export const setup = () => registerContractIpcHandler()
+    `,
+  })
+  const errors = (await checkDesktopSecurity(unguarded)).join('\n')
+  expect(errors).toContain(
+    'src/main/contract-ipc.ts: missing !isArtifactPopoutWindow(win) guard',
+  )
+  expect(errors).toContain(
+    'src/main/artifacts/ipc.ts: missing !isArtifactPopoutWindow(win) guard or registerContractIpcHandler',
+  )
+
+  const guarded = await makeDesktopFixture({
+    'src/main/desktop-maintenance.ts': 'export const ok = true\n',
+    'src/main/contract-ipc.ts': `
+      export function isAuthorizedMainFrameSender(win: unknown) {
+        return !isArtifactPopoutWindow(win)
+      }
+      export function registerContractIpcHandler() {
+        return isAuthorizedMainFrameSender(null)
+      }
+    `,
+    'src/main/artifacts/ipc.ts': `
+      import { registerContractIpcHandler } from '../contract-ipc.ts'
+      export const setup = () => registerContractIpcHandler()
+    `,
+  })
+  expect(await checkDesktopSecurity(guarded)).toEqual([])
+})

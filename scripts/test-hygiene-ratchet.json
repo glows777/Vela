@@ -55,5 +55,6 @@
   },
   "inFlightOversizedTestCeilings": {},
   "legacyInlineStaticGuardTests": [],
-  "legacySourceReadTests": []
+  "legacySourceReadTests": [],
+  "bunSleepCeiling": 414
 }

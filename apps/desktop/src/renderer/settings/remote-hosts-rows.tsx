@@ -7,6 +7,7 @@ import { KeyRound, Trash2 } from 'lucide-react'
 import { type FormEvent, useEffect, useId, useState } from 'react'
 import type { HerdrMachine, HerdrSnapshot } from '../../shared/herdr.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
+import { isMacPlatform } from '../../shared/platform.ts'
 import type {
   RemoteHostHcProbeResult,
   RemoteHostStatus,
@@ -25,12 +26,6 @@ import { styles } from './settings-page-styles.ts'
 export const HEADLESS_BRIDGE_COMMAND =
   'bun run --cwd apps/desktop bridge --host tailscale --print-pair'
 const KEYCHAIN_HINT_DELAY_MS = 2_500
-
-function isMacPlatform(): boolean {
-  return (
-    typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
-  )
-}
 
 function useMacKeychainHint(active: boolean): boolean {
   const [visible, setVisible] = useState(false)

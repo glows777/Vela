@@ -39,7 +39,10 @@ import {
 import { registerIntegrationsDomain } from '../src/main/protocol-router/integrations-domain.ts'
 import { createContractMethodProxy } from '../src/preload/contract-proxy.ts'
 import { createPoolMdxPreviewRenderer } from '../src/shared/intelligent-ui/mdx-preview.ts'
-import { defineRpcContract } from '../src/shared/protocol/contract.ts'
+import {
+  defineRpcContract,
+  parseContractRequest,
+} from '../src/shared/protocol/contract.ts'
 import { HOST_PROTOCOL_CONTRACTS } from '../src/shared/protocol/index.ts'
 import { isBridgeExposed } from '../src/shared/protocol/methods.ts'
 import {
@@ -1031,6 +1034,79 @@ describe('Single IntelligentUiPool + Electron-free models/artifacts/openArtifact
     } finally {
       if (prevAgentDir === undefined) delete process.env.VELA_AGENT_DIR
       else process.env.VELA_AGENT_DIR = prevAgentDir
+    }
+  })
+
+  test('artifacts, openArtifacts, and models contracts validate structured input schemas directly via Zod', () => {
+    const validToken = '0123456789abcdef0123456789abcdef'
+
+    // artifacts contract rejects malformed inputs instead of passing opaque records.
+    for (const bad of [
+      { method: 'register', input: {} },
+      { method: 'register', input: { scope: 's1', source: { kind: 'bogus' } } },
+      { method: 'update', input: { token: 'not-hex' } },
+      { method: 'openPopoutUrl', input: { scope: 's1' } },
+      {
+        method: 'openMcpAppPopout',
+        input: { token: validToken, theme: 'neon' },
+      },
+      { method: 'saveFile', input: { token: validToken, text: 'both' } },
+      { method: 'copyImage', input: { token: validToken, pngBase64: 'AAAA' } },
+    ]) {
+      expect(() =>
+        parseContractRequest(HOST_PROTOCOL_CONTRACTS.artifacts, bad),
+      ).toThrow()
+    }
+
+    // openArtifacts contract rejects malformed filter/command/caller/options/meta/theme.
+    for (const bad of [
+      { method: 'listArtifacts', filter: { session: 123 } },
+      {
+        method: 'sendShellCommand',
+        view: 'v1',
+        command: { openArtifacts: 'bogus' },
+      },
+      {
+        method: 'getContext',
+        url: 'open-artifacts://artifact/a1',
+        caller: { nativeBinding: { harness: 'evil', sessionId: 'x' } },
+      },
+      { method: 'reconnect', options: { start: 'yes' } },
+      { method: 'attachSession', caller: {} },
+      {
+        method: 'attachSession',
+        caller: { session: 'herdr:t1' },
+        meta: { status: 'paused' },
+      },
+      { method: 'detachSession', caller: {} },
+      { method: 'setSessionStatus', caller: {}, status: 'idle' },
+      { method: 'setTheme', theme: { scheme: 'sepia' } },
+    ]) {
+      expect(() =>
+        parseContractRequest(HOST_PROTOCOL_CONTRACTS.openArtifacts, bad),
+      ).toThrow()
+    }
+
+    // models contract rejects malformed saveModel inputs directly.
+    for (const bad of [
+      { method: 'saveModel', input: {} },
+      { method: 'saveModel', input: { provider: 'openai', model: '' } },
+      {
+        method: 'saveModel',
+        input: { provider: 'openai', model: 'gpt-4o', thinkingLevel: 'turbo' },
+      },
+      {
+        method: 'saveModel',
+        input: {
+          provider: 'custom',
+          model: 'm1',
+          custom: { api: 'bogus', baseUrl: 'https://x.test' },
+        },
+      },
+    ]) {
+      expect(() =>
+        parseContractRequest(HOST_PROTOCOL_CONTRACTS.models, bad),
+      ).toThrow()
     }
   })
 })

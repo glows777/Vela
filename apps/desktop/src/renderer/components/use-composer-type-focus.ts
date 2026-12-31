@@ -7,6 +7,7 @@
  */
 
 import { type RefObject, useEffect, useRef } from 'react'
+import { isMacPlatform } from '../../shared/platform.ts'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { type DraftFile, localFile } from './draft-files.ts'
@@ -210,8 +211,7 @@ export function useComposerTypeFocus({
 
   useEffect(() => {
     if (!enabled || !containerRef) return
-    const isMac =
-      typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+    const isMac = isMacPlatform()
 
     const onKeyDown = (event: KeyboardEvent) => {
       const textarea = fieldRef.current

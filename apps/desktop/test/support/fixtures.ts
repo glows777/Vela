@@ -363,6 +363,29 @@ export function createRealPythonMachineExec(remoteHome: string): {
   return { machineExec, calls }
 }
 
+/** Builds a local Herdr `WorkspaceResolverDeps` backed by one synthetic local terminal at `cwd`. */
+export function makeLocalWorkspaceResolverDeps(
+  cwd: string,
+  address = 'local-1',
+) {
+  const terminal = makeTerminal({ address, machine: null, cwd })
+  const client = {
+    getSnapshot: () => makeSnapshot([terminal]),
+    get: async (requested: string) => {
+      if (requested !== address) {
+        throw new Error(`Unknown terminal: ${requested}`)
+      }
+      return terminal
+    },
+    machineExec: async () => {
+      throw new Error('Unexpected remote machineExec for local workspace')
+    },
+  }
+  return {
+    getHerdrClient: () => client,
+  }
+}
+
 /** Initializes a minimal local git repository with an initial commit on `branch`. */
 export function initGitRepo(
   dir: string,

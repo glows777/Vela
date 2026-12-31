@@ -33,9 +33,7 @@ function targetCacheKey(
   target: WorkspaceInspectorTarget | null | undefined,
 ): string {
   if (!target) return ''
-  return target.kind === 'herdr'
-    ? `herdr:${target.address}`
-    : `session:${target.sessionId}`
+  return `herdr:${target.address}`
 }
 
 function readCachedIndex(key: string): CachedFileIndex | null {

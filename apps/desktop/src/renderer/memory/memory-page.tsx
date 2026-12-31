@@ -14,6 +14,7 @@ import type {
   MemoryNote,
   MemoryNoteType,
 } from '../../shared/bridge.ts'
+import { isMacPlatform } from '../../shared/platform.ts'
 import { PageHero } from '../components/page-hero.tsx'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
@@ -52,7 +53,7 @@ const NOTE_TYPE_IDS: readonly MemoryNoteType[] = [
   'reference',
 ]
 
-const isMac = navigator.platform.startsWith('Mac')
+const isMac = isMacPlatform()
 
 /** Vela, eyes closed, hands together: holding on to something. */
 const RECALL_CROP = { x: 0.16, y: 0.16, width: 0.72, height: 0.43 }

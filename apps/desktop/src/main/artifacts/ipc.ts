@@ -4,34 +4,18 @@
  * HUD windows, and artifact popouts) and dispatches through `HostServiceRouter`.
  */
 
-import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { BrowserWindow } from 'electron'
 import { ARTIFACTS_REQUEST } from '../../shared/artifacts.ts'
-import { isNotificationHudWindow } from '../notification-hud-model.ts'
+import { registerContractIpcHandler } from '../contract-ipc.ts'
 import {
   createHostServiceRouter,
   type HostServiceRouter,
   registerArtifactsDomain,
 } from '../protocol-router/index.ts'
 import type { ArtifactsDispatchDeps } from './dispatch.ts'
-import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type ArtifactsIpcController = {
   dispose(): void
-}
-
-function isMainFrameSender(
-  sender: WebContents,
-  senderFrame: WebContents['mainFrame'] | null,
-): boolean {
-  const win = BrowserWindow.fromWebContents(sender)
-  return (
-    Boolean(
-      win &&
-        !win.isDestroyed() &&
-        !isNotificationHudWindow(win) &&
-        !isArtifactPopoutWindow(win),
-    ) && senderFrame === sender.mainFrame
-  )
 }
 
 /** Registers the Electron `ipcMain` handler for Artifacts requests on `HostServiceRouter`. */
@@ -43,25 +27,22 @@ export function setupArtifactsIpc(
   const artifactsDomain = registerArtifactsDomain(router, deps, {
     replace: true,
   })
-  let disposed = false
-
-  ipcMain.handle(ARTIFACTS_REQUEST, (event, request: unknown) => {
-    if (!isMainFrameSender(event.sender, event.senderFrame)) {
-      throw new Error('Rejected Artifacts IPC request from unauthorized frame')
-    }
-    const senderWindow =
-      BrowserWindow.fromWebContents(event.sender) ?? undefined
-    return router.dispatch('artifacts', request, {
-      caller: 'local-electron-only',
-      sender: senderWindow,
-    })
+  const handler = registerContractIpcHandler({
+    channel: ARTIFACTS_REQUEST,
+    unauthorizedMessage:
+      'Rejected Artifacts IPC request from unauthorized frame',
+    onRequest: (sender, request) => {
+      const senderWindow = BrowserWindow.fromWebContents(sender) ?? undefined
+      return router.dispatch('artifacts', request, {
+        caller: 'local-electron-only',
+        sender: senderWindow,
+      })
+    },
   })
 
   return {
     dispose() {
-      if (disposed) return
-      disposed = true
-      ipcMain.removeHandler(ARTIFACTS_REQUEST)
+      handler.dispose()
       artifactsDomain.dispose()
     },
   }

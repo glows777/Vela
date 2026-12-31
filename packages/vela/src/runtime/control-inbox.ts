@@ -88,6 +88,34 @@ export function validateClientMessageId(id: unknown) {
     throw new Error('clientMessageId must be a string from 1 to 200 characters')
 }
 
+function validatePromptAttachmentsInTx(
+  db: VelaDatabase,
+  sessionId: string,
+  attachments: SubmitRuntimePromptInput['attachments'],
+): void {
+  if (!attachments?.length) return
+  for (const att of attachments) {
+    if (typeof att.blobId !== 'string' || !att.blobId) {
+      throw new Error('Attachment requires a non-empty blobId')
+    }
+    const blob = db.get<{ id: string; session_id: string | null }>(
+      'SELECT id, session_id FROM blobs WHERE id = ?',
+      att.blobId,
+    )
+    if (!blob) {
+      throw new Error(`Blob ${att.blobId} not found`)
+    }
+    if (blob.session_id !== null && blob.session_id !== sessionId) {
+      throw new Error(
+        `Blob ${blob.id} belongs to session ${blob.session_id}, not ${sessionId}`,
+      )
+    }
+    if (blob.session_id === null) {
+      throw new Error(`Blob ${blob.id} is not bound to session ${sessionId}`)
+    }
+  }
+}
+
 export function submitPromptInRuntime(params: {
   disposed: boolean
   db: VelaDatabase
@@ -114,6 +142,7 @@ export function submitPromptInRuntime(params: {
   const wake = input.wake ?? !passive
   const source = input.source ?? 'user'
   const result = db.transaction(() => {
+    validatePromptAttachmentsInTx(db, input.sessionId, input.attachments)
     const title =
       input.autoTitle === true &&
       db.path !== ':memory:' &&

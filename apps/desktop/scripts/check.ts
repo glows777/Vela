@@ -817,17 +817,37 @@ export async function checkDesktopSecurity(
     }
   }
 
+  const contractIpcFile = Bun.file(
+    resolve(desktopRoot, 'src/main/contract-ipc.ts'),
+  )
+  let contractIpcHasPopoutGuard = false
+  if (await contractIpcFile.exists()) {
+    const src = await contractIpcFile.text()
+    contractIpcHasPopoutGuard =
+      src.includes('!isArtifactPopoutWindow(win)') &&
+      src.includes('isAuthorizedMainFrameSender(')
+    if (!contractIpcHasPopoutGuard) {
+      errors.push(
+        'src/main/contract-ipc.ts: missing !isArtifactPopoutWindow(win) guard in shared main-frame IPC authorization',
+      )
+    }
+  }
+
   for (const rel of [
     'src/main/artifacts/ipc.ts',
     'src/main/artifacts/open-artifacts-ipc.ts',
     'src/main/artifacts/mcp-apps-ipc.ts',
+    'src/main/mobile-bridge/ipc.ts',
   ]) {
     const file = Bun.file(resolve(desktopRoot, rel))
     if (await file.exists()) {
       const src = await file.text()
-      if (!src.includes('!isArtifactPopoutWindow(win)')) {
+      const guardedDirectly = src.includes('!isArtifactPopoutWindow(win)')
+      const guardedViaSharedHelper =
+        contractIpcHasPopoutGuard && src.includes('registerContractIpcHandler(')
+      if (!guardedDirectly && !guardedViaSharedHelper) {
         errors.push(
-          `${rel}: missing !isArtifactPopoutWindow(win) guard on artifact IPC handlers`,
+          `${rel}: missing !isArtifactPopoutWindow(win) guard or registerContractIpcHandler on artifact/bridge IPC handlers`,
         )
       }
     }

@@ -1,15 +1,13 @@
 /**
  * Shared IPC contract for the Desktop Workspace Inspector (Change, Commit, Files)
- * supporting both Herdr terminals (local + remote) and Vela Project sessions.
+ * supporting Herdr terminals (local + remote).
  */
 
 import type { WorkspaceContractRequest } from './protocol/workspace-contract.ts'
 
 export { WORKSPACE_INSPECTOR_REQUEST } from './protocol/methods.ts'
 
-export type WorkspaceInspectorTarget =
-  | { kind: 'herdr'; address: string }
-  | { kind: 'session'; sessionId: string }
+export type WorkspaceInspectorTarget = { kind: 'herdr'; address: string }
 
 export type WorkspaceFileStatusCode = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'
 

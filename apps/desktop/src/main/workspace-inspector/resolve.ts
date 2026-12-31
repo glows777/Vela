@@ -1,7 +1,7 @@
 /**
- * Resolves a Workspace Inspector target (Herdr local/remote terminal or local
- * Vela session) into a concrete workspace directory and `ExecutionEnv`, plus
- * strict relative-path and Git SHA validators shared across inspector modules.
+ * Resolves a Workspace Inspector target (Herdr local/remote terminal) into a
+ * concrete workspace directory and `ExecutionEnv`, plus strict relative-path
+ * and Git SHA validators shared across inspector modules.
  */
 
 import path from 'node:path'
@@ -31,7 +31,6 @@ export type ResolvedWorkspace = {
 
 export type WorkspaceResolverDeps = {
   getHerdrClient?: () => WorkspaceInspectorHerdrClient | undefined
-  resolveSessionCwd?: (sessionId: string) => Promise<string>
 }
 
 /** Validates a non-empty workspace-relative POSIX path with strict traversal confinement. */
@@ -103,65 +102,44 @@ function remoteRootName(cwd: string): string {
   return path.posix.basename(cleaned) || cwd
 }
 
-/** Resolves a Herdr terminal or local Vela session target into a workspace handle. */
+/** Resolves a Herdr terminal target into a workspace handle. */
 export async function resolveWorkspaceTarget(
   target: WorkspaceInspectorTarget,
   deps: WorkspaceResolverDeps,
 ): Promise<ResolvedWorkspace> {
-  if (target.kind === 'herdr') {
-    const client = deps.getHerdrClient?.()
-    if (!client) {
-      throw new Error('Herdr client is not available')
-    }
-    const cached = client
-      .getSnapshot()
-      .terminals.find((item) => item.address === target.address)
-    const terminal = cached ?? (await client.get(target.address))
-    const cwd = (terminal.foreground?.cwd || terminal.cwd || '').trim()
-    if (!cwd) {
-      throw new Error(
-        `Terminal ${target.address} has no active working directory`,
-      )
-    }
-    if (terminal.machine === null) {
-      const env = createLocalExecutionEnv({ cwd })
-      return {
-        cwd,
-        rootName: localRootName(cwd),
-        isRemote: false,
-        machine: null,
-        env,
-        cleanup: () => env.cleanup(),
-      }
-    }
-    const env = createRemoteHerdrExecutionEnv(client, terminal.machine, cwd)
+  const client = deps.getHerdrClient?.()
+  if (!client) {
+    throw new Error('Herdr client is not available')
+  }
+  const cached = client
+    .getSnapshot()
+    .terminals.find((item) => item.address === target.address)
+  const terminal = cached ?? (await client.get(target.address))
+  const cwd = (terminal.foreground?.cwd || terminal.cwd || '').trim()
+  if (!cwd) {
+    throw new Error(
+      `Terminal ${target.address} has no active working directory`,
+    )
+  }
+  if (terminal.machine === null) {
+    const env = createLocalExecutionEnv({ cwd })
     return {
       cwd,
-      rootName: remoteRootName(cwd),
-      isRemote: true,
-      machine: terminal.machine,
+      rootName: localRootName(cwd),
+      isRemote: false,
+      machine: null,
       env,
-      client,
       cleanup: () => env.cleanup(),
     }
   }
-
-  if (!deps.resolveSessionCwd) {
-    throw new Error('Vela session workspace resolver is unavailable')
-  }
-  const cwd = (await deps.resolveSessionCwd(target.sessionId)).trim()
-  if (!cwd) {
-    throw new Error(
-      `Session ${target.sessionId} has no local workspace directory`,
-    )
-  }
-  const env = createLocalExecutionEnv({ cwd })
+  const env = createRemoteHerdrExecutionEnv(client, terminal.machine, cwd)
   return {
     cwd,
-    rootName: localRootName(cwd),
-    isRemote: false,
-    machine: null,
+    rootName: remoteRootName(cwd),
+    isRemote: true,
+    machine: terminal.machine,
     env,
+    client,
     cleanup: () => env.cleanup(),
   }
 }

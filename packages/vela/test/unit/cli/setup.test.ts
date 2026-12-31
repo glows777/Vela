@@ -710,3 +710,29 @@ test('parseArgs parses vela setup hooks flags and rejects invalid options', () =
   )
   expect(HELP).toContain('vela setup [lark | hooks')
 })
+
+test('--version, --help, daemon --help, and sessions --help bypass the source-checkout VELA_DIR dev guard', () => {
+  const mainEntry = join(import.meta.dir, '../../../src/cli/main.ts')
+  const baseEnv = { ...process.env }
+  delete baseEnv.VELA_TEST_ROOT
+  baseEnv.VELA_DIR = '/tmp/vela-ver-help-guard-check'
+
+  const cases: Array<{ argv: string[]; expected: string }> = [
+    { argv: ['--version'], expected: packageVersion() },
+    { argv: ['--help'], expected: 'Usage:' },
+    { argv: ['daemon', '--help'], expected: 'vela daemon' },
+    { argv: ['sessions', '--help'], expected: 'vela sessions' },
+  ]
+  for (const { argv, expected } of cases) {
+    const proc = Bun.spawnSync([process.execPath, mainEntry, ...argv], {
+      env: baseEnv,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    expect(
+      proc.exitCode,
+      `argv=${argv.join(' ')} stderr=${proc.stderr.toString()}`,
+    ).toBe(0)
+    expect(proc.stdout.toString()).toContain(expected)
+  }
+})

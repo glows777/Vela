@@ -9,8 +9,22 @@
  */
 
 import { z } from 'zod'
+import {
+  ArtifactCopyImageInputSchema,
+  ArtifactMcpAppPopoutInputSchema,
+  ArtifactPopoutUrlInputSchema,
+  ArtifactRegisterInputSchema,
+  ArtifactSaveFileInputSchema,
+  ArtifactUpdateInputSchema,
+  artifactTokenSchema,
+  decodeStrictBase64,
+  optionalTitleSchema,
+} from './artifacts-input-schemas.ts'
+import { identifierSchema } from './common.ts'
 import { defineRpcContract } from './contract.ts'
 import { ARTIFACTS_REQUEST } from './methods.ts'
+
+export { decodeStrictBase64 }
 
 export const artifactsRpcContract = defineRpcContract({
   scope: 'artifacts',
@@ -21,9 +35,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('register'),
-        input: z.record(z.string(), z.unknown(), {
-          error: 'register input must be an object',
-        }),
+        input: ArtifactRegisterInputSchema,
       }),
       result: z.unknown(),
     },
@@ -31,9 +43,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('update'),
-        input: z.record(z.string(), z.unknown(), {
-          error: 'update input must be an object',
-        }),
+        input: ArtifactUpdateInputSchema,
       }),
       result: z.unknown(),
     },
@@ -41,7 +51,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('setNetwork'),
-        token: z.string({ error: 'token must be a string' }),
+        token: artifactTokenSchema,
         allowNetwork: z.boolean({ error: 'allowNetwork must be a boolean' }),
       }),
       result: z.unknown(),
@@ -50,7 +60,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('revoke'),
-        token: z.string({ error: 'token must be a string' }),
+        token: artifactTokenSchema,
       }),
       result: z.boolean(),
     },
@@ -58,7 +68,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('revokeScope'),
-        scope: z.string({ error: 'scope must be a string' }),
+        scope: identifierSchema('scope'),
       }),
       result: z.number(),
     },
@@ -66,7 +76,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('list'),
-        scope: z.string().optional(),
+        scope: identifierSchema('scope').optional(),
       }),
       result: z.unknown(),
     },
@@ -74,7 +84,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('readText'),
-        token: z.string({ error: 'token must be a string' }),
+        token: artifactTokenSchema,
       }),
       result: z.string(),
     },
@@ -82,8 +92,8 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'local-electron-only' as const,
       params: z.object({
         method: z.literal('openPopout'),
-        token: z.string({ error: 'token must be a string' }),
-        title: z.string().optional(),
+        token: artifactTokenSchema,
+        title: optionalTitleSchema,
       }),
       result: z.boolean(),
     },
@@ -91,9 +101,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'local-electron-only' as const,
       params: z.object({
         method: z.literal('openPopoutUrl'),
-        input: z.record(z.string(), z.unknown(), {
-          error: 'openPopoutUrl input must be an object',
-        }),
+        input: ArtifactPopoutUrlInputSchema,
       }),
       result: z.boolean(),
     },
@@ -101,9 +109,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'local-electron-only' as const,
       params: z.object({
         method: z.literal('openMcpAppPopout'),
-        input: z.record(z.string(), z.unknown(), {
-          error: 'openMcpAppPopout input must be an object',
-        }),
+        input: ArtifactMcpAppPopoutInputSchema,
       }),
       result: z.boolean(),
     },
@@ -111,7 +117,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'local-electron-only' as const,
       params: z.object({
         method: z.literal('openInBrowser'),
-        token: z.string({ error: 'token must be a string' }),
+        token: artifactTokenSchema,
       }),
       result: z.boolean(),
     },
@@ -119,9 +125,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'local-electron-only' as const,
       params: z.object({
         method: z.literal('saveFile'),
-        input: z.record(z.string(), z.unknown(), {
-          error: 'saveFile input must be an object',
-        }),
+        input: ArtifactSaveFileInputSchema,
       }),
       result: z.unknown(),
     },
@@ -129,9 +133,7 @@ export const artifactsRpcContract = defineRpcContract({
       exposure: 'local-electron-only' as const,
       params: z.object({
         method: z.literal('copyImage'),
-        input: z.record(z.string(), z.unknown(), {
-          error: 'copyImage input must be an object',
-        }),
+        input: ArtifactCopyImageInputSchema,
       }),
       result: z.boolean(),
     },

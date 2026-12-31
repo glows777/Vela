@@ -268,12 +268,20 @@ test('revoking project trust invalidates cached session resources and runner imm
   )
 })
 
-test('inline image attachments enforce session ownership via readOwnedBytes', async () => {
+test('inline image attachments enforce session ownership synchronously at prompt() admission', async () => {
   const agentDir = makeTempDir('vela-r2-blob-agent-')
   const cwd = makeTempDir('vela-r2-blob-cwd-')
+  let modelCalls = 0
   const runtime = createRuntime({
     agentDir,
-    defaultModel: createFauxModel({ responses: [fauxText('should-not-run')] }),
+    defaultModel: createFauxModel({
+      responses: [
+        () => {
+          modelCalls++
+          return fauxText('should-not-run')
+        },
+      ],
+    }),
   })
   cleanups.push(() => runtime.dispose())
 
@@ -291,27 +299,65 @@ test('inline image attachments enforce session ownership via readOwnedBytes', as
     mimeType: 'image/png',
     bytes: new Uint8Array([1, 2, 3, 4]),
   })
+  const unbound = await runtime.blobs.storeInbound({
+    filename: 'unbound.png',
+    mimeType: 'image/png',
+    bytes: new Uint8Array([5, 6, 7, 8]),
+  })
 
-  let failedErr = ''
+  let runStarted = 0
   const unsub = runtime.events.subscribe((ev) => {
-    if (ev.sessionId === s2.id && ev.type === 'run_finished') {
-      failedErr = ev.error ?? ''
+    if (ev.sessionId === s2.id && ev.type === 'run_started') {
+      runStarted++
     }
   })
-  await runtime.prompt(s2.id, {
-    text: 'peek',
-    attachments: [
-      {
-        blobId: blob.id,
-        name: 'secret.png',
-        mimeType: 'image/png',
-        inlineOnly: true,
-      },
-    ],
-  })
+
+  await expect(
+    runtime.prompt(s2.id, {
+      text: 'peek',
+      attachments: [
+        {
+          blobId: blob.id,
+          name: 'secret.png',
+          mimeType: 'image/png',
+          inlineOnly: true,
+        },
+      ],
+    }),
+  ).rejects.toThrow(`belongs to session ${s1.id}, not ${s2.id}`)
+
+  await expect(
+    runtime.prompt(s2.id, {
+      text: 'peek-unbound',
+      attachments: [
+        {
+          blobId: unbound.id,
+          name: 'unbound.png',
+          mimeType: 'image/png',
+          inlineOnly: true,
+        },
+      ],
+    }),
+  ).rejects.toThrow(`is not bound to session ${s2.id}`)
+
+  await expect(
+    runtime.prompt(s2.id, {
+      text: 'peek-missing',
+      attachments: [
+        {
+          blobId: 'nonexistent-blob-id',
+          name: 'missing.png',
+          mimeType: 'image/png',
+          inlineOnly: true,
+        },
+      ],
+    }),
+  ).rejects.toThrow('Blob nonexistent-blob-id not found')
+
   await runtime.waitForIdle(s2.id)
   unsub()
-  expect(failedErr).toContain(`belongs to session ${s1.id}, not ${s2.id}`)
+  expect(runStarted).toBe(0)
+  expect(modelCalls).toBe(0)
 })
 
 test('session_start setActiveTools persists across turns and refreshes memory prompt section', async () => {

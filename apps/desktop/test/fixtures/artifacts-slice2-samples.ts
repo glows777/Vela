@@ -217,7 +217,7 @@ const fakeHerdrClient = {
 }
 
 app.whenReady().then(() => {
-  const getResolver = () => ({ getHerdrClient: () => fakeHerdrClient as never, resolveSessionCwd: () => LOCAL_CWD })
+  const getResolver = () => ({ getHerdrClient: () => fakeHerdrClient as never })
   let popout: ReturnType<typeof createArtifactPopoutController> | undefined
   const registry = createArtifactRegistry({ onRevoke: (t) => { popout?.closeByToken(t) } })
   const proxy = createArtifactWorkspaceProxy(getResolver)

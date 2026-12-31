@@ -5,6 +5,7 @@
 
 import type { Terminal } from '@xterm/xterm'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
+import { isMacPlatform } from '../../shared/platform.ts'
 import type { TerminalProfileSnapshot } from '../../shared/terminal-profile.ts'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState } from '../i18n.tsx'
@@ -38,11 +39,7 @@ export function getNavigatorKeyboard(): NavigatorKeyboardLike | undefined {
     .keyboard
 }
 
-export function isMacPlatform(): boolean {
-  return (
-    typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
-  )
-}
+export { isMacPlatform }
 
 export function formatCloseReason(
   reason: Record<string, unknown> | null,

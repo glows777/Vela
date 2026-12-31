@@ -36,6 +36,7 @@ import {
   ARTIFACT_BRIDGE_SOURCE,
   ARTIFACT_SCHEME,
 } from '../src/shared/artifacts.ts'
+import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -365,14 +366,16 @@ describe('vela-artifact:// JSX/TSX protocol serving, _vendor/* allowlist, and CS
     cleanupCallbacks.push(() => registry.dispose())
     const handler = createArtifactRequestHandler(
       registry,
-      createArtifactWorkspaceProxy({ resolveSessionCwd: async () => repo }),
+      createArtifactWorkspaceProxy(
+        makeLocalWorkspaceResolverDeps(repo, 'local-1'),
+      ),
       { mainDir: fakeMainDir },
     )
     const ws = registry.register({
       scope: 'session:ws-jsx',
       source: {
         kind: 'workspace',
-        target: { kind: 'session', sessionId: 's1' },
+        target: { kind: 'herdr', address: 'local-1' },
         path: 'src/components/Demo.tsx',
       },
     })

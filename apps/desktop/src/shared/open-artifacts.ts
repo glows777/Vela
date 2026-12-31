@@ -212,7 +212,7 @@ export type OpenArtifactsHostCaps = {
   browser?: boolean
 }
 
-export type OpenArtifactsHostDestination = {
+type OpenArtifactsHostDestination = {
   id: string
   label: string
 }

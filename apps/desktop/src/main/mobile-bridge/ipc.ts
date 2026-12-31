@@ -4,20 +4,17 @@
  * visible main windows, and coordinates `HerdrIpcController.setExternalActive`.
  */
 
-import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import type { BridgeWorkspaceResolver } from '../../bridge/server.ts'
 import {
   MOBILE_BRIDGE_REQUEST,
   MOBILE_BRIDGE_STATE,
   type MobileBridgeState,
 } from '../../shared/mobile-bridge.ts'
-import { isArtifactPopoutWindow } from '../artifacts/popout-model.ts'
+import { registerContractIpcHandler } from '../contract-ipc.ts'
 import type { HerdrIpcController } from '../herdr/ipc.ts'
 import { isRecord } from '../herdr/model.ts'
-import {
-  filterMainWindows,
-  isNotificationHudWindow,
-} from '../notification-hud-model.ts'
+import { filterMainWindows } from '../notification-hud-model.ts'
 import type { ProjectRuntime } from '../projects/runtime.ts'
 import type { UsageService } from '../usage/service.ts'
 import {
@@ -30,21 +27,6 @@ export type MobileBridgeIpcController = {
   readonly controller: MobileBridgeController
   notifyWindowShown(): void
   dispose(): Promise<void>
-}
-
-function isMainFrameSender(
-  sender: WebContents,
-  senderFrame: WebContents['mainFrame'] | null,
-): boolean {
-  const win = BrowserWindow.fromWebContents(sender)
-  return (
-    Boolean(
-      win &&
-        !win.isDestroyed() &&
-        !isNotificationHudWindow(win) &&
-        !isArtifactPopoutWindow(win),
-    ) && senderFrame === sender.mainFrame
-  )
 }
 
 function isAutoStartDisabledByEnv(
@@ -141,13 +123,12 @@ export function setupMobileBridgeIpc(options: {
 
   const unsubscribe = controller.subscribe(broadcast)
 
-  ipcMain.handle(MOBILE_BRIDGE_REQUEST, (event, request: unknown) => {
-    if (!isMainFrameSender(event.sender, event.senderFrame)) {
-      throw new Error(
-        'Rejected Mobile Bridge IPC request from unauthorized frame',
-      )
-    }
-    return dispatchMobileBridgeRequest(controller, request)
+  const handler = registerContractIpcHandler({
+    channel: MOBILE_BRIDGE_REQUEST,
+    unauthorizedMessage:
+      'Rejected Mobile Bridge IPC request from unauthorized frame',
+    onRequest: (_sender, request) =>
+      dispatchMobileBridgeRequest(controller, request),
   })
 
   void controller.startIfEnabled().catch((error) => {
@@ -164,7 +145,7 @@ export function setupMobileBridgeIpc(options: {
       if (disposed) return
       disposed = true
       unsubscribe()
-      ipcMain.removeHandler(MOBILE_BRIDGE_REQUEST)
+      handler.dispose()
       await controller.dispose()
     },
   }
