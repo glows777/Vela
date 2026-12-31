@@ -3,147 +3,42 @@
  * supporting Herdr terminals (local + remote).
  */
 
-import type { WorkspaceContractRequest } from './protocol/workspace-contract.ts'
+import type { InferModelMap } from './protocol/contract.ts'
+import type {
+  WorkspaceContractRequest,
+  workspaceRpcContract,
+} from './protocol/workspace-contract.ts'
 
 export { WORKSPACE_INSPECTOR_REQUEST } from './protocol/methods.ts'
 
-export type WorkspaceInspectorTarget = { kind: 'herdr'; address: string }
+type M = InferModelMap<typeof workspaceRpcContract.models>
 
-export type WorkspaceFileStatusCode = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'
-
-export type WorkspaceChangedFile = {
-  /** Repo-relative POSIX path. */
-  path: string
-  /** Original path when renamed/copied. */
-  origPath?: string
-  status: WorkspaceFileStatusCode
-  /** True when the entry belongs to the Git index (Staged Changes). */
-  staged: boolean
-  additions: number | null
-  deletions: number | null
-  binary: boolean
-}
-
-export type WorkspaceGitStatus = {
-  isRepo: boolean
-  branch: string
-  upstream?: string
-  ahead: number
-  behind: number
-  files: WorkspaceChangedFile[]
-  totalAdditions: number
-  totalDeletions: number
+export type WorkspaceInspectorTarget = M['WorkspaceInspectorTarget']
+export type WorkspaceFileStatusCode = M['WorkspaceFileStatusCode']
+export type WorkspaceChangedFile = M['WorkspaceChangedFile']
+export type WorkspaceGitStatus = M['WorkspaceGitStatus'] & {
   /** True when the returned `files` list was capped or Git status output hit the stdout cap. */
   truncated?: boolean
   /** Total dirty entries discovered before capping `files` (lower bound when Git status stdout truncated). */
   totalFiles?: number
   /** Repository-wide staged file count (or lower bound >= 1 when status stdout truncated with staged changes). */
   stagedCount?: number
-  error?: string
 }
-
-export type WorkspaceDiffPatch = {
-  path: string
-  text: string
-  binary: boolean
-  truncated: boolean
-}
-
-export type WorkspaceCommitSummary = {
-  sha: string
-  shortSha: string
-  subject: string
-  body?: string
-  author: string
-  relativeTime: string
-  unpushed: boolean
-}
-
-export type WorkspaceCommitFile = {
-  path: string
-  status: WorkspaceFileStatusCode
-  additions: number | null
-  deletions: number | null
-  binary: boolean
-}
-
-export type WorkspaceCommitDetail = {
-  commit: WorkspaceCommitSummary
-  files: WorkspaceCommitFile[]
-}
-
-export type WorkspaceCommitLog = {
-  isRepo: boolean
-  branch: string
-  ahead: number
-  behind: number
-  commits: WorkspaceCommitSummary[]
-}
-
-export type WorkspaceFileEntry = {
-  name: string
-  /** Workspace-relative POSIX path. */
-  path: string
-  kind: 'dir' | 'file'
-  size?: number
-}
-
-export type WorkspaceDirListing = {
-  rootName: string
-  dir: string
-  entries: WorkspaceFileEntry[]
-  truncated: boolean
-}
-
-export type WorkspaceFileSearchResult = {
-  rootName: string
-  entries: WorkspaceFileEntry[]
-  truncated: boolean
-}
-
-export type WorkspaceFilePreview = {
-  path: string
-  content: string
-  size: number
-  binary: boolean
-  truncated: boolean
-  lineCount: number
-}
-
-export type WorkspaceCommitResult = {
-  sha: string
-  status: WorkspaceGitStatus
-}
-
-export type WorkspacePushResult = {
-  summary: string
-}
-
-export type WorkspaceDiffOptions = {
-  path: string
-  origPath?: string
-  staged: boolean
-  untracked?: boolean
-}
-
-export type WorkspaceBranchDiffOptions = {
-  baseRef?: string
-  path?: string
-}
-
-export type WorkspaceBranchDiffFile = {
-  path: string
-  status: WorkspaceFileStatusCode
-  additions: number | null
-  deletions: number | null
-  binary: boolean
-}
-
-export type WorkspaceBranchDiff = {
-  baseRef: string
-  files: WorkspaceBranchDiffFile[]
-  patch?: WorkspaceDiffPatch
-}
+export type WorkspaceDiffPatch = M['WorkspaceDiffPatch']
+export type WorkspaceCommitSummary = M['WorkspaceCommitSummary']
+export type WorkspaceCommitFile = M['WorkspaceCommitFile']
+export type WorkspaceCommitDetail = M['WorkspaceCommitDetail']
+export type WorkspaceCommitLog = M['WorkspaceCommitLog']
+export type WorkspaceFileEntry = M['WorkspaceFileEntry']
+export type WorkspaceDirListing = M['WorkspaceDirListing']
+export type WorkspaceFileSearchResult = M['WorkspaceFileSearchResult']
+export type WorkspaceFilePreview = M['WorkspaceFilePreview']
+export type WorkspaceCommitResult = M['WorkspaceCommitResult']
+export type WorkspacePushResult = M['WorkspacePushResult']
+export type WorkspaceDiffOptions = M['WorkspaceDiffOptions']
+export type WorkspaceBranchDiffOptions = M['WorkspaceBranchDiffOptions']
+export type WorkspaceBranchDiffFile = M['WorkspaceBranchDiffFile']
+export type WorkspaceBranchDiff = M['WorkspaceBranchDiff']
 
 /** Single source of truth: derived via `z.infer` from `shared/protocol/workspace-contract.ts`. */
 export type WorkspaceInspectorRequest = WorkspaceContractRequest

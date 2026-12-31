@@ -4,6 +4,9 @@ import type { EngineId } from './engine.ts'
 import type { LocalePreference, SupportedLocale } from './i18n/locales.ts'
 import type { NotificationStyle } from './notification-hud.ts'
 import type { AppInfo } from './owner-bridge.ts'
+import type { InferContractParamsUnion } from './protocol/contract.ts'
+import { THINKING_LEVELS } from './protocol/methods.ts'
+import type { modelsRpcContract } from './protocol/models-contract.ts'
 import type {
   TerminalAppearanceMode,
   TerminalAppId,
@@ -108,30 +111,14 @@ export type SettingsState = ThemeAppearance & {
   providers: SettingsProvider[]
 }
 
-export type ProviderApi =
-  | 'openai-completions'
-  | 'openai-responses'
-  | 'anthropic-messages'
-
-export const THINKING_LEVELS = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-] as const
+export { THINKING_LEVELS }
 
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
 
 /** A provider and model to check and then save. */
-export type ModelSetup = {
-  provider: string
-  model: string
-  /** A new API key; absent keeps the saved one. */
-  key?: string
-  /** Absent keeps the saved default. */
-  thinkingLevel?: ThinkingLevel
-  /** A provider that config.json doesn't define yet; saved with this model. */
-  custom?: { api: ProviderApi; baseUrl: string }
-}
+export type ModelSetup = Extract<
+  InferContractParamsUnion<typeof modelsRpcContract.methods>,
+  { method: 'saveModel' }
+>['input']
+
+export type ProviderApi = NonNullable<ModelSetup['custom']>['api']

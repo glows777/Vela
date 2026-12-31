@@ -2,124 +2,34 @@
  * Shared serializable domain types for Projects v3 turn cancellation (`stopTurn`),
  * mid-turn Steer / visible Queue management, and human message Rewind.
  *
- * Strictly free of Node, Electron, Bun, and SDK imports.
+ * Strictly free of runtime `zod`, Node, Electron, Bun, and SDK imports.
  */
 
-import type { HerdrQueueAttachmentMeta } from './herdr-queue.ts'
-import type {
-  HerdrRewindCheckpointSource,
-  HerdrRewindMode,
-} from './herdr-rewind.ts'
+import type { InferModelMap } from './protocol/contract.ts'
+import type { PROJECTS_CORE_MODELS } from './protocol/projects-wire-schemas.ts'
+import type { PROJECTS_TURN_CONTROL_MODELS } from './protocol/projects-wire-turn-controls.ts'
 
-type ProjectTurnPhase =
-  | 'waking'
-  | 'working'
-  | 'nudging'
-  | 'holding'
-  | 'silent'
-  | 'completed'
-  | 'stopped'
-  | 'error'
+type CoreM = InferModelMap<typeof PROJECTS_CORE_MODELS>
+type TurnM = InferModelMap<typeof PROJECTS_TURN_CONTROL_MODELS>
 
-export type ProjectTurnStatus = {
-  projectSlug: string
-  target: 'channel' | string
-  phase: ProjectTurnPhase
-  wakeId?: string
-  reason?: string
-  nudgeCount?: number
-  startedAt?: number
-  updatedAt: number
-  durationMs?: number
-  error?: string
-}
+export type ProjectTurnStatus = CoreM['ProjectTurnStatus']
+export type ProjectMessageDeliveryMode = TurnM['ProjectMessageDeliveryMode']
+export type ProjectMessageDeliveryOutcome =
+  TurnM['ProjectMessageDeliveryOutcome']
+export type ProjectTargetQueuePauseReason =
+  TurnM['ProjectTargetQueuePauseReason']
+export type ProjectQueuedMessageSummary = TurnM['ProjectQueuedMessageSummary']
+export type ProjectTargetQueueState = TurnM['ProjectTargetQueueState']
+export type ProjectStopTurnResult = TurnM['ProjectStopTurnResult']
 
-export type ProjectMessageDeliveryMode = 'queue' | 'steer'
-
-export type ProjectMessageDeliveryOutcome = 'delivered' | 'steered' | 'queued'
-
-export type ProjectTargetQueuePauseReason = 'interrupted' | 'blocked' | 'error'
-
-export type ProjectQueuedMessageSummary = {
-  id: string
-  content: string
-  createdAt: number
-  quoteMessageId?: string
-  attachments: HerdrQueueAttachmentMeta[]
-}
-
-export type ProjectTargetQueueState = {
-  items: ProjectQueuedMessageSummary[]
-  paused: boolean
-  pausedReason?: ProjectTargetQueuePauseReason
-  lastError?: string
-}
-
-export type ProjectStopTurnResult = {
-  projectSlug: string
-  target: string
-  stopped: boolean
-  hadInFlightTurn: boolean
-  interruptedTerminal: boolean
-  terminalAddress?: string
-  turnStatus?: ProjectTurnStatus | null
-}
-
-export type ProjectPromoteQueuedResult<TMessage = unknown> = {
-  projectSlug: string
-  target: string
-  promoted: boolean
-  delivery?: 'delivered' | 'steered'
+export type ProjectPromoteQueuedResult<TMessage = unknown> = Omit<
+  TurnM['ProjectPromoteQueuedResult'],
+  'message'
+> & {
   message?: TMessage
-  queue: ProjectTargetQueueState
 }
 
-export type ProjectCancelQueuedResult = {
-  projectSlug: string
-  target: string
-  removedCount: number
-  cancelledItem?: ProjectQueuedMessageSummary
-  queue: ProjectTargetQueueState
-}
-
-export type ProjectRewindPoint = {
-  projectMessageId: string
-  sessionMessageId: string
-  content: string
-  timestamp: number
-  canRestoreCode: boolean
-  modes: HerdrRewindMode[]
-  checkpointSource?: HerdrRewindCheckpointSource
-}
-
-export type ProjectRewindInfo = {
-  projectSlug: string
-  target: string
-  supported: boolean
-  reason?: string
-  agent?: string
-  terminalAddress?: string
-  canRestoreConversation: boolean
-  canRestoreCode: boolean
-  hasThreads?: boolean
-  points: ProjectRewindPoint[]
-}
-
-export type ProjectRewindResult =
-  | {
-      ok: true
-      projectSlug: string
-      target: string
-      mode: HerdrRewindMode
-      rewoundMessageId: string
-      restoredContent: string
-      removedCount: number
-      filesChanged: number
-      terminalAddress: string
-      replacedTerminal?: string
-    }
-  | {
-      ok: false
-      code: string
-      message: string
-    }
+export type ProjectCancelQueuedResult = TurnM['ProjectCancelQueuedResult']
+export type ProjectRewindPoint = TurnM['ProjectRewindPoint']
+export type ProjectRewindInfo = TurnM['ProjectRewindInfo']
+export type ProjectRewindResult = TurnM['ProjectRewindResult']

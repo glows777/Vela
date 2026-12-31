@@ -10,7 +10,7 @@ import {
   isAllowedArtifactMime,
   isValidArtifactToken,
   resolveInlineBinaryArtifactKind,
-} from '../artifacts.ts'
+} from '../artifact-mime.ts'
 import {
   boundedStringSchema,
   identifierSchema,

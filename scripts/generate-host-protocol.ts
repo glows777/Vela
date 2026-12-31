@@ -25,6 +25,8 @@ import {
   ENUM_CASE_OVERRIDES,
   STRUCT_FIELD_TYPE_OVERRIDES,
   STRUCT_INIT_DEFAULTS,
+  SWIFT_EXCLUDED_METHODS,
+  SWIFT_EXCLUDED_MODELS,
   SWIFT_KEYWORDS,
   TIMESTAMP_INT64_FIELDS,
   UNLABELED_SINGLE_PAYLOAD_ENUMS,
@@ -580,20 +582,47 @@ function renderRpcMethodEnum(
 }
 
 export function generateSwiftFiles(): Array<{ path: string; content: string }> {
-  const combined = {
+  const projectModels = Object.fromEntries(
+    Object.entries(HOST_PROTOCOL_CONTRACTS.projects.models).filter(
+      ([name]) => !SWIFT_EXCLUDED_MODELS.has(name),
+    ),
+  )
+  const bridgeScopedRoots: Record<string, z.ZodType> = {
     ...HOST_PROTOCOL_CONTRACTS.bridge.models,
     ...HOST_PROTOCOL_CONTRACTS.workspace.models,
-    ...HOST_PROTOCOL_CONTRACTS.herdr.models,
-    ...HOST_PROTOCOL_CONTRACTS.projects.models,
+    ...projectModels,
     ...HOST_PROTOCOL_CONTRACTS.usage.models,
-    ...CANONICAL_PROTOCOL_MODELS,
+    // Live Bridge WS push events not returned directly by a single RPC method.
+    HerdrLivePreview: HOST_PROTOCOL_CONTRACTS.herdr.models.HerdrLivePreview,
+    HerdrStepSummaryUpdate:
+      HOST_PROTOCOL_CONTRACTS.herdr.models.HerdrStepSummaryUpdate,
   }
-  const rootSchema = z.toJSONSchema(z.object(combined), {
+  const excludedHerdrMethods = SWIFT_EXCLUDED_METHODS.herdr
+  for (const [name, spec] of Object.entries(
+    HOST_PROTOCOL_CONTRACTS.herdr.methods,
+  )) {
+    if (!isBridgeExposed(spec.exposure) || excludedHerdrMethods?.has(name)) {
+      continue
+    }
+    bridgeScopedRoots[`__herdr_p_${name}`] = spec.params
+    bridgeScopedRoots[`__herdr_r_${name}`] = spec.result
+  }
+
+  const rootSchema = z.toJSONSchema(z.object(bridgeScopedRoots), {
     io: 'input',
     unrepresentable: 'any',
   }) as JsonSchema
   const defs = rootSchema.$defs ?? {}
   const sortedNames = Object.keys(defs).sort()
+
+  const combined = {
+    ...HOST_PROTOCOL_CONTRACTS.bridge.models,
+    ...HOST_PROTOCOL_CONTRACTS.workspace.models,
+    ...HOST_PROTOCOL_CONTRACTS.herdr.models,
+    ...projectModels,
+    ...HOST_PROTOCOL_CONTRACTS.usage.models,
+    ...CANONICAL_PROTOCOL_MODELS,
+  }
 
   const rpcHelpers = { escapeSwiftIdent, toCamelCase, resolveSwiftType }
   const bridgeCases = extractScopeRpcCases(

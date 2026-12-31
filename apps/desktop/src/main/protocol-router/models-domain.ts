@@ -7,14 +7,11 @@
 import { modelsRpcContract } from '../../shared/protocol/models-contract.ts'
 import {
   type DirectModelsConfigOptions,
-  listDirectDrivers,
   listLocalVelaModelsDirect,
   readDirectModelsConfig,
   removeDirectProvider,
   saveDirectModelSetup,
-  setDirectDefaultDriver,
   setDirectUtilityModel,
-  upsertDirectProvider,
 } from '../settings/models-direct.ts'
 import {
   type HostDomainHandle,
@@ -49,23 +46,10 @@ export function registerModelsDomain(
             deps.onConfigMutated?.()
             return next
           }
-          case 'upsertProvider': {
-            const next = upsertDirectProvider(opts, req.input)
-            deps.onConfigMutated?.()
-            return next
-          }
           case 'removeProvider': {
             const next = removeDirectProvider(opts, req.provider, {
               removeCredential: req.removeCredential,
             })
-            deps.onConfigMutated?.()
-            return next
-          }
-          case 'listDrivers':
-            return listDirectDrivers(opts)
-          case 'setDefaultDriver': {
-            const next = setDirectDefaultDriver(opts, req.driver)
-            deps.onPreferencesMutated?.()
             deps.onConfigMutated?.()
             return next
           }

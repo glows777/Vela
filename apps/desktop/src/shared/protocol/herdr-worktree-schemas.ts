@@ -310,7 +310,7 @@ const HerdrCheckoutPrWorktreeResultSchema = z
 
 export const HERDR_WORKTREE_METHODS = {
   listWorktreeBranches: {
-    exposure: 'bridge' as const,
+    exposure: 'local-electron-only' as const,
     routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('listWorktreeBranches'),
@@ -319,7 +319,7 @@ export const HERDR_WORKTREE_METHODS = {
     result: HerdrListWorktreeBranchesResultSchema,
   },
   inspectWorktree: {
-    exposure: 'bridge' as const,
+    exposure: 'local-electron-only' as const,
     routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('inspectWorktree'),
@@ -328,7 +328,7 @@ export const HERDR_WORKTREE_METHODS = {
     result: HerdrWorktreeInspectionSchema,
   },
   removeWorktree: {
-    exposure: 'bridge' as const,
+    exposure: 'local-electron-only' as const,
     routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('removeWorktree'),
@@ -346,7 +346,7 @@ export const HERDR_WORKTREE_METHODS = {
     result: HerdrWorktreePrStatusSchema,
   },
   lookupWorktreePr: {
-    exposure: 'bridge' as const,
+    exposure: 'local-electron-only' as const,
     routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('lookupWorktreePr'),
@@ -355,7 +355,7 @@ export const HERDR_WORKTREE_METHODS = {
     result: HerdrLookupWorktreePrResultSchema,
   },
   checkoutPrWorktree: {
-    exposure: 'bridge' as const,
+    exposure: 'local-electron-only' as const,
     routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('checkoutPrWorktree'),

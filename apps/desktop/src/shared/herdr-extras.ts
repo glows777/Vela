@@ -1,13 +1,14 @@
 /**
  * Serializable types and bridge/request extensions for Herdr per-pane Scheduled Send
- * and Archived Chats. Kept import-free so `shared/herdr.ts` can re-export cleanly
- * with zero circular dependencies.
+ * and Archived Chats. Derived via type-only `z.infer` from `shared/protocol/`.
  */
 
 import type { HerdrDisconnectedBridge } from './herdr-disconnected.ts'
 import type { HerdrSearchPermBridge } from './herdr-search-perm.ts'
 import type { HerdrSnoozeBridge } from './herdr-snooze-ongoing.ts'
 import type { HerdrWorktreeBridge } from './herdr-worktree.ts'
+import type { InferModelMap } from './protocol/contract.ts'
+import type { HERDR_OPS_REWIND_MODELS } from './protocol/herdr-ops-rewind-contract.ts'
 
 export type { HerdrDisconnectedInfo } from './herdr-disconnected.ts'
 export type * from './herdr-search-perm.ts'
@@ -15,40 +16,11 @@ export type * from './herdr-snooze-ongoing.ts'
 export type * from './herdr-subagent.ts'
 export type * from './herdr-worktree.ts'
 
-export type HerdrScheduledSend = {
-  terminal: string
-  text: string
-  /** Target epoch timestamp in milliseconds when the prompt should fire. */
-  sendAt: number
-  /** Creation epoch timestamp in milliseconds. */
-  createdAt: number
-  /** Optional last delivery error when an attempt failed. */
-  lastError?: string
-}
+type M = InferModelMap<typeof HERDR_OPS_REWIND_MODELS>
 
-export type HerdrSetScheduledSendInput = {
-  terminal: string
-  text: string
-  sendAt: number
-}
-
-type HerdrArchivedChatSource = 'archived' | 'past'
-
-export type HerdrArchivedChat = {
-  id: string
-  title: string
-  engine: string
-  machine: string | null
-  cwd: string
-  spaceId?: string
-  spaceName?: string
-  sessionId?: string
-  transcriptPath?: string
-  terminalAddress: string
-  archivedAt: number
-  canReopen: boolean
-  source?: HerdrArchivedChatSource
-}
+export type HerdrScheduledSend = M['HerdrScheduledSend']
+export type HerdrSetScheduledSendInput = M['HerdrSetScheduledSendInput']
+export type HerdrArchivedChat = M['HerdrArchivedChat']
 
 export interface HerdrExtrasBridge<
   TTranscript = unknown,

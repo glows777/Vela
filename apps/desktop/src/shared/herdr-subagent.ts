@@ -1,63 +1,25 @@
 /**
  * Pure leaf types for Herdr Sidechain Subagent JSONL drill-down and Active
  * Background Subagent/Teammate `Working` keep-alive.
- *
- * Kept free of runtime imports so `shared/herdr.ts`, `shared/herdr-snapshot-delta.ts`,
- * main services, and renderer share an acyclic graph.
  */
 
 import type { Message, MessageToolCall } from './bridge-messages.ts'
 import type { CanonicalTurn } from './herdr-canonical.ts'
 import type { OutputImage } from './images.ts'
+import type { InferModelMap } from './protocol/contract.ts'
+import type { HERDR_SUBAGENT_MODELS } from './protocol/herdr-subagent-schemas.ts'
 
-export type HerdrActiveSubagentKind =
-  | 'claude_bg'
-  | 'claude_teammate'
-  | 'pi'
-  | 'agy'
-  | 'codex'
+type M = InferModelMap<typeof HERDR_SUBAGENT_MODELS>
 
-export type HerdrActiveSubagentEntry = {
-  id: string
-  kind: HerdrActiveSubagentKind
-  callId?: string
-  agentId?: string
-  name?: string
-  description?: string
-  launchedAtMs: number
-}
+export type HerdrActiveSubagentKind = M['HerdrActiveSubagentKind']
+export type HerdrActiveSubagentEntry = M['HerdrActiveSubagentEntry']
+export type HerdrActiveSubagentsState = M['HerdrActiveSubagentsState']
+export type HerdrSubagentTranscriptInput = M['HerdrSubagentTranscriptInput']
 
-export type HerdrActiveSubagentsState = {
-  count: number
-  entries: HerdrActiveSubagentEntry[]
-  checkedAtMs: number
-}
-
-type HerdrSubagentTranscriptStatus =
-  | 'ready'
-  | 'missing'
-  | 'unsupported'
-  | 'error'
-
-export type HerdrSubagentTranscriptInput = {
-  /** Live terminal address or `archived:<archiveId>` for read-only archived chats. */
-  terminal: string
-  /** Parent tool call identifier (`tool_use.id` / `toolCall.id`). */
-  toolUseId: string
-  /** Optional trailing line cap (defaults to 400, clamped to [1, 1000]). */
-  limit?: number
-}
-
-export type HerdrSubagentTranscriptResult<TMessage = Message> = {
-  status: HerdrSubagentTranscriptStatus
-  toolUseId: string
-  engine?: string
-  agentType?: string
-  description?: string
-  finished: boolean
+export type HerdrSubagentTranscriptResult<TMessage = Message> = Omit<
+  M['HerdrSubagentTranscriptResult'],
+  'messages' | 'canonicalTurns'
+> & {
   messages: TMessage[]
   canonicalTurns?: CanonicalTurn<TMessage, MessageToolCall, OutputImage>[]
-  totalLines: number
-  hasEarlier: boolean
-  error?: string
 }

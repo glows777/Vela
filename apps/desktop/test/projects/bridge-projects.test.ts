@@ -338,17 +338,23 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
       }),
     ).toMatch(/^vpt_[0-9a-f]{64}$/)
 
-    const proposed = await ws.request('projects', {
+    // `projects.propose` is an internal Coordinator MCP action, not a Bridge RPC.
+    const removedPropose = await ws.request('projects', {
       method: 'propose',
       projectSlug: 'apollo',
       summary: 'Initial slices',
       proposals: [{ title: 'Wire Swift DTOs' }, { title: 'Skip draft task' }],
     })
-    expect(proposed.ok).toBe(true)
-    const proposal = proposed.data as {
-      id: string
-      items: Array<{ id: string }>
+    expect(removedPropose.ok).toBe(false)
+    if (!removedPropose.ok) {
+      expect(removedPropose.error.code).toBe('invalid_request')
     }
+
+    const proposal = await projectRuntime.proposeThreads(
+      'apollo',
+      [{ title: 'Wire Swift DTOs' }, { title: 'Skip draft task' }],
+      { summary: 'Initial slices' },
+    )
 
     const startedProp = await ws.request('projects', {
       method: 'startProposedThread',

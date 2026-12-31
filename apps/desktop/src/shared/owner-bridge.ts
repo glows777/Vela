@@ -1,5 +1,7 @@
 /** Shared serializable memory, attachment, and maintenance types. */
 
+import type { CANONICAL_PROTOCOL_MODELS } from './protocol/canonical-models.ts'
+import type { InferModelMap } from './protocol/contract.ts'
 import type {
   KnownTerminalAppId,
   TerminalBundledFontFace,
@@ -31,15 +33,9 @@ export type MemoryLintReport = {
   issues: MemoryLintIssue[]
 }
 
-export type ComposerAttachment = {
-  id: string
-  name: string
-  mimeType?: string
-  size: number
-  isImage: boolean
-  path?: string
-  dataBase64?: string
-}
+export type ComposerAttachment = InferModelMap<
+  typeof CANONICAL_PROTOCOL_MODELS
+>['ComposerAttachment']
 
 export type AppInfo = {
   name: string

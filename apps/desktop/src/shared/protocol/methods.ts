@@ -26,9 +26,34 @@ export const WORKSPACE_INSPECTOR_METHODS = [
 
 export const MODELS_CONFIG_REQUEST = 'vela:models-config:request'
 
+export const THINKING_LEVELS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+] as const
+
 export const ARTIFACTS_REQUEST = 'vela:artifacts:request'
 
 export const OPEN_ARTIFACTS_REQUEST = 'vela:open-artifacts:request'
+
+export const OPEN_ARTIFACTS_HARNESS_NAME = 'vela'
+
+export const OPEN_ARTIFACTS_EXTERNAL_HARNESSES = [
+  'claude-code',
+  'codex',
+  'antigravity',
+  'pi',
+] as const
+
+const HEX_ACCENT_RE = /^#[0-9a-fA-F]{6}$/
+
+/** True when `value` is a canonical `#rrggbb` accent hex color accepted by Shell. */
+export function isValidOpenArtifactsThemeAccent(value: string): boolean {
+  return HEX_ACCENT_RE.test(value)
+}
 
 export const INTEGRATIONS_REQUEST = 'vela:integrations:request'
 
@@ -44,6 +69,13 @@ export const USAGE_METHODS = [
 
 export const PROJECTS_REQUEST = 'vela:projects:request'
 
+export const PROJECT_GOAL_MAX_CHARS = 8_000
+export const PROJECT_INSTRUCTIONS_MAX_CHARS = 16_000
+export const PROJECT_MEMORY_MAX_NOTE_CHARS = 16_000
+export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
+export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
+export const P2P_MAX_BODY_CHARS = 32_000
+
 export const PROJECTS_METHODS = [
   'info',
   'listProjects',
@@ -54,7 +86,6 @@ export const PROJECTS_METHODS = [
   'deleteProject',
   'launchMain',
   'threads',
-  'propose',
   'startProposedThread',
   'dismissProposedThread',
   'startAllProposedThreads',

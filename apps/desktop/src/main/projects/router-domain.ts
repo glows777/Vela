@@ -194,14 +194,6 @@ async function dispatchProjectsRequest(
       const proposals = await runtime.listProposals(slug)
       return { projectSlug: slug, threads, proposals }
     }
-    case 'propose': {
-      const slug = requireProjectSlug(req.projectSlug)
-      return await runtime.proposeThreads(slug, req.proposals, {
-        summary: req.summary,
-        createdByThreadId: req.createdByThreadId,
-        quoteMessageId: req.quoteMessageId,
-      })
-    }
     case 'startProposedThread':
       return await runtime.startProposedThread(
         req.projectSlug,

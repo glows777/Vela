@@ -3,128 +3,88 @@
  */
 
 import type { Message, MessageToolCall } from './bridge-messages.ts'
-import type { CanonicalDisplaySegment } from './display-projection/types.ts'
-import type { HerdrLocalizedSummary } from './herdr-step-summary.ts'
 import type { OutputImage } from './images.ts'
+import type { CANONICAL_PROTOCOL_MODELS } from './protocol/canonical-models.ts'
+import type { InferModelMap } from './protocol/contract.ts'
+import type { HERDR_CORE_MODELS } from './protocol/herdr-core-contract.ts'
+import type { HERDR_TRANSCRIPT_MODELS } from './protocol/herdr-transcript-contract.ts'
+
+type CanonM = InferModelMap<typeof CANONICAL_PROTOCOL_MODELS>
+type CoreM = InferModelMap<typeof HERDR_CORE_MODELS>
+type TranscriptM = InferModelMap<typeof HERDR_TRANSCRIPT_MODELS>
+type SidebarTreeWire = NonNullable<CoreM['HerdrSnapshot']['sidebarTree']>
+type SidebarItemWire = SidebarTreeWire['other'][number]
+type SidebarSpaceWire = SidebarTreeWire['machines'][number]['spaces'][number]
+type SidebarMachineWire = SidebarTreeWire['machines'][number]
 
 export type CanonicalStepItem<TTool = MessageToolCall> =
-  | { kind: 'thought'; id: string; text: string }
-  | { kind: 'commentary'; id: string; text: string }
+  | Exclude<CanonM['CanonicalStepItem'], { kind: 'tool' }>
   | { kind: 'tool'; id: string; tool: TTool }
 
-export type CanonicalTurnStepGroup<TTool = MessageToolCall> = {
-  id: string
+export type CanonicalTurnStepGroup<TTool = MessageToolCall> = Omit<
+  CanonM['CanonicalTurnStepGroup'],
+  'items'
+> & {
   items: CanonicalStepItem<TTool>[]
-  thoughtCount: number
-  commandCount: number
-  runningCount: number
-  errorCount: number
-  summaryLabel: string
-  segmentKey?: string
-  localizedSummary?: HerdrLocalizedSummary
 }
 
 export type CanonicalTurnSegment<
   TTool = MessageToolCall,
   TImage = OutputImage,
 > =
+  | Extract<CanonM['CanonicalTurnSegment'], { kind: 'markdown' }>
   | { kind: 'steps'; id: string; group: CanonicalTurnStepGroup<TTool> }
-  | { kind: 'markdown'; id: string; text: string }
   | { kind: 'image'; id: string; image: TImage }
 
 export type CanonicalTurn<
   TMessage = Message,
   TTool = MessageToolCall,
   TImage = OutputImage,
-> = {
-  id: string
+> = Omit<CanonM['CanonicalTurn'], 'message' | 'segments'> & {
   message: TMessage
-  mergedMessageIds: string[]
   segments: CanonicalTurnSegment<TTool, TImage>[]
-  displayText?: string
-  displaySegments?: CanonicalDisplaySegment[]
-  plainPreview?: string
 }
 
-export type CanonicalLiveTurn = {
-  turn: number
-  phase: 'streaming' | 'settling'
-  text?: string | null
-  thinking?: string | null
-  showHeader: boolean
-  displaySegments?: CanonicalDisplaySegment[]
-  plainPreview?: string
-}
+export type CanonicalLiveTurn = NonNullable<
+  TranscriptM['HerdrTranscriptState']['liveTurn']
+>
 
-export type HerdrSidebarTerminalKind = 'agent' | 'process' | 'shell'
+export type HerdrSidebarTerminalKind = SidebarItemWire['kind']
+export type HerdrSidebarAgentTone = SidebarItemWire['tone']
+export type HerdrSidebarStatusMarkKind = NonNullable<
+  SidebarItemWire['statusMark']
+>
+export type HerdrSidebarTabPane =
+  SidebarTreeWire['tabPanesByAddress'][string][number]
 
-export type HerdrSidebarAgentTone = 'waiting' | 'working' | 'unread' | 'idle'
-
-export type HerdrSidebarStatusMarkKind =
-  | 'thinking'
-  | 'working'
-  | 'blocked'
-  | 'done'
-
-export type HerdrSidebarTreeItem<TTerminal = unknown> = {
+export type HerdrSidebarTreeItem<TTerminal = unknown> = Omit<
+  SidebarItemWire,
+  'terminal'
+> & {
   terminal: TTerminal
-  kind: HerdrSidebarTerminalKind
-  title: string
-  engineTag: string
-  tone: HerdrSidebarAgentTone
-  statusMark: HerdrSidebarStatusMarkKind | null
-  pinned: boolean
-  depth: number
-  tabKey?: string
-  paneDepth: number
-  activityMs: number
-  attentionRank: number
 }
 
-export type HerdrSidebarTreeSpace<TTerminal = unknown> = {
-  key: string
-  spaceId: string
-  realSpaceId: string | null
-  name: string
-  folder: string | null
-  machine: string | null
-  inHerdrDoc: boolean
+export type HerdrSidebarTreeSpace<TTerminal = unknown> = Omit<
+  SidebarSpaceWire,
+  'items' | 'terminals'
+> & {
   items: HerdrSidebarTreeItem<TTerminal>[]
   terminals: HerdrSidebarTreeItem<TTerminal>[]
 }
 
-export type HerdrSidebarTreeMachineGroup<TTerminal = unknown> = {
-  machine: string | null
-  isLocal: boolean
-  state: string
-  host?: string | null
+export type HerdrSidebarTreeMachineGroup<TTerminal = unknown> = Omit<
+  SidebarMachineWire,
+  'spaces'
+> & {
   spaces: HerdrSidebarTreeSpace<TTerminal>[]
 }
 
-export type HerdrSidebarTabPane = {
-  address: string
-  index: number
-  title: string
-  kind: HerdrSidebarTerminalKind
-}
-
-export type HerdrSidebarTree<TTerminal = unknown> = {
+export type HerdrSidebarTree<TTerminal = unknown> = Omit<
+  SidebarTreeWire,
+  'machines' | 'other'
+> & {
   machines: HerdrSidebarTreeMachineGroup<TTerminal>[]
   other: HerdrSidebarTreeItem<TTerminal>[]
-  totalLive: number
-  attentionAddresses: string[]
-  tabPanesByAddress: Record<string, HerdrSidebarTabPane[]>
 }
 
-export type HerdrLaunchAgentIntent = {
-  agent: string
-  machine?: string | null
-  folder?: string
-  name?: string
-  firstMessage?: string
-  spaceId?: string
-  bypassPermissions?: boolean
-  injectHostContext?: boolean
-  worktree?: boolean
-  worktreeBaseRef?: string
-}
+export type HerdrLaunchAgentIntent = CoreM['HerdrLaunchAgentIntent']

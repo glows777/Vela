@@ -1,67 +1,15 @@
 /** Serializable model, reasoning-effort, and execution-mode control types for Herdr agents. */
 
-export type HerdrModelVia = 'claude' | 'agy' | 'pi' | 'codex' | 'vela'
+import type { InferModelMap } from './protocol/contract.ts'
+import type { HERDR_MODEL_MODELS } from './protocol/herdr-model-contract.ts'
 
-export type HerdrControlCapability = 'live' | 'terminal_only' | 'unsupported'
+type M = InferModelMap<typeof HERDR_MODEL_MODELS>
 
-export type HerdrModelChoice = {
-  id: string
-  label: string
-  efforts?: string[]
-  defaultEffort?: string
-}
-
-export type HerdrModeChoice = {
-  id: string
-  label: string
-}
-
-export type HerdrModelState = {
-  terminal: string
-  via: HerdrModelVia
-  binding: string
-  capabilities: {
-    model: HerdrControlCapability
-    effort: HerdrControlCapability
-    mode: HerdrControlCapability
-  }
-  models: HerdrModelChoice[]
-  efforts: string[]
-  defaultEffort?: string
-  modes: HerdrModeChoice[]
-  current: {
-    model: string | null
-    effort: string | null
-    mode: string | null
-  }
-  persistsDefault?: boolean
-  terminalHint?: string
-  error?: string
-}
-
-export type HerdrModelChangeInput = {
-  terminal: string
-  binding: string
-  change:
-    | { kind: 'model'; model: string }
-    | { kind: 'effort'; effort: string }
-    | { kind: 'mode'; mode: string }
-}
-
-export type HerdrModelChangeErrorCode =
-  | 'busy'
-  | 'blocked'
-  | 'draft_present'
-  | 'stale'
-  | 'unsupported'
-  | 'timeout'
-  | 'failed'
-
-export type HerdrModelChangeResult =
-  | { ok: true; applied: boolean; state: HerdrModelState }
-  | {
-      ok: false
-      code: HerdrModelChangeErrorCode
-      message: string
-      state?: HerdrModelState
-    }
+export type HerdrModelState = M['HerdrModelState']
+export type HerdrModelVia = HerdrModelState['via']
+export type HerdrControlCapability = HerdrModelState['capabilities']['model']
+export type HerdrModelChoice = HerdrModelState['models'][number]
+export type HerdrModeChoice = HerdrModelState['modes'][number]
+export type HerdrModelChangeInput = M['HerdrModelChangeInput']
+export type HerdrModelChangeErrorCode = M['HerdrModelChangeErrorCode']
+export type HerdrModelChangeResult = M['HerdrModelChangeResult']

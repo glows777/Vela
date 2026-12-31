@@ -381,7 +381,7 @@ export const HERDR_CORE_METHODS = {
     result: z.void(),
   },
   renameSpace: {
-    exposure: 'bridge' as const,
+    exposure: 'local-electron-only' as const,
     routing: routeLocalOnly(),
     params: z.object({
       method: z.literal('renameSpace'),

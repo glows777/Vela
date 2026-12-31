@@ -7,26 +7,15 @@
 
 import type {
   ModelSetup,
-  ProviderApi,
   SettingsState,
   ThinkingLevel,
 } from './bridge-settings.ts'
-import type { EngineAvailability, EngineId } from './engine.ts'
+import type { EngineId } from './engine.ts'
 import type { HerdrModelChoice } from './herdr-model.ts'
+import type { InferContractParamsUnion } from './protocol/contract.ts'
+import type { modelsRpcContract } from './protocol/models-contract.ts'
 
-export const MODELS_CONFIG_REQUEST = 'vela:models-config:request'
-
-export type DirectModelProviderInput = {
-  name: string
-  api: ProviderApi
-  baseUrl: string
-  models: Array<{
-    id: string
-    contextWindow?: number
-    reasoning?: boolean
-  }>
-  apiKey?: string
-}
+export { MODELS_CONFIG_REQUEST } from './protocol/methods.ts'
 
 export type DirectModelsConfigState = {
   folder: string
@@ -39,19 +28,9 @@ export type DirectModelsConfigState = {
   providers: SettingsState['providers']
 }
 
-export type ModelsConfigRequest =
-  | { method: 'getState' }
-  | { method: 'saveModel'; input: ModelSetup; verify?: boolean }
-  | { method: 'upsertProvider'; input: DirectModelProviderInput }
-  | {
-      method: 'removeProvider'
-      provider: string
-      removeCredential?: boolean
-    }
-  | { method: 'listDrivers' }
-  | { method: 'setDefaultDriver'; driver: EngineId }
-  | { method: 'setUtilityModel'; utilityModel: string | null }
-  | { method: 'listVelaModels' }
+export type ModelsConfigRequest = InferContractParamsUnion<
+  typeof modelsRpcContract.methods
+>
 
 export interface ModelsConfigBridge {
   getState(): Promise<DirectModelsConfigState>
@@ -59,15 +38,10 @@ export interface ModelsConfigBridge {
     input: ModelSetup,
     options?: { verify?: boolean },
   ): Promise<DirectModelsConfigState>
-  upsertProvider(
-    input: DirectModelProviderInput,
-  ): Promise<DirectModelsConfigState>
   removeProvider(
     provider: string,
     options?: { removeCredential?: boolean },
   ): Promise<DirectModelsConfigState>
-  listDrivers(): Promise<EngineAvailability[]>
-  setDefaultDriver(driver: EngineId): Promise<DirectModelsConfigState>
   setUtilityModel(utilityModel: string | null): Promise<DirectModelsConfigState>
   listVelaModels(): Promise<HerdrModelChoice[]>
 }
