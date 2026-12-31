@@ -4,7 +4,7 @@
  * Strictly Electron-free.
  */
 
-import { lstatSync, readFileSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { isAbsolute, posix } from 'node:path'
 import type {
   HerdrExecOptions,
@@ -375,8 +375,10 @@ export async function readTranscriptTailLines(input: {
     }))
     let truncatedByBytes = false
     try {
-      const st = statSync(safePath)
-      truncatedByBytes = st.size > maxLocalBytes
+      const st = lstatSync(safePath)
+      if (!st.isSymbolicLink() && st.isFile()) {
+        truncatedByBytes = st.size > maxLocalBytes
+      }
     } catch {
       truncatedByBytes = false
     }

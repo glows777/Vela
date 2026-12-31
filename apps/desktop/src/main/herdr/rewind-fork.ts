@@ -5,7 +5,7 @@
  * transcript store (`transcript-store/`).
  */
 
-import { statSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import type { Message } from '../../shared/bridge.ts'
 import {
   type EngineDiscoveredPoint,
@@ -267,7 +267,11 @@ export function resolveBranchCutTarget(input: {
   }
 }
 
-/** Returns file size in bytes for `safePath`. */
+/** Returns regular-file size in bytes for `safePath` without following symlinks. */
 export function statTranscriptSize(safePath: string): number {
-  return statSync(safePath).size
+  const st = lstatSync(safePath)
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Refusing symlink or non-regular transcript: ${safePath}`)
+  }
+  return st.size
 }

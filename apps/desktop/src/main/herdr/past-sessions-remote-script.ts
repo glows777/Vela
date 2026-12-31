@@ -118,11 +118,13 @@ def read_head_nofollow(root_rel, candidate_path, max_bytes=65536):
   _root, rel, reason = resolve_safe_transcript_rel(root_rel, candidate_path)
   if reason != "OK" or not rel:
     return None, None
-  fd, _fst, err = open_safe_transcript(root_rel, candidate_path)
+  fd, fst, err = open_safe_transcript(root_rel, candidate_path)
   if err != 0 or fd is None:
     return None, None
   try:
     if rel.lower().endswith(".jsonl.zst"):
+      if fst is not None and fst.st_size > 16 * 1024 * 1024:
+        return None, None
       compressed, _ = read_fd_bounded(fd, 16 * 1024 * 1024)
       if not compressed:
         return None, None

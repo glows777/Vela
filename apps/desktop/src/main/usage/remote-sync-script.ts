@@ -142,16 +142,16 @@ def discover():
 
 def read_delta_lines(path, expected_st, offset, size):
   if not is_under_home(path):
-    return [], offset, False
+    raise OSError("transcript path outside home")
   flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
   fd = os.open(path, flags)
   try:
     fst = os.fstat(fd)
     if not stat.S_ISREG(fst.st_mode) or fst.st_dev != expected_st.st_dev or fst.st_ino != expected_st.st_ino:
-      return [], offset, False
+      raise OSError("transcript identity changed")
     if path.lower().endswith(".jsonl.zst"):
       if fst.st_nlink != 1:
-        return [], offset, False
+        raise OSError("zstd transcript hardlink rejected")
       return read_zstd_delta_lines(fd, offset, max_delta)
     cur_off = offset
     while cur_off < size:
@@ -198,6 +198,7 @@ def read_delta_lines(path, expected_st, offset, size):
     os.close(fd)
 
 files_touched = 0
+zstd_error = None
 for eng, fpath, st in discover():
   if not st or stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
     continue
@@ -215,10 +216,11 @@ for eng, fpath, st in discover():
     has_more_work = True
     break
   is_zst = fpath.lower().endswith(".jsonl.zst")
+  prev_sz = prev.get("size") if prev else None
   reset = bool(
     prev and (
       st.st_ino != prev.get("ino")
-      or (is_zst and prev.get("mtime_ms") != mtime_ms)
+      or (is_zst and (prev.get("mtime_ms") != mtime_ms or (prev_sz is not None and prev_sz >= 0 and prev_sz != st.st_size)))
       or (not is_zst and st.st_size < prev.get("offset", 0))
     )
   )
@@ -235,7 +237,9 @@ for eng, fpath, st in discover():
       pass
   try:
     lines_with_end, full_next_off, has_more = read_delta_lines(fpath, st, start_off, st.st_size)
-  except OSError:
+  except OSError as exc:
+    if is_zst and zstd_error is None:
+      zstd_error = f"{rel}: {exc}"
     continue
   files_touched += 1
 
@@ -538,5 +542,5 @@ if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_un
       except Exception:
         pass
 
-print(json.dumps({"events": events, "watermarks": out_wms, "resetFiles": reset_files, "purgeCodexFallback": purge_codex_fallback, "velaMeta": vela_meta, "velaError": vela_error, "hasMore": has_more_work}, separators=(",", ":")))
+print(json.dumps({"events": events, "watermarks": out_wms, "resetFiles": reset_files, "purgeCodexFallback": purge_codex_fallback, "velaMeta": vela_meta, "velaError": vela_error, "zstdError": zstd_error, "hasMore": has_more_work}, separators=(",", ":")))
 `.trim()

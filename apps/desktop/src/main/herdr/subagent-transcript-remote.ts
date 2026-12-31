@@ -72,9 +72,9 @@ for name in sorted(safe_listdir(real_sub))[:256]:
   if not isinstance(tid, str) or not tid: continue
   stem = name[:-10]
   jp = os.path.join(real_sub, stem + ".jsonl")
-  rjp, rel_jp = validate_safe_file_under(ROOT_REL, jp)
-  has_j = rjp is not None
-  mtime = int(os.stat(rjp).st_mtime * 1000) if rjp else None
+  rjp, rel_jp, jst = validate_safe_file_stat(ROOT_REL, jp)
+  has_j = rjp is not None and jst is not None
+  mtime = int(jst.st_mtime * 1000) if has_j else None
   out_rel = rel_jp or os.path.relpath(jp, home).replace(os.sep, "/")
   out.append({"toolUseId": tid, "file": out_rel, "hasJsonl": has_j, "agentType": meta.get("agentType"), "description": meta.get("description"), "finished": meta.get("finished") is True, "mtimeMs": mtime})
 print(json.dumps(out))
@@ -96,12 +96,12 @@ if not is_safe_chain(home, [".pi", "agent", "sessions"]):
   print("[]" if mode == "list" else "null"); sys.exit(0)
 real_root = os.path.realpath(os.path.join(home, ".pi", "agent", "sessions"))
 
-def safe_pi(cand):
+def safe_pi_stat(cand):
   if not isinstance(cand, str) or not cand:
-    return None, None
-  return validate_safe_file_under(ROOT_REL, cand)
+    return None, None, None
+  return validate_safe_file_stat(ROOT_REL, cand)
 
-parent, _ = safe_pi(rel)
+parent, _, _ = safe_pi_stat(rel)
 if not parent:
   print("[]" if mode == "list" else "null"); sys.exit(0)
 raw = read_safe_text(ROOT_REL, parent, 16 * 1024 * 1024)
@@ -145,22 +145,22 @@ if mode == "list":
   keys = list(dict.fromkeys(list(records.keys()) + list(call_ids.keys())))
   for k in keys:
     d = records.get(k) or {}
-    sp, rel_p = safe_pi(d.get("sessionFile"))
-    mt = int(os.stat(sp).st_mtime * 1000) if sp else None
+    sp, rel_p, sst = safe_pi_stat(d.get("sessionFile"))
+    mt = int(sst.st_mtime * 1000) if sst else None
     out.append({"id": k, "callIds": call_ids.get(k, []), "status": str(d.get("status") or ""), "sessionFile": rel_p, "mtimeMs": mt, "exists": sp is not None})
   print(json.dumps(out)); sys.exit(0)
 if args is None and not answered:
   print("null"); sys.exit(0)
 rid = aid or (args.get("resume") if isinstance(args, dict) and isinstance(args.get("resume"), str) else "")
 rec = records.get(rid) if rid else None
-sp, rel_sp = safe_pi(rec.get("sessionFile") if isinstance(rec, dict) else None)
+sp, rel_sp, sp_st = safe_pi_stat(rec.get("sessionFile") if isinstance(rec, dict) else None)
 if not sp and isinstance(args, dict) and isinstance(args.get("prompt"), str):
   prompt = args["prompt"].strip()[:200]
   want = json.dumps(prompt)[1:-1] if prompt else ""
   if want:
     pdir = os.path.dirname(parent)
     dirs = ([os.path.join(pdir, sess_id)] if sess_id else []) + [pdir]
-    best, best_rel, best_mt = None, None, -1
+    best, best_rel, best_st, best_mt = None, None, None, -1
     for d in dirs:
       if not is_safe_dir(d): continue
       rd = os.path.realpath(d)
@@ -170,8 +170,8 @@ if not sp and isinstance(args, dict) and isinstance(args.get("prompt"), str):
         continue
       for n in safe_listdir(rd):
         if not n.endswith(".jsonl"): continue
-        fp, fp_rel = safe_pi(os.path.join(rd, n))
-        if not fp or fp == parent: continue
+        fp, fp_rel, fp_st = safe_pi_stat(os.path.join(rd, n))
+        if not fp or not fp_st or fp == parent: continue
         head = read_safe_text(ROOT_REL, fp, 262144)
         if not head: continue
         try:
@@ -179,17 +179,17 @@ if not sp and isinstance(args, dict) and isinstance(args.get("prompt"), str):
         except Exception: continue
         ps = hdr.get("parentSession") if isinstance(hdr, dict) else None
         if not isinstance(ps, str): continue
-        rps, _ = safe_pi(ps)
+        rps, _, _ = safe_pi_stat(ps)
         if rps != parent: continue
         if want not in head: continue
-        mt = os.stat(fp).st_mtime
-        if mt > best_mt: best, best_rel, best_mt = fp, fp_rel, mt
-    sp, rel_sp = best, best_rel
-if not sp:
+        mt = fp_st.st_mtime
+        if mt > best_mt: best, best_rel, best_st, best_mt = fp, fp_rel, fp_st, mt
+    sp, rel_sp, sp_st = best, best_rel, best_st
+if not sp or not sp_st:
   print("null"); sys.exit(0)
 fin = answered and not bg
 if isinstance(rec, dict): fin = rec.get("status") not in ("queued", "running")
 at = (rec.get("type") if isinstance(rec, dict) else None) or (args.get("subagent_type") if isinstance(args, dict) else None)
 desc = (rec.get("description") if isinstance(rec, dict) else None) or (args.get("description") if isinstance(args, dict) else None)
-print(json.dumps({"file": rel_sp, "agentType": at, "description": desc, "finished": fin, "mtimeMs": int(os.stat(sp).st_mtime * 1000)}))
+print(json.dumps({"file": rel_sp, "agentType": at, "description": desc, "finished": fin, "mtimeMs": int(sp_st.st_mtime * 1000)}))
 `.trim()

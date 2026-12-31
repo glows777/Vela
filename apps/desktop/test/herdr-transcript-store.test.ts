@@ -8,11 +8,14 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  truncateSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,6 +24,7 @@ import { zstdCompressSync } from 'node:zlib'
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import {
   PYTHON_OPEN_SAFE_HELPER,
+  PYTHON_ZSTD_DECOMPRESS_HELPER,
   REMOTE_PYTHON_SEARCH_PREFILTER_SCRIPT,
 } from '../src/main/herdr/remote-probe/scripts.ts'
 import {
@@ -750,6 +754,299 @@ print(json.dumps(res))
       }
       expect(b3.events).toHaveLength(0)
       expect(b3.resetFiles).toHaveLength(0)
+
+      // 4. Same-inode, same-mtime in-place rewrite with changed compressed size triggers reset.
+      const prevStat = lstatSync(abs)
+      const rewrittenContent = [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id: sid, cwd: '/workspace/remote' },
+        }),
+        JSON.stringify({
+          type: 'token_usage_record',
+          timestamp: '2026-12-31T12:00:05Z',
+          payload: {
+            session_id: sid,
+            response_id: 'resp-z3-rewritten',
+            model: 'gpt-5',
+            usage: { input_tokens: 500, output_tokens: 90 },
+          },
+        }),
+      ].join('\n')
+      writeFileSync(
+        abs,
+        zstdCompressSync(Buffer.from(`${rewrittenContent}\n`, 'utf8')),
+      )
+      utimesSync(abs, prevStat.atime, prevStat.mtime)
+      const afterRewriteStat = lstatSync(abs)
+      expect(afterRewriteStat.ino).toBe(prevStat.ino)
+      expect(afterRewriteStat.size).not.toBe(prevStat.size)
+
+      const usageAfterRewrite = spawnSync(
+        'python3',
+        ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
+        {
+          env: { ...process.env, HOME: home },
+          input: JSON.stringify({ watermarks: wmMap2 }),
+          encoding: 'utf8',
+        },
+      )
+      expect(usageAfterRewrite.status).toBe(0)
+      const rewriteOut = JSON.parse(usageAfterRewrite.stdout) as {
+        events: Array<{ id: string; inputTokens: number }>
+        resetFiles: Array<{ engine: string; filePath: string }>
+      }
+      expect(rewriteOut.resetFiles).toHaveLength(1)
+      expect(rewriteOut.events.map((e) => e.id)).toContain(
+        'codex:resp-z3-rewritten',
+      )
+    },
+  )
+
+  it.skipIf(!hasPython3())(
+    'stdlib compression.zstd branch streams in chunks and aborts decompression bombs at max_out',
+    () => {
+      const probe = `
+import json, os, sys, types
+
+${PYTHON_ZSTD_DECOMPRESS_HELPER}
+
+reads = [0]
+class FakeZstdFile:
+  def __init__(self, bio, mode="rb"):
+    self.payload = bio.read()
+    self.pos = 0
+  def __enter__(self):
+    return self
+  def __exit__(self, *args):
+    return False
+  def read(self, n=-1):
+    reads[0] += 1
+    if self.payload == b"BOMB":
+      return b"A" * (n if n > 0 else 65536)
+    if self.pos >= len(self.payload):
+      return b""
+    end = len(self.payload) if n < 0 else min(len(self.payload), self.pos + n)
+    chunk = self.payload[self.pos:end]
+    self.pos = end
+    return chunk
+
+def forbidden_decompress(_data):
+  raise AssertionError("unbounded decompress() must not be called")
+
+comp_pkg = types.ModuleType("compression")
+zstd_mod = types.ModuleType("compression.zstd")
+zstd_mod.ZstdFile = FakeZstdFile
+zstd_mod.decompress = forbidden_decompress
+comp_pkg.zstd = zstd_mod
+sys.modules["compression"] = comp_pkg
+sys.modules["compression.zstd"] = zstd_mod
+
+ok = decompress_zstd_bytes(b"hello-stream", max_out=1024)
+reads[0] = 0
+bomb = decompress_zstd_bytes(b"BOMB", max_out=200000)
+print(json.dumps({"ok": ok.decode("utf-8") if ok is not None else None, "bomb": bomb is None, "bombReads": reads[0]}))
+`
+      const res = spawnSync('python3', ['-c', probe], { encoding: 'utf8' })
+      expect(res.status).toBe(0)
+      const parsed = JSON.parse(res.stdout) as {
+        ok: string | null
+        bomb: boolean
+        bombReads: number
+      }
+      expect(parsed.ok).toBe('hello-stream')
+      expect(parsed.bomb).toBe(true)
+      expect(parsed.bombReads).toBeLessThanOrEqual(5)
+    },
+  )
+
+  it.skipIf(!hasPython3())(
+    'REMOTE_USAGE_PYTHON_SCRIPT leaves watermark untouched on zstd decode failure and hardlink rejection',
+    () => {
+      const home = makeTempDir('vela-remote-usage-fail-')
+      const sessDir = join(home, '.codex', 'sessions', '2026', '12', '31')
+      mkdirSync(sessDir, { recursive: true })
+      const zstPath = join(sessDir, 'rollout-corrupt.jsonl.zst')
+      writeFileSync(zstPath, Buffer.from('not-a-valid-zstd-frame', 'utf8'))
+
+      const failRes = spawnSync('python3', ['-c', REMOTE_USAGE_PYTHON_SCRIPT], {
+        env: { ...process.env, HOME: home },
+        input: JSON.stringify({ watermarks: {} }),
+        encoding: 'utf8',
+      })
+      expect(failRes.status).toBe(0)
+      const failed = JSON.parse(failRes.stdout) as {
+        events: unknown[]
+        watermarks: unknown[]
+        zstdError: string | null
+      }
+      expect(failed.events).toHaveLength(0)
+      expect(failed.watermarks).toHaveLength(0)
+      expect(typeof failed.zstdError).toBe('string')
+      expect(failed.zstdError).toContain('rollout-corrupt.jsonl.zst')
+
+      if (hasRemoteZstdDecoder()) {
+        // Also verify missing-zstd-CLI retryability: with PATH emptied, no watermark is emitted;
+        // once PATH is restored, the same valid `.jsonl.zst` syncs cleanly.
+        const validPath = join(sessDir, 'rollout-retry.jsonl.zst')
+        const record = JSON.stringify({
+          type: 'token_usage_record',
+          timestamp: '2026-12-31T12:10:00Z',
+          payload: {
+            session_id: 'retry-s1',
+            response_id: 'resp-retry-1',
+            model: 'gpt-5',
+            usage: { input_tokens: 90, output_tokens: 15 },
+          },
+        })
+        rmSync(zstPath, { force: true })
+        writeFileSync(
+          validPath,
+          zstdCompressSync(Buffer.from(`${record}\n`, 'utf8')),
+        )
+        const pyBin =
+          spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], {
+            encoding: 'utf8',
+          }).stdout.trim() || 'python3'
+        const hasPyZstd =
+          spawnSync(
+            pyBin,
+            [
+              '-c',
+              'try:\n from compression import zstd\nexcept Exception:\n import zstandard\n',
+            ],
+            { encoding: 'utf8' },
+          ).status === 0
+        if (!hasPyZstd) {
+          const noZstdRes = spawnSync(
+            pyBin,
+            ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
+            {
+              env: { HOME: home, PATH: '/nonexistent' },
+              input: JSON.stringify({ watermarks: {} }),
+              encoding: 'utf8',
+            },
+          )
+          expect(noZstdRes.status).toBe(0)
+          const noZstd = JSON.parse(noZstdRes.stdout) as {
+            events: unknown[]
+            watermarks: unknown[]
+            zstdError: string | null
+          }
+          expect(noZstd.events).toHaveLength(0)
+          expect(noZstd.watermarks).toHaveLength(0)
+          expect(noZstd.zstdError).toBeTruthy()
+        }
+
+        const retryRes = spawnSync(
+          'python3',
+          ['-c', REMOTE_USAGE_PYTHON_SCRIPT],
+          {
+            env: { ...process.env, HOME: home },
+            input: JSON.stringify({ watermarks: {} }),
+            encoding: 'utf8',
+          },
+        )
+        expect(retryRes.status).toBe(0)
+        const retried = JSON.parse(retryRes.stdout) as {
+          events: Array<{ id: string }>
+          watermarks: Array<{ size: number }>
+          zstdError: string | null
+        }
+        expect(retried.events.map((e) => e.id)).toEqual(['codex:resp-retry-1'])
+        expect(retried.watermarks).toHaveLength(1)
+        expect(retried.zstdError).toBeNull()
+
+        // Hardlinked `.jsonl.zst` must be rejected without emitting a watermark.
+        const hlAlias = join(home, 'hardlink-alias.jsonl.zst')
+        linkSync(validPath, hlAlias)
+        const hlRes = spawnSync('python3', ['-c', REMOTE_USAGE_PYTHON_SCRIPT], {
+          env: { ...process.env, HOME: home },
+          input: JSON.stringify({ watermarks: {} }),
+          encoding: 'utf8',
+        })
+        expect(hlRes.status).toBe(0)
+        const hlOut = JSON.parse(hlRes.stdout) as {
+          events: unknown[]
+          watermarks: unknown[]
+          zstdError: string | null
+        }
+        expect(hlOut.events).toHaveLength(0)
+        expect(hlOut.watermarks).toHaveLength(0)
+        expect(hlOut.zstdError).toContain('hardlink')
+      }
+    },
+  )
+
+  it.skipIf(!hasPython3())(
+    'REMOTE_CLAUDE_SUBAGENTS_PY rejects hardlinked sidechain jsonl via validate_safe_file_stat',
+    () => {
+      const home = makeTempDir('vela-remote-subagent-hl-')
+      const projDir = join(home, '.claude', 'projects', '-proj')
+      const subDir = join(projDir, 'parent-hl', 'subagents')
+      mkdirSync(subDir, { recursive: true })
+      const parentPath = join(projDir, 'parent-hl.jsonl')
+      writeFileSync(parentPath, '{"type":"user","uuid":"u1"}\n', 'utf8')
+      writeFileSync(
+        join(subDir, 'agent-hl.meta.json'),
+        JSON.stringify({ toolUseId: 'toolu_hl_1', agentType: 'explore' }),
+        'utf8',
+      )
+      const outside = join(home, 'outside-secret.jsonl')
+      writeFileSync(outside, '{"secret":true}\n', 'utf8')
+      linkSync(outside, join(subDir, 'agent-hl.jsonl'))
+
+      const res = spawnSync(
+        'python3',
+        [
+          '-c',
+          REMOTE_CLAUDE_SUBAGENTS_PY,
+          '.claude/projects/-proj/parent-hl.jsonl',
+        ],
+        { env: { ...process.env, HOME: home }, encoding: 'utf8' },
+      )
+      expect(res.status).toBe(0)
+      const entries = JSON.parse(res.stdout) as Array<{
+        toolUseId: string
+        hasJsonl: boolean
+        mtimeMs: number | null
+      }>
+      expect(entries).toHaveLength(1)
+      expect(entries[0]?.toolUseId).toBe('toolu_hl_1')
+      expect(entries[0]?.hasJsonl).toBe(false)
+      expect(entries[0]?.mtimeMs).toBeNull()
+    },
+  )
+
+  it.skipIf(!hasPython3())(
+    'REMOTE_REWIND_PYTHON_SCRIPT enforces 16 MiB compressed cap before reading `.jsonl.zst`',
+    () => {
+      const home = makeTempDir('vela-remote-rewind-cap-')
+      const sessDir = join(home, '.codex', 'sessions', '2026', '12', '31')
+      mkdirSync(sessDir, { recursive: true })
+      const oversized = join(sessDir, 'rollout-oversized.jsonl.zst')
+      writeFileSync(oversized, Buffer.alloc(0))
+      truncateSync(oversized, 17 * 1024 * 1024)
+
+      const res = spawnSync('python3', ['-c', REMOTE_REWIND_PYTHON_SCRIPT], {
+        env: { ...process.env, HOME: home },
+        input: JSON.stringify({
+          action: 'discover',
+          engine: 'codex',
+          rootRel: '.codex/sessions',
+          path: '.codex/sessions/2026/12/31/rollout-oversized.jsonl.zst',
+        }),
+        encoding: 'utf8',
+      })
+      expect(res.status).toBe(0)
+      const parsed = JSON.parse(res.stdout) as {
+        ok: boolean
+        code?: string
+        message?: string
+      }
+      expect(parsed.ok).toBe(false)
+      expect(parsed.code).toBe('file_too_large')
+      expect(parsed.message).toContain('16 MiB')
     },
   )
 })

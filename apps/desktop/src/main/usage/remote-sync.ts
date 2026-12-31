@@ -342,6 +342,7 @@ export class RemoteUsageSyncer {
       purgeCodexFallback?: Array<{ filePath?: string }>
       velaMeta?: { ino?: number; lastRowid?: number; reset?: boolean } | null
       velaError?: string | null
+      zstdError?: string | null
       hasMore?: boolean
     }
     try {
@@ -506,6 +507,23 @@ export class RemoteUsageSyncer {
     const hasMore = parsed.hasMore === true
     if (hasMore) {
       this.lastAttemptMs.delete(host)
+    }
+
+    if (
+      !hasMore &&
+      typeof parsed.zstdError === 'string' &&
+      parsed.zstdError.trim()
+    ) {
+      return {
+        meta: {
+          host,
+          status: 'error',
+          syncedAtMs: prevMeta?.syncedAtMs ?? null,
+          error: `Failed to sync compressed transcript: ${parsed.zstdError.trim()}`,
+        },
+        addedEvents: events.length,
+        hasMore: false,
+      }
     }
 
     return {

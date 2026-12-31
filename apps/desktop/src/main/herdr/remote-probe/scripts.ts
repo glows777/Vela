@@ -161,32 +161,36 @@ def is_safe_chain(base, segs):
       return False
   return True
 
-def validate_safe_file_under(root_rel, candidate_path):
+def validate_safe_file_stat(root_rel, candidate_path):
   root, rel, reason = resolve_safe_transcript_rel(root_rel, candidate_path)
   if reason != "OK" or not root or not rel:
-    return None, None
+    return None, None, None
   home = os.path.realpath(os.path.expanduser("~"))
   root_segs = [s for s in root_rel.split("/") if s]
   if not is_safe_chain(home, root_segs):
-    return None, None
+    return None, None, None
   real_root = os.path.realpath(os.path.join(home, *root_segs))
   segs = rel.split("/")
   cur = real_root
   for seg in segs[:-1]:
     cur = os.path.join(cur, seg)
     if not is_safe_dir(cur):
-      return None, None
+      return None, None, None
   leaf = os.path.join(cur, segs[-1])
   lst = safe_lstat(leaf)
-  if not lst or stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
-    return None, None
+  if not lst or stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode) or lst.st_nlink != 1:
+    return None, None, None
   try:
     real_leaf = os.path.realpath(leaf)
     if os.path.commonpath([real_root, real_leaf]) != real_root or real_leaf == real_root:
-      return None, None
+      return None, None, None
   except (OSError, ValueError):
-    return None, None
-  return leaf, f"{root_rel}/{rel}"
+    return None, None, None
+  return leaf, f"{root_rel}/{rel}", lst
+
+def validate_safe_file_under(root_rel, candidate_path):
+  leaf, rel_out, _ = validate_safe_file_stat(root_rel, candidate_path)
+  return leaf, rel_out
 `.trim()
 
 /**
@@ -272,26 +276,43 @@ def decompress_zstd_bytes(compressed, max_out=32 * 1024 * 1024):
   if not compressed:
     return b""
   try:
+    import io as _io
     from compression import zstd as _stdlib_zstd
-    raw = _stdlib_zstd.decompress(compressed)
-    return raw if len(raw) <= max_out else None
   except Exception:
-    pass
+    _stdlib_zstd = None
+  if _stdlib_zstd is not None:
+    try:
+      with _stdlib_zstd.ZstdFile(_io.BytesIO(compressed), "rb") as reader:
+        out = bytearray()
+        while True:
+          chunk = reader.read(65536)
+          if not chunk:
+            break
+          out.extend(chunk)
+          if len(out) > max_out:
+            return None
+        return bytes(out)
+    except Exception:
+      return None
   try:
     import zstandard as _zstd_pkg
-    dctx = _zstd_pkg.ZstdDecompressor()
-    with dctx.stream_reader(compressed) as reader:
-      out = bytearray()
-      while True:
-        chunk = reader.read(65536)
-        if not chunk:
-          break
-        out.extend(chunk)
-        if len(out) > max_out:
-          return None
-      return bytes(out)
   except Exception:
-    pass
+    _zstd_pkg = None
+  if _zstd_pkg is not None:
+    try:
+      dctx = _zstd_pkg.ZstdDecompressor()
+      with dctx.stream_reader(compressed) as reader:
+        out = bytearray()
+        while True:
+          chunk = reader.read(65536)
+          if not chunk:
+            break
+          out.extend(chunk)
+          if len(out) > max_out:
+            return None
+        return bytes(out)
+    except Exception:
+      return None
   try:
     import subprocess as _subprocess, threading as _threading
     proc = _subprocess.Popen(
@@ -339,12 +360,16 @@ def decompress_zstd_bytes(compressed, max_out=32 * 1024 * 1024):
     return None
 
 def read_zstd_delta_lines(fd, offset, max_delta, max_compressed=16 * 1024 * 1024, max_out=32 * 1024 * 1024):
+  if os.fstat(fd).st_size > max_compressed:
+    raise OSError("zstd transcript exceeds compressed size cap")
   compressed, _ = read_fd_bounded(fd, max_compressed)
+  if compressed is None:
+    raise OSError("zstd transcript exceeds compressed size cap")
   if not compressed:
-    return [], offset, False
+    return [], 0, False
   raw = decompress_zstd_bytes(compressed, max_out)
   if raw is None:
-    return [], offset, False
+    raise OSError("failed to decompress .jsonl.zst (install zstd or Python zstandard/3.14)")
   raw_len = len(raw)
   if offset >= raw_len:
     return [], raw_len, False
@@ -503,6 +528,8 @@ for item in targets:
     if size <= 0:
       continue
     if raw_path.lower().endswith(".jsonl.zst"):
+      if size > 16 * 1024 * 1024:
+        continue
       compressed, _ = read_fd_bounded(fd, 16 * 1024 * 1024)
       if not compressed:
         continue

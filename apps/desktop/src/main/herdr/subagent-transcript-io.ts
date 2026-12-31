@@ -3,7 +3,7 @@
  * inspection, and bounded JSONL tail reading for Claude Code and `pi-subagents`.
  */
 
-import { type Dirent, lstatSync, readdirSync, statSync } from 'node:fs'
+import { type Dirent, lstatSync, readdirSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   asRecord,
@@ -331,8 +331,8 @@ function findLocalPiChildSession(
       if (!parentSession || resolve(parentSession) !== absParent) continue
       if (!head.includes(want)) continue
       try {
-        const st = statSync(candidate)
-        if (st.isFile() && st.mtimeMs > bestMtime) {
+        const st = lstatSync(candidate)
+        if (!st.isSymbolicLink() && st.isFile() && st.mtimeMs > bestMtime) {
           bestMtime = st.mtimeMs
           bestPath = candidate
         }
@@ -481,7 +481,9 @@ export async function findPiSubagent(
 
     let mtimeMs: number | null = null
     try {
-      mtimeMs = statSync(file).mtimeMs
+      const st = lstatSync(file)
+      if (st.isSymbolicLink() || !st.isFile()) return null
+      mtimeMs = st.mtimeMs
     } catch {
       return null
     }

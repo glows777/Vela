@@ -35,6 +35,8 @@ ALLOWED_ROOT_RELS = frozenset({
   ".gemini/antigravity-cli/brain",
 })
 MAX_READ_BYTES = 256 * 1024 * 1024
+MAX_ZSTD_COMPRESSED_BYTES = 16 * 1024 * 1024
+MAX_ZSTD_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 MAX_READ_LINE_BYTES = 2 * 1024 * 1024
 MAX_LINE_BYTES_DEFAULT = 256 * 1024
 MAX_RESPONSE_BYTES_DEFAULT = 3 * 1024 * 1024
@@ -94,15 +96,17 @@ def open_verified_source(root_rel, raw_path):
 
 
 def read_verified_transcript_bytes(fd, fst, raw_path):
-  data = read_all_fd(fd, fst)
   if raw_path.lower().endswith(".jsonl.zst"):
-    if len(data) > 16 * 1024 * 1024:
+    if fst is not None and fst.st_size > MAX_ZSTD_COMPRESSED_BYTES:
       raise PolicyError("file_too_large", "Remote compressed transcript exceeds 16 MiB limit")
-    decompressed = decompress_zstd_bytes(data, 32 * 1024 * 1024)
+    compressed, _ = read_fd_bounded(fd, MAX_ZSTD_COMPRESSED_BYTES)
+    if compressed is None:
+      raise PolicyError("file_too_large", "Remote compressed transcript exceeds 16 MiB limit")
+    decompressed = decompress_zstd_bytes(compressed, MAX_ZSTD_DECOMPRESSED_BYTES)
     if decompressed is None:
       raise PolicyError("io_error", f"Failed to decompress remote zstd transcript: {raw_path}")
     return decompressed
-  return data
+  return read_all_fd(fd, fst)
 
 
 def write_safe_under_root(root, dest_rel, payload_bytes):
