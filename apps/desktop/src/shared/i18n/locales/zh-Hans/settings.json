@@ -512,6 +512,7 @@
   "settings.remoteHosts.hcLinkedBadge": "关联 hc · {machine}",
   "settings.remoteHosts.hcManualFallbackHint": "也可点击上方 {addButton}，直接粘贴 {uri} 配对链接接入。",
   "settings.remoteHosts.hcReadyBadge": "hc 远程主机",
+  "settings.remoteHosts.keychainPendingHint": "正在等待 macOS 钥匙串授权——如果系统弹窗没有浮到最前，请检查其他窗口后面或副屏。",
   "settings.remoteHosts.nameLabel": "显示名称（可选）",
   "settings.remoteHosts.nameNote": "留空则使用配对链接或远端主机自带的名称。",
   "settings.remoteHosts.namePlaceholder": "例如：Studio Mac",

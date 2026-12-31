@@ -521,6 +521,7 @@
   "settings.remoteHosts.hcLinkedBadge": "hc · {machine}",
   "settings.remoteHosts.hcManualFallbackHint": "You can also pair a host directly with {addButton} using a {uri} link.",
   "settings.remoteHosts.hcReadyBadge": "hc SSH",
+  "settings.remoteHosts.keychainPendingHint": "Waiting for macOS Keychain approval — check behind other windows or on another display if the system prompt did not come to the front.",
   "settings.remoteHosts.nameLabel": "Display name (optional)",
   "settings.remoteHosts.nameNote": "Overrides the host name embedded in the pairing URI.",
   "settings.remoteHosts.namePlaceholder": "e.g. Studio Mac",

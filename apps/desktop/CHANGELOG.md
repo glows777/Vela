@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improved
+
+- **Remote Hosts macOS Keychain Approval Hint (`Settings → Devices & Mobile › Remote Hosts`)**: surfaced a calm, delayed (`2.5s`) bilingual status hint when saving Remote Host credentials on macOS (`hc` Import after probe success, `Add remote host`, `Re-import from hc`, and `Re-authenticate`) stays pending waiting on macOS Keychain authorization, and cleared stale `hc` probe errors immediately once discovery succeeds. [#1394](https://github.com/glows777/Vela/issues/1394)
+
 ## [0.17.3] - 2026-12-30
 
 ### Added

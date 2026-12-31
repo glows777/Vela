@@ -3,8 +3,8 @@
  * `Settings › Devices & Mobile › Remote Hosts`.
  */
 
-import { Trash2 } from 'lucide-react'
-import { type FormEvent, useId } from 'react'
+import { KeyRound, Trash2 } from 'lucide-react'
+import { type FormEvent, useEffect, useId, useState } from 'react'
 import type { HerdrMachine, HerdrSnapshot } from '../../shared/herdr.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
@@ -24,6 +24,60 @@ import { styles } from './settings-page-styles.ts'
 
 export const HEADLESS_BRIDGE_COMMAND =
   'bun run --cwd apps/desktop bridge --host tailscale --print-pair'
+const KEYCHAIN_HINT_DELAY_MS = 2_500
+
+function isMacPlatform(): boolean {
+  return (
+    typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+  )
+}
+
+function useMacKeychainHint(active: boolean): boolean {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (!active || !isMacPlatform()) {
+      setVisible(false)
+      return
+    }
+    const timer = window.setTimeout(
+      () => setVisible(true),
+      KEYCHAIN_HINT_DELAY_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [active])
+  return active && visible
+}
+
+function KeychainPendingHint({
+  active,
+  target,
+  className,
+}: {
+  active: boolean
+  target: string
+  className?: string
+}) {
+  const { t } = useI18n()
+  const visible = useMacKeychainHint(active)
+  if (!visible) return null
+  return (
+    <p
+      className={cn(
+        'm-0 flex items-start gap-1.5 rounded-[var(--vela-radius-sm)] border-[0.5px] border-hairline bg-canvas px-2.5 py-1.5 text-[11.5px] leading-[1.45] text-muted',
+        className,
+      )}
+      role="status"
+      data-remote-host-keychain-hint={target}
+    >
+      <KeyRound
+        size={12}
+        className="mt-[2px] flex-none text-subtle"
+        aria-hidden="true"
+      />
+      <span>{t('settings.remoteHosts.keychainPendingHint')}</span>
+    </p>
+  )
+}
 
 const STATUS_DOT = 'size-[6px] flex-none rounded-full'
 const BEARER_SECRET_RE = /\bBearer\s+[^\s"',;)]+/gi
@@ -185,16 +239,19 @@ export function RemoteHostFormActions({
   error,
   submitting,
   submitLabel,
+  hintTarget = 'form',
   onCancel,
 }: {
   error: string | null
   submitting: boolean
   submitLabel: string
+  hintTarget?: string
   onCancel: () => void
 }) {
   const { t } = useI18n()
   return (
     <>
+      <KeychainPendingHint active={submitting} target={hintTarget} />
       {error ? (
         <p className={styles.error} role="alert">
           {error}
@@ -365,6 +422,12 @@ export function RemoteHostRow({
               {projectsError}
             </span>
           ) : null}
+
+          <KeychainPendingHint
+            active={reimporting}
+            target={host.id}
+            className="mt-1.5"
+          />
         </div>
 
         <div className={styles.rowActions}>
@@ -449,6 +512,7 @@ export function RemoteHostRow({
             error={reauthError}
             submitting={reauthSubmitting}
             submitLabel={t('common.action.save')}
+            hintTarget={`reauth:${host.id}`}
             onCancel={onToggleReauth}
           />
         </form>
@@ -460,6 +524,7 @@ export function RemoteHostRow({
 export function HcImportCandidateRow({
   machine,
   importing,
+  savingCredentials = false,
   disabled,
   probeFailure,
   copiedId,
@@ -468,6 +533,7 @@ export function HcImportCandidateRow({
 }: {
   machine: HerdrMachine
   importing: boolean
+  savingCredentials?: boolean
   disabled: boolean
   probeFailure: HcProbeFailure | undefined
   copiedId: string | null
@@ -499,6 +565,12 @@ export function HcImportCandidateRow({
           {' · '}
           {t('settings.remoteHosts.hcImportSub')}
         </span>
+
+        <KeychainPendingHint
+          active={savingCredentials}
+          target={machine.name}
+          className="mt-1.5"
+        />
 
         {probeFailure ? (
           <div

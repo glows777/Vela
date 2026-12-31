@@ -95,6 +95,9 @@ export function RemoteHostsSection({
   const [importingMachines, setImportingMachines] = useState<
     ReadonlySet<string>
   >(() => new Set())
+  const [savingHcMachines, setSavingHcMachines] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   const [hcProbeFailures, setHcProbeFailures] = useState<
     Record<string, HcProbeFailure>
   >({})
@@ -259,16 +262,17 @@ export function RemoteHostsSection({
         setHcProbeFailures((prev) => ({ ...prev, [machine.name]: probe }))
         return
       }
-      const saved = await remoteHostsApi.importFromHc(machine.name, {
-        name: probe.serverName,
-      })
-      if (!mountedRef.current) return
       setHcProbeFailures((prev) => {
         if (!(machine.name in prev)) return prev
         const next = { ...prev }
         delete next[machine.name]
         return next
       })
+      setSavingHcMachines((prev) => addToSet(prev, machine.name))
+      const saved = await remoteHostsApi.importFromHc(machine.name, {
+        name: probe.serverName,
+      })
+      if (!mountedRef.current) return
       setHosts((prev) => upsertHostSummary(prev, saved))
       showFeedback(
         t('settings.remoteHosts.hcImportedFeedback', { name: saved.name }),
@@ -281,6 +285,7 @@ export function RemoteHostsSection({
       importingRef.current.delete(machine.name)
       if (mountedRef.current) {
         setImportingMachines((prev) => removeFromSet(prev, machine.name))
+        setSavingHcMachines((prev) => removeFromSet(prev, machine.name))
       }
     }
   }
@@ -520,6 +525,7 @@ export function RemoteHostsSection({
             key={machine.name}
             machine={machine}
             importing={importingMachines.has(machine.name)}
+            savingCredentials={savingHcMachines.has(machine.name)}
             disabled={!canMutate || importingMachines.has(machine.name)}
             probeFailure={hcProbeFailures[machine.name]}
             copiedId={copiedId}
@@ -639,6 +645,7 @@ export function RemoteHostsSection({
               error={addError}
               submitting={submittingAdd}
               submitLabel={t('settings.remoteHosts.connectButton')}
+              hintTarget="add"
               onCancel={resetAddForm}
             />
           </form>

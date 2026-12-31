@@ -43,6 +43,8 @@ declare global {
       emitHosts: (hosts: RemoteHostSummary[]) => void
       holdReconnect: (hostId: string) => void
       releaseReconnect: (hostId: string) => void
+      holdOp: (key: string) => void
+      releaseOp: (key: string) => void
     }
   }
 }
@@ -55,6 +57,27 @@ const { openRenderer } = setupRendererHarness((p) => {
 afterEach(() => {
   applyLocalePreference('en', 'en', false)
 })
+
+function makeMachine(
+  name: string,
+  overrides: Partial<HerdrSnapshot['machines'][number]> = {},
+): HerdrSnapshot['machines'][number] {
+  const host = overrides.host ?? '100.75.47.115'
+  return {
+    name,
+    target: `dev@${host}`,
+    id: `m-${name}`,
+    host,
+    version: '0.2.0',
+    state: 'connected',
+    session: 'default',
+    temporary: false,
+    via: false,
+    since_ms: 1000,
+    why: null,
+    ...overrides,
+  }
+}
 
 function makeHost(
   overrides: Partial<RemoteHostSummary> & { id: string; name: string },
@@ -153,58 +176,18 @@ describe('Remote Hosts Settings helpers, SSR & bilingual search', () => {
       socketPath: '/tmp/hc.sock',
       features: [],
       machines: [
-        {
-          name: 'mac-mini',
-          target: 'dev@100.75.47.115',
-          id: 'm1',
-          host: '100.75.47.115',
-          version: '0.2.0',
-          state: 'connected',
-          session: 'default',
-          temporary: false,
-          via: false,
-          since_ms: 1000,
-          why: null,
-        },
-        {
-          name: 'already-by-hc',
-          target: 'dev@100.75.47.116',
-          id: 'm2',
-          host: '100.75.47.116',
-          version: '0.2.0',
-          state: 'connected',
-          session: 'default',
-          temporary: false,
-          via: false,
-          since_ms: 1000,
-          why: null,
-        },
-        {
-          name: 'already-by-host',
-          target: 'dev@studio-mac.ts.net',
+        makeMachine('mac-mini', { id: 'm1', host: '100.75.47.115' }),
+        makeMachine('already-by-hc', { id: 'm2', host: '100.75.47.116' }),
+        makeMachine('already-by-host', {
           id: 'm3',
           host: 'studio-mac.ts.net',
-          version: '0.2.0',
-          state: 'connected',
-          session: 'default',
-          temporary: false,
-          via: false,
-          since_ms: 1000,
-          why: null,
-        },
-        {
-          name: 'offline-box',
-          target: 'dev@100.75.47.120',
+          target: 'dev@studio-mac.ts.net',
+        }),
+        makeMachine('offline-box', {
           id: 'm4',
           host: '100.75.47.120',
-          version: '0.2.0',
           state: 'disconnected',
-          session: 'default',
-          temporary: false,
-          via: false,
-          since_ms: 1000,
-          why: null,
-        },
+        }),
       ],
       terminals: [],
       docs: {},
@@ -261,6 +244,8 @@ async function installRemoteHostsSettingsBridge(
   options?: {
     failInitialListOnce?: boolean
     seedAuthRequiredProject?: boolean
+    platformOverride?: string
+    failDiscoverOnce?: string
   },
 ) {
   const seed: SettingsState = {
@@ -275,12 +260,24 @@ async function installRemoteHostsSettingsBridge(
       setupCmd,
       failInitialListOnce,
       seedAuthRequiredProject,
+      initialHosts,
+      platformOverride,
+      failDiscoverOnce,
     }: {
       initSettings: SettingsState
       setupCmd: string
       failInitialListOnce: boolean
       seedAuthRequiredProject: boolean
+      initialHosts: RemoteHostSummary[]
+      platformOverride?: string
+      failDiscoverOnce?: string
     }) => {
+      if (platformOverride) {
+        Object.defineProperty(navigator, 'platform', {
+          configurable: true,
+          value: platformOverride,
+        })
+      }
       const copied: string[] = []
       const discoverCalls: string[] = []
       const importCalls: Array<{ machine: string; name?: string }> = []
@@ -293,11 +290,12 @@ async function installRemoteHostsSettingsBridge(
       const removeCalls: string[] = []
       const herdrListeners = new Set<(snap: HerdrSnapshot) => void>()
       const remoteHostListeners = new Set<(event: RemoteHostsEvent) => void>()
-      const heldReconnects = new Map<
+      const heldOps = new Map<
         string,
         { promise: Promise<void>; resolve: () => void }
       >()
       let failList = failInitialListOnce
+      let pendingFailDiscover = failDiscoverOnce
 
       let herdrSnapshot: HerdrSnapshot = {
         connection: 'connected',
@@ -313,26 +311,7 @@ async function installRemoteHostsSettingsBridge(
         sessionTitles: {},
       }
 
-      let hosts: RemoteHostSummary[] = seedAuthRequiredProject
-        ? [
-            {
-              id: 'studio',
-              name: 'Studio Mac',
-              baseUrl: 'https://studio-mac.ts.net:8443',
-              serverId: 'srv-studio',
-              source: 'pair_uri',
-              addedAt: 1_000,
-              updatedAt: 1_000,
-              hasToken: true,
-              tokenStorage: 'safeStorage',
-              status: {
-                state: 'auth_required',
-                latencyMs: null,
-                lastConnectedAt: 1_000,
-              },
-            },
-          ]
-        : []
+      let hosts: RemoteHostSummary[] = structuredClone(initialHosts)
 
       const emitHosts = (next: RemoteHostSummary[]) => {
         failList = false
@@ -392,17 +371,21 @@ async function installRemoteHostsSettingsBridge(
           for (const listener of herdrListeners) listener(copy)
         },
         emitHosts,
-        holdReconnect: (hostId) => {
+        holdReconnect: (hostId) =>
+          window.__remoteHostsSettingsTest?.holdOp(`reconnect:${hostId}`),
+        releaseReconnect: (hostId) =>
+          window.__remoteHostsSettingsTest?.releaseOp(`reconnect:${hostId}`),
+        holdOp: (key) => {
           let resolve!: () => void
           const promise = new Promise<void>((res) => {
             resolve = res
           })
-          heldReconnects.set(hostId, { promise, resolve })
+          heldOps.set(key, { promise, resolve })
         },
-        releaseReconnect: (hostId) => {
-          const entry = heldReconnects.get(hostId)
+        releaseOp: (key) => {
+          const entry = heldOps.get(key)
           if (!entry) return
-          heldReconnects.delete(hostId)
+          heldOps.delete(key)
           entry.resolve()
         },
       }
@@ -469,79 +452,58 @@ async function installRemoteHostsSettingsBridge(
           onState: () => () => {},
         },
         ...(seedAuthRequiredProject
-          ? {
-              projects: {
-                listProjects: async () => [
-                  {
-                    schemaVersion: 1,
-                    id: 'proj-alpha',
-                    slug: 'alpha',
-                    hostId: 'studio',
-                    hostName: 'Studio Mac',
-                    name: 'Alpha Remote',
-                    goal: '',
-                    repos: [],
-                    engineDefaults: {
-                      coordinator: { engine: 'claude' },
-                      defaultThread: { engine: 'claude' },
-                    },
-                    useAccountMemory: true,
-                    p2pEnabled: false,
-                    autoSleepIdleThreads: false,
-                    worktreeSetupScript: '',
-                    pinned: false,
-                    archived: false,
-                    mainTerminalAddress: null,
-                    createdAt: 1_000,
-                    updatedAt: 1_000,
-                  },
-                ],
-                info: async () => ({
-                  project: {
-                    schemaVersion: 1,
-                    id: 'proj-alpha',
-                    slug: 'alpha',
-                    hostId: 'studio',
-                    hostName: 'Studio Mac',
-                    name: 'Alpha Remote',
-                    goal: '',
-                    repos: [],
-                    engineDefaults: {
-                      coordinator: { engine: 'claude' },
-                      defaultThread: { engine: 'claude' },
-                    },
-                    useAccountMemory: true,
-                    p2pEnabled: false,
-                    autoSleepIdleThreads: false,
-                    worktreeSetupScript: '',
-                    pinned: false,
-                    archived: false,
-                    mainTerminalAddress: null,
-                    createdAt: 1_000,
-                    updatedAt: 1_000,
-                  },
-                  instructions: '',
-                  threads: [],
-                  pendingProposals: [],
-                  pendingP2PApprovals: [],
-                  p2pGrants: [],
-                  memoryFiles: [],
-                }),
-                routines: async () => [],
-                listMessages: async () => ({
-                  projectSlug: 'alpha',
-                  target: 'channel',
-                  messages: [],
-                  hasMore: false,
-                }),
-                listSubscriptions: async () => ({
-                  projectSlug: 'alpha',
-                  subscriptions: [],
-                }),
-                setPresenceView: async () => ({ ok: true }),
-                onEvent: () => () => {},
-              } as unknown as DesktopBridge['projects'],
-            }
+          ? (() => {
+              const alphaProject = {
+                schemaVersion: 1,
+                id: 'proj-alpha',
+                slug: 'alpha',
+                hostId: 'studio',
+                hostName: 'Studio Mac',
+                name: 'Alpha Remote',
+                goal: '',
+                repos: [],
+                engineDefaults: {
+                  coordinator: { engine: 'claude' },
+                  defaultThread: { engine: 'claude' },
+                },
+                useAccountMemory: true,
+                p2pEnabled: false,
+                autoSleepIdleThreads: false,
+                worktreeSetupScript: '',
+                pinned: false,
+                archived: false,
+                mainTerminalAddress: null,
+                createdAt: 1_000,
+                updatedAt: 1_000,
+              }
+              return {
+                projects: {
+                  listProjects: async () => [alphaProject],
+                  info: async () => ({
+                    project: alphaProject,
+                    instructions: '',
+                    threads: [],
+                    pendingProposals: [],
+                    pendingP2PApprovals: [],
+                    p2pGrants: [],
+                    memoryFiles: [],
+                  }),
+                  routines: async () => [],
+                  listMessages: async () => ({
+                    projectSlug: 'alpha',
+                    target: 'channel',
+                    messages: [],
+                    hasMore: false,
+                  }),
+                  listSubscriptions: async () => ({
+                    projectSlug: 'alpha',
+                    subscriptions: [],
+                  }),
+                  setPresenceView: async () => ({ ok: true }),
+                  onEvent: () => () => {},
+                } as unknown as DesktopBridge['projects'],
+              }
+            })()
           : {}),
         remoteHosts: {
           list: async () => {
@@ -554,6 +516,8 @@ async function installRemoteHostsSettingsBridge(
           },
           addPairingUri: async (uri, name) => {
             addUriCalls.push({ uri, name })
+            const addGate = heldOps.get('addUri')
+            if (addGate) await addGate.promise
             if (uri.includes('bad-host')) {
               throw new Error(
                 `Refusing plaintext http://bad-host for ${uri} (token=super-secret-token-xyz987)`,
@@ -582,11 +546,19 @@ async function installRemoteHostsSettingsBridge(
           },
           discoverFromHc: async (machine): Promise<RemoteHostHcProbeResult> => {
             discoverCalls.push(machine)
-            if (machine === 'linux-box') {
+            const gate = heldOps.get(`discover:${machine}`)
+            if (gate) await gate.promise
+            if (machine === 'linux-box' || pendingFailDiscover === machine) {
+              if (pendingFailDiscover === machine) {
+                pendingFailDiscover = undefined
+              }
               return {
                 ok: false,
                 machine,
-                code: 'bridge_not_configured',
+                code:
+                  machine === 'linux-box'
+                    ? 'bridge_not_configured'
+                    : 'bridge_unreachable',
                 message: `Remote machine "${machine}" has no ~/.vela/mobile-bridge.json config.`,
                 setupHint: setupCmd,
               }
@@ -604,6 +576,8 @@ async function installRemoteHostsSettingsBridge(
           },
           importFromHc: async (machine, options) => {
             importCalls.push({ machine, name: options?.name })
+            const importGate = heldOps.get(`import:${machine}`)
+            if (importGate) await importGate.promise
             const imported: RemoteHostSummary = {
               id: 'macmini',
               name: options?.name || 'Mac Mini',
@@ -628,7 +602,7 @@ async function installRemoteHostsSettingsBridge(
           },
           reconnect: async (hostId) => {
             reconnectCalls.push(hostId)
-            const gate = heldReconnects.get(hostId)
+            const gate = heldOps.get(`reconnect:${hostId}`)
             if (gate) await gate.promise
             const target = hosts.find((h) => h.id === hostId)
             if (!target) throw new Error(`Unknown remote host "${hostId}".`)
@@ -646,6 +620,8 @@ async function installRemoteHostsSettingsBridge(
           },
           updateToken: async (hostId, input) => {
             updateTokenCalls.push({ hostId, input })
+            const gate = heldOps.get(`updateToken:${hostId}`)
+            if (gate) await gate.promise
             if (input.token === 'bad-tok-secret-42') {
               throw new Error(
                 'Authentication failed (HTTP 401) for Bearer bad-tok-secret-42',
@@ -685,6 +661,21 @@ async function installRemoteHostsSettingsBridge(
       setupCmd: HEADLESS_BRIDGE_COMMAND,
       failInitialListOnce: options?.failInitialListOnce === true,
       seedAuthRequiredProject: options?.seedAuthRequiredProject === true,
+      initialHosts: options?.seedAuthRequiredProject
+        ? [
+            makeHost({
+              id: 'studio',
+              name: 'Studio Mac',
+              status: {
+                state: 'auth_required',
+                latencyMs: null,
+                lastConnectedAt: 1_000,
+              },
+            }),
+          ]
+        : [],
+      platformOverride: options?.platformOverride,
+      failDiscoverOnce: options?.failDiscoverOnce,
     },
   )
 }
@@ -741,36 +732,14 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
 
       // 3. Connected hc machines appear inline: unconfigured machine shows bridge_not_configured copyable hint;
       //    configured machine imports cleanly in one click.
-      await page.evaluate(() => {
-        window.__remoteHostsSettingsTest?.setHerdrMachines([
-          {
-            name: 'linux-box',
-            target: 'dev@100.75.47.110',
-            id: 'm-linux',
-            host: '100.75.47.110',
-            version: '0.2.0',
-            state: 'connected',
-            session: 'default',
-            temporary: false,
-            via: false,
-            since_ms: 1000,
-            why: null,
-          },
-          {
-            name: 'mac-mini',
-            target: 'dev@100.75.47.115',
-            id: 'm-mini',
-            host: '100.75.47.115',
-            version: '0.2.0',
-            state: 'connected',
-            session: 'default',
-            temporary: false,
-            via: false,
-            since_ms: 1000,
-            why: null,
-          },
-        ])
-      })
+      await page.evaluate(
+        (machines) =>
+          window.__remoteHostsSettingsTest?.setHerdrMachines(machines),
+        [
+          makeMachine('linux-box', { id: 'm-linux', host: '100.75.47.110' }),
+          makeMachine('mac-mini', { id: 'm-mini', host: '100.75.47.115' }),
+        ],
+      )
 
       const linuxCandidate = page.locator(
         '[data-remote-host-hc-candidate="linux-box"]',
@@ -808,47 +777,38 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
 
       // 4. Live REMOTE_HOSTS_EVENT updates status & projectsError diagnostic, and concurrent
       //    per-host Reconnect lets Host B reconnect while Host A's reconnect is still pending.
-      await page.evaluate(() => {
-        const now = Date.now()
-        window.__remoteHostsSettingsTest?.emitHosts([
-          {
+      await page.evaluate(
+        (nextHosts) => {
+          window.__remoteHostsSettingsTest?.emitHosts(nextHosts)
+          window.__remoteHostsSettingsTest?.holdReconnect('studio')
+        },
+        [
+          makeHost({
             id: 'studio',
             name: 'Studio Mac',
-            baseUrl: 'https://studio-mac.ts.net:8443',
-            serverId: 'srv-studio',
-            source: 'pair_uri',
-            addedAt: now,
-            updatedAt: now,
-            hasToken: true,
-            tokenStorage: 'safeStorage',
             status: {
               state: 'disconnected',
               latencyMs: null,
-              lastConnectedAt: now,
+              lastConnectedAt: 1_000,
               projectsError:
                 'Remote Host Bridge does not have Projects enabled (.projects-controller.lock).',
             },
-          },
-          {
+          }),
+          makeHost({
             id: 'macmini',
             name: 'Mac Mini',
             baseUrl: 'http://100.75.47.115:4747',
             serverId: 'srv-mac-mini',
             source: 'hc_import',
             hcMachine: 'mac-mini',
-            addedAt: now,
-            updatedAt: now,
-            hasToken: true,
-            tokenStorage: 'safeStorage',
             status: {
               state: 'disconnected',
               latencyMs: null,
-              lastConnectedAt: now,
+              lastConnectedAt: 1_000,
             },
-          },
-        ])
-        window.__remoteHostsSettingsTest?.holdReconnect('studio')
-      })
+          }),
+        ],
+      )
 
       const projectsDiag = page.locator(
         '[data-remote-host-projects-error="studio"]',
@@ -897,44 +857,33 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
       expect(await studioRow.innerText()).toContain('Connected · 21 ms')
 
       // Transition Mac Mini into auth_required for one-click Re-import from hc.
-      await page.evaluate(() => {
-        const now = Date.now()
-        window.__remoteHostsSettingsTest?.emitHosts([
-          {
+      await page.evaluate(
+        (nextHosts) => window.__remoteHostsSettingsTest?.emitHosts(nextHosts),
+        [
+          makeHost({
             id: 'studio',
             name: 'Studio Mac',
-            baseUrl: 'https://studio-mac.ts.net:8443',
-            serverId: 'srv-studio',
-            source: 'pair_uri',
-            addedAt: now,
-            updatedAt: now,
-            hasToken: true,
-            tokenStorage: 'safeStorage',
             status: {
               state: 'connected',
               latencyMs: 21,
-              lastConnectedAt: now,
+              lastConnectedAt: 1_000,
             },
-          },
-          {
+          }),
+          makeHost({
             id: 'macmini',
             name: 'Mac Mini',
             baseUrl: 'http://100.75.47.115:4747',
             serverId: 'srv-mac-mini',
             source: 'hc_import',
             hcMachine: 'mac-mini',
-            addedAt: now,
-            updatedAt: now,
-            hasToken: true,
-            tokenStorage: 'safeStorage',
             status: {
               state: 'auth_required',
               latencyMs: null,
-              lastConnectedAt: now,
+              lastConnectedAt: 1_000,
             },
-          },
-        ])
-      })
+          }),
+        ],
+      )
 
       // 5. auth_required flows: one-click Re-import from linked hc machine on Mac Mini,
       //    and inline URI/token Re-authenticate with secret redaction on Studio Mac.
@@ -952,44 +901,33 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
         )
         .waitFor()
 
-      await page.evaluate(() => {
-        const now = Date.now()
-        window.__remoteHostsSettingsTest?.emitHosts([
-          {
+      await page.evaluate(
+        (nextHosts) => window.__remoteHostsSettingsTest?.emitHosts(nextHosts),
+        [
+          makeHost({
             id: 'studio',
             name: 'Studio Mac',
-            baseUrl: 'https://studio-mac.ts.net:8443',
-            serverId: 'srv-studio',
-            source: 'pair_uri',
-            addedAt: now,
-            updatedAt: now,
-            hasToken: true,
-            tokenStorage: 'safeStorage',
             status: {
               state: 'auth_required',
               latencyMs: null,
-              lastConnectedAt: now,
+              lastConnectedAt: 1_000,
             },
-          },
-          {
+          }),
+          makeHost({
             id: 'macmini',
             name: 'Mac Mini',
             baseUrl: 'http://100.75.47.115:4747',
             serverId: 'srv-mac-mini',
             source: 'hc_import',
             hcMachine: 'mac-mini',
-            addedAt: now,
-            updatedAt: now,
-            hasToken: true,
-            tokenStorage: 'safeStorage',
             status: {
               state: 'connected',
               latencyMs: 12,
-              lastConnectedAt: now,
+              lastConnectedAt: 1_000,
             },
-          },
-        ])
-      })
+          }),
+        ],
+      )
 
       await studioRow
         .getByRole('button', { name: 'Re-authenticate', exact: true })
@@ -1114,6 +1052,148 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
         .waitFor()
     } finally {
       await init.dispose()
+    }
+  }, 25_000)
+
+  test('shows delayed macOS Keychain hint while saving credentials (never during hc probe or on non-macOS)', async () => {
+    const keychainDelayMs = 2_500
+    const macMachine = makeMachine('mac-mini', { id: 'm1' })
+    const anyHint = page.locator('[data-remote-host-keychain-hint]')
+    const hold = (key: string) =>
+      page.evaluate((k) => window.__remoteHostsSettingsTest?.holdOp(k), key)
+    const release = (key: string) =>
+      page.evaluate((k) => window.__remoteHostsSettingsTest?.releaseOp(k), key)
+    const openDevices = async () => {
+      await openRenderer()
+      await page.getByRole('button', { name: 'Settings' }).click()
+      await page.locator('[data-settings-tab="devices"]').click()
+      await page.evaluate(
+        (m) => window.__remoteHostsSettingsTest?.setHerdrMachines([m]),
+        macMachine,
+      )
+    }
+
+    const initMac = await installRemoteHostsSettingsBridge(page, {
+      platformOverride: 'MacIntel',
+      failDiscoverOnce: 'mac-mini',
+    })
+    try {
+      await page.clock.install()
+      await openDevices()
+      const importBtn = page
+        .locator('[data-remote-host-hc-candidate="mac-mini"]')
+        .getByRole('button', { name: 'Import', exact: true })
+      await importBtn.click()
+      const setupHint = page.locator('[data-remote-host-setup-hint="mac-mini"]')
+      await setupHint.waitFor()
+
+      await hold('discover:mac-mini')
+      await hold('import:mac-mini')
+      await importBtn.click()
+      await page.clock.runFor(keychainDelayMs + 500)
+      expect(await anyHint.count()).toBe(0)
+
+      await release('discover:mac-mini')
+      await setupHint.waitFor({ state: 'hidden' })
+      await page.clock.runFor(keychainDelayMs - 1_000)
+      expect(await anyHint.count()).toBe(0)
+      await page.clock.runFor(1_100)
+      const hcHint = page.locator('[data-remote-host-keychain-hint="mac-mini"]')
+      await hcHint.waitFor()
+      expect(await hcHint.innerText()).toContain(
+        'Waiting for macOS Keychain approval',
+      )
+      await release('import:mac-mini')
+      const miniRow = page.locator('[data-remote-host-row="macmini"]')
+      await miniRow.waitFor()
+      expect(await hcHint.count()).toBe(0)
+
+      // Add remote host form also surfaces and clears the delayed macOS Keychain hint.
+      await page
+        .getByRole('button', { name: 'Add remote host', exact: true })
+        .click()
+      await hold('addUri')
+      const addForm = page.locator('[data-remote-host-add-form="true"]')
+      await addForm
+        .getByLabel('Pairing URI')
+        .fill(
+          'vela://pair?url=https%3A%2F%2Fstudio-mac.ts.net%3A8443&token=ok-123456',
+        )
+      await addForm
+        .getByRole('button', { name: 'Connect', exact: true })
+        .click()
+      await page.clock.runFor(keychainDelayMs + 100)
+      const addHint = page.locator('[data-remote-host-keychain-hint="add"]')
+      await addHint.waitFor()
+      await release('addUri')
+      await page.locator('[data-remote-host-row="studio"]').waitFor()
+      expect(await addHint.count()).toBe(0)
+
+      // Re-import from hc & Re-authenticate also show delayed macOS Keychain hint.
+      const auth = {
+        state: 'auth_required' as const,
+        latencyMs: null,
+        lastConnectedAt: 1,
+      }
+      await page.evaluate(
+        (h) => window.__remoteHostsSettingsTest?.emitHosts(h),
+        [
+          makeHost({
+            id: 'macmini',
+            name: 'Mac Mini',
+            source: 'hc_import',
+            hcMachine: 'mac-mini',
+            status: auth,
+          }),
+          makeHost({ id: 'studio', name: 'Studio Mac', status: auth }),
+        ],
+      )
+      const waitConnected = (id: string) =>
+        page
+          .locator(
+            `[data-remote-host-row="${id}"][data-remote-host-status="connected"]`,
+          )
+          .waitFor()
+      await hold('import:mac-mini')
+      await miniRow.getByRole('button', { name: 'Re-import from hc' }).click()
+      await page.clock.runFor(keychainDelayMs + 100)
+      await page.locator('[data-remote-host-keychain-hint="macmini"]').waitFor()
+      await release('import:mac-mini')
+      await waitConnected('macmini')
+
+      const studioRow = page.locator('[data-remote-host-row="studio"]')
+      await studioRow.getByRole('button', { name: 'Re-authenticate' }).click()
+      const reauthForm = page.locator('[data-remote-host-reauth="studio"]')
+      await reauthForm.getByLabel(/pairing URI or bearer token/i).fill('tok-1')
+      await hold('updateToken:studio')
+      await reauthForm.getByRole('button', { name: 'Save' }).click()
+      await page.clock.runFor(keychainDelayMs + 100)
+      await page
+        .locator('[data-remote-host-keychain-hint="reauth:studio"]')
+        .waitFor()
+      await release('updateToken:studio')
+      await waitConnected('studio')
+      expect(await anyHint.count()).toBe(0)
+    } finally {
+      await initMac.dispose()
+    }
+
+    const initLinux = await installRemoteHostsSettingsBridge(page, {
+      platformOverride: 'Linux x86_64',
+    })
+    try {
+      await openDevices()
+      await hold('import:mac-mini')
+      await page
+        .locator('[data-remote-host-hc-candidate="mac-mini"]')
+        .getByRole('button', { name: 'Import' })
+        .click()
+      await page.clock.runFor(keychainDelayMs + 500)
+      expect(await anyHint.count()).toBe(0)
+      await release('import:mac-mini')
+      await page.locator('[data-remote-host-row="macmini"]').waitFor()
+    } finally {
+      await initLinux.dispose()
     }
   }, 25_000)
 })
