@@ -199,4 +199,4 @@ Every model request records input, output, cache-read and cache-write tokens and
 - `runtime.sessions.inspect(sessionId)` in the SDK returns `{ usage, context, ... }` with token totals, context percentage, and compaction state.
 - Each request records input, output, cache-read, cache-write tokens and cost in `usage_records` in `$VELA_DIR/vela.db` (or `<agentDir>/vela.db` in `createRuntime({ agentDir })`). `--no-session` keeps the same totals in memory without persisting to disk.
 
-`usage` events carry the same numbers per request. See [SDK](sdk.md#events).
+Extension `usage` notification events carry the same numbers per request (see [Extensions](extensions.md#notification-events)); durable `message_committed` runtime events also include per-message `usage` (see [SDK](sdk.md#events)).

@@ -75,10 +75,15 @@ export interface ParameterizedMessageParams {
   readonly "main.herdr.rewind.resendUnsupportedAgent": { readonly agent: string | number }
   readonly "main.herdr.rewind.unsupportedAgent": { readonly agent: string | number }
   readonly "main.herdr.submit.startupBlockedCredential": { readonly agent: string | number }
+  readonly "main.herdr.submit.startupBlockedCredentialAutoRecover": { readonly agent: string | number }
   readonly "main.herdr.submit.startupBlockedFolderTrust": { readonly agent: string | number }
+  readonly "main.herdr.submit.startupBlockedFolderTrustAutoRecover": { readonly agent: string | number }
   readonly "main.herdr.submit.startupBlockedGeneric": { readonly agent: string | number }
+  readonly "main.herdr.submit.startupBlockedGenericAutoRecover": { readonly agent: string | number }
   readonly "main.herdr.submit.startupBlockedPicker": { readonly agent: string | number }
+  readonly "main.herdr.submit.startupBlockedPickerAutoRecover": { readonly agent: string | number }
   readonly "main.herdr.submit.startupBlockedSignIn": { readonly agent: string | number }
+  readonly "main.herdr.submit.startupBlockedSignInAutoRecover": { readonly agent: string | number }
   readonly "main.herdrNotify.authTitle": { readonly label: string | number }
   readonly "main.herdrNotify.errorTitle": { readonly label: string | number }
   readonly "main.herdrNotify.finishedTitle": { readonly label: string | number }

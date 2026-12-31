@@ -16,6 +16,7 @@ import type {
   ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
 import {
+  formatProjectKey,
   isLocalProjectHostId,
   type ProjectKey,
   type RemoteHostId,
@@ -88,12 +89,50 @@ let unsubscribeHosts: (() => void) | null = null
 const listeners = new Set<() => void>()
 const inflightDetails = new Map<
   ProjectKey,
-  Promise<ProjectDetailState | null>
+  { seq: number; promise: Promise<ProjectDetailState | null> }
 >()
+const detailRequestSeq = new Map<ProjectKey, number>()
+const detailMutationSeq = new Map<ProjectKey, number>()
+let nextDetailRequestSeq = 0
 const hostRefreshGen = new Map<RemoteHostId, number>()
 
 function emit(): void {
   for (const listener of [...listeners]) listener()
+}
+
+function bumpDetailMutationSeq(key: ProjectKey): void {
+  detailMutationSeq.set(key, (detailMutationSeq.get(key) ?? 0) + 1)
+}
+
+function pruneDetailTracking(predicate: (key: ProjectKey) => boolean): void {
+  for (const key of inflightDetails.keys()) {
+    if (predicate(key)) inflightDetails.delete(key)
+  }
+  for (const key of detailRequestSeq.keys()) {
+    if (predicate(key)) detailRequestSeq.delete(key)
+  }
+  for (const key of detailMutationSeq.keys()) {
+    if (predicate(key)) detailMutationSeq.delete(key)
+  }
+}
+
+function liveMutationKeyForEvent(
+  event: ProjectsBridgeEvent,
+): ProjectKey | null {
+  const hostId = isLocalProjectHostId(event.hostId) ? undefined : event.hostId
+  switch (event.type) {
+    case 'thread_launched':
+    case 'thread_adopted':
+    case 'thread_resolved':
+    case 'thread_reopened':
+    case 'thread_worktree_cleaned':
+      return formatProjectKey(hostId, event.projectSlug)
+    case 'proposal_created':
+    case 'proposal_updated':
+      return formatProjectKey(hostId, event.proposal.projectSlug)
+    default:
+      return null
+  }
 }
 
 function getHostGeneration(hostId: RemoteHostId): number {
@@ -148,6 +187,15 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
   ) {
     return
   }
+  if (event.type === 'project_deleted') {
+    const deletedKey = formatProjectKey(
+      isLocalProjectHostId(event.hostId) ? undefined : event.hostId,
+      event.slug,
+    )
+    pruneDetailTracking((key) => key === deletedKey)
+  }
+  const mutatedKey = liveMutationKeyForEvent(event)
+  if (mutatedKey) bumpDetailMutationSeq(mutatedKey)
   const reduced = reduceProjectsBridgeEvent(event)
   if (reduced.forwardMessageEvent) {
     applyProjectMessageEvent(event)
@@ -180,6 +228,9 @@ export async function refreshRemoteHostProjects(
     )
     const freshKeys = new Set(hostProjects.map(projectRecordKey))
     const hostPrefix = `@${hostId}/`
+    pruneDetailTracking(
+      (key) => key.startsWith(hostPrefix) && !freshKeys.has(key),
+    )
 
     updateProjectsStoreState((prev) => {
       const pruned = pruneKeysFromState(
@@ -235,6 +286,7 @@ function handleRemoteHostsTransition(
     if (!nextById.has(prev.id)) {
       bumpHostGeneration(prev.id)
       const hostPrefix = `@${prev.id}/`
+      pruneDetailTracking((key) => key.startsWith(hostPrefix))
       clearProjectMessagesForHost(prev.id)
       updateProjectsStoreState((cur) => {
         const pruned = pruneKeysFromState(cur, (key) =>
@@ -356,17 +408,24 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   }
 }
 
-export async function loadProjectDetail(
+async function loadProjectDetailInternal(
   projectKey: ProjectKey,
+  force: boolean,
+  mutationRetries: number,
 ): Promise<ProjectDetailState | null> {
   const bridge = getProjectsBridge()
   if (!bridge || !projectKey) return null
   const { hostId, projectSlug, key } = splitProjectKey(projectKey)
   if (hostId && !isConfiguredRemoteHost(hostId)) return null
-  const existing = inflightDetails.get(key)
-  if (existing) return existing
+  if (!force) {
+    const existing = inflightDetails.get(key)
+    if (existing) return existing.promise
+  }
 
   const startGen = hostId ? getHostGeneration(hostId) : 0
+  const reqSeq = ++nextDetailRequestSeq
+  detailRequestSeq.set(key, reqSeq)
+  const startMutationSeq = detailMutationSeq.get(key) ?? 0
   const task = (async (): Promise<ProjectDetailState | null> => {
     try {
       const info = await bridge.info({
@@ -379,6 +438,19 @@ export async function loadProjectDetail(
           getHostGeneration(hostId) !== startGen)
       ) {
         return null
+      }
+      if (detailRequestSeq.get(key) !== reqSeq) {
+        return state.detailsByKey[key] ?? null
+      }
+      if ((detailMutationSeq.get(key) ?? 0) !== startMutationSeq) {
+        if (mutationRetries < 1) {
+          if (inflightDetails.get(key)?.seq === reqSeq) {
+            inflightDetails.delete(key)
+          }
+          return await loadProjectDetailInternal(key, true, mutationRetries + 1)
+        }
+        const liveDetail = state.detailsByKey[key]
+        if (liveDetail) return liveDetail
       }
       const normalizedProject = normalizeProjectHost(info.project, hostId)
       const prevDetail = state.detailsByKey[key]
@@ -456,6 +528,9 @@ export async function loadProjectDetail(
       ) {
         return null
       }
+      if (detailRequestSeq.get(key) !== reqSeq) {
+        return null
+      }
       const message = errorMessage(cause)
       updateProjectsStoreState((prev) => {
         const cur = prev.detailsByKey[key]
@@ -474,12 +549,21 @@ export async function loadProjectDetail(
       })
       return null
     } finally {
-      inflightDetails.delete(key)
+      if (inflightDetails.get(key)?.seq === reqSeq) {
+        inflightDetails.delete(key)
+      }
     }
   })()
 
-  inflightDetails.set(key, task)
+  inflightDetails.set(key, { seq: reqSeq, promise: task })
   return task
+}
+
+export async function loadProjectDetail(
+  projectKey: ProjectKey,
+  opts?: { force?: boolean },
+): Promise<ProjectDetailState | null> {
+  return await loadProjectDetailInternal(projectKey, opts?.force === true, 0)
 }
 
 export function startProjectsStore(): void {
@@ -507,11 +591,14 @@ export function stopProjectsStore(): void {
   unsubscribeHosts = null
   started = false
   inflightDetails.clear()
+  detailRequestSeq.clear()
+  detailMutationSeq.clear()
   hostRefreshGen.clear()
 }
 
 export function resetProjectsStoreForTest(): void {
   stopProjectsStore()
+  nextDetailRequestSeq = 0
   resetProjectMessagesStoreForTest()
   resetRemoteHostsStoreForTest()
   state = INITIAL_PROJECTS_STORE_STATE

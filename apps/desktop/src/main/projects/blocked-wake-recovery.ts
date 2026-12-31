@@ -17,10 +17,17 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
+  STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../shared/projects.ts'
 import {
+  type BlockingDialogKind,
   evaluateDeliveryGate,
+  formatStartupBlockedMessage,
   HerdrAgentStartupBlockedError,
+  normalizeBlockingDialogKind,
+  normalizeScreenEngine,
+  resolveTerminalScreenEngine,
+  type ScreenEngine,
 } from '../herdr/screen-state/index.ts'
 import {
   isTerminalNotFoundError,
@@ -28,18 +35,20 @@ import {
 } from '../herdr/terminal-lifecycle/index.ts'
 import type { ProjectHerdrClient } from './launcher.ts'
 import type { ProjectMcpTurnCloseEvent } from './mcp-tools.ts'
+import type { ProjectWakeReason } from './presence.ts'
 import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import type { ProjectWakeScheduler } from './wake-scheduler.ts'
-import type {
-  ProjectWakePacket,
-  ProjectWakeTarget,
-  QueuedWakeItem,
-  WakeTimerDriver,
-  WakeTimerHandle,
+import {
+  type ProjectWakePacket,
+  type ProjectWakeTarget,
+  pickPrimaryWakeReason,
+  type QueuedWakeItem,
+  sessionSlotKey,
+  type WakeTimerDriver,
+  type WakeTimerHandle,
 } from './wake-scheduler-helpers.ts'
-import { sessionSlotKey } from './wake-scheduler-helpers.ts'
 
 const DEFAULT_BLOCKED_WAKE_RECOVERY_POLL_MS = 1_000
 const DEFAULT_BLOCKED_WAKE_RECOVERY_TIMEOUT_MS = 10 * 60_000
@@ -75,16 +84,82 @@ export type StartupBlockedWakeInfo = {
   packet: ProjectWakePacket
   terminalAddress: string
   error: Error
+  engine?: ScreenEngine
+  dialogKind?: BlockingDialogKind
+  originalReason?: ProjectWakeReason
   uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
+}
+
+export type RecordedStartupBlockedWake = {
+  engine: ScreenEngine
+  dialogKind: BlockingDialogKind
+  reason: string
+}
+
+type BlockedWakeRecoveryAbandonedInfo = {
+  projectSlug: string
+  target: ProjectWakeTarget
+  terminalAddress: string
+  fallbackMessage: string
+  originalReason: ProjectWakeReason
+}
+
+export function buildAutoRecoveringStartupBlockedError(
+  recorded: RecordedStartupBlockedWake,
+): HerdrAgentStartupBlockedError {
+  return new HerdrAgentStartupBlockedError({
+    engine: recorded.engine,
+    dialogKind: recorded.dialogKind,
+    reason: recorded.reason,
+    autoRecovering: true,
+    turnErrorReason: STARTUP_BLOCKED_RECOVERING_REASON,
+  })
 }
 
 function isStartupBlockedWakeError(cause: unknown): boolean {
   if (cause instanceof HerdrAgentStartupBlockedError) return true
-  const rawCode =
-    typeof (cause as { code?: unknown })?.code === 'string'
-      ? (cause as { code: string }).code.trim().toLowerCase()
-      : ''
-  return rawCode === 'agent_blocked'
+  const rawCode = (cause as { code?: unknown })?.code
+  return (
+    typeof rawCode === 'string' &&
+    rawCode.trim().toLowerCase() === 'agent_blocked'
+  )
+}
+
+function mcpTarget(input: {
+  role: 'main' | 'thread'
+  threadId: string
+}): ProjectWakeTarget {
+  return input.role === 'main'
+    ? { role: 'coordinator' }
+    : { role: 'thread', threadId: input.threadId }
+}
+
+function extractStartupBlockedDetails(
+  cause: unknown,
+  snapTerm: HerdrTerminal | undefined,
+): RecordedStartupBlockedWake {
+  const fallbackEngine = snapTerm
+    ? resolveTerminalScreenEngine(snapTerm)
+    : 'unknown'
+  if (cause instanceof HerdrAgentStartupBlockedError) {
+    return {
+      engine: cause.engine !== 'unknown' ? cause.engine : fallbackEngine,
+      dialogKind: cause.dialogKind,
+      reason: cause.reason,
+    }
+  }
+  const raw = cause as Record<string, unknown> | null
+  const rawEngine =
+    typeof raw?.engine === 'string'
+      ? normalizeScreenEngine(raw.engine)
+      : 'unknown'
+  const engine = rawEngine !== 'unknown' ? rawEngine : fallbackEngine
+  const dialogKind = normalizeBlockingDialogKind(raw?.dialogKind)
+  const reason =
+    typeof raw?.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim()
+      : dialogKind
+  return { engine, dialogKind, reason }
 }
 
 /**
@@ -105,57 +180,60 @@ export async function maybeRecordStartupBlockedWake(params: {
   deliveryResult?: Exclude<ManagedTerminalDeliverTextResult, { ok: true }>
   uploadedPathsByItem?: ReadonlyMap<QueuedWakeItem, readonly string[]>
   now: () => number
-}): Promise<boolean> {
-  if (!params.recovery?.isWakeStillActive(params.packet)) return false
+}): Promise<RecordedStartupBlockedWake | null> {
+  if (!params.recovery?.isWakeStillActive(params.packet)) return null
   const err =
     params.cause instanceof Error
       ? params.cause
       : new Error(String(params.cause))
+  const snapTerm =
+    params.herdr.client
+      .getSnapshot()
+      .terminals.find((t) => t.address === params.terminalAddress) ??
+    params.targetTerminal
+  let recorded: RecordedStartupBlockedWake | null = null
   if (isStartupBlockedWakeError(params.cause)) {
-    return params.recovery.recordBlockedWake({
-      packet: params.packet,
-      terminalAddress: params.terminalAddress,
-      error: err,
-      uploadedPathsByItem: params.uploadedPathsByItem,
-    })
-  }
-  if (
-    params.deliveryResult?.kind !== 'blocked' ||
-    !params.herdr.client.readScreen
+    recorded = extractStartupBlockedDetails(params.cause, snapTerm)
+  } else if (
+    params.deliveryResult?.kind === 'blocked' &&
+    params.herdr.client.readScreen
   ) {
-    return false
-  }
-  try {
-    const screen = (
-      await params.herdr.client.readScreen(params.terminalAddress)
-    ).text
-    const snapTerm =
-      params.herdr.client
-        .getSnapshot()
-        .terminals.find((t) => t.address === params.terminalAddress) ??
-      params.targetTerminal
-    const decision = evaluateDeliveryGate({
-      address: params.terminalAddress,
-      screen,
-      terminal: snapTerm,
-      phase: 'startup',
-      nowMs: params.now(),
-    })
-    if (
-      decision.action !== 'block' ||
-      !STARTUP_BLOCKING_DIALOG_KINDS.has(decision.dialogKind)
-    ) {
-      return false
+    try {
+      const screen = (
+        await params.herdr.client.readScreen(params.terminalAddress)
+      ).text
+      const decision = evaluateDeliveryGate({
+        address: params.terminalAddress,
+        screen,
+        terminal: snapTerm,
+        phase: 'startup',
+        nowMs: params.now(),
+      })
+      if (
+        decision.action === 'block' &&
+        STARTUP_BLOCKING_DIALOG_KINDS.has(decision.dialogKind)
+      ) {
+        recorded = {
+          engine: decision.engine,
+          dialogKind: decision.dialogKind,
+          reason: decision.reason,
+        }
+      }
+    } catch {
+      return null
     }
-    return params.recovery.recordBlockedWake({
-      packet: params.packet,
-      terminalAddress: params.terminalAddress,
-      error: err,
-      uploadedPathsByItem: params.uploadedPathsByItem,
-    })
-  } catch {
-    return false
   }
+  if (!recorded) return null
+  const stashed = params.recovery.recordBlockedWake({
+    packet: params.packet,
+    terminalAddress: params.terminalAddress,
+    error: err,
+    engine: recorded.engine,
+    dialogKind: recorded.dialogKind,
+    originalReason: params.packet.reason,
+    uploadedPathsByItem: params.uploadedPathsByItem,
+  })
+  return stashed ? recorded : null
 }
 
 type PendingBlockedWakeEntry = {
@@ -164,6 +242,9 @@ type PendingBlockedWakeEntry = {
   readonly target: ProjectWakeTarget
   readonly terminalAddress: string
   readonly blockedAt: number
+  engine: ScreenEngine
+  dialogKind: BlockingDialogKind
+  originalReason: ProjectWakeReason
   sawLiveInSnapshot: boolean
   lastSawBlockedStatus: boolean
   items: QueuedWakeItem[]
@@ -228,6 +309,7 @@ export type BlockedWakeRecoveryDeps = {
     target: ProjectWakeTarget,
     items: readonly QueuedWakeItem[],
   ) => Promise<void>
+  onRecoveryAbandoned?: (info: BlockedWakeRecoveryAbandonedInfo) => void
   reportError: (cause: unknown) => void
   isDisposed: () => boolean
   now: () => number
@@ -309,6 +391,16 @@ export class BlockedWakeRecoveryManager {
     const isLiveNow = snapTerm?.state === 'live'
     const isCurrentlyBlocked = isLiveNow && snapTerm.status?.state === 'blocked'
 
+    const engine =
+      info.engine && info.engine !== 'unknown'
+        ? info.engine
+        : snapTerm
+          ? resolveTerminalScreenEngine(snapTerm)
+          : 'unknown'
+    const dialogKind = info.dialogKind ?? 'generic_dialog'
+    const originalReason =
+      info.originalReason ?? pickPrimaryWakeReason(recoverable)
+
     if (
       existing &&
       existing.terminalAddress === terminalAddress &&
@@ -324,6 +416,13 @@ export class BlockedWakeRecoveryManager {
         if (item.messageId) seenMsgIds.add(item.messageId)
         existing.items.push(item)
       }
+      existing.engine = engine
+      existing.dialogKind = dialogKind
+      existing.originalReason =
+        existing.originalReason === 'user_message' ||
+        originalReason === 'user_message'
+          ? 'user_message'
+          : pickPrimaryWakeReason(existing.items)
       existing.sawLiveInSnapshot = existing.sawLiveInSnapshot || isLiveNow
       existing.lastSawBlockedStatus =
         existing.lastSawBlockedStatus || isCurrentlyBlocked
@@ -339,6 +438,9 @@ export class BlockedWakeRecoveryManager {
       target: packet.target,
       terminalAddress,
       blockedAt: nowMs,
+      engine,
+      dialogKind,
+      originalReason,
       sawLiveInSnapshot: isLiveNow,
       lastSawBlockedStatus: isCurrentlyBlocked,
       items: recoverable,
@@ -356,27 +458,18 @@ export class BlockedWakeRecoveryManager {
     }
     if (snapshot.connection !== 'connected') return
     for (const [key, entry] of [...this.entries.entries()]) {
-      if (
-        this.deps.sleepPolicy.isTerminalSleeping(entry.terminalAddress) ||
-        snapshot.sleeping?.[entry.terminalAddress]
-      ) {
-        this.cancelKey(key)
+      if (this.isTerminalSleeping(snapshot, entry.terminalAddress)) {
+        this.abandonEntry(entry)
         continue
       }
       const term = snapshot.terminals.find(
         (t) => t.address === entry.terminalAddress,
       )
       if (!term) {
-        if (entry.sawLiveInSnapshot) this.cancelKey(key)
+        if (entry.sawLiveInSnapshot) this.abandonEntry(entry)
         continue
       }
-      if (
-        term.state !== 'live' ||
-        !terminalMatchesTarget(term, entry.projectSlug, entry.target)
-      ) {
-        this.cancelKey(key)
-        continue
-      }
+      if (!this.checkTerminalActive(term, snapshot, entry)) continue
       entry.sawLiveInSnapshot = true
       const isBlockedNow = term.status?.state === 'blocked'
       if (isBlockedNow) {
@@ -407,21 +500,11 @@ export class BlockedWakeRecoveryManager {
   }
 
   cancelForMcpTurnClose(event: ProjectMcpTurnCloseEvent): void {
-    this.cancelTarget(
-      event.projectSlug,
-      event.role === 'main'
-        ? { role: 'coordinator' }
-        : { role: 'thread', threadId: event.threadId },
-    )
+    this.cancelTarget(event.projectSlug, mcpTarget(event))
   }
 
   cancelForMcpMessage(claims: ProjectScopedTokenClaims): void {
-    this.cancelTarget(
-      claims.projectSlug,
-      claims.role === 'main'
-        ? { role: 'coordinator' }
-        : { role: 'thread', threadId: claims.threadId },
-    )
+    this.cancelTarget(claims.projectSlug, mcpTarget(claims))
   }
 
   cancelProject(projectSlug: string): void {
@@ -461,13 +544,32 @@ export class BlockedWakeRecoveryManager {
     return this.cancelKey(entry.key)
   }
 
+  private abandonEntry(entry: PendingBlockedWakeEntry): void {
+    const popped = this.cancelEntry(entry)
+    if (!popped || this.disposed || this.deps.isDisposed()) return
+    try {
+      this.deps.onRecoveryAbandoned?.({
+        projectSlug: popped.projectSlug,
+        target: popped.target,
+        terminalAddress: popped.terminalAddress,
+        fallbackMessage: formatStartupBlockedMessage(
+          popped.engine,
+          popped.dialogKind,
+        ),
+        originalReason: popped.originalReason,
+      })
+    } catch (cause) {
+      this.deps.reportError(cause)
+    }
+  }
+
   private armTimer(entry: PendingBlockedWakeEntry): void {
     if (this.disposed || this.deps.isDisposed()) return
     if (this.entries.get(entry.key) !== entry) return
     this.clearTimer(entry)
     const remaining = entry.blockedAt + this.timeoutMs - this.deps.now()
     if (remaining <= 0) {
-      this.cancelKey(entry.key)
+      this.abandonEntry(entry)
       return
     }
     const delay = Math.min(this.pollIntervalMs, remaining)
@@ -517,15 +619,30 @@ export class BlockedWakeRecoveryManager {
     )
   }
 
-  private isTerminalActiveForEntry(
+  private checkTerminalActive(
     term: HerdrTerminal | undefined,
     snap: HerdrSnapshot,
     entry: PendingBlockedWakeEntry,
   ): term is HerdrTerminal {
-    return Boolean(
-      term?.state === 'live' &&
-        !this.isTerminalSleeping(snap, entry.terminalAddress) &&
-        terminalMatchesTarget(term, entry.projectSlug, entry.target),
+    if (
+      this.isTerminalSleeping(snap, entry.terminalAddress) ||
+      !term ||
+      term.state !== 'live'
+    ) {
+      this.abandonEntry(entry)
+      return false
+    }
+    if (!terminalMatchesTarget(term, entry.projectSlug, entry.target)) {
+      this.cancelEntry(entry)
+      return false
+    }
+    return true
+  }
+
+  private isBusy(entry: PendingBlockedWakeEntry, term: HerdrTerminal): boolean {
+    return (
+      this.deps.isTargetBusy(entry.projectSlug, entry.target) ||
+      term.status?.state === 'working'
     )
   }
 
@@ -535,7 +652,7 @@ export class BlockedWakeRecoveryManager {
   ): Promise<void> {
     if (!this.isEntryCurrent(key, entry) || entry.checking) return
     if (this.deps.now() - entry.blockedAt >= this.timeoutMs) {
-      this.cancelEntry(entry)
+      this.abandonEntry(entry)
       return
     }
 
@@ -545,7 +662,7 @@ export class BlockedWakeRecoveryManager {
       return
     }
     if (this.isTerminalSleeping(snap, entry.terminalAddress)) {
-      this.cancelEntry(entry)
+      this.abandonEntry(entry)
       return
     }
     const term = snap.terminals.find((t) => t.address === entry.terminalAddress)
@@ -553,20 +670,14 @@ export class BlockedWakeRecoveryManager {
       this.armTimer(entry)
       return
     }
-    if (!this.isTerminalActiveForEntry(term, snap, entry)) {
-      this.cancelEntry(entry)
-      return
-    }
+    if (!this.checkTerminalActive(term, snap, entry)) return
     entry.sawLiveInSnapshot = true
-    if (
-      this.deps.isTargetBusy(entry.projectSlug, entry.target) ||
-      term.status?.state === 'working'
-    ) {
+    if (this.isBusy(entry, term)) {
       this.armTimer(entry)
       return
     }
     if (!this.deps.herdr.client.readScreen) {
-      this.cancelEntry(entry)
+      this.abandonEntry(entry)
       return
     }
 
@@ -588,7 +699,7 @@ export class BlockedWakeRecoveryManager {
       } catch (err) {
         if (!this.isEntryCurrent(key, entry)) return
         if (isTerminalNotFoundError(err)) {
-          this.cancelEntry(entry)
+          this.abandonEntry(entry)
           return
         }
         this.armTimer(entry)
@@ -599,14 +710,8 @@ export class BlockedWakeRecoveryManager {
       const latestTerm = latestSnap.terminals.find(
         (t) => t.address === entry.terminalAddress,
       )
-      if (!this.isTerminalActiveForEntry(latestTerm, latestSnap, entry)) {
-        this.cancelEntry(entry)
-        return
-      }
-      if (
-        this.deps.isTargetBusy(entry.projectSlug, entry.target) ||
-        latestTerm.status?.state === 'working'
-      ) {
+      if (!this.checkTerminalActive(latestTerm, latestSnap, entry)) return
+      if (this.isBusy(entry, latestTerm)) {
         this.armTimer(entry)
         return
       }
@@ -672,6 +777,13 @@ export function createV3BlockedWakeRecovery(
       wakeScheduler.getInFlightWake(slug, target)?.wakeId === wakeId,
     requeueRecoveredWake: (slug, target, items) =>
       wakeScheduler.enqueueWake(slug, target, items),
+    onRecoveryAbandoned: (info) =>
+      wakeScheduler.recordRecoveryFallbackError(
+        info.projectSlug,
+        info.target,
+        info.fallbackMessage,
+        info.originalReason,
+      ),
     reportError: deps.reportBackgroundError,
     isDisposed: deps.isDisposed,
     now: deps.now,

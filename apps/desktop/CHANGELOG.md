@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Projects `Start new threads` immediate settled-chip navigation & real-overflow summary disclosure**: emitted `thread_launched` from `ProjectOrchestrator` strictly before `proposal_updated` and before awaiting initial relay wake delivery (removing duplicate post-return emissions in `ProjectRuntime`), applied launched threads immediately in `projects-actions.ts` with forced detail refresh and monotonic `detailRequestSeq` / `detailMutationSeq` guards in `projects-store.ts` (plus self-healing refresh in `ProjectWorkspacePage.openThread`) so clicking a settled thread chip opens `ThreadDrilldown` and populates Overview in the same session without switching projects; replaced the hardcoded 96-character summary gate in `ProposeThreadsCard` with real `useLayoutEffect` + `ResizeObserver` DOM overflow measurement (with a CJK wide-character fallback for zero-layout environments) so visually clamped summaries under 96 characters (including `zh-Hans`) always expose `More` / `展开` and `Less` / `收起`. [#1411](https://github.com/glows777/Vela/issues/1411)
+- **Honest auto-recovering copy & duplicate-`Retry` suppression for startup-blocked Project wakes (`en` & `zh-Hans`, Desktop + iOS 26)**: added `main.herdr.submit.startupBlocked*AutoRecover` localized copy (`formatStartupBlockedMessage(..., { autoRecover: true })`) telling users to complete Terminal confirmation and that Vela will send their message automatically once ready instead of contradicting auto-recovery with `"then send again"` / `"再重新发送"`; tagged stashed `BlockedWakeRecoveryManager` failures with `reason: 'startup_blocked_recovering'` so both Desktop `ProjectTurnStatusBar` and iOS 26 `ProjectTurnStatusBannerView` suppress `Retry` (preventing duplicate wakes while keeping `Open Session` available), while preserving manual-resend wording and `Retry` for standalone Herdr chats, non-recoverable blocks (`skipBlockedRecovery: true`, routine/P2P/nudge wakes, non-startup modals), and when auto-recovery times out or the terminal exits/sleeps/disappears. [#1413](https://github.com/glows777/Vela/issues/1413)
+
 ## [0.17.4] - 2026-12-31
 
 ### Improved

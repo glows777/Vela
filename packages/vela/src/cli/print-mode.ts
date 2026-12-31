@@ -3,7 +3,12 @@ import { failureHint } from '../driver/index.ts'
 import type { RuntimeEvent } from '../runtime/events.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { extractContentText } from '../shared/messages.ts'
-import { jsonEvent, toJsonLine, writeStdout } from './json-event.ts'
+import {
+  isStdoutClosed,
+  jsonEvent,
+  toJsonLine,
+  writeStdout,
+} from './json-event.ts'
 import type { CliSessionClient } from './runtime-client.ts'
 
 function extractMessageText(content: unknown): string {
@@ -119,6 +124,7 @@ export async function runPrintMode(options: {
   let headerWritten = mode !== 'json'
   const pendingJsonLines: string[] = []
   const enqueueJsonLine = (line: string) => {
+    if (isStdoutClosed()) return
     if (!headerWritten) {
       pendingJsonLines.push(line)
       return
@@ -213,10 +219,11 @@ export async function runPrintMode(options: {
       }),
     )
     headerWritten = true
-    if (pendingJsonLines.length > 0) {
+    if (pendingJsonLines.length > 0 && !isStdoutClosed()) {
       const flushed = pendingJsonLines.splice(0)
       writing = writing.then(async () => {
         for (const line of flushed) {
+          if (isStdoutClosed()) break
           await writeStdout(line)
         }
       })
@@ -226,6 +233,7 @@ export async function runPrintMode(options: {
   let exitCode = 0
   try {
     for (const [index, message] of messages.entries()) {
+      if (isStdoutClosed()) break
       observedRuns.clear()
       ownRunIds.clear()
       activePromptEventId = undefined
@@ -245,9 +253,10 @@ export async function runPrintMode(options: {
         }
         for (;;) {
           await session.waitForSettled()
-          if (pendingAutoDenials.size === 0) break
+          if (isStdoutClosed() || pendingAutoDenials.size === 0) break
           await Promise.all([...pendingAutoDenials])
         }
+        if (isStdoutClosed()) break
         recomputeOwnRunIds()
         const runsList = [...observedRuns.values()]
         const matchedIdx = res.eventId
@@ -282,21 +291,24 @@ export async function runPrintMode(options: {
       if (failure) break
     }
     if (
+      !isStdoutClosed() &&
       mode === 'text' &&
       lastReply &&
       (!userRunFailed || userRunWaitingHuman)
     ) {
       await writeStdout(`${lastReply}\n`)
     }
-    if (failure) {
+    if (failure && !isStdoutClosed()) {
       throw new Error(failure.message)
     }
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
-    console.error('[Agent] Turn stopped:', msg)
-    const hint = failure?.errorHint ?? failureHint(failure?.kind, error)
-    if (mode === 'text' && hint) console.error(hint)
-    exitCode = 1
+    if (!isStdoutClosed()) {
+      const msg = error instanceof Error ? error.message : String(error)
+      console.error('[Agent] Turn stopped:', msg)
+      const hint = failure?.errorHint ?? failureHint(failure?.kind, error)
+      if (mode === 'text' && hint) console.error(hint)
+      exitCode = 1
+    }
   } finally {
     unsubDeltas()
     unsubEvents()

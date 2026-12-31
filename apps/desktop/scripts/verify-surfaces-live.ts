@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { chmodSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
@@ -13,6 +15,9 @@ import {
 
 const PDF_VIEWER_EXTENSION_PREFIX =
   'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/'
+
+const ISSUE_1411_ZH_SUMMARY =
+  '这是一段比较长的提议摘要，用来检查中文界面下标题是否被挤成竖排，以及展开和收起按钮是否显示为展开与收起。后面还有更多说明文字，确保超过一行的长度阈值，这样 More 按钮会出现。'
 
 function buildVerifyPdfBytes(text: string): Buffer {
   const objects: string[] = [
@@ -438,8 +443,297 @@ async function sidebarStatusMarkParity(
   }
 }
 
+async function proposalChipsAndSummary(
+  page: Page,
+  core: NonNullable<ReturnType<typeof startCore>>,
+  scratch: string,
+  env: Record<string, string>,
+  report: LiveRun['report'],
+  snapshot: LiveRun['snapshot'],
+  defer: LiveRun['defer'],
+) {
+  assert.equal(
+    ISSUE_1411_ZH_SUMMARY.length,
+    89,
+    'Expected exact 89-char zh-Hans summary (< 96 chars)',
+  )
+  const gitRepoDir = join(scratch, 'proposal-repo')
+  await mkdir(gitRepoDir, { recursive: true })
+  const gitEnv = { ...env, LC_ALL: 'C' }
+  const runGit = (...args: string[]) =>
+    execFileSync('git', args, { cwd: gitRepoDir, env: gitEnv })
+  runGit('init', '-b', 'main')
+  runGit('config', 'user.email', 'verify@vela.local')
+  runGit('config', 'user.name', 'Vela Verify')
+  await Bun.write(join(gitRepoDir, 'README.md'), '# Proposal Chips Verify\n')
+  runGit('add', 'README.md')
+  runGit('commit', '-m', 'init')
+
+  let createdSlug: string | null = null
+  try {
+    await page.evaluate(() =>
+      window.vela.savePreferences({ locale: 'zh-Hans' }),
+    )
+    await page.waitForFunction(
+      () => document.documentElement.lang === 'zh-Hans',
+    )
+
+    const proj = await page.evaluate(
+      async (path) =>
+        window.vela.projects.createProject({
+          name: 'Proposal Chips',
+          goal: 'Verify #1411 summary toggle and immediate settled chip navigation',
+          repos: [{ id: 'r1', path, machine: null, defaultBranch: 'main' }],
+          engineDefaults: {
+            coordinator: { engine: 'codex' },
+            defaultThread: { engine: 'codex' },
+          },
+        }),
+      gitRepoDir,
+    )
+    createdSlug = proj.slug
+
+    await page.locator(`[data-sidebar-project="${proj.slug}"]`).click()
+    await page.locator(`[data-project-workspace="${proj.slug}"]`).waitFor()
+
+    // 1. Short 1-line summary must NOT render a toggle button
+    const shortProp = await page.evaluate(
+      async (slug) =>
+        window.vela.projects.propose({
+          projectSlug: slug,
+          summary: '单行摘要检查',
+          proposals: [
+            {
+              title: 'Short Summary Check',
+              description: 'Verify a single-line summary shows no toggle.',
+              prompt: 'Short check',
+              repoId: 'r1',
+              engine: { engine: 'codex' },
+            },
+          ],
+        }),
+      proj.slug,
+    )
+    const shortCard = page.locator(
+      `[data-propose-threads-card="${shortProp.id}"]`,
+    )
+    await shortCard.waitFor()
+    const shortMetrics = await shortCard
+      .locator('[data-proposal-summary="true"]')
+      .evaluate((el) => ({
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      }))
+    assert(
+      shortMetrics.scrollHeight <= shortMetrics.clientHeight + 1,
+      `Expected short summary to fit on 1 line: ${JSON.stringify(shortMetrics)}`,
+    )
+    assert.equal(
+      await shortCard.locator('[data-proposal-summary-toggle]').count(),
+      0,
+      'Short 1-line summary must not render a toggle button',
+    )
+    await page.evaluate(
+      async ({ slug, proposalId }) =>
+        window.vela.projects.dismissProposedThread({
+          projectSlug: slug,
+          proposalId,
+        }),
+      { slug: proj.slug, proposalId: shortProp.id },
+    )
+    await shortCard.waitFor({ state: 'hidden' })
+
+    // 2. Visually clamped 89-char zh-Hans summary (< 96 chars) MUST expose 展开 / 收起
+    const longProp = await page.evaluate(
+      async ({ slug, summary }) =>
+        window.vela.projects.propose({
+          projectSlug: slug,
+          summary,
+          proposals: [
+            {
+              title: 'Open Me',
+              description: 'Verify immediate chip click after Start all.',
+              prompt: 'Open Me verification task',
+              repoId: 'r1',
+              engine: { engine: 'codex' },
+            },
+            {
+              title: 'Immediate Alpha',
+              description: 'Verify Overview lists newly started threads.',
+              prompt: 'Immediate Alpha verification task',
+              repoId: 'r1',
+              engine: { engine: 'codex' },
+            },
+          ],
+        }),
+      { slug: proj.slug, summary: ISSUE_1411_ZH_SUMMARY },
+    )
+    const longCard = page.locator(
+      `[data-propose-threads-card="${longProp.id}"]`,
+    )
+    await longCard.waitFor()
+    const summaryEl = longCard.locator('[data-proposal-summary="true"]')
+    const toggleBtn = longCard.locator(
+      `[data-proposal-summary-toggle="${longProp.id}"]`,
+    )
+    await toggleBtn.waitFor()
+    const clampedMetrics = await summaryEl.evaluate((el) => ({
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    }))
+    assert(
+      clampedMetrics.scrollHeight > clampedMetrics.clientHeight + 1,
+      `Expected 89-char zh-Hans summary to clamp visually: ${JSON.stringify(clampedMetrics)}`,
+    )
+    assert.equal((await toggleBtn.innerText()).trim(), '展开')
+    assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false')
+
+    await toggleBtn.click()
+    assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true')
+    assert.equal((await toggleBtn.innerText()).trim(), '收起')
+    const expandedHeight = await summaryEl.evaluate((el) => el.clientHeight)
+    assert(
+      expandedHeight > clampedMetrics.clientHeight + 4,
+      `Expected expanded summary height (${expandedHeight}) > clamped (${clampedMetrics.clientHeight})`,
+    )
+    await toggleBtn.click()
+    assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false')
+    assert.equal((await toggleBtn.innerText()).trim(), '展开')
+    const collapsedHeight = await summaryEl.evaluate((el) => el.clientHeight)
+    assert(
+      collapsedHeight <= clampedMetrics.clientHeight + 1,
+      `Expected collapsed summary height (${collapsedHeight}) <= clamped (${clampedMetrics.clientHeight})`,
+    )
+    await snapshot('proposal-summary-zh-Hans')
+
+    // 3. Start 2 threads -> immediately click a settled chip WITHOUT leaving or reloading the project
+    await longCard.locator(`[data-proposal-start-all="${longProp.id}"]`).click()
+    const settledCard = page.locator(
+      `[data-propose-threads-card="${longProp.id}"][data-proposal-settled-compact="true"]`,
+    )
+    await settledCard.waitFor({ timeout: 20_000 })
+    const chips = settledCard.locator('[data-proposal-open]')
+    assert.equal(await chips.count(), 2, 'Expected 2 clickable settled chips')
+    const firstThreadId = await chips.nth(0).getAttribute('data-proposal-open')
+    const secondThreadId = await chips.nth(1).getAttribute('data-proposal-open')
+    assert(firstThreadId && secondThreadId, 'Settled chips missing thread IDs')
+
+    // Overview MUST already list both newly started threads without leaving the project
+    await page
+      .locator(`[data-thread-row="${firstThreadId}"]`)
+      .waitFor({ timeout: 5_000 })
+    await page
+      .locator(`[data-thread-row="${secondThreadId}"]`)
+      .waitFor({ timeout: 5_000 })
+
+    // Immediately click the first settled chip -> ThreadDrilldown opens right away
+    await chips.first().click()
+    const drilldown = page.locator(
+      `[data-project-thread-drilldown="${firstThreadId}"]`,
+    )
+    await drilldown.waitFor({ timeout: 5_000 })
+    assert(
+      (await drilldown.innerText()).includes('Open Me'),
+      'Expected ThreadDrilldown for clicked settled chip "Open Me"',
+    )
+
+    // Let stub codex workers finish initial wake delivery before teardown
+    const settleDeadline = Date.now() + 5_000
+    while (Date.now() < settleDeadline) {
+      const liveTerms = core
+        .list()
+        .filter((term) => term.argv.includes('codex') && term.state === 'live')
+      if (liveTerms.length >= 2) {
+        const allReady = liveTerms.every((term) => {
+          const out = core.hc('read', term.address)
+          return out.includes('Working on task')
+        })
+        if (allReady) break
+      }
+      await Bun.sleep(100)
+    }
+
+    report.proposalChipsAndSummary = {
+      slug: proj.slug,
+      shortMetrics,
+      clampedMetrics,
+      expandedHeight,
+      collapsedHeight,
+      startedThreadIds: [firstThreadId, secondThreadId],
+      openedThreadId: firstThreadId,
+    }
+  } finally {
+    const cleanupFailures: string[] = []
+    try {
+      await page.evaluate(() => window.vela.savePreferences({ locale: 'en' }))
+      await page.waitForFunction(() => document.documentElement.lang === 'en')
+    } catch (error) {
+      cleanupFailures.push(`restore locale: ${String(error)}`)
+    }
+    if (createdSlug) {
+      await page
+        .getByLabel('Sidebar')
+        .getByRole('button', { name: 'Home', exact: true })
+        .click()
+        .catch(() => {})
+      for (const term of core.list()) {
+        if (term.state !== 'live') continue
+        try {
+          const detail = JSON.parse(core.hc('get', term.address)) as {
+            labels?: Record<string, string>
+          }
+          if (detail.labels?.['vela.project'] === createdSlug) {
+            core.hc('kill', term.address)
+          }
+        } catch (error) {
+          cleanupFailures.push(`kill ${term.address}: ${String(error)}`)
+        }
+      }
+      try {
+        await page.evaluate(
+          (slug) =>
+            window.vela.projects.deleteProject({
+              projectSlug: slug,
+              cleanupWorktrees: true,
+            }),
+          createdSlug,
+        )
+      } catch (error) {
+        cleanupFailures.push(`deleteProject ${createdSlug}: ${String(error)}`)
+      }
+    }
+    if (cleanupFailures.length > 0) {
+      const failure = new Error(
+        `proposalChipsAndSummary cleanup failed: ${cleanupFailures.join('; ')}`,
+      )
+      defer(async () => {
+        throw failure
+      })
+    }
+  }
+}
+
 async function surfaces(run: LiveRun) {
   const { env, scratch, defer, launch, report, snapshot } = run
+  const stubBin = join(scratch, 'stub-bin')
+  await mkdir(stubBin, { recursive: true })
+  const codexStub = join(stubBin, 'codex')
+  await Bun.write(
+    codexStub,
+    [
+      '#!/bin/sh',
+      'stty -echo 2>/dev/null || true',
+      'sleep 0.35',
+      "printf '\\033]7501;state=idle:app=codex\\033\\\\\\n› Ask Codex anything\\n? for shortcuts\\n'",
+      'while IFS= read -r _line; do',
+      "  printf '\\033[2J\\033[H\\033]7501;state=working:app=codex\\033\\\\Working on task\\n'",
+      'done',
+      '',
+    ].join('\n'),
+  )
+  chmodSync(codexStub, 0o755)
+  env.PATH = `${stubBin}:${env.PATH ?? ''}`
+
   const binary = Bun.which('hc')
   const core = binary ? startCore(run, env.HOME!, binary) : null
   const repoDir = join(scratch, 'demo-repo')
@@ -663,6 +957,15 @@ async function surfaces(run: LiveRun) {
       core,
       repoDir,
       created.slug,
+      report,
+      snapshot,
+      defer,
+    )
+    await proposalChipsAndSummary(
+      page,
+      core,
+      scratch,
+      env,
       report,
       snapshot,
       defer,
