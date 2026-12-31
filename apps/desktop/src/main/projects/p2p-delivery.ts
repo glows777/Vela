@@ -12,9 +12,12 @@ import {
   type ProjectRecord,
 } from '../../shared/projects.ts'
 import type { BridgeErrorCode } from '../../shared/protocol/methods.ts'
+import {
+  deliverManagedTerminalText,
+  type ManagedTerminalLifecycle,
+} from '../herdr/terminal-lifecycle/index.ts'
 import type { LaunchMainResult, ProjectHerdrClient } from './launcher.ts'
 import { assertValidProjectSlug } from './paths.ts'
-import { deliverProjectTerminalText } from './send-retry.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 
@@ -242,6 +245,7 @@ async function ensureP2PTargetMainReady(deps: {
 export async function deliverP2PMessageToMain(deps: {
   store: ProjectStore
   herdrClient: ProjectHerdrClient
+  terminalLifecycle?: ManagedTerminalLifecycle | null
   sleepPolicy: ProjectSleepPolicy | null
   launchMain: (slug: string) => Promise<LaunchMainResult>
   wakingMainBySlug: Map<string, Promise<TargetMainReadyResult>>
@@ -310,22 +314,8 @@ export async function deliverP2PMessageToMain(deps: {
       ? await deps.openTurnState(target.terminalAddress)
       : null
     try {
-      const outcome = await deliverProjectTerminalText({
+      const deliveryInput = {
         client: deps.herdrClient,
-        send: async (addr, text, opts) => {
-          deps.onSendDispatch?.({
-            terminalAddress: addr,
-            wokeTargetMain: target.wokeTargetMain,
-            launchedTargetMain: target.launchedTargetMain,
-            dispatchedAt: deps.now(),
-          })
-          try {
-            return await deps.herdrClient.send!(addr, text, opts)
-          } catch (err) {
-            deps.onSendAttemptFailed?.()
-            throw err
-          }
-        },
         address: target.terminalAddress,
         text: formattedText,
         retryDelaysMs: deps.sendRetryDelaysMs,
@@ -333,11 +323,26 @@ export async function deliverP2PMessageToMain(deps: {
         hardenedOptions: target.terminal
           ? { terminal: target.terminal }
           : undefined,
+        onBeforeSend: (addr: string) => {
+          deps.onSendDispatch?.({
+            terminalAddress: addr,
+            wokeTargetMain: target.wokeTargetMain,
+            launchedTargetMain: target.launchedTargetMain,
+            dispatchedAt: deps.now(),
+          })
+        },
+        onSendFailed: () => {
+          deps.onSendAttemptFailed?.()
+        },
         beforeAttempt: async () => {
           await verifyStillAuthorized()
-          return { ok: true, address: target.terminalAddress }
+          return { ok: true as const, address: target.terminalAddress }
         },
-      })
+        touchActivity: false,
+      }
+      const outcome = deps.terminalLifecycle
+        ? await deps.terminalLifecycle.deliverText(deliveryInput)
+        : await deliverManagedTerminalText(deliveryInput)
       if (!outcome.ok && turnState) {
         await turnState.rollback()
       }

@@ -16,9 +16,7 @@
 
 import { homedir } from 'node:os'
 import {
-  findHerdrDocEntry,
   HERDR_PINNED_LABEL,
-  HERDR_SPACE_LABEL,
   HERDR_TITLE_LABEL,
   type HerdrPermissionState,
   type HerdrPermissionTier,
@@ -50,10 +48,14 @@ import {
   permissionTierFromArgv,
 } from './permission-inspect.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
-import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
-import { validateSafeLocalPiPath } from './resume-terminal.ts'
 import { resolveTerminalSessionIdentity } from './session-identity.ts'
 import { createKeyedLock } from './side-chat-io.ts'
+import {
+  type ManagedTerminalLifecycle,
+  resolveExplicitSpaceIdForTerminal,
+  resolveTerminalSnapshotOrGet,
+  validateSafeLocalPiPath,
+} from './terminal-lifecycle/index.ts'
 
 export { inspectTerminalPermissionState, permissionTierFromArgv }
 
@@ -64,8 +66,6 @@ const SUPPORTED_RESTART_ENGINES = new Set<ResumableEngineId>([
   'pi',
   'vela',
 ])
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in space IDs
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 
 function isRestartableEngine(engine: string): engine is ResumableEngineId {
   return SUPPORTED_RESTART_ENGINES.has(engine as ResumableEngineId)
@@ -87,7 +87,7 @@ export type HerdrPermissionServiceOptions = {
   ) => { permissionMode?: string; messageCount: number } | null
   getSettings?: () => { injectHostContext?: boolean }
   launchOptions?: HerdrLaunchOptions
-  replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replace'>
   onRelaunched?: (oldAddress: string, newAddress: string) => void
 }
 
@@ -98,36 +98,13 @@ export type HerdrPermissionServiceLike = Pick<
   restartTerminal?: HerdrPermissionService['restartTerminal']
 }
 
-function cleanSpaceId(raw: string | undefined): string | undefined {
-  const trimmed = raw?.trim()
-  if (
-    !trimmed ||
-    trimmed.startsWith('folder:') ||
-    CONTROL_CHARS_RE.test(trimmed)
-  ) {
-    return undefined
-  }
-  return trimmed
-}
-
-function resolveSpaceId(
-  terminal: HerdrTerminal,
-  snapshot: Pick<HerdrSnapshot, 'docs'>,
-): string | undefined {
-  const docId = cleanSpaceId(
-    findHerdrDocEntry(terminal.address, terminal.machine, snapshot.docs)?.space
-      .id,
-  )
-  return docId ?? cleanSpaceId(terminal.labels[HERDR_SPACE_LABEL])
-}
-
 export class HerdrPermissionService implements HerdrPermissionServiceLike {
   private readonly client: HerdrPermissionClient
   private readonly resolveActiveBinding?: HerdrPermissionServiceOptions['resolveActiveBinding']
   private readonly getCachedTranscriptMeta?: HerdrPermissionServiceOptions['getCachedTranscriptMeta']
   private readonly getSettings?: HerdrPermissionServiceOptions['getSettings']
   private readonly launchOptions?: HerdrLaunchOptions
-  private readonly replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  private readonly lifecycle?: Pick<ManagedTerminalLifecycle, 'replace'>
   private readonly onRelaunched?: (
     oldAddress: string,
     newAddress: string,
@@ -141,7 +118,7 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
     this.getCachedTranscriptMeta = options.getCachedTranscriptMeta
     this.getSettings = options.getSettings
     this.launchOptions = options.launchOptions
-    this.replaceProjectTerminal = options.replaceProjectTerminal
+    this.lifecycle = options.lifecycle
     this.onRelaunched = options.onRelaunched
   }
 
@@ -149,15 +126,8 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
     address: string,
   ): Promise<HerdrPermissionState | null> {
     if (this.disposed) return null
-    const snapshot = this.client.getSnapshot()
-    let terminal = snapshot.terminals.find((t) => t.address === address)
-    if (!terminal) {
-      try {
-        terminal = await this.client.get(address)
-      } catch {
-        return null
-      }
-    }
+    const terminal = await resolveTerminalSnapshotOrGet(this.client, address)
+    if (!terminal) return null
     const meta = this.getCachedTranscriptMeta?.(address) ?? null
     return inspectTerminalPermissionState(terminal, meta)
   }
@@ -242,6 +212,7 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
     engine: ResumableEngineId
     argv: string[]
     bypassPermissions: boolean
+    reason: 'permission' | 'restart'
     permissionLabel?: HerdrPermissionTier
     boundRef: {
       engine: ResumableEngineId
@@ -257,6 +228,7 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
       engine,
       argv,
       bypassPermissions,
+      reason,
       permissionLabel,
       boundRef,
       safePiPath,
@@ -264,7 +236,9 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
     } = input
     const snapshot = this.client.getSnapshot()
     const cwd = (live.foreground?.cwd || live.cwd).trim() || undefined
-    const spaceId = resolveSpaceId(live, snapshot)
+    const spaceId = resolveExplicitSpaceIdForTerminal(live, snapshot, {
+      walkParents: false,
+    })
     const customTitle =
       live.labels[HERDR_TITLE_LABEL]?.trim() ||
       snapshot.sessionTitles?.[address]?.trim() ||
@@ -312,34 +286,24 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
       injectHostContext,
     }
 
-    const projectReplaced = this.replaceProjectTerminal
-      ? await this.replaceProjectTerminal({
-          sourceTerminal: live,
-          engine,
-          sessionId: !isFreshEmpty && boundRef ? boundRef.sessionId : null,
-          ...(safePiPath ? { piPath: safePiPath } : {}),
-          baseRunInput,
-          beforeSpawn: stopPriorTerminal,
-          spawn: (runInput, extra) =>
-            launchHerdrTerminal(this.client, runInput, {
-              ...this.launchOptions,
-              ...(extra?.managedTrustPolicy
-                ? { managedTrustPolicy: extra.managedTrustPolicy }
-                : {}),
-            }),
-        })
-      : null
-    let spawned: HerdrTerminal
-    if (projectReplaced) {
-      spawned = projectReplaced
-    } else {
-      await stopPriorTerminal()
-      spawned = await launchHerdrTerminal(
-        this.client,
+    if (this.lifecycle) {
+      return await this.lifecycle.replace({
+        sourceTerminal: live,
+        engine,
+        sessionId: !isFreshEmpty && boundRef ? boundRef.sessionId : null,
+        ...(safePiPath ? { piPath: safePiPath } : {}),
         baseRunInput,
-        this.launchOptions,
-      )
+        reason,
+        beforeSpawn: stopPriorTerminal,
+      })
     }
+
+    await stopPriorTerminal()
+    const spawned = await launchHerdrTerminal(
+      this.client,
+      baseRunInput,
+      this.launchOptions,
+    )
     if (spawned.address !== address) {
       this.onRelaunched?.(address, spawned.address)
     }
@@ -503,6 +467,7 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
         engine,
         argv,
         bypassPermissions: tier === 'bypass',
+        reason: 'permission',
         permissionLabel: tier,
         boundRef,
         safePiPath,
@@ -589,6 +554,7 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
         engine: detected,
         argv,
         bypassPermissions,
+        reason: 'restart',
         ...(existingLabelTier ? { permissionLabel: existingLabelTier } : {}),
         boundRef,
         safePiPath,

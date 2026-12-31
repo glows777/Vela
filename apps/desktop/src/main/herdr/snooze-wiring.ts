@@ -38,7 +38,6 @@ import {
 import { HerdrOngoingService } from './ongoing-service.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { HerdrPermissionService } from './permission-service.ts'
-import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { runWithPtyReclamation } from './pty-headroom.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { resumeHerdrTerminal } from './resume-terminal.ts'
@@ -50,6 +49,10 @@ import {
 } from './sleep-service.ts'
 import { HerdrSnoozeService } from './snooze-service.ts'
 import { HerdrActiveSubagentsService } from './subagent-active-service.ts'
+import {
+  createManagedTerminalLifecycle,
+  type ManagedTerminalLifecycle,
+} from './terminal-lifecycle/index.ts'
 import type {
   HerdrTranscriptService,
   VelaMessagesFetcher,
@@ -82,7 +85,6 @@ export function createHerdrLifecycleServices(params: {
   readLatestAssistantText: (address: string) => Promise<string | null>
   getSettings: () => HerdrSettings
   launchOptions: HerdrLaunchOptions
-  replaceProjectTerminal?: HerdrProjectTerminalReplacer
   onSnoozed: (address: string) => void
   onSyncNotificationActiveTerminals: () => void
   onNavigateTerminal?: (address: string) => void
@@ -110,6 +112,7 @@ export function createHerdrLifecycleServices(params: {
   env?: NodeJS.ProcessEnv
   velaAgentDir?: string
 }): {
+  terminalLifecycle: ManagedTerminalLifecycle
   sleepService: HerdrSleepService
   ongoingService: HerdrOngoingService
   activeSubagentsService: HerdrActiveSubagentsService
@@ -142,7 +145,6 @@ export function createHerdrLifecycleServices(params: {
     readLatestAssistantText,
     getSettings,
     launchOptions,
-    replaceProjectTerminal,
     onSnoozed,
     onSyncNotificationActiveTerminals,
     onNavigateTerminal,
@@ -181,6 +183,7 @@ export function createHerdrLifecycleServices(params: {
   })
 
   let sleepService!: HerdrSleepService
+  let snoozeService!: HerdrSnoozeService
   let disconnectedService!: HerdrDisconnectedService
   const withPtyReclamation = <T>(action: () => Promise<T>): Promise<T> =>
     runWithPtyReclamation(action, {
@@ -207,77 +210,6 @@ export function createHerdrLifecycleServices(params: {
     if (res.activeChanged) onSyncNotificationActiveTerminals()
     if (res.wasViewed) onNavigateTerminal?.(newAddress)
   }
-
-  const rewindBackupDir = userDataDir
-    ? join(userDataDir, 'herdr-rewind-backups')
-    : join(tmpdir(), 'vela-herdr-rewind-backups')
-  const permissionService = new HerdrPermissionService({
-    client,
-    resolveActiveBinding,
-    getCachedTranscriptMeta,
-    getSettings,
-    launchOptions,
-    replaceProjectTerminal,
-    onRelaunched: handleRelaunched,
-  })
-  const rewindService = new HerdrRewindService({
-    client,
-    checkpoints: checkpointStore,
-    transcriptService,
-    fetchVelaMessages,
-    forkLocalVelaSession,
-    getSettings,
-    launchOptions,
-    replaceProjectTerminal,
-    onRelaunched: handleRelaunched,
-    homeDir,
-    backupDir: rewindBackupDir,
-    env,
-  })
-  const branchService = createHerdrBranchService({
-    client,
-    transcriptService,
-    fetchVelaMessages,
-    forkLocalVelaSession,
-    getSettings,
-    launchOptions,
-    homeDir,
-  })
-
-  const snoozeService = new HerdrSnoozeService({
-    client,
-    userDataDir,
-    readLatestAssistantText,
-    ensureAwakeForSend: (address) => sleepService.ensureAwakeForSend(address),
-    reconnectDisconnectedTerminal: async (address) => {
-      const res = await withPtyReclamation(() =>
-        disconnectedService.reconnectDisconnected(address),
-      )
-      return res.reconnected ? res.terminal.address : null
-    },
-    resumeFinishedTerminal: async (address) => {
-      const res = await withPtyReclamation(() =>
-        resumeHerdrTerminal(client, address, {
-          transcriptService,
-          getSettings,
-          launchOptions,
-          replaceProjectTerminal,
-          onRelaunched: handleRelaunched,
-        }),
-      )
-      return res.resumed ? res.terminal.address : null
-    },
-    deliverPrompt: async (address, text) => {
-      const wireText = shouldCloseMentionForAddress(client, address)
-        ? closeMention(text)
-        : text
-      await queueService.withPromptSend(address, wireText, () =>
-        deliverTerminalPrompt(client, address, wireText),
-      )
-    },
-    notifySent,
-    onSnoozed,
-  })
 
   sleepService = new HerdrSleepService({
     client,
@@ -328,22 +260,91 @@ export function createHerdrLifecycleServices(params: {
     ...sleepOptions,
   })
 
+  const terminalLifecycle = createManagedTerminalLifecycle({
+    client,
+    sleepBackend: sleepService,
+    launchTerminal: launchTerminalWithReclamation,
+    onRelaunched: handleRelaunched,
+  })
+
+  const rewindBackupDir = userDataDir
+    ? join(userDataDir, 'herdr-rewind-backups')
+    : join(tmpdir(), 'vela-herdr-rewind-backups')
+  const permissionService = new HerdrPermissionService({
+    client,
+    resolveActiveBinding,
+    getCachedTranscriptMeta,
+    getSettings,
+    launchOptions,
+    lifecycle: terminalLifecycle,
+  })
+  const rewindService = new HerdrRewindService({
+    client,
+    checkpoints: checkpointStore,
+    transcriptService,
+    fetchVelaMessages,
+    forkLocalVelaSession,
+    getSettings,
+    launchOptions,
+    replaceProjectTerminal: terminalLifecycle.asProjectTerminalReplacer(),
+    onRelaunched: handleRelaunched,
+    homeDir,
+    backupDir: rewindBackupDir,
+    env,
+  })
+  const branchService = createHerdrBranchService({
+    client,
+    transcriptService,
+    fetchVelaMessages,
+    forkLocalVelaSession,
+    getSettings,
+    launchOptions,
+    homeDir,
+  })
+
+  snoozeService = new HerdrSnoozeService({
+    client,
+    userDataDir,
+    readLatestAssistantText,
+    ensureAwakeForSend: (address) =>
+      terminalLifecycle.ensureAwakeForSend(address),
+    reconnectDisconnectedTerminal: async (address) => {
+      const res = await withPtyReclamation(() =>
+        disconnectedService.reconnectDisconnected(address),
+      )
+      return res.reconnected ? res.terminal.address : null
+    },
+    resumeFinishedTerminal: async (address) => {
+      const res = await resumeHerdrTerminal(client, address, {
+        transcriptService,
+        getSettings,
+        launchOptions,
+        lifecycle: terminalLifecycle,
+      })
+      return res.resumed ? res.terminal.address : null
+    },
+    deliverPrompt: async (address, text) => {
+      const wireText = shouldCloseMentionForAddress(client, address)
+        ? closeMention(text)
+        : text
+      await queueService.withPromptSend(address, wireText, () =>
+        deliverTerminalPrompt(client, address, wireText),
+      )
+    },
+    notifySent,
+    onSnoozed,
+  })
+
   disconnectedService = new HerdrDisconnectedService({
     client,
-    launchTerminal: launchTerminalWithReclamation,
-    replaceProjectTerminal,
+    lifecycle: terminalLifecycle,
     resumeFinishedTerminal: (address) =>
-      withPtyReclamation(() =>
-        resumeHerdrTerminal(client, address, {
-          transcriptService,
-          getSettings,
-          launchOptions,
-          replaceProjectTerminal,
-          onRelaunched: handleRelaunched,
-        }),
-      ),
-    wakeSleepingTerminal: (address) => sleepService.wakeTerminal(address),
-    isSleepingOrBusy: (address) => sleepService.isSleepingOrBusy(address),
+      resumeHerdrTerminal(client, address, {
+        transcriptService,
+        getSettings,
+        launchOptions,
+        lifecycle: terminalLifecycle,
+      }),
     resolveActiveBinding,
     getCachedBinding: (address) => transcriptService.getCachedBinding(address),
     getSettings,
@@ -359,7 +360,7 @@ export function createHerdrLifecycleServices(params: {
     isEnabled: () => getSettings().autoRetryTransport !== false,
     readLatestAssistantText,
     deliverRetryPrompt: async (address, prompt) => {
-      const target = await sleepService.ensureAwakeForSend(address)
+      const target = await terminalLifecycle.ensureAwakeForSend(address)
       await queueService.withPromptSend(target, prompt, () =>
         deliverTerminalPrompt(client, target, prompt),
       )
@@ -369,6 +370,7 @@ export function createHerdrLifecycleServices(params: {
   })
 
   return {
+    terminalLifecycle,
     sleepService,
     ongoingService,
     activeSubagentsService,

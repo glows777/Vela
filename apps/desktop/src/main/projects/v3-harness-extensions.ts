@@ -513,7 +513,7 @@ export class ProjectRoutineWakeCoordinator {
 /**
  * Routes cross-project P2P deliveries through `ProjectWakeScheduler` so they
  * respect single-flight Coordinator serialization and open `turn-state.json`
- * before `herdrClient.send` (avoiding A<->B deadlocks when target Main is busy).
+ * before `lifecycle.deliverText` (avoiding A<->B deadlocks when target Main is busy).
  */
 export function createSerializedP2PWakeDeliverer(ctx: {
   store: ProjectStore
@@ -593,6 +593,7 @@ export function createSerializedP2PWakeDeliverer(ctx: {
       async (packet): Promise<P2PDeliveryReceipt> => {
         return await deliverP2PMessageToMain({
           ...deps,
+          terminalLifecycle: ctx.herdr.terminalLifecycle ?? null,
           onSendDispatch: (meta) => {
             ctx.wakeScheduler.markWakeSendDispatched(toSlug, {
               role: 'coordinator',

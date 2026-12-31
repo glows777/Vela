@@ -1,21 +1,12 @@
 /**
- * Subsystem composition factory and passive Todo projection tracker extracted
- * from `ProjectRuntime` so `runtime.ts` stays concise (< 550 lines).
+ * Subsystem composition factory and runtime thread/reconcile operations for
+ * `ProjectRuntime`, consolidated around a single `ManagedTerminalLifecycle`
+ * owner lease registration.
  */
 
 import { randomUUID } from 'node:crypto'
-import type { Message } from '../../shared/bridge-messages.ts'
-import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
-import type {
-  HerdrSnapshot,
-  HerdrTerminal,
-  HerdrWakeTerminalResult,
-} from '../../shared/herdr.ts'
-import type {
-  ProjectThreadRef,
-  ProjectThreadTodoSummary,
-} from '../../shared/projects.ts'
-import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type { ProjectThreadRef } from '../../shared/projects.ts'
 import { ProjectHandoffService } from './handoff.ts'
 import { ProjectLauncher } from './launcher.ts'
 import { ProjectLibraryService } from './library-service.ts'
@@ -38,20 +29,16 @@ import {
 } from './rpc-auth-reconcile.ts'
 import {
   collectWaitingHumanFailureWakes,
+  deliverViaProjectHerdrHost,
   filterFreshReconcileWakes,
   type ProjectHarnessCallbacks,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
   type ProjectRuntimeOptions,
-  type ProjectTodoTracker,
 } from './runtime-helpers.ts'
-import {
-  deliverProjectTerminalText,
-  isTerminalNotFoundError,
-} from './send-retry.ts'
 import { ProjectSleepPolicy } from './sleep-policy.ts'
 import { ProjectStore } from './store.ts'
-import { createProjectTerminalReplacer } from './terminal-replacement.ts'
+import { createProjectTerminalOwnerLease } from './terminal-replacement.ts'
 import { ProjectV3Harness } from './v3-harness.ts'
 import { ProjectWorktreeGcService } from './worktree-gc.ts'
 
@@ -68,10 +55,7 @@ export type ProjectRuntimeSubsystems = {
   v3: ProjectV3Harness
   routines: ProjectRoutinesService
   p2pGateway: ProjectP2PGateway
-  sleepWakeDelegate: (
-    address: string,
-  ) => Promise<HerdrWakeTerminalResult | null>
-  terminalReplacer: HerdrProjectTerminalReplacer
+  attachHerdrLifecycle: () => () => void
   prepareReconcileSnapshot: (snapshot: HerdrSnapshot) => Promise<HerdrSnapshot>
   clearPendingDetach: () => void
   tokenTracker: ProjectThreadTokenTracker
@@ -128,9 +112,7 @@ export function createProjectRuntimeSubsystems(
       },
       onPersistError: reportBackgroundError,
     })
-
   const tokenTracker = new ProjectThreadTokenTracker()
-
   let remoteApiBaseUrl: string | null = options.remoteApiBaseUrl?.trim() || null
 
   const mintAndFlush = async (ctx: {
@@ -157,7 +139,6 @@ export function createProjectRuntimeSubsystems(
   const resolveActiveBinding = herdr.transcriptService?.resolveActiveBinding
     ? (addr: string) => herdr.transcriptService!.resolveActiveBinding!(addr)
     : null
-
   const idGenerator =
     options.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
 
@@ -167,59 +148,59 @@ export function createProjectRuntimeSubsystems(
 
   const mcpSessionProvider: ProjectLauncher['mcpSessionProvider'] = (ctx) =>
     v3.mcpSessionProvider(ctx)
+  const revokeThreadTokens = (projectSlug: string, threadId: string) => {
+    rpcAuth.revokeThreadTokens(projectSlug, threadId)
+  }
+  const onThreadRolledBack = ({
+    projectSlug,
+    threadId,
+  }: {
+    projectSlug: string
+    threadId: string
+  }) => revokeThreadTokens(projectSlug, threadId)
 
-  const launcher = new ProjectLauncher({
+  const sharedIdentity = {
+    resolveActiveBinding,
+    resolveSessionIdentity: options.resolveSessionIdentity ?? null,
+    persistedSessionLabels,
+    now,
+  }
+  const sharedLaunch = {
     store,
-    libraryService,
-    worktreeService: herdr.worktreeService,
     herdrClient: herdr.client,
+    worktreeService: herdr.worktreeService,
     launchOptions: options.launchOptions,
     getDefaultBypassPermissions: options.getDefaultBypassPermissions,
     getDefaultInjectHostContext: options.getDefaultInjectHostContext,
     mcpSessionProvider,
-    onLaunchRolledBack: ({ projectSlug, threadId }) => {
-      rpcAuth.revokeThreadTokens(projectSlug, threadId)
-    },
-    resolveActiveBinding,
-    resolveSessionIdentity: options.resolveSessionIdentity ?? null,
-    persistedSessionLabels,
-    idGenerator,
-    now,
-  })
+  }
 
+  const launcher = new ProjectLauncher({
+    ...sharedLaunch,
+    ...sharedIdentity,
+    libraryService,
+    onLaunchRolledBack: onThreadRolledBack,
+    idGenerator,
+  })
   const handoff = new ProjectHandoffService({
     store,
     launcher,
     herdrClient: herdr.client,
-    onMainRolledBack: ({ projectSlug, threadId }) => {
-      rpcAuth.revokeThreadTokens(projectSlug, threadId)
-    },
-    resolveActiveBinding,
-    resolveSessionIdentity: options.resolveSessionIdentity ?? null,
-    persistedSessionLabels,
+    terminalLifecycle: herdr.terminalLifecycle ?? null,
+    onMainRolledBack: onThreadRolledBack,
+    ...sharedIdentity,
     idGenerator,
-    now,
   })
-
   const sleepPolicy = new ProjectSleepPolicy({
-    store,
-    herdrClient: herdr.client,
-    worktreeService: herdr.worktreeService,
+    ...sharedLaunch,
+    ...sharedIdentity,
+    terminalLifecycle: herdr.terminalLifecycle ?? null,
     sleepService: herdr.sleepService ?? null,
-    launchOptions: options.launchOptions,
-    getDefaultBypassPermissions: options.getDefaultBypassPermissions,
-    getDefaultInjectHostContext: options.getDefaultInjectHostContext,
-    mcpSessionProvider,
-    onRevokeThreadTokens: (projectSlug, threadId) => {
-      rpcAuth.revokeThreadTokens(projectSlug, threadId)
-    },
+    onRevokeThreadTokens: revokeThreadTokens,
     onRevokeMainTokens: (projectSlug) => {
       rpcAuth.revokeProjectRoleTokens(projectSlug, 'main')
     },
     serializeMainWake,
-    resolveActiveBinding,
-    resolveSessionIdentity: options.resolveSessionIdentity ?? null,
-    persistedSessionLabels,
     checkOngoingBeforeSleep: herdr.ongoingService
       ? (address) => herdr.ongoingService!.checkIsOngoingFresh(address)
       : undefined,
@@ -227,9 +208,8 @@ export function createProjectRuntimeSubsystems(
       ? (address) =>
           herdr.activeSubagentsService!.checkHasActiveSubagentsFresh(address)
       : undefined,
-    now,
     ...options.sleepPolicyOptions,
-    onEvent: (event) => emit(event),
+    onEvent: emit,
   })
 
   v3 = new ProjectV3Harness({
@@ -254,19 +234,16 @@ export function createProjectRuntimeSubsystems(
     now,
     v3Options: options.v3Options,
   })
-
   const worktreeGc = new ProjectWorktreeGcService({
     store,
     herdrClient: herdr.client,
     worktreeService: herdr.worktreeService,
     sleepPolicy,
     serializeCleanup: serializeMainWake,
-    onRevokeThreadTokens: (projectSlug, threadId) => {
-      rpcAuth.revokeThreadTokens(projectSlug, threadId)
-    },
+    onRevokeThreadTokens: revokeThreadTokens,
     ...options.worktreeGcOptions,
     now,
-    onEvent: (event) => emit(event),
+    onEvent: emit,
     onError: reportBackgroundError,
   })
   orchestrator = new ProjectOrchestrator({
@@ -281,24 +258,20 @@ export function createProjectRuntimeSubsystems(
     onProposedThreadStarted: (info) => v3.handleProposedThreadStarted(info),
     onThreadResolved: ({ projectSlug, thread }) =>
       v3.clearThreadState(projectSlug, thread.id),
-    onEvent: (event) => emit(event),
+    onEvent: emit,
     onError: reportBackgroundError,
   })
-
   const routines = new ProjectRoutinesService({
     store,
     executor: options.routineExecutor ?? null,
     pollIntervalMs: options.routinePollIntervalMs,
     idGenerator,
     now,
-    onRunRecorded: (record) => {
-      emit({ type: 'routine_run', record })
-    },
+    onRunRecorded: (record) => emit({ type: 'routine_run', record }),
     onNonSilentRun: (project, routine, record) =>
       v3.handleRoutineNonSilentRun(project, routine, record),
     onError: reportBackgroundError,
   })
-
   p2pGateway = new ProjectP2PGateway({
     store,
     herdrClient: herdr.client,
@@ -308,10 +281,10 @@ export function createProjectRuntimeSubsystems(
     ...options.p2pOptions,
     idGenerator,
     now,
-    onEvent: (event) => emit(event),
+    onEvent: emit,
   })
 
-  const sleepWakeDelegate = createProjectSleepWakeDelegate({
+  const wakeTerminal = createProjectSleepWakeDelegate({
     isDisposed: input.isDisposed,
     store,
     herdr,
@@ -320,8 +293,7 @@ export function createProjectRuntimeSubsystems(
       serializeMainWake(() => sleepPolicy.wakeThread(slug, threadId)),
     onMainTerminalChanged: () => {},
   })
-
-  const replacementCtrl = createProjectTerminalReplacer({
+  const ownerLeaseCtrl = createProjectTerminalOwnerLease({
     isDisposed: input.isDisposed,
     runSerializedWithAuthFlush: serializeMainWake,
     store,
@@ -336,6 +308,7 @@ export function createProjectRuntimeSubsystems(
     launchHome: options.launchOptions?.home,
     idGenerator,
     now,
+    wakeTerminal,
     onMainTerminalChanged: (slug) => {
       queueMicrotask(() => {
         void v3.onMainSessionChanged(slug).catch(reportBackgroundError)
@@ -344,6 +317,18 @@ export function createProjectRuntimeSubsystems(
     emit,
     reportBackgroundError,
   })
+
+  const attachHerdrLifecycle = (): (() => void) => {
+    if (herdr.terminalLifecycle) {
+      return herdr.terminalLifecycle.registerOwnerLease(ownerLeaseCtrl.lease)
+    }
+    herdr.sleepService?.setWakeDelegate?.(wakeTerminal)
+    herdr.setProjectTerminalReplacer?.(ownerLeaseCtrl.replacer)
+    return () => {
+      herdr.sleepService?.setWakeDelegate?.(null)
+      herdr.setProjectTerminalReplacer?.(null)
+    }
+  }
 
   return {
     store,
@@ -358,10 +343,9 @@ export function createProjectRuntimeSubsystems(
     v3,
     routines,
     p2pGateway,
-    sleepWakeDelegate,
-    terminalReplacer: replacementCtrl.replacer,
-    prepareReconcileSnapshot: replacementCtrl.prepareReconcileSnapshot,
-    clearPendingDetach: replacementCtrl.clearPendingDetach,
+    attachHerdrLifecycle,
+    prepareReconcileSnapshot: ownerLeaseCtrl.prepareReconcileSnapshot,
+    clearPendingDetach: ownerLeaseCtrl.clearPendingDetach,
     tokenTracker,
     setRemoteApiBaseUrl: (url) => {
       remoteApiBaseUrl = url?.trim() || null
@@ -387,108 +371,6 @@ export async function disposeRuntimeSubsystems(
   await subsystems.v3.dispose()
   subsystems.worktreeGc.dispose()
   subsystems.sleepPolicy.dispose()
-}
-
-export async function executeDeleteProject(input: {
-  store: ProjectStore
-  worktreeGc: ProjectWorktreeGcService
-  cleanupDeactivatedProject: (slug: string) => Promise<void>
-  emit: (event: ProjectRuntimeEvent) => void
-  slug: string
-  cleanupWorktrees?: boolean
-}) {
-  const capturedProject =
-    input.cleanupWorktrees === true
-      ? await input.store.getProject(input.slug)
-      : null
-  const capturedThreads =
-    capturedProject && input.cleanupWorktrees === true
-      ? await input.store.listThreads(capturedProject.slug).catch(() => [])
-      : []
-  const deleted = await input.store.deleteProject(input.slug)
-  if (!deleted) return { deleted: false }
-  await input.cleanupDeactivatedProject(input.slug)
-  input.emit({ type: 'project_deleted', slug: input.slug })
-  const cleanup =
-    capturedProject && input.cleanupWorktrees === true
-      ? await input.worktreeGc.cleanupCapturedProjectWorktreesOnDelete(
-          capturedProject,
-          capturedThreads,
-        )
-      : undefined
-  return { deleted: true, ...(cleanup ?? {}) }
-}
-
-export async function readProjectThreadView(input: {
-  store: ProjectStore
-  herdr: ProjectRuntimeHerdrHost
-  todoTracker: ProjectTodoTracker
-  slug: string
-  threadId: string
-  limit?: number
-  includeScreen?: boolean
-  fresh?: boolean
-}) {
-  const threads = await input.store.listThreads(input.slug)
-  const thread = threads.find((t) => t.id === input.threadId)
-  if (!thread) {
-    throw new Error(
-      `Thread "${input.threadId}" does not exist in project "${input.slug}".`,
-    )
-  }
-  const snap = input.herdr.client.getSnapshot()
-  const terminal =
-    snap.terminals.find((t) => t.address === thread.terminalAddress) ??
-    (await input.herdr.client.get(thread.terminalAddress).catch(() => null))
-
-  const limit = Math.min(200, Math.max(1, input.limit ?? 20))
-  let messages: Message[] = []
-  let todo: ProjectThreadTodoSummary | null = null
-  if (input.herdr.transcriptService) {
-    const transcript = await input.herdr.transcriptService
-      .getTranscript(thread.terminalAddress, false, input.fresh ?? false)
-      .catch(() => null)
-    if (transcript) {
-      messages = transcript.messages
-        .slice(-limit)
-        .map((m) =>
-          m.role === 'user'
-            ? { ...m, text: normalizeUserTurnDisplay(m.text).displayText }
-            : m,
-        )
-      todo = input.todoTracker.project(transcript)
-    }
-  }
-
-  let screen: string | null = null
-  if (
-    (input.includeScreen || messages.length === 0) &&
-    terminal?.state === 'live' &&
-    input.herdr.client.readScreen
-  ) {
-    const read = await input.herdr.client
-      .readScreen(thread.terminalAddress)
-      .catch(() => null)
-    screen = read?.text ?? null
-  }
-
-  return {
-    projectSlug: input.slug,
-    thread,
-    terminal: terminal
-      ? {
-          address: terminal.address,
-          state: terminal.state,
-          status: terminal.status,
-          turn: terminal.turn,
-          exitCode: terminal.exit_code,
-          signal: terminal.signal,
-        }
-      : null,
-    todo,
-    messages,
-    ...(screen !== null ? { screen } : {}),
-  }
 }
 
 export async function steerProjectThread(input: {
@@ -574,8 +456,7 @@ export async function steerProjectThread(input: {
   }
   assertNotBlocked()
 
-  const outcome = await deliverProjectTerminalText({
-    client: input.herdr.client,
+  const outcome = await deliverViaProjectHerdrHost(input.herdr, {
     address: targetAddress,
     text: input.text,
     opts: input.force !== undefined ? { force: input.force } : undefined,
@@ -584,6 +465,7 @@ export async function steerProjectThread(input: {
       assertNotBlocked()
       return { ok: true, address: targetAddress }
     },
+    touchActivity: false,
   })
   if (!outcome.ok) throw outcome.error
   input.sleepPolicy.touchActivity(targetAddress)
@@ -594,29 +476,6 @@ export async function steerProjectThread(input: {
     sent: true as const,
     wokeThread,
   }
-}
-
-export async function killProjectThread(input: {
-  store: ProjectStore
-  herdr: ProjectRuntimeHerdrHost
-  rpcAuth: ProjectRpcAuthService
-  slug: string
-  threadId: string
-}): Promise<boolean> {
-  const thread = (await input.store.listThreads(input.slug)).find(
-    (t) => t.id === input.threadId,
-  )
-  if (!thread) return false
-  if (input.herdr.client.kill) {
-    try {
-      await input.herdr.client.kill(thread.terminalAddress)
-    } catch (cause) {
-      if (!isTerminalNotFoundError(cause)) throw cause
-    }
-  }
-  input.rpcAuth.revokeThreadTokens(input.slug, input.threadId)
-  await input.rpcAuth.flush()
-  return true
 }
 
 export async function executeRuntimeReconcilePass(ctx: {

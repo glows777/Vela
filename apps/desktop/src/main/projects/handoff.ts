@@ -23,16 +23,17 @@ import {
   type ProjectRecord,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
+import {
+  deliverManagedTerminalText,
+  isTerminalNotFoundError,
+  type ManagedTerminalLifecycle,
+} from '../herdr/terminal-lifecycle/index.ts'
 import type {
   LaunchMainResult,
   ProjectHerdrClient,
   ProjectLauncher,
 } from './launcher.ts'
 import { mergeProjectEngineTarget } from './launcher-argv.ts'
-import {
-  deliverProjectTerminalText,
-  isTerminalNotFoundError,
-} from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
 import {
   detectProjectEngineFromTerminal,
@@ -53,7 +54,7 @@ export type HandoffMainOptions = {
   /**
    * How to deliver the concise handoff pointer message to the new Main:
    * - `'initial_prompt'` (default): passed as the initial user prompt argument.
-   * - `'send'`: launched idle and delivered immediately via `herdrClient.send`.
+   * - `'send'`: launched idle and delivered immediately via `ManagedTerminalLifecycle.deliverText`.
    */
   deliveryMode?: 'initial_prompt' | 'send'
 }
@@ -69,6 +70,7 @@ export type ProjectHandoffServiceDeps = {
   store: ProjectStore
   launcher: ProjectLauncher
   herdrClient: ProjectHerdrClient
+  terminalLifecycle?: ManagedTerminalLifecycle | null
   onMainRolledBack?: (context: {
     projectSlug: string
     threadId: string
@@ -136,6 +138,7 @@ export class ProjectHandoffService {
   private readonly store: ProjectStore
   private readonly launcher: ProjectLauncher
   private readonly herdrClient: ProjectHerdrClient
+  private readonly terminalLifecycle: ManagedTerminalLifecycle | null
   private readonly onMainRolledBack?: (context: {
     projectSlug: string
     threadId: string
@@ -151,6 +154,7 @@ export class ProjectHandoffService {
     this.store = deps.store
     this.launcher = deps.launcher
     this.herdrClient = deps.herdrClient
+    this.terminalLifecycle = deps.terminalLifecycle ?? null
     this.onMainRolledBack = deps.onMainRolledBack
     this.sendRetryDelaysMs = deps.sendRetryDelaysMs
     this.now = deps.now ?? Date.now
@@ -285,13 +289,16 @@ export class ProjectHandoffService {
     let prevMainArchived = false
     try {
       if (deliveryMode === 'send') {
-        const sent = await deliverProjectTerminalText({
+        const deliveryInput = {
           client: this.herdrClient,
           address: launched.terminal.address,
           text: bootstrapMessage,
           retryDelaysMs: this.sendRetryDelaysMs,
           hardenedOptions: { terminal: launched.terminal },
-        })
+        }
+        const sent = this.terminalLifecycle
+          ? await this.terminalLifecycle.deliverText(deliveryInput)
+          : await deliverManagedTerminalText(deliveryInput)
         if (!sent.ok) {
           throw sent.error
         }

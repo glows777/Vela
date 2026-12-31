@@ -12,7 +12,6 @@ import type {
   ProjectGitHubWebhookEvent,
   ProjectRecord,
 } from '../../shared/projects.ts'
-import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
 import type { ProjectEventWatcher } from './event-watcher.ts'
@@ -53,21 +52,21 @@ import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import { acquireAndInitRuntimeLock } from './rpc-auth-reconcile.ts'
 import {
   buildReconcileTriggerSignature,
+  executeDeleteProject,
+  killProjectThread,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
   type ProjectRuntimeOptions,
   type ProjectRuntimeState,
   type ProjectTodoSource,
   ProjectTodoTracker,
+  readProjectThreadView,
 } from './runtime-helpers.ts'
 import {
   createProjectRuntimeSubsystems,
   disposeRuntimeSubsystems,
-  executeDeleteProject,
   executeRuntimeReconcilePass,
-  killProjectThread,
   type ProjectRuntimeSubsystems,
-  readProjectThreadView,
   steerProjectThread,
 } from './runtime-wiring.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
@@ -130,8 +129,8 @@ export class ProjectRuntime {
   private readonly persistedSessionLabels = new Set<string>()
   private readonly pendingAuthMutations = new Set<Promise<unknown>>()
   private readonly todoTracker: ProjectTodoTracker
-  private readonly sleepWakeDelegate: ProjectRuntimeSubsystems['sleepWakeDelegate']
-  private readonly terminalReplacer: HerdrProjectTerminalReplacer
+  private readonly attachHerdrLifecycle: () => () => void
+  private releaseHerdrLease: (() => void) | null = null
 
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private lock: ProjectsControllerLock | null = null
@@ -187,8 +186,7 @@ export class ProjectRuntime {
     this.routines = s.routines
     this.p2pGateway = s.p2pGateway
     this.remoteApiCtrl = s
-    this.sleepWakeDelegate = s.sleepWakeDelegate
-    this.terminalReplacer = s.terminalReplacer
+    this.attachHerdrLifecycle = s.attachHerdrLifecycle
     this.todoTracker = new ProjectTodoTracker({
       store: this.store,
       herdr: this.herdr,
@@ -262,8 +260,7 @@ export class ProjectRuntime {
     })
     this.started = true
     await this.v3.start()
-    this.herdr.sleepService?.setWakeDelegate?.(this.sleepWakeDelegate)
-    this.herdr.setProjectTerminalReplacer?.(this.terminalReplacer)
+    this.releaseHerdrLease = this.attachHerdrLifecycle()
     this.emit({ type: 'started', lock: { ...acquiredLock.info } })
 
     const initialSnapshot = this.herdr.client.getSnapshot()
@@ -291,8 +288,8 @@ export class ProjectRuntime {
   private async drainAndReleaseRuntime(): Promise<void> {
     this.disposed = true
     this.started = false
-    this.herdr.sleepService?.setWakeDelegate?.(null)
-    this.herdr.setProjectTerminalReplacer?.(null)
+    this.releaseHerdrLease?.()
+    this.releaseHerdrLease = null
     this.unsubscribeSnapshot?.()
     this.unsubscribeSnapshot = null
     this.unsubscribeTranscript?.()
